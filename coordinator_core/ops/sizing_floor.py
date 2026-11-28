@@ -16,6 +16,13 @@ _PART_RE = re.compile(r"\bP-[A-Z][A-Z0-9]*\b")
 # (max parts inclusive, floor t-shirt); more parts than the last bound floor at XL.
 _FLOOR_BANDS: tuple[tuple[int, str], ...] = ((1, "XS"), (3, "S"), (6, "M"), (10, "L"))
 _TOP_FLOOR = "XL"
+_REFACTOR_FLOOR = "L"
+_REFACTOR_RE = re.compile(r"\brefactor(?:s|ed|ing)?\b", re.IGNORECASE)
+
+
+def names_refactor(intent: Optional[str]) -> bool:
+    """True when the intent names a refactor (refactor, refactors, refactored, refactoring)."""
+    return _REFACTOR_RE.search(intent or "") is not None
 
 
 def part_ids(intent: Optional[str], register: Optional[Iterable[Mapping[str, str]]] = None) -> tuple[str, ...]:
@@ -37,6 +44,8 @@ def floor(intent: Optional[str], register: Optional[Iterable[Mapping[str, str]]]
         if count <= bound:
             shirt = name
             break
+    if names_refactor(intent) and TSHIRTS.index(shirt) < TSHIRTS.index(_REFACTOR_FLOOR):
+        shirt = _REFACTOR_FLOOR
     return SizingFingerprint(parts_count=count, tshirt_floor=shirt, rows=rows)
 
 

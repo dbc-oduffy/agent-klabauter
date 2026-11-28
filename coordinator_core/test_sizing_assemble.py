@@ -2233,15 +2233,81 @@ def _engine_skip_sizing(tmp_path):
     return path
 
 
-def test_engine_size_rule_skip_refuses_an_unwired_criterion_and_writes_nothing(tmp_path) -> None:
+def _write_skip_with(tmp_path, intent: str, criterion: str) -> dict:
+    import yaml
+
     path = _engine_skip_sizing(tmp_path)
-    before = path.read_text(encoding="utf-8")
-    with pytest.raises(sa.SizingAssembleError, match="no wiring path"):
-        sa.write_back(
-            tmp_path, str(path), sa.route(estimate={"tshirt": "XS"}, intent="x"),
-            exit_criterion="Ship it", interaction_mode="ceo",
-        )
-    assert path.read_text(encoding="utf-8") == before
+    sa.write_back(
+        tmp_path, str(path), sa.route(estimate={"tshirt": "XS"}, intent=intent),
+        exit_criterion=criterion, interaction_mode="ceo",
+    )
+    return yaml.safe_load(path.read_text(encoding="utf-8"))["exit_criterion"]
+
+
+def test_engine_size_rule_skip_marks_unwired_when_the_ask_names_no_test(tmp_path) -> None:
+    ec = _write_skip_with(tmp_path, "make the scout name its own check", "sizing.assemble writes the record")
+    assert ec["statement"] == f"sizing.assemble writes the record; {sa.UNWIRED_MARKER}"
+    assert ec["accepted"]["source"] == "engine-size-rule"
+    assert "pytest" not in ec["statement"]
+
+
+def test_engine_size_rule_skip_marks_unwired_once_when_nothing_is_named(tmp_path) -> None:
+    ec = _write_skip_with(tmp_path, "x", "Ship it")
+    assert ec["statement"].count(sa.UNWIRED_MARKER) == 1
+    assert sa._repair_wiring_clause(ec["statement"], "x") == ec["statement"]
+
+
+def test_engine_size_rule_skip_repairs_an_mcp_tool_criterion_from_the_ask_test(tmp_path) -> None:
+    import yaml
+
+    path = _engine_skip_sizing(tmp_path)
+    sa.write_back(
+        tmp_path, str(path),
+        sa.route(estimate={"tshirt": "XS"}, intent="covered by tests/test_usage_probe_budget.py"),
+        exit_criterion="the entry point is the `project_semantic_search` MCP tool", interaction_mode="ceo",
+    )
+    ec = yaml.safe_load(path.read_text(encoding="utf-8"))["exit_criterion"]
+    assert "pytest tests/test_usage_probe_budget.py" in ec["statement"]
+
+
+
+def test_engine_size_rule_skip_repairs_a_criterion_naming_an_entry_but_no_check(tmp_path) -> None:
+    import yaml
+
+    from coordinator_core.roadmap.wiring_clause import wiring_clause_refusal
+
+    path = _engine_skip_sizing(tmp_path)
+    sa.write_back(
+        tmp_path, str(path),
+        sa.route(estimate={"tshirt": "XS"}, intent="covered by coordinator_core/test_sizing_assemble.py"),
+        exit_criterion="sizing.assemble writes the record", interaction_mode="ceo",
+    )
+    ec = yaml.safe_load(path.read_text(encoding="utf-8"))["exit_criterion"]
+    assert wiring_clause_refusal(ec["statement"]) is None
+    assert ec["statement"].startswith("sizing.assemble writes the record")
+    assert "pytest coordinator_core/test_sizing_assemble.py" in ec["statement"]
+    assert ec["accepted"]["source"] == "engine-size-rule"
+
+
+def test_repair_never_offers_a_named_script_as_its_own_check() -> None:
+    repaired = sa._repair_wiring_clause("Ship it", "run bin/tool.py")
+    assert "pytest bin/tool.py" not in repaired
+    assert sa.UNWIRED_MARKER in repaired
+
+
+def test_engine_size_rule_skip_repairs_from_the_ask_when_the_criterion_names_nothing(tmp_path) -> None:
+    import yaml
+
+    from coordinator_core.roadmap.wiring_clause import wiring_clause_refusal
+
+    path = _engine_skip_sizing(tmp_path)
+    intent = "make sizing.assemble repair it; covered by coordinator_core/test_sizing_assemble.py"
+    sa.write_back(
+        tmp_path, str(path), sa.route(estimate={"tshirt": "XS"}, intent=intent),
+        exit_criterion="Ship it", interaction_mode="ceo",
+    )
+    ec = yaml.safe_load(path.read_text(encoding="utf-8"))["exit_criterion"]
+    assert wiring_clause_refusal(ec["statement"]) is None
 
 
 def test_engine_size_rule_skip_records_a_wired_criterion(tmp_path) -> None:

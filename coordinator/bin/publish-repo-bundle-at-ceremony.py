@@ -1,38 +1,28 @@
 #!/usr/bin/env python3
 """coordinator/bin/publish-repo-bundle-at-ceremony.py -- detached sequencer chained
-after `scip-rebuild --ceremony NAME`: waits on the rebuild, then publishes the
-freshly-rebuilt structural index via example-retrieval-repo's `publish-repo-bundle` verb.
+after `scip-rebuild --ceremony NAME`: waits on the rebuild, then suggests example-retrieval-repo's
+`publish-repo-bundle` verb. It never runs that verb, which can embed.
 
 Spawned (never invoked directly by a ceremony) as the detached argv of
 `scip-rebuild-at-ceremony.py::run`, so its own contract is the mirror of that
 script's: best-effort, exits 0 except when no engine resolves (one
 `publish-repo-bundle: engine-unresolved -- <reason>` line, exit 1); every other reachable error path is one
-`publish-repo-bundle: skipped -- <reason>`, `publish-repo-bundle: refused --
-<fix>`, or (for a broken registry, as in that script) `publish-repo-bundle: defect --
+`publish-repo-bundle: skipped -- <reason>` or (for a broken registry, as in that script) `publish-repo-bundle: defect --
 <reason>` line, never an exception surfaced to the caller.
-
-Contract references, read-only in example-retrieval-repo at 3c6d730fe (work/machine-a/2026-09-25,
-unreleased): `project_rag_cli.py` (`cmd_publish_repo_bundle` / `cmd_scip_rebuild` exit
-codes) and `example_retrieval_repo_core/repo_bundle/publish.py` (exit-4 refusal text used for the
-fix map below). Both verbs are stub-tested here; an unmatched refusal string is echoed
-verbatim rather than raising, so drift in example-retrieval-repo's wording degrades this script's
-output rather than breaking it.
 
 docs/plans/2026-09-26-wire-repo-index-bundle-verbs.md -- Design SS Ceremony, row C2.
 
 Pull first: `pull-repo-bundle --json` runs before any rebuild; only `land.verdict ==
 "landed"` (exit 0) ends the run. local_index_present, unknown_keep_local, unrecognised
-verdicts, failures and timeouts fall through to rebuild + publish.
+verdicts, failures and timeouts fall through to the rebuild.
 
 Negative-spec:
   - Does NOT leave a rebuild or publish child running past this process: the 3600s wait
     expiring kills the child tree, a Windows kill-on-close job covers this process dying,
     and a lease (`coordinator-sessions/scip-rebuild-lease.json`) lets the next sequencer
     reap a dead one's rebuild and dedupes a concurrent one. Neither case publishes.
-  - Does NOT publish unless the rebuild it just ran exited 0 -- exit 1, 2, or 3
-    (rebuild lock held elsewhere) all skip the publish call.
-  - Does NOT blind-retry a publish exit 4 at the same HEAD -- checks the last written
-    record before running the publish verb again.
+  - Does NOT run `publish-repo-bundle`: no ceremony triggers an embed (PM, 2026-11-28); the
+    suggestion line is written only when the rebuild it just ran exited 0.
   - Does NOT infer `--repo` from a git remote or re-derive example-retrieval-repo's slug
     resolution -- `--repo` is passed through only when the operator supplied it.
   - No bash, no `shell=True`, no string-built argv.
@@ -86,14 +76,6 @@ _RECORD_NAME = "publish-repo-bundle-last.json"
 _REBUILD_ADMIT_KEY = "scip-rebuild"
 _REBUILD_PEAK_GIB = 4.0
 _ADMISSION_PREFIX = "admission: "
-
-_FIX_MAP: tuple[tuple[str, str], ...] = (
-    ("older than head", "reindex --incremental"),
-    ("not reachable from any remote-tracking ref", "push HEAD"),
-    ("dirty", "commit or stash"),
-    ("uncommitted", "commit or stash"),
-    ("no target github repo resolved", "register repos.<slug>.publish_repo"),
-)
 
 
 def _settings_home() -> Path:
@@ -508,17 +490,6 @@ def _first_stderr_line(stderr: str) -> str:
     return ""
 
 
-def _map_exit4_fix(stderr: str) -> str:
-    """Substring-match example-retrieval-repo's exit-4 refusal text to a named next step.
-    Case-insensitive; the first match in `_FIX_MAP` order wins. No match ->
-    the refusal text itself carries the fix (echoed verbatim by the caller)."""
-    lowered = stderr.lower()
-    for needle, fix in _FIX_MAP:
-        if needle in lowered:
-            return fix
-    return ""
-
-
 def _pull_landed(exe_path: Path, repo_root: Path, repo_slug: str | None) -> bool:
     """True only when `pull-repo-bundle` exits 0 and its `--json` report says
     `land.verdict == "landed"`. Every other outcome -- `local_index_present`,
@@ -549,9 +520,8 @@ def run(
     repo_slug: str | None = None,
 ) -> str:
     """Resolve, pull-repo-bundle first (a `landed` verdict ends the run), else run
-    scip-rebuild, then (conditionally) publish-repo-bundle.
-    Returns the one line to print -- never raises; every failure path is a
-    `publish-repo-bundle: skipped -- <reason>` or `... refused -- <fix>` string."""
+    scip-rebuild, then suggest publish-repo-bundle. Returns the one line to print --
+    never raises."""
     if not _CEREMONY_NAME_RE.match(ceremony):
         return (
             f"publish-repo-bundle: skipped -- invalid --ceremony name {ceremony!r} "
@@ -599,45 +569,14 @@ def run(
         suffix = f", {detail}" if detail else ""
         return f"publish-repo-bundle: skipped -- scip-rebuild exited {rebuild_code}{suffix}, no publish"
 
-    last_record = _read_last_record(record_path)
-    if (
-        last_record is not None
-        and last_record.get("exit_code") == 4
-        and current_head is not None
-        and last_record.get("head") == current_head
-    ):
-        return "publish-repo-bundle: skipped -- last publish exited 4 at this HEAD, not retried"
-
-    publish_argv = [
-        str(exe_path),
-        "publish-repo-bundle",
-        "--project-root",
-        str(repo_root),
-        "--json",
-    ]
+    publish_argv = [str(exe_path), "publish-repo-bundle", "--project-root", str(repo_root)]
     if repo_slug:
         publish_argv.extend(["--repo", repo_slug])
-
-    publish_code, _publish_out, publish_err = _run_and_wait(publish_argv, repo_root, _REBUILD_WAIT_SECONDS)
-    if publish_code is None:
-        return "publish-repo-bundle: skipped -- publish-repo-bundle timed out"
-
-    first_line = _first_stderr_line(publish_err)
-
-    if publish_code == 2 and "invalid choice: 'publish-repo-bundle'" in publish_err:
-        return "publish-repo-bundle: skipped -- verb absent (installed CLI lacks publish-repo-bundle)"
-
-    if publish_code == 0:
-        line = "publish-repo-bundle: published"
-    elif publish_code == 4:
-        fix = _map_exit4_fix(publish_err)
-        fix_text = fix or first_line or "refused (no reason given)"
-        line = f"publish-repo-bundle: refused -- {fix_text} ({first_line})" if fix else f"publish-repo-bundle: refused -- {fix_text}"
-    else:
-        suffix = f", {first_line}" if first_line else ""
-        line = f"publish-repo-bundle: skipped -- exited {publish_code}{suffix}"
-
-    _write_record(record_path, publish_code, current_head, line)
+    line = (
+        "publish-repo-bundle: not run -- it can embed, so a person starts it: "
+        + subprocess.list2cmdline(publish_argv)
+    )
+    _write_record(record_path, 0, current_head, line)
     return line
 
 
@@ -649,6 +588,22 @@ def _default_repo_root() -> Path:
         if (candidate / ".git").exists():
             return candidate
     return cwd
+
+
+def _lower_own_priority() -> bool:
+    """Below-normal CPU priority for this process; every child spawned after it inherits that."""
+    try:
+        if os.name != "nt":
+            os.nice(10)
+            return True
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        return bool(kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x4000))
+    except (OSError, AttributeError):
+        return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -671,6 +626,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    _lower_own_priority()
     repo_root = Path(args.repo_root).resolve() if args.repo_root else _default_repo_root()
     try:
         print(run(args.ceremony, repo_root, cli_override=args.cli, repo_slug=args.repo))

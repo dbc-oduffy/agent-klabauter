@@ -8,6 +8,7 @@ Never write synthetic records into the Claude harness's own session registry.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -15,9 +16,10 @@ import re
 import socket
 from pathlib import Path
 import sys
+import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Generator, Iterable, Mapping
 
 from coordinator_core._settings_home import settings_home
 from coordinator_core.atomic_replace import atomic_write_bytes
@@ -47,6 +49,59 @@ def _require_thread_lifecycle(payload: dict | None) -> None:
         payload.get("agent_id") or payload.get("hook_event_name") in ("SubagentStart", "SubagentStop")
     ):
         raise ValueError("subagent lifecycle events cannot register or end a parent thread binding")
+
+
+_TICK = threading.local()
+
+
+@contextlib.contextmanager
+def tick_scope() -> Generator[None]:
+    """Memoise row-file text and folder listings for this thread until the outermost scope exits."""
+    if getattr(_TICK, "texts", None) is not None:
+        yield
+        return
+    _TICK.texts, _TICK.lists = {}, {}
+    try:
+        yield
+    finally:
+        _TICK.texts = _TICK.lists = None
+
+
+def _read_row_text(path: Path, *, live: bool = False) -> str:
+    """invariant: a held-lock read-modify-write passes live=True so it never writes from memoised text."""
+    texts = getattr(_TICK, "texts", None)
+    if texts is None or live:
+        return path.read_text(encoding="utf-8")
+    key = str(path)
+    if key in texts:
+        text = texts[key]
+        if text is None:
+            raise FileNotFoundError(key)
+        return text
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        texts[key] = None
+        raise
+    texts[key] = text
+    return text
+
+
+def _list_rows(folder: Path) -> Iterable[Path]:
+    lists = getattr(_TICK, "lists", None)
+    if lists is None:
+        return folder.glob("*.json")
+    key = str(folder)
+    if key not in lists:
+        lists[key] = list(folder.glob("*.json"))
+    return lists[key]
+
+
+def _invalidate_row(path: Path) -> None:
+    texts = getattr(_TICK, "texts", None)
+    if texts is not None:
+        texts.pop(str(path), None)
+        _TICK.lists.pop(str(path.parent), None)
 
 
 def _sid(value) -> str:
@@ -338,6 +393,7 @@ def register_current(payload: dict, directory: Path | None = None, *,
             preferred = payload.get("name") if provider in ("agy", "grok") else None
             record.update(_allocate_address(destination, cwd, provider=provider, preferred_name=preferred))
         atomic_write_bytes(destination / f"{sid}.json", (json.dumps(record) + "\n").encode("utf-8"))
+        _invalidate_row(path)
     # The same constructor that all other session writers use remains the only
     # constructor of repository-local coordinator session metadata.
     from coordinator_core.session import core
@@ -431,6 +487,7 @@ def unregister(session_id: str, directory: Path | None = None, *, payload: dict 
                 continue
             row["ended_at"] = time.time()
             atomic_write_bytes(path, (json.dumps(row) + "\n").encode("utf-8"))
+            _invalidate_row(path)
             return
 
 
@@ -442,7 +499,7 @@ def is_ended(session_id: str, directory: Path | None = None) -> bool:
             path = folder / f"{sid}.json"
             if not path.is_file():
                 continue
-            row = json.loads(path.read_text(encoding="utf-8"))
+            row = json.loads(_read_row_text(path))
             stamp = row.get("ended_at")
             if (row.get("schema_version") == 1 and row.get("provider") in PROVIDERS and
                     row.get("session_id") == sid and isinstance(stamp, (int, float)) and
@@ -453,11 +510,11 @@ def is_ended(session_id: str, directory: Path | None = None) -> bool:
         return False
 
 
-def _verified_row(session_id, directory: Path, provider: str | tuple[str, ...]) -> dict | None:
+def _verified_row(session_id, directory: Path, provider: str | tuple[str, ...], *, live: bool = False) -> dict | None:
     try:
         sid = _sid(session_id)
         allowed = (provider,) if isinstance(provider, str) else tuple(provider)
-        row = json.loads((directory / f"{sid}.json").read_text(encoding="utf-8"))
+        row = json.loads(_read_row_text(directory / f"{sid}.json", live=live))
         if not isinstance(row, dict) or row.get("schema_version") != 1 or row.get("provider") not in allowed or row.get("session_id") != sid:
             return None
         if "ended_at" in row:
@@ -543,6 +600,7 @@ def register_claude_current(payload: dict, directory: Path | None = None) -> dic
     path = destination / f"{sid}.json"
     with held_lock(path, timeout=_RMW_TIMEOUT, holder_label="external-registry-register-claude"):
         atomic_write_bytes(path, (json.dumps(record) + "\n").encode("utf-8"))
+        _invalidate_row(path)
     return record
 
 
@@ -564,6 +622,7 @@ def unregister_claude(session_id: str, directory: Path | None = None, *, payload
             return
         row["ended_at"] = time.time()
         atomic_write_bytes(path, (json.dumps(row) + "\n").encode("utf-8"))
+        _invalidate_row(path)
 
 
 def preserve_task_title(session_id: str, title: str, directory: Path | None = None) -> dict | None:
@@ -580,7 +639,7 @@ def preserve_task_title(session_id: str, title: str, directory: Path | None = No
         if not path.is_file():
             continue
         with held_lock(path, timeout=_RMW_TIMEOUT, holder_label="external-registry-task-title"):
-            row = _verified_row(sid, folder, PROVIDERS)
+            row = _verified_row(sid, folder, PROVIDERS, live=True)
             if row is None:
                 continue
             original = row.get("original_task_title")
@@ -588,6 +647,7 @@ def preserve_task_title(session_id: str, title: str, directory: Path | None = No
                 return row
             row["original_task_title"] = title
             atomic_write_bytes(path, (json.dumps(row) + "\n").encode("utf-8"))
+            _invalidate_row(path)
             return row
     return None
 
@@ -598,7 +658,7 @@ def snapshot(directory: Path | None = None) -> dict[str, dict]:
         for folder in _search_dirs(directory):
             if not folder.is_dir():
                 continue
-            for path in folder.glob("*.json"):
+            for path in _list_rows(folder):
                 row = _verified_row(path.stem, folder, PROVIDERS)
                 if row is not None:
                     result[row["session_id"]] = row

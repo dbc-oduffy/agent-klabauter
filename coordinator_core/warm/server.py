@@ -7096,74 +7096,77 @@ class _ServerContext:
         """
         from coordinator_core.ops.workflow_fire import completion
 
+        from coordinator_core.session import external_registry
+
         push_cadence = _push_cadence()
-        if completion.on_idle_tick(push_cadence.registry_sweep_repos(self.served_repos())):
-            # Completion delivery is engine work, even when no caller invokes an op.
-            # Supersession and vanished-ladder retirement remain independent arms.
-            idle.mark_invocation()
-        try:
-            import importlib
-
-            catchup = importlib.import_module("coordinator_core.cartography.atlas_catchup")
-            if catchup.on_idle_tick(self.served_repos()):
+        with external_registry.tick_scope():
+            if completion.on_idle_tick(push_cadence.registry_sweep_repos(self.served_repos())):
+                # Completion delivery is engine work, even when no caller invokes an op.
+                # Supersession and vanished-ladder retirement remain independent arms.
                 idle.mark_invocation()
-        except Exception:  # noqa: BLE001 -- no atlas catch-up failure may escape the tick
-            import logging
+            try:
+                import importlib
 
-            logging.getLogger(__name__).warning("atlas catch-up tick failed", exc_info=True)
-        try:
-            if self._land_resume_tick():
-                idle.mark_invocation()
-        except Exception:  # noqa: BLE001 -- no land-resume failure may escape the tick
-            if not self.__dict__.get("_land_resume_tick_logged"):
-                self.__dict__["_land_resume_tick_logged"] = True
+                catchup = importlib.import_module("coordinator_core.cartography.atlas_catchup")
+                if catchup.on_idle_tick(self.served_repos()):
+                    idle.mark_invocation()
+            except Exception:  # noqa: BLE001 -- no atlas catch-up failure may escape the tick
                 import logging
 
-                logging.getLogger(__name__).warning("land-resume tick failed", exc_info=True)
-        try:
-            import importlib
+                logging.getLogger(__name__).warning("atlas catch-up tick failed", exc_info=True)
+            try:
+                if self._land_resume_tick():
+                    idle.mark_invocation()
+            except Exception:  # noqa: BLE001 -- no land-resume failure may escape the tick
+                if not self.__dict__.get("_land_resume_tick_logged"):
+                    self.__dict__["_land_resume_tick_logged"] = True
+                    import logging
 
-            staged_stall = importlib.import_module("coordinator_core.ops.dispatch_emit.staged_stall")
-            if staged_stall.on_idle_tick(self.served_repos()):
+                    logging.getLogger(__name__).warning("land-resume tick failed", exc_info=True)
+            try:
+                import importlib
+
+                staged_stall = importlib.import_module("coordinator_core.ops.dispatch_emit.staged_stall")
+                if staged_stall.on_idle_tick(self.served_repos()):
+                    idle.mark_invocation()
+            except Exception:  # noqa: BLE001 -- no staged-stall failure may escape the tick
+                import logging
+
+                logging.getLogger(__name__).warning("staged-stall tick failed", exc_info=True)
+            try:
+                import importlib
+
+                stranded_wait = importlib.import_module("coordinator_core.ops.dispatch_emit.stranded_wait")
+                if stranded_wait.on_idle_tick(self.served_repos()):
+                    idle.mark_invocation()
+            except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the tick
+                import logging
+
+                logging.getLogger(__name__).warning("stranded-wait tick failed", exc_info=True)
+            try:
+                import importlib
+
+                pending_oracle = importlib.import_module("coordinator_core.ops.dispatch_emit.pending_oracle")
+                if pending_oracle.on_idle_tick(self.served_repos()):
+                    idle.mark_invocation()
+            except Exception:  # noqa: BLE001 -- no pending-oracle failure may escape the tick
+                import logging
+
+                logging.getLogger(__name__).warning("pending-oracle tick failed", exc_info=True)
+            try:
+                import importlib
+
+                maintenance_tick = importlib.import_module("coordinator_core.git.maintenance_tick")
+                if maintenance_tick.on_idle_tick(self.served_repos()):
+                    idle.mark_invocation()
+            except Exception:  # noqa: BLE001 -- no git-maintenance failure may escape the tick
+                import logging
+
+                logging.getLogger(__name__).warning("git-maintenance tick failed", exc_info=True)
+            from coordinator_core.session_ceremonies import retry_pending_notifications
+
+            if retry_pending_notifications():
                 idle.mark_invocation()
-        except Exception:  # noqa: BLE001 -- no staged-stall failure may escape the tick
-            import logging
-
-            logging.getLogger(__name__).warning("staged-stall tick failed", exc_info=True)
-        try:
-            import importlib
-
-            stranded_wait = importlib.import_module("coordinator_core.ops.dispatch_emit.stranded_wait")
-            if stranded_wait.on_idle_tick(self.served_repos()):
-                idle.mark_invocation()
-        except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the tick
-            import logging
-
-            logging.getLogger(__name__).warning("stranded-wait tick failed", exc_info=True)
-        try:
-            import importlib
-
-            pending_oracle = importlib.import_module("coordinator_core.ops.dispatch_emit.pending_oracle")
-            if pending_oracle.on_idle_tick(self.served_repos()):
-                idle.mark_invocation()
-        except Exception:  # noqa: BLE001 -- no pending-oracle failure may escape the tick
-            import logging
-
-            logging.getLogger(__name__).warning("pending-oracle tick failed", exc_info=True)
-        try:
-            import importlib
-
-            maintenance_tick = importlib.import_module("coordinator_core.git.maintenance_tick")
-            if maintenance_tick.on_idle_tick(self.served_repos()):
-                idle.mark_invocation()
-        except Exception:  # noqa: BLE001 -- no git-maintenance failure may escape the tick
-            import logging
-
-            logging.getLogger(__name__).warning("git-maintenance tick failed", exc_info=True)
-        from coordinator_core.session_ceremonies import retry_pending_notifications
-
-        if retry_pending_notifications():
-            idle.mark_invocation()
         stale = self._token_is_stale()
         gone = self._ladder_gone is not None and self._ladder_gone()
         if gone:

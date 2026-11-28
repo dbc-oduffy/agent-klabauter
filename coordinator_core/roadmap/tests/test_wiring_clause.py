@@ -77,5 +77,48 @@ def test_an_interpreter_running_a_script_at_any_repo_path_is_entry_point_and_che
     assert wiring_clause_refusal(text) is None
 
 
+MCP_EXIT = (
+    "the entry point is the `project_semantic_search` MCP tool; "
+    "`python -m pytest tests/test_usage_probe_budget.py` passes"
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        MCP_EXIT,
+        "the MCP tool `project_symbol` is wired; `python -m pytest tests/test_x.py` passes",
+        "mcp__project-rag__project_symbol answers; `python -m pytest tests/test_x.py` passes",
+    ],
+)
+def test_a_named_mcp_tool_is_an_entry_point(text):
+    assert wiring_clause_refusal(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the MCP tool works; `python -m pytest tests/test_x.py` passes",
+        "an MCP tool is wired and tests covering touched files pass",
+    ],
+)
+def test_a_bare_mcp_tool_claim_without_a_name_is_still_refused(text):
+    assert wiring_clause_refusal(text) is not None
+
+
+def test_a_named_mcp_tool_without_a_check_is_still_refused_for_the_check():
+    msg = wiring_clause_refusal("the entry point is the `project_semantic_search` MCP tool")
+    assert msg is not None and "runnable check" in msg and "wiring path" not in msg
+
+
 def test_a_bare_script_name_without_an_interpreter_is_still_refused():
     assert wiring_clause_refusal("Tools/verify_prebuild.py checks the descriptors") is not None
+
+
+def test_named_wiring_extracts_only_names_present() -> None:
+    from coordinator_core.roadmap.wiring_clause import named_wiring
+
+    entries, checks = named_wiring("the `project_semantic_search` MCP tool; run tests/test_usage_probe_budget.py")
+    assert entries == ["`project_semantic_search` MCP tool is the entry point"]
+    assert checks == ["`python -m pytest tests/test_usage_probe_budget.py` passes"]
+    assert named_wiring("Ship it") == ([], [])

@@ -191,6 +191,12 @@ class _Context:
             ]
         return self._live
 
+    def prime(self, repo_root: Path) -> None:
+        """Load the registry, keep manifest and plan citations ahead of the first entry."""
+        self.live_rows()
+        self.keep_manifest(repo_root)
+        self.plan_cites(repo_root)
+
     def open_files(self) -> set[str]:
         if self._open_files is None:
             found: set[str] = set()
@@ -587,13 +593,14 @@ def plan_purge(
     candidates: Optional[list[str]] = None,
     first_unbounded: bool = False,
     entry_allowance: Optional[float] = None,
+    ctx: Optional[_Context] = None,
 ) -> list[dict[str, Any]]:
     """Dry-run purge records for every candidate entry (``candidates`` when given, else
     ``purge_candidates``). Deletes nothing. A missing root yields no records.
     ``first_unbounded`` exempts the first entry from the shared ``deadline`` (``entry_allowance``
     still caps it), so a call always gates one."""
     repo_root = Path(repo_root)
-    ctx = _Context(registry_dir=registry_dir)
+    ctx = ctx or _Context(registry_dir=registry_dir)
     now = time.time() if now is None else now
     return [
         classify_entry(

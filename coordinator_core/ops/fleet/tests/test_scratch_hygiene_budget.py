@@ -383,6 +383,42 @@ def test_files_follow_directories_and_the_cursor_rotates_through_both(tmp_path):
     assert [os.path.basename(p) for p, _d in gone] == ["b-file", "z-dir", "a-file"]
 
 
+def _aged_files(root, count):
+    old = time.time() - 30 * 86400
+    d = root / "scratch"
+    d.mkdir(parents=True)
+    for i in range(count):
+        f = d / f"e{i:05d}.txt"
+        f.write_text("y" * 10, encoding="utf-8")
+        os.utime(f, (old, old))
+
+
+def _deleted(out):
+    return [r for r in out["records"] if r.get("kind") == "purge" and r["action"] == "deleted"]
+
+
+def test_one_time_setup_cost_does_not_spend_the_budget_of_a_large_backlog(tmp_path, monkeypatch):
+    _aged_files(tmp_path, 1500)
+    real = plan_module._plan_scratch_citations
+
+    def costly(repo_root):
+        time.sleep(0.6)
+        return real(repo_root)
+
+    monkeypatch.setattr(plan_module, "_plan_scratch_citations", costly)
+    cursor_file = tmp_path / "scratch" / ".scratch-hygiene-cursor"
+    first = _default_call(tmp_path, True)
+    gone_first = _deleted(first)
+    assert len(gone_first) > 1 and all(r["bytes"] > 0 for r in gone_first)
+    assert not all(r["action"] == "skipped-budget" for r in first["records"] if r.get("kind") == "purge")
+    after = json.loads(cursor_file.read_text(encoding="utf-8"))["after"]
+    assert os.path.basename(after) >= max(os.path.basename(r["path"]) for r in gone_first)
+    second = _default_call(tmp_path, True)
+    assert _deleted(second)
+    assert {r["path"] for r in _deleted(second)}.isdisjoint(r["path"] for r in gone_first)
+    assert len(list((tmp_path / "scratch").glob("e*.txt"))) < 1500 - len(gone_first)
+
+
 def test_a_top_level_file_entry_is_deleted(tmp_path: Path) -> None:
     (tmp_path / "scratch").mkdir()
     f = tmp_path / "scratch" / "probe.txt"

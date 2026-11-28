@@ -164,30 +164,20 @@ def test_rebuild_timeout_skips_no_publish(tool, monkeypatch, tmp_path, fake_cli)
     assert len(calls) == 1
 
 
-def test_happy_path_runs_rebuild_then_publish_with_right_argv(tool, monkeypatch, tmp_path, fake_cli):
+def test_rebuild_ok_suggests_the_publish_and_never_runs_it(tool, monkeypatch, tmp_path, fake_cli):
     repo_root = tmp_path / "target-repo"
     repo_root.mkdir()
-    calls = _calls_recorder(monkeypatch, tool, [(0, "", ""), (0, '{"land": {}}', "")])
+    calls = _calls_recorder(monkeypatch, tool, [(0, "", "")])
     monkeypatch.setattr(tool, "_git_common_dir", lambda root: tmp_path / "common")
     monkeypatch.setattr(tool, "_current_head", lambda root: "deadbeef")
 
-    result = tool.run("handoff", repo_root, cli_override=str(fake_cli))
+    result = tool.run("run-close", repo_root, cli_override=str(fake_cli), repo_slug="acme/widgets")
 
-    assert calls[0] == [str(fake_cli), "scip-rebuild", "--ceremony", "handoff"]
-    assert calls[1] == [
-        str(fake_cli),
-        "publish-repo-bundle",
-        "--project-root",
-        str(repo_root),
-        "--json",
-    ]
-    assert result == "publish-repo-bundle: published"
-
-    record_path = hub_for_common(tmp_path / "common") / "publish-repo-bundle-last.json"
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    assert record["exit_code"] == 0
-    assert record["head"] == "deadbeef"
-    assert record["line"] == "publish-repo-bundle: published"
+    assert calls == [[str(fake_cli), "scip-rebuild", "--ceremony", "run-close"]]
+    assert result.startswith("publish-repo-bundle: not run -- it can embed")
+    assert "publish-repo-bundle --project-root" in result and result.endswith("--repo acme/widgets")
+    record = json.loads((hub_for_common(tmp_path / "common") / "publish-repo-bundle-last.json").read_text("utf-8"))
+    assert record["head"] == "deadbeef" and record["line"] == result
 
 
 def _landed(verdict):
@@ -226,18 +216,18 @@ def test_pull_landed_ends_run_without_rebuild_or_publish_and_records_it(tool, mo
         (0, "", ""),
     ],
 )
-def test_pull_not_landed_falls_through_to_rebuild_then_publish(tool, monkeypatch, tmp_path, fake_cli, pull):
+def test_pull_not_landed_falls_through_to_the_rebuild_only(tool, monkeypatch, tmp_path, fake_cli, pull):
     repo_root = tmp_path / "target-repo"
     repo_root.mkdir()
-    calls = _calls_recorder(monkeypatch, tool, [(0, "", ""), (0, "", "")], pull=pull)
+    calls = _calls_recorder(monkeypatch, tool, [(0, "", "")], pull=pull)
     monkeypatch.setattr(tool, "_git_common_dir", lambda root: tmp_path / "common")
     monkeypatch.setattr(tool, "_current_head", lambda root: "deadbeef")
 
     result = tool.run("handoff", repo_root, cli_override=str(fake_cli))
 
     assert len(calls.pulls) == 1
-    assert [c[1] for c in calls] == ["scip-rebuild", "publish-repo-bundle"]
-    assert result == "publish-repo-bundle: published"
+    assert [c[1] for c in calls] == ["scip-rebuild"]
+    assert result.startswith("publish-repo-bundle: not run")
 
 
 def test_pull_landed_is_read_from_pretty_printed_json(tool, monkeypatch, tmp_path, fake_cli):
@@ -264,120 +254,6 @@ def test_pull_passes_repo_slug_through(tool, monkeypatch, tmp_path, fake_cli):
     tool.run("handoff", repo_root, cli_override=str(fake_cli), repo_slug="acme/widgets")
 
     assert calls.pulls[0][-2:] == ["--repo", "acme/widgets"]
-
-
-def test_repo_slug_passed_through_only_when_given(tool, monkeypatch, tmp_path, fake_cli):
-    repo_root = tmp_path / "target-repo"
-    repo_root.mkdir()
-    calls = _calls_recorder(monkeypatch, tool, [(0, "", ""), (0, "", "")])
-    monkeypatch.setattr(tool, "_git_common_dir", lambda root: tmp_path / "common")
-    monkeypatch.setattr(tool, "_current_head", lambda root: "deadbeef")
-
-    tool.run("handoff", repo_root, cli_override=str(fake_cli), repo_slug="acme/widgets")
-
-    assert calls[1][-2:] == ["--repo", "acme/widgets"]
-
-
-@pytest.mark.parametrize(
-    ("stderr", "expected_fix"),
-    [
-        ("refusal: index older than HEAD by 3 commits", "reindex --incremental"),
-        ("refusal: HEAD not reachable from any remote-tracking ref", "push HEAD"),
-        ("refusal: working tree is dirty", "commit or stash"),
-        ("refusal: no target GitHub repo resolved for this project", "register repos.<slug>.publish_repo"),
-    ],
-)
-def test_publish_exit4_maps_named_fix(tool, monkeypatch, tmp_path, fake_cli, stderr, expected_fix):
-    repo_root = tmp_path / "target-repo"
-    repo_root.mkdir()
-    _calls_recorder(monkeypatch, tool, [(0, "", ""), (4, "", stderr)])
-    monkeypatch.setattr(tool, "_git_common_dir", lambda root: tmp_path / "common")
-    monkeypatch.setattr(tool, "_current_head", lambda root: "deadbeef")
-
-    result = tool.run("handoff", repo_root, cli_override=str(fake_cli))
-
-    assert result.startswith(f"publish-repo-bundle: refused -- {expected_fix}")
-    assert stderr.strip().splitlines()[0] in result
-
-
-def test_publish_exit4_unmatched_cause_echoed_verbatim(tool, monkeypatch, tmp_path, fake_cli):
-    repo_root = tmp_path / "target-repo"
-    repo_root.mkdir()
-    _calls_recorder(monkeypatch, tool, [(0, "", ""), (4, "", "refusal: something never seen before")])
-    monkeypatch.setattr(tool, "_git_common_dir", lambda root: tmp_path / "common")
-    monkeypatch.setattr(tool, "_current_head", lambda root: "deadbeef")
-
-    result = tool.run("handoff", repo_root, cli_override=str(fake_cli))
-
-    assert "refusal: something never seen before" in result
-
-
-def test_publish_exit4_same_head_not_retried(tool, monkeypatch, tmp_path, fake_cli):
-    repo_root = tmp_path / "target-repo"
-    repo_root.mkdir()
-    common_dir = tmp_path / "common"
-    record_path = hub_for_common(common_dir) / "publish-repo-bundle-last.json"
-    record_path.parent.mkdir(parents=True)
-    record_path.write_text(
-        json.dumps({"exit_code": 4, "head": "deadbeef", "line": "prior refusal", "finished_at": "x"}),
-        encoding="utf-8",
-    )
-    calls = _calls_recorder(monkeypatch, tool, [(0, "", "")])
-    monkeypatch.setattr(tool, "_git_common_dir", lambda root: common_dir)
-    monkeypatch.setattr(tool, "_current_head", lambda root: "deadbeef")
-
-    result = tool.run("handoff", repo_root, cli_override=str(fake_cli))
-
-    assert result == "publish-repo-bundle: skipped -- last publish exited 4 at this HEAD, not retried"
-    assert len(calls) == 1  # rebuild ran, publish did not
-
-
-def test_publish_exit4_different_head_is_retried(tool, monkeypatch, tmp_path, fake_cli):
-    repo_root = tmp_path / "target-repo"
-    repo_root.mkdir()
-    common_dir = tmp_path / "common"
-    record_path = hub_for_common(common_dir) / "publish-repo-bundle-last.json"
-    record_path.parent.mkdir(parents=True)
-    record_path.write_text(
-        json.dumps({"exit_code": 4, "head": "oldhead", "line": "prior refusal", "finished_at": "x"}),
-        encoding="utf-8",
-    )
-    calls = _calls_recorder(monkeypatch, tool, [(0, "", ""), (0, "", "")])
-    monkeypatch.setattr(tool, "_git_common_dir", lambda root: common_dir)
-    monkeypatch.setattr(tool, "_current_head", lambda root: "newhead")
-
-    tool.run("handoff", repo_root, cli_override=str(fake_cli))
-
-    assert len(calls) == 2  # both rebuild and publish ran
-
-
-def test_publish_verb_absent_advisory_line(tool, monkeypatch, tmp_path, fake_cli):
-    repo_root = tmp_path / "target-repo"
-    repo_root.mkdir()
-    _calls_recorder(
-        monkeypatch,
-        tool,
-        [(0, "", ""), (2, "", "argument verb: invalid choice: 'publish-repo-bundle'")],
-    )
-    monkeypatch.setattr(tool, "_git_common_dir", lambda root: tmp_path / "common")
-    monkeypatch.setattr(tool, "_current_head", lambda root: "deadbeef")
-
-    result = tool.run("handoff", repo_root, cli_override=str(fake_cli))
-
-    assert result == "publish-repo-bundle: skipped -- verb absent (installed CLI lacks publish-repo-bundle)"
-
-
-def test_publish_generic_failure_skips(tool, monkeypatch, tmp_path, fake_cli):
-    repo_root = tmp_path / "target-repo"
-    repo_root.mkdir()
-    _calls_recorder(monkeypatch, tool, [(0, "", ""), (1, "", "some generic failure")])
-    monkeypatch.setattr(tool, "_git_common_dir", lambda root: tmp_path / "common")
-    monkeypatch.setattr(tool, "_current_head", lambda root: "deadbeef")
-
-    result = tool.run("handoff", repo_root, cli_override=str(fake_cli))
-
-    assert result.startswith("publish-repo-bundle: skipped -- exited 1")
-    assert "some generic failure" in result
 
 
 def test_no_console_creationflags_used_by_run_and_wait(tool, monkeypatch, tmp_path):
@@ -701,3 +577,29 @@ def test_main_passes_cli_and_repo_through(tool, monkeypatch, tmp_path):
     assert exit_code == 0
     assert captured["cli_override"] == "/path/to/cli"
     assert captured["repo_slug"] == "acme/widgets"
+
+
+def test_main_lowers_its_priority_and_a_child_inherits_it(tmp_path):
+    import subprocess
+    import sys
+
+    child = (
+        "import os\n"
+        "if os.name == 'nt':\n"
+        "    import ctypes\n"
+        "    k = ctypes.WinDLL('kernel32'); k.GetCurrentProcess.restype = ctypes.c_void_p\n"
+        "    k.GetPriorityClass.argtypes = [ctypes.c_void_p]\n"
+        "    low = k.GetPriorityClass(k.GetCurrentProcess()) == 0x4000\n"
+        "else:\n"
+        "    low = os.nice(0) >= 10\n"
+        "print('LOW' if low else 'NORMAL')\n"
+    )
+    probe = (
+        "import importlib.machinery, importlib.util, subprocess, sys\n"
+        f"l = importlib.machinery.SourceFileLoader('seq', {str(_TOOL)!r})\n"
+        "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('seq', l)); l.exec_module(m)\n"
+        f"m.run = lambda *a, **k: subprocess.run([sys.executable, '-c', {child!r}], capture_output=True, text=True).stdout.strip()\n"
+        f"m.main(['--ceremony', 'run-close', '--repo-root', {str(tmp_path)!r}])\n"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=60)
+    assert out.stdout.strip() == "LOW", out.stderr

@@ -98,7 +98,8 @@ def _assemble(repo: Path, *extra: str, tshirt: str = "XS") -> str:
     rel = path.relative_to(repo).as_posix()
     code = sa.main(
         [
-            "--tshirt", tshirt, "--interaction-mode", "pm", "--exit-criterion", "findings written",
+            "--tshirt", tshirt, "--interaction-mode", "pm", "--exit-criterion",
+            "`coordinator-invoke sizing.assemble` writes findings; `python -m pytest coordinator_core/test_sizing_assemble.py` passes",
             "--premise-provenance", "not-applicable", "--premise-evidence", "fixture", "--write", rel, *extra,
         ]
     )

@@ -559,5 +559,4 @@ def test_ceremony_child_rebuilds_after_a_pull_that_did_not_land(tool, monkeypatc
     assert _sequencer_calls(tool, monkeypatch, tmp_path, kept) == [
         "pull-repo-bundle",
         "scip-rebuild",
-        "publish-repo-bundle",
     ]

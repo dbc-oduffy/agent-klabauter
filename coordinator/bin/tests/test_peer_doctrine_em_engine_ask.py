@@ -29,7 +29,7 @@ def _em_section(text):
     return text[start:end]
 
 
-@pytest.mark.parametrize("token", ["engine_ask.submit", "ask_source: pm", "fire: false", "workflow.revise", "relayed", "non-claude-em-path.md"])
+@pytest.mark.parametrize("token", ["engine_ask.submit", "ask_source: pm", "fire: false", "workflow.revise", "relayed", "sizing/SKILL.md", "explicit PM direction overrides"])
 def test_block_carries_route_token(block, token):
     assert token in block
 

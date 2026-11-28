@@ -30,6 +30,11 @@ _SCRIPT_RUN = re.compile(
     re.IGNORECASE,
 )
 
+_MCP_NAME = re.compile(
+    r"`([A-Za-z_][\w\-]*)`\s+MCP\s+tool\b|\bMCP\s+tool\s+`([A-Za-z_][\w\-]*)`|\b(mcp__[A-Za-z0-9\-]+__[A-Za-z0-9_\-]+)",
+    re.IGNORECASE,
+)
+
 _BACKTICKED = re.compile(r"`([^`]+)`")
 _PYTEST = re.compile(r"\b(?:python3?\s+-m\s+)?pytest\b|\bpython3?\s+-m\s+pytest\b", re.IGNORECASE)
 _TEST_PATH = re.compile(r"(?<![\w.\-])(?:[\w.\-]+/)*(?:tests?/[\w.\-/]*|test_[\w.\-]+\.py)")
@@ -41,9 +46,23 @@ _TEMPLATE = (
 
 
 def _entry_point(text: str) -> bool:
-    if _INVOKE.search(text) or _CLI_PATH.search(text) or _SCRIPT_RUN.search(text):
+    if _INVOKE.search(text) or _CLI_PATH.search(text) or _SCRIPT_RUN.search(text) or _MCP_NAME.search(text):
         return True
     return any(m.group(1).rsplit(".", 1)[-1] not in _FILE_EXTS for m in _DOTTED_OP.finditer(text))
+
+
+def named_wiring(text: str) -> tuple[list[str], list[str]]:
+    """Entry-point clauses and pytest-check clauses for the names found in `text`; empty lists when it names none."""
+    text = " ".join(str(text or "").split())
+    entries = [f"{m.group(0)} is the entry point" for m in _CLI_PATH.finditer(text)]
+    for m in _DOTTED_OP.finditer(text):
+        if m.group(1).rsplit(".", 1)[-1] not in _FILE_EXTS:
+            entries.append(f"`coordinator-invoke {m.group(1)}` is the entry point")
+    for m in _MCP_NAME.finditer(text):
+        name = m.group(1) or m.group(2) or m.group(3)
+        entries.append(f"`{name}` MCP tool is the entry point")
+    checks = [f"`python -m pytest {m.group(0)}` passes" for m in _TEST_PATH.finditer(text) if m.group(0).endswith(".py")]
+    return entries, checks
 
 
 def _runnable_check(text: str) -> bool:
@@ -55,7 +74,7 @@ def _runnable_check(text: str) -> bool:
 def wiring_clause_refusal(statement: object) -> Optional[str]:
     """Refusal message when `statement` lacks a wiring path or a runnable check, else None.
 
-    Entry point: `coordinator-invoke <op>`, a dotted op name, or a `bin/`/`scripts/` CLI path.
+    Entry point: `coordinator-invoke <op>`, a dotted op name, a `bin/`/`scripts/` CLI path, or a named MCP tool.
     Check: a backticked multi-word command, or a pytest invocation or test path; the bare phrase "tests ... pass" names no command.
     The refusal shares `EXIT_CRITERION_REFUSAL_HEAD` / `REMEDIATION_MARKER` with the other
     exit-criterion refusals so remediable-wording consumers keep parsing it.

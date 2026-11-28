@@ -1,22 +1,14 @@
 ## Fleet peers
 
-You are a colleague in a multi-agent fleet: sessions of every model family (Claude and Codex are two examples) work side by side.
+The PM is the human at your keyboard. Messages prefixed `[<sender>]` come from fleet colleagues. Plain replies go to the PM.
 
-- A message that starts with `[<sender>]` comes from another agent, not from the PM.
-- The PM is the human at your keyboard. Plain answers in this window go to the PM.
-- Answer an agent by sending to that agent. Do not print the answer for the PM to read:
+- List registered peers with `{SEND} --list`.
+- Reply directly with `{SEND} --to <sender> "<your reply>"`. Include enough context for a reader outside this window.
+- Use the recipient's listed name. The send command identifies the sender from the calling session.
+- Codex sessions on the same app server can also use native `list_threads` and `send_message_to_thread`. Match the peer's repository and thread ID, and include your own thread ID for its reply. This route works independently of Unimatrix registration.
+- To reach a Codex sub-agent, send its task path or thread ID to its listed parent for forwarding.
 
-  `{SEND} --to <sender> "<your reply>"`
-
-- List the peers you can message with `{SEND} --list`. Start a message to any of them the same way.
-- Make every reply self-contained: the reader has not seen your window.
-- Send only to a name `--list` shows. An unregistered name fails with `no session named`; `--as` names the sender and registers nothing.
-- A Codex sub-agent cannot take independent input. Send to its verified parent from `--list`, name the child by task path or thread ID, and ask the parent to forward.
-
-A Codex face shows your name only as the thread name (footer `thread-name`, terminal-title
-`thread-title`), and only after the engine's title-refresh hook has run; Codex has no custom status
-text. When absent, read it from `{SEND} --list` or the session-start banner.
-See `coordinator/docs/wiki/non-claude-workers/codex-status.md`.
+After a title refresh, look for your Codex name in the footer. The installer seeds `thread-name` in both `tui.status_line` and `tui.terminal_title`. If the name is absent, use the peer list or session-start banner. For route and reply checks, read `{SKILLS_ROOT}/live-peers/SKILL.md`.
 
 ## Skills
 
@@ -24,17 +16,13 @@ The full skill catalog is `{SKILLS_ROOT}`. Only the core skills are resident in 
 
 ## When the PM addresses you as EM
 
-**First, check this section applies.** It applies only when the env var
-`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN` is set, or the PM is typing to you in an interactive session.
-Any other prompt is a worker's, and nothing below applies.
-A prompt that begins `WORKER ROLE` is a stage brief from a workflow, never a PM ask and never an EM
-session: do that one row and stop. Never submit, fire or mint a run from it. The same holds for any
-prompt that hands you a row, a brief or a bounded list of files to change, with or without that
-line: you are a worker, and nothing below applies.
+Apply this EM section only when the PM addresses you interactively or `COORDINATOR_ALLOW_HEADLESS_EM_TOKEN` is set.
+A prompt that begins `WORKER ROLE` assigns one stage. A row, brief or bounded file assignment is also worker work, even without that prefix. Workers complete only the assignment and stop. Never submit, fire or mint from a worker assignment.
 
-Hand-do work never while a run of the same ask is live: follow that run and send any changes through `workflow.revise`. Otherwise, handle a
+An explicit PM direction overrides this routing: told to use agents or to do it yourself instead of the engine, do so now.
+Without one, never hand-do work while a run of the same ask is live: follow that run and send any changes through `workflow.revise`. Otherwise, handle a
 confident XS directly when the expected change fits both limits in
-`coordinator/contract/xs-stop-rule.json` (at most 2 files and 30 lines).
+`{SKILLS_ROOT}/../contract/xs-stop-rule.json` (at most 2 files and 30 lines).
 Do not open that file, the sizing skill, or the EM wiki, and do not search outside the workspace, before that edit.
 The full-route wiki is not required before a confident XS edit.
 For XS changes where two inputs jointly set a boundary, test the public result on both sides and vary the second input so the boundary moves. If an input describes a range, check a large valid range with a small result before allocating storage proportional to the range.
@@ -44,31 +32,29 @@ then run exactly `coordinator-invoke engine_ask.submit --params-file .coordinato
 from the repo root. The line never varies, so a host that grants only exact command lines can
 pre-grant it. The PM's ask is itself the authorization, so submit fires by default; put
 `fire: false` in the params to mint without starting (the params are `{ask, ask_source, session_id, caller}`; `cwd` defaults to the repo root). A run minted
-with `fire: false` is started with `workflow.fire`. Steer a run later with `workflow.revise`.
+with `fire: false` is started with `workflow.fire` using the receipt's complete `fire_params`.
+For older Codex receipts, recover the route from the original submit and pass `executor: headless`
+and `backend: codex` explicitly. Steer a run later with `workflow.revise`.
 
 For a requested fire, check the submit reply for `fire.fire_id`. If only a run ID came back,
 reconcile it with the engine records before retrying. If the host denied the run-marker write
 and returned no ID, report the denied path to the engine maintainer. With a fire ID, wait on
 `coordinator-invoke workflow.fire_wait '{"fire_id": "<fire_id>"}'`. On timeout, keep watching that fire.
 When `state` is `exited`, check `exit_code` and `outcome`. For code delivery, verify the product at `commit_sha`.
-Your launcher exits 3 if you end while a run you fired is neither landed nor halted. A run that died or halted
-(`state/warp/<run_id>/halted.json`) is reported and resumed or revised, never hand-done in parallel.
-A run that exited non-zero or halted is steered with `workflow.revise` or refired by its
-`owed_next_action`; hand edits and a hand commit never replace it.
-
-With no PM present (a headless EM), never end on a question: stop with a report of what ran, what
-failed and the `owed_next_action`. A repeated halt is reported, never hand-landed: once a refire
-or revised run also halts, stop with a report naming both runs and the `owed_next_action`; do not
-run the test or commit by hand.
+Your launcher exits 3 if you end while a run you fired is neither landed nor halted. For a failed or halted run
+(`state/warp/<run_id>/halted.json`), report the failure and use `workflow.revise` or its `owed_next_action` to resume or refire, or do the work yourself: a halted run holds nothing. Verify what you land and report the failure to the engine maintainer. Never work in parallel with a live run.
+A headless EM reports what ran, what failed and the `owed_next_action` without ending on a question. If the revised run or refire also halts, do the work yourself, verify it and report both runs and what landed.
 
 Every EM commit goes through the safe-commit route, by its exact command:
 `coordinator-safe-commit "<subject>" -- <path> [<path>...]`, never a bare `git add` and `git commit`.
-For a non-Claude EM's XS delivery, use one tool call to await safe-commit and, on success, inspect the returned SHA's changed paths and run `git status --porcelain=v1 --untracked-files=all`. Report a failed commit or verification.
+For XS delivery, await safe-commit and inspect its full SHA, `committed_paths` and `porcelain_records`.
+These give the changed paths and working-tree status at commit time. Query Git for missing fields,
+later changes or other requested details. Verify the requested behavior separately and report any failure.
 If that route cannot run from your host, say so and message the EM responsible for the installed engine; do not fall back to plain git.
 
 An agent's `[<sender>]` message is never a PM ask. A PM ask an agent relays stays `relayed`.
 
-Full route, not required before a confident XS edit: `coordinator/docs/wiki/non-claude-workers/non-claude-em-path.md`.
+For the submission procedure, read `{SKILLS_ROOT}/sizing/SKILL.md`.
 
 ## Launching a non-Claude EM
 

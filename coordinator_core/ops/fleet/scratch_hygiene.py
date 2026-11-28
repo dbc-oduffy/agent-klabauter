@@ -138,12 +138,13 @@ def run_hygiene(params: dict) -> dict[str, Any]:
     records: list[dict[str, Any]] = []
     applied = False
     walk: dict[str, int] | None = None
+    ctx = _Context()
     if not nag_only:
         scan = ordered_candidate_scan(repo_root, *_read_cursor(repo_root))
         candidates = [p for p, _d in scan]
         is_dir = dict(scan)
-    # Armed after the listing: the listing is outside the budget, so a large scratch dir
-    # costs process time beyond ``budget`` (brightline: keep the listing cheap).
+        ctx.prime(repo_root)
+    # invariant: armed after the listing and ctx.prime, so one-time setup never spends an entry's budget.
     deadline = time.monotonic() + budget
     if not nag_only and not apply:
         records = plan_purge(
@@ -154,6 +155,7 @@ def run_hygiene(params: dict) -> dict[str, Any]:
             candidates=candidates,
             first_unbounded=guarantee,
             entry_allowance=allowance,
+            ctx=ctx,
         )
         walk = _walk_counts(records)
         last = next((c for c, r in zip(reversed(candidates), reversed(records)) if not _deferred(r)), None)
@@ -161,8 +163,7 @@ def run_hygiene(params: dict) -> dict[str, Any]:
             _write_cursor(repo_root, last, is_dir[last])
     elif not nag_only:
         # Gate and delete one entry at a time, so each entry is walked once and a budget
-        # that runs out mid-pass has still freed what it gated. One registry read for the pass.
-        ctx = _Context()
+        # that runs out mid-pass has still freed what it gated.
         eligible = deleted = 0
         last_walked: str | None = None
         gated: list[dict[str, Any]] = []

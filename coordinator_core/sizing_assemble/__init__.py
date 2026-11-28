@@ -266,7 +266,7 @@ from coordinator_core.session.output_tree_layout import locate, write_rel
 
 from coordinator_core.ops.sizing_acceptance import ENGINE_SIZE_RULE, sizing_acceptance_skipped  # noqa: F401 -- ENGINE_SIZE_RULE re-exported
 from coordinator_core.roadmap.consumer_clause import consumer_clause_refusal, unowned_seams
-from coordinator_core.roadmap.wiring_clause import wiring_clause_refusal
+from coordinator_core.roadmap.wiring_clause import named_wiring, wiring_clause_refusal
 from coordinator_core.roadmap.post_stamp_clause import doc_approval_refusal, suite_tier_refusal
 
 from coordinator_core.roadmap_planning_assemble.scaffold_directive import (
@@ -2003,6 +2003,26 @@ def write_back(root: Path, sizing: str, decision: dict[str, Any], **kwargs: Any)
         raise
 
 
+UNWIRED_MARKER = "UNWIRED: no entry point or runnable check named; the plan author must name both"
+
+
+def _repair_wiring_clause(statement: str, intent: str) -> str:
+    """Statement plus entry-point and check clauses named in the statement or intent; the explicit unwired marker when none satisfies the gate."""
+    entries: list[str] = []
+    checks: list[str] = []
+    for source in (statement, intent):
+        found_entries, found_checks = named_wiring(source)
+        entries += found_entries
+        checks += found_checks
+    base = statement.rstrip().rstrip(".")
+    for check in dict.fromkeys(checks):
+        for clauses in ((check,), *((entry, check) for entry in dict.fromkeys(entries))):
+            candidate = f"{base}; " + "; ".join(clauses)
+            if wiring_clause_refusal(candidate) is None:
+                return candidate
+    return statement if UNWIRED_MARKER in statement else f"{base}; {UNWIRED_MARKER}"
+
+
 def _write_back(
     root: Path,
     sizing: str,
@@ -2210,7 +2230,9 @@ def _write_back(
             skipped = bool(statement) and sizing_acceptance_skipped(route_now, tshirt_now)
             unwired = wiring_clause_refusal(statement) if skipped else None
             if unwired is not None:
-                raise MutateAbort(unwired)
+                statement = existing["statement"] = _repair_wiring_clause(
+                    statement, str(decision.get("intent") or "")
+                )
             accepted = (
                 {
                     "source": ENGINE_SIZE_RULE,
