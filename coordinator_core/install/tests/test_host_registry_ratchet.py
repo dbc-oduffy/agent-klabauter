@@ -29,7 +29,7 @@ INSTALLERS = (
 #: The set only shrinks.
 SUBSETS = {
     ("scripts/setup.py", "('codex', 'agy')"): "--enroll-runtime applies to the hosts with a runtime to enroll",
-    ("scripts/setup.py", "{'codex': host_install_codex.apply, 'agy': host_install_agy.apply, 'grok': host_install_grok.apply}"):
+    ("scripts/setup.py", "{'codex': host_install_codex.apply, 'agy': host_install_agy.apply, 'grok': host_install_grok.apply, 'mistral': host_install_mistral.apply}"):
         "per-host installer dispatch",
     ("coordinator/bin/unimatrix-install.py", "{'codex': ['codex-hook-trust'], 'agy': ['agy-plugin-install'], 'grok': []}"):
         "per-host deferred-action table",

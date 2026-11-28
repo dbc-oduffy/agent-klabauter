@@ -77,7 +77,10 @@ def handoff_why(conv, cwd, agy_pid, home, pid_alive, timeout=1.0) -> "str | None
     except OSError:
         return "refused"
     try:
-        return None if json.loads(buf).get("ok") is True else "bad-answer"
+        reply = json.loads(buf)
+        if reply.get("error") in ("dead-leg", "owned-by-other-gui"):
+            return reply["error"]
+        return None if reply.get("ok") is True else "bad-answer"
     except (ValueError, AttributeError):
         return "bad-answer"
 
@@ -88,19 +91,29 @@ class Hub:
     def __init__(self, launch, roster, agy_pid, nonce) -> None:
         self.launch, self.roster, self.agy_pid, self.nonce = launch, roster, agy_pid, nonce
         self.state = roster.settings_home() / "unimatrix" / "agy-legs"
+        try:
+            self.owner_stamp = roster._liveness().proc_start(agy_pid)
+        except (OSError, TypeError, ValueError):
+            self.owner_stamp = None
 
-    def start_leg(self, conv, cwd=None) -> None:
-        self.launch.start({"conversationId": conv, "agyPid": self.agy_pid, "cwd": cwd}, self.roster, self.state)
+    def start_leg(self, conv, cwd=None, *, upgrade=False):
+        if not self.owner_stamp:
+            return "unverified-owner"
+        return self.launch.start({"conversationId": conv, "agyPid": self.agy_pid, "cwd": cwd,
+                                  "agyProcStart": self.owner_stamp, "upgradePending": upgrade},
+                                 self.roster, self.state)
 
     def answer(self, line) -> dict:
         """The reply to one request line; a wrong nonce or a malformed conversation id starts nothing."""
         try:
             req = json.loads(line)
             conv = req["conversationId"]
-            if not secrets.compare_digest(str(req.get("nonce", "")), self.nonce) or not self.launch.CONV_RE.match(conv):
+            if not secrets.compare_digest(str(req.get("nonce", "")), self.nonce) or not self.launch.CONV_RE.fullmatch(conv):
                 return {"ok": False}
             cwd = req.get("cwd")
-            self.start_leg(conv, cwd if isinstance(cwd, str) and cwd else None)
+            reason = self.start_leg(conv, cwd if isinstance(cwd, str) and cwd else None)
+            if reason:
+                return {"ok": False, "error": reason}
         except Exception:
             return {"ok": False}
         return {"ok": True}
@@ -110,9 +123,12 @@ class Hub:
         for path in self.state.glob("*.json"):
             try:
                 rec = json.loads(path.read_text(encoding="utf-8"))
-                if rec.get("mode") == "pending" and rec.get("agy_pid") == self.agy_pid:
-                    self.start_leg(rec["conversation"], rec.get("cwd"))
-            except (OSError, ValueError, KeyError, TypeError):
+                conv = path.stem
+                if (rec.get("mode") == "pending" and rec.get("agy_pid") == self.agy_pid
+                        and rec.get("conversation") == conv and self.launch.CONV_RE.fullmatch(conv)
+                        and (not rec.get("spooled") or rec.get("agy_proc_start") == self.owner_stamp)):
+                    self.start_leg(conv, rec.get("cwd"), upgrade=True)
+            except (OSError, ValueError, AttributeError):
                 continue
 
 
@@ -120,6 +136,11 @@ def serve(hub, srv, pid_alive) -> None:
     """Answer handoff lines until the agy process is gone."""
     srv.settimeout(POLL_SECS)
     while pid_alive(hub.agy_pid):
+        try:
+            if not hub.owner_stamp or hub.roster._liveness().proc_start(hub.agy_pid) != hub.owner_stamp:
+                break
+        except OSError:
+            break
         try:
             conn, _ = srv.accept()
         except socket.timeout:
@@ -169,7 +190,7 @@ def main(env=None) -> int:
     try:
         launch = load_sibling("unimatrix-agy-hook-launch")
         roster = launch.load_sibling("unimatrix-roster")
-        agy_pid = load_sibling("unimatrix-agy-hook-pretool").agy_ancestor_pid() or os.getppid()
+        agy_pid = load_sibling("unimatrix-agy-hook-pretool").agy_ancestor_pid()
     except Exception:
         # invariant: roster may be the import that failed, so its delivery_settings_home rule is inlined
         key = os.environ.get("COORDINATOR_SETTINGS_HOME")
@@ -182,10 +203,17 @@ def main(env=None) -> int:
         trace_launch(roster.delivery_settings_home(), agy_pid, env, "missing-settings-home")
         return 1
     has_creds = launch.ls_credentials(env) is not None
-    trace_launch(home, agy_pid, env, "serving" if has_creds else "no-credentials")
     if not has_creds:
+        trace_launch(home, agy_pid, env, "no-credentials")
         return 0
+    if agy_pid is None:
+        trace_launch(home, None, env, "unverified-owner")
+        return 1
     hub = Hub(launch, roster, agy_pid, secrets.token_hex(16))
+    if not hub.owner_stamp:
+        trace_launch(home, agy_pid, env, "unverified-owner")
+        return 1
+    trace_launch(home, agy_pid, env, "serving")
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     srv.listen(8)
@@ -199,8 +227,9 @@ def main(env=None) -> int:
     finally:
         srv.close()
         try:
-            record.unlink()
-        except OSError:
+            if json.loads(record.read_bytes()).get("nonce") == hub.nonce:
+                record.unlink()
+        except (OSError, ValueError, AttributeError):
             pass
     return 0
 

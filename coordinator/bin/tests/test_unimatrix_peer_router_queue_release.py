@@ -21,7 +21,7 @@ THR = "01a1b6aa-0000-7000-8000-0000000000aa"
 
 
 def _router(adapter, tmp_path, monkeypatch):
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: {THR: {}})
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {THR: {}})
     monkeypatch.setattr(pr, "codex_is_sendable_root", lambda row: True)
     r = pr.Router([{"name": "codex-a", "vendor": "codex", "target": THR, "codexPid": 1}],
                   sessions_dir=tmp_path, state_dir=tmp_path, endpoint_dir=tmp_path,
@@ -74,7 +74,7 @@ def test_a_non_queueing_turn_still_serializes_on_the_lock(tmp_path, monkeypatch)
     asyncio.run(go())
 
 
-def test_queue_turn_signals_on_queued_after_the_enqueue_before_the_reply_wait(monkeypatch):
+def test_queue_turn_signals_on_queued_after_the_enqueue_before_the_reply_wait(monkeypatch, tmp_path):
     events = []
 
     class Done:
@@ -83,11 +83,11 @@ def test_queue_turn_signals_on_queued_after_the_enqueue_before_the_reply_wait(mo
     monkeypatch.setattr(pc, "codex_binary", lambda: "codex")
     monkeypatch.setattr(pc, "RolloutTail", lambda thread: (_ for _ in ()).throw(OSError()))
     monkeypatch.setattr(pc.subprocess, "run", lambda *a, **k: events.append("enqueue") or Done())
-    reply = asyncio.run(pc.queue_turn(THR, "m", on_queued=lambda: events.append("released")))
+    reply = asyncio.run(pc.queue_turn(THR, "m", sock=str(tmp_path / "missing.sock"), on_queued=lambda: events.append("released")))
     assert events == ["enqueue", "released"] and reply == pc.NO_REPLY
 
 
-def test_a_failed_enqueue_never_signals_on_queued(monkeypatch):
+def test_a_failed_enqueue_never_signals_on_queued(monkeypatch, tmp_path):
     class Bad:
         returncode, stderr = 1, "no app-server"
 
@@ -96,5 +96,5 @@ def test_a_failed_enqueue_never_signals_on_queued(monkeypatch):
     monkeypatch.setattr(pc.subprocess, "run", lambda *a, **k: Bad())
     called = []
     with pytest.raises(pc.QueueFailed):
-        asyncio.run(pc.queue_turn(THR, "m", on_queued=lambda: called.append(1)))
+        asyncio.run(pc.queue_turn(THR, "m", sock=str(tmp_path / "missing.sock"), on_queued=lambda: called.append(1)))
     assert not called

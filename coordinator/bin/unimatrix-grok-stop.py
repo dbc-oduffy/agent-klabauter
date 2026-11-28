@@ -15,12 +15,12 @@ _BIN = os.path.dirname(os.path.abspath(__file__))
 if _BIN not in sys.path:
     sys.path.insert(0, _BIN)
 
-from _unimatrix.adapters.grok import grok_home, take_shown  # noqa: E402
+from _unimatrix.adapters.grok import coordinator_worker, grok_home, take_shown  # noqa: E402
 
 
 def decide(payload, home=None):
     """Block reason for a completed main-session turn, else None."""
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or coordinator_worker():
         return None
     if payload.get("subagentType") or payload.get("subagent_type"):
         return None

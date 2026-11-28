@@ -86,6 +86,40 @@ def test_v4_session_id_titles_the_thread_its_rollout_carries(tmp_path: Path, mon
     assert preserved == [V4_SID]
 
 
+@pytest.mark.parametrize("second_page, expected", [([SID], SID), ([], V7_THREAD)])
+def test_paginated_title_lookup_prefers_session_id(tmp_path, monkeypatch, second_page, expected):
+    calls = []
+    metadata = _connection(calls, [], tmp_path)
+    pages = []
+    class Connection:
+        def request(self, method, params, deadline):
+            if method != "thread/loaded/list":
+                return metadata.request(method, params, deadline)
+            pages.append((params.get("cursor"), deadline))
+            if "cursor" not in params:
+                return {"data": [V7_THREAD], "nextCursor": "next"}
+            return {"data": second_page}
+    _patch_app_server(monkeypatch, Connection())
+    result = hook.apply_title({**value(), "thread_id": V7_THREAD}, str(tmp_path))
+    assert result["updated"]
+    assert [cursor for cursor, _ in pages] == [None, "next"]
+    assert pages[0][1] == pages[1][1]
+    assert calls[-1][1]["threadId"] == expected
+
+
+def test_repeated_cursor_refuses_partial_namespace(monkeypatch, tmp_path):
+    methods = []
+    class Connection:
+        def request(self, method, params, deadline):
+            methods.append(method)
+            assert len(methods) <= 2
+            return {"data": [V7_THREAD], "nextCursor": "loop"}
+    _patch_app_server(monkeypatch, Connection())
+    result = hook.apply_title({**value(), "thread_id": V7_THREAD}, str(tmp_path))
+    assert result["updated"] is False
+    assert methods == ["thread/loaded/list", "thread/loaded/list"]
+
+
 def test_v4_session_id_with_unloaded_rollout_thread_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
     _patch_app_server(monkeypatch, _connection(calls, ["some-other-thread"], tmp_path))

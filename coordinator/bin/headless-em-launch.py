@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Launch codex, agy, grok or claude as a headless EM carrying a launcher-written fire grant.
+"""Launch codex, agy, grok, claude or mistral as a headless EM carrying a launcher-written fire grant.
 
-Usage: headless-em-launch.py <codex|agy|grok|claude> [--session-id ID] [--prepare-only] [--native-executable PATH]
+Usage: headless-em-launch.py <codex|agy|grok|claude|mistral> [--session-id ID] [--prepare-only] [--native-executable PATH]
        [--name NAME] [--resume ID] [--cwd DIR] [-- cli args...]
        headless-em-launch.py codex --cwd DIR --issued-submit HOST_PARAMS -- exec --json ...
        headless-em-launch.py --exit-check --session-id ID [--cwd DIR]
@@ -59,7 +59,7 @@ REFUSED = 2
 EXIT_OPEN_RUNS = 3
 SESSION_ENV = "COORDINATOR_SESSION_ID"
 PROVIDER_ENV = "COORDINATOR_AGENT_PROVIDER"
-FAMILIES = ("codex", "agy", "grok", "claude")
+FAMILIES = ("codex", "agy", "grok", "claude", "mistral")
 BG_TIMEOUT_S = 60
 _BG_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 _BG_ID = re.compile(r"\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{6,12})\b")
@@ -189,6 +189,32 @@ def _attach_grok_xs_card(extra) -> list[str]:
         out.append(arg)
         index += 1
     return out
+
+
+def _mistral_launch_args(extra: list[str], environ) -> list[str]:
+    """`--model <em model> --thinking <em effort>` unless the caller already set them.
+
+    Mirrors coordinator/bin/vibe-coordinator.py `_plan_flags`: EM-role model and thinking
+    level from `coordinator_core.agent_pipe.model_tiers`; a copy of this file launched outside
+    the repo keeps the CLI default rather than inventing an id. Mistral's headless binary is
+    `vibe`; the spawn here is direct like codex/agy/grok, not via the interactive shim.
+    """
+    import sys as _sys
+
+    root = Path(__file__).resolve().parents[2]
+    catalogue = root / "coordinator_core" / "agent_pipe" / "model_tiers.py"
+    if catalogue.is_file() and str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    try:
+        from coordinator_core.agent_pipe.model_tiers import MISTRAL_EM_EFFORT, model_for_role
+    except Exception:
+        return []
+    flags: list[str] = []
+    if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
+        flags += ["--model", model_for_role("mistral", "em")]
+    if not any(a == "--thinking" or a.startswith("--thinking=") for a in extra):
+        flags += ["--thinking", MISTRAL_EM_EFFORT]
+    return flags
 
 
 def _grok_workdir_flag(extra: list[str], cwd: str | None) -> list[str]:
@@ -498,6 +524,13 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             cli = str(install[0])
     if not cli and family == "claude":
         cli = (which("claude.exe") if platform == "win32" else None) or which("claude")
+    elif not cli and family == "mistral":
+        # Mistral's CLI is `vibe` (host_registry), so the family-name search in
+        # resolve_native_cli would look for a `mistral` binary; resolve `vibe` here instead.
+        # A COORDINATOR_MISTRAL_CLI pin keeps the same override contract as the other families.
+        pinned = environ.get("COORDINATOR_MISTRAL_CLI")
+        cli = pinned if pinned and os.path.isfile(pinned) else (
+            (which("vibe.exe") if platform == "win32" else None) or which("vibe"))
     elif not cli:
         from coordinator_core.codex_runner.resolve import CodexUnavailable, resolve_native_cli
         try:
@@ -555,6 +588,8 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
         cmd = [cli, *_agy_launch_args(extra, cwd, environ)]
     elif family == "claude":
         cmd = [cli, "--bg", *(["--resume", resume] if resume else ["-n", name] if name else []), *extra]
+    elif family == "mistral":
+        cmd = [cli, *_mistral_launch_args(extra, environ), *extra]
     else:
         cmd = [cli, *extra]
     child = {SESSION_ENV: sid, HEADLESS_EM_TOKEN_ENV: token, PROVIDER_ENV: family}

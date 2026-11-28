@@ -143,6 +143,13 @@ def grok_participant(name: str, prompt: str = "", conversation: str = "") -> Par
     return Participant(name, GrokAdapter(), prompt, RESUME, None, conversation)
 
 
+def mistral_participant(name: str, prompt: str = "", conversation: str = "") -> Participant:
+    """mistral (vibe) as a resume-mode participant: first run is `vibe -p <prompt>`, each delivery `--resume <sessionId>`."""
+    from coordinator_core.agent_pipe.mistral import MistralAdapter
+
+    return Participant(name, MistralAdapter(), prompt, RESUME, None, conversation)
+
+
 class _Relay:
     def __init__(self, participants, observers, log_session, idle, deadline, max_hops):
         names = [p.name for p in participants]
@@ -446,7 +453,7 @@ def relay(
 def main(argv: Optional[List[str]] = None) -> int:
     """`python -m coordinator_core.agent_pipe.peer <spec.json>`.
 
-    Spec: {participants: [{name, agent: antigravity|codex, prompt, conversation?}], observers?,
+    Spec: {participants: [{name, agent: antigravity|codex|mistral, prompt, conversation?}], observers?,
     log_session?, idle?, deadline?, max_hops?}. Prints the RelayResult as JSON.
     """
     args = sys.argv[1:] if argv is None else argv
@@ -455,7 +462,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     with open(args[0], encoding="utf-8") as f:
         spec = json.load(f)
-    makers = {"antigravity": agy_participant, "codex": codex_participant}
+    makers = {
+        "antigravity": agy_participant,
+        "codex": codex_participant,
+        "mistral": mistral_participant,
+    }
     parts = [
         makers[d["agent"]](d["name"], d.get("prompt", ""), d.get("conversation", ""))
         for d in spec["participants"]

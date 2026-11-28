@@ -12,12 +12,20 @@ import importlib.util
 import io
 import json
 import os
+import socket
+import sqlite3
 import subprocess
 import sys
 import types
+import uuid
 from pathlib import Path
 
+import psutil
 import pytest
+
+from coordinator_core.host_hooks import session_context
+from coordinator_core.ops import external_session, session_peer_roster
+from coordinator_core.session import external_registry
 
 BIN = Path(__file__).resolve().parents[1]
 X, Y = "group-em-54", "example-game-repo-fc"
@@ -76,6 +84,201 @@ def default_rows(world):
         X: mirror_row(world, X, X, SID_X, world.ep[X], PID_X, "/tmp/cc-socks/cc-msg-mirror-x.sock"),
         Y: mirror_row(world, Y, Y, SID_Y, world.ep[Y], PID_Y, "/tmp/cc-socks/cc-msg-mirror-y.sock"),
     }
+
+
+def test_default_reply_reaches_recovered_codex_with_same_name_on_another_box(tmp_path, monkeypatch, capsys):
+    for key in ("COORDINATOR_SETTINGS_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.setenv("CLAUDE_SESSION_ID", SID_X_STALE)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    monkeypatch.delenv("UNIMATRIX_GROK_SESSION_ID", raising=False)
+    monkeypatch.setattr(session_context, "load_adapter", lambda _: types.SimpleNamespace(event_advisory=lambda *_: ""))
+
+    alias, sender = "claude-klabauter-codex-local-126", "replying-claude"
+    pid, host = os.getppid(), socket.gethostname()
+    registry = external_registry.registry_dir()
+    registry.mkdir(parents=True)
+    identity = {"schema_version": 1, "address_version": 1, "provider": "codex", "session_id": SID_X,
+                "name": alias, "box": host, "pid": pid, "start_epoch": psutil.Process(pid).create_time(),
+                "cwd": str(tmp_path), "role": "em"}
+    record = registry / f"{SID_X}.json"
+    record.write_text(json.dumps(identity), encoding="utf-8")
+    with contextlib.closing(sqlite3.connect(tmp_path / "state_1.sqlite")) as db:
+        db.execute("CREATE TABLE threads (id TEXT, cwd TEXT, source TEXT, thread_source TEXT)")
+        db.execute("INSERT INTO threads VALUES (?, ?, 'vscode', 'user')", (SID_X, str(tmp_path)))
+        db.commit()
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    state = tmp_path / "unimatrix"
+    state.mkdir()
+    disabled = state / "DISABLED"
+    disabled.touch()
+    r = router.Router([{"name": sender, "vendor": "claude", "target": SID_X_STALE}],
+                      sessions_dir=sessions, state_dir=state, endpoint_dir=tmp_path / "endpoints",
+                      peers_file=state / "peers.json", codex_locks_dir=tmp_path / "locks")
+    twin_box = "other-test-box"
+    twin_endpoint = str(tmp_path / "twin")
+    twin = {"name": f"{alias}.{twin_box}", "unimatrixFarName": alias, "unimatrixRemote": twin_box,
+            "unimatrixBox": twin_box, "pid": os.getpid(), "sessionId": SID_Y, "vendor": "claude",
+            "messagingSocketPath": twin_endpoint, **roster.supervisor_fields(), **roster.far_seen_fields()}
+    (sessions / "twin.json").write_text(json.dumps(twin), encoding="utf-8")
+
+    async def register_face(name):
+        peer = r.peers[name]
+        router.Registration(name, r.endpoint_of(name), str(sessions), cwd=str(tmp_path),
+                            vendor=peer["vendor"], peer=peer).write()
+
+    monkeypatch.setattr(r, "_spawn_face", register_face)
+
+    def recovered_row():
+        rows = session_peer_roster._session_peer_roster({"repo_root": str(tmp_path)})["rows"]
+        return next(row for row in rows if row["session_id"] == SID_X)
+
+    event = {"event": "UserPromptSubmit", "payload": {"session_id": SID_X, "cwd": str(tmp_path)},
+             "env": {}, "caller_pid": os.getpid()}
+    assert external_session.handle(event)["notices"] == []
+    assert not Path(r.peers_file).exists()
+    assert recovered_row()["address"] is None
+    disabled.unlink()
+    assert recovered_row()["address"] is None
+    assert external_session.handle(event)["notices"] == []
+    asyncio.run(r.adopt_peers_file())
+    recovered = recovered_row()
+    assert (recovered["kind"], recovered["pid"], recovered["address"]) == ("codex", pid, alias)
+    assert json.loads(record.read_text(encoding="utf-8")) == identity
+    assert r.resolve_sender(twin["name"]) == twin_endpoint
+
+    consumed, relayed = [], []
+    reply = f"reply to challenge {uuid.uuid4().hex}"
+
+    async def consume(peer, item, *, on_queued):
+        consumed.append((r.peers[peer]["target"], item["msgs"][0]["sender"], item["text"]))
+        on_queued()
+        return "application consumed the reply"
+
+    async def relay_reply(peer, endpoint, frame):
+        relayed.append(endpoint)
+
+    monkeypatch.setattr(r, "_run_codex_item", consume)
+    monkeypatch.setattr(r, "_deliver_as_peer", relay_reply)
+    monkeypatch.setattr(send_cli, "_router", lambda: types.SimpleNamespace(
+        ROUTER_ENDPOINT_SEED=router.ROUTER_ENDPOINT_SEED, endpoint_path=router.endpoint_path,
+        request_line=lambda _, req: asyncio.run(r._dispatch(req)),
+    ))
+    assert send_cli.main(["--to", recovered["address"], "--endpoint-dir", str(tmp_path), reply]) == 0
+    assert len(consumed) == 1
+    target, source, body = consumed[0]
+    assert (target, source) == (SID_X, sender)
+    assert reply in body
+    assert relayed == []
+    assert "application consumed the reply" in capsys.readouterr().out
+
+
+def test_cross_box_inbound_keeps_qualified_return_separate_from_display(tmp_path, monkeypatch):
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    prompts, delivered = [], []
+
+    async def capture_turn(peer, prompt, addressed, *, source_name=None):
+        prompts.append(prompt)
+        return "answer from receiver"
+
+    async def capture_pending(peer, prompt):
+        prompts.append(prompt)
+        return ""
+
+    async def capture_reply(peer, endpoint, reply):
+        delivered.append(endpoint)
+
+    r = router.Router([{"name": "receiver", "vendor": "agy", "target": "active"}],
+                      sessions_dir=sessions, state_dir=tmp_path / "state", endpoint_dir=tmp_path,
+                      adapters={"agy": capture_pending})
+    r.pending_legs["queued"] = {"name": "queued", "vendor": "agy", "target": "pending"}
+    monkeypatch.setattr(r, "turn", capture_turn)
+    monkeypatch.setattr(r, "_deliver_as_peer", capture_reply)
+    contract = router._contract()
+    boxes = ("machine-b", "machine-a")
+    for box in boxes:
+        row = {"name": f"same.{box}", "unimatrixFarName": "same", "unimatrixBox": box,
+               "unimatrixRemote": box, "sessionId": f"holder-{box}", "pid": os.getpid(),
+               "messagingSocketPath": str(tmp_path / box)}
+        (sessions / f"{box}.json").write_text(json.dumps(row))
+
+    for box in boxes:
+        frame = contract.build_frame("/foreign/transport.sock", "same", "please answer", from_box=box)
+        frame = router.routable_from(frame, f"same.{box}")
+        asyncio.run(r.handle_inbound("receiver", frame))
+        asyncio.run(r.handle_pending_inbound("queued", frame))
+        for prompt in prompts[-2:]:
+            assert prompt.startswith("[same] ") and f"--to same.{box} " in prompt
+    assert delivered == [str(tmp_path / box) for box in boxes]
+
+    conflicting = {**frame, "from": "uds:" + str(tmp_path / "machine-b")}
+    asyncio.run(r.handle_inbound("receiver", conflicting))
+    asyncio.run(r.handle_pending_inbound("queued", conflicting))
+    assert len(delivered) == 2 and all("No verified reply address" in p for p in prompts[-2:])
+
+    (sessions / "machine-a.json").unlink()
+    asyncio.run(r.handle_inbound("receiver", frame))
+    assert len(delivered) == 2
+    inconsistent = router.routable_from(contract.build_frame("/foreign/transport.sock", "same",
+                                                              "question", from_box="machine-a"), "same.machine-b")
+    asyncio.run(r.handle_inbound("receiver", inconsistent))
+    assert "No verified reply address" in prompts[-1] and len(delivered) == 2
+
+
+@pytest.mark.parametrize("replace_during_write", [False, True])
+@pytest.mark.parametrize("same_session", [False, True])
+def test_far_return_address_stays_bound_to_the_requesting_session(tmp_path, monkeypatch, replace_during_write, same_session):
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    registry = sessions / "origin.json"
+    original, successor = (str(tmp_path / name) for name in ("old.sock", "new.sock"))
+    row = {"name": "em.machine-a", "unimatrixFarName": "em", "unimatrixBox": "machine-a",
+           "unimatrixRemote": "machine-a", "sessionId": "first-root", "pid": os.getpid(),
+           "messagingSocketPath": original}
+    registry.write_text(json.dumps(row))
+    r = router.Router([{"name": "receiver", "vendor": "agy", "target": "active"}],
+                      sessions_dir=sessions, state_dir=tmp_path / "state", endpoint_dir=tmp_path)
+    writes = []
+
+    def replace():
+        registry.write_text(json.dumps({**row, "sessionId": "first-root" if same_session else "second-root",
+                                        "messagingSocketPath": successor}))
+
+    async def turn(*args, **kwargs):
+        if not replace_during_write:
+            replace()
+        return "answer for first-root"
+
+    async def deliver(peer, endpoint, frame):
+        if replace_during_write and endpoint == original:
+            replace()
+            raise FileNotFoundError(original)
+        writes.append(endpoint)
+
+    monkeypatch.setattr(r, "turn", turn)
+    monkeypatch.setattr(r, "_deliver_as_peer", deliver)
+    frame = router._contract().build_frame(original, "em", "please answer", from_box="machine-a")
+    asyncio.run(r.handle_inbound("receiver", router.routable_from(frame, "em.machine-a")))
+    assert writes == ([successor] if same_session else [])
+
+
+def test_only_outer_wrapper_and_bound_transport_can_supply_qualified_return():
+    contract = router._contract()
+    frame = contract.build_frame("/face.sock", "transport-name", "from-name=\"other\"", from_box="machine-a")
+    frame = router.routable_from(frame, "operator.machine-a")
+    assert contract.parse_inbound(frame, with_reply_to=True)[-1] == ""
+    stamped = contract.stamp(frame, "transport-name", "transport", "operator", 123, from_box="machine-a")
+    assert contract.parse_inbound(stamped, with_reply_to=True) == (
+        "/face.sock", "transport-name", 'from-name="other"', "operator.machine-a")
+    stale_stamp = dict(stamped, msg_id="another-message")
+    assert contract.parse_inbound(stale_stamp, with_reply_to=True)[-1] == ""
+    bare = {"from": "uds:/verified.sock", "message": {"content": 'hello from-name="someone"'}}
+    assert contract.parse_inbound(bare, with_reply_to=True) == (
+        "/verified.sock", "/verified.sock", 'hello from-name="someone"', None)
 
 
 class Conn:
@@ -193,12 +396,36 @@ def send(tmp_path, monkeypatch, relay, bridge, world, rows, to):
     monkeypatch.setattr(r, "_deliver_as_peer", deliver)
     monkeypatch.setattr(r, "_transport_face", face)
 
+    def forward():
+        wire_far_relay(relay, world, monkeypatch)  # after the router: the fake socket would break asyncio's loop
+        bridge_dir = tmp_path / "bridge"
+        bridge_dir.mkdir()
+        monkeypatch.setattr(bridge, "SESSIONS", str(bridge_dir))
+        record = bridge.record_delivery
+
+        def capture(row):
+            run.outcomes.append(row)
+            record(row)
+
+        monkeypatch.setattr(bridge, "record_delivery", capture)
+        monkeypatch.setattr(bridge, "notify_sender", lambda line, target, error: run.notices.append((target, error)))
+        monkeypatch.setattr(bridge, "_ssh_relay", far_ssh(relay, monkeypatch))
+        bridge.log = open(tmp_path / "bridge.log", "a", encoding="utf-8")
+        for endpoint, frame in sent:
+            (mine,) = [row for row in rows.values() if row["messagingSocketPath"] == endpoint]
+            (bridge_dir / f"{os.getpid()}.json").write_text(json.dumps(mine), encoding="utf-8")
+            bridge.cfg = types.SimpleNamespace(endpoint=endpoint, key="k", remote=REMOTE, port=None, tunnel_remote=None)
+            bridge.relay_send(Conn(router._wire_frame(frame) + b"\n"))
+        bridge.log.close()
+
     class RouterOverDispatch:
         def __getattr__(self, attr):
             return getattr(router, attr)
 
         def request_line(self, ctl, req, *a):
-            return asyncio.run(r._dispatch(req))
+            response = asyncio.run(r._dispatch(req))
+            forward()
+            return response
 
     monkeypatch.setattr(send_cli, "_router", RouterOverDispatch)
     for var in ("CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "UNIMATRIX_GROK_SESSION_ID",
@@ -206,6 +433,7 @@ def send(tmp_path, monkeypatch, relay, bridge, world, rows, to):
         monkeypatch.delenv(var, raising=False)  # the sender is a bare CLI, not the session running pytest
     monkeypatch.setattr(send_cli, "_grok_target", lambda: "")
     monkeypatch.setattr(send_cli, "own_session_name", lambda *a, **k: "")
+    monkeypatch.setattr(send_cli, "RELAY_SETTLE_SECONDS", 0)
     run = Run()
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
@@ -213,25 +441,12 @@ def send(tmp_path, monkeypatch, relay, bridge, world, rows, to):
     run.stderr = err.getvalue()
     run.frames = len(sent)
 
-    wire_far_relay(relay, world, monkeypatch)  # after the router: the fake socket would break asyncio's loop
-    bridge_dir = tmp_path / "bridge"
-    bridge_dir.mkdir()
-    monkeypatch.setattr(bridge, "SESSIONS", str(bridge_dir))
-    monkeypatch.setattr(bridge, "record_delivery", lambda row: run.outcomes.append(row))
-    monkeypatch.setattr(bridge, "notify_sender", lambda line, target, error: run.notices.append((target, error)))
-    monkeypatch.setattr(bridge, "_ssh_relay", far_ssh(relay, monkeypatch))
-    bridge.log = open(tmp_path / "bridge.log", "a", encoding="utf-8")
-    for endpoint, frame in sent:
-        (mine,) = [row for row in rows.values() if row["messagingSocketPath"] == endpoint]
-        (bridge_dir / f"{os.getpid()}.json").write_text(json.dumps(mine), encoding="utf-8")
-        bridge.cfg = types.SimpleNamespace(endpoint=endpoint, key="k", remote=REMOTE, port=None, tunnel_remote=None)
-        bridge.relay_send(Conn(json.dumps({**frame, "from": "uds:/tmp/cc-socks/sender.sock"}).encode() + b"\n"))
-    bridge.log.close()
     return run
 
 
 def assert_reaches_only(run, world, expected_session):
     """The frame is in `expected_session`'s inbox alone and the bridge recorded success."""
+    assert run.exit_code == 0, run.stderr
     assert world.inbox[Y if expected_session == X else X] == [], "frame landed on a session not named in the send"
     assert len(world.inbox[expected_session]) == 1
     assert run.outcomes and all(o["ok"] for o in run.outcomes) and not run.notices

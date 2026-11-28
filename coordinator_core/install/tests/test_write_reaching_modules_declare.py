@@ -693,6 +693,18 @@ _ALLOWLIST: dict[str, str] = {
         "own `--help`/`--dump-op-timeouts` probes, never called by "
         "`build_census`/`main()`'s default path."
     ),
+    "pruner_scheduler.py": (
+        "KNOWN GAP, taxonomy-blocked: same class as `host_sampler_scheduler.py` "
+        "above — the real machine mutation is the OS scheduler entry the "
+        "module registers (`schtasks /Create /XML` on Windows, a LaunchAgent "
+        "plist or a systemd user timer unit + `timers.target.wants` symlink "
+        "file-based), and no member of the frozen eight-kind "
+        "`WRITE_SURFACE_KINDS` vocabulary describes an OS scheduler task. The "
+        "file-based legs are file-path-shaped, but the plist/unit files and "
+        "the scheduler entry they register are one registration, not two "
+        "surfaces; closing this needs the ninth kind ratified cross-repo "
+        "first, not a kind invented here."
+    ),
     # --- Known gaps: genuinely write-reaching, genuinely undeclared today.
     # Out of this dispatch's scope to fix (writer WRITE_SURFACE authorship
     # is explicitly out-of-scope) — reported to the dispatching EM instead.
@@ -926,7 +938,10 @@ def test_allowlist_has_not_grown_past_fourteen_entries() -> None:
     """AC4's ceiling (census row 2): `_ALLOWLIST` did not absorb open/fdopen
     false positives the inversion should instead route to
     `_READ_ONLY_OPENS`."""
-    assert len(_ALLOWLIST) <= 14, (
+    # 14 -> 15: `pruner_scheduler.py` joined as a taxonomy-blocked KNOWN GAP
+    # (same class as `host_sampler_scheduler.py`), NOT an open/fdopen false
+    # positive — the failure mode AC4's ceiling guards against is untouched.
+    assert len(_ALLOWLIST) <= 15, (
         f"_ALLOWLIST grew to {len(_ALLOWLIST)} entries — an open/fdopen "
         "false positive belongs in _READ_ONLY_OPENS (site-keyed, proof-"
         "gated), not _ALLOWLIST. Report any growth as a PM-facing result."

@@ -30,6 +30,9 @@ sess = load("unimatrix-agy-hook-sessionstart")
 class FakeProc:
     pid = os.getpid()
 
+    def poll(self):
+        return None
+
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
@@ -43,14 +46,15 @@ def env(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
     spawned = []
     monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: spawned.append((cmd, kw["env"])) or FakeProc())
-    monkeypatch.setattr(launch.os, "kill", lambda pid, sig: None)
+    kill = os.kill
+    monkeypatch.setattr(launch.os, "kill", lambda pid, sig: kill(pid, 0) if sig == 0 else None)
     yield spawned
     ls.close()
 
 
-def make_hub(tmp_path, agy_pid=4242):
+def make_hub(tmp_path, agy_pid=None):
     roster = launch.load_sibling("unimatrix-roster")
-    return sidecar.Hub(launch, roster, agy_pid, "n0nce"), roster
+    return sidecar.Hub(launch, roster, agy_pid or os.getpid(), "n0nce"), roster
 
 
 def test_main_without_credentials_starts_nothing_and_writes_no_record(tmp_path, monkeypatch):
@@ -95,7 +99,7 @@ def test_a_started_leg_is_live_with_the_sidecar_env_address_and_the_token_only_i
     rec_path = tmp_path / "unimatrix" / "agy-legs" / f"{CONV}.json"
     rec = json.loads(rec_path.read_text())
     assert rec["mode"] == "live" and rec["ls_address"] == os.environ["ANTIGRAVITY_LS_ADDRESS"]
-    assert rec["agy_pid"] == 4242 and rec["cwd"] == str(tmp_path)
+    assert rec["agy_pid"] == os.getpid() and rec["cwd"] == str(tmp_path)
     cmd, leg_env = env[0]
     assert leg_env["ANTIGRAVITY_CSRF_TOKEN"] == TOKEN and leg_env["ANTIGRAVITY_CONVERSATION_ID"] == CONV
     assert TOKEN not in rec_path.read_text()
@@ -124,7 +128,7 @@ def test_upgrade_pending_makes_only_this_agy_process_pending_legs_live(tmp_path,
     state = tmp_path / "unimatrix" / "agy-legs"
     state.mkdir(parents=True)
     other = "11111111-1111-1111-1111-111111111111"
-    for conv, mode, agy in ((CONV, "pending", 4242), (other, "pending", 9999)):
+    for conv, mode, agy in ((CONV, "pending", os.getpid()), (other, "pending", 9999)):
         (state / f"{conv}.json").write_text(json.dumps({"pid": 4294967, "conversation": conv, "mode": mode, "agy_pid": agy,
                                                          "cwd": str(tmp_path), "endpoint": "e", "ls_address": None}))
     hub, _ = make_hub(tmp_path)
@@ -132,6 +136,31 @@ def test_upgrade_pending_makes_only_this_agy_process_pending_legs_live(tmp_path,
     assert [e["ANTIGRAVITY_CONVERSATION_ID"] for _, e in env] == [CONV]
     assert json.loads((state / f"{CONV}.json").read_text())["mode"] == "live"
     assert json.loads((state / f"{other}.json").read_text())["mode"] == "pending"
+
+
+def test_sidecar_handoff_does_not_replace_a_conversation_owned_by_another_live_process(tmp_path, env, monkeypatch):
+    hub, roster = make_hub(tmp_path, os.getppid())
+    hub.state.mkdir(parents=True)
+    record = hub.state / f"{CONV}.json"
+    original = {"conversation": CONV, "agy_pid": os.getpid(), "pid": -1, "mode": "pending"}
+    record.write_text(json.dumps(original), encoding="utf-8")
+    srv, alive, worker = serve_in_thread(hub, tmp_path, hub.agy_pid, monkeypatch)
+    try:
+        assert sidecar.handoff_why(CONV, None, hub.agy_pid, tmp_path, roster.pid_alive) == "owned-by-other-gui"
+    finally:
+        alive[0] = False
+        worker.join(5)
+        srv.close()
+    assert json.loads(record.read_text()) == original and not env
+
+
+def test_upgrade_pending_ignores_record_with_a_mismatched_conversation(tmp_path, env):
+    hub, _ = make_hub(tmp_path)
+    hub.state.mkdir(parents=True)
+    record = hub.state / f"{CONV}.json"
+    record.write_text(json.dumps({"conversation": "other", "agy_pid": hub.agy_pid, "mode": "pending"}))
+    hub.upgrade_pending()
+    assert not env and not (hub.state / "other.json").exists()
 
 
 def test_a_handoff_without_a_launch_dir_never_stores_the_sidecars_config_home_cwd(tmp_path, env, monkeypatch):
@@ -142,8 +171,12 @@ def test_a_handoff_without_a_launch_dir_never_stores_the_sidecars_config_home_cw
     monkeypatch.chdir(cfg)  # agy starts its sidecar in the config home
     hub, _ = make_hub(tmp_path)
     assert hub.answer(json.dumps({"nonce": "n0nce", "conversationId": CONV, "cwd": str(cfg)}).encode()) == {"ok": True}
-    rec = json.loads((tmp_path / "unimatrix" / "agy-legs" / f"{CONV}.json").read_text())
+    record = tmp_path / "unimatrix" / "agy-legs" / f"{CONV}.json"
+    rec = json.loads(record.read_text())
     assert rec["cwd"] is None
+    rec["endpoint"] = str(tmp_path / "live-endpoint")
+    Path(rec["endpoint"]).touch()
+    record.write_text(json.dumps(rec))
     hub.answer(json.dumps({"nonce": "n0nce", "conversationId": CONV, "cwd": str(tmp_path)}).encode())
     assert json.loads((tmp_path / "unimatrix" / "agy-legs" / f"{CONV}.json").read_text())["cwd"] == str(tmp_path)
 
@@ -165,12 +198,12 @@ def serve_in_thread(hub, home, agy_pid, monkeypatch):
 def test_handoff_round_trip_starts_the_leg_and_a_missing_or_dead_sidecar_answers_false(tmp_path, env, monkeypatch):
     hub, roster = make_hub(tmp_path)
     home = tmp_path
-    assert sidecar.handoff_why(CONV, None, 4242, home, roster.pid_alive) == "no-record"  # no record
-    srv, alive, t = serve_in_thread(hub, home, 4242, monkeypatch)
+    assert sidecar.handoff_why(CONV, None, os.getpid(), home, roster.pid_alive) == "no-record"  # no record
+    srv, alive, t = serve_in_thread(hub, home, os.getpid(), monkeypatch)
     try:
-        assert sidecar.handoff_why(CONV, str(tmp_path), 4242, home, roster.pid_alive) is None
+        assert sidecar.handoff_why(CONV, str(tmp_path), os.getpid(), home, roster.pid_alive) is None
         assert (tmp_path / "unimatrix" / "agy-legs" / f"{CONV}.json").is_file()
-        assert sidecar.handoff_why(CONV, None, 4242, home, lambda pid: False) == "dead-sidecar"  # sidecar pid dead
+        assert sidecar.handoff_why(CONV, None, os.getpid(), home, lambda pid: False) == "dead-sidecar"  # sidecar pid dead
     finally:
         alive[0] = False
         t.join(5)
@@ -179,18 +212,18 @@ def test_handoff_round_trip_starts_the_leg_and_a_missing_or_dead_sidecar_answers
 
 def test_handoff_why_names_each_way_a_handoff_fails_and_none_on_ok(tmp_path, env, monkeypatch):
     hub, roster = make_hub(tmp_path)
-    assert sidecar.handoff_why(CONV, None, 4242, tmp_path, roster.pid_alive) == "no-record"
-    rec = sidecar.record_dir(tmp_path) / "4242.json"
+    assert sidecar.handoff_why(CONV, None, os.getpid(), tmp_path, roster.pid_alive) == "no-record"
+    rec = sidecar.record_dir(tmp_path) / f"{os.getpid()}.json"
     rec.parent.mkdir(parents=True)
     rec.write_text("{not json")
-    assert sidecar.handoff_why(CONV, None, 4242, tmp_path, roster.pid_alive) == "no-record"
+    assert sidecar.handoff_why(CONV, None, os.getpid(), tmp_path, roster.pid_alive) == "no-record"
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     port = srv.getsockname()[1]
     srv.close()
-    rec.write_text(json.dumps({"pid": os.getpid(), "agy_pid": 4242, "port": port, "nonce": "n0nce"}))
-    assert sidecar.handoff_why(CONV, None, 4242, tmp_path, lambda pid: False) == "dead-sidecar"
-    assert sidecar.handoff_why(CONV, None, 4242, tmp_path, lambda pid: True) == "refused"
+    rec.write_text(json.dumps({"pid": os.getpid(), "agy_pid": os.getpid(), "port": port, "nonce": "n0nce"}))
+    assert sidecar.handoff_why(CONV, None, os.getpid(), tmp_path, lambda pid: False) == "dead-sidecar"
+    assert sidecar.handoff_why(CONV, None, os.getpid(), tmp_path, lambda pid: True) == "refused"
     live = tmp_path / "live"
     srv2, alive, t = serve_in_thread(hub, live, 4343, monkeypatch)
     try:
@@ -239,17 +272,21 @@ def test_sessionstart_hands_off_to_a_live_sidecar_and_starts_pending_only_withou
     calls = []
     monkeypatch.setattr(side, "handoff_why", lambda *a, **k: calls.append(a))
     monkeypatch.setattr(sess, "load_sibling", lambda name: side if name == "unimatrix-agy-sidecar" else load(name))
-    sess.register({"conversationId": CONV, "cwd": str(tmp_path)}, 5)
-    assert len(calls) == 1 and calls[0][:3] == (CONV, str(tmp_path), 5) and spawned == []  # the sidecar owns the start
+    sess.register({"conversationId": CONV, "cwd": str(tmp_path)}, os.getpid())
+    assert len(calls) == 1 and calls[0][:3] == (CONV, str(tmp_path), os.getpid()) and spawned == []  # the sidecar owns the start
     monkeypatch.setattr(side, "handoff_why", lambda *a, **k: "no-record")
-    sess.register({"conversationId": CONV, "cwd": str(tmp_path)}, 5)
+    sess.register({"conversationId": CONV, "cwd": str(tmp_path)}, os.getpid())
     rec = json.loads((tmp_path / "unimatrix" / "agy-legs" / f"{CONV}.json").read_text())
-    assert len(spawned) == 1 and rec["mode"] == "pending" and rec["ls_address"] is None
-    assert "ANTIGRAVITY_CSRF_TOKEN" not in spawned[0]
+    assert spawned == [] and rec["mode"] == "pending" and rec["spooled"] is True
+    assert "pid" not in rec and "endpoint" not in rec
 
 
 def test_main_binds_writes_its_record_answers_a_handoff_and_removes_the_record_on_exit(tmp_path, env, monkeypatch):
     seen = {}
+    pretool = sidecar.load_sibling("unimatrix-agy-hook-pretool")
+    monkeypatch.setattr(pretool, "agy_ancestor_pid", os.getpid)
+    loader = sidecar.load_sibling
+    monkeypatch.setattr(sidecar, "load_sibling", lambda n: pretool if n == "unimatrix-agy-hook-pretool" else loader(n))
     real_serve = sidecar.serve  # bound before the patch: the thread must run the real server, not serve_once
 
     def serve_once(hub, srv, pid_alive):

@@ -100,13 +100,13 @@ def test_missing_cli_exits_127(repo, stub_wm):
     assert rc == 127 and calls == []
 
 
-@pytest.mark.parametrize("agent", ["grok", "agy"])
+@pytest.mark.parametrize("agent", ["grok", "agy", "mistral"])
 def test_each_cli_gets_its_own_argv(repo, stub_wm, agent):
     rc, calls, _ = _run(repo, stub_wm, agent=agent)
-    assert rc == 0 and calls[0][1] == [f"/bin/{agent}", *wm.WORKER_ARGV[agent]]
+    assert rc == 0 and calls[0][1] == [f"/bin/{awl.BINARY.get(agent, agent)}", *wm.WORKER_ARGV[agent]]
     if agent == "agy":
         argv = calls[0][1]
-        assert argv[argv.index("--model") + 1] == "gemini-4-hydrogen-medium"
+        assert argv[argv.index("--model") + 1] == "gemini-4-neon"
 
 
 def test_agy_executor_slot_unverified_is_blocked_not_spawned(repo, stub_wm, monkeypatch):

@@ -25,6 +25,7 @@ import re
 import sys
 import time
 import socket
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -47,6 +48,11 @@ def load_sibling(name) -> "ModuleType":
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+@cache
+def _peer_contract():
+    return load_sibling("unimatrix-peer-contract")
 
 
 def checkout_name(cwd) -> str:
@@ -82,14 +88,14 @@ def codex_holder(pid=None):
 
 
 @contextlib.contextmanager
-def _peers_lock(peers_file):
+def _peers_lock(peers_file, *, wait=True):
     """Hold the exclusive peers.json writer lock (flock; msvcrt byte zero with a 15s deadline on Windows)."""
     peers_file = Path(peers_file)
     peers_file.parent.mkdir(parents=True, exist_ok=True)
     lock = open(f"{peers_file}.lock", "a+b")
     try:
         if fcntl is not None:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         else:
             import errno
             import msvcrt
@@ -108,6 +114,8 @@ def _peers_lock(peers_file):
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                         raise
+                    if not wait:
+                        raise BlockingIOError(exc.errno, str(exc)) from exc
                     if time.monotonic() >= deadline:
                         raise TimeoutError(f"peer registration lock timed out: {peers_file}") from exc
                     time.sleep(0.02)
@@ -116,7 +124,7 @@ def _peers_lock(peers_file):
         lock.close()
 
 
-def register_peer(peers_file, name, vendor, target, address=None, holder=None):
+def register_peer(peers_file, name, vendor, target, address=None, holder=None, *, recovery=False):
     """Upsert {name, vendor, target} into peers_file atomically; return "added", "rebound" or "present".
 
     name may be a callable taking the current rows and returning the name, so it is chosen under the lock.
@@ -127,7 +135,9 @@ def register_peer(peers_file, name, vendor, target, address=None, holder=None):
     writing the peers file.
     """
     peers_file = Path(peers_file)
-    with _peers_lock(peers_file):
+    with (_peers_lock(peers_file, wait=False) if recovery else _peers_lock(peers_file)):
+        if recovery and (peers_file.parent / "DISABLED").exists():
+            return "disabled"
         data, rows = None, []
         if peers_file.exists():
             try:
@@ -137,7 +147,7 @@ def register_peer(peers_file, name, vendor, target, address=None, holder=None):
             rows = data.get("peers") if isinstance(data, dict) else data
             if not isinstance(rows, list):
                 raise ValueError(f"{peers_file}: expected a list of peers or {{\"peers\": [...]}}")
-        contract = load_sibling('unimatrix-peer-contract')
+        contract = _peer_contract()
         address = contract.owned_codex_address(address, target) if address is not None else None
         if address is not None and vendor != 'codex':
             raise ValueError('engine-owned Codex address requires vendor codex')
@@ -247,7 +257,7 @@ def worker_pointer(env=None):
     return WORKER_POINTER if str(env.get(worker_env_name(), "")).strip() else None
 
 
-def allocate_engine_address(payload, engine_root) -> None:
+def allocate_engine_address(payload, engine_root) -> dict | None:
     """Run the published engine's registration for a root thread so its address exists before publishing.
 
     Idempotent: a thread with a retained address keeps it. Never raises; the reader then reports
@@ -262,7 +272,7 @@ def allocate_engine_address(payload, engine_root) -> None:
         if str(root) not in sys.path:
             sys.path.insert(0, str(root))
         from coordinator_core.session import external_registry
-        external_registry.register_current({**payload, "hook_event_name": "SessionStart"})
+        return external_registry.register_current({**payload, "hook_event_name": "SessionStart"})
     except Exception:  # a hook must never break the session
         pass
 
@@ -315,6 +325,32 @@ def verify_startup_model(payload):
     return f"unimatrix: observed {observed} in native startup metadata"
 
 
+_WORKER_ROLES = ("worker", "workflow-agent", "reviewer")
+
+
+def _worker_binding(row, sid):
+    return (isinstance(row, dict) and row.get("schema_version") == 1
+            and row.get("provider") == VENDOR and row.get("session_id") == sid
+            and "ended_at" not in row
+            and (row.get("role") in _WORKER_ROLES or row.get("agent_id") or row.get("parent_session_id")))
+
+
+def _retained_worker(sid, registry_dir):
+    """A retained worker identity excludes publication even when the launcher markers are gone."""
+    from uuid import UUID
+    if not isinstance(sid, str):
+        return False
+    try:
+        if str(UUID(sid)) != sid:
+            return False
+        directory = registry_dir or (load_sibling("unimatrix-roster").delivery_settings_home()
+                                     / "host-sessions" / VENDOR)
+        row = json.loads((Path(directory) / f"{sid}.json").read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return False
+    return _worker_binding(row, sid)
+
+
 def run(payload, peers_file=None, registry_dir=None, engine_root=None) -> "dict | None":
     """Register the payload's thread; return the hook's stdout object, or None when nothing applies.
 
@@ -322,18 +358,24 @@ def run(payload, peers_file=None, registry_dir=None, engine_root=None) -> "dict 
     With engine_root the engine allocates the thread's address first, so publishing is never unbound.
     """
     model_status = verify_startup_model(payload)
-    if engine_root and isinstance(payload, dict):
-        allocate_engine_address(payload, engine_root)
-    out = _register(payload, peers_file, registry_dir)
+    pointer = worker_pointer()
+    sid = payload.get("session_id")
+    child = (pointer or payload.get("agent_id") or payload.get("agent_transcript_path")
+             or payload.get("parent_session_id") or os.environ.get("COORDINATOR_PARENT_SESSION_ID")
+             or os.environ.get("COORDINATOR_AGENT_ROLE") in _WORKER_ROLES or _retained_worker(sid, registry_dir))
+    out = None
+    if not child:
+        binding = allocate_engine_address(payload, engine_root) if engine_root else None
+        if not _worker_binding(binding, sid):
+            out = _register(payload, peers_file, registry_dir, binding=binding)
     if model_status:
         out = {**(out or {}), "systemMessage": "\n".join(filter(None, [(out or {}).get("systemMessage"), model_status]))}
-    pointer = worker_pointer()
     if pointer:
         out = {**(out or {}), "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": pointer}}
     return out
 
 
-def _register(payload, peers_file=None, registry_dir=None):
+def _register(payload, peers_file=None, registry_dir=None, *, binding=None):
     """Register the payload's thread; return the hook's stdout object, or None when nothing applies."""
     thread = payload.get("session_id")
     if not isinstance(thread, str) or not thread.strip():
@@ -356,7 +398,58 @@ def _register(payload, peers_file=None, registry_dir=None):
         return chosen[0]
 
     status = register_peer(peers_file, pick, VENDOR, thread, address=address, holder=codex_holder())
+    if (isinstance(binding, dict) and binding.get("role") == "em"
+            and binding.get("session_id") == thread and binding.get("name") == chosen[0]):
+        try:
+            from coordinator_core.host_hooks.codex_lifecycle import refresh_status
+            refresh_status(payload, "SessionStart")
+        except Exception as exc:
+            print(f"{HOOK}: startup title refresh failed: {exc}", file=sys.stderr)
     return {"systemMessage": f"unimatrix: peer {chosen[0]} bound to Codex thread {thread} ({status})"}
+
+
+def recover_bound_peer(thread: str, caller_pid: int) -> None:
+    """Project an existing live local EM binding through the ordinary peer writer."""
+    import psutil
+    from coordinator_core.locked_write import LockTimeout, held_lock
+    from coordinator_core.session import external_registry
+
+    registry = external_registry.registry_dir()
+    peers_file = registry.parents[1] / "unimatrix" / "peers.json"
+    if (peers_file.parent / "DISABLED").exists():
+        return
+    row = external_registry.lookup(thread, registry)
+    if not row or row.get("provider") != VENDOR or row.get("role") != "em" or _worker_binding(row, thread):
+        return
+    host = socket.gethostname()
+    if str(row.get("box", "")).casefold() != host.casefold():
+        return
+    contract = _peer_contract()
+    address = contract.owned_codex_address(row, thread, host)
+    if not address:
+        return
+    pid = row["pid"]
+    holder = codex_holder(pid)
+    if not holder.get("codexProcStart"):
+        return
+    try:
+        peers = contract.load_peers(peers_file, unsupported=[])
+    except FileNotFoundError:
+        peers = []
+    if any(peer["vendor"] == VENDOR and peer["target"] == thread
+           and all(peer.get(key) == value for key, value in address.items())
+           and all(peer.get(key) == value for key, value in holder.items()) for peer in peers):
+        return
+    try:
+        if not any(parent.pid == pid for parent in psutil.Process(caller_pid).parents()):
+            return
+        # Match the registry writer's lock order so SessionEnd and resume cannot race publication.
+        with held_lock(registry / f"{thread}.json", timeout=0, holder_label="external-registry-peer-recovery"):
+            if external_registry.lookup(thread, registry) != row:
+                return
+            register_peer(peers_file, address["name"], VENDOR, thread, address, holder, recovery=True)
+    except (LockTimeout, BlockingIOError, psutil.NoSuchProcess, psutil.AccessDenied):
+        return  # The next prompt retries a contended write.
 
 
 def main() -> int:

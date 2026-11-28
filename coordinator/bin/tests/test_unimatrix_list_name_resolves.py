@@ -65,6 +65,7 @@ def reaches(r, query, endpoint):
 
 @pytest.fixture(autouse=True)
 def _endpoints_exist(monkeypatch):
+    monkeypatch.setattr(router._contract(), "local_box", lambda: "machine-a")
     monkeypatch.setattr(router._transport(), "endpoint_exists", lambda ep: True)
 
 

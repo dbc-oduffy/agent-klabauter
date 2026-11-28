@@ -123,7 +123,7 @@ def test_send_to_a_reaped_mirror_fails_loudly_naming_the_peer(roster, monkeypatc
             return {"ok": False, "error": f"no session named {req['to']}", "peers": names(roster)}
 
     monkeypatch.setattr(send, "_router", lambda: Router)
-    monkeypatch.setattr(send, "_is_mirror", lambda n: False)
+    monkeypatch.setattr(send, "_mirror_name", lambda n: "")
     assert send.main(["--to", DEAD, "hello", "there"]) == 1
     assert DEAD in capsys.readouterr().err
 

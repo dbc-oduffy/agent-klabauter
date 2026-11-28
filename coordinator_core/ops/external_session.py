@@ -69,6 +69,10 @@ def handle(params, repo_root=None) -> dict:
         from coordinator_core.host_hooks.session_context import context
         output = context(payload, env, observed=_observed_launch(caller_pid))
     elif event != "SessionEnd":
-        from coordinator_core.host_hooks.codex_lifecycle import handle as lifecycle
-        output = lifecycle(payload, env)
+        from coordinator_core.host_hooks import codex_lifecycle
+        try:
+            codex_lifecycle.recover_peer(payload, env, caller_pid)
+        except Exception as exc:  # noqa: BLE001 -- peer publication is advisory beside the lifecycle output
+            notices.append(f"external session peer recovery unavailable: {type(exc).__name__}: {exc}")
+        output = codex_lifecycle.handle(payload, env)
     return {"output": output, "notices": notices}

@@ -386,6 +386,9 @@ def test_scripts_hardcode_no_home_path():
 class FakeProc:
     pid = 31337
 
+    def poll(self):
+        return None
+
 
 @pytest.fixture
 def agy_env(monkeypatch):
@@ -430,15 +433,15 @@ def test_launcher_windows_detaches_by_creationflags(monkeypatch):
     assert kw == {"creationflags": 0x200 | 0x08000000}
 
 
-def test_launcher_without_token_starts_pending_leg_with_no_ls_address(home, monkeypatch):
+def test_launcher_without_token_registers_owner_without_a_leg_process(home, monkeypatch):
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
     monkeypatch.setenv("ANTIGRAVITY_CSRF_TOKEN", "")
     calls = []
     monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)) or FakeProc())
-    assert launch.main(["--conversation", CONV, "--agy-pid", "4444"]) == 0
+    assert launch.main(["--conversation", CONV, "--agy-pid", str(os.getpid())]) == 0
     rec = json.loads(record_path(home).read_text())
-    assert (rec["mode"], rec["ls_address"], rec["pid"]) == ("pending", None, 31337)
-    assert "ANTIGRAVITY_CSRF_TOKEN" not in calls[0][1]["env"]
+    assert rec["mode"] == "pending" and rec["spooled"] and rec["agy_proc_start"]
+    assert "pid" not in rec and "endpoint" not in rec and calls == []
 
 
 def test_launcher_with_token_and_ls_records_live_mode(home, agy_env, monkeypatch):
@@ -460,16 +463,17 @@ def test_pending_start_keeps_a_pending_leg_of_the_same_agy(home, monkeypatch):
 def test_live_start_replaces_pending_leg_with_the_same_ls(home, agy_env, monkeypatch):
     record_path(home).parent.mkdir(parents=True)
     record_path(home).write_text(json.dumps(
-        {"pid": 777, "conversation": CONV, "endpoint": "e", "ls_address": "localhost:5555", "agy_pid": 1,
+        {"pid": os.getpid(), "procStart": launch.load_sibling("unimatrix-roster").proc_start(os.getpid()),
+         "conversation": CONV, "endpoint": "e", "ls_address": "localhost:5555", "agy_pid": 1,
          "mode": "pending"}))
     killed = []
-    monkeypatch.setattr(launch.os, "kill", lambda pid, sig: killed.append(pid))
+    monkeypatch.setattr(launch.os, "kill", lambda pid, sig: killed.append((pid, sig)))
     monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: FakeProc())
     roster = launch.load_sibling("unimatrix-roster")
     monkeypatch.setattr(roster, "pid_alive", lambda pid: True)
     monkeypatch.setattr(launch, "load_sibling", lambda name: roster)
     launch.main(["--conversation", CONV, "--agy-pid", "1"])
-    assert killed == [777]
+    assert (os.getpid(), signal.SIGTERM) in killed
     rec = json.loads(record_path(home).read_text())
     assert (rec["pid"], rec["mode"]) == (31337, "live")
 
@@ -494,7 +498,7 @@ def test_launcher_current_leg_only_restamps_agy_pid(home, agy_env, monkeypatch):
     d = record_path(home).parent
     d.mkdir(parents=True)
     record_path(home).write_text(json.dumps(
-        {"pid": os.getpid(), "conversation": CONV, "endpoint": "e", "ls_address": "localhost:5555", "agy_pid": 1}))
+        {"pid": os.getpid(), "conversation": CONV, "endpoint": "e", "ls_address": "localhost:5555", "agy_pid": None}))
     monkeypatch.setattr(launch.subprocess, "Popen", lambda *a, **k: pytest.fail("restarted a current leg"))
     launch.main(["--conversation", CONV, "--agy-pid", "2"])
     assert json.loads(record_path(home).read_text())["agy_pid"] == 2
@@ -504,7 +508,8 @@ def test_launcher_stale_leg_is_terminated_and_replaced(home, agy_env, monkeypatc
     d = record_path(home).parent
     d.mkdir(parents=True)
     record_path(home).write_text(json.dumps(
-        {"pid": 777, "conversation": CONV, "endpoint": "e", "ls_address": "localhost:1111", "agy_pid": 1}))
+        {"pid": os.getpid(), "procStart": launch.load_sibling("unimatrix-roster").proc_start(os.getpid()),
+         "conversation": CONV, "endpoint": "e", "ls_address": "localhost:1111", "agy_pid": 3}))
     killed = []
     monkeypatch.setattr(launch.os, "kill", lambda pid, sig: killed.append((pid, sig)))
     monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: FakeProc())
@@ -512,7 +517,7 @@ def test_launcher_stale_leg_is_terminated_and_replaced(home, agy_env, monkeypatc
     monkeypatch.setattr(roster, "pid_alive", lambda pid: True)
     monkeypatch.setattr(launch, "load_sibling", lambda name: roster)
     launch.main(["--conversation", CONV, "--agy-pid", "3"])
-    assert killed and killed[0][0] == 777
+    assert (os.getpid(), signal.SIGTERM) in killed
     rec = json.loads(record_path(home).read_text())
     assert (rec["pid"], rec["ls_address"], rec["agy_pid"]) == (31337, "localhost:5555", 3)
 
@@ -557,7 +562,7 @@ def test_register_with_an_agy_1_5_17_payload_records_the_launch_dir_not_the_conf
     # agy 1.5.17: cwd is its config dir, the hook process runs there, and the launch dir is only the workspace path
     payload = {"conversationId": CONV, "cwd": str(config_home), "workspacePaths": [str(launch_dir)]}
     monkeypatch.chdir(config_home)
-    sess.register(payload, 5)
+    sess.register(payload, os.getpid())
     assert json.loads(record_path(home).read_text())["cwd"] == str(launch_dir)
 
 
@@ -566,7 +571,7 @@ def test_pending_start_with_only_config_home_candidates_stores_no_cwd(home, conf
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
     monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: FakeProc())
     monkeypatch.chdir(config_home)
-    sess.register({"conversationId": CONV, "cwd": str(config_home / "sub")}, 5)
+    sess.register({"conversationId": CONV, "cwd": str(config_home / "sub")}, os.getpid())
     assert json.loads(record_path(home).read_text())["cwd"] is None
 
 
@@ -597,10 +602,11 @@ def test_sessionstart_with_only_conversation_id_registers_a_pending_leg(home, mo
     monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: FakeProc())
-    out = sess.reply(sess.register({"conversationId": CONV}, 1))
+    out = sess.reply(sess.register({"conversationId": CONV}, os.getpid()))
     rec = json.loads(record_path(home).read_text())
     # The LS address comes only from the sidecar's ANTIGRAVITY_LS_ADDRESS; no port is guessed.
-    assert (rec["mode"], rec["pid"], rec["ls_address"]) == ("pending", 31337, None)
+    assert rec["mode"] == "pending" and rec["agy_pid"] == os.getpid() and rec["agy_proc_start"]
+    assert "pid" not in rec and "endpoint" not in rec
     assert out["injectSteps"][0]["systemMessage"] == {"systemMessage": sess.NOTE}
 
 
@@ -615,6 +621,9 @@ def _main_texts(monkeypatch, capsys, payload):
 def test_sessionstart_with_a_pending_leg_adds_no_first_action_note(home, monkeypatch, capsys):
     monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
+    monkeypatch.setattr(pre, "agy_ancestor_pid", os.getpid)
+    loader = sess.load_sibling
+    monkeypatch.setattr(sess, "load_sibling", lambda n: pre if n == "unimatrix-agy-hook-pretool" else loader(n))
     texts = _main_texts(monkeypatch, capsys, {"conversationId": CONV})
     assert json.loads(record_path(home).read_text())["mode"] == "pending"
     assert texts == [sess.NOTE]
@@ -880,13 +889,70 @@ def test_sessionstart_worker_marker_adds_pointer_step_even_unregistered(home, mo
     assert len(steps) == 1 and "worker-mode.md" in steps[0]["systemMessage"]["systemMessage"]
 
 
-def test_sessionstart_worker_marker_keeps_registration_note(home, monkeypatch, capsys):
-    monkeypatch.setenv(_worker_env(), "1")
-    monkeypatch.setattr(sess, "register", lambda *a: True)
-    monkeypatch.setattr(sess.json, "load", lambda f: {})
-    sess.main()
+@pytest.mark.parametrize("marker,value", [
+    ("COORDINATOR_AGENT_WORKER", "1"), ("COORDINATOR_PARENT_SESSION_ID", "parent"),
+    ("COORDINATOR_AGENT_ROLE", "reviewer"), ("agentId", "child"), ("agent_id", "child"),
+    ("parent_cascade_id", "native-store-parent")])
+def test_worker_sessionstart_preserves_doctrine_without_enrolling(home, monkeypatch, capsys, marker, value):
+    import sqlite3
+    from coordinator_core.host_hooks import agy_adapter
+
+    for key in ("COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
+    repo = home / "repo"
+    repo.mkdir()
+    (repo / ".git").mkdir()
+    (repo / "CLAUDE.md").write_text("Worker standing instructions")
+    payload = {"conversationId": CONV, "cwd": str(repo)}
+    if marker.startswith("COORDINATOR_"):
+        monkeypatch.setenv(marker, value)
+    elif marker == "parent_cascade_id":
+        monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(Path(agy_adapter.__file__).resolve().parents[2]))
+        monkeypatch.setattr(agy_adapter, "conversations_dir", lambda: home)
+        with sqlite3.connect(home / f"{CONV}.db") as db:
+            db.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+            db.execute("INSERT INTO gen_metadata VALUES (0, ?)", (b"parent_cascade_id",))
+    else:
+        payload[marker] = value
+    real_load = sess.load_sibling
+    def sibling(name):
+        if name == "unimatrix-agy-hook-pretool":
+            pytest.fail("worker reached the process ancestry probe")
+        return real_load(name)
+    monkeypatch.setattr(sess, "load_sibling", sibling)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("worker spawned a process"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    assert sess.main([]) == 0
     texts = [s["systemMessage"]["systemMessage"] for s in json.loads(capsys.readouterr().out)["injectSteps"]]
-    assert texts[0] == sess.NOTE and len(texts) == 2
+    assert any("Worker standing instructions" in text for text in texts)
+    assert sess.NOTE not in texts and not (home / "unimatrix").exists()
+    if marker == "COORDINATOR_AGENT_WORKER":
+        assert any("worker-mode.md" in text for text in texts)
+
+
+def test_root_sessionstart_enrolls_when_native_metadata_has_no_parent(home, monkeypatch, capsys):
+    import sqlite3
+    from coordinator_core.host_hooks import agy_adapter
+
+    for key in ("COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID", "ANTIGRAVITY_CSRF_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("COORDINATOR_AGENT_ROLE", "em")
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(Path(agy_adapter.__file__).resolve().parents[2]))
+    monkeypatch.setattr(agy_adapter, "conversations_dir", lambda: home)
+    with sqlite3.connect(home / f"{CONV}.db") as db:
+        db.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+        db.execute("INSERT INTO gen_metadata VALUES (0, ?)", (b"used_claude",))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: FakeProc())
+    monkeypatch.setattr(pre, "agy_ancestor_pid", os.getpid)
+    loader = sess.load_sibling
+    monkeypatch.setattr(sess, "load_sibling", lambda n: pre if n == "unimatrix-agy-hook-pretool" else loader(n))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"conversationId": CONV})))
+    assert sess.main([]) == 0
+    assert sess.NOTE in capsys.readouterr().out
+    assert json.loads(record_path(home).read_text())["conversation"] == CONV
+    peers = json.loads((home / "unimatrix" / "peers.json").read_text())
+    rows = peers["peers"] if isinstance(peers, dict) else peers
+    assert [r["target"] for r in rows] == [CONV]
 
 
 def test_sessionstart_without_worker_marker_adds_no_pointer(home, monkeypatch, capsys):
@@ -1106,11 +1172,12 @@ def test_register_stamps_workspace_cwd_when_payload_cwd_absent(home, agy_env, mo
     assert json.loads(record_path(home).read_text())["cwd"] == "/repo/x"
 
 
-def test_agy_leg_log_path_resolves_at_call_time(tmp_path, monkeypatch):
+def test_agy_leg_log_path_resolves_at_call_time(home, tmp_path, monkeypatch):
     monkeypatch.delenv("AGY_LEG_LOG", raising=False)
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", CONV)
     leg = load("unimatrix-agy-leg")
     assert leg.LOG is None
-    assert leg.log_path() == str(BIN / "unimatrix-agy-leg.log")
+    assert leg.log_path() == str(home / "unimatrix" / "agy-legs" / f"{CONV}.log")
     monkeypatch.setenv("AGY_LEG_LOG", str(tmp_path / "late.log"))
     assert leg.log_path() == str(tmp_path / "late.log")
     leg.log("hello-late")

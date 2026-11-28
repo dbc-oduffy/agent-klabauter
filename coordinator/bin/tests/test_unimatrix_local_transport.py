@@ -49,6 +49,113 @@ def test_native_control_roundtrip_without_eof_or_size_loss(size):
         shutil.rmtree(tmp)
 
 
+def test_50_proactor_listeners_allocate_one_accept_each_and_no_threads(monkeypatch):
+    transport = load("unimatrix-peer-router")._transport()
+
+    class Handle:
+        def __init__(self, first):
+            self.first = first
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        handles = []
+        accepted = []
+        class Proactor:
+            def accept_pipe(self, handle):
+                handles.append(handle)
+                return loop.create_future()
+        with monkeypatch.context() as patch:
+            patch.setattr(loop, "_proactor", Proactor(), raising=False)
+            patch.setattr(loop, "_make_duplex_pipe_transport",
+                                lambda handle, protocol: accepted.append(handle), raising=False)
+            patch.setattr(transport.PipeServer, "_security", staticmethod(lambda: object()))
+            patch.setattr(transport.PipeServer, "_overlapped_handle", lambda _, first: Handle(first))
+            patch.setattr(transport.threading.Thread, "start", lambda *_: pytest.fail("allocated a thread"))
+            servers = [await transport.start_server(routing_noop, r"\\.\pipe\fixture" + str(n), 256)
+                       for n in range(50)]
+            assert len(handles) == 50 and all(handle.first for handle in handles)
+            servers[0].accepting.set_result(handles[0])
+            await asyncio.sleep(0)
+            assert accepted == [handles[0]] and len(handles) == 51 and not handles[-1].first
+            for server in servers:
+                server.close()
+            await asyncio.sleep(0)
+            assert all(handle.closed for handle in handles[1:]) and not accepted[0].closed
+
+    async def routing_noop(reader, writer):
+        writer.close()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("chunks, expected", [
+    ([b'{"type":"auth",', b'"token":"test"}\n', b'{"op":', b'"send"}\n'], ("test", b'{"op":"send"}\n')),
+    ([b'{"op":"list"}\n'], (None, b'{"op":"list"}\n')),
+    ([b'bad-json\n'], None),
+    ([b'{"type":"auth","token":"test"}\n', b"x" * 40], None),
+])
+def test_proactor_reader_bounds_messages_and_preserves_auth(chunks, expected):
+    server = object.__new__(load("unimatrix-peer-router").PipeServer)
+    server.limit = 64
+    class Stream:
+        async def read(self, limit):
+            return chunks.pop(0) if chunks else b""
+    class Writer:
+        closed = False
+        def close(self):
+            self.closed = True
+    seen = []
+    async def receive(reader, writer):
+        seen.append((reader.auth_token, await reader.read()))
+    server.handler = receive
+    writer = Writer()
+    asyncio.run(server._serve_stream(Stream(), writer))
+    assert writer.closed
+    assert seen == ([] if expected is None else [expected])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows IOCP and named pipe peer PID")
+def test_windows_50_private_listeners_share_iocp_and_preserve_native_client_pid():
+    import threading
+    import pywintypes
+    import win32pipe
+    transport = load("unimatrix-peer-router")._transport()
+
+    async def go():
+        servers = []
+        threads = set(threading.enumerate())
+        group = uuid.uuid4().hex
+        async def receive(reader, writer):
+            pipe = writer.get_extra_info("pipe")
+            client = win32pipe.GetNamedPipeClientProcessId(pipe.fileno())
+            msg = json.loads(await reader.read())
+            writer.write((json.dumps([client, reader.auth_token, msg]) + "\n").encode())
+            await writer.drain()
+        try:
+            for index in range(50):
+                name = rf"\\.\pipe\LOCAL\unimatrix-iocp-{group}-{index}"
+                servers.append(await transport.start_server(receive, name, 4096))
+            assert set(threading.enumerate()) == threads
+            with pytest.raises((OSError, pywintypes.error)):
+                await transport.start_server(receive, servers[0].endpoint, 4096)
+            async def send(index, server):
+                data = (json.dumps({"type": "auth", "token": str(index)}) + "\n"
+                        + json.dumps({"route": index}) + "\n").encode()
+                answer = await transport._pipe_exchange(server.endpoint, data, 2, 2)
+                assert json.loads(answer) == [os.getpid(), str(index), {"route": index}]
+            await asyncio.gather(*(send(i, s) for i, s in enumerate(servers)))
+            assert set(threading.enumerate()) == threads
+        finally:
+            for server in servers:
+                server.close()
+        replacement = await transport.start_server(receive, servers[0].endpoint, 4096)
+        replacement.close()
+    asyncio.run(go())
+
+
 def test_router_list_uses_native_transport_on_this_os(tmp_path):
     router = load("unimatrix-peer-router")
     short = tempfile.mkdtemp(prefix="ur-", dir=None if os.name == "nt" else "/tmp")
@@ -222,7 +329,7 @@ def test_windows_codex_uses_persistent_queue_without_unix_socket(monkeypatch):
     codex = load("unimatrix-peer-codex")
     calls = []
 
-    async def queue(thread, text, timeout):
+    async def queue(thread, text, timeout, **callbacks):
         calls.append((thread, text, timeout))
         return "answer"
 
@@ -287,6 +394,42 @@ def test_orphan_reconciliation_requires_local_ownership_and_birth(tmp_path, monk
     assert (tmp_path / "1234.json").exists() == (case != "orphan")
 
 
+def test_dead_hub_reaps_each_endpoint_and_key_sharing_its_pid(tmp_path, monkeypatch):
+    import hashlib
+    import socket
+    mod = load("unimatrix-peer-router")
+    router = mod.Router([], sessions_dir=str(tmp_path), state_dir=str(tmp_path), endpoint_dir=str(tmp_path))
+    roster = mod._roster()
+    monkeypatch.setattr(roster, "pid_alive", lambda pid: False)
+    if os.name != "nt":
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(router, "endpoint_of", lambda name: name + ".sock")
+    files = []
+    for name in ("first", "second"):
+        pid = 1234
+        endpoint = router.endpoint_of(name)
+        tag = hashlib.sha256(name.encode()).hexdigest()[:16]
+        entry = tmp_path / f"{pid}.{tag}.json"
+        key = tmp_path / roster.key_name(pid, endpoint)
+        entry.write_text(json.dumps({"name": name, "pid": pid, "sessionId": f"peer-{name}-{pid}",
+                                    "procStart": "dead", "pidDomain": roster.pid_domain(),
+                                    "unimatrixRouterPid": pid, "unimatrixRouterStart": "dead",
+                                    "messagingSocketPath": endpoint}))
+        key.touch()
+        files.extend([entry, key])
+        if os.name != "nt":
+            if name == "first":
+                with socket.socket(socket.AF_UNIX) as listener:
+                    listener.bind(endpoint)
+                files.append(Path(endpoint))
+            else:
+                Path(endpoint).write_text("replacement")
+    router._reconcile_orphan_faces()
+    assert all(not path.exists() for path in files)
+    if os.name != "nt":
+        assert Path(router.endpoint_of("second")).read_text() == "replacement"
+
+
 def test_face_health_retries_missing_face_after_failed_restart(tmp_path, monkeypatch):
     mod = load("unimatrix-peer-router")
     router = mod.Router([], sessions_dir=str(tmp_path), state_dir=str(tmp_path))
@@ -301,11 +444,18 @@ def test_face_health_retries_missing_face_after_failed_restart(tmp_path, monkeyp
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows endpoints are named pipes, not files")
 def test_failed_face_bind_stop_preserves_unowned_endpoint(tmp_path):
-    from types import SimpleNamespace
     mod = load("unimatrix-peer-router")
     router = mod.Router([], sessions_dir=str(tmp_path), state_dir=str(tmp_path), endpoint_dir=str(tmp_path))
     endpoint = Path(router.endpoint_of("existing"))
     endpoint.write_text("unowned")
-    router.faces["existing"] = SimpleNamespace(pid=1234, poll=lambda: 1, wait=lambda timeout: 1)
-    asyncio.run(router.stop())
+    router.peers["existing"] = {"name": "existing", "vendor": "agy", "target": "configured"}
+    router.lease = object()
+    router.owner_start = "generation"
+    async def go():
+        with pytest.raises(FileExistsError, match="not a socket"):
+            await router._spawn_face("existing")
+        assert "existing" not in router.faces
+        router.lease = None
+        await router.stop()
+    asyncio.run(go())
     assert endpoint.read_text() == "unowned"

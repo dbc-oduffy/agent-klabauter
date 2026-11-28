@@ -22,12 +22,13 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core.install.setup_check import CheckItem
+from coordinator_core.install.timeouts import FLEET_TEST_DEP_INSTALL_SECS
+from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 from coordinator_core.win_portability import no_console_creationflags
 
 FLEET_COLLECT_TIMEOUT_S = 45
 FLEET_COLLECT_TOTAL_BUDGET_S = 240
 _DETAIL_CAP = 99
-_INSTALL_TIMEOUT_S = 120
 
 _SCRATCH_DIRS = ("scratch", "scratchpad")
 _VANISHED = re.compile(r"FileNotFoundError[^\n]*(?:" + "|".join(_SCRATCH_DIRS) + ")")
@@ -209,7 +210,7 @@ def fleet_test_env_items(bin_dir: Path, engine_py: str, *, install: bool) -> lis
         if install and venv_py is not None:
             deps = _declared_test_deps(root)
             if deps:
-                failed = _install_deps(key, venv_py, root, deps, min(_INSTALL_TIMEOUT_S, remaining))
+                failed = _install_deps(key, venv_py, root, deps, min(FLEET_TEST_DEP_INSTALL_SECS, remaining))
                 if failed is not None:
                     items.append(failed)
                     continue
@@ -220,3 +221,26 @@ def fleet_test_env_items(bin_dir: Path, engine_py: str, *, install: bool) -> lis
         py = str(venv_py) if venv_py is not None else engine_py
         items.append(_collect(key, py, root, min(FLEET_COLLECT_TIMEOUT_S, remaining)))
     return items
+
+
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="fleet-test-env",
+    source_module="coordinator_core.install.fleet_test_env",
+    clauses=(
+        StaticClause(
+            entries=(
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<fleet-repo>/.venv/",
+                    reason=(
+                        "_install_deps(): pip-installs the repo's own declared "
+                        "dev/test deps into that repo's existing `.venv` (only "
+                        "when _venv_python finds one); the pytest spawn is "
+                        "--collect-only. Everything lands inside the target "
+                        "repo's own venv."
+                    ),
+                ),
+            ),
+        ),
+    ),
+)

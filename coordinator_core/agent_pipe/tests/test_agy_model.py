@@ -21,7 +21,9 @@ def test_argv_extends_adapter_spawn_argv(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_no_model_resolves_the_executor_slot_not_an_opus_literal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(MODEL_ENV, raising=False)
-    assert job_argv("p")[-2:] == ["--model", "gemini-4-hydrogen-medium"]
+    # agy tiers re-verified 2026-11-23 on agy 1.5.15 (model_tiers.MODEL_SOURCES): base id
+    # gemini-4-neon, effort passed separately via --effort.
+    assert job_argv("p")[-2:] == ["--model", "gemini-4-neon"]
 
 
 def test_no_model_blocks_on_an_unverified_slot(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -41,7 +43,7 @@ def test_env_overrides_default_and_arg_overrides_env(monkeypatch: pytest.MonkeyP
 
 def test_empty_env_falls_through_to_the_role_slot(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(MODEL_ENV, "")
-    assert job_argv("p")[-1] == "gemini-4-hydrogen-medium"
+    assert job_argv("p")[-1] == "gemini-4-neon"
 
 
 def test_never_bypasses_permissions(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -391,15 +391,11 @@ def _box_mux() -> "ModuleType":
 
 
 def _box_mux_module() -> "ModuleType":
-    """The box_mux module itself; pure helpers like `box_of` read it here, never opening a stream."""
-    path = HERE / "lib" / "unimatrix_box_mux.py"
-    mod = sys.modules.get("unimatrix_box_mux")
-    if mod is None:
-        spec = importlib.util.spec_from_file_location("unimatrix_box_mux", path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["unimatrix_box_mux"] = mod
-        spec.loader.exec_module(mod)
-    return mod
+    directory = str(HERE / "lib")
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    return importlib.import_module("unimatrix_box_mux")
+
 
 
 def _send_stale_mark(cfg, command):
@@ -521,9 +517,13 @@ def kickstart_router_agent(say):
 
 
 def router_answers(ctl):
-    """True when the router control endpoint answers {"op":"list"}."""
+    """Probe the control loop, using a roster request only for pre-ping routers."""
     try:
-        return bool(_router_module().request_line(ctl, {"op": "list"}, timeout=2).get("ok"))
+        request = _router_module().request_line
+        reply = request(ctl, {"op": "ping"}, timeout=2)
+        if reply.get("error") == "unknown op":
+            reply = request(ctl, {"op": "list"}, timeout=2)
+        return bool(reply.get("ok"))
     except (OSError, ValueError):
         return False
 

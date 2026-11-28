@@ -27,7 +27,7 @@ SIZING_USAGE = (
     "fill the command above exactly as written and run it once."
 )
 
-WORKER_BACKENDS = ("codex", "agy", "grok")
+WORKER_BACKENDS = ("codex", "agy", "grok", "mistral")
 _PORTABLE_MODULE = re.compile(r"(?<![\w./\\-])python(?:3(?:\.\d+)?)?[ \t]+-m[ \t]+(coordinator_core(?:\.[A-Za-z_]\w*)+)")
 # A bare interpreter argv0 running `-m <other module>`, `-c`, or a script path: the shapes the module regex
 # leaves behind (`python -m pytest`, `python coordinator/bin/x.py`). Prose naming the word stays unmatched.

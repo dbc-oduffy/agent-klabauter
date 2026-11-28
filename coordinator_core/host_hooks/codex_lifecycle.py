@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import threading
+from functools import cache
 from pathlib import Path
 
 EVENTS = frozenset({"UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop", "PreCompact", "PostCompact"})
@@ -127,6 +128,35 @@ def _codex_role(env: dict, session_id) -> str:
     if isinstance(row, dict) and row.get("session_id") == session_id:
         return here.role_for_caller(env, session_id)
     return "unknown"
+
+
+@cache
+def _codex_peer_publisher():
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    path = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "unimatrix-codex-hook-sessionstart.py"
+    spec = spec_from_file_location("unimatrix_codex_peer_publisher", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def recover_peer(payload: dict, env: dict, caller_pid: int) -> None:
+    """Offer recovery on the recurring top-level Codex prompt boundary."""
+    from uuid import UUID
+    from coordinator_core.session.agent_role import explicit_worker_marker
+
+    sid = payload.get("session_id")
+    if (payload.get("hook_event_name") != "UserPromptSubmit" or payload.get("agent_id")
+            or payload.get("agent_transcript_path") or env.get("COORDINATOR_PARENT_SESSION_ID")
+            or explicit_worker_marker(env) or not isinstance(sid, str)):
+        return
+    try:
+        if str(UUID(sid)) != sid:
+            return
+    except ValueError:
+        return
+    _codex_peer_publisher().recover_bound_peer(sid, caller_pid)
 
 
 def handle(payload: dict, env: dict, *, plugin_root=None) -> dict:

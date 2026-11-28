@@ -25,8 +25,8 @@ def _busy() -> dict[str, float]:
     return {"cpu_load": 9.0, "mem_avail_mb": 8000, "mem_total_mb": 16000}
 
 
-def test_argv_table_covers_the_three_clis_with_a_source_each() -> None:
-    assert set(wm.WORKER_ARGV) == {"codex", "grok", "agy"} == set(wm.WORKER_ARGV_SOURCE)
+def test_argv_table_covers_the_worker_clis_with_a_source_each() -> None:
+    assert set(wm.WORKER_ARGV) == {"codex", "grok", "agy", "mistral"} == set(wm.WORKER_ARGV_SOURCE)
     from coordinator_core.agent_pipe.model_tiers import GROK_EXECUTE_EFFORT, model_for_role
 
     assert wm.WORKER_ARGV["codex"] == (
@@ -42,9 +42,20 @@ def test_argv_table_covers_the_three_clis_with_a_source_each() -> None:
     )
 
 
+def test_mistral_worker_argv_carries_the_executor_model_and_no_add_dir() -> None:
+    from coordinator_core.agent_pipe.model_tiers import model_for_role
+
+    argv = wm.WORKER_ARGV["mistral"]
+    assert argv == ("--auto-approve", "--model", model_for_role("mistral", "executor"))
+    assert "--add-dir" not in argv
+    assert "mistral" in wm.WORKER_ARGV_SOURCE["mistral"]
+
+
 def test_agy_worker_argv_carries_the_executor_model() -> None:
     argv = wm.WORKER_ARGV["agy"]
-    assert argv[argv.index("--model") + 1] == "gemini-4-hydrogen-medium"
+    # agy executor slot re-verified 2026-11-23 on agy 1.5.15 (model_tiers.MODEL_SOURCES):
+    # base id gemini-4-neon, effort passed separately via --effort.
+    assert argv[argv.index("--model") + 1] == "gemini-4-neon"
     assert "--add-dir" not in argv
 
 

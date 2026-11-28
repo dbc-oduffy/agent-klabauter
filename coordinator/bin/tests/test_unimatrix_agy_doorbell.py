@@ -1,5 +1,7 @@
 """unimatrix-agy-doorbell: one claimed message per ring, rung marker, silent exit when agy is gone."""
+import asyncio
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -45,6 +47,36 @@ def _dead_pid():
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     p.wait()
     return p.pid
+
+
+@pytest.mark.parametrize("winner", ["doorbell", "pretool", "leg"])
+def test_queued_message_is_consumed_once_by_competing_paths(home, monkeypatch, capsys, winner):
+    doorbell = _load()
+    hook = doorbell._pretool()
+    leg = hook.load_sibling("unimatrix-agy-leg")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", CONV)
+    ddir = _ddir(home)
+    (ddir.parent / f"{CONV}.json").write_text('{"mode":"pending"}')
+    msg_id = leg.enqueue("unique delivery")
+    sent = []
+    monkeypatch.setattr(leg, "send", lambda text: sent.append(text) or {"ok": True})
+
+    def invoke_hook():
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"conversationId": CONV})))
+        assert hook.main(["--event", "PreInvocation"]) == 0
+        return json.loads(capsys.readouterr().out).get("injectSteps", [])
+
+    if winner == "doorbell":
+        assert doorbell.main([]) == 0
+        assert "unique delivery" in capsys.readouterr().out
+    elif winner == "leg":
+        leg.drain()
+    steps = invoke_hook()
+    assert len(steps) == int(winner == "pretool")
+    leg.drain()
+    assert sent == (["unique delivery"] if winner == "leg" else [])
+    assert doorbell.claim_next(ddir) is None
+    assert not list(ddir.glob(f"{msg_id}.*"))
 
 
 def test_ring_prints_one_message_and_leaves_rung(home):
@@ -170,6 +202,54 @@ def test_claimed_rung_is_marked_printed_after_ring(home):
     subprocess.run([sys.executable, str(SCRIPT), "--conversation", CONV], env=env,
                    capture_output=True, text=True, timeout=60)
     assert json.loads((ddir / "m1.rung").read_text(encoding="utf-8")) == {"printed": True}
+
+
+def test_armed_leg_ack_is_pending_and_wake_preserves_router_reply_address(home, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(BIN))
+    from _unimatrix.adapters import agy
+
+    def load_script(name):
+        spec = importlib.util.spec_from_file_location(name, BIN / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    leg = load_script("unimatrix-agy-leg")
+    router = load_script("unimatrix-peer-router")
+    doorbell = _load()
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", CONV)
+    ddir = _ddir(home)
+    marker = ddir / f"armed.{os.getpid()}"
+    marker.write_text(doorbell._marker_body(), encoding="utf-8")
+    message = router.wrap_inbound("codex-child", "[from unrelated on host] challenge", "codex-root")
+    acks = []
+
+    def send_to_leg(endpoint, text):
+        ack = json.loads(leg.respond(json.dumps({"text": text}).encode()))
+        acks.append(ack)
+        return ack
+
+    receipt = asyncio.run(agy.agy_turn("leg", home / "unused.jsonl", message,
+                                       sender=send_to_leg, wait_reply=False))
+    assert acks[0]["rung"] is True
+    assert receipt == {"queued": True, "msg_id": acks[0]["msg_id"]}
+    assert doorbell.main([]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith(message + "\n") and "--to codex-root" in output
+    assert "--to unrelated" not in output
+
+    _drop(ddir, acks[0]["msg_id"], message)
+    assert doorbell.claim_next(ddir) is None
+    assert not list(ddir.glob("*.msg")) and not marker.exists()
+
+
+def test_doorbell_refuses_to_arm_for_a_different_gui_conversation(home, monkeypatch):
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "other-conversation")
+    ddir = _ddir(home)
+    _drop(ddir, "m1", "must not reach the other GUI")
+    with pytest.raises(SystemExit) as error:
+        _load().main(["--conversation", CONV])
+    assert error.value.code == 2 and (ddir / "m1.msg").exists()
 
 
 def test_of_two_simultaneous_arms_only_the_earlier_marker_keeps_the_doorbell(home):

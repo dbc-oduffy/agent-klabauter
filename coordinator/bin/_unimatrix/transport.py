@@ -46,22 +46,38 @@ def _pipe_call(fn, *args, **kwargs):
         raise OSError(exc.winerror, str(exc)) from exc
 
 
+FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000
+
+
 class PipeServer:
     """Byte-mode named pipes with a protected DACL granting only the current user access.
 
-    Remote clients are rejected. Blocking Win32 I/O stays on daemon threads; `handler(reader,
-    writer)` runs on the owning asyncio loop. Leading `{"type":"auth"}` frames are consumed.
+    Remote clients are rejected. The default Windows loop serves overlapped handles on its
+    completion port. Legacy synchronous reader subclasses use blocking Win32 threads.
+    Leading `{"type":"auth"}` frames are consumed.
     """
 
     def __init__(self, endpoint, handler, limit=1 << 22):
-        import pywintypes
-        import win32api
-        import win32con
-        import win32security
         self.endpoint, self.handler, self.limit = endpoint, handler, limit
         self.loop = asyncio.get_running_loop()
         self.closed = False
         self.pending = None
+        self.security = self._security()
+        self.proactor = getattr(self.loop, "_proactor", None)
+        self.accepting = None
+        if self.proactor is not None and type(self)._read is PipeServer._read:
+            self._accept_overlapped(first=True)
+        else:
+            self.proactor = None
+            self.pending = self._new_pipe()
+            threading.Thread(target=self._accept, daemon=True).start()
+
+    @staticmethod
+    def _security():
+        import pywintypes
+        import win32api
+        import win32con
+        import win32security
         token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
         try:
             sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
@@ -72,19 +88,89 @@ class PipeServer:
         sd = win32security.SECURITY_DESCRIPTOR()
         sd.SetSecurityDescriptorDacl(1, acl, 0)
         sd.SetSecurityDescriptorControl(win32security.SE_DACL_PROTECTED, win32security.SE_DACL_PROTECTED)
-        self.security = pywintypes.SECURITY_ATTRIBUTES()
-        self.security.SECURITY_DESCRIPTOR = sd
-        # Bind synchronously so a successful constructor means the endpoint exists.
-        self.pending = self._new_pipe()
-        threading.Thread(target=self._accept, daemon=True).start()
+        security = pywintypes.SECURITY_ATTRIBUTES()
+        security.SECURITY_DESCRIPTOR = sd
+        return security
 
-    def _new_pipe(self):
+    def _new_pipe(self, flags=0):
         import win32pipe
-        return win32pipe.CreateNamedPipe(
-            self.endpoint, win32pipe.PIPE_ACCESS_DUPLEX,
+        return _pipe_call(
+            win32pipe.CreateNamedPipe, self.endpoint, win32pipe.PIPE_ACCESS_DUPLEX | flags,
             win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_READMODE_BYTE | win32pipe.PIPE_WAIT
             | getattr(win32pipe, "PIPE_REJECT_REMOTE_CLIENTS", 8),
             win32pipe.PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, self.security)
+
+    def _overlapped_handle(self, first):
+        from asyncio.windows_utils import PipeHandle
+        import win32file
+        flags = win32file.FILE_FLAG_OVERLAPPED | (FILE_FLAG_FIRST_PIPE_INSTANCE if first else 0)
+        return PipeHandle(self._new_pipe(flags).Detach())
+
+    def _accept_overlapped(self, first=False):
+        self.pending = self._overlapped_handle(first)
+        try:
+            self.accepting = self.proactor.accept_pipe(self.pending)
+        except BaseException:
+            self.pending.close()
+            self.pending = None
+            raise
+        self.accepting.add_done_callback(self._accepted)
+
+    def _accepted(self, future):
+        if self.closed:
+            if not future.cancelled():
+                future.exception()
+            return
+        handle, self.pending = self.pending, None
+        try:
+            future.result()
+            self._accept_overlapped()
+            reader = asyncio.StreamReader(limit=self.limit)
+            protocol = asyncio.StreamReaderProtocol(reader, self._serve_stream)
+            self.loop._make_duplex_pipe_transport(handle, protocol)
+        except asyncio.CancelledError:
+            handle.close()
+            self.close()
+        except (BrokenPipeError, ConnectionResetError):
+            handle.close()
+            if self.pending is None:
+                try:
+                    self._accept_overlapped()
+                except OSError as exc:
+                    self._accept_failed(exc)
+        except Exception as exc:
+            handle.close()
+            self._accept_failed(exc)
+
+    def _accept_failed(self, error):
+        self.close()
+        self.loop.call_exception_handler({"message": "named pipe accept failed", "exception": error})
+
+    async def _serve_stream(self, stream, writer):
+        raw, token, size = bytearray(), None, 0
+        try:
+            while True:
+                chunk = await stream.read(65536)
+                size += len(chunk)
+                if not chunk or size > self.limit:
+                    return
+                raw.extend(chunk)
+                while b"\n" in raw:
+                    first, rest = raw.split(b"\n", 1)
+                    frame = json.loads(first)
+                    if isinstance(frame, dict) and frame.get("type") == "auth":
+                        token, raw = frame.get("token"), rest
+                        continue
+                    reader = asyncio.StreamReader(limit=self.limit)
+                    reader.auth_token = token
+                    reader.feed_data(raw)
+                    reader.feed_eof()
+                    await self.handler(reader, writer)
+                    return
+        except (OSError, ValueError):
+            pass
+        finally:
+            writer.close()
 
     def _accept(self):
         import pywintypes
@@ -156,7 +242,16 @@ class PipeServer:
             handle.Close()
 
     def close(self):
+        if self.closed:
+            return
         self.closed = True
+        if self.proactor is not None:
+            if self.accepting is not None:
+                self.accepting.cancel()
+            if self.pending is not None:
+                self.pending.close()
+                self.pending = None
+            return
         # Wake the synchronous accept; its thread owns and closes the pending handle.
         import win32file
         import pywintypes

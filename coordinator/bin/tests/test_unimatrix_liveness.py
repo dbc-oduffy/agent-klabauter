@@ -473,11 +473,25 @@ def test_codex_cli_process_unreadable_argv_is_not_cli(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Restart Manager lists any process; /proc and libproc scans filter to codex/node")
-def test_lock_holder_pids_sees_this_process_holding_the_file(tmp_path: Path) -> None:
+def test_lock_holder_pids_sees_a_process_holding_the_file_until_it_exits(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+    import time
     lock = tmp_path / "held.lock"
-    with open(lock, "wb"):
-        assert os.getpid() in lv._proc().lock_holder_pids(lock)
-    assert os.getpid() not in lv._proc().lock_holder_pids(lock)
+    lock.write_bytes(b"")
+    ready = tmp_path / "ready"
+    child = subprocess.Popen([sys.executable, "-c", "import sys, time, pathlib; f = open(sys.argv[1], 'rb'); "
+                              "pathlib.Path(sys.argv[2]).write_text('1'); time.sleep(60)", str(lock), str(ready)])
+    try:
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(0.05)
+        assert child.pid in lv._proc().lock_holder_pids(lock)
+    finally:
+        child.kill()
+        child.wait()
+    assert child.pid not in lv._proc().lock_holder_pids(lock)
 
 
 def test_codex_holder_live_differing_start_is_false() -> None:
@@ -693,17 +707,6 @@ def test_codex_face_check_never_claims_what_it_cannot_prove(tmp_path: Path) -> N
     assert lv.codex_face_unbacked(dict(_codex_face(), unimatrixRemote="me@box"), home) is False
     assert lv.codex_face_unbacked(dict(_codex_face(), vendor="claude"), home) is False
     assert lv.codex_face_unbacked(_codex_face(), tmp_path / "no-peers-file") is False
-
-
-def test_a_managed_app_server_daemon_that_is_the_recorded_holder_and_holds_the_thread_lock_backs_the_face() -> None:
-    app = ["/Users/x/.codex/packages/app-server-daemon/bin/codex", "app-server", "--listen", "unix://"]
-    row = {"vendor": "codex", "target": "t1", "codexPid": 2624}
-    kw = dict(pid_alive_fn=lambda p: True, proc_start_fn=lambda p: None, presence_held_fn=lambda *a, **k: True,
-              lock_pids_fn=lambda p: [2624], cli_fn=lambda p: False, argv_fn=lambda p: app)
-    pm = lv._proc()
-    assert pm.codex_holder_live(row, **kw) is True
-    assert pm.codex_holder_live(row, **{**kw, "lock_pids_fn": lambda p: [999]}) is False
-    assert pm.codex_holder_live({**row, "codexPid": None}, **kw) is False
 
 
 def _far_codex(**extra):

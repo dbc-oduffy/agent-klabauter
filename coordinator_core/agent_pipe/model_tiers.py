@@ -16,6 +16,9 @@ GROK_EXECUTE_EFFORT = "medium"
 # Canonical `agy --effort` levels (`agy --help`: low|medium|high|xhigh|max).
 AGY_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 AGY_EM_EFFORT = "high"
+# Canonical `vibe --thinking` levels (`vibe -h`: off|low|medium|high|xhigh|max, or a
+# level the model lists). Headless EM plans at high, matching agy and grok.
+MISTRAL_EM_EFFORT = "high"
 PROVIDER_TIER_MODELS: dict[str, dict[str, str | None]] = {
     "codex": dict(zip(TIERS, ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", None, None))),
     "agy": dict(zip(TIERS, ("gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", None, None))),

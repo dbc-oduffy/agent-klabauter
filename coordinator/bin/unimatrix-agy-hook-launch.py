@@ -4,7 +4,7 @@
 Run in the declared agy sidecar (unimatrix-agy-sidecar.py, in-process) and inside an agy run_command
 (prefixed by unimatrix-agy-hook-pretool.py), where it and the leg inherit agy's language-server address
 and token and the leg starts live, replacing a pending one; run by the SessionStart hook without
-credentials, the leg starts pending (queuing peer messages, no recorded address). Input:
+credentials, a verified Agy owner gets a pending record and an on-disk queue. Input:
 `--conversation <id> --agy-pid <pid>`, else one JSON object on stdin {"conversationId", "agyPid"}.
 The record it writes (see the pretool hook's docstring) stamps the agy pid and LS address the leg
 was started under; the pretool hook compares against them.
@@ -91,39 +91,91 @@ def launch_cwd(*candidates) -> "str | None":
     return None
 
 
-def start(req, roster, state) -> None:
-    """Start the leg: live when the env carries the token and LS address, else pending (queues messages)."""
+def start(req, roster, state):
+    """Launch the credentialed leg or register a durable queue for a verified owner."""
     conv = req.get("conversationId") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
-    if not isinstance(conv, str) or not CONV_RE.match(conv):
+    if not isinstance(conv, str) or not CONV_RE.fullmatch(conv):
         return
+    state.mkdir(parents=True, exist_ok=True)
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    from _unimatrix.agy_spool import _locked
+    with _locked(state / f"{conv}.start"):
+        return _start_locked(req, roster, state, conv)
+
+
+def _start_locked(req, roster, state, conv):
+    from _unimatrix import proc
     ls = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
     live = bool(ls and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"))
     env = dict(os.environ, ANTIGRAVITY_CONVERSATION_ID=conv)
     if not live:
         env.pop("ANTIGRAVITY_CSRF_TOKEN", None)  # a token without an LS address would make a live leg with no target
-    state.mkdir(parents=True, exist_ok=True)
     record = state / f"{conv}.json"
+    old = {}
+    owner_pid = req.get("agyPid")
     try:
-        old_cwd = json.loads(record.read_text()).get("cwd")
+        owner_stamp = proc.proc_start(owner_pid) if type(owner_pid) is int and owner_pid > 0 and proc.pid_alive(owner_pid) else None
+    except OSError:
+        owner_stamp = None
+    if "agyProcStart" in req and req["agyProcStart"] != owner_stamp:
+        return "unverified-owner"
+    try:
+        old = json.loads(record.read_text())
+        old_cwd = old.get("cwd")
+        owner = old.get("agy_pid")
+        if type(owner) is int and owner > 0 and owner != owner_pid and roster.pid_alive(owner):
+            old_birth = old.get("agy_proc_start")
+            if not old_birth:
+                return "owned-by-other-gui"
+            try:
+                if proc.proc_start(owner) == old_birth:
+                    return "owned-by-other-gui"
+            except OSError:
+                return "owned-by-other-gui"
     except (OSError, ValueError, AttributeError):
         old_cwd = None
+    if req.get("upgradePending"):
+        if (not isinstance(old, dict) or old.get("mode") != "pending" or old.get("conversation") != conv
+                or old.get("agy_pid") != owner_pid
+                or (old.get("spooled") and proc.agy_pending_owner_state(old) != "live")):
+            return "unverified-owner"
     cwd = launch_cwd(req.get("cwd"), os.getcwd(), old_cwd)  # the request, this process's dir, then what an earlier start recorded
     try:
         old = json.loads(record.read_text())
         old_alive = roster.pid_alive(int(old["pid"]))
+        if old_alive and old.get("procStart"):
+            try:
+                old_alive = proc.proc_start(int(old["pid"])) == old["procStart"]
+            except OSError:
+                return "unverified-leg"
         old_live = old.get("mode", "live") == "live"
         old_ep = old.get("endpoint")
         old_ep_ok = os.name == "nt" or not (isinstance(old_ep, str) and os.path.isabs(old_ep)) or os.path.exists(old_ep)
         if old_alive and old_ep_ok and live and old_live and old.get("ls_address") == ls:
             if old.get("agy_pid") != req.get("agyPid") or old.get("cwd") != cwd:  # stamp it, or the hook asks again every call
-                write_record(record, dict(old, agy_pid=req.get("agyPid"), cwd=cwd))
+                write_record(record, dict(old, agy_pid=owner_pid, agy_proc_start=owner_stamp, cwd=cwd))
             return  # already current for this language server
-        if old_alive and old_ep_ok and not live and old.get("agy_pid") == req.get("agyPid"):
+        if old_alive and old_ep_ok and not live and old.get("agy_pid") == owner_pid:
             return  # a pending start never replaces a leg of this agy process, live or pending
         if old_alive:
+            if not old.get("procStart"):
+                return "unverified-leg"
             os.kill(int(old["pid"]), signal.SIGTERM)  # stale, or pending being made live
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    if not live:
+        if not owner_stamp:
+            return "unverified-owner"
+        pending = {"mode": "pending", "spooled": True, "conversation": conv, "cwd": cwd,
+                   "agy_pid": owner_pid, "agy_proc_start": owner_stamp}
+        if proc.agy_presence_held(conv):
+            pending["presence_bound"] = True
+        if isinstance(old, dict) and old.get("name") and old.get("cwd") == cwd:
+            pending["name"] = old["name"]
+        if old != pending:
+            write_record(record, pending)
+        return
     ep = roster.local_endpoint(f"agy-leg-{conv}")
     env["AGY_LEG_LOG"] = str(state / f"{conv}.log")
     if isinstance(req.get("agyPid"), int) and req["agyPid"] > 0:
@@ -131,8 +183,13 @@ def start(req, roster, state) -> None:
     p = subprocess.Popen([roster.console_python(), str(HERE / "unimatrix-agy-leg.py"), ep], env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          **detach_kwargs())
-    write_record(record, {"pid": p.pid, "conversation": conv, "endpoint": ep, "ls_address": ls,
-                          "cwd": cwd, "agy_pid": req.get("agyPid"), "mode": "live" if live else "pending"})
+    if p.poll() is not None:
+        return "dead-leg"
+    data = {"pid": p.pid, "conversation": conv, "endpoint": ep, "ls_address": ls,
+            "cwd": cwd, "agy_pid": owner_pid, "agy_proc_start": owner_stamp, "mode": "live"}
+    if isinstance(old, dict) and old.get("name") and old.get("cwd") == cwd:
+        data["name"] = old["name"]
+    write_record(record, data)
 
 
 def main(argv=None):

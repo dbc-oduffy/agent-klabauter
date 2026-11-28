@@ -65,6 +65,72 @@ def peer_name(session_id, cwd, box_fn=None) -> str:
     return f"grok-{_clean(base) or 'session'}-{session_id[:8]}-on-{_clean(box)}"
 
 
+def coordinator_worker(env=None):
+    env = os.environ if env is None else env
+    return bool(env.get("COORDINATOR_PARENT_SESSION_ID", "").strip()
+                or env.get("COORDINATOR_AGENT_WORKER", "").lower() in ("1", "true", "yes")
+                or env.get("COORDINATOR_AGENT_ROLE", "").strip() not in ("", "em"))
+
+
+@functools.lru_cache(maxsize=512)
+def _worker_at_birth(pid, birth):
+    try:
+        import psutil
+    except ImportError:
+        return False
+    try:
+        return coordinator_worker(psutil.Process(pid).environ())
+    except (OSError, psutil.Error):
+        return False
+
+
+def _worker_pid(pid):
+    if pid == os.getpid():
+        return coordinator_worker()
+    try:
+        return _worker_at_birth(pid, _proc.proc_start(pid))
+    except OSError:
+        return False
+
+
+@functools.lru_cache(maxsize=32)
+def _long_cwd_group(sessions, cwd, stamp):
+    for marker in sessions.glob("*/.cwd"):
+        try:
+            if marker.read_text(encoding="utf-8").rstrip("\r\n") == cwd:
+                return marker.parent
+        except OSError:
+            continue
+    return None
+
+
+@functools.lru_cache(maxsize=512)
+def _subagent_summary(path, session_id, stamp, size):
+    try:
+        row = json.loads(path.read_bytes())
+        return (row["info"]["id"] == session_id
+                and row.get("session_kind") in ("subagent", "subagent_fork", "subagent_resume"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def native_subagent(home, cwd, session_id):
+    if _resumable_path(home, session_id) is None or not cwd:
+        return False
+    path = session_updates_path(home, cwd, session_id).with_name("summary.json")
+    try:
+        if len(path.parent.parent.name) > 255:
+            sessions = Path(home) / "sessions"
+            group = _long_cwd_group(sessions, str(cwd), sessions.stat().st_mtime_ns)
+            if group is None:
+                return False
+            path = group / session_id / "summary.json"
+        stat = path.stat()
+        return _subagent_summary(path, session_id, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return False
+
+
 def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), box_fn=None):
     """Peers for every live row of active_sessions.json: vendor grok, target the session id, cwd the row's."""
     try:
@@ -81,7 +147,8 @@ def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), 
             continue
         sid, cwd, pid = row.get("session_id"), row.get("cwd"), row.get("pid")
         if (not isinstance(sid, str) or not sid or not isinstance(cwd, str) or not cwd
-                or type(pid) is not int or sid in taken_targets or sid in seen or not alive(pid)):
+                or type(pid) is not int or sid in taken_targets or sid in seen or not alive(pid)
+                or native_subagent(home or grok_home(), cwd, sid) or _worker_pid(pid)):
             continue
         name = peer_name(sid, cwd, box_fn=box_fn)
         if name in taken_names:
@@ -179,6 +246,16 @@ def _read_rows(home=None):
     except (OSError, ValueError):
         return []
     return rows if isinstance(rows, list) else []
+
+
+def worker_target(home, cwd, session_id):
+    for row in _read_rows(home):
+        if isinstance(row, dict) and row.get("session_id") == session_id:
+            if type(row.get("pid")) is int and _worker_pid(row["pid"]):
+                return True
+            if isinstance(row.get("cwd"), str) and row["cwd"]:
+                cwd = row["cwd"]
+    return native_subagent(home, cwd, session_id)
 
 
 def _registry_map(registry, session_id=None, tty_of=None):
@@ -315,7 +392,7 @@ def session_id_from_launch(stdout):
 def record_launch(home, stdout, cwd):
     """Mark the session a launch stdout names. None when the stdout has no session id."""
     session_id = session_id_from_launch(stdout)
-    if session_id is None:
+    if session_id is None or coordinator_worker() or native_subagent(home, cwd, session_id):
         return None
     mark_resumable(home, session_id, cwd)
     return session_id
@@ -576,7 +653,10 @@ def take_shown(home, session_id):
 
 def serve_inbox(session_id, home=None):
     """Print one line per agent message. Blocks until the process is killed."""
-    inbox = AgentInbox(home or grok_home(), session_id, on_line=lambda line: print(line, flush=True))
+    home = home or grok_home()
+    if coordinator_worker() or worker_target(home, os.getcwd(), session_id):
+        return
+    inbox = AgentInbox(home, session_id, on_line=lambda line: print(line, flush=True))
     inbox.start()
     try:
         inbox._thread.join()
@@ -593,7 +673,9 @@ async def deliver(session_id, cwd, text, timeout=TURN_TIMEOUT, binary=None, runn
     listener is a failed delivery, not a queued user turn.
     The unused parameters stay so existing callers keep a stable signature.
     """
-    del cwd, timeout, binary, runner, registry, is_live_grok, submit, tty_of
+    del timeout, binary, runner, registry, is_live_grok, submit, tty_of
+    if worker_target(home or grok_home(), cwd, session_id):
+        return "delivery failed: Grok subagent must receive through its parent session"
     return await asyncio.to_thread(post_agent_mail, home if home is not None else grok_home(), session_id, text)
 
 

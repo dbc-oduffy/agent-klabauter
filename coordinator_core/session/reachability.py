@@ -270,7 +270,7 @@ class Candidate:
 
     session_id: str
     name: str
-    ref: str
+    ref: str | None
     address: str | None
 
 
@@ -315,13 +315,17 @@ class ResolveResult:
     fallback_channel: str | None = None
 
 
+def _codex_unimatrix_address(record: harness_registry.ExternalRegistryRecord) -> str | None:
+    if record.provider == "codex" and record.unimatrix_ready and record.unimatrix_address == record.name:
+        return record.unimatrix_address or None
+    return None
+
+
 def messaging_available(snapshot: dict) -> bool:
-    """True if ANY live record carries a `messaging_socket_path` -- i.e.
-    the harness's cross-session messaging inbox is bound somewhere on this
-    box and peer addresses can exist at all.
+    """Whether the snapshot has a native messaging socket or a verified Codex alias.
 
     Mirrors the harness's own local-peer enumeration, which filters its
-    session records on exactly this field (`r.sock && r.sock !== self`)
+    session records on the socket field (`r.sock && r.sock !== self`)
     before probing each socket: a registry in which no record carries one
     yields an EMPTY peer list from the harness itself, so every address
     this module could compute would be refused. False is therefore a fact
@@ -346,9 +350,8 @@ def messaging_available(snapshot: dict) -> bool:
     Visibility and DELIVERABILITY are different predicates on this harness
     version -- measured 2026-08-15, every record on this box carried
     `peerProtocol: 1` while 0/42 carried `messaging_socket_path` -- so a
-    peer can be listed and still be unaddressable. This function answers
-    the deliverability question and must keep answering it with `messaging_
-    socket_path` alone; see the module docstring for the full measurement.
+    peer can be listed and still be unaddressable. The native harness
+    predicate continues to use `messaging_socket_path`.
 
     A `False` return does NOT say whether anything asked the harness to open
     the gate. That question is `coordinator_core.session.messaging_gate.
@@ -357,7 +360,9 @@ def messaging_available(snapshot: dict) -> bool:
     deliverability and this session's own request are different facts, and
     folding either into the other is the collapse that module exists to undo.
     """
-    return any(record.messaging_socket_path for record in snapshot.values())
+    return any(record.messaging_socket_path or (
+        isinstance(record, harness_registry.ExternalRegistryRecord) and _codex_unimatrix_address(record)
+    ) for record in snapshot.values())
 
 
 def _normalize_path(path: str) -> str:
@@ -451,6 +456,11 @@ def _widen_ref(full12: str, other_full12s: list[str]) -> str:
 
 def _resolve_one(sid: str, snapshot: dict) -> Candidate | None:
     record = snapshot.get(sid)
+    if isinstance(record, harness_registry.ExternalRegistryRecord) and record.provider == "codex":
+        address = _codex_unimatrix_address(record)
+        if address:
+            return Candidate(session_id=sid, name=address, ref=None, address=address)
+        return None
     if record is None or not record.name or not record.messaging_socket_path:
         return None
 
@@ -485,10 +495,8 @@ def resolve_candidates(snapshot: dict) -> list[Candidate]:
     change other sessions' refs and is a caller error, not a supported
     input shape.
 
-    A session id whose record lacks a usable `name`/`messaging_socket_path`
-    is omitted from the result entirely (matching `_resolve_one`'s own
-    `None` return) rather than emitting a placeholder `Candidate` with a
-    guessed or blank address.
+    Native harness records require a name and socket path. Codex records
+    require a verified Unimatrix alias. Unaddressable records are omitted.
     """
     candidates: list[Candidate] = []
     for sid in snapshot:

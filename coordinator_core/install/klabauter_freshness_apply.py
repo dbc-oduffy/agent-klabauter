@@ -18,6 +18,7 @@ from typing import Callable, Mapping, Optional
 
 from coordinator_core.git.run import GitResult, run_git
 from coordinator_core.install import klabauter_freshness as kf
+from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 
 UNIMATRIX_INSTALLER_RELPATH = ("coordinator", "bin", "unimatrix-install.py")
 UNIMATRIX_DEST_DIRNAME = "unimatrix"
@@ -357,3 +358,24 @@ def apply_freshness(
             _write_record(settings_home, key)
             result.surfaced = True
     return result
+
+
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="klabauter-freshness-apply",
+    source_module="coordinator_core.install.klabauter_freshness_apply",
+    clauses=(
+        StaticClause(
+            entries=(
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<settings-home>/coordinator/klabauter-freshness.json",
+                    reason=(
+                        "_write_record(): rewrites the freshness record via a "
+                        "pid-suffixed .tmp sibling + os.replace; _clear_record() "
+                        "unlinks it when the checkout vanishes. No other write."
+                    ),
+                ),
+            ),
+        ),
+    ),
+)

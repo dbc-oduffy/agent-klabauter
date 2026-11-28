@@ -31,7 +31,9 @@ from coordinator_core.codex_runner.agy import AgyUnavailable, resolve_agy
 from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
 from coordinator_core.codex_runner.capture_provider import captured_usage, spawn_collector
 from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
-from coordinator_core.codex_runner.resolve import codex_family_stage_argv, preflight_auth, resolve_codex
+from coordinator_core.codex_runner.resolve import (
+    codex_family_stage_argv, darwin_observed_exec, preflight_auth, resolve_codex,
+)
 from coordinator_core.codex_runner.sandbox_preflight import (
     SandboxSetupRefused,
 )
@@ -1132,6 +1134,51 @@ def _repair_json_text(text: str):
     raise ValueError("inner-quote repair exhausted")
 
 
+def _grok_json_candidates(text: str) -> list[dict]:
+    """Every JSON object a reply text offers, trailing first: the answer may sit in prose."""
+    try:
+        return [_trailing_json(text)]
+    except ValueError:
+        pass
+    found, decoder = [], json.JSONDecoder()
+    start = text.find("{")
+    while start != -1 and len(found) < 8:
+        try:
+            value, _end = decoder.raw_decode(text, start)
+        except ValueError:
+            value = None
+        if isinstance(value, dict):
+            found.append(value)
+        start = text.find("{", start + 1)
+    return found
+
+
+def _grok_schema_value(raw: str, text: str, schema: dict):
+    """The reply's schema-valid object when a grok stage narrates around it.
+
+    Grok streams text chunks: narration, then the JSON answer, then more narration. The joined
+    text is therefore not trailing-JSON, so each text chunk is tried on its own as well as the
+    whole receipt; the first object matching `schema` wins. When none matches, the error names
+    the schema and quotes the reply tail instead of leaking a bare decoder message.
+    """
+    candidates = [text, raw]
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "text" and isinstance(event.get("data"), str):
+            candidates.append(event["data"])
+    for candidate in candidates:
+        for value in _grok_json_candidates(candidate):
+            try:
+                jsonschema.validate(fill_omitted_nullable(unwrap_rpc_envelope(value, schema), schema), schema)
+            except (ValueError, jsonschema.ValidationError):
+                continue
+            return value
+    raise ValueError(f"no JSON object matching the schema: {raw.strip()[-400:]}")
+
+
 def _trailing_json(text: str):
     """Parse a reply that is JSON, a fenced JSON block, or narration ending in a JSON object.
 
@@ -1157,6 +1204,7 @@ def _trailing_json(text: str):
 
 
 _OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
+_SIZING_SCOUT_AGENT_TYPE = "coordinator:sizing-scout"
 _COMMIT_AGENT_TYPE = "coordinator:git-commit-agent"
 # Children that run coordinator-invoke and nothing else get only this allow rule. The rule grammar is
 # grok's; a rejected pattern surfaces as the named cancel error. Literals match ask_compose's.
@@ -1259,7 +1307,12 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
                     allows = (f"Bash({launcher}:*)",)
             else:
                 permission_mode = "bypassPermissions"
-                allows = (*_SHELL_ALLOW, _EXAMPLE_RETRIEVAL_REPO_ALLOW)
+                # A sizing scout only reads the tree and runs the sizing tools; a code stage is
+                # told to run grok's Execute shell tool and the example-retrieval-repo MCP read tools.
+                if agent_type == _SIZING_SCOUT_AGENT_TYPE:
+                    allows = ("Bash", "PowerShell")
+                else:
+                    allows = (*_SHELL_ALLOW, _EXAMPLE_RETRIEVAL_REPO_ALLOW)
             output_format = "streaming-json" if agent_type == "coordinator:sizing-scout" else "json"
             argv = [*resolve_grok(), "--prompt-file", str(artifact_dir / "prompt.txt"),
                     "--output-format", output_format, "--permission-mode", permission_mode,
@@ -1298,13 +1351,31 @@ def _grok_child_path(env: dict[str, str]) -> str:
     return os.pathsep.join(filter(None, parts))
 
 
-def _family_text(backend: str, stdout: Path) -> str:
+def _stderr_note(stderr: Path | None) -> str:
+    """The child's stderr tail, appended to a named grok failure so the cause carries the reason."""
+    if stderr is None:
+        return ""
+    try:
+        note = stderr.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    return f": {note[-1000:]}" if note else ""
+
+
+def _family_text(backend: str, stdout: Path, stderr: Path | None = None) -> str:
     """Final response text from a Grok or Agy receipt."""
     raw = stdout.read_text(encoding="utf-8", errors="replace")
     if backend == "grok":
-        text = _grok_envelope(raw).get("text")
-        if not isinstance(text, str):
-            raise ValueError("grok envelope has no text")
+        if not raw.strip():
+            raise ValueError("grok wrote nothing to stdout" + _stderr_note(stderr))
+        try:
+            envelope = _grok_envelope(raw)
+        except ValueError as exc:
+            raise ValueError(f"{exc}{_stderr_note(stderr)}") from exc
+        text = envelope.get("text")
+        if not isinstance(text, str) or not text.strip():
+            stop = envelope.get("stopReason") or "unknown"
+            raise ValueError(f"grok reply has no final text (stopReason {stop}){_stderr_note(stderr)}")
         return text
     result = None
     for line in raw.splitlines():
@@ -1681,14 +1752,13 @@ def run_agent(
         private_settings = _private_cli_settings(private_cli, repo_root=repo_root, artifact_dir=artifact_dir,
             parent_session_id=parent_session_id, fire_id=fire_id, request_id=request_id)
         full_prompt += private_settings[1]
-    if on_native_thread is not None:
-        if backend != 'codex':
-            raise AgentFailed('native identity callback requires Codex backend')
-        if sys.platform != 'darwin':
+        if on_native_thread is not None:
+            if backend != 'codex':
+                raise AgentFailed('native identity callback requires Codex backend')
             _protected_observer_path(repo_root, artifact_dir)
     artifact_dir = Path(artifact_dir).resolve()
     artifact_dir.mkdir(parents=True, exist_ok=True)
-    if on_native_thread is not None and sys.platform != 'darwin':
+    if on_native_thread is not None:
         _protected_observer_path(repo_root, artifact_dir)
     (artifact_dir / "prompt.txt").write_text(full_prompt, encoding="utf-8")
     env = _environment()
@@ -1717,7 +1787,6 @@ def run_agent(
         preflight_auth(env=env, requested=False)
         native_cli = resolve_codex(env=env)
         if sys.platform == 'darwin' and on_native_thread is not None:
-            from coordinator_core.codex_runner.resolve import darwin_observed_exec
             native_cli = darwin_observed_exec(native_cli)
         # Resolve the real native binary before private PATH can affect lookup.
         if private_settings is not None:
@@ -1878,9 +1947,11 @@ def run_agent(
                 cancelled = _grok_cancellation(artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt")
                 if cancelled:
                     raise AgentFailed(cancelled)
-            text = _family_text(backend, artifact_dir / "stdout.jsonl")
+            text = _family_text(backend, artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt")
             if schema is not None:
-                value = _trailing_json(text)
+                value = (_grok_schema_value(
+                    (artifact_dir / "stdout.jsonl").read_text(encoding="utf-8", errors="replace"), text, schema,
+                ) if backend == "grok" else _trailing_json(text))
             else:
                 value = text
         else:

@@ -5,6 +5,7 @@ import asyncio
 import uuid
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from _unimatrix import proc as _proc
 from _unimatrix import transport as _transport
+from _unimatrix import agy_spool, paths
 
 BRAIN_ENV = "AGY_BRAIN_DIR"
 NO_REPLY = "[unimatrix-peer-agy] no final agy reply within timeout"
@@ -102,25 +104,78 @@ async def await_reply(path, baseline, timeout=600, interval=1.0):
         await asyncio.sleep(interval)
 
 
-async def agy_turn(leg_sock, tpath, text, timeout=600, interval=1.0, sender=None, wait_reply=True):
+def _pending_record(state, target):
+    try:
+        record = json.loads((state / f"{target}.json").read_bytes())
+    except (OSError, ValueError):
+        return None
+    if (isinstance(record, dict) and record.get("mode") == "pending" and record.get("spooled") is True
+            and "pid" not in record and "agy_pid" in record and record.get("conversation") == target):
+        return record
+    return None
+
+
+def _queue_for_resume(target, text, source_name, owner=None):
+    if not isinstance(target, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", target):
+        return NO_LEG
+    state = paths.state_dir() / "agy-legs"
+    if owner is None and not ((state / f"{target}.log").is_file() or transcript_path(target).is_file()):
+        return NO_LEG
+    state.mkdir(parents=True, exist_ok=True)
+    with agy_spool.delivery_lock(state / f"{target}.doorbell"):
+        if owner is None:
+            agy_spool.ensure_pending_record(state, target)
+        else:
+            with agy_spool._locked(state / f"{target}.start"):
+                current = _pending_record(state, target)
+                if (not current or _proc.agy_pending_owner_state(current) != "live"
+                        or (current["agy_pid"], current["agy_proc_start"]) != owner):
+                    return NO_LEG
+                try:
+                    msg_id = agy_spool.spool_append(state, target, text, source_name)
+                except OSError as exc:
+                    return f"[unimatrix-peer-agy] delivery failed: {exc}"
+                directory = state / f"{target}.doorbell"
+                tmp = directory / f"{msg_id}.tmp"
+                try:
+                    tmp.write_text(json.dumps({"id": msg_id, "text": text}), encoding="utf-8")
+                    os.replace(tmp, directory / f"{msg_id}.msg")
+                except OSError:
+                    pass
+                return {"queued": True, "spooled": True, "msg_id": msg_id, "from": source_name}
+        wake = state / f"{target}.queue.wake"
+        previous = wake.is_file()
+        if not previous:
+            wake.touch()
+        try:
+            msg_id = agy_spool.spool_append(state, target, text, source_name)
+        except OSError as exc:
+            if not previous:
+                wake.unlink(missing_ok=True)
+            return f"[unimatrix-peer-agy] delivery failed: {exc}"
+    return {"queued": True, "spooled": True, "msg_id": msg_id, "from": source_name}
+
+
+async def agy_turn(leg_sock, tpath, text, timeout=600, interval=1.0, sender=None, wait_reply=True,
+                   conversation_id=None, source_name=None):
     """What did agy answer to `text`: baseline the transcript, deliver via the leg, return the reply.
 
-    When `wait_reply` is False (peer-to-peer send where the receiver replies asynchronously via
-    unimatrix-send.py), return a written receipt as soon as the leg accepts the message so two peers
-    cannot deadlock waiting on each other's turn to end.
+    Peer-to-peer sends (`wait_reply=False`) return a receipt without waiting for a model turn.
     """
     baseline = len(rows(tpath)) if wait_reply else 0
     try:
         ack = await asyncio.to_thread(sender or to_leg, leg_sock, text)
     except (FileNotFoundError, ConnectionRefusedError):
-        return NO_LEG
+        return await asyncio.to_thread(_queue_for_resume, conversation_id, text, source_name)
     if not ack.get("ok"):
         return f"[unimatrix-peer-agy] delivery failed: {ack}"
-    if ack.get("queued") and not ack.get("rung"):
-        return QUEUED
-    if not wait_reply:
-        if ack.get("rung") and ack.get("msg_id"):
-            return {"written": True, "msg_id": ack["msg_id"]}
+    if ack.get("queued"):
+        if not wait_reply or not ack.get("rung"):
+            receipt = {"queued": True}
+            if ack.get("msg_id"):
+                receipt["msg_id"] = ack["msg_id"]
+            return receipt
+    elif not wait_reply:
         return {"written": True, "msg_id": str(uuid.uuid4())}
     return await await_reply(tpath, baseline, timeout, interval)
 
@@ -134,12 +189,28 @@ class AgyAdapter:
     def discover_peers(self, **kwargs) -> list[dict]:
         return []
 
-    async def deliver(self, peer: dict, text: str, leg_endpoint_fn=None, timeout=600, interval=1.0) -> str:
+    async def deliver(self, peer: dict, text: str, leg_endpoint_fn=None, timeout=600, interval=1.0, from_=None):
         target = peer["target"]
+        if not isinstance(target, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", target):
+            return NO_LEG
+        record = _pending_record(paths.state_dir() / "agy-legs", target)
+        if record is not None:
+            owner = (record.get("agy_pid"), record.get("agy_proc_start"))
+            result = await asyncio.to_thread(_queue_for_resume, target, text, from_, owner)
+            if result != NO_LEG:
+                return result
+            try:
+                current = json.loads((paths.state_dir() / "agy-legs" / f"{target}.json").read_bytes())
+            except (OSError, ValueError):
+                return NO_LEG
+            if (not isinstance(current, dict) or current.get("mode") != "live"
+                    or (current.get("agy_pid"), current.get("agy_proc_start")) != owner):
+                return NO_LEG
         ep = leg_endpoint_fn(target) if leg_endpoint_fn else peer.get("endpoint")
         if not ep:
-            return NO_LEG
-        return await agy_turn(ep, transcript_path(target), text, timeout=timeout, interval=interval)
+            return await asyncio.to_thread(_queue_for_resume, target, text, from_)
+        return await agy_turn(ep, transcript_path(target), text, timeout=timeout, interval=interval,
+                              conversation_id=target, source_name=from_, wait_reply=not peer.get("deliver_only"))
 
     def owned_endpoints(self, state_root=None) -> set[str]:
         if state_root is None:

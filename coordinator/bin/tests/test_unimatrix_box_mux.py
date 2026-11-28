@@ -22,6 +22,34 @@ def _load(path, name):
     return mod
 
 
+def test_concurrent_cold_clients_only_observe_initialized_carrier(monkeypatch):
+    from importlib.machinery import SourceFileLoader
+
+    bridge = _load(BIN / "unimatrix-bridge.py", "cold_client_bridge")
+    inbox = _load(BIN / "unimatrix-inbox.py", "cold_client_inbox")
+    monkeypatch.delitem(sys.modules, "unimatrix_box_mux", raising=False)
+    entered, release = threading.Event(), threading.Event()
+    execute = SourceFileLoader.exec_module
+
+    def pause(loader, module):
+        if module.__name__ == "unimatrix_box_mux":
+            entered.set()
+            assert release.wait(3)
+        return execute(loader, module)
+
+    monkeypatch.setattr(SourceFileLoader, "exec_module", pause)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(bridge._box_mux)
+        assert entered.wait(3)
+        second = pool.submit(lambda: inbox._box_mux().for_remote)
+        try:
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.05)
+        finally:
+            release.set()
+        assert second.result() is first.result().for_remote
+
+
 @pytest.fixture
 def mux():
     return _load(BIN / "lib" / "unimatrix_box_mux.py", "unimatrix_box_mux")
@@ -92,6 +120,7 @@ def test_eight_concurrent_sends_to_one_box_spawn_one_carrier(world):
     assert [r.returncode for r in results] == [0] * 8
     assert [r.stdout for r in results] == [f"send-session {i}|m{i}".encode() for i in range(8)]
     assert lines(world.log) == ["carrier"]
+    assert len(world.brokers) == 1
 
 
 def test_an_old_far_relay_without_mux_is_served_one_shot_single_flight(world, monkeypatch):
@@ -161,9 +190,83 @@ def test_a_dead_pid_lock_is_replaced_by_a_fresh_broker(world, mux):
     assert r.returncode == 0 and len(world.brokers) == 1
 
 
+def test_broker_holds_ownership_across_publication_and_only_removes_its_generation(tmp_path, monkeypatch, mux):
+    first = mux.Broker("farbox", "key", "farbox", tmp_path)
+    second = mux.Broker("farbox", "key", "farbox", tmp_path)
+    path = mux.lock_path(tmp_path, "farbox")
+    publishing, published, resume = threading.Event(), threading.Event(), threading.Event()
+    link = mux.os.link
+
+    def pause_publication(src, dst):
+        publishing.set()
+        assert resume.wait(3)
+        link(src, dst)
+        published.set()
+
+    monkeypatch.setattr(mux.os, "link", pause_publication)
+    with ThreadPoolExecutor(2) as pool:
+        owner = pool.submit(first.serve)
+        try:
+            assert publishing.wait(3)
+            assert not path.exists()
+            pool.submit(second.serve).result(timeout=2)
+            assert second._sock is None
+            resume.set()
+            assert published.wait(3)
+            record = mux.read_lock(path)
+            assert mux.lock_live(record)
+            client = mux.BrokerChannel("farbox", "key", "farbox", tmp_path,
+                                       spawn_broker=lambda: pytest.fail("spawned a second broker"))
+            assert client._lock() == record
+            replacement = {**record, "token": "subsequent-generation"}
+            path.write_text(json.dumps(replacement))
+        finally:
+            resume.set()
+            first.stopped.set()
+        owner.result(timeout=3)
+    assert mux.read_lock(path) == replacement
+    assert path.with_suffix(".owner").exists()
+
+
+def test_broker_respects_existing_live_or_publishing_legacy_record(tmp_path, mux):
+    path = mux.lock_path(tmp_path, "farbox")
+    path.parent.mkdir(parents=True)
+    pid = mux.os.getpid()
+    current = {"pid": pid, "procStart": mux._liveness().proc_start(pid), "token": "legacy", "port": 1}
+    for data in (json.dumps(current), '{"pid":'):
+        path.write_text(data)
+        broker = mux.Broker("farbox", "key", "farbox", tmp_path, idle=0)
+        broker.serve()
+        assert path.read_text() == data
+        assert broker._sock is None
+
+
 def test_a_lock_naming_a_reused_pid_is_not_a_live_broker(mux):
     import os
     assert not mux.lock_live({"pid": os.getpid(), "procStart": "not-my-start-stamp", "port": 1, "token": "t"})
+
+
+@pytest.mark.spawns_process
+def test_killed_broker_releases_os_fence_and_stale_publication_is_replaced(world, mux):
+    import time
+
+    path = mux.lock_path(world.home, "farbox")
+    args = [sys.executable, mux.__file__, "broker", "--box", "farbox", "--host", "farbox",
+            "--key", str(world.key), "--home", str(world.home)]
+    child = subprocess.Popen(args, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        deadline = time.monotonic() + 3
+        while not path.exists() and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(.01)
+        original = mux.read_lock(path)
+        assert original and original["pid"] == child.pid and mux.lock_live(original)
+    finally:
+        child.kill()
+        child.wait(timeout=3)
+    assert mux.read_lock(path) == original and not mux.lock_live(original)
+    assert world.chan().run("roster", b"").returncode == 0
+    replacement = mux.read_lock(path)
+    assert replacement["token"] != original["token"] and mux.lock_live(replacement)
 
 
 def test_every_ssh_argv_carries_the_host_key_alias_and_a_host_name(mux, monkeypatch):
@@ -343,7 +446,7 @@ def test_an_inbox_client_given_an_unmapped_ip_remote_with_no_membership_connects
     monkeypatch.setattr(sys.modules["unimatrix_box_mux"], "member_ip_hosts", lambda: {})
     monkeypatch.setattr(client, "pick_remote", lambda *a: "me@192.168.0.116")
     argv = []
-    proc = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO(), pid=7, wait=lambda: 0)
+    proc = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO(), pid=7, wait=lambda: 0, poll=lambda: 0)
     monkeypatch.setattr(client.subprocess, "Popen", lambda cmd, **kw: argv.append(cmd) or proc)
     try:
         client.main(["1", "temporary", str(tmp_path / "log"), "--remote", "me@192.168.0.116"])
@@ -525,14 +628,14 @@ def test_is_publish_working_dir_recognises_a_round_path(mux, monkeypatch, tmp_pa
     publish_round = pytest.importorskip("coordinator_core.publish_round")
 
     monkeypatch.setattr(publish_round, "round_root", lambda: tmp_path)
-    assert mux._is_publish_working_dir(tmp_path / "publish-round-1-abc" / "mirror-x" / "f.py")
+    assert mux._is_publish_working_dir(tmp_path / "round.20261128T120000Z.123" / "mirror-x" / "f.py")
     assert not mux._is_publish_working_dir(tmp_path / "engine" / "f.py")
 
 
 def test_is_publish_working_dir_is_false_when_the_engine_has_no_publish_round(mux, monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "coordinator_core.publish_round", None)
     monkeypatch.delattr("coordinator_core.publish_round", raising=False)
-    assert not mux._is_publish_working_dir(tmp_path / "publish-round-1-abc" / "f.py")
+    assert not mux._is_publish_working_dir(tmp_path / "round.20261128T120000Z.123" / "f.py")
 
 
 FAR_SID = "5a1f0c2e-1111-4222-8333-444455556666"

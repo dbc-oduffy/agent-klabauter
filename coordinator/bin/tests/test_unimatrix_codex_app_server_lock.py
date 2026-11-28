@@ -77,7 +77,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def _drive_router(box, monkeypatch):
     router = box["router"]
     tmp = box["tmp"]
-    monkeypatch.setattr(router, "codex_thread_metadata", lambda home: {THREAD: ROOT_ROW})
+    monkeypatch.setattr(router, "codex_thread_metadata", lambda home, targets=None: {THREAD: ROOT_ROW})
     monkeypatch.setattr(router, "codex_rollout_addressable", lambda *a: True)
     r = router.Router([dict(box["peer"])], sessions_dir=tmp / "sessions", state_dir=tmp / "state",
                       endpoint_dir=tmp / "eps", adapters={})
@@ -140,9 +140,8 @@ def _holder_live(argv, lock_held, lock_cli):
         lock_pids_fn=lambda path: [4242], cli_fn=lambda pid: lock_cli, argv_fn=lambda pid: argv)
 
 
-def test_a_live_recorded_app_server_holder_keeps_the_face_live_only_while_it_holds_the_thread_lock() -> None:
-    assert _holder_live(["codex", "app-server", "--listen", "unix://"], False, False) is False
-    assert _holder_live(["codex", "app-server", "--listen", "unix://"], True, False) is True
+def test_a_live_recorded_app_server_holder_does_not_keep_the_face_live() -> None:
+    assert _holder_live(["codex", "app-server", "--listen", "unix://"], True, False) is False
 
 
 def test_a_live_recorded_cli_holder_keeps_the_face_live() -> None:
@@ -206,3 +205,66 @@ def test_a_pidless_legacy_face_whose_lock_a_codex_cli_holds_stays_live_and_backe
     face = _pidless_face()
     assert lv.codex_face_holder(face) == "live"
     assert lv.codex_face_unbacked(face) is False
+
+
+@pytest.mark.spawns_process
+@pytest.mark.skipif(os.name == "nt", reason="isolated daemon control uses a Unix socket")
+def test_disconnected_root_is_unavailable_even_when_daemon_retains_it(tmp_path, monkeypatch):
+    import shutil
+    import tempfile
+    from contextlib import asynccontextmanager
+
+    binary = shutil.which("codex")
+    if binary is None:
+        pytest.skip("requires the installed Codex app-server")
+    adapter = _load("unimatrix-peer-codex.py", "codex_daemon_detach_adapter")
+    protocol = _load("unimatrix-peer-router.py", "codex_daemon_detach_router")._contract()
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+
+    @asynccontextmanager
+    async def client(endpoint):
+        connection = await adapter.WsClient.connect(endpoint)
+        try:
+            await connection.call("initialize", {
+                "clientInfo": {"name": "codex-tui", "version": "1"},
+                "capabilities": {"experimentalApi": True},
+            })
+            await connection.send(json.dumps({"method": "initialized"}))
+            yield connection
+        finally:
+            await connection.close()
+
+    async def exercise(endpoint, server):
+        while not endpoint.exists():
+            assert server.poll() is None, "isolated daemon exited before binding"
+            await asyncio.sleep(0.02)
+        async with client(endpoint) as observer:
+            async with client(endpoint) as owner:
+                result = await owner.call("thread/start", {"cwd": str(tmp_path), "threadSource": "user"})
+                target = result["thread"]["id"]
+            thread = (await observer.call("thread/read", {"threadId": target, "includeTurns": False}))["thread"]
+            assert thread["id"] == target and thread["parentThreadId"] is None
+            bound = {"schema_version": 1, "address_version": 1, "name": NAME, "provider": "codex",
+                     "box": protocol.local_box(), "session_id": target}
+            directory = tmp_path / "settings" / "host-sessions" / "codex"
+            directory.mkdir(parents=True)
+            (directory / f"{target}.json").write_text(json.dumps({**bound, "role": "em", "cwd": str(tmp_path),
+                                                                   "pid": server.pid}), encoding="utf-8")
+            row = {**bound, "vendor": "codex", "target": target, "codexPid": server.pid,
+                   "codexProcStart": _proc().proc_start(server.pid)}
+            locks = tmp_path / "thread-writer-locks"
+            assert _proc().agy_presence_held(target, presence_dir=locks)
+            assert server.pid in (_proc().lock_holder_pids(locks / f"{target}.lock") or ())
+            assert _proc().codex_holder_live(row) is False, thread.get("canAcceptDirectInput")
+
+    # external-constraint: macOS Unix socket paths are limited to 103 bytes.
+    with tempfile.TemporaryDirectory(dir="/tmp") as short_dir:
+        endpoint = Path(short_dir) / "daemon.sock"
+        with subprocess.Popen([binary, "app-server", "--listen", f"unix://{endpoint}"], cwd=tmp_path,
+                              env={"HOME": str(tmp_path), "CODEX_HOME": str(tmp_path), "PATH": os.environ["PATH"]},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
+            try:
+                asyncio.run(asyncio.wait_for(exercise(endpoint, server), timeout=10))
+            finally:
+                server.kill()

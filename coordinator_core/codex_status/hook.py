@@ -19,7 +19,7 @@ from .render import render
 from coordinator_core.group_em.atomic_record import holder_lock
 from coordinator_core._settings_home import settings_home
 
-EVENTS = ("Stop", "SubagentStop", "PostCompact")
+EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact")
 # TRAP: a cold proxy spawn plus upgrade/initialize measures ~0.6s on Windows; a 0.2s handshake
 # never completes ("no upgrade reply") and the title silently never lands. This runs off the
 # hook's wait (warm op thread or detached child), so the bound can cover a cold spawn; the
@@ -42,13 +42,27 @@ def apply_title(value: dict, cwd: str) -> dict:
     argv = CodexAdapter().proxy_argv()
     with codex_app_server._connect(argv, timeout=HANDSHAKE_TIMEOUT_S) as connection:
         deadline = time.monotonic() + REQUEST_TIMEOUT_S
-        loaded = connection.request("thread/loaded/list", {"limit": 256}, deadline) or {}
-        loaded_ids = loaded.get("data", [])
-        thread = sid
-        if thread not in loaded_ids:
-            thread = value.get("thread_id")
-            if not isinstance(thread, str) or thread not in loaded_ids:
-                return {"updated": False, "reason": "thread is not in this loaded app-server namespace"}
+        params = {"limit": 256}
+        rollout_thread = value.get("thread_id")
+        thread = None
+        seen_cursors = set()
+        while True:
+            page = connection.request("thread/loaded/list", params, deadline) or {}
+            loaded = page.get("data", [])
+            if sid in loaded:
+                thread = sid
+                break
+            if isinstance(rollout_thread, str) and rollout_thread in loaded:
+                thread = rollout_thread
+            cursor = page.get("nextCursor")
+            if cursor is None:
+                break
+            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
+                return {"updated": False, "reason": "invalid loaded-thread pagination cursor"}
+            seen_cursors.add(cursor)
+            params = {"limit": 256, "cursor": cursor}
+        if thread is None:
+            return {"updated": False, "reason": "thread is not in this loaded app-server namespace"}
         response = connection.request("thread/read", {"threadId": thread, "includeTurns": False}, deadline) or {}
         actual = response.get("thread") or {}
         if actual.get("id") != thread or not isinstance(actual.get("cwd"), str) or os.path.normcase(os.path.realpath(actual["cwd"])) != os.path.normcase(os.path.realpath(cwd)):

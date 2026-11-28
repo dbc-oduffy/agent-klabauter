@@ -105,7 +105,11 @@ def _open(endpoint: str) -> BinaryIO:
 def _round_trip(root: Path, request: dict) -> dict:
     token = hashlib.sha1(b'engine-stamp:' + (root / 'coordinator_core' / '_engine_stamp').read_bytes()).hexdigest()[:16]
     request['_engine_token'] = token
-    fh = _open(_endpoint(root, token))
+    endpoint = _endpoint(root, token)
+    try:
+        fh = _open(endpoint)
+    except OSError as exc:
+        raise ConnectionError(f"cannot open warm engine endpoint {endpoint}: {exc}") from exc
     try:
         fh.write(json.dumps(request, ensure_ascii=False).encode('utf-8') + b'\n')
         fh.flush()

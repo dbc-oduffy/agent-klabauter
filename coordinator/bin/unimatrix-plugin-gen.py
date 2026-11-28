@@ -306,6 +306,203 @@ def _hook_name(event) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "-", event).lower()
 
 
+VIBE_EVENT_MAP = {
+    "SessionStart": "session_start",
+    "UserPromptSubmit": "pre_agent",
+    "PreToolUse": "pre_tool",
+    "PostToolUse": "post_tool",
+    "Stop": "post_agent",
+}
+#: Vibe forbids `strict` on session_start, post_agent, notification and session_end; on the
+#: escalation-capable types a strict failure denies (fail closed), which is the guard's posture.
+VIBE_STRICT_TYPES = frozenset({"pre_tool", "post_tool", "pre_agent"})
+VIBE_MAX_HOOKS = 128  # vibe refuses a hooks.toml beyond 128 hooks
+VIBE_MAX_HOOK_FILE_BYTES = 64 << 10  # vibe refuses a hooks.toml over 64 KiB
+VIBE_SHIM_REL = "hooks/vibe-hook-run.py"
+VIBE_SHIM_SOURCE = '''"""vibe hook launcher: runs the settings-home hook-run door with stdin mode `hook`, shell-neutral.
+
+argv: [--quiet] [--host-guard <guard.py> --host vibe] <hook-run args...>. --quiet drops the door's
+stderr; --host-guard first asks the host guard (shim, vibe adapter, DIY nag) and answers with its
+deny or reasoned ask, else falls through to the door. The Vibe payload (snake_case) differs from
+the Claude shape only in the hook_event_name value, which is translated both ways; the door's
+Claude verdict becomes Vibe's structured response {decision, reason, system_message,
+hook_specific_output}. Vibe has no hook-driven ask surface, so a door ask-with-reason denies with
+the reason. Exit 0 on every translated verdict: with hooks.toml strict=true a shim failure denies
+(fail closed), and without strict it fail-opens — either way the exit code must not add a second,
+different failure. Non-zero door exits other than 2 are forwarded for Vibe's own failure path.
+"""
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+
+def settings_home():
+    return Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings")
+
+
+def _read_registry_text(path):
+    """Registry text without blocking a concurrent replace; plain read only while no engine is importable."""
+    try:
+        from coordinator_core.shared_read import read_bytes_shared
+    except ImportError:
+        return path.read_text(encoding="utf-8")
+    return read_bytes_shared(path).decode("utf-8")
+
+
+def engine_root():
+    """Published engine root: COORDINATOR_ENGINE_ROOT, else registry key repos.claude_klabauter; None on a miss."""
+    env = os.environ.get("COORDINATOR_ENGINE_ROOT")
+    if env and Path(env).is_dir():
+        return env
+    ml = Path(os.environ.get("MACHINE_LOCAL_REGISTRY_DIR") or settings_home() / "machine-local")
+    root = None
+    for name in ("registry.toml", "registry.local.toml"):
+        try:
+            data = tomllib.loads(_read_registry_text(ml / name))
+        except (OSError, ValueError):
+            continue
+        repos = data.get("repos")
+        root = (repos.get("claude_klabauter") if isinstance(repos, dict) else None) or data.get("repos.claude_klabauter") or root
+    return root if root and (Path(root) / "coordinator_core").is_dir() else None
+
+
+def guard_answer(payload, guard, host):
+    """The host guard's answer when it is a deny or an ask carrying a reason, else None (fall through to the door)."""
+    guard = Path(guard)
+    if not guard.is_file():
+        guard = settings_home() / "unimatrix" / guard.name
+    root = engine_root()
+    if not (root and guard.is_file()):
+        return None
+    try:
+        res = subprocess.run([sys.executable, str(guard), "--host", host, "--engine-root", root], input=payload,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        answer = json.loads(res.stdout)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(answer, dict) or res.returncode != 0:
+        return None
+    if answer.get("decision") == "deny" or (answer.get("decision") == "ask" and answer.get("reason")):
+        return answer
+    return None
+
+
+VIBE_TO_CLAUDE_EVENT = {
+    "session_start": "SessionStart",
+    "pre_agent": "UserPromptSubmit",
+    "pre_tool": "PreToolUse",
+    "post_tool": "PostToolUse",
+    "post_agent": "Stop",
+}
+
+
+def to_claude(raw):
+    """(payload bytes for the door, True) when the payload is a vibe event, else (raw, False)."""
+    try:
+        p = json.loads(raw)
+    except ValueError:
+        return raw, False
+    if not isinstance(p, dict):
+        return raw, False
+    name = VIBE_TO_CLAUDE_EVENT.get(str(p.get("hook_event_name") or ""))
+    if name is None:
+        return raw, False
+    return json.dumps({**p, "hook_event_name": name}).encode("utf-8"), True
+
+
+def to_vibe(rc, out, err):
+    """The vibe structured response for a door answer: deny and ask deny with a reason, anything else allows.
+
+    hook_specific_output.additional_context and system_message ride along when the door sent them:
+    pre_agent/session_start read additional_context, and system_message is the hook's UI line.
+    """
+    try:
+        v = json.loads(out) if out.strip() else {}
+    except ValueError:
+        v = {}
+    v = dict(v) if isinstance(v, dict) else {}
+    nested = v.get("hookSpecificOutput")
+    if isinstance(nested, dict):
+        v.update(nested)
+    decision = str(v.get("permissionDecision") or v.get("decision") or "")
+    reason = str(v.get("permissionDecisionReason") or v.get("reason") or "").strip()
+    if decision in ("deny", "block") or (rc == 2 and not decision):
+        return {"decision": "deny", "reason": reason or err.strip() or "denied by coordinator guard"}
+    if decision in ("ask", "force_ask"):
+        # Vibe cannot surface a hook ask: the reason is the denial (an ask is recoverable by hand).
+        return {"decision": "deny", "reason": reason or "coordinator: confirm"}
+    outv = {"decision": "allow"}
+    ctx = v.get("hook_specific_output")
+    if isinstance(ctx, dict) and isinstance(ctx.get("additional_context"), str):
+        outv["hook_specific_output"] = {"additional_context": ctx["additional_context"]}
+    if isinstance(v.get("system_message"), str) and v["system_message"]:
+        outv["system_message"] = v["system_message"]
+    return outv
+
+
+def main(argv):
+    quiet = "--quiet" in argv
+    # --pass-2 (agy parity flag) is a no-op here: exit 2 is translated to a deny verdict below.
+    guard = argv[argv.index("--host-guard") + 1] if "--host-guard" in argv[:-1] else None
+    host = argv[argv.index("--host") + 1] if "--host" in argv[:-1] else "vibe"
+    script = argv[argv.index("--script") + 1] if "--script" in argv[:-1] else None
+    skip = {"--quiet", "--pass-2"}
+    if guard:
+        skip |= {"--host-guard", guard, "--host", host}
+    if script:
+        skip |= {"--script", script}
+    rest = [a for a in argv if a not in skip]
+    if script:
+        target, target_argv = [sys.executable, script], []
+    else:
+        target = [str(settings_home() / "bin" / ("hook-run.exe" if os.name == "nt" else "hook-run"))]
+        target_argv = rest
+    env = dict(os.environ, COORDINATOR_DOOR_STDIN_MODE="hook")
+    try:
+        payload = sys.stdin.buffer.read()
+    except (OSError, ValueError):
+        payload = b""
+    if guard:
+        answer = guard_answer(payload, guard, host)
+        if answer is not None:
+            if answer.get("decision") == "ask":
+                answer = {"decision": "deny", "reason": answer.get("reason") or "coordinator: confirm"}
+            sys.stdout.write(json.dumps(answer))
+            return 0
+    payload, vibe = to_claude(payload)
+    extra = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if vibe else {}
+    if not vibe:
+        extra["stderr"] = subprocess.DEVNULL if quiet else None
+    try:
+        res = subprocess.run(
+            [*target, *target_argv], env=env, input=payload, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **extra,
+        )
+        rc = res.returncode
+    except OSError as exc:
+        sys.stderr.write("vibe-hook-run: cannot run %s: %s\\n" % (target[0], exc))
+        return 127
+    if not vibe:
+        return rc
+    out = res.stdout.decode("utf-8", "replace")
+    err = res.stderr.decode("utf-8", "replace")
+    if err and not quiet:
+        sys.stderr.write(err)
+    if rc not in (0, 2):
+        sys.stdout.write(out)
+        return rc
+    sys.stdout.write(json.dumps(to_vibe(rc, out, err)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+'''
+
+
 SHIM_REL = "hooks/agy-hook-run.py"
 GUARD_REL = "unimatrix-host-guard.py"
 SHIM_SOURCE = '''"""agy hook launcher: runs the settings-home hook-run door with stdin mode `hook`, shell-neutral.
@@ -510,6 +707,199 @@ def _quote_if_space(path):
     return f'"{path}"' if " " in path else path
 
 
+def _vibe_matcher(matcher, event, plan):
+    mapped = []
+    for tok in matcher.split("|"):
+        t = tok.strip()
+        if t in plan.cfg["tools"]:
+            mapped.append(plan.cfg["tools"][t])
+            continue
+        if TOOL_NAME_RE.fullmatch(t):
+            plan.miss("matcher", "hooks/hooks.json", f"{event}: tool {t!r} has no vibe name")
+        mapped.append(t)
+    return "|".join(mapped)
+
+
+def _vibe_hook_command(command, out_dir):
+    """The shell-neutral vibe shim launcher for one Claude door hook command, else None.
+
+    No --pass-2: the shim itself translates the door's exit 2 (ask) into a deny verdict and exits
+    0, so Vibe's own fail-open/strict logic never sees a synthetic failure.
+    """
+    m = DOOR_CMD_RE.fullmatch(command)
+    if not m:
+        return None
+    flags = " --quiet" if m["quiet"] else ""
+    root = str(out_dir).replace(chr(92), "/").rstrip("/")
+    if m["rest"].strip() == "hooks.preuse_bash_dispatch":
+        flags += f" --host-guard {_quote_if_space(posixpath.dirname(root) + '/' + GUARD_REL)} --host vibe"
+    return f"{_agy_python()} {_quote_if_space(f'{root}/{VIBE_SHIM_REL}')}{flags}{m['rest']}"
+
+
+VIBE_DOOR_SCRIPT = "door_launch.py"
+VIBE_BOOT_SCRIPT = "_hook_boot.py"
+
+
+def _vibe_bootstrap_script(handler):
+    """The guard/dispatch script a `python3 -c <bootstrap> <script> .../_hook_boot.py` handler runs, else None."""
+    args = handler.get("args")
+    if not (isinstance(args, list) and len(args) >= 4 and args[0] == "-c"):
+        return None
+    if not args[-1].endswith(VIBE_BOOT_SCRIPT):
+        return None
+    script = args[-2]
+    return script if script.endswith(".py") else None
+
+
+def _vibe_door_launch_command(handler, out_dir):
+    """The shim launcher for one `python3 + args` door_launch.py handler, else None.
+
+    The Claude tree routes hooks through `python3 -c <bootstrap> .../door_launch.py <flags> hooks.<op>
+    .../_hook_boot.py`; the shim replaces door_launch wholesale — it carries the same op args to the
+    hook-run door and translates the verdict, so the bootstrap and boot legs drop.
+    """
+    args = handler.get("args")
+    if not (isinstance(args, list) and all(isinstance(a, str) for a in args)):
+        return None
+    starts = [i for i, a in enumerate(args) if a.endswith(VIBE_DOOR_SCRIPT)]
+    if not starts:
+        return None
+    door_args = args[starts[0] + 1:]
+    if door_args and door_args[-1].endswith(VIBE_BOOT_SCRIPT):
+        door_args = door_args[:-1]
+    if not door_args:
+        return None
+    flag_set = {"--quiet", "--pass-2", "--advisory"}
+    flags = [a for a in door_args if a in flag_set]
+    rest = [a for a in door_args if a not in flag_set]
+    if not rest or not all(a.startswith("hooks.") for a in rest):
+        return None
+    root = str(out_dir).replace(chr(92), "/").rstrip("/")
+    out = f"{_agy_python()} {_quote_if_space(f'{root}/{VIBE_SHIM_REL}')}"
+    for f in flags:
+        out += f" {f}"
+    if rest[0] == "hooks.preuse_bash_dispatch":
+        out += f" --host-guard {_quote_if_space(posixpath.dirname(root) + '/' + GUARD_REL)} --host vibe"
+    return out + " " + " ".join(rest)
+
+
+def _vibe_script_command(handler, out_dir):
+    """The shim --script launcher for a bootstrap-style guard/dispatch handler, else None.
+
+    A guard body prints Claude-shaped verdicts Vibe cannot parse (fail-open on deny, deny on allow
+    under strict): the shim runs it and translates, so the verdict semantics survive the host.
+    """
+    script = _vibe_bootstrap_script(handler)
+    if script is None:
+        return None
+    root = str(out_dir).replace(chr(92), "/").rstrip("/")
+    return f"{_agy_python()} {_quote_if_space(f'{root}/{VIBE_SHIM_REL}')} --script {json.dumps(script)}"
+
+
+def _toml_str(s):
+    """One deterministic TOML basic string (backslash, quote and the three control escapes)."""
+    out = s.replace("\\", "\\\\").replace('"', '\\"')
+    for ch, esc in (("\t", "\\t"), ("\n", "\\n"), ("\r", "\\r")):
+        out = out.replace(ch, esc)
+    return f'"{out}"'
+
+
+def _hooks_vibe(plan, plugin_root) -> None:
+    """Vibe branch: Claude hooks.json -> ai.mistral.vibe/hooks.toml [[hooks]] entries plus the strict shim.
+
+    Vibe hooks are flat: each handler becomes one entry (name, type, command, match?, strict?).
+    Tool-event handlers that are not shim launchers are dropped and reported — Vibe fail-opens on
+    a foreign handler's reply, so keeping one would be a guard bypass. strict rides on the
+    escalation-capable types when the map row requires it; Vibe forbids it on the rest.
+    """
+    src = plugin_root / "hooks" / "hooks.json"
+    if not src.is_file():
+        return
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        plan.miss("hooks", "hooks/hooks.json", f"unparseable JSON: {exc}")
+        return
+    events = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(events, dict):
+        plan.miss("hooks", "hooks/hooks.json", "no hooks object")
+        return
+    strict_required = bool(plan.cfg.get("hook_strict_required"))
+    shim = False
+    capped = False
+    chunks: list[str] = []
+    count = 0
+    for event in sorted(events):
+        if capped:
+            break
+        vibe_event = VIBE_EVENT_MAP.get(event)
+        if vibe_event is None or vibe_event not in plan.cfg["hook_events"]:
+            plan.miss("hook-event", "hooks/hooks.json", f"event {event!r} has no vibe equivalent")
+            continue
+        groups = events[event] if isinstance(events[event], list) else []
+        for group in groups:
+            matcher = None
+            handlers = []
+            if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+                if isinstance(group.get("matcher"), str):
+                    matcher = _vibe_matcher(group["matcher"], event, plan)
+                handlers = group["hooks"]
+            else:
+                handlers = [group]
+            for h in handlers:
+                if not isinstance(h, dict) or not isinstance(h.get("command"), str):
+                    plan.miss("hook-command", "hooks/hooks.json", f"{event}: handler without a command dropped")
+                    continue
+                command = h["command"]
+                neutral = _vibe_hook_command(command, plan.out_dir)
+                if neutral is None and isinstance(h.get("args"), list):
+                    neutral = _vibe_door_launch_command(h, plan.out_dir)
+                if neutral is None and isinstance(h.get("args"), list):
+                    neutral = _vibe_script_command(h, plan.out_dir)
+                if neutral is None and isinstance(h.get("args"), list):
+                    folded = _fold_args(command, h.get("args"))
+                    if folded:
+                        command = folded
+                if neutral:
+                    command = plan.rewrite(neutral).replace(plan.cfg["plugin_root_token"], plan.out_dir)
+                    shim = True
+                else:
+                    # Vibe sets PLUGIN_ROOT as an env var but expands no token in a command string:
+                    # bake the dest dir in, like the agy emitter does.
+                    command = plan.rewrite(command).replace(plan.cfg["plugin_root_token"], plan.out_dir)
+                    if vibe_event in plan.cfg["tool_hook_events"]:
+                        plan.miss("hook-command", "hooks/hooks.json",
+                                  f"{event}: command ...{command[-60:]!r} dropped; it bypasses the vibe adapter "
+                                  "and the guard never sees the call")
+                        continue
+                if count == VIBE_MAX_HOOKS:
+                    capped = True
+                    plan.miss("hook-count", "hooks/hooks.json", f"over the {VIBE_MAX_HOOKS}-hook vibe cap; further handlers dropped")
+                    break
+                count += 1
+                lines = ["[[hooks]]",
+                         f"name = {_toml_str(f'coordinator-{vibe_event}-{count:02d}')}",
+                         f"type = {_toml_str(vibe_event)}",
+                         f"command = {_toml_str(command)}"]
+                if matcher:
+                    lines.append(f"match = {_toml_str(matcher)}")
+                if strict_required and vibe_event in VIBE_STRICT_TYPES:
+                    lines.append("strict = true")
+                timeout = h.get("timeout")
+                if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+                    lines.append(f"timeout = {timeout}")
+                chunks.append("\n".join(lines) + "\n\n")
+    if not chunks:
+        return
+    body = "".join(chunks).encode("utf-8")
+    if len(body) > VIBE_MAX_HOOK_FILE_BYTES:
+        plan.miss("hook-file", "hooks/hooks.json", f"{len(body)} bytes exceeds vibe's {VIBE_MAX_HOOK_FILE_BYTES}-byte hooks.toml cap")
+        return
+    plan.put(plan.cfg["hooks_path"], body, "hooks", "hooks/hooks.json")
+    if shim:
+        plan.put(VIBE_SHIM_REL, VIBE_SHIM_SOURCE.encode("utf-8"), "hooks", "hooks/hooks.json")
+
+
 def _fold_args(command, args):
     """One command line for a single-token `command` with an `args` list, else None.
 
@@ -554,6 +944,8 @@ def _adapter_only(groups, adapted, plan) -> list:
 
 
 def _hooks(plan, plugin_root) -> None:
+    if plan.cfg.get("hooks_format") == "toml":
+        return _hooks_vibe(plan, plugin_root)
     src = plugin_root / "hooks" / "hooks.json"
     if not src.is_file():
         return
@@ -639,6 +1031,15 @@ def _rules(plan, plugin_root) -> None:
         plan.miss("rules", DOCTRINE_SOURCES[0], "no global-doctrine/CLAUDE.md beside the plugin root")
         return
     head, body = _split_frontmatter(plan.rewrite(text))
+    if getattr(plan, "host", None) == "vibe":
+        # rules_path is AGENTS.md: Vibe loads it as plain instructions, no frontmatter, no trigger key.
+        data = _lf(body).encode("utf-8")
+        cap = plan.cfg["max_text_bytes"]
+        if len(data) > cap:
+            plan.miss("oversize", DOCTRINE_SOURCES[0], f"{len(data)} bytes exceeds the {cap}-byte cap")
+            return
+        plan.put(plan.cfg["rules_path"], data, "rules", DOCTRINE_SOURCES[0])
+        return
     head = list(head or [])
     i, _ = _field(head, "trigger")
     line = f"trigger: {plan.cfg['rules_trigger']}"
@@ -678,6 +1079,10 @@ def _manifest(plan, plugin_root) -> None:
         logo_path = plugin_root / logo
         if not Path(logo).is_absolute() and ".." not in Path(logo).parts and logo_path.is_file():
             plan.put_file(Path(logo).as_posix(), logo_path, "file", logo)
+    if getattr(plan, "host", None) == "vibe":
+        # The ai.mistral.vibe extension gates Vibe's native components (hooks included); without
+        # it the generated hooks.toml would never load.
+        manifest["extensions"] = {"ai.mistral.vibe": {"schemaVersion": 1}}
     plan.put(plan.cfg["manifest_path"], _json_bytes(manifest), "manifest", plan.cfg["source_manifest_path"])
 
 

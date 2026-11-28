@@ -16,7 +16,7 @@ WILDCARD = "*"
 
 OPUS_EQUIVALENT_MODELS: dict[str, str] = {
     provider: model_for_role(provider, "reviewer")
-    for provider in ("codex", "agy", "grok")
+    for provider in ("codex", "agy", "grok", "mistral")
 }
 
 

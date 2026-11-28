@@ -262,6 +262,34 @@ def test_snapshot_uses_selected_profile_limit(tmp_path, monkeypatch):
     assert value["before_compact_percent"] == pytest.approx(value["remaining_percent"] - 20)
 
 
+@pytest.mark.parametrize("global_scope,profile_scope,observed_scope,known", [
+    ("total", None, None, True),
+    ("body_after_prefix", None, None, False),
+    ("total", "body_after_prefix", None, False),
+    ("body_after_prefix", "total", None, True),
+    ("total", "total", "body_after_prefix", False),
+    ("body_after_prefix", "body_after_prefix", "total", True),
+])
+def test_footer_uses_matching_compaction_scope(tmp_path, monkeypatch, global_scope, profile_scope,
+                                              observed_scope, known):
+    from coordinator_core.codex_status.__main__ import snapshot
+    config = (f'profile = "work"\nmodel_auto_compact_token_limit = 380000\n'
+              f'model_auto_compact_token_limit_scope = "{global_scope}"\n[profiles.work]\n')
+    if profile_scope:
+        config += f'model_auto_compact_token_limit_scope = "{profile_scope}"\n'
+    value = _snapshot_with_config(tmp_path, monkeypatch, config)
+    if observed_scope:
+        turn = context("scoped")
+        turn["payload"]["model_auto_compact_token_limit_scope"] = observed_scope
+        path = tmp_path / "root.jsonl"
+        with path.open("a") as out:
+            for event in (turn, usage(1000, 500, 100)):
+                out.write(json.dumps(event) + "\n")
+        value = snapshot({"session_id": ROOT, "rollouts": [str(path)]})
+    assert ("before_compact_percent" in value) is known
+    assert ("80% ctx" if known else "unknown") in value["text"]
+
+
 def test_observed_session_limit_overrides_ambient_config(tmp_path, monkeypatch):
     from coordinator_core.codex_status.__main__ import snapshot
     _snapshot_with_config(tmp_path, monkeypatch, "model_auto_compact_token_limit = 100000\n")

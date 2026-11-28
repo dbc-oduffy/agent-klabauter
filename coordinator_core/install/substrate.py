@@ -217,6 +217,8 @@ SETTINGS_HOME_WRITER_CARVE_OUT = (
     "klabauter_freshness_apply",
     "plugin_cache_sessions",
     "uninstall_legs",
+    "pruner_runner",
+    "scripts/setup.py::write_klabauter_root_pointer",
     "scripts/setup.py::_record_homebrew_removal",
     "scripts/setup.py::ensure_percolate_identity",
     "scripts/setup.py::install_write_hook_plane_verdict",
@@ -315,6 +317,18 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
         "dispatches claude-klabauter's declared installer by subprocess; the installer gates its own writes",
     ),
     "door_route_signal.py": (CARVE_OUT_NOT_A_WRITE, "read-only door invocation; reads the telemetry stamp back"),
+    "door_launch_probe.py": (
+        CARVE_OUT_NOT_A_WRITE,
+        "opt-in launch probe of the already-installed door image with --help, output captured; classifies the failure, never a write",
+    ),
+    "setup_check.py": (
+        CARVE_OUT_NOT_A_WRITE,
+        "read-only execution-policy probe (`Get-ExecutionPolicy` under -NoProfile), captured; reports, never sets a policy",
+    ),
+    "fleet_test_env.py": (
+        CARVE_OUT_INSTALL_PLANE,
+        "pip-installs each registered fleet repo's own declared dev/test deps into that repo's own .venv, then pytest --collect-only",
+    ),
     "door_serving_census.py": (CARVE_OUT_NOT_A_WRITE, "read-only door probe spawn"),
     "manifest_reader.py": (CARVE_OUT_NOT_A_WRITE, "read-only interpreter probes and a manifest read"),
     "path_resolution_report.py": (CARVE_OUT_NOT_A_WRITE, "read-only PATH resolution probes"),
@@ -323,15 +337,15 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
         CARVE_OUT_NOT_A_WRITE,
         "its flagged call is the read-only schema validation spawn; the localize write is platform_localize's",
     ),
-    "provisioned_interpreter.py": (
-        CARVE_OUT_NOT_A_WRITE,
-        "read-only spawn of example-retrieval-repo's pin reader; the pin is read back from stdout",
-    ),
     "step_zero_emit.py": (CARVE_OUT_NOT_A_WRITE, "detector false positive: str.replace in json_escape"),
     "git_perf_config.py": (CARVE_OUT_NOT_A_WRITE, "detector false positive: sys.path.remove"),
     "sandbox_check.py": (
         CARVE_OUT_NOT_A_WRITE,
         "writes are confined to a throwaway sandbox dir; live files are only read and backed up into it",
+    ),
+    "pruner_runner.py": (
+        CARVE_OUT_INSTALL_PLANE,
+        "appends the pruner ledger under <settings_home>/logs/pruner.log; an unwritable log must not stop a prune tick",
     ),
 }
 

@@ -19,6 +19,7 @@ from typing import Any
 
 from coordinator_core.atomic_append import append_line
 from coordinator_core.ops.fleet.scratch_hygiene import DEFAULT_BUDGET_SECS, run_hygiene
+from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 
 # `distill` is the cadence that applies the purge without the scratch-hold nag.
 HYGIENE_CADENCE = "distill"
@@ -122,3 +123,24 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="pruner-runner",
+    source_module="coordinator_core.install.pruner_runner",
+    clauses=(
+        StaticClause(
+            entries=(
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<settings-home>/logs/pruner.log",
+                    reason=(
+                        "log_deletions(): appends one JSON line per deleted path, "
+                        "creating the logs dir if needed; rotates to "
+                        "pruner.log.1 past MAX_LOG_BYTES. No other write."
+                    ),
+                ),
+            ),
+        ),
+    ),
+)

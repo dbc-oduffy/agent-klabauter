@@ -36,6 +36,8 @@ def rig(tmp_path, monkeypatch):
         codex_spawn_env.shape_codex_child, environ={"ProgramFiles": str(pf)}, windows=True))
     monkeypatch.setattr(agents, "preflight_auth", lambda **_kw: None)
     monkeypatch.setattr(agents, "resolve_codex", lambda **_kw: ["codex"])
+    # The stub prefix is already the spawn argv; darwin observation is not this test's mechanism.
+    monkeypatch.setattr(agents, "darwin_observed_exec", lambda prefix: prefix)
     monkeypatch.setattr(agents, "_protected_observer_path", lambda *a, **kw: None)
     seen = {}
 

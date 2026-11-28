@@ -122,7 +122,7 @@ def headless_argv(binary: str, cwd: str, text: str) -> list[str]:
             "--output-format", "json"]
 
 
-def session_for_pid(rows, pid: int) -> dict | None:
+def session_for_pid(rows, pid: int, *, eligible=None) -> dict | None:
     """The live registry row for this pid, else None.
 
     A resumed Grok keeps the process pid and appends a row. The latest
@@ -134,6 +134,8 @@ def session_for_pid(rows, pid: int) -> dict | None:
     found_key = None
     for index, row in enumerate(rows):
         if not (isinstance(row, dict) and row.get("pid") == pid and isinstance(row.get("session_id"), str)):
+            continue
+        if eligible is not None and not eligible(row):
             continue
         opened = row.get("opened_at")
         key = (opened if isinstance(opened, str) else "", index)
@@ -230,7 +232,8 @@ def _hold_inbox(mod, child_pid: int, stop: threading.Event) -> None:
             rows = json.loads(registry.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             rows = []
-        row = session_for_pid(rows, child_pid)
+        row = session_for_pid(rows, child_pid, eligible=lambda r: not mod.native_subagent(
+            home, r.get("cwd") or os.getcwd(), r["session_id"]))
         if row is not None:
             session_id = row["session_id"]
             cwd = row.get("cwd") or os.getcwd()
@@ -340,19 +343,23 @@ def sweep_tmp_sessions(cwd, live_ids: set[str], drive_root=None) -> int:
 
 def run_interactive(extra: list[str]) -> int:
     mod = load_grok_adapter()
-    ensure_stop_hook(mod.grok_home())
+    enroll = not mod.coordinator_worker()
+    if enroll:
+        ensure_stop_hook(mod.grok_home())
     ensure_context_window(mod.grok_home(), [*_plan_flags(extra), *extra])
     try:
-        return _run_interactive(mod, extra)
+        return _run_interactive(mod, extra, enroll)
     finally:
         sweep_tmp_sessions(os.getcwd(), _live_session_ids(mod.grok_home()))
 
 
-def _run_interactive(mod, extra: list[str]) -> int:
+def _run_interactive(mod, extra: list[str], enroll: bool) -> int:
     child = subprocess.Popen(interactive_argv(grok_binary(), extra))
     job = bind_kill_on_close(child.pid)  # the handle must outlive this call: closing it kills grok
     if job is None and os.name == "nt":
         print("grok-coordinator: kill-on-exit job not bound; grok may outlive its inbox holder", file=sys.stderr)
+    if not enroll:
+        return child.wait()
     stop = threading.Event()
     watcher = threading.Thread(target=_hold_inbox, args=(mod, child.pid, stop), daemon=True)
     watcher.start()

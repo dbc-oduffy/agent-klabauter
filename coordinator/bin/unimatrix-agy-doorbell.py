@@ -108,7 +108,7 @@ def render(rung, conv) -> str:
         text = ""
     pre = _pretool()
     out = [text if isinstance(text, str) else ""]
-    m = pre.SENDER_RE.search(out[0])
+    m = pre.SENDER_RE.match(out[0])
     if m:
         out.append(pre.reply_hint(m.group(1)))
     prefix = [pre._console_python(), str(Path(__file__).resolve()), "--conversation", conv]
@@ -183,11 +183,14 @@ def ring_once(conv) -> int:
         started = time.time()
         next_check = time.monotonic() + LIVENESS_SECS
         while True:
-            rung = claim_next(ddir)
-            if rung is not None:
-                print(render(rung, conv), flush=True)
-                mark_printed(rung)
-                return 0
+            if any(ddir.glob("*.msg")):
+                delivery = _pretool().load_sibling("unimatrix-agy-leg")._delivery()
+                with delivery.delivery_lock(ddir):
+                    rung = claim_next(ddir)
+                    if rung is not None:
+                        print(render(rung, conv), flush=True)
+                        mark_printed(rung)
+                        return 0
             if time.monotonic() >= next_check:
                 if session_gone(conv, started):
                     return 0
@@ -202,11 +205,14 @@ def ring_once(conv) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="unimatrix-agy-doorbell", description=__doc__.splitlines()[0])
-    ap.add_argument("--conversation", default=os.environ.get("ANTIGRAVITY_CONVERSATION_ID"),
+    own_conversation = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+    ap.add_argument("--conversation", default=own_conversation,
                     help="agy conversation id (default $ANTIGRAVITY_CONVERSATION_ID)")
     args = ap.parse_args(argv)
-    if not args.conversation or not _pretool().CONV_RE.match(args.conversation):
+    if not args.conversation or not _pretool().CONV_RE.fullmatch(args.conversation):
         ap.error("--conversation <id> is required (letters, digits, _ and -)")
+    if own_conversation and own_conversation != args.conversation:
+        ap.error("--conversation must match ANTIGRAVITY_CONVERSATION_ID")
     return ring_once(args.conversation)
 
 

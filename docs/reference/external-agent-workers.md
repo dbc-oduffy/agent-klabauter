@@ -56,4 +56,7 @@ workhorse/frontier roles. The official [Small 4](https://docs.mistral.ai/models/
 and [Large 4](https://docs.mistral.ai/models/mistral-large-4-0) pages publish those API IDs.
 [Medium 3.5](https://docs.mistral.ai/models/mistral-medium-3-5-26-04), ID `mistral-medium-3-5`,
 was deprecated on 2026-10-31; its documented replacement is Large 4. These are operational role
-choices, and no Mistral execution adapter is implied by the registry.
+choices, and no Mistral execution adapter is implied by the registry. `vibe-coordinator`
+(and alias `coordinator-vibe`) launch the Mistral CLI `vibe` with coordinator EM defaults
+(frontier model `mistral-large-4`, thinking high) via `os.execvp` on POSIX, leaving bare
+`vibe` unchanged.

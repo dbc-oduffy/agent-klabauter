@@ -24,6 +24,8 @@ PAYLOAD = {"session_id": "thread-1", "cwd": "/nowhere"}
 @pytest.fixture(autouse=True)
 def _isolated_settings_home(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    for key in ("COORDINATOR_CODEX_EXPECTED_MODEL", "COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_ROLE", wm.WORKER_ENV):
+        monkeypatch.delenv(key, raising=False)
 
 
 def test_hook_records_absolute_codex_path_and_never_rewrites_it(tmp_path, monkeypatch):
@@ -49,11 +51,11 @@ def test_env_name_comes_from_worker_mode():
     assert hook.worker_env_name() == wm.WORKER_ENV
 
 
-def test_marker_set_injects_pointer_alongside_registration(tmp_path, monkeypatch):
+def test_marker_set_injects_pointer_without_registration(tmp_path, monkeypatch):
     monkeypatch.setenv(wm.WORKER_ENV, "1")
     out = hook.run(PAYLOAD, tmp_path / "peers.json")
     assert out["hookSpecificOutput"] == {"hookEventName": "SessionStart", "additionalContext": hook.WORKER_POINTER}
-    assert "systemMessage" in out
+    assert "bound" not in out.get("systemMessage", "")
     json.dumps(out)
 
 
@@ -88,6 +90,34 @@ ADDRESS = {"schema_version": 1, "provider": "codex", "session_id": THREAD, "addr
 
 def first_row(peers):
     return json.loads(peers.read_text())[0]
+
+
+@pytest.mark.parametrize("signal", ["marker", "agent_id", "parent", "reviewer", "binding", "parent_binding"])
+def test_worker_with_prior_address_never_allocates_or_publishes(tmp_path, monkeypatch, signal):
+    peers = tmp_path / "peers.json"
+    registry = tmp_path / "bindings"
+    registry.mkdir()
+    row = dict(ADDRESS, role="worker" if signal == "binding" else "em")
+    if signal == "parent_binding":
+        row["parent_session_id"] = "00000000-0000-4000-8000-000000000001"
+    prior = registry / f"{THREAD}.json"
+    prior.write_text(json.dumps(row))
+    payload = {"session_id": THREAD, "cwd": str(tmp_path)}
+    if signal == "marker":
+        monkeypatch.setenv(wm.WORKER_ENV, "1")
+    elif signal == "agent_id":
+        payload["agent_id"] = "child"
+    elif signal == "parent":
+        monkeypatch.setenv("COORDINATOR_PARENT_SESSION_ID", THREAD)
+    elif signal == "reviewer":
+        monkeypatch.setenv("COORDINATOR_AGENT_ROLE", "reviewer")
+    monkeypatch.setattr(hook, "allocate_engine_address", lambda *a: pytest.fail("address allocation attempted"))
+    monkeypatch.setattr(hook, "_register", lambda *a, **k: pytest.fail("peer allocation attempted"))
+    monkeypatch.setattr(hook, "verify_startup_model", lambda event: "model verified")
+    out = hook.run(payload, peers, registry, engine_root=str(tmp_path))
+    assert out["systemMessage"] == "model verified"
+    assert not peers.exists() and list(registry.iterdir()) == [prior]
+    assert json.loads(prior.read_text()) == row
 
 
 def test_register_peer_writes_holder_and_rebind_refreshes_it(tmp_path):
@@ -181,6 +211,28 @@ def test_engine_root_allocates_before_publishing_so_thread_is_never_unbound(tmp_
     assert "unbound" not in out["systemMessage"] and "bound to Codex thread" in out["systemMessage"]
     assert calls[0]["hook_event_name"] == "SessionStart"
     assert first_row(peers)["name"] == ADDRESS["name"]
+
+
+@pytest.mark.parametrize("role", ["em", "worker", "unknown"])
+def test_bound_root_refreshes_title_after_alias_publication(tmp_path, engine_allocator, monkeypatch, role):
+    from coordinator_core.host_hooks import codex_lifecycle
+    root, registry, _ = engine_allocator
+    peers = tmp_path / "peers.json"
+    payload = {"session_id": THREAD, "cwd": str(tmp_path)}
+    engine_registry = sys.modules["coordinator_core.session.external_registry"]
+    allocate = engine_registry.register_current
+    def register(event):
+        allocate(event)
+        return {**ADDRESS, "role": role}
+    monkeypatch.setattr(engine_registry, "register_current", register)
+    observed = []
+    def refresh(event_payload, event):
+        observed.append((event_payload, event, first_row(peers)["name"]))
+    monkeypatch.setattr(codex_lifecycle, "refresh_status", refresh)
+    hook.run(payload, peers, registry, engine_root=str(root))
+    assert observed == ([(payload, "SessionStart", ADDRESS["name"])] if role == "em" else [])
+    if role == "worker":
+        assert not peers.exists() and not (registry / "codex-binary.path").exists()
 
 
 def test_without_engine_root_thread_stays_unbound(tmp_path, engine_allocator):

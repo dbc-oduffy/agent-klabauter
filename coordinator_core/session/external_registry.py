@@ -26,7 +26,7 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.locked_write import held_lock
 
 _RMW_TIMEOUT = 0.25
-PROVIDERS = ("codex", "agy", "grok")
+PROVIDERS = ("codex", "agy", "grok", "mistral")
 
 
 def registry_dir(directory: Path | None = None, *, provider: str = "codex") -> Path:
@@ -115,6 +115,8 @@ _AGY_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-agy-[a-z0-9][a-z0-9-]{0,11}-
 _AGY_ROUTER_NAME = re.compile(r"agy-[A-Za-z0-9._-]{1,60}")
 _GROK_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-grok-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
 _GROK_ROUTER_NAME = re.compile(r"grok-[A-Za-z0-9._-]{1,60}")
+_MISTRAL_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-mistral-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
+_MISTRAL_ROUTER_NAME = re.compile(r"mistral-[A-Za-z0-9._-]{1,60}")
 _MAX_SEQUENCE = (1 << 63) - 1
 
 
@@ -131,6 +133,8 @@ def _valid_address_name(name: object, provider: str) -> bool:
         return _AGY_ADDRESS.fullmatch(name) is not None or _AGY_ROUTER_NAME.fullmatch(name) is not None
     if provider == "grok":
         return _GROK_ADDRESS.fullmatch(name) is not None or _GROK_ROUTER_NAME.fullmatch(name) is not None
+    if provider == "mistral":
+        return _MISTRAL_ADDRESS.fullmatch(name) is not None or _MISTRAL_ROUTER_NAME.fullmatch(name) is not None
     return False
 
 
@@ -144,9 +148,11 @@ def _retained_address(row, sid, provider: str = "codex"):
 def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", preferred_name: str | None = None) -> dict:
     """Caller holds record lock; sequence lock is always acquired second."""
     box = socket.gethostname()
-    if provider in ("agy", "grok") and _valid_address_name(preferred_name, provider):
+    if provider in ("agy", "grok", "mistral") and _valid_address_name(preferred_name, provider):
         return {"address_version": 1, "name": preferred_name, "box": box}
-    pattern = _AGY_ADDRESS if provider == "agy" else (_GROK_ADDRESS if provider == "grok" else _ADDRESS)
+    pattern = (_AGY_ADDRESS if provider == "agy"
+               else _GROK_ADDRESS if provider == "grok"
+               else _MISTRAL_ADDRESS if provider == "mistral" else _ADDRESS)
     counter = directory / ".alias-sequence"
     with held_lock(counter, timeout=_RMW_TIMEOUT, holder_label="external-registry-alias-sequence"):
         try:
@@ -229,6 +235,35 @@ def _is_grok_host(process) -> bool:
     return len(argv) > 1 and "grok" in Path(str(argv[1]).replace("\\", "/")).name.lower()
 
 
+_PYTHON_STEM = re.compile(r"python(?:[\d.]+)?(?:w)?")
+
+
+def _python_like_stem(stem: str) -> bool:
+    return _PYTHON_STEM.fullmatch(stem) is not None
+
+
+def _is_vibe_host(process) -> bool:
+    """True for the Vibe CLI: the `vibe` console script, or a python-like launcher
+    whose argv names a `vibe` entry script. Never a bare python without a vibe argv element."""
+    try:
+        stem = process.name().lower().removesuffix(".exe")
+        if stem == "vibe":
+            return True
+        if not _python_like_stem(stem):
+            return False
+        argv = process.cmdline()
+    except Exception:
+        return False
+    return any(Path(str(arg).replace("\\", "/")).name.lower() == "vibe" for arg in argv[:2])
+
+
+def _vibe_cli_argv(argv: list[str]) -> list[str]:
+    """Drop a python launcher argv[0] so the vibe entry script stands in for the CLI."""
+    if argv and _python_like_stem(Path(argv[0].replace("\\", "/")).stem.lower()):
+        return argv[1:]
+    return argv
+
+
 def _live_interactive_prior(prior: dict) -> dict | None:
     """The prior agy row when it holds a non-unknown role on a still-live pid, else None."""
     role, pid, epoch = prior.get("role"), prior.get("pid"), prior.get("start_epoch")
@@ -265,7 +300,7 @@ def register_current(payload: dict, directory: Path | None = None, *,
     `host_pid` is the process whose ancestors are searched (default: this process) and
     `env` the environment classified against (default: `os.environ`); the warm engine
     passes its caller's, since its own describe the server. `host_process` names an already
-    observed Agy CLI process (agy only) and replaces the ancestor search.
+    observed Agy, Grok, or Vibe CLI process and replaces the ancestor search.
     """
     _require_thread_lifecycle(payload)
     import psutil
@@ -281,7 +316,7 @@ def register_current(payload: dict, directory: Path | None = None, *,
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not Path(cwd).is_absolute():
         raise ValueError("cwd must be absolute")
-    if host_process is not None and provider not in ("agy", "grok"):
+    if host_process is not None and provider not in ("agy", "grok", "mistral"):
         raise ValueError("host_process is only accepted for provider agy or grok")
     parents = [] if host_process is not None else list(
         psutil.Process(os.getpid() if host_pid is None else host_pid).parents())
@@ -293,6 +328,10 @@ def register_current(payload: dict, directory: Path | None = None, *,
         host = host_process if host_process is not None else next((p for p in parents if _is_grok_host(p)), None)
         if host is None:
             raise ValueError("no observed Grok ancestor")
+    elif provider == "mistral":
+        host = host_process if host_process is not None else next((p for p in parents if _is_vibe_host(p)), None)
+        if host is None:
+            raise ValueError("no observed Vibe ancestor")
     else:
         host = None
         for process in parents:
@@ -329,6 +368,8 @@ def register_current(payload: dict, directory: Path | None = None, *,
     elif provider == "grok":
         classify_payload = {**payload, "session_id": sid}
         record["role"] = classify(classify_payload, environ, **observed_grok_launch(argv))
+    elif provider == "mistral":
+        record["role"] = classify(payload, environ, **observed_cli_launch(_vibe_cli_argv(argv)))
     else:
         if argv and Path(argv[0].replace("\\", "/")).stem.lower() == "node":
             argv = argv[1:]  # the launcher script stands in for the codex binary at argv[0]
@@ -372,6 +413,8 @@ def register_current(payload: dict, directory: Path | None = None, *,
                     if field not in record and field in prior:
                         value = prior[field]
                         valid = (isinstance(value, str) and Path(value).is_absolute()) if field == "transcript_path" else isinstance(value, str)
+                        if field == "original_task_title" and value is None:
+                            valid = True
                         if field == "parent_session_id":
                             try:
                                 value = _sid(value)
@@ -383,15 +426,18 @@ def register_current(payload: dict, directory: Path | None = None, *,
                     kept = _live_interactive_prior(prior)
                     if kept is not None:
                         record.update({"role": kept["role"], "pid": kept["pid"], "start_epoch": kept["start_epoch"]})
+                if record["role"] == "unknown" and prior.get("role") in ("worker", "reviewer", "workflow-agent"):
+                    record["role"] = prior["role"]
         except (OSError, ValueError):
             pass
         if "session_start_model" in record and "session_start_model_initial" not in record:
             record["session_start_model_initial"] = record["session_start_model"]
-        if _retained_address(prior, sid, provider=provider):
-            record.update({field:prior[field] for field in ("address_version", "name", "box")})
-        else:
-            preferred = payload.get("name") if provider in ("agy", "grok") else None
-            record.update(_allocate_address(destination, cwd, provider=provider, preferred_name=preferred))
+        if record["role"] not in ("worker", "reviewer", "workflow-agent") and not record.get("parent_session_id"):
+            if _retained_address(prior, sid, provider=provider):
+                record.update({field:prior[field] for field in ("address_version", "name", "box")})
+            else:
+                preferred = payload.get("name") if provider in ("agy", "grok", "mistral") else None
+                record.update(_allocate_address(destination, cwd, provider=provider, preferred_name=preferred))
         atomic_write_bytes(destination / f"{sid}.json", (json.dumps(record) + "\n").encode("utf-8"))
         _invalidate_row(path)
     # The same constructor that all other session writers use remains the only
@@ -467,6 +513,45 @@ def adopt_grok_session(session_id: str, env: "Mapping[str, str] | None" = None, 
                        "source": "startup"}
             return register_current(payload, directory, env=dict(env or {}), host_process=host)
         return None
+    except (psutil.Error, OSError, ValueError, TypeError, AttributeError, ImportError):
+        return None
+
+
+def adopt_vibe_session(session_id: str, env: "Mapping[str, str] | None" = None, directory: Path | None = None,
+                       *, vibe_home_dir: Path | None = None) -> dict | None:
+    """Bind an interactive Vibe session whose SessionStart registration never landed, from observed evidence.
+
+    The evidence is Vibe's own `<vibe home>/logs/session/unified/<sid>/meta.json` (session id plus
+    working directory) and `<vibe home>/logs/session/active/<sid>.lock.json` (the host pid), plus that
+    pid still being a Vibe host whose argv classifies `em`. meta.json carries no pid, so the lock
+    record is the only live-host evidence; a missing or stale lock leaves no binding. Returns the
+    row, or None when the evidence does not hold.
+    """
+    import psutil
+    try:
+        from coordinator_core.session import core
+        from coordinator_core.session.agent_role import observed_cli_audience
+        sid = _sid(session_id)
+        home = vibe_home_dir if vibe_home_dir is not None else Path(os.environ.get("VIBE_HOME") or Path.home() / ".vibe")
+        meta = json.loads((home / "logs" / "session" / "unified" / sid / "meta.json").read_text(encoding="utf-8"))
+        if not isinstance(meta, dict) or meta.get("session_id") != sid:
+            return None
+        cwd = (meta.get("environment") or {}).get("working_directory") or meta.get("origin_directory")
+        if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+            return None
+        lock = json.loads((home / "logs" / "session" / "active" / f"{sid}.lock.json").read_text(encoding="utf-8"))
+        if not isinstance(lock, dict) or core.canonical_session_env_value("VIBE_SESSION_ID", lock.get("session_id", "")) != sid:
+            return None
+        pid = lock.get("process_id")
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return None
+        host = psutil.Process(pid)
+        if not host.is_running() or not _is_vibe_host(host) \
+                or observed_cli_audience(_vibe_cli_argv(host.cmdline())) != "em":
+            return None
+        payload = {"session_id": sid, "cwd": cwd, "provider": "mistral", "hook_event_name": "SessionStart",
+                   "source": "startup"}
+        return register_current(payload, directory, env=dict(env or {}), host_process=host)
     except (psutil.Error, OSError, ValueError, TypeError, AttributeError, ImportError):
         return None
 
@@ -625,15 +710,15 @@ def unregister_claude(session_id: str, directory: Path | None = None, *, payload
         _invalidate_row(path)
 
 
-def preserve_task_title(session_id: str, title: str, directory: Path | None = None) -> dict | None:
+def preserve_task_title(session_id: str, title: str | None, directory: Path | None = None) -> dict | None:
     """Preserve first observed task title for one live, birth-verified binding.
 
     A displayed cost/alias title must never replace the actual original task.
     No record is constructed here and no alias/name allocation is performed.
     """
     sid = _sid(session_id)
-    if not isinstance(title, str) or not title.strip():
-        raise ValueError("title must be a non-empty string")
+    if title is not None and (not isinstance(title, str) or not title.strip()):
+        raise ValueError("title must be null or a non-empty string")
     for folder in _search_dirs(directory):
         path = folder / f"{sid}.json"
         if not path.is_file():
@@ -643,7 +728,7 @@ def preserve_task_title(session_id: str, title: str, directory: Path | None = No
             if row is None:
                 continue
             original = row.get("original_task_title")
-            if isinstance(original, str) and original.strip():
+            if "original_task_title" in row and (original is None or isinstance(original, str) and original.strip()):
                 return row
             row["original_task_title"] = title
             atomic_write_bytes(path, (json.dumps(row) + "\n").encode("utf-8"))
@@ -652,15 +737,32 @@ def preserve_task_title(session_id: str, title: str, directory: Path | None = No
     return None
 
 
+# invariant: a rejected row (ended, malformed, or a dead pid at its birth epoch) stays rejected until its file
+# changes, so snapshot skips it by (mtime_ns, size) instead of re-reading thousands of dead rows per idle tick.
+_REJECTED: dict[str, tuple[int, int, float]] = {}
+_REJECTED_TTL_S = 300.0
+
+
 def snapshot(directory: Path | None = None) -> dict[str, dict]:
     result = {}
+    now = time.monotonic()
     try:
         for folder in _search_dirs(directory):
             if not folder.is_dir():
                 continue
-            for path in _list_rows(folder):
-                row = _verified_row(path.stem, folder, PROVIDERS)
-                if row is not None:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if not entry.name.endswith(".json"):
+                        continue
+                    st = entry.stat()
+                    seen = _REJECTED.get(entry.path)
+                    if seen is not None and seen[:2] == (st.st_mtime_ns, st.st_size) and now - seen[2] < _REJECTED_TTL_S:
+                        continue
+                    row = _verified_row(entry.name[:-5], folder, PROVIDERS)
+                    if row is None:
+                        _REJECTED[entry.path] = (st.st_mtime_ns, st.st_size, now)
+                        continue
+                    _REJECTED.pop(entry.path, None)
                     result[row["session_id"]] = row
     except Exception:
         pass
@@ -670,14 +772,14 @@ def snapshot(directory: Path | None = None) -> dict[str, dict]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", choices=("SessionStart", "SessionEnd"), required=True)
-    parser.add_argument("--provider", choices=("codex", "claude", "grok"), default="codex")
+    parser.add_argument("--provider", choices=("codex", "claude", "grok", "mistral"), default="codex")
     args = parser.parse_args(argv)
     try:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
             raise ValueError("hook payload must be an object")
-        if args.provider == "grok":
-            payload = {**payload, "provider": "grok"}
+        if args.provider in ("grok", "mistral"):
+            payload = {**payload, "provider": args.provider}
         claude = args.provider == "claude"
         if args.event == "SessionStart":
             (register_claude_current if claude else register_current)(payload)

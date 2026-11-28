@@ -27,6 +27,7 @@ try:
 except ImportError:  # Windows: the spool is locked through msvcrt on a sidecar file
     fcntl = None
 import contextlib
+import functools
 import importlib.util
 import json
 import os
@@ -38,6 +39,15 @@ import types
 import urllib.error
 import urllib.request
 import uuid
+from pathlib import Path
+
+@functools.lru_cache(maxsize=1)
+def _delivery():
+    folder = str(Path(__file__).resolve().parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    from _unimatrix import agy_spool
+    return agy_spool
 
 LOG = None  # explicit override; None resolves through log_path() at call time
 METHOD = "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage"
@@ -192,34 +202,38 @@ def enqueue(text) -> str:
     the spool already holds SPOOL_MAX_BYTES, so the sender sees ok:false.
     """
     msg_id = uuid.uuid4().hex
-    _append(json.dumps({"id": msg_id, "text": text}))
-    ring(msg_id, text)
+    directory = Path(doorbell_dir())
+    directory.mkdir(parents=True, exist_ok=True)
+    with _delivery()._locked(directory / "publish"):
+        _append({"id": msg_id, "text": text})
+        ring(msg_id, text)
     return msg_id
 
 
-def _append(payload) -> None:
-    line = (payload + "\n").encode()
-    try:
-        full = os.path.getsize(spool_path()) + len(line) > SPOOL_MAX_BYTES
-    except OSError:
-        full = False
-    if full:
-        raise OSError("spool full")
+def _append(row, path=None) -> None:
+    path = path or spool_path()
+    line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+
+    def write(fd):
+        if os.fstat(fd).st_size + len(line) > SPOOL_MAX_BYTES:
+            raise OSError("spool full")
+        os.write(fd, line)
+
     if fcntl is None:
-        with nt_spool_lock(spool_path()):
-            fd = os.open(spool_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
+        with nt_spool_lock(path):
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
             try:
-                os.write(fd, line)
+                write(fd)
             finally:
                 os.close(fd)
         return
     while True:
-        fd = os.open(spool_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)  # serialises with drain()'s rewrite, which would drop this line
             # A drain that won the lock replaced the file: this fd is the unlinked old inode, so reopen.
-            if os.fstat(fd).st_ino == os.stat(spool_path()).st_ino:
-                os.write(fd, line)
+            if os.fstat(fd).st_ino == os.stat(path).st_ino:
+                write(fd)
                 return
         finally:
             os.close(fd)
@@ -231,44 +245,70 @@ def drain():
     Delivery stops at the first failed send so order holds. Bytes appended while draining survive.
     """
     path = spool_path()
+    if not os.path.isfile(path):
+        return
+    directory = Path(path).parent / (os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "unknown") + ".doorbell")
+    with _delivery().delivery_lock(directory):
+        _drain_claimed(path, directory)
+
+
+def _drain_claimed(path, directory):
     try:
         with open(path, "rb") as f:
             data = f.read()
     except FileNotFoundError:
         return
     keep, failed = [], False
+    delivered = []
     for line in data.splitlines(keepends=True):
         if failed or not line.strip():
             if line.strip():
                 keep.append(line)
             continue
         try:
-            text = json.loads(line)["text"]
+            row = json.loads(line)
+            text = row["text"]
         except (ValueError, KeyError, TypeError):
             keep.append(line)
             continue
-        if not send(text).get("ok"):
+        marker = _delivery().delivery_marker(directory, row)
+        if _delivery().already_delivered(marker):
+            delivered.append(marker)
+            continue
+        if send(text).get("ok"):
+            _delivery().finish_delivery(marker)
+            if marker is not None:
+                delivered.append(marker)
+        else:
             failed = True
             keep.append(line)
     if fcntl is None:
         with nt_spool_lock(path):  # held through os.replace: no append lands in between
-            _rewrite_spool(path, data, keep)
+            retired = _rewrite_spool(path, data, keep)
     else:
         with open(path, "rb") as f:
             fcntl.flock(f.fileno(), fcntl.LOCK_EX)  # held through os.replace: no append lands in between
-            _rewrite_spool(path, data, keep)
+            retired = _rewrite_spool(path, data, keep)
+    if retired:
+        _delivery().retire_deliveries(directory, delivered)
+        if not keep:
+            Path(path).with_suffix(".wake").unlink(missing_ok=True)
     log("drain", {"kept": len(keep)})
 
 
 def _rewrite_spool(path, data, keep):
     """Replace the spool with the kept lines plus whatever was appended after `data` was read."""
     with open(path, "rb") as g:
-        rest = g.read()[len(data):]
+        current = g.read()
+        if not current.startswith(data):
+            return
+        rest = current[len(data):]
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
     with os.fdopen(fd, "wb") as out:
         out.write(b"".join(keep) + rest)
     os.replace(tmp, path)
+    return True
 
 
 PARENT_POLL_SECS = float(os.environ.get("AGY_LEG_POLL_SECS") or 5)
@@ -354,7 +394,7 @@ def respond(buf) -> bytes:
             return (json.dumps({"ok": False, "body": f"spool error: {e}"}) + "\n").encode()
         if doorbell_armed():
             return (json.dumps({"ok": True, "queued": True, "rung": True, "msg_id": msg_id}) + "\n").encode()
-        return b'{"ok": true, "queued": true}\n'
+        return (json.dumps({"ok": True, "queued": True, "msg_id": msg_id}) + "\n").encode()
     return (json.dumps(send(text)) + "\n").encode()
 
 

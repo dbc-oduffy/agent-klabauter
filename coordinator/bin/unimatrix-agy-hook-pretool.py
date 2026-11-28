@@ -289,6 +289,8 @@ CLAIM_STALE_SECS = 30
 SENDER_RE = re.compile(r"\[from ([A-Za-z0-9_.@-]+) on ")
 _CLAIM_SEQ = 0
 _CLAIMS = []  # claimed spool files already emitted by this process, unlinked by release_claims() after the reply is written
+_DELIVERIES = {}
+RUNG_TTL_SECS = 6 * 3600
 
 
 def log_hook(conv, event, state=None) -> None:
@@ -327,6 +329,15 @@ def claim_spool(conv, state=None) -> list:
     state = state or state_dir()
     claimed = []
     try:
+        record = json.loads((state / f"{conv}.json").read_bytes())
+        if isinstance(record, dict) and record.get("spooled") and "agy_pid" in record:
+            leg = load_sibling("unimatrix-agy-leg")
+            if (record.get("conversation") != conv or leg._liveness().agy_pending_owner_state(record) != "live"
+                    or agy_ancestor_pid() != record["agy_pid"]):
+                return []
+    except (OSError, ValueError):
+        pass
+    try:
         for old in state.glob(f"{conv}.queue.claimed.*.jsonl"):
             try:
                 if time.time() - old.stat().st_mtime < CLAIM_STALE_SECS:
@@ -339,7 +350,8 @@ def claim_spool(conv, state=None) -> list:
     except OSError:
         pass
     spool = state / f"{conv}.queue.jsonl"
-    if not _leg_pending(conv, state) or not spool.exists():
+    wake = state / f"{conv}.queue.wake"
+    if not spool.exists() or not (wake.is_file() or _leg_pending(conv, state)):
         return claimed
     mine = _claim_path(state, conv)
     try:
@@ -357,6 +369,7 @@ def claim_spool(conv, state=None) -> list:
             finally:
                 os.close(fd)
         claimed.append(mine)
+        wake.unlink(missing_ok=True)
     except (OSError, TimeoutError):
         pass
     return claimed
@@ -372,6 +385,8 @@ def reply_hint(sender) -> str:
 def spool_steps(conv, state=None) -> list:
     """`injectSteps` entries for a pending leg's queued messages, each naming the sender's reply command; claims are released after the reply is written."""
     steps = []
+    state = state or state_dir()
+    delivery = load_sibling("unimatrix-agy-leg")._delivery()
     for path in claim_spool(conv, state):
         try:
             lines = path.read_bytes().splitlines()
@@ -380,13 +395,22 @@ def spool_steps(conv, state=None) -> list:
         _CLAIMS.append(path)
         for line in lines:
             try:
-                text = json.loads(line)["text"]
+                row = json.loads(line)
+                text = row["text"]
             except (ValueError, KeyError, TypeError):
                 continue
             if not isinstance(text, str) or not text.strip():
                 continue
-            m = SENDER_RE.search(text)
-            if m:
+            marker = delivery.delivery_marker(state / f"{conv}.doorbell", row)
+            if marker is not None:
+                _DELIVERIES.setdefault(path, []).append(marker)
+            if delivery.already_delivered(marker):
+                continue
+            sender = row.get("from")
+            if isinstance(sender, str) and re.fullmatch(r"[A-Za-z0-9_.@-]+", sender):
+                if not text.startswith(f"[{sender}] "):
+                    text = f"{text}\n{reply_hint(sender)}"
+            elif (m := SENDER_RE.match(text)):
                 text = f"{text}\n{reply_hint(m.group(1))}"
             steps.append({"systemMessage": {"systemMessage": text}})
     return steps
@@ -395,8 +419,15 @@ def spool_steps(conv, state=None) -> list:
 def release_claims() -> None:
     """Delete the claimed spool files this process emitted; a crash before this leaves them for the next hook."""
     while _CLAIMS:
+        path = _CLAIMS.pop()
+        markers = _DELIVERIES.pop(path, [])
+        delivery = load_sibling("unimatrix-agy-leg")._delivery()
         try:
-            _CLAIMS.pop().unlink()
+            for marker in markers:
+                delivery.finish_delivery(marker)
+            path.unlink()
+            if markers:
+                delivery.retire_deliveries(markers[0].parent, markers)
         except OSError:
             pass
 
@@ -502,12 +533,23 @@ def _lifecycle_main(event: str, argv) -> int:
 
 def _pre_invocation_main() -> int:
     try:
-        out = pre_invocation_reply(json.loads(sys.stdin.read()))
+        payload = json.loads(sys.stdin.read())
     except Exception:
-        out = {}
-    print(json.dumps(out))
-    sys.stdout.flush()
-    release_claims()
+        payload = {}
+    conv = payload.get("conversationId") if isinstance(payload, dict) else None
+    if not isinstance(conv, str) or not CONV_RE.fullmatch(conv):
+        print("{}")
+        return 0
+    state = state_dir()
+    if state.exists():
+        lock = load_sibling("unimatrix-agy-leg")._delivery().delivery_lock(state / f"{conv}.doorbell")
+    else:
+        from contextlib import nullcontext
+        lock = nullcontext()
+    with lock:
+        out = pre_invocation_reply(payload)
+        print(json.dumps(out), flush=True)
+        release_claims()
     return 0
 
 

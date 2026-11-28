@@ -23,8 +23,8 @@ def _by_path():
 @pytest.mark.parametrize("mod", [pkg_registry, None], ids=["package", "file-path"])
 def test_ids_and_foreign(mod):
     mod = mod or _by_path()
-    assert tuple(s.id for s in mod.REGISTRY) == ("claude", "codex", "agy", "grok")
-    assert mod.FOREIGN == ("codex", "agy", "grok")
+    assert tuple(s.id for s in mod.REGISTRY) == ("claude", "codex", "agy", "grok", "mistral")
+    assert mod.FOREIGN == ("codex", "agy", "grok", "mistral")
     assert mod.ids() == mod.IDS
 
 
@@ -56,4 +56,8 @@ def test_user_home_picks_platform_key(tmp_path):
 def test_binaries_carry_windows_suffixes():
     for host in pkg_registry.FOREIGN:
         s = pkg_registry.spec(host)
-        assert s.binaries == (host, f"{host}.exe", f"{host}.cmd")
+        if host == "mistral":
+            # The Mistral CLI is `vibe`, not `mistral`: the binary names the executable, the id the vendor.
+            assert s.binaries == ("vibe", "vibe.exe")
+        else:
+            assert s.binaries == (host, f"{host}.exe", f"{host}.cmd")

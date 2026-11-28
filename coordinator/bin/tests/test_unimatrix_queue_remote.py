@@ -31,7 +31,7 @@ def setup_cli(monkeypatch,*,echo=True,reply='answer',prior=False,code=0,phase='f
     def run(argv,**kwargs):
         calls.append((argv,kwargs,os.environ.copy()))
         if prior:rows.append(row('assistant','EARLIER','final_answer'))
-        if echo:rows.append(row('user','wrapped hello'))
+        if echo:rows.append(row('user',argv[-1]))
         rows.append(row('assistant',reply,phase))
         return subprocess.CompletedProcess(argv,code,'queued','failure' if code else '')
     monkeypatch.setattr(pcx.subprocess,'run',run)
@@ -69,5 +69,5 @@ def test_tui_route_uses_remote_queue_without_socket_probe(monkeypatch):
     calls=setup_cli(monkeypatch)
     async def forbidden(*args,**kwargs):raise AssertionError('TUI route must not open socket')
     monkeypatch.setattr(pcx.WsClient,'connect',forbidden)
-    assert asyncio.run(pcx.codex_turn('unused.sock','native-uuid','hello',tui_held=True))=='answer'
+    assert asyncio.run(pcx.codex_turn('unused.sock','native-uuid','hello',tui_held=True,timeout=.1))=='answer'
     assert calls[0][0][1:4]==['--remote','unix://','queue']

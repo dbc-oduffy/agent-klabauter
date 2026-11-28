@@ -89,7 +89,7 @@ _START_SCHEMA = {
 
 _START_SCHEMA["properties"]["verdicts"] = {"type": "array", "items": {"type": "string", "minLength": 1}}
 _START_SCHEMA["oneOf"].append({
-    "properties": {"mode": {"const": "named-review"}, "provider": {"enum": ["codex", "agy", "grok"]},
+    "properties": {"mode": {"const": "named-review"}, "provider": {"enum": ["codex", "agy", "grok", "mistral"]},
                    **{key: {"type": "string", "minLength": 1} for key in ("agent_type", "model", "brief")},
                    **{key: {"enum": [None, ""]} for key in ("artifact", "plan", "chunk")}},
     "required": ["agent_type", "provider", "model", "brief"],

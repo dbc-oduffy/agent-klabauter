@@ -1,0 +1,259 @@
+"""Behavior pins for unimatrix-plugin-gen.py's vibe branch: hooks.toml emission, strict shim, AGENTS.md rules."""
+import importlib.util
+import io
+import json
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.complete
+
+_BIN = Path(__file__).resolve().parents[1]
+
+
+def _load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, _BIN / filename)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+gen = _load("unimatrix_plugin_gen_vibe", "unimatrix-plugin-gen.py")
+
+_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/hook-run"'
+
+
+def _door_cmd(name) -> str:
+    return f"COORDINATOR_DOOR_STDIN_MODE=hook {_DOOR} hooks.{name}"
+
+
+HOOKS = {
+    "hooks": {
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "description": "d", "timeout": 5, "command": _door_cmd("a")}]},
+            {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": _door_cmd("b")}]},
+            {"matcher": "Weird", "hooks": [{"type": "command", "command": _door_cmd("c")}]},
+        ],
+        "SessionStart": [{"hooks": [{"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/run.py"}]}],
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": _door_cmd("prompt_check")}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": _door_cmd("turn_end")}]}],
+        "PreCompact": [{"hooks": [{"type": "command", "command": "x"}]}],
+    },
+}
+
+
+@pytest.fixture
+def plugin(tmp_path: Path):
+    root = tmp_path / "src" / "plugin"
+    (root / "hooks" / "scripts").mkdir(parents=True)
+    (root / "hooks" / "hooks.json").write_text(json.dumps(HOOKS), encoding="utf-8")
+    (root / "hooks" / "scripts" / "run.py").write_bytes(b"print(1)\r\n")
+    (root / "skills" / "s").mkdir(parents=True)
+    (root / "skills" / "s" / "SKILL.md").write_bytes(b"---\nname: s\ndescription: S\n---\nbody\n")
+    (root.parent / "global-doctrine").mkdir(parents=True)
+    (root.parent / "global-doctrine" / "CLAUDE.md").write_bytes(b"---\ntrigger: auto\n---\n# doctrine\n")
+    (root / ".claude-plugin").mkdir()
+    (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "coordinator", "version": "1.0.0"}))
+    return root
+
+
+def _hooks_entries(out: Path) -> list[dict]:
+    data = tomllib.loads((out / "ai.mistral.vibe" / "hooks.toml").read_text(encoding="utf-8"))
+    return data["hooks"]
+
+
+def test_vibe_hooks_toml_is_emitted_with_types_matchers_and_strict(plugin, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "vibe")
+    entries = _hooks_entries(out)
+    by_type = {}
+    for e in entries:
+        by_type.setdefault(e["type"], []).append(e)
+        assert set(e) <= {"name", "type", "command", "match", "strict", "timeout"}
+        assert e["name"] and e["command"]
+    names = [e["name"] for e in entries]
+    assert len(names) == len(set(names)), "names must be unique"
+    assert [e["match"] for e in by_type["pre_tool"]] == ["bash", "edit|write_file", "Weird"]
+    assert all(e.get("strict") is True for e in by_type["pre_tool"])
+    assert all(e.get("strict") is True for e in by_type["pre_agent"])
+    assert all("strict" not in e for e in by_type["session_start"])
+    assert all("strict" not in e for e in by_type["post_agent"])
+    assert by_type["pre_tool"][0]["timeout"] == 5
+    assert not any(e["type"] == "pre_compact" for e in entries)
+    assert [u for u in report["unmapped"] if u["kind"] == "hook-event"] == [
+        {"kind": "hook-event", "source": "hooks/hooks.json", "reason": "event 'PreCompact' has no vibe equivalent"}]
+    assert (out / "hooks" / "vibe-hook-run.py").is_file()
+    assert all("vibe-hook-run.py" in e["command"] for e in by_type["pre_tool"] + by_type["pre_agent"] + by_type["post_agent"])
+
+
+def test_vibe_session_start_keeps_non_shim_handler_and_no_prefix_env(plugin, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "vibe")
+    session = [e for e in _hooks_entries(out) if e["type"] == "session_start"]
+    assert len(session) == 1 and session[0]["command"].endswith("hooks/scripts/run.py")
+    assert "COORDINATOR_DOOR_STDIN_MODE" not in session[0]["command"]
+    assert "${CLAUDE_PLUGIN_ROOT}" not in session[0]["command"]
+
+
+def test_vibe_tool_handler_that_bypasses_the_shim_is_dropped_and_reported(plugin, tmp_path: Path) -> None:
+    foreign = {"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard-x.py"}
+    (plugin / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [foreign, {"type": "command", "command": _door_cmd("a")}]}]}}),
+        encoding="utf-8")
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "vibe")
+    pre = [e for e in _hooks_entries(out) if e["type"] == "pre_tool"]
+    assert len(pre) == 1 and "vibe-hook-run.py" in pre[0]["command"]
+    assert len([u for u in report["unmapped"] if u["kind"] == "hook-command"]) == 1
+
+
+def test_vibe_manifest_carries_the_mistral_extension_and_rules_are_plain_agents_md(plugin, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "vibe")
+    manifest = json.loads((out / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["extensions"] == {"ai.mistral.vibe": {"schemaVersion": 1}}
+    rules = (out / "AGENTS.md").read_text(encoding="utf-8")
+    assert rules.startswith("# doctrine\n") and "trigger" not in rules
+
+
+def test_vibe_hook_cap_is_reported(plugin, tmp_path: Path) -> None:
+    groups = [{"matcher": "Bash", "hooks": [{"type": "command", "command": _door_cmd(f"h{i}")}]} for i in range(140)]
+    (plugin / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": groups}}), encoding="utf-8")
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "vibe")
+    assert len(_hooks_entries(out)) == gen.VIBE_MAX_HOOKS
+    assert any(u["kind"] == "hook-count" for u in report["unmapped"])
+
+
+def _load_shim(tree):
+    ns = {"__name__": "vibe_hook_run_shim"}
+    exec(compile((tree / "hooks" / "vibe-hook-run.py").read_text(encoding="utf-8"), "vibe-hook-run.py", "exec"), ns)
+    return ns["main"], ns
+
+
+_REAL_RUN = subprocess.run
+VIBE_EVENT = {
+    "hook_event_name": "pre_tool", "session_id": "8f2a", "parent_session_id": None,
+    "transcript_path": "/t.jsonl", "cwd": "/w", "tool_name": "file_system.bash",
+    "tool_call_id": "c1", "tool_input": {"command": "coordinator-invoke engine_ask.submit --repo X"},
+}
+
+
+def _vibe_shim_run(plugin, tmp_path, monkeypatch, capfd, door_py, argv=("hooks.a",), event=VIBE_EVENT):
+    """Drive the generated shim with `event` against a stub door script; returns (rc, stdout, stderr, door stdin)."""
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "vibe")
+    main, ns = _load_shim(out)
+    stub = tmp_path / "door_stub.py"
+    seen = tmp_path / "door_stdin.json"
+    stub.write_text("import sys\nopen(%r, 'w').write(sys.stdin.read())\n%s" % (str(seen), door_py), encoding="utf-8")
+    real_run = _REAL_RUN
+    monkeypatch.setattr(ns["subprocess"], "run", lambda cmd, **kw: real_run(
+        cmd if Path(cmd[1]).name == "unimatrix-host-guard.py" else [sys.executable, str(stub), *cmd[1:]], timeout=30, **kw))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode("utf-8"))))
+    rc = main(list(argv))
+    cap = capfd.readouterr()
+    return rc, cap.out, cap.err, json.loads(seen.read_text(encoding="utf-8")) if seen.exists() else None
+
+
+def test_shim_translates_the_vibe_event_name_for_the_door_and_allows(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    rc, out, err, door_in = _vibe_shim_run(plugin, tmp_path, monkeypatch, capfd, "sys.stdout.write('{}')\n")
+    assert rc == 0 and json.loads(out) == {"decision": "allow"} and err == ""
+    assert door_in["hook_event_name"] == "PreToolUse" and door_in["tool_name"] == "file_system.bash"
+    assert door_in["tool_input"] == {"command": "coordinator-invoke engine_ask.submit --repo X"}
+    assert door_in["cwd"] == "/w" and door_in["session_id"] == "8f2a"
+
+
+def test_shim_forwards_unknown_payloads_untouched_with_their_exit(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    rc, out, err, _ = _vibe_shim_run(plugin, tmp_path, monkeypatch, capfd, "sys.stdout.buffer.write(b'raw\\n'); sys.exit(3)\n", event={"unrelated": True})
+    assert rc == 3 and out == "raw\n"
+
+
+@pytest.mark.parametrize("door_py,expected", [
+    ("sys.stdout.write(json.dumps({'hookSpecificOutput': {'permissionDecision': 'deny', 'permissionDecisionReason': 'no rm'}}))",
+     {"decision": "deny", "reason": "no rm"}),
+    ("sys.stdout.write(json.dumps({'decision': 'block', 'reason': 'flat no'}))", {"decision": "deny", "reason": "flat no"}),
+    ("sys.stdout.write(json.dumps({'decision': 'deny'}))", {"decision": "deny", "reason": "denied by coordinator guard"}),
+    ("sys.exit(2)", {"decision": "deny", "reason": "denied by coordinator guard"}),
+    ("sys.stdout.write(json.dumps({'decision': 'ask', 'reason': 'sure?'}))", {"decision": "deny", "reason": "sure?"}),
+])
+def test_shim_deny_ask_and_exit2_all_deny_with_a_reason(plugin, tmp_path, monkeypatch, capfd, door_py, expected) -> None:
+    rc, out, _, _ = _vibe_shim_run(plugin, tmp_path, monkeypatch, capfd, "import json\n" + door_py + "\n")
+    assert rc == 0 and json.loads(out) == expected
+
+
+def test_shim_allow_carries_additional_context_and_system_message(plugin, tmp_path, monkeypatch, capfd) -> None:
+    door = ("import json\nsys.stdout.write(json.dumps({'decision': 'allow', 'system_message': 'note',"
+            " 'hook_specific_output': {'additional_context': 'ctx'}}))\n")
+    rc, out, _, _ = _vibe_shim_run(plugin, tmp_path, monkeypatch, capfd, door, event={"hook_event_name": "session_start", "session_id": "s", "source": "startup"})
+    assert rc == 0 and json.loads(out) == {"decision": "allow", "system_message": "note",
+                                           "hook_specific_output": {"additional_context": "ctx"}}
+
+
+def test_shim_guard_answer_short_circuits_the_door(plugin, tmp_path, monkeypatch, capfd) -> None:
+    """A guard deny answers without running the door; a guard ask denies (vibe has no ask surface)."""
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "vibe")
+    main, ns = _load_shim(out)
+    guard = tmp_path / "unimatrix-host-guard.py"
+    guard.write_text("import sys\nsys.stdin.read()\nsys.stdout.write('{\"decision\": \"deny\", \"reason\": \"guarded\"}')\n", encoding="utf-8")
+
+    real_run = _REAL_RUN
+
+    def run(cmd, **kw):
+        if Path(cmd[1]).name == "unimatrix-host-guard.py":
+            return real_run([sys.executable, str(guard), *cmd[1:]], timeout=30, **kw)
+        raise AssertionError("door must not run when the guard answers")
+
+    monkeypatch.setattr(ns["subprocess"], "run", run)
+    ns["engine_root"] = lambda: str(tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(VIBE_EVENT).encode("utf-8"))))
+    rc = main(["--host-guard", str(guard), "--host", "vibe", "hooks.a"])
+    cap = capfd.readouterr()
+    assert rc == 0 and json.loads(cap.out) == {"decision": "deny", "reason": "guarded"}
+
+
+def test_vibe_row_is_in_claude_klabauters_table() -> None:
+    row = gen.load_table()["vibe"]
+    assert row["hooks_format"] == "toml" and row["hooks_path"] == "ai.mistral.vibe/hooks.toml"
+    assert row["hook_strict_required"] is True and row["hook_fail_default"] == "open"
+    assert set(row["hook_events"]) == {"session_start", "pre_tool", "post_tool", "pre_agent", "post_agent"}
+
+
+def test_vibe_bootstrap_guard_script_routes_through_shim_script_mode(plugin, tmp_path: Path) -> None:
+    handler = {"type": "command", "command": "python3", "timeout": 5,
+               "args": ["-c", "bootstrap", "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard-x.py",
+                        "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/_hook_boot.py"]}
+    (plugin / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [handler]}]}}), encoding="utf-8")
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "vibe")
+    pre = [e for e in _hooks_entries(out) if e["type"] == "pre_tool"]
+    assert len(pre) == 1
+    assert "--script" in pre[0]["command"] and "${CLAUDE_PLUGIN_ROOT}" not in pre[0]["command"]
+    assert "guard-x.py" in pre[0]["command"] and "_hook_boot" not in pre[0]["command"]
+    assert not [u for u in report["unmapped"] if u["kind"] == "hook-command"]
+
+
+def test_shim_script_mode_translates_a_guard_verdict(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    handler = {"type": "command", "command": "python3", "timeout": 5,
+               "args": ["-c", "bootstrap", "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard-x.py",
+                        "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/_hook_boot.py"]}
+    (plugin / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [handler]}]}}), encoding="utf-8")
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "vibe")
+    main, ns = _load_shim(out)
+    script = out / "hooks" / "scripts" / "guard-x.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(
+        "import sys\nsys.stdin.read()\n"
+        "sys.stdout.write('{\"hookSpecificOutput\": {\"permissionDecision\": \"deny\", "
+        "\"permissionDecisionReason\": \"no rm\"}}')\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(VIBE_EVENT).encode("utf-8"))))
+    rc = main(["--script", str(script), "hooks.x"])
+    cap = capfd.readouterr()
+    assert rc == 0 and json.loads(cap.out) == {"decision": "deny", "reason": "no rm"}

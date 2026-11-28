@@ -108,7 +108,6 @@ def test_fresh_box_git_inits_registers_and_runs_publish(monkeypatch, tmp_path, r
     assert any(a[:1] == ["git"] and "commit" in a for a in argvs)
     assert any(str(claude_klabauter_root / "coordinator" / "bin" / "publish.py") in a for a in argvs)
     assert request.node.registry_writes == [
-        (first_run._KLABAUTER_MIRROR_PATH_REGISTRY_KEY, str(build_dest)),
         (first_run._KLABAUTER_MIRROR_REGISTRY_KEY, str(build_dest)),
     ]
 
@@ -170,10 +169,13 @@ def test_registry_write_failure_warns_and_returns_false(monkeypatch, tmp_path, c
     monkeypatch.setattr(first_run, "registry_set", _raising_set)
 
     claude_klabauter_root = tmp_path / "claude-klabauter"
+    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    (claude_klabauter_root / "coordinator" / "bin" / "publish.py").write_text("# fake\n", encoding="utf-8")
+    stamp_path = tmp_path / "settings-home" / "engine-build" / "claude-klabauter" / "coordinator_core" / "_engine_stamp"
     recorder = []
-    monkeypatch.setattr(first_run, "_run", _fake_run_factory(recorder))
+    monkeypatch.setattr(first_run, "_run", _fake_run_factory(recorder, stamp_path=stamp_path))
 
     assert first_run.provision_stamped_engine(claude_klabauter_root) is False
     err = capsys.readouterr().err
-    assert first_run._KLABAUTER_MIRROR_PATH_REGISTRY_KEY in err
+    assert first_run._KLABAUTER_MIRROR_REGISTRY_KEY in err
     assert "read-only" in err

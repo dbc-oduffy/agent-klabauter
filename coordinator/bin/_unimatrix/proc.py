@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 import sys
 import time
@@ -16,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from _unimatrix import transport as _transport_mod
-from _unimatrix.paths import settings_home, state_dir
+from _unimatrix.paths import box_id, local_box, settings_home, state_dir
 
 CACHE_NAME = "autolink-boxes.json"
 CACHE_MAX_AGE = 24 * 3600
@@ -52,10 +53,53 @@ def _darwin_bsdinfo(pid) -> bytes:
     return buf.raw
 
 
-def _darwin_start(pid) -> str:
+def _darwin_start_epoch(pid) -> int:
     raw = _darwin_bsdinfo(pid)
     (sec,) = struct.unpack_from("<Q", raw, _BSDINFO_TVSEC_OFFSET)
-    return _lstart(sec)
+    return sec
+
+
+def _darwin_start(pid) -> str:
+    return _lstart(_darwin_start_epoch(pid))
+
+
+def process_start_epoch(pid) -> int:
+    """Whole-second process birth used by the engine's external host registry."""
+    if sys.platform == "darwin":
+        return _darwin_start_epoch(pid)
+    if sys.platform == "win32":
+        return int(_win_filetime(pid)) // 10_000_000 - 11_644_473_600
+    with open("/proc/stat", encoding="ascii") as fh:
+        boot = next(int(line.split()[1]) for line in fh if line.startswith("btime "))
+    return boot + int(_linux_start(pid)) // os.sysconf("SC_CLK_TCK")
+
+
+def claude_worker(d, *, remote=False):
+    """Exclude proven child sessions without assigning the role of a namesake or remote PID."""
+    if not isinstance(d, dict) or any(d.get(k) not in (None, "claude", "unknown") for k in ("vendor", "unimatrixVendor")):
+        return False
+    worker_roles = ("worker", "reviewer", "workflow-agent")
+    if (any(isinstance(d.get(key), str) and d[key].strip() for key in ("agentId", "agent_id"))
+            or d.get("isSidechain") is True or d.get("role") in worker_roles):
+        return True
+    if remote or any(d.get(key) for key in ("macSocketPath", "unimatrixRemote", "unimatrixMirror", "unimatrixRouterPid")):
+        return False
+    sid, pid = d.get("sessionId"), d.get("pid")
+    if (not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", sid)
+            or type(pid) is not int or pid <= 0):
+        return False
+    box = d.get("unimatrixBox") or d.get("box")
+    if box and box_id(box) != local_box():
+        return False
+    try:
+        path = settings_home() / "host-sessions" / "claude" / (sid + ".json")
+        row = json.loads(path.read_bytes())
+        return (isinstance(row, dict) and row.get("schema_version") == 1 and row.get("provider") == "claude"
+                and row.get("role") in worker_roles and row.get("session_id") == sid and "ended_at" not in row
+                and type(row.get("pid")) is int and row["pid"] == pid and type(row.get("start_epoch")) is int
+                and process_start_epoch(pid) == row["start_epoch"])
+    except (OSError, ValueError, StopIteration):
+        return False
 
 
 def _darwin_parent_pid(pid) -> int | None:
@@ -299,8 +343,31 @@ def agy_leg_held(rec) -> bool:
     return entry_live({"pid": pid, "procStart": start} if isinstance(start, str) and start else {"pid": pid})
 
 
+def agy_pending_owner_state(rec):
+    if (not isinstance(rec, dict) or rec.get("mode") != "pending"
+            or rec.get("spooled") is not True or "pid" in rec or "agy_pid" not in rec):
+        return None
+    owner = rec.get("agy_pid")
+    stamp = rec.get("agy_proc_start")
+    if type(owner) is not int or owner <= 0 or not isinstance(stamp, str) or not stamp:
+        return "unknown"
+    if not pid_alive(owner):
+        return "dead"
+    try:
+        if proc_start(owner) != stamp:
+            return "dead"
+    except OSError:
+        return "unknown"
+    if rec.get("presence_bound") is True and not agy_presence_held(rec.get("conversation")):
+        return "dead"
+    return "live"
+
+
 def agy_session_state(conversation, rec, home=None, now=None) -> str:
     """'live' | 'dead' | 'unknown' for a conversation's agy session."""
+    pending = agy_pending_owner_state(rec)
+    if pending is not None:
+        return pending
     if agy_presence_held(conversation) or agy_leg_held(rec):
         return "live"
     rec = rec if isinstance(rec, dict) else {}
@@ -342,6 +409,9 @@ def agy_face_unbacked(d, home=None) -> bool:
     if not isinstance(rec, dict):
         return False
     if rec.get("mode", "live") != "live":  # a pending leg only spools: its face is not served; absent mode reads live
+        pending = agy_pending_owner_state(rec)
+        if pending is not None:
+            return pending != "live"
         return not agy_leg_held(rec)  # a record held by a live leg stays listed: it spools
     return agy_session_state(target, rec, home) == "dead"
 
@@ -388,6 +458,8 @@ def agy_registration_dead(target, home=None) -> bool:
     """True when `target`'s leg record exists and both holders are proven gone: its leg pid is dead
     (or replaced) and its agy session reads dead. A missing or unreadable record is not proof."""
     exists, rec = _agy_leg_record(state_dir(home), target)
+    if agy_pending_owner_state(rec) == "dead":
+        return True
     return bool(exists and rec is not None and _leg_proven_dead(rec)
                 and agy_session_state(target, rec, home) == "dead")
 
@@ -404,6 +476,8 @@ def agy_peer_rows_orphaned(home=None) -> list:
 
     def orphaned(target) -> bool:
         exists, rec = _agy_leg_record(base, target)
+        if agy_pending_owner_state(rec) == "dead":
+            return True
         if exists and (rec is None or not _leg_proven_dead(rec)):
             return False
         return agy_session_state(target, rec or {}, home) != "live"
@@ -417,46 +491,52 @@ def agy_peer_rows_orphaned(home=None) -> list:
 
 
 def _win_lock_holder_pids(path) -> "list[int] | None":
+    """Pids with `path` open, asked of the file itself (FileProcessIdsUsingFileInformation): one syscall, no box-wide
+    process enumeration. The caller's own pid is dropped because the probe handle is always counted.
+
+    trap: Restart Manager (RmGetList) enumerates every process on the box per call; a router refresh over 18 held
+    Codex locks cost ~4s CPU, continuously (2026-11-28)."""
     import ctypes
     from ctypes import wintypes
 
-    class _RmProcess(ctypes.Structure):
-        _fields_ = [("pid", wintypes.DWORD), ("start_lo", wintypes.DWORD), ("start_hi", wintypes.DWORD),
-                    ("app", ctypes.c_wchar * 256), ("service", ctypes.c_wchar * 64), ("app_type", ctypes.c_uint),
-                    ("status", ctypes.c_ulong), ("session", wintypes.DWORD), ("restartable", wintypes.BOOL)]
-
-    rm = ctypes.WinDLL("rstrtmgr")
-    session, key = wintypes.DWORD(), ctypes.create_unicode_buffer(33)
-    if rm.RmStartSession(ctypes.byref(session), 0, key):
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    ntdll.NtQueryInformationFile.restype = ctypes.c_long
+    ntdll.NtQueryInformationFile.argtypes = (wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, wintypes.ULONG,
+                                             ctypes.c_int)
+    handle = kernel32.CreateFileW(str(path), 0x80, 0x7, None, 3, 0x02000000, None)  # READ_ATTRIBUTES, share all
+    if handle in (None, wintypes.HANDLE(-1).value):
         return None
     try:
-        files = (wintypes.LPCWSTR * 1)(str(path))
-        if rm.RmRegisterResources(session.value, 1, files, 0, None, 0, None):
-            return None
-        needed, count, reasons = wintypes.UINT(0), wintypes.UINT(0), wintypes.DWORD(0)
-        code = rm.RmGetList(session.value, ctypes.byref(needed), ctypes.byref(count), None, ctypes.byref(reasons))
-        if code == 0:
-            return []
-        for _ in range(3):
-            if code != 234:  # ERROR_MORE_DATA
+        iosb = (ctypes.c_void_p * 2)()
+        size = 4096
+        for _ in range(4):
+            buf = ctypes.create_string_buffer(size)
+            status = ntdll.NtQueryInformationFile(handle, iosb, buf, size, 47)  # FileProcessIdsUsingFileInformation
+            if status == 0:
+                count = ctypes.c_ulong.from_buffer(buf).value
+                offset = ctypes.sizeof(ctypes.c_void_p)  # ULONG count, then ULONG_PTR list at pointer alignment
+                ids = (ctypes.c_size_t * count).from_buffer(buf, offset) if count else ()
+                own = os.getpid()
+                return [int(pid) for pid in ids if int(pid) != own]
+            if status & 0xFFFFFFFF != 0xC0000004:  # STATUS_INFO_LENGTH_MISMATCH
                 return None
-            count = wintypes.UINT(needed.value + 4)
-            procs = (_RmProcess * count.value)()
-            code = rm.RmGetList(session.value, ctypes.byref(needed), ctypes.byref(count), procs, ctypes.byref(reasons))
-            if code == 0:
-                return [procs[i].pid for i in range(count.value)]
+            size *= 4
         return None
     finally:
-        rm.RmEndSession(session.value)
+        kernel32.CloseHandle(handle)
 
 
-def _linux_lock_holder_pids(path) -> "list[int] | None":
-    target = os.path.realpath(path)
+def _linux_lock_holders(targets):
     try:
         names = os.listdir("/proc")
     except OSError:
         return None
-    holders = []
+    holders = {target: [] for target in targets}
     for name in names:
         if not name.isdigit():
             continue
@@ -464,20 +544,26 @@ def _linux_lock_holder_pids(path) -> "list[int] | None":
             with open(f"/proc/{name}/comm", encoding="utf-8", errors="replace") as fh:
                 if fh.read().strip() not in ("codex", "node"):
                     continue
+            matched = set()
             for fd in os.listdir(f"/proc/{name}/fd"):
-                if os.readlink(f"/proc/{name}/fd/{fd}") == target:
-                    holders.append(int(name))
-                    break
+                try:
+                    target = os.readlink(f"/proc/{name}/fd/{fd}")
+                except OSError:
+                    continue
+                if target in holders and target not in matched:
+                    holders[target].append(int(name))
+                    matched.add(target)
+                    if len(matched) == len(holders):
+                        break
         except OSError:
             continue
     return holders
 
 
-def _mac_lock_holder_pids(path) -> "list[int] | None":
+def _mac_lock_holders(targets):
     import ctypes
     import ctypes.util
     lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib", use_errno=True)
-    target = os.path.realpath(path)
     count = lib.proc_listpids(1, 0, None, 0)  # PROC_ALL_PIDS
     if count <= 0:
         return None
@@ -485,8 +571,9 @@ def _mac_lock_holder_pids(path) -> "list[int] | None":
     count = lib.proc_listpids(1, 0, pids, ctypes.sizeof(pids))
     if count <= 0:
         return None
-    holders = []
+    holders = {target: [] for target in targets}
     name = ctypes.create_string_buffer(64)
+    info = ctypes.create_string_buffer(1200)
     for pid in pids[:count // 4]:
         if pid <= 0 or lib.proc_name(pid, name, 64) <= 0 or name.value.decode("utf-8", "replace") not in ("codex", "node"):
             continue
@@ -495,28 +582,63 @@ def _mac_lock_holder_pids(path) -> "list[int] | None":
             continue
         fds = (ctypes.c_uint32 * (size // 4 + 2))()
         size = lib.proc_pidinfo(pid, 1, 0, fds, ctypes.sizeof(fds))
+        matched = set()
         for i in range(max(size, 0) // 8):
             fd, fdtype = fds[2 * i], fds[2 * i + 1]
             if fdtype != 1:  # PROX_FDTYPE_VNODE
                 continue
-            info = ctypes.create_string_buffer(1200)  # vnode_fdinfowithpath; vip_path at +176
-            if lib.proc_pidfdinfo(pid, fd, 2, info, 1200) == 1200 \
-                    and info.raw[176:].split(b"\0", 1)[0].decode("utf-8", "replace") == target:
-                holders.append(pid)
-                break
+            if lib.proc_pidfdinfo(pid, fd, 2, info, 1200) == 1200:
+                target = os.fsdecode(info.raw[176:].split(b"\0", 1)[0])
+                if target in holders and target not in matched:
+                    holders[target].append(pid)
+                    matched.add(target)
+                    if len(matched) == len(holders):
+                        break
     return holders
 
 
 def lock_holder_pids(path) -> "list[int] | None":
     """Pids holding `path` open; None when this platform or the caller's rights cannot tell. Never spawns."""
     try:
-        if sys.platform == "win32":
-            return _win_lock_holder_pids(path)
-        if sys.platform == "darwin":
-            return _mac_lock_holder_pids(path)
-        return _linux_lock_holder_pids(path)
+        return lock_holders_by_path([path])[path]
     except (OSError, ValueError, AttributeError, ImportError):
         return None
+
+
+# invariant: a Windows holder query walks the system handle table (~40ms) and the router rescans every
+# LEG_SCAN_SECONDS, so a lock's holders are reused for the TTL unless one of them died; a holder exit is seen at once,
+# an attach or release by a still-live process within the TTL.
+_WIN_HOLDERS: "dict[str, tuple[float, tuple[int, ...]]]" = {}
+_WIN_HOLDERS_TTL_S = 15.0
+
+
+def lock_holders_by_path(paths) -> "dict":
+    """Map each requested writer lock to the candidate PIDs holding that exact path open."""
+    if sys.platform == "win32":
+        results = {}
+        now = time.monotonic()
+        for path in paths:
+            hit = _WIN_HOLDERS.get(str(path))
+            if hit is not None and now - hit[0] < _WIN_HOLDERS_TTL_S and all(pid_alive(p) for p in hit[1]):
+                results[path] = list(hit[1])
+                continue
+            try:
+                found = _win_lock_holder_pids(path)
+            except (OSError, ValueError, AttributeError, ImportError):
+                found = None
+            results[path] = found
+            if found is not None:
+                _WIN_HOLDERS[str(path)] = (now, tuple(found))
+        return results
+    canonical = {p: os.path.realpath(p) for p in paths}
+    if not canonical:
+        return {}
+    try:
+        survey = _mac_lock_holders if sys.platform == "darwin" else _linux_lock_holders
+        found = survey(set(canonical.values()))
+    except (OSError, ValueError, AttributeError, ImportError):
+        found = None
+    return {p: found[target] if found is not None else None for p, target in canonical.items()}
 
 
 def _win_argv(pid) -> "list[str] | None":
@@ -608,13 +730,7 @@ def codex_cli_process(pid) -> bool:
     return _argv_is_codex_cli(_process_argv(pid))
 
 
-def codex_holder_live(row, pid_alive_fn=None, proc_start_fn=None, presence_held_fn=None,
-                      lock_pids_fn=None, cli_fn=None, argv_fn=None) -> "bool | None":
-    """Liveness of the Codex process a peer row recorded as `codexPid`/`codexProcStart`.
-
-    A recorded holder that is dead, or alive but an app-server, keeps the row live only while a codex CLI/TUI
-    holds the thread's writer lock. A pid-less codex row with a thread target is judged by that lock alone;
-    None only when the row records no holder and names no codex thread."""
+def _codex_holder_evidence(row, pid_alive_fn, proc_start_fn, presence_held_fn, argv_fn):
     pid = row.get("codexPid") if isinstance(row, dict) else None
     if not isinstance(pid, int) or isinstance(pid, bool):
         if not (isinstance(row, dict) and row.get("vendor") == "codex" and isinstance(row.get("target"), str)):
@@ -629,20 +745,43 @@ def codex_holder_live(row, pid_alive_fn=None, proc_start_fn=None, presence_held_
     lock_dir = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "thread-writer-locks"
     if not (presence_held_fn or agy_presence_held)(target, presence_dir=lock_dir):
         return False
-    holders = (lock_pids_fn or lock_holder_pids)(lock_dir / f"{target}.lock")
-    return any((cli_fn or codex_cli_process)(p)
-               or (p == pid and _argv_is_codex_app_server((argv_fn or _process_argv)(p))) for p in holders or ())
+    return lock_dir / f"{target}.lock"
 
 
-def _argv_is_codex_app_server(argv) -> bool:
-    """True for a `codex app-server` image: the managed daemon a Codex 0.172+ CLI starts, which writes its sessions' threads.
+def codex_holder_live(row, pid_alive_fn=None, proc_start_fn=None, presence_held_fn=None,
+                      lock_pids_fn=None, cli_fn=None, argv_fn=None) -> "bool | None":
+    """Liveness of the Codex process a peer row recorded as `codexPid`/`codexProcStart`.
 
-    invariant: an app-server backs a face only as its own recorded holder AND the thread's writer-lock holder; an
-    app-server that picked up a dead CLI face's thread lock does not (60e427217a)."""
-    if not argv or "app-server" not in argv[1:]:
-        return False
-    image = os.path.basename(argv[0].replace("\\", "/")).lower()
-    return image in ("codex", "codex.exe")
+    A recorded holder that is dead, or alive but an app-server, keeps the row live only while a codex CLI/TUI
+    holds the thread's writer lock. A pid-less codex row with a thread target is judged by that lock alone;
+    None only when the row records no holder and names no codex thread."""
+    evidence = _codex_holder_evidence(row, pid_alive_fn, proc_start_fn, presence_held_fn, argv_fn)
+    if not isinstance(evidence, Path):
+        return evidence
+    holders = (lock_pids_fn or lock_holder_pids)(evidence)
+    return any((cli_fn or codex_cli_process)(pid) for pid in holders or ())
+
+
+def codex_holders_live(peers):
+    """Resolve one operation's named rows, surveying only locks still needing holder evidence."""
+    if len(peers) <= 1 or sys.platform == "win32":
+        return {name: codex_holder_live(peer) for name, peer in peers.items()}
+    results = {}
+    unresolved = {}
+    for name, row in peers.items():
+        evidence = _codex_holder_evidence(row, None, None, None, None)
+        if isinstance(evidence, Path):
+            unresolved.setdefault(evidence, []).append(name)
+        else:
+            results[name] = evidence
+    cli = {}
+    for path, pids in lock_holders_by_path(unresolved).items():
+        for pid in pids or ():
+            if pid not in cli:
+                cli[pid] = codex_cli_process(pid)
+        live = any(cli[pid] for pid in pids or ())
+        results.update(dict.fromkeys(unresolved[path], live))
+    return results
 
 
 def _codex_peer_rows(home=None) -> "list | None":
@@ -655,11 +794,10 @@ def _codex_peer_rows(home=None) -> "list | None":
     return rows if isinstance(rows, list) else None
 
 
-def _codex_peer_row(d, rows) -> "dict | None":
+def _matching_codex_peers(d, rows):
     target = d.get("target")
-    return next((r for r in rows or () if isinstance(r, dict) and r.get("vendor") == "codex"
-                 and (r.get("target") == target if isinstance(target, str) else r.get("name") == d.get("name"))),
-                None)
+    return (r for r in rows or () if isinstance(r, dict) and r.get("vendor") == "codex"
+            and (r.get("target") == target if isinstance(target, str) else r.get("name") == d.get("name")))
 
 
 def _has_recorded_pid(row) -> bool:
@@ -676,7 +814,7 @@ def codex_face_holder(d, home=None, peers=False) -> "str | None":
     if (not isinstance(sid, str) or not sid.startswith("peer-") or d.get("vendor") != "codex"
             or d.get("unimatrixMirror") or d.get("macSocketPath") or d.get("unimatrixRemote")):
         return None
-    row = _codex_peer_row(d, _codex_peer_rows(home) if peers is False else peers)
+    row = next(_matching_codex_peers(d, _codex_peer_rows(home) if peers is False else peers), None)
     if row is None:
         return None
     verdict = codex_holder_live(row)
@@ -685,14 +823,53 @@ def codex_face_holder(d, home=None, peers=False) -> "str | None":
     return "unknown" if verdict is None else ("live" if verdict else "dead")
 
 
+def _bound_codex_thread(row):
+    thread = row.get("session_id")
+    if (type(row.get("address_version")) is int and row["address_version"] == 1
+            and isinstance(thread, str) and thread and thread == row.get("target")):
+        return thread
+    return None
+
+
+def _codex_peer_index(peers):
+    rows = {}
+    registered = set()
+    for row in peers or ():
+        if not isinstance(row, dict) or row.get("vendor") != "codex":
+            continue
+        thread = _bound_codex_thread(row)
+        name = row.get("name")
+        if thread and isinstance(name, str):
+            registered.add((thread, name))
+        for field in ("target", "name"):
+            value = row.get(field)
+            if not isinstance(value, str):
+                continue
+            key = (field, value)
+            prior = rows.setdefault(key, row)
+            if thread and not _bound_codex_thread(prior):
+                rows[key] = row
+    return rows, registered
+
+
 def codex_holder_key(d, peers) -> "tuple | None":
-    """Identity of the Codex session a local face fronts: ("pid", codexPid, codexProcStart) from its
-    `peers.json` row, else ("target", thread id), else ("name", name). None for a non-local or non-Codex
-    entry and for a face with none of the three (such faces are never collapsed)."""
+    rows, _ = _codex_peer_index(peers)
+    return _indexed_holder_key(d, rows)
+
+
+def _indexed_holder_key(d, rows):
     if (not isinstance(d, dict) or d.get("vendor") != "codex" or d.get("unimatrixMirror") or d.get("macSocketPath")
             or d.get("unimatrixRemote")):
         return None
-    row = _codex_peer_row(d, peers) or {}
+    target, name = d.get("target"), d.get("name")
+    row = {}
+    if isinstance(target, str):
+        row = rows.get(("target", target), {})
+    elif isinstance(name, str):
+        row = rows.get(("name", name), {})
+    thread = _bound_codex_thread(row)
+    if thread:
+        return ("target", thread)
     pid = row.get("codexPid")
     if isinstance(pid, int) and not isinstance(pid, bool):
         return ("pid", pid, row.get("codexProcStart"))
@@ -714,16 +891,20 @@ def _face_rank(e) -> tuple:
 def codex_survivors(faces, peers) -> dict:
     """{id(face): surviving face} for every face that shares a holder key with the survivor of its key.
 
-    Survivor per key: `_face_rank` least, so the same face is kept every tick and across its own
+    Prefer a bound address in each group, then the least `_face_rank`, stable across
     re-registration. A face with no pid, thread or name is never collapsed."""
     groups = {}
+    rows, registered = _codex_peer_index(peers)
     for e in faces:
-        key = codex_holder_key(e, peers)
+        key = _indexed_holder_key(e, rows)
         if key is not None:
             groups.setdefault(key, []).append(e)
     out = {}
-    for group in groups.values():
-        best = min(group, key=_face_rank)
+    for key, group in groups.items():
+        candidates = []
+        if key[0] == "target":
+            candidates = [face for face in group if (key[1], str(face.get("name"))) in registered]
+        best = min(candidates or group, key=_face_rank)
         out.update({id(e): best for e in group if e is not best})
     return out
 

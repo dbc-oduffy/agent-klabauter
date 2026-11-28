@@ -33,8 +33,8 @@ from the repo root. The line never varies, so a host that grants only exact comm
 pre-grant it. The PM's ask is itself the authorization, so submit fires by default; put
 `fire: false` in the params to mint without starting (the params are `{ask, ask_source, session_id, caller}`; `cwd` defaults to the repo root). A run minted
 with `fire: false` is started with `workflow.fire` using the receipt's complete `fire_params`.
-For older Codex receipts, recover the route from the original submit and pass `executor: headless`
-and `backend: codex` explicitly. Steer a run later with `workflow.revise`.
+For older receipts without a route, recover it from the original submit and pass `executor: headless`
+and your own `backend` explicitly. Steer a run later with `workflow.revise`.
 
 For a requested fire, check the submit reply for `fire.fire_id`. If only a run ID came back,
 reconcile it with the engine records before retrying. If the host denied the run-marker write

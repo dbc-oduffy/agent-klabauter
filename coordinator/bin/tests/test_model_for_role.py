@@ -32,7 +32,7 @@ def test_reviewer_role_resolves_its_own_tier():
 def test_agy_executor_prints_its_verified_sonnet_slot():
     r = _run("agy", "executor")
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == "gemini-4-hydrogen-medium"
+    assert r.stdout.strip() == "gemini-4-neon"
 
 
 def test_unverified_slot_is_blocked_naming_the_slot_and_never_falls_back(monkeypatch, capsys):

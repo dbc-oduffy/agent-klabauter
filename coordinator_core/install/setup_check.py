@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
+from coordinator_core.install.write_surface import WriteSurfaceDeclaration
+
 
 @dataclass(frozen=True)
 class CheckItem:
@@ -371,3 +373,10 @@ def run_checks(
         *check_execution_policy(),
         check_python3(),
     ]
+
+
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="setup-check",
+    source_module="coordinator_core.install.setup_check",
+    clauses=(),
+)

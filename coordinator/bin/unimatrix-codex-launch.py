@@ -133,7 +133,7 @@ def main(argv=None):
         return 0
     pc = load_sibling("unimatrix-peer-codex")
     sock = pc.socket_path()
-    default_sock = os.path.expanduser(pc.DEFAULT_SOCK)
+    default_sock = str(pc.codex_home() / pc.CONTROL_SOCKET)
     try:
         ensure_daemon(codex, sock, default_sock)
     except (RuntimeError, OSError) as exc:

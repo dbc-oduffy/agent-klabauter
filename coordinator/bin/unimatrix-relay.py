@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
@@ -146,7 +147,7 @@ def mark_stale(name, state, until, box):
 
 
 # Every verb parse_mode accepts; a sender probes this list instead of guessing a far mirror's version.
-CAPABILITIES = ["roster", "source", "specs", "capabilities", "send", "send-batch", "send-to", "send-named",
+CAPABILITIES = ["send-mux-v1", "roster", "source", "specs", "capabilities", "send", "send-batch", "send-to", "send-named",
                 "send-session", "receipts", "inbox-mux", "inbox", "reply-inbox", "mirror-stale",
                 "membership", "grant", "revoke", "keypin", "roster-mirrors", "freshness", "reap-scratch"]
 
@@ -154,6 +155,8 @@ CAPABILITIES = ["roster", "source", "specs", "capabilities", "send", "send-batch
 def parse_mode(original_command) -> "tuple | None":
     """Map an SSH_ORIGINAL_COMMAND string to (mode, arg) or None when it is not allowed."""
     cmd = (original_command or "").split()
+    if cmd == ["send-mux-v1"]:
+        return "send-mux-v1", None
     if cmd == ["capabilities"]:
         return "capabilities", None
     if cmd == ["roster"]:
@@ -287,14 +290,20 @@ def codex_holder_dead(d, holders):
 
 def entries():
     holders = []
-    for f in os.listdir(os.path.expanduser(SESS)):
+    base = os.path.expanduser(SESS)
+    files = os.listdir(base)
+    keys_by_pid = {}
+    for f in files:
+        if f.endswith(".key"):
+            keys_by_pid.setdefault(f.partition(".")[0], []).append(f)
+    for f in files:
         m = re.fullmatch(r"(\d+)(?:\.([0-9a-f]{16}))?\.json", f)
         if not m:
             continue
         pid = int(m.group(1))
         tag = m.group(2)
         try:
-            with open(os.path.join(os.path.expanduser(SESS), f), encoding="utf-8") as fh:
+            with open(os.path.join(base, f), encoding="utf-8") as fh:
                 d = json.load(fh)
         except (OSError, ValueError):
             continue
@@ -302,16 +311,22 @@ def entries():
             continue
         if codex_holder_dead(d, holders):
             continue
+        if _liveness().claude_worker(d):
+            continue
         if tag is not None:
-            # An inbox-mux entry: one process owns many names, so the key is the one for this socket.
+            # Multiple registrations under one pid still require the exact endpoint's key.
             sock = d.get("messagingSocketPath")
-            key = key_file_name(pid, sock) if isinstance(sock, str) else ""
-            if tag != name_digest(str(d.get(MIRROR_NAME_FIELD) or d.get("name"))) or not os.path.isfile(
-                    os.path.join(os.path.expanduser(SESS), key)):
+            if not isinstance(sock, str):
+                continue
+            key = (load_roster().key_name(pid, sock) if d.get("unimatrixSharedMirror") or d.get("unimatrixRouterPid")
+                   else key_file_name(pid, sock))
+            expected = socket_digest(sock) if key and d.get("unimatrixSharedMirror") else name_digest(
+                str(d.get(MIRROR_NAME_FIELD) or d.get("name")))
+            if tag != expected or not os.path.isfile(os.path.join(base, key)):
                 continue
             yield pid, d, key
             continue
-        keys = [k for k in os.listdir(os.path.expanduser(SESS)) if k.startswith(f"{pid}.") and k.endswith(".key")]
+        keys = keys_by_pid.get(str(pid), [])
         if len(keys) != 1:
             continue
         yield pid, d, keys[0]
@@ -408,8 +423,10 @@ def codex_export_refused(d, cache):
     or has no addressable rollout (absent, or a sub-agent's session_meta): far boxes must not
     list what a send to it would fail on. `cache` holds the scan's modules, metadata and rollout index."""
     target = d.get("target")
-    if d.get("vendor") != "codex" or d.get("unimatrixMirror") or not isinstance(target, str):
+    if d.get("vendor") != "codex" or d.get("unimatrixMirror"):
         return False
+    if not isinstance(target, str) or not target.strip():
+        return True
     if not cache:
         router = _load_sibling("unimatrix-peer-router.py", "unimatrix_peer_router")
         codex = _load_sibling("unimatrix-peer-codex.py", "unimatrix_peer_codex")
@@ -529,6 +546,12 @@ def local_reply_address(line):
         candidates = [d for _, d, _ in entries()
                       if d.get("unimatrixReplyInbox") is True and d.get("unimatrixMirror")
                       and d.get("messagingSocketPath") and d.get("unimatrixClient") == client]
+    if len(candidates) > 1:
+        shared = [d for d in candidates if d.get("unimatrixSharedMirror")]
+        identity = ("unimatrixRemote", "macSocketPath", "farPid", "sessionId")
+        if len(shared) == 1 and all(all(d.get(field) == shared[0].get(field) for field in identity)
+                                    for d in candidates):
+            candidates = shared
     if len(candidates) == 1:
         d = candidates[0]
         frame["from"] = scheme + d["messagingSocketPath"]
@@ -687,16 +710,7 @@ def record_delivery(row, now=None) -> None:
     entry.setdefault("sender_box", _PEER.get("box"))
     entry.setdefault("sender_name", None)
     try:
-        path = deliveries_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
-        try:
-            os.write(fd, (json.dumps(entry) + "\n").encode("utf-8"))
-            size = os.fstat(fd).st_size
-        finally:
-            os.close(fd)
-        if size > 256 * 1024:
-            _trim_receipts(path)
+        _core_module("journal").append(deliveries_path(), entry)
     except OSError:
         pass
 
@@ -912,7 +926,8 @@ def send(pid):
     _write_line(path, sys.stdin.buffer.readline())
 
 
-def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_session_id=None) -> None:
+def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_session_id=None, *,
+               lines=None, emit=None) -> None:
     """Deliver every stdin line to `pid`, replying one JSON result line per message line.
 
     A per-line fault (a blank line included, so replies stay index-aligned with the input) is
@@ -922,7 +937,7 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
     _REACHED.clear()
     path = _session_path(pid, expected_digest, expected_name_digest, expected_session_id)
     reached = dict(_REACHED)
-    for line in sys.stdin.buffer:
+    for line in sys.stdin.buffer if lines is None else lines:
         try:
             if not line.strip():
                 raise ValueError("empty message line")
@@ -941,7 +956,90 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
             reply = {"ok": False, "error": f"{type(e).__name__}: {e}"}
         record_delivery({**reply, "pid": pid, "session": reached.get("session") or expected_session_id,
                          "name": reached.get("name"), "ref": shown_ref(reached.get("name"))})
-        print(json.dumps(reply), flush=True)
+        if emit is None:
+            print(json.dumps(reply), flush=True)
+        else:
+            emit(json.dumps(reply))
+
+
+class _PipeReadDeadline:
+    """One idle watchdog per Windows SSH receiver. Only an incomplete input frame can expire."""
+
+    def __init__(self, expire):
+        import threading
+        from time import monotonic
+        self.clock = monotonic
+        self.expire = expire
+        self.condition = threading.Condition()
+        self.deadline = None
+        self.closed = False
+        self.thread = threading.Thread(target=self._watch, daemon=True)
+        self.thread.start()
+
+    def _watch(self):
+        with self.condition:
+            while not self.closed:
+                delay = self.deadline - self.clock() if self.deadline is not None else None
+                if delay is not None and delay <= 0:
+                    self.expire(0)
+                    return
+                self.condition.wait(delay)
+
+    def arm(self, seconds):
+        with self.condition:
+            self.deadline = self.clock() + seconds if seconds else None
+            self.condition.notify()
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.condition.notify()
+        self.thread.join()
+
+
+def send_mux(stdin, stdout):
+    if os.name == "nt":
+        watchdog = _PipeReadDeadline(os._exit)
+        try:
+            return _serve_send_mux(stdin, stdout, watchdog.arm)
+        finally:
+            watchdog.close()
+    return _serve_send_mux(stdin, stdout, signal.alarm)
+
+
+def _serve_send_mux(stdin, stdout, arm):
+    """One SSH forced command, with the normal named send checks on every request."""
+    from _unimatrix.off_switch import is_off
+
+    while True:
+        arm(120)
+        try:
+            line = stdin.readline(512 * 1024 + 1)
+        finally:
+            arm(0)
+        if not line or len(line) > 512 * 1024 or not line.endswith(b"\n") or is_off():
+            return
+        request_id = None
+        try:
+            req = json.loads(line)
+            if not isinstance(req, dict) or type(req.get("id")) is not int or req["id"] <= 0:
+                raise ValueError("invalid request id")
+            request_id = req["id"]
+            cmd = req.get("cmd")
+            parsed = parse_mode(cmd) if isinstance(cmd, str) and len(cmd) <= 256 else None
+            if not parsed or parsed[0] != "send-session":
+                raise ValueError("send-mux-v1 accepts only send-session")
+            data = base64.b64decode(req["data"], validate=True)
+            if len(data) > 256 * 1024 or not data.endswith(b"\n") or data.count(b"\n") > 64:
+                raise ValueError("invalid send batch")
+            replies = []
+            send_batch(*parsed[1], lines=io.BytesIO(data), emit=replies.append)
+            output = ("\n".join(replies) + "\n").encode()
+            result = {"rc": 0, "stdout": base64.b64encode(output).decode(), "stderr": ""}
+        except (ValueError, TypeError, KeyError, SystemExit, OSError) as exc:
+            result = {"rc": 1, "stdout": "", "stderr": base64.b64encode(str(exc)[:512].encode()).decode()}
+        stdout.write(json.dumps({"id": request_id, **result}).encode() + b"\n")
+        stdout.flush()
 
 
 RECEIPT_KEEP = 500
@@ -953,29 +1051,14 @@ def receipts_path():
 
 
 def record_receipt(session_id, line, now=None, sender_box=None) -> str:
-    """Append one receipt (session id, sha256 of the line sans newline; never the text) and return the digest.
-
-    The row is one O_APPEND write, so racing relays lose no row except across a trim (a row appended
-    between the trim's read and its replace is dropped); the file is trimmed to
-    RECEIPT_KEEP only once it passes 2*RECEIPT_KEEP rows. Any failure raises: the caller
-    must not reply ok for a line it could not receipt."""
+    """Record the receipt before acknowledging the delivered line."""
     import time
     stamp = time.time() if now is None else now
     digest = hashlib.sha256(line.rstrip(b"\n")).hexdigest()
     row = {"session": session_id, "digest": digest, "at": stamp, "box": _own_box(), "sender_box": sender_box or _PEER.get("box"),
            "ref": shown_ref(_REACHED.get("name")), "name": _REACHED.get("name"), "pid": _REACHED.get("pid"),
            "ts": datetime.fromtimestamp(stamp, timezone.utc).astimezone().isoformat(timespec="seconds")}
-    data = (json.dumps(row) + "\n").encode("utf-8")
-    path = receipts_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = _open_append(path)
-    try:
-        os.write(fd, data)
-        size = os.fstat(fd).st_size
-    finally:
-        os.close(fd)
-    if size > 2 * RECEIPT_KEEP * len(data):
-        _trim_receipts(path)
+    _core_module("journal").append(receipts_path(), row, RECEIPT_KEEP)
     return digest
 
 
@@ -1004,42 +1087,6 @@ def record_inbound_receipt(entry, line, sender_remote, now=None) -> object:
         return None
     finally:
         _REACHED.clear()
-
-
-def _open_append(path):
-    """fd whose every write lands at end-of-file atomically.
-
-    The Windows CRT emulates O_APPEND as seek-then-write, which racing writers interleave and
-    lose rows to; a handle opened with FILE_APPEND_DATA only makes the kernel do the append."""
-    if os.name != "nt":
-        return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    import msvcrt
-    import win32file
-    handle = win32file.CreateFile(
-        str(path), 0x0004,  # FILE_APPEND_DATA
-        win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE | win32file.FILE_SHARE_DELETE,
-        None, win32file.OPEN_ALWAYS, win32file.FILE_ATTRIBUTE_NORMAL, None)
-    return msvcrt.open_osfhandle(handle.Detach(), os.O_APPEND | os.O_BINARY)
-
-
-def _trim_receipts(path):
-    """Rewrite `path` to its last RECEIPT_KEEP rows; a Windows replace racing a reader's open
-    raises PermissionError, retried within a ~30ms total bound, then raised."""
-    import time
-    rows = path.read_text(encoding="utf-8").splitlines()
-    if len(rows) <= 2 * RECEIPT_KEEP:
-        return
-    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
-    tmp.write_text("\n".join(rows[-RECEIPT_KEEP:]) + "\n", encoding="utf-8")
-    for attempt in range(4):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 3:
-                tmp.unlink(missing_ok=True)
-                raise
-            time.sleep(0.01)
 
 
 def receipts(session_id, since) -> dict:
@@ -1259,12 +1306,17 @@ def _heartbeat_seen(chunk, last, clock):
     return clock() if (last is not None or b'"ping"' in chunk) else None
 
 
-def record_mirror_forward(name, buf, ok=True, error=None):
-    """The outbound row for one message a mirror socket took: digest and target only, never the text."""
-    row = {"side": "mirror-out", "ok": ok, "written": ok, "reached": name,
-           "digest": hashlib.sha256(buf).hexdigest()[:16]}
-    if error:
-        row["error"] = error
+def record_mirror_forward(name, line, frame, error=None):
+    """Record the forwarded frame without retaining message content or auth tokens."""
+    if not isinstance(frame, dict) or frame.get("type") == "auth":
+        return
+    row = {"side": "mirror-out", "ok": error is None, "written": error is None, "reached": name,
+           "digest": hashlib.sha256(line).hexdigest()}
+    if isinstance(frame.get("msg_id"), str):
+        row["msg_id"] = frame["msg_id"]
+    if error is not None:
+        row["error"] = str(error)
+        row["unconfirmed"] = True
     record_delivery(row)
 
 
@@ -1275,9 +1327,20 @@ def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None):
     last = None
 
     def emit(buf):
-        out.write(buf)
-        out.flush()
-        record_mirror_forward(name, buf)
+        error = None
+        try:
+            out.write(buf)
+            out.flush()
+        except OSError as exc:
+            error = exc
+            raise
+        finally:
+            for line in buf.splitlines():
+                try:
+                    frame = json.loads(line)
+                except (UnicodeError, ValueError):
+                    continue
+                record_mirror_forward(name, line, frame, error)
     while True:
         ready, _, _ = select.select([srv, stdin_fd], [], [], _lease_timeout(last, lease, clock))
         if not ready:
@@ -1457,13 +1520,17 @@ def _mux_apply(frame, mirrors, out, now=None):
 
 def _wrap_line(name, out):
     def emit(buf):
-        record_mirror_forward(name, buf)
         for line in buf.splitlines():
             try:
                 frame = json.loads(line)
             except ValueError:
                 frame = line.decode("utf-8", "replace")
-            _emit_frame(out, name, frame=frame)
+            try:
+                _emit_frame(out, name, frame=frame)
+            except OSError as exc:
+                record_mirror_forward(name, line, frame, exc)
+                raise
+            record_mirror_forward(name, line, frame)
     return emit
 
 
@@ -2468,6 +2535,8 @@ def main() -> None:
         sys.exit(0 if reply.get("ok") is True else 1)
     if mode == "mirror-stale":
         print(json.dumps(mark_stale(*arg)))
+    elif mode == "send-mux-v1":
+        send_mux(sys.stdin.buffer, sys.stdout.buffer)
     elif mode == "capabilities":
         print(json.dumps({"ok": True, "capabilities": CAPABILITIES, "relay_sha": relay_sha()}))
     elif mode == "roster":

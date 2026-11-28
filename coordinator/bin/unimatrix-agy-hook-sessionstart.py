@@ -4,9 +4,8 @@
 agy's SessionStart env carries only ANTIGRAVITY_CONVERSATION_ID, not ANTIGRAVITY_CSRF_TOKEN. The leg
 comes up live through the declared agy sidecar (unimatrix-agy-sidecar.py): this hook hands it the
 conversation id (never a token), and the sidecar starts the leg with the credentials agy gave it, whose
-drain delivers the spool. Only when no live sidecar answers does the leg start pending (the belt): it
-binds its endpoint and queues peer messages, a sidecar that comes up later makes it live, and the
-PreInvocation spool (unimatrix-agy-hook-pretool.py) delivers a pending leg's messages at the next turn.
+drain delivers the spool. Without credentials or a live sidecar, the verified Agy process owns a
+pending record. The router queues messages on disk for PreInvocation or a subsequent sidecar upgrade.
 
 Reads the payload's `conversationId`, takes the agy pid from the nearest agy.exe ancestor of this hook
 (agy launches hooks through a short-lived intermediate process, so getppid() is never used; none found
@@ -30,6 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 VENDOR = "agy"
 NOTE = "Registered with the unimatrix peer router: Claude/Codex peers can message this session."
+_LOOK_UP_PID = object()
 
 
 def load_sibling(name):
@@ -76,10 +76,30 @@ def record_sidecar_miss(home, conv, agy_pid, reason, sidecar=None) -> None:
         pass
 
 
-def register(payload, agy_pid, engine_root=None) -> bool:
-    """Start the leg for payload's conversation; True when a leg record for it exists afterwards."""
-    if not isinstance(payload, dict):
+def _child_session(payload, engine_root):
+    if (os.environ.get("COORDINATOR_AGENT_WORKER", "").lower() in ("1", "true", "yes")
+            or os.environ.get("COORDINATOR_PARENT_SESSION_ID", "").strip()
+            or os.environ.get("COORDINATOR_AGENT_ROLE", "").strip() not in ("", "em")
+            or any(isinstance(payload.get(k), str) and payload[k].strip() for k in ("agentId", "agent_id"))):
+        return True
+    conv = payload.get("conversationId") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+    if not isinstance(conv, str) or not conv:
         return False
+    root = _resolve_engine_root(engine_root)
+    if root is None or not (root / "coordinator_core" / "host_hooks" / "agy_adapter.py").is_file():
+        return False
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from coordinator_core.host_hooks.agy_adapter import is_subagent_conversation
+    return is_subagent_conversation(conv)
+
+
+def register(payload, agy_pid=_LOOK_UP_PID, engine_root=None) -> bool:
+    """Start the leg for payload's conversation; True when a leg record for it exists afterwards."""
+    if not isinstance(payload, dict) or _child_session(payload, engine_root):
+        return False
+    if agy_pid is _LOOK_UP_PID:
+        agy_pid = load_sibling("unimatrix-agy-hook-pretool").agy_ancestor_pid()
     launch = load_sibling("unimatrix-agy-hook-launch")
     roster = launch.load_sibling("unimatrix-roster")
     conv = payload.get("conversationId") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
@@ -96,8 +116,11 @@ def register(payload, agy_pid, engine_root=None) -> bool:
         handed = why is None
         if why is not None:
             record_sidecar_miss(roster.settings_home(), conv, agy_pid, why, sidecar)
+        if why == "owned-by-other-gui":
+            return False
     if not handed:  # the sidecar was not up: a pending leg, made live later by the sidecar
-        launch.start({"conversationId": conv, "agyPid": agy_pid, "cwd": cwd}, roster, state)
+        if launch.start({"conversationId": conv, "agyPid": agy_pid, "cwd": cwd}, roster, state):
+            return False
     registered = isinstance(conv, str) and bool(launch.CONV_RE.match(conv)) and (state / f"{conv}.json").is_file()
     if registered:
         record_path = state / f"{conv}.json"
@@ -271,7 +294,12 @@ def _refresh_vendored(here, engine_root) -> int:
                 tmp = None
                 try:
                     dest = Path(dirpath) / fname
-                    src = src_root / dest.relative_to(here)
+                    rel = dest.relative_to(here)
+                    src = src_root / rel
+                    if rel.parts == ("lib", "host_registry.py"):
+                        canonical = Path(engine_root) / "coordinator_core" / "install" / fname
+                        if canonical.is_file():
+                            src = canonical
                     if not src.is_file():
                         continue
                     new = src.read_bytes()
@@ -320,8 +348,7 @@ def main(argv=None) -> int:
             repo_doctrine = None
         failure = None
         try:
-            agy_pid = load_sibling("unimatrix-agy-hook-pretool").agy_ancestor_pid()
-            registered = register(payload, agy_pid, root) if root is not None else register(payload, agy_pid)
+            registered = register(payload, _LOOK_UP_PID, root) if root is not None else register(payload)
         except Exception as exc:  # the session still starts; the cause rides as a note, as the Codex hook does
             registered, failure = False, f"unimatrix: peer registration failed: {exc}"
         out = reply(registered, pointer, failure, repo_doctrine)

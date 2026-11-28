@@ -19,7 +19,7 @@ from coordinator_core.codex_runner.resolve import CodexUnavailable, resolve_code
 from coordinator_core.install import host_registry
 
 HOSTS = host_registry.FOREIGN
-HOST_CODEX, HOST_AGY, HOST_GROK = "codex", "agy", "grok"
+HOST_CODEX, HOST_AGY, HOST_GROK, HOST_MISTRAL = "codex", "agy", "grok", "mistral"
 
 #: Managed MCP server name both writers own.
 MCP_SERVER_NAME = "project-rag"
@@ -63,7 +63,12 @@ def _detect(host: str, env: Mapping[str, str], platform: Optional[str]) -> Optio
             return resolve_codex(platform, dict(env))[-1]  # argv is [node, codex_js] under fnm, else [codex]
         except CodexUnavailable:
             return shutil.which("codex", path=path)
-    return shutil.which(host, path=path)
+    # The Mistral CLI is `vibe`, not `mistral`: detect against the registry's binaries, first match wins.
+    for name in host_registry.spec(host).binaries:
+        found = shutil.which(name, path=path)
+        if found:
+            return found
+    return None
 
 
 def plan(
@@ -126,6 +131,34 @@ def plan(
             ),
         )
     gemini = home / ".gemini"
+    if host == HOST_MISTRAL:
+        root = Path(env["VIBE_HOME"]) if env.get("VIBE_HOME") else home / ".vibe"
+        return HostPlan(
+            host=host,
+            binary=binary,
+            config_path=root / "config.toml",
+            hooks_path=root / "hooks.toml",
+            instructions_path=root / "AGENTS.md",
+            skills_dir=root / "skills",
+            changes=(
+                f"managed [[mcp_servers]] {MCP_SERVER_NAME} block appended to {root / 'config.toml'} "
+                "(streamable-http; skipped when a example-retrieval-repo entry already exists)",
+            ),
+            host_provides=(
+                "hooks.toml pre_tool/session_start wiring with JSON stdin and structured decisions",
+                "SKILL.md skills discovery under ~/.vibe/skills and ~/.agents/skills",
+                "MCP stdio and streamable-http servers via [[mcp_servers]]",
+                "AGENTS.md doctrine loading",
+                "trusted folders via ~/.vibe/trusted_folders.toml (decided interactively or at trust prompt)",
+            ),
+            unreachable=(
+                f"{root / 'hooks.toml'}: wiring is DoE's, never written here",
+                "AGENTS.md doctrine delivery and per-host skill rendering (DoE-owned)",
+                "hooks fail open by default; a guard shim needs strict = true",
+                "no durable session-id env var: callers set COORDINATOR_AGENT_VENDOR/SESSION; "
+                "hooks receive session_id on stdin, headless runs report it in the JSON output",
+            ),
+        )
     return HostPlan(
         host=host,
         binary=binary,

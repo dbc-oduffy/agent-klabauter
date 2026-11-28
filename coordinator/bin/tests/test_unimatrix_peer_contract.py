@@ -53,6 +53,28 @@ def test_load_peers_refuses_unknown_vendor(tmp_path: Path) -> None:
         pc.load_peers(write(tmp_path, [{"name": "x", "vendor": "gemini", "target": "t"}]))
 
 
+def test_routing_reader_reports_unknown_peers_and_preserves_strict_mode(tmp_path):
+    known = {"name": "c", "vendor": "codex", "target": "t"}
+    path = write(tmp_path, [{"name": "v", "vendor": "vibe", "target": "other"}, known])
+    issues = []
+    assert pc.load_peers(path, unsupported=issues) == [known]
+    assert issues == ["unsupported vendor 'vibe' for peer 'v'"]
+    with pytest.raises(pc.PeerConfigError, match="unknown vendor"):
+        pc.load_peers(path)
+
+
+@pytest.mark.parametrize("bad", [{"name": "c"}, {"aliases": ["c"]}, {"name": "codex-t"},
+                                  {"target": "t"}, {"aliases": [""]}, {"target": None}])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unsupported_row_cannot_hide_bad_or_ambiguous_identity(tmp_path, bad, reverse):
+    rows = [{"name": "v", "vendor": "vibe", "target": "other", **bad},
+            {"name": "c", "vendor": "codex", "target": "t"}]
+    if reverse:
+        rows.reverse()
+    with pytest.raises(pc.PeerConfigError):
+        pc.load_peers(write(tmp_path, rows), unsupported=[])
+
+
 @pytest.mark.parametrize("missing", ["name", "vendor", "target"])
 def test_load_peers_refuses_missing_or_blank_field(tmp_path: Path, missing) -> None:
     row = {"name": "x", "vendor": "codex", "target": "t"}

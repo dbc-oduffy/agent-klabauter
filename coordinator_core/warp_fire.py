@@ -38,7 +38,7 @@ def is_submit_name(name: object) -> bool:
 
 
 #: Hosts with no `Workflow` tool; they submit through the CLI door instead.
-NO_WORKFLOW_HOSTS = frozenset({"codex", "agy", "grok"})
+NO_WORKFLOW_HOSTS = frozenset({"codex", "agy", "grok", "mistral"})
 
 #: The non-Claude route; the same text as the agy allow rule (`unimatrix-install.AGY_ALLOW_RULE`).
 #: No `--params-file`: the invoke CLI errors on a missing file before the op runs, while empty params make

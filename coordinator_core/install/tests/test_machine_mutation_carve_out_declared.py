@@ -45,6 +45,7 @@ _INSTALL_PLANE_OUTSIDE_SETTINGS_HOME = {
     "runtime_ignore_apply": "the onboarded repo's own .gitignore and git index",
     "scaffold_structure": "manifest-declared directories in the target project",
     "settings_env": "the caller-supplied settings.json, rewritten by the spawned check-settings-env.py",
+    "fleet_test_env": "each fleet repo's own .venv, pip-installed with that repo's declared dev/test deps",
 }
 
 # Modules that write into the settings home yet carry no AST reference to it.

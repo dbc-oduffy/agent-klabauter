@@ -1,11 +1,16 @@
 """Relay send failure: sender inbox notice and the delivery status record (ssh stubbed, tmp_path only)."""
+import asyncio
 import hashlib
 import importlib.util
 import json
 import os
 import re
 import subprocess
+import tempfile
+import threading
+import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -16,6 +21,90 @@ MIRROR = "/tmp/cc-socks/mirror.sock"
 SENDER = "/tmp/cc-socks/sender.sock"
 FAR_SID = "5a1f0c2e-1111-4222-8333-444455556666"
 SEND_SESSION = rf"send-session 4242 [0-9a-f]{{16}} [0-9a-f]{{16}} {FAR_SID}"
+
+
+def test_cooperative_retire_waits_for_admitted_work_and_refuses_new_work(bridge):
+    workers = bridge.BridgeWorkers()
+    admitted = threading.Event()
+    release = threading.Event()
+
+    def relay():
+        admitted.set()
+        assert release.wait(2)
+
+    assert workers.start(relay)
+    assert admitted.wait(2)
+    thread = threading.Thread(target=workers.drain)
+    thread.start()
+    try:
+        assert workers.retiring.wait(2)
+        assert thread.is_alive()
+        assert not workers.start(lambda: pytest.fail("admitted after retirement"))
+    finally:
+        release.set()
+        thread.join(2)
+    assert not thread.is_alive()
+
+
+def test_mirror_reconciliation_keeps_inflight_misroute_and_repairs_disk_state(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("refresh_test_router", BRIDGE.with_name("unimatrix-peer-router.py"))
+    router = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(router)
+    roster = router._roster()
+    sessions = tmp_path / "sessions"
+    monkeypatch.setattr(roster, "sessions_dir", lambda: str(sessions))
+    owner = roster.supervisor_fields()
+    seen = roster.FAR_SEEN_FIELD
+    now = int(time.time() * 1000)
+    entry = {**owner, roster.FAR_SOCKET_FIELD: "/far/4242.sock", seen: now - 1000,
+             "sessionId": FAR_SID, "unimatrixFarName": "far", "name": "far.remote",
+             "farPid": 4242, "unimatrixRemote": "remote"}
+    request = {"remote": "remote", "key": "test-key", "owner": owner, "routes": [entry]}
+
+    async def run(endpoints):
+        r = router.Router([], sessions_dir=sessions, state_dir=tmp_path / "state", endpoint_dir=endpoints)
+        try:
+            await r.start()
+            assert (await r._sync_mirrors(request))["ok"]
+            route, = r.mirror_routes.values()
+            path = Path(route.reg.entry)
+            writes = []
+            write = roster.write_json_atomic
+
+            def record_write(dest, data):
+                writes.append(dest)
+                return write(dest, data)
+
+            monkeypatch.setattr(roster, "write_json_atomic", record_write)
+            before = path.stat().st_mtime_ns
+            inflight = route.misrouted
+            entry[seen] = now
+            assert (await r._sync_mirrors(request))["ok"]
+            inflight.set()
+            assert (await r._sync_mirrors(request))["ok"]
+            assert route.misrouted.is_set()
+            assert writes == [] and path.stat().st_mtime_ns == before
+            assert route.entry[seen] == now
+
+            for bad in ({**route.entry, seen: 1}, {**route.entry, "procStart": "wrong-owner"}, None):
+                if bad is None:
+                    path.unlink()
+                else:
+                    write(str(path), bad)
+                writes.clear()
+                assert (await r._sync_mirrors(request))["ok"]
+                assert writes == [str(path)] and json.loads(path.read_text()) == route.entry
+                assert route.misrouted is inflight
+
+            entry["sessionId"] = "new-far-session"
+            assert (await r._sync_mirrors(request))["ok"]
+            assert route.misrouted is not inflight and not route.misrouted.is_set()
+            assert json.loads(path.read_text())["sessionId"] == "new-far-session"
+        finally:
+            await r.stop()
+
+    with tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp") as endpoints:
+        asyncio.run(run(endpoints))
 
 
 class FakeConn:
@@ -90,8 +179,25 @@ def test_watcher_exits_the_process_once_the_supervisor_is_gone(bridge, monkeypat
     monkeypatch.setattr(bridge, "supervisor_gone", lambda: True)
     monkeypatch.setattr(bridge.os, "_exit", fake_exit)
     with pytest.raises(Stop):
-        bridge.watch_supervisor()
+        bridge.watch_supervisor(bridge.BridgeWorkers())
     assert exits == [0]
+
+
+def test_retirement_request_requires_live_replacement_and_same_bridge_birth(bridge, tmp_path, monkeypatch):
+    roster = bridge._roster()
+    pid = os.getpid()
+    bridge.cfg = types.SimpleNamespace(remote="far")
+    monkeypatch.setattr(roster, "stop_request_path", lambda p: tmp_path / f"stop-{p}.json")
+    (Path(bridge.SESSIONS) / f"{pid}.json").write_text(json.dumps({"pid": pid, "procStart": "bridge-start"}))
+    active = {"pid": 1234, "procStart": "hub-start"}
+    monkeypatch.setattr(roster._liveness(), "supervisor_live", lambda row: row == active)
+    assert not bridge.replacement_live()
+    roster.request_stop(pid, "previous-bridge", "mirror-bridge", "far", replacement=active)
+    assert not bridge.replacement_live()
+    roster.request_stop(pid, "bridge-start", "mirror-bridge", "far", replacement={**active, "procStart": "stale"})
+    assert not bridge.replacement_live()
+    roster.request_stop(pid, "bridge-start", "mirror-bridge", "far", replacement=active)
+    assert bridge.replacement_live()
 
 
 def ack_replies(data, bad=()):
@@ -157,9 +263,11 @@ def test_notice_write_failure_does_not_break_the_relay(bridge, monkeypatch):
 def test_status_is_bounded_and_empty_record_is_stated(bridge, monkeypatch):
     assert bridge.delivery_status() == ["no cross-box sends recorded"]
     stub_ssh(monkeypatch, 0)
-    for _ in range(bridge.DELIVERY_KEEP + 5):
-        send(bridge)
-    assert len(bridge.deliveries_path().read_text().splitlines()) == bridge.DELIVERY_KEEP
+    keep = bridge._unimatrix_module("journal").KEEP
+    for i in range(2 * keep + 1):
+        bridge.record_delivery({"i": i})
+    rows = [json.loads(line)["i"] for line in bridge.deliveries_path().read_text().splitlines()]
+    assert rows == list(range(keep + 1, 2 * keep + 1))
 
 
 def test_status_command_runs_at_default_arguments(bridge, monkeypatch, capsys):
@@ -197,6 +305,48 @@ def test_n_lines_go_in_one_ssh_and_each_gets_a_record(bridge, monkeypatch):
     assert [s.split()[0] for s in bridge.delivery_status()] == ["delivered", "FAILED", "delivered"]
     (endpoint, frame), = failure_notices(bridge)
     assert endpoint == SENDER and "gone" in json.loads(frame)["message"]
+
+
+def test_shared_bridge_keeps_simultaneous_same_name_routes_isolated(bridge, monkeypatch):
+    sent, notices = {}, {}
+    barrier = threading.Barrier(2, timeout=2)
+
+    def relay(command, data):
+        remote = bridge._relay_config().remote
+        sent[remote] = command, json.loads(data)
+        barrier.wait()
+        return subprocess.CompletedProcess([], 0, ack_replies(data), b"")
+
+    monkeypatch.setattr(bridge, "_ssh_relay", relay)
+
+    def send_to(remote, pid):
+        endpoint = f"/local/{remote}"
+        entry = {"pid": os.getpid(), "messagingSocketPath": endpoint, "unimatrixRemote": remote,
+                 "macSocketPath": "/far/same.sock", "name": f"peer.{remote}", "unimatrixFarName": "peer",
+                 "sessionId": f"session-{remote}", "farPid": pid}
+        route = types.SimpleNamespace(
+            endpoint=endpoint, remote=remote, entry=entry, restarted={}, log=bridge.log, misrouted=threading.Event(),
+            deliver=lambda ep, data: notices.update({remote: (ep, json.loads(data))}),
+        )
+        payload = (json.dumps({"type": "auth", "token": remote}) + "\n"
+                   + json.dumps({"from": "uds:" + SENDER, "message": remote}) + "\n").encode()
+        verdicts = []
+        bridge.relay_payload(payload, verdicts.append, route)
+        assert verdicts == [None]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(send_to, remote, pid) for remote, pid in (("farbox", 101), ("other", 202))]
+        for job in jobs:
+            job.result()
+    for remote, pid in (("farbox", 101), ("other", 202)):
+        command, frame = sent[remote]
+        assert command == f"send-session {pid} {socket_digest('/far/same.sock')} {socket_digest('peer')} session-{remote}"
+        assert frame["message"] == remote
+        assert notices[remote][0] == SENDER and notices[remote][1]["from"] == f"uds:/local/{remote}"
+
+
+def socket_digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
 
 
 def test_a_reply_less_exit_0_is_acked_from_the_far_receipts(bridge, monkeypatch):

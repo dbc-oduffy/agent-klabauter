@@ -8,19 +8,17 @@ the sender, never with plain text to the human at the keyboard.
     unimatrix-send.py --list
 
 The sender is identified from the shell this runs in: CODEX_THREAD_ID (Codex),
-ANTIGRAVITY_CONVERSATION_ID (agy), or CLAUDE_SESSION_ID / CLAUDE_CODE_SESSION_ID names the session,
-or a Grok session whose registry pid is an
-ancestor of this shell; the router maps it to that peer's roster name and stamps the frame with
+ANTIGRAVITY_CONVERSATION_ID (agy), CLAUDE_SESSION_ID / CLAUDE_CODE_SESSION_ID, or GROK_SESSION_ID.
+Grok can also identify the session by its registry pid in the shell's ancestry.
+The router maps the session to its roster name and stamps the frame with
 that name and its box, so nothing is signed by hand. Reads no token and puts no credential in argv.
 """
 from __future__ import annotations
 
 import argparse
-import asyncio
 import importlib.util
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -98,33 +96,49 @@ def _mirror_name(name):
                  if any(e.get(f) for f in _MIRROR_FIELDS) and name in contract.mirror_addresses(e)), "")
 
 
-def _is_mirror(name) -> bool:
-    """True when `name` is a live mirror here: its router receipt only means the bridge took the frame."""
-    return bool(_mirror_name(name))
-
-
-def relay_outcome(name, since, wait=RELAY_SETTLE_SECONDS, sleep=time.sleep, now=time.time) -> "dict | None":
-    """The bridge's recorded far-relay outcome for `name` after `since`, polled up to `wait` seconds; None if none.
-
-    The bridge answers the sender before its ssh leg, so a `written` receipt cannot say the far
-    relay delivered; the bridge's deliveries.jsonl row can. Failed row wins over an ok one."""
+def relay_outcome(name, since, receipt, wait=None, sleep=time.sleep, now=time.monotonic) -> "dict | None":
+    """Match a mirror receipt to its message ID or a legacy bridge's full wire digest."""
+    msg_id, digest = receipt.get("msg_id"), receipt.get("wire_digest")
+    if not msg_id and not digest:
+        return None
     roster = _sibling("unimatrix-roster.py", "unimatrix_roster_send")
-    path = roster.delivery_settings_home() / "unimatrix" / "deliveries.jsonl"  # ssh env carries no settings-home var
-    deadline = now() + wait
+    path = roster.delivery_settings_home() / "unimatrix" / "deliveries.jsonl"
+    deadline = now() + (RELAY_SETTLE_SECONDS if wait is None else wait)
+    pushed = {name, name.partition(".")[0]}
+    identifiers = [value for value in (msg_id, digest) if value]
+    needles = ([value.encode("ascii") for value in identifiers]
+               if all(isinstance(value, str) and value.isascii() for value in identifiers) else [])
+    previous = None
     while True:
+        matches = []
         try:
-            rows = [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        except (OSError, ValueError):
-            rows = []
-        # A relay-pushed mirror has no bridge: its socket forwards onto the far relay's push channel and
-        # records `mirror-out` under its bare registered name, never a bridge `target` row.
-        pushed = {name, name.partition(".")[0]}
-        mine = [r for r in rows if isinstance(r, dict) and (r.get("at") or 0) >= since and (
-                (isinstance(r.get("target"), str) and r["target"].startswith(f"{name} (pid "))
-                or (r.get("side") == "mirror-out" and r.get("reached") in pushed))]
-        mine = [{"transport": "push", **r} if r.get("side") == "mirror-out" else r for r in mine]
-        if mine:
-            return next((r for r in mine if not r.get("ok")), mine[-1])
+            stat = path.stat()
+            snapshot = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            if snapshot != previous:
+                with path.open("rb") as journal:
+                    for line in journal:
+                        if needles and not any(token in line for token in needles) and b"\\" not in line:
+                            continue
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(row, dict) or not isinstance(row.get("at"), (int, float)) or row["at"] < since:
+                            continue
+                        if row.get("msg_id"):
+                            if row["msg_id"] != msg_id or (digest and row.get("digest") and row["digest"] != digest):
+                                continue
+                        elif not digest or row.get("digest") != digest:
+                            continue
+                        if row.get("side") == "mirror-out" and row.get("reached") in pushed:
+                            matches.append({**row, "transport": "push"})
+                        elif isinstance(row.get("target"), str) and row["target"].startswith(f"{name} (pid "):
+                            matches.append(row)
+                previous = snapshot
+        except OSError:
+            pass
+        if matches:
+            return next((row for row in matches if not row.get("ok")), matches[-1])
         if now() >= deadline:
             return None
         sleep(0.25)
@@ -223,8 +237,8 @@ def _list_from_sessions() -> None:
         for r in rows:
             if c.is_ip_literal(r["box"]):
                 r["box"] = c.box_id(r["box"], ip_hosts)
-    _print_rows([(r["name"], r["box"], _yes_no(r["box"] == box), r["vendor"], "via SendMessage", "-") for r in rows])
-    print("Message any of these with SendMessage; ListAgents lists them too.")
+    _print_rows([(r["name"], r["box"], _yes_no(r["box"] == box), r["vendor"], "local record", "-") for r in rows])
+    print("When the router is reachable, use unimatrix-send.py --to <listed-name> <message>.")
 
 
 def _grok_target():
@@ -240,25 +254,7 @@ def own_target(env: "_Environ[str]" = os.environ, grok=None):
     """Native sender session ID; the router verifies its live registry binding."""
     return (env.get("CODEX_THREAD_ID") or env.get("ANTIGRAVITY_CONVERSATION_ID")
             or env.get("UNIMATRIX_GROK_SESSION_ID") or env.get("CLAUDE_SESSION_ID")
-            or env.get("CLAUDE_CODE_SESSION_ID") or (grok or _grok_target)())
-
-
-def _deliver_held_grok(name, text):
-    """Deliver into a live grok in this process. None when `name` is not a grok peer.
-
-    The router process loads the grok adapter once at startup, so a held session must
-    not wait on that process. A string result is a delivery failure and must not fall
-    through to a second send. A dict with written=True already tty-submitted; the
-    router returns on that and does not send again.
-    """
-    m = _sibling("unimatrix-peer-grok.py", "unimatrix_peer_grok_deliver")
-    peer = next((p for p in m.discover_peers() if p.get("name") == name), None)
-    if peer is None:
-        return None
-    try:
-        return asyncio.run(m.deliver(peer["target"], peer["cwd"], text))
-    except (OSError, subprocess.SubprocessError) as e:
-        return f"delivery failed: {e}"
+            or env.get("CLAUDE_CODE_SESSION_ID") or env.get("GROK_SESSION_ID") or (grok or _grok_target)())
 
 
 def own_session_name(entries=None, parent_of=None, start=None, max_depth: int = 16):
@@ -300,23 +296,13 @@ def main(argv=None) -> int:
     ctl = r.endpoint_path(r.ROUTER_ENDPOINT_SEED, a.endpoint_dir)
     # Resolved before the send: a misrouted mirror is unmirrored by the roster sync while the bridge
     # records its FAILED row, so a lookup after the router's reply finds no mirror and reads success.
-    to_mirror, to_mirror_name = (_is_mirror(a.to), _mirror_name(a.to)) if a.to and not a.list else (False, "")
+    to_mirror_name = _mirror_name(a.to) if a.to and not a.list else ""
     if a.list:
         req = {"op": "list", "as_target": own_target(), "as": "cli"}
     elif a.to and a.text:
-        text = " ".join(a.text)
-        held = _deliver_held_grok(a.to, text)
-        if isinstance(held, dict) and held.get("user_message_chunk") is True:
-            print(f"user_message_chunk {held.get('session_id')}")
-            return 0
-        if isinstance(held, dict) and held.get("written") is True:
-            print(f"sent to {a.to}")
-            return 0
-        if isinstance(held, str):
-            print(f"undelivered: {a.to}: {held}", file=sys.stderr)
-            return 1
+        # The router binds the reply address before the Grok adapter queues the text.
         target = own_target()
-        req = {"op": "send", "to": a.to, "text": text, "as_target": target, "as": "cli"}
+        req = {"op": "send", "to": a.to, "text": " ".join(a.text), "as_target": target, "as": "cli"}
         if not target and (me := own_session_name()):
             req["as_session"] = me
     else:
@@ -331,7 +317,7 @@ def main(argv=None) -> int:
             _list_from_sessions()
             return 0
         print(f"unimatrix router not reachable: {why}", file=sys.stderr)
-        print("Claude sessions and bridged mirrors are reached with SendMessage; ListAgents lists them.",
+        print("Claude Code users can also reach registered sessions and bridged mirrors with SendMessage.",
               file=sys.stderr)
         return 1
     if not resp.get("ok"):
@@ -355,30 +341,38 @@ def main(argv=None) -> int:
                       else "ready" if name in peers
                       else "mirror-only" if agents.get(name, {}).get("mirror_only") is True else "session",
                       _pending_cell(pend.get(name))) for name in reachable])
-        print("Message any of these with SendMessage; ListAgents lists them too.")
+        print("Send with unimatrix-send.py --to <listed-name> <message>.")
+    elif resp.get("queued") is True:
+        print(f"queued for {a.to}: {resp.get('msg_id') or 'awaiting consumption'}")
     elif resp.get("held") is True:
         print(f"held for {a.to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}")
+    elif resp.get("user_message_chunk") is True:
+        print(f"user_message_chunk {resp.get('session_id')}")
     elif resp.get("reply"):
         print(resp["reply"])
     elif resp.get("written") is True or resp.get("msg_id"):
-        outcome = relay_outcome(to_mirror_name or a.to, started) if to_mirror else {"ok": True}
+        if resp.get("wire_digest") and resp.get("reached"):
+            to_mirror_name = resp["reached"]
+        outcome = relay_outcome(to_mirror_name, started, resp) if to_mirror_name else {"ok": True}
         if outcome is None:
             print(f"unconfirmed: {a.to}: no far ingest ack within {RELAY_SETTLE_SECONDS}s; receiver enqueue: "
                   "unknown (a cold leg can outlast this wait). Ask the receiving box's relay: "
                   f"`receipts {a.to.partition('.')[0]} {started - 60:.0f}` lists a row per message it enqueued "
-                  "(name, session id, ref or pid all work); a row there means enqueued, none means resend",
+                  f"for comparison with wire digest {resp.get('wire_digest') or 'unavailable'}; verify before resending",
                   file=sys.stderr)
             return 1
         elif not outcome.get("ok"):
-            print(f"undelivered: {a.to}: {outcome.get('error', 'far relay refused')}"
-                  + (_route_note(outcome) if to_mirror else "") + f"; receiver enqueue: {enqueue_state(outcome)}",
+            state = enqueue_state(outcome)
+            status = "unconfirmed" if state == "unknown" else "undelivered"
+            print(f"{status}: {a.to}: {outcome.get('error', 'far relay refused')}"
+                  + (_route_note(outcome) if to_mirror_name else "") + f"; receiver enqueue: {state}",
                   file=sys.stderr)
             return 1
         elif outcome.get("side") == "mirror-out":
             print(f"mirrored, not delivered: {a.to}: the relay's mirror socket forwarded it onto the push channel; "
                   "no session has confirmed reading it, so check the reply or resend")
         else:
-            print(f"sent to {a.to}" + _reached_note(resp) + (_route_note(outcome) if to_mirror else "")
+            print(f"sent to {a.to}" + _reached_note(resp) + (_route_note(outcome) if to_mirror_name else "")
                   + _advisory_note(outcome))
     else:
         print(f"unconfirmed: router gave no delivery receipt for {a.to}; the message may have been delivered, "

@@ -104,6 +104,7 @@ def test_entries_drops_a_codex_face_whose_recorded_holder_is_dead(tmp_path, monk
     lv = relay._liveness()
     me = os.getpid()
     home = tmp_path / "home"
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     (home / "unimatrix").mkdir(parents=True)
     peers = [
         {"name": "c-dead", "vendor": "codex", "target": "t-dead", "codexPid": me + 100},
@@ -116,7 +117,7 @@ def test_entries_drops_a_codex_face_whose_recorded_holder_is_dead(tmp_path, monk
     face = lambda p, t: {"pid": p, "vendor": "codex", "target": t}
     files = {me + 1: face(me + 1, "t-dead"), me + 2: face(me + 2, "t-live"),
              me + 3: face(me + 3, "t-none"), me + 4: {"pid": me + 4, "vendor": "claude", "target": "t-dead"}}
-    assert _entries_in(relay, tmp_path, monkeypatch, files) == [me + 2, me + 3, me + 4]
+    assert _entries_in(relay, tmp_path, monkeypatch, files) == [me + 2, me + 4]
 
 
 def test_codex_export_refused_for_non_root_or_unaddressable_threads_only():
@@ -131,6 +132,8 @@ def test_codex_export_refused_for_non_root_or_unaddressable_threads_only():
     assert refused({"vendor": "codex", "target": "a"}) is False
     assert refused({"vendor": "codex", "target": "b"}) is True  # root, but no addressable rollout
     assert refused({"vendor": "codex", "target": "c"}) is True  # not a sendable root
+    for missing in ({}, {"target": None}, {"target": 12}, {"target": " "}):
+        assert relay.codex_export_refused({"vendor": "codex", **missing}, {}) is True
     assert refused({"vendor": "claude", "target": "c"}) is False
     assert refused({"vendor": "codex", "target": "c", "unimatrixMirror": True}) is False
 

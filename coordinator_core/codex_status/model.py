@@ -27,6 +27,7 @@ def configure(row, model, effort, speed, observed_at):
         row.pop("window", None)
         row.pop("used", None)
         row.pop("auto_compact_limit", None)
+        row.pop("auto_compact_scope", None)
         row.pop("raw_context_window", None)
     row.update(model=model, effort=effort, speed=speed, configuration_at=stamp)
 
@@ -318,6 +319,7 @@ def ingest(state: dict, event: dict, source: dict) -> None:
         configure(owner, model, payload.get("effort"), payload.get("service_tier"), event.get("timestamp"))
         if owner.get("configuration_at") == epoch(event.get("timestamp")):
             owner.pop("auto_compact_limit", None)
+            owner["auto_compact_scope"] = payload.get("model_auto_compact_token_limit_scope")
             owner.pop("raw_context_window", None)
             raw = payload.get("model_context_window")
             if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:

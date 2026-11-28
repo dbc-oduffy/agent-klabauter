@@ -24,25 +24,32 @@ def test_em_watches_a_submitted_run_to_exit_and_never_hand_does_it_in_parallel()
     assert "coordinator-invoke workflow.fire_wait '{\"fire_id\": \"<fire_id>\"}'" in em
     assert "workflow.fire_status" not in em
     assert "`state` is `exited`" in em
-    assert "never hand-done in parallel" in em
+    assert "On timeout, keep watching that fire." in em
+    assert "Never work in parallel with a live run." in em
 
 
-def test_em_hand_does_only_a_confident_xs_and_never_beside_a_live_run():
+def test_explicit_pm_routing_precedes_the_live_run_and_xs_defaults():
     em = _em_section()
-    assert "coordinator/contract/xs-stop-rule.json" in em
-    assert re.search(r"never while a run of\s+the same ask is live", em)
+    override = em.index("An explicit PM direction overrides this routing")
+    assert "use agents or to do it yourself instead of the engine, do so now" in em
+    default = em.index("Without one, never hand-do work while a run of the same ask is live")
+    revise = em.index("send any changes through `workflow.revise`", default)
+    assert override < default < revise < em.index("{SKILLS_ROOT}/../contract/xs-stop-rule.json")
 
 
 def test_em_commits_only_through_safe_commit_and_escalates_when_it_cannot_run():
     em = _em_section()
     assert '`coordinator-safe-commit "<subject>" -- <path> [<path>...]`' in em
     assert "never a bare `git add` and `git commit`" in em
+    assert "inspect its full SHA, `committed_paths` and `porcelain_records`" in em
     assert "the EM responsible for the installed engine" in em and "do not fall back to plain git" in em
 
 
 def test_a_worker_role_prompt_is_never_a_pm_ask():
-    text = TEMPLATE.read_text(encoding="utf-8")
-    assert "A prompt that begins `WORKER ROLE` is a stage brief from a workflow, never a PM ask" in text
+    em = _em_section()
+    assert "A prompt that begins `WORKER ROLE` assigns one stage." in em
+    assert "Never submit, fire or mint from a worker assignment." in em
+    assert "A PM ask an agent relays stays `relayed`." in em
 
 
 def test_the_em_section_opens_with_the_worker_condition_before_any_em_rule():
@@ -50,25 +57,22 @@ def test_the_em_section_opens_with_the_worker_condition_before_any_em_rule():
     em = _em_section()
     worker = em.index("A prompt that begins `WORKER ROLE`")
     assert worker < em.index("engine_ask.submit")
-    assert "a bounded list of files to change, with or without that" in em
+    assert "A row, brief or bounded file assignment is also worker work, even without that prefix." in em
+    assert "Workers complete only the assignment and stop." in em
     assert em.count("WORKER ROLE") == 1
 
 
-def test_em_revises_or_refires_a_failed_run_and_stops_with_a_report_when_no_pm_is_present():
-    # 1b attempt 5: the EM saw exit 1, hand-edited and committed, then asked the absent PM a question.
-    em = _em_section()
-    flat = re.sub(r"\s+", " ", em)
-    assert "exited non-zero or halted is steered with `workflow.revise` or refired by its `owed_next_action`" in flat
-    assert "hand edits and a hand commit never replace it" in flat
-    assert "With no PM present" in flat and "never end on a question: stop with a report" in flat
-
-
-def test_a_repeated_halt_is_reported_with_both_runs_and_never_hand_landed():
-    # 1b attempt 6: a revised refire also halted; the EM ran the test itself and hand-committed.
+def test_halted_work_can_be_resumed_or_completed_with_verification_and_failure_reporting():
     flat = re.sub(r"\s+", " ", _em_section())
-    assert "A repeated halt is reported, never hand-landed" in flat
-    assert "once a refire or revised run also halts, stop with a report naming both runs and the `owed_next_action`" in flat
-    assert "do not run the test or commit by hand" in flat
+    assert "report the failure and use `workflow.revise` or its `owed_next_action` to resume or refire" in flat
+    assert "do the work yourself: a halted run holds nothing" in flat
+    assert "Verify what you land and report the failure to the engine maintainer." in flat
+    assert "reports what ran, what failed and the `owed_next_action` without ending on a question" in flat
+
+
+def test_repeated_halt_requires_verified_delivery_and_reporting_both_runs():
+    flat = re.sub(r"\s+", " ", _em_section())
+    assert "If the revised run or refire also halts, do the work yourself, verify it and report both runs and what landed." in flat
 
 
 def test_the_em_section_states_the_launchers_open_run_exit_code():
@@ -82,7 +86,7 @@ def test_the_em_section_applies_only_under_the_headless_em_token_or_an_interacti
     em = _em_section()
     gate = em.index("`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN` is set")
     assert gate < em.index("A prompt that begins `WORKER ROLE`") < em.index("engine_ask.submit")
-    assert "Any other prompt is a worker's, and nothing below applies." in em
+    assert "Apply this EM section only when the PM addresses you interactively or" in em
 
 
 def test_confident_xs_states_the_bounds_and_does_not_send_the_model_to_open_them():

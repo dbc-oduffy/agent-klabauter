@@ -40,9 +40,9 @@ def test_two_sessions_one_folder_get_distinct_sequenced_names(tmp_path: Path, mo
         (locks / f'{sid}.lock').touch()
     metadata = {sid: {'id': sid, 'cwd': str(cwd), 'source': 'cli', 'thread_source': 'user', 'agent_path': None}
                 for sid in (SID_A, SID_B, SID_C)}
-    monkeypatch.setattr(router._roster(), 'settings_home', lambda: settings)
+    monkeypatch.setattr(router._roster(), 'delivery_settings_home', lambda: settings)
     monkeypatch.setattr(router, 'lock_held', lambda path: True)
-    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home: metadata)
+    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home, targets=None: metadata)
     monkeypatch.setattr(router, 'codex_rollout_addressable', lambda home, ident, index: True)
 
     peers = router.load_lock_peers(locks, 'codex')

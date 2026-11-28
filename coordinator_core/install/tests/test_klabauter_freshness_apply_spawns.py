@@ -1,6 +1,7 @@
 """Apply-path tests for klabauter freshness over tmp_path bare-origin + clone git fixtures."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -165,6 +166,15 @@ def _stale_copy_box(world):
     (box / "coordinator" / "bin" / "unimatrix-install.py").write_text(
         installer.read_text(encoding="utf-8"), encoding="utf-8"
     )
+    # unimatrix-install.py imports its `_unimatrix` package at module exec
+    # (line ~1700: `from _unimatrix.install_toml import …`), so the fake
+    # checkout must carry it too — without it `_load_unimatrix_installer`
+    # raises ModuleNotFoundError and `unimatrix_stale` fails open to (),
+    # so the stale copy is never detected and no installer ever runs.
+    for src in (installer.parent / "_unimatrix").iterdir():
+        if src.is_file() and src.suffix == ".py":
+            (box / "coordinator" / "bin" / "_unimatrix").mkdir(exist_ok=True)
+            shutil.copyfile(src, box / "coordinator" / "bin" / "_unimatrix" / src.name)
     dest = home / apply.UNIMATRIX_DEST_DIRNAME
     dest.mkdir()
     (dest / "unimatrix-relay.py").write_text("stale\n", encoding="utf-8")

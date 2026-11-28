@@ -248,7 +248,7 @@ def test_refresh_op_reports_a_real_failure_and_stays_quiet_on_a_benign_skip(monk
     assert 'OSError: proxy down' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('params', [{'event': 'SessionStart', 'session_id': SID, 'cwd': 'C:/r'}, {'event': 'Stop', 'session_id': SID, 'cwd': 'C:/r', 'extra': 1}])
+@pytest.mark.parametrize('params', [{'event': 'UserPromptSubmit', 'session_id': SID, 'cwd': 'C:/r'}, {'event': 'Stop', 'session_id': SID, 'cwd': 'C:/r', 'extra': 1}])
 def test_refresh_op_refuses_an_unknown_event_or_field(params) -> None:
     from coordinator_core.ipc import CallerFacingValidationError
     from coordinator_core.ops import codex_status as op
@@ -286,6 +286,20 @@ def test_registry_row_for_another_session_is_unknown_without_role_rule(monkeypat
     def forbidden(*args): raise AssertionError('role rule must not run for a mismatched row')
     monkeypatch.setattr(life, 'role_for_caller', forbidden)
     assert life._codex_role({}, SID) == 'unknown'
+
+
+@pytest.mark.parametrize('event, extra, env', [
+    ('SubagentStop', {}, {}), ('UserPromptSubmit', {'agent_id': 'child'}, {}),
+    ('UserPromptSubmit', {}, {'COORDINATOR_AGENT_ROLE': 'workflow-agent'}),
+    ('UserPromptSubmit', {}, {'COORDINATOR_AGENT_WORKER': 'true'}),
+    ('UserPromptSubmit', {}, {'COORDINATOR_PARENT_SESSION_ID': SID}),
+])
+def test_peer_recovery_rejects_non_em_events_before_io(monkeypatch, event, extra, env):
+    def forbidden():
+        pytest.fail('worker event reached peer publisher')
+
+    monkeypatch.setattr(life, '_codex_peer_publisher', forbidden, raising=False)
+    life.recover_peer({'hook_event_name': event, 'session_id': SID, **extra}, env, 123)
 
 
 def test_refresh_op_over_its_concurrency_cap_acks_busy_and_starts_no_worker(monkeypatch: pytest.MonkeyPatch) -> None:

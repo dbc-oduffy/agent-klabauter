@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Callable, Optional, Tuple
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.install.write_surface import WriteSurfaceDeclaration
 
 #: One-line diagnosis for a code-integrity block of an unsigned door image.
 SAC_DIAGNOSIS = (
@@ -52,6 +53,11 @@ def classify_launch_failure(
     text = (output or "").lower()
     if exc is not None:
         winerror = getattr(exc, "winerror", None)
+        # POSIX-built Oses carry the Windows code only in args[3] (no winerror
+        # attribute) — e.g. OSError(0, "blocked", None, 4551) re-raised from a
+        # cross-platform wrapper.
+        if winerror is None and len(getattr(exc, "args", ())) >= 4:
+            winerror = exc.args[3]
         if winerror in _BLOCK_WINERRORS:
             return SAC_BLOCKED
         if isinstance(exc, FileNotFoundError) or winerror in _MISSING_WINERRORS:
@@ -103,3 +109,10 @@ def probe_launch(image: Path, *, runner: Optional[Runner] = None) -> Tuple[bool,
             return False, f"not-found: exit {rc}"
         return False, f"other: exit {rc} {output.strip()[:200]}"
     return True, f"launched (exit {rc})"
+
+
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="door-launch-probe",
+    source_module="coordinator_core.install.door_launch_probe",
+    clauses=(),
+)

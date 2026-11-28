@@ -3,6 +3,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,7 @@ def write_session(directory, filename, name, endpoint, **extra) -> None:
     key.write_text(json.dumps({"peerToken": "a" * 32}))
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Real Windows pipes and registered transport child")
+@pytest.mark.skipif(os.name != "nt", reason="Checks the OS client PID on a real Windows pipe")
 @pytest.mark.parametrize("source", ["cli", "group-em-09"])
 def test_cli_with_no_vendor_peers_sends_to_mac_mirror_and_returns_named_replies(tmp_path: Path, source) -> None:
     import win32pipe
@@ -64,11 +65,12 @@ def test_cli_with_no_vendor_peers_sends_to_mac_mirror_and_returns_named_replies(
                 await asyncio.sleep(0.01)
             assert len(received) == 1
             transport = reply["sender"]
-            assert r.peers == {} and transport in r.faces
+            assert r.peers == {} and r.faces == {}
             assert transport not in r.session_names()
-            registration = json.loads((sessions / f"{r.faces[transport].pid}.json").read_text())
+            registration = next(row for row in r._session_rows()
+                                if row.get("messagingSocketPath") == r.endpoint_of(transport))
             assert registration["unimatrixTransport"] is True and registration["vendor"] == "transport"
-            assert client_pids[0] == r.faces[transport].pid
+            assert client_pids[0] == registration["pid"] == os.getpid()
             assert received[0]["from"] == "uds:" + r.endpoint_of(transport)
             assert received[0]["provenance"]["vendor"] == "transport"
             assert source in received[0]["message"]["content"]
@@ -82,7 +84,7 @@ def test_cli_with_no_vendor_peers_sends_to_mac_mirror_and_returns_named_replies(
                     await asyncio.sleep(0.01)
                 assert len(returned) == 1
                 assert "coordination reply" in returned[0]["message"]["content"]
-                assert client_pids[-1] == r.faces[transport].pid
+                assert client_pids[-1] == registration["pid"]
                 # A native Reply from the original caller must travel back to Mac,
                 # rather than being reflected into the caller's own conversation.
                 response_frame = router._contract().build_frame(caller, source, "follow-up for Mac")
@@ -99,6 +101,92 @@ def test_cli_with_no_vendor_peers_sends_to_mac_mirror_and_returns_named_replies(
             return_receiver.close()
             await r.stop()
     asyncio.run(run())
+
+
+def test_transport_churn_reclaims_unreplyable_faces_and_protects_inflight(tmp_path, monkeypatch):
+    import psutil
+    import threading
+
+    async def run(endpoint_dir):
+        r = router.Router([], sessions_dir=tmp_path / "sessions", state_dir=tmp_path / "state", endpoint_dir=endpoint_dir)
+        monkeypatch.setattr(router, "MAX_TRANSPORT_LISTENERS", 4)
+        await r.start()
+        try:
+            process = psutil.Process()
+            count = process.num_handles if os.name == "nt" else process.num_fds
+            baseline = count()
+            threads = threading.active_count()
+            first = await r._transport_face("cli", "first")
+            r.transport_sending[first] = 1
+            for i in range(100):
+                await r._transport_face("cli", f"receiver-{i}")
+            assert first in r.transport_servers
+            assert len(r.transport_servers) == len(r.transport_sources) == len(r.transport_targets) == 4
+            assert len(list((tmp_path / "sessions").glob("*.json"))) == 4
+            assert not r.transport_origins
+            assert threading.active_count() == threads
+            if os.name != "nt":
+                assert count() <= baseline + 4
+            r.transport_sending.update(dict.fromkeys(r.transport_servers, 1))
+            with pytest.raises(RuntimeError, match="capacity"):
+                await r._transport_face("cli", "another")
+            assert await r._transport_face("cli", "first") == first
+        finally:
+            await r.stop()
+
+    with tempfile.TemporaryDirectory(prefix="um-", dir=None if os.name == "nt" else "/tmp") as endpoints:
+        asyncio.run(run(endpoints))
+
+
+def test_transport_routes_share_the_router_pid_and_keep_independent_keys(tmp_path, monkeypatch, capsys):
+    async def run(endpoint_dir):
+        sessions = tmp_path / "sessions"
+        r = router.Router([], sessions_dir=sessions, state_dir=tmp_path / "state", endpoint_dir=endpoint_dir)
+        roster = router._roster()
+        relay = router._sibling("unimatrix-relay.py", "unimatrix_relay")
+        monkeypatch.setattr(relay, "SESS", str(sessions))
+        monkeypatch.setattr(relay, "SOCKS", endpoint_dir)
+        monkeypatch.setattr(relay, "engine_fields", lambda: {})
+        monkeypatch.setattr(relay, "_router_resolve", lambda name: r.resolve_relay_target(name))
+
+        def unexpected_spawn(*args, **kwargs):
+            pytest.fail("transport routes must not spawn a process")
+
+        monkeypatch.setattr(roster, "spawn", unexpected_spawn)
+        try:
+            await r.start()
+            names = [await r._transport_face("unregistered-cli", f"peer-{i}") for i in range(50)]
+            assert len(set(names)) == 50
+            assert not r.faces
+            entries = {row["name"]: row for row in r._session_rows()
+                       if row.get("unimatrixTransport")}
+            assert set(entries) == set(names)
+            assert {row["pid"] for row in entries.values()} == {os.getpid()}
+            endpoints = [entries[name]["messagingSocketPath"] for name in names]
+            relay.roster()
+            exported = [json.loads(line)["entry"] for line in capsys.readouterr().out.splitlines()]
+            assert {row["messagingSocketPath"] for row in exported} == set(endpoints)
+            selected = entries[names[1]]
+            args = os.getpid(), relay.socket_digest(endpoints[1]), relay.name_digest(names[1])
+            assert relay._session_path(*args, selected["sessionId"]) == endpoints[1]
+            monkeypatch.setattr(relay, "record_delivery", lambda *args: None)
+            with pytest.raises(SystemExit, match="target mismatch"):
+                relay._session_path(*args, entries[names[0]]["sessionId"])
+            tokens = [roster.recipient_token(endpoint, sessions) for endpoint in endpoints]
+            assert None not in tokens and len(set(tokens)) == 50
+            auth = (json.dumps({"type": "auth", "token": tokens[0]}) + "\n").encode()
+            request = {"type": "user", "message": {"content": "probe"}}
+            refused = await asyncio.to_thread(router.request_line, endpoints[1], request, 2, auth)
+            accepted = await asyncio.to_thread(router.request_line, endpoints[0], request, 2, auth)
+            assert refused["ok"] is False and "auth" in refused["error"]
+            assert accepted["ok"] is True
+        finally:
+            await r.stop()
+        assert not list(sessions.glob("*.json"))
+        assert not list(sessions.glob("*.key"))
+
+    with tempfile.TemporaryDirectory(prefix="um-", dir=None if os.name == "nt" else "/tmp") as endpoints:
+        asyncio.run(run(endpoints))
 
 
 def test_ambiguous_names_are_refused_and_old_far_aliases_resolve_only_when_unique(tmp_path: Path) -> None:

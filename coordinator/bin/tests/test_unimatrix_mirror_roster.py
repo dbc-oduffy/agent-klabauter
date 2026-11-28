@@ -954,6 +954,20 @@ def test_mirror_keeps_a_far_vendor_and_a_far_box_stamp(sessions, monkeypatch: py
     assert entry["unimatrixVendor"] == "codex" and entry["unimatrixBox"] == "elsewhere"
 
 
+@pytest.mark.parametrize("vendor", ["agy", "grok", "unknown"])
+def test_registered_provider_survives_cross_box_mirror_and_cli_listing(sessions, monkeypatch, capsys, vendor):
+    roster, router, send = load("roster"), load("peer-router"), load("send")
+    far = router.Registration("root-em", FAR_SOCK, str(sessions), vendor=vendor, owner_start="stamp")
+    cfg = roster.parse_args(["bridge.log", "--remote", "farbox", "--key", "k"])
+    advertised = {**far.data, **roster.session_identity(far.data)}
+    mirrored = roster.mirror_record({"entry": advertised}, cfg, [], {"pid": os.getpid()}, None)
+    assert "unimatrixVendor" not in mirrored
+    monkeypatch.setattr(send, "_session_entries", lambda: [mirrored])
+    send._list_from_sessions()
+    columns = capsys.readouterr().out.splitlines()[1].split("\t")
+    assert columns[:4] == [mirrored["name"], "farbox", "no", vendor]
+
+
 def test_rename_live_mirror_preserves_box_and_vendor(sessions, monkeypatch: pytest.MonkeyPatch) -> None:
     roster = load("roster")
     cfg, entry = _mirror_one(roster, sessions, monkeypatch, "u@Machine-b-LAN", {"unimatrixVendor": "codex"})

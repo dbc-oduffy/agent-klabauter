@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -18,11 +19,11 @@ def engine(tmp_path, monkeypatch):
     root = tmp_path / "engine"
     (root / "coordinator_core").mkdir(parents=True)
     (root / "coordinator_core" / "_engine_stamp").write_bytes(STAMP)
-    base = tmp_path / "runtime"
-    base.mkdir()
-    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(base))
     from coordinator_core.warm import skew
-    return root, skew.stamp_token(STAMP)
+    # external-constraint: Unix socket paths include the runtime base and must fit sockaddr_un.
+    with tempfile.TemporaryDirectory(dir=tmp_path if os.name == "nt" else "/tmp") as base:
+        monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", base)
+        yield root, skew.stamp_token(STAMP)
 
 
 class FakeServer:
@@ -131,6 +132,7 @@ def test_no_server_is_a_typed_advisory_exit_zero(engine, tmp_path):
     proc = run_bridge(root, cwd=tmp_path)
     assert proc.returncode == 0
     assert _degraded(proc.stdout)
+    assert "warm engine endpoint" in json.loads(proc.stdout)["systemMessage"]
     assert "external session context unavailable" in proc.stderr
 
 

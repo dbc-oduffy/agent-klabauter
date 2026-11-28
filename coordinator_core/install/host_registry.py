@@ -32,6 +32,8 @@ REGISTRY: tuple[HostSpec, ...] = (
     HostSpec("codex", ("codex", "codex.exe", "codex.cmd"), "CODEX_HOME", ".codex", True, False),
     HostSpec("agy", ("agy", "agy.exe", "agy.cmd"), None, ".gemini", True, False),
     HostSpec("grok", ("grok", "grok.exe", "grok.cmd"), "GROK_HOME", ".grok", True, True),
+    # Mistral's CLI is `vibe`, not `mistral`: binaries name the detected executable, the id names the vendor.
+    HostSpec("mistral", ("vibe", "vibe.exe"), "VIBE_HOME", ".vibe", True, False),
 )
 
 #: Ids of every registered host, registry order.

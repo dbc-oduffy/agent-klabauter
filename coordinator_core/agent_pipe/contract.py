@@ -50,7 +50,8 @@ KIND_CLAUDE = "claude"
 KIND_CODEX = "codex"
 KIND_AGY = "agy"
 KIND_GROK = "grok"
-KINDS = (KIND_CLAUDE, KIND_CODEX, KIND_AGY, KIND_GROK)
+KIND_MISTRAL = "mistral"
+KINDS = (KIND_CLAUDE, KIND_CODEX, KIND_AGY, KIND_GROK, KIND_MISTRAL)
 
 
 def provenance_envelope(

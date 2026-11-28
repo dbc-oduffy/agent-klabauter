@@ -216,9 +216,10 @@ def start_leg(monkeypatch, tmp_path, token):
 
 def test_pending_leg_without_token_queues_inbound_messages_in_a_0600_spool(monkeypatch, tmp_path):
     spool = start_leg(monkeypatch, tmp_path, None)
-    assert agy.to_leg("pend.sock", "one") == {"ok": True, "queued": True}
-    assert agy.to_leg("pend.sock", "two") == {"ok": True, "queued": True}
-    assert [json.loads(line)["text"] for line in spool.read_text().splitlines()] == ["one", "two"]
+    responses = [agy.to_leg("pend.sock", text) for text in ("one", "two")]
+    rows = [json.loads(line) for line in spool.read_text().splitlines()]
+    assert [row["text"] for row in rows] == ["one", "two"]
+    assert responses == [{"ok": True, "queued": True, "msg_id": row["id"]} for row in rows]
     if sys.platform != "win32":
         assert (spool.stat().st_mode & 0o777) == 0o600
 
@@ -226,10 +227,13 @@ def test_pending_leg_without_token_queues_inbound_messages_in_a_0600_spool(monke
 def test_pending_spool_refuses_messages_past_its_byte_cap(monkeypatch, tmp_path):
     monkeypatch.setattr(leg, "SPOOL_MAX_BYTES", 64)
     spool = start_leg(monkeypatch, tmp_path, None)
-    assert agy.to_leg("pend.sock", "a" * 10)["queued"] is True
-    refused = agy.to_leg("pend.sock", "b" * 100)
+    assert agy.to_leg("pend.sock", "x" * 13)["ok"] is False
+    assert spool.read_bytes() == b""
+    assert agy.to_leg("pend.sock", "a" * 12)["queued"] is True
+    assert spool.stat().st_size == 64
+    refused = agy.to_leg("pend.sock", "b")
     assert refused["ok"] is False and "spool" in refused["body"]
-    assert [json.loads(line)["text"] for line in spool.read_text().splitlines()] == ["a" * 10]
+    assert [json.loads(line)["text"] for line in spool.read_text().splitlines()] == ["a" * 12]
 
 
 def test_a_message_sent_before_the_leg_is_live_is_delivered_when_it_comes_up(monkeypatch, tmp_path):
@@ -300,7 +304,7 @@ def test_a_queued_ack_returns_the_queued_notice_without_waiting_for_a_reply(env)
     transcript, make = env
     make({"ok": True, "queued": True})
     out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hi", timeout=30, interval=30))
-    assert out == agy.QUEUED
+    assert out == {"queued": True}
 
 
 def test_live_ack_returns_the_planner_response_the_transcript_gains(env):
@@ -322,14 +326,14 @@ def test_queued_ack_with_wait_reply_false_still_reports_queued(env):
     transcript, make = env
     make({"ok": True, "queued": True})
     out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", timeout=30, interval=30, wait_reply=False))
-    assert out == agy.QUEUED
+    assert out == {"queued": True}
 
 
 def test_rung_ack_with_wait_reply_false_returns_receipt_carrying_the_ack_msg_id(env):
     transcript, make = env
     make({"ok": True, "queued": True, "rung": True, "msg_id": "abc123"})
     out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", timeout=30, interval=30, wait_reply=False))
-    assert out == {"written": True, "msg_id": "abc123"} and out != agy.QUEUED
+    assert out == {"queued": True, "msg_id": "abc123"}
 
 
 def test_rung_ack_with_wait_reply_awaits_the_transcript_reply(env):
@@ -432,7 +436,7 @@ def test_agy_to_agy_deliver_only_peer_with_a_queued_ack_is_answered_queued(route
     adapter, make, _ = router_agy_adapter
     fake = make({"ok": True, "queued": True})
     out = asyncio.run(adapter({"target": "conv-b", "vendor": "agy", "deliver_only": True}, "[agy-a] ping"))
-    assert out == agy.QUEUED
+    assert out == {"queued": True}
     assert fake.seen == ["[agy-a] ping"]
 
 

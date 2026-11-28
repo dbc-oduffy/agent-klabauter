@@ -119,13 +119,13 @@ def test_malformed_owned_binding_does_not_fall_back_to_legacy_allocator(tmp_path
 
 
 def test_picker_accepts_owned_name_legacy_alias_and_native_uuid(tmp_path, monkeypatch):
-    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home: CLI_ROOTS)
+    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home, targets=None: CLI_ROOTS)
     peer = {**address(), 'vendor': 'codex', 'target': SID, 'aliases': ['legacy-safe'], 'codexPid': os.getpid()}
     r = router.Router([peer], sessions_dir=tmp_path, state_dir=tmp_path, endpoint_dir=tmp_path)
     for name in (peer['name'], 'legacy-safe', SID, f'codex-{SID}'):
         assert r.pick_peer(name) == peer['name']
     assert r.pick_peer('missing') is None
-    async def turn(name, text):
+    async def turn(name, text, *, deliver_only=False, source_name=None):
         assert name == peer['name']
         return 'delivered'
     r.turn = turn
@@ -133,7 +133,7 @@ def test_picker_accepts_owned_name_legacy_alias_and_native_uuid(tmp_path, monkey
 
 
 def test_picker_and_config_both_refuse_alias_conflicts(tmp_path, monkeypatch):
-    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home: CLI_ROOTS)
+    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home, targets=None: CLI_ROOTS)
     rows = [{'name': 'one', 'vendor': 'codex', 'target': SID, 'aliases': ['shared']},
             {'name': 'shared', 'vendor': 'codex', 'target': OTHER}]
     path = tmp_path / 'peers.json'
@@ -153,9 +153,9 @@ def test_discovery_projects_engine_alias_and_default_refresh_retains_it(tmp_path
     locks.mkdir()
     (locks / f'{SID}.lock').touch()
     monkeypatch.setattr(router.socket, 'gethostname', lambda: 'Machine-a')
-    monkeypatch.setattr(router._roster(), 'settings_home', lambda: settings)
+    monkeypatch.setattr(router._roster(), 'delivery_settings_home', lambda: settings)
     monkeypatch.setattr(router, 'lock_held', lambda path: True)
-    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home: CLI_ROOT)
+    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home, targets=None: CLI_ROOT)
     monkeypatch.setattr(router, 'codex_rollout_addressable', lambda home, ident, index: True)
     peer, = router.load_lock_peers(locks, 'codex')
     assert peer['name'] == address()['name'] and peer['target'] == SID
@@ -173,9 +173,9 @@ def test_discovery_refuses_codex_peer_without_engine_address(tmp_path, monkeypat
     (settings / 'host-sessions/codex').mkdir(parents=True)
     locks.mkdir()
     (locks / f'{SID}.lock').touch()
-    monkeypatch.setattr(router._roster(), 'settings_home', lambda: settings)
+    monkeypatch.setattr(router._roster(), 'delivery_settings_home', lambda: settings)
     monkeypatch.setattr(router, 'lock_held', lambda path: True)
-    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home: CLI_ROOT)
+    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home, targets=None: CLI_ROOT)
     monkeypatch.setattr(router, 'codex_rollout_addressable', lambda home, ident, index: True)
     assert router.load_lock_peers(locks, 'codex') == []
     assert f'refusing Codex peer without engine address: {SID}' in capsys.readouterr().err
@@ -186,9 +186,9 @@ def test_discovery_refuses_malformed_owned_binding(tmp_path, monkeypatch, capsys
     write_binding(settings / 'host-sessions/codex', address(name='bad'))
     locks.mkdir()
     (locks / f'{SID}.lock').touch()
-    monkeypatch.setattr(router._roster(), 'settings_home', lambda: settings)
+    monkeypatch.setattr(router._roster(), 'delivery_settings_home', lambda: settings)
     monkeypatch.setattr(router, 'lock_held', lambda path: True)
-    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home: CLI_ROOT)
+    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home, targets=None: CLI_ROOT)
     assert router.load_lock_peers(locks, 'codex') == []
     assert 'refusing Codex address' in capsys.readouterr().err
 
@@ -214,7 +214,7 @@ def test_remote_picker_accepts_projected_legacy_alias_and_native_target(tmp_path
              'aliases': ['legacy-safe'], 'pid': 999, 'messagingSocketPath': 'remote-endpoint'}
     (tmp_path / '999.json').write_text(json.dumps(entry))
     monkeypatch.setattr(router._roster(), 'pid_alive', lambda pid: True)
-    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home: CLI_ROOTS)
+    monkeypatch.setattr(router, 'codex_thread_metadata', lambda home, targets=None: CLI_ROOTS)
     r = router.Router([], sessions_dir=tmp_path, state_dir=tmp_path, endpoint_dir=tmp_path)
     assert r.resolve_sender('legacy-safe') == 'remote-endpoint'
     assert r.resolve_sender(SID) == 'remote-endpoint'

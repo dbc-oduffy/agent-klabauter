@@ -15,7 +15,7 @@ PARAMS_SCHEMA = {
 }
 
 
-REFRESH_EVENTS = ("Stop", "SubagentStop", "PostCompact")
+REFRESH_EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact")
 REFRESH_PAYLOAD_KEYS = ("session_id", "cwd", "transcript_path", "agent_transcript_path")
 REFRESH_PARAMS_SCHEMA = {
     "type": "object", "properties": {
@@ -58,7 +58,7 @@ def refresh(params, repo_root=None) -> dict:
         raise CallerFacingValidationError(f"codex_status.refresh: unknown fields {sorted(unknown)}")
     event = p.get("event")
     if event not in REFRESH_EVENTS:
-        raise CallerFacingValidationError("codex_status.refresh: event must be Stop, SubagentStop or PostCompact")
+        raise CallerFacingValidationError("codex_status.refresh: unsupported refresh event")
     payload = {key: p[key] for key in REFRESH_PAYLOAD_KEYS if isinstance(p.get(key), str)}
     if not _refresh_slots.acquire(blocking=False):
         return {"accepted": True, "skipped": "busy"}

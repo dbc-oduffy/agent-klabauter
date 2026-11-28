@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Launch codex, grok or agy as an autonomous worker on its own branch.
+"""Launch codex, grok, agy or mistral as an autonomous worker on its own branch.
 
-Usage: agent-worker-launch.py <codex|grok|agy> [--session-id ID] [--run RUN] [--allow-engine-repo] [-- cli args...]
+Usage: agent-worker-launch.py <codex|grok|agy|mistral> [--session-id ID] [--run RUN] [--allow-engine-repo] [-- cli args...]
        (--help prints this text)
 
 Order: preflight (box load + G-EM slot, see coordinator_core.agent_pipe.worker_mode), refuse a
@@ -24,6 +24,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 REFUSED = 2
+
+# Host id -> CLI binary name on PATH (mistral's CLI is `vibe`).
+BINARY = {"mistral": "vibe"}
+
+
+def _cli_name(agent: str, platform: str) -> str:
+    return BINARY.get(agent, agent) + ".exe" if platform == "win32" else BINARY.get(agent, agent)
 
 
 def _place_engine_on_path() -> None:
@@ -62,7 +69,7 @@ def launch(agent, extra, *, session_id=None, run=None, cwd=None, wm=None, which=
               f"Run {Path(__file__).with_suffix('.ps1')} {agent}", file=sys.stderr)
         return REFUSED
     environ = os.environ if environ is None else environ
-    cli = native_executable or which(agent + ".exe" if platform == "win32" else agent)
+    cli = native_executable or which(_cli_name(agent, platform))
     if not cli:
         print(f"agent-worker-launch: {agent} is not on PATH", file=sys.stderr)
         return 127
@@ -119,7 +126,7 @@ def main(argv=None, **kw):
     else:
         extra = []
     ap = argparse.ArgumentParser(prog="agent-worker-launch", add_help=False)
-    ap.add_argument("agent", choices=("codex", "grok", "agy"))
+    ap.add_argument("agent", choices=("codex", "grok", "agy", "mistral"))
     ap.add_argument("--session-id")
     ap.add_argument("--run")
     ap.add_argument("--allow-engine-repo", action="store_true")

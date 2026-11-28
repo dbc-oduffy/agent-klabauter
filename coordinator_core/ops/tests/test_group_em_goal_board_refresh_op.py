@@ -27,7 +27,7 @@ def home(tmp_path, monkeypatch):
     h = tmp_path / "group-em"
     h.mkdir()
     monkeypatch.setattr(gem_home, "resolve_home", lambda: h)
-    monkeypatch.setattr(goal_board, "_registry_is_live", lambda sid: False)
+    monkeypatch.setattr(goal_board, "_registry_liveness", lambda: lambda sid: False)
     return h
 
 

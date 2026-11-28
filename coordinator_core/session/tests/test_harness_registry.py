@@ -5,6 +5,8 @@ import calendar
 import json
 import os
 import time
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 
 import pytest
@@ -15,6 +17,41 @@ pytestmark = pytest.mark.complete
 from coordinator_core.session import harness_registry as hr
 
 _HAS_TZSET = hasattr(time, "tzset")
+
+
+def test_ready_codex_targets_rechecks_exact_root_holder_and_host(tmp_path, monkeypatch):
+    from uuid import UUID
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    targets = [str(UUID(int=i)) for i in range(1, 6)]
+    names = {target: f"doe-codex-local-{i}" for i, target in enumerate(targets, 1)}
+    rows = [{"schema_version": 1, "address_version": 1, "name": names[target],
+             "target": target, "provider": "codex", "session_id": target, "vendor": "codex",
+             "box": "remote" if target == targets[2] else "LOCAL"} for target in targets]
+    config = tmp_path / "peers.json"
+    config.write_text(json.dumps(rows), encoding="utf-8")
+    db = tmp_path / "state_1.sqlite"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, cwd TEXT, source TEXT, thread_source TEXT)")
+        conn.executemany("INSERT INTO threads VALUES (?, 'cwd', 'cli', ?)",
+                         [(target, "subagent" if target == targets[3] else "user") for target in targets])
+        conn.commit()
+    names[targets[4]] = names[targets[0]]
+    router = hr._unimatrix_router_module()
+    probed = []
+    def holder(row):
+        probed.append(row["target"])
+        return row["target"] == targets[0]
+
+    monkeypatch.setattr(router._liveness(), "codex_holder_live", holder)
+    assert hr._ready_codex_targets(names, config, "local") == {targets[0]}
+    assert probed == targets[:2]
+    monkeypatch.setattr(router._liveness(), "codex_holder_live", lambda row: False)
+    assert hr._ready_codex_targets(names, config, "local") == set()
+    db.unlink()
+    assert hr._ready_codex_targets(names, config, "local") == set()
+    config.unlink()
+    assert hr._ready_codex_targets(names, config, "local") == set()
 
 
 @pytest.fixture

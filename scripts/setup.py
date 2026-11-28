@@ -5796,7 +5796,7 @@ def install_foreign_hosts(
     try:
         if str(claude_klabauter_root_resolved) not in sys.path:
             sys.path.insert(0, str(claude_klabauter_root_resolved))
-        from coordinator_core.install import host_install_agy, host_install_codex, host_install_grok
+        from coordinator_core.install import host_install_agy, host_install_codex, host_install_grok, host_install_mistral
         from coordinator_core.install.host_targets import plan
     except Exception as exc:  # noqa: BLE001 - advisory step never fails the install
         print(f"WARN [host] installer modules unavailable: {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -5805,6 +5805,7 @@ def install_foreign_hosts(
         "codex": host_install_codex.apply,
         "agy": host_install_agy.apply,
         "grok": host_install_grok.apply,
+        "mistral": host_install_mistral.apply,
     }
     for host in targets:
         try:

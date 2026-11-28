@@ -59,6 +59,8 @@ def fake_cli(tmp_path, monkeypatch, *, result: str = '{"ok":true}', exit_code: i
         f"sys.exit({exit_code})\n", encoding="utf-8",
     )
     monkeypatch.setattr(agents, "resolve_codex", lambda **_kw: [sys.executable, str(script)])
+    # The fake script IS the native exec; no npm launcher for darwin_observed_exec to unwrap.
+    monkeypatch.setattr(agents, "darwin_observed_exec", lambda prefix: prefix)
     monkeypatch.setattr(agents, "preflight_auth", lambda **_kw: None)
     return tmp_path / "capture.json"
 
@@ -287,7 +289,8 @@ def test_start_delivery_failure_fails_open_and_records(tmp_path: Path, monkeypat
     assert agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent") == '{"ok":true}'
     assert [name for name, _ in events] == ["reserve", "START", "END", "release"]
     record = json.loads((tmp_path / "agent" / "admission-undelivered.json").read_text(encoding="utf-8"))
-    assert record == {"phase": "START", "reason": "short_write", "path": "ledger"}
+    assert record == {"phase": "START", "reason": "short_write", "path": "ledger",
+                      "degraded": False, "spooled": False}
     assert "undelivered" in capsys.readouterr().err
 
 
@@ -750,6 +753,8 @@ def _counting_cli(tmp_path, monkeypatch, replies):
         "a=sys.argv[1:]; open(a[a.index('-o')+1],'w',encoding='utf-8').write(replies[min(n,len(replies)-1)])\n"
         "print(json.dumps({'type':'turn.completed'}))\n", encoding="utf-8")
     monkeypatch.setattr(agents, "resolve_codex", lambda **_kw: [sys.executable, str(script)])
+    # The fake script IS the native exec; no npm launcher for darwin_observed_exec to unwrap.
+    monkeypatch.setattr(agents, "darwin_observed_exec", lambda prefix: prefix)
     monkeypatch.setattr(agents, "preflight_auth", lambda **_kw: None)
     monkeypatch.setattr(headless_agents, "resolve_codex", lambda **_kw: [sys.executable, str(script)])
     monkeypatch.setattr(headless_agents, "preflight_auth", lambda **_kw: None)

@@ -19,6 +19,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,12 +33,18 @@ STRAND_GRACE_SECONDS = 30  # a drained queue starts the next item at once; this 
 TURN_BOUNDARY_EVENTS = ("task_complete", "turn_complete", "turn_aborted")
 RECORDED_BINARY = "codex-binary.path"
 FACE_PRIME = "Reply with the single word READY. Do not use tools."
-DEFAULT_SOCK = "~/.codex/app-server-control/app-server-control.sock"
+CONTROL_SOCKET = Path("app-server-control") / "app-server-control.sock"
 
 
 def socket_path():
     """Control socket path: env override first, else the Codex default."""
-    return os.environ.get("CODEX_APP_SERVER_SOCK") or os.path.expanduser(DEFAULT_SOCK)
+    return os.environ.get("CODEX_APP_SERVER_SOCK") or str(codex_home() / CONTROL_SOCKET)
+
+
+class RpcError(RuntimeError):
+    def __init__(self, method, error):
+        super().__init__(f"{method}: {error}")
+        self.code = error.get("code") if isinstance(error, dict) else None
 
 
 class WsClient:
@@ -57,7 +64,7 @@ class WsClient:
             msg = json.loads(await asyncio.wait_for(self.recv(), timeout=timeout))
             if msg.get("id") == self.rid:
                 if "error" in msg:
-                    raise RuntimeError(f"{method}: {msg['error']}")
+                    raise RpcError(method, msg["error"])
                 return msg["result"]
 
     @classmethod
@@ -65,7 +72,11 @@ class WsClient:
         if not hasattr(asyncio, "open_unix_connection"):
             raise OSError("unix sockets are unavailable on this platform")
         reader, writer = await asyncio.open_unix_connection(sock)
-        return await cls._upgrade(reader, writer, host, path)
+        try:
+            return await cls._upgrade(reader, writer, host, path)
+        except BaseException:
+            writer.close()
+            raise
 
     @classmethod
     async def _upgrade(cls, reader, writer, host, path) -> "WsClient":
@@ -318,11 +329,14 @@ def assistant_text(row):
 
 
 def user_text(row):
-    """Text of a user message rollout row, else None."""
+    """The single text input as written by Codex queue, else None."""
     p = row.get("payload") or {}
     if row.get("type") != "response_item" or p.get("type") != "message" or p.get("role") != "user":
         return None
-    return "".join(c.get("text", "") for c in p.get("content", []) if c.get("type") == "input_text") or None
+    parts = p.get("content")
+    if isinstance(parts, list) and len(parts) == 1 and isinstance(parts[0], dict) and parts[0].get("type") == "input_text":
+        return parts[0].get("text")
+    return None
 
 
 class RolloutTail:
@@ -429,7 +443,50 @@ def is_turn_boundary(row) -> bool:
     return row.get("type") == "event_msg" and p.get("type") in TURN_BOUNDARY_EVENTS
 
 
-async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_queued=None, on_echoed=None) -> str:
+async def enqueue_native(endpoint, thread_id, text) -> str | None:
+    """Return the confirmed client message ID, or None for legacy CLI submission."""
+    if sys.platform == "win32":
+        return None
+    try:
+        if str(uuid.UUID(thread_id)) != thread_id:
+            return None
+    except (AttributeError, ValueError):
+        return None
+    ws = None
+    try:
+        try:
+            ws = await asyncio.wait_for(WsClient.connect(endpoint, path="/rpc"), 2)
+            await asyncio.wait_for(ws.call("initialize", {
+                "clientInfo": {"name": "unimatrix_peer", "version": "1"},
+                "capabilities": {"experimentalApi": True, "requiredHumanApproval": True},
+            }), 2)
+            await asyncio.wait_for(ws.send(json.dumps({"method": "initialized"})), 2)
+        except (OSError, EOFError, ValueError, RuntimeError, KeyError):
+            return None
+        message_id = str(uuid.uuid4())
+        try:
+            result = await asyncio.wait_for(ws.call("thread/queue/add", {
+                "threadId": thread_id,
+                "input": [{"type": "text", "text": text, "text_elements": []}],
+                "clientUserMessageId": message_id, "responsesapiClientMetadata": None,
+            }), 5)
+        except RpcError as exc:
+            if exc.code in (-32601, -32602):
+                return None
+            raise
+        except (OSError, ValueError, EOFError, KeyError) as exc:
+            raise RuntimeError("Codex queue acknowledgement unavailable; delivery is uncertain") from exc
+        receipt = result.get("queuedSubmission") if isinstance(result, dict) else None
+        if not isinstance(receipt, dict) or not receipt.get("id") or receipt.get("clientUserMessageId") != message_id:
+            raise RuntimeError("Codex queue acknowledgement did not identify this submission; delivery is uncertain")
+        return message_id
+    finally:
+        if ws is not None:
+            ws.writer.close()
+
+
+async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_queued=None, on_echoed=None,
+                     sock=None) -> str:
     """Queue `text` onto a thread whose TUI holds it (`codex queue`), then read the reply from the rollout.
 
     Seeks the rollout EOF first, waits for the queued message to appear as a user row,
@@ -437,7 +494,7 @@ async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_que
     when the message was queued is not mistaken for the reply), or NO_REPLY once `timeout`
     seconds pass. `on_queued` is called once the enqueue succeeds, before the reply wait, so a
     caller serializing per thread can release its lock and let the next message enqueue.
-    `on_echoed` is called once when the queued text's user row appears. STRANDED is returned when
+    `on_echoed` is called once when the queued text's user row appears. The legacy CLI path returns STRANDED when
     a turn boundary passed, no turn has started since, and STRAND_GRACE_SECONDS elapsed without
     the echo: the item never started, so the caller may enqueue it again.
     """
@@ -445,11 +502,22 @@ async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_que
         tail = RolloutTail(thread_id)
     except (OSError, ValueError):
         tail = None  # Observation failure must never suppress the requested enqueue.
-    proc = await asyncio.to_thread(
-        subprocess.run, [codex_binary(), "--remote", "unix://", "queue", "--thread", thread_id, "--message", text],
-        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if proc.returncode != 0:
-        raise QueueFailed(f"codex queue failed ({proc.returncode}): {proc.stderr.strip()}")
+    endpoint = sock or socket_path()
+    client_message_id = await enqueue_native(endpoint, thread_id, text)
+    if client_message_id is None:
+        remote = "unix://"
+        if sys.platform != "win32" and Path(endpoint).is_absolute() and Path(endpoint) != codex_home() / CONTROL_SOCKET:
+            remote += str(endpoint)
+        proc = await asyncio.to_thread(
+            subprocess.run, [codex_binary(), "--remote", remote, "queue", "--thread", thread_id, "--message", text],
+            capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if proc.returncode != 0:
+            reason = (proc.stderr or "").strip()
+            message = f"codex queue failed ({proc.returncode}): {reason}"
+            if (reason == "no app-server" or reason.lower().startswith("error: failed to connect to remote app server")
+                    or reason.lower().startswith("error: unrecognized subcommand")):
+                raise QueueFailed(message)
+            raise RuntimeError(message + "; delivery is uncertain")
     if on_queued is not None:
         on_queued()
     if tail is None:
@@ -457,27 +525,62 @@ async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_que
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     echoed = False
-    boundary_at = None  # when the last turn boundary was seen with no turn started since
+    active_turn = None
+    boundary_at = None
     while True:
         try:
-            # Finish generation checks before accepting any reply from this bounded batch.
-            for r in list(tail.rows()):
-                if not echoed:
-                    echoed = text in (user_text(r) or "")
+            for row in list(tail.rows()):
+                payload = row.get("payload") or {}
+                if not isinstance(payload, dict):
+                    return NO_REPLY
+                if payload.get("thread_id") and payload["thread_id"] != thread_id:
+                    continue
+                event = payload.get("type") if row.get("type") == "event_msg" else None
+                meta = payload.get("internal_chat_message_metadata_passthrough") or {}
+                if not isinstance(meta, dict):
+                    return NO_REPLY
+                turn = payload.get("turn_id") or meta.get("turn_id")
+                if event == "task_started" or row.get("type") == "turn_context":
+                    if echoed and (not active_turn or turn != active_turn):
+                        return NO_REPLY
+                    active_turn, boundary_at = turn, None
+                    continue
+                if is_turn_boundary(row):
+                    if active_turn and turn and turn != active_turn:
+                        continue
                     if echoed:
+                        return NO_REPLY
+                    boundary_at, active_turn = loop.time(), None
+                    continue
+                is_user = (row.get("type") == "response_item" and payload.get("type") == "message"
+                           and payload.get("role") == "user")
+                item = payload.get("item", {}) if event == "item_completed" else {}
+                consumed = isinstance(item, dict) and item.get("type") == "UserMessage"
+                if not echoed:
+                    if is_user or consumed:
+                        boundary_at = None
+                    if client_message_id:
+                        echoed = bool(consumed and turn and payload.get("thread_id") == thread_id
+                                      and item.get("client_id") == client_message_id)
+                    else:
+                        echoed = is_user and user_text(row) == text
+                    if echoed:
+                        active_turn = turn or active_turn
                         if on_echoed is not None:
                             on_echoed()
-                    elif user_text(r):
-                        boundary_at = None  # another turn started: wait for its boundary
-                    elif is_turn_boundary(r):
-                        boundary_at = loop.time()
                     continue
-                reply = assistant_text(r)
-                if reply:
+                if is_user or (consumed and client_message_id and item.get("client_id") != client_message_id):
+                    return NO_REPLY
+                if event == "user_message" and payload.get("message") != text:
+                    return NO_REPLY
+                if active_turn and turn and active_turn != turn:
+                    continue
+                reply = assistant_text(row)
+                if reply and (not client_message_id or turn == active_turn):
                     return reply
         except (OSError, ValueError):
             return NO_REPLY
-        if not echoed and boundary_at is not None and loop.time() - boundary_at >= STRAND_GRACE_SECONDS:
+        if not client_message_id and not echoed and boundary_at is not None and loop.time() - boundary_at >= STRAND_GRACE_SECONDS:
             return STRANDED
         if loop.time() >= deadline:
             return NO_REPLY
@@ -515,17 +618,27 @@ def appended_rows(path, offset):
 
 async def turn_reply(ws, thread_id, text, timeout) -> str:
     """turn/start on an initialized client, then the agent's final text from its stream."""
-    await ws.call("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": text}]}, timeout)
-    deltas, final = [], ""
+    started = await ws.call("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": text}]}, timeout)
+    turn_id = (started.get("turn") or {}).get("id")
+    if not turn_id:
+        return NO_REPLY
+    final, deltas = "", {}
     while True:
         msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
-        m, p = msg.get("method", ""), msg.get("params", {})
-        if m == "item/agentMessage/delta":
-            deltas.append(p.get("delta", ""))
-        elif m == "item/completed" and p.get("item", {}).get("type") == "agentMessage":
-            final = p["item"].get("text", "") or final
-        elif m == "turn/completed":
-            return final or "".join(deltas)
+        method, params = msg.get("method"), msg.get("params") or {}
+        if params.get("threadId") != thread_id:
+            continue
+        if method == "turn/completed":
+            turn = params.get("turn") or {}
+            if turn.get("id") == turn_id:
+                return (final or NO_REPLY) if turn.get("status") == "completed" else NO_REPLY
+        elif params.get("turnId") == turn_id:
+            if method == "item/agentMessage/delta" and params.get("itemId"):
+                deltas.setdefault(params["itemId"], []).append(params.get("delta", ""))
+            elif method == "item/completed":
+                item = params.get("item") or {}
+                if item.get("type") == "agentMessage" and item.get("phase") in (None, "final_answer"):
+                    final = item.get("text") or "".join(deltas.get(item.get("id"), [])) or final
 
 
 async def stdio_turn(thread_id, text, timeout=TURN_TIMEOUT) -> str:
@@ -550,13 +663,13 @@ async def stdio_turn(thread_id, text, timeout=TURN_TIMEOUT) -> str:
         await ws.close()
 
 
-async def queue_or_exec(thread_id, text, timeout, on_queued=None, on_echoed=None) -> str:
+async def queue_or_exec(thread_id, text, timeout, on_queued=None, on_echoed=None, sock=None) -> str:
     """Queue onto a live app-server; when `codex queue` is refused (nothing enqueued), run a headless turn.
 
     On win32 the headless turn is stdio_turn (registers a face); elsewhere a `codex exec` one-shot.
     """
     try:
-        return await queue_turn(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed)
+        return await queue_turn(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed, sock=sock)
     except QueueFailed:
         if sys.platform == "win32":
             return await stdio_turn(thread_id, text, timeout)
@@ -574,13 +687,13 @@ async def codex_turn(sock, thread_id, text, timeout=TURN_TIMEOUT, tui_held=False
     `timeout` bounds each wait for the next server message, not the whole turn.
     """
     if tui_held:
-        return await queue_turn(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed)
+        return await queue_turn(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed, sock=sock)
     if sys.platform == "win32":
         return await queue_or_exec(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed)
     try:
         ws = await WsClient.connect(sock)
     except OSError:
-        return await queue_or_exec(thread_id, text, timeout, on_echoed=on_echoed)
+        return await queue_or_exec(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed, sock=sock)
     try:
         rid = 0
 

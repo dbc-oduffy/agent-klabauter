@@ -69,8 +69,8 @@ class RunRequest:
             for field_name in ("agent_type", "provider", "model", "brief"):
                 if not isinstance(getattr(self, field_name), str) or not getattr(self, field_name).strip():
                     raise ValueError(f"named-review requires {field_name}")
-            if self.provider not in ("codex", "agy", "grok"):
-                raise ValueError("named-review provider must be codex, agy or grok")
+            if self.provider not in ("codex", "agy", "grok", "mistral"):
+                raise ValueError("named-review provider must be codex, agy, grok or mistral")
             if self.artifact or self.plan or self.chunk:
                 raise ValueError("named-review takes a brief, not artifact/plan/chunk")
             if any(not isinstance(v, str) or not v for v in self.verdicts):

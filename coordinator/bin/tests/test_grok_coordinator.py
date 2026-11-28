@@ -109,7 +109,8 @@ def test_register_host_binding_is_false_without_evidence(monkeypatch):
 def test_run_interactive_binds_the_child_to_a_kill_on_close_job(monkeypatch, tmp_path):
     bound = []
     child = type("C", (), {"pid": 4242, "wait": lambda self: 3})()
-    monkeypatch.setattr(gc, "load_grok_adapter", lambda: type("M", (), {"grok_home": staticmethod(lambda: tmp_path / "home")}))
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: type("M", (), {
+        "grok_home": staticmethod(lambda: tmp_path / "home"), "coordinator_worker": staticmethod(lambda: False)}))
     monkeypatch.setattr(gc, "grok_binary", lambda: "bin/grok.exe")
     monkeypatch.setattr(gc, "_hold_inbox", lambda m, pid, stop: None)
     monkeypatch.setattr(gc.subprocess, "Popen", lambda *a, **k: child)
@@ -192,7 +193,8 @@ def test_default_launch_selects_the_500k_window(tmp_path):
 
 def test_headless_and_interactive_launches_both_ensure_the_window(monkeypatch, tmp_path):
     seen = []
-    mod = type("M", (), {"grok_home": staticmethod(lambda: tmp_path), "record_launch": staticmethod(lambda *a: None)})
+    mod = type("M", (), {"grok_home": staticmethod(lambda: tmp_path), "record_launch": staticmethod(lambda *a: None),
+                         "coordinator_worker": staticmethod(lambda: False)})
     monkeypatch.setattr(gc, "load_grok_adapter", lambda: mod)
     monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
     monkeypatch.setattr(gc, "ensure_context_window", lambda home, argv, environ=None: seen.append(list(argv)))

@@ -3788,8 +3788,9 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
                 codex_rp, _seed().DOCTRINE_BEGIN, _seed().DOCTRINE_END)))
             steps.append(("codex peer doctrine", codex_rp, lambda: unseed_peer_doctrine(codex_rp)))
             steps.append(("codex send rule", codex_xp, lambda: unseed_file(codex_xp)))
-        steps.append(("login agent", agent_dir or login_agent_dir() or LOGIN_TASK_NAME,
-                      lambda: unregister_login_agent(agent_dir, schtasks)))
+        if hosts is None:
+            steps.append(("login agent", agent_dir or login_agent_dir() or LOGIN_TASK_NAME,
+                          lambda: unregister_login_agent(agent_dir, schtasks)))
         for label, where, fn in steps:
             try:
                 res = fn()

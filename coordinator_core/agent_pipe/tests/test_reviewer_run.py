@@ -106,6 +106,14 @@ def test_grok_named_review_carries_one_model(monkeypatch):
     assert "--no-subagents" in argv
 
 
+def test_mistral_named_review_is_streaming_headless_with_model():
+    argv = reviewer_run._mistral_argv("P", "mistral-large-4")
+    assert argv[:2] == ["vibe", "-p"] and "P" in argv
+    assert argv.count("--output") == 1 and argv[argv.index("--output") + 1] == "streaming"
+    assert "--auto-approve" in argv
+    assert argv[-2:] == ["--model", "mistral-large-4"]
+
+
 def test_agy_argv_carries_model_flag(monkeypatch):
     argv = reviewer_run._agy_argv("P", "gem-x")
     assert argv[-2:] == ["--model", "gem-x"] and "P" in argv

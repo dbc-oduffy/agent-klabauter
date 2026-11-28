@@ -340,6 +340,21 @@ def _capture_real_settings_home() -> str:
 _REAL_SETTINGS_HOME = _capture_real_settings_home()
 
 
+def _flatten_registry_for_seed(table: dict, prefix: str = "") -> dict:
+    """Flatten a parsed registry TOML into dotted keys (`repos.claude_klabauter`
+    from either a nested `[repos]` table or a quoted top-level dotted key),
+    mirroring the read shape `coordinator/lib/resolve-claude-klabauter::_registry_value`
+    uses. Used only to seed the quarantine's machine-local registry."""
+    flat: dict = {}
+    for key, value in table.items():
+        dotted = f"{prefix}.{key}" if prefix else key
+        if isinstance(value, dict):
+            flat.update(_flatten_registry_for_seed(value, dotted))
+        else:
+            flat[dotted] = value
+    return flat
+
+
 def _capture_real_content_root() -> str:
     """Resolve the sibling content checkout ONCE, at collection time, under
     the real (un-quarantined) HOME — used ONLY to locate the manifest to copy
@@ -753,6 +768,53 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
         ):
             pointer.parent.mkdir(parents=True, exist_ok=True)
             pointer.write_text(stub_content_root + "\n", encoding="utf-8")
+
+    # Seed the quarantined machine-local registry the same way a real
+    # installation does, READ-ONLY from the real settings home (same capture-
+    # before-quarantine discipline as `_REAL_CONTENT_ROOT` above): copy the
+    # real `repos.claude_klabauter` engine registration into the quarantine's
+    # `machine-local/registry.local.toml`. Without it, the HOME quarantine
+    # makes the box look UNINSTALLED — `coordinator_engine_root_with_class()`
+    # (engine_root.py, wrapping coordinator/lib/resolve-claude-klabauter) falls through
+    # the empty registry rung and refuses per PM ruling 2026-11-05 (a claude-klabauter
+    # tree is never an engine root; only a stamped root qualifies) — so the
+    # install-substrate tests measure a refusal instead of the mechanism they
+    # name. Only the single registration key is carried, and only when the
+    # registered path is a stamped engine root in the real registry's own
+    # terms; if the real registry lacks the key or the path is unstamped,
+    # seed nothing and the tests get today's (refusal) behavior. Read-only:
+    # this writes inside the quarantine only, never the real tree.
+    if _REAL_SETTINGS_HOME:
+        _real_registry_local = (
+            Path(_REAL_SETTINGS_HOME) / "machine-local" / "registry.local.toml"
+        )
+        try:
+            import tomllib as _tomllib
+
+            with _real_registry_local.open("rb") as _fh:
+                _real_flat = _flatten_registry_for_seed(_tomllib.load(_fh))
+        except (OSError, ValueError, ImportError):
+            _real_flat = {}
+        _seed_engine = _real_flat.get("repos.claude_klabauter", "")
+        _seed_root = Path(_seed_engine) if _seed_engine else None
+        if _seed_root and _seed_root.is_dir() and (_seed_root / "coordinator_core").is_dir():
+            try:
+                _stamped = (_seed_root / "coordinator_core" / "_engine_stamp").stat().st_size > 0
+            except OSError:
+                _stamped = False
+            if _stamped:
+                _registry_seed = (
+                    quarantine / ".coordinator-claude-settings" / "machine-local" / "registry.local.toml"
+                )
+                _registry_seed.parent.mkdir(parents=True, exist_ok=True)
+                _registry_seed.write_text(
+                    '# Seeded by the root conftest HOME-quarantine: mirrors the one\n'
+                    '# real-install engine registration (repos.claude_klabauter) so the\n'
+                    '# quarantined box does not look uninstalled to the engine-root\n'
+                    '# resolution ladder. Never written back to the real tree.\n'
+                    f'"repos.claude_klabauter" = {json.dumps(str(_seed_root))}\n',
+                    encoding="utf-8",
+                )
 
     override_doc_src = Path(__file__).resolve().parent.parent / "docs" / "reference" / "guard-override-keys.md"
     if override_doc_src.is_file():

@@ -79,14 +79,11 @@ def _roster():
 
 
 def _box_mux():
-    path = Path(__file__).resolve().parent / "lib" / "unimatrix_box_mux.py"
-    mod = sys.modules.get("unimatrix_box_mux")
-    if mod is None:
-        spec = importlib.util.spec_from_file_location("unimatrix_box_mux", path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["unimatrix_box_mux"] = mod
-        spec.loader.exec_module(mod)
-    return mod
+    directory = str(Path(__file__).resolve().parent / "lib")
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    return importlib.import_module("unimatrix_box_mux")
+
 
 
 def pick_remote(lan, tunnel):

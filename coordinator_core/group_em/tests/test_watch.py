@@ -3209,7 +3209,7 @@ def board_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "group-em"
     home.mkdir()
     monkeypatch.setattr(gem_home, "resolve_home", lambda: home)
-    monkeypatch.setattr(goal_board, "_registry_is_live", lambda sid: True)
+    monkeypatch.setattr(goal_board, "_registry_liveness", lambda: lambda sid: True)
     monkeypatch.setattr(watch, "_goal_board_flags", _REAL_GOAL_BOARD_FLAGS)
     return home
 

@@ -1,4 +1,4 @@
-"""agent_pipe.worker_mode -- spec for PM-launched autonomous worker sessions of codex, grok and agy.
+"""agent_pipe.worker_mode -- spec for PM-launched autonomous worker sessions of codex, grok, agy and mistral.
 
 Three answers, no process spawn: WORKER_ARGV (what argv puts CLI X into autonomous execution),
 worker_branch (the branch a worker owns), preflight (may a worker start now).
@@ -65,6 +65,7 @@ class _WorkerArgv(Mapping):
         "codex": ("--sandbox", "workspace-write", "--ask-for-approval", "never"),
         "grok": ("--always-approve",),
         "agy": ("--dangerously-skip-permissions",),
+        "mistral": ("--auto-approve",),
     }
     _TAIL: dict[str, tuple[str, ...]] = {"grok": ("--reasoning-effort", GROK_EXECUTE_EFFORT)}
 
@@ -90,7 +91,8 @@ WORKER_ARGV: Mapping[str, tuple[str, ...]] = _WorkerArgv()
 WORKER_ARGV_SOURCE: dict[str, str] = {
     "codex": "verified: `codex --help` on codex-cli 0.167.0 (-s/--sandbox, -a/--ask-for-approval never, -m/--model, --add-dir <DIR> additional writable directory)",
     "grok": "grok --help and grok models 2026-11-23: --always-approve, --model, --reasoning-effort; execute role is grok-4.7-build-fast at medium",
-    "agy": "verified official CLI reference: https://antigravity.google/docs/cli/reference/ (2026-11-07); --model from the executor slot (gemini-4-hydrogen-medium)",
+    "agy": "verified official CLI reference: https://antigravity.google/docs/cli/reference/ (2026-11-07); --model from the executor slot (gemini-4-neon)",
+    "mistral": "verified: `vibe -h` (vibe 3.1.5) (--model <alias>, --thinking <level>, -p/--prompt, --output, --auto-approve, --workdir DIR, --max-turns N); binary is `vibe`, host id \"mistral\"",
 }
 
 _PROTECTED_BRANCHES = frozenset({"main", "master"})

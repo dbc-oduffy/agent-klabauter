@@ -28,6 +28,39 @@ def load() -> "ModuleType":
 R = load()
 
 
+def test_send_mux_pipe_deadline_expires_only_while_waiting_for_a_frame():
+    import threading
+
+    expired = threading.Event()
+    timer = R._PipeReadDeadline(lambda status: expired.set())
+    try:
+        timer.arm(30)
+        timer.arm(0)
+        assert timer.deadline is None and not expired.is_set()
+        timer.arm(0.01)
+        assert expired.wait(2)
+    finally:
+        timer.close()
+    assert not timer.thread.is_alive()
+
+
+def test_one_pipe_receiver_watchdog_spans_multiple_messages(monkeypatch):
+    import base64
+
+    line = base64.b64encode(b"{}\n").decode()
+    command = "send-session 123 aaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbb one"
+    stream = b"".join(json.dumps({"id": n, "cmd": command, "data": line}).encode() + b"\n" for n in (1, 2))
+    events = []
+    def send(*args, lines, emit):
+        assert lines.readline() == b"{}\n" and events[-1] == 0
+        emit('{"ok":true}')
+    monkeypatch.setattr(R, "send_batch", send)
+    out = io.BytesIO()
+    R._serve_send_mux(io.BytesIO(stream), out, events.append)
+    assert [json.loads(row)["id"] for row in out.getvalue().splitlines()] == [1, 2]
+    assert events == [120, 0] * 3
+
+
 def digest(path) -> str:
     return hashlib.sha256(path.encode("utf-8")).hexdigest()[:16]
 

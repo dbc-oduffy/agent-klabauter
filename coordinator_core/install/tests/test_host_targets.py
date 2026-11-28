@@ -23,7 +23,7 @@ def _env(tmp_path, **extra):
 
 
 def test_hosts_constant() -> None:
-    assert HOSTS == ("codex", "agy", "grok")
+    assert HOSTS == ("codex", "agy", "grok", "mistral")
     assert HOSTS == host_registry.FOREIGN
     from coordinator_core.host_hooks import contract
     assert contract.HOSTS == host_registry.FOREIGN
@@ -53,6 +53,36 @@ def test_grok_binary_found_on_path(tmp_path: Path) -> None:
     exe.chmod(0o755)
     assert os.path.normcase(plan("grok", tmp_path, {"PATH": str(bindir)}).binary) == os.path.normcase(str(exe))
     assert plan("grok", tmp_path, _env(tmp_path)).binary is None
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_mistral_paths_from_home(tmp_path: Path, platform) -> None:
+    p = plan("mistral", tmp_path, _env(tmp_path), platform)
+    assert p.config_path == tmp_path / ".vibe" / "config.toml"
+    assert p.hooks_path == tmp_path / ".vibe" / "hooks.toml"
+    assert p.instructions_path == tmp_path / ".vibe" / "AGENTS.md"
+    assert p.skills_dir == tmp_path / ".vibe" / "skills"
+    assert any("[[mcp_servers]]" in c and "project-rag" in c for c in p.changes)
+    assert p.host_provides and p.unreachable
+
+
+def test_mistral_home_env_wins(tmp_path: Path) -> None:
+    vh = tmp_path / "elsewhere"
+    p = plan("mistral", tmp_path, _env(tmp_path, VIBE_HOME=str(vh)))
+    assert p.config_path == vh / "config.toml"
+    assert p.hooks_path == vh / "hooks.toml"
+
+
+def test_mistral_binary_is_vibe_not_mistral(tmp_path: Path) -> None:
+    # The Mistral CLI is `vibe`; a `mistral` binary on PATH must NOT be detected.
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    vibe = bindir / _exe_name("vibe")
+    vibe.write_text("#!/bin/sh\n")
+    vibe.chmod(0o755)
+    (bindir / _exe_name("mistral")).write_text("#!/bin/sh\n")
+    assert os.path.normcase(plan("mistral", tmp_path, {"PATH": str(bindir)}).binary) == os.path.normcase(str(vibe))
+    assert plan("mistral", tmp_path, _env(tmp_path)).binary is None
 
 
 def test_unknown_host_rejected(tmp_path: Path) -> None:
@@ -92,7 +122,7 @@ def test_agy_paths_from_home(tmp_path: Path, platform) -> None:
     assert p.changes and p.host_provides and p.unreachable
 
 
-@pytest.mark.parametrize("host", ["codex", "agy", "grok"])
+@pytest.mark.parametrize("host", ["codex", "agy", "grok", "mistral"])
 def test_plan_names_no_hooks_fragment(tmp_path: Path, host) -> None:
     p = plan(host, tmp_path, _env(tmp_path))
     assert not hasattr(p, "hooks_fragment")
@@ -146,4 +176,5 @@ def test_plan_writes_nothing(tmp_path: Path) -> None:
     env = _env(tmp_path)
     plan("codex", tmp_path, env)
     plan("agy", tmp_path, env)
+    plan("mistral", tmp_path, env)
     assert list(tmp_path.iterdir()) == []

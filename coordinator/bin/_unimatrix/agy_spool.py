@@ -73,6 +73,45 @@ def _locked(path) -> Generator[None, None, None]:
         os.close(fd)
 
 
+def delivery_lock(directory):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    return _locked(directory / "delivery")
+
+
+def delivery_marker(directory, row):
+    msg_id = row.get("id")
+    if isinstance(msg_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", msg_id):
+        return Path(directory) / (msg_id + ".rung")
+    return None
+
+
+def already_delivered(marker):
+    if marker is None:
+        return False
+    try:
+        return json.loads(marker.read_bytes()).get("printed") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def finish_delivery(marker):
+    if marker is not None:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        tmp = marker.with_suffix(".rung.tmp")
+        tmp.write_text('{"printed":true}', encoding="utf-8")
+        os.replace(tmp, marker)
+        marker.with_suffix(".msg").unlink(missing_ok=True)
+
+
+def retire_deliveries(directory, markers):
+    if markers:
+        with _locked(Path(directory) / "publish"):
+            for marker in markers:
+                marker.with_suffix(".msg").unlink(missing_ok=True)
+                marker.unlink(missing_ok=True)
+
+
 def spool_append(state, conv, text, sender) -> str:
     """Append one `{"id","text","from"}` line to the conversation's spool and return the uuid4-hex id.
 
@@ -80,21 +119,8 @@ def spool_append(state, conv, text, sender) -> str:
     TimeoutError when another holder keeps the nt lock."""
     path = spool_path(state, conv)
     msg_id = uuid.uuid4().hex
-    line = (json.dumps({"id": msg_id, "text": text, "from": sender}) + "\n").encode()
-    max_bytes = _leg().SPOOL_MAX_BYTES
     Path(state).mkdir(parents=True, exist_ok=True)
-    with _locked(path):
-        try:
-            full = path.stat().st_size + len(line) > max_bytes
-        except OSError:
-            full = False
-        if full:
-            raise OSError("spool full")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
-        try:
-            os.write(fd, line)
-        finally:
-            os.close(fd)
+    _leg()._append({"id": msg_id, "text": text, "from": sender}, path)
     return msg_id
 
 
@@ -110,7 +136,7 @@ def ensure_pending_record(state, conv, name=None, cwd=None) -> bool:
     if cwd:
         rec["cwd"] = cwd
     Path(state).mkdir(parents=True, exist_ok=True)
-    with _locked(path):
+    with _locked(Path(state) / f"{conv}.start"):
         if path.exists():
             return False
         tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")

@@ -112,13 +112,18 @@ def _fire(monkeypatch, child_env):
 
 EXEC_FAMILIES = tuple(f for f in hel.FAMILIES if f != "claude")
 
+#: Mistral's CLI binary is `vibe` (host_registry), not a `mistral` executable.
+_CLI_NAME = {"mistral": "vibe"}
+
 
 @pytest.mark.parametrize("family", EXEC_FAMILIES)
 def test_launched_em_passes_require_fire_authority(family, monkeypatch: pytest.MonkeyPatch) -> None:
     rc, calls, env = _run(family, extra=["-m", "x"])
     assert rc == 0
-    head = {"codex": _add_dir(), "grok": _grok_head(model=False), "agy": _agy_head()}.get(family, [])
-    assert calls == [(f"/bin/{family}", [f"/bin/{family}", *head, "-m", "x"])]
+    head = {"codex": _add_dir(), "grok": _grok_head(model=False), "agy": _agy_head(),
+            "mistral": ["--thinking", "high"]}.get(family, [])
+    cli = f"/bin/{_CLI_NAME.get(family, family)}"
+    assert calls == [(cli, [cli, *head, "-m", "x"])]
     assert g.headless_em_grant_matches(env, env[hel.SESSION_ENV], family)
     caller = _fire(monkeypatch, env)
     assert caller.session_id == env[hel.SESSION_ENV]
@@ -192,8 +197,9 @@ def _win_prepare(family, which, capsys, **kw):
 def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFixture[str]) -> None:
     rc, out = _win_prepare(family, lambda n: f"pathbin/{n}" if n.endswith(".exe") else None, capsys)
     tail = ["--bg"] if family == "claude" else _add_dir() if family == "codex" else \
-        _grok_head("win32") if family == "grok" else _agy_head() if family == "agy" else []
-    assert rc == 0 and json.loads(out.out)["argv"] == [f"pathbin/{family}.exe", *tail]
+        _grok_head("win32") if family == "grok" else _agy_head() if family == "agy" else \
+        ["--model", "mistral-large-4", "--thinking", "high"] if family == "mistral" else []
+    assert rc == 0 and json.loads(out.out)["argv"] == [f"pathbin/{_CLI_NAME.get(family, family)}.exe", *tail]
 
 
 def test_windows_codex_cmd_shim_maps_to_native_exe(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -213,7 +219,8 @@ def test_windows_shim_without_native_package_refused_naming_flag(family, tmp_pat
     # resolve_native_cli falls back to the real <home>/.<family>/bin exe; point home at an empty dir.
     for var in ("USERPROFILE", "HOME"):
         monkeypatch.setenv(var, str(tmp_path / "nohome"))
-    rc, out = _win_prepare(family, lambda n: str(tmp_path / f"{family}.cmd") if n == family else None, capsys)
+    rc, out = _win_prepare(family, lambda n: str(tmp_path / f"{family}.cmd")
+                           if n in (family, _CLI_NAME.get(family)) else None, capsys)
     assert rc == hel.REFUSED and out.out == "" and "--native-executable" in out.err
     assert not (home / "state").exists()
 

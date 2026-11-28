@@ -43,8 +43,12 @@ class Box:
         self.held_threads = set()
         liveness = roster._liveness()
         monkeypatch.setattr(liveness, "entry_live", lambda d: isinstance(d, dict) and d.get("pid") in self.live_pids)
+        monkeypatch.setattr(liveness, "pid_alive", lambda pid: pid in self.live_pids)
         monkeypatch.setattr(liveness, "agy_presence_held",
                             lambda conversation, presence_dir=None: conversation in self.held_threads)
+        monkeypatch.setattr(liveness, "lock_holder_pids",
+                            lambda path: [os.getpid()] if path.stem in self.held_threads else [])
+        monkeypatch.setattr(liveness, "codex_cli_process", lambda pid: pid == os.getpid())
 
     def write(self, faces, peers):
         """Write each face as `<sessions>/<name>.json` and the peers.json rows."""
@@ -214,6 +218,37 @@ def test_the_router_keeps_a_face_per_distinct_holder(tmp_path):
     assert r.dead_holders == set()
 
 
+def test_two_registered_threads_on_one_daemon_keep_independent_routes(box, tmp_path):
+    router = _load("unimatrix-peer-router.py", "unimatrix_router_shared_daemon")
+    names = ["codex-first", "codex-second", "codex-first-duplicate"]
+    r, stopped = _router(router, tmp_path, names)
+    for name, thread in zip(names, (THREAD_A, THREAD_B, THREAD_A)):
+        r.peers[name].update(target=thread, session_id=thread, address_version=1, codexProcStart="same birth")
+    box.live_pids.add(CODEX_A)
+    box.write([_face(n, r.peers[n]["target"]) for n in names], list(r.peers.values()))
+    assert sorted(box.listed_codex_names()) == names[:2]
+    asyncio.run(r._retire_superseded_faces())
+    assert stopped == [names[2]]
+
+
+@pytest.mark.parametrize("legacy_first", [True, False])
+@pytest.mark.parametrize("prefix", ["aaa", "zzz"])
+def test_shared_daemon_routes_with_legacy_duplicates(box, tmp_path, legacy_first, prefix):
+    router = _load("unimatrix-peer-router.py", "unimatrix_router_legacy_duplicates")
+    names = ["codex-first", "codex-second"]
+    r, _ = _router(router, tmp_path, names)
+    for name, thread in zip(names, (THREAD_A, THREAD_B)):
+        r.peers[name].update(target=thread, session_id=thread, address_version=1)
+    legacy = {f"{prefix}-{n}": {k: v for k, v in dict(row, name=f"{prefix}-{n}").items()
+                            if k not in ("session_id", "address_version")} for n, row in r.peers.items()}
+    r.peers = {**legacy, **r.peers} if legacy_first else {**r.peers, **legacy}
+    box.live_pids.add(CODEX_A)
+    box.write([_face(n, p["target"]) for n, p in r.peers.items()], list(r.peers.values()))
+    assert sorted(box.listed_codex_names()) == names
+    asyncio.run(r._retire_superseded_faces())
+    assert r.dead_holders == set(legacy)
+
+
 @pytest.mark.parametrize("router_pid", [44712, 3620])
 def test_a_session_id_face_and_its_peer_transport_face_list_one_row_whatever_the_router_pid(box, router_pid):
     """N1: one Codex name as a UUID-sessionId row plus a `peer-<name>-<pid>` face; the pid is the router's and moves."""
@@ -267,3 +302,139 @@ def test_a_face_whose_codex_process_is_dead_is_not_listed(box):
     faces = [_face("codex-machine-a-gone", THREAD_A)]
     box.write(faces, [_peer("codex-machine-a-gone", THREAD_A, codexPid=CODEX_B)])
     assert box.listed_codex_names() == []
+
+
+def test_recovered_binding_is_adopted_and_resolves_to_the_exact_codex_face(tmp_path, monkeypatch, capsys):
+    import socket
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    import psutil
+    from coordinator_core.host_hooks import session_context
+    from coordinator_core.ops import external_session, session_peer_roster
+    from coordinator_core.session import external_registry, harness_registry, reachability
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(reachability, "_canonical_self_sid", lambda: None)
+    monkeypatch.setattr(session_context, "load_adapter", lambda _: SimpleNamespace(event_advisory=lambda *_: ""))
+    pid = os.getppid()
+    address = "doe-codex-local-127"
+    box = socket.gethostname()
+    registry = external_registry.registry_dir()
+    registry.mkdir(parents=True)
+    identity = {"schema_version": 1, "address_version": 1, "provider": "codex", "session_id": THREAD_A,
+                "name": address, "box": box, "pid": pid, "start_epoch": psutil.Process(pid).create_time(),
+                "cwd": str(tmp_path), "role": "em"}
+    (registry / f"{THREAD_A}.json").write_text(json.dumps(identity), encoding="utf-8")
+    with closing(sqlite3.connect(tmp_path / "state_1.sqlite")) as database:
+        database.execute("CREATE TABLE threads (id TEXT, cwd TEXT, source TEXT, thread_source TEXT)")
+        database.execute("INSERT INTO threads VALUES (?, ?, 'vscode', 'user')", (THREAD_A, str(tmp_path)))
+        database.commit()
+
+    router = _load("unimatrix-peer-router.py", "router_recovered_codex")
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    claude_path = sessions / "claude.json"
+    claude = {
+        "name": THREAD_A, "sessionId": THREAD_B, "vendor": "claude", "box": "another-box",
+        "cwd": str(tmp_path),
+        "procStart": router._roster().proc_start(os.getpid()),
+        "pid": os.getpid(), "messagingSocketPath": "unrelated-claude-endpoint",
+    }
+    claude_path.write_text(json.dumps(claude), encoding="utf-8")
+    r = router.Router([], sessions_dir=sessions, state_dir=tmp_path / "state",
+                      peers_file=tmp_path / "unimatrix" / "peers.json", codex_locks_dir=tmp_path / "locks")
+
+    async def register_face(name):
+        peer = r.peers[name]
+        router.Registration(name, r.endpoint_of(name), str(sessions), cwd=str(tmp_path),
+                            vendor=peer["vendor"], peer=peer).write()
+        r.faces[name] = SimpleNamespace(poll=lambda: None)
+
+    monkeypatch.setattr(r, "_spawn_face", register_face)
+    assert r.pick_peer(THREAD_A) is None
+    assert not r.resolve_relay_target(address)["ok"]
+
+    def roster():
+        result = session_peer_roster._session_peer_roster({"repo_root": str(tmp_path)})
+        return {row["session_id"]: row for row in result["rows"]}
+
+    assert roster()[THREAD_A]["address"] is None
+    peers_path = Path(r.peers_file)
+    peers_path.parent.mkdir()
+    unrelated = {"name": "example-retrieval-repo-b4", "vendor": "vibe",
+                 "target": "94173aa5-6f60-e809-bbc5-3e70f096aa5b", "vibePid": 53136}
+    peers_path.write_text(json.dumps([unrelated]), encoding="utf-8")
+    event = {"event": "UserPromptSubmit", "payload": {"session_id": THREAD_A},
+             "env": {}, "caller_pid": os.getpid()}
+    assert external_session.handle(event) == {"output": {}, "notices": []}
+    assert unrelated in json.loads(peers_path.read_text(encoding="utf-8"))
+    stamp = peers_path.stat().st_mtime_ns
+    assert external_session.handle(event) == {"output": {}, "notices": []}
+    assert peers_path.stat().st_mtime_ns == stamp
+    asyncio.run(r.adopt_peers_file())
+    assert not any(name.startswith("project-rag") for name in r.peers)
+    assert r.pick_peer(THREAD_A) == address
+    assert r.resolve_relay_target(address) == {"ok": True, "endpoint": r.endpoint_of(address),
+                                                "name": address, "box": router._contract().local_box()}
+    native = harness_registry.snapshot()[THREAD_A]
+    assert (native.provider, native.pid, native.unimatrix_address) == ("codex", pid, address)
+    claude_path.write_text(json.dumps({**claude, "name": address}), encoding="utf-8")
+    rows = roster()
+    codex = rows[THREAD_A]
+    assert (codex["kind"], codex["pid"], codex["address"], codex["ref"]) == ("codex", pid, address, None)
+    assert rows[THREAD_B]["kind"] == "claude"
+    assert rows[THREAD_B]["address"].startswith(f"{address} [")
+    send = _load("unimatrix-send.py", "send_recovered_codex")
+
+    async def turn(peer, body, *, deliver_only, source_name):
+        assert peer == address
+        assert r.peers[peer]["target"] == THREAD_A
+        assert "checkout-only" in body
+        return {"user_message_chunk": True, "session_id": THREAD_A}
+
+    monkeypatch.setattr(r, "turn", turn)
+    monkeypatch.setattr(send, "own_target", lambda: None)
+    monkeypatch.setattr(send, "own_session_name", lambda: "")
+    monkeypatch.setattr(send, "_router", lambda: SimpleNamespace(
+        ROUTER_ENDPOINT_SEED="router", endpoint_path=lambda *_: "isolated-control",
+        request_line=lambda _, request: asyncio.run(r._dispatch(request)),
+    ))
+    assert send.main(["--to", codex["address"], "checkout-only"]) == 0
+    assert capsys.readouterr().out == f"user_message_chunk {THREAD_A}\n"
+    asyncio.run(r.adopt_peers_file())
+    assert list(r.faces) == [address]
+
+    face_path = sessions / f"{os.getpid()}.json"
+    face = json.loads(face_path.read_text(encoding="utf-8"))
+    for mismatch in ({"vendor": "claude"}, {"provider": "claude"}, {"box": "another-box"},
+                     {"session_id": THREAD_B}, {"target": THREAD_B}, {"procStart": "invalid"},
+                     {"unimatrixRemote": "another-box"}, {"messagingSocketPath": ""}):
+        face_path.write_text(json.dumps({**face, **mismatch}), encoding="utf-8")
+        assert harness_registry.snapshot()[THREAD_A].unimatrix_address is None
+    face_path.write_text(json.dumps(face), encoding="utf-8")
+    duplicate = sessions / "duplicate.json"
+    duplicate.write_text(json.dumps({**face, "messagingSocketPath": "another-endpoint"}), encoding="utf-8")
+    assert harness_registry.snapshot()[THREAD_A].unimatrix_address is None
+    duplicate.unlink()
+    (tmp_path / "unimatrix" / "DISABLED").touch()
+    assert harness_registry.snapshot()[THREAD_A].unimatrix_address is None
+
+
+def test_grouping_visits_the_peer_registry_once():
+    class CountingRows(list):
+        visits = 0
+
+        def __iter__(self):
+            for row in super().__iter__():
+                self.visits += 1
+                yield row
+
+    router = _load("unimatrix-peer-router.py", "unimatrix_router_grouping_cost")
+    faces = [dict(name=f"codex-{i}", vendor="codex", target=f"thread-{i}") for i in range(512)]
+    peers = CountingRows(dict(face, address_version=1, session_id=face["target"]) for face in faces)
+    assert router._liveness().codex_survivors(faces, peers) == {}
+    assert peers.visits == len(faces)

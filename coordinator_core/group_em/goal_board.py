@@ -67,10 +67,22 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _registry_is_live(session_id: str) -> bool:
-    from coordinator_core.group_em.session_registry import is_live
+def _registry_liveness() -> Callable[[str], bool]:
+    """One registry read per board evaluation, not one per owner (each read globs and parses every row)."""
+    from coordinator_core.group_em.session_registry import pid_alive, read_rows
 
-    return is_live({"session_id": session_id})[0]
+    rows: Optional[dict] = None
+
+    def live(session_id: str) -> bool:
+        nonlocal rows
+        if rows is None:
+            rows = {}
+            for row in read_rows():
+                rows.setdefault(row.session_id, row)
+        row = rows.get(session_id)
+        return row is not None and pid_alive(row.pid)
+
+    return live
 
 
 def compute_flags(
@@ -83,7 +95,7 @@ def compute_flags(
     goal is null or names no goal row; `FIFA` always counts as mapped; its id is `<em>/<task_id>`.
     `is_live` maps a session id to a bool and defaults to the session registry.
     """
-    live = is_live or _registry_is_live
+    live = is_live or _registry_liveness()
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     cutoff = timedelta(hours=int(board.get("stale_after_hours") or DEFAULT_STALE_AFTER_HOURS))

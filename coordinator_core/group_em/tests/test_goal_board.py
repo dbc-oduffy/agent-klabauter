@@ -124,19 +124,20 @@ def test_unmapped_task_null_goal_unknown_goal_mapped_and_fifa():
     assert unmapped == ["e1/t1", "e1/t2"]
 
 
-def test_default_liveness_reads_the_session_registry(monkeypatch):
+def test_default_liveness_reads_the_session_registry_once_per_board(monkeypatch):
     from coordinator_core.group_em import session_registry
 
-    calls = []
+    reads = []
 
-    def fake(record, registry_dir=None):
-        calls.append(record)
-        return (record["session_id"] == "claude-klabauter-c6"), None
+    def fake_rows(directory=None):
+        reads.append(directory)
+        return [session_registry.RegistryRow("claude-klabauter-c6", "", 4242, "", "")]
 
-    monkeypatch.setattr(session_registry, "is_live", fake)
+    monkeypatch.setattr(session_registry, "read_rows", fake_rows)
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: pid == 4242)
     board = _seed()
     flags = goal_board.compute_flags(board, NOW)
-    assert {"session_id": "claude-klabauter-c6"} in calls
+    assert len(reads) == 1
     ids = {f["id"] for f in flags if f["flag"] == "no-live-owner"}
     assert "1a" not in ids and "1b" in ids
 

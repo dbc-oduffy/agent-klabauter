@@ -26,6 +26,8 @@ def independent_child_env(base: Mapping[str, str], *, provider: str, role: str,
                  "COORDINATOR_PARENT_SESSION_ID"):
         env.pop(name, None)
     actual = {"openai":"codex", "anthropic":"claude", "google":"agy", "xai":"grok"}.get(provider, provider)
+    if actual == "grok":
+        env.pop("GROK_TRACK_HEADLESS", None)
     env.update(COORDINATOR_AGENT_ROLE=role, COORDINATOR_AGENT_PROVIDER=actual,
                COORDINATOR_AGENT_VENDOR=actual)
     if isinstance(parent, str) and parent:

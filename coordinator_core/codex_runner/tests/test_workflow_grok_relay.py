@@ -296,8 +296,10 @@ def _allows(argv):
     return [argv[i + 1] for i, token in enumerate(argv) if token == "--allow"]
 
 
-@pytest.mark.parametrize("agent_type", ["coordinator:sizing-scout", "coordinator:executor"])
+@pytest.mark.parametrize("agent_type", ["coordinator:executor"])
 def test_headless_grok_stage_may_call_example_retrieval_repo_tools(tmp_path: Path, stub, agent_type) -> None:
+    # A sizing scout gets only the shell allows (test_grok.py's sizing-scout argv contract);
+    # a code stage is the one told to call the example-retrieval-repo MCP read tools.
     seen, box = stub
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, agent_type) == {"a": 1}

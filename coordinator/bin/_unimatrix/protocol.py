@@ -32,11 +32,18 @@ def wrapper_re():
 
 
 def _from_name_re():
-    return _memo_re("from_name", r'from-name="([^"]*)"')
+    return _memo_re("from_name", r'\sfrom-name="([^"]*)"')
 
 
 def _to_name_re():
     return _memo_re("to_name", r'^<cross-session-message[^>]*?\sto-name="([^"]*)"')
+
+
+def inbound_box(frame):
+    """The box in the outer sender header, excluding quoted message content."""
+    content = frame.get("message", {}).get("content", "")
+    match = _memo_re("from_box", r'^<cross-session-message(?=\s)[^>]*?\sfrom-box="([^"]*)"').match(content)
+    return match.group(1) if match else ""
 
 
 class PeerConfigError(ValueError):
@@ -115,7 +122,7 @@ def projected_addresses(row):
     return [row["target"], f"codex-{row['target']}", *aliases]
 
 
-def load_peers(path):
+def load_peers(path, *, unsupported=None):
     """Read peers.json into [{name, vendor, target}], keeping a valid codexPid/codexProcStart."""
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
@@ -132,7 +139,8 @@ def load_peers(path):
             if not isinstance(val, str) or not val.strip():
                 raise PeerConfigError(f"{path}: peer #{i} needs a non-empty string {key!r}")
             peer[key] = val
-        if peer["vendor"] not in VENDORS:
+        known = peer["vendor"] in VENDORS
+        if not known and unsupported is None:
             raise PeerConfigError(f"{path}: peer {peer['name']!r} has unknown vendor {peer['vendor']!r}")
         if "address_version" in row:
             if peer["vendor"] != "codex":
@@ -151,23 +159,49 @@ def load_peers(path):
         if peer["name"] in seen:
             raise PeerConfigError(f"{path}: duplicate peer name {peer['name']!r}")
         seen.add(peer["name"])
-        for address in [peer["name"], *peer.get("aliases", [])]:
+        claims = [peer["name"], *peer.get("aliases", [])]
+        if unsupported is not None:
+            claims.append(peer["target"])
+            if peer["vendor"] == "codex":
+                claims.append("codex-" + peer["target"])
+        for address in claims:
             owner = (peer["vendor"], peer["target"])
             if address in addresses and addresses[address] != owner:
                 raise PeerConfigError(f"{path}: alias conflict for {address!r}")
             addresses[address] = owner
-        peers.append(peer)
+        if known:
+            peers.append(peer)
+        else:
+            unsupported.append(f"unsupported vendor {peer['vendor']!r} for peer {peer['name']!r}")
     return peers
 
 
-def parse_inbound(frame):
-    """Return (sender_endpoint, sender_name, body) from a received frame dict."""
+def parse_inbound(frame, *, with_reply_to=False):
+    """Read the socket, display name and body; optionally include the outer wrapper's reply address."""
     sender = str(frame.get("from", "")).removeprefix("uds:")
     content = frame.get("message", {}).get("content", "")
     m = wrapper_re().match(content)
     body = m.group(1) if m else content
-    name = _from_name_re().search(content)
-    return sender, (name.group(1) if name else sender), body
+    header = content.partition(">")[0] if m else ""
+    name = _from_name_re().search(header)
+    display = name.group(1) if name else sender
+    if not with_reply_to:
+        return sender, display, body
+    addr = _memo_re("from_address", r'\sfrom="([^"]*)"').search(header)
+    reply_to = None
+    if addr and "." in addr.group(1) and not addr.group(1).startswith("uds:") and addr.group(1) != display:
+        box = inbound_box(frame)
+        origin = display
+        stamp = frame.get("provenance")
+        consistent = (stamp is None or isinstance(stamp, dict) and stamp.get("peer") == display
+                      and box and stamp.get("box") == box and isinstance(frame.get("msg_id"), str)
+                      and frame["msg_id"] and stamp.get("msg_id") == frame["msg_id"])
+        if consistent and isinstance(stamp, dict) and stamp.get("vendor") == "transport":
+            origin = stamp.get("target")
+        # invariant: an inconsistent named return must never fall back to an alias on another box.
+        reply_to = (addr.group(1) if consistent and safe_alias(origin) and safe_alias(box)
+                    and addr.group(1) == f"{origin}.{box}" else "")
+    return sender, display, body, reply_to
 
 
 def intended_receiver(frame):
@@ -224,8 +258,8 @@ def agent_row(entry, local_box_name) -> dict:
 
     leg_mode: carried only when the entry stamps `pending` (a spool-only agy face)."""
     sid = str(entry.get("sessionId") or "")
-    vendor = entry.get(VENDOR_FIELD) or ("peer" if sid.startswith("peer-") else "claude")
-    box = entry.get(BOX_FIELD) or local_box_name
+    vendor = entry.get(VENDOR_FIELD) or entry.get("vendor") or ("peer" if sid.startswith("peer-") else "claude")
+    box = entry.get(BOX_FIELD) or entry.get("box") or local_box_name
     row = {"name": entry.get("name"), "box": box, "vendor": vendor, "this_box": box == local_box_name}
     if entry.get("leg_mode") == "pending":
         row["leg_mode"] = "pending"
@@ -254,7 +288,7 @@ def split_by_box(rows, local_box_name, self_name=None):
 
 __all__ = [
     "BOX_FIELD", "PROVENANCE_FIELDS", "PeerConfigError", "VENDOR_FIELD", "VENDORS",
-    "agent_row", "box_id", "build_frame", "holds_receiver", "intended_receiver",
+    "agent_row", "box_id", "build_frame", "holds_receiver", "inbound_box", "intended_receiver",
     "is_ip_literal", "label", "load_peers", "local_box", "mirror_addresses", "owned_codex_address",
     "parse_inbound", "projected_addresses", "read_codex_address", "role_of",
     "safe_alias", "self_row", "split_by_box", "stamp", "wrapper_re",

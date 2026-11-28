@@ -11,11 +11,13 @@ connection at a time. Loadable by path (bin scripts load siblings via spec_from_
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
 import importlib.util
 import ipaddress
 import json
 import os
+import queue
 import re
 import socket
 import subprocess
@@ -65,13 +67,13 @@ def _sibling(path, key):
         if mod is None:
             spec = importlib.util.spec_from_file_location(key, path)
             mod = importlib.util.module_from_spec(spec)
-            sys.modules[key] = mod
             spec.loader.exec_module(mod)
+            sys.modules[key] = mod
         return mod
 
 
 def _roster():
-    return sys.modules.get("unimatrix_roster") or _sibling(BIN / "unimatrix-roster.py", "unimatrix_roster")
+    return _sibling(BIN / "unimatrix-roster.py", "unimatrix_roster")
 
 
 def _liveness():
@@ -160,12 +162,17 @@ class DirectChannel:
 
     def run(self, command, data=b"", timeout=30):
         """ssh `command` with `data` on stdin; any fault is a returncode-255 result."""
+        deadline = time.monotonic() + timeout
+        slot = host_slot(self.host)
+        if not slot.acquire(timeout=max(0, timeout)):
+            return _fault(command, TimeoutError("box ssh slot timed out"))
         try:
-            with host_slot(self.host):
-                return subprocess.run([*self._argv(), command], input=data, capture_output=True, timeout=timeout,
-                                      creationflags=_no_window())
+            return subprocess.run([*self._argv(), command], input=data, capture_output=True,
+                                  timeout=max(0.001, deadline - time.monotonic()), creationflags=_no_window())
         except Exception as ex:
             return _fault(command, ex)
+        finally:
+            slot.release()
 
     def subscribe(self, command, data=b""):
         """Start the long-lived `command` (inbox streams), write `data` to its stdin, return the Popen."""
@@ -174,6 +181,210 @@ class DirectChannel:
         p.stdin.write(data)
         p.stdin.flush()
         return p
+
+
+_SEND_CARRIERS = {}
+_SEND_CARRIERS_LOCK = threading.Lock()
+MAX_SEND_CARRIERS = 16
+SEND_MUX = "send-mux-v1"
+SEND_PIPE_IDLE_SECONDS = 90.0
+
+
+class _NamedSendCarrier:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.admission = threading.BoundedSemaphore(8)
+        self.proc = self.sock = self.pipe_jobs = None
+        self.unsupported_until = 0
+        self.last_use = time.monotonic()
+        self.sequence = 0
+
+    def close(self):
+        if self.sock:
+            self.sock.close()
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+        if self.pipe_jobs is not None:
+            try:
+                self.pipe_jobs.put_nowait(None)
+            except queue.Full:
+                pass
+        self.proc = self.sock = self.pipe_jobs = None
+
+    def _reap(self, proc):
+        proc.wait()
+        with self.lock:
+            if self.proc is proc:
+                self.close()
+
+    def _serve_pipe(self, proc, jobs):
+        try:
+            while True:
+                try:
+                    job = jobs.get(timeout=SEND_PIPE_IDLE_SECONDS)
+                except queue.Empty:
+                    if self.lock.acquire(False):
+                        try:
+                            if self.proc is not proc:
+                                break
+                            if jobs.empty() and time.monotonic() - self.last_use >= SEND_PIPE_IDLE_SECONDS:
+                                self.close()
+                                break
+                        finally:
+                            self.lock.release()
+                    continue
+                if job is None:
+                    break
+                frame, done, result = job
+                try:
+                    proc.stdin.write(frame)
+                    proc.stdin.flush()
+                    line = proc.stdout.readline(512 * 1024 + 1)
+                    if not line.endswith(b"\n") or len(line) > 512 * 1024:
+                        raise OSError("carrier reply absent or oversized; delivery unconfirmed")
+                    result.append(line)
+                except (OSError, ValueError) as exc:
+                    result.append(exc)
+                    break
+                finally:
+                    done.set()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            proc.stdin.close()
+            proc.stdout.close()
+
+    def exchange(self, channel, command, data, deadline):
+        if self.proc is None or self.proc.poll() is not None:
+            self.close()
+            caps = channel.run("capabilities", timeout=max(0.001, deadline - time.monotonic()))
+            if caps.returncode == 0:
+                info = json.loads(caps.stdout)
+                if not isinstance(info, dict) or info.get("ok") is not True or not isinstance(info.get("capabilities"), list):
+                    raise ValueError("invalid carrier capabilities response")
+                supported = SEND_MUX in info["capabilities"]
+            elif caps.returncode not in (0, 255) and re.search(rb"^\s*usage:\s*roster\s*\|", caps.stderr, re.MULTILINE):
+                supported = False
+            else:
+                return caps
+            if not supported:
+                self.unsupported_until = time.monotonic() + 60
+                return None
+            if IS_WIN:
+                argv = ssh_argv(channel.box, channel.key, channel.host, channel.extra)
+                self.proc = subprocess.Popen([*argv, SEND_MUX], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                             stderr=subprocess.DEVNULL, creationflags=_no_window())
+                self.pipe_jobs = queue.Queue(maxsize=1)
+                threading.Thread(target=self._serve_pipe, args=(self.proc, self.pipe_jobs), daemon=True).start()
+            else:
+                self.sock, child = socket.socketpair()
+                try:
+                    argv = ssh_argv(channel.box, channel.key, channel.host,
+                                    [*channel.extra, "-o", "ControlPath=none", "-o", "ControlMaster=no"])
+                    self.proc = subprocess.Popen([*argv, SEND_MUX], stdin=child, stdout=child, stderr=subprocess.DEVNULL)
+                    threading.Thread(target=self._reap, args=(self.proc,), daemon=True).start()
+                finally:
+                    child.close()
+        self.sequence += 1
+        request = {"id": self.sequence, "cmd": command, "data": _b64(data)}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("carrier negotiation timed out before send")
+        frame = json.dumps(request).encode() + b"\n"
+        if self.pipe_jobs is not None:
+            done, reply = threading.Event(), []
+            self.pipe_jobs.put_nowait((frame, done, reply))
+            if not done.wait(remaining):
+                raise TimeoutError("carrier timed out; delivery unconfirmed")
+            line = reply[0]
+            if isinstance(line, Exception):
+                raise line
+        else:
+            self.sock.settimeout(remaining)
+            self.sock.sendall(frame)
+            line = bytearray()
+            while not line.endswith(b"\n"):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("carrier timed out; delivery unconfirmed")
+                self.sock.settimeout(remaining)
+                chunk = self.sock.recv(65536)
+                if not chunk or len(line) + len(chunk) > 512 * 1024:
+                    raise OSError("carrier reply absent or oversized; delivery unconfirmed")
+                line.extend(chunk)
+        result = json.loads(line)
+        if not isinstance(result, dict) or result.get("id") != self.sequence or type(result.get("rc")) is not int:
+            raise OSError("carrier reply identity mismatch; delivery unconfirmed")
+        return subprocess.CompletedProcess([command], result["rc"], base64.b64decode(result["stdout"], validate=True),
+                                           base64.b64decode(result["stderr"], validate=True))
+
+
+def run_shared_send(channel, command, data, timeout):
+    """Run a fully addressed send from the shared hub over one authenticated box carrier."""
+    if not isinstance(channel, DirectChannel) or not command.startswith("send-session "):
+        return channel.run(command, data, timeout)
+    if len(command) > 256 or len(data) > 256 * 1024 or not data.endswith(b"\n") or data.count(b"\n") > 64:
+        if IS_WIN:
+            return _fault(command, ValueError("send exceeds named carrier frame limits"))
+        return channel.run(command, data, timeout)
+    if IS_WIN:
+        refuse_real("far_box", channel.host)
+        refuse_real("key_path", channel.key)
+        # invariant: the hub already owns this send carrier; a second detached broker cannot add sharing.
+        channel = DirectChannel(channel.box, channel.key, channel.host, channel.extra)
+    try:
+        st = os.stat(channel.key)
+    except OSError as exc:
+        if IS_WIN:
+            return _fault(command, exc)
+        return channel.run(command, data, timeout)
+    identity = (channel.box, channel.host, os.path.abspath(channel.key), st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size,
+                tuple(channel.extra))
+    now = time.monotonic()
+    deadline = now + timeout
+    with _SEND_CARRIERS_LOCK:
+        carrier = _SEND_CARRIERS.get(identity)
+        if carrier is None:
+            for name, held in list(_SEND_CARRIERS.items()):
+                if now - held.last_use > 180 and held.lock.acquire(False):
+                    try:
+                        held.close()
+                        del _SEND_CARRIERS[name]
+                    finally:
+                        held.lock.release()
+            if len(_SEND_CARRIERS) < MAX_SEND_CARRIERS:
+                carrier = _SEND_CARRIERS[identity] = _NamedSendCarrier()
+        if carrier:
+            carrier.last_use = now
+    if carrier is None:
+        return _fault(command, OSError("box carrier capacity reached"))
+    if not carrier.admission.acquire(False):
+        return _fault(command, OSError("box send queue full"))
+    try:
+        if not carrier.lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            return _fault(command, TimeoutError("box send queue timed out"))
+        try:
+            if now >= carrier.unsupported_until:
+                try:
+                    result = carrier.exchange(channel, command, data, deadline)
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    carrier.close()
+                    return _fault(command, exc)
+                if result is not None:
+                    return result
+        finally:
+            carrier.lock.release()
+        return channel.run(command, data, max(0.001, deadline - time.monotonic()))
+    finally:
+        carrier.admission.release()
+
+
+@atexit.register
+def _close_send_carriers():
+    for carrier in list(_SEND_CARRIERS.values()):
+        with carrier.lock:
+            carrier.close()
 
 
 def _b64(b):
@@ -253,23 +464,27 @@ class BrokerChannel(DirectChannel):
     def _lock(self):
         path = lock_path(self.home, self.box)
         rec = read_lock(path)
-        if rec is not None and not lock_live(rec):
-            try:
-                path.unlink()
-            except OSError:
-                pass
-            rec = None
-        if rec is None:
-            refuse_real("far_box", self.host)
-            refuse_real("key_path", self.key)
-            self._spawn()
-            deadline = time.monotonic() + BROKER_START_WAIT_SECONDS
-            while rec is None and time.monotonic() < deadline:
+        if rec is not None and lock_live(rec):
+            return rec
+        refuse_real("far_box", self.host)
+        refuse_real("key_path", self.key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + BROKER_START_WAIT_SECONDS
+        locks = _roster()._core_module("transport")
+        with path.with_suffix(".start").open("a+b") as launch:
+            spawned = False
+            while time.monotonic() < deadline:
+                if not spawned and locks.lock_file(launch):
+                    rec = read_lock(path)
+                    if rec is not None and lock_live(rec):
+                        return rec
+                    self._spawn()
+                    spawned = True
                 time.sleep(0.05)
                 rec = read_lock(path)
-            if rec is None:
-                raise OSError(f"broker for {self.box} did not start")
-        return rec
+                if rec is not None and lock_live(rec):
+                    return rec
+        raise OSError(f"broker for {self.box} did not start")
 
     def run(self, command, data=b"", timeout=30):
         """The one-connection send: a returncode-255 result on any fault."""
@@ -541,24 +756,47 @@ class Broker:
         """Take the box lock, then serve until idle or stopped; releases the lock and the carrier on exit."""
         path = lock_path(self.home, self.box)
         path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_suffix(".owner").open("a+b") as owner:
+            if not _roster()._core_module("transport").lock_file(owner):
+                return
+            try:
+                previous = path.stat()
+            except FileNotFoundError:
+                previous = None
+            held = read_lock(path)
+            if held is not None and lock_live(held):
+                return
+            if held is None and previous is not None:
+                # external-constraint: a legacy publisher writes JSON in place after exclusive creation.
+                if time.time() - previous.st_mtime < BROKER_START_WAIT_SECONDS:
+                    return
+            with socket.socket() as self._sock:
+                self._serve_owned(path, held, previous)
+
+    def _serve_owned(self, path, held, previous):
         token = os.urandom(16).hex()
-        self._sock = socket.socket()
         self._sock.bind(("127.0.0.1", 0))
         self._sock.listen(64)
         self._sock.settimeout(1.0)
-        lv = _liveness()
-        rec = {"pid": os.getpid(), "procStart": lv.proc_start(os.getpid()), "port": self._sock.getsockname()[1], "token": token}
+        rec = {"pid": os.getpid(), "procStart": _liveness().proc_start(os.getpid()),
+               "port": self._sock.getsockname()[1], "token": token}
+        staged = path.with_suffix(".next")
+        staged.unlink(missing_ok=True)
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            held = read_lock(path)
-            if held is not None and lock_live(held):
-                self._sock.close()
+            with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+                json.dump(rec, file)
+            if previous is not None:
+                try:
+                    if os.path.samestat(previous, path.stat()) and read_lock(path) == held:
+                        path.unlink()
+                except FileNotFoundError:
+                    pass
+            try:
+                os.link(staged, path)
+            except FileExistsError:
                 return
-            path.unlink(missing_ok=True)
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(rec, fh)
+        finally:
+            staged.unlink(missing_ok=True)
         try:
             while not self.stopped.is_set() and time.monotonic() - self._last_use < self.idle:
                 try:
@@ -567,8 +805,8 @@ class Broker:
                     continue
                 threading.Thread(target=self._serve_client, args=(conn, token), daemon=True).start()
         finally:
-            path.unlink(missing_ok=True)
-            self._sock.close()
+            if read_lock(path) == rec:
+                path.unlink(missing_ok=True)
             with self._lock:
                 if self._proc is not None and self._proc.poll() is None:
                     self._proc.terminate()

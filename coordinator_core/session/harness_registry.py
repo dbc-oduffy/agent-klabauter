@@ -381,10 +381,12 @@ from __future__ import annotations
 import calendar
 import json
 import os
+import socket
 import sys
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 
 from coordinator_core._settings_home import claude_config_dir
@@ -460,6 +462,9 @@ class RegistryRecord:
 class ExternalRegistryRecord(RegistryRecord):
     """An engine-owned external binding; preserves the harness record contract."""
     provider: str = "codex"
+    # A validated router alias for Unimatrix sends.
+    unimatrix_address: str | None = None
+    unimatrix_ready: bool = False
 
 
 def _in_sanity_band(epoch: float) -> bool:
@@ -582,7 +587,7 @@ def registry_dir() -> Path | None:
         return None
 
 
-def _parse_one(path: Path) -> tuple[str, RegistryRecord] | None:
+def _parse_one(path: Path, *, codex_faces=None) -> tuple[str, RegistryRecord] | None:
     """Parse a single `sessions/<x>.json` file into (sessionId, record), or None."""
     try:
         raw_text = path.read_text(encoding="utf-8")
@@ -639,7 +644,7 @@ def _parse_one(path: Path) -> tuple[str, RegistryRecord] | None:
         raw_waiting_for if isinstance(raw_waiting_for, str) and raw_waiting_for else None
     )
 
-    return session_id, RegistryRecord(
+    record = RegistryRecord(
         pid=pid,
         start_epoch=start_epoch,
         cwd=cwd,
@@ -648,6 +653,68 @@ def _parse_one(path: Path) -> tuple[str, RegistryRecord] | None:
         status=status,
         waiting_for=waiting_for,
     )
+    if codex_faces is not None and data.get("vendor") == "codex" and data.get("nameSource") == "engine":
+        codex_faces.append((data, record))
+    return session_id, record
+
+
+@cache
+def _unimatrix_router_module():
+    from coordinator_core.host_hooks.codex_lifecycle import _codex_peer_publisher
+
+    return _codex_peer_publisher().load_sibling("unimatrix-peer-router")
+
+
+def _ready_codex_targets(names: dict[str, str], peers_file: Path, host: str) -> set[str]:
+    if not names:
+        return set()
+    try:
+        router = _unimatrix_router_module()
+        peers = router._contract().load_peers(peers_file, unsupported=[])
+        rows = [peer for peer in peers if peer["vendor"] == "codex"
+                and peer.get("provider") == "codex" and peer.get("session_id") == peer["target"]
+                and names.get(peer["target"]) == peer["name"] and peer["box"].casefold() == host]
+        if not rows:
+            return set()
+        metadata = router.codex_thread_metadata(router.default_codex_locks_dir().parent,
+                                                [row["target"] for row in rows])
+        return {row["target"] for row in rows
+                if router.codex_is_sendable_root(metadata.get(row["target"]))
+                and router._liveness().codex_holder_live(row) is True}
+    except (OSError, ValueError, ImportError):
+        return set()
+
+
+def _project_codex_faces(result: dict, bindings: dict, faces: list) -> None:
+    """Join local router faces to live engine Codex identities."""
+    from coordinator_core.session import core, external_registry
+
+    if not faces or (external_registry.registry_dir().parents[1] / "unimatrix" / "DISABLED").exists():
+        return
+    host = socket.gethostname().casefold()
+    endpoints: dict[str, set[str]] = {}
+    for face, record in faces:
+        target = face.get("target")
+        if not isinstance(target, str):
+            continue
+        binding = bindings.get(target)
+        native = result.get(target)
+        if (not isinstance(native, ExternalRegistryRecord) or native.provider != "codex"
+                or not binding or binding.get("role") != "em" or binding.get("agent_id")
+                or not external_registry._retained_address(binding, target)
+                or not external_registry._retained_address(face, target)
+                or binding["box"].casefold() != host or face["box"].casefold() != host
+                or native.name != record.name or not record.messaging_socket_path
+                or any(face.get(key) for key in ("unimatrixRemote", "macSocketPath", "unimatrixMirror", "farPid"))
+                or not core.stable_pid_alive(record.pid, stored_start_epoch=str(int(record.start_epoch)))):
+            continue
+        endpoints.setdefault(target, set()).add(record.messaging_socket_path)
+
+    names = {target: result[target].name for target, sockets in endpoints.items() if len(sockets) == 1}
+    peers_file = external_registry.registry_dir().parents[1] / "unimatrix" / "peers.json"
+    ready = _ready_codex_targets(names, peers_file, host)
+    for target, name in names.items():
+        result[target] = replace(result[target], unimatrix_address=name, unimatrix_ready=target in ready)
 
 
 def snapshot() -> dict[str, RegistryRecord]:
@@ -664,21 +731,24 @@ def snapshot() -> dict[str, RegistryRecord]:
     """
     try:
         from coordinator_core.session import external_registry
+        bindings = external_registry.snapshot()
         result: dict[str, RegistryRecord] = {
             sid: ExternalRegistryRecord(pid=row["pid"], start_epoch=row["start_epoch"], cwd=row["cwd"],
                                 name=row.get("name"), provider=row.get("provider", "codex"))
-            for sid, row in external_registry.snapshot().items()
+            for sid, row in bindings.items()
         }
         directory = registry_dir()
         if directory is None or not directory.is_dir():
             return result
 
+        codex_faces = []
         for entry in directory.glob("*.json"):
-            parsed = _parse_one(entry)
+            parsed = _parse_one(entry, codex_faces=codex_faces) if bindings else _parse_one(entry)
             if parsed is None:
                 continue
             session_id, record = parsed
             result[session_id] = record
+        _project_codex_faces(result, bindings, codex_faces)
         return result
     except Exception:
         return {}

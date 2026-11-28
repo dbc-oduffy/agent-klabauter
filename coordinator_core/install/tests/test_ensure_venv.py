@@ -1199,7 +1199,11 @@ def test_swap_in_new_venv_defers_reclaim_when_old_tree_delete_fails(tmp_path, mo
     def fail_rmtree(path, *a, **kw):
         raise OSError(32, "sharing violation")  # WinError-shaped
 
-    monkeypatch.setattr(ev.shutil, "rmtree", fail_rmtree)
+    # Patch ev's own module-global `shutil` binding, NOT ev.shutil (the shared
+    # shutil module): patching the module leaks the fake into every other
+    # importer, including the quarantine fixture's teardown rmtree, which then
+    # fails the fixture teardown with the same sharing violation.
+    monkeypatch.setattr(ev, "shutil", type("_Shim", (), {"rmtree": staticmethod(fail_rmtree)}))
 
     ev._swap_in_new_venv(venv_dir, build_dir)  # must not raise
 

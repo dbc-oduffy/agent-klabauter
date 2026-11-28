@@ -1,4 +1,5 @@
 """A supervisor-spawned router that dies in start() is reported with its exit code and stderr, never silently respawned."""
+import asyncio
 import importlib.util
 import sys
 from pathlib import Path
@@ -31,3 +32,30 @@ def test_ensure_router_names_why_the_spawned_router_exited(tmp_path, monkeypatch
     assert mod.ensure_router(said.append, wait=5.0) is True
     joined = "\n".join(said)
     assert "exited rc=3" in joined and "boom in start" in joined, said
+
+
+def test_supervisor_health_probe_skips_all_roster_work(monkeypatch):
+    mod = _load()
+    router = mod._router_module()
+    calls = []
+
+    def request(ctl, frame, timeout):
+        calls.append(frame["op"])
+        return asyncio.run(router.Router._dispatch(None, frame))
+
+    monkeypatch.setattr(router, "request_line", request)
+    assert mod.router_answers("isolated-router")
+    assert calls == ["ping"]
+
+
+def test_supervisor_probes_a_pre_ping_router_using_its_list_operation(monkeypatch):
+    mod = _load()
+    calls = []
+
+    def request(ctl, frame, timeout):
+        calls.append(frame["op"])
+        return {"ok": True} if frame["op"] == "list" else {"ok": False, "error": "unknown op"}
+
+    monkeypatch.setattr(mod._router_module(), "request_line", request)
+    assert mod.router_answers("legacy-router")
+    assert calls == ["ping", "list"]

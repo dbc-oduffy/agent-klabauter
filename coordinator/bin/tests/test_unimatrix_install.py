@@ -4121,7 +4121,7 @@ def test_deferred_marker_keeps_other_hosts_and_drops_cleared_ones(tmp_path):
 
 def test_host_names_come_from_the_registry_not_a_literal():
     registry = ui._load_host_registry()
-    assert ui.HOST_NAMES == registry.ids() == ("claude", "codex", "agy", "grok")
+    assert ui.HOST_NAMES == registry.ids() == ("claude", "codex", "agy", "grok", "mistral")
 
 
 @pytest.mark.parametrize("source", ["engine-tree", "bin-lib"])
@@ -4598,6 +4598,15 @@ def test_plain_install_agy_allow_rule_skipped_when_forwarder_is_sac_blocked(monk
     assert not (gdir / ".coordinator-allow-rule-agy.json").exists()
     rc, out, gdir = _plain_main(tmp_path, ["--install", "--hosts", "agy"], sac_blocked=lambda: False)
     assert "agy allow rule granted" in out
+
+
+@pytest.mark.parametrize("hosts", ["codex", "agy", "grok", "codex,agy,grok"])
+def test_scoped_uninstall_preserves_shared_login_agent(monkeypatch, tmp_path, hosts):
+    _home(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui, "unregister_login_agent", lambda *_: pytest.fail("removed shared login agent"))
+    rc, output, _ = _plain_main(tmp_path, ["--uninstall", "--hosts", hosts])
+    assert rc == 0
+    assert "login agent" not in output
 
 
 def test_plain_install_uninstall_without_hosts_still_removes_an_earlier_default_install(monkeypatch, tmp_path):

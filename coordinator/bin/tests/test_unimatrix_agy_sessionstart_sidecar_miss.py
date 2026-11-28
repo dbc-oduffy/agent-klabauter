@@ -27,6 +27,9 @@ side = load("unimatrix-agy-sidecar")
 class FakeProc:
     pid = os.getpid()
 
+    def poll(self):
+        return None
+
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
@@ -45,22 +48,35 @@ def misses(home):
 
 def test_a_miss_appends_conversation_pid_and_reason_and_the_pending_leg_still_starts(home, monkeypatch):
     monkeypatch.setattr(side, "handoff_why", lambda *a, **k: "dead-sidecar")
-    sess.register({"conversationId": CONV, "cwd": str(home)}, 5)
+    sess.register({"conversationId": CONV, "cwd": str(home)}, os.getpid())
     rows = misses(home)
     assert len(rows) == 1 and rows[0]["reason"] == "dead-sidecar"
-    assert rows[0]["conversationId"] == CONV and rows[0]["agy_pid"] == 5 and "ts" in rows[0]
+    assert rows[0]["conversationId"] == CONV and rows[0]["agy_pid"] == os.getpid() and "ts" in rows[0]
     assert json.loads((home / "unimatrix" / "agy-legs" / f"{CONV}.json").read_text())["mode"] == "pending"
     assert not (home / "unimatrix" / "agy-sidecars.log").exists()
 
 
 def test_a_real_handoff_with_no_sidecar_record_records_no_record(home):
-    sess.register({"conversationId": CONV, "cwd": str(home)}, 5)
+    sess.register({"conversationId": CONV, "cwd": str(home)}, os.getpid())
     assert [r["reason"] for r in misses(home)] == ["no-record"]
+
+
+@pytest.mark.parametrize("reason", ["no-record", "owned-by-other-gui"])
+def test_foreign_gui_keeps_conversation_even_when_leg_is_dead(home, monkeypatch, reason):
+    monkeypatch.setattr(side, "handoff_why", lambda *args: reason)
+    record = home / "unimatrix" / "agy-legs" / f"{CONV}.json"
+    record.parent.mkdir(parents=True)
+    old = {"agy_pid": os.getpid(), "pid": -1, "mode": "live", "conversation": CONV}
+    record.write_text(json.dumps(old))
+    monkeypatch.setattr(sess, "bind_peer", lambda *args: pytest.fail("bound foreign conversation"))
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("launched foreign leg"))
+    assert not sess.register({"conversationId": CONV}, os.getpid() + 1)
+    assert json.loads(record.read_text()) == old
 
 
 def test_an_ok_handoff_records_no_miss(home, monkeypatch):
     monkeypatch.setattr(side, "handoff_why", lambda *a, **k: None)
-    sess.register({"conversationId": CONV, "cwd": str(home)}, 5)
+    sess.register({"conversationId": CONV, "cwd": str(home)}, os.getpid())
     assert misses(home) == []
 
 
@@ -71,7 +87,7 @@ def test_a_missing_sidecar_module_records_no_module(home, monkeypatch):
         return load(name)
 
     monkeypatch.setattr(sess, "load_sibling", gone)
-    sess.register({"conversationId": CONV, "cwd": str(home)}, 5)
+    sess.register({"conversationId": CONV, "cwd": str(home)}, os.getpid())
     rows = misses(home)
     assert [r["reason"] for r in rows] == ["no-module"]
     assert json.loads((home / "unimatrix" / "agy-legs" / f"{CONV}.json").read_text())["mode"] == "pending"

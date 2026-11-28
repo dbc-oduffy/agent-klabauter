@@ -44,7 +44,7 @@ class _AnyRoot(dict):
 @pytest.fixture(autouse=True)
 def _codex_state_db_reads_every_thread_as_a_root(monkeypatch):
     """Never read the box's real Codex state DB; tests needing other rows re-patch it."""
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: _AnyRoot())
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: _AnyRoot())
 
 
 @pytest.fixture
@@ -175,7 +175,7 @@ THR_OTHER = "01a1b600-0000-7000-8000-0000000000a2"
 
 def holder_router(box, monkeypatch, peers, locks=None):
     """A router whose Codex threads read as sendable roots with an addressable rollout."""
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: {
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {
         t: ROOT_ROW for t in (THR_HELD, THR_OTHER)})
     monkeypatch.setattr(pr, "codex_rollout_addressable", lambda *a: True)
     return pr.Router(peers, sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",

@@ -22,6 +22,7 @@ def _auto_compact_limit(row: dict | None = None) -> tuple[int | None, str | None
     row = row or {}
     def valid(value):
         return isinstance(value, int) and not isinstance(value, bool) and value > 0
+    scope = row.get("auto_compact_scope")
     limit = row.get("auto_compact_limit")
     basis = "observed session model_auto_compact_token_limit" if valid(limit) else None
     raw_window = row.get("raw_context_window")
@@ -32,6 +33,8 @@ def _auto_compact_limit(row: dict | None = None) -> tuple[int | None, str | None
             config = tomllib.loads(handle.read(256 * 1024).decode("utf-8"))
         profile = row.get("profile", config.get("profile"))
         selected = config.get("profiles", {}).get(profile, {}) if isinstance(profile, str) else {}
+        if scope is None:
+            scope = selected.get("model_auto_compact_token_limit_scope", config.get("model_auto_compact_token_limit_scope"))
         if not valid(limit):
             limit = selected.get("model_auto_compact_token_limit", config.get("model_auto_compact_token_limit"))
             if valid(limit):
@@ -39,6 +42,8 @@ def _auto_compact_limit(row: dict | None = None) -> tuple[int | None, str | None
         raw_window = row.get("raw_context_window", selected.get("model_context_window", config.get("model_context_window")))
     except (OSError, ValueError, TypeError, AttributeError):
         pass
+    if scope is not None and scope != "total":
+        return None, None
     try:
         with (base / "models_cache.json").open("rb") as handle:
             catalog = json.loads(handle.read(1024 * 1024))

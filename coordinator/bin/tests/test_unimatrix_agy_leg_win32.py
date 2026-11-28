@@ -131,8 +131,9 @@ def test_main_serves_a_named_pipe_and_queues_while_pending(spool, monkeypatch):
     main = threading.Thread(target=leg.main, args=(endpoint,), daemon=True)
     main.start()
     wait_for_pipe(endpoint)
-    assert pipe_roundtrip(endpoint, b'{"text": "hello"}\n') == {"ok": True, "queued": True}
-    assert pipe_roundtrip(endpoint, b'{"text": "again"}\n') == {"ok": True, "queued": True}
+    acks = [pipe_roundtrip(endpoint, b'{"text": "%s"}\n' % t) for t in (b"hello", b"again")]
+    ids = [a.pop("msg_id") for a in acks]
+    assert acks == [{"ok": True, "queued": True}] * 2 and all(ids) and ids[0] != ids[1]
     assert pipe_roundtrip(endpoint, b'not json\n')["ok"] is False
     assert lines(spool) == ["hello", "again"]
     gone.set()
@@ -191,17 +192,20 @@ def test_sessionstart_register_upserts_an_agy_peer_row(tmp_path, monkeypatch):
     class FakeProc:
         pid = 31337
 
+        def poll(self):
+            return None
+
     monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: FakeProc())
     # Non-nt start() runs lsof via subprocess.run, which needs a context-manager Popen; sessionstart loads its own launch copy, so patch run on the shared subprocess module.
     monkeypatch.setattr(launch.subprocess, "run", lambda *a, **kw: types.SimpleNamespace(stdout=""))
-    assert sess.register({"conversationId": CONV, "cwd": str(tmp_path)}, 5) is True
+    assert sess.register({"conversationId": CONV, "cwd": str(tmp_path)}, os.getpid()) is True
     peers = json.loads((tmp_path / "unimatrix" / "peers.json").read_text())
     peers = peers["peers"] if isinstance(peers, dict) else peers
     assert [(p["vendor"], p["target"]) for p in peers] == [("agy", CONV)]
     assert CONV not in peers[0]["name"] and peers[0]["name"].startswith("agy-")
     rec = json.loads((tmp_path / "unimatrix" / "agy-legs" / f"{CONV}.json").read_text())
     assert rec["cwd"] == str(tmp_path)
-    assert sess.register({"conversationId": CONV, "cwd": str(tmp_path)}, 5) is True
+    assert sess.register({"conversationId": CONV, "cwd": str(tmp_path)}, os.getpid()) is True
     again = json.loads((tmp_path / "unimatrix" / "peers.json").read_text())
     assert len(again["peers"] if isinstance(again, dict) else again) == 1
 
@@ -214,11 +218,14 @@ def test_sessionstart_peer_binding_failure_never_unregisters(tmp_path, monkeypat
     class FakeProc:
         pid = 31337
 
+        def poll(self):
+            return None
+
     monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: FakeProc())
     # Non-nt start() runs lsof via subprocess.run, which needs a context-manager Popen; sessionstart loads its own launch copy, so patch run on the shared subprocess module.
     monkeypatch.setattr(launch.subprocess, "run", lambda *a, **kw: types.SimpleNamespace(stdout=""))
     peers = tmp_path / "unimatrix" / "peers.json"
     peers.parent.mkdir(parents=True)
     peers.write_text("{not json")
-    assert sess.register({"conversationId": CONV}, 5) is True
+    assert sess.register({"conversationId": CONV}, os.getpid()) is True
     assert peers.read_text() == "{not json"

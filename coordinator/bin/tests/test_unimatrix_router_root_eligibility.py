@@ -45,9 +45,27 @@ def test_old_sqlite_schema_missing_source_is_not_assumed_root(tmp_path: Path) ->
   conn.execute('CREATE TABLE threads(id TEXT,cwd TEXT)');conn.execute('INSERT INTO threads VALUES(?,?)',(ROOT,str(tmp_path)))
  assert R.codex_is_sendable_root(R.codex_thread_metadata(tmp_path)[ROOT]) is False
 
+
+def test_discovery_reads_metadata_only_for_unclaimed_held_locks(tmp_path, monkeypatch):
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    for target in (ROOT, CHILD, UNKNOWN):
+        (locks / (target + ".lock")).touch()
+    held = set()
+    queries = []
+    monkeypatch.setattr(R, "lock_held", lambda path: Path(path).stem in held)
+    def metadata(home, targets):
+        queries.append(tuple(targets))
+        return {CHILD: rows(tmp_path)[CHILD]}
+    monkeypatch.setattr(R, "codex_thread_metadata", metadata)
+    assert R.load_lock_peers(locks, "codex") == [] and not queries
+    held.update((ROOT, CHILD))
+    assert R.load_lock_peers(locks, "codex", taken_targets={ROOT}) == []
+    assert queries == [(CHILD,)]
+
 @pytest.fixture
 def router(tmp_path: Path,monkeypatch: pytest.MonkeyPatch):
- metadata=rows(tmp_path);monkeypatch.setattr(R,'codex_thread_metadata',lambda home:metadata)
+ metadata=rows(tmp_path);monkeypatch.setattr(R,'codex_thread_metadata',lambda home, targets=None:metadata)
  monkeypatch.setattr(R,'endpoint_path',lambda seed,endpoint_dir=None:str(tmp_path/(seed+'.sock')))
  async def forbidden(*a,**kw) -> None:pytest.fail('No native adapter/fallback may run for excluded child')
  live=os.getpid()
@@ -88,9 +106,9 @@ def test_turn_rechecks_per_uuid_source_before_native_adapter(router) -> None:
 def test_lock_discovery_applies_same_positive_root_classifier(tmp_path: Path,monkeypatch: pytest.MonkeyPatch) -> None:
  locks=tmp_path/'locks';locks.mkdir();metadata=rows(tmp_path)
  for sid in [ROOT,CHILD,UNKNOWN]:(locks/(sid+'.lock')).write_text('inert lock fixture')
- monkeypatch.setattr(R,'codex_thread_metadata',lambda home:metadata);monkeypatch.setattr(R,'lock_held',lambda path:True)
+ monkeypatch.setattr(R,'codex_thread_metadata',lambda home, targets=None:metadata);monkeypatch.setattr(R,'lock_held',lambda path:True)
  monkeypatch.setattr(R,'_contract',lambda:SimpleNamespace(read_codex_address=lambda home,ident,box:{'address_version':1,'name':'repo-codex-box-1','box':box},safe_alias=lambda a:True,local_box=lambda:'fixture-box',box_id=lambda b:b))
- monkeypatch.setattr(R,'_roster',lambda:SimpleNamespace(settings_home=lambda:tmp_path))
+ monkeypatch.setattr(R,'_roster',lambda:SimpleNamespace(delivery_settings_home=lambda:tmp_path))
  rollout=tmp_path/'sessions'/('rollout-2026-01-01T00-00-00-'+ROOT+'.jsonl');rollout.parent.mkdir()
  rollout.write_text(json.dumps({'type':'session_meta','payload':{'source':'vscode'}})+'\n')
  got=R.load_lock_peers(locks,'codex')
@@ -107,9 +125,12 @@ def fallback_roster(router,tmp_path: Path,monkeypatch: pytest.MonkeyPatch):
  obj,metadata=router
  # Canonical roster functions are mocked only at the process/field boundary;
  # source eligibility still uses the actual classifier and observed metadata.
- monkeypatch.setattr(R,'_roster',lambda:SimpleNamespace(
-  session_identity=lambda e:{'vendor':e.get('vendor','unknown')},
-  pid_alive=lambda pid:pid in (700,701),listed_row=lambda d,rows=():d.get('pid') in (700,701),proc_start=lambda pid:'birth-'+str(pid),pid_domain=lambda:'test-domain'))
+ roster=R._roster()
+ monkeypatch.setattr(roster,'session_identity',lambda e:{'vendor':e.get('vendor','unknown')})
+ monkeypatch.setattr(roster,'pid_alive',lambda pid:pid in (700,701))
+ monkeypatch.setattr(roster,'listed_row',lambda d,rows=():d.get('pid') in (700,701))
+ monkeypatch.setattr(roster,'proc_start',lambda pid:'birth-'+str(pid))
+ monkeypatch.setattr(roster,'pid_domain',lambda:'test-domain')
  monkeypatch.setattr(R,'_contract',lambda:SimpleNamespace(
   mirror_addresses=lambda e:[e.get('name'),e.get('unimatrixFarName')],
   projected_addresses=lambda e:e.get('aliases',[]),
@@ -213,3 +234,23 @@ def test_known_child_inbound_refuses_once_before_background_task_or_adapter(rout
  result=asyncio.run(obj._dispatch({'op':'inbound','peer':'root-face','frame':{'content':'substantive nonce'}}))
  assert result=={'ok':False,'error':'Codex target is not an independently sendable root'}
  assert obj.tasks==before
+
+
+def test_named_turn_and_child_resolution_only_query_the_relevant_threads(router, monkeypatch):
+    obj, metadata = router
+    queried = []
+
+    def select(home, targets):
+        queried.append(list(targets))
+        return {target: metadata[target] for target in targets}
+
+    async def accept(peer, text):
+        return "delivered"
+
+    monkeypatch.setattr(R, "codex_thread_metadata", select)
+    obj.adapters["codex"] = accept
+    assert asyncio.run(obj.turn("root-face", "test message")) == "delivered"
+    assert queried == [[ROOT]]
+    queried.clear()
+    assert obj.codex_subagent_root(CHILD) == ROOT
+    assert queried == [[CHILD], [ROOT]]

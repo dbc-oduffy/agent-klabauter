@@ -52,7 +52,7 @@ class FakeCodex:
 
 
 def _router(adapter, tmp_path, monkeypatch):
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: {THR: {}})
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {THR: {}})
     monkeypatch.setattr(pr, "codex_is_sendable_root", lambda row: True)
     r = pr.Router([{"name": NAME, "vendor": "codex", "target": THR, "codexPid": 1}],
                   sessions_dir=tmp_path, state_dir=tmp_path, endpoint_dir=tmp_path,

@@ -24,6 +24,23 @@ def _full12(socket: str) -> str:
 
 
 class TestReachableOutcome:
+    def test_only_ready_codex_uuid_gets_unimatrix_alias(self, monkeypatch):
+        name = "doe-codex-local-127"
+        snapshot = {
+            "ready": hr.ExternalRegistryRecord(1, 1, name=name, unimatrix_address=name, unimatrix_ready=True),
+            "detached": hr.ExternalRegistryRecord(2, 2, name=name, unimatrix_address=name),
+            "unbound": hr.ExternalRegistryRecord(3, 3, name=name),
+            "face": _record(name, "/claude/native"),
+        }
+        monkeypatch.setattr(hr, "snapshot", lambda: snapshot)
+        monkeypatch.setattr(hr, "self_record", lambda: None)
+        candidates = {row.session_id: row for row in reachability.resolve_candidates(snapshot)}
+        assert set(candidates) == {"ready", "face"}
+        assert candidates["ready"].ref is None
+        assert reachability.resolve_address("ready").address == name
+        assert candidates["face"].address == f"{name} [{_full12('/claude/native')[:6]}]"
+        assert reachability.resolve_address("detached").outcome == "not_reachable"
+
     def test_unique_name_still_resolves_with_ref_qualified_address(self, monkeypatch: pytest.MonkeyPatch) -> None:
         socket = "/tmp/cc-socks/57557.sock"
         snap = {
@@ -597,6 +614,16 @@ class TestFallbackChannel:
 
 
 class TestMessagingAvailablePredicate:
+    def test_codex_only_snapshot_requires_the_verified_alias(self) -> None:
+        name = "doe-codex-local-127"
+        ready = hr.ExternalRegistryRecord(1, 1, name=name, unimatrix_address=name, unimatrix_ready=True)
+        detached = hr.ExternalRegistryRecord(1, 1, name=name, unimatrix_address=name)
+        mismatch = hr.ExternalRegistryRecord(1, 1, name=name, unimatrix_address="other", unimatrix_ready=True)
+
+        assert reachability.messaging_available({"codex": ready}) is True
+        assert reachability.messaging_available({"codex": detached}) is False
+        assert reachability.messaging_available({"codex": mismatch}) is False
+
     def test_false_when_no_record_carries_a_socket(self) -> None:
         snap = {
             "sid-a": _record("claude-klabauter-11", None),

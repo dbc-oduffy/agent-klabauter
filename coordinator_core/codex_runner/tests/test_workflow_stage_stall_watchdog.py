@@ -78,7 +78,9 @@ def test_stall_kills_descendants(tmp_path: Path) -> None:
         assert kids
         agents._kill_descendants(parent.pid)
         psutil.wait_procs(kids, timeout=5)
-        assert not any(k.is_running() for k in kids)
+        # A killed descendant whose parent never waits on it lingers as a zombie; psutil's
+        # is_running() is True for a zombie, so liveness means running and not reaped-dead.
+        assert not any(k.is_running() and k.status() != psutil.STATUS_ZOMBIE for k in kids)
         assert parent.poll() is None
     finally:
         parent.kill()

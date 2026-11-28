@@ -20,7 +20,7 @@ def test_exact_entry_maps_to_opus_equivalent(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("provider", ["codex", "agy", "grok"])
+@pytest.mark.parametrize("provider", ["codex", "agy", "grok", "mistral"])
 def test_reviewer_model_is_the_role_resolution(provider):
     from coordinator_core.agent_pipe.model_tiers import model_for_role
 
@@ -39,7 +39,7 @@ def test_wildcard_and_exact_precedence(monkeypatch):
 
 
 def test_unknown_provider_raises(monkeypatch):
-    monkeypatch.setenv(PROVIDER_ENV, "*=mistral")
+    monkeypatch.setenv(PROVIDER_ENV, "*=deepseek")
     with pytest.raises(ValueError):
         resolve_reviewer_provider("coordinator:staff-eng")
 

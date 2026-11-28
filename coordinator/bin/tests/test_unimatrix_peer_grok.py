@@ -1,10 +1,13 @@
 """Behavior pins for the unimatrix grok peer: registry discovery and the cwd-pinned headless resume."""
 import asyncio
+import contextvars
 import importlib.util
 import json
 import os
+import re
 import socket
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -21,6 +24,13 @@ pg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pg)
 
 SID = "01a1c000-0000-7000-8000-00000000c0c0"
+
+
+def load_script(filename):
+    spec = importlib.util.spec_from_file_location(Path(filename).stem.replace("-", "_"), BIN / filename)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def registry(tmp_path, rows):
@@ -259,6 +269,84 @@ def test_stop_hook_blocks_only_a_finished_turn(tmp_path: Path, monkeypatch) -> N
     pg.append_shown(tmp_path, SID, "UNIMATRIX-AGENT-MAIL kept")
     assert stop.decide({"session_id": SID}, home=tmp_path) is None
     assert pg.take_shown(tmp_path, SID) == "UNIMATRIX-AGENT-MAIL kept"
+
+
+def test_interleaved_held_mail_replies_to_each_origin_after_reconnect(tmp_path, monkeypatch):
+    router = load_script("unimatrix-peer-router.py")
+    sender = load_script("unimatrix-send.py")
+    stop = load_script("unimatrix-grok-stop.py")
+    home = registry(tmp_path, [{"session_id": SID, "pid": os.getpid(), "cwd": str(tmp_path)}])
+    monkeypatch.setenv("GROK_HOME", str(home))
+    monkeypatch.delenv("GROK_SESSION_ID", raising=False)
+    monkeypatch.setattr(sender, "_session_entries", lambda: [])
+    origins = {
+        "claude-klabauter-codex-test-1": "01a1c001-0000-7000-8000-000000000001",
+        "claude-klabauter-codex-test-2": "01a1c002-0000-7000-8000-000000000002",
+    }
+    monkeypatch.setattr(router, "codex_thread_metadata",
+                        lambda home, targets=None: {target: {"source": "cli"} for target in origins.values()})
+    monkeypatch.setattr(router._liveness(), "codex_holder_live", lambda row: True)
+    (grok_peer,) = pg.discover_peers(home)
+    peers = [grok_peer, *({"name": name, "vendor": "codex", "target": target}
+                          for name, target in origins.items())]
+    replies = {}
+
+    async def receive_codex(peer, text):
+        replies[peer["target"]] = text
+        return {"written": True}
+
+    async def exercise(endpoints):
+        async def connect(endpoint_dir):
+            adapters = router.default_adapters()
+            adapters["codex"] = receive_codex
+            instance = router.Router(peers, state_dir=tmp_path, sessions_dir=tmp_path / "sessions",
+                                     endpoint_dir=endpoint_dir, adapters=adapters)
+            return await instance._bind_control()
+
+        send_env = contextvars.ContextVar("send_env")
+        own_target = sender.own_target
+        monkeypatch.setattr(sender, "own_target", lambda: own_target(send_env.get(), grok=lambda: ""))
+        monkeypatch.setattr(sender, "_router", lambda: router)
+
+        async def send_as(endpoint_dir, env, destination, text):
+            send_env.set(env)
+            argv = ["--endpoint-dir", str(endpoint_dir), "--to", destination, text]
+            return await asyncio.to_thread(sender.main, argv)
+
+        inbox = pg.AgentInbox(home, SID, on_line=lambda line: pg.append_shown(home, SID, line))
+        first = await connect(endpoints / "a")
+        inbox.start()
+        try:
+            results = await asyncio.gather(*(send_as(endpoints / "a", {"CODEX_THREAD_ID": target},
+                                                     grok_peer["name"], f"challenge {name}")
+                                             for name, target in origins.items()))
+            assert results == [0, 0]
+        finally:
+            first.close()
+            inbox.stop()
+
+        second = await connect(endpoints / "b")
+        reconnected = pg.AgentInbox(home, SID)
+        reconnected.start()
+        try:
+            picked_up = stop.decide({"promptId": "later", "session_id": SID}, home=home)
+            assert picked_up["decision"] == "block"
+            lines = picked_up["reason"].splitlines()
+            assert len(lines) == 2
+            for line in lines:
+                match = re.search(r"challenge (claude-klabauter-codex-test-[12]).* --to (claude-klabauter-codex-test-[12]) ", line)
+                assert match and match[1] == match[2], line
+                assert await send_as(endpoints / "b", {"GROK_SESSION_ID": SID}, match[2], f"reply {match[1]}") == 0
+            assert stop.decide({"promptId": "next", "session_id": SID}, home=home) is None
+        finally:
+            second.close()
+            reconnected.stop()
+
+    with tempfile.TemporaryDirectory(prefix="umx-", dir=None if os.name == "nt" else "/tmp") as endpoints:
+        asyncio.run(exercise(Path(endpoints)))
+    assert set(replies) == set(origins.values())
+    for name, target in origins.items():
+        assert replies[target].startswith(f"[{grok_peer['name']}] reply {name}\n")
 
 
 def test_record_launch_marks_the_session_the_stdout_names(tmp_path: Path) -> None:

@@ -38,6 +38,7 @@ import threading
 import time
 from pathlib import Path
 from types import ModuleType
+from contextvars import ContextVar
 
 IS_WIN = sys.platform == "win32"
 LOOPBACK = "localhost"
@@ -48,6 +49,7 @@ BOX_FIELD = "unimatrixBox"  # the peer contract's mirror-row box stamp
 
 log = None
 cfg = None
+_shared_route = ContextVar("unimatrix_shared_route", default=None)
 bound_ino = None  # inode of the endpoint socket this bridge bound (unix only)
 
 
@@ -65,14 +67,7 @@ def default_key():
 
 def _roster():
     """LAN alias when it answers, else the tunnel alias; see unimatrix-roster.py (vendored beside this script)."""
-    mod = sys.modules.get("unimatrix_roster")
-    if mod is None:
-        path = Path(__file__).resolve().parent / "unimatrix-roster.py"
-        spec = importlib.util.spec_from_file_location("unimatrix_roster", path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["unimatrix_roster"] = mod
-        spec.loader.exec_module(mod)
-    return mod
+    return _vendored_module("unimatrix-roster", Path(__file__).resolve().parent)
 
 
 
@@ -280,37 +275,15 @@ def frames_to_send(buf):
     return [l for l in buf.splitlines() if l.strip() and b'"type":"auth"' not in l.replace(b" ", b"")]
 
 
-DELIVERY_KEEP = 100
-_delivery_lock = None
-
-
-def _lock():
-    """Not created at import (not inert); main() calls this before any thread starts."""
-    global _delivery_lock
-    if _delivery_lock is None:
-        _delivery_lock = threading.Lock()
-    return _delivery_lock
-
-
 def deliveries_path():
     return settings_home() / "unimatrix" / "deliveries.jsonl"
 
 
 def record_delivery(entry):
-    """Append one relay outcome to the shared delivery record, trimmed to the last DELIVERY_KEEP.
-
-    Trap: _delivery_lock is per process; bridges for several mirrors share this file, so a
-    concurrent read-trim-write across processes can drop a row (the record is advisory).
-    """
-    path = deliveries_path()
     try:
-        with _lock():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            rows = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-            rows = (rows + [json.dumps(entry)])[-DELIVERY_KEEP:]
-            path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        _unimatrix_module("journal").append(deliveries_path(), entry)
     except OSError as e:
-        log.write(f"delivery record failed: {e}\n")
+        _relay_log().write(f"delivery record failed: {e}\n")
 
 
 def notify_sender(line, target, error) -> None:
@@ -334,13 +307,14 @@ def _tell_sender(line, text):
     except (ValueError, AttributeError):
         sender = ""
     if not sender:
-        log.write("sender notice: sender unknown\n")
+        _relay_log().write("sender notice: sender unknown\n")
         return
-    frame = json.dumps({"from": "uds:" + cfg.endpoint, "message": text}).encode() + b"\n"
+    frame = json.dumps({"from": "uds:" + _relay_config().endpoint, "message": text}).encode() + b"\n"
     try:
-        write_local(sender, frame)
+        route = _shared_route.get()
+        (route.deliver if route else write_local)(sender, frame)
     except Exception as e:  # pywintypes.error is not an OSError subclass
-        log.write(f"sender notice not delivered: {e}\n")
+        _relay_log().write(f"sender notice not delivered: {e}\n")
 
 
 def ack_sender(line, target, reached, reached_box, queued=False) -> None:
@@ -474,22 +448,32 @@ def relay_send(conn) -> None:
     buf = b""
     while chunk := conn.read():
         buf += chunk
+
+    def reply(verdict):
+        if verdict:
+            try:
+                conn.write(json.dumps(verdict).encode() + b"\n")
+            except Exception as e:  # pywintypes.error is not an OSError subclass
+                if not _client_gone(e):
+                    log.write(f"client verdict not delivered: {e}\n")
+        conn.close()
+
+    relay_payload(buf, reply)
+
+
+def relay_payload(buf, reply, route=None) -> None:
+    """Relay one buffer, reporting either custody (None) or a refusal exactly once."""
+    context = _shared_route.set(route)
     v = _verdict()
     v.errors = []
     v.answered = False
 
     def accept() -> None:
-        v.answered = True
-        conn.close()
+        answer(None)
 
-    def answer(reply) -> None:
+    def answer(verdict) -> None:
         v.answered = True
-        try:
-            conn.write(json.dumps(reply).encode() + b"\n")
-        except Exception as e:  # pywintypes.error is not an OSError subclass
-            if not _client_gone(e):
-                log.write(f"client verdict not delivered: {e}\n")
-        conn.close()
+        reply(verdict)
 
     try:
         _relay_deliver(buf, on_custody=accept)
@@ -499,18 +483,31 @@ def relay_send(conn) -> None:
             answer(_refusal(error))
     except Exception as e:  # a local fault before custody is still a failed send to the client
         if v.answered:
-            log.write(f"relay: far leg fault after custody: {type(e).__name__}: {e}\n")
+            _relay_log().write(f"relay: far leg fault after custody: {type(e).__name__}: {e}\n")
         else:
             answer(_refusal(f"{LOCAL_FAULT}: {type(e).__name__}: {e}"[-300:]))
     finally:
         v.errors = None
+        _shared_route.reset(context)
+
+
+def _relay_config():
+    return _shared_route.get() or cfg
+
+
+def _relay_log():
+    route = _shared_route.get()
+    return route.log if route else log
 
 
 def _relay_deliver(buf, on_custody=None) -> None:
     # The relay forwards one message line and authenticates for its local recipient;
     # the near recipient's auth header must not cross the box boundary.
     lines = frames_to_send(buf)
-    mine = _load(f"{os.getpid()}.json")
+    route = _shared_route.get()
+    cfg, log = _relay_config(), _relay_log()
+    restarted = route.restarted if route else _RESTARTED_FACE
+    mine = route.entry if route else _load(f"{os.getpid()}.json")
     if mine and (mine.get("pid") != os.getpid() or mine.get("messagingSocketPath") != cfg.endpoint
                  or mine.get("unimatrixRemote", cfg.remote) != cfg.remote):
         mine = None
@@ -519,8 +516,9 @@ def _relay_deliver(buf, on_custody=None) -> None:
         return
     # A win32 peer's socket is a named pipe with no pid in its name; the roster records `farPid`.
     far_pid, far_sid, target = _target_of(mine)
-    for line in lines:
-        log.write(f"relay >> {line!r}\n")
+    if route is None:
+        for line in lines:
+            log.write(f"relay >> {line!r}\n")
     ts = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     box = mine.get(BOX_FIELD) or "unknown"
     transport = "none"
@@ -551,13 +549,13 @@ def _relay_deliver(buf, on_custody=None) -> None:
     far_digest = hashlib.sha256(mine[FAR_SOCKET_FIELD].encode("utf-8")).hexdigest()[:16]
     name_digest = hashlib.sha256(far_name.encode("utf-8")).hexdigest()[:16]
     payload = b"".join(l + b"\n" for l in lines)
-    far_pid, far_sid = _RESTARTED_FACE.get((far_pid, far_digest), (far_pid, far_sid))
+    restart_key = (far_pid, far_digest, far_name, far_sid, mine.get("target"))
+    far_pid = restarted.get(restart_key, far_pid)
     r = _ssh_relay(f"send-session {far_pid} {far_digest} {name_digest} {far_sid}", payload)
-    live = _restarted_face(r, far_pid, far_digest, far_name)
+    live = _restarted_face(r, far_pid, far_digest, far_name, far_sid, mine.get("target"))
     if live:
-        log.write(f"relay: far pid {far_pid} is gone; face restarted as pid {live[0]}\n")
-        _RESTARTED_FACE[(far_pid, far_digest)] = live
-        far_pid, far_sid = live
+        log.write(f"relay: far pid {far_pid} is gone; face restarted as pid {live}\n")
+        restarted[restart_key] = far_pid = live
         target = f"{mine.get('name') or far_pid} (pid {far_pid}, session {far_sid})"
         r = _ssh_relay(f"send-session {far_pid} {far_digest} {name_digest} {far_sid}", payload)
     ms = round((time.monotonic() - started) * 1000)
@@ -576,7 +574,7 @@ def _relay_deliver(buf, on_custody=None) -> None:
             _record_outcome(line, target, ts, ms, stderr[-300:], box, transport, ref)
         return
     replies = _batch_replies(r.stdout)
-    if r.returncode and not replies and r.returncode != 255:
+    if r.returncode and not replies and (r.returncode != 255 or _box_mux().is_usage_refusal(r.stderr)):
         skew = _skew_of_send_session(far_pid)
         if skew:
             log.write(f"relay: {skew}\n")
@@ -615,38 +613,32 @@ def _relay_deliver(buf, on_custody=None) -> None:
                         acked=ok, misdelivered=bool(error and reached), queued=queued)
 
 
-_RESTARTED_FACE = {}  # (stale far pid, far socket digest) -> (live pid, session id) until the roster sync rewrites the mirror
+_RESTARTED_FACE = {}
 
 
-def _restarted_face(r, far_pid, far_digest, far_name) -> "tuple[str, str] | None":
-    """(pid, session id) of the live face now at the mirror's far socket and name, when `r` is the far relay's
-    `no live session with pid` refusal for a pid that left; None otherwise.
-
-    That refusal is made before any message is read, so resending to the live face cannot double-deliver.
-    The face matches by far socket digest and name; a roster that cannot be read leaves the refusal standing."""
-    stderr = r.stderr.decode(errors="replace").strip()
-    if not r.returncode or _batch_replies(r.stdout) or not stderr.startswith(f"no live session with pid {far_pid}"):
+def _restarted_face(r, far_pid, far_digest, far_name, far_sid, target) -> str | None:
+    """Recover the PID of the same addressed session only after an exact pre-write refusal."""
+    if (r.returncode != 1 or r.stdout.strip()
+            or r.stderr.decode(errors="replace").strip() != f"no live session with pid {far_pid}"):
         return None
-    for row in _batch_replies(_ssh_relay("roster", b"").stdout):
+    roster = _ssh_relay("roster", b"")
+    if roster.returncode:
+        return None
+    matches = []
+    for row in _batch_replies(roster.stdout):
         e = row.get("entry")
-        if not isinstance(e, dict) or e.get("name") != far_name:
+        if (not isinstance(e, dict) or e.get("name") != far_name or e.get("sessionId") != far_sid
+                or (target is not None and e.get("target") != target)):
             continue
-        sock, pid, sid = e.get("messagingSocketPath"), e.get("pid"), e.get("sessionId")
+        sock, pid = e.get("messagingSocketPath"), e.get("pid")
         if (isinstance(sock, str) and hashlib.sha256(sock.encode("utf-8")).hexdigest()[:16] == far_digest
-                and isinstance(pid, int) and pid > 0 and str(pid) != far_pid and isinstance(sid, str) and sid):
-            return str(pid), sid
-    return None
+                and type(pid) is int and pid > 0 and str(pid) != far_pid):
+            matches.append(str(pid))
+    return matches[0] if len(matches) == 1 else None
 
 
 def _caps():
-    path = Path(__file__).resolve().parent / "lib" / "unimatrix_capabilities.py"
-    mod = sys.modules.get("unimatrix_capabilities")
-    if mod is None:
-        spec = importlib.util.spec_from_file_location("unimatrix_capabilities", path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["unimatrix_capabilities"] = mod
-        spec.loader.exec_module(mod)
-    return mod
+    return _vendored_module("unimatrix_capabilities", Path(__file__).resolve().parent / "lib")
 
 
 def _skew_of_send_session(far_pid):
@@ -659,7 +651,7 @@ def _skew_of_send_session(far_pid):
         reply = next(iter(_batch_replies(r.stdout)), {})
         caps = reply.get("capabilities") if isinstance(reply.get("capabilities"), list) else None
         return _caps().skew_reason(caps, "send-session") if caps is not None else ""
-    if r.stderr.lstrip().startswith(b"usage:"):
+    if _box_mux().is_usage_refusal(r.stderr):
         return _caps().skew_reason((), "send-session")
     return ""
 
@@ -682,6 +674,10 @@ def _reconcile_acks(lines, acks, far_sid, started_wall):
 
 def _mark_misroute():
     """Atomically create this bridge's empty `<pid>.misroute` in the sessions dir; the roster sync unmirrors the marked mirror."""
+    route = _shared_route.get()
+    if route:
+        route.misrouted.set()
+        return
     path = os.path.join(os.path.expanduser(SESSIONS), f"{os.getpid()}.misroute")
     try:
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
@@ -691,15 +687,16 @@ def _mark_misroute():
         log.write(f"relay: misroute marker failed: {e}\n")
 
 
+def _vendored_module(name, directory):
+    directory = str(directory)
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    return importlib.import_module(name)
+
+
 def _box_mux():
-    path = Path(__file__).resolve().parent / "lib" / "unimatrix_box_mux.py"
-    mod = sys.modules.get("unimatrix_box_mux")
-    if mod is None:
-        spec = importlib.util.spec_from_file_location("unimatrix_box_mux", path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["unimatrix_box_mux"] = mod
-        spec.loader.exec_module(mod)
-    return mod
+    return _vendored_module("unimatrix_box_mux", Path(__file__).resolve().parent / "lib")
+
 
 
 LOCAL_FAULT = "local send-leg fault"
@@ -710,11 +707,17 @@ def _ssh_relay(command, data) -> "subprocess.CompletedProcess":
     """The far relay running `command` with `data` on stdin, through the far box's one channel.
 
     A route refusal is a 255 result; any other fault raised in this process is a LOCAL_FAULT_EXIT result naming LOCAL_FAULT."""
+    cfg = _relay_config()
     label = "ssh"
     try:
         remote, route_label = route_target(pick_remote(cfg.remote, getattr(cfg, "tunnel_remote", None)))
         label = route_label or ("ssh" if remote == cfg.remote else "tunnel")
-        r = _box_mux().for_remote(remote, key=cfg.key, extra=["-o", "ConnectTimeout=10"]).run(command, data, timeout=30)
+        mux = _box_mux()
+        channel = mux.for_remote(remote, key=cfg.key, extra=["-o", "ConnectTimeout=10"])
+        if _shared_route.get() is not None and command.startswith("send-session "):
+            r = mux.run_shared_send(channel, command, data, timeout=30)
+        else:
+            r = channel.run(command, data, timeout=30)
         r.transport = label
         return r
     except RouteRefused as e:
@@ -754,6 +757,12 @@ def _record_outcome(line, target, ts, ms, error, box="unknown", transport="none"
         v.errors.append(error)
     row = {"ts": ts, "at": time.time(), "target": target, "ok": not error, "ms": ms, "box": box, "transport": transport,
            "digest": hashlib.sha256(line.rstrip(b"\n")).hexdigest()}
+    try:
+        frame = json.loads(line)
+    except (UnicodeError, ValueError):
+        frame = None
+    if isinstance(frame, dict) and isinstance(frame.get("msg_id"), str):
+        row["msg_id"] = frame["msg_id"]
     if ref:
         row["ref"] = ref
     if reached:
@@ -984,13 +993,64 @@ def drop_own_files(endpoint=True):
             pass
 
 
-def watch_supervisor() -> None:
+class BridgeWorkers:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.active = set()
+        self.retiring = threading.Event()
+
+    def start(self, handler, *args):
+        def run():
+            try:
+                handler(*args)
+            finally:
+                with self.lock:
+                    self.active.remove(threading.current_thread())
+
+        with self.lock:
+            if self.retiring.is_set():
+                return False
+            worker = threading.Thread(target=run, daemon=True)
+            worker.start()
+            self.active.add(worker)
+            return True
+
+    def drain(self):
+        with self.lock:
+            self.retiring.set()
+            admitted = tuple(self.active)
+        for worker in admitted:
+            worker.join()
+
+
+def replacement_live():
+    roster = _roster()
+    pid = os.getpid()
+    try:
+        request = roster.read_session_json(roster.stop_request_path(pid))
+    except (OSError, ValueError):
+        return False
+    mine = _load(f"{pid}.json") or {}
+    replacement = request.get("replacement") if isinstance(request, dict) else None
+    return (isinstance(replacement, dict) and request.get("role") == "mirror-bridge"
+            and request.get("pid") == pid and request.get("remote") == cfg.remote
+            and bool(mine.get("procStart")) and mine["procStart"] == request.get("procStart")
+            and roster._liveness().supervisor_live(replacement))
+
+
+def watch_supervisor(workers) -> None:
     """Exit with the roster: blocking accept loops cannot poll, so this daemon thread does."""
     while True:
         time.sleep(SUPERVISOR_POLL_SECONDS)
         if supervisor_gone():
             log.write(f"supervisor {cfg.supervisor} gone; exiting\n")
             drop_own_files()
+            os._exit(0)
+        if cfg.port is None and not cfg.return_port and replacement_live():
+            workers.drain()
+            log.write("shared mirror verified; accepted work drained\n")
+            drop_own_files(endpoint=not socket_lost(cfg.endpoint, bound_ino) if not IS_WIN else False)
+            _roster().clear_stop(os.getpid())
             os._exit(0)
 
 
@@ -1004,11 +1064,13 @@ def socket_lost(endpoint, ino):
         return True
 
 
-def watch_socket():
+def watch_socket(workers=None):
     """Tick: exit when the bound socket path is gone or swapped, leaving the successor's file alone."""
     while True:
         time.sleep(SUPERVISOR_POLL_SECONDS)
         if socket_lost(cfg.endpoint, bound_ino):
+            if workers is not None and workers.retiring.is_set():
+                return
             log.write(f"endpoint {cfg.endpoint} no longer the bound socket; exiting\n")
             drop_own_files(endpoint=False)
             os._exit(0)
@@ -1023,16 +1085,24 @@ def main(argv=None) -> None:
     cfg = parse_args(argv)
     check_endpoint(cfg.endpoint)
     log = open(cfg.log, "a", encoding="utf-8", buffering=1)
-    _lock()  # create before serving threads exist: _lock()'s check-then-set is unguarded
+    workers = BridgeWorkers()
     if cfg.return_port:
         threading.Thread(target=return_leg, daemon=True).start()
     if not IS_WIN:
-        threading.Thread(target=watch_socket, daemon=True).start()
+        threading.Thread(target=watch_socket, args=(workers,), daemon=True).start()
     if cfg.supervisor is not None:
-        threading.Thread(target=watch_supervisor, daemon=True).start()
+        threading.Thread(target=watch_supervisor, args=(workers,), daemon=True).start()
     for conn in accept_loop(cfg.endpoint):
-        log.write("client connected\n")
-        threading.Thread(target=serve_one, args=(conn,), daemon=True).start()
+        if workers.start(serve_one, conn):
+            log.write("client connected\n")
+        else:
+            try:
+                conn.write(b'{"ok":false,"error":"mirror is retiring; refresh the route"}\n')
+            except Exception as exc:
+                if not _client_gone(exc):
+                    log.write(f"client verdict not delivered: {exc}\n")
+            finally:
+                conn.close()
 
 
 if __name__ == "__main__":

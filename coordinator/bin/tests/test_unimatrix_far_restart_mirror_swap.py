@@ -159,8 +159,8 @@ def rows(bridge):
             .read_text().splitlines()]
 
 
-def test_a_send_to_the_dead_face_is_delivered_to_the_live_one(bridge, monkeypatch):
-    face = {"pid": 5151, "name": "far-session", "messagingSocketPath": FAR_SOCK, "sessionId": NEW_SID}
+def test_a_send_to_the_dead_pid_is_delivered_to_the_same_session(bridge, monkeypatch):
+    face = {"pid": 5151, "name": "far-session", "messagingSocketPath": FAR_SOCK, "sessionId": OLD_SID}
     calls = far(monkeypatch, face)
     send(bridge)
     assert [c.split()[0] + " " + (c.split()[1] if c != "roster" else "") for c in calls] == [
@@ -172,6 +172,7 @@ def test_a_send_to_the_dead_face_is_delivered_to_the_live_one(bridge, monkeypatc
 
 @pytest.mark.parametrize("face", [
     None,
+    {"pid": 5151, "name": "far-session", "messagingSocketPath": FAR_SOCK, "sessionId": NEW_SID},
     {"pid": 5151, "name": "another-session", "messagingSocketPath": FAR_SOCK, "sessionId": NEW_SID},
     {"pid": 5151, "name": "far-session", "messagingSocketPath": "/tmp/cc-socks/other.sock", "sessionId": NEW_SID},
 ])
@@ -185,10 +186,30 @@ def test_a_send_with_no_matching_live_face_is_refused_naming_the_pid(bridge, mon
 
 
 def test_a_second_send_goes_straight_to_the_resolved_live_face(bridge, monkeypatch):
-    face = {"pid": 5151, "name": "far-session", "messagingSocketPath": FAR_SOCK, "sessionId": NEW_SID}
+    face = {"pid": 5151, "name": "far-session", "messagingSocketPath": FAR_SOCK, "sessionId": OLD_SID}
     calls = far(monkeypatch, face)
     send(bridge)
     del calls[:]
     send(bridge)
     assert [c.split()[:2] for c in calls] == [["send-session", "5151"]]
     assert all(r["ok"] is True for r in rows(bridge))
+
+
+def test_recovery_keeps_native_target_and_invalidates_old_pid_hint(bridge, monkeypatch):
+    path = Path(bridge.SESSIONS) / f"{os.getpid()}.json"
+    row = json.loads(path.read_text())
+    row["target"] = "original-conversation"
+    path.write_text(json.dumps(row))
+    face = {"pid": 5151, "name": "far-session", "messagingSocketPath": FAR_SOCK, "sessionId": OLD_SID,
+            "target": "other-conversation"}
+    calls = far(monkeypatch, face)
+    send(bridge)
+    assert [cmd.split()[:2] for cmd in calls if cmd.startswith("send-session")] == [["send-session", "4242"]]
+    face["target"] = row["target"]
+    send(bridge)
+    assert rows(bridge)[-1]["ok"]
+    calls.clear()
+    path.write_text(json.dumps({**row, "sessionId": NEW_SID}))
+    send(bridge)
+    assert calls[0].startswith("send-session 4242 ") and calls[0].endswith(NEW_SID)
+    assert not rows(bridge)[-1]["ok"]

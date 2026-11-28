@@ -69,7 +69,7 @@ def bind_codex(settings, monkeypatch, *targets):
 @pytest.fixture(autouse=True)
 def _codex_state_db_reads_every_thread_as_a_root(monkeypatch):
     """Never read the box's real Codex state DB; tests needing other rows re-patch it."""
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: _AnyRoot())
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: _AnyRoot())
 
 
 @pytest.fixture
@@ -192,7 +192,7 @@ def test_registers_one_entry_per_peer_with_private_key_and_harness_shape(box):
         try:
             entries = [json.loads(p.read_text()) for p in (box / "sessions").glob("*.json")]
             assert sorted(e["name"] for e in entries) == ["agy-a", "codex-a"]
-            assert len({e["pid"] for e in entries}) == 2  # one pid per peer
+            assert {e["pid"] for e in entries} == {os.getpid()}
             for e in entries:
                 assert "version" not in e
                 assert e["pidDomain"] == pr._roster().pid_domain()
@@ -204,6 +204,82 @@ def test_registers_one_entry_per_peer_with_private_key_and_harness_shape(box):
             assert stat.S_IMODE(os.stat(r.ctl).st_mode) == 0o600
         finally:
             await r.stop()
+    run(go())
+
+
+@pytest.mark.parametrize("count", [1, 50])
+def test_native_routes_share_one_process_with_independent_credentials(box, count, monkeypatch):
+    import psutil
+
+    async def go():
+        peers = [dict(PEERS[0])]
+        for index in range(1, count):
+            vendor = "agy" if index % 2 else "grok"
+            peers.append({"name": f"{vendor}-{index}", "vendor": vendor, "target": f"root-{index}"})
+        log = []
+        adapters = echo_adapters(log)
+        adapters["grok"] = adapters["agy"]
+        router = make_router(box, adapters, peers)
+        sender = FakeSender(str(box / "sender.sock"))
+        process = psutil.Process()
+        original = process.children()
+        fd_count = process.num_fds()
+        cpu = time.process_time()
+        monkeypatch.setattr(pr._roster(), "spawn", lambda *a, **kw: pytest.fail("native face spawned a child"))
+        try:
+            await router.start()
+            elapsed = 1000 * (time.process_time() - cpu)
+            assert process.children() == original
+            assert set(router.faces) == {peer["name"] for peer in peers}
+            registrations = [face.reg for face in router.faces.values()]
+            assert {reg.pid for reg in registrations} == {os.getpid()}
+            assert len({reg.entry for reg in registrations}) == count
+            assert len({reg.token for reg in registrations}) == count
+            print(f"routes={count} children_added=0 fds_added={process.num_fds() - fd_count} "
+                  f"start_process_ms={elapsed:.2f}")
+            for peer in peers:
+                post_frame(router.endpoint_of(peer["name"]), frame_to(box, sender.path, "em", peer["target"]))
+            await until(lambda: len(sender.frames) == count)
+            assert {frame["from_name"] for frame in sender.frames} == set(router.faces)
+            assert {name for name, text in log} == set(router.faces)
+            if count > 1:
+                face = registrations[0]
+                prefix = (json.dumps({"type": "auth", "token": registrations[1].token}) + "\n").encode()
+                denied = await asyncio.to_thread(pr.request_line, face.endpoint,
+                                                {"op": "rotate", "grace_s": 0}, 2, prefix)
+                assert not denied["ok"] and "auth" in denied["error"]
+        finally:
+            sender.close()
+            await router.stop()
+        assert list((box / "sessions").iterdir()) == []
+    run(go())
+
+
+def test_native_face_repair_preserves_a_replacement_listener(box):
+    async def go():
+        router = make_router(box, echo_adapters())
+        await router.start()
+        name = "codex-a"
+        previous = router.faces[name].reg
+        endpoint = previous.endpoint
+        os.unlink(endpoint)
+        replacement = FakeSender(endpoint)
+        try:
+            await router._repair_faces()
+            assert name not in router.faces
+            assert os.path.exists(endpoint) and not os.path.exists(previous.entry)
+            assert router.faces["agy-a"].poll() is None
+            post_frame(endpoint, {"probe": "replacement"})
+            await until(lambda: replacement.frames == [{"probe": "replacement"}])
+            replacement.close()
+            os.unlink(endpoint)
+            await router._repair_faces()
+            restored = router.faces[name].reg
+            assert restored.entry == previous.entry and not restored.accepts(previous.token)
+        finally:
+            if not replacement.stop:
+                replacement.close()
+            await router.stop()
     run(go())
 
 
@@ -326,14 +402,15 @@ def test_peer_to_peer_send_returns_labelled_reply_on_the_connection(box):
     run(go())
 
 
-def test_peer_to_agy_send_delivers_without_waiting_for_final_reply(box):
+@pytest.mark.parametrize("status", ["written", "queued"])
+def test_peer_to_agy_send_delivers_without_waiting_for_final_reply(box, status):
     async def go():
         seen = []
 
         async def agy(peer, text):
             seen.append((peer.get("deliver_only"), text))
             if peer.get("deliver_only"):
-                return {"written": True, "msg_id": "agy-msg-1"}
+                return {status: True, "msg_id": "agy-msg-1"}
             return "full reply"
 
         async def codex(peer, text):
@@ -344,7 +421,7 @@ def test_peer_to_agy_send_delivers_without_waiting_for_final_reply(box):
         try:
             resp = await asyncio.to_thread(pr.request_line, r.ctl,
                                            {"op": "send", "as": "codex-a", "to": "agy-a", "text": "ping"})
-            assert resp == {"ok": True, "written": True, "msg_id": "agy-msg-1"}
+            assert resp == {"ok": True, status: True, "msg_id": "agy-msg-1"}
             cli_resp = await asyncio.to_thread(pr.request_line, r.ctl,
                                                {"op": "send", "as": "cli", "to": "agy-a", "text": "cli ping"})
             assert cli_resp["ok"] is True and cli_resp["reply"] == "[agy-a] full reply"
@@ -372,6 +449,24 @@ def test_frame_from_a_registered_peer_gets_no_reply_back(box):
     run(go())
 
 
+def test_inbound_queued_agy_does_not_route_a_receipt_as_a_reply(box, monkeypatch):
+    async def agy(peer, text):
+        return {"queued": True, "msg_id": "pending-1"}
+
+    async def go():
+        router = make_router(box, {"agy": agy})
+        events = []
+        monkeypatch.setattr(router, "log", lambda *args: events.append(args))
+        monkeypatch.setattr(router, "_deliver_as_peer", lambda *args: pytest.fail("routed queue receipt"))
+        await router.start()
+        try:
+            await router.handle_inbound("agy-a", frame_to(box, str(box / "outside.sock"), "claude", "ping"))
+            assert ("PENDING-QUEUED", "agy-a", "pending-1") in events
+        finally:
+            await router.stop()
+    run(go())
+
+
 def test_stop_leaves_no_entry_key_or_endpoint(box):
     async def go():
         r = make_router(box, echo_adapters())
@@ -383,11 +478,18 @@ def test_stop_leaves_no_entry_key_or_endpoint(box):
     assert list((box / "eps").iterdir()) == []
 
 
-def test_failed_start_cleans_up_partial_registration(box):
+def test_failed_start_cleans_up_partial_registration(box, monkeypatch):
     async def go():
         r = make_router(box, echo_adapters())
-        r.ready_seconds = 0.0
-        with pytest.raises(RuntimeError):
+        write = pr.Registration.write
+
+        def fail_second(reg):
+            write(reg)
+            if reg.data["name"] == "agy-a":
+                raise OSError("registration failed")
+
+        monkeypatch.setattr(pr.Registration, "write", fail_second)
+        with pytest.raises(OSError, match="registration failed"):
             await r.start()
     run(go())
     assert list((box / "sessions").iterdir()) == []
@@ -500,14 +602,14 @@ def _hold_presence(conv):
 
 
 @portable
-def test_leg_whose_agy_session_is_dead_gets_no_peer_though_its_leg_lives(tmp_path):
+def test_live_router_owned_agy_leg_survives_grace_but_dead_agy_pid_excludes_peer(tmp_path):
     legs = tmp_path / "legs"
     write_leg(legs, "conv-leaked", agy_pid=DEAD_AGY_PID)
     write_leg(legs, "conv-no-agy-pid", agy_pid=None, startedAt=_past_grace_ms())
-    assert pr.load_leg_peers(legs) == []
+    assert [p["target"] for p in pr.load_leg_peers(legs)] == ["conv-no-agy-pid"]
     write_leg(legs, "conv-young", agy_pid=None, startedAt=int(time.time() * 1000))  # inside the grace: unknown
     write_leg(legs, "conv-live")
-    assert sorted(p["target"] for p in pr.load_leg_peers(legs)) == ["conv-live", "conv-young"]
+    assert sorted(p["target"] for p in pr.load_leg_peers(legs)) == ["conv-live", "conv-no-agy-pid", "conv-young"]
 
 
 @portable
@@ -768,7 +870,7 @@ def test_a_pending_leg_has_a_face_row_the_mirror_exports_until_it_goes_live_or_g
             name = pr.readable_peer_name("agy", "conv-p")
             (entry,) = _face_entries(box, name)
             assert entry["vendor"] == "agy" and entry["leg_mode"] == "pending"
-            assert entry["messagingSocketPath"] == r.endpoint_of(name) and entry["pid"] != os.getpid()
+            assert entry["messagingSocketPath"] == r.endpoint_of(name) and entry["pid"] == os.getpid()
             assert name not in r.peers and name in r.pending_legs and name in r.pending_faces
             assert name in mirror_all.live_sessions(set())
             reachable, rows = r.roster_rows("cli", {})
@@ -903,7 +1005,7 @@ def test_sweep_removes_a_record_whose_pid_start_cannot_be_read(tmp_path, monkeyp
 def test_unstamped_pending_leg_holding_its_listener_gets_a_pending_face_on_router_start(box):
     async def go():
         legs = box / "legs"
-        sock_path = tempfile.mkdtemp(prefix="agyleg") + "/leg.sock"
+        sock_path = str(box / "leg.sock")
         srv = socket.socket(socket.AF_UNIX)
         srv.bind(sock_path)
         srv.listen(4)
@@ -1102,7 +1204,7 @@ def write_rollout(home, thread_id, source):
 
 
 def test_lock_peers_need_a_held_lock_and_peers_json_wins(tmp_path, monkeypatch):
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: {
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {
         t: ROOT_ROW for t in (THR_LIVE, THR_1, THR_STALE)})
     names = bind_codex(tmp_path / "settings", monkeypatch, THR_LIVE, THR_1)
     write_rollout(tmp_path, THR_LIVE, "cli")
@@ -1123,7 +1225,7 @@ def test_lock_peers_need_a_held_lock_and_peers_json_wins(tmp_path, monkeypatch):
 
 def test_lock_peers_skip_rollout_subagents_and_threads_without_a_rollout(tmp_path, monkeypatch):
     pr._ROLLOUT_VERDICTS.clear()
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: {
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {
         t: ROOT_ROW for t in (THR_LIVE, THR_SUB, THR_NOROLL)})  # state DB reads root for all three
     bind_codex(tmp_path / "settings", monkeypatch, THR_LIVE, THR_SUB, THR_NOROLL)
     write_rollout(tmp_path, THR_LIVE, "cli")
@@ -1143,7 +1245,7 @@ def test_lock_peers_skip_rollout_subagents_and_threads_without_a_rollout(tmp_pat
 def test_rollout_gate_walks_the_sessions_tree_once_per_scan(tmp_path, monkeypatch):
     pr._ROLLOUT_VERDICTS.clear()
     ids = [f"01a1b600-0000-7000-8000-0000000000{n:02x}" for n in range(5)]
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: {t: ROOT_ROW for t in ids})
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {t: ROOT_ROW for t in ids})
     bind_codex(tmp_path / "settings", monkeypatch, *ids)
     for t in ids:
         write_rollout(tmp_path, t, "cli")
@@ -1210,12 +1312,12 @@ def test_router_with_no_peers_json_registers_locks_and_retires_them_when_release
             await until(lambda: len(s.frames) == 1)
             assert log[0][0] == cxn
             assert r.peers[cxn]["tui"] is True and "tui" not in r.peers[pr.readable_peer_name("agy", "conv-7")]
-            ep, pid = r.endpoint_of(cxn), r.faces[cxn].pid
+            ep, entry = r.endpoint_of(cxn), r.faces[cxn].reg.entry
             os.close(fds.pop("codex"))
             await r.refresh_discovered()
             assert sorted(r.peers) == [pr.readable_peer_name("agy", "conv-7")]
             assert cxn not in r.faces and cxn not in r.locks
-            assert not os.path.exists(ep) and not os.path.exists(box / "sessions" / f"{pid}.json")
+            assert not os.path.exists(ep) and not os.path.exists(entry)
         finally:
             for fd in fds.values():
                 os.close(fd)
@@ -1536,7 +1638,8 @@ def test_reply_to_a_far_sender_carries_the_peer_name_as_the_reply_address_and_ta
     async def capture(peer, endpoint, frame):
         sent.append((endpoint, frame))
 
-    async def turn(peer, text, addressed=None):
+    async def turn(peer, text, addressed=None, source_name=None):
+        assert source_name == "em"
         return "answer"
     monkeypatch.setattr(r, "_deliver_as_peer", capture)
     monkeypatch.setattr(r, "turn", turn)
@@ -1663,6 +1766,62 @@ def test_a_transport_face_whose_origin_has_no_registered_session_is_refused_nami
     assert resp["ok"] is False and "cli" in resp["error"] and "transport face" in resp["error"] and sent == []
 
 
+@pytest.mark.parametrize("limit", [1, 64])
+def test_physical_and_named_transport_returns_survive_restart_at_capacity(box, monkeypatch, limit):
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_LISTENERS", limit)
+
+    async def go():
+        a, b = FakeSender(str(box / "a.sock")), FakeSender(str(box / "b.sock"))
+        register_session(box, "alpha", a.path)
+        register_session(box, "beta", b.path)
+        r = make_router(box, {}, peers=[])
+
+        async def send(source, destination, text):
+            return await asyncio.to_thread(pr.request_line, r.ctl,
+                                           {"op": "send", "as": source, "to": destination, "text": text})
+
+        try:
+            await r.start()
+            first = await send("alpha", "beta", "question")
+            assert first["ok"], first
+            face = first["sender"]
+            endpoint = r.endpoint_of(face)
+            old_token = pr._roster().recipient_token(endpoint, r.sessions_dir)
+            before = await send("beta", face, "first return")
+            assert before["ok"] and before["sender"] == face
+            await until(lambda: len(a.frames) == 1)
+            await r.stop()
+            r = make_router(box, {}, peers=[])
+            await r.start()
+            assert set(r.transport_servers) == {face}
+            token = pr._roster().recipient_token(endpoint, r.sessions_dir)
+            assert token and old_token and token != old_token
+            stale_auth = (json.dumps({"type": "auth", "token": old_token}) + "\n").encode()
+            frame = frame_to(box, b.path, "beta", "physical return")
+            refusal = await asyncio.to_thread(pr.request_line, endpoint, frame, 2, stale_auth)
+            assert not refusal["ok"]
+            post_frame(endpoint, frame)
+            await until(lambda: len(a.frames) == 2)
+            assert "physical return" in a.contents()[-1]
+            repeat = await send("alpha", face, "next question")
+            assert repeat["ok"] and repeat["sender"] == face
+            await until(lambda: len(b.frames) == 2)
+            assert "next question" in b.contents()[-1]
+            path = box / "sessions" / "beta.json"
+            row = json.loads(path.read_text())
+            path.write_text(json.dumps({**row, "sessionId": "replacement"}))
+            assert not (await send("beta", face, "wrong sender"))["ok"]
+            assert not (await send("alpha", face, "wrong receiver"))["ok"]
+            await r.handle_transport_inbound(face, frame)
+            assert len(a.frames) == len(b.frames) == 2
+            assert set(r.transport_servers) == {face}
+        finally:
+            await r.stop()
+            a.close()
+            b.close()
+    run(go())
+
+
 @portable
 def test_a_reply_to_a_transport_face_name_still_resolves_after_a_router_restart(dirs, monkeypatch):
     r, sent, em_sock = _transport_router(dirs, monkeypatch)
@@ -1670,7 +1829,7 @@ def test_a_reply_to_a_transport_face_name_still_resolves_after_a_router_restart(
     monkeypatch.setattr(r, "_spawn_face", lambda name: asyncio.sleep(0))
     face = run(r._transport_face("em", "other"))
     (dirs / "state").mkdir(exist_ok=True)
-    assert face != "t" and r.transport_origins[face] == "em"
+    assert face != "t" and r.transport_origins[face]["source"] == "em"
     reborn = pr.Router([], sessions_dir=dirs / "sessions", state_dir=dirs / "state", endpoint_dir=dirs / "eps",
                        adapters={})
     assert face not in reborn.transport_sources and face not in reborn.transport_origins
@@ -1683,20 +1842,28 @@ def test_a_reply_to_a_transport_face_name_still_resolves_after_a_router_restart(
     monkeypatch.setattr(reborn, "_transport_send_to_session", via_transport)
     resp = run(reborn._dispatch({"op": "send", "as": "other", "to": face, "text": "reply"}))
     assert resp["ok"] is True and routed == [("other", "em")], (resp, routed)
+    source_path = dirs / "sessions" / "em.json"
+    replacement = json.loads(source_path.read_text())
+    replacement["sessionId"] = "replacement"
+    source_path.write_text(json.dumps(replacement))
+    resp = run(reborn._dispatch({"op": "send", "as": "other", "to": face, "text": "reply"}))
+    assert resp["ok"] is False and routed == [("other", "em")]
     reborn.transport_origins[face] = "gone-session"
     resp = run(reborn._dispatch({"op": "send", "as": "other", "to": face, "text": "reply"}))
     assert resp["ok"] is False and "gone-session" in resp["error"] and routed == [("other", "em")]
 
 
 @portable
-def test_the_persisted_transport_origins_map_is_capped_oldest_first(dirs, monkeypatch):
+def test_transport_capacity_preserves_existing_verified_returns(dirs, monkeypatch):
     r, _, _ = _transport_router(dirs, monkeypatch)
-    (dirs / "state").mkdir(exist_ok=True)
-    for i in range(pr.MAX_TRANSPORT_ORIGINS + 5):
-        r.transport_origins[f"face-{i}"] = "em"
-    r._save_transport_origins()
-    assert len(r.transport_origins) == pr.MAX_TRANSPORT_ORIGINS
-    assert "face-0" not in r.transport_origins and f"face-{pr.MAX_TRANSPORT_ORIGINS + 4}" in r.transport_origins
+    monkeypatch.setattr(r, "_spawn_face", lambda name: asyncio.sleep(0))
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_ORIGINS", 1)
+    face = run(r._transport_face("em", "other"))
+    assert run(r._transport_face("em", "other")) == face
+    assert run(r._transport_face("other", "em")) == face
+    with pytest.raises(RuntimeError, match="capacity"):
+        run(r._transport_face("other", "third"))
+    assert r.transport_origins[face]["source"] == "em"
 
 
 @portable
@@ -1739,7 +1906,7 @@ def test_peer_send_to_unknown_session_fails_and_other_senders_turn_still_replies
 
 def test_peers_json_codex_thread_held_by_a_tui_routes_to_the_queue_not_the_daemon(box):
     """Daemon socket up (not consulted) + a held writer lock: the adapter sees tui=True; a free lock leaves it unset."""
-    async def go():
+    async def go(second_pid):
         seen = []
 
         async def codex(peer, text):
@@ -1748,7 +1915,7 @@ def test_peers_json_codex_thread_held_by_a_tui_routes_to_the_queue_not_the_daemo
         locks = box / "cx"
         fd = hold(locks / f"{THR_1}.lock")
         (locks / f"{THR_2}.lock").write_text("")
-        peers = PEERS + [{"name": "codex-b", "vendor": "codex", "target": THR_2, "codexPid": os.getppid()}]
+        peers = PEERS + [{"name": "codex-b", "vendor": "codex", "target": THR_2, "codexPid": second_pid}]
         r = pr.Router(peers, sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
                       adapters={"codex": codex, "agy": codex}, codex_locks_dir=locks)
         await r.start()
@@ -1760,17 +1927,30 @@ def test_peers_json_codex_thread_held_by_a_tui_routes_to_the_queue_not_the_daemo
             await r.stop()
         assert seen == [(THR_1, True), (THR_2, None)]
         assert "tui" not in r.peers["codex-a"]
-    run(go())
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as holder:
+        try:
+            run(go(holder.pid))
+        finally:
+            holder.stdin.close()
 
 
-def test_list_op_names_peers_and_live_sessions_but_not_the_router_faces(box):
+def test_list_op_names_peers_and_live_sessions_but_not_the_router_faces(box, monkeypatch):
     async def go():
         r = make_router(box, echo_adapters())
         await r.start()
         s = FakeSender(str(box / "s.sock"))
         try:
             register_session(box, "em", s.path)
+            checked = []
+            original = r.external_codex_sendable
+
+            def check(entry):
+                checked.append(entry["name"])
+                return original(entry)
+
+            monkeypatch.setattr(r, "external_codex_sendable", check)
             resp = await r._dispatch({"op": "list"})
+            assert checked.count("em") == 1
             assert resp["ok"] is True
             assert resp["peers"] == ["agy-a", "codex-a"] and resp["sessions"] == ["em"]
         finally:
@@ -1960,8 +2140,9 @@ def test_cli_send_to_a_session_name_writes_the_frame_and_reports_written(box):
     async def go():
         s = ReplyServer(str(box / "s.sock"))
         register_session(box, "em", str(box / "s.sock"))
-        r = make_router(box, echo_adapters())
+        r = make_router(box, echo_adapters(), peers=[])
         try:
+            await r.start()
             resp = await r._dispatch({"op": "send", "as": "cli", "to": "em", "text": "hello"})
             assert resp["ok"] is True and resp["written"] is True and resp["msg_id"]
             await until(lambda: len(s.frames) == 1)
@@ -1970,26 +2151,31 @@ def test_cli_send_to_a_session_name_writes_the_frame_and_reports_written(box):
             assert f["provenance"]["vendor"] == "transport"
         finally:
             s.close()
+            await r.stop()
     run(go())
 
 
 def test_send_to_a_session_that_refuses_or_resets_or_is_gone_fails_naming_the_reason(box):
     async def go():
         register_session(box, "em", str(box / "s.sock"))
-        r = make_router(box, echo_adapters())
+        r = make_router(box, echo_adapters(), peers=[])
         send = {"op": "send", "as": "cli", "to": "em", "text": "hello"}
-        s = ReplyServer(str(box / "s.sock"), reply=b"ENOINBOX: no-key\n")
+        await r.start()
         try:
-            bad = await r._dispatch(send)
-            assert bad["ok"] is False and "transport delivery to em failed" in bad["error"] and "ENOINBOX" in bad["error"]
-            assert "written" not in bad
+            s = ReplyServer(str(box / "s.sock"), reply=b"ENOINBOX: no-key\n")
+            try:
+                bad = await r._dispatch(send)
+                assert bad["ok"] is False and "transport delivery to em failed" in bad["error"] and "ENOINBOX" in bad["error"]
+                assert "written" not in bad
+            finally:
+                s.close()
+            os.unlink(str(box / "s.sock"))
+            gone = await r._dispatch(send)
+            assert gone["ok"] is False and "transport delivery to em failed" in gone["error"]
+            unknown = await r._dispatch({**send, "to": "nobody"})
+            assert unknown["ok"] is False and "no unique live session named nobody" in unknown["error"]
         finally:
-            s.close()
-        os.unlink(str(box / "s.sock"))
-        gone = await r._dispatch(send)
-        assert gone["ok"] is False and "transport delivery to em failed" in gone["error"]
-        unknown = await r._dispatch({**send, "to": "nobody"})
-        assert unknown["ok"] is False and "no unique live session named nobody" in unknown["error"]
+            await r.stop()
     run(go())
 
 
@@ -2323,7 +2509,7 @@ THR_OTHER = "01a1b600-0000-7000-8000-0000000000a2"
 
 def holder_router(box, monkeypatch, peers, locks=None):
     """A router whose Codex threads read as sendable roots with an addressable rollout."""
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: {
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {
         t: ROOT_ROW for t in (THR_HELD, THR_OTHER)})
     monkeypatch.setattr(pr, "codex_rollout_addressable", lambda *a: True)
     return pr.Router(peers, sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
@@ -2397,12 +2583,12 @@ def test_holder_dying_after_start_stops_the_face_on_the_next_refresh(box, monkey
         await r.start()
         try:
             assert "codex-a" in r.faces
-            ep, pid = r.endpoint_of("codex-a"), r.faces["codex-a"].pid
+            ep, entry = r.endpoint_of("codex-a"), r.faces["codex-a"].reg.entry
             holder.kill()
             holder.wait()
             await r.refresh_discovered()
             assert "codex-a" not in r.faces and r.discovered == set()
-            assert not os.path.exists(ep) and not os.path.exists(box / "sessions" / f"{pid}.json")
+            assert not os.path.exists(ep) and not os.path.exists(entry)
             await r._repair_faces()
             assert "codex-a" not in r.faces
             assert (await r._dispatch({"op": "list"}))["peers"] == []
@@ -2420,7 +2606,10 @@ def test_holder_dying_after_start_stops_the_face_on_the_next_refresh(box, monkey
 
 def test_lock_only_codex_thread_is_listed_live_while_its_lock_is_held_and_accepts_sends(box, monkeypatch):
     async def go():
-        cx = box / "cx"
+        monkeypatch.setenv("CODEX_HOME", str(box / "codex"))
+        cx = box / "codex" / "thread-writer-locks"
+        monkeypatch.setattr(pr._liveness(), "lock_holder_pids", lambda path: [os.getpid()])
+        monkeypatch.setattr(pr._liveness(), "codex_cli_process", lambda pid: pid == os.getpid())
         name = bind_codex(box / "settings", monkeypatch, THR_HELD)[THR_HELD]
         fd = hold(cx / f"{THR_HELD}.lock")
         r = holder_router(box, monkeypatch, [], cx)
@@ -2433,21 +2622,26 @@ def test_lock_only_codex_thread_is_listed_live_while_its_lock_is_held_and_accept
                                        "this_box": True}]
             ok = await r._dispatch({"op": "send", "to": name, "text": "hello there"})
             assert ok["ok"] is True
+            monkeypatch.setattr(pr._liveness(), "codex_cli_process", lambda pid: False)
+            assert r.peer_stale(name)
+            rejected = await r._dispatch({"op": "send", "to": name, "text": "hello there"})
+            assert rejected["ok"] is False
         finally:
             os.close(fd)
             await r.stop()
     run(go())
 
 
-def test_peers_file_codex_row_without_a_holder_keeps_its_face_but_is_stale(box, monkeypatch):
+def test_peers_file_codex_row_without_a_holder_has_no_face_or_send_route(box, monkeypatch):
     async def go():
+        monkeypatch.setenv("CODEX_HOME", str(box / "empty-profile"))
         peers = [{"name": "codex-a", "vendor": "codex", "target": THR_HELD}]
         r = holder_router(box, monkeypatch, peers)
         await r.start()
         try:
-            assert "codex-a" in r.faces
+            assert "codex-a" not in r.faces and r.peer_stale("codex-a")
             resp = await r._dispatch({"op": "list"})
-            assert resp["peers"] == ["codex-a"] and resp["agents"][0]["stale"] is True
+            assert resp["peers"] == [] and resp["agents"] == []
             assert (await r._dispatch({"op": "send", "to": "codex-a", "text": "hello there"}))["ok"] is False
         finally:
             await r.stop()
@@ -2580,7 +2774,7 @@ def v2_router(dirs, monkeypatch, log):
                             "thread_source": "subagent", "agent_path": "/root/worker"}
     rows = {THR_ROOT: ROOT_ROW, THR_V2: spawn(THR_ROOT),
             THR_V2_ORPHAN: {"cwd": "/w", "source": "subagent", "thread_source": "subagent", "agent_path": "/root/x"}}
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: rows)
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: rows)
     return make_router(dirs, echo_adapters(log), [{"name": "codex-root", "vendor": "codex", "target": THR_ROOT},
                                                  {"name": "agy-a", "vendor": "agy", "target": "conv-1"}])
 
@@ -2641,7 +2835,7 @@ def test_codex_root_parent_walks_chain_and_stops_on_cycles():
 def test_lock_peer_records_the_logging_codex_process_as_holder(tmp_path, monkeypatch):
     import sqlite3
     pr._ROLLOUT_VERDICTS.clear()
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: {THR_LIVE: ROOT_ROW})
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {THR_LIVE: ROOT_ROW})
     bind_codex(tmp_path / "settings", monkeypatch, THR_LIVE)
     write_rollout(tmp_path, THR_LIVE, "cli")
     conn =sqlite3.connect(tmp_path / "logs_1.sqlite")
@@ -2983,7 +3177,7 @@ def test_daemon_started_thread_with_a_held_lock_and_rollout_is_listed_as_a_codex
     rollout.parent.mkdir()
     rollout.write_text(json.dumps({"type": "session_meta", "payload": {"source": "vscode"}}) + "\n")
     row = {"id": tid, "cwd": str(tmp_path), "source": "vscode", "thread_source": None, "agent_path": None}
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: {tid: row})
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {tid: row})
     monkeypatch.setattr(pr, "lock_held", lambda path: True)
     monkeypatch.setattr(pr, "_contract", lambda: SimpleNamespace(
         read_codex_address=lambda home, ident, box: {"name": "codex-daemon-face", "box": box},
@@ -2997,7 +3191,7 @@ def test_daemon_started_thread_with_a_held_lock_and_rollout_is_listed_as_a_codex
 def _late_router(tmp_path, monkeypatch, peers=(), with_locks=False):
     """A router with a peers file and stubbed faces: adoption, staleness and delivery, no sockets."""
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "cx-home"))
-    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home: {THR_HELD: ROOT_ROW, THR_OTHER: ROOT_ROW})
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {THR_HELD: ROOT_ROW, THR_OTHER: ROOT_ROW})
     (tmp_path / "sessions").mkdir(exist_ok=True)
     r = pr.Router(peers, sessions_dir=tmp_path / "sessions", state_dir=tmp_path / "state",
                   endpoint_dir=tmp_path / "eps", adapters=echo_adapters(),
@@ -3047,6 +3241,9 @@ def test_a_lock_discovered_codex_peer_is_not_stale_while_its_lock_is_held(tmp_pa
         r = _late_router(tmp_path, monkeypatch, with_locks=True)
         held = {"on": True}
         monkeypatch.setattr(pr, "lock_held", lambda path: held["on"])
+        monkeypatch.setattr(pr._liveness(), "agy_presence_held", lambda target, presence_dir: held["on"] and target == THR_HELD)
+        monkeypatch.setattr(pr._liveness(), "lock_holder_pids", lambda path: [42])
+        monkeypatch.setattr(pr._liveness(), "codex_cli_process", lambda pid: pid == 42)
         r._live_discovered = lambda: {"codex-lock": {"name": "codex-lock", "vendor": "codex", "target": THR_HELD}}
         await r.refresh_discovered()
         assert r.discovered == {"codex-lock"} and not r.peer_stale("codex-lock")
@@ -3207,7 +3404,7 @@ def test_roster_rows_drop_an_orphaned_agy_peer_and_a_dead_holder_codex_peer(tmp_
 
 
 @portable
-def test_roster_rows_keep_an_agy_peer_whose_session_is_live_and_a_codex_peer_with_no_recorded_holder(tmp_path, monkeypatch):
+def test_roster_ready_for_live_agy_but_not_holderless_codex(tmp_path, monkeypatch):
     r = _liveness_fixture(tmp_path, monkeypatch)
     r.peers["codex-new"] = {"name": "codex-new", "vendor": "codex", "target": THR_1}
     held = _hold_presence("conv-dead")
@@ -3215,7 +3412,7 @@ def test_roster_rows_keep_an_agy_peer_whose_session_is_live_and_a_codex_peer_wit
         ready = r.peer_readiness()
     finally:
         held.close()
-    assert ready["agy-dead"] is True and ready["codex-new"] is True and ready["codex-dead"] is False
+    assert ready["agy-dead"] is True and ready["codex-new"] is False and ready["codex-dead"] is False
 
 
 def test_code_digest_equals_the_installers_router_closure_digest():
@@ -3281,3 +3478,89 @@ def test_a_face_whose_owner_is_alive_with_matching_start_stays_up(box, monkeypat
 
     exited, ep, pid_file = _face_run(box, monkeypatch, os.getpid(), pr._roster().proc_start(os.getpid()), observe)
     assert not exited and not pid_file.exists()  # only the stop signal ended it
+
+
+@portable
+@pytest.mark.parametrize("still_live", [True, False])
+def test_suppressed_codex_alias_reopens_only_after_the_winner_leaves(tmp_path, monkeypatch, still_live):
+    async def go():
+        r = _late_router(tmp_path, monkeypatch)
+        r.peers_file = None
+        for name in ("codex-a", "codex-b"):
+            r.peers[name] = dict(name=name, vendor="codex", target=THR_HELD, codexPid=123)
+        monkeypatch.setattr(pr._liveness(), "codex_holders_live", lambda peers: dict.fromkeys(peers, True))
+        await r._drop_dead_holders()
+        calls = []
+
+        async def spawn(name):
+            calls.append(name)
+            r.faces[name] = object()
+
+        r._spawn_face = spawn
+        await r._drop_dead_holders()
+        assert calls == [] and r.dead_holders == {"codex-b"}
+        monkeypatch.setattr(pr._liveness(), "codex_holders_live", lambda peers: dict.fromkeys(peers, still_live))
+        del r.peers["codex-a"]
+        await r._drop_dead_holders()
+        await r._repair_faces()
+        assert calls == (["codex-b"] if still_live else [])
+        assert r.dead_holders == (set() if still_live else {"codex-b"})
+
+    run(go())
+
+
+@portable
+@pytest.mark.parametrize("same_name", [True, False])
+def test_live_router_adopts_bound_address_for_existing_legacy_thread(tmp_path, monkeypatch, same_name):
+    async def go():
+        name = "repo-codex-box-42"
+        legacy = dict(name=name if same_name else "aaa-legacy", vendor="codex", target=THR_HELD, codexPid=os.getpid())
+        bound = dict(legacy, name=name, address_version=1, schema_version=1, provider="codex",
+                     session_id=THR_HELD, box="box")
+        r = _late_router(tmp_path, monkeypatch)
+        _write_peers(tmp_path, legacy)
+        await r.refresh_discovered()
+        _write_peers(tmp_path, bound)
+        await r.refresh_discovered()
+        assert r.peers[name]["session_id"] == THR_HELD
+        assert set(r.faces) == {name}
+        assert await r.turn(name, "after registration") == "codex saw: after registration"
+    run(go())
+
+
+@pytest.mark.parametrize("legacy_first", [True, False])
+def test_cli_uses_bound_codex_name_for_both_legs_after_registration(box, legacy_first):
+    async def go():
+        name = "repo-codex-box-42"
+        bound = dict(name=name, vendor="codex", target=THR_1, codexPid=os.getpid())
+        legacy = dict(bound, name="aaa-legacy")
+        other = dict(bound, name="repo-codex-box-43", target=THR_2, session_id=THR_2,
+                     provider="codex", box="box", schema_version=1, address_version=1)
+        rows = [legacy, bound] if legacy_first else [bound, legacy]
+        r = make_router(box, echo_adapters(), [*rows, other])
+        r.peers_file = str(box / "peers.json")
+        await r.start()
+        try:
+            registered = dict(bound, session_id=THR_1, provider="codex", box="box", schema_version=1, address_version=1)
+            rows = [registered if row is bound else row for row in rows]
+            _write_peers(box, *rows, other)
+            await r.refresh_discovered()
+
+            async def cli(target, *args):
+                proc = await asyncio.create_subprocess_exec(
+                    sys.executable, str(Path(pr.__file__).with_name("unimatrix-send.py")),
+                    "--endpoint-dir", str(box / "eps"), *args,
+                    env=dict(os.environ, CODEX_THREAD_ID=target, COORDINATOR_SETTINGS_HOME=str(box / "settings"),
+                             CLAUDE_CONFIG_DIR=str(box / "claude"), CODEX_HOME=str(box / "codex")),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                out, err = await proc.communicate()
+                assert proc.returncode == 0, err.decode()
+                return out.decode()
+
+            roster = await cli(THR_2, "--list")
+            assert name + "\t" in roster and legacy["name"] + "\t" not in roster
+            assert f"[{name}] outbound proof" in await cli(THR_1, "--to", other["name"], "outbound proof")
+            assert "return proof" in await cli(THR_2, "--to", THR_1, "return proof")
+        finally:
+            await r.stop()
+    run(go())

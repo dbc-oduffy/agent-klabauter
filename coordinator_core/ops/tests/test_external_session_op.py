@@ -124,3 +124,65 @@ def test_real_register_current_resolves_host_from_caller_pid_and_env(tmp_path, m
     assert seen["pid"] == 4242 and record["pid"] == 777
     assert record["parent_session_id"] == parent
     assert os.getpid() != 4242
+
+
+@pytest.mark.parametrize("change", [{}, {"role": "worker"}, {"ended_at": 1},
+                                    {"provider": "claude"}, {"box": "other-host"},
+                                    {"start_epoch": 1}, {"session_id": "wrong-thread"}])
+def test_recurring_lifecycle_recovers_only_the_live_local_em(tmp_path, monkeypatch, change):
+    import json
+    import os
+    import socket
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    import psutil
+    from coordinator_core.host_hooks import codex_lifecycle, session_context
+    from coordinator_core.session import external_registry
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setattr(session_context, "load_adapter", lambda _: SimpleNamespace(event_advisory=lambda *_: ""))
+    monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: pytest.fail("recovery spawned a child"))
+    pid = os.getppid()
+    name = "claude-klabauter-codex-local-126"
+    identity = {"schema_version": 1, "address_version": 1, "provider": "codex", "session_id": SID,
+                "box": socket.gethostname(), "name": name, "role": "em", "pid": pid,
+                "start_epoch": psutil.Process(pid).create_time(), "cwd": str(tmp_path), **change}
+    registry = external_registry.registry_dir()
+    registry.mkdir(parents=True)
+    record = registry / f"{SID}.json"
+    record.write_text(json.dumps(identity), encoding="utf-8")
+    state = tmp_path / "unimatrix"
+    state.mkdir()
+    disabled = state / "DISABLED"
+    peers = state / "peers.json"
+
+    def event(**kwargs):
+        return _call("UserPromptSubmit", {"cwd": str(tmp_path), **kwargs}, pid=os.getpid())
+
+    disabled.touch()
+    assert event() == {"output": {}, "notices": []}
+    assert not peers.exists()
+    disabled.unlink()
+    assert event(agent_id="a-child") == {"output": {}, "notices": []}
+    assert not peers.exists()
+    if change:
+        assert event() == {"output": {}, "notices": []}
+        assert not peers.exists()
+        return
+    publisher = codex_lifecycle._codex_peer_publisher()
+    with publisher._peers_lock(peers):
+        assert event() == {"output": {}, "notices": []}
+        assert not peers.exists()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(event) for _ in range(2)]
+        assert all(future.result() == {"output": {}, "notices": []} for future in results)
+    row, = json.loads(peers.read_text(encoding="utf-8"))
+    assert (row["vendor"], row["target"], row["box"], row["name"], row["codexPid"]) == (
+        "codex", SID, socket.gethostname(), name, pid)
+    assert row["codexProcStart"]
+    stamp = peers.stat().st_mtime_ns
+    assert event() == {"output": {}, "notices": []}
+    assert peers.stat().st_mtime_ns == stamp
+    assert json.loads(record.read_text(encoding="utf-8")) == identity

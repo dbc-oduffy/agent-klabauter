@@ -29,6 +29,7 @@ from typing import NamedTuple, Optional, Sequence
 from coordinator_core import _settings_home
 from coordinator_core.install.timeouts import PACKAGE_INSTALL_SECS
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 
 _DIR_NAME = "engine-site"
 _STAMP_NAME = ".engine-site-stamp"
@@ -164,3 +165,27 @@ def ensure(base_python: str, dep_specs: Sequence[str], home: Optional[Path] = No
     os.replace(staging, site)
     shutil.rmtree(retired, ignore_errors=True)
     return site
+
+
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="engine-site-provider",
+    source_module="coordinator_core.install.engine_interpreter",
+    clauses=(
+        StaticClause(
+            entries=(
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<settings-home>/engine-site/",
+                    reason=(
+                        "ensure(): pip-installs the declared third-party deps into a "
+                        "staging sibling (`engine-site.staging-<pid>`) with "
+                        "`--target`, stamps it, then os.replace-swaps it in; the "
+                        "prior site is retired to `engine-site.retired-<pid>` and "
+                        "rmtree'd. All targets are the engine-site dir and its "
+                        "transient siblings under the settings home."
+                    ),
+                ),
+            ),
+        ),
+    ),
+)

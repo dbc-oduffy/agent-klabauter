@@ -157,7 +157,8 @@ def reply_endpoints(r, monkeypatch, sender_name, frame_endpoint):
     """Run handle_inbound for a peer whose frame names `sender_name` at `frame_endpoint`; return the delivery endpoints."""
     sent = capture(r, monkeypatch)
 
-    async def turn(peer, text, addressed=None) -> str:
+    async def turn(peer, text, addressed=None, *, source_name) -> str:
+        assert source_name == sender_name
         return "answer"
     monkeypatch.setattr(r, "turn", turn)
     frame = router._contract().build_frame(frame_endpoint, sender_name, "question")
@@ -232,7 +233,7 @@ def test_far_relay_refuses_a_name_two_live_far_sessions_carry(eps, monkeypatch: 
 
 
 def home_roster(tmp_path, eps, monkeypatch):
-    """The roster at the home-relative sessions dir `unimatrix-send.py :: _is_mirror` reads, plus a failed far-relay record for the mirror."""
+    """Place a live mirror in the CLI's normal home-relative sessions directory."""
     home = tmp_path / "home"
     for var in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(var, str(home))
@@ -240,8 +241,6 @@ def home_roster(tmp_path, eps, monkeypatch):
     sessions = roster(home / ".claude", eps)
     deliveries = tmp_path / "settings" / "unimatrix" / "deliveries.jsonl"
     deliveries.parent.mkdir(parents=True)
-    deliveries.write_text(json.dumps({"at": time.time() + 30, "ok": False, "error": "relay: far refused",
-                                      "target": f"{TARGET}.mini (pid 7, session sid-far)"}) + "\n", encoding="utf-8")
     return sessions
 
 
@@ -249,6 +248,14 @@ def home_roster(tmp_path, eps, monkeypatch):
 def test_send_cli_surfaces_a_far_relay_failure_for_the_mirror_by_full_or_bare_name(tmp_path: Path, eps, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], to) -> None:
     r = make_router(tmp_path, home_roster(tmp_path, eps, monkeypatch))
     capture(r, monkeypatch)
+    bridge = _load("unimatrix-bridge.py", "cross_box_receipt_bridge")
+    monkeypatch.setattr(bridge, "notify_sender", lambda *args: None)
+
+    async def relay_refusal(peer, endpoint, frame):
+        bridge._record_outcome(router._wire_frame(frame), f"{TARGET}.mini (pid 7, session sid-far)",
+                               "now", 1, "relay: far refused")
+
+    monkeypatch.setattr(r, "_deliver_as_peer", relay_refusal)
     monkeypatch.setattr(send_cli, "_router", lambda: RouterOverDispatch(r))
     assert send_cli.main(["--to", to, "--endpoint-dir", str(tmp_path / "eps"), "hello"]) == 1
     captured = capsys.readouterr()
@@ -263,3 +270,62 @@ def test_pipe_endpoint_off_windows_with_no_relay_route_is_refused_never_opened(t
     response = dispatch(r, TARGET)
     assert not response["ok"] and "no relay route" in response["error"]
     assert sent == []
+
+
+def test_concurrent_cli_sends_to_one_mirror_get_their_own_outcomes(tmp_path, monkeypatch, capsys):
+    from concurrent.futures import ThreadPoolExecutor
+    import hashlib
+    import threading
+
+    r = make_router(tmp_path, home_roster(tmp_path, STYLES["unix"], monkeypatch))
+    capture(r, monkeypatch)
+    monkeypatch.setattr(send_cli, "_router", lambda: RouterOverDispatch(r))
+    monkeypatch.setattr(send_cli, "own_target", lambda: None)
+    monkeypatch.setattr(send_cli, "own_session_name", lambda: None)
+    bridge = _load("unimatrix-bridge.py", "concurrent_receipt_bridge")
+    monkeypatch.setattr(bridge, "notify_sender", lambda *args: None)
+    ids = {}
+    both_recorded = threading.Barrier(2)
+    target = f"{TARGET}.mini (pid 7, session far-sid)"
+
+    async def deliver(peer, endpoint, frame):
+        line = router._wire_frame(frame)
+        accepted = "first-message" in frame["message"]["content"]
+        ids[accepted] = frame["msg_id"]
+        if accepted:
+            bridge.record_delivery({"target": target, "at": time.time(), "ok": True,
+                                    "digest": hashlib.sha256(line).hexdigest()})
+        else:
+            bridge._record_outcome(line, target, "now", 0, "far refused second-message")
+        both_recorded.wait(timeout=3)
+
+    monkeypatch.setattr(r, "_deliver_as_peer", deliver)
+    args = [["--to", TARGET, text] for text in ("first-message", "second-message")]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(send_cli.main, args)) == [0, 1]
+    output = capsys.readouterr()
+    assert ids[True] != ids[False]
+    assert f"sent to {TARGET}" in output.out
+    assert f"undelivered: {TARGET}: far refused second-message" in output.err
+
+
+def test_push_receipts_cover_only_the_forwarded_message_and_exclude_auth(tmp_path, monkeypatch):
+    import io
+    import hashlib
+
+    rows = []
+    monkeypatch.setattr(relay, "record_delivery", rows.append)
+    line = b'{"type":"user","msg_id":"actual"}'
+    relay._wrap_line("root", io.BytesIO())(b'{"type":"auth","token":"secret"}\n' + line + b'\n')
+    assert rows == [{"side": "mirror-out", "ok": True, "written": True, "reached": "root",
+                     "digest": hashlib.sha256(line).hexdigest(), "msg_id": "actual"}]
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    path = tmp_path / "unimatrix" / "deliveries.jsonl"
+    path.parent.mkdir()
+    path.write_text(json.dumps({**rows[0], "at": 1}) + "\n")
+    receipt = {"msg_id": "actual", "wire_digest": rows[0]["digest"]}
+    assert send_cli.relay_outcome("root.far", 0, receipt, wait=0)["transport"] == "push"
+    assert send_cli.relay_outcome("root.far", 0, {**receipt, "msg_id": "other"}, wait=0) is None
+    assert send_cli.relay_outcome("root.far", 0, {**receipt, "wire_digest": "0" * 64}, wait=0) is None
+    path.write_text(json.dumps({"target": "root.far (pid 7)", "ok": True, "at": 1}) + "\n")
+    assert send_cli.relay_outcome("root.far", 0, receipt, wait=0) is None

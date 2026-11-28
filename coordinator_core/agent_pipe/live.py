@@ -20,6 +20,7 @@ _TIMEOUT_S = 5
 _BRAIN = re.compile(r"/brain/([0-9A-Za-z][0-9A-Za-z-]{7,})(?:/|$)")
 _LOCK = re.compile(r"/thread-writer-locks/([^/]+)\.lock$")
 _ROLLOUT = re.compile(r"/rollout-[^/]*?-([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\.jsonl$")
+_VIBE_LOCK = re.compile(r"/logs/session/active/([0-9a-fA-F-]{8,})\.lock$")
 
 
 def _unsupported(reason: str) -> dict[str, Any]:
@@ -27,7 +28,8 @@ def _unsupported(reason: str) -> dict[str, Any]:
 
 
 def _classify(args: str) -> Optional[str]:
-    """'agy', 'codex' (TUI) or 'daemon' (managed app-server) for a ps args string, else None."""
+    """'agy', 'codex' (TUI), 'daemon' (managed app-server), 'mistral' (vibe TUI) or
+    'mistral-server' (vibe-app-server) for a ps args string, else None."""
     parts = args.split()
     if not parts:
         return None
@@ -38,6 +40,11 @@ def _classify(args: str) -> Optional[str]:
         if "app-server" in parts:
             return "daemon" if "--managed-daemon" in parts else None
         return "codex"
+    if name in ("vibe", "vibe-rs"):
+        # vibe is a python console script wrapping the vibe-rs binary; the TUI shows as vibe-rs.
+        return "mistral"
+    if name == "vibe-app-server":
+        return "mistral-server"
     return None
 
 
@@ -50,7 +57,7 @@ def _parse_ps(text: str) -> list[tuple[int, str, str]]:
         kind = _classify(fields[2])
         if kind is None:
             continue
-        if kind != "daemon" and fields[1] in ("??", "?", "-"):
+        if kind not in ("daemon", "mistral-server") and fields[1] in ("??", "?", "-"):
             continue
         rows.append((int(fields[0]), kind, fields[1]))
     return rows
@@ -147,6 +154,16 @@ def _codex_threads(daemon_names: list[str], codex_home: Path) -> dict[str, Optio
     return threads
 
 
+def _vibe_conversations(names: list[str]) -> list[str]:
+    """Session ids held open under ~/.vibe/logs/session/active/<id>.lock (duplicates removed)."""
+    ids: list[str] = []
+    for name in names:
+        m = _VIBE_LOCK.search(name)
+        if m and m.group(1) not in ids:
+            ids.append(m.group(1))
+    return ids
+
+
 def find_live(
     pid: Optional[int] = None,
     cwd: Optional[str] = None,
@@ -167,13 +184,16 @@ def find_live(
     if ps.returncode != 0:
         return _unsupported(f"ps exited {ps.returncode}")
     rows = _parse_ps(ps.stdout or "")
-    wanted = [(p, k) for p, k, _ in rows if k != "daemon" and (pid is None or p == pid)]
+    wanted = [(p, k) for p, k, _ in rows if k not in ("daemon", "mistral-server") and (pid is None or p == pid)]
     if not wanted:
         return {"sessions": []}
     daemon_pids = [p for p, k, _ in rows if k == "daemon"]
+    server_pids = [p for p, k, _ in rows if k == "mistral-server"]
     probe = [p for p, _ in wanted]
     if any(k == "codex" for _, k in wanted):
         probe += daemon_pids
+    if any(k == "mistral" for _, k in wanted):
+        probe += server_pids
     try:
         lsof = run(
             ["lsof", "-p", ",".join(str(p) for p in probe), "-Fpfn"],
@@ -205,6 +225,34 @@ def find_live(
         conv = _agy_conversation(info["names"], home)
         if conv is not None:
             sessions.append({"agent": "antigravity", "pid": apid, "cwd": info["cwd"], "conversation": conv})
+    mistral_tuis = [(p, k) for p, k in wanted if k == "mistral"]
+    if mistral_tuis:
+        tty_by_pid = {p: t for p, _, t in rows}
+        # The TUI itself usually holds only a log file; its vibe-app-server child holds the
+        # active/<sid>.lock. Pair TUI -> server by shared tty; with one global lock, use it.
+        server_locks = {p: _vibe_conversations(files.get(p, {}).get("names", [])) for p in server_pids}
+        own_locks = {p: _vibe_conversations(files.get(p, {}).get("names", [])) for p, _ in mistral_tuis}
+        global_ids = sorted({c for ids in server_locks.values() for c in ids}
+                            | {c for ids in own_locks.values() for c in ids})
+        for tpid, _ in mistral_tuis:
+            info = files.get(tpid, {"cwd": None, "names": []})
+            ids = own_locks[tpid]
+            paired = bool(ids)
+            if not ids:
+                tty = tty_by_pid.get(tpid)
+                ids = sorted({c for p in server_pids
+                              if tty not in (None, "?", "-") and tty_by_pid.get(p) == tty
+                              for c in server_locks[p]})
+                paired = bool(ids)
+            if not ids:
+                ids = list(global_ids)
+            if not ids:
+                continue  # fail safe: no lock observed, do not guess
+            for conv in ids:
+                row: dict[str, Any] = {"agent": "mistral", "pid": tpid, "cwd": info["cwd"], "conversation": conv}
+                if len(ids) > 1 or not paired:
+                    row["ambiguous"] = True
+                sessions.append(row)
     if cwd is not None:
         sessions = [s for s in sessions if s["cwd"] == cwd]
     return {"sessions": sorted(sessions, key=lambda s: (s["pid"], s["conversation"]))}

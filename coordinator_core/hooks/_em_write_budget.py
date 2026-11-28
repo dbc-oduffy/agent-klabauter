@@ -72,7 +72,7 @@ def _fire(sizing_rel: str | None = None, host: str | None = None) -> str:
 
 
 def _host(payload: object) -> str | None:
-    """The hook payload's `host` ("codex", "agy", "grok"; absent for Claude), or None."""
+    """The hook payload's `host` ("codex", "agy", "grok", "mistral"; absent for Claude), or None."""
     host = payload.get("host") if isinstance(payload, dict) else None
     return host if isinstance(host, str) and host else None
 

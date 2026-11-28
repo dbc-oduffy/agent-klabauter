@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Keep every live far-box session mirrored here: poll the far relay's `roster`, run one
-relay-mode bridge per far session, and remove it when the session exits.
+"""Poll the far relay's roster and reconcile its routes with the local router.
 
 Usage:
   unimatrix-roster.py <log> [<skip-far-socket> ...] --remote <lan-ssh-alias> [--tunnel-remote <ssh-alias>] [--key <path>]
@@ -272,13 +271,17 @@ def mirror_unbacked(d):
     return not _liveness().stamp_fresh(d, FAR_SEEN_FIELD, FAR_SEEN_MAX_AGE_SECONDS)
 
 
+def claude_worker(d, *, remote=False):
+    return _liveness().claude_worker(d, remote=remote)
+
+
 def entry_listed(d):
     """A session entry worth listing: its pid is still its process, no dead roster owns it and,
     for a mirror, its far session was seen on a recent poll and, for an agy router face, its agy
     process is still alive. `unimatrixStale` is a log marker only: a router face is written once and
     never rewritten, so a flag set while its holder was briefly unproven would otherwise hide a live
     session from every remote box for good."""
-    return (entry_live(d) and not mirror_orphaned(d) and not mirror_unbacked(d)
+    return (entry_live(d) and not claude_worker(d) and not mirror_orphaned(d) and not mirror_unbacked(d)
             and not local_agy_face_unbacked(d) and not _liveness().codex_face_unbacked(d))
 
 
@@ -355,6 +358,9 @@ def _pending_leg_holder_live(rec) -> bool:
     """True when a pending leg record's pid is its process: the `procStart` stamp matches, or, for a
     leg that never stamped one (the router lists it pending on the same rule), the pid is alive and
     its POSIX unix-socket endpoint still exists. A stamp-less record on Windows is never live."""
+    pending = _liveness().agy_pending_owner_state(rec)
+    if pending is not None:
+        return pending == "live"
     stamp = rec.get("procStart")
     if isinstance(stamp, str) and stamp:
         return entry_live(rec)
@@ -446,6 +452,9 @@ def agy_leg_listening(d) -> bool | None:
         return False
     except (OSError, ValueError):
         return None
+    pending = _liveness().agy_pending_owner_state(rec)
+    if pending is not None:
+        return pending == "live"
     return entry_live(rec) if isinstance(rec, dict) else None
 
 
@@ -862,12 +871,15 @@ def stop_request_path(pid) -> Path:
     return delivery_settings_home() / "unimatrix" / f"stop-{pid}.json"
 
 
-def request_stop(pid, proc_start_value, role, remote) -> None:
+def request_stop(pid, proc_start_value, role, remote, *, replacement=None) -> None:
     """Ask the supervisor identified by (pid, procStart) to exit on its own; the request is inert to any other process."""
     path = stop_request_path(pid)
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_json_atomic(str(path), {"pid": pid, "procStart": proc_start_value, "role": role, "remote": remote,
-                                  "requestedAt": time.time()})
+    record = {"pid": pid, "procStart": proc_start_value, "role": role, "remote": remote,
+              "requestedAt": time.time()}
+    if replacement is not None:
+        record["replacement"] = replacement
+    write_json_atomic(str(path), record)
 
 
 def stop_requested(own_proc_start) -> bool:
@@ -1000,8 +1012,25 @@ def same_scan_target(left, right):
 def live_sessions():
     """(bare name, box-qualified far socket or None) for every live local or mirrored session."""
     rows = session_entries()
-    return [(bare_name(d["name"]), mirror_scan_key(d.get("unimatrixRemote"), d.get(FAR_SOCKET_FIELD)))
-            for d in rows if isinstance(d.get("name"), str) and listed_row(d, rows)]
+    live = [d for d in rows if entry_listed(d)]
+    aliases = {}
+    for d in live:
+        remote, sock = d.get("unimatrixRemote"), d.get(FAR_SOCKET_FIELD)
+        if isinstance(remote, str) and isinstance(sock, str) and remote and sock:
+            slot = box_key(remote), sock
+            aliases[slot] = min(remote, aliases.get(slot, remote))
+    superseded = codex_superseded_faces(rows) if any(d.get("vendor") == "codex" for d in live) else {}
+    result = []
+    for d in live:
+        name, remote, sock = d.get("name"), d.get("unimatrixRemote"), d.get(FAR_SOCKET_FIELD)
+        if (not isinstance(name, str) or transport_row(d)
+                or (d.get("vendor") == "codex" and id(d) in superseded)
+                or ((remote or sock) and far_codex_unbacked(d))
+                or (isinstance(remote, str) and isinstance(sock, str) and remote and sock
+                    and remote != aliases[box_key(remote), sock])):
+            continue
+        result.append((bare_name(name), mirror_scan_key(remote, sock)))
+    return result
 
 
 def session_entries():
@@ -1177,6 +1206,7 @@ def mirrorable(rows, skip, inbound, keep=()):
     missing, so dropping it here killed the bridge of a session the far roster still lists."""
     return {r["entry"]["messagingSocketPath"]: r for r in rows
             if r["entry"]["messagingSocketPath"] not in skip
+            and not claude_worker(r["entry"], remote=True)
             and not (r["entry"].get("unimatrixMirror") or r["entry"].get(FAR_SOCKET_FIELD))
             and not far_codex_unbacked(r["entry"])
             and (bare_name(r["entry"].get("name")) not in inbound
@@ -1242,13 +1272,11 @@ def mux_options(remote, key=None):
 
 
 def _box_mux():
-    mod = sys.modules.get("unimatrix_box_mux")
-    if mod is None:
-        spec = importlib.util.spec_from_file_location("unimatrix_box_mux", HERE / "lib" / "unimatrix_box_mux.py")
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["unimatrix_box_mux"] = mod
-        spec.loader.exec_module(mod)
-    return mod
+    directory = str(HERE / "lib")
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    return importlib.import_module("unimatrix_box_mux")
+
 
 
 def _roster_once(remote, key, tunnel_remote) -> list:
@@ -1370,7 +1398,7 @@ def reap_orphaned_mirrors(remote, say, unbacked=False, keep=(), bridges=None):
         return []
     reaped, to_kill, owners, readable, entries = [], [], [], True, []
     for f in files:
-        m = re.fullmatch(r"(\d+)\.json", f)
+        m = re.fullmatch(r"(\d+)(?:\.([0-9a-f]{16}))?\.json", f)
         if not m:
             continue
         path = os.path.join(sessions_dir(), f)
@@ -1383,8 +1411,8 @@ def reap_orphaned_mirrors(remote, say, unbacked=False, keep=(), bridges=None):
         if isinstance(d, dict):
             owners.append((path, pid, d))
             entries.append(d)
-    for _, pid, d in owners:
-        if (d.get("pid") != pid or pid in keep
+    for path, pid, d in owners:
+        if (os.path.basename(path) != f"{pid}.json" or d.get("pid") != pid or pid in keep
                 or not (mirror_orphaned(d) or (unbacked and (mirror_unbacked(d) or mirror_ghost(d, entries))))
                 or stable_label(d.get("unimatrixRemote") or "") != stable_label(remote)):
             continue
@@ -1697,6 +1725,24 @@ def bridge_unlisted(pid):
     return not os.path.exists(os.path.join(sessions_dir(), f"{pid}.json"))
 
 
+def mirror_record(row, cfg, scan, owner, ip):
+    e = row["entry"]
+    far_sock = e["messagingSocketPath"]
+    d = {k: v for k, v in e.items() if k not in ("pid", "procStart", "pidDomain", "messagingSocketPath")}
+    if "name" in d:
+        d["name"] = mirror_entry_name(e, cfg.remote, far_sock, scan)
+        d["unimatrixFarName"] = e["name"]
+    d.update(mirror_identity(e, cfg.remote))
+    c = _contract()
+    d[c.BOX_FIELD] = d.get(c.BOX_FIELD) or c.box_id(cfg.remote)
+    d.pop(REMOTE_IP_FIELD, None)
+    if ip:
+        d[REMOTE_IP_FIELD] = ip
+    d.update(farPid=e["pid"], unimatrixRemote=cfg.remote,
+             **{FAR_SOCKET_FIELD: far_sock}, **owner, **far_seen_fields(), **engine_fields(row))
+    return d
+
+
 def mirror(row, cfg, say, scan=None):
     e = row["entry"]
     far_sock = e["messagingSocketPath"]
@@ -1708,20 +1754,10 @@ def mirror(row, cfg, say, scan=None):
                          cfg.remote, cfg.key, tunnel_remote=cfg.tunnel_remote, supervisor=os.getpid()))
     BOUND_SINCE[b.pid] = time.time()
     time.sleep(1)
-    d = {k: v for k, v in e.items() if k not in ("pid", "procStart", "pidDomain", "messagingSocketPath")}
-    if "name" in d:
-        d["name"] = mirror_entry_name(e, cfg.remote, far_sock, scan)
-        d["unimatrixFarName"] = e["name"]
-    d.update(mirror_identity(e, cfg.remote))
-    c = _contract()
-    d[c.BOX_FIELD] = d.get(c.BOX_FIELD) or c.box_id(cfg.remote)
-    d.pop(REMOTE_IP_FIELD, None)
-    ip = remote_ip(cfg.remote)
-    if ip:
-        d[REMOTE_IP_FIELD] = ip
-    d.update(pid=b.pid, procStart=proc_start(b.pid), pidDomain=pid_domain(),
-             messagingSocketPath=endpoint, farPid=e["pid"], unimatrixRemote=cfg.remote,
-             **{FAR_SOCKET_FIELD: far_sock}, **supervisor_fields(), **far_seen_fields(), **engine_fields(row))
+    d = mirror_record(row, cfg, scan, supervisor_fields(), remote_ip(cfg.remote))
+    d.update(pid=b.pid, procStart=proc_start(b.pid), pidDomain=pid_domain(), messagingSocketPath=endpoint)
+    b.unimatrix_bridge_start = d["procStart"]
+    b.unimatrix_retirement = None
     sess = sessions_dir()
     write_json_atomic(os.path.join(sess, f"{b.pid}.json"), d)
     write_peer_key(os.path.join(sess, key_name(b.pid, endpoint)),
@@ -1878,6 +1914,125 @@ def replaced_by_live_row(pid, far_sids):
 
 ABSENT_POLLS_BEFORE_UNMIRROR = 2
 _ABSENT = {}  # far socket -> consecutive polls its row was missing from the far roster
+
+
+def far_inventory(fetched):
+    """Exact identifiers from a successful export, before any local alias or mirror filtering."""
+    identities = set()
+    for row in fetched:
+        entry = row["entry"]
+        ids = [entry.get(key) for key in ("target", "sessionId") if entry.get(key)]
+        if not ids or not all(isinstance(value, str) for value in ids):
+            return None
+        identities.update(ids)
+    return sorted(identities)
+
+
+def mirror_request(rows, cfg, owner, scan, inventory=None):
+    """Build one local control request for a far roster, including its hidden reply routes."""
+    ip = remote_ip(cfg.remote) if rows else None
+    scan = list(scan)
+    records = []
+    for sock, row in rows.items():
+        if claude_worker(row["entry"], remote=True):
+            continue
+        if alias_duplicate(cfg.remote, sock, scan):
+            continue
+        record = mirror_record(row, cfg, scan, owner, ip)
+        records.append(record)
+        if record.get("name"):
+            scan.append((bare_name(record["name"]), mirror_scan_key(cfg.remote, sock)))
+    request = {"op": "sync-mirrors", "remote": cfg.remote, "key": cfg.key,
+               "tunnel_remote": cfg.tunnel_remote, "owner": owner, "routes": records}
+    if inventory is not None:
+        request["far_inventory"] = inventory
+    return request
+
+
+def _mirror_control(req):
+    # Import by path only in the roster supervisor. The router imports these registry helpers.
+    mod = sys.modules.get("unimatrix_roster_router")
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("unimatrix_roster_router", HERE / "unimatrix-peer-router.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules[spec.name] = mod
+    return mod.request_line(mod.endpoint_path(mod.ROUTER_ENDPOINT_SEED), req, 3)
+
+
+def sync_shared(bridges, current, rows, cfg, owner, say):
+    """Publish hub routes while retaining legacy endpoints for replies already in flight."""
+    far_ids = {}
+    for row in rows.values():
+        entry = row["entry"]
+        far_ids.setdefault(bare_name(entry.get("name")), set()).add(entry.get("sessionId"))
+    previous_misses = getattr(cfg, "mirror_misses", {})
+    kept, misses = dict(rows), {}
+    for sock in current.keys() - rows.keys():
+        prior = current[sock]["entry"]
+        live_ids = far_ids.get(bare_name(prior.get("name")), ())
+        replaced = live_ids and prior.get("sessionId") and prior["sessionId"] not in live_ids and None not in live_ids
+        missed = previous_misses.get(sock, 0) + 1
+        if not replaced and missed < ABSENT_POLLS_BEFORE_UNMIRROR:
+            kept[sock], misses[sock] = current[sock], missed
+    try:
+        request = mirror_request(kept, cfg, owner, live_sessions() if kept else (),
+                                 inventory=getattr(cfg, "far_inventory", None))
+        response = _mirror_control(request)
+    except (OSError, ValueError):
+        return False
+    if not response.get("ok"):
+        return False
+    generation = {"pid": response.get("pid"), "procStart": response.get("procStart")}
+    if not _liveness().supervisor_live(generation):
+        return False
+    expected = {(d[FAR_SOCKET_FIELD], d.get("sessionId"), d["farPid"]) for d in request["routes"]}
+    confirmed = response.get("routes")
+    if not isinstance(confirmed, list) or sorted(confirmed) != sorted(sock for sock, _, _ in expected):
+        return False
+    published = {(d[FAR_SOCKET_FIELD], d.get("sessionId"), d.get("farPid"))
+                 for d in session_entries() if d.get("unimatrixSharedMirror")
+                 and d.get("pid") == generation["pid"] and d.get("procStart") == generation["procStart"]
+                 and d.get("unimatrixRemote") == cfg.remote and d.get(FAR_SOCKET_FIELD)
+                 and all(d.get(field) == value for field, value in owner.items())}
+    if published != expected:
+        return False
+    # Older bridges can acknowledge custody before SSH completes. Only ask versions we launched
+    # with cooperative retirement to stop, and keep them tracked until their process exits.
+    current_sockets = {sock for sock, _, _ in expected}
+    for sock, bridge in list(bridges.items()):
+        if bridge.poll() is not None:
+            BOUND_SINCE.pop(bridge.pid, None)
+            del bridges[sock]
+            continue
+        start = getattr(bridge, "unimatrix_bridge_start", None)
+        if sock not in current_sockets:
+            misses[sock] = min(previous_misses.get(sock, 0) + 1, ABSENT_POLLS_BEFORE_UNMIRROR)
+            if misses[sock] < ABSENT_POLLS_BEFORE_UNMIRROR:
+                continue
+        if start and bridge.unimatrix_retirement != generation:
+            try:
+                request_stop(bridge.pid, start, "mirror-bridge", cfg.remote, replacement=generation)
+            except OSError as exc:
+                say(f"bridge {bridge.pid} retirement request failed: {exc}")
+            else:
+                bridge.unimatrix_retirement = generation
+    cfg.mirror_generation = generation
+    cfg.mirror_misses = misses
+    current.clear()
+    current.update((sock, kept[sock]) for sock in confirmed)
+    return True
+
+
+def reconcile_mirrors(bridges, current, rows, cfg, owner, say):
+    if sync_shared(bridges, current, rows, cfg, owner, say):
+        return
+    generation = getattr(cfg, "mirror_generation", None)
+    if generation and _liveness().supervisor_live(generation):
+        return
+    cfg.mirror_generation = None
+    current.clear()
+    guarded(say, "sync", sync, bridges, rows, cfg, say)
 
 
 def sync(bridges, rows, cfg, say) -> None:
@@ -2039,7 +2194,8 @@ def _serve(cfg) -> None:
     stamp_supervisor(cfg.remote, "bridge")
     own_start = guarded(say, "own start", proc_start, os.getpid(), default=None)
     sup = supervisor_record(cfg.supervisor, say)
-    bridges = {}
+    bridges, shared = {}, {}
+    owner = {"unimatrixRosterPid": os.getpid(), "unimatrixRosterProcStart": own_start}
     link_path = link_state_path(cfg.remote)
     # No record yet: None, so the first poll writes one and the G-EM watch sees a new box's first state.
     link = read_link_state(link_path) if os.path.exists(link_path) else None
@@ -2064,16 +2220,18 @@ def _serve(cfg) -> None:
                                default=link)
             if _now() >= next_fetch:
                 try:
-                    rows = far_rows(fetch_roster(cfg.remote, cfg.key, cfg.tunnel_remote), cfg.remote, skip, say,
-                                    keep=bridges)
+                    fetched = fetch_roster(cfg.remote, cfg.key, cfg.tunnel_remote)
+                    rows = far_rows(fetched, cfg.remote, skip, say, keep=bridges.keys() | shared.keys())
+                    cfg.far_inventory = far_inventory(fetched)
                 except Exception as ex:
                     failures += 1
                     if not stale:
                         say(f"ROSTER-STALE {cfg.remote}: {ex}")
                     stale = True
                     next_fetch = _now() + backoff_seconds(failures)
+                    retained = {b.pid for b in bridges.values()} if getattr(cfg, "mirror_generation", None) else ()
                     reaped = guarded(say, "reap", reap_orphaned_mirrors, cfg.remote, say, unbacked=True,
-                                     bridges=bridges)
+                                     bridges=bridges, keep=retained)
                     if reaped:
                         # A reset that reaps a live far session's mirror must not also leave it dark for the
                         # backoff: redial next tick, past the Windows replay cap. Nothing left to reap, so a
@@ -2082,7 +2240,7 @@ def _serve(cfg) -> None:
                         _DIALS.pop(cfg.remote, None)
                 else:
                     failures, stale, next_fetch = 0, False, 0.0
-                    guarded(say, "sync", sync, bridges, rows, cfg, say)
+                    reconcile_mirrors(bridges, shared, rows, cfg, owner, say)
                     guarded(say, "reap", reap_orphaned_mirrors, cfg.remote, say, unbacked=True,
                             keep={b.pid for b in bridges.values()})
                     guarded(say, "agy reap", reap_unbacked_agy_faces, say)
@@ -2093,6 +2251,8 @@ def _serve(cfg) -> None:
                 clear_stop(os.getpid())
                 break
     finally:
+        if shared:
+            guarded(say, "drop shared routes", _mirror_control, mirror_request({}, cfg, owner, []))
         tree_kill_many([b.pid for b in bridges.values()])
 
 

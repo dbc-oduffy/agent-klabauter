@@ -41,6 +41,15 @@ def test_original_task_title_is_idempotent_and_birth_verified(live,monkeypatch: 
     assert read(live)['original_task_title']=='Original task'
 
 
+def test_initially_untitled_thread_stays_untitled_in_original_metadata_across_resume(live):
+    assert registry.preserve_task_title(SID, None, live)["original_task_title"] is None
+    row = registry.register_current(
+        {"session_id": SID, "cwd": str(live), "hook_event_name": "SessionStart", "source": "resume"}, live)
+    assert row["original_task_title"] is None
+    assert registry.preserve_task_title(SID, "rendered alias", live)["original_task_title"] is None
+    assert read(live)["original_task_title"] is None
+
+
 def test_end_and_title_rmw_do_not_erase_either_record(live,monkeypatch: pytest.MonkeyPatch) -> None:
     original=registry.atomic_write_bytes
     title_writing=threading.Event(); release=threading.Event(); end_started=threading.Event()
@@ -178,6 +187,20 @@ def test_registry_reuses_observed_cli_audience_for_native_start(live,monkeypatch
         monkeypatch.setenv('COORDINATOR_PARENT_SESSION_ID',SID)
     row=registry.register_current({'session_id':SID,'cwd':str(live),'hook_event_name':'SessionStart','source':'startup'},live)
     assert row['role']==expected
+    assert ('address_version' in row) == (expected == 'em')
+    assert (live / '.alias-sequence').exists() == (expected == 'em')
+
+
+def test_worker_resume_drops_prior_route_without_allocating_another(live):
+    payload = {"session_id": SID, "cwd": str(live)}
+    prior = registry.register_current(payload, live, env={})
+    assert prior["address_version"] == 1
+    sequence = (live / ".alias-sequence").read_bytes()
+    for env in ({"COORDINATOR_AGENT_ROLE": "workflow-agent"}, {}):
+        row = registry.register_current(payload, live, env=env)
+        assert row["role"] == "workflow-agent"
+        assert "address_version" not in row and "box" not in row
+        assert (live / ".alias-sequence").read_bytes() == sequence
 
 
 def test_session_start_payload_model_is_observation_and_survives_end(live,monkeypatch: pytest.MonkeyPatch) -> None:

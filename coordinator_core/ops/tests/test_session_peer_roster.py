@@ -14,11 +14,13 @@ from coordinator_core.ops.session_peer_roster import _session_peer_roster
 from coordinator_core.session import harness_registry as hr
 from pathlib import Path
 import pytest
+import psutil
 
 
 def _record(name, socket, cwd: str = "/repo/claude-klabauter"):
+    pid = os.getpid()
     return hr.RegistryRecord(
-        pid=1, start_epoch=1000.0, cwd=cwd, name=name, messaging_socket_path=socket
+        pid=pid, start_epoch=psutil.Process(pid).create_time(), cwd=cwd, name=name, messaging_socket_path=socket
     )
 
 
@@ -71,7 +73,7 @@ def test_row_shape(monkeypatch: pytest.MonkeyPatch) -> None:
         "pid",
     }
     assert row["kind"] == "claude"
-    assert row["pid"] == 1
+    assert row["pid"] == os.getpid()
     assert row["is_self"] is True
     assert re.fullmatch(r"claude-klabauter-57 \[[0-9a-f]{6,12}\]", row["address"])
     assert row["self_determination"] == "resolved"

@@ -21,7 +21,7 @@ def codex_roots(tmp_path, monkeypatch):
     """The face thread and `thread` are CLI roots with a rollout; the classifier itself stays real."""
     row = {"cwd": str(tmp_path), "source": "cli", "thread_source": "user", "agent_path": None}
     monkeypatch.setattr(router, "codex_thread_metadata",
-                        lambda home: {ident: {"id": ident, **row} for ident in (TEST_THREAD, "thread")})
+                        lambda home, targets=None: {ident: {"id": ident, **row} for ident in (TEST_THREAD, "thread")})
     monkeypatch.setattr(router, "codex_rollout_addressable", lambda home, ident, index: True)
 
 
@@ -65,16 +65,19 @@ def test_pipe_router_faces_and_private_acl(tmp_path):
             assert sd.GetSecurityDescriptorDacl().GetAceCount() == 1
             assert sd.GetSecurityDescriptorControl()[0] & win32security.SE_DACL_PROTECTED
             frame = router._contract().build_frame("unused", "test-sender", "face message")
+            ep = r.endpoint_of("codex-test")
+            key = tmp_path / "sessions" / router._roster().key_name(r.faces["codex-test"].pid, ep)
+            auth = (json.dumps({"type": "auth", "token": json.loads(key.read_text())["peerToken"]}) + "\n").encode()
+
             def send_split_headers():
                 import time
                 import win32file
-                ep = r.endpoint_of("codex-test")
                 h = win32file.CreateFile(ep, win32file.GENERIC_READ | win32file.GENERIC_WRITE,
                                          0, None, win32file.OPEN_EXISTING, 0, None)
                 try:
-                    win32file.WriteFile(h, b'{"type":"auth"}\n')
+                    win32file.WriteFile(h, auth)
                     time.sleep(0.02)
-                    win32file.WriteFile(h, b'{"type":"auth"}\n' + (json.dumps(frame) + "\n").encode())
+                    win32file.WriteFile(h, auth + (json.dumps(frame) + "\n").encode())
                 finally:
                     h.Close()
             await asyncio.to_thread(send_split_headers)
@@ -128,7 +131,7 @@ def test_codex_queue_fallback_without_unix_streams(monkeypatch):
     monkeypatch.delattr(asyncio, "open_unix_connection", raising=False)
     calls = []
 
-    async def queue(thread, text, timeout):
+    async def queue(thread, text, timeout, *, on_queued=None, on_echoed=None, sock=None):
         calls.append((thread, text, timeout))
         return "queued reply"
 
@@ -184,7 +187,7 @@ def test_outbound_frame_is_written_by_its_registered_face(tmp_path):
             key.write_text(json.dumps({"peerToken": "recipient-test-token", "procStart": "test",
                                        "pidDomain": "win32:test"}))
             face_pid = r.faces["codex-test"].pid
-            registration = json.loads((tmp_path / "sessions" / f"{face_pid}.json").read_text())
+            registration = json.loads(Path(r.faces["codex-test"].reg.entry).read_text())
             face_key = tmp_path / "sessions" / router._roster().key_name(face_pid, r.endpoint_of("codex-test"))
             face_credentials = json.loads(face_key.read_text())
             import re

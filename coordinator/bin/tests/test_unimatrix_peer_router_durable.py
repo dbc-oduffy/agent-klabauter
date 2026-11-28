@@ -47,13 +47,15 @@ def test_peer_restart_keeps_the_same_address(box):
         s = FakeSender(str(box / "s.sock"))
         await r.start()
         try:
-            old = r.faces["codex-a"].pid
+            old = r.faces["codex-a"].reg
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "one"))
             await until(lambda: len(s.frames) == 1)
             await r.restart_face("codex-a")
-            new = r.faces["codex-a"].pid
-            assert new != old
-            assert not (box / "sessions" / f"{old}.json").exists()
+            new = r.faces["codex-a"].reg
+            assert new.pid == old.pid == os.getpid()
+            assert new.entry == old.entry and new.key == old.key
+            assert not new.accepts(old.token)
+            assert json.loads(Path(new.key).read_text())["peerToken"] == new.token
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "two"))
             await until(lambda: len(s.frames) == 2)
             assert all("[reply] codex-a: " in c for c in s.contents())
