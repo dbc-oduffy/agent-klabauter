@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import base64
 import importlib.util
+import os
 import re
 import shlex
 import subprocess
@@ -101,7 +102,11 @@ def local_target(entries: Any, name: str | None = None, session_id: str | None =
         rows = [e for e in rows if counts[e["name"]] == 1] or rows
         # An external-vendor leg (agy/grok/codex) is the wrong probe sink: far boxes carry extra mirror rows
         # for it (2026-11-26: every probe refused "ambiguous" on an agy leg) and a pending leg may not listen.
-        rows.sort(key=lambda e: (e.get("vendor") not in (None, "claude"), bool(e.get("leg_mode"))))
+        # trap: an arbitrary first row is some peer's live EM inbox (2026-11-28: probes landed in example-game-repo's EM);
+        # the publishing session itself is the sink, else the group EM, whose lane the transport is.
+        own = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        rows.sort(key=lambda e: (e["sessionId"] != own, not e["name"].startswith("group-em"),
+                                 e.get("vendor") not in (None, "claude"), bool(e.get("leg_mode"))))
     return (rows[0]["name"], rows[0]["sessionId"]) if rows else None
 
 

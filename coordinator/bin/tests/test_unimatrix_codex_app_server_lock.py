@@ -240,23 +240,35 @@ def test_disconnected_root_is_unavailable_even_when_daemon_retains_it(tmp_path, 
             assert server.poll() is None, "isolated daemon exited before binding"
             await asyncio.sleep(0.02)
         async with client(endpoint) as observer:
-            async with client(endpoint) as owner:
-                result = await owner.call("thread/start", {"cwd": str(tmp_path), "threadSource": "user"})
-                target = result["thread"]["id"]
-            thread = (await observer.call("thread/read", {"threadId": target, "includeTurns": False}))["thread"]
-            assert thread["id"] == target and thread["parentThreadId"] is None
-            bound = {"schema_version": 1, "address_version": 1, "name": NAME, "provider": "codex",
-                     "box": protocol.local_box(), "session_id": target}
             directory = tmp_path / "settings" / "host-sessions" / "codex"
             directory.mkdir(parents=True)
-            (directory / f"{target}.json").write_text(json.dumps({**bound, "role": "em", "cwd": str(tmp_path),
-                                                                   "pid": server.pid}), encoding="utf-8")
-            row = {**bound, "vendor": "codex", "target": target, "codexPid": server.pid,
-                   "codexProcStart": _proc().proc_start(server.pid)}
+            peers = {}
+            second_name = "coordinator-content-repo-codex-machine-b-lo-26"
+            for name in (NAME, second_name):
+                async with client(endpoint) as owner:
+                    result = await owner.call("thread/start", {"cwd": str(tmp_path), "threadSource": "user"})
+                    target = result["thread"]["id"]
+                thread = (await observer.call("thread/read", {"threadId": target, "includeTurns": False}))["thread"]
+                assert thread["id"] == target and thread["parentThreadId"] is None
+                bound = {"schema_version": 1, "address_version": 1, "name": name, "provider": "codex",
+                         "box": protocol.local_box(), "session_id": target}
+                (directory / f"{target}.json").write_text(json.dumps({**bound, "role": "em", "cwd": str(tmp_path),
+                                                                       "pid": server.pid}), encoding="utf-8")
+                peers[name] = {**bound, "vendor": "codex", "target": target, "codexPid": server.pid,
+                               "codexProcStart": _proc().proc_start(server.pid)}
+            assert peers[NAME]["target"] != peers[second_name]["target"]
+            registry = tmp_path / "peers.json"
+            registry.write_text(json.dumps(list(peers.values())), encoding="utf-8")
+            peers = {row["name"]: row for row in protocol.load_peers(registry)}
+            assert set(peers) == {NAME, second_name}
             locks = tmp_path / "thread-writer-locks"
-            assert _proc().agy_presence_held(target, presence_dir=locks)
-            assert server.pid in (_proc().lock_holder_pids(locks / f"{target}.lock") or ())
-            assert _proc().codex_holder_live(row) is False, thread.get("canAcceptDirectInput")
+            for row in peers.values():
+                target = row["target"]
+                assert _proc().agy_presence_held(target, presence_dir=locks)
+                assert server.pid in (_proc().lock_holder_pids(locks / f"{target}.lock") or ())
+            assert _proc().codex_holders_live(peers) == dict.fromkeys(peers, False)
+            for row in peers.values():
+                assert _proc().codex_holder_live(row) is False
 
     # external-constraint: macOS Unix socket paths are limited to 103 bytes.
     with tempfile.TemporaryDirectory(dir="/tmp") as short_dir:

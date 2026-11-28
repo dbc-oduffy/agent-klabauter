@@ -236,6 +236,16 @@ def test_far_posix_root_is_not_taken_for_this_box(tmp_path, monkeypatch):
     assert [b["registered_as"] for b in boxes if b["box_id"] == local] == ["machine-a"]
 
 
+def test_far_windows_box_sharing_this_settings_root_is_its_own_box(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(fl.socket, "gethostname", lambda: "machine-a")
+    local = box_registry.local_box_id(home)
+    _reg(home, "machine-a", str(home), "u@machine-a.local", 5)
+    _reg(home, "gipsy", str(home), "gipsy-lan", 6)
+    boxes = fl.registered_boxes(home)
+    assert sorted(b["box_id"] for b in boxes) == sorted([local, "gipsy"])
+
+
 def test_alias_rows_of_one_host_collapse_to_the_freshest(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
     _reg(home, "gipsy", str(tmp_path / "a"), "u@gipsy.lan", 1)

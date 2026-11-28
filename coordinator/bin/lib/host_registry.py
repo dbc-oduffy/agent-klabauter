@@ -25,6 +25,8 @@ class HostSpec:
     foreign: bool
     plugin_host: bool
     home_env_is_base: bool = False
+    engine_host: bool = True
+    home_env_suffix: str = ""
 
 
 REGISTRY: tuple[HostSpec, ...] = (
@@ -34,12 +36,14 @@ REGISTRY: tuple[HostSpec, ...] = (
     HostSpec("grok", ("grok", "grok.exe", "grok.cmd"), "GROK_HOME", ".grok", True, True),
     # Mistral's CLI is `vibe`, not `mistral`: binaries name the detected executable, the id names the vendor.
     HostSpec("mistral", ("vibe", "vibe.exe"), "VIBE_HOME", ".vibe", True, False),
+    HostSpec("muse", ("muse", "muse.exe", "muse.cmd"), "XDG_CONFIG_HOME", ".config/muse", True, False,
+             engine_host=False, home_env_suffix="muse"),
 )
 
 #: Ids of every registered host, registry order.
 IDS: tuple[str, ...] = tuple(s.id for s in REGISTRY)
-#: Ids of the non-Claude hosts, registry order.
-FOREIGN: tuple[str, ...] = tuple(s.id for s in REGISTRY if s.foreign)
+#: Non-Claude hosts supported by the engine setup and host-hook contract.
+FOREIGN: tuple[str, ...] = tuple(s.id for s in REGISTRY if s.foreign and s.engine_host)
 
 
 def ids() -> tuple[str, ...]:
@@ -48,7 +52,7 @@ def ids() -> tuple[str, ...]:
 
 
 def foreign_ids() -> tuple[str, ...]:
-    """Ids of the non-Claude hosts."""
+    """Ids of the foreign engine setup targets."""
     return FOREIGN
 
 
@@ -78,5 +82,6 @@ def home(host: HostSpec, env: Optional[Mapping[str, str]] = None, platform: Opti
     env = os.environ if env is None else env
     override = env.get(host.home_env) if host.home_env else None
     if override:
-        return Path(override) / host.home_default if host.home_env_is_base else Path(override)
+        suffix = host.home_default if host.home_env_is_base else host.home_env_suffix
+        return Path(override) / suffix
     return user_home(env, platform) / host.home_default

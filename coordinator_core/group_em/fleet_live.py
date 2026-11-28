@@ -279,9 +279,14 @@ def registered_boxes(home: Optional[Path] = None) -> list:
     local = box_registry.local_box_id(base)
     home_root = str(base.resolve())
     records = [dict(b) for b in box_registry.read_boxes(base / "state" / "group-em")]
+    this_host = _label(socket.gethostname())
     merged: dict = {}
     for rec in records:
-        if rec.get("box_id") == local or _root_is_this_home(rec.get("root"), home_root):
+        far_host = _host_label(rec)
+        # trap: a far Windows box registers the same settings root path as this one; an ssh host
+        # naming another machine is never this box, whatever its root says (2026-11-28).
+        root_is_here = (far_host is None or far_host == this_host) and _root_is_this_home(rec.get("root"), home_root)
+        if rec.get("box_id") == local or root_is_here:
             if rec.get("box_id") != local:
                 rec["registered_as"] = rec.get("box_id")
                 rec["box_id"] = local

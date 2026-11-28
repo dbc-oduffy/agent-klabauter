@@ -19,19 +19,25 @@ AGY_EM_EFFORT = "high"
 # Canonical `vibe --thinking` levels (`vibe -h`: off|low|medium|high|xhigh|max, or a
 # level the model lists). Headless EM plans at high, matching agy and grok.
 MISTRAL_EM_EFFORT = "high"
+# external-constraint: muse 1.4.25 reasoning_effort levels; one catalogued model, so only the sonnet slot is verified.
+MUSE_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
+MUSE_EM_EFFORT = "high"
+MUSE_EXECUTE_EFFORT = "medium"
 PROVIDER_TIER_MODELS: dict[str, dict[str, str | None]] = {
+    "muse": dict(zip(TIERS, (None, "muse-wonder-1.0", None, None, None))),
     "codex": dict(zip(TIERS, ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", None, None))),
     "agy": dict(zip(TIERS, ("gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", None, None))),
     "grok": dict(zip(TIERS, ("grok-4.5", "grok-4.7-build-fast", "grok-4.7", None, None))),
-    "mistral": dict(zip(TIERS, ("mistral-small-2603", "mistral-large-4", "mistral-large-4", None, None))),
+    "mistral": dict(zip(TIERS, ("deepseek-v4-1-flash-1017", "mistral-large-4", "mistral-large-4", None, None))),
     "deepseek": dict(zip(TIERS, ("deepseek-flash", "deepseek-flash", "deepseek-v4-pro", None, None))),
 }
 
 MODEL_SOURCES = {
+    "muse": "muse 1.4.25 on this host 2026-11-28: muse-wonder-1.0 is the only catalogued model (settings model_reasoning_efforts key)",
     "codex": "Codex native catalog IDs pinned by enrollment contract 2026-11-20: gpt-6.2-astra frontier, gpt-6.2-sol workhorse, gpt-6-luna fast",
     "agy": "Gemini 4 catalog IDs verified 2026-11-23 on agy 1.5.15 (effort passed separately via --effort): gemini-4-carbon frontier (opus), gemini-4-neon workhorse (sonnet), gemini-4-hydrogen fast (haiku); https://antigravity.google/docs/cli/headless/",
     "grok": "grok models on this host 2026-11-23 (default grok-4.7; also grok-4.7-build-fast, grok-4.6, grok-4.5); https://docs.x.ai/developers/models/grok-4.7",
-    "mistral": "https://docs.mistral.ai/models/mistral-large-4-0; https://docs.mistral.ai/models/mistral-small-4-0-26-03; operational routing roles, verified 2026-11-07",
+    "mistral": "vibe model catalog on this host 2026-11-28 serves mistral-large-4-0 (alias mistral-large-4) and deepseek-v4-1-flash-1017, not mistral-small-2603; https://docs.mistral.ai/models/mistral-large-4-0",
     "deepseek": "https://api-docs.deepseek.com/quick_start/pricing; operational routing roles, not measured quality equivalence",
 }
 

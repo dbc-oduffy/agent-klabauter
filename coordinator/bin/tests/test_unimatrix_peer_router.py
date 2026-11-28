@@ -1338,7 +1338,13 @@ def _dead_pid():
     return p.pid
 
 
-def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box):
+@pytest.fixture
+def grok_root_env(monkeypatch):
+    for key in ("COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box, grok_root_env):
     async def go():
         home = box / "grok"
         home.mkdir()
@@ -1364,7 +1370,7 @@ def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box):
     run(go())
 
 
-def test_live_discovered_scans_grok_registry(tmp_path):
+def test_live_discovered_scans_grok_registry(tmp_path, grok_root_env):
     home = tmp_path / "grok"
     home.mkdir()
     (tmp_path / "proj" / ".git").mkdir(parents=True)
@@ -2251,7 +2257,7 @@ def test_peer_send_identifies_itself_by_thread_id_not_name(box):
     run(go())
 
 
-def test_grok_explicit_send_is_stamped_with_its_roster_name_and_replies_route_back(box):
+def test_grok_explicit_send_is_stamped_with_its_roster_name_and_replies_route_back(box, grok_root_env):
     """A send whose as_target is a Grok session id arrives as the grok peer name, not a transport face."""
     async def go():
         home = box / "grok"
@@ -2308,7 +2314,123 @@ def test_send_cli_resolves_own_target_from_host_env():
     spec.loader.exec_module(m)
     assert m.own_target({"CODEX_THREAD_ID": "thr-9"}) == "thr-9"
     assert m.own_target({"ANTIGRAVITY_CONVERSATION_ID": "conv-9"}) == "conv-9"
+    with pytest.raises(ValueError, match="no verified Muse root"):
+        m.own_target({"MUSE_SESSION_ID": "unverified", "CODEX_THREAD_ID": "neighbor"})
+    with pytest.raises(ValueError, match="no matching live Vibe root"):
+        m.own_target({"VIBE_SESSION_ID": "vibe-9"})
     assert m.own_target({}) == ""
+
+
+@pytest.mark.parametrize("vendor", ["mistral", "muse"])
+def test_host_router_addressed_send_and_correlated_reply(box, monkeypatch, vendor, request):
+    target = "937387b3-0000-4000-8000-000000000001"
+    neighbor = "937387b3-0000-4000-8000-000000000002"
+    home = box / "vibe"
+    helper = pr._core_module("adapters.vibe")
+    monkeypatch.setenv("VIBE_HOME", str(home))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(box))
+    monkeypatch.setenv("XDG_DATA_HOME", str(box / "data"))
+    if vendor == "mistral":
+        active = home / "logs" / "session" / "active"
+        active.mkdir(parents=True)
+        invalid_pid = "937387b3-0000-4000-8000-000000000004"
+        (active / f"{invalid_pid}.lock.json").write_text(json.dumps({
+            "session_id": invalid_pid, "process_id": 1 << 80,
+        }), encoding="utf-8")
+        for sid in (target, neighbor, "child-not-a-root"):
+            (active / f"{sid}.lock.json").write_text(json.dumps({
+                "session_id": sid, "process_id": os.getpid(),
+            }), encoding="utf-8")
+        assert list(helper._live_roots()) == []
+        for sid in (target, neighbor):
+            held = (active / f"{sid}.lock").open("a+b")
+            request.addfinalizer(held.close)
+            assert pr._core_module("transport").lock_file(held)
+        assert helper.live_sender(parent_of=lambda _: None) is None  # both roots share the fixture PID
+        (active / f"{neighbor}.lock.json").write_text(json.dumps({
+            "session_id": neighbor, "process_id": os.getppid(),
+        }), encoding="utf-8")
+        binding = box / "host-sessions" / "mistral" / f"{target}.json"
+        binding.parent.mkdir(parents=True)
+        binding.write_text(json.dumps({"provider": "mistral", "session_id": target,
+                                       "name": "repo-mistral-box-7"}), encoding="utf-8")
+    else:
+        muse = pr._core_module("adapters.muse")
+        native = box / "data" / "muse" / "runtime" / "muse" / "sessions"
+        leases = box / "unimatrix" / "muse-legs"
+        native.mkdir(parents=True)
+        leases.mkdir(parents=True)
+        for sid, pid in ((target, os.getpid()), (neighbor, os.getppid())):
+            record = native / f"{sid}.json"
+            record.write_text(json.dumps({"schema_version": 1, "session_id": sid,
+                                          "target_eligibility": "message_capable",
+                                          "process_generation_hint": f"pid={pid}"}))
+            (leases / f"{sid}.json").write_text(json.dumps({
+                "session_id": sid, "pid": pid, "proc_start": pr._liveness().proc_start(pid),
+                "native_record": str(record),
+            }))
+
+    async def go():
+        sender = FakeSender(str(box / "origin.sock"))
+        register_session(box, "origin", sender.path)
+        router = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
+                           endpoint_dir=box / "eps")
+        await router.start()
+        try:
+            names = {p["target"]: name for name, p in router.peers.items() if p["vendor"] == vendor}
+            assert set(names) == {target, neighbor}
+            nonce = "round-trip-9f41"
+            accepted = await router._dispatch({"op": "send", "as": "origin", "to": target, "text": nonce})
+            assert accepted["ok"] and accepted["msg_id"] and "reply" not in accepted
+            if vendor == "mistral":
+                assert names[target] == "repo-mistral-box-7"
+                hook = pr._load("unimatrix-vibe-hook-preagent-drain.py", "vibe_drain_test")
+                assert hook.drain_for_payload(json.dumps({"session_id": neighbor})) is None
+                output = json.loads(hook.drain_for_payload(json.dumps({"session_id": target})))
+                body = output["hook_specific_output"]["additional_context"]
+                assert body.startswith("[unimatrix from origin]")
+            else:
+                assert accepted["queued"] and accepted.get("written") is not True
+                monkeypatch.setenv("MUSE_SESSION_ID", target)
+                monkeypatch.setenv("MUSE_THREAD_ID", target)
+                emissions = []
+                muse.handle_hook({"hook_event_name": "UserPromptSubmit", "session_id": target}, emissions.append)
+                body = emissions[0]["hookSpecificOutput"]["additionalContext"]
+            assert nonce in body and "--to origin" in body
+
+            send_cli = pr._load("unimatrix-send.py", "unimatrix_send_host_roundtrip")
+            monkeypatch.setattr(send_cli, "_mirror_name", lambda _: "")
+            for key in ("MUSE_SESSION_ID", "VIBE_SESSION_ID", "CODEX_THREAD_ID",
+                        "ANTIGRAVITY_CONVERSATION_ID", "UNIMATRIX_GROK_SESSION_ID", "CLAUDE_SESSION_ID",
+                        "CLAUDE_CODE_SESSION_ID", "GROK_SESSION_ID"):
+                monkeypatch.delenv(key, raising=False)
+            if vendor == "muse":
+                monkeypatch.setenv("MUSE_SESSION_ID", target)
+                monkeypatch.setenv("MUSE_THREAD_ID", target)
+            monkeypatch.setenv("CODEX_THREAD_ID", neighbor)
+            assert await asyncio.to_thread(
+                send_cli.main, ["--endpoint-dir", str(box / "eps"), "--to", "origin", f"echo {nonce}"],
+            ) == 0
+            await until(lambda: len(sender.frames) == 1)
+            assert sender.frames[0]["provenance"]["target"] == target
+            assert f"[{names[target]}] echo {nonce}" in sender.contents()[0]
+        finally:
+            sender.close()
+            await router.stop()
+
+    run(go())
+
+
+@portable
+@pytest.mark.parametrize("target", ["invalid-target", "937387b3-0000-4000-8000-000000000001"])
+def test_unenrolled_muse_root_returns_refusal_through_its_face(tmp_path, monkeypatch, target):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    r = pr.Router([{"name": "muse-root", "vendor": "muse", "target": target}], sessions_dir=tmp_path,
+                  state_dir=tmp_path / "state")
+    frame = pr._contract().build_frame("/origin", "external", "challenge")
+    reply = run(r._dispatch({"op": "inbound", "peer": "muse-root", "frame": frame}))
+    assert reply["ok"] is False and pr.not_delivered(reply["error"])
+    assert not (tmp_path / "unimatrix" / "muse-legs" / f"{target}.queue").exists()
 
 
 @portable
@@ -3564,3 +3686,37 @@ def test_cli_uses_bound_codex_name_for_both_legs_after_registration(box, legacy_
         finally:
             await r.stop()
     run(go())
+
+
+@portable
+@pytest.mark.parametrize("vendor", ["muse", "mistral"])
+@pytest.mark.parametrize("adapter_result", [
+    "delivery failed: native refused", {"written": True}, {"ok": False, "written": True, "msg_id": "forged"},
+    {"queued": True, "msg_id": "native-id"},
+])
+def test_native_host_control_and_inbound_require_a_confirmed_receipt(tmp_path, vendor, adapter_result):
+    calls = []
+    async def adapter(peer, text):
+        calls.append((peer["target"], text))
+        return adapter_result
+
+    r = pr.Router([{"name": "destination", "vendor": vendor, "target": "session-id"}],
+                  sessions_dir=tmp_path, state_dir=tmp_path / "state", adapters={vendor: adapter})
+    frame = pr._contract().build_frame("/origin", "external", "hello")
+    for req in ({"op": "send", "to": "destination", "text": "hello"},
+                {"op": "inbound", "peer": "destination", "frame": frame}):
+        result = run(r._dispatch(req))
+        if isinstance(adapter_result, dict) and adapter_result.get("queued"):
+            assert result == {"ok": True, "queued": True, "msg_id": "native-id"}
+        else:
+            assert result["ok"] is False and result["error"]
+    assert len(calls) == 2 and all(sid == "session-id" and "hello" in text for sid, text in calls)
+
+
+@portable
+def test_conflicting_host_sender_targets_never_stamp_another_root(tmp_path):
+    sid = "937387b3-0000-4000-8000-000000000001"
+    peers = [{"vendor": v, "name": f"{v}-root", "target": sid} for v in ("mistral", "muse")]
+    router = pr.Router(peers, sessions_dir=tmp_path, state_dir=tmp_path / "state")
+    result = run(router._dispatch({"op": "send", "as_target": sid, "to": "external", "text": "reply"}))
+    assert result == {"ok": False, "error": "sender session ID belongs to multiple registered hosts"}

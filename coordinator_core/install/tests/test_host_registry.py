@@ -23,7 +23,7 @@ def _by_path():
 @pytest.mark.parametrize("mod", [pkg_registry, None], ids=["package", "file-path"])
 def test_ids_and_foreign(mod):
     mod = mod or _by_path()
-    assert tuple(s.id for s in mod.REGISTRY) == ("claude", "codex", "agy", "grok", "mistral")
+    assert tuple(s.id for s in mod.REGISTRY) == ("claude", "codex", "agy", "grok", "mistral", "muse")
     assert mod.FOREIGN == ("codex", "agy", "grok", "mistral")
     assert mod.ids() == mod.IDS
 
@@ -40,6 +40,9 @@ def test_spec_unknown_raises_and_known_returns():
 
 def test_home_default_and_override(tmp_path):
     env = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+    muse = pkg_registry.spec("muse")
+    assert pkg_registry.home(muse, env) == tmp_path / ".config" / "muse"
+    assert pkg_registry.home(muse, {**env, "XDG_CONFIG_HOME": str(tmp_path)}) == tmp_path / "muse"
     assert pkg_registry.home(pkg_registry.spec("agy"), env) == tmp_path / ".gemini"
     assert pkg_registry.home(pkg_registry.spec("codex"), env) == tmp_path / ".codex"
     other = tmp_path / "elsewhere"

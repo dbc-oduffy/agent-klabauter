@@ -24,6 +24,7 @@ PAYLOAD = {"session_id": THREAD, "cwd": "/nowhere", "source": "startup",
 @pytest.fixture(autouse=True)
 def _isolated_settings_home(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.delenv("COORDINATOR_AGENT_WORKER", raising=False)
 
 
 def first_row(peers_file):
@@ -144,6 +145,17 @@ def test_subagent_start_and_unstamped_engine_never_allocate(tmp_path, engine_all
     (root / "coordinator_core" / "_engine_stamp").write_text("", encoding="utf-8")
     out = hook.run(PAYLOAD, tmp_path / "p.json", registry, engine_root=str(root))
     assert calls == [] and "unbound" in out["system_message"]
+
+
+@pytest.mark.parametrize("child", [{"agent_id": "child"}, {"parent_session_id": "parent"}, {}])
+def test_child_cannot_republish_a_retained_address(tmp_path, monkeypatch, engine_allocator, child):
+    root, registry, calls = engine_allocator
+    write_address(registry)
+    if not child:
+        monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
+    peers = tmp_path / "peers.json"
+    hook.run({**PAYLOAD, **child}, peers, registry, engine_root=str(root))
+    assert not calls and not peers.exists()
 
 
 def test_a_raising_engine_registration_leaves_the_session_unbound_without_raising(tmp_path, engine_allocator):

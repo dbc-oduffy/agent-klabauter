@@ -191,6 +191,15 @@ def test_the_default_target_prefers_a_session_name_no_other_session_shares():
     assert gate.local_target(dup[:2]) == ("dup", "a")
 
 
+def test_the_default_target_is_the_publishing_session_then_the_group_em(monkeypatch):
+    rows = [{"name": "example-game-repo-em", "sessionId": "h"}, {"name": "group-em-3d", "sessionId": "g"},
+            {"name": "claude-klabauter-em", "sessionId": "me"}]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "me")
+    assert gate.local_target(rows) == ("claude-klabauter-em", "me")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert gate.local_target(rows) == ("group-em-3d", "g")
+
+
 def test_the_default_target_prefers_a_claude_session_over_an_external_vendor_leg():
     rows = [{"name": "agy-x-on-machine-a", "sessionId": "a", "vendor": "agy", "leg_mode": "pending"},
             {"name": "grok-y", "sessionId": "b", "vendor": "grok"},

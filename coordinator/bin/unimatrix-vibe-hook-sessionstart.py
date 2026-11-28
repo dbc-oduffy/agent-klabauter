@@ -105,13 +105,15 @@ def run(payload, peers_file=None, registry_dir=None, engine_root=None) -> "dict 
     reads additional_context and system_message; it cannot block). With engine_root the engine
     allocates the session's address first, so publishing is never unbound.
     """
-    if engine_root and isinstance(payload, dict):
-        allocate_engine_address(payload, engine_root)
-    out = _register(payload, peers_file, registry_dir)
     pointer = load_sibling("unimatrix-codex-hook-sessionstart").worker_pointer()
     if pointer:
-        out = {**(out or {}), "decision": "allow", "additional_context": pointer}
-    return out
+        return {"decision": "allow", "additional_context": pointer}
+    if isinstance(payload, dict):
+        if payload.get("agent_id") or payload.get("parent_session_id"):
+            return None
+        if engine_root:
+            allocate_engine_address(payload, engine_root)
+    return _register(payload, peers_file, registry_dir)
 
 
 def _register(payload, peers_file=None, registry_dir=None):

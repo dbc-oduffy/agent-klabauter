@@ -33,6 +33,21 @@ def test_documented_alias_and_deepseek_operational_roles():
     assert model_for_tier("deepseek", "opus") == "deepseek-v4-pro"
 
 
+def test_muse_row_holds_only_the_verified_id_and_levels():
+    import pytest
+    from coordinator_core.agent_pipe.model_tiers import (
+        MODEL_SOURCES, MUSE_EFFORTS, MUSE_EM_EFFORT, MUSE_EXECUTE_EFFORT, ModelSlotBlocked, model_for_role,
+    )
+    assert MUSE_EFFORTS == {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
+    assert (MUSE_EM_EFFORT, MUSE_EXECUTE_EFFORT) == ("high", "medium")
+    assert model_for_role("muse", "executor") == "muse-wonder-1.0"
+    assert "muse-wonder-1.0" in MODEL_SOURCES["muse"]
+    for tier in ("haiku", "opus", "fable", "mythos"):
+        assert model_for_tier("muse", tier) is None
+    with pytest.raises(ModelSlotBlocked):
+        model_for_role("muse", "em")
+
+
 def test_executor_is_each_familys_sonnet_slot():
     from coordinator_core.agent_pipe.model_tiers import ROLE_TIERS, model_for_role
     assert ROLE_TIERS["executor"] == "sonnet"
@@ -88,7 +103,7 @@ def test_unknown_role_or_family_is_a_value_error():
 
 def test_current_mistral_routing_avoids_deprecated_medium():
     from coordinator_core.agent_pipe.model_tiers import DEPRECATED_MODELS
-    assert model_for_tier("mistral", "haiku") == "mistral-small-2603"
+    assert model_for_tier("mistral", "haiku") == "deepseek-v4-1-flash-1017"
     assert model_for_tier("mistral", "sonnet") == "mistral-large-4"
     assert model_for_tier("mistral", "opus") == "mistral-large-4"
     assert DEPRECATED_MODELS["mistral-medium-3-5"]["replacement"] == "mistral-large-4"

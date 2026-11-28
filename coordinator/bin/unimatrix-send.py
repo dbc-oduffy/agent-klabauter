@@ -8,8 +8,9 @@ the sender, never with plain text to the human at the keyboard.
     unimatrix-send.py --list
 
 The sender is identified from the shell this runs in: CODEX_THREAD_ID (Codex),
-ANTIGRAVITY_CONVERSATION_ID (agy), CLAUDE_SESSION_ID / CLAUDE_CODE_SESSION_ID, or GROK_SESSION_ID.
-Grok can also identify the session by its registry pid in the shell's ancestry.
+ANTIGRAVITY_CONVERSATION_ID (agy), the enrolled Muse shell owner, VIBE_SESSION_ID,
+CLAUDE_SESSION_ID / CLAUDE_CODE_SESSION_ID, or GROK_SESSION_ID.
+Vibe and Grok can also identify the session by its registry PID in the shell's ancestry.
 The router maps the session to its roster name and stamps the frame with
 that name and its box, so nothing is signed by hand. Reads no token and puts no credential in argv.
 """
@@ -252,9 +253,18 @@ def _grok_target():
 
 def own_target(env: "_Environ[str]" = os.environ, grok=None):
     """Native sender session ID; the router verifies its live registry binding."""
-    return (env.get("CODEX_THREAD_ID") or env.get("ANTIGRAVITY_CONVERSATION_ID")
+    if env.get("MUSE_SESSION_ID") or env.get("MUSE_THREAD_ID"):
+        muse = _core_module("adapters.muse").live_sender(env)
+        if muse:
+            return muse
+        raise ValueError("no verified Muse root owns this shell")
+    vibe = _core_module("adapters.vibe").live_sender(env)
+    if env.get("VIBE_SESSION_ID") and env["VIBE_SESSION_ID"] != vibe:
+        raise ValueError("no matching live Vibe root owns this shell")
+    return (vibe or env.get("CODEX_THREAD_ID") or env.get("ANTIGRAVITY_CONVERSATION_ID")
             or env.get("UNIMATRIX_GROK_SESSION_ID") or env.get("CLAUDE_SESSION_ID")
-            or env.get("CLAUDE_CODE_SESSION_ID") or env.get("GROK_SESSION_ID") or (grok or _grok_target)())
+            or env.get("CLAUDE_CODE_SESSION_ID") or env.get("GROK_SESSION_ID")
+            or (grok or _grok_target)())
 
 
 def own_session_name(entries=None, parent_of=None, start=None, max_depth: int = 16):
@@ -298,10 +308,14 @@ def main(argv=None) -> int:
     # records its FAILED row, so a lookup after the router's reply finds no mirror and reads success.
     to_mirror_name = _mirror_name(a.to) if a.to and not a.list else ""
     if a.list:
-        req = {"op": "list", "as_target": own_target(), "as": "cli"}
+        req = {"op": "list", "as": "cli"}
     elif a.to and a.text:
         # The router binds the reply address before the Grok adapter queues the text.
-        target = own_target()
+        try:
+            target = own_target()
+        except ValueError as exc:
+            print(f"undelivered: {a.to}: {exc}", file=sys.stderr)
+            return 1
         req = {"op": "send", "to": a.to, "text": " ".join(a.text), "as_target": target, "as": "cli"}
         if not target and (me := own_session_name()):
             req["as_session"] = me

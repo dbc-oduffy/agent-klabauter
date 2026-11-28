@@ -12,7 +12,7 @@ from pathlib import Path
 
 from _unimatrix.paths import box_id, is_ip_literal, local_box, safe_alias
 
-VENDORS = ("codex", "agy", "grok")
+VENDORS = ("codex", "agy", "grok", "mistral", "muse")
 VENDOR_FIELD = "unimatrixVendor"
 BOX_FIELD = "unimatrixBox"
 PROVENANCE_FIELDS = ("peer", "vendor", "target", "router_pid", "msg_id")
@@ -50,19 +50,23 @@ class PeerConfigError(ValueError):
     """peers.json is malformed, names an unknown vendor, or repeats a peer name."""
 
 
+def canonical_session_uuid(value):
+    """Whether a value is the full canonical native session UUID."""
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
 def owned_codex_address(row, target, expected_box=None):
     """Validate/project the engine's address; never allocate or reconstruct it."""
     if not isinstance(row, dict) or "address_version" not in row:
         return None
-    try:
-        canonical = isinstance(target, str) and str(uuid.UUID(target)) == target
-    except ValueError:
-        canonical = False
     name, box = row.get("name"), row.get("box")
     match = (re.fullmatch(r"[a-z0-9][a-z0-9-]{0,19}-codex-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})", name)
              if isinstance(name, str) else None)
     if not (type(row.get("schema_version")) is int and row["schema_version"] == 1
-            and row.get("provider") == "codex" and canonical and row.get("session_id") == target
+            and row.get("provider") == "codex" and canonical_session_uuid(target) and row.get("session_id") == target
             and type(row.get("address_version")) is int and row["address_version"] == 1
             and isinstance(box, str) and box.strip() and match and len(name) <= 64
             and int(match[1]) <= (1 << 63) - 1
@@ -73,10 +77,7 @@ def owned_codex_address(row, target, expected_box=None):
 
 def read_codex_address(directory, target, expected_box=None):
     """Read only the canonical UUID's engine binding; missing legacy data is absent."""
-    try:
-        if not isinstance(target, str) or str(uuid.UUID(target)) != target:
-            return None
-    except ValueError:
+    if not canonical_session_uuid(target):
         return None
     try:
         row = json.loads((Path(directory) / f"{target}.json").read_text(encoding="utf-8"))

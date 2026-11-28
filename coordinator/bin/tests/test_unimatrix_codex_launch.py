@@ -254,10 +254,22 @@ def test_help_states_launcher_is_optional(capsys):
     assert "NOT required" in capsys.readouterr().out
 
 
+def _posix_launch(monkeypatch):
+    """Fake the POSIX branch on any host. trap: with os.name faked to posix on Windows, pathlib refuses to
+    build a Path, so the peer module's socket/home lookups are stubbed with plain strings."""
+    from pathlib import PurePosixPath
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(launch.shutil, "which", lambda n: "/bin/codex")
+    monkeypatch.setattr(launch, "load_sibling", lambda name: SimpleNamespace(
+        socket_path=lambda: "/h/.codex/app.sock", codex_home=lambda: PurePosixPath("/h/.codex"),
+        CONTROL_SOCKET="app.sock"))
+    monkeypatch.setattr(launch.os, "name", "posix")
+
+
 def test_daemon_failure_falls_back_to_plain_codex(monkeypatch, capsys):
     execed = []
-    monkeypatch.setattr(launch.shutil, "which", lambda n: "/bin/codex")
-    monkeypatch.setattr(launch.os, "name", "posix")
+    _posix_launch(monkeypatch)
     monkeypatch.setattr(launch, "ensure_daemon",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     monkeypatch.setattr(launch.os, "execv", lambda p, c: execed.append(c))
@@ -268,8 +280,7 @@ def test_daemon_failure_falls_back_to_plain_codex(monkeypatch, capsys):
 
 def test_live_daemon_still_attaches_remote(monkeypatch):
     execed = []
-    monkeypatch.setattr(launch.shutil, "which", lambda n: "/bin/codex")
-    monkeypatch.setattr(launch.os, "name", "posix")
+    _posix_launch(monkeypatch)
     monkeypatch.setattr(launch, "ensure_daemon", lambda *a, **k: False)
     monkeypatch.setattr(launch.os, "execv", lambda p, c: execed.append(c))
     launch.main(["-m", "x"])

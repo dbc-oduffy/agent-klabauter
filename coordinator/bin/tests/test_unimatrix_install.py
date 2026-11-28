@@ -35,6 +35,7 @@ _REAL_SEED_STANDING_DOCTRINE = ui._seed_standing_doctrine
 _REAL_PWSH_ALIAS_REMEDY = ui.pwsh_alias_remedy
 _REAL_POWERSHELL_HOST = ui.powershell_host
 _REAL_OPENSSH_REPORT = ui.openssh_receive_report
+_REAL_PWSH = shutil.which("pwsh")  # trap: captured before fixtures narrow PATH
 _REAL_IS_SCRATCH_ROOT = ui._seed().is_scratch_root
 
 
@@ -157,6 +158,139 @@ def _full_install_unless_plain(monkeypatch, request):
         return _REAL_MAIN(argv, *a, **k)
 
     monkeypatch.setattr(ui, "main", full)
+
+
+
+
+def test_mistral_install_and_uninstall_preserve_user_hooks(tmp_path, monkeypatch):
+    home = _home(monkeypatch, tmp_path)
+    profile = home / "Vibe Profile"
+    monkeypatch.setenv("VIBE_HOME", str(profile))
+    profile.mkdir()
+    user_hooks = profile / "hooks.toml"
+    original = b'[[hooks]]\r\nname="mine"\r\ntype="pre_agent"\r\ncommand="true"\r\n'
+    user_hooks.write_bytes(original)
+    source = _engine_bin(tmp_path)
+    shutil.copy2(_SRC.with_name(ui.VIBE_DRAIN), source / ui.VIBE_DRAIN)
+    dest = tmp_path / "installed scripts"
+    args = ["--install", "--hosts", "mistral"]
+    for expected in ("created", "present"):
+        rc, out = _run(args, None, dest, tmp_path / "agy.json")
+        assert rc == 0 and f"Vibe receive plugin {expected}" in out
+    plugin = profile / "plugins" / "unimatrix-receive"
+    manifest = json.loads((plugin / "plugin.json").read_bytes())
+    assert manifest["$schema"] == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+    hooks = tomllib.loads((plugin / "ai.mistral.vibe" / "hooks.toml").read_text())["hooks"]
+    assert hooks == [{"name": "unimatrix-receive", "type": "pre_agent",
+                      "command": ui._hook_command(dest, ui.VIBE_DRAIN)}]
+    assert (dest / ui.VIBE_DRAIN).read_bytes() == (source / ui.VIBE_DRAIN).read_bytes()
+    rc, out = _run(["--uninstall", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and "Vibe receive plugin removed" in out
+    assert not plugin.exists()
+    assert user_hooks.read_bytes() == original
+
+
+@pytest.mark.parametrize("layout", ["checkout", "flat"])
+def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, layout):
+    _bare_env(monkeypatch, tmp_path)
+    settings = tmp_path / "coordinator private profile"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(ui, "reap_stale_relays", lambda *args, **kwargs: ([], [], []))
+    path = tmp_path / "config" / "muse" / "settings.json"
+    path.parent.mkdir(parents=True)
+    foreign = {"matcher": "", "hooks": [{"type": "command", "command": "my-muse-hook"}]}
+    original = {"schema_version": 1, "settings_extra": {"enabled": True}, "hooks": {"Stop": [foreign],
+                "UserPromptSubmit": [foreign]}}
+    path.write_text(json.dumps(original))
+    src = _SRC.with_name(ui.MUSE_DRAIN)
+    engine = src.parents[2]
+    if layout == "flat":
+        engine = tmp_path / "published"
+        ui.install_scripts(src.parent, engine / "bin")
+    monkeypatch.setattr(ui, "resolve_engine_root", lambda: (str(engine), "test-engine"))
+    dest = tmp_path / "with spaces" / "unimatrix"
+    args = ["--install", "--hosts", "muse"]
+
+    def main(args):
+        stdout = io.StringIO()
+        rc = ui.main(args, dest_dir=dest, out=stdout, router_live=lambda *_: False)
+        assert rc == 0, stdout.getvalue()
+
+    main(args)
+    installed = json.loads(path.read_text())
+    command = ui._hook_command(dest, ui.MUSE_DRAIN, "--settings-home", settings.resolve())
+    wanted = {"matcher": "", "hooks": [{"type": "command", "command": command}]}
+    assert (dest / ui.MUSE_DRAIN).read_bytes() == src.read_bytes()
+    sid = "aa001122-3344-4567-8abc-0123456789ab"
+    native = tmp_path / "data" / "muse" / "runtime" / "muse" / "sessions"
+    native.mkdir(parents=True)
+    (native / f"{sid}.json").write_text(json.dumps({"schema_version": 1, "session_id": sid,
+        "target_eligibility": "message_capable", "process_generation_hint": f"pid={os.getpid()}"}))
+    bindir = tmp_path / "muse-bin"
+    bindir.mkdir()
+    listing = json.dumps({"sessions": [{"sessionId": sid, "openedBy": "tui"}]})
+    if os.name == "nt":
+        (bindir / "muse.cmd").write_text("@echo off\necho " + listing + "\n")
+    else:
+        muse = bindir / "muse"
+        muse.write_text("#!/bin/sh\nprintf '%s\\n' '" + listing + "'\n")
+        muse.chmod(0o700)
+    env = {**os.environ, "MUSE_SESSION_ID": sid, "MUSE_THREAD_ID": sid,
+           "XDG_DATA_HOME": str(tmp_path / "data"), "PATH": str(bindir)}
+    del env["COORDINATOR_SETTINGS_HOME"]
+
+    # trap: the hook command is bash/pwsh-neutral (single-quoted words); cmd.exe, which shell=True runs on
+    # Windows, splits it at every space.
+    argv_shell = None
+    if os.name == "nt":
+        if not _REAL_PWSH:
+            pytest.skip("pwsh not installed")
+        argv_shell = [_REAL_PWSH, "-NoProfile", "-NonInteractive", "-Command"]
+
+    def fire(event):
+        handler = installed["hooks"][event][-1]["hooks"][0]["command"]
+        if argv_shell:
+            return subprocess.run([*argv_shell, handler], env=env, input=json.dumps(
+                {"session_id": sid, "hook_event_name": event}), capture_output=True, text=True, check=True).stdout
+        return subprocess.run(handler, shell=True, env=env, input=json.dumps(
+            {"session_id": sid, "hook_event_name": event}), capture_output=True, text=True, check=True).stdout
+
+    fire("SessionStart")
+    owner = settings / "unimatrix" / "muse-legs" / f"{sid}.json"
+    row = json.loads(owner.read_bytes())
+    owner.with_suffix(".queue").write_text(json.dumps({**row, "text": "private-nonce", "from": "test"}))
+    assert "private-nonce" in json.loads(fire("UserPromptSubmit"))["hookSpecificOutput"]["additionalContext"]
+    fire("SessionEnd")
+    assert not owner.exists()
+    assert installed["hooks"] == {"SessionStart": [wanted], "UserPromptSubmit": [foreign, wanted],
+                                  "SessionEnd": [wanted], "Stop": [foreign]}
+    stamp = path.stat().st_mtime_ns
+    main(args)
+    assert path.stat().st_mtime_ns == stamp
+    main(["--uninstall", "--hosts", "muse"])
+    assert json.loads(path.read_text()) == original
+    stamp = path.stat().st_mtime_ns
+    main(["--uninstall", "--hosts", "muse"])
+    assert path.stat().st_mtime_ns == stamp
+
+
+def test_muse_hooks_preserve_foreign_same_name_and_reject_malformed(tmp_path):
+    dest = tmp_path / "unimatrix"
+    dest.mkdir()
+    (dest / ui.MUSE_DRAIN).touch()
+    path = tmp_path / "settings.json"
+    foreign = {"type": "command", "command": ui._hook_command(tmp_path / "foreign", ui.MUSE_DRAIN)}
+    ours = {"type": "command", "command": ui._hook_command(dest, ui.MUSE_DRAIN)}
+    path.write_text(json.dumps({"hooks": {"SessionStart": [{"matcher": "x", "hooks": [ours, foreign]}]}}))
+    ui.seed_muse_hooks(path, dest)
+    ui.seed_muse_hooks(path, dest, uninstall=True)
+    assert json.loads(path.read_text()) == {"hooks": {"SessionStart": [{"matcher": "x", "hooks": [foreign]}]}}
+    path.write_text('{"hooks":{"UserPromptSubmit":{}}}')
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="UserPromptSubmit"):
+        ui.seed_muse_hooks(path, dest)
+    assert path.read_bytes() == before
 
 
 def _run(argv, text, dest=None, hooks=None):
@@ -2467,6 +2601,8 @@ def test_reap_kills_orphaned_and_replaced_code_relays_and_keeps_the_live_one(mon
         _ps_row(201, 1, stamp + 50, dest),
         _ps_row(202, 100, stamp - 5000, dest),
         _ps_row(203, 100, stamp + 50, dest),
+        _ps_row(205, 1, stamp - 5000, tmp_path / "other-install"),
+        _ps_row(206, 100, stamp - 5000, tmp_path / "other-install"),
         f"204 100 {_lstart(stamp - 5000)} /usr/sbin/sshd-session -R",
     ])
     monkeypatch.setattr(ui, "_pid_alive", lambda pid: pid == 100)
@@ -4121,7 +4257,7 @@ def test_deferred_marker_keeps_other_hosts_and_drops_cleared_ones(tmp_path):
 
 def test_host_names_come_from_the_registry_not_a_literal():
     registry = ui._load_host_registry()
-    assert ui.HOST_NAMES == registry.ids() == ("claude", "codex", "agy", "grok", "mistral")
+    assert ui.HOST_NAMES == registry.ids() == ("claude", "codex", "agy", "grok", "mistral", "muse")
 
 
 @pytest.mark.parametrize("source", ["engine-tree", "bin-lib"])

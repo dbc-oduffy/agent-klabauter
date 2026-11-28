@@ -1,0 +1,237 @@
+"""Muse root enrollment and next-turn delivery via its native prompt hook."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+
+from _unimatrix import paths, proc
+from _unimatrix.adapters.vibe import SPOOL_MAX_BYTES, _spool_lock
+from _unimatrix.protocol import canonical_session_uuid
+
+
+def _legs():
+    return paths.state_dir() / "muse-legs"
+
+
+def _native_record(sid):
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return data / "muse" / "runtime" / "muse" / "sessions" / f"{sid}.json"
+
+
+def _read(path):
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+        return row if isinstance(row, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _registered_pid(record, sid):
+    row = _read(record)
+    if (type(row.get("schema_version")) is not int or row["schema_version"] != 1
+            or row.get("session_id") != sid or row.get("target_eligibility") != "message_capable"
+            or row.get("side_of") or row.get("sideOf")):
+        return None
+    match = re.fullmatch(r"pid=([1-9][0-9]{0,9})", str(row.get("process_generation_hint")))
+    return int(match[1]) if match and int(match[1]) < 2**31 else None
+
+
+def _owner(sid):
+    row = _read(_legs() / f"{sid}.json")
+    if row.get("session_id") != sid or type(row.get("pid")) is not int:
+        return None
+    record = row.get("native_record")
+    if not isinstance(record, str) or Path(record).name != f"{sid}.json":
+        return None
+    if _registered_pid(Path(record), sid) != row["pid"]:
+        return None
+    try:
+        if row.get("proc_start") and proc.proc_start(row["pid"]) == row["proc_start"]:
+            return row
+    except OSError:
+        pass
+    return None
+
+
+def _ancestor(pid, parent_of=None):
+    parent = parent_of or proc.parent_pid
+    process = os.getpid()
+    for _ in range(24):
+        if process == pid:
+            return True
+        if process is None or process <= 1:
+            return False
+        process = parent(process)
+    return False
+
+
+def _session_hint(env):
+    sid = env.get("MUSE_SESSION_ID")
+    if canonical_session_uuid(sid) and env.get("MUSE_THREAD_ID", sid) == sid:
+        return sid
+    return None
+
+
+def live_sender(env=None, *, parent_of=None):
+    sid = _session_hint(os.environ if env is None else env)
+    owner = _owner(sid) if sid else None
+    return sid if owner and _ancestor(owner["pid"], parent_of) else None
+
+
+def _lock(sid):
+    return _spool_lock(_legs() / ("lock-" + sid[-1]))
+
+
+def _preserve(queue, suffix):
+    evidence = queue.parent / "custody"
+    evidence.mkdir(mode=0o700, exist_ok=True)
+    destination = evidence / f"{queue.stem}.{uuid.uuid4()}.{suffix}"
+    queue.rename(destination)
+    return destination
+
+
+def _retire(path):
+    queue = path.with_suffix(".queue")
+    if queue.is_file():
+        _preserve(queue, "retired")
+    path.unlink(missing_ok=True)
+
+
+def _gone(row):
+    pid = row.get("pid")
+    if type(pid) is not int or pid <= 0:
+        return False
+    return proc.holder_proven_dead({"pid": pid, "procStart": row.get("proc_start")})
+
+
+def discover_peers():
+    peers = []
+    for path in sorted(_legs().glob("*.json")):
+        sid = path.stem
+        if not canonical_session_uuid(sid):
+            continue
+        if _owner(sid):
+            peers.append({"name": f"muse-{sid}", "vendor": "muse", "target": sid})
+        elif _gone(_read(path)):
+            with _lock(sid):
+                if _gone(_read(path)):
+                    _retire(path)
+    return peers
+
+
+def _verified_root(sid, pid):
+    binary = shutil.which("muse")
+    if not binary:
+        return False
+    try:
+        result = subprocess.run([binary, "sessions", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=2, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode:
+            return False
+        rows = json.loads(result.stdout)
+        matches = [r for r in rows["sessions"] if isinstance(r, dict) and r.get("sessionId") == sid]
+        return (len(matches) == 1 and not matches[0].get("sideOf") and matches[0].get("openedBy") == "tui"
+                and _registered_pid(_native_record(sid), sid) == pid)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+
+
+def _replace_bytes(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        name = Path(tmp.name)
+        try:
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp.close()
+            os.replace(name, path)
+        finally:
+            name.unlink(missing_ok=True)
+
+
+def _enqueue(peer, text):
+    sid = peer.get("target")
+    if not canonical_session_uuid(sid) or not isinstance(text, str) or not text.strip():
+        return "delivery failed: Muse requires an exact session UUID and nonempty message"
+    if not _legs().is_dir() or not (_legs() / f"{sid}.json").is_file():
+        return "delivery failed: Muse root is not enrolled"
+    queue = _legs() / f"{sid}.queue"
+    with _lock(sid):
+        owner = _owner(sid)
+        if not owner:
+            return "delivery failed: Muse root is not live and enrolled"
+        mid = str(uuid.uuid4())
+        line = (json.dumps({"id": mid, "from": peer.get("source_name") or "unknown", "text": text,
+                            "pid": owner["pid"], "proc_start": owner["proc_start"]}, ensure_ascii=False)
+                + "\n").encode()
+        try:
+            with queue.open("rb") as existing:
+                if os.fstat(existing.fileno()).st_size + len(line) > SPOOL_MAX_BYTES:
+                    return "delivery failed: Muse next-turn queue is full"
+                previous = existing.read(SPOOL_MAX_BYTES + 1)
+        except FileNotFoundError:
+            previous = b""
+        if len(previous) + len(line) > SPOOL_MAX_BYTES:
+            return "delivery failed: Muse next-turn queue is full"
+        _replace_bytes(queue, previous + line)
+    return {"queued": True, "msg_id": mid}
+
+
+async def deliver(peer, text):
+    try:
+        return await asyncio.to_thread(_enqueue, peer, text)
+    except (OSError, ValueError) as exc:
+        return f"delivery failed: Muse queue receipt unavailable: {exc}"
+
+
+def handle_hook(payload, emit):
+    if not isinstance(payload, dict):
+        return
+    sid = payload.get("session_id")
+    event = payload.get("hook_event_name")
+    if (not canonical_session_uuid(sid) or sid != _session_hint(os.environ)
+            or event not in ("SessionStart", "SessionEnd", "UserPromptSubmit")):
+        return
+    record = _native_record(sid)
+    pid = _registered_pid(record, sid)
+    if not pid or not _ancestor(pid):
+        return
+    birth = proc.proc_start(pid)
+    if not birth:
+        return
+    directory = _legs()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = directory / f"{sid}.json"
+    queue = directory / f"{sid}.queue"
+    with _lock(sid):
+        owner = _owner(sid)
+        if owner and (owner["pid"] != pid or owner["proc_start"] != birth):
+            return
+        if event == "SessionEnd":
+            if owner:
+                _retire(path)
+            return
+        if not owner:
+            if not _verified_root(sid, pid) or proc.proc_start(pid) != birth:
+                return
+            if queue.exists():
+                _preserve(queue, "retired")
+            row = {"session_id": sid, "pid": pid, "proc_start": birth, "native_record": str(record)}
+            _replace_bytes(path, json.dumps(row).encode())
+        if event != "UserPromptSubmit" or not queue.is_file():
+            return
+        messages = [json.loads(line) for line in queue.read_bytes().splitlines()]
+        if not messages or any(not isinstance(m, dict) or m.get("pid") != pid or m.get("proc_start") != birth
+                               or not isinstance(m.get("text"), str) for m in messages):
+            return
+        claim = _preserve(queue, "claimed")
+        context = "\n\n".join(f"[unimatrix from {m['from']}] {m['text']}" for m in messages)
+        emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}})
+        claim.unlink()

@@ -104,8 +104,12 @@ _PAYLOAD_PY_DIRS = ("hooks", "skills", "bin")
 #: (the `coordinator_core` package), not by the plugin payload's own lib/. Grading them here is the
 #: cross-row false positive import_closure.py documents (372 on the bin row, all false).
 EXTERNAL_PACKAGES = frozenset({"coordinator_core"})
-#: pyproject distribution name (normalised) -> import name, where they differ.
-_DIST_TO_IMPORT = {"pyyaml": "yaml", "tree_sitter_pwsh": "tree_sitter_powershell"}
+#: pyproject distribution name (normalised) -> import names, where they differ.
+_DIST_TO_IMPORT = {
+    "pyyaml": {"yaml"},
+    "tree_sitter_pwsh": {"tree_sitter_powershell"},
+    "pywin32": {"win32file", "win32api", "win32con", "win32pipe", "win32event", "win32process", "pywintypes"},
+}
 
 
 def declared_third_party(pyproject: Path | None) -> set[str]:
@@ -121,7 +125,7 @@ def declared_third_party(pyproject: Path | None) -> set[str]:
         m = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._\-]*)", spec)
         if m:
             dist = re.sub(r"[-.]+", "_", m.group(1)).lower()
-            names.add(_DIST_TO_IMPORT.get(dist, dist))
+            names.update(_DIST_TO_IMPORT.get(dist, ()))
             names.add(dist)
     return names
 

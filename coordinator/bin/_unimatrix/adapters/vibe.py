@@ -19,6 +19,8 @@ import uuid
 from pathlib import Path
 
 from _unimatrix import paths as _paths
+from _unimatrix import proc as _proc
+from _unimatrix.protocol import canonical_session_uuid
 
 SPOOL_MAX_BYTES = 1 << 20
 NT_LOCK_TIMEOUT_SECS = 15
@@ -26,9 +28,78 @@ RECEIPT = "[unimatrix-peer-vibe] written to the spool of session {sid}: delivere
 
 
 def own_session(env=None) -> str | None:
-    """The vibe session id from $VIBE_SESSION_ID, else None — Vibe sets no session env natively; the sessionstart-hook family may export it into shell commands."""
+    """Read a Vibe session ID exported into the calling shell."""
     environ = os.environ if env is None else env
     return environ.get("VIBE_SESSION_ID") or None
+
+
+def _active_dir(env=None):
+    environ = os.environ if env is None else env
+    home = environ.get("VIBE_HOME")
+    return (Path(home) if home else Path.home() / ".vibe") / "logs" / "session" / "active"
+
+
+def _active_pid(path, sid):
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(row, dict) and row.get("session_id") == sid:
+        pid = row.get("process_id")
+        if (type(pid) is int and 0 < pid < 1 << 31 and _proc.pid_alive(pid)
+                and _proc.agy_presence_held(sid, presence_dir=path.parent)):
+            return pid
+    return None
+
+
+def _live_roots(env=None):
+    for path in sorted(_active_dir(env).glob("*.lock.json")):
+        sid = path.name.removesuffix(".lock.json")
+        if canonical_session_uuid(sid) and (pid := _active_pid(path, sid)):
+            yield sid, pid
+
+
+def _routing_name(sid):
+    path = _paths.settings_home() / "host-sessions" / "mistral" / f"{sid}.json"
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        row = None
+    if (isinstance(row, dict) and row.get("provider") == "mistral" and row.get("session_id") == sid
+            and "ended_at" not in row and _paths.safe_alias(row.get("name"))):
+        return row["name"]
+    return f"vibe-{sid}"
+
+
+def live_sender(env=None, *, parent_of=None):
+    """Find the unique live Vibe root whose process owns the calling shell."""
+    roots = {}
+    for sid, owner in _live_roots(env):
+        roots.setdefault(owner, []).append(sid)
+    if not roots:
+        return None
+    step = parent_of or _proc.parent_pid
+    pid = os.getpid()
+    for _ in range(16):
+        if pid in roots:
+            sessions = roots[pid]
+            return sessions[0] if len(sessions) == 1 else None
+        if pid is None:
+            break
+        pid = step(pid)
+    return None
+
+
+async def deliver_root(peer, text):
+    """Queue only to a live Vibe root, returning a spool receipt to the router."""
+    import asyncio
+    sid = peer["target"]
+    if not canonical_session_uuid(sid) or not _active_pid(_active_dir() / f"{sid}.lock.json", sid):
+        return f"delivery failed: Vibe root {sid!r} is not live"
+    receipt = await asyncio.to_thread(spool_append, sid, text, from_=peer.get("source_name"))
+    if receipt["written"]:
+        return {"queued": True, "msg_id": receipt["msg_id"]}
+    return f"delivery failed: {receipt['reason']}"
 
 
 def _safe_session_id(session_id) -> str:
@@ -145,8 +216,9 @@ class VibeAdapter:
         return own_session(env)
 
     def discover_peers(self, **kwargs) -> list[dict]:
-        """Vibe offers no registry to scan; the peers.json the router holds is the only source."""
-        return []
+        """Build peer rows from the native Vibe active locks."""
+        return [{"name": _routing_name(sid), "vendor": self.vendor, "target": sid}
+                for sid, _ in _live_roots(kwargs.get("env"))]
 
     async def deliver(self, peer: dict, text: str, **kwargs) -> str:
         sid = peer["target"]

@@ -47,6 +47,7 @@ ROUTER_ENDPOINT_SEED = "unimatrix-peer-router"
 FRAME_LIMIT = 1 << 22
 ACCEPT_READ_SECONDS = 0.05
 LEG_SCAN_SECONDS = 2
+NATIVE_DISCOVERY_VENDORS = ("mistral", "muse")
 ACK_BODIES = frozenset({
     "", "ok", "okay", "k", "ack", "acked", "ack received", "acknowledged", "got it",
     "thanks", "thank you", "thx", "ty", "understood", "roger", "will do",
@@ -762,6 +763,15 @@ def not_delivered(reply):
     return str(reply or "").lstrip().startswith(NOT_DELIVERED_PREFIXES)
 
 
+def _native_receipt(peer, reply):
+    if isinstance(reply, dict) and isinstance(reply.get("msg_id"), str) and reply["msg_id"].strip():
+        for state in ("queued", "written"):
+            if reply.get(state) is True and reply.get("ok") is not False:
+                return {"ok": True, state: True, "msg_id": reply["msg_id"]}
+    reason = reply if not_delivered(reply) else f"delivery to {peer} returned no native receipt"
+    return {"ok": False, "error": reason}
+
+
 def wrap_inbound(sender, body, reply_to=None) -> str:
     """What a peer sees: `[<sender>] <body>` plus a trailer naming the sender and the exact reply command.
 
@@ -1233,7 +1243,13 @@ def default_adapters() -> dict:
         return await m.deliver(peer["target"], peer["cwd"], text, runner=m.subprocess.run,
                                home=peer.get("grok_home"))
 
-    return {"codex": codex, "agy": agy, "grok": grok}
+    async def vibe(peer, text):
+        return await _core_module("adapters.vibe").deliver_root(peer, text)
+
+    async def muse(peer, text):
+        return await _core_module("adapters.muse").deliver(peer, text)
+
+    return {"codex": codex, "agy": agy, "grok": grok, "mistral": vibe, "muse": muse}
 
 
 class Router:
@@ -1461,7 +1477,8 @@ class Router:
             for name in list(self.peers):
                 if name not in self.dead_holders:
                     await self._spawn_face(name)
-            if self.legs_dir or self.codex_locks_dir or self.presence_dir or self.grok_home:
+            if (self.legs_dir or self.codex_locks_dir or self.presence_dir or self.grok_home
+                    or any(vendor in self.adapters for vendor in NATIVE_DISCOVERY_VENDORS)):
                 await self.refresh_discovered()
             self.scanner = asyncio.create_task(self._scan_discovered())
         except BaseException:
@@ -1469,7 +1486,7 @@ class Router:
             raise
 
     def _live_discovered(self) -> dict:
-        """name -> peer for every live agy leg, agy presence lock and Codex writer lock.
+        """Name to peer for each session discovered through its native live registry.
 
         Peers given at construction (peers.json) are `taken`: they win a name or target clash.
         """
@@ -1499,6 +1516,10 @@ class Router:
                     peer["grok_home"] = self.grok_home
                 return found
             scans.append(grok_scan)
+        if "mistral" in self.adapters:
+            scans.append(lambda tn, tt: _core_module("adapters.vibe").VibeAdapter().discover_peers())
+        if "muse" in self.adapters:
+            scans.append(lambda tn, tt: _core_module("adapters.muse").discover_peers())
         for scan in scans:
             for peer in scan(names | set(live), targets):
                 prior = owned.get(peer['target'])
@@ -1510,6 +1531,8 @@ class Router:
                         peer = {**peer, **prior}  # default refresh cannot replace an owned address
                 if peer['name'] in names or peer['name'] in live:
                     self.log('ADDRESS-CONFLICT', peer['target'], peer['name'])
+                    continue
+                if peer["vendor"] in NATIVE_DISCOVERY_VENDORS and peer["target"] in targets:
                     continue
                 live.setdefault(peer["name"], peer)
                 # Rich leg records win over the same conversation's presence lock.
@@ -1948,6 +1971,12 @@ class Router:
             if handler == self.handle_pending_inbound:
                 refusal = await handler(peer, req["frame"])  # a face acks only a frame its leg queue took
                 return {"ok": False, "error": refusal} if refusal else {"ok": True}
+            if handler == self.handle_inbound and self.peers[peer]["vendor"] in NATIVE_DISCOVERY_VENDORS:
+                _, sender, body, reply_to = self._inbound_origin(req["frame"])
+                if is_ack(body):
+                    return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
+                reply = await self.turn(peer, wrap_inbound(sender, body, reply_to), source_name=sender)
+                return _native_receipt(peer, reply)
             t = asyncio.create_task(handler(peer, req["frame"]))
             if handler == self.handle_transport_inbound:
                 self._transport_started(peer)
@@ -1971,6 +2000,9 @@ class Router:
             by_target = {}
             for name, peer_row in self.peers.items():
                 target = peer_row.get("target")
+                if target == req.get("as_target") and target in by_target and (
+                        self.peers[by_target[target]]["vendor"] != peer_row["vendor"]):
+                    return {"ok": False, "error": "sender session ID belongs to multiple registered hosts"}
                 if name not in self.superseded or target not in by_target:
                     by_target[target] = name
             try:
@@ -2086,8 +2118,11 @@ class Router:
                 return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
             if self.peer_stale(peer):
                 return {"ok": False, "error": STALE_CODEX_ERROR}
-            deliver_only = sender in self.peers and self.peers[peer].get("vendor") == "agy"
+            vendor = self.peers[peer]["vendor"]
+            deliver_only = sender in self.peers and vendor == "agy"
             reply = await self.turn(peer, wrap_inbound(sender, text, reply_to), deliver_only=deliver_only, source_name=sender)
+            if vendor in NATIVE_DISCOVERY_VENDORS:
+                return _native_receipt(peer, reply)
             if isinstance(reply, dict) and reply.get("user_message_chunk") is True:
                 return {"ok": True, "user_message_chunk": True, "session_id": reply.get("session_id"),
                         "msg_id": reply.get("msg_id")}
@@ -2351,7 +2386,7 @@ class Router:
                         return 'delivery failed: Codex target is not an independently sendable root'
                 if p["vendor"] == "codex" and not p.get("tui") and self.thread_held(p["target"]):
                     p = {**p, "tui": True}
-                if p["vendor"] == "agy":
+                if p["vendor"] in ("agy", *NATIVE_DISCOVERY_VENDORS):
                     p = {**p, "source_name": source_name}
                     if deliver_only:
                         p["deliver_only"] = True
@@ -3484,7 +3519,11 @@ def cmd_send(argv):
     p.add_argument("text", nargs="+")
     a = p.parse_args(argv)
     ctl = endpoint_path(ROUTER_ENDPOINT_SEED, a.endpoint_dir)
-    target = _sibling("unimatrix-send.py", "unimatrix_send_router").own_target() if a.as_name == "cli" else ""
+    try:
+        target = _sibling("unimatrix-send.py", "unimatrix_send_router").own_target() if a.as_name == "cli" else ""
+    except ValueError as exc:
+        print(f"undelivered: {a.peer}: {exc}", file=sys.stderr)
+        return 1
     try:
         resp = request_line(ctl, {"op": "send", "as": a.as_name, "as_target": target,
                                   "to": a.peer, "text": " ".join(a.text)})
