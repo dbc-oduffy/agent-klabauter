@@ -1585,7 +1585,7 @@ class Step:
 STEPS: tuple[Step, ...] = (
     Step("orientation", step_orientation, exempt="operator choice: the tour is not an install surface", optional=True),
     Step("system_prereqs", step_system_prereqs, ("system_prerequisites:*",)),
-    Step("engine_root", step_engine_root, ("direct_deps:claude-klabauter",)),
+    Step("engine_root", step_engine_root, ("direct_deps:agent-klabauter",)),
     Step("forwarder_route", step_forwarder_route, exempt="operator choice: machine-local setting the substrate step reads"),
     Step("engine_deps", step_engine_deps, exempt="provisions engine deps the substrate scripts import"),
     Step("substrate", step_substrate, exempt="deposits the settings-home forwarders every later step calls"),

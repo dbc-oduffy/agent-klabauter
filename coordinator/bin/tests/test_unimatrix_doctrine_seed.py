@@ -394,6 +394,7 @@ def klabauter_mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> "tuple[
     for name in ("unimatrix-install.py", "unimatrix-doctrine-seed.py"):
         shutil.copy2(BIN / name, bin_dir / name)
     shutil.copytree(BIN / "lib", bin_dir / "lib")
+    shutil.copytree(BIN / "_unimatrix", bin_dir / "_unimatrix")
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_HOME", str(home))

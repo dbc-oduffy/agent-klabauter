@@ -6,6 +6,7 @@ Run: python -m pytest coordinator/bin/tests/test_publish_authored_parity.py -q
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -70,6 +71,59 @@ def test_engine_forward_stub_on_doe_side_passes(tmp_path):
 def test_real_divergent_doe_file_still_fails(tmp_path):
     doe, engine = _trees(tmp_path, b"authored rich\n", b"real engine statusline\n")
     with pytest.raises(publish.EngineUnavailableError, match="bin/statusline.py"):
+        publish.assert_authored_parity(_target(doe, f"{engine}=bin,lib"))
+
+
+def _git_engine(tmp_path: Path, committed: bytes, subdir: str = ""):
+    top = tmp_path / "engine_repo"
+    engine = top / subdir if subdir else top
+    (engine / "bin").mkdir(parents=True)
+    (engine / "bin" / "statusline.py").write_bytes(committed)
+    env_args = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for argv in (["init", "-q"], ["add", "-A"], [*env_args, "commit", "-q", "-m", "x"]):
+        subprocess.run(["git", "-C", str(top), *argv], check=True, creationflags=flags)
+    return engine
+
+
+def test_uncommitted_engine_edit_does_not_refuse_when_head_matches(tmp_path):
+    engine = _git_engine(tmp_path, b"rich\n")
+    doe = tmp_path / "doe"
+    (doe / "bin").mkdir(parents=True)
+    (doe / "bin" / "statusline.py").write_bytes(b"rich\n")
+    (engine / "bin" / "statusline.py").write_bytes(b"wip edit\n")
+    publish.assert_authored_parity(_target(doe, f"{engine}=bin,lib"))
+
+
+def test_head_differs_from_authored_refuses_even_if_worktree_matches(tmp_path):
+    engine = _git_engine(tmp_path, b"committed\n", subdir="sub")
+    doe = tmp_path / "doe"
+    (doe / "bin").mkdir(parents=True)
+    (doe / "bin" / "statusline.py").write_bytes(b"rich\n")
+    (engine / "bin" / "statusline.py").write_bytes(b"rich\n")
+    with pytest.raises(publish.EngineUnavailableError, match="differs from"):
+        publish.assert_authored_parity(_target(doe, f"{engine}=bin,lib"))
+
+
+def test_crlf_authored_copy_matches_lf_head_blob(tmp_path):
+    engine = _git_engine(tmp_path, b"rich\nline\n")
+    doe = tmp_path / "doe"
+    (doe / "bin").mkdir(parents=True)
+    (doe / "bin" / "statusline.py").write_bytes(b"rich\r\nline\r\n")
+    publish.assert_authored_parity(_target(doe, f"{engine}=bin,lib"))
+
+
+def test_file_untracked_at_head_is_absent(tmp_path):
+    engine = _git_engine(tmp_path, b"rich\n")
+    (engine / "bin" / "statusline.py").unlink()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run(["git", "-C", str(engine), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "commit", "-q", "-am", "rm"], check=True, creationflags=flags)
+    (engine / "bin" / "statusline.py").write_bytes(b"rich\n")
+    doe = tmp_path / "doe"
+    (doe / "bin").mkdir(parents=True)
+    (doe / "bin" / "statusline.py").write_bytes(b"rich\n")
+    with pytest.raises(publish.EngineUnavailableError, match="absent"):
         publish.assert_authored_parity(_target(doe, f"{engine}=bin,lib"))
 
 

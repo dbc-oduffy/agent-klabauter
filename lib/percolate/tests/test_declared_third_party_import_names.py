@@ -1,6 +1,9 @@
+import sys
 from pathlib import Path
 
-from percolate.doc_path_refs import declared_third_party
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from percolate.doc_path_refs import declared_third_party  # noqa: E402
 
 
 def test_pywin32_declares_its_win32_import_names(tmp_path: Path) -> None:
