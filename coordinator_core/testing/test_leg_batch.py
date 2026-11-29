@@ -39,8 +39,17 @@ def test_plan_splits_known_durations_to_fit_the_cap_and_names_an_over_cap_file()
 def test_plan_without_durations_splits_by_file_count_and_keeps_a_small_set_in_one_leg():
     many = [f"t{i}.py" for i in range(45)]
     legs, slow = leg_batch.plan_legs(many, {}, 540.0)
-    assert [len(x) for x in legs] == [20, 20, 5] and slow == []
+    assert [len(x) for x in legs] == [12, 12, 12, 9] and slow == []
     assert leg_batch.plan_legs(many[:3], {}, 540.0)[0] == [many[:3]]
+
+
+def test_no_leg_names_more_files_than_the_subagent_pytest_guard_admits():
+    from coordinator_core.bash_guards._heavy_command_class import _SCOPED_PYTEST_MAX_FILES
+
+    assert leg_batch.MAX_FILES_PER_LEG == _SCOPED_PYTEST_MAX_FILES
+    fast = [f"t{i}.py" for i in range(13)]
+    legs, _ = leg_batch.plan_legs(fast + ["t0.py::test_a"], {f: 1.0 for f in fast}, 540.0)
+    assert [len({n.split("::")[0] for n in leg}) for leg in legs] == [12, 1]
 
 
 def test_plan_keeps_node_ids_of_a_slow_file_runnable():
@@ -57,7 +66,7 @@ def test_batching_runs_one_pytest_per_leg_never_one_per_test(tmp_path, monkeypat
 
     names = [f"tests/t{i}.py" for i in range(45)]
     rc, _, info = leg_batch.run_legs(names, str(tmp_path), fake, lambda: 500.0, 540.0, tmp_path / "s")
-    assert rc == 0 and info["legs"] == 3 == len(calls)
+    assert rc == 0 and info["legs"] == 4 == len(calls)
     assert sum(len(c) for c in calls) == 45
 
 
@@ -118,7 +127,7 @@ def test_batching_adds_one_process_per_leg(tmp_path, monkeypatch):
     monkeypatch.setattr(tlr.subprocess, "run", counting)
     result = tlr.run([f"tests/test_{i}.py" for i in range(25)], base_sha=None, head_sha=None,
                      base_export_out=None, budget_s=120.0, cwd=str(root))
-    assert result["tests_run"] == 25 and len(spawns) == 2
+    assert result["tests_run"] == 25 and len(spawns) == 3
 
 
 def test_a_timeout_with_no_finished_test_keeps_the_zero_run_budget_cause(tmp_path):

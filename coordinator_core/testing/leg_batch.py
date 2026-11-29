@@ -22,8 +22,9 @@ from typing import Callable, Sequence
 
 from coordinator_core.testing.leg_reporter import RESULTS_ENV
 
-#: Files of unknown duration one leg takes before it closes; a known-fast set never splits on count.
-UNKNOWN_FILES_PER_LEG = 20
+#: invariant: equals `bash_guards._heavy_command_class._SCOPED_PYTEST_MAX_FILES`, the most files a subagent
+#: pytest may name; a larger leg is denied by check-test-suite-invocation and runs zero tests.
+MAX_FILES_PER_LEG = 12
 #: The reporter is loaded by file path in the pytest child: the repo under test need not import `coordinator_core`.
 PLUGIN_FILE = str(Path(__file__).with_name("leg_reporter.py"))
 
@@ -77,26 +78,25 @@ def plan_legs(targets: Sequence[str], durations: dict[str, float], cap_s: float
               ) -> tuple[list[list[str]], list[dict]]:
     """(legs, slow). A bare file whose recorded duration alone exceeds `cap_s` is `slow` ({file, seconds}) and
     joins no leg. The rest pack first-fit in order: a leg closes when its recorded seconds would pass `cap_s`
-    or it holds `UNKNOWN_FILES_PER_LEG` files of no record. Node ids of one file stay together."""
+    or it holds `MAX_FILES_PER_LEG` files. Node ids of one file stay together."""
     by_file: dict[str, list[str]] = {}
     for t in targets:
         by_file.setdefault(file_of(t), []).append(t)
     legs: list[list[str]] = []
     slow: list[dict] = []
     cur: list[str] = []
-    est, unknown = 0.0, 0
+    est, files = 0.0, 0
     for f, nodes in by_file.items():
         d = durations.get(f)
         if d is not None and d > cap_s and all(n.replace("\\", "/") == f for n in nodes):
             slow.append({"file": f, "seconds": round(d, 1)})
             continue
-        if cur and ((d is not None and est + d > cap_s) or (d is None and unknown >= UNKNOWN_FILES_PER_LEG)):
+        if cur and ((d is not None and est + d > cap_s) or files >= MAX_FILES_PER_LEG):
             legs.append(cur)
-            cur, est, unknown = [], 0.0, 0
+            cur, est, files = [], 0.0, 0
         cur.extend(nodes)
-        if d is None:
-            unknown += 1
-        else:
+        files += 1
+        if d is not None:
             est += d
     if cur:
         legs.append(cur)
