@@ -579,6 +579,11 @@ is the named CLI that is not warm-loadable. Distinct from INVALID_PARAMS: the ca
 request is well-formed and correct -- a door image legitimately named itself, and the right
 outcome is a cold run, not a caller-side fix."""
 
+POOL_NOT_STARTED_ERROR = -32010
+"""The warm server refused or withdrew the request before any worker started it: the request
+provably never started, so it is safe to re-run and is never indeterminate. Distinct from
+WARM_DISPATCH_INDETERMINATE (-32004), which means a started op outran its deadline."""
+
 
 # ---------------------------------------------------------------------------
 # Dispatch-axis stamp gate (state/handoffs/2026-08-21_103635_reaching-the-

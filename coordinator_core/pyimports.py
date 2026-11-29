@@ -85,6 +85,66 @@ def collect_imports(tree: "ast.AST") -> "tuple[list[ImportRecord], bool]":
     return collector.records, collector.has_dynamic_import
 
 
+_IMPORT_ERRORS = frozenset({"ImportError", "ModuleNotFoundError"})
+
+
+def _handler_catches_import_error(exc_type: object) -> bool:
+    if isinstance(exc_type, ast.Name):
+        return exc_type.id in _IMPORT_ERRORS
+    if isinstance(exc_type, ast.Attribute):
+        return exc_type.attr in _IMPORT_ERRORS
+    if isinstance(exc_type, ast.Tuple):
+        return any(_handler_catches_import_error(elt) for elt in exc_type.elts)
+    return False
+
+
+def _handler_has_fallback(handler: "ast.ExceptHandler") -> bool:
+    return _handler_catches_import_error(handler.type) and not all(
+        isinstance(stmt, ast.Raise) for stmt in handler.body
+    )
+
+
+class _GuardCollector(_ImportCollector):
+    def __init__(self) -> None:
+        super().__init__()
+        self.guarded: "list[ImportRecord]" = []
+        self._guard_depth = 0
+
+    def _route(self, before: int) -> None:
+        if self._guard_depth and len(self.records) > before:
+            self.guarded.extend(self.records[before:])
+            del self.records[before:]
+
+    def visit_Import(self, node: "ast.Import") -> None:
+        before = len(self.records)
+        super().visit_Import(node)
+        self._route(before)
+
+    def visit_ImportFrom(self, node: "ast.ImportFrom") -> None:
+        before = len(self.records)
+        super().visit_ImportFrom(node)
+        self._route(before)
+
+    def visit_Try(self, node: "ast.Try | ast.TryStar") -> None:
+        guarded = any(_handler_has_fallback(h) for h in node.handlers)
+        self._guard_depth += guarded
+        for stmt in node.body:
+            self.visit(stmt)
+        self._guard_depth -= guarded
+        for part in (*node.handlers, *node.orelse, *node.finalbody):
+            self.visit(part)
+
+    def visit_TryStar(self, node: "ast.TryStar") -> None:
+        self.visit_Try(node)
+
+
+def collect_guarded_imports(tree: "ast.AST") -> "tuple[list[ImportRecord], list[ImportRecord]]":
+    """`(guarded, unguarded)` import records; guarded = in a `try` body whose ImportError handler is more than a re-raise."""
+    collector = _GuardCollector()
+    collector.visit(tree)
+    return collector.guarded, collector.records
+
+
 def resolve_relative_module(
     imported: str, level: int, current_module: Optional[str], current_is_package: bool
 ) -> Optional[str]:
