@@ -444,6 +444,8 @@ def _load_host_registry() -> types.ModuleType:
 #: Foreign-host ids `--host` accepts and the default run pre-stages: host_registry's FOREIGN.
 FOREIGN_HOSTS = _load_host_registry().FOREIGN
 
+SETUP_HOSTS = tuple(s.id for s in _load_host_registry().REGISTRY if s.foreign)
+
 
 WARM_CHOICES = ("on", "off")
 REPAIR_CHOICES = ("forwarders",)
@@ -540,9 +542,9 @@ def parse_args(argv: list[str]) -> Args:
                 raise ArgError(f"ERROR: --host requires a csv of host ids (got: '{got}')")
             for raw in argv[i].split(","):
                 host_id = raw.strip()
-                if host_id not in FOREIGN_HOSTS:
+                if host_id not in SETUP_HOSTS:
                     raise ArgError(
-                        f"ERROR: unknown host: {host_id!r} (expected one of: {', '.join(FOREIGN_HOSTS)})"
+                        f"ERROR: unknown host: {host_id!r} (expected one of: {', '.join(SETUP_HOSTS)})"
                     )
                 if host_id not in args.hosts:
                     args.hosts.append(host_id)
@@ -5807,7 +5809,11 @@ def install_foreign_hosts(
         "grok": host_install_grok.apply,
         "mistral": host_install_mistral.apply,
     }
+    rc = 0
     for host in targets:
+        if host == "muse":
+            rc = _install_muse(check) or rc
+            continue
         try:
             hp = plan(host)
             result = writers[host](check=check)
@@ -5829,6 +5835,28 @@ def install_foreign_hosts(
                 print(f"  deferred: {host} CLI not on PATH; staged, replayed at login once it appears")
         except Exception as exc:  # noqa: BLE001 - advisory step never fails the install
             print(f"[host:{host}] WARN could not report: {type(exc).__name__}: {exc}", file=sys.stderr)
+    return rc
+
+
+def _install_muse(check: bool) -> int:
+    """muse leg of --host: apply() writes settings.json; --check verifies it. Non-zero on a bad file or a failed check."""
+    from coordinator_core.install import host_install_muse
+
+    result = host_install_muse.apply(check=check)
+    print(f"[host:muse] mcp={result.mcp} config={result.config_path}")
+    for note in result.notes:
+        print(f"  note: {note}")
+    if check:
+        missing = host_install_muse.verify()
+        if missing:
+            print(f"FAIL [host:muse] {result.config_path}: missing or wrong keys: {', '.join(missing)}", file=sys.stderr)
+            return 1
+        print(f"PASS [host:muse] {result.config_path}")
+        return 0
+    if result.mcp in (host_install_muse.MCP_MALFORMED, host_install_muse.MCP_SKIPPED):
+        print(f"FAIL [host:muse] {result.config_path} not written ({result.mcp})", file=sys.stderr)
+        return 1
+    _note_change("host:muse", f"{result.config_path} ({result.mcp})")
     return 0
 
 

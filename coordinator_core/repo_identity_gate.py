@@ -66,6 +66,22 @@ def _repo_identity_plausible_cwd(raw_cwd: Optional[str]) -> Optional[Path]:
     return candidate
 
 
+def _session_holds_pickup_claim(repo_root: Path, sid: str) -> bool:
+    """True when `sid`'s session-shape in `repo_root`'s hub records a pickup. Walk-only, never raises."""
+    try:
+        import json
+
+        from coordinator_core.lifecycle import git_common_dir
+        from coordinator_core.session_hub_path import hub_for_common
+
+        shape = hub_for_common(git_common_dir(repo_root)) / sid / "session-shape.json"
+        parsed = json.loads(shape.read_text(encoding="utf-8"))
+        pickup = parsed.get("pickup") if isinstance(parsed, dict) else None
+        return isinstance(pickup, dict) and pickup.get("happened") is True and bool(pickup.get("handoff"))
+    except Exception:
+        return False
+
+
 def compute_repo_identity_gate(repo_root: Path, sid: Optional[str]) -> dict[str, Any]:
     """C1 -- the shared repo-identity gate: MECHANICAL comparison of the
     session's harness-level launch anchor against the ceremony's suspect
@@ -226,6 +242,12 @@ def compute_repo_identity_gate(repo_root: Path, sid: Optional[str]) -> dict[str,
     if plausible_cwd is not None:
         if plausible_cwd.is_relative_to(resolved_repo_root):
             return _verdict(_REPO_IDENTITY_MATCH, session_root_display, "anchor cwd is contained within repo_root")
+        if _session_holds_pickup_claim(resolved_repo_root, sid):
+            return _verdict(
+                _REPO_IDENTITY_MATCH,
+                session_root_display,
+                "session holds a pickup claim in repo_root",
+            )
         return _verdict(
             _REPO_IDENTITY_MISMATCH,
             session_root_display,

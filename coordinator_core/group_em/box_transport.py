@@ -612,45 +612,78 @@ def _relay_deliver(
     The far relay prints the arrival check's JSON reply and exits 0 only when accepted, 1 when it
     refused; any other exit or a non-JSON reply is an unknown, never an acceptance.
     """
+    failure, proc, reply = _relay_exchange(box, command, payload_line, runner, timeout)
+    if failure is not None:
+        return failure
+    if proc.returncode not in (0, 1) or not isinstance(reply, dict):
+        return _relay_bad_reply(proc, "bad_reply" if proc.returncode in (0, 1) else f"ssh_exit_{proc.returncode}")
+    if proc.returncode == 0 and reply.get("ok") is True:
+        return {"ok": True, "reply": reply}
+    return {"ok": False, "reason": str(reply.get("reason", "far_refused"))}
+
+
+def _relay_bad_reply(proc: "subprocess.CompletedProcess", reason: str) -> dict:
+    err = (proc.stderr or "").strip()
+    tail = err[:300] if err.startswith("usage:") else err[-300:]
+    return {**_unknown(reason), "stderr": tail}
+
+
+def _relay_exchange(
+    box: dict, command: str, payload_line: str, runner: Optional[Callable], timeout: float
+) -> tuple:
+    """The contained relay-key ssh round trip: ``(failure or None, proc, last stdout line as JSON or None)``."""
     host = ssh_host(box)
     key = box["transport"].get("relay_key")
     if host is None or not isinstance(key, str) or not key or key.startswith("-"):
-        return _unknown("relay_key_invalid")
+        return _unknown("relay_key_invalid"), None, None
     if box_registry.transport_problem(box["transport"]):
-        return _unknown("transport_row_invalid")
+        return _unknown("transport_row_invalid"), None, None
     ssh_bin = box["transport"].get("ssh") or "ssh"
     if runner is None and shutil.which(ssh_bin) is None:
-        return _unknown("ssh_absent")
+        return _unknown("ssh_absent"), None, None
     if not _relay_registered(box, host, key):
-        return _unknown("box_not_registered")
+        return _unknown("box_not_registered"), None, None
     connect_s = max(1, math.ceil(min(timeout, CONNECT_TIMEOUT_S)))
     argv = [ssh_bin, "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
             "-o", f"ConnectTimeout={connect_s}", host, command]
     box_id = box["box_id"]
     nonce, refused = _admit(box_id, timeout)
     if refused:
-        return _unknown(refused)
+        return _unknown(refused), None, None
     try:
         proc = (runner or _run_relay)(argv, timeout, payload_line)
     except subprocess.TimeoutExpired:
-        return _unknown("ssh_timeout")
+        return _unknown("ssh_timeout"), None, None
     except OSError as exc:
-        return _unknown(f"ssh_spawn_failed:{type(exc).__name__}:{exc}")
+        return _unknown(f"ssh_spawn_failed:{type(exc).__name__}:{exc}"), None, None
     except ValueError:
-        return _unknown("ssh_argv_refused")
+        return _unknown("ssh_argv_refused"), None, None
     finally:
         _unlock(box_id, nonce)
     try:
         reply: Any = json.loads((proc.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):
         reply = None
-    if proc.returncode not in (0, 1) or not isinstance(reply, dict):
-        err = (proc.stderr or "").strip()
-        tail = err[:300] if err.startswith("usage:") else err[-300:]
-        return {**_unknown(f"ssh_exit_{proc.returncode}" if proc.returncode not in (0, 1) else "bad_reply"), "stderr": tail}
-    if proc.returncode == 0 and reply.get("ok") is True:
+    return None, proc, reply
+
+
+def query_specs(
+    box: dict,
+    runner: Optional[Runner] = None,
+    timeout: float = DEFAULT_TIMEOUT_S,
+) -> dict:
+    """Relay ``specs`` over the row's ``relay_key``: ``{"ok": True, "reply": <probe_specs>}`` (exit 0, a JSON object with ``box``), else the unknown reply; never raises."""
+    try:
+        failure, proc, reply = _relay_exchange(box, "specs", "", runner, timeout)
+        if failure is not None:
+            return failure
+        if proc.returncode != 0:
+            return _relay_bad_reply(proc, f"ssh_exit_{proc.returncode}")
+        if not isinstance(reply, dict) or not isinstance(reply.get("box"), str) or not reply["box"]:
+            return _relay_bad_reply(proc, "bad_reply")
         return {"ok": True, "reply": reply}
-    return {"ok": False, "reason": str(reply.get("reason", "far_refused"))}
+    except Exception as exc:  # noqa: BLE001 - contract: never raises
+        return _unknown(f"specs_failed:{type(exc).__name__}:{exc}")
 
 
 def deliver_grant(

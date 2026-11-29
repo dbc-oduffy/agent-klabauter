@@ -16,7 +16,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import sys
-from typing import Any, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 TEST_RUNNER_TYPE = "coordinator:test-runner"
 EXECUTOR_TYPE = "coordinator:executor"
@@ -28,7 +28,60 @@ LEG_IDENTITY = "identity"
 LEG_SCOPE = "scope"
 LEG_CEILING = "ceiling"
 
-_REMEDY = "dispatch coordinator:test-runner (or run as the executor) with the touched test node ids"
+class RemedyForm(NamedTuple):
+    """One remedy a deny leg prints: the command template its addressed caller runs."""
+
+    leg: str
+    addressed_caller: str
+    command: str
+
+
+EM_CALLER = "em"
+
+REMEDY_FORMS: Tuple[RemedyForm, ...] = (
+    RemedyForm("scope-refusal", TEST_RUNNER_TYPE, "python -m pytest {file}::{test}"),
+    RemedyForm("scoped-run-offer", TEST_RUNNER_TYPE, "pytest {target}"),
+    RemedyForm("subagent-suite", TEST_RUNNER_TYPE, "python -m pytest {file}::{test}"),
+    RemedyForm("subagent-directory-file", TEST_RUNNER_TYPE, "python3 -m pytest {file}"),
+    RemedyForm("subagent-directory-node", TEST_RUNNER_TYPE, "python3 -m pytest {file}::{test}"),
+    RemedyForm("scoped-alternative-file", EM_CALLER, "python3 -m pytest {file}"),
+    RemedyForm("scoped-alternative-node", EM_CALLER, "python3 -m pytest {file}::{test}"),
+    RemedyForm("scoped-alternative-keyword", EM_CALLER, "python3 -m pytest -k {keyword}"),
+    RemedyForm("wrapper-required", EM_CALLER, "with-suite-mutex -- {command}"),
+    RemedyForm("mutex-wait", EM_CALLER, "with-suite-mutex --wait{timeout}"),
+    RemedyForm("ceiling-retry", TEST_RUNNER_TYPE, "{command}"),
+)
+
+# trap: these legs print prose, not the REMEDY_FORMS command; the table row is the runnable equivalent, not the printed text.
+_PRINTED_PROSE = {
+    "scope-refusal": "dispatch coordinator:test-runner (or run as the executor) with the touched test node ids",
+    "subagent-suite": "dispatch coordinator:test-runner with the touched test node ids",
+}
+
+_PRINTED_FIELDS = {
+    "file": "path/to/test_file.py",
+    "test": "test_case",
+    "target": "<test file or node id you touched>",
+    "keyword": "behaviour_changed",
+    "command": "<your test command>",
+    "timeout": " [--wait-timeout SECS]",
+}
+
+_FORMS_BY_LEG = {form.leg: form for form in REMEDY_FORMS}
+
+
+def render_remedy(leg: str, **fields: str) -> str:
+    """The `leg` command with `fields` filled in; an omitted field renders as its printed placeholder."""
+    return _FORMS_BY_LEG[leg].command.format(**{**_PRINTED_FIELDS, **fields})
+
+
+def printed_remedy(leg: str, **fields: str) -> str:
+    """The remedy line a deny text prints for `leg`: its prose when it has one, else `render_remedy`."""
+    prose = _PRINTED_PROSE.get(leg)
+    return prose if prose is not None else render_remedy(leg, **fields)
+
+
+_REMEDY = printed_remedy("scope-refusal")
 _ADVISORY_PREFIX = "test-run-admission advisory: "
 
 

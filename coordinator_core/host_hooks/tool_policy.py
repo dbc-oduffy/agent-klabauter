@@ -12,6 +12,28 @@ from typing import Any
 from coordinator_core.host_hooks.codex_tools import patch_events
 
 
+#: invariant: vibe's native child spawn is `agents.spawn` (mistral-vibe 3.1.5, `task` retired); muse's name is unverified, so the host family keys the steer.
+_NATIVE_SPAWN_TOOLS = frozenset({"spawn_agent", "Agent", "agents.spawn"})
+_STEERED_HOSTS = frozenset({"codex", "mistral", "muse"})
+
+
+def _engine_steer(host: Any, args: Any) -> list[str]:
+    """Advisory lines steering a non-Claude EM's native spawn to the engine and a worker-tier model."""
+    if host not in _STEERED_HOSTS:
+        return []
+    from coordinator_core.agent_pipe import model_tiers
+
+    text = ("Dispatch through the engine by default: `coordinator-invoke engine_ask.submit` (engine-ask skill); "
+            "a native spawn is for an explicit PM direction to use native agents.")
+    has_model = isinstance(args, dict) and bool(args.get("model"))
+    if not has_model:
+        try:
+            text += f" This spawn sets no model; pass model `{model_tiers.model_for_role(host, 'executor')}` (worker tier) so the child does not inherit the EM's."
+        except model_tiers.ModelSlotBlocked:
+            pass
+    return [text]
+
+
 def _merge(outputs: list[Any], warnings: list[str]) -> dict[str, Any]:
     contexts = list(warnings)
     for output in outputs:
@@ -49,14 +71,15 @@ def evaluate(payload: dict[str, Any], *, policy_file: str | None = None,
     if tool in {"Write", "Edit", "MultiEdit", "NotebookEdit"}:
         from coordinator_core.write_guards.engine import evaluate as write_evaluate
         return _merge([write_evaluate(payload, cwd=payload.get("cwd"), aggregate=True)], [])
-    if tool in {"spawn_agent", "Agent"}:
+    if tool in _NATIVE_SPAWN_TOOLS:
         from coordinator_core.hooks.guard_brief_prescribed_method import evaluate as brief_evaluate
         args = payload.get("tool_input") or {}
         # Native message is a brief; native agent_type is a Codex profile, not
         # a Claude roster/model/mode. Only the portable brief rule is reused.
         message = args.get("message") if isinstance(args, dict) else None
         event = dict(payload, tool_name="Agent", tool_input={"prompt": message or ""})
-        return _merge([brief_evaluate(event, env=payload.get("env"))], [])
+        return _merge([brief_evaluate(event, env=payload.get("env"))],
+                      _engine_steer(payload.get("host"), args))
     if isinstance(tool, str) and tool.startswith("mcp__"):
         from coordinator_core.bash_guards import block_perforce_submit
         record = block_perforce_submit.check_mcp(payload)

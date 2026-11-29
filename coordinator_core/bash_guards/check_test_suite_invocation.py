@@ -14,9 +14,10 @@ machine-wide (leg 0.5):
      an unreadable reading, DR-402) -- every command whose segment runs pytest
      calls ``_test_run_admission.test_run_verdict``, the one verdict the
      heavy-admission guard shares. A SUBAGENT other than ``coordinator:test-
-     runner`` is refused every pytest shape, a single node id included; the
-     test-runner is admitted only for test files or node ids in its session's
-     touch record, with no directory, bare run, or ``-n`` workers. Every
+     runner`` (or the executor's file-scoped row gate) is refused every pytest
+     shape, a single node id included; those two are admitted for named test
+     files or node ids, with no directory, bare run, or ``-n`` workers, and a
+     target outside the session's touch record is an advisory. Every
      caller, the EM included, is refused while the box is below its RAM floor
      or held by another session. The verdict runs first for a subagent's
      non-suite-shaped command (a suite-shaped one is refused by the identity
@@ -193,9 +194,11 @@ Negative spec -- what this guard deliberately does NOT do:
   - It does NOT admit a subagent's FILE- or NODE-ID-scoped pytest on the
     strength of its scope. ``pytest path/test_x.py`` and ``pytest
     path/test_x.py::test_case`` are refused to every subagent except
-    ``coordinator:test-runner``, which is admitted for test files in its
-    session's touch record only (PM ruling, run warp-2026-11-22-97b2e0-1-
-    subagent-test-run-block, ledger R1 and R7). The EM's scoped runs stay
+    ``coordinator:test-runner`` (and the executor's file-scoped row gate),
+    which is admitted for named test files or node ids, serial; a target
+    outside the session's touch record is an advisory, never a deny (PM
+    ruling, run warp-2026-11-22-97b2e0-1-subagent-test-run-block, ledger R1
+    and R7; ``_test_run_admission._scope_verdict``). The EM's scoped runs stay
     allowed, subject to the ceiling. Admitted runs still route through
     ``with-tier-t-slot`` (leg 0.5): deleting it reopens the 2026-09-20
     incident. The exemption reads ``agent_type`` and fails closed: an absent
@@ -416,6 +419,7 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from coordinator_core.bash_guards._helpers import operator_override_note, resolve_git_root
+from coordinator_core.bash_guards._test_run_admission import REMEDY_FORMS, printed_remedy  # noqa: F401  invariant: re-export; test_the_guard_re_exports_the_table pins it
 from coordinator_core.bash_guards._rewrite_support import (
     _advisory_record,
     _allow_rewrite_record,
@@ -1861,18 +1865,19 @@ _JS_SCOPED_ALTERNATIVES = (
     "  npx vitest run -t \"test name\"\n"
 )
 
-_PY_SCOPED_ALTERNATIVES = (
-    "  python3 -m pytest path/to/test_file.py\n"
-    "  python3 -m pytest path/to/test_file.py::test_case\n"
-    "  python3 -m pytest -k behaviour_changed\n"
-)
+def _remedy(leg: str, **fields: str) -> str:
+    return printed_remedy(leg, **fields)
 
 
-#: The only route a dispatched subagent is admitted on: the test-runner agent,
-#: handed the touched node ids. Offered in place of any runner command.
-_SUBAGENT_TEST_RUNNER_OFFER = (
-    "  dispatch coordinator:test-runner with the touched test node ids\n"
-)
+def _py_scoped_alternatives() -> str:
+    return "".join(
+        "  %s\n" % _remedy(leg)
+        for leg in ("scoped-alternative-file", "scoped-alternative-node", "scoped-alternative-keyword")
+    )
+
+
+def _subagent_test_runner_offer() -> str:
+    return "  %s\n" % _remedy("subagent-suite")
 
 
 def _scoped_alternatives_block(detected: str) -> str:
@@ -1880,7 +1885,7 @@ def _scoped_alternatives_block(detected: str) -> str:
     the fix for F15 (GH #71: "suggests pytest in a TypeScript/vitest repo")."""
     if _is_package_script_label(detected) or _is_js_runner_label(detected):
         return _JS_SCOPED_ALTERNATIVES
-    return _PY_SCOPED_ALTERNATIVES
+    return _py_scoped_alternatives()
 
 #: Item 5.1 (cross-repo/archive/2026-09-11-coordinator-content-repo-em-suite-guard-and-
 #: emit-preamble-frictions.md): a BARE bash `$VAR`/`${VAR}` or PowerShell
@@ -2587,7 +2592,8 @@ def _deny(
     )
 
 
-_SCOPED_RUN_OFFER = "pytest <test file or node id you touched>"
+def _scoped_run_offer() -> str:
+    return _remedy("scoped-run-offer")
 
 
 def _deny_reason_subagent(
@@ -2621,7 +2627,7 @@ def _deny_reason_subagent(
     _override_line = ""
     return (
         "Full-suite subagent runs are denied (concurrency). Use instead:\n"
-        + _SUBAGENT_TEST_RUNNER_OFFER
+        + _subagent_test_runner_offer()
         + _override_line
         + "  Detected: %s\n"
         "  Command:  %s\n\n"
@@ -2698,6 +2704,25 @@ def _command_wrapped_in_suite_mutex(
         return all(wrapped_flags)
 
     return False
+
+
+def _first_unwrapped_suite_segment(
+    cmd: str,
+    dialect: Optional[_Dialect],
+    testpaths: Sequence[str],
+    cwd: Optional[str],
+) -> Optional[str]:
+    """The first suite-shaped segment of ``cmd`` that no ``with-suite-mutex`` holds, shell-quoted; None when there is none."""
+    raw_segments, raw_joiners, bash_leg = _raw_unbound_segment_argvs(cmd, dialect)
+    segments, joiners, held_flags = _expand_segments_held(raw_segments, raw_joiners)
+    all_variants = (
+        bind_literal_iterations(segments, joiners) if bash_leg else [[seg] for seg in segments]
+    )
+    for variants, held in zip(all_variants, held_flags):
+        stripped, seg_detected = _judge_variants(variants, testpaths, cwd)
+        if stripped and seg_detected is not None and not (held or _starts_with_suite_mutex(variants[0])):
+            return " ".join(shlex.quote(tok) for tok in stripped)
+    return None
 
 
 _MUTEX_VALUE_FLAGS = frozenset({"--owner-label", "--collection", "--max-runtime", "--wait-timeout"})
@@ -2777,7 +2802,7 @@ def _command_is_reuse_fresh_wrapped(
 
 
 def _deny_reason_wrapper_required(
-    detected: str, cmd_safe: str, cloud_box: bool = False
+    detected: str, cmd_safe: str, cloud_box: bool = False, bare_segment: Optional[str] = None
 ) -> str:
     """WRAPPER-leg deny text -- a granted Tier-U/F command that does not
     route through ``with-suite-mutex`` and so would hold no mutex while it
@@ -2785,22 +2810,21 @@ def _deny_reason_wrapper_required(
     copy-paste, matching the register/length of the sibling deny texts in
     this module. A command already led by ``with-suite-mutex`` (a decoy leg
     holding it while the suite segment runs bare) is never prefixed a second
-    time; the remedy names the suite segment instead."""
-    wrapped = (
-        "<the suite segment of your command>"
-        if _starts_with_suite_mutex(_tokens(cmd_safe.strip()))
-        else cmd_safe
-    )
+    time; the remedy wraps `bare_segment`, the suite segment no mutex holds."""
+    if _starts_with_suite_mutex(_tokens(cmd_safe.strip())):
+        wrapped = bare_segment or "<the suite segment of your command>"
+    else:
+        wrapped = cmd_safe
     return (
         "Route this through the suite mutex so no other run overlaps "
         "yours:\n"
-        "  with-suite-mutex -- %s\n\n"
+        "  %s\n\n"
         "%s must actually HOLD the machine-wide "
         "test mutex while it runs; a bare invocation holds nothing.\n\n"
         "  Detected: %s\n"
         "  Command:  %s"
     ) % (
-        wrapped,
+        _remedy("wrapper-required", command=wrapped),
         "A suite command" if cloud_box else "A granted Tier-U/F command",
         detected,
         cmd_safe,
@@ -2920,7 +2944,7 @@ def _deny_reason_mutex(detected: str, cmd_safe: str, holder: Dict[str, Any]) -> 
         "  Holding command: %s\n\n"
         "Block until it releases (this passes the guards; a pid poll does not), "
         "then re-run:\n"
-        "  with-suite-mutex --wait [--wait-timeout SECS]\n\n"
+        "  %s\n\n"
         "  Detected: %s\n"
         "  Command:  %s\n\n"
         "%s\n\n"
@@ -2928,7 +2952,7 @@ def _deny_reason_mutex(detected: str, cmd_safe: str, holder: Dict[str, Any]) -> 
         "  %s=1" % (
             holder.get("pid", "?"), holder.get("owner", "?"),
             holder.get("started_at", "?"), holder.get("cmd", "?"),
-            detected, cmd_safe, _ANTI_EVASION, _OVERRIDE_ENV_VAR,
+            _remedy("mutex-wait"), detected, cmd_safe, _ANTI_EVASION, _OVERRIDE_ENV_VAR,
         )
     )
 
@@ -3531,15 +3555,18 @@ def _deny_reason_subagent_directory(
         more = len(touched_tests) - len(shown)
         alternative = (
             "Run the test files YOU touched:\n"
-            + "".join("  python3 -m pytest %s\n" % p for p in shown)
+            + "".join("  %s\n" % _remedy("subagent-directory-file", file=p) for p in shown)
             + ("  ... and %d more in your touched set\n" % more if more > 0 else "")
         )
     else:
         alternative = (
             "You have touched no test files yet. Name the specific file or "
             "node id you mean:\n"
-            "  python3 -m pytest path/to/test_file.py\n"
-            "  python3 -m pytest path/to/test_file.py::test_the_case_you_changed\n"
+            "  %s\n"
+            "  %s\n"
+        ) % (
+            _remedy("subagent-directory-file"),
+            _remedy("subagent-directory-node", test="test_the_case_you_changed"),
         )
     _override_note = ""
     return (
@@ -3859,7 +3886,7 @@ def _test_run_refusal(
         return None
     return _deny(
         "%s -- %s" % (verdict.fact, verdict.remedy),
-        _SCOPED_RUN_OFFER, "the test path", "a test run",
+        _scoped_run_offer(), "the test path", "a test run",
         em_override=not is_subagent,
     )
 
@@ -3924,7 +3951,7 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     "suite-running CLI " + cli, _sanitize(cmd), payload=payload,
                     git_root=resolve_git_root(cwd) or cwd,
                 ),
-                _SCOPED_RUN_OFFER, "the test path", "a suite run by the EM",
+                _scoped_run_offer(), "the test path", "a suite run by the EM",
             )
 
     if (
@@ -3935,7 +3962,7 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return _deny(
             "A subagent cannot issue a Group EM test-run grant -- the live Group EM "
             "issues this grant itself.\n  Command:  %s" % _sanitize(cmd),
-            _SCOPED_RUN_OFFER, "the test path", "a Group EM test-run grant",
+            _scoped_run_offer(), "the test path", "a Group EM test-run grant",
         )
 
     if not _RUNNER_PREFILTER_RE.search(cmd):
@@ -3974,7 +4001,7 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "A pytest whose test paths come from %s cannot be counted or admitted -- "
                 "this guard cannot see inside it. Name the test files or node ids "
                 "literally.\n  Command:  %s" % (opaque, _sanitize(cmd)),
-                _SCOPED_RUN_OFFER, "the test path", "an uncountable test run",
+                _scoped_run_offer(), "the test path", "an uncountable test run",
             )
 
     pytest_argvs = _pytest_argvs(segments_argv)
@@ -4010,7 +4037,7 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     payload=payload,
                     git_root=repo_root,
                 ),
-                _SCOPED_RUN_OFFER, "the test file", "a directory-wide test run",
+                _scoped_run_offer(), "the test file", "a directory-wide test run",
             )
 
         # TIER-T CONCURRENCY leg (fail-OPEN on infra): a scoped run that leg 0
@@ -4037,7 +4064,7 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if is_subagent:
         return _deny(
             _deny_reason_subagent(detected, cmd_safe, payload=payload, git_root=repo_root) + note,
-            _SCOPED_RUN_OFFER, "the test path", "a suite run by the EM",
+            _scoped_run_offer(), "the test path", "a suite run by the EM",
         )
 
     if configured is None:
@@ -4104,9 +4131,12 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
         if not _command_wrapped_in_suite_mutex(cmd, dialect, testpaths, cwd, configured):
             return _deny(
-                _deny_reason_wrapper_required(detected, cmd_safe, cloud_box=cloud_box) + note
+                _deny_reason_wrapper_required(
+                    detected, cmd_safe, cloud_box=cloud_box,
+                    bare_segment=_first_unwrapped_suite_segment(cmd, dialect, testpaths, cwd),
+                ) + note
                 + ("\n\n%s" % grant_advisory if grant_advisory else ""),
-                "with-suite-mutex -- <your test command>", "the wrapped command", "a wrapped suite run",
+                _remedy("wrapper-required"), "the wrapped command", "a wrapped suite run",
                 em_override=True,
             )
 
@@ -4114,7 +4144,7 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if holder:
         return _deny(
             _deny_reason_mutex(detected, cmd_safe, holder) + note,
-            "with-suite-mutex -- <your test command>", "the wrapped command", "waiting for the mutex holder",
+            _remedy("wrapper-required"), "the wrapped command", "waiting for the mutex holder",
             em_override=True,
         )
 
@@ -4124,7 +4154,7 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return _advisory_record(
             "check-test-suite-invocation",
             grant_advisory,
-            (ReadyCommand(text=_SCOPED_RUN_OFFER),),
+            (ReadyCommand(text=_scoped_run_offer()),),
             em_text=grant_advisory,
         )
     return None
@@ -4206,7 +4236,7 @@ def _remediation_text(
     return (
         "Scope this to what was actually touched instead of the whole "
         "suite:\n"
-        + _SUBAGENT_TEST_RUNNER_OFFER + "\n"
+        + _subagent_test_runner_offer() + "\n"
         "Unscoped/full-suite runs require a Tier-U grant and are reserved "
         "for the top-level EM -- never a dispatched subagent or a bare "
         "dispatch-brief instruction."

@@ -81,6 +81,60 @@ def test_mistral_participant_is_resume_mode() -> None:
     assert isinstance(p.adapter, MistralAdapter)
 
 
+# --- spawned-child identity ---
+
+MISTRAL_EM_IDENTITY = {
+    "CODEX_THREAD_ID": "em-codex-thread",
+    "COORDINATOR_AGENT_SESSION": "mistral-em-session",
+    "COORDINATOR_AGENT_VENDOR": "mistral",
+    "VIBE_SESSION_ID": "mistral-em-vibe-session",
+}
+
+
+def _mistral_em(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session import core as session_core
+    for key, value in MISTRAL_EM_IDENTITY.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("VIBE_HOME", "/vibe-home")
+    monkeypatch.setattr(session_core, "attributable_session_id", lambda cwd=None: "mistral-em-attributable")
+
+
+def _spawned_env(monkeypatch: pytest.MonkeyPatch, participant: "peer.Participant") -> dict:
+    captured: list[dict] = []
+    child = SimpleNamespace(pid=1, stdout=[], stdin=None)
+    monkeypatch.setattr(peer.subprocess, "Popen", lambda argv, **kw: captured.append(kw) or child)
+    rel = peer._Relay([participant], {}, "log", 1.0, 1.0, 1)
+    assert rel._try_spawn(participant, ["vibe"], peer.subprocess.DEVNULL) is child
+    return captured[0]["env"]
+
+
+@pytest.mark.parametrize("conversation", ["", SID], ids=["fresh", "resumed"])
+def test_mistral_peer_child_carries_its_own_worker_identity(monkeypatch, conversation) -> None:
+    _mistral_em(monkeypatch)
+    env = _spawned_env(monkeypatch, peer.mistral_participant("m1", "hi", conversation=conversation))
+    for key in ("CODEX_THREAD_ID", "COORDINATOR_AGENT_SESSION", "VIBE_SESSION_ID"):
+        assert key not in env, f"{key} leaked into the mistral child"
+    assert env["COORDINATOR_AGENT_ROLE"] == "worker"
+    assert env["COORDINATOR_AGENT_VENDOR"] == "mistral"
+    assert env["COORDINATOR_PARENT_SESSION_ID"] == "mistral-em-attributable"
+    assert env["VIBE_HOME"] == "/vibe-home"
+
+
+def test_codex_child_of_a_mistral_hosted_em_is_a_worker(monkeypatch, tmp_path) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env
+    from coordinator_core.ops import agent_pipe as op
+    _mistral_em(monkeypatch)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(codex_spawn_env, "shape_codex_child", lambda env, **kw: env)
+    calls: list[dict] = []
+    monkeypatch.setattr(op.subprocess, "Popen", lambda argv, **kw: calls.append(kw) or SimpleNamespace(pid=1))
+    op._spawn("agent_pipe.test", {"agent": "codex", "reply_to": "s1"}, {"conversation": "c", "text": "t"})
+    env = calls[0]["env"]
+    for key in ("CODEX_THREAD_ID", "COORDINATOR_AGENT_SESSION", "VIBE_SESSION_ID"):
+        assert key not in env
+    assert env["COORDINATOR_AGENT_ROLE"] == "worker"
+
+
 # --- live detection ---
 
 

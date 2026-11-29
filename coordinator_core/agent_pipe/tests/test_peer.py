@@ -216,13 +216,47 @@ def test_codex_peer_spawns_with_ps7_ahead_and_other_providers_inherit(home, tmp_
     entries = envs["codex"]["PATH"].split(os.pathsep)
     assert entries[0] == ps7
     assert apps not in entries  # shape_codex_child drops a WindowsApps dir holding the pwsh alias
-    assert envs[sys.executable] is None
+    other = envs[sys.executable]
+    assert other["COORDINATOR_AGENT_ROLE"] == "worker"
+    assert other["PATH"] == os.environ["PATH"]
+
+
+def test_non_codex_peer_env_is_the_inherited_env_scrubbed_to_worker_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COORDINATOR_PEER_PROBE_VAR", "inherited")
+    monkeypatch.setenv("COORDINATOR_AGENT_SESSION", "em-session")
+    monkeypatch.setenv("CODEX_THREAD_ID", "em-thread")
+    monkeypatch.setattr("coordinator_core.session.core.attributable_session_id", lambda *a, **k: "caller-sid")
+    env = peer._Relay._participant_env(resume_peer("other"))
+    assert env["COORDINATOR_PEER_PROBE_VAR"] == "inherited"
+    assert env["COORDINATOR_AGENT_ROLE"] == "worker"
+    assert env["COORDINATOR_PARENT_SESSION_ID"] == "caller-sid"
+    assert "COORDINATOR_AGENT_SESSION" not in env and "CODEX_THREAD_ID" not in env
+
+
+@pytest.mark.parametrize("adapter_name", ["MistralAdapter", "GrokAdapter"])
+def test_every_non_codex_family_peer_env_is_scrubbed_to_worker_identity(monkeypatch: pytest.MonkeyPatch, adapter_name: str) -> None:
+    from coordinator_core.agent_pipe import mistral
+
+    adapter_cls = getattr(mistral, adapter_name, None) or getattr(peer, adapter_name)
+    monkeypatch.setenv("COORDINATOR_AGENT_SESSION", "em-session")
+    monkeypatch.setenv("CODEX_THREAD_ID", "em-thread")
+    monkeypatch.setenv("COORDINATOR_AGENT_ROLE", "em")
+    monkeypatch.setattr("coordinator_core.session.core.attributable_session_id", lambda *a, **k: "caller-sid")
+    env = peer._Relay._participant_env(peer.Participant("fam", adapter_cls(), "hi", peer.RESUME, None))
+    assert env["COORDINATOR_AGENT_ROLE"] == "worker"
+    assert env["COORDINATOR_PARENT_SESSION_ID"] == "caller-sid"
+    assert "COORDINATOR_AGENT_SESSION" not in env and "CODEX_THREAD_ID" not in env
 
 
 def test_codex_peer_env_is_the_unattended_allowlist_not_the_inherited_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-inherited-secret")
     monkeypatch.setenv("COORDINATOR_PEER_PROBE_VAR", "inherited")
-    env = peer._Relay._codex_env(_codex_peer())
+    monkeypatch.setenv("CODEX_THREAD_ID", "em-thread")
+    monkeypatch.setattr("coordinator_core.session.core.attributable_session_id", lambda *a, **k: "caller-sid")
+    env = peer._Relay._participant_env(_codex_peer())
+    assert env["COORDINATOR_AGENT_ROLE"] == "worker"
+    assert env["COORDINATOR_PARENT_SESSION_ID"] == "caller-sid"
+    assert "CODEX_THREAD_ID" not in env
     assert env["GIT_TERMINAL_PROMPT"] == "0"
     assert "COORDINATOR_PEER_PROBE_VAR" not in env
     assert "sk-inherited-secret" not in env.values()
@@ -234,7 +268,7 @@ def test_codex_peer_env_carries_engine_reach_vars_and_never_overrides_the_allowl
         "SSL_CERT_FILE": "/c.pem", "OPENAI_API_KEY": "sk-inherited-secret",
     }.items():
         monkeypatch.setenv(name, value)
-    env = peer._Relay._codex_env(_codex_peer())
+    env = peer._Relay._participant_env(_codex_peer())
     assert {k: env[k] for k in ("COORDINATOR_SETTINGS_HOME", "COORDINATOR_ENGINE_ROOT", "HTTPS_PROXY", "SSL_CERT_FILE")} == {
         "COORDINATOR_SETTINGS_HOME": "/h", "COORDINATOR_ENGINE_ROOT": "/e", "HTTPS_PROXY": "http://p", "SSL_CERT_FILE": "/c.pem"}
     assert "sk-inherited-secret" not in env.values()
@@ -248,7 +282,7 @@ def test_refused_codex_spawn_prints_the_peer_error_and_exits_127(home, monkeypat
     def refuse(p):
         raise SandboxSetupRefused("pwsh alias")
 
-    monkeypatch.setattr(peer._Relay, "_codex_env", staticmethod(refuse))
+    monkeypatch.setattr(peer._Relay, "_participant_env", staticmethod(refuse))
     monkeypatch.setattr(peer.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned"))
     p = peer.Participant("cx", CodexAdapter(), "hi", mode, ["codex"] if mode == peer.STDIN else None)
     monkeypatch.setattr(CodexAdapter, "spawn_argv", lambda self, *a, **k: ["codex"])

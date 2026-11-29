@@ -678,3 +678,37 @@ def test_run_spawn_with_stdin_keeps_the_shape_check(monkeypatch):
     seen.clear()
     box_transport._run(argv, 5)
     assert seen["stdin"] == subprocess.DEVNULL and "input" not in seen
+
+
+SPECS_REPLY = {"box": "box-mac", "ram_gb": 64.0, "ram_available_gb": 39.5, "cpu_cores": 18,
+               "gpu": "Apple M5 Pro", "sampled_at": "2026-11-28T23:47:18+00:00"}
+
+
+def test_query_specs_rides_the_relay_key_and_accepts_a_reply_with_no_ok_key(monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(RELAY_BOX)])
+    calls = []
+    out = box_transport.query_specs(RELAY_BOX, runner=_relay_runner(calls, SPECS_REPLY), timeout=7)
+    assert out == {"ok": True, "reply": SPECS_REPLY}
+    argv, stdin = calls[0]
+    assert argv[1:3] == ["-i", "/keys/unimatrix"] and argv[-2:] == ["box.example", "specs"] and stdin == ""
+    assert "coordinator-invoke" not in " ".join(argv)
+
+
+def test_query_specs_refuses_what_is_not_a_specs_reply(monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(RELAY_BOX)])
+    assert box_transport.query_specs(RELAY_BOX, runner=_relay_runner([], {"ram_gb": 1}))["reason"] == "bad_reply"
+    assert box_transport.query_specs(RELAY_BOX, runner=_relay_runner([], SPECS_REPLY, 1))["reason"] == "ssh_exit_1"
+
+    def run(argv, timeout, stdin_text):
+        return subprocess.CompletedProcess(argv, 255, "", "Permission denied")
+
+    assert box_transport.query_specs(RELAY_BOX, runner=run)["reason"] == "ssh_exit_255"
+    assert box_transport.query_specs({"box_id": "b"}, runner=run)["ok"] is False
+
+
+def test_query_specs_keeps_the_relay_containment(monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [])
+    assert box_transport.query_specs(RELAY_BOX, runner=_relay_runner([], SPECS_REPLY))["reason"] == "box_not_registered"
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(RELAY_BOX)])
+    bad = {**RELAY_BOX, "transport": {**RELAY_BOX["transport"], "relay_key": "-oProxyCommand=x"}}
+    assert box_transport.query_specs(bad, runner=_relay_runner([], SPECS_REPLY))["reason"] == "relay_key_invalid"

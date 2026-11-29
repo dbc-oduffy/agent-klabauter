@@ -37,6 +37,8 @@ def popen(monkeypatch):
         return _FakeProc()
 
     monkeypatch.setattr(op.subprocess, "Popen", fake)
+    from coordinator_core.session import core
+    monkeypatch.setattr(core, "attributable_session_id", lambda *a, **k: "parent-sid")
     return calls
 
 
@@ -50,6 +52,7 @@ def test_start_writes_request_and_spawns_detached(home, popen):
         "agent": "antigravity",
         "reply_to": "s1",
         "prompt": "hi",
+        "caller_session_id": "parent-sid",
     }
     argv, kw = popen[0]
     assert argv[1:] == ["-m", "coordinator_core.agent_pipe", str(run_dir)]
@@ -60,7 +63,8 @@ def test_start_writes_request_and_spawns_detached(home, popen):
 def test_send_records_conversation_and_text(home, popen):
     out = op._agent_pipe_send({"agent": "codex", "conversation": "c1", "text": "yo", "reply_to": "s1"})
     req = json.loads((home / "agent-pipe" / "runs" / out["run_id"] / "request.json").read_text(encoding="utf-8"))
-    assert req == {"agent": "codex", "reply_to": "s1", "conversation": "c1", "text": "yo"}
+    assert req == {"agent": "codex", "reply_to": "s1", "conversation": "c1", "text": "yo",
+                   "caller_session_id": "parent-sid"}
 
 
 @pytest.mark.parametrize(

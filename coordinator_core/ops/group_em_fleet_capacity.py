@@ -130,8 +130,13 @@ def _refresh_local() -> bool:
 
 
 def _fleet_row(box: dict, local_id: str) -> dict:
-    # A far POSIX root is not absolute here; opening it would resolve under this drive and read this box's stamp.
-    readable = Path(str(box.get("root"))).is_absolute()
+    from coordinator_core.group_em import fleet_live
+
+    # trap: a far box's stamp is never on this disk; its live numbers come from `live`.
+    readable = box.get("box_id") == local_id or (
+        fleet_live.host_label(box) is None
+        and fleet_live.root_is_this_home(box.get("root"), str(settings_home().resolve()))
+    )
     row = capacity_record.read(box) if readable else {"box_id": box.get("box_id"), "stale": True, "age_s": None}
     refreshed = False
     if row.get("stale") is not False and box.get("box_id") == local_id and _refresh_local():

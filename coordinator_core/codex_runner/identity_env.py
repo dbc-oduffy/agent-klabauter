@@ -23,7 +23,7 @@ def independent_child_env(base: Mapping[str, str], *, provider: str, role: str,
                  "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "COORDINATOR_AGENT_MODEL",
                  "COORDINATOR_WORKFLOW_AGENT_TYPE", "COORDINATOR_WORKFLOW_AGENT_LABEL",
                  "COORDINATOR_AGENT_TYPE", "COORDINATOR_AGENT_LABEL", "COORDINATOR_AGENT_WORKER",
-                 "COORDINATOR_PARENT_SESSION_ID"):
+                 "COORDINATOR_PARENT_SESSION_ID", "VIBE_SESSION_ID"):
         env.pop(name, None)
     actual = {"openai":"codex", "anthropic":"claude", "google":"agy", "xai":"grok"}.get(provider, provider)
     if actual == "grok":

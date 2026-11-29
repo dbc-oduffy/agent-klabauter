@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
+from types import ModuleType
 
 FLEET_DIRNAME = "_fleet"
 PYTEST_KEPT_MARKER = ".coordinator-kept-failing"
@@ -266,6 +267,48 @@ def scratch_root(repo_root: Path | str | None = None) -> Path:
     return run_scratch.scratch_root(
         coordinator_temp_root(repo_root) if repo_root is not None else fleet_temp_root()
     )
+
+
+PUBLISH_ENGINE_DIRNAME = "claude-klabauter-publish-engine"
+PUBLISH_GATE_DIRNAME = "claude-klabauter-publish-gate"
+
+
+def _run_scratch_module() -> ModuleType:
+    """trap: publish loads this file by path before its engine bootstrap, when `coordinator_core` is not importable."""
+    try:
+        from coordinator_core import run_scratch
+
+        return run_scratch
+    except ImportError:
+        import importlib.util
+
+        name = "_temp_layout_run_scratch"
+        loaded = sys.modules.get(name)
+        if loaded is not None:
+            return loaded
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("run_scratch.py"))
+        if spec is None or spec.loader is None:
+            raise
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+
+def publish_engine_export_base() -> Path:
+    """``<scratch_root>/claude-klabauter-publish-engine`` (not created); fleet Temp when ``paths.scratch_root`` is unset."""
+    return _run_scratch_module().scratch_root(fleet_temp_root()) / PUBLISH_ENGINE_DIRNAME
+
+
+def legacy_publish_engine_export_base() -> Path:
+    """``<fleet Temp>/claude-klabauter-publish-engine``, where exports lived before moving under scratch_root."""
+    return fleet_temp_root() / PUBLISH_ENGINE_DIRNAME
+
+
+def publish_gate_state_base() -> Path | None:
+    """``<paths.build_root>/claude-klabauter-publish-gate`` (not created), the home of publish gate caches and closure baselines that must outlive an ephemeral mirror; None when ``paths.build_root`` is unset."""
+    value = _run_scratch_module().configured("paths.build_root")
+    return Path(value) / PUBLISH_GATE_DIRNAME if value else None
 
 
 def build_root() -> Path:

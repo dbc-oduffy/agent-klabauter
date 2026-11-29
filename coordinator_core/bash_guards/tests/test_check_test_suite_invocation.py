@@ -1409,7 +1409,8 @@ def test_wrapper_remedy_never_doubles_the_wrapper(grant_repo, free_mutex, cmd):
     assert "with-suite-mutex -- with-suite-mutex" not in reason
     assert "with-suite-mutex -- FOO=1 with-suite-mutex" not in reason
     if cmd.startswith(("with-suite-mutex", "FOO=1")):
-        assert "with-suite-mutex -- <the suite segment" in reason
+        bare = cmd.split("&& ", 1)[1]
+        assert "with-suite-mutex -- %s\n" % bare in reason
     else:
         assert "with-suite-mutex -- %s\n" % cmd in reason
 

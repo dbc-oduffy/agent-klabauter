@@ -184,24 +184,35 @@ class _Relay:
         self.last_activity = time.monotonic()
 
     @staticmethod
-    def _codex_env(p: Participant) -> Optional[Dict[str, str]]:
-        """Shaped env for a codex participant; None keeps the inherited env for every other provider."""
+    def _participant_env(p: Participant) -> Dict[str, str]:
+        """Worker-identity env for any participant; codex also gets the unattended shape."""
         from coordinator_core.agent_pipe.codex import CodexAdapter
-        if not isinstance(p.adapter, CodexAdapter):
-            return None
-        from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child
-        from coordinator_core.codex_runner.review import _unattended_env
-        env = _unattended_env()
-        held = {k.upper() for k in env}
-        for key, value in os.environ.items():
-            if key.upper() in _ENGINE_REACH_ENV and key.upper() not in held and value:
-                env[key] = value
-        return shape_codex_child(env, writable_root=None)
+        from coordinator_core.codex_runner.identity_env import independent_child_env
+        from coordinator_core.session.core import attributable_session_id
+        is_codex = isinstance(p.adapter, CodexAdapter)
+        if is_codex:
+            from coordinator_core.codex_runner.review import _unattended_env
+            base = _unattended_env()
+            held = {k.upper() for k in base}
+            for key, value in os.environ.items():
+                if key.upper() in _ENGINE_REACH_ENV and key.upper() not in held and value:
+                    base[key] = value
+        else:
+            base = dict(os.environ)
+        provider = next((name for cls in type(p.adapter).__mro__
+                         for name in [cls.__name__.removesuffix("Adapter").lower()]
+                         if name in ("agy", "codex", "grok", "mistral")), "peer")
+        env = independent_child_env(base, provider=provider, role="worker",
+                                    parent=attributable_session_id())
+        if is_codex:
+            from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child
+            env = shape_codex_child(env, writable_root=None)
+        return env
 
     def _try_spawn(self, p: Participant, argv, stdin) -> Optional[subprocess.Popen]:
         """Spawn `argv` for `p`; None (exit 127, error printed) when the binary or the sandbox setup is refused."""
         try:
-            return self._spawn(argv, stdin, self._codex_env(p))
+            return self._spawn(argv, stdin, self._participant_env(p))
         except (OSError, SandboxSetupRefused) as exc:
             print(f"peer {p.name}: {exc}", file=sys.stderr)
             self.exit_codes[p.name] = 127

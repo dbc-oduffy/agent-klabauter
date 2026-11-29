@@ -30,7 +30,33 @@ def load_adapter(plugin_root=None) -> ModuleType:
     return module
 
 
-def context(payload, env, *, plugin_root=None, observed=None, probe=None):
+_FAMILY_ALIASES = {"vibe": "mistral"}
+
+
+def family_of(payload, family=None) -> str | None:
+    """Model family of the host that fired the hook: explicit `family`, else the payload provider, else None."""
+    raw = family or payload.get("provider")
+    if not raw:
+        return None
+    raw = str(raw).lower()
+    return _FAMILY_ALIASES.get(raw, raw)
+
+
+def engine_dispatch_steer(family: str | None) -> str:
+    """EM session-start steer: dispatch goes through the engine; a native child is given the family's worker-tier model."""
+    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    text = ("Dispatch goes through the engine: submit work with `coordinator-invoke engine_ask.submit "
+            "--params-file <file>` (the engine-ask skill), not native spawn_agent.")
+    if not family:
+        return text + " A native child you must spawn is passed an explicit worker-tier `model`; never leave it unset, which inherits this EM's model."
+    try:
+        model = model_for_role(family, "executor")
+    except (LookupError, ValueError):
+        return text
+    return text + f" A native child you must spawn is passed model={model} (worker tier); never leave `model` unset, which inherits this EM's model."
+
+
+def context(payload, env, *, plugin_root=None, observed=None, probe=None, family=None) -> dict:
     """Build one native hook envelope without changing registration or parent role."""
     role = classify(payload, env, **(native_launch() if observed is None else observed))
     adapter = load_adapter(plugin_root)
@@ -44,4 +70,6 @@ def context(payload, env, *, plugin_root=None, observed=None, probe=None):
     event = payload.get("hook_event_name")
     if event not in ("SessionStart", "SubagentStart"):
         return {}
+    if event == "SessionStart" and role == "em":
+        text = f"{text}\n\n{engine_dispatch_steer(family_of(payload, family))}"
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}

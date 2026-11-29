@@ -74,7 +74,7 @@ from coordinator_core.hooks.sizing_scout_deny import (
     SIZING_SCOUT_TYPES,
     sizing_scout_deny as _scout_deny,
 )
-from coordinator_core.ipc import register_op
+from coordinator_core.ipc import POOL_NOT_STARTED_ERROR, register_op
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import (
     ASKS_ITEM_KEYS,
     resolve_after,
@@ -953,6 +953,9 @@ def _answer_overran(call: dict) -> dict:
     if minted:
         return _minted_start_envelope(roots[0] if roots else None, minted, deadline, call)
     if minted is None:
+        reported = sorted(call["minted"])
+        if reported and roots:
+            return _minted_start_envelope(roots[0], reported, deadline, call)
         return _refuse(
             "The submission outran the hook budget and the disk is stalled, so whether a run was minted is unknown. "
             f"List recent runs under state/warp before re-submitting; start or abandon any at stage minted with {_MINTED_OP}."
@@ -1049,8 +1052,10 @@ def _cancel_call_gates(call: dict) -> str:
 
 
 def _token_run_ids_since(call: dict, deadline: float) -> list:
-    """Run ids whose token record this call published (minted after it began) under its roots; [] on a stalled read."""
+    """Run ids whose token record this call published under its roots (a sessionless call owns sessionless records); [] on a stalled read."""
     from coordinator_core.ops.dispatch_emit.run_token import live_records
+
+    session = call.get("session")
 
     def read() -> list:
         ids: list = []
@@ -1060,7 +1065,10 @@ def _token_run_ids_since(call: dict, deadline: float) -> list:
                     if (
                         float(record.get("minted_at") or 0) >= call["wall0"] - 1.0
                         and record["run_id"] not in ids
-                        and (record["run_id"] in call["minted"] or (call.get("session") and record.get("session_id") == call["session"]))
+                        and (
+                            record["run_id"] in call["minted"]
+                            or (record.get("session_id") == session if session else not record.get("session_id"))
+                        )
                     ):
                         ids.append(record["run_id"])
                 except (TypeError, ValueError):
@@ -1455,7 +1463,7 @@ _UNAVAILABLE_CODE = -32004
 
 
 def _unavailable(exc: BaseException) -> Optional[str]:
-    """The spool reason when `exc` is a held mint (HandoverPending) or a -32004 dispatch timeout, else None."""
+    """The spool reason when `exc` is a held mint (HandoverPending), a -32004 dispatch timeout or a -32010 pool-not-started refusal, else None."""
     from coordinator_core.ops.dispatch_emit.requirements_ledger import HandoverPending
 
     if isinstance(exc, HandoverPending):
@@ -1463,6 +1471,8 @@ def _unavailable(exc: BaseException) -> Optional[str]:
     code = getattr(exc, "code", None)
     if code is None and exc.args and isinstance(exc.args[0], dict):
         code = exc.args[0].get("code")
+    if code == POOL_NOT_STARTED_ERROR:
+        return "pool-not-started"
     return "dispatch-timeout" if code == _UNAVAILABLE_CODE else None
 
 
@@ -1544,19 +1554,32 @@ const START_SCHEMA = {
   properties: {
     ok: { type: 'boolean' }, script_path: { type: 'string' }, run_script: { type: ['string', 'null'] },
     fire_args: { type: ['object', 'null'] }, refusal: { type: ['string', 'null'] },
+    status: { type: ['string', 'null'] }, retry_after: { type: ['number', 'null'] },
   },
 };
+// Trap: a start that lands while the run's emit is still running answers status emit_pending with retry_after; re-ask within a bounded total wait instead of failing never-created or script-missing.
+const EMIT_WAIT_BUDGET_S = 120;
+const EMIT_WAIT_CAP_S = 30;
+const EMIT_WAIT_FALLBACK_S = 2;
 """ + _STAGE_LOOP_JS + r"""const results = [];
 for (const rid of RUN_IDS) {
   const params = JSON.stringify({ run_id: rid, action: 'start' });
-  const reply = await agent(
-    __AUTHORITY__
-    + ' Run `' + INVOKE + ' --repo "' + REPO_ROOT + '" ' + OP + " '" + params + "'` once, with the command word exactly as written, and "
-    + 'return ok, script_path, run_script, fire_args and refusal from its JSON reply verbatim (omit run_script or fire_args when the reply has none). When the command is denied or fails, '
-    + "return ok false, script_path as an empty string and the command's error text verbatim in refusal. "
-    + 'If you do not run the command for any reason, put that reason verbatim in refusal the same way.',
-    { label: 'minted-start', phase: 'start', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: START_SCHEMA },
-  );
+  let reply;
+  let waitedS = 0;
+  for (;;) {
+    reply = await agent(
+      __AUTHORITY__
+      + ' Run `' + INVOKE + ' --repo "' + REPO_ROOT + '" ' + OP + " '" + params + "'` once, with the command word exactly as written, and "
+      + 'return ok, script_path, run_script, fire_args and refusal from its JSON reply verbatim (omit run_script or fire_args when the reply has none); when the reply carries status or retry_after, return those verbatim too. When the command is denied or fails, '
+      + "return ok false, script_path as an empty string and the command's error text verbatim in refusal. "
+      + 'If you do not run the command for any reason, put that reason verbatim in refusal the same way.',
+      { label: 'minted-start', phase: 'start', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: START_SCHEMA },
+    );
+    if (!reply || reply.ok === true || reply.status !== 'emit_pending' || waitedS >= EMIT_WAIT_BUDGET_S) break;
+    const waitS = (typeof reply.retry_after === 'number' && reply.retry_after > 0) ? Math.min(reply.retry_after, EMIT_WAIT_CAP_S) : EMIT_WAIT_FALLBACK_S;
+    await new Promise((res) => setTimeout(res, waitS * 1000));
+    waitedS += waitS;
+  }
   const ownBase = rid + RUN_SCRIPT_SUFFIX;
   const _norm = (p) => (typeof p === 'string' && p !== '') ? _normPath(p) : '';
   const sp = (reply && reply.ok === true) ? _norm(reply.script_path) : '';
@@ -2299,6 +2322,31 @@ def _supersedes(tool_input: Mapping[str, Any]) -> tuple[Optional[str], Optional[
     if not isinstance(value, str) or not value.strip():
         return None, "supersedes must be the held run id (a string)."
     return value.strip(), None
+
+
+def _continued_roots(root: Path, sizing_rel: str, session_id: Optional[str] = None) -> list:
+    """Run ids holding this session's (or a sessionless) token for `sizing_rel` whose record names a `continued_by` successor."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl, run_token
+
+    rel = run_token.normalize_sizing_rel(root, sizing_rel)
+    found: list = []
+    try:
+        for record in run_token.live_records(root):
+            named = record.get("sizing_rel")
+            run_id = record.get("run_id")
+            owner = record.get("session_id")
+            if not isinstance(named, str) or not isinstance(run_id, str):
+                continue
+            if owner and owner != session_id:
+                continue
+            if run_token.normalize_sizing_rel(root, named) != rel:
+                continue
+            run = rl.read_run(rl.run_dir(root, run_id))
+            if isinstance(run, dict) and isinstance(run.get(rl.CONTINUED_BY_FIELD), str):
+                found.append(run_id)
+    except (OSError, ValueError, KeyError):
+        return found
+    return found
 
 
 def _void_unstarted_refire(root: Path, sizing_rel: str, named: object) -> bool:
@@ -3459,6 +3507,25 @@ def _adopt_unmarked_run(root: Path, run_id: str, session_id: str) -> None:
         pass
 
 
+def _mark_unmarked_run_halted(root: Path, run_id: str, sizing_rel: str, session_id: Optional[str]) -> None:
+    """Write the `halted` marker an unmarked staged run lacks; a marked run or a live other owner's is left as it was."""
+    # invariant: dispatch.emit accepts reserved_run_id only for the run its halted lookup resolves.
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+    from coordinator_core.session.liveness import session_live
+
+    rd = record_dir(root, run_id)
+    if halted_run._read(rd) is not None:
+        return
+    owner = (read_run_stage(root, run_id) or {}).get("session_id")
+    if isinstance(owner, str) and owner and owner != session_id and session_live(owner):
+        return
+    try:
+        halted_run.mark_halted(rd, sizing_rel, {"halted": "unmarked-stage-stop", "sizing_rel": halted_run._norm(sizing_rel)})
+    except OSError:
+        pass
+
+
 def _resume_fire_args(root: Path, run_id: str, sizing_rel: str, session_id: Optional[str]) -> dict:
     """`{"fire_args": ...}` handing the stored resume script a run token, else `{}`.
 
@@ -3578,8 +3645,7 @@ def _reopen_own_records_run(root: Path, sizing_rel: str) -> Optional[str]:
     rd = record_dir(root, run_id)
     marker = halted_run._read(rd)
     if marker is not None and marker.get("status") == halted_run.STATUS_RESUMED:
-        halted_run._write(rd, {**marker, "status": halted_run.STATUS_HALTED})
-        halted_run._index_call("add_run", rd, halted_run.halted_withheld(rd), sizing_rel=halted_run._norm(sizing_rel))
+        halted_run.mark_halted(rd, sizing_rel, marker)
     return run_id
 
 
@@ -3651,8 +3717,10 @@ def _resume_route(
             return None, None
         if halted_id is hrr.STALLED:
             return _taken_as_deferred(root, params), None
-        if isinstance(halted_id, str) and session_id:
-            _adopt_unmarked_run(root, halted_id, session_id)
+        if isinstance(halted_id, str):
+            if session_id:
+                _adopt_unmarked_run(root, halted_id, session_id)
+            _mark_unmarked_run_halted(root, halted_id, sizing_rel, session_id)
     if halted_id is None and reserved_run_id is None:
         try:
             halted_id = _bounded_call(("own-records", str(root), sizing_rel), lambda: _reopen_own_records_run(root, sizing_rel))
@@ -4274,6 +4342,8 @@ def _evaluate(
             stale = warp_live.unlaunched_run_for_sizing(root, sizing_rel, session_id)
             if stale:
                 _write_or_detach("run_token.consume", lambda: run_token.consume(root, stale))
+            for continued in _continued_roots(root, sizing_rel, session_id):
+                _write_or_detach("run_token.consume", lambda rid=continued: run_token.consume(root, rid))
             live = warp_live.live_run_for_sizing(
                 root, sizing_rel, session_id=session_id, transcript_path=transcript
             )

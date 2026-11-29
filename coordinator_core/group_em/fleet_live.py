@@ -21,6 +21,7 @@ import os
 import re
 import socket
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -154,7 +155,7 @@ def _label(host: object) -> Optional[str]:
 
 def box_alias(record: Optional[dict], local_hostname: Optional[str] = None) -> str:
     """Friendly name for a registry ``record``: its ``alias``, else the transport host's first DNS
-    label, else the local hostname's (a record with no ssh transport is this box)."""
+    label, else a non-ssh transport's own box id, else the local hostname's (a record with no transport is this box)."""
     rec = record if isinstance(record, dict) else {}
     alias = rec.get("alias")
     if isinstance(alias, str) and alias.strip():
@@ -164,6 +165,8 @@ def box_alias(record: Optional[dict], local_hostname: Optional[str] = None) -> s
         name = _label(t.get("host"))
         if name:
             return name
+    if isinstance(t, dict) and isinstance(rec.get("box_id"), str) and rec["box_id"].strip():
+        return rec["box_id"].strip().lower()
     return _label(local_hostname if local_hostname is not None else socket.gethostname()) or "local"
 
 
@@ -251,12 +254,12 @@ def read_live_snapshot(max_age_s: float, now: Optional[float] = None, path: Opti
     return sorted(out, key=lambda r: (str(r.get("alias")), str(r.get("box"))))
 
 
-def _host_label(record: dict) -> Optional[str]:
+def host_label(record: dict) -> Optional[str]:
     t = record.get("transport")
     return _label(t.get("host")) if isinstance(t, dict) and t.get("kind") == "ssh" else None
 
 
-def _root_is_this_home(root: object, home_root: str) -> bool:
+def root_is_this_home(root: object, home_root: str) -> bool:
     """A registry root names this box only when it is an absolute path HERE and resolves to ``home``;
     a far POSIX root resolves under the current drive on Windows and must not match."""
     try:
@@ -282,17 +285,17 @@ def registered_boxes(home: Optional[Path] = None) -> list:
     this_host = _label(socket.gethostname())
     merged: dict = {}
     for rec in records:
-        far_host = _host_label(rec)
+        far_host = host_label(rec)
         # trap: a far Windows box registers the same settings root path as this one; an ssh host
         # naming another machine is never this box, whatever its root says (2026-11-28).
-        root_is_here = (far_host is None or far_host == this_host) and _root_is_this_home(rec.get("root"), home_root)
+        root_is_here = (far_host is None or far_host == this_host) and root_is_this_home(rec.get("root"), home_root)
         if rec.get("box_id") == local or root_is_here:
             if rec.get("box_id") != local:
                 rec["registered_as"] = rec.get("box_id")
                 rec["box_id"] = local
             key = ("local",)
         else:
-            key = ("host", _host_label(rec)) if _host_label(rec) else ("id", box_registry.fold_box_id(rec["box_id"]))
+            key = ("host", host_label(rec)) if host_label(rec) else ("id", box_registry.fold_box_id(rec["box_id"]))
         kept = merged.get(key)
         if kept is None:
             merged[key] = rec
@@ -328,7 +331,7 @@ def box_specs_roster(home: Optional[Path] = None) -> list:
 def _names_of(rec: dict) -> set:
     from coordinator_core.group_em import box_registry
 
-    raw = [rec.get("box_id"), rec.get("registered_as"), rec.get("alias"), _host_label(rec), *(rec.get("aliases") or [])]
+    raw = [rec.get("box_id"), rec.get("registered_as"), rec.get("alias"), host_label(rec), *(rec.get("aliases") or [])]
     return {box_registry.fold_box_id(n) for n in raw if isinstance(n, str) and n}
 
 
@@ -481,10 +484,90 @@ def _state_for_failure(res: dict) -> tuple:
     return STATE_UNREACHABLE, reason
 
 
-def _far_row(record: dict, timeout: float, invoke: Any) -> dict:
+BOX_SPECS_FRESH_S = 600.0
+_MIB_PER_GIB = 1024
+
+
+def read_box_specs(home: Optional[Path] = None) -> dict:
+    """``{name: sample}`` from ``<home>/state/box-specs.json`` ``boxes``; missing or malformed reads as ``{}``."""
+    try:
+        data = json.loads(((Path(home) if home is not None else settings_home()) / BOX_SPECS_RELPATH).read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    boxes = data.get("boxes") if isinstance(data, dict) else None
+    return {k: v for k, v in boxes.items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(boxes, dict) else {}
+
+
+def _iso_epoch(value: Any) -> Optional[float]:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _gb_to_mib(value: Any) -> Optional[float]:
+    return value * _MIB_PER_GIB if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _specs_row(sample: dict, source: str) -> dict:
+    """A raw capacity row from a ``probe_specs`` sample: maxima plus RAM available; no jobs or load."""
+    gpu = sample.get("gpu")
+    return {
+        "cores": sample.get("cpu_cores"),
+        "ram_total_mb": _gb_to_mib(sample.get("ram_gb")),
+        "ram_free_mb": _gb_to_mib(sample.get("ram_available_gb")),
+        "gpus": [{"index": 0, "name": gpu, "vram_total_mib": None, "vram_used_mib": None, "util_pct": None}]
+        if isinstance(gpu, str) and gpu else None,
+        "sampled_at": _iso_epoch(sample.get("sampled_at")),
+        "maxima_source": source,
+    }
+
+
+def _roster_row(record: dict, box_specs: dict, stamp: float) -> dict:
+    """A ``roster_only`` box's outcome from its SessionStart BOX SPECS sample."""
+    from coordinator_core.group_em import box_registry
+
+    wanted = _names_of(record)
+    entry = next((v for k, v in box_specs.items() if box_registry.fold_box_id(k) in wanted), None)
+    if entry is None:
+        return {"_fail": STATE_UNREACHABLE, "reason": "no_route"}
+    if entry.get("error"):
+        return {"_fail": STATE_UNREACHABLE, "reason": str(entry["error"])}
+    if entry.get("ram_gb") is None and entry.get("cpu_cores") is None:
+        return {"_fail": STATE_UNREACHABLE, "reason": "no_route"}
+    raw = _specs_row(entry, "box_specs")
+    sampled = raw["sampled_at"]
+    if sampled is None or stamp - sampled > BOX_SPECS_FRESH_S:
+        return {"_fail": STATE_UNREACHABLE, "reason": "box_specs_stale", "_carry": raw}
+    return {"_row": raw}
+
+
+def _relay_row(record: dict, timeout: float, specs: Any) -> dict:
+    """A relay-keyed far box's outcome from its relay ``specs`` reply."""
+    from coordinator_core.group_em import box_registry
+
+    res = specs(record, timeout=timeout)
+    if not isinstance(res, dict) or not res.get("ok"):
+        state, reason = _state_for_failure(res if isinstance(res, dict) else {})
+        return {"_fail": state, "reason": reason}
+    reply = res.get("reply")
+    if not isinstance(reply, dict) or box_registry.fold_box_id(str(reply.get("box"))) not in _names_of(record):
+        return {"_fail": STATE_ERROR, "reason": "wrong_box"}
+    return {"_row": _specs_row(reply, "relay_specs")}
+
+
+def _far_row(record: dict, timeout: float, invoke: Any, specs: Any = None, box_specs: Optional[dict] = None,
+             stamp: float = 0.0) -> dict:
     """One far box's raw outcome: ``{"_row": raw}`` or ``{"_fail": state, "reason": str}``."""
     if record.get("roster_only"):
-        return {"_fail": STATE_UNREACHABLE, "reason": "no_route"}
+        return _roster_row(record, box_specs or {}, stamp)
+    transport = record.get("transport")
+    if specs is not None and isinstance(transport, dict) and transport.get("relay_key") is not None \
+            and not transport.get("invoke"):
+        return _relay_row(record, timeout, specs)
     res = invoke(record, CAPACITY_OP, {}, timeout=timeout)
     if not isinstance(res, dict) or not res.get("ok"):
         state, reason = _state_for_failure(res if isinstance(res, dict) else {})
@@ -506,11 +589,18 @@ def _local_row(local_sample: Any) -> dict:
 
 def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, invoke: Any = None,
            local_sample: Any = None, cache_path: Optional[Path] = None, local_id: Optional[str] = None,
-           now: Optional[float] = None, snapshot_path: Optional[Path] = None) -> list:
+           now: Optional[float] = None, snapshot_path: Optional[Path] = None, specs: Any = None,
+           box_specs: Optional[dict] = None) -> list:
     """One live row per registered box plus this box, fetched in parallel; never drops a box, never raises.
 
     ``boxes=None`` reads the registry plus the BOX SPECS roster through ``known_boxes`` (one record per
     physical box); a ``roster_only`` record has no route and is ``unreachable`` without an invoke.
+
+    A far record carrying ``transport.relay_key`` and no ``invoke`` is asked the relay ``specs`` mode
+    (``specs`` overrides ``box_transport.query_specs``): maxima and RAM available, ``maxima_source``
+    ``relay_specs``, ``wrong_box`` when the reply names another box. A ``roster_only`` record reads its
+    BOX SPECS sample (``box_specs`` overrides the file): fresh within ``BOX_SPECS_FRESH_S`` is ``ok``,
+    older is ``unreachable`` ``box_specs_stale`` with the maxima carried, an ``error`` entry is ``unreachable``.
 
     The local box samples in-process; each far box is asked ``groupem.capacity_local`` through
     ``box_transport.invoke_remote`` (``invoke`` overrides it) on its own thread, so the call returns
@@ -524,10 +614,11 @@ def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, inv
 
     from coordinator_core.group_em import box_registry
 
-    if invoke is None:
+    if invoke is None or specs is None:
         from coordinator_core.group_em import box_transport
 
-        invoke = box_transport.invoke_remote
+        invoke = invoke or box_transport.invoke_remote
+        specs = specs or box_transport.query_specs
     try:
         records = list(boxes) if boxes is not None else known_boxes()
         local = local_id if local_id is not None else box_registry.local_box_id()
@@ -542,13 +633,15 @@ def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, inv
         records.append({"box_id": local})
     cache = read_last_known(cache_path)
     stamp = time.time() if now is None else now
+    if box_specs is None:
+        box_specs = read_box_specs() if any(r.get("roster_only") for r in records) else {}
     pool = ThreadPoolExecutor(max_workers=max(1, len(records)))
     futures = {}
     for rec in records:
         if rec["box_id"] == local:
             futures[rec["box_id"]] = pool.submit(_local_row, local_sample)
         else:
-            futures[rec["box_id"]] = pool.submit(_far_row, rec, timeout, invoke)
+            futures[rec["box_id"]] = pool.submit(_far_row, rec, timeout, invoke, specs, box_specs, stamp)
     wait(list(futures.values()), timeout=timeout * _TIMEOUT_GRACE)
     pool.shutdown(wait=False, cancel_futures=True)
     rows, fresh = [], dict(cache)
@@ -575,9 +668,11 @@ def gather(boxes: Optional[list] = None, timeout: float = DEFAULT_TIMEOUT_S, inv
                 row["core_classes"], row["cores_by_class"] = declared, {k: len(v) for k, v in declared.items()}
             fresh[box_id] = maxima_record(row)
         else:
-            lk = cache.get(box_id)
+            carry = out.get("_carry")
+            carry = carry if isinstance(carry, dict) else None
+            lk = maxima_record(normalize_row(box_id, {**carry, "state": STATE_OK})) if carry else cache.get(box_id)
             row = timed_out_row(box_id, lk, state=out["_fail"],
-                                maxima_source="last_known" if lk else None)
+                                maxima_source=carry["maxima_source"] if carry else "last_known" if lk else None)
             row["alias"] = row["alias"] or box_alias(rec)
             row["reason"] = out["reason"]
         row["box_id"] = box_id

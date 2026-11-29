@@ -2,10 +2,11 @@
 
 import json
 import os
+import subprocess
 
 import pytest
 
-from coordinator_core.group_em import box_registry
+from coordinator_core.group_em import box_registry, box_transport
 from coordinator_core.group_em import fleet_live as fl
 
 LAST = {
@@ -288,7 +289,8 @@ def test_a_down_box_is_persisted_by_state_never_as_free(tmp_path):
     rows = {r["box"]: r for r in fl.read_live_snapshot(60.0, now=1001.0, path=tmp_path / "g" / "fleet-live-snapshot.json")}
     assert rows["far"]["state"] == "unreachable"
     assert fleet_balance.is_idle(rows["far"], now=1001.0) is False
-    assert fleet_balance.is_idle(rows["me"], now=1001.0) is True
+    assert rows["me"]["state"] == "ok"
+    assert fleet_balance.is_idle({**rows["me"], "sessions": 0, "jobs": []}, now=1001.0) is True
 
 
 def test_read_live_snapshot_missing_or_malformed_is_empty(tmp_path):
@@ -385,3 +387,106 @@ def test_a_roster_box_with_no_route_is_an_unreachable_row_not_a_dropped_one(tmp_
     assert by["Machine-b"]["state"] == "unreachable" and by["Machine-b"]["alias"] == "machine-b"
     assert by[local]["state"] == "ok"
     assert fl.power_on_items(rows) == ["power it on? Machine-b is UNREACHABLE (last seen never)"]
+
+
+MAC_REC = {"box_id": "Mac-mini", "transport": {"kind": "ssh", "host": "mac-mini-lan", "relay_key": "/keys/unimatrix"}}
+MAC_SPECS = {"box": "Mac-mini", "ram_gb": 64.0, "ram_available_gb": 39.5, "cpu_cores": 18,
+             "gpu": "Apple M5 Pro", "sampled_at": "2026-11-28T23:47:18+00:00"}
+MAC_EPOCH = 1795909638.0
+
+
+def _relay_specs(reply, calls=None):
+    def runner(argv, timeout, stdin_text):
+        if calls is not None:
+            calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(reply) + "\n", "")
+
+    return lambda rec, timeout: box_transport.query_specs(rec, runner=runner, timeout=timeout)
+
+
+def _gather_far(rec, tmp_path, specs=None, box_specs=None, now=MAC_EPOCH + 5):
+    def invoke(box, op, params, timeout):
+        raise AssertionError("a relay or roster row never runs the capacity op")
+
+    return _by(fl.gather([rec], timeout=1.0, invoke=invoke, cache_path=tmp_path / "c.json",
+                         local_sample=lambda: _fresh("me"), local_id="me", now=now, specs=specs,
+                         box_specs=box_specs))
+
+
+def test_a_relay_key_box_reads_its_own_maxima_over_the_specs_route(tmp_path, monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(MAC_REC)])
+    calls = []
+    row = _gather_far(MAC_REC, tmp_path, specs=_relay_specs(MAC_SPECS, calls))["Mac-mini"]
+    assert calls[0][-1] == "specs"
+    assert row["state"] == "ok" and row["box"] == "Mac-mini" and row.get("reason") is None
+    assert row["cores"] == 18 and row["ram_total_mb"] == 64 * 1024 and row["ram_free_mb"] == 39.5 * 1024
+    assert row["gpus"][0]["name"] == "Apple M5 Pro" and row["maxima_source"] == "relay_specs"
+    assert row["sampled_at"] == MAC_EPOCH and row["jobs"] is None
+
+
+def test_a_relay_reply_naming_another_box_is_an_error_row_never_its_maxima(tmp_path, monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(MAC_REC)])
+    row = _gather_far(MAC_REC, tmp_path, specs=_relay_specs({**MAC_SPECS, "box": "gipsy"}))["Mac-mini"]
+    assert row["state"] == "error" and row["reason"] == "wrong_box" and row["cores"] is None
+
+
+def test_a_relay_key_box_whose_runner_fails_is_an_error_row_naming_box_and_reason(tmp_path, monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(MAC_REC)])
+
+    def runner(argv, timeout, stdin_text):
+        return subprocess.CompletedProcess(argv, 255, "", "Connection refused")
+
+    specs = lambda rec, timeout: box_transport.query_specs(rec, runner=runner, timeout=timeout)  # noqa: E731
+    row = _gather_far(MAC_REC, tmp_path, specs=specs)["Mac-mini"]
+    assert row["box_id"] == "Mac-mini" and row["reason"] and row["reason"] != "no_invoke_path"
+    assert row["state"] != "ok" and row["cores"] is None
+
+
+def test_a_relay_reply_folding_to_the_record_host_label_is_accepted(tmp_path, monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(MAC_REC)])
+    row = _gather_far(MAC_REC, tmp_path, specs=_relay_specs({**MAC_SPECS, "box": "Mac-mini.local"}))["Mac-mini"]
+    assert row["state"] == "ok"
+
+
+def test_a_record_with_an_invoke_path_still_runs_the_capacity_op(tmp_path):
+    rec = {**MAC_REC, "transport": {**MAC_REC["transport"], "invoke": "/x/coordinator-invoke"}}
+    seen = []
+
+    def invoke(box, op, params, timeout):
+        seen.append(op)
+        return {"ok": True, "reply": {"row": _fresh("Mac-mini")}}
+
+    rows = _by(fl.gather([rec], timeout=1.0, invoke=invoke, cache_path=tmp_path / "c.json",
+                         local_sample=lambda: _fresh("me"), local_id="me", now=1000.0,
+                         specs=lambda *a, **k: pytest.fail("specs route taken")))
+    assert seen == ["groupem.capacity_local"] and rows["Mac-mini"]["state"] == "ok"
+
+
+ROSTER = {"box_id": "Machine-b", "alias": "machine-b", "roster_only": True}
+SPECS_ENTRY = {"box": "Machine-b", "ram_gb": 24.0, "ram_available_gb": 8.0, "cpu_cores": 15,
+               "gpu": "Apple M5 Pro", "sampled_at": "2026-11-28T23:47:17+00:00"}
+
+
+def test_a_roster_box_with_a_fresh_box_specs_sample_renders_its_maxima(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    _specs(home, boxes={"Machine-b": SPECS_ENTRY})
+    row = _gather_far(ROSTER, tmp_path, now=MAC_EPOCH)["Machine-b"]
+    assert row["state"] == "ok" and row["maxima_source"] == "box_specs"
+    assert row["cores"] == 15 and row["ram_total_mb"] == 24 * 1024 and row["last_seen"] == MAC_EPOCH - 1
+
+
+def test_a_roster_box_with_an_error_entry_is_unreachable_with_that_error(tmp_path):
+    row = _gather_far(ROSTER, tmp_path, box_specs={"Machine-b": {"box": "Machine-b", "error": "ssh specs timed out"}})["Machine-b"]
+    assert row["state"] == "unreachable" and row["reason"] == "ssh specs timed out" and row["cores"] is None
+
+
+def test_a_roster_box_with_an_old_sample_is_stale_and_keeps_its_maxima(tmp_path):
+    row = _gather_far(ROSTER, tmp_path, box_specs={"machine-b": SPECS_ENTRY}, now=MAC_EPOCH + fl.BOX_SPECS_FRESH_S + 60)[
+        "Machine-b"]
+    assert row["state"] == "unreachable" and row["reason"] == "box_specs_stale"
+    assert row["cores"] == 15 and row["maxima_source"] == "box_specs" and row["last_seen"] == MAC_EPOCH - 1
+
+
+def test_a_roster_box_with_no_box_specs_entry_stays_no_route(tmp_path):
+    row = _gather_far(ROSTER, tmp_path, box_specs={})["Machine-b"]
+    assert row["state"] == "unreachable" and row["reason"] == "no_route"

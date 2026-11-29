@@ -32,6 +32,7 @@ REMNANT_ATTEMPT_CAP = 1
 
 RECOVERY_RECORD_FILE = "recovery.json"
 RECOVERY_WITHHELD_PARAM = "recovery_withheld"
+RECOVERY_RECORD_PARAM = "recovery_record"
 
 CAP_EXHAUSTED = "recovery-cap-exhausted"
 FIX_BLOCKED = "recovery-fix-blocked"

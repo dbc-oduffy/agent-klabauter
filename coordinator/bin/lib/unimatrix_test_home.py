@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 MARKER_ENV = "UNIMATRIX_TEST_HOME"
@@ -93,6 +94,99 @@ def refuse_real(kind: str, value, env=None) -> None:
     raise ValueError(f"unknown test-home kind {kind!r}; expected one of {KINDS}")
 
 
+def _real_host_home_files() -> tuple[Path, ...]:
+    home = Path.home()
+    codex = Path(os.environ["CODEX_HOME"]) if os.environ.get("CODEX_HOME") else home / ".codex"
+    grok = Path(os.environ["GROK_HOME"]) if os.environ.get("GROK_HOME") else home / ".grok"
+    agy = home / ".gemini" / "config"
+    return (
+        codex / "hooks.json",
+        codex / "config.toml",
+        agy / "hooks.json",
+        agy / "plugins.json",
+        agy / "config.json",
+        grok / "config.toml",
+        grok / "rules" / "unimatrix-peer-doctrine.md",
+        grok / "hooks" / "coordinator.json",
+        home / ".ssh" / "authorized_keys",
+    )
+
+
+_REAL_HOST_HOME_FILES = _real_host_home_files()  # trap: fixed at import; a test may re-point HOME or CODEX_HOME
+
+
+def real_host_home_files() -> tuple[Path, ...]:
+    """The real host-home files a test must never leave naming an ephemeral path."""
+    return _REAL_HOST_HOME_FILES
+
+
+def _real_claude_dir() -> Path:
+    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(override) if override else Path(os.environ.get("CLAUDE_HOME") or Path.home()) / ".claude"
+
+
+_REAL_CLAUDE_DIR = _real_claude_dir()  # trap: fixed at import, before isolation points CLAUDE_CONFIG_DIR at scratch
+
+
+def real_claude_dir_files() -> tuple[Path, ...]:
+    """The real claude-dir files a test must never leave naming an ephemeral path."""
+    return (_REAL_CLAUDE_DIR / "settings.json",)
+
+
+def _stat_sig(path: Path) -> tuple[bool, int, int]:
+    try:
+        st = path.stat()
+    except OSError:
+        return (False, 0, 0)
+    return (True, st.st_mtime_ns, st.st_size)
+
+
+def _canon(text: str) -> str:
+    return re.sub(r"/{2,}", "/", text.replace("\\", "/")).lower()
+
+
+def _ephemeral_roots(request) -> list[str]:
+    import tempfile  # noqa: PLC0415
+
+    roots = {tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir())}
+    try:
+        roots.add(str(request.getfixturevalue("tmp_path_factory").getbasetemp()))
+    except Exception:  # noqa: BLE001 (no pytest tmp factory resolvable: the temp root still guards)
+        pass
+    return [c for c in (_canon(r).rstrip("/") for r in roots) if c]
+
+
+def real_home_tripwire(request) -> Iterator[None]:
+    """Autouse-fixture body: fail the test that left an ephemeral path in a real host-home file."""
+    if request.node.get_closest_marker("real_home"):
+        yield
+        return
+    files = tuple(real_host_home_files()) + tuple(real_claude_dir_files())
+    roots = _ephemeral_roots(request)
+    before = {p: _stat_sig(p) for p in files}
+    yield
+    for path in files:
+        sig = _stat_sig(path)
+        if sig == before[path]:
+            continue
+        hits = _ephemeral_hits(path, roots)
+        prior_sig, prior_hits = _SEEN_HITS.get(path, (None, frozenset()))
+        _SEEN_HITS[path] = (sig, hits)
+        new = hits - (prior_hits if prior_sig == before[path] else frozenset())
+        assert not new, f"{request.node.nodeid} left an ephemeral path ({sorted(new)[0]}) in the real host file {path}"
+
+
+_SEEN_HITS: dict[Path, tuple[tuple[bool, int, int], frozenset[str]]] = {}  # invariant: ephemeral hits last read per file, valid only while its stat sig matches
+
+
+def _ephemeral_hits(path: Path, roots: list[str]) -> frozenset[str]:
+    try:
+        content = _canon(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return frozenset()
+    return frozenset(r for r in roots if r + "/" in content or content.rstrip().rstrip("\"',").endswith(r))
+
+
 def _read_bytes_shared(path: Path) -> bytes:
     """Registry bytes without blocking a concurrent replace; plain read only where no engine is importable (a mirror)."""
     try:
@@ -107,7 +201,7 @@ def isolated_settings_home(tmp_path_factory):
 
     The one body behind every conftest that isolates (repo root, and coordinator/bin/tests, which ships
     to klabauter and its mirrors). Copies registry.toml and a unimatrix-stripped registry.local.toml
-    from the live home, then sets COORDINATOR_SETTINGS_HOME, the test-home marker and AGY_BRAIN_DIR.
+    from the live home, then sets COORDINATOR_SETTINGS_HOME, CLAUDE_CONFIG_DIR, the test-home marker and AGY_BRAIN_DIR.
     A private MonkeyPatch, never the shared `monkeypatch` fixture: sharing it would defer a test's own
     delenv/setenv undo past every containment check's teardown.
     """
@@ -128,6 +222,7 @@ def isolated_settings_home(tmp_path_factory):
             (iso / "machine-local" / name).write_bytes(data)
     mp.setenv("COORDINATOR_SETTINGS_HOME", str(iso))
     mp.setenv(MARKER_ENV, "1")
+    mp.setenv("CLAUDE_CONFIG_DIR", str(iso / "claude"))
     # default_presence_dir() is Path(AGY_BRAIN_DIR).parent / "presence"; unset it falls back to ~/.gemini.
     mp.setenv("AGY_BRAIN_DIR", str(iso / "agy" / "brain"))
     try:
