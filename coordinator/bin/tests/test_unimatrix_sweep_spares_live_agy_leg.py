@@ -7,6 +7,7 @@ session entry's `messagingSocketPath`; a sweep keyed on session entries alone un
 import importlib.util
 import json
 import os
+import socket
 import time
 from pathlib import Path
 
@@ -53,9 +54,15 @@ def test_live_agy_leg_socket_survives_the_sweep(roster):
     assert live.exists()
 
 
-def test_dead_agy_leg_socket_is_still_reaped(roster):
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix sockets required")
+def test_dead_agy_leg_socket_is_still_reaped(roster, monkeypatch):
     mod, socks, legs = roster
-    dead = _sock(socks, DEAD_SOCK)
+    monkeypatch.chdir(socks)
+    monkeypatch.setattr(mod, "LOOPBACK_SOCKS", ".")
+    dead = Path(DEAD_SOCK)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(dead))
+    os.utime(dead, (1, 1))
     _leg(legs, "conv-dead", str(dead), GONE_PID, GONE_PID)
     mod.reap_stale_sockets([], set(), True, lambda _m: None)
     assert not dead.exists()

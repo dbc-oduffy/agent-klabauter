@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import socket
 import time
 from pathlib import Path
 
@@ -25,7 +26,8 @@ def roster(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> "ModuleType":
     spec = importlib.util.spec_from_file_location("unimatrix_roster_stale", BIN / "unimatrix-roster.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    sess, socks = tmp_path / "sessions", tmp_path / "socks"
+    monkeypatch.chdir(tmp_path)
+    sess, socks = tmp_path / "sessions", Path("socks")
     sess.mkdir()
     socks.mkdir()
     monkeypatch.setattr(mod, "sessions_dir", lambda: str(sess))
@@ -53,13 +55,23 @@ def entry(roster, pid, name, endpoint, **extra):
     return path
 
 
+def abandoned_socket(roster, hexname):
+    endpoint = roster.socks / f"cc-msg-{hexname}.sock"
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(endpoint))
+    os.utime(endpoint, (1, 1))
+    return endpoint
+
+
 def live_entry(roster, name, endpoint):
     me = os.getpid()
     return entry(roster, me, name, endpoint, procStart=roster.proc_start(me))
 
 
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix sockets required")
 def test_socket_with_no_listed_owner_is_unlinked_and_a_listed_one_kept(roster) -> None:
-    live, dead, orphan = sock(roster, HEX_LIVE), sock(roster, HEX_DEAD), sock(roster, HEX_ORPHAN)
+    live = sock(roster, HEX_LIVE)
+    dead, orphan = (abandoned_socket(roster, name) for name in (HEX_DEAD, HEX_ORPHAN))
     live_entry(roster, "me", live)
     entry(roster, 999981, "gone", dead, procStart="gone")
     lines = []
@@ -67,6 +79,27 @@ def test_socket_with_no_listed_owner_is_unlinked_and_a_listed_one_kept(roster) -
     assert live.exists()
     assert not dead.exists() and not orphan.exists()
     assert sum("unlinked stale socket" in m for m in lines) == 2
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix sockets required")
+def test_an_unlisted_listening_face_remains_reachable_without_message_or_auth_data(roster):
+    endpoint = roster.socks / f"cc-msg-{HEX_LIVE}.sock"
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(endpoint))
+        listener.listen()
+        os.utime(endpoint, (1, 1))
+        roster.reap_orphaned_mirrors(REMOTE, lambda _: None)
+        assert endpoint.is_socket()
+        listener.settimeout(0.2)
+        probe, _ = listener.accept()
+        with probe:
+            assert probe.recv(1) == b""
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(endpoint))
+            client.sendall(b"diagnostic")
+            accepted, _ = listener.accept()
+            with accepted:
+                assert accepted.recv(10) == b"diagnostic"
 
 
 def test_a_young_socket_is_spared_while_its_entry_may_not_exist_yet(roster) -> None:
@@ -141,9 +174,10 @@ def test_a_live_entry_a_past_sweep_flagged_stale_is_listed_again(roster) -> None
     assert roster.entry_listed(row)
 
 
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix sockets required")
 def test_live_agy_leg_and_router_ctl_sockets_are_preserved(roster) -> None:
     live_leg = sock(roster, HEX_LIVE)
-    dead_leg = sock(roster, HEX_DEAD)
+    dead_leg = abandoned_socket(roster, HEX_DEAD)
     legs = roster.settings_home() / "unimatrix" / "agy-legs"
     legs.mkdir(parents=True)
     (legs / "conv-live.json").write_text(json.dumps({"pid": os.getpid(), "endpoint": str(live_leg)}), encoding="utf-8")

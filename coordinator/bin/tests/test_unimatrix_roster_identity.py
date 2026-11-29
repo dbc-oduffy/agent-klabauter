@@ -38,6 +38,19 @@ def test_vendor_inference_uses_peer_identity_or_native_version() -> None:
     assert roster.session_identity({"vendor": "codex", "sessionId": "peer-repo-12"})["vendor"] == "codex"
 
 
+@pytest.mark.parametrize("vendor", ["muse", "mistral"])
+def test_relay_exports_registered_hook_vendor_and_mirror_preserves_it(vendor, monkeypatch, capsys):
+    name = f"{vendor}-{UUID}"
+    entry = {"name": name, "sessionId": f"peer-{name}-42", "target": UUID, "vendor": vendor}
+    monkeypatch.setattr(relay, "entries", lambda: [(42, entry, "key")])
+    monkeypatch.setattr(relay, "engine_fields", lambda: {})
+    monkeypatch.setattr(relay, "load_roster", lambda: roster)
+    relay.roster()
+    exported = json.loads(capsys.readouterr().out)["entry"]
+    assert exported["vendor"] == vendor and exported["target"] == UUID
+    assert roster.mirror_identity(exported, "farbox")["vendor"] == vendor
+
+
 def test_relay_exports_additive_identity_without_mutating_native_registration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     original = {"pid": 1, "name": "native-claude", "sessionId": UUID, "version": "2.1.319"}
     (tmp_path / "key").write_text("test-token")

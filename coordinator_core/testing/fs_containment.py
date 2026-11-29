@@ -9,7 +9,7 @@ level does. An unset basetemp becomes a per-run dir under
 
 Cleanup, controller only, at session finish: a run it minted the basetemp for
 is deleted on pass (exit 0) or nothing collected (exit 5). Any other exit keeps
-the dir, marks it, and prunes marked siblings beyond the newest 3 failing runs.
+the dir, marks it, and removes marked siblings beyond the latest + previous failing run.
 An explicit ``--basetemp`` and an xdist worker never delete.
 At configure the same controller removes unmarked ``<pid>-<hex>`` siblings whose pid is dead.
 
@@ -83,6 +83,7 @@ _LEFT_REPORT_CAP = 20
 
 # Mirrors coordinator_core.temp_layout.PYTEST_KEPT_MARKER (pinned by a test).
 _KEPT_MARKER = ".coordinator-kept-failing"
+# invariant: equals coordinator_core.temp_layout.KEEP_FAILING_BASETEMPS (the engine path keeps the same count).
 _KEEP_FAILING = 2
 
 
@@ -145,7 +146,7 @@ def _end_redirect(session: pytest.Session, exitstatus) -> None:
     if redirect is None:
         return
     try:
-        left = sorted(p.name for p in redirect.root.iterdir() if p.name != "coordinator")
+        left = sorted(p.name for p in redirect.root.iterdir() if p.name != "coordinator" and not p.name.startswith("torchinductor_"))
     except OSError:
         left = []
     for name in left[:_LEFT_REPORT_CAP]:
@@ -185,7 +186,7 @@ def _refuse_in_repo_basetemp(config: pytest.Config) -> None:
     if repo is not None:
         raise pytest.UsageError(
             f"--basetemp {config.option.basetemp} is inside the git working tree {repo}; "
-            f"omit it or use a dir under {_coordinator_temp() / config.rootpath.name / 'pytest'}"
+            f"omit it or use a dir under {_pytest_root(config.rootpath)}"
         )
 
 
@@ -253,7 +254,7 @@ def _refusing_getbasetemp(original):
             if repo is not None:
                 raise pytest.UsageError(
                     f"--basetemp {given} is inside the git working tree {repo}; "
-                    f"omit it or use a dir under {_coordinator_temp() / repo.name / 'pytest'}"
+                    f"omit it or use a dir under {_pytest_root(repo)}"
                 )
         return original(self)
 
@@ -344,9 +345,12 @@ def pytest_configure(config: pytest.Config) -> None:
         redirect_root = None
     managed = redirect_root / "coordinator" if redirect_root else _coordinator_temp()
     _SANCTIONED[:] = [repo, _resolve(managed)]
-    if _MINTED is not None and not _contains(_SANCTIONED[1], _resolve(_MINTED)):
-        # A disk-backed fallback root (e.g. ~/.cache) sits under a watched home: sanction it.
-        _SANCTIONED.append(_resolve(_MINTED.parent))
+    pytest_dir = _resolve(_pytest_root(config.rootpath))
+    coordinator_dir = pytest_dir.parent.parent
+    # trap: an unplaced base sanctions the pytest dir only; the system-temp coordinator dir also holds the run-temp redirect root, whose strays must stay flagged.
+    sanctioned = pytest_dir if coordinator_dir == _resolve(_coordinator_temp()) else coordinator_dir
+    if not _contains(_SANCTIONED[1], sanctioned):
+        _SANCTIONED.append(sanctioned)
     roots: "list[Path]" = []
     candidates = [Path.home(), config.rootpath.parent]
     for candidate in candidates:
@@ -392,7 +396,8 @@ def remove_or_tombstone(path: Path) -> None:
 def _prune_kept(parent: Path) -> None:
     from coordinator_core.temp_layout import retain_latest
 
-    retain_latest(parent, keep=_KEEP_FAILING, marker=_KEPT_MARKER)
+    for moved in retain_latest(parent, keep=_KEEP_FAILING, marker=_KEPT_MARKER):
+        _rmtree(moved)
 
 
 # trylast: after xdist stops its workers and orphan_reaper scans the tree.

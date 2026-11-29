@@ -29,6 +29,7 @@ import secrets
 import shutil
 import tempfile
 import subprocess
+import threading
 import sys
 import time
 from dataclasses import dataclass, field
@@ -120,56 +121,31 @@ TOUR = (
     },
 )
 
-STATUS_LINE_LAUNCHER = "statusline-launch.py"
-# Quote-free, `$`-free and absolute-path-free so one git-synced settings.json value runs on every
-# box: `~` is expanded by the shell Claude Code runs it through, `python` is absent on macOS and
-# `python3` is a Store stub on Windows, hence the ordered fallback.
-STATUS_LINE_CMD = f"python ~/.claude/{STATUS_LINE_LAUNCHER} || python3 ~/.claude/{STATUS_LINE_LAUNCHER}"
+STATUS_LINE_SLOT = "statusline"
+_RETIRED_STATUS_LINE_LAUNCHER = "statusline-launch.py"
+# invariant: quote-, `$`- and root-free, so one git-synced settings.json value runs on every box.
+STATUS_LINE_CMD = f"~/.coordinator-claude-settings/bin/{STATUS_LINE_SLOT}"
 
 
-def status_line_cmd(config_dir: Path) -> str:
-    """The statusLine command for a config dir: the git-synced `~/.claude` form when the launcher
-    lands there, else the same shape naming the launcher's absolute path (that settings.json is not
-    the synced one)."""
+def status_line_cmd(config_dir: Path | None = None) -> str:
+    """The statusLine command: the `~` form for the default settings home, else the slot's absolute path.
+
+    `config_dir` is accepted for caller compatibility and does not affect the result."""
     try:
-        home_form = config_dir.resolve() == (Path.home() / ".claude").resolve()
+        home_form = settings_home().resolve() == (Path.home() / ".coordinator-claude-settings").resolve()
     except OSError:
         home_form = False
     if home_form:
         return STATUS_LINE_CMD
-    launcher = (config_dir / STATUS_LINE_LAUNCHER).as_posix()
-    return f"python {launcher} || python3 {launcher}"
-
-
-# Written beside settings.json; reads the sibling breadcrumb so no per-box root lands in the command.
-STATUS_LINE_LAUNCHER_SOURCE = '''\
-"""Runs the live coordinator statusline: the root is named by the `.coordinator-plugin-root`
-breadcrumb beside this file."""
-import runpy
-import sys
-from pathlib import Path
-
-try:
-    root = (Path(__file__).resolve().parent / ".coordinator-plugin-root").read_text(encoding="utf-8").strip()
-except OSError:
-    root = ""
-if not root:
-    sys.exit("statusline-launch: .coordinator-plugin-root is missing or empty; re-run scripts/setup.py")
-script = str(Path(root) / "bin" / "statusline.py")
-sys.argv[0] = script
-runpy.run_path(script, run_name="__main__")
-'''
+    return (settings_home() / "bin" / STATUS_LINE_SLOT).as_posix()
 
 
 def _is_coordinator_status_line(command: str) -> bool:
-    """A statusLine command that already runs a coordinator statusline: the launcher form, the
-    older `$(cat breadcrumb)` form, or an older install's plugin-cache glob
-    (`…/coordinator-claude/coordinator/*/bin/statusline.py`). Each is replaced in place;
-    relocating one into statusline-inner.json would make the statusline delegate to a stale
-    copy of itself."""
-    normalized = command.replace("\\", "/")
-    return STATUS_LINE_LAUNCHER in normalized or ".coordinator-plugin-root" in normalized or (
-        "coordinator" in normalized and "/bin/statusline.py" in normalized)
+    """True for the door slot or any older coordinator form, which is replaced in place, never relocated."""
+    normalized = command.replace("\\", "/").strip()
+    return (normalized.endswith(f"/bin/{STATUS_LINE_SLOT}") or _RETIRED_STATUS_LINE_LAUNCHER in normalized
+            or ".coordinator-plugin-root" in normalized
+            or ("coordinator" in normalized and "/bin/statusline.py" in normalized))
 
 
 CONTEXT7_PLUGIN = "context7@claude-plugins-official"
@@ -425,6 +401,45 @@ def run(argv: list[str], timeout: int = 300) -> tuple[int, str]:
         return SpawnFailure(127), f"{type(exc).__name__}: {exc}"
     out = _proc_text(proc)
     return _launch_class(proc.returncode, out), out
+
+
+def run_streaming(argv: list[str], on_line, timeout: int) -> tuple[int, str]:
+    """`run`, but each merged stdout/stderr line reaches `on_line` as the child prints it.
+
+    Same (rc, text) contract as `run`: a spawn failure or a timeout is a SpawnFailure(127)."""
+    try:
+        proc = subprocess.Popen(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace",
+            creationflags=_no_console(), env=_child_env(PYTHONUNBUFFERED="1"),
+        )
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == _WINERROR_CODE_INTEGRITY:
+            return LaunchBlocked(127), f"{type(exc).__name__}: {exc} (blocked by Smart App Control)"
+        return SpawnFailure(127), f"{type(exc).__name__}: {exc}"
+    lines: list[str] = []
+
+    def pump() -> None:
+        for raw in proc.stdout or ():
+            lines.append(raw)
+            if raw.strip():
+                try:
+                    on_line(raw.rstrip())
+                except OSError:
+                    pass
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    try:
+        rc = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        proc.wait()
+        reader.join(5)
+        return SpawnFailure(127), f"{type(exc).__name__}: {exc}"
+    reader.join(5)
+    out = "".join(lines).strip()
+    return _launch_class(rc, out), out
 
 
 def sac_state() -> int | None:
@@ -1142,9 +1157,11 @@ def _registry_path_keys(flat: dict) -> list[str]:
 
 
 def registry_absent_paths() -> dict[str, str]:
-    """`{key: path}` for every path-valued registry key whose path does not exist on this box."""
+    """`{key: path}` for each path-valued registry key absent on this box (publish mirrors: authoring boxes only)."""
     flat = _registry_flat()
-    return {k: flat[k] for k in _registry_path_keys(flat) if not Path(flat[k]).exists()}
+    authoring = _authoring_tree_exists()
+    return {k: flat[k] for k in _registry_path_keys(flat)
+            if not Path(flat[k]).exists() and (authoring or not k.startswith("publish.mirrors."))}
 
 
 def prune_absent_repos() -> list[str]:
@@ -1404,15 +1421,10 @@ def step_status_lines(ctx: Ctx) -> StepResult:
     value = {"type": "command", "command": status_line_cmd(path.parent)}
     current = doc.get("statusLine")
     changed = []
-    launcher = path.parent / STATUS_LINE_LAUNCHER
-    try:
-        launcher_stale = launcher.read_text(encoding="utf-8") != STATUS_LINE_LAUNCHER_SOURCE
-    except OSError:
-        launcher_stale = True
-    if launcher_stale:
-        launcher.parent.mkdir(parents=True, exist_ok=True)
-        launcher.write_text(STATUS_LINE_LAUNCHER_SOURCE, encoding="utf-8", newline="\n")
-        changed.append(STATUS_LINE_LAUNCHER)
+    retired = path.parent / _RETIRED_STATUS_LINE_LAUNCHER
+    if retired.is_file():
+        retired.unlink()
+        changed.append(f"removed {_RETIRED_STATUS_LINE_LAUNCHER}")
     if current != value:
         if isinstance(current, dict) and current.get("command") \
                 and not _is_coordinator_status_line(str(current["command"])):
@@ -1678,6 +1690,8 @@ _PLUGIN_KEY = "coordinator@"
 # 60s base + fleet_test_env.FLEET_COLLECT_TOTAL_BUDGET_S (mirrored literally: this module does
 # not import coordinator_core); drift is pinned by test_engine_check_timeout_covers_fleet_collect_budget.
 _ENGINE_CHECK_TIMEOUT = 60 + 240
+# The --plan probe skips the fleet collection walk, so it carries only the base budget.
+_PLAN_ENGINE_CHECK_TIMEOUT = 60
 
 
 def _ver_tuple(v: object) -> tuple[int, ...] | None:
@@ -1739,6 +1753,89 @@ def _published_version(market: str | None) -> str | None:
     return None
 
 
+def _claude_candidates() -> list[Path]:
+    """Where the claude CLI lives when PATH lacks it (a non-login SSH shell), for this OS."""
+    home = Path.home()
+    cands = [settings_home() / "bin" / "claude", claude_dir() / "local" / "claude",
+             home / ".local" / "bin" / "claude"]
+    system = platform.system()
+    if system == "Windows":
+        cands = [c.with_name("claude.exe") for c in cands]
+        for var in ("APPDATA", "LOCALAPPDATA"):
+            base = os.environ.get(var)
+            if base:
+                cands += [Path(base) / "npm" / "claude.cmd", Path(base) / "Programs" / "claude" / "claude.exe"]
+    else:
+        cands += [home / ".npm-global" / "bin" / "claude", home / ".volta" / "bin" / "claude",
+                  Path("/usr/local/bin/claude")]
+        if system == "Darwin":
+            cands.append(Path("/opt/homebrew/bin/claude"))
+    return cands
+
+
+def _find_claude() -> str | None:
+    """The claude CLI: PATH first, then the per-OS install locations."""
+    found = shutil.which("claude")
+    if found:
+        return found
+    return next((str(c) for c in _claude_candidates() if c.is_file() and os.access(c, os.X_OK)), None)
+
+
+def _refresh_marketplace(market: str) -> str:
+    """Pull the marketplace clone so a lagging clone cannot read as current; "" on success, else why not.
+
+    No claude CLI is silent: step_plugin_update reports that absence as FAILED."""
+    claude = _find_claude()
+    if not claude:
+        return ""
+    rc, out = run([claude, "plugin", "marketplace", "update", market], timeout=300)
+    return "" if rc == 0 else f"marketplace refresh failed: {out[-200:] or rc}"
+
+
+def _clone_head(market: str) -> str | None:
+    """HEAD commit of the marketplace clone, read from its .git files (no spawn)."""
+    git = claude_dir() / "plugins" / "marketplaces" / market / ".git"
+    try:
+        head = (git / "HEAD").read_text(encoding="utf-8").strip()
+        if not head.startswith("ref:"):
+            return head or None
+        ref = head.split(":", 1)[1].strip()
+        loose = git / ref
+        if loose.is_file():
+            return loose.read_text(encoding="utf-8").strip() or None
+        for line in (git / "packed-refs").read_text(encoding="utf-8").splitlines():
+            sha, _, name = line.partition(" ")
+            if name.strip() == ref:
+                return sha
+    except OSError:
+        pass
+    return None
+
+
+def _user_scope_entry(market: str) -> dict | None:
+    """The user-scope install record for the coordinator plugin, read explicitly (never cwd-scoped)."""
+    installed = _read_json(claude_dir() / "plugins" / "installed_plugins.json")
+    plugins = installed.get("plugins")
+    plugins = plugins if isinstance(plugins, dict) else installed
+    entries = plugins.get(f"{_PLUGIN_KEY}{market}")
+    return next((e for e in entries if isinstance(e, dict) and e.get("scope", "user") == "user"), None) \
+        if isinstance(entries, list) else None
+
+
+def _verify_plugin_update(market: str) -> str:
+    """"" when the user-scope record matches the published version and the clone HEAD, else the mismatch."""
+    entry = _user_scope_entry(market)
+    if entry is None:
+        return "no user-scope install record for the coordinator plugin after update"
+    want, head = _published_version(market), _clone_head(market)
+    have, sha = entry.get("version"), entry.get("gitCommitSha")
+    if want and str(have) != want:
+        return f"user-scope install is {have}, published is {want}"
+    if head and isinstance(sha, str) and sha and not (head.startswith(sha) or sha.startswith(head)):
+        return f"user-scope install is at {sha[:12]}, marketplace clone is at {head[:12]}"
+    return ""
+
+
 def _engine_setup_script() -> tuple[Path | None, str]:
     ok, root = _engine_root()
     if not ok:
@@ -1749,12 +1846,28 @@ def _engine_setup_script() -> tuple[Path | None, str]:
     return script, ""
 
 
-def _engine_check() -> tuple[bool, str]:
-    """Bounded, fail-safe `setup.py --check` against the located engine."""
+def _plan_progress(line: str) -> None:
+    """One `--plan` progress line on stderr; stdout stays the plan's one JSON document."""
+    print(f"install --plan: {line}", file=sys.stderr, flush=True)
+
+
+def _engine_check(*, plan: bool = False) -> tuple[bool, str]:
+    """Bounded, fail-safe `setup.py --check` against the located engine.
+
+    `plan=True` is the `--plan` probe: streams each check line to stderr as it prints, skips the
+    fleet test-env collection walk (the apply-time engine_check step runs it), and carries the base
+    timeout only."""
     script, why = _engine_setup_script()
     if script is None:
         return False, why
-    rc, out = run(_py(str(script), "--check"), timeout=_ENGINE_CHECK_TIMEOUT)
+    if plan:
+        rc, out = run_streaming(_py(str(script), "--check", "--skip-fleet-test-env"),
+                                _plan_progress, _PLAN_ENGINE_CHECK_TIMEOUT)
+        if rc != 0 and re.search(r"unrecognized arguments|unknown option|unknown flag", out):
+            rc, out = run_streaming(_py(str(script), "--check"),
+                                    _plan_progress, _PLAN_ENGINE_CHECK_TIMEOUT)
+    else:
+        rc, out = run(_py(str(script), "--check"), timeout=_ENGINE_CHECK_TIMEOUT)
     if rc == 0:
         return True, "engine check passed"
     failed = failing_checks(out)
@@ -1815,7 +1928,7 @@ def _plugin_drift(market: str | None) -> tuple[list[str], list[str]]:
     return drift, stale
 
 
-def detect_track() -> dict:
+def detect_track(*, plan: bool = False) -> dict:
     """Which path the install takes: fresh | update | repair.
 
     fresh  : no coordinator plugin installed and no DoE doctrine provisioned. A DoE box (the
@@ -1833,13 +1946,14 @@ def detect_track() -> dict:
     reported, never a step (a plugin update does not prune them).
     """
     configure = [s.id for s in STEPS]
+    engine_check = (lambda: _engine_check(plan=True)) if plan else _engine_check
     present, have, market = _installed_coordinator()
     drift: list[str] = []
     stale: list[str] = []
     doctrine = doctrine_root()
     doe_box = doe_tree_from_evidence() is not None
     if not present and doctrine is not None:
-        ok, detail = _engine_check()
+        ok, detail = engine_check()
         track = "update" if ok else "repair"
         reason = (f"DoE box: doctrine provisioned at {doctrine} (no plugin registry entry); "
                   + ("already current" if ok else detail))
@@ -1849,6 +1963,7 @@ def detect_track() -> dict:
         if doe_box:
             reason += "; DoE box: coordinator is delivered by the DoE checkout, so no plugin is registered by design"
     else:
+        refresh_note = _refresh_marketplace(market or "coordinator-claude")
         want = _published_version(market)
         drift, stale = _plugin_drift(market)
         update_steps = ["plugin_update", "engine_setup", "engine_check", *configure]
@@ -1856,7 +1971,7 @@ def detect_track() -> dict:
             track, reason = "update", f"published {want} is newer than installed {have}"
             steps = update_steps
         else:
-            ok, detail = _engine_check()
+            ok, detail = engine_check()
             if not ok:
                 track, reason = "repair", detail
                 steps = update_steps if drift else ["engine_setup", "engine_check", *configure]
@@ -1870,6 +1985,8 @@ def detect_track() -> dict:
             reason = note if reason == "plugin version drift" else f"{reason}; {note}"
         if stale:
             reason += f"; stale plugin cache dirs: {', '.join(stale)}"
+        if refresh_note:
+            reason += f"; {refresh_note}"
     return {"track": track, "track_reason": reason, "track_steps": steps,
             "doe_box": doe_box, "plugin_drift": drift, "stale_plugin_cache": stale}
 
@@ -1882,16 +1999,17 @@ def step_plugin_install(ctx: Ctx) -> StepResult:
 
 
 def step_plugin_update(ctx: Ctx) -> StepResult:
-    if not shutil.which("claude"):
-        return _fail("load", "claude CLI not on PATH", "run: /plugin update coordinator@coordinator-claude")
+    claude = _find_claude()
+    if not claude:
+        return _fail("load", "claude CLI not found on PATH or at a known install location",
+                     "run: /plugin update coordinator@coordinator-claude")
     _, _, market = _installed_coordinator()
     market = market or "coordinator-claude"
-    rc, out = run(["claude", "plugin", "marketplace", "update", market], timeout=300)
-    if rc != 0:
-        return _fail_run("load", rc, out[-300:] or "marketplace update failed",
-                         f"run: claude plugin marketplace update {market}")
-    rc, out = run(["claude", "plugin", "update", f"coordinator@{market}"], timeout=300)
+    rc, out = run([claude, "plugin", "update", f"coordinator@{market}"], timeout=300)
     if rc == 0:
+        if mismatch := _verify_plugin_update(market):
+            return _fail("load", f"plugin update exited 0 but did not land: {mismatch}",
+                         f"run: claude plugin marketplace update {market}, then claude plugin update coordinator@{market}")
         ctx.restart_needed = True
         return StepResult(RAN, out[-300:] or "updated")
     return _fail_run("load", rc, out[-300:] or "updated", "run: /plugin update coordinator@coordinator-claude")
@@ -1963,7 +2081,7 @@ def _fresh_plan_id() -> str:
 def _codex_backup_covers() -> list[tuple[str, Path]]:
     profile = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     return [(f"codex/{name}", profile / name) for name in
-            ("AGENTS.md", "config.toml", "hooks.json", "rules/unimatrix.rules")]
+            ("AGENTS.md", "AGENTS.override.md", "config.toml", "hooks.json", "rules/unimatrix.rules")]
 
 
 def _backup_covers() -> list[tuple[str, Path]]:
@@ -1980,7 +2098,7 @@ def backup_block(plan_id: str, extra=()) -> dict:
             "covers": [str(p) for _, p in (*_backup_covers(), *extra)]}
 
 
-def _check_snapshot_profile(snapshot: Path, profile: str) -> None:
+def _check_codex_snapshot(snapshot: Path, profile: str, covers) -> None:
     try:
         manifest = json.loads((snapshot / "snapshot.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -1989,6 +2107,20 @@ def _check_snapshot_profile(snapshot: Path, profile: str) -> None:
     if previous != profile:
         raise OSError(f"Codex backup at {snapshot} belongs to {previous or 'an unidentified profile'}; "
                       f"selected {profile}. Use a fresh plan ID")
+
+    saved, absent = manifest.get("saved"), manifest.get("absent")
+    if not isinstance(saved, list) or not isinstance(absent, list):
+        raise OSError(f"Cannot verify Codex backup coverage at {snapshot}; use a fresh plan ID")
+    for name, source in covers:
+        if name == "codex/AGENTS.override.md" and name not in saved and name not in absent:
+            try:
+                if not source.read_text(encoding="utf-8", errors="replace").strip():
+                    continue
+            except FileNotFoundError:
+                continue
+        backed_up = name in saved
+        if backed_up == (name in absent) or (backed_up and not (snapshot.parent / name).is_file()):
+            raise OSError(f"Codex backup at {snapshot} cannot account for {name}; use a fresh plan ID")
 
 
 def take_backup(plan_id: str, extra=()) -> list[str]:
@@ -2000,7 +2132,7 @@ def take_backup(plan_id: str, extra=()) -> list[str]:
     if extra:
         profile = os.path.normcase(os.path.realpath(dict(extra)["codex/AGENTS.md"].parent))
         if codex_snapshot.exists():
-            _check_snapshot_profile(codex_snapshot, profile)
+            _check_codex_snapshot(codex_snapshot, profile, extra)
             extra = ()
     for name, src in _backup_covers():
         dest = root / name
@@ -2029,7 +2161,7 @@ def take_backup(plan_id: str, extra=()) -> list[str]:
             except OSError:
                 if not codex_snapshot.is_dir():
                     raise
-                _check_snapshot_profile(codex_snapshot, profile)
+                _check_codex_snapshot(codex_snapshot, profile, extra)
             else:
                 saved.extend(copied)
     return saved
@@ -2193,7 +2325,7 @@ def build_plan(permission_mode: str | None, hosts: tuple[str, ...] = ("claude",)
     if source.startswith("doctrine breadcrumb"):
         source = plugin_root_resolution()[1]
     env = {"platform": platform.system(), "plugin_root": str(root),
-           "plugin_root_source": source, **detect_track()}
+           "plugin_root_source": source, **detect_track(plan=True)}
     ok, engine = _engine_root()
     env["selected_engine_root"] = engine if ok else None
     env["engine_target"] = _registry_flat().get("engine.target")

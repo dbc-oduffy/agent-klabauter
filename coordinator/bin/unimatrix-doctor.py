@@ -600,6 +600,22 @@ def _json_object(path) -> tuple:
     return (data, None) if isinstance(data, dict) else (None, "not a JSON object")
 
 
+def router_generation_problems(autolink, installed):
+    if not autolink.router_lock_held(installed):
+        return []
+    installer = _load("unimatrix_doctor_installer", "unimatrix-install.py")
+    expected = installer.router_closure_digest(installed)
+    if expected is None:
+        return ["router lease is held but the installed router script is missing"]
+    record, _ = _json_object(installed / "router" / "router.pid.json")
+    observed = (record or {}).get("codeDigest")
+    if observed == expected:
+        return []
+    recorded = observed if isinstance(observed, str) and re.fullmatch(r"[0-9a-f]{64}", observed) else "unavailable"
+    return [f"router lease is held; recorded codeDigest {recorded}, installed {expected}; "
+            "remedy: run unimatrix-autolink.py restart in a maintenance window"]
+
+
 def agy_sidecar_problems(ctx) -> list:
     """A problem line when the agy sidecar is declared and enabled yet `agy-sidecars.log` was never written; reads files only."""
     cfg = Path(ctx.get("agy_config_dir") or Path.home() / ".gemini" / "config")
@@ -762,6 +778,7 @@ def diagnose(ctx):
         installed = home / "unimatrix"
         probs.extend(relay_session_problems((ctx["relay_ps"] or sessions.ps_snapshot)(), roster.pid_alive, sessions,
                                             script_dir=installed if installed.is_dir() else HERE))
+    probs.extend(router_generation_problems(al, home / "unimatrix"))
     probs.extend(interpreter_split_problems(ctx))
     probs.extend(python_pin_problems(ctx))
     probs.extend(agy_sidecar_problems(ctx))

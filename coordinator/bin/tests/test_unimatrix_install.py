@@ -1049,7 +1049,8 @@ def test_skills_root_miss_names_every_candidate_and_a_named_plugin_root_is_uncha
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 7
     assert str(skills) in out.getvalue()
-    assert ui.resolve_skills_root("/named/plugin") == (Path("/named/plugin") / "skills", "--plugin-root /named/plugin")
+    named = root / "named" / "plugin"
+    assert ui.resolve_skills_root(str(named)) == (named / "skills", f"--plugin-root {named}")
 
 
 @pytest.mark.parametrize("command", [
@@ -1098,9 +1099,26 @@ def test_codex_hook_full_script_identity_preserves_foreign_groups(tmp_path, wind
 
 def test_codex_hook_windows_target_uses_full_case_insensitive_identity():
     dest = r'C:\Users\Operator\Settings Home\unimatrix'
-    handler = {"command": r'"C:\Python Home\python.exe" -u "c:\users\operator\settings home\unimatrix\unimatrix-codex-hook-sessionstart.py"'}
+    handler = {"command": r'"C:\Python Home\python.exe" -u "c:\users\operator\settings home\unimatrix\Unimatrix-Codex-Hook-SessionStart.PY"'}
     assert ui._codex_handler_script(handler, dest) == ui.CODEX_SESSIONSTART_SCRIPT
     handler["command"] = handler["command"].replace('settings home', 'foreign home')
+    assert ui._codex_handler_script(handler, dest) is None
+
+
+def test_codex_uninstall_unc_share_keeps_foreign_handler(tmp_path):
+    hp = tmp_path / "hooks.json"
+    dest = r"\\Fleet\Profiles\Settings Home\unimatrix"
+    owned = {"command": rf'python.exe "{dest.upper()}\{ui.CODEX_SESSIONSTART_SCRIPT.upper()}"'}
+    foreign = {"command": owned["command"].replace("PROFILES", "BACKUPS")}
+    hp.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [owned, foreign]}]}}))
+    assert ui.unseed_codex_hook(hp, dest) == "removed"
+    assert _hooks_file(hp)["hooks"]["SessionStart"] == [{"hooks": [foreign]}]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX path identity")
+def test_codex_double_slash_posix_destination_preserves_case():
+    dest = "//fleet/Profiles"
+    handler = {"command": f"python //fleet/profiles/{ui.CODEX_SESSIONSTART_SCRIPT}"}
     assert ui._codex_handler_script(handler, dest) is None
 
 
@@ -1168,11 +1186,58 @@ def test_runtime_readiness_failure_is_nonzero(runtime_box, monkeypatch, failure)
         assert not hp.exists()
 
 
+@pytest.mark.parametrize(("hosts", "calls", "expected"), [
+    ("agy,codex", ["agy", "codex"], 7),
+    ("codex,agy,codex", ["codex", "agy"], 5),
+    ("codex,unknown", [], 2),
+    ("", [], 2),
+])
+def test_strict_runtime_attempts_each_selected_host(monkeypatch, hosts, calls, expected):
+    seen = []
+    monkeypatch.setattr(ui, "enroll_agy_runtime", lambda *a, **kw: seen.append("agy") or 7)
+    monkeypatch.setattr(ui, "enroll_codex_runtime", lambda *a, **kw: seen.append("codex") or 5)
+    assert ui.main(["--enroll-runtime", "--hosts", hosts], out=io.StringIO()) == expected
+    assert seen == calls
+
+
 def test_enrolled_update_uses_shared_runtime_callable(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(ui, "enroll_codex_runtime", lambda root, **kw: seen.append((root, kw)) or 7)
     assert ui.main(["--install", "--hosts", "codex", "--enroll-runtime"], out=io.StringIO()) == 7
     assert len(seen) == 1 and seen[0][1]["consent"] is True
+
+
+def test_strict_codex_cli_honors_relative_plugin_root_from_later_project(runtime_box, monkeypatch):
+    root, _ = runtime_box
+    plugin = _engine_tree_and_plugin(monkeypatch, root.parent)
+    template = plugin / "templates" / "unimatrix" / "peer-doctrine.md"
+    template.parent.mkdir(parents=True)
+    shutil.copyfile(ui.PEER_DOCTRINE_TEMPLATE, template)
+    plan = plugin / "skills" / "plan" / "SKILL.md"
+    plan.parent.mkdir()
+    plan.write_text("on-demand plan", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(root / "other-plugin"))
+    monkeypatch.setattr(ui, "render_peer_doctrine", _REAL_RENDER_PEER)
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    monkeypatch.chdir(plugin.parent)
+    override = ui.codex_hooks_path().with_name("AGENTS.override.md")
+    override.parent.mkdir(exist_ok=True)
+    override.write_text("Operator override.\n", encoding="utf-8")
+    out = io.StringIO()
+    assert ui.main(["--install", "--hosts", "codex", "--enroll-runtime",
+                    "--plugin-root", plugin.name], out=out) == 0, out.getvalue()
+
+    project = root.parent / "downstream"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    rules = override.read_text(encoding="utf-8")
+    assert "Operator override." in rules and ui._seed().DOCTRINE_BEGIN in rules
+    assert not override.with_name("AGENTS.md").exists()
+    catalog = Path(re.search(r"The full skill catalog is `([^`]+)`", rules).group(1))
+    assert catalog.is_absolute() and catalog == plugin / "skills"
+    assert (catalog / "plan" / "SKILL.md").read_text(encoding="utf-8") == "on-demand plan"
+    core_skill = Path.home() / ".agents" / "skills" / "one" / "SKILL.md"
+    assert core_skill.read_text(encoding="utf-8") == "# one\n"
 
 
 def test_codex_seed_is_idempotent_and_keeps_foreign_hooks(tmp_path):
@@ -1327,6 +1392,51 @@ def test_invoke_launcher_path_suffix_follows_platform(monkeypatch):
     assert ui.invoke_launcher_path().endswith("coordinator-invoke.exe")
     monkeypatch.setattr(ui.sys, "platform", "linux")
     assert ui.invoke_launcher_path().endswith("coordinator-invoke") and not ui.invoke_launcher_path().endswith(".exe")
+
+
+def test_codex_override_switch_and_uninstall(monkeypatch, tmp_path):
+    _stub_src(monkeypatch, tmp_path)
+    _home(monkeypatch, tmp_path)
+    base = ui.codex_hooks_path().with_name("AGENTS.md")
+    base.parent.mkdir()
+    override = base.with_name("AGENTS.override.md")
+    base.write_text("Default instructions.\n", encoding="utf-8")
+    override.write_bytes(b"  \t\n")
+
+    def run(action):
+        out = io.StringIO()
+        assert ui.main([action, "--hosts", "codex"], dest_dir=tmp_path / "dest", out=out) == 0, out.getvalue()
+
+    run("--install")
+    seeded = base.read_bytes()
+    assert ui.DOCTRINE_BEGIN.encode() in seeded and ui._seed().DOCTRINE_BEGIN.encode() in seeded
+    assert override.read_bytes() == b"  \t\n"
+    override.write_text("Override instructions.\n", encoding="utf-8")
+    run("--install")
+    assert base.read_bytes() == seeded
+    text = override.read_text(encoding="utf-8")
+    assert ui.DOCTRINE_BEGIN in text and ui._seed().DOCTRINE_BEGIN in text
+    run("--uninstall")
+    assert base.read_text(encoding="utf-8").strip() == "Default instructions."
+    assert override.read_text(encoding="utf-8").strip() == "Override instructions."
+
+
+def test_codex_install_uninstall_keeps_operator_bytes_across_both_blocks(monkeypatch, tmp_path):
+    _stub_src(monkeypatch, tmp_path)
+    _home(monkeypatch, tmp_path)
+    path = ui.codex_hooks_path().with_name("AGENTS.md")
+    path.parent.mkdir()
+    original = b"first rule  \r\n\r\nsecond rule\t"
+    path.write_bytes(original)
+    dest = tmp_path / "dest"
+    out = io.StringIO()
+    assert ui.main(["--install", "--hosts", "codex"], dest_dir=dest, out=out) == 0, out.getvalue()
+    enrolled = path.read_bytes()
+    assert ui.DOCTRINE_BEGIN.encode() in enrolled and ui._seed().DOCTRINE_BEGIN.encode() in enrolled
+    appendix = b"\r\noperator appendix\r\n"
+    path.write_bytes(enrolled + appendix)
+    assert ui.main(["--uninstall", "--hosts", "codex"], dest_dir=dest, out=out) == 0, out.getvalue()
+    assert path.read_bytes() == original + appendix
 
 
 def test_doctrine_reinstall_is_idempotent_and_keeps_foreign_text(tmp_path):

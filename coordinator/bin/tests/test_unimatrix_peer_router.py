@@ -3343,6 +3343,54 @@ def _dead_pid():
 
 
 @portable
+def test_warm_holder_survey_reuses_registry_snapshot_across_scans(tmp_path, monkeypatch):
+    async def go():
+        row = dict(name="codex-fixed", vendor="codex", target=THR_HELD, codexPid=101)
+        hub = _late_router(tmp_path, monkeypatch, peers=[dict(row)])
+        path = _write_peers(tmp_path, row)
+        load = pr._contract().load_peers
+        reads, holder_checks = [], []
+
+        def count_read(filename, **kwargs):
+            reads.append(filename)
+            return load(filename, **kwargs)
+
+        def check(peers):
+            holder_checks.append(peers["codex-fixed"].get("codexPid"))
+            return {"codex-fixed": len(holder_checks) != 2}
+
+        monkeypatch.setattr(pr._contract(), "load_peers", count_read)
+        monkeypatch.setattr(pr._liveness(), "codex_holders_live", check)
+        await hub.refresh_discovered()
+        await hub.refresh_discovered()
+        assert len(reads) == 1 and hub.dead_holders == {"codex-fixed"}
+        await hub.refresh_discovered()
+        assert len(reads) == 1 and not hub.dead_holders
+
+        before = path.stat()
+        replaced = path.with_suffix(".new")
+        replaced.write_bytes(path.read_bytes().replace(b"101", b"202"))
+        os.utime(replaced, ns=(before.st_atime_ns, before.st_mtime_ns))
+        replaced.replace(path)
+        await hub.refresh_discovered()
+        assert len(reads) == 2
+
+        path.write_text("invalid json")
+        await hub.refresh_discovered()
+        await hub.refresh_discovered()
+        assert len(reads) == 3
+        path.unlink()
+        await hub.refresh_discovered()
+        assert len(reads) == 3
+        _write_peers(tmp_path)
+        await hub.refresh_discovered()
+        assert len(reads) == 4
+        assert holder_checks == [101, 101, 101, 202, 202, 202, 202, None]
+
+    run(go())
+
+
+@portable
 def test_a_peers_row_written_after_start_is_adopted_and_delivered_to(tmp_path, monkeypatch):
     async def go():
         r = _late_router(tmp_path, monkeypatch)

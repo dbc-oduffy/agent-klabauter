@@ -186,6 +186,38 @@ def test_explicit_basetemp_inside_a_git_tree_is_a_usage_error(tmp_path, monkeypa
     assert str(temp_layout.pytest_basetemp_root(tmp_path / "myrepo")) in str(err.value)
 
 
+def test_both_in_repo_refusals_name_the_placed_pytest_root(tmp_path, monkeypatch):
+    placed = tmp_path / "placed-root" / "pytest"
+    monkeypatch.setattr(fc, "_pytest_root", lambda rootpath: placed)
+    (tmp_path / "work" / ".git").mkdir(parents=True)
+    inside = str(tmp_path / "work" / "x")
+    with pytest.raises(pytest.UsageError) as plugin_err:
+        _configure(monkeypatch, tmp_path, basetemp=inside)
+    assert f"use a dir under {placed}" in str(plugin_err.value)
+
+    class _Factory:
+        _basetemp = None
+        _given_basetemp = inside
+
+    with pytest.raises(pytest.UsageError) as factory_err:
+        fc._refusing_getbasetemp(lambda self: "unreached")(_Factory())
+    assert f"use a dir under {placed}" in str(factory_err.value)
+
+
+def test_basetemp_under_the_placed_pytest_root_is_not_refused(tmp_path, monkeypatch):
+    placed = tmp_path / "placed-root" / "pytest"
+    monkeypatch.setattr(fc, "_pytest_root", lambda rootpath: placed)
+    inside_placed = str(placed / "run-1")
+    cfg, _ = _configure(monkeypatch, tmp_path, basetemp=inside_placed)
+    assert cfg.option.basetemp == inside_placed
+
+    class _Factory:
+        _basetemp = None
+        _given_basetemp = inside_placed
+
+    assert fc._refusing_getbasetemp(lambda self: "ok")(_Factory()) == "ok"
+
+
 def test_worker_basetemp_inside_a_git_tree_is_not_refused(tmp_path, monkeypatch):
     (tmp_path / "work" / ".git").mkdir(parents=True)
     cfg, _ = _configure(monkeypatch, tmp_path, basetemp=str(tmp_path / "work" / "w0"), worker=True)
@@ -244,6 +276,69 @@ def test_failing_run_is_kept_marked_and_capped_at_two(tmp_path, monkeypatch):
     assert marked == sorted([base.name, "103-aaaaa3"])
 
 
+def test_three_failing_sessions_leave_only_the_latest_and_previous(tmp_path, monkeypatch):
+    kept_dirs = []
+    for i in range(3):
+        cfg, base = _minted(monkeypatch, tmp_path)
+        fc.pytest_sessionfinish(_Sess(cfg), 1)
+        marker = base / fc._KEPT_MARKER
+        assert marker.is_file()
+        os.utime(marker, (1000 + i * 1000, 1000 + i * 1000))
+        kept_dirs.append(base)
+    survivors = sorted(p.name for p in kept_dirs[0].parent.iterdir() if (p / fc._KEPT_MARKER).exists())
+    assert survivors == sorted(b.name for b in kept_dirs[1:])
+    assert not kept_dirs[0].exists()
+
+
+def _temp_layout_places_roots() -> bool:
+    from coordinator_core import temp_layout
+
+    return hasattr(temp_layout, "_placed_temp_root")
+
+
+# trap: placement lives in temp_layout, which a base without it cannot honour; these tests exercise that seam, not fs_containment.
+_needs_placement = pytest.mark.skipif(not _temp_layout_places_roots(), reason="temp_layout has no paths.temp_root placement")
+
+
+def _place_temp_root(monkeypatch, tmp_path, allowlist=None):
+    from coordinator_core import run_scratch
+
+    placed = tmp_path / "placed"
+    placed.mkdir(exist_ok=True)
+    values = {"paths.temp_root": str(placed), "paths.c_drive_allowlist": allowlist}
+    monkeypatch.setattr(run_scratch, "configured", lambda key: values.get(key))
+    return placed
+
+
+@_needs_placement
+def test_placed_temp_root_hosts_the_basetemp_and_is_sanctioned_with_the_legacy_base(tmp_path, monkeypatch):
+    placed = _place_temp_root(monkeypatch, tmp_path)
+    cfg, temp = _configure(monkeypatch, tmp_path)
+    base = Path(cfg.option.basetemp)
+    assert base.parent == placed / "coordinator" / "myrepo" / "pytest"
+    assert temp not in base.parents
+    assert fc._resolve(placed / "coordinator") == fc._SANCTIONED[2]
+    assert fc._contains(fc._SANCTIONED[2], fc._resolve(base.parent))
+    assert fc._SANCTIONED[1].name == "coordinator" and fc._SANCTIONED[1] != fc._SANCTIONED[2]
+
+
+def test_allowlisted_repo_stays_under_the_system_temp_even_when_a_root_is_placed(tmp_path, monkeypatch):
+    placed = _place_temp_root(monkeypatch, tmp_path, allowlist="myrepo")
+    cfg, temp = _configure(monkeypatch, tmp_path)
+    base = Path(cfg.option.basetemp)
+    assert placed not in base.parents
+    assert base.parent == temp / "coordinator" / "myrepo" / "pytest"
+
+
+@_needs_placement
+def test_placed_passing_session_removes_its_basetemp(tmp_path, monkeypatch):
+    placed = _place_temp_root(monkeypatch, tmp_path)
+    cfg, base = _minted(monkeypatch, tmp_path)
+    assert placed in base.parents
+    fc.pytest_sessionfinish(_Sess(cfg), 0)
+    assert not base.exists()
+
+
 def test_pass_tombstones_a_basetemp_rmtree_could_not_remove(tmp_path, monkeypatch):
     cfg, base = _minted(monkeypatch, tmp_path)
     monkeypatch.setattr(fc, "_rmtree", lambda path: None)
@@ -292,7 +387,7 @@ def test_finished_subprocess_leaves_no_basetemp(tmp_path):
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_failing_subprocess_keeps_at_most_three(tmp_path):
+def test_failing_subprocess_keeps_at_most_two(tmp_path):
     proc, work = _plugin_pytest(
         tmp_path,
         "def test_bad(tmp_path):\n"
@@ -408,6 +503,26 @@ def test_leftover_in_redirect_root_fails_a_passing_run(tmp_path, monkeypatch, ca
     fc.pytest_sessionfinish(sess, 0)
     assert sess.exitstatus == 1
     assert "leaked.txt" in capsys.readouterr().err
+
+
+def test_torchinductor_residue_is_neither_reported_nor_fails_a_passing_run(tmp_path, monkeypatch, capsys):
+    sess, redirect, _ = _finish(monkeypatch, tmp_path, 0)
+    (redirect.root / "torchinductor_someone").mkdir()
+    fc.pytest_sessionfinish(sess, 0)
+    assert sess.exitstatus == 0
+    assert "torchinductor_" not in capsys.readouterr().err
+    assert not redirect.root.exists()
+
+
+def test_torchinductor_prefix_does_not_hide_a_sibling_leftover(tmp_path, monkeypatch, capsys):
+    sess, redirect, _ = _finish(monkeypatch, tmp_path, 0)
+    (redirect.root / "torchinductor_someone").mkdir()
+    (redirect.root / "not_torchinductor_x").write_text("x")
+    fc.pytest_sessionfinish(sess, 0)
+    err = capsys.readouterr().err
+    assert sess.exitstatus == 1
+    assert "not_torchinductor_x" in err
+    assert "left in run Temp: torchinductor_" not in err
 
 
 def test_clean_redirect_root_keeps_exit_status(tmp_path, monkeypatch):

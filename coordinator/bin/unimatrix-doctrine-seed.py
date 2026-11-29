@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path, PurePosixPath
@@ -36,70 +37,102 @@ def main(argv) -> int:
     return 2
 
 
+_CREATED = "<!-- unimatrix-install: created rules file -->"
+_EXISTING = "<!-- unimatrix-install: existing rules file -->"
+
+
+def _managed_parts(text, begin, end):
+    """Locate one complete standalone marker pair and its optional ownership record."""
+    def markers(marker):
+        return list(re.finditer(r"(?:^|(?<=^\ufeff)|(?<=[\n\r]))" + re.escape(marker) + r"(?=\r|\n|$)", text))
+
+    starts, stops = markers(begin), markers(end)
+    if not starts and not stops:
+        return None
+    if len(starts) != 1 or len(stops) != 1 or stops[0].start() <= starts[0].start():
+        raise ValueError(f"ambiguous or incomplete managed block: {begin}")
+    stop = stops[0].end()
+    newline = re.match(r"\r\n|[\r\n]", text[stop:stop + 2])
+    stop += newline.end() if newline else 0
+    tail = text[stop:]
+    note = None
+    for marker in (_CREATED, _EXISTING):
+        if tail.startswith(marker):
+            terminator = re.match(r"\r\n|[\r\n]|$", tail[len(marker):])
+            if terminator:
+                note = marker
+                tail = tail[len(marker) + terminator.end():]
+                break
+    start = starts[0].start()
+    return text[:start], text[start:stop], tail, note
+
+
+def _read_rules(path):
+    return path.read_bytes().decode("utf-8", errors="surrogateescape")
+
+
+def _write_rules(path, text):
+    path.write_bytes(text.encode("utf-8", errors="surrogateescape"))
+
+
 def split_block(text, begin, end):
-    """Return (before, after) around the managed block delimited by begin/end, or None when absent."""
-    start = text.find(begin)
-    if start < 0:
-        return None
-    stop = text.find(end, start)
-    if stop < 0:
-        return None
-    stop += len(end)
-    if text[stop:stop + 1] == "\n":
-        stop += 1
-    return text[:start], text[stop:]
+    """Return the original text on each side of one managed block."""
+    parts = _managed_parts(text, begin, end)
+    return (parts[0], parts[2]) if parts else None
+
+
+def _outside(before, after, note):
+    return (before.removesuffix("\n") if note else before) + after
 
 
 def seed_block(path, block, begin, end) -> str:
-    """Write the managed block into a rules file; return "created", "added", "updated" or "present"."""
+    """Append after operator rules, or update the existing span in place."""
     path = Path(path)
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(block, encoding="utf-8")
-        return "created"
-    text = path.read_text(encoding="utf-8")
-    parts = split_block(text, begin, end)
+    exists = path.exists()
+    text = _read_rules(path) if exists else ""
+    parts = _managed_parts(text, begin, end)
     if parts is None:
-        sep = "" if not text or text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
-        path.write_text(text + sep + block, encoding="utf-8")
-        return "added"
-    new = parts[0] + block + parts[1]
-    if new == text:
+        # invariant: each new block owns one preceding LF and carries the original file's existence.
+        note = _CREATED if not exists or _CREATED in text.splitlines() else _EXISTING
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_rules(path, text + "\n" + block.rstrip("\r\n") + "\n" + note + "\n")
+        return "added" if exists else "created"
+    before, managed, _, _ = parts
+    eol = re.match(r"\r\n|[\r\n]", managed[len(begin):]).group()
+    content = block.rstrip("\r\n").replace("\r\n", "\n").replace("\r", "\n")
+    new = content.replace("\n", eol) + managed[managed.rindex(end) + len(end):]
+    if new == managed:
         return "present"
-    path.write_text(new, encoding="utf-8")
+    _write_rules(path, before + new + text[len(before) + len(managed):])
     return "updated"
 
 
 def unmanaged_extent(path, *blocks):
-    """Return (non-blank lines, UTF-8 bytes) outside every managed (begin, end) block; read-only."""
+    """Return the count of non-blank lines and the exact byte extent of unmanaged text."""
     path = Path(path)
     if not path.exists():
         return 0, 0
-    outside = path.read_text(encoding="utf-8")
+    outside = _read_rules(path)
     for begin, end in blocks:
-        parts = split_block(outside, begin, end)
-        if parts is not None:
-            outside = parts[0] + parts[1]
-    if not outside.strip():
-        return 0, 0
-    return sum(1 for ln in outside.splitlines() if ln.strip()), len(outside.encode("utf-8"))
+        parts = _managed_parts(outside, begin, end)
+        if parts:
+            before, _, after, note = parts
+            outside = _outside(before, after, note)
+    return sum(bool(line.strip()) for line in outside.splitlines()), len(outside.encode("utf-8", errors="surrogateescape"))
 
 
 def unseed_block(path, begin, end) -> str:
-    """Remove only the managed block (deleting a file left empty); return "removed" or "absent"."""
+    """Remove the managed span and its recorded separator; retain ambiguous legacy whitespace."""
     path = Path(path)
     if not path.exists():
         return "absent"
-    text = path.read_text(encoding="utf-8")
-    parts = split_block(text, begin, end)
+    parts = _managed_parts(_read_rules(path), begin, end)
     if parts is None:
         return "absent"
-    before, after = parts
-    if before.endswith("\n\n") and not after:
-        before = before[:-1]
-    rest = before + after
-    if rest.strip():
-        path.write_text(rest, encoding="utf-8")
+    before, _, after, note = parts
+    rest = _outside(before, after, note)
+    if rest or note != _CREATED:
+        _write_rules(path, rest)
     else:
         path.unlink()
     return "removed"
@@ -110,7 +143,7 @@ def render_coordinator_doctrine(plugin_root, cap_bytes) -> str:
     root = Path(plugin_root)
     body = "\n\n".join((root / rel).read_text(encoding="utf-8").strip("\n") for rel in DOCTRINE_SOURCES)
     block = f"{DOCTRINE_BEGIN}\n{body}\n\n{PER_PROJECT_STEER}\n{PROJECT_STEER}\n{DOCTRINE_END}\n"
-    size = len(block.encode("utf-8"))
+    size = len(block.encode("utf-8")) + len(_EXISTING) + 2
     if size > cap_bytes:
         raise ValueError(f"coordinator doctrine block is {size} bytes, over the {cap_bytes}-byte host cap")
     return block

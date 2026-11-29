@@ -1265,7 +1265,8 @@ class Router:
                  codex_locks_dir=None, presence_dir=None, grok_home=None, peers_file=None) -> None:
         peers = list(peers)
         self.peers_file = str(peers_file) if peers_file else None
-        self._peers_stamp = None  # (mtime_ns, size) of peers_file at the last adoption read
+        self._peer_file_snapshot = (None, None)
+        self._adopted_stamp = None
         self.codex_home = Path(codex_locks_dir or default_codex_locks_dir()).resolve().parent
         targets = [p["target"] for p in peers if p.get("vendor") == "codex"]
         metadata = codex_thread_metadata(self.codex_home, targets) if targets else {}
@@ -1333,7 +1334,7 @@ class Router:
             return not self.thread_held(peer.get("target"))
         return live is not True
 
-    def _daemon_binding(self, peer):
+    def _registered_codex_binding(self, peer):
         name, target = peer["name"], peer["target"]
         if name in self.discovered or name in self.superseded:
             return None
@@ -1347,9 +1348,17 @@ class Router:
             if (contract.owned_codex_address(binding, target) != address or binding.get("role") != "em"
                     or "ended_at" in binding or binding.get("agent_id") or binding.get("parent_session_id")):
                 return None
-            return _liveness().codex_writer_daemon(peer, binding, self.codex_home / "thread-writer-locks")
+            return binding
         except (OSError, ValueError, KeyError, TypeError):
             return None
+
+    def _daemon_binding(self, peer):
+        binding = self._registered_codex_binding(peer)
+        if binding is not None:
+            try:
+                return _liveness().codex_writer_daemon(peer, binding, self.codex_home / "thread-writer-locks")
+            except (OSError, ValueError, KeyError, TypeError):
+                return None
 
     def _daemon_endpoint(self, codex):
         return os.environ.get("CODEX_APP_SERVER_SOCK") or self.codex_home / codex.CONTROL_SOCKET
@@ -1392,21 +1401,18 @@ class Router:
         The row stays in `self.peers` so discovery still treats its target as taken; peers.json is
         never rewritten. A row with no recorded holder is unknown, not dead, and keeps its face.
         """
-        if self.peers_file is not None:
-            try:
-                rows = await asyncio.to_thread(_contract().load_peers, self.peers_file, unsupported=[])
-            except (OSError, ValueError, _contract().PeerConfigError) as exc:
-                self.log("HOLDER-REFRESH-FAILED", type(exc).__name__, exc)
-            else:
-                current = {(p["name"], p["vendor"], p["target"]): p for p in rows}
-                for name, peer in self.peers.items():
-                    if peer.get("vendor") != "codex" or name in self.discovered:
-                        continue
-                    row = current.get((name, "codex", peer["target"]), {})
-                    for key in ("codexPid", "codexProcStart"):
+        _, rows = await self._read_peers_file()
+        if rows is not None:
+            current = {(p["name"], p["vendor"], p["target"]): p for p in rows}
+            for name, peer in self.peers.items():
+                if peer.get("vendor") != "codex" or name in self.discovered:
+                    continue
+                row = current.get((name, "codex", peer["target"]), {})
+                for key in ("codexPid", "codexProcStart"):
+                    if key in row:
+                        peer[key] = row[key]
+                    else:
                         peer.pop(key, None)
-                        if key in row:
-                            peer[key] = row[key]
         holders = _liveness().codex_holders_live({name: row for name, row in self.peers.items()
                                                   if row.get("vendor") == "codex" and name not in self.discovered})
         for name, peer in list(self.peers.items()):
@@ -1641,31 +1647,37 @@ class Router:
                 if name in self.faces:
                     await self._stop_face(name)
 
-    async def adopt_peers_file(self) -> None:
-        """Adopt Codex rows peers.json gained or changed since the last read; one stat per tick.
-
-        A row for a target a discovered peer holds replaces that peer, so the file's holder fields
-        win and no `tui` flag is carried. A changed holder revives a row marked dead. An unreadable
-        or invalid file adopts nothing until it changes again.
-        """
+    async def _read_peers_file(self):
         if not self.peers_file:
-            return
+            return None, None
         try:
             st = os.stat(self.peers_file)
         except OSError:
-            return
-        stamp = (st.st_mtime_ns, st.st_size)
-        if stamp == self._peers_stamp:
-            return
-        self._peers_stamp = stamp
-        try:
+            self._peer_file_snapshot = (None, None)
+            self._adopted_stamp = None
+            return self._peer_file_snapshot
+        stamp = (st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
+        if stamp != self._peer_file_snapshot[0]:
             unsupported = []
-            rows = await asyncio.to_thread(_contract().load_peers, self.peers_file, unsupported=unsupported)
-        except (OSError, ValueError, _contract().PeerConfigError) as exc:
-            self.log("PEER-CONFIG-FAILED", exc)
+            try:
+                rows = await asyncio.to_thread(_contract().load_peers, self.peers_file, unsupported=unsupported)
+            except OSError as exc:
+                self.log("PEER-CONFIG-FAILED", exc)
+                return None, None
+            except (ValueError, _contract().PeerConfigError) as exc:
+                self.log("PEER-CONFIG-FAILED", exc)
+                rows = None
+            for reason in unsupported:
+                self.log("PEER-SKIPPED", reason)
+            self._peer_file_snapshot = (stamp, rows)
+        return self._peer_file_snapshot
+
+    async def adopt_peers_file(self) -> None:
+        """Adopt changed Codex rows once per file generation, preserving live holder checks."""
+        stamp, rows = await self._read_peers_file()
+        if rows is None or stamp == self._adopted_stamp:
             return
-        for reason in unsupported:
-            self.log("PEER-SKIPPED", reason)
+        self._adopted_stamp = stamp
         rows = [r for r in rows if r.get("vendor") == "codex"]
         if not rows:
             return
@@ -1679,7 +1691,7 @@ class Router:
                 binding_changed = (row.get("address_version") == 1 and current["vendor"] == "codex"
                                    and current["target"] == target and current != row)
                 if binding_changed or any(current.get(k) != row.get(k) for k in ("codexPid", "codexProcStart")):
-                    self.peers[name] = row
+                    self.peers[name] = dict(row)
                     self.dead_holders.discard(name)
                     try:
                         await (self.restart_face(name) if name in self.faces else self._spawn_face(name))
@@ -1693,7 +1705,7 @@ class Router:
             for n in [n for n, p in self.peers.items()
                       if n in self.discovered and (n == name or p["target"] == target)]:
                 await self._retire(n)
-            self.peers[name] = row
+            self.peers[name] = dict(row)
             self.locks[name] = asyncio.Lock()
             try:
                 await self._spawn_face(name)
@@ -2185,6 +2197,10 @@ class Router:
                 # gone: a send through it fails WinError 2. Its session still replies via a transport face.
                 if sender in self.peers and sender not in self.dead_holders:
                     return await self._peer_send_to_session(sender, peer, text)
+                sender_row = self.peers.get(sender, {})
+                if (as_target and sender_row.get("vendor") == "codex" and sender_row.get("target") == as_target
+                        and sender_row.get("address_version")):
+                    return await self._transport_send_to_session(sender, peer, text, bound_target=as_target)
                 return await self._transport_send_to_session(sender, peer, text)
             if peer not in self.peers:
                 return {"ok": False, "error": f"no peer named {peer}", "peers": sorted(self.peers)}
@@ -2860,6 +2876,7 @@ class Router:
                 locator = remote, sock
                 current = self.mirror_routes.get(locator)
                 if current and current.owner == generation:
+                    await self._ensure_mirror_listener(current)
                     continue
                 if current and not roster.mirror_orphaned(current.entry):
                     raise ValueError("mirror route belongs to another live roster generation")
@@ -2910,6 +2927,60 @@ class Router:
                 self._close_mirror_route(route, unregister=False)
                 raise
         return route
+
+    @staticmethod
+    def _mirror_socket_id(endpoint):
+        try:
+            bound = os.lstat(endpoint)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISSOCK(bound.st_mode):
+            raise FileExistsError(f"shared mirror endpoint is not a socket: {endpoint}")
+        return [bound.st_dev, bound.st_ino]
+
+    async def _ensure_mirror_listener(self, route):
+        if _transport().is_pipe(route.endpoint):
+            return
+        try:
+            stamp = self._mirror_socket_id(route.endpoint)
+            if stamp is not None:
+                if stamp == route.reg.data.get("unimatrixLocalSocketId"):
+                    return
+                raise FileExistsError(f"shared mirror endpoint was replaced: {route.endpoint}")
+        except FileExistsError:
+            route.reg.remove()
+            raise
+
+        # invariant: a concurrent replacement wins the name; bind never unlinks an occupant.
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server = None
+        try:
+            old = os.umask(0o177)
+            try:
+                sock.bind(route.endpoint)
+            finally:
+                os.umask(old)
+            stamp = self._mirror_socket_id(route.endpoint)
+            if stamp is None:
+                raise FileNotFoundError(route.endpoint)
+            server = await asyncio.start_unix_server(
+                lambda reader, writer: self._serve_mirror(route, reader, writer), sock=sock, limit=FRAME_LIMIT)
+            route.reg.data["unimatrixLocalSocketId"] = stamp
+            route.reg.write()
+        except BaseException:
+            if server is None:
+                sock.close()
+            else:
+                server.close()
+            if stamp is not None:
+                try:
+                    if self._mirror_socket_id(route.endpoint) == stamp:
+                        _unlink(route.endpoint)
+                except FileExistsError:
+                    pass
+            raise
+        route.server.close()
+        route.server = server
 
     def _refresh_mirror_route(self, route, entry, key, tunnel, publish=True):
         roster = _roster()
@@ -2986,8 +3057,16 @@ class Router:
 
     def _close_mirror_route(self, route, unregister=True):
         if route.server is not None:
+            owned = False
+            if not _transport().is_pipe(route.endpoint):
+                try:
+                    stamp = self._mirror_socket_id(route.endpoint)
+                    owned = stamp is not None and stamp == route.reg.data.get("unimatrixLocalSocketId")
+                except FileExistsError:
+                    pass
             route.server.close()
-            _unlink(route.endpoint)
+            if owned:
+                _unlink(route.endpoint)
             route.server = None
         if unregister:
             route.reg.remove()
@@ -3099,7 +3178,7 @@ class Router:
                 return ep, ""
         return "", f"{to} is a Windows pipe endpoint and this box has no relay route to it"
 
-    async def _transport_send_to_session(self, source, to, text) -> dict:
+    async def _transport_send_to_session(self, source, to, text, *, bound_target=None) -> dict:
         rows = self._session_rows()
         target = self.resolve_send_target(to, rows=rows)
         endpoint = target.get("endpoint", "")
@@ -3124,7 +3203,10 @@ class Router:
             if far:
                 # A sender with no registered session has no `<source>.<box>` row anywhere; the face is the
                 # only addressable identity carrying this frame, so a reply goes to it, not to a ghost.
-                frame = routable_from(frame, f"{source}.{box}" if self.resolve_sender(source) else transport)
+                peer = self.peers.get(source, {})
+                registered = (bound_target and peer.get("target") == bound_target
+                              and self._registered_codex_binding(peer) is not None)
+                frame = routable_from(frame, f"{source}.{box}" if registered or self.resolve_sender(source) else transport)
             frame = _contract().stamp(frame, transport, "transport", source, os.getpid(), from_box=box)
             await self._deliver_as_peer(transport, endpoint, frame)
         except Exception as exc:

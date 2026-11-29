@@ -266,31 +266,32 @@ class PipeServer:
             pass
 
 
-def _remove_stale_socket(endpoint):
-    """Refuse regular files/live listeners; unlink only an unchanged, refused Unix socket."""
+def _remove_stale_socket(endpoint, *, probe_timeout=0.1):
+    """Unlink only an unchanged, refused Unix socket. Return whether this call removed it."""
     try:
         before = os.lstat(endpoint)
     except FileNotFoundError:
-        return
+        return False
     if not stat.S_ISSOCK(before.st_mode):
         raise FileExistsError(f"local endpoint is not a socket: {endpoint}")
     with socket.socket(socket.AF_UNIX) as probe:
-        probe.settimeout(0.1)
+        probe.settimeout(probe_timeout)
         try:
             probe.connect(endpoint)
         except ConnectionRefusedError:
             pass
         except FileNotFoundError:
-            return
+            return False
         else:
             raise FileExistsError(f"local endpoint already has a listener: {endpoint}")
     try:
         after = os.lstat(endpoint)
     except FileNotFoundError:
-        return
+        return False
     if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
         raise FileExistsError(f"local endpoint changed during stale check: {endpoint}")
     os.unlink(endpoint)
+    return True
 
 
 async def start_server(callback, endpoint, limit):

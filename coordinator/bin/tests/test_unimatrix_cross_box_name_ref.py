@@ -329,3 +329,63 @@ def test_push_receipts_cover_only_the_forwarded_message_and_exclude_auth(tmp_pat
     assert send_cli.relay_outcome("root.far", 0, {**receipt, "wire_digest": "0" * 64}, wait=0) is None
     path.write_text(json.dumps({"target": "root.far (pid 7)", "ok": True, "at": 1}) + "\n")
     assert send_cli.relay_outcome("root.far", 0, receipt, wait=0) is None
+
+
+@pytest.mark.parametrize("case", ["bound", "raw-as", "ended", "wrong-name", "worker", "redirect"])
+def test_dead_holder_codex_transport_reply_hint_at_far_native_ingress(tmp_path, monkeypatch, case):
+    import socket
+
+    name, sid = "claude-klabauter-codex-machine-a-2738", "01234567-89ab-4def-8123-456789abcdef"
+    target_sid = "01234567-89ab-4def-8123-456789abcdee"
+    source = dict(name=name, vendor="codex", provider="codex", target=sid, session_id=sid,
+                  schema_version=1, address_version=1, box=socket.gethostname())
+    binding = dict(source, role="em")
+    if case == "ended":
+        binding["ended_at"] = "now"
+    if case == "wrong-name":
+        binding["name"] = "claude-klabauter-codex-machine-a-2739"
+    if case == "worker":
+        binding["role"] = "worker"
+    home = tmp_path / "settings"
+    directory = home / "host-sessions" / "codex"
+    directory.mkdir(parents=True)
+    (directory / f"{sid}.json").write_text(json.dumps(binding))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.setattr(router, "codex_thread_metadata", lambda _, ids: {id_: {"source": "cli"} for id_ in ids})
+    sender = make_router(tmp_path, roster(tmp_path, STYLES["unix"]), [source])
+    sender.dead_holders.add(name)
+    monkeypatch.setattr(sender, "codex_subagent_root", lambda ident: sid if ident == "child" else None)
+    far = make_router(tmp_path, tmp_path / "far-sessions",
+                      [dict(source, name="receiver", target=target_sid, session_id=target_sid)])
+    far.dead_holders.add("receiver")
+    queued = []
+
+    async def enqueue(peer, text, **kwargs):
+        assert peer == "receiver" and kwargs["daemon_address"]
+        queued.append(text)
+        return {"ok": True, "queued": True, "msg_id": "queue-receipt"}
+
+    async def forward(peer, endpoint, frame):
+        assert peer == "transport-face" and endpoint == STYLES["unix"]["far"]
+        relay_entries(None, monkeypatch, [(7, {
+            "unimatrixMirror": True, "unimatrixRemoteSocket": frame["from"].removeprefix("uds:"),
+            "messagingSocketPath": "/receiver/inbox"})])
+        wire = json.loads(relay.local_reply_address(json.dumps(frame).encode()))
+        assert wire["from"] == "uds:/receiver/inbox"
+        result = await far._dispatch({"op": "daemon-inbound", "frame": wire, "router_pid": os.getpid(),
+                                     "session_id": target_sid, "name": "receiver"})
+        assert result["queued"]
+
+    capture(sender, monkeypatch)
+    monkeypatch.setattr(relay, "client_address", lambda: None)
+    monkeypatch.setattr(sender, "_deliver_as_peer", forward)
+    monkeypatch.setattr(far, "turn", enqueue)
+    request = {"op": "send", "to": TARGET, "as": name, "text": f"[{name}] WIN-2738-R842"}
+    if case != "raw-as":
+        request["as_target"] = "child" if case == "redirect" else sid
+    if case == "redirect":
+        request["as"] = "cli"
+    result = asyncio.run(sender._dispatch(request))
+    assert result["ok"], result
+    expected = f"{name}.{router._contract().local_box()}" if case == "bound" else "transport-face"
+    assert queued[0].endswith(f"--to {expected} '<your reply>'")

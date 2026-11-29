@@ -10,6 +10,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID
 
 import psutil
 import pytest
@@ -61,13 +62,33 @@ def test_hub_routes_and_named_replies_survive_owner_restart(tmp_path, monkeypatc
     roster = router._roster()
     owner = roster.supervisor_fields()
     cfg = SimpleNamespace(remote="127.0.0.2", key=str(tmp_path / "unused-key"), tunnel_remote=None)
-    rows = {f"remote-{i}": {"entry": {"pid": i + 1, "name": f"em-{i}", "vendor": "claude",
-                                      "sessionId": f"sid-{i}", "messagingSocketPath": f"remote-{i}"}}
-            for i in range(50)}
+    vendors = ("claude", "codex", "grok", "agy", "mistral", "muse")
+    entries = []
+    for i in range(50):
+        vendor = vendors[i % len(vendors)]
+        sid = str(UUID(int=i + 1))
+        entries.append({"pid": 427, "name": f"{vendor}-em-{i}", "vendor": vendor,
+                        "sessionId": sid, "target": sid, "messagingSocketPath": f"remote-{i}",
+                        **({"codexHolder": "live"} if vendor == "codex" else {})})
+    worker = {"entry": {"pid": 428, "name": "claude-worker", "vendor": "claude", "role": "worker",
+                        "sessionId": str(UUID(int=51)), "messagingSocketPath": "worker-endpoint"}}
 
     async def exercise(endpoints, cleanup):
         ctl = router.endpoint_path(router.ROUTER_ENDPOINT_SEED, endpoints)
-        argv = [sys.executable, str(SCRIPT), "--sessions-dir", str(sessions),
+        spawn_log = tmp_path / "child-spawns"
+        launcher = """
+import os, runpy, sys
+log, script = sys.argv[1:3]
+sys.argv = sys.argv[2:]
+sys.path.insert(0, os.path.dirname(script))
+def audit(event, args):
+    if event in ("subprocess.Popen", "os.posix_spawn", "os.fork", "os.spawn"):
+        with open(log, "a", encoding="utf-8") as stream:
+            print(event, file=stream)
+sys.addaudithook(audit)
+runpy.run_path(script, run_name="__main__")
+"""
+        argv = [sys.executable, "-c", launcher, str(spawn_log), str(SCRIPT), "--sessions-dir", str(sessions),
                 "--state-dir", str(state), "--endpoint-dir", endpoints,
                 "--peers", str(tmp_path / "peers.json")]
         queues = {}
@@ -102,16 +123,40 @@ def test_hub_routes_and_named_replies_survive_owner_restart(tmp_path, monkeypatc
             assert all(child.returncode != 0 for child in processes if child is not proc)
             hub = psutil.Process(proc.pid)
             assert not _real_children(hub)
-            for count in (1, 50, 0):
-                selected = dict(list(rows.items())[:count])
+            baseline_files = set(sessions.iterdir())
+            baseline_spawns = spawn_log.read_bytes() if spawn_log.exists() else b""
+            stable = {}
+            for count, reversed_poll in ((1, False), (50, False), (50, True), (0, False)):
+                roots = entries[:count]
+                fetched = [{"entry": e} for e in (reversed(roots) if reversed_poll else roots)]
+                selected = roster.mirrorable([worker, *fetched], set(), set())
                 req = roster.mirror_request(selected, cfg, owner, [])
                 result = await asyncio.to_thread(router.request_line, ctl, req)
                 assert result["ok"], result
                 records = [json.loads(p.read_text()) for p in sessions.glob("*.json")]
                 routes = [row for row in records if row.get("unimatrixSharedMirror")]
-                assert {row["sessionId"] for row in routes} == {f"sid-{i}" for i in range(count)}
-                assert all(row["pid"] == proc.pid for row in routes)
+                assert {(row["vendor"], row["sessionId"], row["unimatrixFarName"], row[roster.FAR_SOCKET_FIELD])
+                        for row in routes} == {(e["vendor"], e["sessionId"], e["name"], e["messagingSocketPath"])
+                                               for e in roots}
+                assert all(row["pid"] == proc.pid and row["farPid"] == 427 for row in routes)
+                addresses_by_id = {r["sessionId"]: (r["name"], r["messagingSocketPath"]) for r in routes}
+                assert len({ep for _, ep in addresses_by_id.values()}) == count
+                if count:
+                    assert all(addresses_by_id[sid] == binding for sid, binding in stable.items())
+                    stable = addresses_by_id
+                    for e in roots[:len(vendors)]:
+                        alias, endpoint = stable[e["sessionId"]]
+                        assert alias == roster.labelled(e["name"], cfg.remote)
+                        resolution = await asyncio.to_thread(router.request_line, ctl, {"op": "resolve", "name": alias})
+                        assert resolution["ok"] and resolution["endpoint"] == endpoint, resolution
+                else:
+                    assert set(sessions.iterdir()) == baseline_files
+                    assert all(not router._transport().endpoint_exists(ep) for _, ep in stable.values())
+                    stale_alias = next(iter(stable.values()))[0]
+                    assert not (await asyncio.to_thread(router.request_line, ctl,
+                                                        {"op": "resolve", "name": stale_alias}))["ok"]
                 assert not _real_children(hub)
+                assert (spawn_log.read_bytes() if spawn_log.exists() else b"") == baseline_spawns
 
             challenge = f"hub-generation-{generation}"
             reply = await asyncio.to_thread(router.request_line, ctl, {

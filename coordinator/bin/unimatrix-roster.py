@@ -1545,10 +1545,10 @@ def reap_stale_sockets(owners, keep, readable, say):
         try:
             if time.time() - os.stat(full).st_mtime < SOCKET_GRACE_SECONDS:
                 continue
-            os.unlink(full)
+            if _core_module("transport")._remove_stale_socket(full, probe_timeout=0):
+                say(f"unlinked stale socket {full}")
         except OSError:
             continue
-        say(f"unlinked stale socket {full}")
 
 
 def reap_unbacked_agy_faces(say) -> None:
@@ -1617,7 +1617,7 @@ def engine_fields(row):
 def session_identity(entry, box=None) -> dict:
     """Add display metadata without changing the address owned by the harness."""
     vendor = entry.get("vendor")
-    if vendor not in ("codex", "agy", "grok", "claude", "transport"):
+    if vendor not in ("claude", "transport") and vendor not in _contract().VENDORS:
         sid = entry.get("sessionId") or ""
         if isinstance(sid, str) and sid.startswith("peer-codex-"):
             vendor = "codex"

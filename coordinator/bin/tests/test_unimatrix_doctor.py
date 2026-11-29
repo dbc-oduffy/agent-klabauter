@@ -971,3 +971,32 @@ def test_non_admin_account_reports_member_keys_in_the_user_file(box, tmp_path):
     box.ak.write_text(box.relay_line(box.relay[1]) + "\n")
     rc, out = box.main(platform="win32", sshd_config=prog / "ssh" / "sshd_config", programdata=prog, is_admin=lambda: False)
     assert f"machine-a: relay key present in {box.ak}" in out
+
+
+
+def test_doctor_reports_stale_live_router_without_restarting_it(box):
+    router_dir = box.sdir / "router"
+    router_dir.mkdir(parents=True, exist_ok=True)
+    (box.sdir / "unimatrix-peer-router.py").write_text("# installed router\n")
+    expected = box.dr._load("generation_test_installer", "unimatrix-install.py").router_closure_digest(box.sdir)
+    record = router_dir / "router.pid.json"
+    stale = "0" * 64
+    record.write_text(json.dumps({"pid": os.getpid(), "codeDigest": stale}))
+    lock = router_dir / "router.lock"
+    transport = box.al._core_module("transport")
+    with lock.open("w+b") as handle:
+        assert transport.lock_file(handle)
+        try:
+            before = record.stat().st_mtime_ns
+            rc, out = box.main()
+            assert rc == 1
+            assert f"recorded codeDigest {stale}, installed {expected}" in out
+            assert "unimatrix-autolink.py restart in a maintenance window" in out
+            assert record.stat().st_mtime_ns == before and box.al.router_lock_held(box.sdir)
+            record.write_text(json.dumps({"pid": os.getpid(), "codeDigest": expected}))
+            assert "router lease is held" not in box.main()[1]
+            record.write_text("{}")
+            assert "recorded codeDigest unavailable" in box.main()[1]
+        finally:
+            transport.unlock_file(handle)
+    assert "router lease is held" not in box.main()[1]

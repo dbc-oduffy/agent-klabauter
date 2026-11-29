@@ -1580,15 +1580,16 @@ def _owned_hook_script(handler, dest_dir, scripts):
     if not argv:
         return None
     script_path = argv[0].replace("\\", "/")
-    script = Path(script_path).name
-    if script not in scripts:
-        return None
     target = dest_dir if dest_dir is not None else settings_home() / "unimatrix"
-    wanted = str(Path(str(target).replace("\\", "/")) / script).replace("\\", "/")
-    # Windows legacy commands used backslashes and case-insensitive drive paths.
-    if re.match(r"^[a-zA-Z]:/", wanted):
-        return script if script_path.casefold() == wanted.casefold() else None
-    return script if script_path == wanted else None
+    directory = str(target).replace("\\", "/")
+    windows_path = os.name == "nt" or str(target).startswith("\\\\") or re.match(r"^[a-zA-Z]:/", directory)
+    if windows_path:
+        script_path = script_path.casefold()
+    for script in scripts:
+        wanted = (Path(directory) / script).as_posix()
+        if script_path == (wanted.casefold() if windows_path else wanted):
+            return script
+    return None
 
 
 def _codex_handler_script(handler, dest_dir=None):
@@ -2609,8 +2610,15 @@ def seed_agy_allow_rule(config_path, *, uninstall=False, rule=None, rules=None) 
 
 
 def codex_rules_path():
-    """Codex's global instructions file: $CODEX_HOME/AGENTS.md, default ~/.codex."""
-    return codex_hooks_path().with_name("AGENTS.md")
+    """Codex prefers a readable, nonblank global override."""
+    default = codex_hooks_path().with_name("AGENTS.md")
+    override = default.with_name("AGENTS.override.md")
+    try:
+        if override.is_file() and override.read_text(encoding="utf-8", errors="replace").strip():
+            return override
+    except OSError:
+        pass
+    return default
 
 
 def agy_rules_path():
@@ -3325,7 +3333,7 @@ def resolve_skills_root(plugin_root=None) -> tuple:
     `templates/`). On a miss the dir is None and `detail` names every candidate searched.
     """
     if plugin_root:
-        return Path(plugin_root) / "skills", f"--plugin-root {plugin_root}"
+        return Path(plugin_root).absolute() / "skills", f"--plugin-root {plugin_root}"
     pointer, pointer_files = _content_root_pointer()
     candidates = [Path(pointer) / "skills", Path(pointer) / "coordinator" / "skills"] if pointer else []
     base = Path(SKILLS_ROOT).parent
@@ -3480,7 +3488,7 @@ def trust_codex_hook(hooks_path, timeout=30, *, dest_dir=None) -> tuple[bool, st
             pass
 
 
-def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=None, out=None):
+def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=None, out=None, plugin_root=None):
     """Shared strict enrollment/update: return zero only for a ready, trusted runtime.
 
     Check mode is read-only; consent must be the literal boolean True for writes.
@@ -3512,7 +3520,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
         print(f"Codex runtime: hooks={'drift' if drift else 'current'} mcp={mcp.mcp}", file=out)
         if mcp.mcp not in ("current", "present", "would-write"):
             return 7
-        plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+        plugin_root = plugin_root or os.environ.get("CLAUDE_PLUGIN_ROOT")
         template = Path(plugin_root) / "templates" / "unimatrix" / "peer-doctrine.md" if plugin_root else None
         peer_block = render_peer_doctrine(dest, template, resolve_skills_root(plugin_root)[0])
         if check:
@@ -3534,12 +3542,13 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
         footer = seed_codex_status_line(config)
         print(f"Codex runtime: status line {footer}", file=out)
         print(f"Codex runtime: terminal title {seed_codex_terminal_title(config)}", file=out)
-        doctrine = seed_peer_doctrine(codex_rules_path(), peer_block)
+        rules = codex_rules_path()
+        doctrine = seed_peer_doctrine(rules, peer_block)
         print(f"Codex runtime: peer doctrine {doctrine}", file=out)
         rule = seed_file(codex_exec_rule_path(), render_codex_exec_rule(dest))
         print(f"Codex runtime: exec rule {rule}", file=out)
         missing = _seed_standing_doctrine(
-            out, True, False, codex_rules_path(), None,
+            out, True, False, rules, None,
             Path.home() / ".agents" / "skills", None,
             plugin_root, resolve_skills_root(plugin_root)[0])
         if missing:
@@ -3669,8 +3678,10 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     )
     if codex_rules:
         codex_rp = Path(codex_rules)
+    elif hooks_path is not None:
+        codex_rp = Path(hooks_path).with_name("codex-AGENTS.md")
     else:
-        codex_rp = codex_rules_path() if hooks_path is None else Path(hooks_path).with_name("codex-AGENTS.md")
+        codex_rp = None
     if codex_exec_rule:
         codex_xp = Path(codex_exec_rule)
     else:
@@ -3735,20 +3746,19 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     args = ap.parse_args(argv)
     if args.enroll_runtime:
         root, provenance = resolve_engine_root()
-        target_hosts = [h.strip() for h in (args.hosts or "codex").split(",") if h.strip()]
+        target_hosts = ["codex"] if args.hosts is None else [h.strip() for h in args.hosts.split(",") if h.strip()]
+        enroll = {"codex": enroll_codex_runtime, "agy": enroll_agy_runtime}
+        if not target_hosts or any(host not in enroll for host in target_hosts):
+            print(f"Runtime enrollment: unsupported host selection {args.hosts!r} (expected codex or agy)", file=out)
+            return 2
         if not root:
             print(f"Runtime enrollment: engine unresolved ({provenance})", file=out)
             return 7
         rc = 0
-        for host in target_hosts:
-            if host == "codex":
-                rc = rc or enroll_codex_runtime(root, consent=True, check=args.check, dest_dir=dest_dir, out=out)
-            elif host == "agy":
-                rc = rc or enroll_agy_runtime(root, consent=True, check=args.check, dest_dir=dest_dir, out=out,
-                                              plugin_root=args.plugin_root)
-            else:
-                print(f"Runtime enrollment: unsupported host {host!r} (expected codex or agy)", file=out)
-                return 2
+        for host in dict.fromkeys(target_hosts):
+            result = enroll[host](root, consent=True, check=args.check, dest_dir=dest_dir, out=out,
+                                  plugin_root=args.plugin_root)
+            rc = rc or result
         return rc
     skills_root = resolve_skills_root(args.plugin_root)[0] or SKILLS_ROOT
     if args.openssh_receive:
@@ -3900,9 +3910,14 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             steps.append(("codex terminal title", codex_hp.with_name("config.toml"), lambda: seed_codex_terminal_title(codex_hp.with_name("config.toml"), uninstall=True)))
             steps.append(("codex hook", codex_hp, lambda: unseed_codex_hook(codex_hp, dest_dir)))
             steps.append(("codex skills", codex_sd, lambda: ",".join(_seed().unseed_codex_skills(codex_sd)) or "absent"))
-            steps.append(("codex coordinator doctrine", codex_rp, lambda: _seed().unseed_block(
-                codex_rp, _seed().DOCTRINE_BEGIN, _seed().DOCTRINE_END)))
-            steps.append(("codex peer doctrine", codex_rp, lambda: unseed_peer_doctrine(codex_rp)))
+            rules_paths = [codex_rp]
+            if codex_rp is None:
+                home = codex_hooks_path().parent
+                rules_paths = [p for p in (home / "AGENTS.md", home / "AGENTS.override.md") if p.is_file()]
+            for rules in rules_paths:
+                steps.append(("codex coordinator doctrine", rules, lambda p=rules: _seed().unseed_block(
+                    p, _seed().DOCTRINE_BEGIN, _seed().DOCTRINE_END)))
+                steps.append(("codex peer doctrine", rules, lambda p=rules: unseed_peer_doctrine(p)))
             steps.append(("codex send rule", codex_xp, lambda: unseed_file(codex_xp)))
         if hosts is None:
             steps.append(("login agent", agent_dir or login_agent_dir() or LOGIN_TASK_NAME,
@@ -3948,6 +3963,8 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
 
     want = {h: h in hosts for h in _load_host_registry().foreign_ids()} if hosts is not None else {}
     want_codex, want_agy, want_grok = want.get("codex", False), want.get("agy", False), want.get("grok", False)
+    if want_codex and codex_rp is None:
+        codex_rp = codex_rules_path()
     # Every named host is staged; what needs its CLI (codex hook trust, agy plugin install) is recorded in
     # deferred-hosts.json for the login replay.
     absent = [h for h, wanted in want.items() if wanted and not host_present(h)]

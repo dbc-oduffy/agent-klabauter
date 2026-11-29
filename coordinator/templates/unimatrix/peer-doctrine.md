@@ -12,7 +12,7 @@ After a title refresh, look for your Codex name in the footer. The installer see
 
 ## Skills
 
-The full skill catalog is `{SKILLS_ROOT}`. Only the core skills are resident in your skill list. When a task names a skill you cannot see, read `{SKILLS_ROOT}/<name>/SKILL.md` and follow it; never conclude the skill is missing.
+The full skill catalog is `{SKILLS_ROOT}`. Only the core skills are resident in your skill list. For an on-demand skill, read `{SKILLS_ROOT}/<name>/SKILL.md` from any working directory. Use the local skill name, for example `plan` for `coordinator:plan`.
 
 ## When the PM addresses you as EM
 

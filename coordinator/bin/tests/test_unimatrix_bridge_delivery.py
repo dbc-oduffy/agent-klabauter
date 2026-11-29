@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import socket
 import subprocess
 import tempfile
 import threading
@@ -104,6 +105,69 @@ def test_mirror_reconciliation_keeps_inflight_misroute_and_repairs_disk_state(tm
             await r.stop()
 
     with tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp") as endpoints:
+        asyncio.run(run(endpoints))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Unix listener pathname can be unlinked while serving")
+@pytest.mark.parametrize("replacement_kind", ["foreign-file", "foreign-socket"])
+def test_shared_mirror_repairs_unlinked_listener_and_protects_replacement(tmp_path, monkeypatch, replacement_kind):
+    spec = importlib.util.spec_from_file_location("repair_router", BRIDGE.with_name("unimatrix-peer-router.py"))
+    router = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(router)
+    roster = router._roster()
+    sessions = tmp_path / "sessions"
+    monkeypatch.setattr(roster, "sessions_dir", lambda: str(sessions))
+    owner = roster.supervisor_fields()
+    entry = {**owner, roster.FAR_SOCKET_FIELD: "/far/agy.sock", roster.FAR_SEEN_FIELD: int(time.time() * 1000),
+             "sessionId": FAR_SID, "name": "agy.far", "farPid": 4242, "unimatrixRemote": "far"}
+    request = {"remote": "far", "key": "unused", "owner": owner, "routes": [entry]}
+
+    async def run(endpoints):
+        r = router.Router([], sessions_dir=sessions, state_dir=tmp_path / "state", endpoint_dir=endpoints)
+        await r.start()
+        try:
+            assert (await r._sync_mirrors(request))["ok"]
+            route, = r.mirror_routes.values()
+            endpoint = Path(route.endpoint)
+            credential = Path(route.reg.key).read_bytes()
+            endpoint.unlink()
+            with monkeypatch.context() as fault:
+                def fail_write():
+                    raise OSError("registration write failed")
+                fault.setattr(route.reg, "write", fail_write)
+                assert not (await r._sync_mirrors(request))["ok"]
+            assert not endpoint.exists()
+            assert (await r._sync_mirrors(request))["ok"]
+            assert endpoint.is_socket()
+            assert Path(route.reg.key).read_bytes() == credential
+            stamp = json.loads(Path(route.reg.entry).read_text())["unimatrixLocalSocketId"]
+            assert stamp == [endpoint.stat().st_dev, endpoint.stat().st_ino]
+            bridge = router._sibling("unimatrix-bridge.py", "unimatrix_bridge")
+            received = []
+
+            def forward(raw, answer, target):
+                received.append(target.entry["sessionId"])
+                answer({"ok": True})
+            monkeypatch.setattr(bridge, "relay_payload", forward)
+            prefix = (json.dumps({"type": "auth", "token": route.reg.token}) + "\n").encode()
+            verdict = await asyncio.to_thread(router.request_line, str(endpoint), {"message": {"content": "hello"}},
+                                              prefix=prefix)
+            assert verdict == {"ok": True}
+            assert received == [FAR_SID]
+            endpoint.unlink()
+            if replacement_kind == "foreign-file":
+                endpoint.write_text("replacement")
+            else:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as foreign:
+                    foreign.bind(str(endpoint))
+            replacement = endpoint.lstat()
+            assert not (await r._sync_mirrors(request))["ok"]
+            assert not Path(route.reg.entry).exists()
+        finally:
+            await r.stop()
+        assert os.path.samestat(endpoint.lstat(), replacement)
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as endpoints:
         asyncio.run(run(endpoints))
 
 
