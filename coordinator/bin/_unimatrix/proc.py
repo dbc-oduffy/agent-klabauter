@@ -1,4 +1,4 @@
-"""Spawn-free cross-platform process liveness, parent-pid, and host-session holder checks.
+"""Cross-platform process liveness, parent-pid, and host-session holder checks.
 
 Stdlib-only and inert on import.
 - macOS: ctypes libproc `proc_pidinfo(PROC_PIDTBSDINFO)` (offset 16 = pbi_ppid, offset 120 = pbi_start_tvsec).
@@ -728,6 +728,81 @@ def _argv_is_codex_cli(argv) -> bool:
 def codex_cli_process(pid) -> bool:
     """True when `pid` is a codex CLI/TUI, not an app-server; any unreadable argv is False."""
     return _argv_is_codex_cli(_process_argv(pid))
+
+
+def codex_writer_daemon(row, binding, locks_dir) -> "int | None":
+    """Return the birth-verified managed daemon if it alone holds this binding's writer lock."""
+    if sys.platform != "darwin":
+        return None
+    pid = row.get("codexPid")
+    birth = row.get("codexProcStart")
+    epoch = binding.get("start_epoch")
+    if (type(pid) is not int or pid <= 0 or binding.get("pid") != pid or not birth
+            or type(epoch) is not int or epoch <= 0):
+        return None
+    try:
+        if proc_start(pid) != birth or process_start_epoch(pid) != epoch:
+            return None
+        argv = _process_argv(pid) or []
+        if "app-server" not in argv[1:] or "--managed-daemon" not in argv[1:]:
+            return None
+        target = row["target"]
+        if (agy_presence_held(target, presence_dir=locks_dir)
+                and lock_holder_pids(locks_dir / f"{target}.lock") == [pid]):
+            return pid
+    except OSError:
+        return None
+    return None
+
+
+def _darwin_tty_pids(device):
+    import ctypes
+
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    pids = (ctypes.c_int * 128)()
+    size = lib.proc_listpids(3, ctypes.c_uint32(device), pids, ctypes.sizeof(pids))  # PROC_TTY_ONLY
+    if not 0 < size < ctypes.sizeof(pids):
+        return ()
+    return pids[:size // ctypes.sizeof(ctypes.c_int)]
+
+
+def codex_terminal_snapshot():
+    """Read one bounded Terminal tab snapshot for an explicit routing operation."""
+    from _unimatrix.terminal_tabs import terminal_tab_snapshot
+
+    return terminal_tab_snapshot()
+
+
+def codex_terminal_owns_listener(name, port, tabs=None) -> bool:
+    """Whether the exact Terminal tab's foreground native Codex owns the loopback listener."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import psutil
+    except ImportError:
+        return False
+    tabs = codex_terminal_snapshot() if tabs is None else tabs
+    devices = [tty for tty, title in tabs if title.partition(" · ")[:2] == (name, " · ")]
+    if len(devices) != 1:
+        return False
+    try:
+        device = os.stat(devices[0]).st_rdev
+        pids = _darwin_tty_pids(device)
+    except OSError:
+        return False
+    for pid in pids:
+        try:
+            raw = _darwin_bsdinfo(pid)
+            # proc_bsdinfo: pbi_pgid, pbi_pjobc, e_tdev, e_tpgid.
+            group, _, tty, foreground = struct.unpack_from("=4I", raw, 100)
+            if not (group == foreground and group and tty == device and codex_cli_process(pid)):
+                continue
+            if any(c.status == psutil.CONN_LISTEN and c.laddr == ("127.0.0.1", port)
+                   for c in psutil.Process(pid).net_connections(kind="tcp")):
+                return True
+        except (OSError, psutil.Error):
+            continue
+    return False
 
 
 def _codex_holder_evidence(row, pid_alive_fn, proc_start_fn, presence_held_fn, argv_fn):

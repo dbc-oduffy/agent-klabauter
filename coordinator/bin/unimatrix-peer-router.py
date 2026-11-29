@@ -1333,6 +1333,59 @@ class Router:
             return not self.thread_held(peer.get("target"))
         return live is not True
 
+    def _daemon_binding(self, peer):
+        name, target = peer["name"], peer["target"]
+        if name in self.discovered or name in self.superseded:
+            return None
+        contract = _contract()
+        try:
+            address = contract.owned_codex_address(peer, target, socket.gethostname())
+            if not address:
+                return None
+            path = _roster().delivery_settings_home() / "host-sessions" / "codex" / f"{target}.json"
+            binding = json.loads(path.read_text(encoding="utf-8"))
+            if (contract.owned_codex_address(binding, target) != address or binding.get("role") != "em"
+                    or "ended_at" in binding or binding.get("agent_id") or binding.get("parent_session_id")):
+                return None
+            return _liveness().codex_writer_daemon(peer, binding, self.codex_home / "thread-writer-locks")
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _daemon_endpoint(self, codex):
+        return os.environ.get("CODEX_APP_SERVER_SOCK") or self.codex_home / codex.CONTROL_SOCKET
+
+    async def _daemon_list_ready(self):
+        pending = {name: self.peers[name] for name in self.dead_holders
+                   if name in self.peers and self.peers[name].get("address_version") and name not in self.superseded}
+        if not pending:
+            return set()
+        proc = _liveness()
+        tabs = await asyncio.to_thread(proc.codex_terminal_snapshot)
+        displayed = {title.partition(" · ")[0] for _, title in tabs if " · " in title}
+        peers = {name: pending[name] for name in displayed & pending.keys()}
+        if not peers:
+            return set()
+
+        def bindings():
+            metadata = codex_thread_metadata(self.codex_home, [p["target"] for p in peers.values()])
+            groups = {}
+            for name, p in peers.items():
+                target = p["target"]
+                daemon = self._daemon_binding(p) if codex_is_sendable_root(metadata.get(target, {})) else None
+                if daemon is not None:
+                    groups.setdefault(daemon, {})[name] = target
+            return groups
+
+        groups = await asyncio.to_thread(bindings)
+        if not groups:
+            return set()
+        codex = _sibling("unimatrix-peer-codex.py", "unimatrix_peer_codex")
+        ready = await asyncio.gather(*(codex.daemon_ready_names(
+            self._daemon_endpoint(codex), daemon, candidates,
+            lambda name, port: proc.codex_terminal_owns_listener(name, port, tabs))
+            for daemon, candidates in groups.items()))
+        return {name for group in ready for name in group if self.peers.get(name) == peers[name]}
+
     async def _drop_dead_holders(self) -> None:
         """Refresh fixed Codex holders, recovering live faces and stopping dead ones.
 
@@ -1950,6 +2003,27 @@ class Router:
         op = req.get("op") if isinstance(req, dict) else None
         if op == "ping":
             return {"ok": True}
+        if op == "daemon-roster":
+            ready = await self._daemon_list_ready()
+            return {"ok": True, "pid": os.getpid(), "peers": [
+                {"name": name, "target": self.peers[name]["target"], "vendor": "codex", "box": _contract().local_box()}
+                for name in sorted(ready) if name not in self.faces]}
+        if op == "daemon-inbound":
+            name, frame = req.get("name"), req.get("frame")
+            peer = self.peers.get(name) if isinstance(name, str) else None
+            if (req.get("router_pid") != os.getpid() or not peer or peer.get("vendor") != "codex"
+                    or not peer.get("address_version") or peer.get("target") != req.get("session_id")
+                    or name not in self.dead_holders or name in self.faces):
+                return {"ok": False, "error": "no matching daemon-owned Codex address"}
+            if (not isinstance(frame, dict) or not isinstance(frame.get("message"), dict)
+                    or not isinstance(frame["message"].get("content"), str)):
+                return {"ok": False, "error": "invalid inbound message"}
+            _, sender, body, reply_to = self._inbound_origin(frame)
+            if is_ack(body) or body.lstrip().lower().startswith("[reply]"):
+                return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
+            reply = await self.turn(name, wrap_inbound(sender, body, reply_to), source_name=sender,
+                                    daemon_address=True)
+            return _native_receipt(name, reply)
         if op == "inbound":
             peer = req.get("peer")
             if not isinstance(req.get("frame"), dict):
@@ -1985,9 +2059,11 @@ class Router:
             t.add_done_callback(self.tasks.discard)
             return {"ok": True}
         if op == "list":
-            details, ready, reachable, agents = await asyncio.to_thread(self._list_roster, str(req.get("as") or "cli"))
+            daemon_ready = await self._daemon_list_ready()
+            details, ready, reachable, agents = await asyncio.to_thread(
+                self._list_roster, str(req.get("as") or "cli"), daemon_ready)
             sessions = sorted(details)
-            listed = {n: p for n, p in self.peers.items() if n not in self.dead_holders}
+            listed = {n: p for n, p in self.peers.items() if n not in self.dead_holders or n in daemon_ready}
             details.update({name: {"vendor": peer["vendor"], "box": _contract().local_box(),
                                    "cwd": peer.get("cwd") or ""}
                             for name, peer in listed.items()})
@@ -2116,11 +2192,13 @@ class Router:
                 return {"ok": False, "error": f"cannot send to self ({peer})"}
             if not isinstance(text, str) or is_ack(text):
                 return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
-            if self.peer_stale(peer):
+            stale = self.peer_stale(peer)
+            if stale and (req.get("to") != peer or not self.peers[peer].get("address_version")):
                 return {"ok": False, "error": STALE_CODEX_ERROR}
             vendor = self.peers[peer]["vendor"]
             deliver_only = sender in self.peers and vendor == "agy"
-            reply = await self.turn(peer, wrap_inbound(sender, text, reply_to), deliver_only=deliver_only, source_name=sender)
+            reply = await self.turn(peer, wrap_inbound(sender, text, reply_to), deliver_only=deliver_only,
+                                    source_name=sender, **({"daemon_address": True} if stale else {}))
             if vendor in NATIVE_DISCOVERY_VENDORS:
                 return _native_receipt(peer, reply)
             if isinstance(reply, dict) and reply.get("user_message_chunk") is True:
@@ -2206,14 +2284,15 @@ class Router:
         except OSError:
             return set()
 
-    def _list_roster(self, sender):
+    def _list_roster(self, sender, daemon_ready=()):
         snapshot = self._external_session_snapshot()
         details = self.session_details(snapshot[1])
         ready = self.peer_readiness()
-        reachable, agents = self.roster_rows(sender, ready, snapshot=snapshot)
+        ready.update(dict.fromkeys(daemon_ready, True))
+        reachable, agents = self.roster_rows(sender, ready, snapshot=snapshot, daemon_ready=daemon_ready)
         return details, ready, reachable, agents
 
-    def roster_rows(self, sender="cli", ready=None, *, snapshot=None) -> tuple:
+    def roster_rows(self, sender="cli", ready=None, *, snapshot=None, daemon_ready=()) -> tuple:
         """(reachable names, one {name, box, vendor} row per reachable name).
 
         A name backed only by relay-pushed mirror rows carries `mirror_only: True`: no live session is
@@ -2245,7 +2324,7 @@ class Router:
         contract = _contract()
         box = contract.local_box()
         rows = [{"name": n, "box": box, "vendor": self.peers[n]["vendor"], "this_box": True,
-                 **({"stale": True} if self.peer_stale(n) else {})} if n in self.peers
+                 **({"stale": True} if n not in daemon_ready and self.peer_stale(n) else {})} if n in self.peers
                 else {"name": n, "box": box, "vendor": "agy", "this_box": True, "leg_mode": "pending"}
                 if n in self.pending_legs
                 else {**contract.agent_row(entries[n], box),
@@ -2355,7 +2434,7 @@ class Router:
                 box["inflight"] = None
                 self._flush_held(peer)
 
-    async def turn(self, peer, text, addressed=None, deliver_only=False, source_name=None) -> str:
+    async def turn(self, peer, text, addressed=None, deliver_only=False, source_name=None, *, daemon_address=False) -> str:
         """One adapter turn for `peer` under its lock; a failure becomes the reply text.
 
         `addressed`, when given, collects the names the peer sent to by its own addressed send
@@ -2378,12 +2457,20 @@ class Router:
             self.addressed.setdefault(peer, []).append(addressed)
         try:
             try:
-                if self.peer_stale(peer):
+                stale = self.peer_stale(peer)
+                if stale and not daemon_address:
                     return f"delivery failed: {STALE_CODEX_ERROR}"
                 if p["vendor"] == "codex":
                     metadata = await asyncio.to_thread(codex_thread_metadata, self.codex_home, [p["target"]])
                     if not codex_is_sendable_root(metadata.get(p['target'], {})):
                         return 'delivery failed: Codex target is not an independently sendable root'
+                if daemon_address:
+                    daemon = await asyncio.to_thread(self._daemon_binding, p)
+                    if daemon is None or self.peers.get(peer) != p:
+                        return f"delivery failed: {STALE_CODEX_ERROR}"
+                    codex = _sibling("unimatrix-peer-codex.py", "unimatrix_peer_codex")
+                    return await codex.daemon_enqueue(self._daemon_endpoint(codex), p["target"], peer, daemon,
+                                                      _liveness().codex_terminal_owns_listener, text)
                 if p["vendor"] == "codex" and not p.get("tui") and self.thread_held(p["target"]):
                     p = {**p, "tui": True}
                 if p["vendor"] in ("agy", *NATIVE_DISCOVERY_VENDORS):

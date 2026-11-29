@@ -89,6 +89,7 @@ import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 SESS = "~/.claude/sessions"
@@ -291,7 +292,10 @@ def codex_holder_dead(d, holders):
 def entries():
     holders = []
     base = os.path.expanduser(SESS)
-    files = os.listdir(base)
+    try:
+        files = os.listdir(base)
+    except FileNotFoundError:
+        return
     keys_by_pid = {}
     for f in files:
         if f.endswith(".key"):
@@ -473,6 +477,8 @@ def roster(mirrors=False):
         # `key` stays as an empty string for one release so an old receiver indexing row["key"] mints a
         # local token instead of KeyError-ing; a key body never leaves this box.
         rows.append((pid, exported, {"entry": exported, "key_name": key, "key": "", **fields}))
+    for entry in _daemon_entries([e for _, e, _ in rows]):
+        rows.append((entry["pid"], entry, {"entry": entry, "key_name": "", "key": "", **fields}))
     holders = {}
     for pid, exported, _ in rows:
         if exported.get("messagingSocketPath") is not None:
@@ -593,12 +599,59 @@ def _name_matches(name, digest):
     return digest in (name_digest(name), name_digest(shown_ref(name) or name))
 
 
+@lru_cache(maxsize=1)
+def _peer_router():
+    return _load_sibling("unimatrix-peer-router.py", "unimatrix_relay_peer_router")
+
+
+def _router_request(request, timeout):
+    router = _peer_router()
+    ctl = router.endpoint_path(router.ROUTER_ENDPOINT_SEED)
+    return router.request_line(ctl, request, timeout)
+
+
+def _daemon_endpoint(sid):
+    return f"unimatrix-codex://{sid}"
+
+
+def _daemon_entries(physical):
+    if not _PEER.get("box"):
+        return []
+    try:
+        answer = _router_request({"op": "daemon-roster"}, 2)
+    except (OSError, ValueError, ImportError):
+        return []
+    if not isinstance(answer, dict) or answer.get("ok") is not True:
+        return []
+    pid, peers = answer.get("pid"), answer.get("peers")
+    if type(pid) is not int or pid <= 0 or not isinstance(peers, list):
+        return []
+    names = {r.get("name") for r in physical if isinstance(r.get("name"), str)}
+    targets = {r[k] for r in physical for k in ("target", "sessionId") if isinstance(r.get(k), str)}
+    rows = []
+    seen_names, seen_targets = set(), set()
+    box = local_box()
+    for peer in peers:
+        if not isinstance(peer, dict) or peer.get("vendor") != "codex" or peer.get("box") != box:
+            continue
+        name, sid = peer.get("name"), peer.get("target")
+        if not valid_inbox_name(name) or not _core_module("protocol").canonical_session_uuid(sid):
+            continue
+        if name in seen_names:
+            names.add(name)
+        if sid in seen_targets:
+            targets.add(sid)
+        seen_names.add(name)
+        seen_targets.add(sid)
+        rows.append({"vendor": "codex", "name": name, "target": sid, "box": box, "pid": pid, "sessionId": sid,
+                     "messagingSocketPath": _daemon_endpoint(sid), "codexHolder": "live", "canReceive": True})
+    return [r for r in rows if r["name"] not in names and r["target"] not in targets]
+
+
 def _router_resolve(name):
     """The peer router's `resolve` answer for the session `name`; None when no router answers on this box."""
     try:
-        router = _load_sibling("unimatrix-peer-router.py", "unimatrix_relay_peer_router")
-        ctl = router.endpoint_path(router.ROUTER_ENDPOINT_SEED)
-        answer = router.request_line(ctl, {"op": "resolve", "name": name}, 2)
+        answer = _router_request({"op": "resolve", "name": name}, 2)
     except Exception:  # no router, an older router without the op, or an unreadable answer: local checks stand
         return None
     if not isinstance(answer, dict) or "ok" not in answer or answer.get("error") == "unknown op":
@@ -935,14 +988,43 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
     any line is read.
     """
     _REACHED.clear()
-    path = _session_path(pid, expected_digest, expected_name_digest, expected_session_id)
+    daemon = expected_session_id is not None and expected_digest == socket_digest(_daemon_endpoint(expected_session_id))
+    if daemon:
+        physical = [d for _, d, _ in entries() if not (d.get("macSocketPath") or d.get("unimatrixMirror"))]
+        target = next((d for d in _daemon_entries(physical) if d["pid"] == pid
+                       and d["target"] == expected_session_id and name_digest(d["name"]) == expected_name_digest), None)
+        if target is None:
+            error = f"{TARGET_MISMATCH}: no authenticated daemon route for addressed session {expected_session_id}"
+            record_delivery({"ok": False, "pid": pid, "session": expected_session_id, "error": error})
+            sys.exit(error)
+        _REACHED.update(pid=pid, name=target["name"], session=expected_session_id)
+    else:
+        path = _session_path(pid, expected_digest, expected_name_digest, expected_session_id)
     reached = dict(_REACHED)
     for line in sys.stdin.buffer if lines is None else lines:
         try:
             if not line.strip():
                 raise ValueError("empty message line")
-            advisory = _write_line(path, line)
-            reply = {"ok": True, "written": True}
+            advisory = None
+            if daemon:
+                frame = json.loads(local_reply_address(line))
+                if not isinstance(frame, dict) or not isinstance(frame.get("message"), dict):
+                    raise FaceRefused("invalid inbound message")
+                protocol = _core_module("protocol")
+                claimed = protocol.inbound_box(frame)
+                if claimed and protocol.box_id(claimed) != protocol.box_id(_PEER["box"]):
+                    raise FaceRefused("sender box differs from authenticated peer")
+                ack = _router_request({"op": "daemon-inbound", "name": reached["name"],
+                                       "router_pid": pid, "session_id": expected_session_id,
+                                       "frame": frame}, FACE_ACK_DEADLINE_S)
+                if (not isinstance(ack, dict) or ack.get("ok") is not True or ack.get("queued") is not True
+                        or not isinstance(ack.get("msg_id"), str) or not ack["msg_id"].strip()):
+                    raise FaceRefused(str(ack.get("error") or "native queue receipt missing")
+                                      if isinstance(ack, dict) else "native queue receipt missing")
+                reply = {"ok": True, "written": True, "queued": True, "msg_id": ack["msg_id"]}
+            else:
+                advisory = _write_line(path, line)
+                reply = {"ok": True, "written": True}
             if advisory == FLUSH_UNCONFIRMED:
                 reply["advisory"] = "delivered-unconfirmed: write completed, reader had not drained within the flush deadline"
             if expected_session_id:

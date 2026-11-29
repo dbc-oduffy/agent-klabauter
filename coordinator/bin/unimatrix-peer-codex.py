@@ -20,6 +20,7 @@ import socket
 import sys
 import tempfile
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -395,7 +396,7 @@ class RolloutTail:
 
 
 class QueueFailed(RuntimeError):
-    """`codex queue` exited non-zero: no live app-server took the message, so nothing was enqueued."""
+    """Queue admission failed before an app-server accepted the message."""
 
 
 def exec_env() -> dict:
@@ -443,6 +444,30 @@ def is_turn_boundary(row) -> bool:
     return row.get("type") == "event_msg" and p.get("type") in TURN_BOUNDARY_EVENTS
 
 
+async def _initialize_native(ws) -> None:
+    await asyncio.wait_for(ws.call("initialize", {
+        "clientInfo": {"name": "unimatrix_peer", "version": "1"},
+        "capabilities": {"experimentalApi": True, "requiredHumanApproval": True},
+    }), 2)
+    await asyncio.wait_for(ws.send(json.dumps({"method": "initialized"})), 2)
+
+
+async def _submit_native(ws, thread_id, text) -> str:
+    message_id = str(uuid.uuid4())
+    try:
+        result = await asyncio.wait_for(ws.call("thread/queue/add", {
+            "threadId": thread_id,
+            "input": [{"type": "text", "text": text, "text_elements": []}],
+            "clientUserMessageId": message_id, "responsesapiClientMetadata": None,
+        }), 5)
+    except (OSError, ValueError, EOFError, KeyError) as exc:
+        raise RuntimeError("Codex queue acknowledgement unavailable; delivery is uncertain") from exc
+    receipt = result.get("queuedSubmission") if isinstance(result, dict) else None
+    if not isinstance(receipt, dict) or not receipt.get("id") or receipt.get("clientUserMessageId") != message_id:
+        raise RuntimeError("Codex queue acknowledgement did not identify this submission; delivery is uncertain")
+    return message_id
+
+
 async def enqueue_native(endpoint, thread_id, text) -> str | None:
     """Return the confirmed client message ID, or None for legacy CLI submission."""
     if sys.platform == "win32":
@@ -456,33 +481,78 @@ async def enqueue_native(endpoint, thread_id, text) -> str | None:
     try:
         try:
             ws = await asyncio.wait_for(WsClient.connect(endpoint, path="/rpc"), 2)
-            await asyncio.wait_for(ws.call("initialize", {
-                "clientInfo": {"name": "unimatrix_peer", "version": "1"},
-                "capabilities": {"experimentalApi": True, "requiredHumanApproval": True},
-            }), 2)
-            await asyncio.wait_for(ws.send(json.dumps({"method": "initialized"})), 2)
+            await _initialize_native(ws)
         except (OSError, EOFError, ValueError, RuntimeError, KeyError):
             return None
-        message_id = str(uuid.uuid4())
         try:
-            result = await asyncio.wait_for(ws.call("thread/queue/add", {
-                "threadId": thread_id,
-                "input": [{"type": "text", "text": text, "text_elements": []}],
-                "clientUserMessageId": message_id, "responsesapiClientMetadata": None,
-            }), 5)
+            return await _submit_native(ws, thread_id, text)
         except RpcError as exc:
             if exc.code in (-32601, -32602):
                 return None
             raise
-        except (OSError, ValueError, EOFError, KeyError) as exc:
-            raise RuntimeError("Codex queue acknowledgement unavailable; delivery is uncertain") from exc
-        receipt = result.get("queuedSubmission") if isinstance(result, dict) else None
-        if not isinstance(receipt, dict) or not receipt.get("id") or receipt.get("clientUserMessageId") != message_id:
-            raise RuntimeError("Codex queue acknowledgement did not identify this submission; delivery is uncertain")
-        return message_id
     finally:
         if ws is not None:
             ws.writer.close()
+
+
+def _unix_peer_pid(ws) -> int:
+    return ws.writer.get_extra_info("socket").getsockopt(0, 2)  # Darwin SOL_LOCAL, LOCAL_PEERPID
+
+
+@asynccontextmanager
+async def _verified_daemon(endpoint, daemon):
+    ws = None
+    try:
+        async with asyncio.timeout(0.45):
+            ws = await WsClient.connect(endpoint, path="/rpc")
+            if _unix_peer_pid(ws) != daemon:
+                raise QueueFailed("Codex control socket is owned by a different process")
+            await _initialize_native(ws)
+        yield ws
+    finally:
+        if ws is not None:
+            ws.writer.close()
+
+
+async def _daemon_active_view(ws, thread_id, name, owns_listener) -> bool:
+    from urllib.parse import urlsplit
+
+    try:
+        reply = await ws.call("mcpServerStatus/list", {"threadId": thread_id, "serverName": "codex_tui"})
+        (server,) = reply["data"]
+        http_origin = server["httpOrigin"]
+        if not isinstance(http_origin, str):
+            return False
+        origin = urlsplit(http_origin)
+        port = origin.port
+        return (server["name"] == "codex_tui" and server["runtimeStatus"] == "connected" and port is not None
+                and origin.scheme == "http" and origin.netloc == f"127.0.0.1:{port}"
+                and await asyncio.to_thread(owns_listener, name, port))
+    except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError):
+        return False
+
+
+async def daemon_enqueue(endpoint, thread_id, name, daemon, owns_listener, text) -> dict:
+    """Prove the thread's native view and queue on the same verified daemon connection."""
+    async with _verified_daemon(endpoint, daemon) as ws:
+        async with asyncio.timeout(0.45):
+            if not await _daemon_active_view(ws, thread_id, name, owns_listener):
+                raise QueueFailed("Codex peer has no matching active native view")
+        message_id = await _submit_native(ws, thread_id, text)
+    return {"queued": True, "msg_id": message_id}
+
+
+async def daemon_ready_names(endpoint, daemon, candidates, owns_listener) -> set[str]:
+    """Check only displayed bound threads, sharing one connection and one supplied view snapshot."""
+    ready = set()
+    try:
+        async with asyncio.timeout(0.45), _verified_daemon(endpoint, daemon) as ws:
+            for name, thread_id in candidates.items():
+                if await _daemon_active_view(ws, thread_id, name, owns_listener):
+                    ready.add(name)
+    except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError):
+        pass
+    return ready
 
 
 async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_queued=None, on_echoed=None,

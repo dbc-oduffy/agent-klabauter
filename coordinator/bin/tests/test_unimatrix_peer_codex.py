@@ -9,7 +9,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,204 @@ posix_only = pytest.mark.skipif(
     sys.platform == "win32", reason="asyncio unix-socket streams and sh shims are unavailable on Windows")
 
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+@pytest.mark.parametrize("route", ["local", "relay"])
+@pytest.mark.parametrize("case", ["attended", "switched", "detached", "wrong-port",
+                                  "expired", "ended", "wrong-binding", "wrong-daemon", "subagent",
+                                  "invalid-origin", "alias"])
+def test_addressed_daemon_send_requires_exact_attended_root(tmp_path, monkeypatch, case, route):
+    spec = importlib.util.spec_from_file_location("unimatrix_daemon_test_router", BIN / "unimatrix-peer-router.py")
+    router = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(router)
+    target = "01234567-89ab-4def-8123-456789abcdef"
+    name = "claude-klabauter-codex-test-126"
+    peer = {"name": name, "target": target, "vendor": "codex", "provider": "codex",
+            "schema_version": 1, "address_version": 1, "session_id": target, "box": "test",
+            "codexPid": 10, "codexProcStart": "daemon start", "aliases": ["legacy"]}
+    binding = {**peer, "role": "em", "pid": 10}
+    if case == "wrong-binding":
+        binding["name"] = "claude-klabauter-codex-test-127"
+    if case == "ended":
+        binding["ended_at"] = 1
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    (tmp_path / "host-sessions" / "codex").mkdir(parents=True)
+    (tmp_path / "host-sessions" / "codex" / f"{target}.json").write_text(json.dumps(binding))
+    monkeypatch.setattr(router.socket, "gethostname", lambda: "test")
+    monkeypatch.setattr(router, "codex_thread_metadata", lambda *_: {
+        target: {"source": "subagent" if case == "subagent" else "cli"}
+    })
+    proc = router._liveness()
+    monkeypatch.setattr(proc, "codex_holder_live", lambda _: False)
+    monkeypatch.setattr(proc, "codex_writer_daemon", lambda *_: None if case == "expired" else 10,
+                        raising=False)
+    sibling = router._sibling
+    monkeypatch.setattr(router, "_sibling", lambda filename, module: pcx if filename == "unimatrix-peer-codex.py"
+                        else sibling(filename, module))
+    calls = []
+    snapshots = []
+
+    def tabs():
+        snapshots.append(True)
+        return (("/dev/ttys001", name + " · model"),)
+
+    monkeypatch.setattr(proc, "codex_terminal_snapshot", tabs)
+    monkeypatch.setattr(pcx, "RolloutTail", lambda *_: pytest.fail("native admission must not wait for a transcript"))
+
+    class Daemon:
+        writer = types.SimpleNamespace(close=lambda: None)
+
+        async def call(self, method, params):
+            calls.append((method, params))
+            if method == "mcpServerStatus/list":
+                return {"data": [{"name": "codex_tui", "runtimeStatus": "connected",
+                                  "httpOrigin": 50717 if case == "invalid-origin" else "http://127.0.0.1:50717"}]}
+            if method == "thread/queue/add":
+                # A busy thread has accepted input but has not produced a correlated user turn.
+                return {"queuedSubmission": {"id": "accepted",
+                                             "clientUserMessageId": params["clientUserMessageId"]}}
+            return {}
+
+        async def send(self, _):
+            pass
+
+    async def connect(*_, **kwargs):
+        assert kwargs == {"path": "/rpc"}
+        return Daemon()
+
+    monkeypatch.setattr(pcx.WsClient, "connect", connect)
+    monkeypatch.setattr(pcx, "_unix_peer_pid", lambda _: 11 if case == "wrong-daemon" else 10)
+    monkeypatch.setattr(proc, "codex_terminal_owns_listener", lambda alias, port, tabs=None:
+                        alias == name and port == 50717 and case not in ("switched", "detached", "wrong-port"))
+
+    async def send():
+        service = router.Router([peer], sessions_dir=tmp_path, state_dir=tmp_path,
+                                endpoint_dir=tmp_path, codex_locks_dir=tmp_path / "thread-writer-locks")
+        service.dead_holders.add(name)
+        await service._drop_dead_holders()
+        assert not calls and not snapshots
+        listing = await service._dispatch({"op": "list", "as": "cli"})
+        assert len(snapshots) == (0 if case == "subagent" else 1)
+        assert (name in listing["reachable"]) == (case in ("attended", "alias"))
+        assert (name in listing["peers"]) == (case in ("attended", "alias"))
+        if route == "relay":
+            advertised = await service._dispatch({"op": "daemon-roster"})
+            assert advertised.get("peers") == ([{"vendor": "codex", "target": target, "name": name,
+                                                  "box": router._contract().local_box()}]
+                                                if case in ("attended", "alias") else [])
+            calls.clear()
+            frame = {"from": "uds:/tmp/relay", "message": {"content":
+                     '<cross-session-message from="claude.machine-a" from-name="claude" from-box="machine-a">C1 challenge</cross-session-message>'}}
+            request = {"op": "daemon-inbound", "name": "legacy" if case == "alias" else name,
+                       "frame": frame, "session_id": target, "router_pid": advertised["pid"]}
+            assert advertised["pid"] == os.getpid()
+            assert not (await service._dispatch({**request, "router_pid": os.getpid() + 1}))["ok"]
+            assert not (await service._dispatch({**request, "session_id": "wrong"}))["ok"]
+            assert not (await service._dispatch({**request, "frame": {"message": []}}))["ok"]
+            return await asyncio.wait_for(service._dispatch(request), 0.5)
+        calls.clear()
+        return await asyncio.wait_for(service._dispatch({
+            "op": "send", "to": "legacy" if case == "alias" else name, "as": "cli", "text": "C1 challenge",
+        }), 0.5)
+
+    response = asyncio.run(send())
+    queued = [params["threadId"] for method, params in calls if method == "thread/queue/add"]
+    assert queued == ([target] if case == "attended" else [])
+    if case == "attended":
+        message_id = next(params["clientUserMessageId"] for method, params in calls if method == "thread/queue/add")
+        assert response == {"ok": True, "queued": True, "msg_id": message_id}
+        if route == "relay":
+            sent = next(params["input"][0]["text"] for method, params in calls if method == "thread/queue/add")
+            assert sent.startswith("[claude] C1 challenge") and "--to claude.machine-a" in sent
+    else:
+        assert response["ok"] is False
+    if case in ("switched", "detached", "wrong-port"):
+        assert ("mcpServerStatus/list", {"threadId": target, "serverName": "codex_tui"}) in calls
+
+
+def test_terminal_listener_checks_exact_title_foreground_and_owned_port(monkeypatch):
+    sys.path.insert(0, str(BIN))
+    try:
+        from _unimatrix import proc, terminal_tabs
+    finally:
+        sys.path.pop(0)
+    name = "claude-klabauter-codex-test-126"
+    tabs = [("/dev/ttys001", name + " · model")]
+    monkeypatch.setattr(terminal_tabs, "terminal_tab_snapshot", lambda: tabs)
+    monkeypatch.setattr(proc, "os", types.SimpleNamespace(stat=lambda _: types.SimpleNamespace(st_rdev=5)))
+    monkeypatch.setattr(proc, "_darwin_tty_pids", lambda device: [11, 12, 13] if device == 5 else [])
+    monkeypatch.setattr(proc, "codex_cli_process", lambda pid: pid != 13)
+
+    def bsdinfo(pid):
+        data = bytearray(136)
+        struct.pack_into("=4I", data, 100, pid, 0, 5, 11 if pid == 12 else pid)
+        return data
+
+    def process(pid):
+        def connections(*, kind):
+            assert kind == "tcp"
+            return [types.SimpleNamespace(status="LISTEN", laddr=("127.0.0.1", 50706 + pid))]
+        return types.SimpleNamespace(net_connections=connections)
+
+    monkeypatch.setattr(proc, "_darwin_bsdinfo", bsdinfo)
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(
+        Process=process, CONN_LISTEN="LISTEN", Error=RuntimeError,
+    ))
+    with monkeypatch.context() as host:
+        host.setattr(sys, "platform", "darwin")
+        assert proc.codex_terminal_owns_listener(name, 50717)
+        assert not proc.codex_terminal_owns_listener(name, 50718)
+        assert not proc.codex_terminal_owns_listener(name, 50719)
+        assert not proc.codex_terminal_owns_listener(name + "7", 50717)
+        tabs[:] = [("/dev/ttys001", name + "7 · model")]
+        assert not proc.codex_terminal_owns_listener(name, 50717)
+        host.setattr(sys, "platform", "linux")
+        assert not proc.codex_terminal_owns_listener(name, 50717)
+
+
+def test_terminal_snapshot_serializes_concurrent_callers_with_a_deadline(monkeypatch):
+    sys.path.insert(0, str(BIN))
+    try:
+        from _unimatrix import terminal_tabs
+    finally:
+        sys.path.pop(0)
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    second_waiting = threading.Event()
+    lock = threading.Lock()
+    caller_count = 0
+    surveys = []
+
+    def acquire(**kwargs):
+        nonlocal caller_count
+        caller_count += 1
+        if caller_count == 2:
+            second_waiting.set()
+        return lock.acquire(**kwargs)
+
+    def native_snapshot(_):
+        surveys.append(len(surveys) + 1)
+        current = surveys[-1]
+        if current == 1:
+            first_entered.set()
+            assert release_first.wait(2)
+        return (("/dev/ttys001", f"view {current}"),)
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(terminal_tabs, "_in_flight", types.SimpleNamespace(acquire=acquire, release=lock.release))
+    monkeypatch.setattr(terminal_tabs, "_snapshot", native_snapshot)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(terminal_tabs.terminal_tab_snapshot, 1)
+        try:
+            assert first_entered.wait(0.5)
+            second = workers.submit(terminal_tabs.terminal_tab_snapshot, 1)
+            assert second_waiting.wait(0.5)
+            assert terminal_tabs.terminal_tab_snapshot(timeout=0.02) == ()
+            assert surveys == [1]
+        finally:
+            release_first.set()
+        assert first.result() == (("/dev/ttys001", "view 1"),)
+        assert second.result() == (("/dev/ttys001", "view 2"),)
 
 
 def frame(opcode, payload, fin=True):

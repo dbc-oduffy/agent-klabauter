@@ -475,3 +475,79 @@ def test_scan_regexes_catch_what_they_claim():
     assert IPV4.search("MAC = 10.1.2.3")
     assert USER_AT_HOST.search("someone@somehost")
     assert not USER_AT_HOST.search("ssh-ed25519 <key-body> unimatrix")
+
+
+def test_daemon_relay_uses_exact_pinned_route_and_positive_queue_receipt(monkeypatch, tmp_path, capsys):
+    relay = load("relay")
+    sid = "01a22211-35b3-73a0-9bc3-644975062d4b"
+    peer = {"name": "codex-126", "box": "near", "vendor": "codex", "target": sid}
+    peers = [peer]
+    calls, events, physical = [], [], []
+    response = {"ok": True, "queued": True, "msg_id": "native-id"}
+
+    def request(req, timeout):
+        calls.append(req)
+        if req["op"] == "daemon-roster":
+            return {"ok": True, "pid": 427, "peers": peers}
+        assert req["op"] == "daemon-inbound"
+        return response
+
+    monkeypatch.setattr(relay, "_router_request", request)
+    monkeypatch.setattr(relay, "entries", lambda: iter(physical))
+    monkeypatch.setattr(relay, "local_box", lambda: "near")
+    monkeypatch.setattr(relay, "engine_fields", dict)
+    monkeypatch.setattr(relay, "settings_home", lambda: tmp_path)
+    monkeypatch.setattr(relay, "record_delivery", events.append)
+    monkeypatch.setattr(relay, "_write_line", lambda *a: pytest.fail("fell back to a physical face"))
+    relay.roster()
+    assert not capsys.readouterr().out and not calls
+    relay._PEER["box"] = "far"
+    relay.roster()
+    row = json.loads(capsys.readouterr().out)
+    entry = row["entry"]
+    assert (entry["sessionId"], entry["pid"], entry["codexHolder"], row["key"]) == (sid, 427, "live", "")
+    digest, name = relay.socket_digest(entry["messagingSocketPath"]), relay.name_digest("codex-126")
+    frame = {"message": {"content": "hello"}}
+    line = json.dumps(frame).encode() + b"\n"
+    results = []
+
+    def send(pid=427, addressed=name):
+        relay.send_batch(pid, digest, addressed, sid, lines=[line], emit=lambda raw: results.append(json.loads(raw)))
+
+    send()
+    assert calls[-1] == {"op": "daemon-inbound", "router_pid": 427, "session_id": sid,
+                         "name": "codex-126", "frame": frame}
+    assert results[-1]["reached_session"] == sid and results[-1]["msg_id"] == "native-id"
+    assert json.loads(relay.receipts_path().read_text())["sender_box"] == "far"
+    for bad in ({"ok": True}, {"ok": False, "error": "unloaded"}):
+        response.clear()
+        response.update(bad)
+        send()
+        assert results[-1]["ok"] is False
+    assert len(relay.receipts_path().read_text().splitlines()) == 1
+
+    original = line
+    line = br'{"message":{"content":"<cross-session-message from-box=\"another\">hello</cross-session-message>"}}' + b'\n'
+    count = len(calls)
+    send()
+    assert results[-1] == {"ok": False, "error": "sender box differs from authenticated peer"}
+    assert calls[count:] == [{"op": "daemon-roster"}]
+    line = original
+    for wrong in ({"pid": 428}, {"addressed": relay.name_digest("other")}):
+        with pytest.raises(SystemExit, match="target mismatch"):
+            send(**wrong)
+    peers.append({**peer, "target": "01a22211-35b3-73a0-9bc3-644975062d4c"})
+    with pytest.raises(SystemExit, match="target mismatch"):
+        send()
+    peers[:] = [peer]
+    physical.append((777, {"name": "codex-126"}, "foreign-key"))
+    with pytest.raises(SystemExit, match="target mismatch"):
+        send()
+    physical.clear()
+    peers.clear()
+    with pytest.raises(SystemExit, match="target mismatch"):
+        send()
+    peers.append(peer)
+    relay._PEER.clear()
+    with pytest.raises(SystemExit, match="target mismatch"):
+        send()
