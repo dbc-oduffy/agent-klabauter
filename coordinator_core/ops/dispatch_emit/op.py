@@ -2301,6 +2301,12 @@ def _write_staged_prompt(path: Path, data: bytes, deadline_ms: float = STAGED_WR
     raises `StagedPromptWriteIndeterminate`."""
     from coordinator_core.ops.dispatch_emit import halt_resume_record as _hrr
 
+    # invariant: a prompt already on disk with these bytes counts as written, so a refire after a stall converges.
+    try:
+        if path.read_bytes() == data:
+            return
+    except OSError:
+        pass
     if _hrr.bounded_write(path, data, max(deadline_ms, 1.0)) is _hrr.STALLED:
         raise StagedPromptWriteIndeterminate(path)
 
