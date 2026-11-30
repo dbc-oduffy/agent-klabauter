@@ -52,7 +52,7 @@ def _load_publish_module():
 publish = _load_publish_module()
 publish._bootstrap_engine()
 
-from coordinator_core.git.git_state import format_source_sha_suffix  # noqa: E402
+from coordinator_core.git.git_state import format_publish_trailers, format_source_sha_suffix  # noqa: E402
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -130,7 +130,7 @@ def _grade_payload(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(doc_path_refs, "default_pyproject", lambda: export / "pyproject.toml")
     monkeypatch.setattr(publish, "_REPO_ROOT", export)
     row = publish.ResolvedTarget(
-        name="coordinator-claude",
+        name=publish._PLUGIN_PAYLOAD_ROW,
         mode="mirror",
         source_dir=tmp_path / "src",
         dest_dir=dest,
@@ -178,7 +178,10 @@ class _World:
         _write(self.mirror, "f0.txt", "0\n")
         _commit(self.mirror, "older round")
         _write(self.mirror, "f1.txt", "1\n")
-        tip = _commit(self.mirror, "round" + format_source_sha_suffix(self.sha_a))
+        stamp = format_source_sha_suffix(self.sha_a) + format_publish_trailers(
+            round_id="r1", source_head=self.sha_a, signature=None
+        )
+        tip = _commit(self.mirror, "round" + stamp)
         _git(self.mirror, "update-ref", f"refs/remotes/{TRACK_REF}", tip)
 
         self.content = tmp_path / "content"
@@ -191,7 +194,7 @@ class _World:
 
     def plugin_row(self, allowlist: str = "bin,lib"):
         return publish.ResolvedTarget(
-            name="coordinator-claude",
+            name=publish._PLUGIN_PAYLOAD_ROW,
             mode="mirror",
             source_dir=self.content,
             dest_dir=self.plugin_dest,
@@ -278,7 +281,7 @@ def test_root_outside_the_pin_still_refuses_unpushed_head_and_reports_dirt_as_ad
 
 
 # ---------------------------------------------------------------------------
-# Case C: the coordinator-claude source_map payload carries bin/seed-cross-session-inbound.py
+# Case C: the agent-coordinator source_map payload carries bin/seed-cross-session-inbound.py
 # ---------------------------------------------------------------------------
 
 _SEED_INBOUND = "seed-cross-session-inbound.py"
@@ -301,8 +304,8 @@ def _engine_ignore(root: Path):
     return ignore.load_percolate_ignore(root / ".percolate-ignore"), ignore.is_ignored
 
 
-def test_seed_cross_session_inbound_clears_every_filter_on_the_coordinator_claude_route():
-    # coordinator-claude's `plugin-source:agent-klabauter/coordinator=bin,lib` reads the published
+def test_seed_cross_session_inbound_clears_every_filter_on_the_agent_coordinator_route():
+    # agent-coordinator's `plugin-source:agent-klabauter/coordinator=bin,lib` reads the published
     # klabauter engine tree: the klabauter allowlist row admits it, and neither contributing
     # root's .percolate-ignore drops it.
     assert _SEED_INBOUND in _portable_row_allowlist("agent-klabauter-coordinator-bin")

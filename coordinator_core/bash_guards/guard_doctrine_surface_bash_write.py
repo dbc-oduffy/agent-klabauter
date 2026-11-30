@@ -2680,6 +2680,17 @@ def _is_git_substitution_read(words: "list[str]") -> bool:
     return True
 
 
+_LEADING_COMMENT_LINES_RE = re.compile(r"\A(?:[ \t]*#[^\r\n]*\r?\n)+")
+_PLAIN_COMMENT_LINE_RE = re.compile(r"(?m)^[ \t]*#[A-Za-z0-9 \t.,:_=+-]*$")
+
+
+def _blank_comment_lines(cmd: str) -> str:
+    """``cmd`` with its plain-text comment lines emptied."""
+    # trap: a later comment may sit inside a quote or be a heredoc terminator, so only a line with
+    # no shell metacharacter is emptied, its newline kept, and none when the command has a heredoc.
+    return cmd if "<<" in cmd else _PLAIN_COMMENT_LINE_RE.sub("", cmd)
+
+
 class _SinkClassifier:
     """Sink-based read-only judgement. ``command_ok`` is True only when every
     write sink of every segment resolves to a literal path and none lands on a
@@ -3190,7 +3201,8 @@ def is_denied_bash_write(cmd: str, identifiers_lower: Tuple[str, ...]) -> bool:
     assignment-captured-substitution carve-out."""
     if not identifiers_lower:
         return False
-    original = cmd
+    # trap: a quote, `$(` or `<<` in a leading comment would swallow the write on the next line.
+    cmd = original = _LEADING_COMMENT_LINES_RE.sub("", cmd)
     if not _mentions_governed_identifier(cmd, identifiers_lower):
         expanded = _expand_local_assignments(cmd)
         if expanded == cmd or not _mentions_governed_identifier(
@@ -3205,7 +3217,7 @@ def is_denied_bash_write(cmd: str, identifiers_lower: Tuple[str, ...]) -> bool:
         return True
 
     # Judged on the unexpanded text: a `$VAR` sink is unresolvable there.
-    if _SinkClassifier(identifiers_lower).command_ok(original):
+    if _SinkClassifier(identifiers_lower).command_ok(_blank_comment_lines(original)):
         return False
 
     quoted_heredoc_bodies = _quoted_heredoc_bodies(cmd)

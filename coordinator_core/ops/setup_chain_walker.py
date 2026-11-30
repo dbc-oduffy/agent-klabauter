@@ -142,8 +142,8 @@ def resolve_manifest_path(repo_root: Path, err=None) -> Path | None:
     print(
         "  Remediation: re-publish BOTH install-surface targets from the meta-repo "
         "(POSIX: python3 / Windows: python) — "
-        "python3 coordinator/bin/publish.py coordinator-claude-toplevel-install ; "
-        "python3 coordinator/bin/publish.py coordinator-claude",
+        "python3 coordinator/bin/publish.py agent-coordinator-toplevel-install ; "
+        "python3 coordinator/bin/publish.py agent-coordinator",
         file=err,
     )
     return None

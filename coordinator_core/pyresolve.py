@@ -307,7 +307,9 @@ def resolve_machine_python_bin(prefer_windowless: bool = True) -> Tuple[str, Lis
 def pytest_python(root) -> str:
     """The interpreter every engine pytest leg runs under: the repo's pinned test-runner python, else the
     engine's own console interpreter, else the first discovered candidate that imports pytest; the engine's own
-    when none does. The one definition the clean-overlay gate and the review test leg share.
+    when none does. The one definition the clean-overlay gate and the review test leg share. A foreign root (no
+    `coordinator_core` package) never gets the engine's own: it yields its pin, or a PATH Python that imports pytest
+    when it declares none, or raises `InterpreterPinDefect`.
     Trap: under the pythonw engine `sys.executable` is windowless, and a windowless pytest hands its own
     children invalid std handles (WinError 6 on any test that spawns git), so the console sibling runs it."""
     from coordinator_core.ops.dispatch_emit import interpreter_pin as pin_mod
@@ -315,6 +317,8 @@ def pytest_python(root) -> str:
     pin = pin_mod.resolve_test_runner_python(root)
     if pin.command and pin.defect is None:
         return pin.command
+    if pin_mod.is_foreign(root):
+        raise pin_mod.InterpreterPinDefect(root, pin)
     own = _console_sibling(sys.executable) or sys.executable
     # An unpinned repo skips the pin's pytest probe; the engine's own interpreter may lack pytest.
     if pin_mod._imports_pytest(own):

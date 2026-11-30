@@ -69,6 +69,7 @@ and never prints text implying the run broke.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -89,15 +90,19 @@ answer, not a defect in this entry.
 
   --check-only  probe install state without mutating the box
   --plan        print the default planner without installing
-  --answers     shared codex_runtime, agy_runtime and grok_runtime enrol/skip with
-                literal boolean consent (consent.<key>=true). The device is
-                enrolled automatically; an agent app only by consent, default skip.
-  --host <list> comma-separated hosts (e.g. codex,agy,grok) configured after base setup
-                Bare codex, agy or grok uses legacy host setup. With --answers,
-                enrol enrolls that runtime (codex, then agy, then grok); an agy
+  --answers     shared codex_runtime, agy_runtime, grok_runtime, muse_runtime and
+                vibe_runtime enrol/skip. The default is enrol: the install itself
+                is the consent, the device and every detected host are enrolled
+                automatically, and a host whose CLI is absent is staged. skip (or
+                consent.<key>=false) is passed to the engine as --skip-hosts and
+                is honoured by later installs and updates.
+  --host <list> comma-separated hosts (e.g. codex,agy,grok,muse,mistral) configured after base setup
+                Bare codex, agy, grok, muse or mistral runs host setup directly. With --answers,
+                enrol enrolls that runtime (codex, agy, grok, muse, then vibe) when its CLI
+                is on PATH; an agy
                 enrol then verifies its native plugin registration and exits 7
                 when it is not effective. Skip omits that host's setup. Other
-                selected hosts use legacy setup.
+                selected hosts run host setup directly.
   -- <args>     forwarded verbatim to the underlying installer. A forwarded
                 --host naming a host with an explicit skip conflicts with it.
 
@@ -162,6 +167,30 @@ def _grok_selection(root: Path, answers_spec: str | None) -> bool | None:
 def _agy_selection(root: Path, answers_spec: str | None) -> bool | None:
     """Validate the agy answer; None preserves an omitted key."""
     return _host_selection(root, answers_spec, "agy_runtime")
+
+
+def _muse_selection(root: Path, answers_spec: str | None) -> bool | None:
+    """Validate the muse answer; None preserves an omitted key."""
+    return _host_selection(root, answers_spec, "muse_runtime")
+
+
+def _vibe_selection(root: Path, answers_spec: str | None) -> bool | None:
+    """Validate the vibe answer; None preserves an omitted key."""
+    return _host_selection(root, answers_spec, "vibe_runtime")
+
+
+def _cli_present(host: str) -> bool:
+    """True when `host`'s CLI is on PATH; True also when the registry cannot say, so the strict leg decides."""
+    from coordinator_core.install import host_registry
+
+    try:
+        binaries = host_registry.spec(host).binaries
+    except (KeyError, ValueError):
+        return True
+    return any(shutil.which(b) for b in binaries)
+
+
+_RUNTIME_KEY = {"mistral": "vibe_runtime"}
 
 
 def _verify_agy_registration() -> int:
@@ -359,6 +388,8 @@ def main(argv: "Optional[list[str]]" = None) -> int:
             "codex": None if check_only else _runtime_selection(root, answers_spec),
             "agy": None if check_only else _agy_selection(root, answers_spec),
             "grok": None if check_only else _grok_selection(root, answers_spec),
+            "muse": None if check_only else _muse_selection(root, answers_spec),
+            "mistral": None if check_only else _vibe_selection(root, answers_spec),
         }
         strict = [h for h, picked in choices.items() if picked]
         if strict:
@@ -375,7 +406,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
         for option, hosts in zip(passthrough, passthrough[1:]):
             clash = sorted(skipped & {host.strip() for host in hosts.split(",")}) if option == "--host" else []
             if clash:
-                print(f"coordinator-install: {clash[0]}_runtime=skip conflicts with forwarded "
+                print(f"coordinator-install: {_RUNTIME_KEY.get(clash[0], clash[0] + '_runtime')}=skip conflicts with forwarded "
                       f"--host {clash[0]}. Select other hosts before --.", file=sys.stderr)
                 return 2
 
@@ -383,6 +414,8 @@ def main(argv: "Optional[list[str]]" = None) -> int:
     legacy = [h.strip() for h in (host_args[1].split(",") if host_args else [])
               if h.strip() and h.strip().lower() not in decided]
 
+    if skipped:
+        cmd.extend(["--skip-hosts", ",".join(sorted(skipped))])
     rc = subprocess.call(cmd, **no_console_passthrough_kwargs())
     if rc != 0 or check_only:
         return rc
@@ -396,6 +429,9 @@ def main(argv: "Optional[list[str]]" = None) -> int:
         if rc:
             return rc
     for host in strict:
+        if not _cli_present(host):
+            print(f"coordinator-install: {host} CLI not on PATH; staged by the device step, enrolled when it appears")
+            continue
         env = dict(os.environ)
         env["CLAUDE_PLUGIN_ROOT"] = str(plugin)
         rc = subprocess.call([*host_cmd, "--host", host, "--enroll-runtime"],

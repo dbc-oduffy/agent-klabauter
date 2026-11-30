@@ -65,6 +65,7 @@ def env(tmp_path: Path, repo: Path, scratch: Path, monkeypatch):
     monkeypatch.setattr(rag_use, "rag_tier", lambda _root, **_kw: rag_use.TIER_RAG)
     monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serves_repo", lambda _cwd=None: True)
     roots: list[Path] = []
+    monkeypatch.setattr(rag_use, "live_plugin_roots", lambda _sid=None: [])
     monkeypatch.setattr(
         "coordinator_core.ops.dispatch_emit.plugin_review_overlay.installed_plugin_roots",
         lambda *_a, **_k: list(roots))

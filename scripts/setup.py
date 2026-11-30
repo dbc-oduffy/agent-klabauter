@@ -61,8 +61,8 @@ Usage:
   python3 scripts/setup.py [--i-am-agent] [--skip-dep-check --accept-missing-deps-risk]
                             [--agent-klabauter-live-root <path>] [--coordinator-root <path>]
                             [--with-test-deps]
-                            [--register-only] [--deps-only] [--check [--skip-fleet-test-env]] [--host codex,agy,grok]
-                            [--warm on|off] [--repair forwarders|doctrine] [--help]
+                            [--register-only] [--deps-only] [--check [--skip-fleet-test-env]] [--host codex,agy,grok,muse,mistral]
+                            [--skip-hosts a,b] [--warm on|off] [--repair forwarders|doctrine] [--help]
 
 Negative-spec:
   coordinator_core is NOT stdlib-only — pyproject.toml's [project].dependencies
@@ -364,9 +364,12 @@ Options:
                                       registration, warm opt-in or seeding. Advisory: one [host:<id>] report each, never
                                       changes the exit status; with --check it writes nothing. An
                                       unknown id exits 1
-  --enroll-runtime                   With --host codex, agy or grok: carry validated configure consent and require
-                                      lifecycle, native trust and MCP readiness; nonzero on failure.
-                                      --check reports drift without changing runtime or trust.
+  --enroll-runtime                   With --host codex, agy, grok, muse or mistral: require
+                                      lifecycle, native trust and MCP readiness; nonzero on failure; clears that
+                                      host's recorded skip. --check reports drift without changing runtime or trust.
+  --skip-hosts <csv>                 Hosts the default run leaves un-inducted (codex, agy, grok, muse, mistral);
+                                      replaces the recorded skips, and later installs, updates and --check honour
+                                      them. Without the flag the recorded skips stay.
   --preflight                        Read-only OSS Step Zero probe: python, git, uv, gh, node, pwsh,
                                       clone_auth (coordinator_core.install.prereq_probe). Prints one
                                       pass/warn/fail line per probe; mutates nothing. Exit 0 if no
@@ -451,8 +454,8 @@ FOREIGN_HOSTS = _load_host_registry().FOREIGN
 
 SETUP_HOSTS = tuple(s.id for s in _load_host_registry().REGISTRY if s.foreign)
 
-ENROLLABLE_RUNTIME_HOSTS = ("codex", "agy", "grok")
-_ENROLL_RUNTIME_ERROR = "ERROR: --enroll-runtime requires --host codex, agy and/or grok"
+ENROLLABLE_RUNTIME_HOSTS = ("codex", "agy", "grok", "mistral", "muse")
+_ENROLL_RUNTIME_ERROR = "ERROR: --enroll-runtime requires --host codex, agy, grok, mistral and/or muse"
 
 
 WARM_CHOICES = ("on", "off")
@@ -500,6 +503,7 @@ class Args:
         self.uninstall_pruner = False
         self.help = False
         self.hosts: list[str] = []
+        self.skip_hosts: list[str] = []
         self.enroll_runtime = False
         self.warm: str = ""  # "" | "on" | "off"
         self.repair: str = ""  # "" | "forwarders" | "doctrine"
@@ -559,6 +563,19 @@ def parse_args(argv: list[str]) -> Args:
                     )
                 if host_id not in args.hosts:
                     args.hosts.append(host_id)
+        elif tok == "--skip-hosts":
+            i += 1
+            if i >= n or argv[i].startswith("--"):
+                got = argv[i] if i < n else ""
+                raise ArgError(f"ERROR: --skip-hosts requires a csv of host ids (got: '{got}')")
+            for raw in argv[i].split(","):
+                host_id = raw.strip()
+                if host_id not in SETUP_HOSTS:
+                    raise ArgError(
+                        f"ERROR: unknown host: {host_id!r} (expected one of: {', '.join(SETUP_HOSTS)})"
+                    )
+                if host_id not in args.skip_hosts:
+                    args.skip_hosts.append(host_id)
         elif tok == "--warm":
             i += 1
             got = argv[i] if i < n else ""
@@ -5541,27 +5558,6 @@ def run_preflight() -> int:
     return 1 if hard_failure else 0
 
 
-def write_environment_import(root: Path, variant: str) -> None:
-    """Write `.claude/environment.md` from `docs/claude-md/environment.<variant>.md`.
-
-    The project CLAUDE.md imports this file. The source is an optional per-operator
-    file: a missing source is a silent skip (nothing to import), never a WARN. Only a
-    failure to read/write a source that exists is reported, and never fatal.
-    """
-    src = root / "docs" / "claude-md" / f"environment.{variant}.md"
-    dest = root / ".claude" / "environment.md"
-    if not src.exists():
-        return
-    try:
-        text = src.read_text(encoding="utf-8")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8", newline="\n")
-    except OSError as exc:
-        print(f"WARN [environment] could not write {dest} from {src}: {exc}")
-        return
-    print(f"PASS [environment] wrote {dest} ({variant} variant)")
-
-
 def install_record_receipt(agent_klabauter_root_resolved: Path) -> None:
     """Rebuild `<settings-home>/install-receipt.json` from this run's resolution journal.
 
@@ -5830,6 +5826,10 @@ def install_foreign_hosts(
                 rc = rc or module.enroll_agy_runtime(agent_klabauter_root_resolved, consent=True, check=check)
             elif host == "grok":
                 rc = rc or module.enroll_grok_runtime(agent_klabauter_root_resolved, consent=True, check=check)
+            elif host == "mistral":
+                rc = rc or module.enroll_vibe_runtime(agent_klabauter_root_resolved, consent=True, check=check)
+            elif host == "muse":
+                rc = rc or module.enroll_muse_runtime(agent_klabauter_root_resolved, consent=True, check=check)
         return rc
     print()
     print("--- Install: foreign hosts ---")
@@ -5886,25 +5886,45 @@ def install_foreign_hosts(
 DEVICE_ENROLL_TIMEOUT_S = 180
 
 
-def enroll_device_in_unimatrix(agent_klabauter_root: Path, engine_py: str) -> bool:
-    """Install this box's Unimatrix relay, router code and login agent; True when enrolled or skipped."""
+DEVICE_CHECK_TIMEOUT_S = 2
+
+
+def _device_child_env(agent_klabauter_root: Path, plugin_root: Optional[Path]) -> Optional[dict]:
+    """Environment for a `unimatrix-install.py --enroll-device` child; None when this box has no published engine."""
+    env = dict(os.environ)
+    if plugin_root is not None:
+        env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root)
+    if resolve_repo_identity(agent_klabauter_root) == IDENTITY_MIRROR:
+        env["COORDINATOR_ENGINE_ROOT"] = str(agent_klabauter_root)
+    elif not _discover_klabauter_root(agent_klabauter_root, None):
+        return None
+    return env
+
+
+def enroll_device_in_unimatrix(
+    agent_klabauter_root: Path,
+    engine_py: str,
+    *,
+    skip_hosts: Sequence[str] = (),
+    plugin_root: Optional[Path] = None,
+) -> bool:
+    """Install this box's Unimatrix relay, router code and login agent, then induct every detected host
+    not in `skip_hosts`; True when enrolled or skipped."""
     print()
     print("--- Install: Unimatrix device ---")
     if os.environ.get("COORDINATOR_DISABLE_MACHINE_MUTATION", "").strip() not in ("", "0"):
         print("SKIP [unimatrix-device] COORDINATOR_DISABLE_MACHINE_MUTATION set")
         return True
-    env = dict(os.environ)
-    if resolve_repo_identity(agent_klabauter_root) == IDENTITY_MIRROR:
-        env["COORDINATOR_ENGINE_ROOT"] = str(agent_klabauter_root)
-    elif not _discover_klabauter_root(agent_klabauter_root, None):
+    env = _device_child_env(agent_klabauter_root, plugin_root)
+    if env is None:
         print("SKIP [unimatrix-device] no published engine: repos.agent_klabauter is unset or missing")
         return True
     script = agent_klabauter_root / "coordinator" / "bin" / "unimatrix-install.py"
+    argv = [engine_py, str(script), "--enroll-device"]
+    if skip_hosts:
+        argv += ["--skip-hosts", ",".join(skip_hosts)]
     try:
-        proc = subprocess.run(
-            [engine_py, str(script), "--enroll-device"],
-            stdin=subprocess.DEVNULL, env=env, timeout=DEVICE_ENROLL_TIMEOUT_S, **_NO_CONSOLE,
-        )
+        proc = subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, timeout=DEVICE_ENROLL_TIMEOUT_S, **_NO_CONSOLE)
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(f"FAIL [unimatrix-device] {type(exc).__name__}: {exc}", file=sys.stderr)
         return False
@@ -5912,6 +5932,44 @@ def enroll_device_in_unimatrix(agent_klabauter_root: Path, engine_py: str) -> bo
         print(f"FAIL [unimatrix-device] unimatrix-install.py --enroll-device exited {proc.returncode}", file=sys.stderr)
         return False
     return True
+
+
+def _device_plugin_root(repo_root: Path, args: Args) -> Optional[Path]:
+    """The plugin root `${CLAUDE_PLUGIN_ROOT}` means for seeded skills; None when it does not resolve."""
+    try:
+        coord_path, source = _resolve_coordinator_claude_root(repo_root, args)
+        return None if source.is_publish_mirror_rejected else _resolve_plugin_root_for_machine_local(coord_path)
+    except (OSError, ValueError, ImportError):
+        return None
+
+
+def check_device_enrolment(agent_klabauter_root: Path, engine_py: str, *, plugin_root: Optional[Path] = None) -> int:
+    """`--check` leg: the read-only `--enroll-device --check` under DEVICE_CHECK_TIMEOUT_S; 0 healthy, 1 on a
+    detected host that is not enrolled, a failed check or a timeout. Writes nothing."""
+    print()
+    print("--- Check: Unimatrix device and hosts ---")
+    if os.environ.get("COORDINATOR_DISABLE_MACHINE_MUTATION", "").strip() not in ("", "0"):
+        print("SKIP [unimatrix-device] COORDINATOR_DISABLE_MACHINE_MUTATION set")
+        return 0
+    env = _device_child_env(agent_klabauter_root, plugin_root)
+    if env is None:
+        print("SKIP [unimatrix-device] no published engine: repos.agent_klabauter is unset or missing")
+        return 0
+    script = agent_klabauter_root / "coordinator" / "bin" / "unimatrix-install.py"
+    try:
+        proc = subprocess.run(
+            [engine_py, str(script), "--enroll-device", "--check"],
+            stdin=subprocess.DEVNULL, env=env, timeout=DEVICE_CHECK_TIMEOUT_S, **_NO_CONSOLE,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"FAIL [unimatrix-device] {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    if proc.returncode != 0:
+        print(f"FAIL [unimatrix-device] unimatrix-install.py --enroll-device --check exited {proc.returncode}; "
+              f"run python3 scripts/setup.py to enrol", file=sys.stderr)
+        return 1
+    print("PASS [unimatrix-device] device and every detected host enrolled")
+    return 0
 
 
 def _install_muse(check: bool) -> int:
@@ -6094,7 +6152,11 @@ def main(argv: list[str]) -> int:
         if not args.enroll_runtime:
             install_host_doctrine_slots(
                 repo_root, agent_klabauter_root_resolved, args, args.hosts or _present_doctrine_hosts(SETUP_HOSTS), check=True)
-        return check_rc or host_rc or 0
+        device_rc = 0
+        if not args.hosts:
+            device_rc = check_device_enrolment(
+                agent_klabauter_root_resolved, sys.executable, plugin_root=_device_plugin_root(repo_root, args))
+        return check_rc or host_rc or device_rc or 0
 
     if not (args.hosts and args.repair != "forwarders") and not _check_durable_install_root(agent_klabauter_root_resolved, args):
         return 1
@@ -6190,8 +6252,6 @@ def main(argv: list[str]) -> int:
 
     agent_klabauter_root_resolved = register_agent_klabauter_root(agent_klabauter_root_resolved, agent_klabauter_root_source, repo_root, args)
     if not args.register_only:
-        write_environment_import(repo_root, "local")
-    if not args.register_only:
         install_repo_discovery(repo_root, agent_klabauter_root_resolved, args)
     offer_warm_opt_in(repo_root, args)
     ensure_rag_state_dir_pointer()
@@ -6249,7 +6309,9 @@ def main(argv: list[str]) -> int:
         install_foreign_hosts(agent_klabauter_root_resolved, args, hosts=FOREIGN_HOSTS)
         install_host_doctrine_slots(
             repo_root, agent_klabauter_root_resolved, args, _present_doctrine_hosts(SETUP_HOSTS))
-        device_failed = not enroll_device_in_unimatrix(agent_klabauter_root_resolved, engine_py)
+        device_failed = not enroll_device_in_unimatrix(
+            agent_klabauter_root_resolved, engine_py,
+            skip_hosts=args.skip_hosts, plugin_root=_device_plugin_root(repo_root, args))
 
     if not args.register_only:
         _print_spotlight_advice(repo_root, agent_klabauter_root_resolved)

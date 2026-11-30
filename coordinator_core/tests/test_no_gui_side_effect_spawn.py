@@ -324,7 +324,6 @@ _BASELINE: dict[str, dict[str, int]] = {
     'coordinator/lib/generate-doctrine-surface-split.py': {'raw_spawn': 1},
     'coordinator/lib/install/coordinator_install.py': {'explorer': 1},
     'coordinator/lib/percolate/doc_path_refs.py': {'raw_spawn': 1},
-    'coordinator/lib/percolate/ensure_required_targets.py': {'raw_spawn': 2},
     'coordinator/lib/percolate/publish_sync.py': {'raw_spawn': 2},
     'coordinator/lib/percolate/resolve_target.py': {'raw_spawn': 1},
     'coordinator/lib/resolve-coordinator-clone.py': {'raw_spawn': 2},

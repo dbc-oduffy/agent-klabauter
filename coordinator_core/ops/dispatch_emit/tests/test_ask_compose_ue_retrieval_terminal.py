@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, rag_use
+from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments, rag_use
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -25,7 +25,9 @@ _RAG_USE = "{ agents: [], rag_calls: 2 }"
 
 @pytest.fixture(scope="module")
 def script():
-    return _compose(in_run_commit=True)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(prompt_fragments, "HOIST_ENABLED", False)
+        return _compose(in_run_commit=True)
 
 
 def _line(script, prefix):
@@ -41,9 +43,9 @@ def _run_close(script, reply, *, prior_halt="null"):
     halt_gate = _line(script, "if (_halted && _RUN_TOKEN && !(_commit && _commit.committed === true))")
     harness = (
         "(async () => {\n"
-        f"  let _halted = {prior_halt}, _runRagUse = null, _commit = null; const _runId = 'r1', _SESSION_ID = 's', _sizingRel = 'z.yaml';\n"
+        f"  let _halted = {prior_halt}, _runRagUse = null, _ueUncited = null, _commit = null; const _runId = 'r1', _SESSION_ID = 's', _sizingRel = 'z.yaml';\n"
         "  const REPO_ROOT = '.', _RUN_TOKEN = 'tok', _manifest = {}, _deliveryVerdict = null, _viaRoadmap = false;\n"
-        "  let _nextAction = { kind: 'terminal_commit' }; const log = () => {}; const ran = [];\n"
+        "  let _nextAction = { kind: 'terminal_commit' }; const logs = []; const log = (m) => logs.push(m); const ran = [];\n"
         f"  const engineOp = async (op, p) => {{ if (op !== 'dispatch.run_rag_use') throw new Error(op); return {reply}; }};\n"
         + ask_compose._run_rag_use_fold_js()
         + "\n  const _roadmapFan = !!(_viaRoadmap && !_halted && _nextAction && _nextAction.kind === 'terminal_commit');\n  "
@@ -51,7 +53,7 @@ def _run_close(script, reply, *, prior_halt="null"):
         + "\n  "
         + commit_gate.rstrip().removesuffix("{") + "ran.push('commit');\n  "
         + halt_gate.rstrip().removesuffix("{") + "ran.push('halt-record');\n"
-        "  console.log(JSON.stringify({ halted: _halted, ran, rag_use: _runRagUse }));\n})();"
+        "  console.log(JSON.stringify({ halted: _halted, ran, rag_use: _runRagUse, ue_uncited_edits: _ueUncited, logs }));\n})();"
     )
     proc = subprocess.run(
         ["node", "-e", harness], capture_output=True, text=True, check=True,
@@ -103,3 +105,33 @@ def test_an_earlier_halt_is_never_overwritten_by_the_retrieval_cause(script):
 
 def test_the_returned_script_value_carries_halted_by_and_the_rag_use_receipt(script):
     assert re.search(r"halted_by: _halted, halt_commit: _haltCommit,\s*rag_degraded: _ragDegraded, rag_use: _runRagUse", script)
+
+
+_UNCITED = [{"path": "Source/A.cpp", "agent_id": "a1", "agent_type": "coordinator:executor", "label": "exec-A", "reason": "no_citation"}]
+
+
+def test_uncited_ue_edits_are_returned_and_logged_and_the_run_stays_unhalted(script):
+    out = _run_close(script, f"{{ rag_use: {_RAG_USE}, ue_uncited_edits: {json.dumps(_UNCITED)} }}")
+    assert out["ue_uncited_edits"] == _UNCITED
+    assert out["halted"] is None and out["ran"] == ["commit"]
+    line = next(m for m in out["logs"] if "example-retrieval-repo citation" in m)
+    assert "1 (" in line and "Source/A.cpp" in line and "exec-A" in line and "no_citation" in line
+
+
+def test_an_empty_list_is_all_cited_and_a_missing_key_is_not_judged(script):
+    assert _run_close(script, f"{{ rag_use: {_RAG_USE}, ue_uncited_edits: [] }}")["ue_uncited_edits"] == []
+    out = _run_close(script, f"{{ rag_use: {_RAG_USE} }}")
+    assert out["ue_uncited_edits"] is None
+    assert not any("example-retrieval-repo citation" in m for m in out["logs"])
+
+
+def test_an_earlier_halt_still_carries_the_uncited_list(script):
+    prior = "{ halted: 'review_blocked', run_id: 'r1' }"
+    out = _run_close(script, f"{{ rag_use: {_RAG_USE}, ue_uncited_edits: {json.dumps(_UNCITED)} }}", prior_halt=prior)
+    assert out["halted"] == {"halted": "review_blocked", "run_id": "r1"}
+    assert out["ue_uncited_edits"] == _UNCITED
+
+
+def test_the_returned_script_value_carries_ue_uncited_edits_beside_rag_use(script):
+    assert "rag_use: _runRagUse, ue_uncited_edits: _ueUncited," in script
+    assert script.count("let _ueUncited = null;") == 1

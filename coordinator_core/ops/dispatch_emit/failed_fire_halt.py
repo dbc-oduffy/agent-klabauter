@@ -11,8 +11,11 @@ as the same named-path halt commit and counts in the committed halt tally. Never
 
 from __future__ import annotations
 
+import json
+import re
+import threading
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -55,11 +58,12 @@ def stage_pending_cause(result: object) -> Optional[str]:
 
 
 def halt_failed_fire(repo_root: Path, run_ids: list, error: str, commits: Optional[dict] = None,
-                     *, halted: str = HALT_RUN_FAILED) -> list:
+                     *, halted: str = HALT_RUN_FAILED, marker_only: bool = False) -> list:
     """Write and commit the halt record for each run; return the ids written. *commits* receives each commit reply.
 
     A named *halted* cause other than `run_failed` replaces a prior halt that names a different cause: that stale record
     (an adopted `orphaned` halt a refire re-armed) says nothing of why this fire failed, and leaving it commits no halt.
+    *marker_only* writes the marker and spawns nothing; `commit_written_halt` commits it later.
     """
     written: list = []
     reason = f"fire failed: {error}"[:_REASON_MAX]
@@ -73,9 +77,9 @@ def halt_failed_fire(repo_root: Path, run_ids: list, error: str, commits: Option
                      and prior.get("halted") != halted)
             if prior.get("status") in _KEEP_STATUSES and not stale:
                 continue
-            sizing_rel = prior.get("sizing_rel")
+            sizing_rel = prior.get("sizing_rel") or _token_sizing(Path(repo_root), run_id)
             action = None
-            if halted != HALT_RUN_FAILED and sizing_rel:
+            if sizing_rel:
                 from coordinator_core.ops.dispatch_emit.ask_contract import refire_next_action_for
 
                 action = refire_next_action_for(halted, run_id=run_id, sizing_rel=sizing_rel, detail=reason)
@@ -85,12 +89,22 @@ def halt_failed_fire(repo_root: Path, run_ids: list, error: str, commits: Option
                 reason=reason, next_action=action,
             )
             written.append(run_id)
+            if marker_only:
+                continue
             reply = _commit(Path(repo_root), run_id, prior, reason, halted, action)
         except Exception as exc:
             reply = {"committed": False, "error": f"{type(exc).__name__}: {exc}"}
         if commits is not None and run_id in written:
             commits[run_id] = reply
     return written
+
+
+def _token_sizing(repo_root: Path, run_id: str) -> Optional[str]:
+    """The sizing the run's token record was minted for, else None."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    rel = (run_token._read_rec(repo_root, run_id) or {}).get("sizing_rel")
+    return rel if isinstance(rel, str) and rel else None
 
 
 def _commit(repo_root: Path, run_id: str, prior: dict, reason: str, halted: str = HALT_RUN_FAILED,
@@ -105,3 +119,168 @@ def _commit(repo_root: Path, run_id: str, prior: dict, reason: str, halted: str 
     if isinstance(plan, str) and plan:
         halted_by[halted_run.HALT_PLAN_FIELD] = plan
     return terminal_commit._handler({"run_id": run_id, HALTED_RECORD_PARAM: halted_by}, repo_root=git_common_dir(repo_root))
+
+
+UNLANDED_OUTCOMES = ("not_landed", "failed", "denied", "truncated")
+COMMIT_ATTEMPT_CAP = 5
+_ENGINE_SESSIONS = frozenset({"pending-oracle", "stranded-wait", "unlanded-ask"})
+_SAFE_SESSION = re.compile(r"^[A-Za-z0-9._-]+$")
+_HALTED_TOKEN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+_HALTED_PROSE = re.compile(r"halted_by[`'\":=\s]+([a-z][a-z0-9_-]*)")
+_REASON_PROSE = re.compile(r"halt reason is [`']([^`'\n]+)[`']")
+
+_inflight: dict = {}
+_inflight_lock = threading.Lock()
+
+
+def submitter_of(repo_root: Path, run_id: str) -> Optional[str]:
+    """The session that submitted the run: its run-stage `submitter_session_id`, else `session_id`; None for an engine placeholder or an unsafe id."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
+
+    stage = read_run_stage(Path(repo_root), run_id) or {}
+    for key in (SUBMITTER_FIELD, "session_id"):
+        value = stage.get(key)
+        if isinstance(value, str) and value not in _ENGINE_SESSIONS and _SAFE_SESSION.match(value):
+            return value
+    return None
+
+
+def _json_objects(text: str) -> list:
+    found: list = []
+    candidates = [text.strip(), *(ln.strip() for ln in text.splitlines() if ln.strip().startswith("{"))]
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            found.append(parsed)
+    return found
+
+
+def driver_cause(record: dict) -> tuple:
+    """`(halted, reason)` the driver's result envelope names for its run, each None when it names none.
+
+    A result that parses as JSON names them as `halted_by` (a token, or `{halted, reason}`) and `reason`; prose
+    result text is read for a `halted_by` token and a ``halt reason is `...` `` phrase.
+    """
+    from coordinator_core.ops.workflow_fire import fire
+
+    text = fire._read_log_window(record.get("log_path") or "")
+    envelope = fire._terminal_envelope(text) if text else None
+    result = envelope.get("result") if envelope else None
+    if not isinstance(result, str):
+        return None, None
+    halted = reason = None
+    for blob in _json_objects(result):
+        by = blob.get("halted_by", blob.get("halted"))
+        if isinstance(by, dict):
+            reason = reason or by.get("reason")
+            by = by.get("halted")
+        halted = halted or (by if isinstance(by, str) else None)
+        reason = reason or blob.get("reason") or blob.get("halt_reason")
+    if halted is None and (found := _HALTED_PROSE.search(result)):
+        halted = found.group(1)
+    if reason is None and (found := _REASON_PROSE.search(result)):
+        reason = found.group(1)
+    halted = halted if isinstance(halted, str) and _HALTED_TOKEN.match(halted) else None
+    return halted, (reason.strip() if isinstance(reason, str) and reason.strip() else None)
+
+
+def _skip_reason(repo_root: Path, run_id: str) -> Optional[str]:
+    """Why a fire's run owes no halt record, else None: no record dir, already ended or closed out, parked or in a stage wait, or still live."""
+    from coordinator_core.ops.dispatch_emit import minted_run, stage_wait
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.warm.live_runs import run_stage_live
+
+    rd = record_dir(repo_root, run_id)
+    if not rd.is_dir():
+        return "no record dir"
+    status = (halted_run._read(rd) or {}).get("status")
+    if status in _KEEP_STATUSES:
+        return f"marker already {status}"
+    if (read_run_stage(repo_root, run_id) or {}).get("stage") in ("landed", "complete"):
+        return "run-stage landed"
+    if stage_wait.read(repo_root, run_id) is not None:
+        return "recorded stage wait"
+    if run_stage_live(repo_root, run_id):
+        return "run-stage live"
+    child = minted_run.live_chained_child(repo_root, run_id)
+    if child:
+        return f"chained child {child} live"
+    return None
+
+
+def halt_unlanded_fire(record: dict) -> dict:
+    """Halt the run a fire that ended without landing was driving; return the `unlanded_halt` stamp for the fire record.
+
+    Marker only, no spawn: `start_commit` commits it. The stamp names `runs` written, `halted`, `reason` and, when
+    nothing was written, `skipped` (or `error`). Never raises.
+    """
+    from datetime import datetime, timezone
+
+    stamp: dict = {"at": datetime.now(timezone.utc).isoformat(), "runs": []}
+    try:
+        root, run_id = Path(record["repo_root"]), record["run_id"]
+        skip = _skip_reason(root, run_id)
+        if skip:
+            stamp["skipped"] = skip
+            return stamp
+        halted, said = driver_cause(record)
+        halted = halted or HALT_RUN_FAILED
+        error = f"the driver ended {record.get('outcome')} without landing: {said or record.get('outcome_basis')}"
+        stamp["runs"] = halt_failed_fire(root, [run_id], error, halted=halted, marker_only=True)
+        stamp["halted"] = halted
+        if stamp["runs"]:
+            stamp["reason"] = (halted_run._read(record_dir(root, run_id)) or {}).get(halted_run.HALT_REASON_FIELD)
+        else:
+            stamp["skipped"] = "no halt written"
+    except Exception as exc:
+        stamp["error"] = f"{type(exc).__name__}: {exc}"
+    return stamp
+
+
+def commit_written_halt(repo_root: Path, run_id: str) -> dict:
+    """Commit the halt marker already on disk for the run through `_commit`; never raises."""
+    try:
+        marker = halted_run._read(record_dir(Path(repo_root), run_id)) or {}
+        if marker.get("status") != halted_run.STATUS_HALTED:
+            return {"committed": False, "error": "no halted marker to commit"}
+        return _commit(Path(repo_root), run_id, marker, marker.get(halted_run.HALT_REASON_FIELD) or "",
+                       marker.get("halted") or HALT_RUN_FAILED, marker.get(halted_run.HALT_NEXT_ACTION_FIELD))
+    except Exception as exc:
+        return {"committed": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def start_commit(key: str, repo_root: Path, run_ids: list, stamp: Callable[[dict], None]) -> bool:
+    """Commit the runs' halt markers on one daemon thread per *key*; *stamp* receives `{committed, runs, error}`. False when *key* already has one in flight."""
+    with _inflight_lock:
+        if key in _inflight:
+            return False
+
+        def work() -> None:
+            try:
+                replies = {rid: commit_written_halt(repo_root, rid) for rid in run_ids}
+                summary = {
+                    "committed": all(r.get("committed") for r in replies.values()),
+                    "runs": {rid: {f: r.get(f) for f in ("committed", "sha", "error") if f in r} for rid, r in replies.items()},
+                    "error": next((r.get("error") for r in replies.values() if r.get("error")), None),
+                }
+                stamp(summary)
+            except Exception:
+                pass
+            finally:
+                with _inflight_lock:
+                    _inflight.pop(key, None)
+
+        _inflight[key] = threading.Thread(target=work, daemon=True, name=f"halt-commit-{key}")
+        _inflight[key].start()
+    return True
+
+
+def join_commits(timeout: float = 10.0) -> None:
+    """Wait for in-flight commit threads (a test seam)."""
+    with _inflight_lock:
+        threads = list(_inflight.values())
+    for thread in threads:
+        thread.join(timeout)

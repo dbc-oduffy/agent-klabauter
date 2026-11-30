@@ -1224,9 +1224,19 @@ def _run_pytest_batch(
     )
     if refusal:
         return {ref: (False, f"test-node-id {ref!r}: {refusal}") for ref in refs}
+    python = sys.executable
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect, is_foreign
+
+    if is_foreign(root):
+        from coordinator_core.pyresolve import pytest_python
+
+        try:
+            python = pytest_python(root)
+        except InterpreterPinDefect as exc:
+            return {ref: (False, f"test-node-id {ref!r}: {exc}") for ref in refs}
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "pytest", *refs, "-q", "--no-header", "-rA"],
+            [python, "-m", "pytest", *refs, "-q", "--no-header", "-rA"],
             cwd=str(root),
             capture_output=True,
             text=True,

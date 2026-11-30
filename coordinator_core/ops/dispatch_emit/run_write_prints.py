@@ -16,7 +16,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from coordinator_core.ops.dispatch_emit import kept_work
 
@@ -286,13 +286,48 @@ def _log_path(root: Path, run_id: str) -> Path:
     return record_dir(Path(root), run_id) / PRINT_LOG_FILE
 
 
+_STAT_CACHE: dict[str, tuple[tuple[int, int], object]] = {}
+_STAT_CACHE_MAX = 512
+_STAT_SETTLE_NS = 2_000_000_000
+
+
+def stat_cached(path: Path, parse: Callable[[bytes], object]) -> Optional[object]:
+    """`parse(raw bytes)` of `path`, reused across calls while its (mtime_ns, size) is unchanged; None when
+    unreadable. invariant: a file modified within `_STAT_SETTLE_NS` is never cached, so a same-size rewrite
+    inside one mtime tick cannot serve stale bytes. Callers never mutate the result."""
+    key = str(path)
+    try:
+        st = os.stat(path)
+    except OSError:
+        _STAT_CACHE.pop(key, None)
+        return None
+    sig = (st.st_mtime_ns, st.st_size)
+    hit = _STAT_CACHE.get(key)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    try:
+        value = parse(path.read_bytes())
+    except OSError:
+        return None
+    if time.time_ns() - st.st_mtime_ns > _STAT_SETTLE_NS:
+        if len(_STAT_CACHE) >= _STAT_CACHE_MAX:
+            _STAT_CACHE.clear()
+        _STAT_CACHE[key] = (sig, value)
+    return value
+
+
 def _read_log(root: Path, run_id: str) -> list[dict]:
     """Ledger entries in file order; a torn or malformed line is skipped, and a `drop` marker flags
     every earlier entry of its path `dropped`. [] when absent or unreadable."""
     try:
-        raw = _log_path(root, run_id).read_bytes()
-    except (OSError, ValueError):
+        path = _log_path(root, run_id)
+    except ValueError:
         return []
+    parsed = stat_cached(path, _parse_log)
+    return parsed if parsed is not None else []
+
+
+def _parse_log(raw: bytes) -> list[dict]:
     entries: list[dict] = []
     # trap: the last segment has no newline until its writer finishes; it is never a complete line.
     for line in raw.split(b"\n")[:-1]:

@@ -44,9 +44,20 @@ PASS = {"decision": "allow", "reason": FAIL_OPEN_REASON}
 CONV_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
-def settings_home():
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(env) if env else Path.home() / ".coordinator-claude-settings"
+def settings_home() -> Path:
+    env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
+    if not env:
+        try:
+            installed = load_sibling("unimatrix-host-guard")._hook_roots().installed_settings_home(__file__)
+        except Exception:
+            installed = None
+        if installed:
+            return installed
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale else Path(env)
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def state_dir():
@@ -273,12 +284,17 @@ def decide(payload, agy_pid, engine_root=None, raw=None) -> dict:
     return guard
 
 
-def engine_root_arg(argv):
+def engine_root_arg(argv) -> str | None:
+    """An old config's --engine-root while it exists, else the registry's engine root; the stated value on a miss."""
+    explicit = None
     if "--engine-root" in argv:
         i = argv.index("--engine-root")
         if i + 1 < len(argv):
-            return argv[i + 1]
-    return None
+            explicit = argv[i + 1]
+    try:
+        return load_sibling("unimatrix-host-guard")._resolve_engine_root(explicit)[0]
+    except Exception:
+        return explicit
 
 
 def advisory_dir() -> Path:

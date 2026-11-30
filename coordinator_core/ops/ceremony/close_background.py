@@ -1696,9 +1696,14 @@ def _launch_continuation(ctx: JobContext) -> bool:
 def run_and_continue(
     ctx: JobContext, launch: Callable[[JobContext], bool] = _launch_continuation, **kwargs: Any
 ) -> dict[str, LegResult]:
-    """``run_background``, then one detached continuation when it deferred legs after making progress."""
+    """``run_background``, then one detached continuation when it deferred legs after making progress.
+
+    trap: a leg whose own detached job is running also answers ``queued`` (``symbol-knowledge``); only a
+    budget deferral is continued, or each continuation would start that job again."""
     outcomes = run_background(ctx, **kwargs)
-    deferred = [leg for leg, r in outcomes.items() if r.status == "queued"]
+    deferred = [
+        leg for leg, r in outcomes.items() if r.status == "queued" and str(r.detail or "").startswith(_DEFER_TAG)
+    ]
     progressed = any(r.status != "queued" for r in outcomes.values())
     if deferred and progressed and not launch(ctx):
         for leg in deferred:

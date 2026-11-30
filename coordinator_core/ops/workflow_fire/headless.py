@@ -1004,12 +1004,39 @@ def _result_failure(value, *, landing: bool = False) -> str | None:
     return None
 
 
-def _halt_failed_fire(record: dict, result, error: str) -> None:
+EMIT_LAND_WAIT_S = 120.0
+
+
+def _emit_run_hint(params: dict, repo: str) -> str | None:
+    """The premint run id a `dispatch.emit` request names, read before the emit runs; None when it names none."""
+    try:
+        if set(params) == {'paramsFile'}:
+            path = Path(params['paramsFile']).resolve(strict=True)
+            path.relative_to(Path(repo).resolve())
+            params = json.loads(path.read_text(encoding='utf-8'))
+        run_id = params.get('preminted_run_id')
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    return run_id if isinstance(run_id, str) and run_id else None
+
+
+def _await_emitted_script(result: dict, repo: Path, deadline: float) -> None:
+    """Block until the emit's script and receipt are on disk, up to the fire deadline; a slow emit never reads as a missing script."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    script = repo / result['path']
+    bound = min(deadline - time.monotonic(), EMIT_LAND_WAIT_S)
+    if not minted_run.wait_for_files([script, script.with_name(script.name + '.emitted.json')], max(0.0, bound)):
+        raise TimeoutError(f"the emit of run {result.get('run_id')} had not written {result['path']} when the fire deadline expired")
+
+
+def _halt_failed_fire(record: dict, result, error: str, driven: list | None = None) -> None:
     """Leave a halt record for every run this failed fire drove, so the failure is counted and a resumed record is not stranded."""
     from coordinator_core.ops.dispatch_emit import failed_fire_halt
 
     try:
         ids = failed_fire_halt.failed_run_ids(result, record.get('script_path'))
+        ids += [r for r in (driven or []) if r not in ids]
         commits: dict = {}
         cause = failed_fire_halt.stage_pending_cause(result)
         named = {'halted': failed_fire_halt.HALT_STAGE_PENDING_UNRESOLVED} if cause else {}
@@ -1129,6 +1156,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
     process = None
     timer = None
     cancelled: list = []
+    driven_runs: list = []
     result = None
     observed_landing = None
     terminal = False
@@ -1250,12 +1278,17 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                             reply['result'] = _verify_test_leg(event['params'], record['repo_root'],
                                                                operation_dir, remaining, run_id=record.get('run_id'))
                         else:
+                            if event['op'] == 'dispatch.emit':
+                                hint = _emit_run_hint(event['params'], record['repo_root'])
+                                if hint and hint not in driven_runs:
+                                    driven_runs.append(hint)
                             reply['result'] = _invoke_source(event['op'], event['params'], record['repo_root'],
                                                             operation_dir, remaining)
                             if event['op'] == 'dispatch.emit' and event.get('binding', {}).get('depth') == 0:
                                 check_binding(event, record)
                                 result = reply['result']
                                 if isinstance(result, dict) and result.get('path') and result.get('sha256'):
+                                    _await_emitted_script(result, Path(record['repo_root']), deadline)
                                     emitted_root = _emitted_host_root(result, record)
                                     reply['result'] = {**result, 'fire_args': {
                                         k: v for k, v in result.get('fire_args', {}).items() if k != 'runToken'}}
@@ -1471,7 +1504,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
             # The cancelled marker is the run's halt; a failed-fire halt would overwrite it.
             record['error'] = cancelled[0]
         else:
-            _halt_failed_fire(record, result, record['error'])
+            _halt_failed_fire(record, result, record['error'], driven_runs)
     finally:
         if timer:
             timer.cancel()

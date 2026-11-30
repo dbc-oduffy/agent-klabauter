@@ -395,6 +395,7 @@ from coordinator_core.ops.dispatch_emit.executor_economy import (
     SYMBOL_CONTEXT_HEADING,
     checkpoint_path,
 )
+from coordinator_core.ops.dispatch_emit.ue_engine_facts import CITATION_MARK, ue_engine_facts_clause
 from coordinator_core.ops.dispatch_emit.row_excerpts import (
     cut_whole,
     excerpt_block,
@@ -7800,6 +7801,11 @@ def compose_script(
     # sidecar frontmatter), but a hidden per-stage prompt_head would be
     # a second seam for one line; harmless no-op for prep/review-wave.
     review_prompt_head = _BRIEF_PRECEDENCE_CLAUSE
+    _ue_root = repo_root if repo_root is not None else repo_anchor
+    if _ue_root is not None:
+        _ue_facts = ue_engine_facts_clause(str(_ue_root))
+        if _ue_facts and _ue_facts not in review_prompt_head:
+            review_prompt_head += f"\n\n{_ue_facts}"
     if plan_id and review.integration is not None:
         review_prompt_head += (
             f"\n\nThis run's plan_id is {plan_id}. The integration stage "
@@ -9340,6 +9346,10 @@ def emit_script(
     falsifier = _prime_exit_criterion_falsifier(plan_text) if plan_text else None
     preamble = _with_standing_rules(preamble, plan_text)
     preamble = _with_example_retrieval_repo_line(preamble, repo_root)
+    if repo_root is not None and not (preamble and CITATION_MARK in preamble):
+        _ue_facts = ue_engine_facts_clause(str(repo_root))
+        if _ue_facts:
+            preamble = f"{preamble}\n\n{_ue_facts}" if preamble else _ue_facts
 
     # Zero-spawn (git/git_state.py :: head_sha reads .git/HEAD directly) --
     # the run's own observed starting point, narrated into the script (see

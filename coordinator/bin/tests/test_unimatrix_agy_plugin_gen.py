@@ -26,7 +26,7 @@ def _load(name, filename):
 gen = _load("unimatrix_plugin_gen", "unimatrix-plugin-gen.py")
 ui = _load("unimatrix_install_for_gen", "unimatrix-install.py")
 
-_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/hook-run"'
+_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/hook-run"'
 _PASS2 = "; rc=$?; [ $rc -eq 2 ] && rc=0; exit $rc"
 
 
@@ -522,7 +522,7 @@ def test_shim_sets_stdin_mode_resolves_settings_home_and_maps_exit(plugin, tmp_p
     monkeypatch.setattr(ns["Path"], "home", classmethod(lambda c: tmp_path / "h"))
     rcs = iter([0])
     main(["hooks.a"])
-    assert Path(calls[-1][0][0]).parent == tmp_path / "h" / ".coordinator-claude-settings" / "bin"
+    assert Path(calls[-1][0][0]).parent == tmp_path / "h" / ".agent-coordinator-settings" / "bin"
 
 
 def test_shim_hands_its_stdin_to_a_real_door_child_on_every_os(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
@@ -721,6 +721,15 @@ def test_agy_launcher_interpreter_is_the_one_the_os_resolves(monkeypatch: pytest
     monkeypatch.setattr(gen.os, "name", os_name)
     cmd = gen._agy_hook_command(f"COORDINATOR_DOOR_STDIN_MODE=hook {_DOOR} hooks.a", tmp_path)
     assert cmd.startswith(exe + " ")
+
+
+@pytest.mark.parametrize("builder", ["_agy_hook_command", "_vibe_hook_command"])
+def test_no_emitted_guard_command_holds_the_engine_root(builder: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = tmp_path / "engine"
+    (engine / "coordinator_core").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(engine))
+    cmd = getattr(gen, builder)(f"COORDINATOR_DOOR_STDIN_MODE=hook {_DOOR} hooks.preuse_bash_dispatch", tmp_path / "plugin")
+    assert "--host-guard" in cmd and "--engine-root" not in cmd and str(engine) not in cmd
 
 
 _LOADER = "import runpy, sys; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"

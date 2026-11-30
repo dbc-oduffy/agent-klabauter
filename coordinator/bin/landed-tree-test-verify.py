@@ -267,9 +267,22 @@ def verify(
     if not tests:
         out("landed-tree-verify: no covering tests found; name check only")
         return PASS
-    if importlib.util.find_spec("pytest") is None:
-        out("landed-tree-verify: pytest not importable; tests not run (allowed)")
-        return COULD_NOT_RUN
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect, is_foreign
+
+    foreign = is_foreign(repo)
+    if foreign:
+        from coordinator_core.pyresolve import pytest_python
+
+        try:
+            python = pytest_python(repo)
+        except InterpreterPinDefect as exc:
+            out(f"landed-tree-verify: {exc}; tests not run (allowed)")
+            return COULD_NOT_RUN
+    else:
+        python = _console_python()
+        if importlib.util.find_spec("pytest") is None:
+            out("landed-tree-verify: pytest not importable; tests not run (allowed)")
+            return COULD_NOT_RUN
 
     files, truncated = _closure(list(dict.fromkeys(py_paths + tests)), read)
     if truncated:
@@ -279,10 +292,10 @@ def verify(
         _write_tree(tree, files, read)
         cap = workers if workers is not None else _worker_cap()
         argv = [
-            _console_python(), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
             "--rootdir", str(tree), "-o", "addopts=",
         ]
-        if cap > 1 and len(tests) > 1 and importlib.util.find_spec("xdist") is not None:
+        if not foreign and cap > 1 and len(tests) > 1 and importlib.util.find_spec("xdist") is not None:
             argv += ["-n", str(min(cap, len(tests)))]
         argv += tests
         env = {**os.environ, "PYTHONPATH": str(tree), "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": ""}

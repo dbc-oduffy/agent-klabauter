@@ -22,10 +22,10 @@ def _runner(stdout: str, returncode: int = 0):
 
 
 def test_darwin_indexed_root_gets_advice(tmp_path: Path) -> None:
-    run = _runner(f"{tmp_path}/repo/CLAUDE.md\n")
+    run = _runner(f"{tmp_path}/repo/AGENTS.md\n")
     advice = doctor.spotlight_advice(tmp_path, platform="darwin", run=run)
     assert advice and str(tmp_path) in advice and "Search Privacy" in advice
-    assert run.calls == [["mdfind", "-onlyin", str(tmp_path), "-name", "CLAUDE.md"]]
+    assert run.calls == [["mdfind", "-onlyin", str(tmp_path), "-name", "AGENTS.md"]]
 
 
 def test_darwin_excluded_root_is_silent(tmp_path: Path) -> None:

@@ -236,7 +236,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     scratch_dir = str(params.get("scratch_dir") or "")
     if segment_dirs and scratch_dir and (halted_segments or any(int(r.get("rag_calls") or 0) <= 0 for r in rows)):
         halted_ids, segment_of = _halted_ids(rows, wf_dirs, halted_segments, segment_dirs, scratch_dir)
-    out = _judge(root, tier, rows, params.get("plugin_root"), stamp, halted_ids, segment_of)
+    out = _judge(root, tier, rows, params.get("plugin_root"), stamp, halted_ids, segment_of, session_id)
     phase = _STAGE_PHASE.get(stage) if isinstance(stage, str) else None
     if phase and rag_use.is_ue_repo(root):
         try:
@@ -326,8 +326,8 @@ def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[di
 
 
 def _judge(root: str, tier: str, rows: list[dict], plugin_root: Any, stamp: dict,
-           halted_ids: Optional[set] = None, segment_of: Optional[dict] = None) -> dict:
-    roles = rag_use.load_gated_roles(plugin_root or None)
+           halted_ids: Optional[set] = None, segment_of: Optional[dict] = None, session_id: str = "") -> dict:
+    roles = rag_use.load_gated_roles(plugin_root or None, session_id or None)
     excused = excused_rows(rows, roles, halted_ids or set(), segment_of or {})
     halt_rows = [{**r, "agent_type": ""} if str(r.get("agent_id") or "") in excused else r for r in rows]
     serving: Any = None

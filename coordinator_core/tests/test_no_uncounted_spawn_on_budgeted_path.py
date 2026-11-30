@@ -251,8 +251,10 @@ second stratum under it.
 from __future__ import annotations
 
 import ast
+import collections
 import dataclasses
 import functools
+import gc
 import pathlib
 import sys
 import typing
@@ -269,6 +271,7 @@ from coordinator_core.tests.test_no_unbatched_per_item_git_spawn import (
     _FuncIndex,
     _build_func_index,
     _discover_scope_files,
+    _gc_paused,
     _load_file_records,
 )
 
@@ -3135,23 +3138,13 @@ def test_cluster_d2_open_disposition_matches_live_measurement():
             "function -- this dict rotted, or the op moved."
         )
 
-    (
-        index,
-        spawn_sites_by_file,
-        import_aliases_by_file,
-        func_aliases_by_file,
-        local_aliases_by_file,
-    ) = _build_corpus()
+    spawn_sites_by_file = _build_corpus()[1]
 
     total_pairs = 0
     mismatches: list[str] = []
     for op_key, (relpath, func_name) in _CLUSTER_D2_OPEN_ENTRYPOINTS.items():
-        reached = _reachable_functions(
-            {(relpath, func_name)},
-            index,
-            import_aliases_by_file,
-            func_aliases_by_file,
-            local_aliases_by_file,
+        reached = _live_reachable(
+            _REPO_ROOT, _GATE_SCOPE_ROOTS, frozenset({(relpath, func_name)}), False
         )
         sites = _on_path_spawn_sites(reached, spawn_sites_by_file, exempt=set())
         live_keys = frozenset(
@@ -3377,11 +3370,9 @@ _CLUSTER_D3_OPEN_DISPOSITION: dict[str, tuple[tuple[str, str, str, int], ...]] =
     # `hash_worktree_blobs_via_spawn` fallback reaches `git/run.py::run_git` (one spawn per batch).
     "review.freeze_diff": (
         ("coordinator_core/git/run.py", "run_git", "git", 0),
-        ("coordinator_core/ops/ceremony/git_native.py", "_git._invoke", "<dynamic>", 0),
     ),
     "review.partition_slices": (
         ("coordinator_core/git/run.py", "run_git", "git", 0),
-        ("coordinator_core/ops/ceremony/git_native.py", "_git._invoke", "<dynamic>", 0),
     ),
     "review.reachability": (
         ("coordinator_core/git/run.py", "run_git", "git", 0),
@@ -3496,23 +3487,13 @@ def test_cluster_d3_open_disposition_matches_live_measurement():
             "function -- this dict rotted, or the op moved."
         )
 
-    (
-        index,
-        spawn_sites_by_file,
-        import_aliases_by_file,
-        func_aliases_by_file,
-        local_aliases_by_file,
-    ) = _build_corpus()
+    spawn_sites_by_file = _build_corpus()[1]
 
     total_pairs = 0
     mismatches: list[str] = []
     for op_key, (relpath, func_name) in _CLUSTER_D3_OPEN_ENTRYPOINTS.items():
-        reached = _reachable_functions(
-            {(relpath, func_name)},
-            index,
-            import_aliases_by_file,
-            func_aliases_by_file,
-            local_aliases_by_file,
+        reached = _live_reachable(
+            _REPO_ROOT, _GATE_SCOPE_ROOTS, frozenset({(relpath, func_name)}), False
         )
         sites = _on_path_spawn_sites(reached, spawn_sites_by_file, exempt=set())
         live_keys = frozenset(
@@ -3557,7 +3538,8 @@ def test_cluster_d3_open_disposition_matches_live_measurement():
     # 60 -> 60 (2026-10-14): `completion.stamp_releases` replaced by `release.write_index` (same run_git site): net 0.
     # 60 -> 58 (2026-10-31): `fleet.archive_terminal_sizings` rebuilt onto a batched plumbing
     # commit and no longer reaches `run_git` or `_git._invoke`: -2.
-    assert total_pairs == 58, (
+    # 58 -> 56 (2026-11-30): review.freeze_diff and review.partition_slices no longer reach `git_native.py::_git._invoke`: -2.
+    assert total_pairs == 56, (
         f"_CLUSTER_D3_OPEN_DISPOSITION now totals {total_pairs} (op, site) pairs, not the "
         "58 measured 2026-10-31 (fleet.archive_terminal_sizings rebuilt, -2); 60 measured 2026-10-14 (completion.stamp_releases -> release.write_index: run_git); 60 measured 2026-10-13 (+1 completion.stamp_releases: run_git); 59 measured 2026-10-12 (-1 orientation.regenerate_cache: _spawn_rev_parse); 60 measured 2026-10-08 (+1 research.close: run_git); 59 measured 2026-10-08 (+1 review.reachability: run_git; 56 on 2026-10-03, +2 review.partition_slices: run_git and _git._invoke). 59: 869247ab3a (two-ratchet-gates C3) routed session/scope.py::_git_run onto "
         "git/run.py::run_git, which rewrote the scope.py row of all SIXTEEN ops that carried "
@@ -3745,23 +3727,13 @@ def test_cluster_d4_open_disposition_matches_live_measurement():
             "function -- this dict rotted, or the op moved."
         )
 
-    (
-        index,
-        spawn_sites_by_file,
-        import_aliases_by_file,
-        func_aliases_by_file,
-        local_aliases_by_file,
-    ) = _build_corpus()
+    spawn_sites_by_file = _build_corpus()[1]
 
     total_pairs = 0
     mismatches: list[str] = []
     for op_key, (relpath, func_name) in _CLUSTER_D4_OPEN_ENTRYPOINTS.items():
-        reached = _reachable_functions(
-            {(relpath, func_name)},
-            index,
-            import_aliases_by_file,
-            func_aliases_by_file,
-            local_aliases_by_file,
+        reached = _live_reachable(
+            _REPO_ROOT, _GATE_SCOPE_ROOTS, frozenset({(relpath, func_name)}), False
         )
         sites = _on_path_spawn_sites(reached, spawn_sites_by_file, exempt=set())
         live_keys = frozenset(
@@ -4023,23 +3995,13 @@ def test_cluster_d5_open_disposition_matches_live_measurement():
             "function -- this dict rotted, or the op moved."
         )
 
-    (
-        index,
-        spawn_sites_by_file,
-        import_aliases_by_file,
-        func_aliases_by_file,
-        local_aliases_by_file,
-    ) = _build_corpus()
+    spawn_sites_by_file = _build_corpus()[1]
 
     total_pairs = 0
     mismatches: list[str] = []
     for op_key, (relpath, func_name) in _CLUSTER_D5_OPEN_ENTRYPOINTS.items():
-        reached = _reachable_functions(
-            {(relpath, func_name)},
-            index,
-            import_aliases_by_file,
-            func_aliases_by_file,
-            local_aliases_by_file,
+        reached = _live_reachable(
+            _REPO_ROOT, _GATE_SCOPE_ROOTS, frozenset({(relpath, func_name)}), False
         )
         sites = _on_path_spawn_sites(reached, spawn_sites_by_file, exempt=set())
         live_keys = frozenset(
@@ -4135,13 +4097,37 @@ def _package_dotted(relpath: str) -> str | None:
     return ".".join(parts[:-1])
 
 
+_STATEMENT_BEARING = (ast.stmt, ast.ExceptHandler, ast.match_case)
+
+
+def _import_statements(tree: ast.AST) -> list:
+    """The `Import`/`ImportFrom` nodes of `tree`, in `ast.walk` order.
+
+    invariant: no import sits under an expression, so skipping expression children drops none.
+    trap: a skeleton module from `_amp_corpus_incremental` carries its import nodes in `_import_nodes`."""
+    held = getattr(tree, "_import_nodes", None)
+    if held is not None:
+        return held
+    out: list = []
+    queue = collections.deque([tree])
+    while queue:
+        node = queue.popleft()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            out.append(node)
+            continue
+        queue.extend(
+            child for child in ast.iter_child_nodes(node) if isinstance(child, _STATEMENT_BEARING)
+        )
+    return out
+
+
 def _import_module_aliases(record: _FileRecord, module_index: dict[str, str]) -> dict[str, str]:
     """alias name -> relpath of an in-scope module, for `import X`, `from pkg import X`, and
     `from . import X` (level-0 and level-1 relative only -- deeper relative levels are a named,
     accepted false-negative gap, see module docstring)."""
     out: dict[str, str] = {}
     pkg = _package_dotted(record.relpath)
-    for node in ast.walk(record.tree):
+    for node in _import_statements(record.tree):
         if isinstance(node, ast.ImportFrom):
             if node.level == 0:
                 base = node.module or ""
@@ -4187,7 +4173,7 @@ def _import_function_aliases(
     class entirely -- see module docstring's measured false-positive section."""
     out: dict[str, tuple[str, str]] = {}
     pkg = _package_dotted(record.relpath)
-    for node in ast.walk(record.tree):
+    for node in _import_statements(record.tree):
         if not isinstance(node, ast.ImportFrom):
             continue
         if node.level == 0:
@@ -4393,7 +4379,7 @@ def _import_table_aliases(
     across modules resolves the same strict way a cross-module function callee does."""
     out: dict[str, tuple[str, str]] = {}
     pkg = _package_dotted(record.relpath)
-    for node in ast.walk(record.tree):
+    for node in _import_statements(record.tree):
         if not isinstance(node, ast.ImportFrom):
             continue
         if node.level == 0:
@@ -4574,8 +4560,8 @@ def _scope_roots() -> tuple[pathlib.Path, ...]:
     return tuple(_REPO_ROOT / root for root in _GATE_SCOPE_ROOTS)
 
 
-#: Memoizes `_build_corpus_with_dispatch_tables` by `(_REPO_ROOT, _GATE_SCOPE_ROOTS,
-#: _with_tables)` at call time -- not a bare no-arg cache -- because both module-level globals
+#: Memoizes `_build_corpus_with_dispatch_tables` by `(_REPO_ROOT, _GATE_SCOPE_ROOTS)` at call
+#: time -- not a bare no-arg cache -- because both module-level globals
 #: are monkeypatched to a synthetic `tmp_path` scope by several `test_spawn_bearing_ops.py`
 #: fixtures that share this function; keying on their live values means a synthetic-scope call
 #: can never return the wrong tree's corpus, and each distinct real-tree/synthetic-tree pairing
@@ -4584,13 +4570,27 @@ def _scope_roots() -> tuple[pathlib.Path, ...]:
 #: ~26s repo-wide AST index build with no sharing between them.
 _CORPUS_CACHE: dict[tuple, tuple] = {}
 
+_LIVE_SCOPE = (_REPO_ROOT, _GATE_SCOPE_ROOTS)
+_GATE_CORPUS_CACHE_DIR: pathlib.Path | None = None
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _bind_corpus_cache_dir(pytestconfig: pytest.Config):
+    """Binds the persisted-corpus directory for this module's tests; None leaves the uncached build."""
+    global _GATE_CORPUS_CACHE_DIR
+    from coordinator_core.tests._amp_scan_incremental import gate_cache_dir
+
+    _GATE_CORPUS_CACHE_DIR = gate_cache_dir(pytestconfig)
+    yield
+    _GATE_CORPUS_CACHE_DIR = None
+
 
 def _build_corpus_with_dispatch_tables(*, _with_tables: bool = True):
     """The full corpus build: everything `_build_corpus()` returns, PLUS the by-reference
     dispatch-table indexes this chunk adds (`module_callable_tables_by_file`,
     `table_aliases_by_file`). `_build_corpus()` is a stable slice of this same computation --
     refactored to share the scan rather than pay it twice -- so every EXISTING caller of
-    `_build_corpus()` keeps its exact 5-tuple return shape and cost. Returns `(index,
+    `_build_corpus()` keeps its exact 5-tuple return shape. Returns `(index,
     spawn_sites_by_file, import_aliases_by_file, func_aliases_by_file, local_aliases_by_file,
     module_callable_tables_by_file, table_aliases_by_file)`.
 
@@ -4609,11 +4609,25 @@ def _build_corpus_with_dispatch_tables(*, _with_tables: bool = True):
     the clear exists to close; the one live reader of the report (`test_spawn_bearing_ops.py`'s
     unresolvable-thread-hop test) always calls through a fresh `tmp_path` scope, which is always a
     cache miss."""
-    cache_key = (_REPO_ROOT, _GATE_SCOPE_ROOTS, _with_tables)
+    cache_key = (_REPO_ROOT, _GATE_SCOPE_ROOTS)
     cached = _CORPUS_CACHE.get(cache_key)
     if cached is not None:
-        return cached
+        return cached if _with_tables else cached[:5] + ({}, {})
 
+    if _GATE_CORPUS_CACHE_DIR is not None and cache_key == _LIVE_SCOPE:
+        from coordinator_core.tests._amp_corpus_incremental import corpus_incremental
+
+        result = corpus_incremental(_scope_roots(), _GATE_CORPUS_CACHE_DIR)[0]
+    else:
+        result = _build_corpus_uncached()
+    _CORPUS_CACHE[cache_key] = result
+    if cache_key == _LIVE_SCOPE:
+        gc.freeze()
+    return result if _with_tables else result[:5] + ({}, {})
+
+
+@_gc_paused
+def _build_corpus_uncached() -> tuple:
     _UNRESOLVED_THREAD_HOP_CALLEES.clear()
     files = _discover_scope_files(_scope_roots())
     records = _load_file_records(files)
@@ -4636,25 +4650,17 @@ def _build_corpus_with_dispatch_tables(*, _with_tables: bool = True):
             record, import_aliases_by_file[record.relpath], index.func_defs
         )
 
-    # OPT-IN, not unconditional. Indexing every module-level callable table costs ~1.06s of
-    # process time over this repo's ~1624 scope files, and `_build_corpus()`'s ~10 existing
-    # callers do not consume the tables. Paying it for them would put a shared helper ~1s over
-    # a path that DR-344 already holds to 500ms end-to-end and that this module's own docstring
-    # records as having had a cold-scan problem. `_with_tables=False` returns the two table
-    # indexes EMPTY rather than omitting them, so the 7-tuple shape is stable for every caller.
-    module_callable_tables_by_file: dict[str, dict[str, frozenset[tuple[str, str]]]] = {}
+    module_callable_tables_by_file = _module_callable_tables_by_file(
+        records, index, import_aliases_by_file, func_aliases_by_file, local_aliases_by_file
+    )
     table_aliases_by_file: dict[str, dict[str, tuple[str, str]]] = {}
-    if _with_tables:
-        module_callable_tables_by_file = _module_callable_tables_by_file(
-            records, index, import_aliases_by_file, func_aliases_by_file, local_aliases_by_file
+    for record in records:
+        table_aliases_by_file[record.relpath] = _import_table_aliases(
+            record, module_index, module_callable_tables_by_file
         )
-        for record in records:
-            table_aliases_by_file[record.relpath] = _import_table_aliases(
-                record, module_index, module_callable_tables_by_file
-            )
 
     spawn_sites_by_file = {record.relpath: record.spawn_sites for record in records}
-    result = (
+    return (
         index,
         spawn_sites_by_file,
         import_aliases_by_file,
@@ -4663,8 +4669,6 @@ def _build_corpus_with_dispatch_tables(*, _with_tables: bool = True):
         module_callable_tables_by_file,
         table_aliases_by_file,
     )
-    _CORPUS_CACHE[cache_key] = result
-    return result
 
 
 def _build_corpus():
@@ -4673,15 +4677,89 @@ def _build_corpus():
     `(index, spawn_sites_by_file, import_aliases_by_file, func_aliases_by_file,
     local_aliases_by_file)` -- a stable slice of `_build_corpus_with_dispatch_tables()`, which
     also computes the by-reference dispatch-table indexes this chunk adds. Kept as its own name
-    (rather than inlining a `[:5]` at every call site) so every EXISTING caller's signature and
-    cost stay unchanged.
-
-    The cost half of that claim is what `_with_tables=False` buys. Sharing the scan was right;
-    the first version of this shared it by making every caller pay the ~1.06s table-indexing pass
-    whether or not it read the tables, which is the opposite of the promise this docstring makes.
-    The tables are now opt-in, so a caller that takes the 5-tuple slice pays exactly what it paid
-    before the dispatch-table edge existed."""
+    (rather than inlining a `[:5]` at every call site) so every EXISTING caller's signature
+    stays unchanged."""
     return _build_corpus_with_dispatch_tables(_with_tables=False)[:5]
+
+
+@functools.lru_cache(maxsize=None)
+def _live_reachable(
+    repo_root: pathlib.Path,
+    scope_roots: tuple[str, ...],
+    entry_funcs: frozenset,
+    with_tables: bool,
+) -> frozenset:
+    """invariant: `repo_root`/`scope_roots` are the live `_REPO_ROOT`/`_GATE_SCOPE_ROOTS` read by
+    the caller, so a monkeypatched scope never shares the live tree's walk; tmp_path-built
+    indexes call `_reachable_functions` directly and are never cached here."""
+    (
+        index,
+        _spawn_sites_by_file,
+        import_aliases_by_file,
+        func_aliases_by_file,
+        local_aliases_by_file,
+        module_callable_tables_by_file,
+        table_aliases_by_file,
+    ) = _build_corpus_with_dispatch_tables(_with_tables=with_tables)
+    edges = _live_call_edges(repo_root, scope_roots, with_tables)
+    seen = set(entry_funcs)
+    queue = list(entry_funcs)
+    while queue:
+        current = queue.pop()
+        targets = edges.get(current)
+        if targets is None:
+            node = index.func_defs.get(current)
+            if node is None:
+                continue
+            targets = edges[current] = frozenset(
+                _direct_call_targets(
+                    node,
+                    current[0],
+                    index,
+                    import_aliases_by_file,
+                    func_aliases_by_file,
+                    local_aliases_by_file,
+                    module_callable_tables_by_file if with_tables else None,
+                    table_aliases_by_file if with_tables else None,
+                )
+            )
+        for target in targets:
+            if target not in seen:
+                seen.add(target)
+                queue.append(target)
+    return frozenset(seen)
+
+
+@functools.lru_cache(maxsize=None)
+def _live_call_edges(
+    repo_root: pathlib.Path, scope_roots: tuple[str, ...], with_tables: bool
+) -> dict:
+    """invariant: one-hop `_direct_call_targets` results per function, filled lazily by
+    `_live_reachable` and keyed by the same live scope, so a function reached from many
+    entrypoints is resolved once."""
+    return {}
+
+
+@functools.lru_cache(maxsize=None)
+def _live_function_granular_evidence(
+    repo_root: pathlib.Path, scope_roots: tuple[str, ...]
+) -> dict:
+    """invariant: mirrors `ops_with_spawn_evidence(function_granular=True)` on the live scope."""
+    live = spawn_bearing_ops.live_registry_op_names()
+    entrypoints = spawn_bearing_ops.resolve_op_entrypoints(live)
+    index, spawn_sites_by_file = _build_corpus_with_dispatch_tables()[:2]
+    out: dict = {}
+    for op_name, ep in entrypoints.items():
+        if ep.relpath is None or ep.function_name is None:
+            continue
+        entry_key = (ep.relpath, ep.function_name)
+        if entry_key not in index.func_defs:
+            continue
+        reached = _live_reachable(repo_root, scope_roots, frozenset({entry_key}), True)
+        sites = tuple(_on_path_spawn_sites(reached, spawn_sites_by_file, frozenset()))
+        if sites:
+            out[op_name] = sites
+    return out
 
 
 def test_build_corpus_is_cached_across_repeat_calls_at_the_same_scope(tmp_path, monkeypatch):
@@ -4881,7 +4959,7 @@ def test_registry_divergence_and_residual_stay_accounted():
 
     live = spawn_bearing_ops.live_registry_op_names()
     entrypoints = spawn_bearing_ops.resolve_op_entrypoints(live)
-    evidence = spawn_bearing_ops.ops_with_spawn_evidence(entrypoints, function_granular=True)
+    evidence = _live_function_granular_evidence(_REPO_ROOT, _GATE_SCOPE_ROOTS)
 
     enrolled = frozenset(_BUDGETED_ENTRYPOINTS)
     residual = live - enrolled
@@ -5063,24 +5141,12 @@ def test_no_uncounted_spawn_reachable_from_a_budgeted_entrypoint():
     exemption may name a dead op or drift off its counter's spawn mechanism, and the planted
     RED/GREEN fixtures must hold. Those are what prove this module still detects anything.
     """
-    (
-        index,
-        spawn_sites_by_file,
-        import_aliases_by_file,
-        func_aliases_by_file,
-        local_aliases_by_file,
-    ) = _build_corpus()
+    spawn_sites_by_file = _build_corpus()[1]
 
     all_violations: list[tuple[str, object]] = []
     for op_key, (relpath, func_names) in _BUDGETED_ENTRYPOINTS.items():
-        entry_funcs = {(relpath, func_name) for func_name in func_names}
-        reached = _reachable_functions(
-            entry_funcs,
-            index,
-            import_aliases_by_file,
-            func_aliases_by_file,
-            local_aliases_by_file,
-        )
+        entry_funcs = frozenset((relpath, func_name) for func_name in func_names)
+        reached = _live_reachable(_REPO_ROOT, _GATE_SCOPE_ROOTS, entry_funcs, False)
         exempt_here = {
             key[1:] for key in _LEGITIMIZED_SITES if key[0] == op_key
         }
@@ -5653,7 +5719,7 @@ def _op_keyed_uncovered_pairs():
     live = spawn_bearing_ops.live_registry_op_names()
     enrolled = frozenset(_BUDGETED_ENTRYPOINTS)
     entrypoints = spawn_bearing_ops.resolve_op_entrypoints(live)
-    evidence = spawn_bearing_ops.ops_with_spawn_evidence(entrypoints, function_granular=True)
+    evidence = _live_function_granular_evidence(_REPO_ROOT, _GATE_SCOPE_ROOTS)
 
     # OP-KEYED, and the value tuple must match `site_keys` below element-for-element.
     # `_LEGITIMIZED_SITES` is `dict[tuple[str, str, str, str, int], _Legitimation]` --
@@ -5673,13 +5739,7 @@ def _op_keyed_uncovered_pairs():
     for key in _LEGITIMIZED_SITES:
         legitimized_ops.setdefault(key[0], set()).add((key[2], key[3], key[4]))
 
-    (
-        index,
-        spawn_sites_by_file,
-        import_aliases_by_file,
-        func_aliases_by_file,
-        local_aliases_by_file,
-    ) = _build_corpus()
+    spawn_sites_by_file = _build_corpus()[1]
 
     pinned = frozenset(_STATIC_SPAWN_COUNT_PINS)
     pairs: list[tuple[str, tuple[str, str, int]]] = []
@@ -5687,14 +5747,8 @@ def _op_keyed_uncovered_pairs():
         if op not in evidence:
             continue
         ep = entrypoints[op]
-        entry_funcs = {(ep.relpath, ep.function_name)}
-        reached = _reachable_functions(
-            entry_funcs,
-            index,
-            import_aliases_by_file,
-            func_aliases_by_file,
-            local_aliases_by_file,
-        )
+        entry_funcs = frozenset({(ep.relpath, ep.function_name)})
+        reached = _live_reachable(_REPO_ROOT, _GATE_SCOPE_ROOTS, entry_funcs, False)
         sites = _on_path_spawn_sites(reached, spawn_sites_by_file, exempt=frozenset())
         site_keys = {(site.enclosing, site.argv0, site.ordinal) for site in sites}
         if op in pinned:
@@ -7488,7 +7542,7 @@ def _live_static_pin_targets() -> tuple[frozenset[str], dict]:
     residual = sorted(live - enrolled)
 
     entrypoints = spawn_bearing_ops.resolve_op_entrypoints(live)
-    evidence = spawn_bearing_ops.ops_with_spawn_evidence(entrypoints, function_granular=True)
+    evidence = _live_function_granular_evidence(_REPO_ROOT, _GATE_SCOPE_ROOTS)
 
     # OP-KEYED, and the value tuple must match `site_keys` below element-for-element.
     # `_LEGITIMIZED_SITES` is `dict[tuple[str, str, str, str, int], _Legitimation]` --
@@ -7508,27 +7562,15 @@ def _live_static_pin_targets() -> tuple[frozenset[str], dict]:
     for key in _LEGITIMIZED_SITES:
         legitimized_ops.setdefault(key[0], set()).add((key[2], key[3], key[4]))
 
-    (
-        index,
-        spawn_sites_by_file,
-        import_aliases_by_file,
-        func_aliases_by_file,
-        local_aliases_by_file,
-    ) = _build_corpus()
+    spawn_sites_by_file = _build_corpus()[1]
 
     targets = []
     for op in residual:
         if op not in evidence:
             continue
         ep = entrypoints[op]
-        entry_funcs = {(ep.relpath, ep.function_name)}
-        reached = _reachable_functions(
-            entry_funcs,
-            index,
-            import_aliases_by_file,
-            func_aliases_by_file,
-            local_aliases_by_file,
-        )
+        entry_funcs = frozenset({(ep.relpath, ep.function_name)})
+        reached = _live_reachable(_REPO_ROOT, _GATE_SCOPE_ROOTS, entry_funcs, False)
         sites = _on_path_spawn_sites(reached, spawn_sites_by_file, exempt=frozenset())
         site_keys = {(site.enclosing, site.argv0, site.ordinal) for site in sites}
         legit_keys = legitimized_ops.get(op, set())
@@ -7543,24 +7585,12 @@ def _measure_static_spawn_counts(op_names, entrypoints) -> dict[str, int]:
     live tree via the same `_reachable_functions` + `_on_path_spawn_sites` walk every other
     predicate in this file uses -- `exempt=frozenset()` deliberately, because this is a COUNT of
     everything reachable, not a residual after `_LEGITIMIZED_SITES` is subtracted out."""
-    (
-        index,
-        spawn_sites_by_file,
-        import_aliases_by_file,
-        func_aliases_by_file,
-        local_aliases_by_file,
-    ) = _build_corpus()
+    spawn_sites_by_file = _build_corpus()[1]
     counts: dict[str, int] = {}
     for op in op_names:
         ep = entrypoints[op]
-        entry_funcs = {(ep.relpath, ep.function_name)}
-        reached = _reachable_functions(
-            entry_funcs,
-            index,
-            import_aliases_by_file,
-            func_aliases_by_file,
-            local_aliases_by_file,
-        )
+        entry_funcs = frozenset({(ep.relpath, ep.function_name)})
+        reached = _live_reachable(_REPO_ROOT, _GATE_SCOPE_ROOTS, entry_funcs, False)
         sites = _on_path_spawn_sites(reached, spawn_sites_by_file, exempt=frozenset())
         counts[op] = len(sites)
     return counts
@@ -8021,9 +8051,9 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "repo_setup.validate_target_root": 1,
     # 1 -> 2: the freeze's per-batch commit reaches `git/run.py::run_git` (fresh measure).
     # 3 -> 4, 2026-10-29: `rollback_check._git`, reach-only; where executed 2 spawns, 156-188ms process.
-    "review.freeze_diff": 2,
+    "review.freeze_diff": 1,
     # 4 -> 5, 2026-10-29: `rollback_check._git`, reach-only; where executed 2 spawns, 156-188ms process.
-    "review.partition_slices": 2,
+    "review.partition_slices": 1,
     "review.reachability": 1,
     "review.snapshot_diff_and_head": 1,
     "scratchpad.sweep": 1,

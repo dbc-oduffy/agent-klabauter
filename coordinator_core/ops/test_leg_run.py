@@ -42,6 +42,7 @@ from coordinator_core.ops import reverify_base_measure, reverify_scope
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 from coordinator_core.ops.dispatch_emit import test_leg_freshness
+from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
 from coordinator_core.ops.review_reverify import _RED_LINE
 from coordinator_core import pyresolve, temp_layout
 from coordinator_core.testing import leg_batch, scoped_pytest
@@ -56,6 +57,7 @@ EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_TIMEOUT = 3
 ZERO_RUN_NO_REPO = "repo-root-unresolved"
+ZERO_RUN_PIN_DEFECT = "interpreter-pin-defect"
 USAGE = ("usage: test_leg_run [--base-sha <sha>] [--head-sha <sha>] [--base-export-out <path>] "
          "[--budget-s N] [--touched <path>]... [--repo-root <path>] --out <path> -- <ids and test files...>")
 _PYTEST = ["-rfE", "-p", "no:cacheprovider"]
@@ -105,6 +107,31 @@ def _python(root: Path) -> str:
     """The interpreter every pytest of this leg runs under: the shared resolver the clean-overlay gate uses,
     so an engine interpreter without pytest never zeroes the leg."""
     return pyresolve.pytest_python(root)
+
+
+def _stamp_unpinned(result: dict) -> None:
+    """Names the undeclared pin when the leg ran an unpinned foreign repo's tests, so a red from a missing repo
+    dependency is readable as one."""
+    from coordinator_core.ops.dispatch_emit import interpreter_pin as pin_mod
+
+    if not _LEG_ROOT or not pin_mod.is_foreign(_LEG_ROOT[0]):
+        return
+    if pin_mod.resolve_test_runner_python(_LEG_ROOT[0]).source == pin_mod.SOURCE_PATH:
+        result["interpreter_note"] = f"no `{pin_mod.SOURCE_KEY}` pin is declared; {pin_mod.remedy_for(_LEG_ROOT[0])}"
+
+
+def _stamp_pin_defect(result: dict, exc: InterpreterPinDefect, touched: Collection[str]) -> None:
+    """No pytest ran: record the foreign repo's pin defect as the zero-run cause. `interpreter` is the declared
+    pin (None when none), never the engine's own."""
+    message = str(exc)
+    result.update({
+        "status": "error", "status_after": "fail", "tests_run": 0, "tests_failed": 0,
+        ltt.ZERO_RUN_CAUSE_KEY: ZERO_RUN_PIN_DEFECT, "interpreter": exc.pin, "interpreter_defect": exc.defect,
+        "summary": message, "over_budget": False, "cwd": os.getcwd(),
+    })
+    result["failing_detail"] = [*result["failing_detail"], {"node_id": "test_leg_run", "message": message}]
+    if touched:
+        result.setdefault("new_red", [])
 
 
 def _declared_writes(root: Path, run_id: Optional[str]) -> list[str]:
@@ -493,6 +520,7 @@ def _tally(result: dict, rc: Optional[int], lines: Sequence[str], stderr: Option
     result["tests_failed"] = counts["failed"]
     if _RAN_PY:
         result["interpreter"] = _RAN_PY[0]
+        _stamp_unpinned(result)
     if result.get("status_after") == "pass" and run_n:
         result["status"] = "pass"
     else:
@@ -531,6 +559,7 @@ def _tally(result: dict, rc: Optional[int], lines: Sequence[str], stderr: Option
     result["status"] = "error"
     # Names where pytest ran: interpreter and process cwd, no spawn.
     result["interpreter"], result["cwd"] = (_RAN_PY[0] if _RAN_PY else sys.executable), os.getcwd()
+    _stamp_unpinned(result)
     no_module = next((ln.strip() for ln in lines if _IMPORT_FAIL.match(ln.strip())), None)
     if no_module:
         result["import_error_text"] = no_module
@@ -1136,6 +1165,8 @@ def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
         result["over_budget"] = True
         result["summary"] = f"timeout: {budget_s:g}s"
         result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
+    except InterpreterPinDefect as exc:
+        _stamp_pin_defect(result, exc, touched)
     except OSError as exc:
         result["status_after"] = "fail"
         result["over_budget"] = False
@@ -1260,11 +1291,23 @@ def _run_id(args) -> Optional[str]:
 
 def _declared_run(args) -> Optional[str]:
     """The run whose manifest declares the writes the overlay carries: `--run-id`, else the `--out` directory's
-    name when it holds a manifest. Kept apart from `_run_id`, which also narrows the recorded-blob overlay."""
+    name when that directory or the run's record directory (a halted run's record is in `state/warp`) holds a
+    manifest. Kept apart from `_run_id`, which also narrows the recorded-blob overlay."""
     if args.run_id:
         return args.run_id
     out_dir = Path(args.out).resolve().parent
-    return out_dir.name if (out_dir / "manifest.json").is_file() else None
+    if (out_dir / "manifest.json").is_file():
+        return out_dir.name
+    root, _error = _leg_root(args.repo_root)
+    if root is None:
+        return None
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        held = (record_dir(root, out_dir.name) / "manifest.json").is_file()
+    except ValueError:
+        return None
+    return out_dir.name if held else None
 
 
 def main(argv: list[str]) -> int:

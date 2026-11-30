@@ -262,7 +262,7 @@ def _build_payload_shaped_fixture(root: str) -> tuple[str, str]:
     `$HOME` substitute (Convention A). Its `.claude/` subdir holds ONLY the
     marketplace-cache manifest, at the exact layout
     resolve_coordinator_clone._newest_cache_dir() /_mp_marketplace_cache_rung()
-    probe: `.claude/plugins/cache/coordinator-claude/coordinator/<version>/
+    probe: `.claude/plugins/cache/agent-coordinator/coordinator/<version>/
     schemas/coordinator-registry.manifest.json`. The engine-payload tree
     ships NO manifest anywhere under it (per the findings' "two mirrors"
     ground truth) — reachability depends entirely on this rung.
@@ -274,7 +274,7 @@ def _build_payload_shaped_fixture(root: str) -> tuple[str, str]:
 
     claude_home_dir = os.path.join(root, "claude-home")
     cache_manifest_dir = os.path.join(
-        claude_home_dir, ".claude", "plugins", "cache", "coordinator-claude", "coordinator", "1.2.3", "schemas"
+        claude_home_dir, ".claude", "plugins", "cache", "agent-coordinator", "coordinator", "1.2.3", "schemas"
     )
     os.makedirs(cache_manifest_dir)
     with open(
@@ -354,7 +354,7 @@ def _clear_content_root_env(monkeypatch) -> None:
     to observe their own rung rather than short-circuiting on the reordered
     override.
     _mp_marketplace_cache_rung() is a new real
-    filesystem probe (~/.claude/plugins/cache/coordinator-claude/coordinator)
+    filesystem probe (~/.claude/plugins/cache/agent-coordinator/coordinator)
     that could accidentally resolve on a dev box with a real marketplace
     install; stub it like every other rung so isolation holds.
     """
@@ -386,7 +386,7 @@ def test_content_root_resolves_via_marketplace_cache_rung(monkeypatch: pytest.Mo
 
 def test_mp_marketplace_cache_rung_excludes_unparseable_version_dirs(monkeypatch: pytest.MonkeyPatch) -> None:
     with _tempfile.TemporaryDirectory() as _home:
-        _cache_parent = os.path.join(_home, "plugins", "cache", "coordinator-claude", "coordinator")
+        _cache_parent = os.path.join(_home, "plugins", "cache", "agent-coordinator", "coordinator")
         os.makedirs(os.path.join(_cache_parent, "0371a29ed35d"))
         os.makedirs(os.path.join(_cache_parent, "021d0d725330"))
         os.makedirs(os.path.join(_cache_parent, "1.2.3"))

@@ -56,6 +56,7 @@ def _repo(tmp_path, *, data: str = "ok\n"):
     _write(root, "t/data.txt", data)
     _git(root, "add", "-A")
     _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+    (root / "coordinator_core").mkdir()
     return root, _git(root, "rev-parse", "HEAD").strip()
 
 
@@ -276,6 +277,30 @@ def test_a_missing_third_party_module_is_an_environment_defect_not_a_red(tmp_pat
 
     assert out.verdict == cov.ENV_DEFECT and not out.red, out
     assert "pyarrow_absent_from_every_interpreter" in out.detail and "the undeclared gate interpreter" in out.detail, out
+
+
+def test_a_foreign_repo_with_no_pin_is_an_environment_defect_naming_the_key_and_runs_no_pytest(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_path_python", lambda name: None)
+    root, head = _repo(tmp_path)
+    (root / "coordinator_core").rmdir()
+    ran = []
+    monkeypatch.setattr(cov, "_run", lambda *a, **k: ran.append(a) or pytest.fail("pytest must not run"))
+
+    out = cov.verify(root, "run1", head, [READER])
+
+    assert out.verdict == cov.ENV_DEFECT and not ran, out
+    assert "interpreter-pin-defect" in out.detail and "targeted_test_python" in out.detail, out
+    assert cov.engine_python_command(root)
+
+
+def test_a_foreign_repo_with_a_resolving_pin_still_verifies_green(tmp_path):
+    root, head = _repo(tmp_path)
+    (root / "coordinator_core").rmdir()
+    (root / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n', encoding="utf-8")
+
+    assert cov.verify(root, "run1", head, [READER]).verdict == "green"
 
 
 def test_a_real_failure_beside_a_missing_module_stays_red(tmp_path):
@@ -568,6 +593,36 @@ def test_a_red_over_the_importer_cap_leads_with_the_failing_id_before_the_cap_no
     assert out.detail.index("failing:") < out.detail.index("importer cap")
     assert f"importer cap {cov.IMPORTER_CAP}: 5 importing test file(s) not run" in out.detail
     assert out.failing == (f"{READER}::test_reads_data",)
+
+
+def _importers_over_the_cap(tmp_path, *, data: str):
+    root, base = _repo(tmp_path, data=data)
+    _write(root, "t/widget.py", "X = 1\n")
+    for i in range(cov.IMPORTER_CAP + 5):
+        _write(root, f"t/test_imp_{i:03d}.py", f"import widget\n\n\ndef test_imp_{i}():\n    assert widget\n")
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "importers")
+    return root, _git(root, "rev-parse", "HEAD").strip()
+
+
+def test_importers_dropped_by_the_cap_alone_leave_the_verdict_green_with_the_cap_note(tmp_path):
+    root, head = _importers_over_the_cap(tmp_path, data="ok\n")
+
+    out = cov.verify(root, "run1", head, [READER], touched=["t/widget.py"])
+
+    assert out.verdict == "green", out
+    assert f"importer cap {cov.IMPORTER_CAP}: 5 importing test file(s) not run" in out.detail
+
+
+def test_a_red_over_the_cap_with_no_parseable_failing_id_names_its_cause_before_the_cap_note(tmp_path, monkeypatch):
+    root, head = _importers_over_the_cap(tmp_path, data="bad\n")
+    monkeypatch.setattr(cov, "failing_ids", lambda output: ())
+
+    out = cov.verify(root, "run1", head, [READER], touched=["t/widget.py"])
+
+    assert out.verdict == "red", out
+    assert out.detail.startswith("pytest exit 1; "), out.detail
+    assert out.detail.index("pytest exit 1") < out.detail.index("importer cap")
 
 
 def test_a_red_that_fails_identically_at_base_is_pre_existing_and_names_the_ids(tmp_path):
@@ -1869,6 +1924,7 @@ def test_timed_out_round_trips_through_write_verdict_and_check_verdict(tmp_path)
 
 
 def test_the_pytest_rootdir_is_the_symlink_resolved_mirror(tmp_path):
+    (tmp_path / "coordinator_core").mkdir()
     real = tmp_path / "real" / "repo"
     real.mkdir(parents=True)
     link = tmp_path / "link"
@@ -2007,6 +2063,7 @@ def _argv_spy(monkeypatch):
 
 
 def test_the_verify_argv_deselects_the_four_slow_tiers_before_the_targets(tmp_path):
+    (tmp_path / "coordinator_core").mkdir()
     argv = cov._pytest_argv(tmp_path, tmp_path, tmp_path / "bt", [READER])
 
     expr = argv[argv.index("-m", 3) + 1]
@@ -2020,6 +2077,7 @@ def _n_values(argv):
 
 
 def test_the_verify_argv_over_many_targets_pins_zero_workers_when_xdist_is_importable(tmp_path, monkeypatch):
+    (tmp_path / "coordinator_core").mkdir()
     monkeypatch.setattr(cov.os, "cpu_count", lambda: 64)
     targets = [f"t/test_{i}.py" for i in range(50)]
     monkeypatch.setattr(cov.importlib.util, "find_spec", lambda name: object())
@@ -2031,6 +2089,7 @@ def test_the_verify_argv_over_many_targets_pins_zero_workers_when_xdist_is_impor
 
 
 def test_the_verify_argv_carries_no_worker_flag_when_xdist_is_absent(tmp_path, monkeypatch):
+    (tmp_path / "coordinator_core").mkdir()
     monkeypatch.setattr(cov.importlib.util, "find_spec", lambda name: None)
     argv = cov._pytest_argv(tmp_path, tmp_path, tmp_path / "bt", [READER, _SECOND])
 

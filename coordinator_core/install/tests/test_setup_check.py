@@ -82,6 +82,47 @@ def test_statusline_fails_on_a_pinned_plugin_cache_copy(tmp_path):
     assert not item.ok and "live plugin" in item.detail
 
 
+def _tilde_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / "sh" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home / "sh" / "bin" / "statusline"
+
+
+def test_statusline_resolves_a_leading_tilde_head(tmp_path, monkeypatch):
+    target = _tilde_home(tmp_path, monkeypatch)
+    claude = tmp_path / "claude"
+    _write_settings(claude, {"statusLine": {"type": "command", "command": "~/sh/bin/statusline"}})
+    assert not setup_check.check_statusline(claude).ok
+    target.write_text("")
+    assert setup_check.check_statusline(claude).ok
+
+
+def test_guards_resolve_a_leading_tilde_hook_head(tmp_path, monkeypatch):
+    target = _tilde_home(tmp_path, monkeypatch)
+    root = tmp_path / "root"
+    (root / "coordinator_core" / "bash_guards").mkdir(parents=True)
+    (root / "coordinator_core" / "bash_guards" / "dispatch.py").write_text("")
+    claude = tmp_path / "claude"
+    hook = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "~/sh/bin/statusline"}]}]}}
+    _write_settings(claude, hook)
+    assert not setup_check.check_guards(root, claude).ok
+    target.write_text("")
+    assert setup_check.check_guards(root, claude).ok
+
+
+def test_unresolvable_tilde_user_falls_through_to_which(monkeypatch):
+    def boom(_):
+        raise RuntimeError("no such user")
+
+    monkeypatch.setattr(setup_check.os.path, "expanduser", boom)
+    monkeypatch.setattr(setup_check.shutil, "which", lambda name: "x")
+    assert setup_check._resolves("~nobody/bin/x")
+    monkeypatch.setattr(setup_check.shutil, "which", lambda name: None)
+    assert not setup_check._resolves("~nobody/bin/x")
+
+
 def test_guards_flag_unresolvable_hook_command(tmp_path):
     root = tmp_path / "root"
     (root / "coordinator_core" / "bash_guards").mkdir(parents=True)

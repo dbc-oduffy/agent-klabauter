@@ -37,20 +37,43 @@ def use_engine_root(root: str | None) -> None:
     _ENGINE_ROOT = root
 
 
-def _engine_ready() -> bool:
-    """Put the engine on sys.path (the same route vibe-coordinator uses); False when it is absent."""
+def _run_time_root() -> str | None:
+    """The engine root the hook resolver names (registry key under the settings home); None when it names none."""
     try:
-        if _ENGINE_ROOT:
-            if not (Path(_ENGINE_ROOT) / "coordinator_core" / "_engine_stamp").read_bytes():
-                return False
-            if _ENGINE_ROOT not in sys.path:
-                sys.path.insert(0, _ENGINE_ROOT)
-        else:
-            lib = str(Path(__file__).resolve().parent / "lib")
-            if lib not in sys.path:
-                sys.path.insert(0, lib)
-            import cc_invoke
+        from _unimatrix.hook_roots import hook_engine_root
 
+        return str(hook_engine_root(__file__))
+    except Exception:
+        return None
+
+
+def _engine_ready() -> bool:
+    """Put the engine on sys.path (the same route vibe-coordinator uses); False when it is absent.
+
+    An explicit root must carry the engine stamp. With none, the run-time resolver's root is used when stamped,
+    else the locator ladder.
+    """
+    try:
+        root = _ENGINE_ROOT
+        if root:
+            if not (Path(root) / "coordinator_core" / "_engine_stamp").read_bytes():
+                return False
+        else:
+            root = _run_time_root()
+            if root:
+                try:
+                    if not (Path(root) / "coordinator_core" / "_engine_stamp").read_bytes():
+                        root = None
+                except OSError:
+                    root = None
+        lib = str(Path(__file__).resolve().parent / "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import cc_invoke
+
+        if root:
+            cc_invoke.place_engine_root_on_path(root)
+        else:
             cc_invoke.ensure_engine_on_path(__file__)
         import coordinator_core.tui_status.session_status  # noqa: F401
         return True
@@ -364,6 +387,107 @@ def follow(sid: str, emit, *, home: Path | None = None, interval: float = 0.5, i
             sleep(interval)
 
 
+def owner_tree(pid: int) -> set[int]:
+    """`pid` and its descendants (Windows: the launcher's Vibe child); just `pid` without psutil."""
+    found = {pid}
+    try:
+        import psutil
+
+        found.update(c.pid for c in psutil.Process(pid).children(recursive=True))
+    except Exception:
+        pass
+    return found
+
+
+def owned_session(home: Path, owner_pid: int, tree: set[int] | None = None) -> str | None:
+    """The newest live session whose active lock names `owner_pid` or a descendant; None when there is none."""
+    pids = tree if tree is not None else owner_tree(owner_pid)
+    best: tuple[float, str] | None = None
+    try:
+        locks = list((home / "logs" / "session" / "active").glob("*.lock.json"))
+    except OSError:
+        return None
+    for lock in locks:
+        try:
+            rec = json.loads(lock.read_text(encoding="utf-8"))
+            stamp = lock.stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        sid = rec.get("session_id") if isinstance(rec, dict) else None
+        if isinstance(sid, str) and sid and rec.get("process_id") in pids and pid_alive(rec["process_id"]):
+            if best is None or stamp > best[0]:
+                best = (stamp, sid)
+    return best[1] if best else None
+
+
+def paint_row(fd: int, line: str, rows: int, cols: int) -> None:
+    """Draw `line` reversed on the last row between a cursor save and restore, and set the OSC window title."""
+    if rows < 1 or cols < 1:
+        return
+    text = line[: max(cols - 1, 0)]
+    os.write(fd, f"\x1b]0;{line}\x07\x1b7\x1b[{rows};1H\x1b[2K\x1b[7m{text}\x1b[0m\x1b8".encode("utf-8"))
+
+
+def open_terminal() -> int:
+    """Write handle on the session's terminal: /dev/tty, or CONOUT$ with VT processing on win32."""
+    if sys.platform != "win32":
+        return os.open("/dev/tty", os.O_WRONLY | os.O_NOCTTY)
+    fd = os.open("CONOUT$", os.O_WRONLY)
+    try:
+        import ctypes
+        import msvcrt
+
+        handle, mode = msvcrt.get_osfhandle(fd), ctypes.c_uint32()
+        if ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            ctypes.windll.kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:
+        pass
+    return fd
+
+
+def follow_tty(owner_pid: int, fd: int, *, home: Path | None = None, interval: float = 2.0, iterations: int | None = None,
+               sleep=time.sleep, size=None, alive=None, line_for=None, session_for=None) -> str:
+    """Repaint the status row and title for the owner's current session every `interval`; `ended` once the owner is
+    gone, `tty-lost` when the terminal cannot be written. A resume in the same process switches session id.
+
+    invariant: liveness is checked before each paint, so nothing is drawn after Vibe has left the screen.
+    """
+    home = home or vibe_home()
+    alive = alive or (lambda: pid_alive(owner_pid))
+    size = size or (lambda: tuple(os.get_terminal_size(fd)))
+    line_for = line_for or (lambda sid: status_line(sid, home))
+    session_for = session_for or (lambda: owned_session(home, owner_pid))
+    count = 0
+    while iterations is None or count < iterations:
+        count += 1
+        if not alive():
+            return "ended"
+        sid = session_for()
+        if sid:
+            try:
+                cols, rows = size()
+                paint_row(fd, line_for(sid), rows, cols)
+            except OSError:
+                return "tty-lost"
+        sleep(interval)
+    return "running"
+
+
+def run_tty_follower(owner_pid: int) -> int:
+    """`--owner-pid PID --follow-tty`: open the controlling terminal and follow; exits quietly when it has none."""
+    try:
+        fd = open_terminal()
+    except OSError:
+        return 0
+    try:
+        follow_tty(owner_pid, fd)
+    except Exception:
+        pass
+    finally:
+        os.close(fd)
+    return 0
+
+
 def claim_follower(sid: str, directory: Path) -> Path | None:
     """Take the one follower slot for this session; None when a live follower already holds it.
 
@@ -427,15 +551,24 @@ def live_sessions(home: Path | None = None, env: dict[str, str] | None = None) -
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if any(a in ("-h", "--help") for a in args):
-        print("usage: vibe-status-companion [--json] | --session UUID [--follow]\n"
+        print("usage: vibe-status-companion [--json] | --session UUID [--follow] | --owner-pid PID --follow-tty\n"
               "Live Mistral (Vibe) sessions from Vibe's own session files, or one session's address, spend and workflow; read-only.")
         return 0
+    if "--owner-pid" in args[:-1] and "--follow-tty" in args:
+        owner = args[args.index("--owner-pid") + 1]
+        return run_tty_follower(int(owner)) if owner.isdigit() else 2
     if "--session" in args[:-1]:
         sid = args[args.index("--session") + 1]
         if "--follow" in args:
             home = vibe_home()
-            slot = claim_follower(sid, Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings")
-                                  / "unimatrix" / "vibe-follow")
+            base = Path(os.environ.get("CLAUDE_HOME") or Path.home())
+            new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+            override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+            if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
+                settings_root = Path(override)
+            else:
+                settings_root = legacy if legacy.exists() and not new.exists() else new
+            slot = claim_follower(sid, settings_root / "unimatrix" / "vibe-follow")
             if slot is None:
                 return 0
             try:

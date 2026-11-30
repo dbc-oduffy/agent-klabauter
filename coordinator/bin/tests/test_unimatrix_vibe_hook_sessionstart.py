@@ -290,14 +290,99 @@ def test_native_parser_reads_the_worker_pointer_and_shows_no_status_line_for_a_w
     assert (context, message, failure) == (pointer, None, None)
 
 
-def test_native_parser_shows_the_status_line_and_adds_no_em_context(tmp_path, monkeypatch):
+def test_native_parser_shows_the_status_line_and_hands_the_model_its_own_name(tmp_path, monkeypatch):
     monkeypatch.setattr(hook, "status_line_for", lambda payload, root=None: "ADDR · idle")
     reg = tmp_path / "registry"
     write_address(reg)
     out = hook.run(PAYLOAD, tmp_path / "peers.json", registry_dir=reg)
     context, message, failure = _native_parse(json.dumps(out))
-    assert context is None and failure is None and message.startswith("ADDR · idle")
+    assert failure is None and message.startswith("ADDR · idle")
+    assert ADDRESS["name"] in context and "unimatrix-send.py" in context and "--to" in context
     assert _native_parse(json.dumps(hook.status_only(PAYLOAD)))[:2] == [None, "ADDR · idle"]
+
+
+def test_a_bound_session_is_told_its_name_and_the_send_command_in_additional_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(hook, "status_line_for", lambda payload, root=None: None)
+    reg = tmp_path / "registry"
+    write_address(reg)
+    out = hook.run(PAYLOAD, tmp_path / "peers.json", registry_dir=reg)
+    context = out["hook_specific_output"]["additional_context"]
+    assert f"Your Unimatrix session name is {ADDRESS['name']}" in context
+    assert f"{hook.HERE / 'unimatrix-send.py'}" in context and "--list" in context
+    assert out["system_message"].startswith(f"unimatrix: peer {ADDRESS['name']} bound")
+
+
+def test_a_degraded_session_is_still_told_its_raw_routable_name_and_the_cause(tmp_path, engine_allocator):
+    root, registry, _ = engine_allocator
+    sys.modules["coordinator_core.session.external_registry"].register_current = lambda payload: 1 / 0
+    out = hook.run(PAYLOAD, tmp_path / "p.json", registry, engine_root=str(root))
+    context = out["hook_specific_output"]["additional_context"]
+    assert f"vibe-{THREAD}" in context and "ZeroDivisionError" in context
+    assert "ZeroDivisionError" in out["system_message"] and "unbound" in out["system_message"]
+
+
+def test_an_unstamped_engine_is_named_not_silently_skipped(tmp_path, engine_allocator):
+    root, registry, calls = engine_allocator
+    (root / "coordinator_core" / "_engine_stamp").write_text("", encoding="utf-8")
+    out = hook.run(PAYLOAD, tmp_path / "p.json", registry, engine_root=str(root))
+    assert calls == [] and "not a stamped engine checkout" in out["system_message"]
+
+
+def test_a_payload_without_cwd_still_registers_under_the_hook_processs_cwd(tmp_path, engine_allocator):
+    root, registry, calls = engine_allocator
+    hook.run({"session_id": THREAD}, tmp_path / "p.json", registry, engine_root=str(root))
+    assert calls and Path(calls[0]["cwd"]).is_absolute()
+
+
+def _registry_toml(tmp_path, engine):
+    home = tmp_path / "home" / ".agent-coordinator-settings"
+    (home / "machine-local").mkdir(parents=True)
+    if engine is not None:
+        (home / "machine-local" / "registry.toml").write_text(
+            f'[repos]\nagent_klabauter = "{Path(engine).as_posix()}"\n', encoding="utf-8")
+    return home
+
+
+def _bare_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", "placeholder")
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME")
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+
+
+def test_main_finds_settings_home_and_engine_with_the_settings_variable_unset(tmp_path, monkeypatch):
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    _registry_toml(tmp_path, engine)
+    _bare_environment(tmp_path, monkeypatch)
+    seen = {}
+    monkeypatch.setattr(hook, "run", lambda payload, engine_root=None: seen.setdefault("root", engine_root))
+    monkeypatch.setattr(sys, "argv", ["hook", "--engine-root", str(tmp_path / "moved-away")])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": THREAD})))
+    assert hook.main() == 0 and seen["root"] == str(engine)
+
+
+def test_main_names_a_missing_engine_instead_of_passing_silently(tmp_path, monkeypatch, capsys):
+    _registry_toml(tmp_path, None)
+    _bare_environment(tmp_path, monkeypatch)
+    monkeypatch.setattr(hook, "status_line_for", lambda payload, root=None: None)
+    monkeypatch.setattr(sys, "argv", ["hook"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(PAYLOAD)))
+    assert hook.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "repos.agent_klabauter" in out["system_message"] and "HookRootsError" in out["system_message"]
+    assert f"vibe-{THREAD}" in out["hook_specific_output"]["additional_context"]
+
+
+def test_pre_agent_status_row_registers_a_session_the_start_hook_missed_and_only_then(tmp_path, engine_allocator):
+    root, registry, calls = engine_allocator
+    registry.joinpath(f"{THREAD}.json").unlink(missing_ok=True)
+    hook.status_only(PAYLOAD, str(root), registry)
+    assert len(calls) == 1
+    hook.status_only(PAYLOAD, str(root), registry)
+    assert len(calls) == 1
 
 
 def test_the_top_level_additional_context_is_what_the_native_parser_drops():

@@ -40,9 +40,9 @@ class AgyApply:
 
 
 def expected_url(env: Mapping[str, str]) -> str:
-    """The example-retrieval-repo Streamable HTTP address: EXAMPLE_RETRIEVAL_REPO_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
-    host = env.get("EXAMPLE_RETRIEVAL_REPO_HTTP_HOST") or DEFAULT_HOST
-    port = env.get("EXAMPLE_RETRIEVAL_REPO_HTTP_PORT") or DEFAULT_PORT
+    """The example-retrieval-repo Streamable HTTP address: PROJECT_RAG_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
+    host = env.get("PROJECT_RAG_HTTP_HOST") or DEFAULT_HOST
+    port = env.get("PROJECT_RAG_HTTP_PORT") or DEFAULT_PORT
     return f"http://{host}:{port}/mcp"
 
 

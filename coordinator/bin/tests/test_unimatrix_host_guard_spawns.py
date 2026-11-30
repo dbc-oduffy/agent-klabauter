@@ -102,7 +102,8 @@ def test_cli_agy_degrade_denies_irreversible_and_allows_status(tmp_path):
     for command, decision in (("git reset --hard", "deny"), ("git status", "allow")):
         proc = subprocess.run([sys.executable, str(SCRIPT), "--host", "agy", "--engine-root", str(REPO / "no-such-dir")],
                               input=agy_command(command), capture_output=True, text=True,
-                              env={**os.environ, "PYTHONPATH": str(REPO)})
+                              env={**os.environ, "PYTHONPATH": str(REPO), "COORDINATOR_SETTINGS_HOME": str(tmp_path),
+                                   "COORDINATOR_ENGINE_ROOT": "", "MACHINE_LOCAL_REGISTRY_DIR": str(tmp_path / "machine-local")})
         assert proc.returncode == 0 and proc.stderr.strip() == "degraded"
         (line,) = proc.stdout.splitlines()
         assert json.loads(line)["decision"] == decision and json.loads(line)["reason"]

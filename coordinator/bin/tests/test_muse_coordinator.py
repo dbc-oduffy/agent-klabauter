@@ -1,4 +1,5 @@
-"""muse-coordinator resolves muse by a rung ladder, fails closed, and always passes --contributor-mode off."""
+"""muse-coordinator resolves muse by a rung ladder, fails closed, always passes --contributor-mode off, shows the
+registered name in the status row and says once when the workspace is untrusted."""
 
 import importlib.util
 import json
@@ -247,8 +248,13 @@ def test_without_the_muse_provider_the_address_and_dollars_show_unknown(tmp_path
     assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown"
 
 
-def test_a_registered_session_without_published_usage_shows_unknown_dollars(tmp_path, monkeypatch):
+def test_a_registered_session_without_a_status_record_shows_its_registered_name(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: _row()})
+    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown"
+
+
+def test_a_registration_without_a_versioned_address_still_shows_unknown(tmp_path, monkeypatch):
+    _registry(monkeypatch, {SID: {**_row(), "address_version": 0}})
     assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown"
 
 
@@ -477,7 +483,9 @@ def test_the_hook_flag_swallows_a_broken_payload_and_prints_nothing(monkeypatch,
 
 def test_engine_submit_reports_an_unreachable_engine_as_a_refusal(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "none"))
-    assert mc.engine_submit({"ask": "x"})["refused"].startswith("engine unreachable")
+    refused = mc.engine_submit({"ask": "x"})["refused"]
+    assert refused.startswith("engine route: engine_ask.submit did not run because")
+    assert "FileNotFoundError" not in refused and str(tmp_path) not in refused
 
 
 def test_a_retry_carrying_the_rewritten_args_is_the_same_launch(tmp_path):
@@ -801,3 +809,92 @@ def test_the_follower_without_a_controlling_terminal_exits_quietly_and_claims_no
     monkeypatch.setattr(mc.os, "open", lambda *a, **k: (_ for _ in ()).throw(OSError("no tty")))
     assert mc._run_follower(SID, tmp_path) == 0
     assert not list(tmp_path.glob("*.pid"))
+
+
+def _trust(tmp_path, projects):
+    (tmp_path / "muse").mkdir(exist_ok=True)
+    (tmp_path / "muse" / "trust.json").write_text(json.dumps({"schema_version": 1, "projects": projects}))
+    return {"XDG_CONFIG_HOME": str(tmp_path)}
+
+
+def test_an_untrusted_workspace_prints_one_line_and_a_trusted_one_prints_nothing(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    env = _trust(tmp_path, {str(work): {"decision": "trusted"}})
+    assert mc.untrusted_workspace_line(str(work), env, "linux") is None
+    assert mc.untrusted_workspace_line(str(work / "sub"), env, "linux") is None
+    other = tmp_path / "other"
+    other.mkdir()
+    line = mc.untrusted_workspace_line(str(other), env, "linux")
+    assert line and "\n" not in line and "Muse will ask" in line and str(other) in line
+
+
+@pytest.mark.parametrize("projects", [{}, {"X": {"decision": "declined"}}])
+def test_a_workspace_without_a_trusted_decision_is_untrusted(tmp_path, projects):
+    work = tmp_path / "work"
+    work.mkdir()
+    env = _trust(tmp_path, {**projects, str(work): {"decision": "declined"}})
+    assert mc.untrusted_workspace_line(str(work), env, "linux")
+
+
+def test_a_missing_or_unreadable_trust_file_is_untrusted_and_nothing_is_written(tmp_path):
+    env = {"XDG_CONFIG_HOME": str(tmp_path)}
+    assert mc.untrusted_workspace_line(str(tmp_path), env, "linux")
+    assert not (tmp_path / "muse" / "trust.json").exists()
+    (tmp_path / "muse").mkdir()
+    (tmp_path / "muse" / "trust.json").write_text("not json")
+    assert mc.untrusted_workspace_line(str(tmp_path), env, "linux")
+    assert (tmp_path / "muse" / "trust.json").read_text() == "not json"
+
+
+def test_the_launch_prints_the_untrusted_line_to_stderr_then_execs(tmp_path, monkeypatch, capsys):
+    muse = _touch(tmp_path / ".local" / "bin" / "muse")
+    seen = {}
+    monkeypatch.setattr(mc.os, "execv", lambda path, argv: seen.update(path=path))
+    monkeypatch.chdir(tmp_path)
+    mc.main([], {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "PATH": ""}, "linux")
+    err = capsys.readouterr().err
+    assert seen["path"] == muse and err.count("\n") == 1 and "not trusted by Muse" in err
+
+
+def test_a_trusted_launch_prints_nothing(tmp_path, monkeypatch, capsys):
+    _touch(tmp_path / ".local" / "bin" / "muse")
+    env = _trust(tmp_path, {str(tmp_path): {"decision": "trusted"}})
+    monkeypatch.setattr(mc.os, "execv", lambda path, argv: None)
+    monkeypatch.chdir(tmp_path)
+    mc.main([], {"HOME": str(tmp_path), "PATH": "", **env}, "linux")
+    assert capsys.readouterr().err == ""
+
+
+def test_a_session_that_registers_after_the_grace_is_still_waited_for_while_the_host_lives(tmp_path, monkeypatch):
+    reason, _ = _pipe_row(tmp_path, monkeypatch, lookups=[None] * 50, sizes=[(80, 24)] * 50, lines=["u"] * 50,
+                          iterations=50, grace=0.005, host_alive=lambda: True)
+    assert reason == "running"
+
+
+def test_a_host_that_died_before_registering_ends_the_row_after_the_grace(tmp_path, monkeypatch):
+    reason, _ = _pipe_row(tmp_path, monkeypatch, lookups=[None] * 50, sizes=[(80, 24)] * 50, lines=["u"] * 50,
+                          iterations=50, grace=0.005, host_alive=lambda: False)
+    assert reason == "ended"
+
+
+def test_the_follower_flag_takes_an_optional_host_pid_and_rejects_a_non_numeric_one(monkeypatch):
+    got = []
+    monkeypatch.setattr(mc, "_run_follower", lambda sid, directory=None, host_pid=None: got.append((sid, host_pid)) or 0)
+    assert mc.main([mc.ROW_FOLLOW_FLAG, SID, "123"], {}, "linux") == 0
+    assert mc.main([mc.ROW_FOLLOW_FLAG, SID], {}, "linux") == 0
+    assert got == [(SID, 123), (SID, None)]
+    monkeypatch.setattr(mc, "resolve_muse_binary", lambda *a, **k: mc.Resolution(None, None, ()))
+    assert mc.main([mc.ROW_FOLLOW_FLAG, SID, "x"], {}, "linux") == 2
+
+
+def test_the_spawned_follower_carries_the_muse_pid_it_was_started_under(monkeypatch):
+    popen = []
+    monkeypatch.setattr(mc.sys, "platform", "linux")
+    monkeypatch.setattr(mc, "_host_pid", lambda: 777)
+    monkeypatch.setattr(mc.subprocess, "Popen", lambda argv, **k: popen.append(argv))
+    mc._spawn_follower(SID)
+    assert popen[0][-2:] == [SID, "777"]
+    monkeypatch.setattr(mc, "_host_pid", lambda: None)
+    mc._spawn_follower(SID)
+    assert popen[1][-1] == SID

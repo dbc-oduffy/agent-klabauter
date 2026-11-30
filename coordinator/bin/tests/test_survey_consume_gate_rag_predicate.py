@@ -147,9 +147,10 @@ def test_rag_present_tree_fills_the_census_slot_without_invoking_an_op(gate, tmp
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "f.py").write_text("x\n", encoding="utf-8")
     from coordinator_core.architecture_survey import tree_census
+    from coordinator_core.git.run import GitResult
 
     monkeypatch.setattr(
-        tree_census.subprocess, "run", lambda argv, **k: __import__("subprocess").CompletedProcess(argv, 0, stdout=b"a/f.py\0", stderr=b"")
+        tree_census, "run_git", lambda argv, **k: GitResult(0, "", "", False, stdout_bytes=b"a/f.py\0")
     )
 
     out = gate.run_gate(

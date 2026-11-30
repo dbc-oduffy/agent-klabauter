@@ -161,3 +161,52 @@ def test_mistral_allocates_router_address_when_no_preferred_name(tmp_path: Path,
     ))
     rec = registry.register_current({"session_id": SID_VIBE, "cwd": str(cwd), "provider": "mistral"})
     assert registry._MISTRAL_ADDRESS.fullmatch(rec["name"]) is not None
+
+
+def test_is_vibe_host_accepts_a_windows_python_launcher_naming_vibe_exe():
+    python = r"tools\mistral-vibe\Scripts\python.exe"
+    assert registry._is_vibe_host(_proc("python.exe", [python, r"bin\vibe.exe"]))
+    assert not registry._is_vibe_host(_proc("python.exe", [python, r"bin\vibes.exe"]))
+
+
+def _lock_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lock_proc, lock_sid: str = SID_VIBE):
+    import psutil
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.delenv("COORDINATOR_AGENT_WORKER", raising=False)
+    monkeypatch.delenv("COORDINATOR_AGENT_ROLE", raising=False)
+    monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: True)
+    monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
+    monkeypatch.setattr(harness_registry, "registry_dir", lambda: None)
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    home = tmp_path / "vibe-home"
+    active = home / "logs" / "session" / "active"
+    active.mkdir(parents=True)
+    (active / f"{SID_VIBE}.lock.json").write_text(
+        json.dumps({"process_id": 77, "session_id": lock_sid}), encoding="utf-8")
+    ancestors = SimpleNamespace(parents=lambda: [_proc("zsh", pid=500)], create_time=lambda: 1.0,
+                                is_running=lambda: True)
+    monkeypatch.setattr(psutil, "Process", lambda pid: lock_proc if pid == 77 else ancestors)
+    return ({"session_id": SID_VIBE, "cwd": str(cwd), "provider": "mistral",
+             "hook_event_name": "SessionStart", "source": "startup"}, {"VIBE_HOME": str(home)})
+
+
+def _running(proc):
+    proc.is_running = lambda: True
+    return proc
+
+
+def test_mistral_registers_from_the_active_lock_when_no_ancestor_is_a_vibe_host(tmp_path, monkeypatch):
+    payload, env = _lock_world(tmp_path, monkeypatch, _running(_proc("vibe", ["vibe"], pid=77)))
+    rec = registry.register_current(payload, env=env)
+    assert rec["pid"] == 77 and rec["role"] == "em" and registry._MISTRAL_ADDRESS.fullmatch(rec["name"])
+
+
+@pytest.mark.parametrize("case", ["not-vibe", "other-session"])
+def test_mistral_active_lock_fallback_still_refuses_what_is_not_this_sessions_vibe(tmp_path, monkeypatch, case):
+    lock_proc = _running(_proc("vibe" if case == "other-session" else "bash", pid=77))
+    payload, env = _lock_world(tmp_path, monkeypatch, lock_proc,
+                               lock_sid="02a205b1-9999-4222-8333-444455556666" if case == "other-session" else SID_VIBE)
+    with pytest.raises(ValueError, match="no observed Vibe ancestor"):
+        registry.register_current(payload, env=env)

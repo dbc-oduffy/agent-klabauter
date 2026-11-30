@@ -204,7 +204,7 @@ def test_posix_vibe_execs_without_streams(monkeypatch):
 def test_main_dispatches_interactive_and_headless(monkeypatch):
     seen = []
     monkeypatch.setattr(vc, "vibe_binary", lambda: "/usr/local/bin/vibe")
-    monkeypatch.setattr(vc, "exec_vibe", lambda argv: seen.append(argv) or 0)
+    monkeypatch.setattr(vc, "exec_vibe", lambda argv, **kw: seen.append(argv) or 0)
 
     assert vc.main(["--coordinator", "--trust"]) == 0
     assert seen[-1][0] == "/usr/local/bin/vibe"
@@ -237,6 +237,86 @@ def test_plan_flags_fall_back_to_empty_when_the_catalogue_is_absent(tmp_path, mo
     monkeypatch.setitem(sys.modules, "cc_invoke", None)
     spec2.loader.exec_module(relocated)
     assert relocated._plan_flags([]) == []
+
+
+class _Exec(Exception):
+    pass
+
+
+def _main(argv):
+    try:
+        vc.main(argv)
+    except _Exec:
+        pass
+
+
+def _follower_spy(monkeypatch, *, tty=True):
+    events = []
+    monkeypatch.setattr(vc, "_on_terminal", lambda: tty)
+    monkeypatch.setattr(vc.subprocess, "Popen", lambda argv, **kw: events.append(("popen", argv, kw)))
+
+    def execvp(f, argv):
+        events.append(("exec", argv))
+        raise _Exec
+
+    monkeypatch.setattr(vc.os, "execvp", execvp)
+    monkeypatch.setattr(vc.os, "name", "posix")
+    monkeypatch.setattr(vc, "vibe_binary", lambda: "/usr/local/bin/vibe")
+    return events
+
+
+def test_interactive_launch_starts_exactly_one_follower_before_the_exec(monkeypatch):
+    events = _follower_spy(monkeypatch)
+    _main(["--trust"])
+    kinds = [e[0] for e in events]
+    assert kinds == ["popen", "exec"]
+    argv = events[0][1]
+    assert Path(argv[1]).name == "vibe-status-companion.py"
+    assert argv[2:] == ["--owner-pid", str(vc.os.getpid()), "--follow-tty"]
+    assert events[0][2]["process_group"] == 0 and events[0][2]["stdin"] is vc.subprocess.DEVNULL
+
+
+def test_follower_command_carries_no_engine_path_and_no_pty_proxy(monkeypatch):
+    events = _follower_spy(monkeypatch)
+    _main([])
+    argv = events[0][1]
+    assert not any("claude-klabauter" in a or "agent-klabauter" in a or "--engine-root" in a for a in argv)
+    assert events[1][1][0] == "/usr/local/bin/vibe"
+
+
+@pytest.mark.parametrize("argv", [["-p", "hi"], ["--prompt=hi"]])
+def test_headless_starts_no_follower(monkeypatch, argv):
+    events = _follower_spy(monkeypatch)
+    _main(argv)
+    assert [e[0] for e in events] == ["exec"]
+
+
+def test_no_terminal_starts_no_follower(monkeypatch):
+    events = _follower_spy(monkeypatch, tty=False)
+    _main([])
+    assert [e[0] for e in events] == ["exec"]
+
+
+def test_a_failing_follower_never_blocks_the_launch(monkeypatch):
+    events = _follower_spy(monkeypatch)
+
+    def boom(argv, **kw):
+        raise OSError("no spawn")
+
+    monkeypatch.setattr(vc.subprocess, "Popen", boom)
+    _main([])
+    assert [e[0] for e in events] == ["exec"]
+
+
+def test_windows_follower_shares_the_console_and_vibe_is_still_a_child(monkeypatch):
+    events = _follower_spy(monkeypatch)
+    monkeypatch.setattr(vc.os, "name", "nt")
+    monkeypatch.setattr(vc.subprocess, "run", lambda argv, **kw: events.append(("run", argv)) or type("R", (), {"returncode": 0})())
+    _main([])
+    assert [e[0] for e in events] == ["popen", "run"]
+    kw = events[0][2]
+    assert "process_group" not in kw and kw["creationflags"] == getattr(vc.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    assert not kw["creationflags"] & 0x08000000
 
 
 def test_coordinator_vibe_alias_delegates():

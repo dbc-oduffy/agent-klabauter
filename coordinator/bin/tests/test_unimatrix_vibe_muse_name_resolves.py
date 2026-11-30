@@ -64,7 +64,9 @@ def native_roster(request, tmp_path, monkeypatch):
                 legs = home / "unimatrix" / "muse-legs"
                 _write_row(legs / f"{sid}.json", session_id=sid, pid=pid, proc_start=proc.proc_start(pid),
                            native_record=str(record))
-                names[sid] = f"muse-{sid}"
+                names[sid] = f"repo-muse-{label}"
+                _write_row(home / "host-sessions" / "muse" / f"{sid}.json",
+                           provider=vendor, session_id=sid, name=names[sid])
                 queues[sid] = legs / f"{sid}.queue"
                 retire[sid] = record.unlink
 
@@ -83,8 +85,9 @@ def native_roster(request, tmp_path, monkeypatch):
 
         monkeypatch.setattr(router, "_spawn_face", skip_listen)
         asyncio.run(router.refresh_discovered())
+        prefix = "vibe" if vendor == "mistral" else "muse"
         assert router.peers == {
-            name: {"name": name, "vendor": vendor, "target": sid}
+            name: {"name": name, "vendor": vendor, "target": sid, "aliases": [f"{prefix}-{sid}"]}
             for sid, name in names.items()
         }
         yield vendor, router, names, queues, retire, endpoints
@@ -143,6 +146,15 @@ def test_named_send_and_reply_keep_the_exact_session(native_roster, monkeypatch)
     _, stamped_sender, body = router_module._contract().parse_inbound(frame)
     assert stamped_sender == names[TARGET]
     assert f"[{names[TARGET]}] echo {nonce}" in body
+
+
+def test_the_raw_session_address_still_reaches_the_session_named_by_the_registry(native_roster):
+    vendor, router, names, queues, _, _ = native_roster
+    prefix = "vibe" if vendor == "mistral" else "muse"
+    accepted = asyncio.run(router._dispatch({"op": "send", "as": "cli", "as_session": ORIGIN,
+                                             "to": f"{prefix}-{TARGET}", "text": "by raw address"}))
+    assert accepted["ok"] and accepted["queued"]
+    assert queues[TARGET].exists() and not queues[NEIGHBOR].exists()
 
 
 @pytest.mark.parametrize("destination", ["unknown", "stale"])

@@ -1303,6 +1303,11 @@ def fire_workflow(
         except OSError:
             max_turns = DEFAULT_MAX_TURNS
 
+    if run_id and not notify_to:
+        from coordinator_core.ops.dispatch_emit.failed_fire_halt import submitter_of
+
+        notify_to = submitter_of(Path(resolved_cwd), run_id)
+
     registry_dir, fire_id, record_path, reservation = reserve_fire(
         script, resolved_cwd, script_sha256, expected=expected,
         concurrency_cap=concurrency_cap, notify_to=notify_to, refire=refire,
@@ -1395,6 +1400,7 @@ def fire_workflow(
     }
     if run_id:
         record["run_id"] = run_id
+        record["halt_on_exit"] = True
     if exit_code is not None:
         record["startup_exit"] = True
         record["startup_log_tail"] = _startup_log_tail(log_path)
@@ -1404,7 +1410,7 @@ def fire_workflow(
         record["status_checked_at"] = time.time()
         record["log_size_bytes"] = _log_size_bytes(str(log_path))
     saved = _write_record(record_path, record)
-    if record["state"] == "exited" and notify_to:
+    if record["state"] == "exited" and (notify_to or run_id):
         from coordinator_core.ops.workflow_fire.notify import refresh_record
 
         return refresh_record(record_path, saved)

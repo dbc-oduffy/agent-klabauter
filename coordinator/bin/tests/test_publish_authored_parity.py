@@ -38,7 +38,7 @@ def _trees(tmp_path: Path, authored: bytes, shipped: bytes | None):
 
 
 def _target(doe: Path, source_map: str):
-    return publish.ResolvedTarget(name="coordinator-claude", mode="mirror", source_dir=doe,
+    return publish.ResolvedTarget(name=publish._PLUGIN_PAYLOAD_ROW, mode="mirror", source_dir=doe,
                                   dest_dir=doe.parent / "dest", source_map=source_map)
 
 

@@ -4756,37 +4756,6 @@ def _write_report_best_effort(report: Report) -> None:
         print(f"[cloud_setup] could not write install report: {e}")
 
 
-def write_environment_import(root: Path, variant: str) -> None:
-    """Write `.claude/environment.md` from `docs/claude-md/environment.<variant>.md`.
-
-    The project CLAUDE.md imports this file; a missing source is reported, never fatal.
-    """
-    src = root / "docs" / "claude-md" / f"environment.{variant}.md"
-    dest = root / ".claude" / "environment.md"
-    try:
-        text = src.read_text(encoding="utf-8")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8", newline="\n")
-    except OSError as exc:
-        print(f"[cloud_setup] WARN environment: could not write {dest} from {src}: {exc}")
-        return
-    print(f"[cloud_setup] environment: wrote {dest} ({variant} variant)")
-
-
-def write_cloud_environment_imports() -> None:
-    """Write the cloud `.claude/environment.md` into the engine clone AND every mounted
-    checkout that carries the variant source — the mounted work tree is the one whose
-    CLAUDE.md a session actually loads."""
-    roots = [Path(CLONES["klabauter"]["dest"])]
-    for root in session_source_roots():
-        try:
-            roots += sorted(c for c in root.iterdir() if (c / "docs" / "claude-md" / "environment.cloud.md").is_file())
-        except OSError:
-            continue
-    for root in roots:
-        write_environment_import(root, "cloud")
-
-
 #: Test runner deps the repos' test commands need — mirrors agent-klabauter's
 #: `[project.optional-dependencies] test` (parity pinned by test_cloud_setup_test_deps.py).
 TEST_DEPS = ("pytest>=9.1", "pytest-xdist>=3.8", "pytest-timeout>=2.3")
@@ -4865,12 +4834,6 @@ def main(argv: "list[str] | None" = None) -> int:
     run_step(
         "link engine CLI shims onto image PATH",
         lambda: link_engine_cli_shims_onto_image_path(report),
-        report,
-    )
-    # AFTER setup.py, which writes the local variant into the same file.
-    run_step(
-        "write cloud environment import",
-        write_cloud_environment_imports,
         report,
     )
     run_step("register plugin settings", register_plugin_settings, report)

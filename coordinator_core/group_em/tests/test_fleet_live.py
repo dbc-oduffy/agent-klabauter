@@ -257,6 +257,7 @@ def test_alias_rows_of_one_host_collapse_to_the_freshest(tmp_path, monkeypatch):
 
 def test_gather_on_the_raw_registry_samples_the_local_box_once(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(fl.socket, "gethostname", lambda: "machine-a")
     local = box_registry.local_box_id(home)
     _reg(home, "machine-a", str(home), "u@machine-a.local", 5)
     samples = []
@@ -353,6 +354,7 @@ def _specs(home, **data):
 
 def test_known_boxes_adds_each_box_specs_peer_once_and_folds_the_local_box(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(fl.socket, "gethostname", lambda: "machine-a")
     local = box_registry.local_box_id(home)
     _reg(home, "machine-a", str(home), "u@machine-a.local", 5)
     _reg(home, "Mac-mini", "/far/root", "u@Mac-mini.local", 4)

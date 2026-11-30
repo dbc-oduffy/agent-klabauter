@@ -1,6 +1,6 @@
 # Sanctioned shell-out carve-outs
 
-> The closed list referenced by `CLAUDE.md` § Runtime conventions. New automation is naked
+> The closed list referenced by `AGENTS.md` § Runtime conventions. New automation is naked
 > Python (3.11+); these are the ONLY sanctioned residual shell-outs. Extended only by a new PM
 > ruling, never by local judgment call.
 >
@@ -37,7 +37,7 @@ invisible to that guard). See that module's own docstring for the artifact-side 
 
 ## Hot-path classification — commit and session-start
 
-`CLAUDE.md` § Runtime conventions: "a bash-spawning script or hook on the commit/session hot path
+`AGENTS.md` § Runtime conventions: "a bash-spawning script or hook on the commit/session hot path
 is **break-class**, reimplemented in naked Python as touched." That standard is stricter than
 "carve-out-worthy" — a hot-path site is fix-by-default even if its rationale would otherwise
 survive class (a)-(f) scrutiny. This section names the hot-path subset explicitly rather than
@@ -570,7 +570,7 @@ there is no longer a fifth site to track.
 **`PLAIN_SPAWN` sites are out of scope for this doc's classes (a)-(f) and its machine-readable
 register by construction** — both name only shell-shaped spawns (`SHELL_BINARY`/`SHELL_TRUE`). A
 `subprocess.run(["git", …])` call with a literal or resolvable argv is already naked Python, not a
-shell-out, and isn't what CLAUDE.md's "no bash" rule targets.
+shell-out, and isn't what AGENTS.md's "no bash" rule targets.
 `test_no_unsanctioned_shell_spawn.py`'s gate itself scopes to its `_SHELL_SHAPED` set
 (`SHELL_BINARY`/`SHELL_TRUE`) only, so these sites were never at risk of failing it, before or
 after the `DEFAULT_EXCLUDE` change. No class or register entry is added here, for the same reason

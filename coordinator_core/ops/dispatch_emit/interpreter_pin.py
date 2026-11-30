@@ -46,6 +46,7 @@ CONFIG_FILE = "coordinator.local.md"
 SOURCE_FAST_CMD = "fast_test_cmd"
 SOURCE_PROVISIONED = "provisioned"
 SOURCE_NONE = "none"
+SOURCE_PATH = "path-unpinned"
 
 
 class TargetedPython(NamedTuple):
@@ -289,8 +290,8 @@ def _imports_pytest(command: str) -> bool:
 
 
 def _fallback_candidates() -> list:
-    """Interpreters to try after the pin: this process's, then PATH's python3/python and `~/.local/bin`."""
-    out: list = [sys.executable]
+    """PATH's python3/python and `~/.local/bin`: the candidates after the pin and this process's own interpreter."""
+    out: list = []
     for name in ("python3", "python"):
         for search in (None, str(Path.home() / ".local" / "bin")):
             hit = shutil.which(name, path=search)
@@ -299,18 +300,71 @@ def _fallback_candidates() -> list:
     return out
 
 
+class InterpreterPinDefect(RuntimeError):
+    """No interpreter may run a foreign repo's tests: its declared pin fails, or it declares none and no PATH Python
+    imports pytest. `pin`, `source` and `defect` say why."""
+
+    def __init__(self, repo_root: Union[str, Path], pin: TargetedPython) -> None:
+        self.pin, self.source = pin.command, pin.source
+        self.defect = pin.defect or f"no `{SOURCE_KEY}` pin is declared"
+        what = f"pin `{pin.command}` (from {pin.source}): {self.defect}" if pin.command else self.defect
+        super().__init__(f"interpreter-pin-defect: {what}; {remedy_for(repo_root)}")
+
+
+def is_foreign(repo_root: Union[str, Path]) -> bool:
+    """True when `repo_root` holds no `coordinator_core` package: the engine's own interpreter never runs its tests."""
+    return not os.path.isdir(os.path.join(str(repo_root), "coordinator_core"))
+
+
+def _path_python(name: str) -> Optional[str]:
+    """`name` on PATH without the WindowsApps entries, whose Store alias is not an interpreter."""
+    from coordinator_core.codex_runner.sandbox_preflight import is_windowsapps_path
+
+    entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    return shutil.which(name, path=os.pathsep.join(e for e in entries if e and not is_windowsapps_path(e)))
+
+
+def _leading_python(repo_root: Union[str, Path]) -> Optional[str]:
+    """The interpreter leading the repo's `fast_test_cmd`: bare python/python3 from PATH, or a repo-relative path
+    that exists (a venv's); None when it leads with neither."""
+    tokens = read_local_md_key(str(repo_root), SOURCE_FAST_CMD).split()
+    token = tokens[0].strip("\"'") if tokens else ""
+    if token in ("python", "python3"):
+        return _path_python(token)
+    if not re.search(r"[\\/]", token) or not _ABS_INTERPRETER.match(re.split(r"[\\/]", token)[-1]):
+        return None
+    path = os.path.abspath(os.path.join(str(repo_root), token))
+    return path if _unresolved(path) is None else None
+
+
+def _unpinned_foreign(repo_root: Union[str, Path]) -> Optional[TargetedPython]:
+    """The Python an unpinned foreign repo's tests run under, or None: the one leading its `fast_test_cmd`, then PATH's
+    python3 and python; the first that imports pytest. `sys.executable` is not a candidate."""
+    for cand in (_leading_python(repo_root), _path_python("python3"), _path_python("python")):
+        if cand and _imports_pytest(cand):
+            return TargetedPython(cand, SOURCE_PATH, None)
+    return None
+
+
 def resolve_test_runner_python(repo_root: Union[str, Path]) -> TargetedPython:
     """`resolve_targeted_test_python` whose command is also able to import pytest.
 
-    A pin that cannot is replaced, in order, by this process's interpreter and then the PATH ones, with source
-    `pytest-fallback`; none importing pytest is a defect naming the pin, the probed set and the remedy. An
-    unpinned repo or an unresolved pin is returned as-is (the caller's own fallback and defect path apply)."""
+    For an engine root (`is_foreign` false) a pin that cannot is replaced, in order, by this process's interpreter
+    and then the PATH ones, with source `pytest-fallback`; none importing pytest is a defect naming the pin, the
+    probed set and the remedy. A foreign root's pin is never replaced: one that cannot import pytest is a defect
+    at once, and no fallback is listed. An unpinned foreign root gets its own test command's Python or a PATH one
+    (`_unpinned_foreign`). An unpinned engine root or an unresolved pin is returned as-is (the caller's own fallback
+    and defect path apply)."""
     pin = resolve_targeted_test_python(repo_root)
+    if pin.source == SOURCE_NONE and is_foreign(repo_root):
+        return _unpinned_foreign(repo_root) or pin
     if not pin.command or pin.defect is not None or pin.source == SOURCE_NONE or _imports_pytest(pin.command):
         return pin
+    if is_foreign(repo_root):
+        return TargetedPython(pin.command, pin.source, f"it cannot import pytest (tried {pin.command}); {NO_PYTEST_REMEDY}")
     tried = [pin.command]
     seen = {os.path.normcase(os.path.realpath(pin.command))}
-    for cand in _fallback_candidates():
+    for cand in [sys.executable, *_fallback_candidates()]:
         key = os.path.normcase(os.path.realpath(cand))
         if key in seen:
             continue

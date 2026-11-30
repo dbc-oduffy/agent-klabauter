@@ -155,8 +155,41 @@ def _redirected_streams() -> dict:
     return streams
 
 
-def exec_vibe(argv: list[str]) -> int:
+def _on_terminal() -> bool:
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (ValueError, AttributeError):
+        return False
+
+
+def start_status_follower() -> bool:
+    """Start the one detached status follower for this launch; False (and nothing started) without a terminal.
+
+    invariant: the follower is a sibling of Vibe, never its parent, and its failure never delays the launch.
+    """
+    if not _on_terminal():
+        return False
+    companion = os.path.join(os.path.dirname(os.path.realpath(__file__)), "vibe-status-companion.py")
+    kwargs: dict = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # popup-intentional-last-resort: the follower shares Vibe's console
+    else:
+        kwargs["process_group"] = 0
+    try:
+        subprocess.Popen(
+            [sys.executable, companion,"--owner-pid", str(os.getpid()), "--follow-tty"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            close_fds=True, **kwargs,
+        )
+    except Exception:
+        return False
+    return True
+
+
+def exec_vibe(argv: list[str], *, interactive: bool = False) -> int:
     """Replace this process with vibe on POSIX; run synchronously on Windows."""
+    if interactive:
+        start_status_follower()
     if os.name != "nt":
         os.execvp(argv[0], argv)
     return subprocess.run(argv, **_redirected_streams()).returncode
@@ -175,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
             prompt = arg[len("--prompt=") :]
             rest = args[:i] + args[i + 1 :]
             return exec_vibe(headless_argv(vibe_binary(), prompt, rest))
-    return exec_vibe(interactive_argv(vibe_binary(), args))
+    return exec_vibe(interactive_argv(vibe_binary(), args), interactive=True)
 
 
 if __name__ == "__main__":

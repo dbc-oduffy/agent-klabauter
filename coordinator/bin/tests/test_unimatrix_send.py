@@ -20,7 +20,14 @@ _ENTRIES = [
 
 
 def _rows(out):
-    return [ln.split("\t") for ln in out.strip().split("\n")[1:-1]]
+    return [ln.split("\t") for ln in out.strip().split("\n")[1:] if "\t" in ln]
+
+
+@pytest.fixture(autouse=True)
+def _isolated_host_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for key, sub in (("CLAUDE_CONFIG_DIR", "claude"), ("VIBE_HOME", "vibe"), ("COORDINATOR_SETTINGS_HOME", "settings"),
+                     ("XDG_DATA_HOME", "xdg")):
+        monkeypatch.setenv(key, str(tmp_path / "host" / sub))
 
 
 def test_list_names_a_far_box_by_member_host_never_an_ip_octet(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -242,7 +249,7 @@ def test_list_prints_agents_rows_with_box_and_vendor(monkeypatch: pytest.MonkeyP
     rc, fake = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
     assert out[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING"
-    assert rc == 0 and out[1:3] == ["p\tmac\tno\tcodex\tready\t-\t-", "sess\tmachine-b\tyes\tclaude\tsession\t-\t-"]
+    assert rc == 0 and out[1:3] == ["p\tmac\tno\tcodex\tready\t-\t-", "sess\tmachine-b\tyes\tclaude\tsession\tunknown\t-"]
     assert "stale" not in "".join(out) and "q" not in out
     assert "unimatrix-send.py --to <listed-name> <message>" in out[-2]
     assert fake.reqs[0]["as"] == "cli"
@@ -774,3 +781,117 @@ def test_an_exact_local_name_beside_a_differently_cased_far_mirror_never_waits(m
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: (_ for _ in ()).throw(AssertionError("waited")))
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "Grp", "hi"])
     assert rc == 0 and "sent to Grp" in capsys.readouterr().out
+
+
+_SID = "01a22e27-44e5-7b00-9bd0-0595fbe6e972"
+
+
+def _dead_pid() -> int:
+    import subprocess
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def _alive_for(monkeypatch, capsys, vendor, name, this_box=True) -> str:
+    resp = {"ok": True, "peers": [name], "reachable": [name],
+            "agents": [{"name": name, "box": "mac", "vendor": vendor, "this_box": this_box}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    assert rc == 0
+    return _rows(capsys.readouterr().out)[0][5]
+
+
+def _claude_entry(tmp_path: Path, name: str, pid: int, **extra) -> None:
+    import json
+    sess = tmp_path / "host" / "claude" / "sessions"
+    sess.mkdir(parents=True, exist_ok=True)
+    (sess / f"{pid}.json").write_text(json.dumps({"name": name, "pid": pid, "sessionId": f"s{pid}", **extra}))
+
+
+def test_list_alive_for_claude_is_yes_when_live_no_when_dead_unknown_without_evidence(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    _claude_entry(tmp_path, "live-claude", os.getpid())
+    _claude_entry(tmp_path, "dead-claude", _dead_pid())
+    assert _alive_for(monkeypatch, capsys, "claude", "live-claude") == "yes"
+    assert _alive_for(monkeypatch, capsys, "claude", "dead-claude") == "no"
+    assert _alive_for(monkeypatch, capsys, "claude", "nobody") == "unknown"
+
+
+def test_list_alive_for_a_far_row_is_unknown_without_a_fresh_relay_stamp(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    import time
+    _claude_entry(tmp_path, "far-claude", os.getpid())
+    _claude_entry(tmp_path, "far-fresh", os.getpid(), unimatrixFarLiveAt=time.time())
+    for vendor in ("claude", "vibe", "muse"):
+        assert _alive_for(monkeypatch, capsys, vendor, "far-claude", this_box=False) == "unknown"
+    assert _alive_for(monkeypatch, capsys, "claude", "far-fresh", this_box=False) == "yes"
+
+
+def _vibe_lock(tmp_path: Path, pid: int, held: bool, monkeypatch) -> None:
+    import json
+    active = tmp_path / "host" / "vibe" / "logs" / "session" / "active"
+    active.mkdir(parents=True)
+    (active / f"{_SID}.lock.json").write_text(json.dumps({"session_id": _SID, "process_id": pid}))
+    monkeypatch.setattr(us._core_module("proc"), "agy_presence_held", lambda sid, presence_dir=None: held)
+
+
+def test_list_alive_for_vibe_follows_the_active_lock(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    assert _alive_for(monkeypatch, capsys, "vibe", f"vibe-{_SID}") == "unknown"
+    _vibe_lock(tmp_path, os.getpid(), True, monkeypatch)
+    assert _alive_for(monkeypatch, capsys, "vibe", f"vibe-{_SID}") == "yes"
+    assert _alive_for(monkeypatch, capsys, "vibe", "vibe-" + _SID.replace("0", "1")) == "unknown"
+
+
+def test_list_alive_for_vibe_is_no_when_the_lock_outlived_its_process(monkeypatch, capsys, tmp_path) -> None:
+    _vibe_lock(tmp_path, _dead_pid(), False, monkeypatch)
+    assert _alive_for(monkeypatch, capsys, "vibe", f"vibe-{_SID}") == "no"
+
+
+def test_list_alive_for_vibe_resolves_a_host_sessions_alias(monkeypatch, capsys, tmp_path) -> None:
+    import json
+    import os
+    _vibe_lock(tmp_path, os.getpid(), True, monkeypatch)
+    folder = tmp_path / "host" / "settings" / "host-sessions" / "mistral"
+    folder.mkdir(parents=True)
+    (folder / f"{_SID}.json").write_text(json.dumps({"provider": "mistral", "session_id": _SID, "name": "vibe-ada"}))
+    assert _alive_for(monkeypatch, capsys, "vibe", "vibe-ada") == "yes"
+
+
+def _muse_leg(tmp_path: Path, pid: int, hint_pid: int) -> None:
+    import json
+    proc = us._core_module("proc")
+    native = tmp_path / "host" / "xdg" / "muse" / "runtime" / "muse" / "sessions" / f"{_SID}.json"
+    native.parent.mkdir(parents=True)
+    native.write_text(json.dumps({"schema_version": 1, "session_id": _SID, "target_eligibility": "message_capable",
+                                  "process_generation_hint": f"pid={hint_pid}"}))
+    legs = tmp_path / "host" / "settings" / "unimatrix" / "muse-legs"
+    legs.mkdir(parents=True)
+    try:
+        start = proc.proc_start(pid)
+    except OSError:
+        start = "gone"
+    (legs / f"{_SID}.json").write_text(json.dumps({"session_id": _SID, "pid": pid, "proc_start": start,
+                                                   "native_record": str(native)}))
+
+
+def test_list_alive_for_muse_follows_the_owner_row(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    assert _alive_for(monkeypatch, capsys, "muse", f"muse-{_SID}") == "unknown"
+    _muse_leg(tmp_path, os.getpid(), os.getpid())
+    assert _alive_for(monkeypatch, capsys, "muse", f"muse-{_SID}") == "yes"
+
+
+def test_list_alive_for_muse_is_no_when_its_holder_is_proven_gone(monkeypatch, capsys, tmp_path) -> None:
+    dead = _dead_pid()
+    _muse_leg(tmp_path, dead, dead)
+    assert _alive_for(monkeypatch, capsys, "muse", f"muse-{_SID}") == "no"
+
+
+def test_list_prints_one_legend_line_for_session_and_ready(monkeypatch, capsys) -> None:
+    rc, _ = _run(monkeypatch, {"ok": True, "peers": ["p"], "reachable": ["p"],
+                               "agents": [{"name": "p", "box": "mac", "vendor": "codex"}]}, ["--list"])
+    out = capsys.readouterr().out.split("\n")
+    lines = [ln for ln in out if ln.startswith("STATE ready:")]
+    assert rc == 0 and len(lines) == 1 and "session:" in lines[0] and "next turn" in lines[0]
+    assert out.index(lines[0]) < out.index("Send with unimatrix-send.py --to <listed-name> <message>.")

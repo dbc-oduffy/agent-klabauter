@@ -95,6 +95,21 @@ def test_main_dispatches_interactive_and_headless(monkeypatch):
         ac.main(["-p"])
 
 
+def test_exec_agy_windows_names_stdio(monkeypatch):
+    calls = []
+
+    class _Done:
+        returncode = 7
+
+    monkeypatch.setattr(ac.os, "name", "nt")
+    monkeypatch.setattr(ac.subprocess, "run", lambda argv, **kw: calls.append((argv, kw)) or _Done())
+
+    assert ac.exec_agy(["agy", "x"]) == 7
+    argv, kw = calls[0]
+    assert argv == ["agy", "x"]
+    assert kw == {"stdin": ac.sys.stdin, "stdout": ac.sys.stdout, "stderr": ac.sys.stderr}
+
+
 def test_coordinator_agy_alias_delegates():
     assert ALIAS.is_file()
     assert "agy-coordinator.py" in ALIAS.read_text(encoding="utf-8")

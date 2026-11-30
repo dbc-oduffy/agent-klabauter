@@ -813,6 +813,78 @@ int door_basename_is_install_class(const char *basename) {
     return 0;
 }
 
+/* Entrypoints that wait by design -- see door_core.h. Keep this name and spelling exact; the
+ * parity test parses it textually. */
+static const char *const door_long_wait_basenames[] = {
+    "agent-worker-launch",
+    "box-memory-wait-pid",
+    "coordinator-external-session",
+    "coordinator-safe-commit",
+    "fast-tier-budget",
+    "find-polluter",
+    "forwarder-restart",
+    "group-em-memory-governor",
+    "group-em-memory-governor-wait",
+    "headless-em-launch",
+    "landed-tree-test-verify",
+    "measure-listener-availability",
+    "muse-coordinator",
+    "peak-cores",
+    "percolate-full-payload-proof",
+    "percolate-gate",
+    "percolate-liveops-preflight",
+    "percolate-mirror",
+    "percolate-parse-dryrun",
+    "percolate-preflight-scratch-publish",
+    "percolate-push",
+    "percolate-round",
+    "percolate-sweep-scope-probe",
+    "publish",
+    "publish-allowlist-generate",
+    "publish-repo-bundle-at-ceremony",
+    "publish-resolve-target",
+    "publish-strip-inventory",
+    "publish-time-transform-py",
+    "red-set-report",
+    "scip-rebuild-at-ceremony",
+    "scoped-pytest",
+    "stable-suite-run",
+    "suite-verdict",
+    "targeted-test-run",
+    "unimatrix-agy-doorbell",
+    "unimatrix-agy-leg",
+    "unimatrix-autolink",
+    "unimatrix-bridge",
+    "unimatrix-codex-hook-sessionstart",
+    "unimatrix-codex-launch",
+    "unimatrix-control",
+    "unimatrix-inbox",
+    "unimatrix-install",
+    "unimatrix-mirror-all",
+    "unimatrix-peer-codex",
+    "unimatrix-peer-router",
+    "unimatrix-relay",
+    "unimatrix-roster",
+    "unimatrix-send",
+    "vibe-status-companion",
+    "wait-for-count",
+    "warm-engine-stop",
+    "with-suite-mutex",
+    "with-tier-t-slot",
+    "workday-complete-step1-validate",
+};
+
+#define DOOR_LONG_WAIT_BASENAMES_COUNT \
+    (sizeof(door_long_wait_basenames) / sizeof(door_long_wait_basenames[0]))
+
+int door_basename_waits_by_design(const char *basename) {
+    if (basename == NULL) return 0;
+    for (size_t i = 0; i < DOOR_LONG_WAIT_BASENAMES_COUNT; i++) {
+        if (strcmp(basename, door_long_wait_basenames[i]) == 0) return 1;
+    }
+    return 0;
+}
+
 /* Replay-safe `<basename> <subcommand>` table -- see door_core.h. Keep this
  * name and spelling exact; the parity test parses it textually. */
 static const char *const door_replay_safe_invocations[] = {
@@ -1397,14 +1469,7 @@ int door_relays_server_error(long code) {
 }
 
 int build_indeterminate_envelope(buf_t *out, const char *detail) {
-    static const char *PREFIX =
-        "warm dispatch indeterminate: door delivered this request to the "
-        "warm engine and did not get back a response it could prove was "
-        "safe to re-run. The op may have COMPLETED. Reconcile against "
-        "real state before re-running; the door will not re-execute a "
-        "delivered request. To tell whether it landed: for a commit, run "
-        "`git log -1 -- <path>` and `git status` and look for your commit; "
-        "for any other op, call warm.request_status. (";
+    static const char *PREFIX = DOOR_INDETERMINATE_PREFIX;
     int ok = 1;
     ok &= buf_append_cstr(out,
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32004,\"message\":\"");

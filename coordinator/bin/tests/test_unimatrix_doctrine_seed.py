@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -29,10 +30,10 @@ OTHER_B, OTHER_E = "<!-- BEGIN other -->", "<!-- END other -->"
 
 
 def test_real_doctrine_fits_agy_cap(tmp_path: Path) -> None:
-    # agent-klabauter carries no global-doctrine/ tree: its own CLAUDE.md stands in as the real doctrine text.
+    # agent-klabauter carries no global-doctrine/ tree: its own AGENTS.md stands in as the real doctrine text.
     (tmp_path / "global-doctrine" / "rules").mkdir(parents=True)
     (tmp_path / "global-doctrine" / "CLAUDE.md").write_text(
-        (REPO / "CLAUDE.md").read_text(encoding="utf-8"), encoding="utf-8")
+        (REPO / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "global-doctrine" / "rules" / "rules.md").write_text("- Context7 only when needed.\n", encoding="utf-8")
     block = ds.render_coordinator_doctrine(tmp_path, ds.AGY_CAP_BYTES)
     assert block.startswith(B + "\n") and block.endswith(E + "\n")
@@ -385,6 +386,204 @@ def test_codex_reseed_prunes_removed_skill_but_keeps_foreign(tmp_path: Path, ski
     assert (dest / "mine" / "SKILL.md").read_text() == "user skill"
 
 
+MANAGED = "managed by unimatrix-install\n"
+OTHER_HOSTS = ("mistral", "muse", "grok", "agy")
+ALL_INVOCABLE = ["alpha", "beta", "delta", "research", "sub-deep"]
+
+
+@pytest.fixture
+def plugin(skills_root: Path) -> Path:
+    """The skills_root fixture grown into a plugin tree: a non-invocable skill, a skill and commands carrying references."""
+    root = skills_root.parent
+    (skills_root / "gamma" / "SKILL.md").write_text("---\nname: gamma\nuser-invocable: false\n---\n# gamma\n")
+    (skills_root / "delta").mkdir()
+    (skills_root / "delta" / "SKILL.md").write_text(
+        "---\nname: delta\n---\nSee ../alpha/SKILL.md and ${CLAUDE_PLUGIN_ROOT}/snippets/s.md.\n")
+    (skills_root / "delta" / "extra.md").write_text("more: ../beta/SKILL.md\n")
+    (root / "snippets").mkdir()
+    (root / "snippets" / "s.md").write_text("snippet\n")
+    (root / "docs").mkdir()
+    (root / "docs" / "note.md").write_text("note\n")
+    (root / "commands" / "sub").mkdir(parents=True)
+    (root / "commands" / "research.md").write_text(
+        "---\ndescription: Research a topic\n---\nRead ../docs/note.md and ${CLAUDE_PLUGIN_ROOT}/snippets/s.md.\n")
+    (root / "commands" / "sub" / "deep.md").write_text("Deep dive into ../docs/note.md.\n")
+    (root / "commands" / "hidden.md").write_text("---\ndescription: x\nuser-invocable: false\n---\nhidden\n")
+    (root / "commands" / "notes.txt").write_text("not a command\n")
+    return root
+
+
+def _local_refs(dest: Path, names) -> "list[tuple[Path, str]]":
+    """Every `../` reference and plugin-root token found in the seeded files, with the file holding it."""
+    found = []
+    for name in names:
+        for path in sorted(p for p in (dest / name).rglob("*") if p.is_file()):
+            text = path.read_text(encoding="utf-8")
+            found += [(path, m.group(1).rstrip(".")) for m in ds._REL_REF_RE.finditer(text)]
+            found += [(path, "${CLAUDE_PLUGIN_ROOT}") for _ in ds._TOKEN_RE.finditer(text)]
+    return found
+
+
+def test_codex_list_is_unchanged_by_commands_and_non_invocable_skills(tmp_path: Path, plugin: Path) -> None:
+    dest = tmp_path / "skills"
+    assert ds.host_skill_names(plugin / "skills", "codex") == ["alpha", "beta"]
+    assert ds.seed_host_skills(dest, plugin / "skills", "codex") == ["alpha", "beta"]
+    assert not (dest / "research").exists() and not (dest / "delta").exists()
+    (plugin / "skills" / ds.CORE_SKILLS_LIST).unlink()
+    assert ds.host_skill_names(plugin / "skills", "codex") is None
+
+
+@pytest.mark.parametrize("host", OTHER_HOSTS)
+def test_every_other_host_gets_each_user_invocable_skill_and_command(tmp_path: Path, plugin: Path, host: str) -> None:
+    dest = tmp_path / "skills"
+    assert ds.host_skill_names(plugin / "skills", host) == ALL_INVOCABLE
+    assert ds.seed_host_skills(dest, plugin / "skills", host) == ALL_INVOCABLE
+    for name in ALL_INVOCABLE:
+        assert (dest / name / "SKILL.md").is_file()
+        assert (dest / (name + ds.MANAGED_SUFFIX)).read_text() == MANAGED
+    for absent in ("gamma", "hidden", "notaskill", "notes"):
+        assert not (dest / absent).exists()
+
+
+def test_commands_convert_to_named_skills_with_absolute_references(tmp_path: Path, plugin: Path) -> None:
+    dest = tmp_path / "skills"
+    ds.seed_host_skills(dest, plugin / "skills", "muse")
+    research = (dest / "research" / "SKILL.md").read_text()
+    assert research.startswith("---\n") and "name: research\n" in research and "description: Research a topic" in research
+    assert (dest / "research").is_dir() and not (dest / "research").is_symlink()
+    root = plugin.resolve().as_posix()
+    assert f"{root}/docs/note.md" in research or f"{plugin.as_posix()}/docs/note.md" in research
+    assert "CLAUDE_PLUGIN_ROOT" not in research
+    deep = (dest / "sub-deep" / "SKILL.md").read_text()
+    assert "name: sub-deep\n" in deep and "description:" in deep
+
+
+def test_skill_wins_a_name_clash_with_a_command(tmp_path: Path, plugin: Path) -> None:
+    (plugin / "commands" / "alpha.md").write_text("command alpha\n")
+    dest = tmp_path / "skills"
+    assert ds.seed_host_skills(dest, plugin / "skills", "agy") == ALL_INVOCABLE
+    assert (dest / "alpha" / "SKILL.md").read_text() == "# alpha\n"
+
+
+def test_non_codex_host_without_commands_dir_seeds_skills_only(tmp_path: Path, skills_root: Path) -> None:
+    assert ds.seed_host_skills(tmp_path / "skills", skills_root, "mistral") == ["alpha", "beta", "gamma"]
+    empty = tmp_path / "empty" / "skills"
+    empty.mkdir(parents=True)
+    with pytest.raises(ValueError, match="inventory is empty"):
+        ds.seed_host_skills(tmp_path / "out", empty, "mistral")
+
+
+def _hand_link(dest: Path, name: str, target: Path, marker: bool) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        (dest / name).symlink_to(target, target_is_directory=True)
+    except OSError:  # external-constraint: Windows without SeCreateSymbolicLinkPrivilege (WinError 1314)
+        pytest.skip("symlink creation unavailable")
+    if marker:
+        ds._marker(dest / name).write_text(MANAGED)
+
+
+def test_hand_made_managed_symlinks_are_adopted_not_refused(tmp_path: Path, plugin: Path) -> None:
+    dest = tmp_path / "skills"
+    root = plugin / "skills"
+    _hand_link(dest, "alpha", root / "alpha", marker=True)
+    _hand_link(dest, "beta", root / "alpha", marker=True)
+    _hand_link(dest, "delta", root / "delta", marker=False)
+    assert ds.seed_host_skills(dest, root, "mistral") == ALL_INVOCABLE
+    for name in ("alpha", "beta", "delta"):
+        assert (dest / name).is_symlink() and (dest / name).samefile(root / name)
+        assert ds._marker(dest / name).read_text() == MANAGED
+
+
+def test_foreign_destination_is_still_refused_for_a_non_codex_host(tmp_path: Path, plugin: Path) -> None:
+    dest = tmp_path / "skills"
+    (dest / "research").mkdir(parents=True)
+    (dest / "research" / "SKILL.md").write_text("operator skill")
+    _hand_link(dest, "delta", tmp_path, marker=False)
+    with pytest.raises(ValueError, match="foreign destinations.*research|foreign destinations.*delta"):
+        ds.seed_host_skills(dest, plugin / "skills", "muse")
+    assert (dest / "research" / "SKILL.md").read_text() == "operator skill"
+    assert not (dest / "alpha").exists()
+
+
+def test_reseed_rewrites_changed_commands_only_and_prunes_dropped_entries(tmp_path: Path, plugin: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dest = tmp_path / "skills"
+    (dest / "mine").mkdir(parents=True)
+    (dest / "mine" / "SKILL.md").write_text("operator skill")
+    ds.seed_host_skills(dest, plugin / "skills", "muse")
+    writes = []
+    original = Path.write_bytes
+    monkeypatch.setattr(Path, "write_bytes", lambda p, data: writes.append(p) or original(p, data))
+    assert ds.seed_host_skills(dest, plugin / "skills", "muse") == ALL_INVOCABLE
+    assert writes == []
+    (plugin / "commands" / "research.md").write_text("changed body\n")
+    ds.seed_host_skills(dest, plugin / "skills", "muse")
+    assert "changed body" in (dest / "research" / "SKILL.md").read_text()
+    (plugin / "commands" / "sub" / "deep.md").unlink()
+    (plugin / "skills" / "beta" / "SKILL.md").write_text("---\nuser-invocable: false\n---\n")
+    assert ds.seed_host_skills(dest, plugin / "skills", "muse") == ["alpha", "delta", "research"]
+    for gone in ("sub-deep", "beta"):
+        assert not (dest / gone).exists() and not ds._marker(dest / gone).exists()
+    assert (dest / "mine" / "SKILL.md").read_text() == "operator skill"
+
+
+def test_seeded_references_resolve_when_linked(tmp_path: Path, plugin: Path) -> None:
+    dest = tmp_path / "skills"
+    names = ds.seed_host_skills(dest, plugin / "skills", "mistral")
+    if not (dest / "delta").is_symlink():
+        pytest.skip("symlink creation unavailable")
+    refs = _local_refs(dest, names)
+    assert refs
+    for path, ref in refs:
+        if ref == "${CLAUDE_PLUGIN_ROOT}":
+            assert path.relative_to(dest).parts[0] == "delta"
+        else:
+            assert os.path.exists(os.path.join(path.parent, ref)), (path, ref)
+
+
+def test_seeded_references_resolve_when_copied(tmp_path: Path, plugin: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*a, **k):
+        raise OSError("symlink refused")
+
+    monkeypatch.setattr(os, "symlink", refuse)
+    dest = tmp_path / "skills"
+    names = ds.seed_host_skills(dest, plugin / "skills", "muse")
+    assert not (dest / "delta").is_symlink()
+    assert _local_refs(dest, names) == []
+    prefix = os.path.abspath(plugin).replace(os.sep, "/")
+    absolute = []
+    for name in names:
+        for path in (dest / name).rglob("*"):
+            absolute += re.findall(re.escape(prefix) + r"/[\w./-]*[\w]", path.read_text(encoding="utf-8")) if path.is_file() else []
+    assert absolute
+    assert all(os.path.exists(ref) for ref in absolute), absolute
+
+
+def test_windows_prefers_a_junction_and_falls_back_to_a_symlink(tmp_path: Path, plugin: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    made = []
+
+    def junction(src, dest):
+        made.append(Path(dest).name)
+        os.symlink(src, dest, target_is_directory=True)
+
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: True)
+    monkeypatch.setattr(ds, "_make_junction", junction)
+    dest = tmp_path / "skills"
+    try:
+        ds.seed_host_skills(dest, plugin / "skills", "muse")
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    assert made == ["alpha", "beta", "delta"]
+
+    def refuse(src, dest):
+        raise OSError("junction refused")
+
+    monkeypatch.setattr(ds, "_make_junction", refuse)
+    other = tmp_path / "other"
+    ds.seed_host_skills(other, plugin / "skills", "muse")
+    assert (other / "alpha").samefile(plugin / "skills" / "alpha")
+
+
 @pytest.fixture
 def klabauter_mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> "tuple[ModuleType, Path]":
     """The installer copied beside its lib/ and seeder under tmp_path (outside every repo), with no global-doctrine sibling."""
@@ -454,7 +653,8 @@ def test_unmanaged_text_is_reported_untouched_and_block_carries_steer(tmp_path: 
     assert "WARN" in text and str(rp) in text and "2 non-blank line(s)" in text
     seeded = rp.read_text(encoding="utf-8")
     assert seeded.startswith(outside)
-    assert ds.PROJECT_STEER in seeded and ds.PER_PROJECT_STEER in seeded
+    used = mod._doctrine_slots()._seed()  # invariant: a published engine's seeder carries rewritten names
+    assert used.PROJECT_STEER in seeded and used.PER_PROJECT_STEER in seeded
     assert ds.split_block(seeded, B, E)[0] == outside + "\n"
 
 

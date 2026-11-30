@@ -1214,7 +1214,7 @@ def spotlight_advice(
 ) -> Optional[str]:
     """Advice text when macOS Spotlight still indexes `repos_root`, else None.
 
-    One `mdfind` probe on darwin only; any other host spawns nothing. A hit for CLAUDE.md under the
+    One `mdfind` probe on darwin only; any other host spawns nothing. A hit for AGENTS.md under the
     root means it is indexed. Advise-only: the exclusion list is root-owned behind SIP.
     """
     if (sys.platform if platform is None else platform) != "darwin":
@@ -1224,7 +1224,7 @@ def spotlight_advice(
     runner = subprocess.run if run is None else run
     try:
         proc = runner(
-            ["mdfind", "-onlyin", str(repos_root), "-name", "CLAUDE.md"],
+            ["mdfind", "-onlyin", str(repos_root), "-name", "AGENTS.md"],
             capture_output=True, text=True, timeout=2,
         )
     except (OSError, subprocess.SubprocessError):

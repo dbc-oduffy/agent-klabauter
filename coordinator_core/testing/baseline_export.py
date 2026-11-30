@@ -139,7 +139,8 @@ def resolve_runner(runner: tuple[str, ...], cwd: PurePath | str, run_cwd: PurePa
                    toplevel: PurePath | str) -> tuple[str, ...]:
     """`runner` with argv[0] resolved to an existing executable: as given, a relative path under the invoking
     cwd or the export cwd, a PATH hit, else for an interpreter name the export leg's pinned test python.
-    An unresolvable argv[0] is returned unchanged for the spawn to report."""
+    An unresolvable argv[0] is returned unchanged for the spawn to report. Raises `InterpreterPinDefect` for a
+    foreign toplevel whose pin does not resolve: no unpinned interpreter replaces it."""
     head = runner[0]
     if os.path.isfile(head) and os.path.isabs(head):
         return runner
@@ -149,10 +150,15 @@ def resolve_runner(runner: tuple[str, ...], cwd: PurePath | str, run_cwd: PurePa
     found = found or shutil.which(head)
     if found is None and _INTERPRETER_NAME.fullmatch(Path(head).name):
         from coordinator_core import pyresolve
+        from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
 
-        with contextlib.suppress(Exception):
+        try:
             pinned = pyresolve.pytest_python(Path(toplevel))
             found = pinned if os.path.isfile(pinned) else shutil.which(pinned)
+        except InterpreterPinDefect:
+            raise
+        except Exception:
+            found = None
     return (found, *runner[1:]) if found else runner
 
 
@@ -684,14 +690,22 @@ def main(argv: list[str]) -> int:
             require_git_root(run_root)
             export_state = "ok"
             run_cwd = counterpart_cwd(toplevel, cwd, run_root)
-            runner = resolve_runner(inv.runner, cwd, run_cwd, toplevel)
+            from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
+
+            runner = None
             try:
-                with _signals_blocked(sigs):
-                    proc = group.spawn(runner, run_cwd, run_root, shared=cached)
-            except OSError as exc:
-                why = f"runner spawn failed: {runner[0]}: {exc}"
-            else:
-                runner_exit = proc.wait()
+                runner = resolve_runner(inv.runner, cwd, run_cwd, toplevel)
+            except InterpreterPinDefect as exc:
+                why = str(exc)
+                print(f"baseline-export: {why}", file=sys.stderr)
+            if runner is not None:
+                try:
+                    with _signals_blocked(sigs):
+                        proc = group.spawn(runner, run_cwd, run_root, shared=cached)
+                except OSError as exc:
+                    why = f"runner spawn failed: {runner[0]}: {exc}"
+                else:
+                    runner_exit = proc.wait()
         except _SlotRefused as exc:
             slot_refused = True
             why = str(exc)

@@ -275,7 +275,23 @@ def _is_vibe_host(process) -> bool:
         argv = process.cmdline()
     except Exception:
         return False
-    return any(Path(str(arg).replace("\\", "/")).name.lower() == "vibe" for arg in argv[:2])
+    return any(Path(str(arg).replace("\\", "/")).name.lower() in ("vibe", "vibe.exe") for arg in argv[:2])
+
+
+def _vibe_host_from_active_lock(sid: str, environ: "Mapping[str, str]") -> "psutil.Process | None":
+    """invariant: the process is named by the session's own lock file and still classifies as a Vibe host."""
+    import psutil
+    home = environ.get("VIBE_HOME")
+    path = (Path(home) if home else Path.home() / ".vibe") / "logs" / "session" / "active" / f"{sid}.lock.json"
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+        pid = row.get("process_id") if isinstance(row, dict) and row.get("session_id") == sid else None
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return None
+        process = psutil.Process(pid)
+        return process if process.is_running() and _is_vibe_host(process) else None
+    except (OSError, ValueError, psutil.Error):
+        return None
 
 
 def _vibe_cli_argv(argv: list[str]) -> list[str]:
@@ -383,6 +399,8 @@ def register_current(payload: dict, directory: Path | None = None, *,
             raise ValueError("no observed Grok ancestor")
     elif provider == "mistral":
         host = host_process if host_process is not None else next((p for p in parents if _is_vibe_host(p)), None)
+        if host is None and host_process is None:
+            host = _vibe_host_from_active_lock(sid, environ)
         if host is None:
             raise ValueError("no observed Vibe ancestor")
     elif provider == "muse":

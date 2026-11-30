@@ -88,7 +88,6 @@ DIRECT_SITES: frozenset[str] = frozenset(
         "coordinator/bin/unimatrix-autolink.py::machine_local_key",
         "coordinator/bin/unimatrix-autolink.py::pin_key_value",
         "coordinator/bin/unimatrix-control.py::resolve_repo_key",
-        "coordinator/lib/percolate/ensure_required_targets.py::_run_machine_local",
         "coordinator/lib/percolate/resolve_target.py::_dump_registry",
         "coordinator/lib/resolve-coordinator-clone.py::_registry_content_root",
         "coordinator/templates/bin/claude_machine_local.py::_Namespace.__getattr__",

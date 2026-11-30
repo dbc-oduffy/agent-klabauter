@@ -61,7 +61,12 @@ def command_head(command: str) -> Optional[str]:
 
 
 def _resolves(head: str) -> bool:
-    return Path(head).exists() or shutil.which(head) is not None
+    try:
+        if Path(os.path.expanduser(head)).exists():
+            return True
+    except RuntimeError:
+        pass
+    return shutil.which(head) is not None
 
 
 def check_forwarders(settings_home_path: Path, agent_klabauter_root: Path) -> CheckItem:

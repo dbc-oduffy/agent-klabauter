@@ -1,10 +1,12 @@
 """grok-coordinator launches grok as a child and does not shadow a bare grok."""
 
 import importlib.util
+import io
 import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -46,6 +48,167 @@ def test_headless_argv_is_one_turn_without_resume():
 def test_strip_coordinator_is_not_forwarded():
     assert gc.strip_coordinator(["--coordinator", "--cwd", "/tmp/work"]) == ["--cwd", "/tmp/work"]
     assert "--coordinator" not in gc.interactive_argv("grok", gc.strip_coordinator(["--coordinator"]))
+
+
+@pytest.mark.parametrize("single, with_prompt", [
+    ("-p", True), ("--single", True), ("--single=", True),
+    ("-p", False), ("--single", False),
+])
+@pytest.mark.parametrize("output_format", ["streaming-json", "streaming-messages-json"])
+def test_public_single_preserves_native_flags_and_tracks_streaming(
+    single, with_prompt, output_format, monkeypatch, tmp_path, capsysbinary,
+):
+    seen = []
+    recorded = []
+    output = b'{"type":"text","text":"hello"}\r\n{"type":"result","session_id":"native"}\n'
+
+    def vendor(argv, **kwargs):
+        seen.append((argv, kwargs))
+        return type("Child", (), {
+            "stdout": io.BytesIO(output),
+            "wait": lambda self: 0,
+            "__enter__": lambda self: self,
+            "__exit__": lambda self, *exc: None,
+        })()
+
+    session_id_from_launch = gc.load_grok_adapter().session_id_from_launch
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: type("Adapter", (), {
+        "grok_home": staticmethod(lambda: tmp_path),
+        "session_id_from_launch": staticmethod(session_id_from_launch),
+        "record_launch": staticmethod(lambda home, stdout, cwd: recorded.append((json.loads(stdout), cwd))),
+    }))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *args: 0)
+    monkeypatch.setattr(gc, "_inherit_redirected_stdio", lambda: {"stdin": 0, "stdout": 1, "stderr": 2})
+    monkeypatch.setattr(gc.subprocess, "Popen", vendor)
+    work = tmp_path / "work with spaces"
+    work.mkdir()
+    prompt = 'Literal "--coordinator" and --permission-mode words\nsecond line'
+    prompt_args = [single]
+    if single.endswith("="):
+        prompt_args[0] += prompt
+    elif with_prompt:
+        prompt_args.append(prompt)
+    extra = [
+        "--permission-mode", "plan", "--output-format", output_format,
+        "--cwd", str(work), "--model", "caller-model", "--deny", "Write",
+        "--disallowed-tools", "Bash", *prompt_args,
+    ]
+    assert gc.main(["--coordinator", *extra]) == 0
+    argv, kwargs = seen[0]
+    assert argv[0] == "grok" and argv[-len(extra):] == extra
+    assert "--dangerously-skip-permissions" not in argv
+    assert argv.count("--permission-mode") == argv.count("--output-format") == argv.count("--model") == 1
+    assert kwargs["cwd"] == os.getcwd()
+    assert (kwargs["stdin"], kwargs["stdout"], kwargs["stderr"]) == (0, subprocess.PIPE, 2)
+    assert capsysbinary.readouterr().out == output
+    assert recorded == [({"type": "result", "session_id": "native"}, str(work))]
+
+
+def test_public_headless_equals_and_default_controls(monkeypatch, tmp_path, capsysbinary):
+    seen = []
+    recorded = []
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: type("Adapter", (), {
+        "grok_home": staticmethod(lambda: tmp_path),
+        "record_launch": staticmethod(lambda *args: recorded.append(args)),
+    }))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *args: 0)
+    monkeypatch.setattr(gc, "_inherit_redirected_stdio", lambda: {"stdin": 0, "stdout": 1, "stderr": 2})
+    monkeypatch.setattr(gc.subprocess, "run", lambda argv, **kwargs: (
+        seen.append((argv, kwargs)) or subprocess.CompletedProcess(argv, 23, b"out\r\n", b"err\n")
+    ))
+    flags = ["--single=--coordinator", "--permission-mode=plan", "--model=explicit", "--output-format=plain"]
+    assert gc.main(flags) == 23
+    argv, kwargs = seen[-1]
+    assert argv[-len(flags):] == flags
+    for flag in ("--dangerously-skip-permissions", "--model", "--output-format"):
+        assert flag not in argv
+    assert kwargs["stdin"] == 0 and kwargs["capture_output"] is True
+    assert capsysbinary.readouterr() == (b"out\r\n", b"err\n")
+    assert not recorded
+
+    for restrictions in (
+        ["--deny", "Write"], ["--disallowed-tools=Bash"], ["--tools", "Read"], ["--sandbox=read-only"],
+    ):
+        assert gc.main([*restrictions, "--single"]) == 23
+        argv, kwargs = seen[-1]
+        assert argv[-len(restrictions) - 1:] == [*restrictions, "--single"]
+        assert "--dangerously-skip-permissions" not in argv
+        assert kwargs["stdin"] == 0
+
+    assert gc.main(["-p", "hello"]) == 23
+    argv, _ = seen[-1]
+    assert argv.count("--dangerously-skip-permissions") == 1
+    assert argv[argv.index("--output-format") + 1] == "json"
+    assert argv[argv.index("--cwd") + 1] == os.getcwd()
+    assert argv[-2:] == ["-p", "hello"]
+
+
+def test_public_short_attached_prompt_and_model(monkeypatch):
+    seen = []
+    monkeypatch.setattr(gc, "run_interactive", lambda extra: pytest.fail(f"unexpected interactive argv {extra}"))
+    monkeypatch.setattr(gc, "_run_headless", lambda extra, options: (
+        seen.append(gc._headless_argv("grok", "/work", extra, options)) or 23
+    ))
+    assert gc.main(["-phello world", "-mcaller-model"]) == 23
+    argv = seen[0]
+    assert argv[-2:] == ["-phello world", "-mcaller-model"]
+    assert "--model" not in argv
+
+
+def test_public_interactive_preserves_explicit_permission_and_argument_boundaries(monkeypatch):
+    seen = []
+    monkeypatch.setattr(gc, "run_interactive", lambda extra: (
+        seen.append(gc.interactive_argv("grok", extra)) or 23
+    ))
+    extra = ["--permission-mode=plan", "--rules", "--single", "--", "--coordinator", "-p"]
+    assert gc.main(["--coordinator", *extra]) == 23
+    assert seen[0][-len(extra):] == extra
+    assert "--dangerously-skip-permissions" not in seen[0]
+
+
+def test_streaming_headless_writes_and_flushes_a_line_before_the_child_emits_the_next(monkeypatch, tmp_path):
+    go = tmp_path / "go"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import pathlib, sys, time\n"
+        "go = pathlib.Path(sys.argv[1])\n"
+        "print('first', flush=True)\n"
+        "deadline = time.time() + 20\n"
+        "while not go.exists() and time.time() < deadline:\n"
+        "    time.sleep(0.02)\n"
+        "print('second-after-go' if go.exists() else 'second-without-go', flush=True)\n",
+        encoding="utf-8",
+    )
+
+    class Sink:
+        def __init__(self):
+            self.chunks = []
+            self.pending = []
+
+        def write(self, data):
+            self.pending.append(data)
+
+        def flush(self):
+            self.chunks.extend(self.pending)
+            if self.pending and not go.exists():
+                go.write_text("x", encoding="utf-8")
+            self.pending = []
+
+    sink = Sink()
+    monkeypatch.setattr(gc.sys, "stdout", type("Out", (), {"buffer": sink})())
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: type("Adapter", (), {
+        "grok_home": staticmethod(lambda: tmp_path),
+        "session_id_from_launch": staticmethod(lambda line: None),
+        "record_launch": staticmethod(lambda *args: None),
+    }))
+    monkeypatch.setattr(gc, "grok_binary", lambda: sys.executable)
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *args: 0)
+    monkeypatch.setattr(gc, "_inherit_redirected_stdio", lambda: {})
+    monkeypatch.setattr(gc, "_headless_argv", lambda *a: [sys.executable, str(child_script), str(go)])
+    assert gc._run_headless(["-p", "x"], {"--output-format": "streaming-json"}) == 0
+    assert [c.strip() for c in sink.chunks] == [b"first", b"second-after-go"]
 
 
 def test_stop_hook_file_names_the_script(tmp_path):
@@ -258,3 +421,41 @@ def test_session_for_pid_keeps_the_latest_row_when_the_pid_is_shared():
     assert gc.session_for_pid([newer, older], 5)["session_id"] == "new"
     assert gc.session_for_pid(
         [{"session_id": "a", "pid": 5}, {"session_id": "b", "pid": 5}], 5)["session_id"] == "b"
+
+
+def _peer_home(tmp_path, monkeypatch, *, new, legacy, override=None):
+    home = tmp_path / "home"
+    home.mkdir()
+    for flag, name in ((new, ".agent-coordinator-settings"), (legacy, ".coordinator-claude-settings")):
+        if flag:
+            peer = home / name / "unimatrix"
+            peer.mkdir(parents=True)
+            (peer / "unimatrix-peer-grok.py").write_text(f"WHERE = {name!r}\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(gc, "__file__", str(tmp_path / "bin" / "grok-coordinator.py"))
+    if override is None:
+        monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    else:
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(override))
+    return home
+
+
+def test_peer_adapter_prefers_new_settings_home(tmp_path, monkeypatch):
+    _peer_home(tmp_path, monkeypatch, new=True, legacy=True)
+    assert gc.load_grok_adapter().WHERE == ".agent-coordinator-settings"
+
+
+def test_peer_adapter_falls_back_to_legacy_only_when_new_is_absent(tmp_path, monkeypatch):
+    _peer_home(tmp_path, monkeypatch, new=False, legacy=True)
+    assert gc.load_grok_adapter().WHERE == ".coordinator-claude-settings"
+
+
+def test_peer_adapter_honours_override_but_not_a_legacy_override_when_new_exists(tmp_path, monkeypatch):
+    custom = tmp_path / "custom"
+    (custom / "unimatrix").mkdir(parents=True)
+    (custom / "unimatrix" / "unimatrix-peer-grok.py").write_text("WHERE = 'custom'\n", encoding="utf-8")
+    _peer_home(tmp_path, monkeypatch, new=True, legacy=True, override=custom)
+    assert gc.load_grok_adapter().WHERE == "custom"
+    home = tmp_path / "home"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home / ".coordinator-claude-settings"))
+    assert gc.load_grok_adapter().WHERE == ".agent-coordinator-settings"

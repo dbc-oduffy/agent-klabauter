@@ -129,8 +129,15 @@ function _isIndeterminate(r) {
   return !!r && _blankPath(r.path) && typeof r.error === 'string'
     && (r.error.indexOf('-32004') !== -1 || r.error.indexOf('warm dispatch indeterminate') !== -1 || r.error.indexOf('resend_returns_existing_run') !== -1);
 }
+// Trap: emit_pending is a reply with no path: a different live emit holds this run id, so the re-send waits it out (total bound, not per attempt).
+const EMIT_PENDING_TOTAL_WAIT_S = 120;
+const EMIT_PENDING_FALLBACK_S = 2;
+function _isEmitPending(r) {
+  return !!r && _blankPath(r.path) && r.status === 'emit_pending';
+}
 let reply;
 let _resends = 0;
+let _pendingWaitedS = 0;
 for (let attempt = 1; attempt <= HANDOVER_MAX_ATTEMPTS; attempt++) {
   // Trap: a headless runner supplies engineOp and calls the op in-process; the agent relay is the harness path.
   reply = typeof engineOp === 'function'
@@ -144,9 +151,20 @@ for (let attempt = 1; attempt <= HANDOVER_MAX_ATTEMPTS; attempt++) {
     attempt--;
     continue;
   }
+  if (_isEmitPending(reply) && _pendingWaitedS < EMIT_PENDING_TOTAL_WAIT_S) {
+    const pendS = (typeof reply.retry_after === 'number' && reply.retry_after > 0) ? Math.min(reply.retry_after, HANDOVER_WAIT_CAP_S) : EMIT_PENDING_FALLBACK_S;
+    _pendingWaitedS += pendS;
+    await new Promise((res) => setTimeout(res, pendS * 1000));
+    attempt--;
+    continue;
+  }
   if (!_isHandover(reply) || attempt === HANDOVER_MAX_ATTEMPTS) break;
   const waitS = (typeof reply.retry_after === 'number' && reply.retry_after > 0) ? Math.min(reply.retry_after, HANDOVER_WAIT_CAP_S) : HANDOVER_WAIT_FALLBACK_S;
   await new Promise((res) => setTimeout(res, waitS * 1000));
+}
+if (_isEmitPending(reply) && typeof reply.run_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(reply.run_id.trim())) {
+  const _prid = reply.run_id.trim();
+  return _halted({ status: 'minted_not_started', run_id: _prid, error: 'minted, not started: the emit of ' + _prid + ' was still running after ' + EMIT_PENDING_TOTAL_WAIT_S + 's; dispatch.minted_run start ' + _prid + ' once it lands' });
 }
 if (!reply || _blankPath(reply.path)) {
   return _halted({ status: 'emit_refused', error: (reply && reply.error) || (_isHandover(reply) ? 'handover_pending persisted across ' + HANDOVER_MAX_ATTEMPTS + ' emit attempts' : 'the deferred emit returned no script path') });

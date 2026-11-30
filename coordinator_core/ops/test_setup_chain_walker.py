@@ -725,8 +725,8 @@ def test_trampoline_transport_failure_has_dedicated_exit_code_and_remediation(tm
             "(e.g. sibling dir found) — not a fresh-install shape here"
         )
     assert res.returncode == 95
-    assert "AGENT_KLABAUTER_ROOT resolution failed" in res.stderr
-    assert "remediation" in res.stderr.lower()
+    assert "engine route: chain-walk.py did not run" in res.stderr
+    assert "COORDINATOR_ENGINE_ROOT" in res.stderr
 
 
 def test_resolve_manifest_path_remediation_has_no_dead_publish_sh_command(tmp_path, capsys):
@@ -737,8 +737,8 @@ def test_resolve_manifest_path_remediation_has_no_dead_publish_sh_command(tmp_pa
     captured = capsys.readouterr()
     assert "setup/publish.sh" not in captured.err
     assert "bash " not in captured.err
-    assert "python3 coordinator/bin/publish.py coordinator-claude-toplevel-install" in captured.err
-    assert "python3 coordinator/bin/publish.py coordinator-claude" in captured.err
+    assert "python3 coordinator/bin/publish.py agent-coordinator-toplevel-install" in captured.err
+    assert "python3 coordinator/bin/publish.py agent-coordinator" in captured.err
 
 
 def _dep_clone(peers: Path, name: str) -> Path:

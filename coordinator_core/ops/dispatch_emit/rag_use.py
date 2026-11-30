@@ -219,26 +219,11 @@ def rag_tier(
     """
     try:
         root = Path(repo_root)
-        if mcp_names is None:
-            from coordinator_core._settings_home import home_dir
-
-            names = _mcp_names_in(home_dir() / ".claude.json", nested=True) | _mcp_names_in(
-                root / ".mcp.json", nested=False
-            )
-        else:
-            names = frozenset(str(n).lower() for n in mcp_names)
-        if plugin_roots is None:
-            from coordinator_core.ops.dispatch_emit.plugin_review_overlay import installed_plugin_roots
-
-            plugin_roots = installed_plugin_roots()
-        from coordinator_core.ops.dispatch_emit.plugin_review_overlay import _plugin_name
-
-        plugin_names = {_plugin_name(Path(r)).lower() for r in plugin_roots}
+        every = _installed_names(root, plugin_roots, mcp_names)
         if settings is None:
             from coordinator_core._settings_home import settings_home
 
             settings = settings_home()
-        every = names | plugin_names
         ue_addon = any(("ue-addon" in n or "example-game-repo" in n) for n in every)
         installed = (
             any("project-rag" in n for n in every)
@@ -250,6 +235,73 @@ def rag_tier(
         return TIER_UE if ue_addon or is_ue_repo(root) else TIER_RAG
     except Exception:
         return TIER_NONE
+
+
+def example_game_repo_installed(
+    repo_root: str | Path,
+    *,
+    plugin_roots: Optional[Iterable[Path]] = None,
+    mcp_names: Optional[Iterable[str]] = None,
+) -> bool:
+    """True when an installed plugin or a registered MCP server is named for example-game-repo.
+
+    Not `rag_tier`: that returns "ue" for a UE repo without example-game-repo. No subprocess; False on any error.
+    """
+    try:
+        return any("example-game-repo" in n for n in _installed_names(Path(repo_root), plugin_roots, mcp_names))
+    except Exception:
+        return False
+
+
+def _installed_names(
+    root: Path, plugin_roots: Optional[Iterable[Path]], mcp_names: Optional[Iterable[str]]
+) -> frozenset:
+    """Lower-cased MCP server and installed-plugin names; each source defaults to the box's own."""
+    if mcp_names is None:
+        from coordinator_core._settings_home import home_dir
+
+        names = _mcp_names_in(home_dir() / ".claude.json", nested=True) | _mcp_names_in(
+            root / ".mcp.json", nested=False
+        )
+    else:
+        names = frozenset(str(n).lower() for n in mcp_names)
+    if plugin_roots is None:
+        return names | _installed_plugin_names()
+    from coordinator_core.ops.dispatch_emit.plugin_review_overlay import _plugin_name
+
+    return names | frozenset(_plugin_name(Path(r)).lower() for r in plugin_roots)
+
+
+_PLUGIN_CACHE: dict[tuple, frozenset] = {}
+
+
+def _installed_plugin_names() -> frozenset:
+    """Lower-cased names of the box's installed plugins; memoised on `installed_plugins.json` mtime.
+
+    trap: the key omits each plugin.json, so a manifest edited without an install change reads stale
+    until the process ends.
+    """
+    import os
+
+    from coordinator_core.ops.dispatch_emit.plugin_review_overlay import (
+        PLUGIN_ROOTS_ENV,
+        _claude_home,
+        _plugin_name,
+        installed_plugin_roots,
+    )
+
+    manifest = _claude_home() / "plugins" / "installed_plugins.json"
+    try:
+        stamp = manifest.stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    key = (str(manifest), stamp, os.environ.get(PLUGIN_ROOTS_ENV, ""))
+    hit = _PLUGIN_CACHE.get(key)
+    if hit is None:
+        hit = frozenset(_plugin_name(Path(r)).lower() for r in installed_plugin_roots())
+        _PLUGIN_CACHE.clear()
+        _PLUGIN_CACHE[key] = hit
+    return hit
 
 
 _EXEMPT_FALLBACK = ("*executor*", "*test-runner*", "*op-relay*")
@@ -292,11 +344,53 @@ def _file_cadence(data: dict) -> dict:
     return dict(_UE_CADENCE_FALLBACK)
 
 
-def load_gated_roles(plugin_root: str | Path | None = None) -> dict:
+def live_plugin_roots(session_id: Optional[str] = None) -> list[Path]:
+    """Existing coordinator roots the session is running from: its own start record, the machine
+    breadcrumb, then the content root. Reads three small files; never raises."""
+    found: list[Path] = []
+    try:
+        from coordinator_core._settings_home import claude_config_dir
+        from coordinator_core.install import plugin_cache_sessions as pcs
+
+        if pcs._valid_session_id(session_id):
+            text = (pcs.bindings_dir(claude_config_dir()) / str(session_id)).read_text(encoding="utf-8").strip()
+            if text:
+                found.append(Path(text))
+    except Exception:
+        pass
+    try:
+        from coordinator_core.hooks import session_start_write_plugin_root_breadcrumb as crumb
+
+        target = crumb._breadcrumb_path()
+        text = target.read_text(encoding="utf-8").strip() if target else ""
+        if text:
+            found.append(Path(text))
+    except Exception:
+        pass
+    try:
+        from coordinator_core.content_root import read_content_root
+
+        text = read_content_root()
+        if text:
+            found.append(Path(text))
+    except Exception:
+        pass
+    seen: set[str] = set()
+    roots: list[Path] = []
+    for cand in found:
+        key = os.path.normcase(str(cand))
+        if key not in seen and cand.is_dir():
+            seen.add(key)
+            roots.append(cand)
+    return roots
+
+
+def load_gated_roles(plugin_root: str | Path | None = None, session_id: Optional[str] = None) -> dict:
     """Gated-role config `{gated, exempt, ue_cadence, tool_prefix, source[, reason]}`.
 
     Reads `contract/project-rag-gated-roles.json` (else `coordinator/contract/...`) under `plugin_root`
-    (else the first installed plugin root carrying it). DoE's shape (`gated_roles` exact names plus
+    (else the first root carrying it: `$COORDINATOR_PLUGIN_ROOTS`, the live roots of `session_id`,
+    then the registered plugin roots). DoE's shape (`gated_roles` exact names plus
     `gated_role_suffixes`) and the legacy `gated`/`exempt` lists are both read. A missing, unreadable
     or malformed file yields the built-in fallback with `source: "fallback"` and a `reason`, so the
     hard rule never lapses silently. Role entries are fnmatch patterns over the agent type (plugin
@@ -307,9 +401,11 @@ def load_gated_roles(plugin_root: str | Path | None = None) -> dict:
         path = _resolve_roles_file(Path(plugin_root))
     else:
         try:
-            from coordinator_core.ops.dispatch_emit.plugin_review_overlay import installed_plugin_roots
+            from coordinator_core.ops.dispatch_emit.plugin_review_overlay import PLUGIN_ROOTS_ENV, installed_plugin_roots
 
-            path = next((p for p in (_resolve_roles_file(r) for r in installed_plugin_roots()) if p), None)
+            env_roots = [Path(e) for e in os.environ.get(PLUGIN_ROOTS_ENV, "").split(os.pathsep) if e.strip()]
+            roots = env_roots + live_plugin_roots(session_id) + installed_plugin_roots()
+            path = next((p for p in (_resolve_roles_file(r) for r in roots) if p), None)
         except Exception:
             path = None
     fallback = {

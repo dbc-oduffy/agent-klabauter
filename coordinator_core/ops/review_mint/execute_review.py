@@ -1812,7 +1812,7 @@ def compose_execute_review(
     engine_facts_root = repo_root or (str(_plan_repo_root(plan_path) or "") or None)
     if engine_facts_root:
         engine_facts = ue_engine_facts_clause(engine_facts_root)
-        if engine_facts:
+        if engine_facts and engine_facts not in prompt_head:
             prompt_head = f"{prompt_head}\n\n{engine_facts}" if prompt_head else engine_facts
     phases: List[Tuple[str, str]] = []
 

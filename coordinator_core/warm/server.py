@@ -626,10 +626,18 @@ def _enable_headroom_pool_sizing() -> None:
     _pool_size_state["enabled"] = True
 
 
+_live_heavy_gates: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def _own_heavy_held() -> int:
+    """Heavy ops this engine holds now, across its live admission gates (0 when none)."""
+    return sum(gate._heavy_held for gate in list(_live_heavy_gates))
+
+
 def _refresh_dispatch_pool_size() -> int:
     """Sample box headroom now and store the heavy-pool size it allows, clamped to the ceiling."""
     try:
-        value = max(1, min(_dispatch_pool_ceiling(), int(pool_sizing.dispatch_pool_size())))
+        value = max(1, min(_dispatch_pool_ceiling(), int(pool_sizing.dispatch_pool_size(own_heavy_held=_own_heavy_held()))))
     except Exception:  # noqa: BLE001 -- an unreadable box keeps the last size
         value = _pool_size_state["value"] or int(DISPATCH_PROCESS_POOL_SIZE)
     with _pool_size_lock:
@@ -1304,6 +1312,9 @@ _POOL_HOLD_MARGIN_SECS = STALL_DUMP_SECS * _POOL_HOLD_MARGIN_FRACTION
 
 #: Consecutive saturated-by-stalled-holders checks before the pool is recycled.
 _STALL_RECYCLE_CHECKS = 2
+
+_SATURATION_MIN_HOLDERS = 2
+_SATURATION_QUEUE_SECS = 20.0
 
 #: After a recycle, heavy admission is paced for this long ...
 _POST_RECYCLE_BACKOFF_SECS = 30.0
@@ -3105,7 +3116,7 @@ def _is_hook_prefixed(method: Any) -> bool:
 
 
 #: Short ops that take a reserved slot like a hook, so heavy wedged holders cannot starve them.
-_LIGHT_MUTATING_OPS = frozenset({"memo.send", "ping"})
+_LIGHT_MUTATING_OPS = frozenset({"memo.send", "ping", "groupem.roll_call", "groupem.roll_call_status"})
 
 #: Light ops that never take a dispatch claim: a claim create on a stalled svc dir would park the
 #: pool worker, and these ops have no withdrawal guarantee to arbitrate.
@@ -3502,10 +3513,17 @@ def _pool_not_started_envelope(msg: dict, occupancy: Optional[dict] = None) -> d
 _CANCELLED_REPLY_SETTLE_SECS = 2.0
 
 _POOL_SATURATED_MESSAGE = (
-    "warm dispatch refused: every dispatch worker has held a task past {0:.0f}s, so this "
+    "warm dispatch refused: {scope} past {secs:.0f}s, so this "
     "request was not submitted. Nothing was executed or written; it is safe to re-run "
     "once a holder finishes."
 )
+
+
+def _saturation_scope(holders: int, size: int, workers: int) -> str:
+    """`every dispatch worker` only when the holders fill the whole worker pool; else the sized gate."""
+    if holders >= workers:
+        return f"every dispatch worker ({workers}) has held a task"
+    return f"{holders} of {size} dispatch slots (gate size; {workers} pool workers) hold a task"
 
 
 def _saturation_holders_sentence(diagnosis: dict) -> str:
@@ -3535,10 +3553,13 @@ def _pool_saturated_envelope(
     """Determinate refusal (POOL_NOT_STARTED_ERROR, never indeterminate): the request was
     never submitted. `holders` names the ops pinning the workers; `hung` / `io_wait`, when given,
     split them by class."""
+    size = _dispatch_pool_size()
+    workers = _dispatch_pool_ceiling()
     diagnosis: dict = {
         "phase": "saturated",
         "op": msg.get("method"),
-        "pool_size": _dispatch_pool_size(),
+        "pool_size": size,
+        "pool_ceiling": workers,
         "holders": holders,
     }
     if hung is not None or io_wait is not None:
@@ -3551,7 +3572,10 @@ def _pool_saturated_envelope(
         "id": msg.get("id"),
         "error": {
             "code": POOL_NOT_STARTED_ERROR,
-            "message": _POOL_SATURATED_MESSAGE.format(STALL_DUMP_SECS) + _saturation_holders_sentence(diagnosis),
+            "message": _POOL_SATURATED_MESSAGE.format(
+                scope=_saturation_scope(len(holders), size, workers), secs=STALL_DUMP_SECS
+            )
+            + _saturation_holders_sentence(diagnosis),
             "data": {"diagnosis": diagnosis},
         },
     }
@@ -6045,6 +6069,7 @@ class _ServerContext:
         gate = self.__dict__.get("_pool_gate")
         if gate is None:
             gate = self.__dict__.setdefault("_pool_gate", _AdmissionGate(size, _LIGHT_RESERVE_WORKERS))
+            _live_heavy_gates.add(gate)
         gate.resize(size)
         return gate
 
@@ -6273,7 +6298,18 @@ class _ServerContext:
             self.__dict__["_saturated_checks"] = count
             return count >= _STALL_RECYCLE_CHECKS
 
-    def _recycle_stalled_pool(self, stuck_pool: Any, holders: list) -> None:
+    def _hung_past_own_deadline(self, hung: list) -> bool:
+        """True when a hung holder has run past its own op's withdrawal deadline."""
+        if not hung:
+            return False
+        hung_ops = set(hung)
+        now = time.monotonic()
+        return any(
+            op in hung_ops and now - started > _withdrawal_deadline_secs(op)
+            for op, started, _root, _key in self._stalled_rows()
+        )
+
+    def _recycle_stalled_pool(self, stuck_pool: Any, holders: list, spare_unless_all_stalled: bool = False) -> None:
         """Swap out `stuck_pool`, reconcile exactly the dispatch keys tracked on it
         to engine-restarted, then terminate its worker processes. The next
         `_ensure_dispatch_pool` builds the replacement. A no-op if a peer thread
@@ -6290,7 +6326,7 @@ class _ServerContext:
                 if fut not in guard_futs and not fut.done() and _ServerContext._on_live_pool(self, fut)
             ]
             size = _dispatch_pool_size()
-            if len(holders) >= size:
+            if spare_unless_all_stalled or len(holders) >= size:
                 # Retiring any worker breaks the executor and kills its neighbours' in-flight
                 # (possibly mutating) ops. Spare the whole pool if its saturation sample went stale
                 # or any tracked neighbour is inside its own result deadline, on a slow drive, or
@@ -6648,6 +6684,7 @@ class _ServerContext:
         """
         _disarm_accept = lambda: None  # noqa: E731
         future = None
+        _saturation_queue = None
         try:
             _eff = _effective_method(msg)
             _guard_class = _guard_pool_applies(self.__dict__) and (_is_hook_lane(_eff) or _is_light_mutating(_eff))
@@ -6684,16 +6721,25 @@ class _ServerContext:
                 holders = hung + io_wait
                 _heavy_size = _dispatch_pool_size()
                 saturated = len(holders) >= _heavy_size
-                recyclable = len(hung) >= _heavy_size
+                _overdue_only = len(hung) < max(_SATURATION_MIN_HOLDERS, _heavy_size) and self._hung_past_own_deadline(hung)
+                recyclable = len(hung) >= max(_SATURATION_MIN_HOLDERS, _heavy_size) or _overdue_only
                 if self._saturation_confirmed(recyclable) and self._retired_workers_alive() < _max_retired_workers():
-                    self._recycle_stalled_pool(pool, hung)
+                    if _overdue_only:
+                        self._recycle_stalled_pool(pool, hung, spare_unless_all_stalled=True)
+                    else:
+                        self._recycle_stalled_pool(pool, hung)
                     pool = self._ensure_dispatch_pool()
-                elif saturated and not (
+                    _recycled = True
+                else:
+                    _recycled = False
+                if saturated and not (
                     _is_hook_lane(_eff) or _is_light_mutating(_eff) or _eff in _QUEUES_ON_SATURATION_OPS
                 ):
-                    return _pool_saturated_envelope(
-                        msg, holders, getattr(self, "_worker_stderr_dir", None), hung=hung, io_wait=io_wait
-                    )
+                    if not _recycled and len(holders) >= _SATURATION_MIN_HOLDERS and not _op_may_mutate(_eff):
+                        return _pool_saturated_envelope(
+                            msg, holders, getattr(self, "_worker_stderr_dir", None), hung=hung, io_wait=io_wait
+                        )
+                    _saturation_queue = (holders, hung, io_wait)
             claim = (
                 None
                 if _is_claimless(_eff)
@@ -6750,7 +6796,8 @@ class _ServerContext:
 
             if dispatch_key is not None:
                 _ack_store.mark_queued(dispatch_key)
-            _gate_wait = gate.acquire(_op_may_mutate(_resolved), _deadline, _hook, _light)
+            _gate_timeout = _deadline if _saturation_queue is None else min(_deadline, _SATURATION_QUEUE_SECS)
+            _gate_wait = gate.acquire(_op_may_mutate(_resolved), _gate_timeout, _hook, _light)
             if _gate_wait is not None:
                 # A thread parked past its own deadline (a blocked journal write) never reaches a
                 # release below; the lease lets the next waiter reclaim the slot.
@@ -6762,6 +6809,11 @@ class _ServerContext:
                     _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
                 if _guard_class and _is_hook_prefixed(_eff):
                     return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=False)
+                if _saturation_queue is not None:
+                    _q_holders, _q_hung, _q_io = _saturation_queue
+                    return _pool_saturated_envelope(
+                        msg, _q_holders, getattr(self, "_worker_stderr_dir", None), hung=_q_hung, io_wait=_q_io
+                    )
                 return _pool_not_started_envelope(
                     msg,
                     {
@@ -7281,8 +7333,16 @@ class _ServerContext:
         push_cadence.on_idle_tick(
             served_repos=lambda: push_cadence.registry_sweep_repos(self.served_repos())
         )
+        try:
+            _pool_view = {
+                "size": _dispatch_pool_size(),
+                "ceiling": _dispatch_pool_ceiling(),
+                "holders": self._stalled_holders(),
+            }
+        except Exception:  # noqa: BLE001 -- the depth row never depends on the pool view
+            _pool_view = {}
         telemetry.record_worker_pool_depth(
-            depth=self.worker_pool_depth(), pid=os.getpid(), engine_root=self.engine_root
+            depth=self.worker_pool_depth(), pid=os.getpid(), engine_root=self.engine_root, **_pool_view
         )
         telemetry.flush_requests(self.engine_root)
 

@@ -1,6 +1,6 @@
 # Test tiers — markers, worker count, selection
 
-> Detail behind `CLAUDE.md` § Build & Test. Read this and `coordinator.local.md`'s Test-commands
+> Detail behind `AGENTS.md` § Build & Test. Read this and `coordinator.local.md`'s Test-commands
 > note before changing either tier.
 
 ## Roots and config
@@ -8,7 +8,7 @@
 **Read the root list off `pyproject.toml` `[tool.pytest.ini_options]` `testpaths`, not off any
 prose — including this doc.** `test_*.py` convention. No CI.
 
-Any test-count or `testpaths` figure written in prose — here or in `CLAUDE.md` — is a dated
+Any test-count or `testpaths` figure written in prose — here or in `AGENTS.md` — is a dated
 observation, not a fact: it drifts whenever anyone edits `pyproject.toml`, which is often, and
 nothing couples prose to that file. Derive the current root list and selection count with
 `pytest --collect-only` rather than trusting a number written down here.
@@ -617,7 +617,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/group_em/tests/test_nomination.py` | 1.4 | complete |
 | `coordinator/bin/tests/test_install_doc_payload_gate_wiring.py` | 1.4 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_emit_dag.py` | 1.4 | complete |
-| `coordinator/tests/test_percolate_ensure_required_targets.py` | 1.4 | complete |
 | `coordinator_core/hooks/tests/test_postuse_context_pressure.py` | 1.4 | complete |
 | `coordinator_core/hooks/tests/test_submit_engine_ask_one_door.py` | 1.4 | complete |
 | `coordinator/tests/test_arrival_triage_plan_candidates.py` | 1.4 | complete |
@@ -957,7 +956,7 @@ plan step is not assent, whatever it says. A session the PM addresses directly a
 whatever brief started it. On a local box the EM runs it under a live `tier-u-grant-cli` grant,
 because peers share the box. On a cloud box no one runs it: `check_test_suite_invocation` denies a
 Tier-U or Tier-F run for every caller there (`_is_cloud_box`, the harness rung read off the
-caller's env), and `docs/claude-md/environment.cloud.md` states the same. This supersedes the
+caller's env), and `AGENTS.md` § Environment states the same. This supersedes the
 2026-09-30 carve-out that let a cloud EM run it with no grant (a 4-core cloud suite run hit the
 7200s cap at 88%). The venue is visible only where the caller's env reaches the guard: the cold
 path and the warm door carry `CLAUDE_CODE_REMOTE`; the http hook leg does not, so there the grant
@@ -1019,5 +1018,5 @@ Discriminator, in three lines:
 
 `coordinator_core/tests/test_no_wall_clock_ratchets.py` is the enforcing guard: an unmarked
 upper-bound assertion on a tainted wall-clock duration anywhere under `testpaths` fails, naming
-the file/function and the two routes above. See `CLAUDE.md` § The brightline and
+the file/function and the two routes above. See `AGENTS.md` § The brightline and
 `docs/wiki/machine-load-norm.md` for why wall clock is the wrong axis on this box.

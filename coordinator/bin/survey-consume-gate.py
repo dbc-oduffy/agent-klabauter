@@ -433,8 +433,7 @@ def _run_tree_census(config: dict[str, Any]) -> dict[str, Any]:
 
 def _ensure_agent_klabauter_on_path(config: dict[str, Any]) -> None:
     agent_klabauter_root = str(config["agent_klabauter_root"])
-    if agent_klabauter_root not in sys.path:
-        sys.path.insert(0, agent_klabauter_root)
+    sys.path[:] = [agent_klabauter_root, *(p for p in sys.path if p != agent_klabauter_root)]
 
 
 def _fetch_structure(config: dict[str, Any]) -> dict[str, Any]:

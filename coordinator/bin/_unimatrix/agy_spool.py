@@ -21,8 +21,7 @@ try:
 except ImportError:  # Windows
     fcntl = None
 
-_BIN = Path(__file__).resolve().parent.parent
-_CONV_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_CONV_RE = r"[A-Za-z0-9_.-]{1,128}"
 _LEG = None
 
 # Mirrors unimatrix-agy-hook-pretool.py RUNG_TTL_SECS; a test pins the two equal.
@@ -33,7 +32,7 @@ def _leg() -> Any:
     """The agy leg script as a module, executed once per process."""
     global _LEG
     if _LEG is None:
-        spec = importlib.util.spec_from_file_location("agy_spool_leg_sibling", _BIN / "unimatrix-agy-leg.py")
+        spec = importlib.util.spec_from_file_location("agy_spool_leg_sibling", Path(__file__).resolve().parent.parent / "unimatrix-agy-leg.py")
         if spec is None or spec.loader is None:
             raise ImportError("unimatrix-agy-leg.py not loadable beside _unimatrix")
         mod = importlib.util.module_from_spec(spec)
@@ -43,7 +42,7 @@ def _leg() -> Any:
 
 
 def _conv_ok(conv) -> str:
-    if not isinstance(conv, str) or not _CONV_RE.fullmatch(conv) or conv in (".", ".."):
+    if not isinstance(conv, str) or not re.fullmatch(_CONV_RE, conv) or conv in (".", ".."):
         raise ValueError(f"unsafe conversation id: {conv!r}")
     return conv
 

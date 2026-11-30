@@ -326,8 +326,12 @@ def settings_home():
     mod = _um_paths()
     if mod is not None:
         return mod.settings_home()
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(env) if env else Path.home() / ".coordinator-claude-settings"
+    env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale else Path(env)
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def script_closure(src_dir, root=AUTOLINK_SCRIPT):
@@ -622,6 +626,14 @@ def forced_command_interpreter(pin_value=_PIN_UNREAD):
     return _lib("python_interp").unimatrix_python(pin_value, homebrew=HOMEBREW_PYTHONS) or sys.executable
 
 
+def _hook_interpreter(check=False) -> str:
+    """The pinned install interpreter a host hook command runs: `unimatrix.python`, recorded first when unset
+    (never under `check`), so a rerun from another Python leaves the written bytes unchanged."""
+    if not check:
+        record_python_pin()
+    return forced_command_interpreter()
+
+
 def authorized_keys_line(dest_dir, interpreter=None, key_body="<key-body>", file_peer=None):
     """Paste-ready `restrict,command=...` authorized_keys line; `key_body` defaults to the <key-body> placeholder.
     A path with a space is quoted inside the command and each inner quote escaped for sshd.
@@ -640,7 +652,7 @@ def control_authorized_keys_line(key_body, from_cidrs):
     return f'from="{",".join(from_cidrs)}" ssh-ed25519 {key_body} unimatrix-control'
 
 
-FAR_DEST_DIR = "~/.coordinator-claude-settings/unimatrix"
+FAR_DEST_DIR = "~/.agent-coordinator-settings/unimatrix"
 FAR_INTERPRETER = "python3"
 FROM_CIDRS_PLACEHOLDER = "<from-cidrs>"
 _ALIAS_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
@@ -872,8 +884,13 @@ def render_ssh_config_block(alias, key_path, host_alias=None, peer_options=None)
 
 _PROBE_PROGRAM = (
     "import os, sys\n"
-    "h = os.environ.get('COORDINATOR_SETTINGS_HOME') or "
-    "os.path.join(os.path.expanduser('~'), '.coordinator-claude-settings')\n"
+    "h = os.environ.get('COORDINATOR_SETTINGS_HOME')\n"
+    "b = os.path.expanduser('~')\n"
+    "n, l = os.path.join(b, '.agent-coordinator-settings'), os.path.join(b, '.coordinator-claude-settings')\n"
+    "if h:\n"
+    "    h = n if os.path.exists(n) and os.path.normcase(os.path.normpath(h)) == os.path.normcase(os.path.normpath(l)) else h\n"
+    "else:\n"
+    "    h = l if os.path.exists(l) and not os.path.exists(n) else n\n"
     "print(sys.platform, sys.executable, h, sep='\\t')\n")
 
 _APPEND_PROGRAM = '''import os, sys
@@ -1355,8 +1372,10 @@ def _hook_command(dest_dir, script_name, *args, interpreter=None) -> str:
     return _neutral_command([interpreter or _console_python(), Path(dest_dir) / script_name, *args])
 
 
-def _engine_args(engine_root):
-    return ("--engine-root", str(engine_root)) if engine_root else ()
+def _engine_args(engine_root) -> tuple:
+    """invariant: an installed hook command names no engine path; each hook script resolves the engine at run time
+    from the settings home (`_unimatrix/hook_roots.py`). `engine_root` stays in the signature for old callers."""
+    return ()
 
 
 def _hook_handler(dest_dir, script_name, *args, interpreter=None):
@@ -1470,7 +1489,27 @@ def _restyle_entry(existing, want, pinned):
     return want
 
 
-def external_session_capability(engine_root):
+def is_engine_failure(exc) -> bool:
+    """True when `exc` is an engine-route cause rather than an op's own error."""
+    if str(_BIN_DIR) not in sys.path:
+        sys.path.insert(0, str(_BIN_DIR))
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    return engine_failure.is_engine_failure(exc)
+
+
+def _engine_failure_line(exc, effect, cause=None) -> str:
+    """One-line `engine_failure.message` for an engine that could not be reached or imported."""
+    if str(_BIN_DIR) not in sys.path:
+        sys.path.insert(0, str(_BIN_DIR))
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    return " ".join(engine_failure.message("unimatrix-install", exc, effect=effect, cause=cause).split())
+
+
+def external_session_capability(engine_root) -> "tuple[bool, str]":
     """Check the published lifecycle surface without importing ambient engine code."""
     if not engine_root:
         return False, "published engine root unresolved"
@@ -1482,7 +1521,7 @@ def external_session_capability(engine_root):
         if not module.is_file():
             return False, "published engine lacks session.external_registry; update the engine"
     except OSError as exc:
-        return False, f"published engine unavailable: {exc}"
+        return False, _engine_failure_line(exc, "The session capability was not confirmed; nothing was changed.")
     if not (root / "coordinator_core" / "host_hooks" / "session_context.py").is_file():
         return False, "published engine lacks Codex session context; update the engine"
     if not (root / "coordinator_core" / "host_hooks" / "codex_lifecycle.py").is_file():
@@ -1637,7 +1676,7 @@ def muse_settings_path():
     return registry.home(registry.spec("muse")) / "settings.json"
 
 
-def seed_muse_hooks(path, dest, *, uninstall=False, check=False):
+def seed_muse_hooks(path, dest, *, uninstall=False, check=False, interpreter=None):
     path, dest = Path(path), Path(dest).resolve()
     baseline = path.read_bytes() if path.exists() else None
     if baseline is None and uninstall:
@@ -1650,11 +1689,13 @@ def seed_muse_hooks(path, dest, *, uninstall=False, check=False):
     if not isinstance(hooks, dict):
         raise ValueError(f"{path} has a non-object hooks value")
     if not uninstall:
+        interpreter = interpreter or _hook_interpreter(check)
         if sys.platform == "win32":
-            command = subprocess.list2cmdline([str(_console_python()), str(dest / MUSE_DRAIN),
+            command = subprocess.list2cmdline([str(interpreter), str(dest / MUSE_DRAIN),
                                                "--settings-home", str(settings_home().resolve())])
         else:
-            command = _hook_command(dest, MUSE_DRAIN, "--settings-home", settings_home().resolve())
+            command = _hook_command(dest, MUSE_DRAIN, "--settings-home", settings_home().resolve(),
+                                    interpreter=interpreter)
         wanted = {"matcher": "", "hooks": [{"type": "command", "command": command}]}
     for event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
         groups = hooks.get(event, [])
@@ -1991,7 +2032,7 @@ def _on_path(names):
     return any((Path(d) / n).is_file() for d in os.environ.get("PATH", "").split(os.pathsep) if d for n in names)
 
 
-def host_present(host):
+def host_present(host) -> bool:
     """True when `host` is present: codex and grok only when on PATH (a leftover home directory is not presence), agy
     on PATH or its home directory. A presence predicate only: an absent host is still staged (see main), and what
     needs its CLI is deferred."""
@@ -2001,7 +2042,10 @@ def host_present(host):
         return _on_path(("codex", "codex.exe", "codex.cmd"))
     if host == "agy":
         return _on_path(("agy", "agy.exe", "agy.cmd")) or agy_hooks_path().parent.parent.is_dir()
-    return True
+    try:
+        return _on_path(_load_host_registry().spec(host).binaries)
+    except (HostRegistryUnavailable, KeyError, ValueError, AttributeError):
+        return True
 
 
 def deferred_hosts_path(dest) -> Path:
@@ -2036,14 +2080,14 @@ def write_deferred_hosts(dest, hosts) -> str:
     return "written"
 
 
-def record_deferred_hosts(dest, deferred, cleared=()) -> str:
-    """Add each host in `deferred` (with its DEFERRED_ACTIONS) to the marker and drop each in `cleared`;
-    entries for other hosts are kept."""
+def record_deferred_hosts(dest, deferred, cleared=(), actions=None) -> str:
+    """Add each host in `deferred` (with its `actions` entry, else its DEFERRED_ACTIONS) to the marker and drop
+    each in `cleared`; entries for other hosts are kept."""
     current = read_deferred_hosts(dest)
     for h in cleared:
         current.pop(h, None)
     for h in deferred:
-        current[h] = {"actions": list(DEFERRED_ACTIONS.get(h, []))}
+        current[h] = {"actions": list((actions or {}).get(h) or DEFERRED_ACTIONS.get(h, []))}
     return write_deferred_hosts(dest, current)
 
 
@@ -2721,11 +2765,11 @@ def vibe_registration_root(engine_root) -> "str | None":
     return None
 
 
-def _vibe_generated_hooks(dest, engine_root) -> str:
-    pre_agent = json.dumps(_hook_command(dest, VIBE_DRAIN), ensure_ascii=False)
-    args = _engine_args(vibe_registration_root(engine_root))
-    start = json.dumps(_hook_command(dest, VIBE_SESSIONSTART_SCRIPT, *args), ensure_ascii=False)
-    status = json.dumps(_hook_command(dest, VIBE_SESSIONSTART_SCRIPT, "--status", *args), ensure_ascii=False)
+def _vibe_generated_hooks(dest, engine_root=None, interpreter=None) -> str:
+    interpreter = interpreter or _hook_interpreter()
+    pre_agent = json.dumps(_hook_command(dest, VIBE_DRAIN, interpreter=interpreter), ensure_ascii=False)
+    start = json.dumps(_hook_command(dest, VIBE_SESSIONSTART_SCRIPT, interpreter=interpreter), ensure_ascii=False)
+    status = json.dumps(_hook_command(dest, VIBE_SESSIONSTART_SCRIPT, "--status", interpreter=interpreter), ensure_ascii=False)
     return (f'{VIBE_HOOKS_MARKER}\n[[hooks]]\nname = "unimatrix-receive"\ntype = "pre_agent"\ncommand = {pre_agent}\n\n'
             f'[[hooks]]\nname = "unimatrix-session-start"\ntype = "session_start"\ncommand = {start}\n\n'
             f'[[hooks]]\nname = "unimatrix-status"\ntype = "pre_agent"\ncommand = {status}\n'
@@ -2753,7 +2797,7 @@ def _vibe_split_hooks(hook, existing) -> str:
     return tail
 
 
-def seed_vibe_receive_plugin(dest, *, uninstall=False, engine_root=None, check=False) -> str:
+def seed_vibe_receive_plugin(dest, *, uninstall=False, engine_root=None, check=False, interpreter=None) -> str:
     """Install or remove the receiver plugin's pre_agent and session_start rows; `check` raises every
     refusal and reports the outcome without writing or requiring the copied scripts."""
     root = vibe_plugin_root()
@@ -2783,7 +2827,7 @@ def seed_vibe_receive_plugin(dest, *, uninstall=False, engine_root=None, check=F
         for script in (VIBE_DRAIN, VIBE_SESSIONSTART_SCRIPT):
             if not (Path(dest) / script).is_file():
                 raise ValueError(f"Vibe receive hook {script} missing from {dest}")
-    text = _vibe_generated_hooks(Path(dest), engine_root) + tail
+    text = _vibe_generated_hooks(Path(dest), engine_root, interpreter or _hook_interpreter(check)) + tail
     manifest_text = json.dumps(metadata, indent=2) + "\n"
     state = [_vibe_state(hook, text), _vibe_state(manifest, manifest_text)]
     if check:
@@ -3210,7 +3254,7 @@ def _bounce_agent(target, launchctl, uid):
 
 
 def bounce_messaging(roster, ps=None, term=None, kill=None, alive=None, launchctl=None, uid=None,
-                     agent_dir=None, sleep=time.sleep, drain_seconds=BOUNCE_DRAIN_SECONDS):
+                     agent_dir=None, sleep=time.sleep, drain_seconds=BOUNCE_DRAIN_SECONDS) -> dict:
     """Relaunch the messaging set at nice 0 under launchd, draining first; no sudo.
 
     `roster` is the live roster (session names) taken as input and echoed in the result. Targets are every
@@ -3224,7 +3268,13 @@ def bounce_messaging(roster, ps=None, term=None, kill=None, alive=None, launchct
         raise BounceRefusal(f"bounce relaunches through launchd; platform {sys.platform!r} has none")
     tp = _tenant_priority()
     if tp is None:
-        raise BounceRefusal("COORDINATOR_SETTINGS_HOME unresolvable: coordinator_core.tenant_priority not importable")
+        raise BounceRefusal(
+            _engine_failure_line(
+                ImportError("coordinator_core.tenant_priority"),
+                "No agent was bounced.",
+                cause="not_found",
+            )
+        )
     try:
         prefix = tp.settings_home_prefix()
     except tp.SettingsHomeKeyMissing as exc:
@@ -3384,14 +3434,23 @@ DOCTRINE_SLOTS_REL = ("coordinator_core", "install", "host_doctrine_slots.py")
 _DOCTRINE_SLOTS_MODULE = None
 
 
+def _importable_doctrine_slots() -> "Path | None":
+    """The module file inside an already-importable coordinator_core, or None."""
+    try:
+        spec = importlib.util.find_spec("coordinator_core.install.host_doctrine_slots")
+    except ImportError:
+        return None
+    return Path(spec.origin) if spec and spec.origin else None
+
+
 def _doctrine_slots() -> types.ModuleType:
-    """The shared host-doctrine-slot module, loaded by file path from the resolved engine root, else the source tree.
-    OSError naming the paths tried when none carries it."""
+    """The shared host-doctrine-slot module, loaded by file path from the resolved engine root, else the source tree,
+    else the importable coordinator_core. OSError naming the paths tried when none carries it."""
     global _DOCTRINE_SLOTS_MODULE
     if _DOCTRINE_SLOTS_MODULE is None:
         engine, _ = resolve_engine_root()
         tried = ([Path(engine).joinpath(*DOCTRINE_SLOTS_REL)] if engine else []) + [_BIN_DIR.parent.parent.joinpath(*DOCTRINE_SLOTS_REL)]
-        path = next((p for p in tried if p.is_file()), None)
+        path = next((p for p in tried if p.is_file()), None) or _importable_doctrine_slots()
         if path is None:
             raise OSError(f"host_doctrine_slots.py not found; looked in {', '.join(str(p) for p in tried)}")
         if engine and importlib.util.find_spec("coordinator_core") is None:
@@ -3412,11 +3471,21 @@ def _doctrine_slot_context(hooks_path) -> dict:
     """Where the live copy and the slots land: the real settings home and host homes, or, when `hooks_path` is
     overridden, siblings of it (an empty env keeps every host home inside them)."""
     if hooks_path is None:
-        return {"settings_home": settings_home(), "home": None, "env": None, "paths": {}}
+        return {"settings_home": settings_home(), "home": None, "env": None, "paths": {}, "skills": None}
     sib = Path(hooks_path)
     return {"settings_home": sib.with_name("doctrine-settings-home"), "home": sib.with_name("doctrine-home"), "env": {},
-            "paths": {"grok": sib.with_name("grok-global-doctrine.md"), "mistral": sib.with_name("mistral-AGENTS.md"),
-                      "muse": sib.with_name("muse-AGENTS.md")}}
+            "paths": {GROK_HOST: sib.with_name("grok-global-doctrine.md"), MISTRAL_HOST: sib.with_name("mistral-AGENTS.md"),
+                      MUSE_HOST: sib.with_name("muse-AGENTS.md")},
+            "skills": {host: sib.with_name(f"{host}-skills") for host in (MISTRAL_HOST, MUSE_HOST)}}
+
+
+CODEX_HOST, AGY_HOST, GROK_HOST, MISTRAL_HOST, MUSE_HOST = "codex", "agy", "grok", "mistral", "muse"
+
+
+def _host_skill_dirs() -> dict:
+    """Each skills-only host's own user-level skills directory: Vibe `<VIBE_HOME>/skills`, Muse `<config dir>/skills`."""
+    registry = _load_host_registry()
+    return {host: registry.home(registry.spec(host)) / "skills" for host in (MISTRAL_HOST, MUSE_HOST)}
 
 
 def _remove_doctrine_slot(host, ctx) -> str:
@@ -3852,7 +3921,10 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
             print(f"Agy runtime: mcp={final.mcp}", file=out)
             return 7
     except (OSError, ValueError, RuntimeError) as exc:
-        print(f"Agy runtime: {exc}", file=out)
+        if is_engine_failure(exc):
+            print(f"Agy runtime: {_engine_failure_line(exc, 'The Agy runtime was not verified.')}", file=out)
+        else:
+            print(f"Agy runtime: {exc}", file=out)
         return 7
     print("Agy runtime ready", file=out)
     return 0
@@ -3892,6 +3964,8 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
             return 7
         plugin_root = plugin_root or os.environ.get("CLAUDE_PLUGIN_ROOT")
         skills_root = resolve_skills_root(plugin_root)[0]
+        if not plugin_root and skills_root is not None:
+            plugin_root = str(skills_root.parent)
         template = Path(plugin_root) / "templates" / "unimatrix" / "peer-doctrine.md" if plugin_root else None
         peer_block = render_peer_doctrine(dest, template, skills_root)
         if not plugin_root or not Path(plugin_root).is_dir():
@@ -3937,8 +4011,288 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
     return 0
 
 
-def _enroll_device_check(out, dest, agent_dir) -> int:
-    """`--enroll-device --check`: report script and login-agent drift; write nothing."""
+def _runtime_source_bin(root) -> Path:
+    source = Path(root) / "coordinator" / "bin"
+    return source if source.is_dir() or not (Path(root) / "bin").is_dir() else Path(root) / "bin"
+
+
+def _engine_install_module(root, name) -> types.ModuleType:
+    """`coordinator_core.install.<name>` from the resolved engine root (put on sys.path when not already importable)."""
+    try:
+        return importlib.import_module(f"coordinator_core.install.{name}")
+    except ImportError:
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        return importlib.import_module(f"coordinator_core.install.{name}")
+
+
+def _enrollment_peer_rules(host, dest, plugin_root) -> tuple:
+    """(rules file, peer-doctrine block) for a host whose rules file is `<host home>/AGENTS.md`."""
+    selected = plugin_root or os.environ.get("CLAUDE_PLUGIN_ROOT")
+    skills, detail = resolve_skills_root(selected)
+    if skills is None or not (skills / "live-peers" / "SKILL.md").is_file():
+        raise ValueError(f"fleet skill catalog unavailable: {detail}")
+    registry = _load_host_registry()
+    template = skills.parent / "templates" / "unimatrix" / "peer-doctrine.md"
+    return registry.home(registry.spec(host)) / "AGENTS.md", render_peer_doctrine(dest, template, skills)
+
+
+def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks) -> int:
+    """Shared strict Muse/Vibe enrolment: the host's writer, the receive hooks, peer doctrine, doctrine and skills.
+
+    `apply_host(root, interpreter, dest, catalog, check)` returns (status, notes) for the host's writer;
+    `seed_hooks(root, dest, interpreter, check)` returns the hook state string."""
+    root = Path(engine_root)
+    dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
+    if not host_present(host):
+        print(f"{label} runtime: CLI absent; staged, enrolled when it appears", file=out)
+        return 7
+    selected = plugin_root or os.environ.get("CLAUDE_PLUGIN_ROOT")
+    skills_root, detail = resolve_skills_root(selected)
+    if skills_root is None:
+        print(f"{label} runtime: skills source not found: {detail}", file=out)
+        return 7
+    try:
+        interpreter = _hook_interpreter(check)
+        status, notes = apply_host(root, interpreter, dest, skills_root, True)
+        print(f"{label} runtime: settings={status}", file=out)
+        if status not in ("current", "would-write", "present"):
+            for note in notes:
+                print(f"{label} runtime: {note}", file=out)
+            return 7
+        rules, block = _enrollment_peer_rules(host, dest, plugin_root)
+        install_scripts(_runtime_source_bin(root), dest, check=check)
+        if check:
+            return 0
+        status, notes = apply_host(root, interpreter, dest, skills_root, False)
+        if status not in ("current", "written", "present"):
+            for note in notes:
+                print(f"{label} runtime: {note}", file=out)
+            print(f"{label} runtime: settings={status}", file=out)
+            return 7
+        state = seed_hooks(root, dest, interpreter, False)
+        print(f"{label} runtime: hooks={state}", file=out)
+        print(f"{label} runtime: peer doctrine {seed_peer_doctrine(rules, block)}", file=out)
+        missing = _seed_standing_doctrine(out, False, False, None, None, None, None, selected, skills_root,
+                                          False, None, host == "mistral", host == "muse")
+        if missing or state not in ("created", "updated", "written", "present"):
+            print(f"{label} runtime: incomplete: {', '.join(missing) or 'hooks'}", file=out)
+            return 7
+        _clear_skipped_host(dest, host)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"{label} runtime: {exc}", file=out)
+        return 7
+    print(f"{label} runtime ready", file=out)
+    return 0
+
+
+def enroll_muse_runtime(engine_root, *, consent=False, check=False, dest_dir=None, out=None, plugin_root=None) -> int:
+    """Shared strict Muse runtime enrollment/update: return zero only for a ready runtime.
+
+    Check mode is read-only; consent must be the literal boolean True for writes.
+    """
+    out = out or sys.stdout
+    if not check and consent is not True:
+        print("Muse runtime: consent.muse_runtime must be true", file=out)
+        return 2
+    muse = _engine_install_module(engine_root, "host_install_muse")
+
+    def apply_host(root, interpreter, dest, skills_root, probe) -> tuple:
+        res = muse.apply(check=probe, interpreter=interpreter, dest=dest, catalog_root=skills_root)
+        return res.mcp, res.notes
+
+    def seed_hooks(root, dest, interpreter, probe) -> str:
+        return seed_muse_hooks(muse_settings_path(), dest, interpreter=interpreter)
+
+    return _skills_only_runtime("Muse", "muse", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks)
+
+
+def enroll_vibe_runtime(engine_root, *, consent=False, check=False, dest_dir=None, out=None, plugin_root=None) -> int:
+    """Shared strict Mistral Vibe runtime enrollment/update: return zero only for a ready runtime.
+
+    Check mode is read-only; consent must be the literal boolean True for writes.
+    """
+    out = out or sys.stdout
+    if not check and consent is not True:
+        print("Vibe runtime: consent.vibe_runtime must be true", file=out)
+        return 2
+    mistral = _engine_install_module(engine_root, "host_install_mistral")
+
+    def apply_host(root, interpreter, dest, skills_root, probe) -> tuple:
+        res = mistral.apply(check=probe, catalog_root=skills_root)
+        return res.mcp, res.notes
+
+    def seed_hooks(root, dest, interpreter, probe) -> str:
+        return seed_vibe_receive_plugin(dest, engine_root=root, interpreter=interpreter)
+
+    return _skills_only_runtime("Vibe", "mistral", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks)
+
+
+def _runtime_enrollers() -> dict:
+    """The strict runtime-enrolment function for each host that has a runtime to enroll."""
+    return {"codex": enroll_codex_runtime, "agy": enroll_agy_runtime, "grok": enroll_grok_runtime,
+            "muse": enroll_muse_runtime, "mistral": enroll_vibe_runtime}
+
+
+SKIPPED_HOSTS_FILE = "skipped-hosts.json"
+
+
+def read_skipped_hosts(dest) -> list:
+    """Hosts the operator skipped (`--skip-hosts`), persisted beside the scripts; [] when none recorded."""
+    try:
+        data = json.loads((Path(dest) / SKIPPED_HOSTS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    hosts = data.get("hosts") if isinstance(data, dict) else None
+    return sorted({h for h in hosts if isinstance(h, str)}) if isinstance(hosts, list) else []
+
+
+def write_skipped_hosts(dest, hosts) -> None:
+    """Replace the recorded skips with `hosts`; the file is removed when none remain."""
+    path = Path(dest) / SKIPPED_HOSTS_FILE
+    if not hosts:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "hosts": sorted(set(hosts))}, indent=2) + "\n", encoding="utf-8")
+
+
+def _clear_skipped_host(dest, host) -> None:
+    current = read_skipped_hosts(dest)
+    if host in current:
+        write_skipped_hosts(dest, [h for h in current if h != host])
+
+
+def _registered_foreign_hosts() -> list:
+    """Every registered non-Claude host id, registry order (muse included although the engine setup list omits it)."""
+    return [s.id for s in _load_host_registry().REGISTRY if s.foreign]
+
+
+def _enroll_hosts(out, engine_root, dest, plugin_root, skip, enroll=None, record=True) -> int:
+    """Strictly enrol every registered foreign host found on PATH, stage every absent one, honour recorded skips.
+
+    One host's failure never stops the rest; it is named and the result is 7. `enroll` replaces the real
+    enrolment functions (host, root -> rc)."""
+    enrollers = _runtime_enrollers()
+    rc, absent, arrived = 0, [], []
+    for host in _registered_foreign_hosts():
+        if host in skip:
+            print(f"host {host}: SKIP (operator skip recorded; --enroll-runtime --hosts {host} clears it)", file=out)
+            continue
+        if not host_present(host):
+            absent.append(host)
+            print(f"host {host}: CLI not on PATH; staged, enrolled when it appears", file=out)
+            continue
+        try:
+            result = (enroll or (lambda h, r: enrollers[h](r, consent=True, check=False, dest_dir=dest, out=out,
+                                                           plugin_root=plugin_root)))(host, engine_root)
+        except Exception as exc:  # one host's failure never stops the rest
+            print(f"host {host}: enrolment raised {type(exc).__name__}: {exc}", file=out)
+            result = 7
+        if result:
+            print(f"host {host}: ENROLMENT FAILED (rc {result})", file=out)
+            rc = 7
+        else:
+            arrived.append(host)
+            print(f"host {host}: enrolled", file=out)
+    if record:
+        try:
+            record_deferred_hosts(dest, absent, arrived, actions={h: ["runtime-enroll"] for h in absent})
+        except OSError as exc:
+            print(f"WARN: deferred-host marker not written: {exc}", file=out)
+            rc = 7
+    return rc
+
+
+_HOOK_MARKERS = ("unimatrix-", "external_registry")
+_HOOK_PROBE_TIMEOUT_S = 2.0
+_HOOK_BROKEN_WORDS = ("degraded", "MissingSettingsError", "HookRootsError", "Traceback")
+
+
+def _config_commands(path) -> list:
+    """Every `command` string in a host config (JSON, or Vibe's hooks.toml) that names one of our hook scripts."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+        data = tomllib.loads(text) if path.suffix == ".toml" else json.loads(text)
+    except (OSError, ValueError):
+        return []
+    found = []
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            cmd = node.get("command")
+            if isinstance(cmd, str) and any(m in cmd for m in _HOOK_MARKERS):
+                found.append(cmd)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(data)
+    return found
+
+
+def _host_hook_configs(host, dest) -> list:
+    """The files that carry a host's hook commands."""
+    registry = _load_host_registry()
+    if host == "codex":
+        return [codex_hooks_path()]
+    if host == "agy":
+        return [agy_hooks_path()]
+    if host == "grok":
+        return [grok_hooks_path()]
+    if host == "muse":
+        return [muse_settings_path()]
+    return [vibe_plugin_root() / "ai.mistral.vibe" / "hooks.toml"] if host == "mistral" else [registry.home(registry.spec(host))]
+
+
+def _hook_runs_clean(command) -> "str | None":
+    """None when the hook command answers without a degraded or missing-engine report in a clean environment; else why not."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COORDINATOR_")}
+    try:
+        done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env,
+                              timeout=_HOOK_PROBE_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return f"hook did not answer within {_HOOK_PROBE_TIMEOUT_S:g}s"
+    except OSError as exc:
+        return f"hook not runnable: {exc}"
+    seen = (done.stdout or "") + (done.stderr or "")
+    word = next((w for w in _HOOK_BROKEN_WORDS if w in seen), None)
+    if word or done.returncode not in (0, 1, 2):
+        line = next((ln for ln in seen.splitlines() if word and word in ln), seen.strip().splitlines()[-1:] or [""])
+        return f"hook answered {word or 'exit ' + str(done.returncode)}: {line if isinstance(line, str) else line[0]}"[:300]
+    return None
+
+
+def _host_enrolment_problems(host, dest, interpreter) -> list:
+    """What is wrong with a detected host's installed enrolment, read from files first, then by running each hook."""
+    commands = [c for path in _host_hook_configs(host, dest) for c in _config_commands(path)]
+    if not commands:
+        return [f"no unimatrix hook commands in {', '.join(str(p) for p in _host_hook_configs(host, dest))}"]
+    want = {str(interpreter).replace("\\", "/"), _neutral_exe(interpreter).replace("\\", "/")}
+    problems = []
+    for cmd in commands:
+        try:
+            first = shlex.split(cmd, posix=os.name != "nt")[0].strip('"').replace("\\", "/")
+        except ValueError:
+            first = ""
+        if first not in want:
+            problems.append(f"hook runs {first or '?'} instead of the pinned {interpreter}")
+        if "--engine-root" in cmd:
+            problems.append("hook command names an engine root")
+    if problems:
+        return sorted(set(problems))
+    from concurrent.futures import ThreadPoolExecutor
+    runnable = [c for c in commands if "muse-coordinator.py" not in c]
+    with ThreadPoolExecutor(max_workers=max(1, len(runnable))) as pool:
+        return sorted({r for r in pool.map(_hook_runs_clean, runnable) if r})
+
+
+def _enroll_device_check(out, dest, agent_dir, skip=None, present=None) -> int:
+    """`--enroll-device --check`: report script and login-agent drift, then each registered foreign host as
+    enrolled, staged (CLI absent, record kept) or NOT ENROLLED; write nothing, spawn no host CLI."""
     engine_root, provenance = resolve_engine_root()
     if not engine_root:
         print(f"REFUSE: engine root unresolved ({provenance})", file=out)
@@ -3954,15 +4308,37 @@ def _enroll_device_check(out, dest, agent_dir) -> int:
         return 7
     print(f"device: scripts={'drift' if drifted else 'current'} ({len(drifted)} to copy) "
           f"login agent={login_agent_state(dest, agent_dir)}", file=out)
-    return 0
+    skipped = set(read_skipped_hosts(dest) if skip is None else skip)
+    staged = read_deferred_hosts(dest)
+    interpreter = _hook_interpreter(check=True)
+    rc = 0
+    for host in _registered_foreign_hosts():
+        if host in skipped:
+            print(f"host {host}: skipped (operator skip recorded)", file=out)
+        elif not (present or host_present)(host):
+            if host in staged:
+                print(f"host {host}: staged [prepared] (CLI absent; recorded for enrolment when it appears)", file=out)
+            else:
+                print(f"NOT ENROLLED: {host}: CLI absent and not staged [broken]; run unimatrix-install.py --enroll-device", file=out)
+                rc = 7
+        else:
+            problems = _host_enrolment_problems(host, dest, interpreter)
+            if problems:
+                print(f"NOT ENROLLED: {host}: {'; '.join(problems)} [broken]", file=out)
+                rc = 7
+            else:
+                print(f"host {host}: enrolled [inducted]", file=out)
+    return rc
 
 
 def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
          codex_hooks=None, codex_trust=None, codex_rules=None, agy_rules=None, codex_exec_rule=None,
          agy_skills_json=None, codex_skills=None, agent_dir=None, schtasks=None, pair_run=None,
          router_live=None, restart_router=None, launchctl=None, relay_ps=None, relay_kill=None, authorized_keys=None,
-         openssh_run=None, sac_blocked=None):
-    """`sac_blocked` (() -> bool) replaces the Smart App Control probe that gates the agy allow rule.
+         openssh_run=None, sac_blocked=None, enroll_host=None, host_present_probe=None):
+    """`enroll_host` ((host, engine_root) -> rc) replaces the per-host runtime enrolment `--enroll-device` runs, which an
+    overridden `hooks_path` otherwise skips; `host_present_probe` (host -> bool) replaces the PATH probe `--enroll-device --check` reads.
+    `sac_blocked` (() -> bool) replaces the Smart App Control probe that gates the agy allow rule.
     `openssh_run` (argv -> CompletedProcess) replaces the PowerShell run behind the Windows OpenSSH receive-side
     check, which an overridden `hooks_path` otherwise skips. `authorized_keys` overrides the local file whose stale forced-command interpreters --install rewrites;
     an overridden `hooks_path` otherwise skips it. `launchctl` (argv tail -> CompletedProcess), `relay_ps` (() -> ps text) and `relay_kill` (pid -> None)
@@ -4027,6 +4403,8 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     ap.add_argument("--enroll-device", action="store_true", help="enroll this device in Unimatrix: the --install relay, "
                     "router code and login agent (--autolink implied), no agent app and no Claude gate; admission to the "
                     "membership stays unimatrix-pair.py request/approve")
+    ap.add_argument("--skip-hosts", metavar="A,B", help="with --enroll-device: hosts to leave out; replaces the recorded skips "
+                    "(none given keeps them; `--skip-hosts ''` clears them; --enroll-runtime of a host clears its skip)")
     ap.add_argument("--check", action="store_true", help="read-only drift report with --enroll-runtime or --enroll-device; with --install, only the Vibe/Muse receiver refusals")
     ap.add_argument("--uninstall", action="store_true", help="remove everything --install seeded for Codex and agy")
     ap.add_argument("--refresh-hooks", action="store_true", help="re-render an already-installed Grok hook to the current emitter output "
@@ -4073,16 +4451,25 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         if os.environ.get("COORDINATOR_DISABLE_MACHINE_MUTATION") == "1":
             print("SKIP: COORDINATOR_DISABLE_MACHINE_MUTATION=1; device not enrolled", file=out)
             return 0
+        device_dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
+        known_hosts = _registered_foreign_hosts()
+        skip_arg = None if args.skip_hosts is None else [h.strip() for h in args.skip_hosts.split(",") if h.strip()]
+        if skip_arg and any(h not in known_hosts for h in skip_arg):
+            print(f"REFUSE: --skip-hosts takes {','.join(known_hosts)}; got {args.skip_hosts!r}", file=out)
+            return 2
         if args.check:
-            return _enroll_device_check(out, Path(dest_dir) if dest_dir else settings_home() / "unimatrix", agent_dir)
+            return _enroll_device_check(out, device_dest, agent_dir, skip_arg, host_present_probe)
         args.install = args.autolink = True
         version_text = None
+    elif args.skip_hosts is not None:
+        print("REFUSE: --skip-hosts applies to --enroll-device", file=out)
+        return 2
     if args.enroll_runtime:
         root, provenance = resolve_engine_root()
         target_hosts = ["codex"] if args.hosts is None else [h.strip() for h in args.hosts.split(",") if h.strip()]
-        enroll = {"codex": enroll_codex_runtime, "agy": enroll_agy_runtime, "grok": enroll_grok_runtime}
+        enroll = _runtime_enrollers()
         if not target_hosts or any(host not in enroll for host in target_hosts):
-            print(f"Runtime enrollment: unsupported host selection {args.hosts!r} (expected codex, agy or grok)", file=out)
+            print(f"Runtime enrollment: unsupported host selection {args.hosts!r} (expected {', '.join(enroll)})", file=out)
             return 2
         if not root:
             print(f"Runtime enrollment: engine unresolved ({provenance})", file=out)
@@ -4091,6 +4478,8 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         for host in dict.fromkeys(target_hosts):
             result = enroll[host](root, consent=True, check=args.check, dest_dir=dest_dir, out=out,
                                   plugin_root=args.plugin_root)
+            if not result and not args.check:
+                _clear_skipped_host(Path(dest_dir) if dest_dir else settings_home() / "unimatrix", host)
             rc = rc or result
         return rc
     skills_root = resolve_skills_root(args.plugin_root)[0] or SKILLS_ROOT
@@ -4221,8 +4610,19 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             muse_path = Path(hooks_path).with_name("muse-settings.json") if hooks_path else muse_settings_path()
             muse_dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
             steps.append(("Muse receive hooks", muse_path, lambda: seed_muse_hooks(muse_path, muse_dest, uninstall=True)))
-        for slot_host, slot_wanted in (("mistral", hosts is None or "mistral" in hosts),
-                                       ("muse", hosts is None or "muse" in hosts), ("grok", want_grok)):
+        skill_dirs = doctrine_ctx.get("skills") or _host_skill_dirs()
+        for skills_host in (MISTRAL_HOST, MUSE_HOST):
+            if hosts is None or skills_host in hosts:
+                steps.append((f"{skills_host} skills", skill_dirs[skills_host],
+                              lambda d=skill_dirs[skills_host]: ",".join(_seed().unseed_codex_skills(d)) or "absent"))
+        if (hosts is None or MUSE_HOST in hosts) and hooks_path is None:
+            def _unseed_muse_engine_surfaces() -> str:
+                root = resolve_engine_root()[0]
+                changed = _engine_install_module(root, "host_install_muse").uninstall() if root else ()
+                return "removed" if changed else "absent"
+            steps.append(("Muse registry, status row and workflow hooks", muse_settings_path(), _unseed_muse_engine_surfaces))
+        for slot_host, slot_wanted in ((MISTRAL_HOST, hosts is None or MISTRAL_HOST in hosts),
+                                       (MUSE_HOST, hosts is None or MUSE_HOST in hosts), (GROK_HOST, want_grok)):
             if slot_wanted:
                 steps.append((f"{slot_host} coordinator doctrine", doctrine_ctx["paths"].get(slot_host) or slot_host,
                               lambda h=slot_host: _remove_doctrine_slot(h, doctrine_ctx)))
@@ -4384,9 +4784,6 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         try:
             res = seed_vibe_receive_plugin(dest, engine_root=engine_root)
             print(f"Vibe receive plugin {res} in {vibe_plugin_root()}", file=out)
-            if not vibe_registration_root(engine_root):
-                print("Vibe session start DEGRADED: engine root unstamped or lacks session.external_registry; "
-                      "the hook runs without --engine-root", file=out)
         except (OSError, ValueError) as exc:
             print(f"REFUSE: {exc}; Vibe receive plugin not installed", file=out)
             return 4
@@ -4483,7 +4880,13 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
                         missing.append("agy plugin registration")
                 except (OSError, ValueError, RuntimeError) as exc:
                     missing.append("agy plugin registration")
-                    print(f"WARN: agy plugin not registered: {exc}", file=out)
+                    if is_engine_failure(exc):
+                        print(
+                            f"WARN: agy plugin not registered: {_engine_failure_line(exc, 'The Agy plugin was not registered.')}",
+                            file=out,
+                        )
+                    else:
+                        print(f"WARN: agy plugin not registered: {exc}", file=out)
         try:
             print(f"agy sidecar {seed_agy_sidecar(agy_sc, dest)} in {agy_sc}", file=out)
         except (OSError, ValueError) as exc:
@@ -4565,6 +4968,13 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     if args.enroll_device:
         print(f"device enrolment {'complete' if not (restart_failed or rc) else 'INCOMPLETE'}: relay, router code and login agent; "
               "membership admission stays unimatrix-pair.py request/approve", file=out)
+    if args.enroll_device and not restart_failed and not rc:
+        if skip_arg is not None:
+            write_skipped_hosts(dest, skip_arg)
+        if hooks_path is not None and enroll_host is None:
+            print("host enrolment: not run (settings paths overridden)", file=out)
+        else:
+            rc = _enroll_hosts(out, engine_root, dest, args.plugin_root, set(read_skipped_hosts(dest)), enroll_host)
     return ROUTER_RESTART_REFUSED_RC if restart_failed else rc
 
 
@@ -4583,9 +4993,9 @@ def _seed_standing_doctrine(out, want_codex, want_agy, codex_rp, agy_rp, codex_s
         skills_root, skills_detail = resolve_skills_root(plugin_root)
     root, rung, detail = resolve_doctrine(plugin_root)
     ctx = doctrine_ctx or _doctrine_slot_context(None)
-    doctrine_hosts = [h for h, wanted in (("codex", want_codex), ("agy", want_agy), ("mistral", want_mistral),
-                                          ("muse", want_muse), ("grok", want_grok)) if wanted]
-    explicit = {h: Path(rp) for h, rp in (("codex", codex_rp), ("agy", agy_rp)) if rp is not None}
+    doctrine_hosts = [h for h, wanted in ((CODEX_HOST, want_codex), (AGY_HOST, want_agy), (MISTRAL_HOST, want_mistral),
+                                          (MUSE_HOST, want_muse), (GROK_HOST, want_grok)) if wanted]
+    explicit = {h: Path(rp) for h, rp in ((CODEX_HOST, codex_rp), (AGY_HOST, agy_rp)) if rp is not None}
     results, failure = {}, None
     if doctrine_hosts:
         try:
@@ -4606,19 +5016,22 @@ def _seed_standing_doctrine(out, want_codex, want_agy, codex_rp, agy_rp, codex_s
             continue
         print(f"{label} coordinator doctrine {res.status} in {res.path} (doctrine from {rung}: {detail})"
               + (f"; {res.note}" if res.note else ""), file=out)
-        if label in ("codex", "agy"):
+        if label in (CODEX_HOST, AGY_HOST):
             lines, size = seed.unmanaged_extent(res.path, (seed.DOCTRINE_BEGIN, seed.DOCTRINE_END), (DOCTRINE_BEGIN, DOCTRINE_END))
             if lines:
                 print(f"WARN: {label} rules file {res.path} holds {lines} non-blank line(s) ({size} bytes) outside the "
                       f"coordinator-doctrine block, left untouched; project rules belong in that repo's AGENTS.md", file=out)
     try:
-        if skills_root is None and (want_codex or want_agy or want_grok):
+        if skills_root is None and (want_codex or want_agy or want_grok or want_mistral or want_muse):
             raise OSError(f"required skills source not found: {skills_detail}")
         if want_agy:
             print(f"agy skills {seed.seed_agy_skills(agy_sj, skills_root)} in {agy_sj}", file=out)
-        if want_grok:
-            names = seed.seed_codex_skills(grok_sd, skills_root)
-            print(f"grok skills available {len(names)} in {grok_sd}", file=out)
+        skill_dirs = ctx.get("skills") or _host_skill_dirs()
+        for label, wanted, dest_dir in (("grok", want_grok, grok_sd), (MISTRAL_HOST, want_mistral, skill_dirs.get(MISTRAL_HOST)),
+                                        (MUSE_HOST, want_muse, skill_dirs.get(MUSE_HOST))):
+            if wanted:
+                names = seed.seed_host_skills(dest_dir, skills_root, label)
+                print(f"{label} skills available {len(names)} in {dest_dir}", file=out)
         if want_codex:
             names = seed.seed_codex_skills(codex_sd, skills_root)
             print(f"codex skills available {len(names)} in {codex_sd}", file=out)

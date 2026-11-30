@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 
 import jsonschema
 import pytest
@@ -30,6 +31,7 @@ def repo(tmp_path: Path) -> Path:
     (root / "tests" / "test_bad.py").write_text("def test_nope():\n    assert False\n")
     (root / "tests" / "test_widget.py").write_text("def test_w():\n    assert True\n")
     (root / "pkg" / "widget.py").write_text("X = 1\n")
+    (root / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{sys.executable}"\n---\n', encoding="utf-8")
     return root
 
 
@@ -76,6 +78,7 @@ def git_repo(tmp_path: Path) -> Path:
     (root / "pkg").mkdir()
     (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
     (root / "pkg" / "dep.py").write_text("VALUE = 0\n")
+    (root / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{sys.executable}"\n---\n', encoding="utf-8")
     (root / "tests" / "test_dep.py").write_text(
         "from pkg.dep import VALUE\n\n\ndef test_value():\n    assert VALUE == 1\n"
     )

@@ -1328,10 +1328,9 @@ def _peer_evidence(repo_root: Path, run_id: str, paths: Sequence[str]) -> Dict[s
             "own-hunk-recorded", str(rdir),
             lambda rdir=rdir: (kept_work.kept_fingerprints(rdir), stranded_sibling.read(rdir), own_hunk_candidate.printed_blobs(rdir)),
         )
-        named_by_record = {
-            *(p for p, shas in kept.items() if shas), *touched, *blobs,
-            *(e["path"] for e in run_write_prints.print_log(repo_root, name) if not e["dropped"]),
-        }
+        named_by_record = {*(p for p, shas in kept.items() if shas), *touched, *blobs}
+        if any(p.replace("\\", "/") not in declared and p.replace("\\", "/") not in named_by_record for p in paths):
+            named_by_record.update(e["path"] for e in run_write_prints.print_log(repo_root, name) if not e["dropped"])
         live: Optional[bool] = None
         for path in paths:
             norm = path.replace("\\", "/")

@@ -108,6 +108,32 @@ def resolve_muse_binary(environ: Mapping[str, str], platform: str,
     return Resolution(None, None, tuple(tried))
 
 
+def untrusted_workspace_line(cwd: str, environ: Mapping[str, str], platform: str) -> Optional[str]:
+    """One stderr line for a cwd (or ancestor) without a `trusted` decision in Muse's trust.json, else None.
+    Reads the file beside Muse's settings.json and never writes it."""
+    def norm(path) -> str:
+        return os.path.normcase(os.path.realpath(str(path)))
+
+    trusted = False
+    try:
+        _engine_root()
+        from coordinator_core.install import host_install_muse
+
+        doc = json.loads(host_install_muse.settings_path(env=environ, platform=platform).with_name("trust.json")
+                         .read_text(encoding="utf-8"))
+        projects = doc.get("projects") if isinstance(doc, dict) else None
+        granted = {norm(key) for key, row in (projects or {}).items()
+                   if isinstance(row, dict) and row.get("decision") == "trusted"}
+        here = Path(norm(cwd))
+        trusted = any(norm(folder) in granted for folder in (here, *here.parents))
+    except Exception:
+        trusted = False
+    if trusted:
+        return None
+    return (f"muse-coordinator: {cwd} is not trusted by Muse; Muse will ask, and trusting it loads this "
+            f"repository's rules file (user-level rules and skills load either way).")
+
+
 def strip_coordinator(argv: list[str]) -> list[str]:
     """Drop `--coordinator`. The real muse binary does not know that flag."""
     return [arg for arg in argv if arg != "--coordinator"]
@@ -165,6 +191,19 @@ def usage_usd(usage) -> Optional[float]:
     return total
 
 
+def _registered_name(session_id: str) -> str:
+    try:
+        if not _safe_id(session_id):
+            return UNKNOWN
+        _engine_root()
+        from coordinator_core.tui_status.session_status import registered_session_owner
+
+        owner = registered_session_owner(session_id)
+        return owner.alias if owner is not None and owner.alias else UNKNOWN
+    except Exception:
+        return UNKNOWN
+
+
 def status_row(session_id: str, store=None) -> str:
     """`address · ~$usd[ · run <engine run id> <stage>]` for one exact native session UUID; any field
     that is not observed prints `unknown`, and the registry's absence of the UUID prints `unknown` for the address."""
@@ -182,7 +221,7 @@ def status_row(session_id: str, store=None) -> str:
         status = store.read(session_id)
     except Exception:
         status = None
-    address = status.owner.alias if status is not None and status.owner.alias else UNKNOWN
+    address = status.owner.alias if status is not None and status.owner.alias else _registered_name(session_id)
     usd = usage_usd(status.usage) if status is not None else None
     cells = [address, UNKNOWN if usd is None else f"~${usd:.2f}"]
     if status is not None and status.run is not None:
@@ -212,7 +251,15 @@ def engine_submit(params: dict) -> dict:
         )
         reply = json.loads(proc.stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        return {"refused": f"engine unreachable: {type(exc).__name__}"}
+        from coordinator_core import engine_failure
+
+        not_run = isinstance(exc, OSError)
+        return {"refused": engine_failure.message(
+            "engine_ask.submit",
+            exc,
+            effect=engine_failure.EFFECT_NOT_RUN if not_run else engine_failure.EFFECT_MAY_HAVE_COMPLETED,
+            cause=engine_failure.NOT_FOUND if isinstance(exc, FileNotFoundError) else None,
+        )}
     result = reply.get("result") if isinstance(reply, dict) else None
     if isinstance(result, dict):
         return result
@@ -401,10 +448,12 @@ def clear_row(fd: int, rows: int) -> None:
 
 def row_follow(session_id: str, fd: int, *, store=None, lookup=None, size=None, sleep=time.sleep,
                now=time.monotonic, interval: float = ROW_POLL_SECONDS, repaint: float = ROW_REPAINT_SECONDS,
-               grace: float = ROW_REGISTRATION_GRACE_SECONDS, iterations: Optional[int] = None) -> str:
+               grace: float = ROW_REGISTRATION_GRACE_SECONDS, iterations: Optional[int] = None,
+               host_alive=None) -> str:
     """The persistent row for one native session, rendered in this process: repaint when the line or the
     terminal size changes and every `repaint` seconds (so a host repaint is undone); returns `ended` once the
-    registration is gone, `tty-lost` when the terminal cannot be written. Spawns nothing."""
+    registration is gone, `tty-lost` when the terminal cannot be written. Spawns nothing. A session that has
+    never registered is waited for past `grace` while `host_alive()` holds (Muse registers on its first prompt)."""
     if lookup is None:
         _engine_root()
         from coordinator_core.session import external_registry
@@ -420,7 +469,8 @@ def row_follow(session_id: str, fd: int, *, store=None, lookup=None, size=None, 
             seen, gone = True, 0
         else:
             gone += 1
-            if (seen and gone >= 2) or (not seen and now() - started > grace):
+            waiting = not seen and host_alive is not None and host_alive()
+            if (seen and gone >= 2) or (not seen and not waiting and now() - started > grace):
                 try:
                     clear_row(fd, rows or size()[1])
                 except OSError:
@@ -514,13 +564,38 @@ def _has_console() -> bool:
         return False
 
 
+def _host_pid() -> Optional[int]:
+    try:
+        import psutil
+
+        for parent in psutil.Process().parents():
+            if parent.name().lower().removesuffix(".exe").startswith("muse"):
+                return parent.pid
+    except Exception:
+        pass
+    return None
+
+
+def _host_alive(pid: int) -> bool:
+    try:
+        import psutil
+
+        return psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except ImportError:
+        return _pid_exists(pid)
+    except Exception:
+        return False
+
+
 def _spawn_follower(session_id: str) -> None:
     """Start the follower. posix: no console of its own, it opens /dev/tty. win32: it must inherit the hook's
     console (CREATE_NO_WINDOW would give it a hidden one), so nothing is spawned when the hook has none."""
     flags = 0 if sys.platform == "win32" else getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if sys.platform == "win32" and not _has_console():
         return
-    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), ROW_FOLLOW_FLAG, session_id],
+    host = _host_pid()
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), ROW_FOLLOW_FLAG, session_id,
+                      *([str(host)] if host is not None else [])],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      close_fds=True, creationflags=flags)  # popup-intentional-last-resort: win32 follower must share the muse console
 
@@ -555,7 +630,7 @@ def start_row(payload: dict, *, directory: Optional[Path] = None, spawn=None, pl
     return True
 
 
-def _run_follower(session_id: str, directory: Optional[Path] = None) -> int:
+def _run_follower(session_id: str, directory: Optional[Path] = None, host_pid: Optional[int] = None) -> int:
     """--status-follow: claim the session's pidfile, open the controlling terminal, run row_follow, release."""
     if not _safe_id(session_id):
         return 0
@@ -570,7 +645,7 @@ def _run_follower(session_id: str, directory: Optional[Path] = None) -> int:
     try:
         claimed = _claim_pidfile(pidfile, session_id)
         if claimed:
-            row_follow(session_id, fd)
+            row_follow(session_id, fd, host_alive=(lambda: _host_alive(host_pid)) if host_pid else None)
     except Exception:
         pass
     finally:
@@ -589,8 +664,8 @@ def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] 
             return 2
         print(json.dumps(follow_run(raw[1], raw[2], raw[3])))
         return 0
-    if raw[:1] == [ROW_FOLLOW_FLAG] and len(raw) == 2:
-        return _run_follower(raw[1])
+    if raw[:1] == [ROW_FOLLOW_FLAG] and len(raw) in (2, 3) and (len(raw) == 2 or raw[2].isdigit()):
+        return _run_follower(raw[1], host_pid=int(raw[2]) if len(raw) == 3 else None)
     if raw[:1] == [ROW_START_FLAG] and len(raw) == 1:
         try:
             payload = json.load(sys.stdin)
@@ -627,6 +702,9 @@ def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] 
         print(json.dumps({"binary": found.binary, "rung": found.rung, "argv": command, "env_delta": delta}, indent=2))
         return 0
     os.environ.setdefault(PROVIDER_ENV, "muse")
+    notice = untrusted_workspace_line(os.getcwd(), env, plat)
+    if notice:
+        print(notice, file=sys.stderr)
     if plat == "win32":
         return subprocess.call(command)
     os.execv(command[0], command)

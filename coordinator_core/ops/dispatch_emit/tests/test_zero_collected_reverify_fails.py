@@ -4,6 +4,7 @@ interpreter ("No module named example_retrieval_repo_core") and a wrapper withou
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops import test_leg_run as tlr
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 
+_PIN = f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n'
 _IMPORT_OUT = [
     "==== ERRORS ====",
     "ERROR collecting tests/test_x.py",
@@ -60,6 +62,7 @@ def far_repo(tmp_path, monkeypatch):
     (repo / ".git").mkdir(parents=True)
     (repo / "tests").mkdir()
     (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (repo / "coordinator.local.md").write_text(_PIN, encoding="utf-8")
     (repo / "tests" / "test_sees_engine_root.py").write_text(
         "import os\n\n\ndef test_child_env_names_the_engine_root():\n"
         "    assert os.environ['COORDINATOR_ENGINE_ROOT'] == os.environ['EXPECTED_ENGINE_ROOT']\n",
@@ -112,6 +115,7 @@ def test_flaky_rerun_runs_through_the_leg_runner_and_reads_its_pair(tmp_path, mo
 
 def test_flaky_rerun_with_no_engine_root_refuses_instead_of_vouching_nothing(tmp_path, monkeypatch):
     (tmp_path / "t.py").write_text("", encoding="utf-8")
+    (tmp_path / "coordinator.local.md").write_text(_PIN, encoding="utf-8")
     monkeypatch.delenv(tlr.ENGINE_ROOT_ENV, raising=False)
     monkeypatch.setattr(engine_root, "ENGINE_CHECKOUT_ROOT", Path("no-such-checkout"))
     monkeypatch.setattr(engine_root, "coordinator_engine_root_with_class", lambda: (None, "unresolved"))

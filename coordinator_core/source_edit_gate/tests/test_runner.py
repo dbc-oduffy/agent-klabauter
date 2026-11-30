@@ -29,6 +29,12 @@ def _tmp_dirs_matching(prefix: str) -> list:
 
 
 @pytest.fixture(autouse=True)
+def _engine_root(tmp_path):
+    """A root holding `coordinator_core` is the engine's own: the foreign-root interpreter rule does not apply."""
+    (tmp_path / "coordinator_core").mkdir()
+
+
+@pytest.fixture(autouse=True)
 def _top_level_depth(monkeypatch):
     """Ambient depth is whatever launched this suite; pin it to 0 so the runner sees a top-level caller."""
     monkeypatch.setenv("COORDINATOR_PYTEST_DEPTH", "0")
@@ -118,6 +124,46 @@ def test_run_selected_pytest_removes_temp_dir_on_subprocess_failure(tmp_path, mo
     after = set(_tmp_dirs_matching("source-edit-gate-pytest-"))
 
     assert after - before == set()
+
+
+def _foreign_root(tmp_path, pin):
+    root = tmp_path / "foreign"
+    root.mkdir()
+    local = '---\ntargeted_test_python: "%s"\n---\n' % pin if pin else ""
+    (root / "coordinator.local.md").write_text(local, encoding="utf-8")
+    return root
+
+
+def test_run_selected_pytest_for_a_foreign_root_with_an_unresolved_pin_runs_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner_module.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned"))
+    root = _foreign_root(tmp_path, "/no/such/python-xyz")
+    assert runner_module.run_selected(str(root), ["tests/test_x.py"], "pytest") is None
+
+
+def test_run_selected_pytest_for_a_foreign_root_runs_its_pin_without_engine_plugin_flags(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_imports_pytest", lambda command: True)
+    pin = tmp_path / "bin" / "python3.13"
+    pin.parent.mkdir()
+    pin.write_text("")
+    pin.chmod(0o755)
+    root = _foreign_root(tmp_path, pin)
+    captured = {}
+
+    def fake_popen(argv, cwd=None, stdout=None, stderr=None, **kwargs):
+        captured["argv"] = argv
+        for arg in argv:
+            if isinstance(arg, str) and arg.startswith("--junitxml="):
+                _write_junit(Path(arg.split("=", 1)[1]))
+        return _FakeProc(argv, cwd=cwd, stdout=stdout, stderr=stderr, **kwargs)
+
+    monkeypatch.setattr(runner_module.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(runner_module.subprocess, "Popen", fake_popen)
+    assert runner_module.run_selected(str(root), ["tests/test_x.py"], "pytest") is not None
+    argv = captured["argv"]
+    assert argv[:3] == [str(pin), "-m", "pytest"] and argv[0] != sys.executable
+    assert not any(a.startswith("--timeout") or a == "-n" for a in argv)
 
 
 def test_run_selected_pytest_uses_xdist_when_importable(tmp_path, monkeypatch):

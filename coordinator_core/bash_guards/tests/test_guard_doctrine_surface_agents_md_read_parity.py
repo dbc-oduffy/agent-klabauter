@@ -18,6 +18,9 @@ READ_ROWS = [
     'cat {X} > "/tmp/$(basename {X}).bak"',
     "echo `wc -l < {X}`",
     'echo "$(wc -l < {X})"; pytest -q ; echo "$(wc -l < {X})"; python3 -m pytest -q ; cat {X} | foo ; diff {X} Y; gh pr list',
+    """# engine gate for C5\nfor d in ~/.claude/plugins b; do find "$d" -name g.py -not -path '*/node_modules/*' 2>/dev/null | while read p; do echo "$(grep -c {X} "$p") $p"; done; done""",
+    """# check {X}, it's read\nfor d in ~/.claude/plugins b; do find "$d" -name g.py -not -path '*/node_modules/*' 2>/dev/null | while read p; do echo "$(grep -c {X} "$p") $p"; done; done""",
+    """pwd\n# engine gate for C5\nfor d in ~/.claude/plugins b; do find "$d" -name g.py -not -path '*/node_modules/*' 2>/dev/null | while read p; do echo "$(grep -c {X} "$p") $p"; done; done""",
 ]
 
 WRITE_ROWS = [
@@ -40,6 +43,13 @@ WRITE_ROWS = [
     "rm {X}",
     "unlink {X}",
     "ln -sf a {X}",
+    "# note\ncp a {X}",
+    "# it's\ncp a {X} # '",
+    "# $(echo '\ncp a {X}\n' )",
+    "# `echo '\ncp a {X}\n'`",
+    "# <<EOF\ncp a {X}\nEOF",
+    "pwd \\\n# note\ncp a {X}",
+    "cat <<'# a'\nx\n# a\ncp a {X}",
 ]
 
 

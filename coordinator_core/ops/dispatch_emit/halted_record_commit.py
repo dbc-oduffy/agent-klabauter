@@ -930,7 +930,7 @@ def _land(
         # Only the run's own product held for the halt; a peer-held marker path stays unowned.
         land_only = {p for p in recorded if recorded_reasons.get(p) == kept_work.HALT_RECORD_ONLY}
         declared += [p for p in recorded if p not in declared and not p.startswith(record_dir_rel + "/")]
-    sizing_rel = record_sizing_rel(worktree_root, run_id)
+    sizing_rel = record_sizing_rel(worktree_root, run_id) or halted_run.bound_sizing_rel(worktree_root, run_id)
     sizing_missing: Optional[str] = None
     if (
         sizing_rel

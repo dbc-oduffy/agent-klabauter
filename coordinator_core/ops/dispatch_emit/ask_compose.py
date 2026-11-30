@@ -1083,6 +1083,8 @@ def _run_rag_use_fold_js() -> str:
         "  if (_runId && typeof engineOp === 'function') {\n"
         f"    try {{ const _ru = await engineOp({_lit(_OP_RUN_RAG_USE)}, {{ run_id: _runId, session_id: _SESSION_ID, repo_root: REPO_ROOT }}); "
         "_runRagUse = (_ru && typeof _ru.rag_use === 'object') ? _ru.rag_use : null;\n"
+        "      _ueUncited = (_ru && Array.isArray(_ru.ue_uncited_edits)) ? _ru.ue_uncited_edits : null;\n"
+        "      if (_ueUncited && _ueUncited.length) log('ue edits without a example-retrieval-repo citation: ' + _ueUncited.length + ' (' + _ueUncited.map((u) => String(u.path) + ' [' + String(u.label) + ': ' + String(u.reason) + ']').join('; ') + ')');\n"
         f"      const _ueHb = (_ru && _ru.halted_by && typeof _ru.halted_by === 'object' && {json.dumps(list(_UE_RETRIEVAL_CAUSES))}.includes(_ru.halted_by.halted)) ? _ru.halted_by : null;\n"
         "      if (_ueHb && !_halted) _halted = { ..._ueHb, reason: 'ue retrieval: ' + _ueHb.halted, goal_unmet: true, run_id: _runId, sizing: _sizingRel }; }\n"
         "    catch (e) { log('run rag use threw: ' + String((e && e.message) ?? e)); }\n"
@@ -6064,6 +6066,7 @@ def compose_ask_script(
     b.append("  let _gated = [];")
     b.append("  let _ragDegraded = [];")
     b.append("  let _runRagUse = null;")
+    b.append("  let _ueUncited = null;")
     if prefetch:
         b.append(f"  const _RAG_MARK = {json.dumps(_rag_prefetch.PREFETCH_BLOCK_MARK)};")
         b.append(f"  const _RAG_CAP = {_rag_prefetch.PREFETCH_BLOCK_CHAR_CAP};")
@@ -8999,7 +9002,7 @@ def compose_ask_script(
         f"owed_next_action: {_owed_handback_js(sizing_rel)} || _haltNextActionText() || null, "
         "blocked: _blockedChunks, held_by: _heldBy, unanswered: _unansweredBriefs, "
         "stopped_by: _stoppedBy, not_started: _notStarted, halted_by: _halted, halt_commit: _haltCommit, "
-        "rag_degraded: _ragDegraded, rag_use: _runRagUse, "
+        "rag_degraded: _ragDegraded, rag_use: _runRagUse, ue_uncited_edits: _ueUncited, "
         "review: { prep: _reviewPrep, wave: _reviewWave, delivery: _deliveryVerdict, "
         "integration: _reviewIntegration, reverify: _reviewReverify, "
         f"receipt: 'review: ' + {_VERDICT_COUNT_JS} + ' verdicts' }}, "

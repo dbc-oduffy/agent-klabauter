@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -239,6 +241,8 @@ def _leg_repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     (root / "tests").mkdir(parents=True)
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "coordinator.local.md").write_text(
+        f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n', encoding="utf-8")
     (root / "tests" / "conftest.py").write_text("X = 1\n", encoding="utf-8")
     (root / "tests" / "test_a.py").write_text("def test_passes():\n    assert True\n", encoding="utf-8")
     monkeypatch.chdir(root)

@@ -144,10 +144,39 @@ def _parse_single_object(text):
         return None
 
 
-def degrade_log_path():
-    """<settings home>/host-hooks/host-guard-degrades.jsonl; COORDINATOR_SETTINGS_HOME overrides the home."""
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    home = Path(env) if env else Path.home() / ".coordinator-claude-settings"
+def _hook_roots() -> object:
+    """_unimatrix.hook_roots, importable beside this script however it was loaded."""
+    bin_dir = str(Path(__file__).resolve().parent)
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    import _unimatrix.hook_roots as hook_roots
+    return hook_roots
+
+
+def _resolve_engine_root(explicit) -> tuple:
+    """(engine root, None) from an old --engine-root while it exists, else the registry; (explicit, error text) on a miss."""
+    try:
+        return str(_hook_roots().effective_engine_root(__file__, explicit)), None
+    except Exception as exc:
+        return explicit, f"{type(exc).__name__}: {exc}"
+
+
+def degrade_log_path() -> Path:
+    """<settings home>/host-hooks/host-guard-degrades.jsonl; COORDINATOR_SETTINGS_HOME overrides the home, else the script's installed home."""
+    if not os.environ.get("COORDINATOR_SETTINGS_HOME"):
+        try:
+            installed = _hook_roots().installed_settings_home(__file__)
+        except Exception:
+            installed = None
+        if installed:
+            return installed / "host-hooks" / DEGRADE_LOG_NAME
+    env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        home = new if stale else Path(env)
+    else:
+        home = legacy if legacy.exists() and not new.exists() else new
     return home / "host-hooks" / DEGRADE_LOG_NAME
 
 
@@ -309,7 +338,9 @@ def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pendin
         return _degrade(host, cause, budget_secs, cpu_secs, stdin_text, engine_root, detail)
 
     if not engine_root or not Path(engine_root).is_dir():
-        return degrade("no_engine_root")
+        engine_root, root_error = _resolve_engine_root(engine_root)
+        if not engine_root or not Path(engine_root).is_dir():
+            return degrade("no_engine_root", detail={"engine_root_error": root_error} if root_error else None)
     if not isinstance(_parse_single_object(stdin_text or ""), dict):
         return degrade("bad_stdin")
     cpu0 = time.process_time()

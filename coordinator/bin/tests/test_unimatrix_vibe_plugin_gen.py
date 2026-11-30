@@ -23,7 +23,7 @@ def _load(name, filename):
 
 gen = _load("unimatrix_plugin_gen_vibe", "unimatrix-plugin-gen.py")
 
-_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/hook-run"'
+_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/hook-run"'
 
 
 def _door_cmd(name) -> str:

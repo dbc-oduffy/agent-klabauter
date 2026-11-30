@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,7 @@ def world(tmp_path, monkeypatch):
     _git(root, "init", "-q")
     _git(root, "config", "core.autocrlf", "false")
     for rel, data in {
+        "coordinator.local.md": f'---\ntargeted_test_python: "{sys.executable}"\n---\n'.encode(),
         "conftest.py": b"", "pkg/__init__.py": b"", OWN: b"A = 1\n", CODE_B: b"B = 1\n", TEST_B: TEST_B_HEAD, SHARED: SHARED_HEAD,
     }.items():
         _put(root, rel, data)
@@ -157,6 +159,17 @@ def test_a_red_that_passes_at_head_plus_foreign_only_stays_out_of_foreign_red(wo
 
     assert OWN_BREAK_NODE not in out["foreign_red"]
     assert OWN_BREAK_NODE in _split(out, [OWN_BREAK_NODE]).owned
+
+
+def test_an_unresolved_foreign_pin_classes_nothing_and_runs_no_export(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect, TargetedPython
+
+    def defect(root):
+        raise InterpreterPinDefect(root, TargetedPython(None, "none", None))
+
+    monkeypatch.setattr(cov, "_gate_python", defect)
+    monkeypatch.setattr(cov, "run_in_export", lambda *a, **k: pytest.fail("ran an export"))
+    assert rr._red_at_foreign_only(tmp_path, {COTENANT_NODE: TEST_B}, {TEST_B: TEST_B_DIRTY}) == set()
 
 
 def test_the_foreign_hunk_red_and_the_own_break_in_one_file_are_classed_apart(world):

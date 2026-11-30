@@ -372,3 +372,151 @@ def test_a_call_missing_token_counts_leaves_the_gauge_unknown(tmp_path: Path):
     _journal(tmp_path, sid, bare)
     _catalog(tmp_path, _cat_model("m1", 1000))
     assert _pct(tmp_path, sid) is None
+
+
+def _lock(home: Path, sid: str, pid: int, mtime: float | None = None) -> Path:
+    active = home / "logs" / "session" / "active"
+    active.mkdir(parents=True, exist_ok=True)
+    path = active / f"{sid}.lock.json"
+    path.write_text(json.dumps({"session_id": sid, "process_id": pid}))
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+def test_owned_session_matches_the_owner_pid_or_a_descendant_and_the_newest_wins(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(vsc, "pid_alive", lambda pid: True)
+    _lock(tmp_path, "sid-other", 7777, 300)
+    assert vsc.owned_session(tmp_path, 100, {100, 101}) is None
+    _lock(tmp_path, "sid-old", 100, 100)
+    _lock(tmp_path, "sid-child", 101, 200)
+    assert vsc.owned_session(tmp_path, 100, {100, 101}) == "sid-child"
+    assert vsc.owned_session(tmp_path, 100, {100}) == "sid-old"
+
+
+def test_owned_session_skips_a_dead_holder_and_a_missing_active_dir(tmp_path: Path, monkeypatch):
+    assert vsc.owned_session(tmp_path, 100, {100}) is None
+    _lock(tmp_path, "sid-dead", 100)
+    monkeypatch.setattr(vsc, "pid_alive", lambda pid: False)
+    assert vsc.owned_session(tmp_path, 100, {100}) is None
+
+
+def test_owner_tree_includes_the_owner_itself():
+    assert os.getpid() in vsc.owner_tree(os.getpid())
+    assert vsc.owner_tree(2**30) == {2**30}
+
+
+def _tty():
+    return os.pipe()
+
+
+def _drain(r: int) -> str:
+    os.set_blocking(r, False)
+    try:
+        return os.read(r, 1 << 16).decode("utf-8")
+    except BlockingIOError:
+        return ""
+
+
+def test_follow_tty_paints_the_row_and_title_and_repaints_each_tick(tmp_path: Path):
+    r, w = _tty()
+    try:
+        out = vsc.follow_tty(100, w, home=tmp_path, iterations=3, sleep=lambda _: None, size=lambda: (80, 24),
+                             alive=lambda: True, line_for=lambda sid: f"addr-{sid} · m", session_for=lambda: "s1")
+        text = _drain(r)
+    finally:
+        os.close(r)
+        os.close(w)
+    assert out == "running"
+    assert text.count("\x1b[24;1H") == 3
+    assert "\x1b]0;addr-s1 · m\x07" in text and "\x1b[7maddr-s1 · m" in text
+
+
+def test_a_zero_sized_terminal_is_not_painted(tmp_path: Path):
+    r, w = _tty()
+    try:
+        vsc.paint_row(w, "L", 0, 0)
+        assert _drain(r) == ""
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def test_follow_tty_exits_with_the_owner_and_paints_nothing_after_it_is_gone(tmp_path: Path):
+    r, w = _tty()
+    states = iter([True, True, False])
+    try:
+        out = vsc.follow_tty(100, w, home=tmp_path, sleep=lambda _: None, size=lambda: (80, 24),
+                             alive=lambda: next(states), line_for=lambda sid: "L", session_for=lambda: "s1")
+        text = _drain(r)
+    finally:
+        os.close(r)
+        os.close(w)
+    assert out == "ended" and text.count("\x1b[24;1H") == 2
+
+
+def test_follow_tty_paints_nothing_until_the_owner_has_a_session(tmp_path: Path):
+    r, w = _tty()
+    try:
+        vsc.follow_tty(100, w, home=tmp_path, iterations=2, sleep=lambda _: None, size=lambda: (80, 24),
+                       alive=lambda: True, line_for=lambda sid: "L", session_for=lambda: None)
+        assert _drain(r) == ""
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def test_a_resume_in_the_same_process_switches_the_session_shown(tmp_path: Path):
+    r, w = _tty()
+    sids = iter(["first", "second"])
+    try:
+        vsc.follow_tty(100, w, home=tmp_path, iterations=2, sleep=lambda _: None, size=lambda: (80, 24),
+                       alive=lambda: True, line_for=lambda sid: f"line-{sid}", session_for=lambda: next(sids))
+        text = _drain(r)
+    finally:
+        os.close(r)
+        os.close(w)
+    assert text.index("line-first") < text.index("line-second")
+
+
+def test_follow_tty_stops_when_the_terminal_cannot_be_written(tmp_path: Path):
+    r, w = _tty()
+    os.close(r)
+    try:
+        out = vsc.follow_tty(100, w, home=tmp_path, iterations=3, sleep=lambda _: None, size=lambda: (80, 24),
+                             alive=lambda: True, line_for=lambda sid: "L", session_for=lambda: "s1")
+    finally:
+        os.close(w)
+    assert out == "tty-lost"
+
+
+def test_the_follower_command_routes_to_the_tty_follower_and_refuses_a_bad_pid(monkeypatch):
+    seen = []
+    monkeypatch.setattr(vsc, "run_tty_follower", lambda pid: seen.append(pid) or 0)
+    assert vsc.main(["--owner-pid", "4242", "--follow-tty"]) == 0 and seen == [4242]
+    assert vsc.main(["--owner-pid", "x", "--follow-tty"]) == 2 and seen == [4242]
+
+
+def test_a_follower_with_no_terminal_exits_quietly(monkeypatch):
+    def no_tty():
+        raise OSError("no tty")
+
+    monkeypatch.setattr(vsc, "open_terminal", no_tty)
+    assert vsc.run_tty_follower(1) == 0
+
+
+def test_without_an_explicit_root_the_run_time_resolver_root_is_used_when_stamped(tmp_path: Path, monkeypatch):
+    (tmp_path / "coordinator_core").mkdir()
+    (tmp_path / "coordinator_core" / "_engine_stamp").write_text("stamped", encoding="utf-8")
+    placed = []
+    monkeypatch.setattr(vsc, "_ENGINE_ROOT", None)
+    monkeypatch.setattr(vsc, "_run_time_root", lambda: str(tmp_path))
+    import cc_invoke
+
+    monkeypatch.setattr(cc_invoke, "place_engine_root_on_path", lambda root: placed.append(root))
+    monkeypatch.setattr(cc_invoke, "ensure_engine_on_path", lambda f: placed.append("ladder"))
+    assert vsc._engine_ready() is True and placed == [str(tmp_path)]
+    (tmp_path / "coordinator_core" / "_engine_stamp").unlink()
+    placed.clear()
+    vsc._engine_ready()
+    assert placed == ["ladder"]

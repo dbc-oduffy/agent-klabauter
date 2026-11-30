@@ -263,6 +263,8 @@ class FakeGrok:
                 plugins.append({"name": name, "path": entry["path"], "enabled": True, "trusted": not self.untrusted})
                 for skill in sorted(Path(entry["path"]).glob("skills/*/SKILL.md")):
                     skills.append({"name": skill.parent.name, "source": {"type": "plugin", "plugin_name": name, "path": str(skill)}})
+                for command in sorted(Path(entry["path"]).glob("commands/*.md")):
+                    skills.append({"name": command.stem, "source": {"type": "plugin", "plugin_name": name, "path": str(command)}})
         rules = [{"path": str(p), "scope": "global", "fileType": "rules"} for p in sorted((self.dir / "rules").glob("*.md"))
                  if p.name != "hidden.md"]
         return {"plugins": plugins, "skills": skills, "projectInstructions": rules}
@@ -318,6 +320,29 @@ def test_repeat_setup_is_current_and_spawns_nothing(tmp_path: Path) -> None:
     r = _reconcile(tmp_path, fake, src)
     assert (r.status, r.ok) == (hig.PLUGIN_CURRENT, True)
     assert len(fake.calls) == before and (fake.dir / "config.toml").read_bytes() == config
+
+
+def test_a_plugin_with_skills_and_commands_verifies_when_grok_loads_both(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    (src / "commands").mkdir()
+    for n in ("one", "two"):
+        (src / "commands" / f"{n}.md").write_text(f"---\ndescription: {n}\n---\nbody\n")
+    r = _reconcile(tmp_path, fake, src)
+    assert (r.status, r.ok) == (hig.PLUGIN_REGISTERED, True)
+    view = hig.native_view(fake, _env(tmp_path), "grok")
+    installed = Path(next(p["path"] for p in view["plugins"]))
+    assert hig._native_fault(view, "coord-demo", installed, src) is None
+    assert len([s for s in view["skills"] if s["source"]["plugin_name"] == "coord-demo"]) == 3
+
+
+def test_a_grok_that_loads_fewer_than_skills_plus_commands_is_a_fault(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _reconcile(tmp_path, fake, src)
+    (src / "commands").mkdir()
+    (src / "commands" / "one.md").write_text("---\ndescription: one\n---\nbody\n")
+    view = hig.native_view(fake, _env(tmp_path), "grok")
+    fault = hig._native_fault(view, "coord-demo", Path(next(p["path"] for p in view["plugins"])), src)
+    assert fault == "grok inspect loads 1 of 2 skills from coord-demo"
 
 
 def test_deep_check_of_a_current_registration_reads_native_inventory(tmp_path: Path) -> None:

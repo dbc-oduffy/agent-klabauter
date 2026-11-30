@@ -22,7 +22,7 @@ from coordinator_core.agent_pipe import roster
 from coordinator_core.group_em import box_registry, box_send, gem_home, remote_roster, roll_call_deliver
 from coordinator_core.ops import group_em_roll_call  # noqa: F401 -- registers the roll-call ops
 from coordinator_core.session import external_registry, peer_roster
-from coordinator_core.warm import pool_sizing, server
+from coordinator_core.warm import server
 from coordinator_core.warm.tests import test_hook_lane_full_pool as rig
 from coordinator_core.warm.tests.test_hook_lane_full_pool import headroom  # noqa: F401
 
@@ -113,7 +113,7 @@ def _real_roll_call_body(release: threading.Event):
 
 def _roll_call_through_warm_dispatch(headroom, fleet, tmp_path, monkeypatch) -> dict:
     release = threading.Event()
-    headroom(rig._headroom(pool_sizing.RAM_RESERVE_MB // 2))
+    monkeypatch.setattr(server, "DISPATCH_PROCESS_POOL_SIZE", 1)
     engine_root = tmp_path / "ctx"
     engine_root.mkdir()
     ctx, heavy = rig._ctx(engine_root, monkeypatch, release, hook_io_blocked=False)

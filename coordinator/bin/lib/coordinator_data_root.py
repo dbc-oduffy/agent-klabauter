@@ -212,7 +212,7 @@ def _cdr_marketplace_cache_rung() -> str:
     home = _mlir_claude_home()
     if not home:
         return ""
-    cache_parent = os.path.join(home, "plugins", "cache", "coordinator-claude", "coordinator")
+    cache_parent = os.path.join(home, "plugins", "cache", "agent-coordinator", "coordinator")
     if not os.path.isdir(cache_parent):
         return ""
     best = ""

@@ -12,8 +12,7 @@ driver iterates, in strict precedence order:
      tiers 1+2 together resolved nothing, gated by an owner+mode security
      check (it is executed as shell code by the bash original; this port
      never executes it — it is parsed as a `TARGETS=( … )` string-literal
-     array, matching the divergence already documented in
-     `ensure_required_targets.py`).
+     array).
   4. NONE resolved anywhere — loud `TargetsError` with remediation text.
 
 Every row (`repo:`, `publish-mirror:`, or legacy pass-through) is normalized
@@ -206,10 +205,9 @@ def _extract_quoted(line: str) -> List[str]:
 
 def _parse_legacy_targets_array(text: str) -> List[str]:
     """Extract the literal string elements of a bash `TARGETS=( ... )` array
-    without sourcing the file as shell code — same technique (and the same
-    documented scope limit: plain pipe-delimited string literals only, no
-    shell interpolation inside an entry) as
-    `ensure_required_targets._parse_targets_array`.
+    without sourcing the file as shell code. Scope limit: plain
+    pipe-delimited string literals only, no shell interpolation inside an
+    entry.
 
     Expected file shape (what a user's own `setup/publish-targets.sh` looks
     like — `coordinator/templates/setup/publish-targets.example.sh`, the

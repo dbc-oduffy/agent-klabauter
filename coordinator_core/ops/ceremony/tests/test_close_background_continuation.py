@@ -72,3 +72,12 @@ def test_a_continuation_that_does_not_start_fails_the_deferred_legs(tmp_path: Pa
         runners=_runners(), budget_ms=400.0, cpu_ms=lambda: next(clock),
     )
     assert _legs(tmp_path)["post-close"]["status"] == "failed"
+
+
+def test_a_leg_left_queued_by_its_own_detached_job_launches_no_continuation(tmp_path: Path) -> None:
+    _setup(tmp_path)
+    launches = []
+    runners = {**_runners(), "post-close": lambda ctx: LegResult("queued", "batch job spawned: 0 adjust, 5 net-new")}
+    cb.run_and_continue(_ctx(tmp_path), launch=lambda c: launches.append(1) or True, runners=runners)
+    assert launches == []
+    assert _legs(tmp_path)["post-close"]["status"] == "queued"

@@ -120,6 +120,10 @@ def test_windows_launch_hands_redirected_streams_to_the_child(monkeypatch):
     monkeypatch.setattr(sys, "stdout", out)
     monkeypatch.setattr(sys, "stderr", _Stream(tty=True))
     monkeypatch.setattr(launch.shutil, "which", lambda n: "codex-bin")
+    from coordinator_core.codex_runner import codex_spawn_env
+
+    # trap: with os.name "nt", pathlib cannot build a WindowsPath on a POSIX box
+    monkeypatch.setattr(codex_spawn_env, "place_installed_pwsh", lambda env, *a, **kw: env)
     monkeypatch.setattr(launch.os, "name", "nt")
     monkeypatch.setattr(launch.subprocess, "call", lambda argv, **kw: calls.append(kw) or 0)
     assert launch.main(["-m", "x"]) == 0

@@ -288,6 +288,18 @@ def worker_pointer(env=None):
     return WORKER_POINTER if str(env.get(worker_env_name(), "")).strip() else None
 
 
+def resolve_engine_root(explicit) -> tuple:
+    """(engine root, None): an old --engine-root while it exists, else registry repos.agent_klabauter; (None, error text) on a miss."""
+    try:
+        bin_dir = str(Path(__file__).resolve().parent)
+        if bin_dir not in sys.path:
+            sys.path.insert(0, bin_dir)
+        from _unimatrix.hook_roots import effective_engine_root
+        return str(effective_engine_root(__file__, explicit)), None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def allocate_engine_address(payload, engine_root) -> dict | None:
     """Run the published engine's registration for a root thread so its address exists before publishing.
 
@@ -488,9 +500,13 @@ def main() -> int:
         payload = json.load(sys.stdin)
         argv = sys.argv[1:]
         root = argv[argv.index("--engine-root") + 1] if "--engine-root" in argv[:-1] else None
+        root, root_error = resolve_engine_root(root)
         if not isinstance(payload, dict):
             raise ValueError("hook payload must be an object")
         out = run(payload, engine_root=root)
+        if root_error:
+            note = f"{HOOK}: engine root unresolved: {root_error}"
+            out = {**(out or {}), "systemMessage": "\n".join(filter(None, [(out or {}).get("systemMessage"), note]))}
         if out:
             print(json.dumps(out))
     except StartupModelError as exc:

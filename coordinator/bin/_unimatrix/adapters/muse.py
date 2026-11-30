@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from _unimatrix import paths, proc
-from _unimatrix.adapters.vibe import SPOOL_MAX_BYTES, _spool_lock
+from _unimatrix.adapters.vibe import SPOOL_MAX_BYTES, _spool_lock, identity_context, peer_row
 from _unimatrix.protocol import canonical_session_uuid
 
 
@@ -173,14 +173,14 @@ def _gone(row):
     return proc.holder_proven_dead({"pid": pid, "procStart": row.get("proc_start")})
 
 
-def discover_peers():
+def discover_peers() -> list:
     peers = []
     for path in sorted(_legs().glob("*.json")):
         sid = path.stem
         if not canonical_session_uuid(sid):
             continue
         if _owner(sid):
-            peers.append({"name": f"muse-{sid}", "vendor": "muse", "target": sid})
+            peers.append(peer_row("muse", "muse", sid))
         elif _gone(_read(path)):
             with _lock(sid):
                 if _gone(_read(path)):
@@ -253,7 +253,7 @@ async def deliver(peer, text):
         return f"delivery failed: Muse queue receipt unavailable: {exc}"
 
 
-def handle_hook(payload, emit):
+def handle_hook(payload, emit, identity=None) -> None:
     if not isinstance(payload, dict):
         return
     sid = payload.get("session_id")
@@ -295,13 +295,50 @@ def handle_hook(payload, emit):
                 row.pop("native_record")
                 row["owner_source"] = "muse-tui-lock"
             _replace_bytes(path, json.dumps(row).encode())
-        if event != "UserPromptSubmit" or not queue.is_file():
-            return
-        messages = [json.loads(line) for line in queue.read_bytes().splitlines()]
-        if not messages or any(not isinstance(m, dict) or m.get("pid") != pid or m.get("proc_start") != birth
-                               or not isinstance(m.get("text"), str) for m in messages):
-            return
-        claim = _preserve(queue, "claimed")
-        context = "\n\n".join(f"[unimatrix from {m['from']}] {m['text']}" for m in messages)
-        emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}})
-        claim.unlink()
+        parts = []
+        row = _read(path)
+        if identity and event in ("SessionStart", "UserPromptSubmit") and not row.get("announced"):
+            _replace_bytes(path, json.dumps({**row, "announced": True}).encode())
+            text = identity(payload)
+            if text:
+                parts.append(text)
+        claim = None
+        if event == "UserPromptSubmit" and queue.is_file():
+            messages = [json.loads(line) for line in queue.read_bytes().splitlines()]
+            if messages and not any(not isinstance(m, dict) or m.get("pid") != pid or m.get("proc_start") != birth
+                                    or not isinstance(m.get("text"), str) for m in messages):
+                claim = _preserve(queue, "claimed")
+                parts.extend(f"[unimatrix from {m['from']}] {m['text']}" for m in messages)
+        if parts:
+            emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": "\n\n".join(parts)}})
+        if claim:
+            claim.unlink()
+
+
+def register_identity(payload, engine_root, engine_error=None) -> "str | None":
+    """Register the root (provider muse) and return its address-and-send-command text; None for a worker or subagent."""
+    sid = payload.get("session_id")
+    if payload.get("agent_id") or payload.get("parent_session_id"):
+        return None
+    raw = f"muse-{sid}"
+    error = engine_error
+    if not error:
+        try:
+            root = Path(engine_root)
+            if not root.is_absolute() or not (root / "coordinator_core" / "_engine_stamp").read_bytes():
+                raise ValueError(f"engine root {engine_root} is not a stamped engine checkout")
+            if str(root) not in sys.path:
+                sys.path.insert(0, str(root))
+            from coordinator_core.session import external_registry
+            cwd = payload.get("cwd")
+            record = external_registry.register_current(
+                {**payload, "cwd": cwd if isinstance(cwd, str) and Path(cwd).is_absolute() else os.getcwd(),
+                 "provider": "muse", "hook_event_name": "SessionStart"})
+            if record.get("address_version") != 1:
+                return None
+            if paths.safe_alias(record.get("name")):
+                return identity_context(record["name"])
+            error = f"engine row carries no routable name: {record.get('name')!r}"
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+    return identity_context(raw, degraded=error)

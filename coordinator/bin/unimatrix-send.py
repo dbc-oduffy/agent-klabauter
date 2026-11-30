@@ -259,12 +259,108 @@ def _agy_alive(name) -> str:
     return "-"
 
 
+LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to its spool or turn hook, read at "
+          "the peer's next turn; session: a registered Claude session reached over its own socket as a next-priority "
+          "user message. ALIVE yes/no/unknown is process evidence on disk, never a read receipt.")
+
+
+def _host_session_id(provider, prefix, name) -> "tuple[str, bool]":
+    contract = _core_module("protocol")
+    paths = _core_module("paths")
+    tail = name[len(prefix) + 1:] if name.startswith(prefix + "-") else ""
+    folder = paths.settings_home() / "host-sessions" / provider
+    if contract.canonical_session_uuid(tail):
+        sid = tail
+    else:
+        sid = ""
+        try:
+            files = sorted(os.listdir(folder))
+        except OSError:
+            files = []
+        for f in files:
+            row = _read_json(folder / f)
+            if row.get("name") == name and isinstance(row.get("session_id"), str):
+                sid = row["session_id"]
+                break
+    return sid, "ended_at" in _read_json(folder / f"{sid}.json") if sid else False
+
+
+def _read_json(path) -> dict:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _vibe_alive(name) -> str:
+    sid, ended = _host_session_id("mistral", "vibe", name)
+    if not sid:
+        return "unknown"
+    vibe = _core_module("adapters.vibe")
+    lock = vibe._active_dir() / f"{sid}.lock.json"
+    if vibe._active_pid(lock, sid):
+        return "yes"
+    return "no" if ended or lock.exists() else "unknown"
+
+
+def _muse_alive(name) -> str:
+    sid, _ = _host_session_id("muse", "muse", name)
+    if not sid:
+        return "unknown"
+    muse = _core_module("adapters.muse")
+    if muse._owner(sid):
+        return "yes"
+    leg = muse._read(muse._legs() / f"{sid}.json")
+    return "no" if leg and muse._gone(leg) else "unknown"
+
+
+def _claude_entry(name) -> dict:
+    """The raw Claude session-registry entry named `name`, dead or alive; {} when none."""
+    sess = _sibling("unimatrix-roster.py", "unimatrix_roster_send").sessions_dir()
+    try:
+        files = sorted(os.listdir(sess))
+    except OSError:
+        return {}
+    for f in files:
+        d = _read_json(os.path.join(sess, f)) if f.endswith(".json") else {}
+        if d.get("name") == name:
+            return d
+    return {}
+
+
+def _claude_alive(name) -> str:
+    entry = _claude_entry(name)
+    pid = entry.get("pid")
+    if type(pid) is not int:
+        return "unknown"
+    return "yes" if _core_module("proc").pid_alive(pid) else "no"
+
+
+def _far_alive(name) -> str:
+    """`yes` for a far row whose mirror entry carries a fresh relay liveness stamp here, else `unknown`."""
+    entry = _claude_entry(name)
+    return "yes" if entry and _core_module("protocol").far_liveness_fresh(entry) else "unknown"
+
+
+_ALIVE_PROBES = {"claude": _claude_alive, "vibe": _vibe_alive, "muse": _muse_alive}
+
+
 def _alive_cell(row) -> str:
-    """The ALIVE cell for a router roster row: `no` for a stale row, the agy process probe for a this-box agy row, else `-`."""
+    """The ALIVE cell for a router roster row: yes/no/unknown for Claude, Vibe and Muse (disk evidence, no spawn), the agy probe, else `-`."""
+    name, vendor = row.get("name"), row.get("vendor")
     if row.get("stale") is True:
         return "no"
-    if row.get("vendor") == "agy" and row.get("this_box") is True and isinstance(row.get("name"), str):
-        return _agy_alive(row["name"])
+    if not isinstance(name, str):
+        return "-"
+    if vendor == "agy" and row.get("this_box") is True:
+        return _agy_alive(name)
+    if vendor in _ALIVE_PROBES:
+        try:
+            return _far_alive(name) if row.get("this_box") is False else _ALIVE_PROBES[vendor](name)
+        except Exception:
+            return "unknown"
     return "-"
 
 
@@ -432,6 +528,7 @@ def main(argv=None) -> int:
                       else "mirror-only" if agents.get(name, {}).get("mirror_only") is True else "session",
                       _alive_cell({"name": name, **agents.get(name, {})}),
                       _pending_cell(pend.get(name))) for name in reachable])
+        print(LEGEND)
         print("Send with unimatrix-send.py --to <listed-name> <message>.")
     elif resp.get("queued") is True:
         print(f"queued for {a.to}: {resp.get('msg_id') or 'awaiting consumption'}")

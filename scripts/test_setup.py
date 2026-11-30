@@ -4560,9 +4560,8 @@ def test_main_install_fails_on_author_fleet_fail_with_install_true(setup_mod, mo
     monkeypatch.setattr(fleet_test_env, "fleet_test_env_items", _fleet)
     order = []
     monkeypatch.setattr(setup_mod, "register_agent_klabauter_root", lambda root, *a, **k: order.append("register") or root)
-    monkeypatch.setattr(setup_mod, "write_environment_import", lambda *a, **k: order.append("env"))
     assert setup_mod.main(["--i-am-agent"]) == 1
-    assert order == ["register", "env"]
+    assert order == ["register"]
     assert calls == [(sys.executable, True)]
     assert "FAIL [fleet-test-env:doe] missing: yaml" in capsys.readouterr().out
 

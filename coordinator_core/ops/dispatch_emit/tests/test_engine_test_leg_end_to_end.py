@@ -3,6 +3,7 @@ tests, and land_run refuses that record."""
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,8 @@ def test_default_ask_script_writes_the_leg_record_where_the_landing_gate_reads_i
 def _slow_leg_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     proj = tmp_path / "proj"
     proj.mkdir()
+    (proj / "coordinator.local.md").write_text(
+        f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n', encoding="utf-8")
     (proj / "test_slow.py").write_text("import time\n\ndef test_slow():\n    time.sleep(60)\n", encoding="utf-8")
     monkeypatch.chdir(proj)
     out = tmp_path / "run" / "test-leg.json"

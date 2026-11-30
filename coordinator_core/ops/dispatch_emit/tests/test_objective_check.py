@@ -192,6 +192,37 @@ def test_acceptance_timeout_is_not_met(tmp_path: Path, monkeypatch: pytest.Monke
     assert [f["reason"] for f in res["failing"]] == [oc.REASON_TIMEOUT]
 
 
+def test_foreign_root_pytest_acceptance_with_an_unresolved_pin_fails_naming_the_defect_and_never_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "coordinator.local.md").write_text('---\ntargeted_test_python: "/no/such/python-xyz"\n---\n', encoding="utf-8")
+    monkeypatch.setattr(chk, "_spawn_all", lambda argvs, root, timeout_s: [] if not argvs else pytest.fail("spawned"))
+    rows = "- id: T1\n  title: t\n  acceptance: 'python -m pytest tests/test_x.py'\n"
+    _make(tmp_path, _falsifier(), plan_rows=rows)
+    res = _call(tmp_path, plan_path="plan.md")
+    assert res["status"] == "not_met"
+    assert any("interpreter-pin-defect" in f["reason"] for f in res["failing"])
+
+
+def test_argv_for_points_only_a_foreign_roots_dash_m_pytest_at_its_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_imports_pytest", lambda command: True)
+    pin = tmp_path / "bin" / "python3.13"
+    pin.parent.mkdir()
+    pin.write_text("")
+    pin.chmod(0o755)
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{pin}"\n---\n', encoding="utf-8")
+    engine = tmp_path / "engine"
+    (engine / "coordinator_core").mkdir(parents=True)
+    assert chk._argv_for("python -m pytest t.py", foreign)[0] == str(pin)
+    assert chk._argv_for("python -c pass", foreign)[0] == sys.executable
+    assert chk._argv_for("python -m pytest t.py", engine)[0] == sys.executable
+    assert chk._argv_for("python -m pytest t.py")[0] == sys.executable
+
+
 def test_engine_overhead_excludes_the_child_and_stays_under_budget(tmp_path: Path) -> None:
     _make(tmp_path, _falsifier())
     start = time.process_time()

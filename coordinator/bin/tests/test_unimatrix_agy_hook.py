@@ -260,8 +260,41 @@ def test_peer_reply_allow_needs_run_command_and_yields_to_guard_deny(home, monke
 def test_engine_root_argument_reaches_the_guard(home, monkeypatch, capsys):
     seen = stub_guard(monkeypatch, {"decision": "ask"})
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(run_payload(name="read_file"))))
-    assert pre.main(["--engine-root", "/eng"]) == 0
-    assert seen[0][1] == "/eng" and json.loads(capsys.readouterr().out)["decision"] == "ask"
+    assert pre.main(["--engine-root", str(home)]) == 0
+    assert seen[0][1] == str(home) and json.loads(capsys.readouterr().out)["decision"] == "ask"
+
+
+def _register_engine(home, engine):
+    (home / "machine-local").mkdir(exist_ok=True)
+    (home / "machine-local" / "registry.local.toml").write_text(f'"repos.agent_klabauter" = "{engine.as_posix()}"\n')
+
+
+def test_engine_root_arg_follows_the_registry_when_the_stated_root_is_gone_or_absent(home, tmp_path, monkeypatch):
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    _register_engine(home, engine)
+    assert pre.engine_root_arg(["--engine-root", str(tmp_path / "removed")]) == str(engine)
+    assert pre.engine_root_arg([]) == str(engine)
+    assert pre.engine_root_arg(["--engine-root", str(home)]) == str(home)
+
+
+def test_engine_root_arg_keeps_the_stated_value_when_nothing_resolves(home, monkeypatch):
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    assert pre.engine_root_arg([]) is None
+    assert pre.engine_root_arg(["--engine-root", "/removed"]) == "/removed"
+
+
+def test_settings_home_unset_comes_from_the_installed_location(tmp_path, monkeypatch):
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    installed = tmp_path / "moved-settings"
+    (installed / "machine-local").mkdir(parents=True)
+    monkeypatch.setattr(pre, "__file__", str(installed / "unimatrix" / "unimatrix-agy-hook-pretool.py"))
+    assert pre.settings_home() == installed
 
 
 def test_entry_point_with_missing_engine_root_allows_without_rewrite(home):

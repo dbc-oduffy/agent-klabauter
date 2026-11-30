@@ -28,6 +28,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import types
 import subprocess
 import threading
 import sys
@@ -124,19 +125,31 @@ TOUR = (
 STATUS_LINE_SLOT = "statusline"
 _RETIRED_STATUS_LINE_LAUNCHER = "statusline-launch.py"
 # invariant: quote-, `$`- and root-free, so one git-synced settings.json value runs on every box.
-STATUS_LINE_CMD = f"~/.coordinator-claude-settings/bin/{STATUS_LINE_SLOT}"
+SETTINGS_DIR_NAME = ".agent-coordinator-settings"
+LEGACY_SETTINGS_DIR_NAME = ".coordinator-claude-settings"
+STATUS_LINE_CMD = f"~/{SETTINGS_DIR_NAME}/bin/{STATUS_LINE_SLOT}"
+
+
+def default_settings_home(base: Path) -> Path:
+    """`<base>/.agent-coordinator-settings` if it exists, else the legacy directory if it exists, else the new one."""
+    new = base / SETTINGS_DIR_NAME
+    if new.exists():
+        return new
+    legacy = base / LEGACY_SETTINGS_DIR_NAME
+    return legacy if legacy.exists() else new
 
 
 def status_line_cmd(config_dir: Path | None = None) -> str:
     """The statusLine command: the `~` form for the default settings home, else the slot's absolute path.
 
     `config_dir` is accepted for caller compatibility and does not affect the result."""
+    default = default_settings_home(Path.home())
     try:
-        home_form = settings_home().resolve() == (Path.home() / ".coordinator-claude-settings").resolve()
+        home_form = settings_home().resolve() == default.resolve()
     except OSError:
         home_form = False
     if home_form:
-        return STATUS_LINE_CMD
+        return f"~/{default.name}/bin/{STATUS_LINE_SLOT}"
     return (settings_home() / "bin" / STATUS_LINE_SLOT).as_posix()
 
 
@@ -269,10 +282,15 @@ def plugin_root() -> Path:
 
 
 def settings_home() -> Path:
+    base = Path(os.environ.get("CLAUDE_HOME") or Path.home())
     env = os.environ.get("COORDINATOR_SETTINGS_HOME")
     if env:
-        return Path(env)
-    return Path(os.environ.get("CLAUDE_HOME") or Path.home()) / ".coordinator-claude-settings"
+        stale = os.path.normcase(os.path.normpath(env)) == os.path.normcase(
+            os.path.normpath(str(base / LEGACY_SETTINGS_DIR_NAME))
+        )
+        new = base / SETTINGS_DIR_NAME
+        return new if stale and new.exists() else Path(env)
+    return default_settings_home(base)
 
 
 def claude_dir() -> Path:
@@ -516,7 +534,17 @@ OPTIONAL_EXTRAS: tuple[Extra, ...] = (
     Extra("grok_runtime", "Enrol the Grok runtime for coordinator sessions?",
           "Grok hooks, rules, skills and status line are left unchanged.",
           "enrol", "skip", step="grok_runtime"),
+    Extra("muse_runtime", "Enrol the Muse runtime for coordinator sessions?",
+          "Muse hooks, status row, skills and doctrine are left unchanged.",
+          "enrol", "skip", step="muse_runtime"),
+    Extra("vibe_runtime", "Enrol the Mistral Vibe runtime for coordinator sessions?",
+          "Vibe receive plugin, hooks, skills and doctrine are left unchanged.",
+          "enrol", "skip", step="vibe_runtime"),
 )
+
+RUNTIME_HOSTS = {"codex_runtime": "codex", "agy_runtime": "agy", "grok_runtime": "grok",
+                 "muse_runtime": "muse", "vibe_runtime": "mistral"}
+RUNTIME_STEP_IDS = tuple(RUNTIME_HOSTS)
 
 
 def extra_prompt(extra_id: str) -> str:
@@ -643,18 +671,28 @@ def build_decisions(permission_mode: str | None = None) -> list[Decision]:
         ),
         Decision(
             "agy_runtime", extra_prompt("agy_runtime"),
-            "Enrol the installed Antigravity (agy) CLI with owned hooks, strict-valid agy-plugin, status line, and example-retrieval-repo MCP; no binary is downloaded. Requires explicit consent.",
-            ("enrol", "skip"), "skip", "optional",
+            "enrol seeds the installed Antigravity (agy) CLI with owned hooks, strict-valid agy-plugin, status line, and example-retrieval-repo MCP; no binary is downloaded. Running the install is the consent; skip records the host as an operator skip.",
+            ("enrol", "skip"), "enrol", "optional",
         ),
         Decision(
             "grok_runtime", extra_prompt("grok_runtime"),
-            "enrol seeds the Grok hooks, rules, skills and status line through setup.py --host grok --enroll-runtime and needs consent.grok_runtime=true; skip leaves runtime enrolment out, and the install still adds the managed global doctrine to a present host. The default is skip: enrolment writes under the Grok home, so the operator opts in.",
-            ("enrol", "skip"), "skip", "optional",
+            "enrol seeds the Grok hooks, rules, skills and status line; a CLI that is absent is staged and enrolled when it appears. Running the install is the consent; skip records the host as an operator skip, and the install still adds the managed global doctrine to a present host.",
+            ("enrol", "skip"), "enrol", "optional",
         ),
         Decision(
             "codex_runtime", extra_prompt("codex_runtime"),
-            "enrol seeds the Codex hooks and doctrine through unimatrix-install and needs consent.codex_runtime=true; skip leaves runtime enrolment out, and the install still adds the managed global doctrine to a present host. The default is skip: enrolment writes under ~/.codex, so the operator opts in.",
-            ("enrol", "skip"), "skip", "optional",
+            "enrol seeds the Codex hooks and doctrine through unimatrix-install; a CLI that is absent is staged and enrolled when it appears. Running the install is the consent; skip records the host as an operator skip, and the install still adds the managed global doctrine to a present host.",
+            ("enrol", "skip"), "enrol", "optional",
+        ),
+        Decision(
+            "muse_runtime", extra_prompt("muse_runtime"),
+            "enrol seeds the Muse hooks, status row, skills and doctrine; a CLI that is absent is staged and enrolled when it appears. Running the install is the consent; skip records the host as an operator skip.",
+            ("enrol", "skip"), "enrol", "optional",
+        ),
+        Decision(
+            "vibe_runtime", extra_prompt("vibe_runtime"),
+            "enrol seeds the Mistral Vibe receive plugin, hooks, skills and doctrine; a CLI that is absent is staged and enrolled when it appears. Running the install is the consent; skip records the host as an operator skip.",
+            ("enrol", "skip"), "enrol", "optional",
         ),
         Decision(
             "open_claude_home", extra_prompt("open_claude_home"),
@@ -712,6 +750,7 @@ def resolve_answers(raw: dict, permission_mode: str | None, non_interactive: boo
         elif allowed != ["<free text>"] and value not in allowed:
             problems.append(f"{did}: {value!r} not one of {allowed}")
         answers[did] = value
+    answers["defaulted"] = [k for k in RUNTIME_HOSTS if k not in raw]
     for extra in OPTIONAL_EXTRAS:
         if extra.presumed and extra.step in risky and answers.get(extra.id) == extra.accept:
             answers["consent"].setdefault(extra.step, True)
@@ -760,40 +799,38 @@ class Ctx:
     required_engine_failures: list[str] = field(default_factory=list)
 
 
+def _skip_hosts_args(answers: dict) -> list[str]:
+    """The `--skip-hosts` argv tail for the hosts the operator skipped; empty keeps the recorded skips."""
+    skipped = skipped_runtime_hosts(answers)
+    return ["--skip-hosts", ",".join(skipped)] if skipped else []
+
+
+def _host_cli_present(host: str) -> bool:
+    """True when `host`'s CLI is on PATH; True also when the registry cannot be read, so the engine decides."""
+    try:
+        binaries = _load_host_registry().spec(host).binaries
+    except (HostRegistryUnavailable, KeyError):
+        return True
+    return any(shutil.which(b) for b in binaries)
+
+
 def step_codex_runtime(ctx: Ctx) -> StepResult:
-    """Enroll only an explicitly consented runtime after successful base installation."""
-    try:
-        if not codex_runtime_requested(ctx.answers):
-            return StepResult(SKIPPED, "Codex runtime skipped")
-    except ValueError as exc:
-        return _fail("host", str(exc))
-    if ctx.required_engine_failures:
-        return _fail("load", "required prerequisite failed: " + "; ".join(ctx.required_engine_failures) +
-                     "; Codex runtime not enrolled")
-    if ctx.engine_deps_failed or ctx.substrate_failed:
-        return _fail("load", "base/substrate failed; Codex runtime not enrolled")
-    script, why = _engine_setup_script()
-    if script is None:
-        return _fail("artifact", why)
-    try:
-        proc = subprocess.run(
-            [sys.executable, str(script), "--host", "codex", "--enroll-runtime"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", env=_child_env(CLAUDE_PLUGIN_ROOT=str(plugin_root())),
-            timeout=60, creationflags=_no_console())
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return _fail("load", str(exc), retryable=True)
-    detail = _proc_text(proc)
-    return StepResult(RAN, detail) if proc.returncode == 0 else _fail("load", f"Codex enrollment exited {proc.returncode}: {detail}")
+    return _step_host_runtime(ctx, "codex_runtime", "Codex")
 
 
-def _step_host_runtime(ctx: Ctx, host: str, label: str, requested) -> StepResult:
-    """Enrol only an explicitly consented `host` runtime after successful base installation."""
+def _step_host_runtime(ctx: Ctx, key: str, label: str) -> StepResult:
+    """Enrol `key`'s host after successful base installation: an answered enrol runs the strict leg for a
+    present CLI and stages an absent one; a defaulted answer is the device step's."""
+    host = RUNTIME_HOSTS[key]
     try:
-        if not requested(ctx.answers):
+        if not runtime_requested(ctx.answers, key):
             return StepResult(SKIPPED, f"{label} runtime skipped")
     except ValueError as exc:
         return _fail("host", str(exc))
+    if key in (ctx.answers.get("defaulted") or ()):
+        return StepResult(SKIPPED, f"{label} runtime not answered; the Unimatrix device step enrols it when its CLI is present")
+    if not _host_cli_present(host):
+        return StepResult(SKIPPED, f"{label} CLI not on PATH; staged by the device step and enrolled when it appears")
     if ctx.required_engine_failures:
         return _fail("load", "required prerequisite failed: " + "; ".join(ctx.required_engine_failures) +
                      f"; {label} runtime not enrolled")
@@ -815,15 +852,23 @@ def _step_host_runtime(ctx: Ctx, host: str, label: str, requested) -> StepResult
 
 
 def step_agy_runtime(ctx: Ctx) -> StepResult:
-    return _step_host_runtime(ctx, "agy", "Agy", agy_runtime_requested)
+    return _step_host_runtime(ctx, "agy_runtime", "Agy")
 
 
 def step_grok_runtime(ctx: Ctx) -> StepResult:
-    return _step_host_runtime(ctx, "grok", "Grok", grok_runtime_requested)
+    return _step_host_runtime(ctx, "grok_runtime", "Grok")
+
+
+def step_muse_runtime(ctx: Ctx) -> StepResult:
+    return _step_host_runtime(ctx, "muse_runtime", "Muse")
+
+
+def step_vibe_runtime(ctx: Ctx) -> StepResult:
+    return _step_host_runtime(ctx, "vibe_runtime", "Vibe")
 
 
 def step_unimatrix_device(ctx: Ctx) -> StepResult:
-    """Enrol this device in Unimatrix: relay, router code and login agent; no agent app is seeded."""
+    """Enrol this device in Unimatrix: relay, router code and login agent, then every detected host not skipped; an absent host is staged."""
     if ctx.engine_deps_failed or ctx.substrate_failed:
         return _fail("load", "base/substrate failed; Unimatrix device not enrolled")
     ok, root = _engine_root()
@@ -832,7 +877,7 @@ def step_unimatrix_device(ctx: Ctx) -> StepResult:
         return _fail("artifact", f"unimatrix-install.py not found under engine root {root or '(unresolved)'}")
     try:
         proc = subprocess.run(
-            [sys.executable, str(script), "--enroll-device"],
+            [sys.executable, str(script), "--enroll-device", *_skip_hosts_args(ctx.answers)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             errors="replace", env=_child_env(CLAUDE_PLUGIN_ROOT=str(plugin_root())),
             timeout=180, creationflags=_no_console())
@@ -1658,13 +1703,17 @@ STEPS: tuple[Step, ...] = (
          risky=True, optional=True),
     Step("grok_runtime", step_grok_runtime, exempt="operator choice: Grok runtime enrolment through the strict setup path",
          risky=True, optional=True),
-    Step("unimatrix_device", step_unimatrix_device, exempt="device enrolment: relay, router code and login agent, no agent app"),
+    Step("muse_runtime", step_muse_runtime, exempt="operator choice: Muse runtime enrolment through the strict setup path",
+         risky=True, optional=True),
+    Step("vibe_runtime", step_vibe_runtime, exempt="operator choice: Vibe runtime enrolment through the strict setup path",
+         risky=True, optional=True),
+    Step("unimatrix_device", step_unimatrix_device, exempt="device enrolment: relay, router code, login agent and every detected host"),
     Step("open_claude_home", step_open_claude_home, exempt="presentation only", optional=True),
 )
 
 STEP_DECISION = {"orientation": "orientation", "claude_md_seed": "posture", "claude_home_repo": "track_claude_home", "settings_env": "settings_env", "posture": "posture",
                  "codex_runtime": "codex_runtime", "agy_runtime": "agy_runtime",
-                 "grok_runtime": "grok_runtime",
+                 "grok_runtime": "grok_runtime", "muse_runtime": "muse_runtime", "vibe_runtime": "vibe_runtime",
                  "machine_profile": "machine_profile", "guard_level": "guard_level",
                  "forwarder_route": "forwarder_route",
                  "context7": "context7", "notebooklm": "notebooklm", "status_lines": "status_lines",
@@ -2060,7 +2109,7 @@ def step_engine_setup(ctx: Ctx) -> StepResult:
     script, why = _engine_setup_script()
     if script is None:
         return _fail("load", why, "clone the engine as a sibling of this plugin clone and register it: machine-local set repos.agent_klabauter <path>")
-    rc, out = run(_py(str(script)), timeout=600)
+    rc, out = run(_py(str(script), *_skip_hosts_args(ctx.answers)), timeout=600)
     detail = out.splitlines()[-1] if out else f"exited {rc}"
     return StepResult(RAN, detail) if rc == 0 else _fail_run("load", rc, detail)
 
@@ -2245,18 +2294,10 @@ def answers_shape() -> dict:
         "decision_ids": "one key per entry of `decisions`, valued as that decision's options allow",
         "consent": {
             "type": "object of booleans keyed by risky step id",
-            "codex_runtime": {
-                "enrol": "Requires consent.codex_runtime to be literal true. Missing or false consent reports FAILED (exit 1) before setup writes.",
-                "skip": "Omits Codex runtime enrollment; the install still adds the managed global doctrine to a present host. No consent is required.",
-            },
-            "agy_runtime": {
-                "enrol": "Requires consent.agy_runtime to be literal true. Missing or false consent refuses the install before setup writes.",
-                "skip": "Omits Agy runtime enrollment; the install still adds the managed global doctrine to a present host. No consent is required.",
-            },
-            "grok_runtime": {
-                "enrol": "Requires consent.grok_runtime to be literal true. Missing or false consent refuses the install before setup writes.",
-                "skip": "Omits Grok runtime enrollment; the install still adds the managed global doctrine to a present host. No consent is required.",
-            },
+            **{key: {
+                "enrol": f"The default. Running the install is the consent; a consent.{key} of false is a skip.",
+                "skip": f"Records {host} as an operator skip (`--skip-hosts`); the install still adds the managed global doctrine to a present host.",
+            } for key, host in RUNTIME_HOSTS.items()},
             "other_risky_steps": "Missing or false consent skips the step.",
             "risky_step_ids": risky,
             "example": {sid: True for sid in risky},
@@ -2271,6 +2312,11 @@ class HostRegistryUnavailable(RuntimeError):
 
 def plugin_hosts() -> tuple[str, ...]:
     """Registry ids with plugin_host true, loaded by file path from the resolved engine root."""
+    return tuple(_load_host_registry().plugin_host_ids())
+
+
+def _load_host_registry() -> "types.ModuleType":
+    """The engine's host_registry module, loaded by file path from the resolved engine root."""
     ok, engine = _engine_root()
     if not ok:
         raise HostRegistryUnavailable("engine root unresolved: cannot read coordinator_core/install/host_registry.py")
@@ -2286,7 +2332,7 @@ def plugin_hosts() -> tuple[str, ...]:
     except Exception as exc:
         sys.modules.pop(spec.name, None)
         raise HostRegistryUnavailable(f"host registry at {path} failed to load: {exc}") from exc
-    return tuple(mod.plugin_host_ids())
+    return mod
 
 
 def grok_plugin_registry() -> dict:
@@ -2550,23 +2596,12 @@ def execute(answers: dict, only: set[str] | None = None, permission_mode: str | 
     plan_id = answers.get("plan_id") or _fresh_plan_id()
     consent = answers.get("consent") or {}
     extra = ()
-    if (answers.get("codex_runtime") == "enrol" and isinstance(consent, dict)
-            and consent.get("codex_runtime") is True and (not only or "codex_runtime" in only)):
+    if codex_runtime_requested(answers) and (not only or only & {"codex_runtime", "unimatrix_device"}):
         extra = _codex_backup_covers()
     backup = backup_block(plan_id, extra)
     receipt = None
-    refused = "codex_runtime"
     try:
-        codex_runtime_requested(answers)
-        refused = "grok_runtime"
-        grok_runtime_requested(answers)
         backup["saved"] = take_backup(plan_id, extra)
-    except EnrollmentConsentRequired as exc:
-        receipt = {"written": False, "detail": str(exc)}
-        backup["saved"] = []
-        results.append({"id": refused, "status": FAILED, "detail": str(exc),
-                        "follow_up": f"re-run with consent.{refused}=true", "stage": "host", "retryable": False})
-        steps = []
     except OSError as exc:
         backup["saved"] = []
         results.append({"id": "backup", "status": FAILED, "detail": f"{type(exc).__name__}: {exc}",
@@ -2579,7 +2614,7 @@ def execute(answers: dict, only: set[str] | None = None, permission_mode: str | 
         declined = answers.get(STEP_DECISION.get(step.id, "")) == "skip"
         try:
             probe = _INHERITED_PROBES.get(step.id)
-            if step.risky and not declined and consent.get(step.id) is not True and not (probe and probe()) and step.id not in ("codex_runtime", "agy_runtime", "grok_runtime"):
+            if step.risky and not declined and consent.get(step.id) is not True and not (probe and probe()) and step.id not in RUNTIME_STEP_IDS:
                 res = StepResult(SKIPPED, "consent required", f"re-run with consent.{step.id}=true")
             else:
                 res = step.fn(ctx)
@@ -2756,65 +2791,45 @@ def _load_answers(spec: str | None) -> dict:
     return obj
 
 
-class EnrollmentConsentRequired(ValueError):
-    """A valid enrollment request that cannot run without operator consent."""
-
-    exit_code = 1
+def runtime_requested(answers: dict, key: str) -> bool:
+    """Whether `key`'s host is enrolled: `enrol` (the default) unless answered `skip` or consent.<key> is false. No prompt, no write."""
+    choice = answers.get(key, "enrol")
+    if choice not in ("enrol", "skip"):
+        raise ValueError(f"{key}: unsupported answer {choice!r}; expected enrol or skip")
+    consent = answers.get("consent")
+    if consent is not None and not isinstance(consent, dict):
+        raise ValueError("consent must be an object of booleans keyed by risky step id")
+    granted = True
+    if consent and key in consent:
+        granted = consent[key]
+        if not isinstance(granted, bool):
+            raise ValueError(f"consent.{key} must be JSON true or false, not {granted!r}")
+    return choice == "enrol" and granted
 
 
 def codex_runtime_requested(answers: dict) -> bool:
-    """Validate enrol and skip without prompting or writing."""
-    choice = answers.get("codex_runtime", "skip")
-    if choice not in ("enrol", "skip"):
-        raise ValueError(f"codex_runtime: unsupported answer {choice!r}; expected enrol or skip")
-    if choice == "skip":
-        return False
-    consent = answers.get("consent", {})
-    if isinstance(consent, dict) and consent.get("codex_runtime", False) is False:
-        raise EnrollmentConsentRequired("codex_runtime FAILED: consent.codex_runtime=true required")
-    if not isinstance(consent, dict) or consent.get("codex_runtime") is not True:
-        raise ValueError("consent.codex_runtime must be true")
-    return True
-
-
-def ask_codex_runtime(stdin, stdout) -> dict:
-    """Collect a single runtime decision for the manifest-driven public wrapper."""
-    decision = next(d for d in build_decisions() if d.id == "codex_runtime")
-    choice = _ask_decision(decision, stdin, stdout, "skip") or "skip"
-    return {"codex_runtime": choice, "consent": {"codex_runtime": choice == "enrol"}}
+    return runtime_requested(answers, "codex_runtime")
 
 
 def agy_runtime_requested(answers: dict) -> bool:
-    """Validate the shared enrol/skip decision without prompting or writing."""
-    choice = answers.get("agy_runtime", "skip")
-    if choice not in ("enrol", "skip"):
-        raise ValueError("agy_runtime must be enrol or skip")
-    if choice == "skip":
-        return False
-    consent = answers.get("consent")
-    if not isinstance(consent, dict) or consent.get("agy_runtime") is not True:
-        raise ValueError("consent.agy_runtime must be true")
-    return True
+    return runtime_requested(answers, "agy_runtime")
 
 
 def grok_runtime_requested(answers: dict) -> bool:
-    """Validate enrol and skip without prompting or writing; enrol without literal-true consent is refused."""
-    choice = answers.get("grok_runtime", "skip")
-    if choice not in ("enrol", "skip"):
-        raise ValueError(f"grok_runtime: unsupported answer {choice!r}; expected enrol or skip")
-    if choice == "skip":
-        return False
-    consent = answers.get("consent")
-    if not isinstance(consent, dict) or consent.get("grok_runtime") is not True:
-        raise EnrollmentConsentRequired("grok_runtime FAILED: consent.grok_runtime=true required")
-    return True
+    return runtime_requested(answers, "grok_runtime")
 
 
-def ask_agy_runtime(stdin, stdout) -> dict:
-    """Collect a single Agy runtime decision for the manifest-driven public wrapper."""
-    decision = next(d for d in build_decisions() if d.id == "agy_runtime")
-    choice = _ask_decision(decision, stdin, stdout, "skip") or "skip"
-    return {"agy_runtime": choice, "consent": {"agy_runtime": choice == "enrol"}}
+def muse_runtime_requested(answers: dict) -> bool:
+    return runtime_requested(answers, "muse_runtime")
+
+
+def vibe_runtime_requested(answers: dict) -> bool:
+    return runtime_requested(answers, "vibe_runtime")
+
+
+def skipped_runtime_hosts(answers: dict) -> list[str]:
+    """Host ids the operator skipped, in registry order: the `--skip-hosts` value. A defaulted answer is never a skip."""
+    return [host for key, host in RUNTIME_HOSTS.items() if not runtime_requested(answers, key)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2856,25 +2871,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.engine_root or args.engine_target:
         if args.plan or args.check_drift:
             ap.error("--engine-root/--engine-target write the registry; not with --plan or --check-drift")
-        register = True
         if args.answers:
             try:
                 raw = _load_answers(args.answers)
-                codex_runtime_requested(raw)
-                grok_runtime_requested(raw)
-            except EnrollmentConsentRequired:
-                # Emit the normal FAILED step without changing the selected engine.
-                register = False
+                skipped_runtime_hosts(raw)
             except (OSError, ValueError) as exc:
                 print(json.dumps({"error": f"bad answers: {exc}"}), file=sys.stderr)
                 return 2
-        if register:
-            try:
-                written = register_engine(args.engine_root, args.engine_target)
-            except (OSError, ValueError, ImportError) as exc:
-                print(json.dumps({"error": f"engine registration failed: {exc}"}), file=sys.stderr)
-                return 2
-            print("registered " + ", ".join(written), file=sys.stderr)
+        try:
+            written = register_engine(args.engine_root, args.engine_target)
+        except (OSError, ValueError, ImportError) as exc:
+            print(json.dumps({"error": f"engine registration failed: {exc}"}), file=sys.stderr)
+            return 2
+        print("registered " + ", ".join(written), file=sys.stderr)
     default_plugin_root_env()
 
     if args.check_drift:

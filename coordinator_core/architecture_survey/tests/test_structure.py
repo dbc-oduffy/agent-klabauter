@@ -76,8 +76,8 @@ class FakePost:
 @pytest.fixture(autouse=True)
 def _cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("EXAMPLE_RETRIEVAL_REPO_HTTP_HOST", raising=False)
-    monkeypatch.delenv("EXAMPLE_RETRIEVAL_REPO_HTTP_PORT", raising=False)
+    monkeypatch.delenv("PROJECT_RAG_HTTP_HOST", raising=False)
+    monkeypatch.delenv("PROJECT_RAG_HTTP_PORT", raising=False)
 
 
 def _run(tmp_path, post, costs=None):
@@ -259,7 +259,7 @@ def test_degraded_envelope_is_covered_false(tmp_path):
 
 def test_address_expands_env_defaults(monkeypatch):
     assert structure._address(REAL_COSTS) == "http://127.0.0.1:8767/mcp"
-    monkeypatch.setenv("EXAMPLE_RETRIEVAL_REPO_HTTP_PORT", "9000")
+    monkeypatch.setenv("PROJECT_RAG_HTTP_PORT", "9000")
     assert structure._address(REAL_COSTS) == "http://127.0.0.1:9000/mcp"
 
 

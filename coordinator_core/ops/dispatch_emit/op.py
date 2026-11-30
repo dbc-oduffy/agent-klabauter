@@ -859,7 +859,17 @@ def _resent_live_emit(
     holder = _resend_holder(root, sizing_rel, ask, chain_parent if isinstance(chain_parent, str) else None, params)
     if holder is None:
         return None
-    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger, run_token
+
+    held = run_token._read_rec(root, holder) or {}
+    if (
+        sizing_rel and held.get("run_id") == holder and minted_run._never_staged(record_dir(root, holder))
+        and warp_live._unfired(root, held, warp_live._launch_dirs(None))
+        and requirements_ledger.register_drift(root, holder, sizing_rel)
+    ):
+        run_token.consume(root, holder)
+        return None
 
     from coordinator_core.ops.dispatch_emit.fanout_cost import read_fanout
 
@@ -2646,21 +2656,59 @@ def _dispatch_emit(
         return _abandon_run(params, repo_root)
     params = _anchor_relative_paths(params, repo_root)
     writes = _EmitWrites()
+    import contextlib
+
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    liveness_root = _emit_liveness_root(params, repo_root)
+    premint = params.get("preminted_run_id")
+    premint = premint if isinstance(premint, str) and premint else None
+    if premint and liveness_root and minted_run.emit_held_by_other(liveness_root, premint):
+        return {"run_id": premint, "path": "", "status": minted_run.STATUS_EMIT_PENDING,
+                "retry_after": minted_run.EMIT_RETRY_AFTER_SECS}
+    with contextlib.ExitStack() as liveness:
+        if premint and liveness_root:
+            liveness.enter_context(minted_run.emit_scope(liveness_root, premint))
+        stack_token = _EMIT_LIVENESS.set(liveness)
+        try:
+            return _dispatch_emit_body(
+                params,
+                repo_root,
+                only_review_plans=only_review_plans,
+                _research_ready=_research_ready,
+                _tagged_row_ids=_tagged_row_ids,
+                _writes=writes,
+            )
+        except ScriptOverCapError:
+            # The over-cap re-entry cuts parts from the tranche record this emit minted.
+            raise
+        except BaseException:
+            writes.rollback()
+            raise
+        finally:
+            _EMIT_LIVENESS.reset(stack_token)
+
+
+_EMIT_LIVENESS: "contextvars.ContextVar[Optional[Any]]" = contextvars.ContextVar("dispatch_emit_liveness", default=None)
+
+
+def _emit_liveness_root(params: dict, repo_root: Optional[Path]) -> Optional[Path]:
+    """The root the emit liveness record resolves against; None when no root names one."""
     try:
-        return _dispatch_emit_body(
-            params,
-            repo_root,
-            only_review_plans=only_review_plans,
-            _research_ready=_research_ready,
-            _tagged_row_ids=_tagged_row_ids,
-            _writes=writes,
-        )
-    except ScriptOverCapError:
-        # The over-cap re-entry cuts parts from the tranche record this emit minted.
-        raise
-    except BaseException:
-        writes.rollback()
-        raise
+        sizing_path = params.get("sizing_path")
+        root = _sizing_root(params, repo_root, str(sizing_path)) if sizing_path else (repo_root or params.get("target_root"))
+    except (ValueError, OSError):
+        return None
+    return Path(root) if root and isinstance(root, (str, Path)) else None
+
+
+def _hold_emit_liveness(root: Path, run_id: str) -> None:
+    """Hold the emit liveness record of a run this emit minted until `_dispatch_emit` exits (a deferred start waits on it)."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    stack = _EMIT_LIVENESS.get()
+    if stack is not None:
+        stack.enter_context(minted_run.emit_scope(root, run_id))
 
 
 def _dispatch_emit_body(
@@ -3599,6 +3647,7 @@ def _dispatch_emit_body(
         # (a resume or rebind keeps its token).
         dir_absent_at_entry = not record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]).is_dir()
         rollback_token = False
+        _hold_emit_liveness(Path(ask_ctx["root"]), ask_ctx["run_id"])
         try:
             try:
                 ask_run_token = _run_token.mint(

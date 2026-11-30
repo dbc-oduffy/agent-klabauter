@@ -18,6 +18,7 @@ with no muse binary on the box: the home comes from host_registry.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -25,7 +26,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, NamedTuple, Optional
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional
 
 from coordinator_core.agent_pipe import model_tiers
 from coordinator_core.install import host_install_mistral, host_registry
@@ -138,10 +139,28 @@ export default async function workflow() {
 """
 
 
+_LAUNCH: dict[str, Any] = {"interpreter": None, "dest": None}
+
+
+def _interpreter() -> str:
+    return _LAUNCH["interpreter"] or sys.executable
+
+
+@contextlib.contextmanager
+def _launch(interpreter: Optional[str], dest: Optional[Path]) -> Iterator[None]:
+    """Pin the interpreter and installed script directory every rendered hook command uses for one call."""
+    before = dict(_LAUNCH)
+    _LAUNCH.update(interpreter=str(interpreter) if interpreter else None, dest=Path(dest) if dest else None)
+    try:
+        yield
+    finally:
+        _LAUNCH.update(before)
+
+
 def follow_command(platform: Optional[str] = None) -> str:
     """The shell command prefix a workflow child runs; the script appends session, run and last-seen stage."""
     script = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / WORKFLOW_HOOK_SCRIPT
-    argv = [sys.executable, str(script), FOLLOW_RUN_FLAG]
+    argv = [_interpreter(), str(script), FOLLOW_RUN_FLAG]
     return subprocess.list2cmdline(argv) if (platform or sys.platform) == "win32" else shlex.join(argv)
 
 
@@ -151,6 +170,18 @@ def workflow_script(platform: Optional[str] = None) -> str:
 
 _HOOK_CODE = (
     "import io,json,os,sys;sys.path.insert(0,{root!r})\n"
+    "try:\n d=json.load(sys.stdin)\nexcept Exception:\n d={{}}\n"
+    "if isinstance(d,dict):d.setdefault('cwd',os.getcwd())\n"
+    "sys.stdin=io.StringIO(json.dumps(d))\n"
+    "from coordinator_core.session import external_registry as r\n"
+    "r.main(['--event',{event!r},'--provider','muse'])"
+)
+
+# invariant: the installed registry hook holds the settings-home script directory only; it reads the engine from the registry at run time.
+_HOOK_CODE_INSTALLED = (
+    "import io,json,os,sys;sys.path.insert(0,{dest!r})\n"
+    "from _unimatrix.hook_roots import hook_engine_root as e\n"
+    "sys.path.insert(0,str(e({script!r})))\n"
     "try:\n d=json.load(sys.stdin)\nexcept Exception:\n d={{}}\n"
     "if isinstance(d,dict):d.setdefault('cwd',os.getcwd())\n"
     "sys.stdin=io.StringIO(json.dumps(d))\n"
@@ -170,19 +201,22 @@ _MISSING = object()
 def hook_command(event: str, platform: Optional[str] = None) -> str:
     """The shell command that registers (SessionStart) or unregisters (SessionEnd) a Muse session in
     the engine's external registry; cwd defaults to the hook's working directory when the payload has none."""
-    root = str(Path(__file__).resolve().parents[2])
-    code = _HOOK_CODE.format(root=root, event=event)
+    dest = _LAUNCH["dest"]
+    if dest is not None:
+        code = _HOOK_CODE_INSTALLED.format(dest=str(dest), script=str(dest / "unimatrix-install.py"), event=event)
+    else:
+        code = _HOOK_CODE.format(root=str(Path(__file__).resolve().parents[2]), event=event)
     if (platform or sys.platform) == "win32":
         # trap: cmd /c truncates a command line at its first newline, so win32 gets one line.
-        return subprocess.list2cmdline([sys.executable, "-c", f"exec({code!r})"])
-    return shlex.join([sys.executable, "-c", code])
+        return subprocess.list2cmdline([_interpreter(), "-c", f"exec({code!r})"])
+    return shlex.join([_interpreter(), "-c", code])
 
 
 def workflow_hook_command(event: str, platform: Optional[str] = None) -> str:
     """The shell command that binds a native `workflow` tool launch to a real engine run (PreToolUse)
     and records its end (PostToolUse); muse-coordinator.py reads the hook payload from stdin."""
     script = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / WORKFLOW_HOOK_SCRIPT
-    argv = [sys.executable, str(script), WORKFLOW_HOOK_FLAG, event]
+    argv = [_interpreter(), str(script), WORKFLOW_HOOK_FLAG, event]
     if (platform or sys.platform) == "win32":
         return subprocess.list2cmdline(argv)
     return shlex.join(argv)
@@ -192,7 +226,7 @@ def row_hook_command(platform: Optional[str] = None) -> str:
     """The shell command that starts (once per session) the persistent status row; muse-coordinator.py
     reads the hook payload from stdin and returns at once."""
     script = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / WORKFLOW_HOOK_SCRIPT
-    argv = [sys.executable, str(script), ROW_HOOK_FLAG]
+    argv = [_interpreter(), str(script), ROW_HOOK_FLAG]
     if (platform or sys.platform) == "win32":
         return subprocess.list2cmdline(argv)
     return shlex.join(argv)
@@ -516,17 +550,22 @@ def apply(
     check: bool = False,
     platform: Optional[str] = None,
     catalog_root: Any = _RESOLVE,
+    interpreter: Optional[str] = None,
+    dest: Optional[Path] = None,
 ) -> MuseApply:
     """Merge REQUIRED into muse's settings.json and the managed instruction block naming `catalog_root`
     into <muse home>/AGENTS.md; check=True writes nothing. Left unset, catalog_root resolves from the
-    content root; None skips the block."""
-    result = _apply_settings(home, env, check, platform)
-    notes: list[str] = list(result.notes)
-    instr_path = result.config_path.parent / INSTR_FILE
-    root = _catalog(catalog_root)
-    status = _apply_instructions(instr_path, root, check, notes)
-    workflow_path = workflow_file(home, env)
-    workflow = _apply_workflow(workflow_path, check, notes)
+    content root; None skips the block. `interpreter` is the Python every rendered hook command runs
+    (default: this process's); `dest` is the installed script directory, which makes the registry hook
+    resolve the engine from the registry at run time instead of naming this checkout."""
+    with _launch(interpreter, dest):
+        result = _apply_settings(home, env, check, platform)
+        notes: list[str] = list(result.notes)
+        instr_path = result.config_path.parent / INSTR_FILE
+        root = _catalog(catalog_root)
+        status = _apply_instructions(instr_path, root, check, notes)
+        workflow_path = workflow_file(home, env)
+        workflow = _apply_workflow(workflow_path, check, notes)
     return MuseApply(result.mcp, result.config_path, tuple(notes), status,
                      instr_path if root is not None else None, workflow, workflow_path)
 
@@ -653,16 +692,20 @@ def uninstall(home: Optional[Path] = None, env: Optional[Mapping[str, str]] = No
 def verify(
     home: Optional[Path] = None, env: Optional[Mapping[str, str]] = None, platform: Optional[str] = None,
     catalog_root: Any = _RESOLVE,
+    interpreter: Optional[str] = None,
+    dest: Optional[Path] = None,
 ) -> list[str]:
     """Dotted key paths in REQUIRED that are missing or wrong in settings.json, plus `AGENTS.md` when the
-    managed instruction block is stale; an unreadable settings file returns one entry naming the file."""
-    bad = _verify_settings(home, env, platform)
-    root = _catalog(catalog_root)
-    status = _instruction_state(settings_path(home, env, platform).parent / INSTR_FILE, root, [])[0]
-    if status in (MCP_WOULD_WRITE, MCP_MALFORMED):
-        bad.append(INSTR_FILE)
-    if _workflow_state(workflow_file(home, env), []) != MCP_CURRENT:
-        bad.append(f"{WORKFLOW_DIR}/{WORKFLOW_NAME}.js")
+    managed instruction block is stale; an unreadable settings file returns one entry naming the file.
+    `interpreter` and `dest` are apply()'s: a hook rendered for another interpreter or script directory is stale."""
+    with _launch(interpreter, dest):
+        bad = _verify_settings(home, env, platform)
+        root = _catalog(catalog_root)
+        status = _instruction_state(settings_path(home, env, platform).parent / INSTR_FILE, root, [])[0]
+        if status in (MCP_WOULD_WRITE, MCP_MALFORMED):
+            bad.append(INSTR_FILE)
+        if _workflow_state(workflow_file(home, env), []) != MCP_CURRENT:
+            bad.append(f"{WORKFLOW_DIR}/{WORKFLOW_NAME}.js")
     return bad
 
 

@@ -4,7 +4,8 @@ Tests for coordinator_core._settings_home — bootstrap-safe settings-home resol
 Covers all three precedence rungs (AC1):
   1. COORDINATOR_SETTINGS_HOME override.
   2. CLAUDE_HOME override with COORDINATOR_SETTINGS_HOME unset.
-  3. Default ~/.coordinator-claude-settings with both unset.
+  3. Default ~/.agent-coordinator-settings with both unset, and the
+     existing-directory / stale-override rules against the legacy name.
 
 Spec backlink: pln-repoint-coordinator-core-claud-56d805 § C1
 """
@@ -21,6 +22,11 @@ from coordinator_core.testing import symlink_capability
 
 from coordinator_core._settings_home import (
     FORBID_REAL_SETTINGS_HOME_ENV,
+    LEGACY_SETTINGS_DIR_NAME,
+    SETTINGS_DIR_NAME,
+    default_settings_home,
+    settings_home_basename,
+    warn_legacy_settings_home_beside_new,
     ClaudeConfigDivergenceError,
     RealSettingsHomeLeakError,
     SettingsHomeDivergenceError,
@@ -48,21 +54,161 @@ def test_settings_home_uses_coordinator_settings_home_override(monkeypatch):
 def test_settings_home_uses_claude_home_when_settings_home_unset(monkeypatch):
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setenv("CLAUDE_HOME", "/tmp/custom-claude-home")
-    assert settings_home() == Path("/tmp/custom-claude-home/.coordinator-claude-settings")
+    assert settings_home() == Path("/tmp/custom-claude-home/.agent-coordinator-settings")
 
 
 def test_settings_home_defaults_to_home_when_both_unset(monkeypatch):
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.delenv("CLAUDE_HOME", raising=False)
     monkeypatch.setattr(Path, "home", lambda: Path("/tmp/fake-home"))
-    assert settings_home() == Path("/tmp/fake-home/.coordinator-claude-settings")
+    assert settings_home() == Path("/tmp/fake-home/.agent-coordinator-settings")
 
 
 def test_settings_home_treats_empty_override_as_unset(monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", "")
     monkeypatch.delenv("CLAUDE_HOME", raising=False)
     monkeypatch.setattr(Path, "home", lambda: Path("/tmp/fake-home"))
-    assert settings_home() == Path("/tmp/fake-home/.coordinator-claude-settings")
+    assert settings_home() == Path("/tmp/fake-home/.agent-coordinator-settings")
+
+
+def _base(tmp_path: Path, monkeypatch) -> Path:
+    base = tmp_path / "base"
+    base.mkdir()
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("CLAUDE_HOME", str(base))
+    return base
+
+
+def test_names_are_the_pinned_pair():
+    assert SETTINGS_DIR_NAME == ".agent-coordinator-settings"
+    assert LEGACY_SETTINGS_DIR_NAME == ".coordinator-claude-settings"
+
+
+def test_neither_directory_resolves_new(tmp_path, monkeypatch):
+    base = _base(tmp_path, monkeypatch)
+    assert settings_home() == base / SETTINGS_DIR_NAME
+    assert settings_home_basename() == SETTINGS_DIR_NAME
+
+
+def test_legacy_only_resolves_legacy(tmp_path, monkeypatch):
+    base = _base(tmp_path, monkeypatch)
+    (base / LEGACY_SETTINGS_DIR_NAME).mkdir()
+    assert settings_home() == base / LEGACY_SETTINGS_DIR_NAME
+    assert settings_home_basename() == LEGACY_SETTINGS_DIR_NAME
+    assert not (base / SETTINGS_DIR_NAME).exists()
+
+
+def test_new_only_resolves_new(tmp_path, monkeypatch):
+    base = _base(tmp_path, monkeypatch)
+    (base / SETTINGS_DIR_NAME).mkdir()
+    assert settings_home() == base / SETTINGS_DIR_NAME
+
+
+def test_both_directories_resolve_new(tmp_path, monkeypatch):
+    base = _base(tmp_path, monkeypatch)
+    (base / SETTINGS_DIR_NAME).mkdir()
+    (base / LEGACY_SETTINGS_DIR_NAME).mkdir()
+    assert settings_home() == base / SETTINGS_DIR_NAME
+    assert default_settings_home(base) == base / SETTINGS_DIR_NAME
+
+
+@symlink_capability.requires_symlink_capability
+def test_legacy_link_to_new_resolves_new(tmp_path, monkeypatch):
+    base = _base(tmp_path, monkeypatch)
+    (base / SETTINGS_DIR_NAME).mkdir()
+    (base / LEGACY_SETTINGS_DIR_NAME).symlink_to(base / SETTINGS_DIR_NAME, target_is_directory=True)
+    assert settings_home() == base / SETTINGS_DIR_NAME
+
+
+def test_re_resolves_after_the_move_without_a_memo(tmp_path, monkeypatch):
+    base = _base(tmp_path, monkeypatch)
+    (base / LEGACY_SETTINGS_DIR_NAME).mkdir()
+    assert settings_home() == base / LEGACY_SETTINGS_DIR_NAME
+    (base / LEGACY_SETTINGS_DIR_NAME).rename(base / SETTINGS_DIR_NAME)
+    assert settings_home() == base / SETTINGS_DIR_NAME
+
+
+@pytest.mark.parametrize("trailing", ["", "/"])
+def test_override_equal_to_legacy_default_with_new_present_resolves_new(tmp_path, monkeypatch, trailing):
+    base = tmp_path / "base"
+    (base / SETTINGS_DIR_NAME).mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_HOME", str(base))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(base / LEGACY_SETTINGS_DIR_NAME) + trailing)
+    assert settings_home() == base / SETTINGS_DIR_NAME
+
+
+def test_override_equal_to_legacy_default_without_new_is_verbatim(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    (base / LEGACY_SETTINGS_DIR_NAME).mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_HOME", str(base))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(base / LEGACY_SETTINGS_DIR_NAME))
+    assert settings_home() == base / LEGACY_SETTINGS_DIR_NAME
+
+
+def test_legacy_named_override_under_another_base_is_verbatim(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    (base / SETTINGS_DIR_NAME).mkdir(parents=True)
+    other = tmp_path / "other"
+    monkeypatch.setenv("CLAUDE_HOME", str(base))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(other / LEGACY_SETTINGS_DIR_NAME))
+    assert settings_home() == other / LEGACY_SETTINGS_DIR_NAME
+
+
+def test_arbitrary_override_is_verbatim_even_beside_new_and_legacy(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    (base / SETTINGS_DIR_NAME).mkdir(parents=True)
+    (base / LEGACY_SETTINGS_DIR_NAME).mkdir()
+    monkeypatch.setenv("CLAUDE_HOME", str(base))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "anywhere"))
+    assert settings_home() == tmp_path / "anywhere"
+
+
+def test_default_resolution_makes_at_most_three_stats(tmp_path, monkeypatch):
+    base = _base(tmp_path, monkeypatch)
+    (base / LEGACY_SETTINGS_DIR_NAME).mkdir()
+    calls = []
+    real_exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self, *a, **k: calls.append(self) or real_exists(self, *a, **k))
+    settings_home()
+    assert len(calls) <= 3
+
+
+def test_legacy_beside_new_warns_once_on_stderr_and_still_resolves_new(tmp_path, monkeypatch, capsys):
+    base = _base(tmp_path, monkeypatch)
+    _populated_dir(base / SETTINGS_DIR_NAME)
+    _populated_dir(base / LEGACY_SETTINGS_DIR_NAME)
+    assert warn_legacy_settings_home_beside_new() is True
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    assert str(base / SETTINGS_DIR_NAME) in err and str(base / LEGACY_SETTINGS_DIR_NAME) in err
+    assert "coordinator_core.install.settings_home_cutover check" in err
+    assert settings_home() == base / SETTINGS_DIR_NAME
+
+
+def test_divergence_check_emits_the_legacy_warning_and_does_not_raise(tmp_path, monkeypatch, capsys):
+    base = _base(tmp_path, monkeypatch)
+    _populated_dir(base / SETTINGS_DIR_NAME)
+    _populated_dir(base / LEGACY_SETTINGS_DIR_NAME)
+    check_machine_local_divergence()
+    assert "settings_home_cutover check" in capsys.readouterr().err
+
+
+def test_legacy_warning_silent_for_empty_husk_absent_or_link(tmp_path, monkeypatch, capsys):
+    base = _base(tmp_path, monkeypatch)
+    _populated_dir(base / SETTINGS_DIR_NAME)
+    assert warn_legacy_settings_home_beside_new() is False
+    (base / LEGACY_SETTINGS_DIR_NAME).mkdir()
+    assert warn_legacy_settings_home_beside_new() is False
+    assert capsys.readouterr().err == ""
+
+
+@symlink_capability.requires_symlink_capability
+def test_legacy_warning_silent_when_legacy_links_to_new(tmp_path, monkeypatch, capsys):
+    base = _base(tmp_path, monkeypatch)
+    _populated_dir(base / SETTINGS_DIR_NAME)
+    (base / LEGACY_SETTINGS_DIR_NAME).symlink_to(base / SETTINGS_DIR_NAME, target_is_directory=True)
+    assert warn_legacy_settings_home_beside_new() is False
+    assert capsys.readouterr().err == ""
 
 
 def test_settings_home_absolute_with_no_home_or_claude_home_env(tmp_path, monkeypatch):
@@ -92,8 +238,8 @@ def test_settings_home_absolute_with_no_home_or_claude_home_env(tmp_path, monkey
     resolved = settings_home()
 
     assert resolved.is_absolute() or resolved.root, resolved
-    assert resolved.name == ".coordinator-claude-settings"
-    assert str(resolved) != ".coordinator-claude-settings"
+    assert resolved.name == SETTINGS_DIR_NAME
+    assert str(resolved) != SETTINGS_DIR_NAME
     assert str(resolved.parent) not in ("", ".")
 
 
@@ -448,10 +594,24 @@ def test_settings_home_refuses_the_forbidden_real_path(tmp_path, monkeypatch):
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.setenv(FORBID_REAL_SETTINGS_HOME_ENV, str(tmp_path / ".coordinator-claude-settings"))
+    monkeypatch.setenv(FORBID_REAL_SETTINGS_HOME_ENV, str(tmp_path / SETTINGS_DIR_NAME))
     with pytest.raises(RealSettingsHomeLeakError) as excinfo:
         settings_home()
-    assert str(tmp_path / ".coordinator-claude-settings") in str(excinfo.value)
+    assert str(tmp_path / SETTINGS_DIR_NAME) in str(excinfo.value)
+
+
+@pytest.mark.parametrize("seeded", [SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME])
+@pytest.mark.parametrize("existing", [None, SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME])
+def test_settings_home_refuses_either_name_under_the_forbidden_home(tmp_path, monkeypatch, seeded, existing):
+    """The seeded value is one name; the check refuses the home under both names."""
+    if existing:
+        (tmp_path / existing).mkdir()
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv(FORBID_REAL_SETTINGS_HOME_ENV, str(tmp_path / seeded))
+    with pytest.raises(RealSettingsHomeLeakError):
+        settings_home()
 
 
 def test_settings_home_allows_a_path_distinct_from_the_forbidden_one(tmp_path, monkeypatch):
@@ -460,8 +620,8 @@ def test_settings_home_allows_a_path_distinct_from_the_forbidden_one(tmp_path, m
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setenv("HOME", str(quarantine))
     monkeypatch.setenv("USERPROFILE", str(quarantine))
-    monkeypatch.setenv(FORBID_REAL_SETTINGS_HOME_ENV, str(tmp_path / "real-home" / ".coordinator-claude-settings"))
-    assert settings_home() == quarantine / ".coordinator-claude-settings"
+    monkeypatch.setenv(FORBID_REAL_SETTINGS_HOME_ENV, str(tmp_path / "real-home" / SETTINGS_DIR_NAME))
+    assert settings_home() == quarantine / SETTINGS_DIR_NAME
 
 
 def test_settings_home_ignores_an_unset_forbid_env(tmp_path, monkeypatch):
@@ -469,4 +629,4 @@ def test_settings_home_ignores_an_unset_forbid_env(tmp_path, monkeypatch):
     monkeypatch.delenv(FORBID_REAL_SETTINGS_HOME_ENV, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    assert settings_home() == tmp_path / ".coordinator-claude-settings"
+    assert settings_home() == tmp_path / SETTINGS_DIR_NAME

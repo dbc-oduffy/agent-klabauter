@@ -69,7 +69,7 @@ def test_default_brief_then_apply_prunes_both_remote_branches(fixture_repo) -> N
     origin, clone = fixture_repo
     assert {REMOTE_ONLY, WITH_LOCAL} <= _origin_branches(origin)
 
-    proc = _engine(clone, "brief")
+    proc = _engine(clone, "brief", "--json")
     assert proc.returncode == 0, proc.stderr
     obj = json.loads(proc.stdout)
     deletes = [d for d in obj["directives"] if d["cli"] == "delete-only" and "origin" in d["args"]]

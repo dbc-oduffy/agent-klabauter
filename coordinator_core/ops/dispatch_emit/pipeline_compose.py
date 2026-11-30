@@ -121,6 +121,7 @@ def _revisions_decl(name: str, repo_root: str | None = None, rag_root: str | Non
     (all of which splice `REVISIONS`) states it; an unserved or absent root adds nothing.
     """
     from coordinator_core.ops.dispatch_emit.emit import _example_retrieval_repo_brief_line
+    from coordinator_core.ops.dispatch_emit.ue_engine_facts import ue_citation_clause
 
     revisions = (
         f"\n\n{REVISIONS_MARKER} Revisions file: {_anchored_rel(repo_root, revisions_rel(name))} "
@@ -129,6 +130,10 @@ def _revisions_decl(name: str, repo_root: str | None = None, rag_root: str | Non
     rag_line = _example_retrieval_repo_brief_line(rag_root)
     if rag_line:
         revisions += f"\n\n{rag_line}"
+    if rag_root:
+        citation = ue_citation_clause(str(rag_root))
+        if citation:
+            revisions += f"\n\n{citation}"
     # json.dumps, not _js_string_literal: the marker's apostrophe must stay verbatim for reads_revisions.
     return f"const REVISIONS = {json.dumps(revisions)};"
 

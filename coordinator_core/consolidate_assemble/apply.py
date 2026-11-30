@@ -387,6 +387,16 @@ Recomputes the brief and executes its directives.
                             (exclusive with --decisions)
   -h, --help                print this help and exit 0
 
+Decisions JSON: one object keyed by judgment-point id. Each value is "<disposition>",
+{{"disposition": "<value>"}} or {{"value": "<value>"}}. Example:
+  --decisions '{{"j-delete-feat-x": "delete", "j-absorb-feat-y": "absorb"}}'
+Judgment-point families and their dispositions:
+  j-delete-<branch>         delete | keep
+  j-absorb-<branch>         absorb | superseded | skip
+  j-worktree-dirty-<path>   proceed | preserve
+  j-behind-main             merge-main-first | proceed-anyway
+  j-merge-ready             chain-to-merge | stop-here
+
 A directive behind an unanswered judgment point does not run. A branch whose tip is
 younger than 24h is never deleted: absorbing it keeps it."""
 

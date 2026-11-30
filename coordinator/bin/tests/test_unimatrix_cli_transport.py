@@ -3,6 +3,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -241,8 +242,9 @@ def test_cli_send_from_a_session_stamps_its_routable_name_on_a_mirror_target(tmp
                                      "to": "mac-peer", "text": "hello"}))
     assert reply["ok"], reply
     content = delivered[0]["message"]["content"]
-    box = router._contract().local_box()
-    assert f'from="coordinator-content-repo-3b.{box}"' in content
+    contract = router._contract()
+    stamped = re.search(r'\sfrom="coordinator-content-repo-3b\.([^"]+)"', content)
+    assert stamped and contract.box_id(stamped[1]) == contract.local_box(), content
     assert "[coordinator-content-repo-3b via Unimatrix transport]" in content
 
 

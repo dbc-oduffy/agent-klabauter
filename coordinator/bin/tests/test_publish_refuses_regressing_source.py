@@ -69,6 +69,9 @@ def world(tmp_path: Path):
     # The door publishes from a commit clone of HEAD: the driver and the clone machinery must be committed.
     (source / "coordinator" / "bin" / "lib").mkdir()
     shutil.copy2(_WRAPPER.parent / "lib" / "commit_clone.py", source / "coordinator" / "bin" / "lib" / "commit_clone.py")
+    # The wrapper resolves the engine root through cc_invoke and its sibling modules.
+    for _seed in (_WRAPPER.parent / "lib").glob("*.py"):
+        shutil.copy2(_seed, source / "coordinator" / "bin" / "lib" / _seed.name)
     # No __init__.py: a regular package here would shadow the real coordinator_core the guard imports.
     (source / "coordinator_core").mkdir()
     shutil.copy2(_REPO_ROOT / "coordinator_core" / "temp_layout.py", source / "coordinator_core" / "temp_layout.py")
@@ -98,6 +101,7 @@ def _publish(world, *args: str):
     env = {
         **os.environ,
         "PYTHONPATH": str(_REPO_ROOT),
+        "COORDINATOR_ENGINE_ROOT": str(_REPO_ROOT),
         "MACHINE_LOCAL_REPOS_AGENT_KLABAUTER": str(world["mirror"]),
         "COORDINATOR_SETTINGS_HOME": str(world["settings"]),
         # The commit-clone cache lives under TMP; keep it inside this test's tree.
@@ -156,7 +160,7 @@ def test_named_source_ref_is_judged_instead_of_head(world) -> None:
 def test_dry_run_and_other_targets_are_not_judged(world) -> None:
     _git(world["source"], "checkout", "-q", "sibling")
     assert _publish(world, "klabauter", "--dry-run").returncode == 0
-    assert _publish(world, "coordinator-claude").returncode == 0
+    assert _publish(world, "agent-coordinator").returncode == 0
 
 
 def test_mirror_without_a_trailer_leaves_the_guard_silent(world) -> None:
@@ -194,7 +198,7 @@ def test_refusal_over_the_listing_cap_says_over_and_truncates(world) -> None:
     for i in range(11):
         world["live"] = _commit(world["source"], f"more{i}.txt")
     _git(world["mirror"], "commit", "-q", "--amend", "-m",
-         f"publish\n\nPercolate-Source-Head: {world['live']}")
+         f"publish\n\nPercolate-Round: r1\nPercolate-Source-Head: {world['live']}\nPercolate-Signature: s")
     _git(world["source"], "checkout", "-q", "sibling")
     proc = _publish(world, "klabauter")
     assert proc.returncode != 0

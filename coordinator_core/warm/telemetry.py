@@ -531,6 +531,9 @@ def record_worker_pool_depth(
     depth: int,
     pid: int,
     engine_root: Optional[Path] = None,
+    size: Optional[int] = None,
+    ceiling: Optional[int] = None,
+    holders: Optional[list] = None,
 ) -> None:
     """Append one row recording a running server's live worker-thread
     count, sampled on the idle watchdog's own bounded tick
@@ -542,24 +545,35 @@ def record_worker_pool_depth(
     differs from this process's last written depth for the file, or after
     `WORKER_POOL_DEPTH_HEARTBEAT_SECS`: the only consumer reads a depth below
     `WORKER_POOL_SIZE`, which a change row always carries.
+
+    `size` (the live heavy gate size), `ceiling` (the executor's worker count) and `holders` (ops
+    holding a task past the stall threshold) ride on the row and count in the change test; `depth`
+    keeps its meaning.
     """
     record = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "depth": depth,
         "pid": pid,
     }
+    if size is not None:
+        record["size"] = size
+    if ceiling is not None:
+        record["ceiling"] = ceiling
+    if holders is not None:
+        record["holders"] = sorted(str(op) for op in holders)
+    signature = (depth, size, ceiling, tuple(record.get("holders") or ()))
     path = worker_pool_depth_path(engine_root)
     key = (str(path), pid)
     now = time.monotonic()
     last = _LAST_DEPTH_WRITE.get(key)
-    if last is not None and last[0] == depth and now - last[1] < WORKER_POOL_DEPTH_HEARTBEAT_SECS:
+    if last is not None and last[0] == signature and now - last[1] < WORKER_POOL_DEPTH_HEARTBEAT_SECS:
         return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with locked_write.held_lock(path, holder_label="warm.telemetry.worker_pool_depth", timeout=BEST_EFFORT_LOCK_TIMEOUT_SECS):
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-        _LAST_DEPTH_WRITE[key] = (depth, now)
+        _LAST_DEPTH_WRITE[key] = (signature, now)
     except Exception:
         return
 

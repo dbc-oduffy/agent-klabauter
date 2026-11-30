@@ -452,3 +452,64 @@ def test_the_script_wait_fits_inside_the_op_invocation_budget():
     from coordinator_core import ipc
 
     assert minted_run.SCRIPT_WAIT_SECS < ipc._timeout_for(minted_run.OP_NAME)
+
+
+SIZING = "state/sizings/2026-11/2026-11-28-halted-thing.yaml"
+WARP_RUN = "warp-2026-11-28-halted-thing-20261128T120000-abcdef"
+
+
+def _failed_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(halted_run, "_schedule_resume_build", lambda *_a, **_k: None)
+    monkeypatch.setattr(halted_run, "find_split_trees", lambda *_a, **_k: [])
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    rdir = tmp_path / "state" / "warp" / WARP_RUN
+    rdir.mkdir(parents=True)
+    scr = tmp_path / "scratch" / "warp" / f"{WARP_RUN}.workflow.mjs"
+    scr.parent.mkdir(parents=True)
+    scr.write_text("// script\n", encoding="utf-8")
+    halted_run.write_halt_marker(rdir, halted="run_failed", sizing_rel=SIZING, reason="fire failed: script-missing")
+    return rdir
+
+
+def test_start_by_sizing_starts_the_halted_run_that_failed_before_staging(tmp_path, monkeypatch):
+    rdir = _failed_run(tmp_path, monkeypatch)
+    out = minted_run._handler({"sizing": SIZING, "action": "start"}, tmp_path)
+    assert out["ok"] is True and out["run_id"] == WARP_RUN
+    assert out["run_script"] == f"scratch/warp/{WARP_RUN}.workflow.mjs"
+    assert (rdir / halted_run.HALTED_FILE).exists()
+
+
+def test_start_by_sizing_refuses_a_run_that_failed_after_staging(tmp_path, monkeypatch):
+    rdir = _failed_run(tmp_path, monkeypatch)
+    (rdir / "run-stage.json").write_text(json.dumps({"stage": "halted", "staged_at": "2026-11-28T00:00:00Z"}), encoding="utf-8")
+    out = minted_run._handler({"sizing": SIZING, "action": "start"}, tmp_path)
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+
+
+def test_a_sizing_with_no_halted_run_refuses_run_not_found(tmp_path):
+    (tmp_path / ".git").mkdir()
+    out = minted_run._handler({"sizing": SIZING, "action": "start"}, tmp_path)
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_NOT_FOUND)
+
+
+def test_abandon_by_sizing_writes_the_sizing_into_the_marker(tmp_path, monkeypatch):
+    rdir = _failed_run(tmp_path, monkeypatch)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": [], "committed_sha": None})
+    out = minted_run._handler({"sizing": SIZING, "action": "abandon"}, tmp_path)
+    assert out["ok"] is True and out["run_id"] == WARP_RUN
+    marker = json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+    assert marker["halted"] == "abandoned" and marker["sizing_rel"] == SIZING
+
+
+def test_an_ambiguous_sizing_refuses_naming_the_candidate_runs(tmp_path, monkeypatch):
+    rdir = _failed_run(tmp_path, monkeypatch)
+    other = "warp-2026-11-28-halted-thing-20261128T130000-fedcba"
+
+    def _ambiguous(*_a, **_k):
+        raise halted_run.AmbiguousHaltedRuns(SIZING, (WARP_RUN, other))
+
+    monkeypatch.setattr(halted_run, "halted_run_to_resume", _ambiguous)
+    out = minted_run._handler({"sizing": SIZING, "action": "abandon"}, tmp_path)
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_BAD_PARAMS)
+    assert WARP_RUN in out["refusal"] and other in out["refusal"]
+    assert json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))["halted"] == "run_failed"

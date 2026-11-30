@@ -1,14 +1,20 @@
 """The host runs reverify outside the worker's shell deadline."""
 
 import json
+import sys
 import time
 
 from coordinator_core.ops.workflow_fire import headless
 
 
+def _pin(repo):
+    (repo / "coordinator.local.md").write_text(f"---\ntargeted_test_python: {sys.executable}\n---\n", encoding="utf-8")
+
+
 def test_run_diff_uses_host_test_receipt_after_worker_timeout(tmp_path, monkeypatch):
     repo = tmp_path / "product"
     repo.mkdir()
+    _pin(repo)
     engine = tmp_path / "engine"
     module = engine / "coordinator_core" / "ops" / "test_leg_run.py"
     module.parent.mkdir(parents=True)
@@ -50,6 +56,7 @@ def test_run_diff_uses_host_test_receipt_after_worker_timeout(tmp_path, monkeypa
 
 
 def test_host_verify_uses_typed_tally_and_keeps_raw_phase_output(tmp_path):
+    _pin(tmp_path)
     path = tmp_path / "test_product.py"
     path.write_text("def test_ok():\n    assert True\ndef test_red():\n    assert False\n", encoding="utf-8")
     run_dir = tmp_path / "state/warp/verify-45637a"
@@ -247,6 +254,7 @@ def test_a_partly_scoped_edit_set_keeps_the_owned_inventory(tmp_path, monkeypatc
 
 
 def _base_run(tmp_path, *, pinned, manifest_head):
+    _pin(tmp_path)
     run_dir = tmp_path / "state/warp/active"
     run_dir.mkdir(parents=True)
     (tmp_path / "test_product.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")

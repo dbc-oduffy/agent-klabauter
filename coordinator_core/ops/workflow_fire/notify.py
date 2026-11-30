@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-from typing import Any
+from typing import Any, Callable
 from pathlib import Path
 
 from coordinator_core.agent_pipe import notice_ledger
@@ -121,6 +121,88 @@ def notify_terminal(record: dict) -> dict:
         return failed
 
 
+def _halt_commit_owed(record: dict) -> bool:
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    stamped = record.get("unlanded_halt")
+    return bool(
+        isinstance(stamped, dict) and stamped.get("runs") and record.get("state") == "exited"
+        and not (record.get("halt_commit") or {}).get("committed")
+        and int(record.get("halt_commit_attempts") or 0) < failed_fire_halt.COMMIT_ATTEMPT_CAP
+    )
+
+
+def _halt_owed(record: dict) -> bool:
+    """True when a non-headless fire that ended without landing still owes its run a halt marker or a halt commit."""
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    if record.get("executor") == "headless" or record.get("state") != "exited":
+        return False
+    if "unlanded_halt" not in record:
+        return bool(record.get("halt_on_exit") and record.get("run_id") and record.get("repo_root")
+                    and record.get("outcome") in failed_fire_halt.UNLANDED_OUTCOMES)
+    return _halt_commit_owed(record)
+
+
+def _commit_stamper(path: Path) -> Callable[[dict], None]:
+    from coordinator_core.locked_write import held_lock
+    from coordinator_core.ops.workflow_fire import fire
+
+    def stamp(summary: dict) -> None:
+        with held_lock(path.resolve(), timeout=10, holder_label="workflow.fire halt commit"):
+            current = fire._read_record(path)
+            if current is not None:
+                fire._write_record(path, {**current, "halt_commit": summary,
+                                          "halt_commit_attempts": int(current.get("halt_commit_attempts") or 0) + 1})
+
+    return stamp
+
+
+def _halt_unlanded(path: Path, current: dict, refreshed: dict) -> dict:
+    """Write the halt marker once for the transition to an unlanded exit, then start (or retry) its commit off-thread."""
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+    from coordinator_core.ops.workflow_fire import fire
+
+    if refreshed.get("executor") == "headless" or refreshed.get("state") != "exited":
+        return refreshed
+    if "unlanded_halt" not in refreshed:
+        transitioned = current.get("state") != "exited"
+        if not ((transitioned or refreshed.get("halt_on_exit")) and refreshed.get("run_id") and refreshed.get("repo_root")
+                and refreshed.get("outcome") in failed_fire_halt.UNLANDED_OUTCOMES):
+            return refreshed
+        refreshed = fire._write_record(path, {**refreshed, "unlanded_halt": failed_fire_halt.halt_unlanded_fire(refreshed)})
+    if _halt_commit_owed(refreshed):
+        failed_fire_halt.start_commit(refreshed["fire_id"], Path(refreshed["repo_root"]),
+                                      refreshed["unlanded_halt"]["runs"], _commit_stamper(path))
+    return refreshed
+
+
+def _halt_notice(path: Path, refreshed: dict) -> dict:
+    """Append the halt notice for the submitter when the fire's own notice was refused, unroutable or has no live recipient."""
+    from coordinator_core.ask_spool import notice
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+    from coordinator_core.ops.workflow_fire import completion, fire
+
+    stamped = refreshed.get("unlanded_halt")
+    runs = stamped.get("runs") if isinstance(stamped, dict) else None
+    if not runs or refreshed.get("halt_notice_at"):
+        return refreshed
+    target = refreshed.get("notify_to")
+    if target and refreshed.get("notify_status") not in ("refused", "unroutable") and not completion.recipient_ended(target):
+        return refreshed
+    root = Path(refreshed["repo_root"])
+    sent = False
+    for run_id in runs:
+        session = failed_fire_halt.submitter_of(root, run_id) or target
+        if session:
+            sent |= notice.append_halt_notice(str(root), session, run_id,
+                                              stamped.get("halted") or failed_fire_halt.HALT_RUN_FAILED,
+                                              stamped.get("reason") or "")
+    if not sent:
+        return refreshed
+    return fire._write_record(path, {**refreshed, "halt_notice_at": datetime.now(timezone.utc).isoformat()})
+
+
 def refresh_record(path: Path, record: dict, *, notify: bool = True) -> dict:
     """Refresh/persist a fire and serialize terminal delivery across processes.
 
@@ -149,14 +231,22 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True) -> dict:
             refreshed = fire._refresh_record_state(current)
         if refreshed is not current:
             refreshed = persist(refreshed)
+        try:
+            refreshed = _halt_unlanded(path, current, refreshed)
+        except Exception:  # noqa: BLE001 - a halt failure never blocks the notice
+            pass
         if notify and refreshed.get("notify_to") and refreshed.get("state") == "exited":
             notified = notify_terminal(refreshed)
             if notified != refreshed:
-                return persist(notified)
-        return refreshed
+                refreshed = persist(notified)
+        try:
+            return _halt_notice(path, refreshed)
+        except Exception:  # noqa: BLE001 - a notice failure never blocks the refresh
+            return refreshed
 
     # Settled unaddressed history needs no write or lock on a registry sweep.
-    if record.get("executor") != "headless" and not record.get("notify_to") and fire._refresh_record_state(record) is record:
+    if (record.get("executor") != "headless" and not record.get("notify_to") and fire._refresh_record_state(record) is record
+            and not _halt_owed(record)):
         return record
     try:
         with held_lock(path.resolve(), timeout=0, holder_label="workflow.fire notification"):

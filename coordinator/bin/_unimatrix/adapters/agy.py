@@ -117,7 +117,6 @@ def _pending_record(state, target):
     return None
 
 
-_BIN = Path(__file__).resolve().parents[2]
 PROMOTE_WAIT_SECS = 2.0
 
 
@@ -139,7 +138,7 @@ def promote_pending(target, state=None) -> str | None:
     if record is None:
         return "not-pending"
     try:
-        spec = importlib.util.spec_from_file_location("agy_adapter_sidecar", _BIN / "unimatrix-agy-sidecar.py")
+        spec = importlib.util.spec_from_file_location("agy_adapter_sidecar", Path(__file__).resolve().parents[2] / "unimatrix-agy-sidecar.py")
         sidecar = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sidecar)
         why = sidecar.handoff_why(target, record.get("cwd"), record["agy_pid"], paths.settings_home(), _proc.pid_alive)

@@ -99,14 +99,14 @@ def test_foreign_example_retrieval_repo_different_url_is_drift_and_never_overwri
 
 
 def test_existing_managed_block_with_a_stale_url_is_rewritten_in_place(tmp_path: Path) -> None:
-    him.apply(tmp_path, _env(tmp_path, EXAMPLE_RETRIEVAL_REPO_HTTP_PORT="8768"))
+    him.apply(tmp_path, _env(tmp_path, PROJECT_RAG_HTTP_PORT="8768"))
     first = _file(tmp_path).read_bytes()
-    r = him.apply(tmp_path, _env(tmp_path, EXAMPLE_RETRIEVAL_REPO_HTTP_PORT="8769"))
+    r = him.apply(tmp_path, _env(tmp_path, PROJECT_RAG_HTTP_PORT="8769"))
     assert r.mcp == him.MCP_WRITTEN
     got = _file(tmp_path).read_bytes()
     assert b"8769" in got and b"8768" not in got
     doc = tomllib.loads(got.decode())
-    assert [e for e in doc["mcp_servers"] if e["name"] == "project-rag"][0]["url"] == him.expected_url({"EXAMPLE_RETRIEVAL_REPO_HTTP_PORT": "8769"})
+    assert [e for e in doc["mcp_servers"] if e["name"] == "project-rag"][0]["url"] == him.expected_url({"PROJECT_RAG_HTTP_PORT": "8769"})
 
 
 def test_managed_block_coexisting_with_a_foreign_entry_is_reported_and_left(tmp_path: Path) -> None:
@@ -147,7 +147,7 @@ def test_vibe_home_override_wins(tmp_path: Path) -> None:
 
 
 def test_url_env_override(tmp_path: Path) -> None:
-    r = him.apply(tmp_path, _env(tmp_path, EXAMPLE_RETRIEVAL_REPO_HTTP_HOST="10.0.0.5", EXAMPLE_RETRIEVAL_REPO_HTTP_PORT="9001"))
+    r = him.apply(tmp_path, _env(tmp_path, PROJECT_RAG_HTTP_HOST="10.0.0.5", PROJECT_RAG_HTTP_PORT="9001"))
     assert r.mcp == him.MCP_WRITTEN
     doc = tomllib.loads(_file(tmp_path).read_text())
     assert [e for e in doc["mcp_servers"] if e["name"] == "project-rag"][0]["url"] == "http://10.0.0.5:9001/mcp"
@@ -216,6 +216,15 @@ def test_instruction_block_names_the_catalog_root_and_keeps_personal_text(tmp_pa
     assert text.startswith("# mine\nkeep this line\n")
     assert f"Coordinator skill catalog (full): {root}" in text
     assert r.written_paths == (r.config_path, _agents(tmp_path))
+
+
+def test_instruction_block_states_what_claude_plugin_root_means(tmp_path: Path) -> None:
+    from coordinator_core.install import host_install_mistral as him_
+
+    root = tmp_path / "plugin" / "skills"
+    block = him_.render_instruction_block(root)
+    assert f"${{CLAUDE_PLUGIN_ROOT}}` in a skill or command means {root.parent}" in block
+    assert block.startswith(him_.INSTR_BEGIN) and block.endswith(him_.INSTR_END + "\n")
 
 
 def test_instruction_block_repeat_is_byte_identical_and_reapply_with_new_root_keeps_personal_text(tmp_path: Path) -> None:

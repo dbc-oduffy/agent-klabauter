@@ -641,13 +641,23 @@ def _launch_plan(root: Path, tests: list[str], *, keep_tier: bool = False) -> "t
         script = declared.split()[0]
         if Path(script).is_absolute() or ".." in re.split(r"[\/]", script) or not (root / script).is_file():
             return f"{ti.LAUNCHER_KEY} {declared!r} is not a repo-relative file that exists"
-        pin = ti.resolve_test_runner_python(root)
+        pin = ti.resolve_test_runner_python(config)
+        foreign = ti.is_foreign(config)
+        if foreign and not (pin.command and pin.defect is None):
+            return str(ti.InterpreterPinDefect(config, pin))
         python = pin.command if pin.command and pin.defect is None else sys.executable
         return [python, *_cap_workers(_drop_marker_filter(shlex.split(declared)), cap)], groups
     resolved = resolve_validation_cmd.resolve_fast_test_cmd(str(config))
     if resolved.returncode != 0:
         return f"fast_test_cmd unresolved (read {config.as_posix()}/coordinator.local.md): {resolved.stderr.strip()}"
     base = _cap_workers(_strip_collection_roots(root, resolved.stdout.strip()), cap)
+    runs_pytest = ["-m", "pytest"] in [base[i:i + 2] for i in range(len(base) - 1)]
+    if ti.is_foreign(config) and base[:1] in (["python"], ["python3"]) and runs_pytest:
+        pin = ti.resolve_test_runner_python(config)
+        if pin.source != ti.SOURCE_NONE or pin.command:
+            if not (pin.command and pin.defect is None):
+                return str(ti.InterpreterPinDefect(config, pin))
+            base = [pin.command, *base[1:]]
     return (base if keep_tier else _drop_tier_options(base)), groups
 
 

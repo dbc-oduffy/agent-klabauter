@@ -129,16 +129,24 @@ def register(payload, agy_pid=_LOOK_UP_PID, engine_root=None) -> bool:
     return registered
 
 
-def _resolve_engine_root(engine_root=None):
+def _resolve_engine_root(engine_root=None) -> "Path | None":
     """Return an absolute Path to the stamped engine root, or None when unavailable."""
     if engine_root:
         root = Path(engine_root)
-        return root if root.is_absolute() else None
+        if root.is_absolute() and root.is_dir():
+            return root
     env_root = os.environ.get("COORDINATOR_ENGINE_ROOT")
     if env_root:
         root = Path(env_root)
         if root.is_absolute():
             return root
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _unimatrix.hook_roots import hook_engine_root
+        return hook_engine_root(__file__)
+    except Exception:
+        pass
     try:
         lib_dir = str(HERE / "lib")
         if lib_dir not in sys.path:
@@ -335,6 +343,8 @@ def main(argv=None) -> int:
     try:
         args = list(sys.argv[1:] if argv is None else argv)
         root = args[args.index("--engine-root") + 1] if "--engine-root" in args[:-1] else None
+        resolved = _resolve_engine_root(root)
+        root = str(resolved) if resolved else root
         _refresh_vendored(HERE, root)
         payload = json.load(sys.stdin)
         try:
@@ -347,6 +357,12 @@ def main(argv=None) -> int:
         except Exception:
             repo_doctrine = None
         failure = None
+        if resolved is None:
+            try:
+                from _unimatrix.hook_roots import hook_engine_root
+                hook_engine_root(__file__)
+            except Exception as exc:
+                failure = f"unimatrix: engine root unresolved: {type(exc).__name__}: {exc}"
         try:
             registered = register(payload, _LOOK_UP_PID, root) if root is not None else register(payload)
         except Exception as exc:  # the session still starts; the cause rides as a note, as the Codex hook does

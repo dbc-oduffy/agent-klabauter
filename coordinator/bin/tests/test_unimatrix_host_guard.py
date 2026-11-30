@@ -43,6 +43,8 @@ def settings_home(tmp_path, monkeypatch):
     home = tmp_path / "settings-home"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
     monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "warm-runtime"))
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
     return home
 
 
@@ -87,6 +89,27 @@ def test_no_engine_root_is_open_degraded(host):
         answer, state = hg.guard(host, CODEX_PAYLOAD, root)
         assert state == "degraded"
         assert_open(host, answer)
+
+
+def test_a_removed_engine_root_falls_through_to_the_registry(tmp_path, monkeypatch, settings_home):
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    (settings_home / "machine-local").mkdir(parents=True)
+    (settings_home / "machine-local" / "registry.local.toml").write_text(
+        f'"repos.agent_klabauter" = "{engine.as_posix()}"\n')
+    seen = []
+    monkeypatch.setattr(hg, "_load_shim", lambda root: seen.append(root) or types.SimpleNamespace(run=lambda h, t: {}))
+    hg.guard("codex", CODEX_PAYLOAD, str(tmp_path / "removed"))
+    hg.guard("codex", CODEX_PAYLOAD, None)
+    assert seen == [str(engine), str(engine)]
+    assert degrade_records(settings_home) == []
+
+
+def test_an_unresolvable_engine_degrades_naming_the_registry_key(tmp_path, settings_home):
+    answer, state = hg.guard("codex", CODEX_PAYLOAD, str(tmp_path / "removed"))
+    assert state == "degraded"
+    [record] = degrade_records(settings_home)
+    assert record["cause"] == "no_engine_root" and "repos.agent_klabauter" in record["engine_root_error"]
 
 
 @pytest.mark.parametrize("host", ["agy", "codex"])

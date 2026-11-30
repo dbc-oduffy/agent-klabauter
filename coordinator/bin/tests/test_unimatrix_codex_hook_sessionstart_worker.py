@@ -319,3 +319,36 @@ def test_main_passes_the_engine_root_argument_to_run(tmp_path, monkeypatch, caps
 
 def test_pointer_names_doctrine_path_only():
     assert "worker-mode.md" in hook.WORKER_POINTER
+
+
+def _registry_naming(tmp_path, monkeypatch, engine=None):
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    reg = tmp_path / "settings" / "machine-local"
+    reg.mkdir(parents=True, exist_ok=True)
+    if engine is not None:
+        (reg / "registry.local.toml").write_text(f'"repos.agent_klabauter" = "{engine.as_posix()}"\n')
+
+
+def test_main_resolves_the_engine_from_the_registry_when_the_stated_root_is_gone(tmp_path, monkeypatch):
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    _registry_naming(tmp_path, monkeypatch, engine)
+    seen = []
+    monkeypatch.setattr(hook, "run", lambda payload, engine_root=None: seen.append(engine_root))
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(json.dumps({"session_id": THREAD})))
+    monkeypatch.setattr(sys, "argv", ["hook", "--engine-root", str(tmp_path / "removed")])
+    assert hook.main() == 0
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(json.dumps({"session_id": THREAD})))
+    monkeypatch.setattr(sys, "argv", ["hook"])
+    assert hook.main() == 0 and seen == [str(engine), str(engine)]
+
+
+def test_main_names_an_unresolvable_engine_instead_of_passing_silently(tmp_path, monkeypatch, capsys):
+    _registry_naming(tmp_path, monkeypatch, tmp_path / "deleted-engine")
+    monkeypatch.setenv(wm.WORKER_ENV, "1")
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(json.dumps({"session_id": THREAD})))
+    monkeypatch.setattr(sys, "argv", ["hook"])
+    assert hook.main() == 0
+    message = json.loads(capsys.readouterr().out)["systemMessage"]
+    assert "engine root unresolved" in message and "repos.agent_klabauter" in message and "deleted-engine" in message

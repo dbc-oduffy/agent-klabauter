@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 from pathlib import Path
 
@@ -71,6 +72,8 @@ def repo(tmp_path, monkeypatch):
     (repo / ".git").mkdir(parents=True)
     (repo / "tests").mkdir()
     (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (repo / "coordinator.local.md").write_text(
+        f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n', encoding="utf-8")
     (repo / "tests" / "test_sees_engine_root.py").write_text(
         "import os\n\n\ndef test_child_env_names_the_engine_root():\n"
         "    assert os.environ['COORDINATOR_ENGINE_ROOT'] == os.environ['EXPECTED_ENGINE_ROOT']\n",

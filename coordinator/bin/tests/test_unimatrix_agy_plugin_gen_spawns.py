@@ -22,7 +22,7 @@ def _load(name, filename):
 gen = _load("unimatrix_plugin_gen", "unimatrix-plugin-gen.py")
 ui = _load("unimatrix_install_for_gen", "unimatrix-install.py")
 
-_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/hook-run"'
+_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/hook-run"'
 _PASS2 = "; rc=$?; [ $rc -eq 2 ] && rc=0; exit $rc"
 
 

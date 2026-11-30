@@ -52,6 +52,36 @@
         "network": true
       },
       "alias_of": null
+    },
+    {
+      "slug": "repo_rebuild_none",
+      "verdict": "stale",
+      "reason": "behind_head",
+      "indexed_commit": "379d97cc5a8f",
+      "head_commit": "e648350842df",
+      "index_behind_head": 3,
+      "release_target": null,
+      "remedy": {
+        "action": "local_rebuild",
+        "argv": ["/opt/rag/bin/python3", "/opt/rag/project_rag_cli.py", "index", "--semantic-scope", "none", "--repo", "repo_rebuild_none"],
+        "network": false
+      },
+      "alias_of": null
+    },
+    {
+      "slug": "repo_rebuild_full",
+      "verdict": "stale",
+      "reason": "behind_head",
+      "indexed_commit": "379d97cc5a8f",
+      "head_commit": "e648350842df",
+      "index_behind_head": 3,
+      "release_target": null,
+      "remedy": {
+        "action": "local_rebuild",
+        "argv": ["/opt/rag/bin/python3", "/opt/rag/project_rag_cli.py", "index", "--repo", "repo_rebuild_full"],
+        "network": false
+      },
+      "alias_of": null
     }
   ]
 }

@@ -13,10 +13,22 @@ from pathlib import Path
 _SAFE_ALIAS_RE = None
 
 
+def settings_home_for(env, base) -> Path:
+    """Settings home for override `env` and base `base`: the pinned ordered rule, stdlib-only.
+
+    Override verbatim, except one equal to `<base>/.coordinator-claude-settings` while `<base>/.agent-coordinator-settings`
+    exists. No override: the new directory if present, else the legacy one if present, else the new one.
+    """
+    new, legacy = Path(base) / ".agent-coordinator-settings", Path(base) / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale else Path(env)
+    return legacy if legacy.exists() and not new.exists() else new
+
+
 def settings_home() -> Path:
-    """Authoritative coordinator settings root ($COORDINATOR_SETTINGS_HOME, else ~/.coordinator-claude-settings)."""
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(env) if env else Path.home() / ".coordinator-claude-settings"
+    """Authoritative coordinator settings root ($COORDINATOR_SETTINGS_HOME, else ~/.agent-coordinator-settings)."""
+    return settings_home_for(os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home())
 
 
 def state_dir(home=None) -> Path:

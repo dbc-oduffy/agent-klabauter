@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -36,6 +37,8 @@ if TYPE_CHECKING:
     from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 VENDOR = "mistral"
 HOOK = "unimatrix-vibe-hook-sessionstart"
 
@@ -75,46 +78,63 @@ def read_mistral_address(directory, target):
                                       "address_version", "name", "box")}
 
 
-def allocate_engine_address(payload, engine_root) -> None:
+def resolve_engine_root(explicit) -> tuple:
+    """(engine root, None): an old --engine-root while it exists, else registry repos.agent_klabauter; (None, error text) on a miss."""
+    try:
+        from _unimatrix.hook_roots import effective_engine_root
+        return str(effective_engine_root(__file__, explicit)), None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def settings_home_here() -> Path:
+    """The settings home this hook runs under: $COORDINATOR_SETTINGS_HOME, else its own installed location."""
+    from _unimatrix.hook_roots import hook_settings_home
+    return hook_settings_home(__file__)
+
+
+def allocate_engine_address(payload, engine_root) -> "str | None":
     """Run the published engine's registration for a root session so its address exists before publishing.
 
-    Idempotent: a session with a retained address keeps it. Never raises; the reader then reports
-    the session unbound as before. "mistral" is being added to external_registry.PROVIDERS by the
-    registry-engine sibling, so this is guarded: until it lands the call raises ValueError and the
-    session simply stays unbound instead of breaking the hook. Subagent starts and a missing or
-    unstamped engine do nothing.
+    Idempotent: a session with a retained address keeps it. Never raises; returns the exception type
+    and message when registration failed, else None (also for a subagent start, which is skipped).
     """
     try:
         root = Path(engine_root)
-        if payload.get("agent_id") or not root.is_absolute():
-            return
-        if not (root / "coordinator_core" / "_engine_stamp").read_bytes():
-            return
+        if payload.get("agent_id"):
+            return None
+        if not root.is_absolute() or not (root / "coordinator_core" / "_engine_stamp").read_bytes():
+            return f"engine root {engine_root} is not a stamped engine checkout"
         if str(root) not in sys.path:
             sys.path.insert(0, str(root))
         from coordinator_core.session import external_registry
+        cwd = payload.get("cwd")
         external_registry.register_current(
-            {**payload, "provider": VENDOR, "hook_event_name": "SessionStart"})
-    except Exception:  # a hook must never break the session
-        pass
+            {**payload, "cwd": cwd if isinstance(cwd, str) and Path(cwd).is_absolute() else os.getcwd(),
+             "provider": VENDOR, "hook_event_name": "SessionStart"})
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return None
 
 
-def run(payload, peers_file=None, registry_dir=None, engine_root=None) -> "dict | None":
+def run(payload, peers_file=None, registry_dir=None, engine_root=None, engine_error=None) -> "dict | None":
     """Register the payload's session; return the hook's stdout object, or None when nothing applies.
 
     A set worker env marker adds the doctrine pointer as hook_specific_output.additional_context
     (Vibe's session_start parser drops a top-level additional_context; it cannot block). With
     engine_root the engine allocates the session's address first, so publishing is never unbound.
+    engine_error (an unresolved engine) and a failed allocation are named in the degraded output.
     """
     pointer = load_sibling("unimatrix-codex-hook-sessionstart").worker_pointer()
     if pointer:
         return {"decision": "allow", "hook_specific_output": {"additional_context": pointer}}
+    failure = engine_error
     if isinstance(payload, dict):
         if payload.get("agent_id") or payload.get("parent_session_id"):
             return None
         if engine_root:
-            allocate_engine_address(payload, engine_root)
-    return _with_status(_register(payload, peers_file, registry_dir), payload, engine_root)
+            failure = allocate_engine_address(payload, engine_root) or failure
+    return _with_status(_register(payload, peers_file, registry_dir, failure), payload, engine_root)
 
 
 def status_line_for(payload, engine_root=None) -> "str | None":
@@ -139,15 +159,28 @@ def _with_status(out, payload, engine_root) -> "dict | None":
     return out
 
 
-def status_only(payload, engine_root=None) -> "dict | None":
-    """The pre_agent row's output: the status line as system_message, no context and no registration."""
+def status_only(payload, engine_root=None, registry_dir=None) -> "dict | None":
+    """The pre_agent row's output: the status line as system_message and no context.
+
+    A session with no engine row yet is registered here, so a missed SessionStart heals on its next turn."""
     if isinstance(payload, dict) and (payload.get("agent_id") or payload.get("parent_session_id")):
         return None
+    session = payload.get("session_id") if isinstance(payload, dict) else None
+    if engine_root and isinstance(session, str) and session.strip():
+        folder = Path(registry_dir) if registry_dir else settings_home_here() / "host-sessions" / VENDOR
+        if not (folder / f"{session}.json").exists():
+            allocate_engine_address(payload, engine_root)
     line = status_line_for(payload, engine_root)
     return {"decision": "allow", "system_message": line} if line else None
 
 
-def _register(payload, peers_file=None, registry_dir=None):
+def _identity(name, degraded=None) -> dict:
+    """hook_specific_output carrying the session's address and send command; the model reads additional_context only."""
+    from _unimatrix.adapters.vibe import identity_context
+    return {"additional_context": identity_context(name, degraded)}
+
+
+def _register(payload, peers_file=None, registry_dir=None, failure=None) -> "dict | None":
     """Register the payload's session; return the hook's stdout object, or None when nothing applies."""
     session = payload.get("session_id") if isinstance(payload, dict) else None
     if not isinstance(session, str) or not session.strip():
@@ -156,28 +189,34 @@ def _register(payload, peers_file=None, registry_dir=None):
     if peers_file is None:
         peers_file = load_sibling("unimatrix-peer-router").default_peers_file()
     if registry_dir is None:
-        registry_dir = load_sibling("unimatrix-roster").settings_home() / "host-sessions" / VENDOR
-    # No record_binary leg here: the codex hook stamps its binary path for the delivery leg, and
-    # no _unimatrix mistral adapter (unimatrix-peer-mistral) exists yet to hand one to.
+        registry_dir = settings_home_here() / "host-sessions" / VENDOR
     address = read_mistral_address(registry_dir, session)
     if not address:
+        reason = f" ({failure})" if failure else ""
         return {"decision": "allow",
-                "system_message": f"{HOOK}: degraded: Unbound: Vibe session {session} is unbound: no engine address"}
+                "system_message": f"{HOOK}: degraded: Unbound: Vibe session {session} is unbound: no engine address{reason}",
+                "hook_specific_output": _identity(f"vibe-{session}", failure or "no engine address")}
     name = address["name"]
     status = codex_hook.register_peer(peers_file, name, VENDOR, session,
                                       holder=codex_hook.codex_holder())
     return {"decision": "allow",
-            "system_message": f"unimatrix: peer {name} bound to Vibe session {session} ({status})"}
+            "system_message": f"unimatrix: peer {name} bound to Vibe session {session} ({status})",
+            "hook_specific_output": _identity(name)}
 
 
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
         argv = sys.argv[1:]
-        root = argv[argv.index("--engine-root") + 1] if "--engine-root" in argv[:-1] else None
+        explicit = argv[argv.index("--engine-root") + 1] if "--engine-root" in argv[:-1] else None
+        os.environ.setdefault("COORDINATOR_SETTINGS_HOME", str(settings_home_here()))
+        root, root_error = resolve_engine_root(explicit)
         if not isinstance(payload, dict):
             raise ValueError("hook payload must be an object")
-        out = status_only(payload, root) if "--status" in argv else run(payload, engine_root=root)
+        if "--status" in argv:
+            out = status_only(payload, root)
+        else:
+            out = run(payload, engine_root=root, **({"engine_error": root_error} if root_error else {}))
         if out:
             print(json.dumps(out))
     except BaseException as exc:  # a hook must never break the session (and Vibe cannot block anyway)

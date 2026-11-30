@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Optional
 
 from coordinator_core.ipc import register_op
-from coordinator_core.ops.dispatch_emit import rag_prefetch, rag_use, stage_rag_gate_op, ue_phase_map
+from coordinator_core.ops.dispatch_emit import rag_prefetch, rag_use, stage_rag_gate_op, ue_edit_citations, ue_phase_map
 
 _LOG = logging.getLogger(__name__)
 
@@ -138,6 +139,36 @@ def _by_phase(rows: list[dict], friction: list[dict], metrics: list[dict]) -> di
     return phases
 
 
+def _uncited_rows(wf_dirs: list[Path], labels: Optional[set], root: str) -> list[dict]:
+    """`ue_uncited_edits` rows for every started worker of the run; an agent whose transcript does not resolve or read gets a `transcript_unreadable` row."""
+    from coordinator_core.usage import agent_usage
+    from coordinator_core.workflow_watch.stall import _transcript_path
+
+    rows: list[dict] = []
+    for wf in wf_dirs:
+        for agent_id, label in agent_usage.started_agents(str(wf / "journal.jsonl")):
+            if label == stage_rag_gate_op._CLOSE_LABEL or (labels and label not in labels):
+                continue
+            transcript = _transcript_path(str(wf), agent_id)
+            agent_type = agent_usage.agent_meta(str(wf), agent_id, transcript).get("agentType")
+            if agent_type == stage_rag_gate_op._RELAY_AGENT_TYPE:
+                continue
+            try:
+                if transcript is None:
+                    found = [{"path": "", "reason": ue_edit_citations.TRANSCRIPT_UNREADABLE}]
+                elif os.path.getsize(transcript) == 0:
+                    found = []
+                else:
+                    found = ue_edit_citations.uncited_edits(Path(transcript), root)
+            except Exception:  # noqa: BLE001 -- unknown is never silence
+                found = [{"path": "", "reason": ue_edit_citations.TRANSCRIPT_UNREADABLE}]
+            rows.extend(
+                {"path": f["path"], "agent_id": agent_id, "agent_type": agent_type, "label": label, "reason": f["reason"]}
+                for f in found
+            )
+    return sorted(rows, key=lambda r: (r["path"], r["agent_id"], r["reason"]))
+
+
 def _unreadable(reason: str) -> dict:
     return {"error": "transcript_unreadable", "reason": reason}
 
@@ -176,7 +207,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if not rows and rag_use.is_ue_repo(root):
         return _unreadable(f"no worker rows for {run_id!r}")
     tier = rag_use.rag_tier(root)
-    roles = rag_use.load_gated_roles(params.get("plugin_root") or None)
+    roles = rag_use.load_gated_roles(params.get("plugin_root") or None, session_id or None)
     out: dict[str, Any] = {
         "rag_use": rag_prefetch.rag_use_receipt({"agents": rows}, repo_root=root, roles=roles, tier=tier)
     }
@@ -193,6 +224,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             metrics_rows=metrics,
         )
         out["ue_retrieval"] = {"by_phase": _by_phase(ue_rows, friction, metrics)}
+        if rag_use.example_game_repo_installed(root):
+            out["ue_uncited_edits"] = _uncited_rows(wf_dirs, labels, root)
         if ue_halt:
             ue_halt["by_phase"] = out["ue_retrieval"]["by_phase"]
     if ue_halt:

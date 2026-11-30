@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
-from coordinator_core.ops.dispatch_emit.ue_engine_facts import CLAUSE
+from coordinator_core.ops.dispatch_emit.ue_engine_facts import CITATION_CLAUSE, CITATION_MARK, CLAUSE
 import pytest
 
 _MARK = "your training data on UE5 APIs is stale"
@@ -26,14 +28,18 @@ def _compose() -> str:
     )
 
 
+def _shared_refs(script: str) -> int:
+    """References to the one script constant that holds the clause: the shared prefix is emitted once and each brief head names it."""
+    line_start = script.rfind("\nconst ", 0, script.index(_MARK)) + 1
+    name = script[line_start:].split(None, 2)[1]
+    return len(re.findall(rf"\b{name}\b", script)) - 1
+
+
 def test_served_repo_briefs_carry_the_clause_in_each_role(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ask_compose, "ue_engine_facts_clause", lambda root: CLAUSE)
     script = _compose()
-    plan_author = script.split("Author the plan for the sizing at ", 1)[0]
-    assert _MARK in plan_author[-4000:]
-    row_prompt = script.split("const _rowPrompt = ", 1)[1].split("const _groups", 1)[0]
-    assert _MARK in row_prompt
-    assert script.count(_MARK) >= 3
+    assert script.count(_MARK) == 1
+    assert _shared_refs(script) >= 2
     assert "project_engine_list_modules" in script
 
 
@@ -41,7 +47,7 @@ def test_served_compose_degrades_a_warming_search_and_never_aborts(monkeypatch: 
     """Run aa8623: the search bootstrap in a review brief must degrade, not abort, on `warming`."""
     monkeypatch.setattr(ask_compose, "ue_engine_facts_clause", lambda root: CLAUSE)
     script = _compose()
-    assert script.count("search_degraded: <reason>") >= 3
+    assert script.count("search_degraded: <reason>") == script.count(_MARK) == 1
     assert script.count("never stop or abort the review") == script.count(_MARK)
     assert "ABORT: example-retrieval-repo" not in script
 
@@ -63,3 +69,14 @@ def test_unserved_compose_omits_every_clause_line(monkeypatch: pytest.MonkeyPatc
 def test_real_reader_on_a_bare_repo_yields_no_clause() -> None:
     # "REPO" has no example-retrieval-repo index, so the real reader answers "" and nothing is emitted.
     assert _MARK not in _compose()
+
+
+def test_citation_clause_rides_each_role_once_per_brief(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ask_compose, "ue_engine_facts_clause", lambda root: CLAUSE + "\n" + CITATION_CLAUSE)
+    script = _compose()
+    assert script.count(CITATION_MARK) == script.count(_MARK) >= 1
+
+
+def test_unserved_compose_carries_no_citation_clause(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ask_compose, "ue_engine_facts_clause", lambda root: "")
+    assert CITATION_MARK not in _compose()

@@ -621,6 +621,33 @@ int door_relays_server_error(long code);
  * drift between the two doors. */
 int build_indeterminate_envelope(buf_t *out, const char *detail);
 
+/* The -32004 message text before its parenthesised detail. No character needs JSON escaping, so
+ * an async-signal-safe writer can emit it verbatim. */
+#define DOOR_INDETERMINATE_PREFIX \
+    "warm dispatch indeterminate: door delivered this request to the " \
+    "warm engine and did not get back a response it could prove was " \
+    "safe to re-run. The op may have COMPLETED. Reconcile against " \
+    "real state before re-running; the door will not re-execute a " \
+    "delivered request. To tell whether it landed: for a commit, run " \
+    "`git log -1 -- <path>` and `git status` and look for your commit; " \
+    "for any other op, call warm.request_status. ("
+
+/* Whole-call bounds, seconds. CALL covers every leg before a cold child exists; a cold child the
+ * door owns is waited on for COLD_CHILD, or COLD_CHILD_LONG when its basename waits by design.
+ * GRACE is the SIGTERM-to-SIGKILL interval on expiry. A test build overrides them from the
+ * environment (door_posix.c, DOOR_TEST_BUILD only). */
+#define DOOR_CALL_DEADLINE_S 60
+#define DOOR_COLD_CHILD_DEADLINE_S 600
+#define DOOR_COLD_CHILD_LONG_DEADLINE_S 86400
+#define DOOR_COLD_CHILD_TERM_GRACE_S 5
+#define DOOR_DEADLINE_EXIT_CODE 124
+
+/* 1 when `basename` names an entrypoint that waits by design (runs a suite, a model CLI, a build,
+ * a publish, or a poll/wait loop), so no engine run or landing is ended by the shorter cold-child
+ * bound. Runtime source is `door_long_wait_basenames` in door_core.c;
+ * test_door_call_watchdog_posix.py derives the floor of that population from coordinator/bin. */
+int door_basename_waits_by_design(const char *basename);
+
 /* Hook-mode read bounds shared by both twins. PROBE is the first-line wait that answers "is the
  * engine still there"; LIVE is the total bound for an engine that is connected and alive but has
  * not yet answered (under the DoE hooks.json 15s hook timeout). Also the submit-ask total bound. */

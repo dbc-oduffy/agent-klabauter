@@ -1736,6 +1736,44 @@ def _write_record(repo_root: Path, sizing_rel: str, record: dict) -> dict:
     return {"ok": False, "error": str(reply.get("error") or reply.get("message") or "record refused")}
 
 
+def _gate_worktree(repo_root: Path, params: dict) -> Path:
+    """The checkout a chained run's record lives in: a linked worktree owning `run_id`'s `run.json`, else `repo_root` unchanged.
+
+    `repo_root` is the git common dir. Raises ValueError when `run_id` is unsafe or more than one checkout owns the record.
+    """
+    from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import read_run
+
+    run_id = params["run_id"]
+    if not safe_id(run_id):
+        raise ValueError(f"run_id {run_id!r} is not a single safe path segment")
+    common = Path(repo_root).resolve()
+    try:
+        admins = list((common / "worktrees").iterdir())
+    except OSError:
+        return repo_root
+    main = main_worktree_root(Path(repo_root))
+    candidates = [main]
+    for admin in admins:
+        try:
+            dot_git = (admin / (admin / "gitdir").read_text(encoding="utf-8").strip()).resolve()
+            checkout = dot_git.parent
+            if (dot_git.name == ".git" and dot_git.is_file()
+                    and resolve_git_dir(checkout).resolve() == admin.resolve()
+                    and resolve_git_common_dir(checkout).resolve() == common
+                    and checkout not in candidates):
+                candidates.append(checkout)
+        except (OSError, RuntimeError, UnicodeError):
+            continue
+    owners = [c for c in candidates if read_run(record_dir(c, run_id)) is not None]
+    if len(owners) > 1:
+        raise ValueError(f"run {run_id!r} has records in multiple worktrees")
+    if owners and owners[0] != main:
+        return owners[0]
+    return repo_root
+
+
 @register_op("dispatch.ask_gate")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.ask_gate": see `_gate_body`. A pack read that stalled past its one retry
@@ -1747,7 +1785,16 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     try:
         with sizing_memo():
-            return _close_gate_leg(params, _gate_body(params, repo_root), repo_root)
+            root = repo_root
+            if repo_root is not None and params.get("chain_emit") and params.get("run_id"):
+                refusal = validate_params("dispatch.ask_gate", params, _PARAMS)
+                if refusal is not None:
+                    return refusal
+                try:
+                    root = _gate_worktree(Path(repo_root), params)
+                except ValueError as exc:
+                    return _refuse(str(exc)).to_json()
+            return _close_gate_leg(params, _gate_body(params, root), root)
     except PackReadStalled as stall:
         sizing_rel = params.get("sizing_path")
         reason = f"{stall} (read retried once)"
@@ -1836,6 +1883,24 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
             else {k: reply[k] for k in ("path", "run_id") if k in reply}
         )
     return out
+
+
+_INDEX_REFRESH_OPT_OUT_ENV = "COORDINATOR_INDEX_REFRESH_ON_COMMIT"
+
+
+def _queue_index_refresh(root: Path) -> None:
+    """Queue example-retrieval-repo's refresh for a stale index at run start; detached, never waits, never raises.
+
+    Off under pytest and `COORDINATOR_INDEX_REFRESH_ON_COMMIT=0`, as `terminal_commit._fire_index_refresh`.
+    """
+    if os.environ.get(_INDEX_REFRESH_OPT_OUT_ENV) == "0" or "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    try:
+        from coordinator_core.ops import rag_freshness
+
+        rag_freshness.freshness_precondition(str(root))
+    except Exception:  # noqa: BLE001 -- advisory, fail open
+        pass
 
 
 def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
@@ -1947,6 +2012,7 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
         if refused is not None:
             return _refuse(refused).to_json()
         stamp_plan_phase(root, params["run_id"])
+        _queue_index_refresh(root)
         try:
             touch_run_activity(record_dir(root, params["run_id"]))
         except (ValueError, OSError):

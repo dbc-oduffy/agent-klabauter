@@ -1343,6 +1343,40 @@ def _runner_less_run(root: Path, sizing_rel: str, live: Optional[str]) -> Option
     return None
 
 
+def _minted_halt_sizing_changed(root: Path, rd: Path, run_id: str, sizing_rel: str) -> bool:
+    """True when the halted run `run_id` never left stage minted and its sizing's register no longer carries
+    the rows it was built from: its stored script and requirements are the old rows, so the refire retires it."""
+    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger as rl
+
+    try:
+        return minted_run._never_staged(rd) and bool(rl.register_drift(root, run_id, sizing_rel))
+    except (OSError, ValueError, rl.LedgerRefused):
+        return False
+
+
+def _retire_changed_sizing_run(root: Path, sizing_rel: str, run_id: str) -> str:
+    """The advisory naming `run_id` when its sizing's register no longer carries the rows the run was built
+    from, after releasing its token so the emit mints a run from the current sizing; "" when unchanged or
+    unreadable. Only a run still at stage minted is asked: a halted or executing run is never retired here."""
+    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger as rl, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        if not minted_run._never_staged(record_dir(root, run_id)):
+            return ""
+        drift = rl.register_drift(root, run_id, sizing_rel)
+        if drift:
+            run_token.consume(root, run_id)
+    except (OSError, ValueError, rl.LedgerRefused):
+        return ""
+    if not drift:
+        return ""
+    return (
+        f" Run {run_id} was minted before the register of {sizing_rel} changed (rows {', '.join(drift)}); "
+        "it was not started, and this run is built from the current sizing."
+    )
+
+
 def _run_dirs(root: Path, ids: Sequence[str]) -> set:
     """The `ids` whose run dir under `state/warp` holds a run-stage file: one stat each, never a listing of `state/warp`."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
@@ -3834,7 +3868,7 @@ def _resume_route(
         except (OSError, ValueError):
             pass
     params.pop("fresh", None)
-    if _fresh_flag(tool_input) or differs:
+    if _fresh_flag(tool_input) or differs or (not named_ask_form and _minted_halt_sizing_changed(root, rd, halted_id, sizing_rel)):
         # An unmarked or already-terminal run closes False and resumes: a fresh mint beside it would
         # leave its kept chunks creditable through own_records_run.
         if mark_superseded_by_refire(
@@ -4437,6 +4471,12 @@ def _evaluate(
                     )
                     if not isinstance(stranded, str):
                         stranded = None
+            if stranded and not _fresh_flag(payload["tool_input"]):
+                changed = _retire_changed_sizing_run(root, sizing_rel, stranded)
+                if changed:
+                    memo_advisory += changed
+                    live = None if live == stranded else live
+                    stranded = None
             if stranded:
                 import time
 

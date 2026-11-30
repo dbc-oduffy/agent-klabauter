@@ -74,12 +74,12 @@ def _write(path: Path, text: str) -> None:
 
 
 def _plugin_json(version: str) -> str:
-    return f'{{\n  "name": "coordinator-claude",\n  "version": "{version}"\n}}\n'
+    return f'{{\n  "name": "agent-coordinator",\n  "version": "{version}"\n}}\n'
 
 
 def _marketplace_json(version: str) -> str:
     return (
-        '{\n  "name": "coordinator-claude",\n  "metadata": {\n'
+        '{\n  "name": "agent-coordinator",\n  "metadata": {\n'
         f'    "version": "{version}"\n  }},\n  "plugins": []\n}}\n'
     )
 
@@ -122,7 +122,7 @@ class World:
         from percolate import publish_sync as real_publish_sync
 
         monkeypatch.setattr(publish, "_REPO_ROOT", self.engine_repo)
-        row = f"row-a|mirror|{self.src}|{self.dest}|||"
+        row = f"{publish._PLUGIN_PAYLOAD_ROW}|mirror|{self.src}|{self.dest}|||"
         monkeypatch.setattr(publish, "_resolve_percolate_root_and_rung", lambda **kw: (tmp, "test-rung"))
         monkeypatch.setattr(publish, "load_targets", lambda setup_dir, target_filter=None, **_: [row])
 
@@ -167,7 +167,7 @@ class World:
         )
 
     def run(self) -> "tuple[int, str, str]":
-        rc = publish.main(["row-a"])
+        rc = publish.main([publish._PLUGIN_PAYLOAD_ROW])
         out, err = self.capsys.readouterr()
         return rc, out, err
 

@@ -267,7 +267,7 @@ def _mp_flat_layout_probe_rung() -> str:
 
 def _mp_marketplace_cache_rung() -> str:
     """Codename-free rung: Claude Code's REAL marketplace-install location —
-    `<claude_home>/plugins/cache/coordinator-claude/coordinator/<version>/`,
+    `<claude_home>/plugins/cache/agent-coordinator/coordinator/<version>/`,
     newest version wins (numeric compare, DR-148-safe). Mirrors
     `resolve_coordinator_clone._newest_cache_dir()` inline rather than
     importing `coordinator_core` — same import-time-purity reasoning as
@@ -287,7 +287,7 @@ def _mp_marketplace_cache_rung() -> str:
     _home = _mlir_claude_home()
     if not _home:
         return ""
-    _cache_parent = os.path.join(_home, "plugins", "cache", "coordinator-claude", "coordinator")
+    _cache_parent = os.path.join(_home, "plugins", "cache", "agent-coordinator", "coordinator")
     if not os.path.isdir(_cache_parent):
         return ""
     _best = ""

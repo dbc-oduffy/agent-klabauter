@@ -90,7 +90,7 @@ def test_bare_quoted_codename_in_export_fails_and_prints_count(tmp_path: Path, c
 
 def test_a_non_klabauter_row_carries_codenames_by_design(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "mod.py").write_text('X = "agent-klabauter"\n', encoding="utf-8")
-    target = SimpleNamespace(name="coordinator-claude", source_dir=tmp_path)
+    target = SimpleNamespace(name=publish._PLUGIN_PAYLOAD_ROW,source_dir=tmp_path)
     ctx = SimpleNamespace(engine_agent_klabauter=object())
     assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, {"hooks": []})]) is True
     assert "codename" not in capsys.readouterr().out

@@ -1,6 +1,7 @@
 """Host review leg halts typed on an empty slice with declared code paths; the host verify leg records measured-rev."""
 
 import json
+import sys
 
 import pytest
 
@@ -77,6 +78,8 @@ def test_host_verify_runs_tests_at_measured_revision(tmp_path, monkeypatch, cand
         ).strip()
 
     git("init", "-q")
+    (tmp_path / "coordinator.local.md").write_text(
+        f"---\ntargeted_test_python: {sys.executable}\n---\n", encoding="utf-8")
     product = tmp_path / "product.py"
     product.write_text("value = 4\n", encoding="utf-8")
     target = "test_public.py"

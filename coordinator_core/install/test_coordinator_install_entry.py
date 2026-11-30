@@ -369,28 +369,31 @@ def test_validated_runtime_consent_runs_strict_leg_once(tmp_path, monkeypatch, a
     assert calls[1][1]["env"]["CLAUDE_PLUGIN_ROOT"] == str(tmp_path / "plugin")
 
 
-@pytest.mark.parametrize("value", [None, False, "true", 1])
-def test_runtime_selection_requires_literal_true_consent(monkeypatch, value):
+@pytest.mark.parametrize("value", [None, "true", 1])
+def test_runtime_selection_refuses_a_non_boolean_consent(monkeypatch, value):
     monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not spawn"))
     with pytest.raises(ValueError, match="consent.codex_runtime"):
         cie._runtime_selection(Path(__file__).resolve().parents[2], json.dumps({
             "codex_runtime": "enrol", "consent": {"codex_runtime": value}}))
 
 
+@pytest.mark.parametrize("consent,expected", [(None, True), ({}, True), ({"codex_runtime": True}, True), ({"codex_runtime": False}, False)])
+def test_runtime_selection_enrols_unless_consent_is_false(consent, expected):
+    raw = {"codex_runtime": "enrol"}
+    if consent is not None:
+        raw["consent"] = consent
+    assert cie._runtime_selection(Path(__file__).resolve().parents[2], json.dumps(raw)) is expected
+
+
 @pytest.mark.parametrize("choice", ["enrol"])
-@pytest.mark.parametrize("consent", [None, {}, {"codex_runtime": False}, {"codex_runtime": None},
-                                     {"codex_runtime": 0}, {"codex_runtime": 1},
+@pytest.mark.parametrize("consent", [{"codex_runtime": None}, {"codex_runtime": 0}, {"codex_runtime": 1},
                                      {"codex_runtime": "true"}, "true", []])
-def test_wrapper_argv_rejects_consent_before_base(tmp_path, monkeypatch, choice, consent):
+def test_wrapper_argv_rejects_a_malformed_consent_before_base(tmp_path, monkeypatch, choice, consent):
     _host_fixture(tmp_path, monkeypatch)
     planner = cie._planner(Path(__file__).resolve().parents[2])
     monkeypatch.setattr(cie, "_planner", lambda root: planner)
     monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not write"))
-    answers = {"codex_runtime": choice}
-    if consent is not None:
-        answers["consent"] = consent
-    denied = consent is None or consent == {} or isinstance(consent, dict) and consent.get("codex_runtime") is False
-    assert main(["--answers", json.dumps(answers)]) == (1 if denied else 2)
+    assert main(["--answers", json.dumps({"codex_runtime": choice, "consent": consent})]) == 2
 
 
 @pytest.mark.parametrize("choice", ["enrol"])
@@ -413,27 +416,33 @@ def test_wrapper_real_answers_strict_argv(tmp_path, monkeypatch, choice, base_rc
         assert calls[1][1]["env"]["CLAUDE_PLUGIN_ROOT"] == str(tmp_path / "plugin")
 
 
-@pytest.mark.parametrize("consent", [{}, {"codex_runtime": False}])
-def test_printed_runtime_consent_matches_apply(tmp_path, monkeypatch, capsys, consent):
+@pytest.mark.parametrize("consent,legs", [({}, 2), ({"codex_runtime": True}, 2), ({"codex_runtime": False}, 1)])
+def test_printed_runtime_consent_matches_apply(tmp_path, monkeypatch, capsys, consent, legs):
     _host_fixture(tmp_path, monkeypatch)
     planner = cie._planner(Path(__file__).resolve().parents[2])
     monkeypatch.setattr(cie, "_planner", lambda root: planner)
+    monkeypatch.setattr(cie, "_enrollment_roots", lambda *a: (tmp_path / "source", tmp_path / "plugin"))
+    monkeypatch.setattr(cie, "_cli_present", lambda host: True)
     calls = []
     monkeypatch.setattr(cie.subprocess, "call", lambda cmd, **kw: calls.append(cmd) or 0)
 
     assert main(["--host", "codex", "--plan"]) == 0
     guidance = json.loads(capsys.readouterr().out)["answers_shape"]["consent"]["codex_runtime"]
-    assert "literal true" in guidance["enrol"] and "before setup writes" in guidance["enrol"]
-    assert "Omits Codex runtime enrollment" in guidance["skip"]
+    assert "Running the install is the consent" in guidance["enrol"]
+    assert "--skip-hosts" in guidance["skip"]
     answers = {"codex_runtime": "enrol"}
     if consent:
         answers["consent"] = consent
-    assert main(["--host", "codex", "--answers", json.dumps(answers)]) == 1
-    assert "codex_runtime FAILED: consent.codex_runtime" in capsys.readouterr().err
-    assert not calls
+    assert main(["--host", "codex", "--answers", json.dumps(answers)]) == 0
+    assert len(calls) == legs
+    if legs == 2:
+        assert calls[1][-3:] == ["--host", "codex", "--enroll-runtime"] and "--skip-hosts" not in calls[0]
+    else:
+        assert calls[0][-2:] == ["--skip-hosts", "codex"]
+    calls.clear()
     answers["codex_runtime"] = "skip"
     assert main(["--host", "codex", "--answers", json.dumps(answers)]) == 0
-    assert len(calls) == 1 and "--host" not in calls[0] and "--enroll-runtime" not in calls[0]
+    assert len(calls) == 1 and "--enroll-runtime" not in calls[0] and calls[0][-2:] == ["--skip-hosts", "codex"]
 
 
 def test_enrollment_flag_cannot_bypass_wrapper_consent(tmp_path, monkeypatch):
@@ -560,7 +569,7 @@ def test_default_wrapper_plan_reports_enrollment_and_channel_without_writes(tmp_
     plan = json.loads(capsys.readouterr().out)
     decision = next(d for d in plan["decisions"] if d["id"] == "codex_runtime")
     assert decision["options"] == ["enrol", "skip"]
-    assert decision["default"] == "skip"
+    assert decision["default"] == "enrol"
     assert set(plan["engine_channel"]) == {"checkout", "checkout_branch", "engine_target", "governs", "mismatch", "note"}
     assert plan["engine_channel"]["checkout"] == str(registered)
     assert plan["engine_channel"]["checkout_branch"] == expected
@@ -644,11 +653,11 @@ def test_skip_rejects_conflicting_forwarded_host_before_setup(tmp_path, monkeypa
     assert main(["--answers", '{"codex_runtime":"skip"}', "--", *forwarded]) == 2
 
 
-@pytest.mark.parametrize("answers,host", [
-    ([], "codex"),
-    (["--answers", '{"codex_runtime":"skip"}'], "agy,grok"),
+@pytest.mark.parametrize("answers,host,tail", [
+    ([], "codex", ["--host", "codex"]),
+    (["--answers", '{"codex_runtime":"skip"}'], "agy,grok", ["--host", "agy,grok", "--skip-hosts", "codex"]),
 ])
-def test_nonconflicting_forwarded_hosts_reach_setup(tmp_path, monkeypatch, answers, host):
+def test_nonconflicting_forwarded_hosts_reach_setup(tmp_path, monkeypatch, answers, host, tail):
     _host_fixture(tmp_path, monkeypatch)
     planner = cie._planner(Path(__file__).resolve().parents[2])
     monkeypatch.setattr(cie, "_planner", lambda selected: planner)
@@ -656,7 +665,7 @@ def test_nonconflicting_forwarded_hosts_reach_setup(tmp_path, monkeypatch, answe
     monkeypatch.setattr(cie.subprocess, "call", lambda cmd, **kw: calls.append(cmd) or 0)
     assert main([*answers, "--", "--host", host]) == 0
     assert len(calls) == 1
-    assert calls[0][-2:] == ["--host", host]
+    assert calls[0][-len(tail):] == tail
 
 
 @pytest.mark.parametrize("exit_code", [0, 1, 90, cie.EXIT_INTERPRETER_UNSUPPORTED])
@@ -904,7 +913,7 @@ def test_grok_answer_against_a_planner_without_the_gate_is_refused(tmp_path, mon
 
 
 def test_usage_names_grok_and_the_automatic_device():
-    assert "grok_runtime" in cie._USAGE and "enrolled automatically" in cie._USAGE
+    assert "grok_runtime" in cie._USAGE and "muse_runtime" in cie._USAGE and "automatically" in cie._USAGE
 
 
 def _agy_wrapper(tmp_path, monkeypatch, verify_rc=0):

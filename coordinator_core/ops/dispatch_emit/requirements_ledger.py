@@ -22,6 +22,7 @@ delivery verifier, the terminal judge and the falsifier, never a stand-in for an
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -85,6 +86,7 @@ ALL_OF_AT_FIELD = "all_of_pm_ask_at"
 #: No engine reader yet: the sizing agent's validity check is the intended consumer (speculative).
 SIZING_STAMP_FIELD = "sizing_stamp"
 EARLIER_SIZINGS_FIELD = "earlier_sizings"
+REGISTER_BASELINE_FIELD = "register_baseline"
 #: Most lineage hops (`resumed_from`, `chain_parent`, `supersedes`) `carried_notes` follows.
 CARRIED_HOP_CAP = 16
 LEDGER_VIEW_FILE = "requirements.md"
@@ -2322,6 +2324,11 @@ def bind(
         if inherited:
             on_disk = _append_rows(root, sizing_rel, inherited, reuse={})
         updated = {**run, "sizing_rel": sizing_rel, SIZING_STAMP_FIELD: stamp}
+        baseline = _register_baseline(on_disk if on_disk is not None else _parsed_register_rows(register))
+        if baseline:
+            updated[REGISTER_BASELINE_FIELD] = baseline
+        else:
+            updated.pop(REGISTER_BASELINE_FIELD, None)
         if rebinding:
             updated[EARLIER_SIZINGS_FIELD] = _earlier_with(run, bound, drop=sizing_rel)
         _write_run(dir_, updated, was=bound if rebinding else None)
@@ -2331,6 +2338,51 @@ def bind(
     if queued:
         (dir_ / INBOX_FILE).unlink(missing_ok=True)
     return _write_view(root, dir_, run_id, on_disk if on_disk is not None else _parsed_register_rows(register))
+
+
+def _row_digest(row: Mapping) -> str:
+    return hashlib.sha256(str(row.get(rr.ROW_TEXT) or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _register_baseline(rows: Optional[Sequence]) -> dict:
+    """`{row id: text digest}` of the live (not superseded) rows of `rows`; {} when there are none."""
+    return {
+        r[rr.ROW_ID]: _row_digest(r) for r in rows or ()
+        if isinstance(r, Mapping) and isinstance(r.get(rr.ROW_ID), str) and r.get(rr.ROW_STATUS) != "superseded"
+    }
+
+
+def register_drift(repo_root: Path, run_id: str, sizing_rel: Optional[str] = None) -> list[str]:
+    """Ids of the rows the run was built from that its bound sizing's register no longer carries as they
+    were: absent, reworded or superseded. Rows added since (the run's own seeding, a revise row) are not
+    drift. [] for a run with no baseline (bound before it was recorded), one bound to another sizing than
+    `sizing_rel`, or an unreadable sizing: the caller then treats the run as unchanged."""
+    root = Path(repo_root)
+    run = read_run(run_dir(root, run_id))
+    baseline = run.get(REGISTER_BASELINE_FIELD) if run else None
+    bound = run.get("sizing_rel") if run else None
+    if not isinstance(baseline, dict) or not baseline or not isinstance(bound, str):
+        return []
+    if sizing_rel and run_token.normalize_sizing_rel(root, bound) != run_token.normalize_sizing_rel(root, sizing_rel):
+        return []
+    import yaml
+
+    try:
+        sizing = _parsed_sizing(root, bound, _sizing_path(root, bound))
+    except (LedgerRefused, OSError, yaml.YAMLError):
+        return []
+    if not isinstance(sizing, dict):
+        return []
+    register = sizing.get(rr.REGISTER_KEY)
+    rows = register.get(rr.ROWS_KEY) if isinstance(register, Mapping) else None
+    now = {
+        r[rr.ROW_ID]: r for r in rows or ()
+        if isinstance(r, Mapping) and isinstance(r.get(rr.ROW_ID), str)
+    }
+    return sorted(
+        rid for rid, digest in baseline.items()
+        if rid not in now or now[rid].get(rr.ROW_STATUS) == "superseded" or _row_digest(now[rid]) != digest
+    )
 
 
 def _parsed_sizing(root: Path, sizing_rel: str, path: Path) -> object:
@@ -3724,6 +3776,24 @@ def post_commit_owed(verdict: Mapping, sha: str, discharged: Collection[str] = (
 _FILE_ROUTES = (("note_file", "note"), ("verbatim_file", "verbatim"))
 
 
+def _run_of_sizing(params: dict, root: Path) -> tuple[dict, Optional[dict]]:
+    """Replace `sizing` in `params` by the `run_id` of that sizing's halted run; kept out of `_PARAMS` like the `notes` alias."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    if "run_id" in params:
+        return params, {"error": "workflow.revise takes `run_id` or `sizing`, send one of them"}
+    sizing = params["sizing"]
+    if not isinstance(sizing, str) or not sizing:
+        return params, {"error": "workflow.revise params.sizing must be a non-empty string"}
+    try:
+        found = halted_run.halted_run_to_resume(root, sizing)
+    except halted_run.AmbiguousHaltedRuns as exc:
+        return params, {"error": str(exc)}
+    if not found:
+        return params, {"error": f"workflow.revise: no halted run for sizing {sizing}"}
+    return {**{k: v for k, v in params.items() if k != "sizing"}, "run_id": found}, None
+
+
 def _read_verbatim_files(params: dict, repo_root: Path) -> tuple[dict, Optional[dict]]:
     """Replace `note_file` / `verbatim_file` in `params` by the file's text as `note` / `verbatim`.
 
@@ -3763,7 +3833,9 @@ def _read_verbatim_files(params: dict, repo_root: Path) -> tuple[dict, Optional[
 
 @register_op("workflow.revise")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "workflow.revise": params `run_id` (str, required), `verbatim` (str, a requirement), `note` (str, free
+    """JSON-RPC "workflow.revise": params `run_id` (str, required unless `sizing`; `sizing` (str, a sizing path)
+    stands for it and names that sizing's halted run, sending both is refused, an unmatched or ambiguous
+    sizing refuses by name), `verbatim` (str, a requirement), `note` (str, free
     text that adds no row; `notes` is its alias, a str or a list of str joined by newline, and
     sending both is refused), `from` (str, the peer session sending the revision; stamped on the
     row), `all_of_pm_ask` (bool), `out_of_scope` (list of register row ids, needs
@@ -3837,6 +3909,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     params, refused = _read_verbatim_files(params, Path(repo_root))
     if refused is not None:
         return refused
+    if "sizing" in params:
+        params, refused = _run_of_sizing(params, main_worktree_root(Path(repo_root)))
+        if refused is not None:
+            return refused
     if "notes" in params:
         if "note" in params:
             return {"error": "workflow.revise takes `note`; `notes` is its alias, send one of them"}

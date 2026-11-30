@@ -344,8 +344,8 @@ def test_coordinator_initiative_create_imports_coordinator_core() -> None:
     tree instead of failing as intended. Pointing `cwd` at a fresh
     non-git tmp dir makes `git rev-parse --show-toplevel` fail cleanly,
     so `coordinator_state_root` raises `StateRootError` and
-    `_resolve_initiatives_dir` prints its "failed to resolve the invoking
-    repo's state root" message -- no `state/initiatives/` write is attempted
+    `_resolve_initiatives_dir` prints its "not inside a git project"
+    engine-failure message -- no `state/initiatives/` write is attempted
     anywhere.
     """
     script = os.path.join(_BIN_DIR, "coordinator-initiative.py")
@@ -384,7 +384,7 @@ def test_coordinator_initiative_create_imports_coordinator_core() -> None:
         f"sys.path[0]=bin/ and no PYTHONPATH set:\n{combined}"
     )
     assert "No module named 'coordinator_core'" not in combined
-    assert "failed to resolve the invoking repo's state root" in combined, (
+    assert "not inside a git project" in combined, (
         f"probe did not reach _resolve_initiatives_dir's subprocess call:\n{combined}"
     )
 

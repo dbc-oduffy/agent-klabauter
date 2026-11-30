@@ -302,7 +302,12 @@ def _red_at_foreign_only(repo_root: Path, live: Dict[str, str], overrides: Dict[
     from coordinator_core.ops import test_leg_run
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
-    py = cov._gate_python(repo_root)
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
+
+    try:
+        py = cov._gate_python(repo_root)
+    except InterpreterPinDefect:
+        return set()
     while live:
         paths = sorted(set(live.values()))
         argv = [py, "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", *live]

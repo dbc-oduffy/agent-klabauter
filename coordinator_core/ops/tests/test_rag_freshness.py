@@ -261,6 +261,86 @@ def test_live_cache_is_read_without_spawn_and_queues_remedy(tmp_path, monkeypatc
     assert expired["state"] == "unknown" and len(spawns) == 1
 
 
+def test_local_rebuild_queues_only_with_semantic_scope_none(tmp_path):
+    scoped = rf.verdict_from_reply(_fixture(), ["repo_rebuild_none"])
+    assert scoped.state == "stale" and scoped.action == "local_rebuild"
+    assert list(scoped.remedy) == _fixture()["repos"][4]["remedy"]["argv"]
+    calls = []
+    kw = dict(spawn_fn=lambda a, c: calls.append(a), marker_root=tmp_path / "m", now=1000.0)
+    assert rf.freshness_precondition(str(tmp_path), verdict_fn=lambda r: scoped, **kw)["refresh_queued"] is True
+    assert rf.freshness_precondition(str(tmp_path), verdict_fn=lambda r: scoped, **kw)["refresh_queued"] is False
+    assert calls == [list(scoped.remedy)]
+    full = rf.verdict_from_reply(_fixture(), ["repo_rebuild_full"])
+    assert full.state == "stale" and full.action == "local_rebuild" and not full.remedy
+    out = rf.freshness_precondition(
+        str(tmp_path), verdict_fn=lambda r: full, spawn_fn=lambda a, c: pytest.fail("spawned"), marker_root=tmp_path / "m2"
+    )
+    assert out["refresh_queued"] is False
+    eq = copy.deepcopy(_fixture())
+    eq["repos"][5]["remedy"]["argv"].append("--semantic-scope=none")
+    assert rf.verdict_from_reply(eq, ["repo_rebuild_full"]).remedy
+
+
+def test_worker_queues_the_remedy_it_fetched_once(tmp_path, monkeypatch):
+    _rag(monkeypatch)
+    root = tmp_path / "m"
+    reply = _fixture()
+    run = lambda argv, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(reply))
+    assert rf.fetch_and_cache(str(tmp_path), marker_root=root, run_fn=run, now=1000.0) == "written"
+    calls = []
+    kw = dict(spawn_fn=lambda a, c: calls.append(a), marker_root=root, now=1000.0)
+    assert rf.queue_cached_remedy(str(tmp_path), **kw) is True
+    assert rf.queue_cached_remedy(str(tmp_path), **kw) is False
+    assert len(calls) == 1 and calls[0][2] == "refresh-from-release"
+
+
+def test_worker_queues_nothing_for_a_current_cache(tmp_path, monkeypatch):
+    _rag(monkeypatch)
+    monkeypatch.setattr(rf, "_slugs_for", lambda root: ["repo_current"])
+    root = tmp_path / "m"
+    rf.fetch_and_cache(str(tmp_path), marker_root=root, run_fn=lambda a, **k: SimpleNamespace(returncode=0, stdout=json.dumps(_fixture())), now=1000.0)
+    assert rf.queue_cached_remedy(str(tmp_path), spawn_fn=lambda a, c: pytest.fail("spawned"), marker_root=root, now=1000.0) is False
+
+
+def test_current_cache_with_moved_head_is_expired(tmp_path, monkeypatch):
+    from coordinator_core.git import git_state
+
+    _rag(monkeypatch)
+    monkeypatch.setattr(rf, "_slugs_for", lambda root: ["repo_current"])
+    cache = rf._marker_path(str(tmp_path), tmp_path / "m", ".verdict.json")
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({"fetched_at": 1000.0, "reply": _fixture()}), encoding="utf-8")
+    spawns = []
+    kw = dict(verdict_spawn_fn=lambda a, c: spawns.append(a), marker_root=tmp_path / "m", now=1001.0)
+    monkeypatch.setattr(git_state, "head_sha", lambda repo, fresh=False: "e648350842df" + "0" * 28)
+    assert rf.freshness_precondition(str(tmp_path), **kw)["state"] == "fresh" and spawns == []
+    monkeypatch.setattr(git_state, "head_sha", lambda repo, fresh=False: "f" * 40)
+    assert rf.freshness_precondition(str(tmp_path), **kw)["state"] == "unknown"
+    assert len(spawns) == 1
+
+
+def test_a_verdict_whose_head_commit_never_matches_head_expires_once_per_fetch(tmp_path, monkeypatch):
+    from coordinator_core.git import git_state
+
+    _rag(monkeypatch)
+    monkeypatch.setattr(rf, "_slugs_for", lambda root: ["repo_current"])
+    head = {"v": "a" * 40}
+    monkeypatch.setattr(git_state, "head_sha", lambda repo, fresh=False: head["v"])
+    root = tmp_path / "m"
+    run = lambda argv, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(_fixture()))
+    assert rf.fetch_and_cache(str(tmp_path), marker_root=root, run_fn=run, now=1000.0) == "written"
+    cache = rf._marker_path(str(tmp_path), root, ".verdict.json")
+    assert json.loads(cache.read_text(encoding="utf-8"))["head"] == "a" * 40
+    spawns = []
+    kw = dict(verdict_spawn_fn=lambda a, c: spawns.append(a), marker_root=root)
+    for offset in (1.0, rf.VERDICT_MARKER_TTL_SECONDS + 2.0, 2 * rf.VERDICT_MARKER_TTL_SECONDS + 3.0):
+        assert rf.freshness_precondition(str(tmp_path), now=1000.0 + offset, **kw)["state"] == "fresh"
+    assert spawns == []
+    head["v"] = "b" * 40
+    assert rf.freshness_precondition(str(tmp_path), now=1001.0, **kw)["state"] == "unknown"
+    assert len(spawns) == 1
+
+
 def test_fetch_and_cache_writes_only_on_clean_json_exit(tmp_path, monkeypatch):
     _rag(monkeypatch)
     seen = {}

@@ -13,6 +13,7 @@ from coordinator_core.ops import test_leg_run as tlr
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 
+PIN = f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n'
 FAIL_ID = "tests/test_a.py::test_fails"
 PASS_ID = "tests/test_a.py::test_passes"
 
@@ -22,6 +23,7 @@ def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     (root / "tests").mkdir(parents=True)
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "coordinator.local.md").write_text(PIN, encoding="utf-8")
     (root / "tests" / "test_a.py").write_text(
         "def test_passes():\n    assert True\n\ndef test_fails():\n    assert 1 == 2\n", encoding="utf-8")
     monkeypatch.chdir(root)
@@ -468,8 +470,10 @@ def test_a_pytest_less_engine_interpreter_still_runs_the_leg_under_a_pytest_impo
 
     real = sys.executable
     fake = str(tmp_path / "no-pytest" / "python.exe")
+    (repo / "coordinator_core").mkdir()
+    (repo / "coordinator.local.md").unlink()
     monkeypatch.setattr(sys, "executable", fake)
-    monkeypatch.setattr(ip, "resolve_test_runner_python", lambda root: SimpleNamespace(command=None, defect=None))
+    monkeypatch.setattr(ip, "resolve_test_runner_python", lambda root: SimpleNamespace(command=None, source="none", defect=None))
     monkeypatch.setattr(ip, "_imports_pytest", lambda cmd: cmd == real)
     monkeypatch.setattr(ip, "_fallback_candidates", lambda: [fake, real])
     _code, data = _main(["--", PASS_ID], tmp_path / "o.json")
@@ -488,6 +492,7 @@ def git_repo(tmp_path, monkeypatch):
     (root / "pkg").mkdir(parents=True)
     (root / "tests").mkdir()
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "coordinator.local.md").write_text(PIN, encoding="utf-8")
     (root / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     (root / "pkg" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
     (root / "tests" / "test_mod.py").write_text("from pkg.mod import VALUE\n\ndef test_value():\n    assert VALUE == 1\n", encoding="utf-8")
@@ -855,6 +860,7 @@ def dirty_repo(tmp_path, monkeypatch):
     (root / "pkg").mkdir(parents=True)
     (root / "tests").mkdir()
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "coordinator.local.md").write_text(PIN, encoding="utf-8")
     (root / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     (root / "pkg" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
     (root / "tests" / "test_mod.py").write_text(
@@ -909,6 +915,26 @@ def test_a_runs_declared_untracked_source_module_is_overlaid_so_its_new_test_run
     data = _run_with_untracked_source(dirty_repo, tmp_path, declared=True)
     assert set(data["own_tree"]["overlaid"]) == {"tests/test_new.py", "pkg/newmod.py"}
     assert "pkg/peer.py" not in data["own_tree"]["overlaid"]
+    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
+
+
+@pytest.mark.spawns_process
+def test_an_out_file_in_a_halted_runs_scratch_directory_overlays_that_runs_own_tracked_edit(dirty_repo):
+    """A halted run's record is in `state/warp/<run>` while its re-verify writes to `scratch/warp/<run>` with no
+    --run-id: its own edits reach the mirror, a .py and a non-.py file alike."""
+    (dirty_repo / "pkg" / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")
+    (dirty_repo / "pkg" / "data.txt").write_text("run\n", encoding="utf-8")
+    (dirty_repo / "tests" / "test_new.py").write_text(
+        "from pathlib import Path\n\nfrom pkg.mod import VALUE\n\n\ndef test_new():\n    assert VALUE == 2\n"
+        "    assert (Path(__file__).parents[1] / 'pkg' / 'data.txt').read_text() == 'run\\n'\n", encoding="utf-8")
+    writes = ["pkg/mod.py", "pkg/data.txt", "tests/test_new.py"]
+    manifest = dirty_repo / "state" / "warp" / "run-mine" / "manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"rows": [{"id": "C1", "writes": writes}]}), encoding="utf-8")
+    out = dirty_repo / "scratch" / "warp" / "run-mine" / "retest.json"
+    out.parent.mkdir(parents=True)
+    _code, data = _main(["--", "tests/test_new.py"], out)
+    assert set(data["own_tree"]["overlaid"]) == set(writes)
     assert (data["status_after"], data["tests_run"]) == ("pass", 1)
 
 
@@ -1151,3 +1177,61 @@ def test_measured_leg_executes_pinned_commit_even_when_head_passes(dirty_repo, t
 def test_missing_measurement_never_earns_passing_test_receipt(dirty_repo, tmp_path):
     code, result = _main(["--measured", "--run-id", "missing", "--", "tests/test_mod.py"], tmp_path / "missing.json")
     assert code != 0 and result["status"] == "error" and result["tests_run"] == 0
+
+
+def _foreign_pin(repo: Path, pin: str | None) -> None:
+    body = f'targeted_test_python: "{pin}"\n' if pin is not None else ""
+    (repo / "coordinator.local.md").write_text(f"---\n{body}---\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("pin", ["machine-local:no.such.key.c2", None])
+def test_a_foreign_repo_with_an_unresolved_or_absent_pin_runs_no_pytest_and_names_the_defect(repo, tmp_path, monkeypatch, pin):
+    from coordinator_core.ops.dispatch_emit import interpreter_pin as ip
+
+    monkeypatch.setattr(ip, "_path_python", lambda name: None)
+    _foreign_pin(repo, pin)
+    seen = _spawns(monkeypatch)
+    code, data = _main(["--", PASS_ID], tmp_path / "o.json")
+    assert seen == [] and data["tests_run"] == 0 and data["status"] == "error"
+    assert data["zero_run_cause"] == tlr.ZERO_RUN_PIN_DEFECT == "interpreter-pin-defect"
+    assert data["interpreter"] != sys.executable
+    assert "interpreter-pin-defect" in data["failing_detail"][-1]["message"] and "targeted_test_python" in data["summary"]
+
+
+def test_an_unpinned_foreign_repos_result_names_the_path_interpreter_and_the_undeclared_pin(repo, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import interpreter_pin as ip
+
+    _foreign_pin(repo, None)
+    monkeypatch.setattr(ip, "_path_python", lambda name: "/path/python3")
+    monkeypatch.setattr(ip, "_imports_pytest", lambda cmd: True)
+    seen: list = []
+    monkeypatch.setattr(tlr.subprocess, "run", lambda argv, *a, **k: seen.append(list(argv)) or subprocess.CompletedProcess(
+        argv, 0, "1 passed in 0.01s\n", ""))
+    _code, data = _main(["--", PASS_ID], tmp_path / "o.json")
+    assert data["interpreter"] == "/path/python3" and "/path/python3" in [argv[0] for argv in seen]
+    assert data["interpreter_note"].startswith("no `targeted_test_python` pin is declared")
+
+
+def test_a_foreign_repo_with_a_distinct_pin_runs_under_that_pin(repo, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import interpreter_pin as ip
+
+    fake = tmp_path / "pinbin" / "py"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake.chmod(0o755)
+    assert str(fake) != sys.executable
+    _foreign_pin(repo, fake.as_posix())
+    monkeypatch.setattr(ip, "_imports_pytest", lambda cmd: True)
+    seen: list = []
+    monkeypatch.setattr(tlr.subprocess, "run", lambda argv, *a, **k: seen.append(list(argv)) or subprocess.CompletedProcess(
+        argv, 0, "1 passed in 0.01s\n", ""))
+    _code, data = _main(["--", PASS_ID], tmp_path / "o.json")
+    assert seen and seen[0][0] == fake.as_posix() and data["interpreter"] == fake.as_posix()
+    assert "zero_run_cause" not in data
+
+
+def test_an_engine_root_without_a_pin_keeps_the_engine_interpreter(repo, tmp_path, monkeypatch):
+    (repo / "coordinator_core").mkdir()
+    (repo / "coordinator.local.md").unlink()
+    _code, data = _main(["--", PASS_ID], tmp_path / "o.json")
+    assert data.get("zero_run_cause") != tlr.ZERO_RUN_PIN_DEFECT and data["tests_run"] == 1

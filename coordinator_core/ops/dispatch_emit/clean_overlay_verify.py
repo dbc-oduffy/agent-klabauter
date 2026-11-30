@@ -33,7 +33,13 @@ from coordinator_core.git.run import _git_exe, run_git
 from coordinator_core.locked_write import LockTimeout, held_lock
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
-from coordinator_core.ops.dispatch_emit.interpreter_pin import REMEDY, SOURCE_KEY, resolve_test_runner_python
+from coordinator_core.ops.dispatch_emit.interpreter_pin import (
+    REMEDY,
+    SOURCE_KEY,
+    InterpreterPinDefect,
+    is_foreign,
+    resolve_test_runner_python,
+)
 from coordinator_core.session.record_homes import home_rel
 from coordinator_core.testing import scoped_pytest, spawn_depth
 from coordinator_core.win_portability import no_console_creationflags
@@ -270,7 +276,7 @@ def _run(
 def _gate_python(root: Path) -> str:
     """The interpreter the repo's test gate pins (same ladder as `retest_targeted`), via the shared
     `coordinator_core.pyresolve.pytest_python` the review test leg also uses.
-    `verify` never reaches the unresolved-pin fallback: it returns an environment defect first."""
+    Raises `InterpreterPinDefect` for a foreign root without a usable pin; `verify` returns an environment defect first."""
     from coordinator_core.pyresolve import pytest_python
 
     return pytest_python(root)
@@ -349,7 +355,12 @@ def engine_python_command(root: Path) -> str:
     """`_gate_python(root)` as a token safe to paste into a Bash command: an absolute path is posix-slashed
     and double-quoted when it holds whitespace; a pinned bare name or launcher clause is returned as declared.
     Never a bare `python`: an agent's PATH `python` can lack `coordinator_core`."""
-    py = _gate_python(root)
+    try:
+        py = _gate_python(root)
+    except InterpreterPinDefect:
+        from coordinator_core.pyresolve import _console_sibling
+
+        py = _console_sibling(sys.executable) or sys.executable
     if Path(py).is_absolute():
         py = Path(py).as_posix()
         return f'"{py}"' if any(c.isspace() for c in py) else py
@@ -2085,6 +2096,8 @@ def verify(
         return OverlayVerdict(
             ENV_DEFECT, f"interpreter defect: the repo pins `{SOURCE_KEY}: {pin.command}` (from {pin.source}) but {pin.defect}", seeds,
         )
+    if is_foreign(root) and not pin.command:
+        return OverlayVerdict(ENV_DEFECT, str(InterpreterPinDefect(root, pin)), seeds)
     run_dirs: list = []
     launched: list = []
     in_seeds = False
@@ -2153,6 +2166,9 @@ def verify(
                 tail = f"{notes}: {tail}"
                 if ids:
                     tail = f"failing: {', '.join(ids[:_NOTE_FAILING_IDS])}; {tail}"
+                elif bad:
+                    cause = "collection error" if any(collection_error(r.returncode, r.stdout + r.stderr) for r in bad) else f"pytest exit {bad[0].returncode}"
+                    tail = f"{cause}; {tail}"
             summaries = invocation_summaries(list(zip(("seeds", "importer shard"), (r.stdout + r.stderr for r in runs))))
             at_base: frozenset = frozenset()
             kept = kept_collection_traceback("".join(r.stdout + r.stderr for r in bad), tail)

@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence, Union
@@ -69,6 +70,15 @@ def job_path(root: "str | Path", run_id: str) -> Path:
     return Path(root) / JOB_DIR_REL / f"{_SAFE.sub('_', run_id)}.job.json"
 
 
+def _job_is_live(path: Path) -> bool:
+    """A payload younger than the longest job. The job removes its payload; one left by a killed job ages out."""
+    try:
+        age = time.time() - path.stat().st_mtime
+    except OSError:
+        return False
+    return age < len(MODEL_FOR_KIND) * RUNNER_TIMEOUT_S
+
+
 def _head_sha(root: "str | Path") -> str:
     from coordinator_core.git.git_state import head_sha
 
@@ -105,12 +115,15 @@ def launch_batches(
         "traps": {k: list(v) for k, v in traps.items()},
     }
     path = job_path(root, run_id)
+    if _job_is_live(path):
+        return f"batch job already running for {len(flagged)} symbols"
     atomic_write_bytes(path, json.dumps(payload, sort_keys=True).encode("utf-8"))
     if spawn is None:
         from coordinator_core.ops.ceremony.detached_spawn import spawn_detached as spawn
     ok = spawn(str(root), str(Path(__file__).resolve()), ["--job", str(path)])
     kinds = {k: sum(1 for f in flagged if f.kind == k) for k in MODEL_FOR_KIND}
     if not ok:
+        path.unlink(missing_ok=True)
         return f"batch job not spawned for {len(flagged)} symbols"
     return f"batch job spawned: {kinds[KIND_ADJUST]} adjust, {kinds[KIND_NET_NEW]} net-new"
 

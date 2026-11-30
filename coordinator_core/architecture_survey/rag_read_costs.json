@@ -3,7 +3,7 @@
   "rag_ref": "a893eaa321e4df9f8f1af3deacde5bc7fc4c919c",
   "transport": {
     "reachable": true,
-    "address_rule": "http://${EXAMPLE_RETRIEVAL_REPO_HTTP_HOST:-127.0.0.1}:${EXAMPLE_RETRIEVAL_REPO_HTTP_PORT:-8767}/mcp (example_retrieval_repo_mcp/http_config.py); env vars unset on this box, default answered",
+    "address_rule": "http://${PROJECT_RAG_HTTP_HOST:-127.0.0.1}:${PROJECT_RAG_HTTP_PORT:-8767}/mcp (example_retrieval_repo_mcp/http_config.py); env vars unset on this box, default answered",
     "project_binding": {
       "rule": "cwd",
       "identity_door": "project_list_sources",

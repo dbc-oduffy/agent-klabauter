@@ -35,7 +35,8 @@ def _indeterminate(note: str) -> FalsifierObservation:
     return FalsifierObservation(ran=False, exit_code=None, output=note, passed=None)
 
 
-def _argv(how: str) -> Optional[list]:
+def _argv(how: str, root: Optional[Path] = None) -> Optional[list]:
+    """A foreign `root`'s `python -m pytest` runs under its pinned interpreter; an unresolved pin raises `InterpreterPinDefect`."""
     match = _BACKTICK_RE.search(how)
     if match is None:
         return None
@@ -47,6 +48,13 @@ def _argv(how: str) -> Optional[list]:
         return None
     if argv[0] in ("python", "python3"):
         argv[0] = sys.executable
+        if root is not None and argv[1:3] == ["-m", "pytest"]:
+            from coordinator_core.ops.dispatch_emit.interpreter_pin import is_foreign
+
+            if is_foreign(root):
+                from coordinator_core.pyresolve import pytest_python
+
+                argv[0] = pytest_python(root)
     return argv
 
 
@@ -56,7 +64,12 @@ def run_recorded_falsifier(how: str, *, repo_root: Path, timeout_s: float) -> Fa
         return _indeterminate("falsifier how is not a string")
     if falsifier_how_unanchored(how) is not None:
         return _indeterminate("falsifier how decides on an unanchored substring")
-    argv = _argv(how)
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
+
+    try:
+        argv = _argv(how, repo_root)
+    except InterpreterPinDefect as exc:
+        return _indeterminate(str(exc))
     if argv is None:
         return _indeterminate("no parseable backticked command in falsifier how")
     # Trap: this one spawn is the plan's own observation, not engine work, so it

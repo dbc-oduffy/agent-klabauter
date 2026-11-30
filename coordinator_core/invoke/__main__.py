@@ -1242,7 +1242,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
                     "positional params JSON."
                 )
             try:
-                params_json_str = stdin_stream.buffer.read().decode("utf-8")
+                params_json_str = stdin_stream.buffer.read().decode("utf-8-sig")
             except (OSError, UnicodeDecodeError) as exc:
                 _fatal_stderr(f"Cannot read params JSON from stdin: {exc}")
         else:
@@ -1250,7 +1250,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
             # os.getcwd(), which is meaningless when served warm.
             try:
                 try:
-                    params_json_str = Path(cwd, args.params_file).read_text(encoding="utf-8")
+                    params_json_str = Path(cwd, args.params_file).read_text(encoding="utf-8-sig")
                 except FileNotFoundError:
                     from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel
 
@@ -1266,7 +1266,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
                             f"params file for run {recover_run} was absent; recovered it from the run's recorded land params or its spawn prompt.",
                             file=sys.stderr,
                         )
-                    params_json_str = found.read_text(encoding="utf-8")
+                    params_json_str = found.read_text(encoding="utf-8-sig")
             except FileNotFoundError as exc:
                 from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel
 

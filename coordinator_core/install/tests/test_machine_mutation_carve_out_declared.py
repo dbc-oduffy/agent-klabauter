@@ -28,9 +28,7 @@ _SETUP_PY = _REPO_ROOT / "scripts" / "setup.py"
 _SETUP_SITE_PREFIX = "scripts/setup.py::"
 
 # setup.py write sites that land in the project tree, never machine state.
-_SETUP_WRITES_OUTSIDE_MACHINE_STATE = {
-    "write_environment_import": "the repo's own .claude/environment.md",
-}
+_SETUP_WRITES_OUTSIDE_MACHINE_STATE: dict[str, str] = {}
 
 _RESOLVERS = frozenset({"settings_home", "claude_config_dir", "machine_local_dir"})
 _HOME_LITERALS = frozenset({".claude", ".coordinator-claude-settings"})

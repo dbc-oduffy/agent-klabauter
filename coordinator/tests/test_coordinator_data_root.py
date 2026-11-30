@@ -159,7 +159,7 @@ def test_f6_marketplace_cache_rung_claude_home_matches_registry_twin(tmp_path, m
     derived `.claude` dir, not under `CLAUDE_HOME` directly."""
     claude_home_env = tmp_path / "f6-claude-home-set-directly"
     claude_dir = claude_home_env / ".claude"
-    version_dir = claude_dir / "plugins" / "cache" / "coordinator-claude" / "coordinator" / "4.0.0"
+    version_dir = claude_dir / "plugins" / "cache" / "agent-coordinator" / "coordinator" / "4.0.0"
     (version_dir / "schemas").mkdir(parents=True)
     (version_dir / "schemas" / "coordinator-registry.manifest.json").write_text("{}")
 
@@ -177,7 +177,7 @@ def test_f6_marketplace_cache_rung_claude_home_matches_registry_twin(tmp_path, m
 
 def test_cdr_marketplace_cache_rung_excludes_unparseable_version_dirs(tmp_path, monkeypatch) -> None:
     claude_home_env = tmp_path / "hash-shaped-cache"
-    cache_parent = claude_home_env / ".claude" / "plugins" / "cache" / "coordinator-claude" / "coordinator"
+    cache_parent = claude_home_env / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator"
     (cache_parent / "0371a29ed35d").mkdir(parents=True)
     (cache_parent / "021d0d725330").mkdir(parents=True)
     (cache_parent / "1.2.3").mkdir(parents=True)

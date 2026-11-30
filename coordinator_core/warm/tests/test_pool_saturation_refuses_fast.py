@@ -40,6 +40,7 @@ def test_saturated_pool_refuses_fast_naming_holders_and_does_not_submit(tmp_path
     monkeypatch.setattr(server, "DISPATCH_PROCESS_POOL_SIZE", 2)
     monkeypatch.setattr(server, "STALL_DUMP_SECS", 0.05)
     monkeypatch.setattr(server, "_POOL_RESULT_DEADLINE_SECS", 0.05)
+    monkeypatch.setattr(server, "_op_may_mutate", lambda method: False)
     pool = _CountingPool()
     ctx = _ctx(tmp_path, pool)
 
@@ -82,3 +83,27 @@ def test_a_pool_with_a_free_worker_or_fresh_tasks_still_submits(tmp_path: Path, 
         ctx2._track_pool_task(pool2.submit(), method)
     ctx2._pool_dispatch(_msg("review.reverify"))
     assert len(pool2.submitted) == 3
+
+
+def test_a_mutating_op_at_saturation_waits_then_refuses_with_the_live_size(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "DISPATCH_PROCESS_POOL_SIZE", 2)
+    monkeypatch.setattr(server, "STALL_DUMP_SECS", 0.05)
+    monkeypatch.setattr(server, "_POOL_RESULT_DEADLINE_SECS", 5.0)
+    monkeypatch.setattr(server, "_SATURATION_QUEUE_SECS", 0.1)
+    monkeypatch.setattr(server, "_op_may_mutate", lambda method: True)
+    pool = _CountingPool()
+    ctx = _ctx(tmp_path, pool)
+    for method in ("review.prep", "plan.match_candidates"):
+        ctx._track_pool_task(pool.submit(), method)
+    gate = ctx._admission_gate()
+    assert gate.acquire(True, 1.0) == 0.0 and gate.acquire(True, 1.0) == 0.0
+    time.sleep(0.1)
+    before = len(pool.submitted)
+
+    t0 = time.monotonic()
+    out = ctx._pool_dispatch(_msg("ceremony.commit_v2"))
+
+    assert 0.1 <= time.monotonic() - t0 < 2.0
+    assert len(pool.submitted) == before
+    assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
+    assert out["error"]["data"]["diagnosis"]["phase"] == "saturated"

@@ -66,21 +66,36 @@ class MissingRelayKeyError(RuntimeError):
     """No relay key resolves for an ordinary roster invocation; raised before any supervisor startup."""
 
 
+def _override_home(env: str) -> Path:
+    """`env` verbatim, except `<home>/.coordinator-claude-settings` while `<home>/.agent-coordinator-settings` exists."""
+    base = Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+    return new if stale else Path(env)
+
+
 def settings_home() -> Path:
-    """The settings home named by $COORDINATOR_SETTINGS_HOME; raises MissingSettingsError when unset or empty."""
+    """The settings home named by $COORDINATOR_SETTINGS_HOME, else the one this installed script lives under; raises MissingSettingsError otherwise."""
     env = os.environ.get(SETTINGS_HOME_KEY)
     if not env or not env.strip():
+        installed = _core_module("hook_roots").installed_settings_home(__file__)
+        if installed:
+            return installed
         raise MissingSettingsError(f"missing-settings: {SETTINGS_HOME_KEY} is unset; set it to the settings home")
-    return Path(env)
+    return _override_home(env)
 
 
 def delivery_settings_home() -> Path:
-    """The settings home for a delivery leg: $COORDINATOR_SETTINGS_HOME, else ~/.coordinator-claude-settings; never raises.
+    """The settings home for a delivery leg: $COORDINATOR_SETTINGS_HOME, else ~/.agent-coordinator-settings (the legacy directory while only it exists); never raises.
 
     An sshd forced command and a supervisor-spawned bridge or router carry no env, so every helper
     reachable from a relay delivery or a bridge send uses this form. Ordinary roster callers use settings_home()."""
     env = os.environ.get(SETTINGS_HOME_KEY)
-    return Path(env) if env and env.strip() else Path.home() / ".coordinator-claude-settings"
+    if env and env.strip():
+        return _override_home(env)
+    base = Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def export_settings_home() -> None:

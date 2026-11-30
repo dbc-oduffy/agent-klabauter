@@ -38,8 +38,8 @@ def _costs(batched: bool = True, edges: bool = True) -> dict:
 @pytest.fixture(autouse=True)
 def _cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("EXAMPLE_RETRIEVAL_REPO_HTTP_HOST", raising=False)
-    monkeypatch.delenv("EXAMPLE_RETRIEVAL_REPO_HTTP_PORT", raising=False)
+    monkeypatch.delenv("PROJECT_RAG_HTTP_HOST", raising=False)
+    monkeypatch.delenv("PROJECT_RAG_HTTP_PORT", raising=False)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]

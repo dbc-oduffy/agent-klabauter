@@ -168,7 +168,7 @@ def test_hooks_json_never_written(tmp_path: Path) -> None:
 
 
 def test_env_overrides_url(tmp_path: Path) -> None:
-    hia.apply(tmp_path, _env(tmp_path, EXAMPLE_RETRIEVAL_REPO_HTTP_HOST="localhost", EXAMPLE_RETRIEVAL_REPO_HTTP_PORT="9001"))
+    hia.apply(tmp_path, _env(tmp_path, PROJECT_RAG_HTTP_HOST="localhost", PROJECT_RAG_HTTP_PORT="9001"))
     got = json.loads(_cfg(tmp_path).read_text())
     assert got["mcpServers"]["project-rag"]["serverUrl"] == "http://localhost:9001/mcp"
 

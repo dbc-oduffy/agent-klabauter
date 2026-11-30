@@ -2,7 +2,7 @@
 """Parent for a Grok session that receives Unimatrix agent mail.
 
 Bare `grok` is unchanged. `coordinator-grok` and `grok-coordinator` stay the
-parent, start `grok --dangerously-skip-permissions`, and drop a leading
+parent, default to `grok --dangerously-skip-permissions`, and drop a leading
 `--coordinator` so a wrapper can pass that flag through. When the child
 appears in active_sessions.json, this process writes the resumable marker
 and holds that session's agent inbox until the child exits. Mail that
@@ -11,8 +11,8 @@ already says `From agent <name>, not the PM.` is submitted with `grok -p`
 for the Stop hook, which feeds it as a block reason. Unannounced text is
 never submitted as a turn.
 
-`grok-coordinator -p TEXT` runs one headless turn, marks the session named
-in the json stdout, and prints that stdout. That path does not listen.
+`grok-coordinator -p TEXT` and `--single TEXT` run one headless turn.
+JSON output supplies the session to mark. That path does not listen.
 """
 
 from __future__ import annotations
@@ -33,7 +33,58 @@ def grok_binary() -> str:
     return found
 
 
-def _plan_flags(extra: list[str]) -> list[str]:
+_VALUE_OPTIONS = frozenset("""
+    --add-dir --agent --agents --allow --allowedTools --allowed-tools --cwd --debug-file
+    --deny --disallowedTools --disallowed-tools --json-schema --leader-socket -m --model
+    --max-turns --output-format --permission-mode --prompt-file --prompt-json
+    --reasoning-effort --effort --rules -s --session-id --sandbox --system-prompt-file
+    --system-prompt-override --system-prompt --tools --worktree-ref --ref
+""".split())
+_SINGLE_OPTIONS = {"-p", "--single", "--prompt-file", "--prompt-json"}
+_STREAM_FORMATS = {"streaming-json", "streaming-messages-json"}
+_PERMISSION_OPTIONS = {
+    "--permission-mode", "--always-approve", "--dangerously-skip-permissions",
+    "--allow", "--allowedTools", "--allowed-tools", "--deny", "--disallowedTools",
+    "--disallowed-tools", "--tools", "--sandbox",
+}
+
+
+def _launch_options(argv: list[str]) -> tuple[list[str], dict[str, str | None]]:
+    """Keep native argv intact and identify options before the literal tail."""
+    extra = []
+    options = {}
+    args = iter(range(len(argv)))
+    for index in args:
+        arg = argv[index]
+        if arg == "--":
+            extra.extend(argv[index:])
+            break
+        if arg == "--coordinator":
+            continue
+        extra.append(arg)
+        name, equals, value = arg.partition("=")
+        if not name.startswith("-"):
+            continue
+        if len(arg) > 2 and arg[:2] in ("-m", "-p"):
+            options[arg[:2]] = arg[2:].removeprefix("=")
+            continue
+        following = argv[index + 1] if index + 1 < len(argv) else None
+        if equals:
+            options[name] = value
+        elif name in _VALUE_OPTIONS or (
+            name in ("-p", "--single", "-r", "--resume", "-w", "--worktree")
+            and following is not None and not following.startswith("-")
+        ):
+            if following is not None and following != "--":
+                extra.append(following)
+                next(args)
+            options[name] = following
+        else:
+            options[name] = None
+    return extra, options
+
+
+def _plan_flags(options: dict[str, str | None]) -> list[str]:
     """Plan-role model and effort, unless the caller already set them.
 
     The catalogue lives in coordinator_core. A copy of this file launched outside the
@@ -48,10 +99,9 @@ def _plan_flags(extra: list[str]) -> list[str]:
     except Exception:
         return []
     flags: list[str] = []
-    if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
+    if options.keys().isdisjoint({"--model", "-m"}):
         flags += ["--model", model_for_role("grok", "em")]
-    if not any(a in ("--reasoning-effort", "--effort") or a.startswith("--reasoning-effort=")
-               or a.startswith("--effort=") for a in extra):
+    if options.keys().isdisjoint({"--reasoning-effort", "--effort"}):
         flags += ["--reasoning-effort", GROK_EM_EFFORT]
     return flags
 
@@ -61,12 +111,8 @@ CONTEXT_WINDOW_ENV = "GROK_COORDINATOR_CONTEXT_WINDOW"
 
 
 def _argv_model(argv: list[str]) -> str | None:
-    for i, a in enumerate(argv):
-        if a in ("--model", "-m") and i + 1 < len(argv):
-            return argv[i + 1]
-        if a.startswith("--model="):
-            return a.split("=", 1)[1]
-    return None
+    _, options = _launch_options(argv)
+    return options.get("--model") or options.get("-m")
 
 
 def ensure_context_window(home, argv: list[str], environ=None) -> bool:
@@ -113,13 +159,29 @@ def ensure_context_window(home, argv: list[str], environ=None) -> bool:
 
 def interactive_argv(binary: str, extra: list[str]) -> list[str]:
     """TUI launch. No -p and no -r. Extra args are the caller's."""
-    return [binary, "--dangerously-skip-permissions", *_plan_flags(extra), *extra]
+    _, options = _launch_options(extra)
+    return [binary, *_launch_defaults(options), *extra]
+
+
+def _launch_defaults(options: dict[str, str | None]) -> list[str]:
+    defaults = _plan_flags(options)
+    if options.keys().isdisjoint(_PERMISSION_OPTIONS):
+        defaults.insert(0, "--dangerously-skip-permissions")
+    return defaults
 
 
 def headless_argv(binary: str, cwd: str, text: str) -> list[str]:
     """One headless turn. The json stdout names the session to mark."""
-    return [binary, "--dangerously-skip-permissions", *_plan_flags([]), "-p", text, "--cwd", cwd,
-            "--output-format", "json"]
+    return _headless_argv(binary, cwd, ["-p", text], {})
+
+
+def _headless_argv(binary: str, cwd: str, extra: list[str], options: dict[str, str | None]) -> list[str]:
+    defaults = _launch_defaults(options)
+    if "--cwd" not in options:
+        defaults.extend(("--cwd", cwd))
+    if "--output-format" not in options:
+        defaults.extend(("--output-format", "json"))
+    return [binary, *defaults, *extra]
 
 
 def session_for_pid(rows, pid: int, *, eligible=None) -> dict | None:
@@ -144,7 +206,7 @@ def session_for_pid(rows, pid: int, *, eligible=None) -> dict | None:
     return found
 
 
-def load_grok_adapter():
+def load_grok_adapter() -> object:
     """The adapter beside this script, else the installed peer facade."""
     import importlib
     bin_dir = Path(__file__).resolve().parent
@@ -152,7 +214,12 @@ def load_grok_adapter():
         if str(bin_dir) not in sys.path:
             sys.path.insert(0, str(bin_dir))
         return importlib.import_module("_unimatrix.adapters.grok")
-    path = Path(os.environ.get("COORDINATOR_SETTINGS_HOME", Path.home() / ".coordinator-claude-settings"))
+    new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
+    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
+        path = Path(override)
+    else:
+        path = legacy if legacy.exists() and not new.exists() else new
     path = path / "unimatrix" / "unimatrix-peer-grok.py"
     import importlib.util
     spec = importlib.util.spec_from_file_location("unimatrix_peer_grok_coordinator", path)
@@ -165,7 +232,7 @@ def load_grok_adapter():
 
 def strip_coordinator(argv: list[str]) -> list[str]:
     """Drop `--coordinator`. The real grok binary does not know that flag."""
-    return [arg for arg in argv if arg != "--coordinator"]
+    return _launch_options(argv)[0]
 
 
 STOP_HOOK_CMD = "unimatrix-grok-stop.cmd"
@@ -314,7 +381,7 @@ def sweep_tmp_sessions(cwd, live_ids: set[str], drive_root=None) -> int:
     """Remove grok's empty per-session dirs at `<cwd drive>/tmp/sessions/<id>`; returns how many went.
 
     Trap: grok writes a POSIX "/tmp/sessions/<sid>" for each session and subagent, and Windows resolves
-    it to the ROOT of the cwd's drive (D:\\tmp\\sessions\\...), never cleaning it. grok documents no
+    it to the ROOT of the cwd's drive (`<drive>/tmp/sessions/<sid>`), never cleaning it. grok documents no
     setting for that dir, so the launcher sweeps it. Only empty trees of dead ids are removed: rmdir
     refuses a non-empty dir, so content grok wrote is never deleted."""
     tmp = Path(drive_root or Path(cwd).anchor or "/") / "tmp"
@@ -346,17 +413,31 @@ def run_interactive(extra: list[str]) -> int:
     enroll = not mod.coordinator_worker()
     if enroll:
         ensure_stop_hook(mod.grok_home())
-    ensure_context_window(mod.grok_home(), [*_plan_flags(extra), *extra])
+    argv = interactive_argv(grok_binary(), extra)
+    ensure_context_window(mod.grok_home(), argv[1:])
     try:
-        return _run_interactive(mod, extra, enroll)
+        return _run_interactive(mod, argv, enroll)
     finally:
         sweep_tmp_sessions(os.getcwd(), _live_session_ids(mod.grok_home()))
 
 
-def _run_interactive(mod, extra: list[str], enroll: bool) -> int:
-    child = subprocess.Popen(interactive_argv(grok_binary(), extra))
+def _inherit_redirected_stdio() -> dict[str, int]:
+    if os.name != "nt":
+        return {}
+    streams = (sys.__stdin__, sys.__stdout__, sys.__stderr__)
+    if all(stream is not None and stream.isatty() for stream in streams):
+        return {}
+    return {
+        name: fd for fd, (name, stream) in enumerate(zip(("stdin", "stdout", "stderr"), streams))
+        if stream is not None
+    }
+
+
+def _run_interactive(mod, argv: list[str], enroll: bool) -> int:
+    stdio = _inherit_redirected_stdio()
+    child = subprocess.Popen(argv, **stdio)
     job = bind_kill_on_close(child.pid)  # the handle must outlive this call: closing it kills grok
-    if job is None and os.name == "nt":
+    if job is None and os.name == "nt" and not stdio:
         print("grok-coordinator: kill-on-exit job not bound; grok may outlive its inbox holder", file=sys.stderr)
     if not enroll:
         return child.wait()
@@ -371,28 +452,52 @@ def _run_interactive(mod, extra: list[str], enroll: bool) -> int:
 
 
 def run_headless(text: str) -> int:
+    return _run_headless(["-p", text], {})
+
+
+def _run_headless(extra: list[str], options: dict[str, str | None]) -> int:
     mod = load_grok_adapter()
-    cwd = os.getcwd()
-    ensure_context_window(mod.grok_home(), _plan_flags([]))
-    proc = subprocess.run(headless_argv(grok_binary(), cwd, text), cwd=cwd, capture_output=True,
-                          text=True, encoding="utf-8", errors="replace",
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    sys.stdout.write(proc.stdout or "")
-    sys.stderr.write(proc.stderr or "")
-    sweep_tmp_sessions(cwd, _live_session_ids(mod.grok_home()))
-    if proc.returncode == 0:
-        mod.record_launch(mod.grok_home(), proc.stdout, cwd)
-    return proc.returncode
+    home = mod.grok_home()
+    launch_cwd = os.getcwd()
+    cwd = os.path.abspath(options.get("--cwd") or launch_cwd)
+    argv = _headless_argv(grok_binary(), launch_cwd, extra, options)
+    ensure_context_window(home, argv[1:])
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    stdio = _inherit_redirected_stdio()
+    output_format = options.get("--output-format", "json")
+    record = None
+    if output_format in _STREAM_FORMATS:
+        stdio["stdout"] = subprocess.PIPE
+        with subprocess.Popen(argv, cwd=launch_cwd, creationflags=hidden, **stdio) as child:
+            for line in child.stdout:
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
+                if record is None and mod.session_id_from_launch(line):
+                    record = line
+            code = child.wait()
+    else:
+        proc = subprocess.run(argv, cwd=launch_cwd, stdin=stdio.get("stdin"), capture_output=True,
+                              creationflags=hidden)
+        if proc.stdout:
+            sys.stdout.buffer.write(proc.stdout)
+        if proc.stderr:
+            sys.stderr.buffer.write(proc.stderr)
+        if output_format == "json":
+            record = proc.stdout
+        code = proc.returncode
+    sweep_tmp_sessions(cwd, _live_session_ids(home))
+    if code == 0 and record:
+        mod.record_launch(home, record, cwd)
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
-    argv = strip_coordinator(list(sys.argv[1:] if argv is None else argv))
-    if "-p" in argv:
-        i = argv.index("-p")
-        if i + 1 >= len(argv):
-            raise SystemExit("grok-coordinator: -p needs the prompt text")
-        return run_headless(argv[i + 1])
-    return run_interactive(argv)
+    extra, options = _launch_options(sys.argv[1:] if argv is None else argv)
+    if options.keys() & {"-v", "--version", "-h", "--help"}:
+        return subprocess.call([grok_binary(), *extra], **_inherit_redirected_stdio())
+    if options.keys() & _SINGLE_OPTIONS:
+        return _run_headless(extra, options)
+    return run_interactive(extra)
 
 
 if __name__ == "__main__":

@@ -612,7 +612,10 @@ def _verify_applied_row(
     # Replacement.
     if after not in current:
         return f"{finding_id}: `after` text not found in {file_rel_norm} — replacement not applied"
-    if before in current:
+    # invariant: an append, prepend or wrap has `before` inside `after`, so the
+    # applied occurrence of `after` is removed before testing for a leftover.
+    remainder = current.replace(after, "", 1) if before in after else current
+    if before in remainder:
         return f"{finding_id}: `before` text is still present in {file_rel_norm} — replacement not applied"
     if baseline_hash is not None:
         reconstructed = current.replace(after, before, 1)

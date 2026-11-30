@@ -85,6 +85,7 @@ def render_instruction_block(catalog_root: Path, begin: str = INSTR_BEGIN, end: 
         f"{begin}\n"
         f"Coordinator skill catalog (full): {root}\n"
         f"A skill is `{root}/<name>/SKILL.md`; read it before using the skill.\n"
+        f"`${{CLAUDE_PLUGIN_ROOT}}` in a skill or command means {Path(root).parent}\n"
         f"{end}\n"
     )
 
@@ -116,9 +117,9 @@ def _apply_instructions(hp: HostPlan, catalog_root: Optional[Path], check: bool,
 
 
 def expected_url(env: Mapping[str, str]) -> str:
-    """The example-retrieval-repo Streamable HTTP address: EXAMPLE_RETRIEVAL_REPO_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
-    host = env.get("EXAMPLE_RETRIEVAL_REPO_HTTP_HOST") or DEFAULT_HOST
-    port = env.get("EXAMPLE_RETRIEVAL_REPO_HTTP_PORT") or DEFAULT_PORT
+    """The example-retrieval-repo Streamable HTTP address: PROJECT_RAG_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
+    host = env.get("PROJECT_RAG_HTTP_HOST") or DEFAULT_HOST
+    port = env.get("PROJECT_RAG_HTTP_PORT") or DEFAULT_PORT
     return f"http://{host}:{port}/mcp"
 
 

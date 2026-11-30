@@ -1192,6 +1192,41 @@ def _compose_example_retrieval_repo_leg(payload: Dict[str, Any], cwd: Optional[s
     return "\n\n" + line
 
 
+_OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
+
+
+def _compose_ue_citation_leg(
+    payload: Dict[str, Any],
+    cwd: Optional[str],
+    already: str,
+    agent_type: str,
+    subagent_type: str,
+) -> str:
+    """The cite-every-UE-fact clause for any worker but op-relay on a UE repo with example-game-repo, else "".
+
+    Dedupes on `CITATION_MARK` against `already` and the worker's own spawn prompt. No
+    subprocess; a lookup miss or error yields "".
+    """
+    if _OP_RELAY_AGENT_TYPE in (agent_type, subagent_type, payload.get("agent_type")):
+        return ""
+    from coordinator_core.ops.dispatch_emit.ue_engine_facts import CITATION_MARK, ue_citation_clause
+
+    if CITATION_MARK in already:
+        return ""
+    root = cwd or payload.get("cwd")
+    if not isinstance(root, str) or not root:
+        return ""
+    clause = ue_citation_clause(_show_toplevel_no_spawn(root) or root)
+    if not clause:
+        return ""
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
+
+    prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
+    if prompt and CITATION_MARK in prompt:
+        return ""
+    return "\n\n" + clause
+
+
 _RUN_ID_IN_PROMPT_RE = re.compile(
     r"(?:workflow-sidecars/[A-Za-z0-9_-]+|(?:state|scratch)/warp)/([A-Za-z0-9][A-Za-z0-9._-]{0,200})/"
 )
@@ -1349,6 +1384,15 @@ def compose_catering(payload: Dict[str, Any], *, cwd: Optional[str] = None) -> s
     except Exception:
         rag_text = ""
 
+    ue_text = ""
+    try:
+        ue_text = _compose_ue_citation_leg(
+            payload, cwd, sidecar_text + blocks_leg_text + docs_checker_text + rag_text,
+            agent_type, subagent_type,
+        )
+    except Exception:
+        ue_text = ""
+
     _advance_run_phase(payload, cwd)
 
     parts: list[str] = []
@@ -1364,6 +1408,8 @@ def compose_catering(payload: Dict[str, Any], *, cwd: Optional[str] = None) -> s
         parts.append(params_text)
     if rag_text:
         parts.append(rag_text)
+    if ue_text:
+        parts.append(ue_text)
     if role_append:
         parts.append("\n\n" + role_append)
 

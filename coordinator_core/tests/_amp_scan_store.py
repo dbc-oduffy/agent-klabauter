@@ -133,6 +133,16 @@ def save(cache_dir, head: dict, body, digest: str) -> None:
     _prune(cache_dir, body_id)
 
 
+def save_head(cache_dir, head: dict, body_id: str, digest: str) -> None:
+    """Rewrites only the head, pointing it at the existing body `body_id`; never raises."""
+    try:
+        clean = {k: v for k, v in head.items() if k != "_body"}
+        env = {"version": FORMAT_VERSION, "digest": digest, "body": body_id, "head": clean}
+        atomic_write_bytes(Path(cache_dir) / _HEAD_NAME, marshal.dumps(env))
+    except Exception:
+        print(f"amp-scan cache: cannot write {cache_dir}", file=sys.stderr)
+
+
 def _prune(cache_dir: Path, keep: str) -> None:
     try:
         now = time.time()

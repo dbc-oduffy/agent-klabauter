@@ -216,3 +216,88 @@ def test_t12_claude_home_already_suffixed_sentinel_leakage_fails(home):
     fake_home, _flat_path, _reg = home
     rc, out = _run_sut(fake_home, {"CLAUDE_HOME": str(fake_home / ".claude" / ".claude")})
     assert rc != 0, out
+
+
+def _plugin_tree(path: Path, name: str = "coordinator-claude") -> Path:
+    (path / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+    (path / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+    return path
+
+
+def _published_clone(path: Path) -> Path:
+    (path / ".git").mkdir(parents=True, exist_ok=True)
+    _plugin_tree(path, "coordinator")
+    (path / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "agent-coordinator", "plugins": [{"name": "coordinator", "source": "./"}]}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _cache_shape(fake_home: Path, tmp_path: Path, live_version: str, *, keep_flat: bool = False):
+    """Registry live_path at cache/<live_version>, record naming 0.1.0; returns (env, cache_0_1_0)."""
+    import shutil
+
+    if not keep_flat:
+        shutil.rmtree(fake_home / ".claude" / "plugins" / "coordinator-claude")
+    cache_root = fake_home / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator"
+    live = _plugin_tree(cache_root / live_version)
+    current = _plugin_tree(cache_root / "0.1.0")
+    (fake_home / ".claude" / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"version": 2, "plugins": {"coordinator@agent-coordinator": [{"installPath": str(current)}]}}),
+        encoding="utf-8",
+    )
+    settings_home = tmp_path / "settings-home"
+    (settings_home / "machine-local").mkdir(parents=True)
+    (settings_home / "machine-local" / "registry.local.toml").write_text(
+        f'[plugin.mirrors.coordinator-claude]\nlive_path = "{live.as_posix()}"\n', encoding="utf-8"
+    )
+    return {"COORDINATOR_SETTINGS_HOME": str(settings_home)}
+
+
+def test_stale_cache_live_path_with_clone_plugin_root_passes(home, tmp_path):
+    fake_home, _flat, _reg = home
+    env = _cache_shape(fake_home, tmp_path, "4.6.13")
+    env["CLAUDE_PLUGIN_ROOT"] = str(_published_clone(tmp_path / "agent-coordinator"))
+    rc, out = _run_sut(fake_home, env)
+    assert rc == 0, out
+
+
+def test_current_cache_live_path_with_clone_plugin_root_passes(home, tmp_path):
+    fake_home, _flat, _reg = home
+    env = _cache_shape(fake_home, tmp_path, "0.1.0")
+    env["CLAUDE_PLUGIN_ROOT"] = str(_published_clone(tmp_path / "agent-coordinator"))
+    rc, out = _run_sut(fake_home, env)
+    assert rc == 0, out
+
+
+def test_second_clone_beside_clone_plugin_root_fails(home, tmp_path):
+    fake_home, _flat, _reg = home
+    env = _cache_shape(fake_home, tmp_path, "0.1.0")
+    other = _published_clone(tmp_path / "other-clone")
+    (tmp_path / "settings-home" / "machine-local" / "registry.local.toml").write_text(
+        f'[plugin.mirrors.coordinator-claude]\nlive_path = "{other.as_posix()}"\n', encoding="utf-8"
+    )
+    env["CLAUDE_PLUGIN_ROOT"] = str(_published_clone(tmp_path / "agent-coordinator"))
+    rc, out = _run_sut(fake_home, env)
+    assert rc == 1, out
+    assert "accidental split" in out
+
+
+def test_flat_tree_beside_clone_plugin_root_fails(home, tmp_path):
+    fake_home, flat_path, _reg = home
+    _plugin_tree(flat_path)
+    env = _cache_shape(fake_home, tmp_path, "0.1.0", keep_flat=True)
+    env["CLAUDE_PLUGIN_ROOT"] = str(_published_clone(tmp_path / "agent-coordinator"))
+    rc, out = _run_sut(fake_home, env)
+    assert rc == 1, out
+    assert "accidental split" in out
+
+
+def test_stray_plugin_root_beside_stale_live_path_fails(home, tmp_path):
+    fake_home, _flat, _reg = home
+    env = _cache_shape(fake_home, tmp_path, "4.6.13")
+    env["CLAUDE_PLUGIN_ROOT"] = str(_plugin_tree(tmp_path / "stray" / "coordinator-claude"))
+    rc, out = _run_sut(fake_home, env)
+    assert rc == 1, out
+    assert "accidental split" in out

@@ -786,3 +786,50 @@ def test_revise_of_a_run_halted_for_another_cause_is_not_refused_as_failed(run):
     _halt(d, "refusal", sizing_rel=REL)
     out = _revise(repo, verbatim="a later word")
     assert "failed (halted" not in str(out.get("error", ""))
+
+
+def _revise_by_sizing(root, **params):
+    return rl._handler(params, repo_root=root)
+
+
+def _halt_indexed(d):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    halted_run.write_halt_marker(d, halted="refusal", sizing_rel=REL)
+
+
+def test_revise_by_sizing_resolves_the_halted_run(run):
+    repo, d = run
+    _halt_indexed(d)
+    out = _revise_by_sizing(repo, sizing=REL, verbatim="a word sent by sizing")
+    assert out["ok"] is True and out["run_id"] == RUN and out["sizing"] == REL
+    assert _rows(repo)[-1]["source_text"] == "a word sent by sizing"
+
+
+def test_revise_by_sizing_with_no_halted_run_refuses_by_name(run):
+    repo, _d = run
+    out = _revise_by_sizing(repo, sizing=REL, verbatim="a word")
+    assert "no halted run for sizing" in out["error"] and REL in out["error"]
+
+
+def test_revise_by_sizing_with_run_id_refuses(run):
+    repo, d = run
+    _halt_indexed(d)
+    out = _revise_by_sizing(repo, sizing=REL, run_id=RUN, verbatim="a word")
+    assert "`run_id` or `sizing`" in out["error"]
+
+
+def test_revise_by_sizing_refuses_an_ambiguous_sizing_naming_the_runs(run, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    repo, d = run
+    other = "ask-20261013T000100-def456"
+    _halt_indexed(d)
+
+    def _ambiguous(*_a, **_k):
+        raise halted_run.AmbiguousHaltedRuns(REL, (RUN, other))
+
+    monkeypatch.setattr(halted_run, "halted_run_to_resume", _ambiguous)
+    out = _revise_by_sizing(repo, sizing=REL, verbatim="a word")
+    assert RUN in out["error"] and other in out["error"] and "pass `run_id`" in out["error"]
+    assert len(_rows(repo)) == 3

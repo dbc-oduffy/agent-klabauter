@@ -32,6 +32,7 @@ def repo(tmp_path: Path) -> Path:
     (root / "tests" / "test_bad.py").write_text("def test_nope():\n    assert False\n")
     (root / "tests" / "test_widget.py").write_text("def test_w():\n    assert True\n")
     (root / "pkg" / "widget.py").write_text("X = 1\n")
+    (root / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{sys.executable}"\n---\n', encoding="utf-8")
     return root
 
 
@@ -210,7 +211,17 @@ def test_non_pytest_spawn_bypasses_the_capped_job(tmp_path: Path, monkeypatch: p
     assert rc == 0 and "hi" in out
 
 
-def test_head_for_uses_the_repo_pin_admitted_by_the_classifier_and_refuses_an_unresolved_pin(repo, tmp_path):
+def test_head_for_a_foreign_repo_with_no_pin_admits_no_head_and_an_engine_root_keeps_the_engine_interpreter(repo, tmp_path):
+    (repo / "coordinator.local.md").unlink()
+    assert targeted_run.head_for(repo, ["tests/test_good.py"]) is None
+    (repo / "coordinator_core").mkdir()
+    assert targeted_run.head_for(repo, ["tests/test_good.py"]) == ("pytest", [sys.executable, "-m", "pytest"])
+
+
+def test_head_for_uses_the_repo_pin_admitted_by_the_classifier_and_refuses_an_unresolved_pin(repo, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_imports_pytest", lambda command: True)
     assert targeted_run.head_for(repo, ["tests/test_good.py"]) == ("pytest", [sys.executable, "-m", "pytest"])
     pin = tmp_path / "bin" / "python3.13"
     pin.parent.mkdir(exist_ok=True)
@@ -252,6 +263,7 @@ def clone_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (root / "pkg").mkdir()
     (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
     (root / "pkg" / "widget.py").write_text("X = 1\n")
+    (root / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{sys.executable}"\n---\n', encoding="utf-8")
     (root / "tests" / "test_widget.py").write_text(
         "from pathlib import Path\nimport pkg.widget as w\n\n\n"
         "def test_w():\n    assert w.X == 2\n"

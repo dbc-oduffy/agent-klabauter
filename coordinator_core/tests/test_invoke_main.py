@@ -562,6 +562,42 @@ def test_params_file_dash_reads_stdin():
     assert json.loads(result.stdout).get("ok") is True
 
 
+def _ping_bare(*args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "coordinator_core.invoke", "ping", *args,
+         "--bare", "--allow-unstamped-dispatch"],
+        input=stdin,
+        capture_output=True,
+        timeout=30,
+        cwd=str(_PROJECT_ROOT),
+        env=_make_env(),
+        creationflags=_NO_CONSOLE,
+    )
+
+
+def test_params_file_with_utf8_bom_exits_zero(tmp_path):
+    params_path = tmp_path / "bom-params.json"
+    params_path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"m": "café"}).encode("utf-8"))
+    result = _ping_bare("--params-file", str(params_path))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout).get("ok") is True
+
+
+def test_params_file_dash_with_utf8_bom_stdin_exits_zero():
+    body = b"\xef\xbb\xbf" + json.dumps({"m": "café"}).encode("utf-8")
+    result = _ping_bare("--params-file", "-", stdin=body)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout).get("ok") is True
+
+
+def test_params_file_bom_free_non_ascii_payload_unchanged(tmp_path):
+    params_path = tmp_path / "plain-params.json"
+    params_path.write_bytes(json.dumps({"m": "café ☃"}, ensure_ascii=False).encode("utf-8"))
+    result = _ping_bare("--params-file", str(params_path))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout).get("ok") is True
+
+
 _ESCAPED_BACKSLASH_PARAMS = (
     '{"run_id":"x","verbatim":"Invalid \\\\ escape","path":"dir\\\\sub\\\\x"}'
 )

@@ -145,13 +145,16 @@ def printed_blobs(record_dir: Path) -> dict:
 
     from coordinator_core.ops.dispatch_emit import run_write_prints
 
-    try:
-        data = json.loads((Path(record_dir) / run_write_prints.PRINTS_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {run_write_prints._norm(p): s for p, s in data.items() if isinstance(p, str) and isinstance(s, str) and s}
+    def parse(raw: bytes) -> dict:
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {run_write_prints._norm(p): s for p, s in data.items() if isinstance(p, str) and isinstance(s, str) and s}
+
+    return run_write_prints.stat_cached(Path(record_dir) / run_write_prints.PRINTS_FILE, parse) or {}
 
 
 def _peer_dirs(root: Path, run_id: str, path: str) -> dict:

@@ -36,6 +36,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
+from coordinator_core._settings_home import settings_home_basename
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -454,8 +456,17 @@ SIZING_SCOUT_AGENT_TYPE = "coordinator:sizing-scout"
 NO_PLAN_HAND_OFF_FLAG = "--no-plan-hand-off"
 #: Marks a sizing-assemble write as a warp run's own; it takes no session XS lane.
 WARP_RUN_FLAG = "--warp-run"
-DOC_NEW_CMD = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-doc-new"'
-SIZING_ASSEMBLE_CMD = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/sizing-assemble"'
+def settings_bin_cmd(cli: str) -> str:
+    """The quoted settings-home launcher spelling for `cli`, resolved at call time."""
+    return f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/{cli}"'
+
+
+def __getattr__(name: str) -> str:
+    if name == "DOC_NEW_CMD":
+        return settings_bin_cmd("coordinator-doc-new")
+    if name == "SIZING_ASSEMBLE_CMD":
+        return settings_bin_cmd("sizing-assemble")
+    raise AttributeError(name)
 #: The sizing scout's return fields; every scout prompt concatenates this one passage.
 SCOUT_RETURN_CLAUSE = (
     "Return its inputs: tshirt (XS|S|M|L|XL|XXL), intent (one sentence), "

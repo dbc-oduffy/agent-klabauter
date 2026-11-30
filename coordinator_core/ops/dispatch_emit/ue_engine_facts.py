@@ -37,8 +37,37 @@ CLAUSE_DEGRADE_LINE = (
 CLAUSE = CLAUSE_STALE_LINE + "\n" + CLAUSE_ENUMERATION_LINE + "\n" + CLAUSE_DEGRADE_LINE
 
 
+CITATION_MARK = "cite every UE fact"
+CITATION_CLAUSE = (
+    "UE project with example-game-repo: query example-retrieval-repo before writing or asserting any UE fact, and "
+    f"{CITATION_MARK} as `[rag: <tool> <subject>]`, <tool> the bare tool name you called and "
+    "<subject> a string from its input. For each UE file you edit, your final report carries one "
+    "line `<repo-relative path>: [rag: ...]`. Citations go in the report, never in source "
+    "comments. If an index call fails, retry once, record `search_degraded: <reason>` and "
+    "continue the task."
+)
+
+
+def ue_citation_clause(repo_root: str) -> str:
+    """CITATION_CLAUSE when `repo_root` is a UE repo and example-game-repo is installed, else ""; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import rag_use
+
+        if rag_use.is_ue_repo(repo_root) and rag_use.example_game_repo_installed(repo_root):
+            return CITATION_CLAUSE
+        return ""
+    except Exception:
+        _LOG.debug("ue citation-clause detection failed; treating as absent", exc_info=True)
+        return ""
+
+
 def ue_engine_facts_clause(repo_root: str) -> str:
-    """Clause text when example-retrieval-repo serves the ue-addon for `repo_root`, else ""; never raises."""
+    """CLAUSE and CITATION_CLAUSE, each on its own gate and newline-joined; "" when neither holds."""
+    return "\n".join(c for c in (_engine_clause(repo_root), ue_citation_clause(repo_root)) if c)
+
+
+def _engine_clause(repo_root: str) -> str:
+    """CLAUSE when example-retrieval-repo serves the ue-addon for `repo_root`, else ""; never raises."""
     try:
         rag_dir = find_example_retrieval_repo_dir(repo_root)
         if rag_dir is None:

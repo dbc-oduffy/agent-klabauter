@@ -154,12 +154,24 @@ def _js_runner(repo_root: Path) -> str:
 def head_for(repo_root: Path, files: Sequence[str]) -> tuple[str, list[str]] | None:
     """(runner label, head argv) for one same-language file group, or None when no head is admitted.
 
-    A Python group runs under the repo's pinned interpreter (`interpreter_pin`), the engine interpreter
-    when none is pinned; a declared pin that does not resolve admits no head.
+    A Python group runs under the repo's pinned interpreter (`interpreter_pin`); an engine root with no pin
+    runs under the engine interpreter. A declared pin that does not resolve, and a foreign root with no
+    usable pin, admit no head.
     """
     if all(_is_py(f) for f in files):
-        from coordinator_core.ops.dispatch_emit.interpreter_pin import resolve_targeted_test_python
+        from coordinator_core.ops.dispatch_emit.interpreter_pin import (
+            InterpreterPinDefect,
+            is_foreign,
+            resolve_targeted_test_python,
+        )
 
+        if is_foreign(repo_root):
+            from coordinator_core.pyresolve import pytest_python
+
+            try:
+                return "pytest", [pytest_python(repo_root), "-m", "pytest"]
+            except InterpreterPinDefect:
+                return None
         pin = resolve_targeted_test_python(repo_root)
         if pin.defect:
             return None

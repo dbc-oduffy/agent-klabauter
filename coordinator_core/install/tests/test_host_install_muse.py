@@ -600,6 +600,76 @@ def test_the_win32_hook_command_is_one_line_and_its_code_still_runs(tmp_path: Pa
     assert out.returncode == 0 and out.stdout.strip() == "{}"
 
 
+def _commands(path: Path) -> list[str]:
+    hooks = json.loads(path.read_text())["hooks"]
+    return [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
+
+
+def test_every_hook_command_runs_the_given_interpreter_and_a_rerun_elsewhere_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pin = "/opt/pinned/bin/python3"
+    him.apply(tmp_path, _env(tmp_path), interpreter=pin, dest=tmp_path / "scripts")
+    before = _file(tmp_path).read_bytes()
+    assert all(c.startswith(pin + " ") for c in _commands(_file(tmp_path)))
+    assert him.verify(tmp_path, _env(tmp_path), interpreter=pin, dest=tmp_path / "scripts") == []
+    monkeypatch.setattr(sys, "executable", "/opt/homebrew/opt/python@3.15/bin/python3.15")
+    assert him.apply(tmp_path, _env(tmp_path), interpreter=pin, dest=tmp_path / "scripts").mcp == him.MCP_CURRENT
+    assert _file(tmp_path).read_bytes() == before
+    assert him.verify(tmp_path, _env(tmp_path), interpreter="/opt/other/python3", dest=tmp_path / "scripts") != []
+
+
+def test_a_hook_written_for_another_interpreter_is_replaced_not_duplicated(tmp_path: Path) -> None:
+    him.apply(tmp_path, _env(tmp_path), interpreter="/old/python3", dest=tmp_path / "scripts")
+    assert him.apply(tmp_path, _env(tmp_path), interpreter="/new/python3", dest=tmp_path / "scripts").mcp == him.MCP_WRITTEN
+    commands = _commands(_file(tmp_path))
+    assert commands and all(c.startswith("/new/python3 ") for c in commands) and not any("/old/python3" in c for c in commands)
+    assert len([c for c in commands if "external_registry" in c]) == 2
+
+
+def test_the_registry_hook_given_a_script_directory_names_no_engine_path(tmp_path: Path) -> None:
+    engine = str(Path(him.__file__).resolve().parents[2])
+    scripts = tmp_path / "settings" / "unimatrix"
+    him.apply(tmp_path, _env(tmp_path), interpreter=sys.executable, dest=scripts)
+    registry = [c for c in _commands(_file(tmp_path)) if "external_registry" in c]
+    assert registry and all("hook_roots" in c and engine not in c and str(scripts) in c for c in registry)
+    assert him.hook_command("SessionStart").count(engine) == 1
+
+
+def _installed_registry_hook(tmp_path: Path) -> tuple[str, dict[str, str]]:
+    import shutil
+
+    settings = tmp_path / "settings"
+    scripts = settings / "unimatrix"
+    (settings / "machine-local").mkdir(parents=True)
+    shutil.copytree(Path(him.__file__).resolve().parents[2] / "coordinator" / "bin" / "_unimatrix", scripts / "_unimatrix",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    him.apply(tmp_path, _env(tmp_path), interpreter=sys.executable, dest=scripts)
+    command = next(c for c in _commands(_file(tmp_path)) if "external_registry" in c and "SessionStart" in c)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COORDINATOR_")}
+    env["COORDINATOR_SETTINGS_HOME"] = str(settings)
+    return command, env
+
+
+def test_the_installed_registry_hook_resolves_the_engine_from_the_registry_at_run_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    command, env = _installed_registry_hook(tmp_path)
+    engine = Path(him.__file__).resolve().parents[2]
+    (tmp_path / "settings" / "machine-local" / "registry.local.toml").write_text(f'[repos]\nagent_klabauter = "{engine.as_posix()}"\n')
+    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60)
+    assert "HookRootsError" not in done.stderr and "No module named" not in done.stderr, done.stderr
+
+
+def test_the_installed_registry_hook_names_the_key_and_path_when_the_engine_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    command, env = _installed_registry_hook(tmp_path)
+    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60)
+    assert done.returncode != 0 and "repos.agent_klabauter" in done.stderr
+    (tmp_path / "settings" / "machine-local" / "registry.local.toml").write_text(f'[repos]\nagent_klabauter = "{(tmp_path / "gone").as_posix()}"\n')
+    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60)
+    assert done.returncode != 0 and "gone" in done.stderr and "not a directory" in done.stderr
+
+
 def test_the_saved_workflow_script_is_complete_without_a_node_runtime() -> None:
     script = him.workflow_script()
     assert "__FOLLOW__" not in script

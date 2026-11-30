@@ -3,7 +3,7 @@ left open: it only checks `.percolate-identity` EXISTS, not that
 `PERSONAL_REVIEW_PATTERNS` inside it is actually populated. A present-but-empty
 file previously satisfied the FATAL gate, then fell through to
 `warn_machine_slug_net` (a per-target WARN, never fatal, and scoped only to
-`coordinator-claude*`/`deep-research-claude*` target names — every
+`agent-coordinator*`/`deep-research-claude*` target names — every
 `agent-klabauter*` row got neither a warning nor a failure), leaving
 PERSONAL_REVIEW_PATTERNS empty and the Phase 4 personal-codename audit INERT.
 

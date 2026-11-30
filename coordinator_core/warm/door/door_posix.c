@@ -1047,6 +1047,117 @@ static const char *g_leg = "-";
 static long long g_leg_started_ms = 0;
 static void door_enter_leg(const char *leg) { g_leg = leg; g_leg_started_ms = monotonic_ms(); }
 
+/* ---- Whole-call watchdog. One alarm bounds every leg before a cold child exists, then bounds the
+ * child the door owns. The handler uses write/kill/waitpid/nanosleep/_exit only. A test build reads
+ * its deadlines from the environment. */
+static volatile sig_atomic_t g_wd_delivered = 0;
+static volatile sig_atomic_t g_wd_reply_read = 0;
+static volatile sig_atomic_t g_wd_child_phase = 0;
+static volatile pid_t g_wd_child = 0;
+static volatile sig_atomic_t g_wd_child_is_group = 0;
+static volatile unsigned g_wd_budget_s = 0;
+
+static unsigned door_wd_seconds(const char *test_env, unsigned production) {
+#ifdef DOOR_TEST_BUILD
+    const char *v = getenv(test_env);
+    if (v && v[0]) {
+        long n = strtol(v, NULL, 10);
+        if (n > 0 && n < 100000) return (unsigned)n;
+    }
+#else
+    (void)test_env;
+#endif
+    return production;
+}
+
+static void wd_put(int fd, const char *s) {
+    size_t len = strlen(s);
+    while (len > 0) {
+        ssize_t w = write(fd, s, len);
+        if (w <= 0) return;
+        s += w;
+        len -= (size_t)w;
+    }
+}
+
+static void wd_put_uint(int fd, unsigned long v) {
+    char digits[24];
+    int i = (int)sizeof digits;
+    digits[--i] = '\0';
+    do { digits[--i] = (char)('0' + v % 10); v /= 10; } while (v > 0 && i > 0);
+    wd_put(fd, digits + i);
+}
+
+static void door_wd_on_alarm(int sig) {
+    (void)sig;
+    const char *leg = g_leg ? g_leg : "-";
+    if (g_wd_child_phase) {
+        pid_t pid = g_wd_child;
+        pid_t target = g_wd_child_is_group ? -pid : pid;
+        int status = 0;
+        kill(target, SIGTERM);
+        for (unsigned i = 0; i < DOOR_COLD_CHILD_TERM_GRACE_S * 10; i++) {
+            if (waitpid(pid, &status, WNOHANG) != 0) goto reaped;
+            struct timespec tick = {0, 100000000L};
+            nanosleep(&tick, NULL);
+        }
+        kill(target, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+reaped:
+        if (g_wd_child_is_group) kill(target, SIGKILL);
+        wd_put(STDERR_FILENO, "door: cold child pid ");
+        wd_put_uint(STDERR_FILENO, (unsigned long)pid);
+        wd_put(STDERR_FILENO, " did not exit within ");
+        wd_put_uint(STDERR_FILENO, g_wd_budget_s);
+        wd_put(STDERR_FILENO, "s and was stopped. The work may have partly run.\n");
+        _exit(DOOR_DEADLINE_EXIT_CODE);
+    }
+    if (g_wd_reply_read) {
+        wd_put(STDERR_FILENO, "door: stopped in the ");
+        wd_put(STDERR_FILENO, leg);
+        wd_put(STDERR_FILENO, " leg after ");
+        wd_put_uint(STDERR_FILENO, g_wd_budget_s);
+        wd_put(STDERR_FILENO, "s. The op finished; its reply was read but not fully written to stdout.\n");
+        _exit(g_door_hook_mode ? 1 : DOOR_DEADLINE_EXIT_CODE);
+    }
+    if (g_wd_delivered) {
+        if (g_door_hook_mode) {
+            wd_put(STDERR_FILENO, "door: stopped in the ");
+            wd_put(STDERR_FILENO, leg);
+            wd_put(STDERR_FILENO, " leg after the request was delivered; the op may have completed.\n");
+            _exit(1);
+        }
+        wd_put(STDOUT_FILENO, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32004,\"message\":\""
+                              DOOR_INDETERMINATE_PREFIX "door stopped in the ");
+        wd_put(STDOUT_FILENO, leg);
+        wd_put(STDOUT_FILENO, " leg after ");
+        wd_put_uint(STDOUT_FILENO, g_wd_budget_s);
+        wd_put(STDOUT_FILENO, "s; the door stopped waiting, the engine did not stop working)\"}}\n");
+        _exit(1);
+    }
+    wd_put(STDERR_FILENO, "door: stopped in the ");
+    wd_put(STDERR_FILENO, leg);
+    wd_put(STDERR_FILENO, " leg after ");
+    wd_put_uint(STDERR_FILENO, g_wd_budget_s);
+    wd_put(STDERR_FILENO, "s. The op did not run.\n");
+    _exit(g_door_hook_mode ? 1 : DOOR_DEADLINE_EXIT_CODE);
+}
+
+static void door_wd_arm(unsigned seconds) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = door_wd_on_alarm;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGALRM, &sa, NULL);
+    g_wd_budget_s = seconds;
+    alarm(seconds);
+}
+
+static void door_wd_disarm(void) {
+    alarm(0);
+    g_wd_child_phase = 0;
+}
+
 /* Appends one line per fail-open to <settings>/state/door-fail-open.log so a
  * stall names its cause. One O_APPEND write; every failure here is silent --
  * the log never changes the verdict. The engine's pid/start time are not
@@ -1732,6 +1843,7 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
     posix_spawn_file_actions_t actions;
     int actions_ok = spawn_argv != NULL && posix_spawn_file_actions_init(&actions) == 0;
     int rc = -1;
+    int hook_child_is_group = 0;
     pid_t pid = 0;
     if (actions_ok) {
         spawn_argv[0] = (char *)PYTHON_BIN;
@@ -1742,7 +1854,17 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
         posix_spawn_file_actions_adddup2(&actions, out_pipe[1], STDOUT_FILENO);
         posix_spawn_file_actions_addclose(&actions, in_pipe[1]);
         posix_spawn_file_actions_addclose(&actions, out_pipe[0]);
-        rc = posix_spawnp(&pid, PYTHON_BIN, &actions, NULL, spawn_argv, environ);
+        door_wd_disarm();
+        posix_spawnattr_t gattr;
+        int gattr_ok = posix_spawnattr_init(&gattr) == 0;
+        if (gattr_ok && !(posix_spawnattr_setpgroup(&gattr, 0) == 0 &&
+                          posix_spawnattr_setflags(&gattr, POSIX_SPAWN_SETPGROUP) == 0)) {
+            posix_spawnattr_destroy(&gattr);
+            gattr_ok = 0;
+        }
+        rc = posix_spawnp(&pid, PYTHON_BIN, &actions, gattr_ok ? &gattr : NULL, spawn_argv, environ);
+        if (gattr_ok) posix_spawnattr_destroy(&gattr);
+        hook_child_is_group = gattr_ok && rc == 0;
         posix_spawn_file_actions_destroy(&actions);
     }
     free(spawn_argv);
@@ -1790,7 +1912,7 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
 
     int status = 0;
     if (cold_timed_out) {
-        kill(pid, SIGKILL);
+        kill(hook_child_is_group ? -pid : pid, SIGKILL);
         if (verdict_ok) free(verdict.data);
         while (waitpid(pid, &status, 0) < 0) {
             if (errno != EINTR) break;
@@ -1876,16 +1998,27 @@ static int fall_through(int argc, char **argv, const char *engine_root) {
     posix_spawnattr_t *attrp = NULL;
     sigset_t default_signals;
     int attr_inited = (posix_spawnattr_init(&attr) == 0);
+    int child_is_group = 0;
     if (attr_inited) {
         sigemptyset(&default_signals);
         sigaddset(&default_signals, SIGPIPE);
-        if (posix_spawnattr_setsigdefault(&attr, &default_signals) == 0 &&
-            posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF) == 0) {
-            attrp = &attr;
+        short flags = POSIX_SPAWN_SETSIGDEF;
+        if (posix_spawnattr_setsigdefault(&attr, &default_signals) == 0) {
+            /* trap: a child in its own group is a background group to a tty and takes SIGTTIN. */
+            if (!isatty(STDIN_FILENO) && posix_spawnattr_setpgroup(&attr, 0) == 0) {
+                flags |= POSIX_SPAWN_SETPGROUP;
+                child_is_group = 1;
+            }
+            if (posix_spawnattr_setflags(&attr, flags) == 0) {
+                attrp = &attr;
+            } else {
+                child_is_group = 0;
+            }
         }
     }
 
     pid_t pid = 0;
+    door_wd_disarm();
     int rc = posix_spawnp(&pid, PYTHON_BIN, NULL, attrp, spawn_argv, environ);
     if (attr_inited) posix_spawnattr_destroy(&attr);
     free(spawn_argv);
@@ -1899,9 +2032,16 @@ static int fall_through(int argc, char **argv, const char *engine_root) {
     }
 
     int status = 0;
+    g_wd_child = pid;
+    g_wd_child_is_group = (attrp != NULL && child_is_group) ? 1 : 0;
+    g_wd_child_phase = 1;
+    door_wd_arm(door_basename_waits_by_design(door_entrypoint_basename())
+                    ? door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_LONG_S", DOOR_COLD_CHILD_LONG_DEADLINE_S)
+                    : door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_S", DOOR_COLD_CHILD_DEADLINE_S));
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) return 1;
     }
+    door_wd_disarm();
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
@@ -1963,8 +2103,10 @@ static int issued_host_submit(const char *address, int argc, char **argv) {
 int main(int argc, char **argv) {
     
     signal(SIGPIPE, SIG_IGN);
+    door_enter_leg("start");
+    door_wd_arm(door_wd_seconds("COORDINATOR_DOOR_TEST_CALL_S", DOOR_CALL_DEADLINE_S));
 
-    
+
     {
         int n = door_leading_flag_count(argc, (const char *const *)argv);
         int flag_stdin_hook = door_argv_declares_stdin_hook(argc, (const char *const *)argv);
@@ -1998,6 +2140,7 @@ int main(int argc, char **argv) {
         if (!buf_init(&stdin_payload, 4096)) {
             return emit_hook_deny("coordinator-door: out of memory reading stdin");
         }
+        door_enter_leg("stdin");
         door_stdin_status_t stdin_status = door_drain_stdin_bounded(
             door_stdin_read_chunk, NULL, &stdin_payload, DOOR_STDIN_MAX_BYTES);
         if (stdin_status != DOOR_STDIN_READ_OK) {
@@ -2077,6 +2220,7 @@ int main(int argc, char **argv) {
      * needs it to build the correct script path. */
     char *engine_root = NULL;
     size_t engine_root_len = 0;
+    door_enter_leg("root-resolve");
     if (!resolve_engine_root(&engine_root, &engine_root_len)) {
         return fall_through(argc, argv, NULL);
     }
@@ -2142,6 +2286,7 @@ int main(int argc, char **argv) {
         return rc;
     }
     size_t stamp_len = 0;
+    door_enter_leg("stamp-read");
     char *stamp_bytes = read_whole_file(stamp_path, &stamp_len, 1u << 20);
     if (!stamp_bytes) {
         int rc = fall_through(argc, argv, engine_root);
@@ -2431,9 +2576,11 @@ int main(int argc, char **argv) {
      * write failure, partial write, or write-deadline expiry is the one
      * exception and stays pre-delivery -- a truncated frame is one the
      * server's own `_parse_frame` cannot dispatch. */
+    g_wd_delivered = 1;
     int delivered = write_frame_bounded(fd, req.data, req.len);
     free(req.data);
     if (!delivered) {
+        g_wd_delivered = 0;
         close(fd);
         int rc = fall_through(argc, argv, engine_root);
         free(engine_root);
@@ -2496,6 +2643,10 @@ int main(int argc, char **argv) {
         int success = parse_response_envelope_msg(resp.data, line_len, &rf,
                                                   &have_error, &error_code,
                                                   have_error_message ? &error_message : NULL);
+        if (success || !have_error || !is_provably_undispatched(error_code)) {
+            g_wd_reply_read = 1;
+            door_enter_leg("stdout-write");
+        }
         if (!success && have_error && door_relays_server_error(error_code) &&
             !(error_code == JSONRPC_POOL_NOT_STARTED &&
               door_invocation_is_replay_safe(door_entrypoint_basename(), argc,

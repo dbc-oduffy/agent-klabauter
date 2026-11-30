@@ -88,7 +88,7 @@ def exec_agy(argv: list[str]) -> int:
     """Replace this process with agy on POSIX; run synchronously on Windows."""
     if os.name != "nt":
         os.execvp(argv[0], argv)
-    return subprocess.run(argv).returncode
+    return subprocess.run(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr).returncode
 
 
 def main(argv: list[str] | None = None) -> int:

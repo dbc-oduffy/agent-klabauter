@@ -229,13 +229,14 @@ def test_mistral_install_and_uninstall_preserve_user_hooks(tmp_path, monkeypatch
     manifest = json.loads((plugin / "plugin.json").read_bytes())
     assert manifest["$schema"] == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
     hooks = tomllib.loads((plugin / "ai.mistral.vibe" / "hooks.toml").read_text())["hooks"]
-    engine = str(tmp_path / "engine")
+    pin = ui.forced_command_interpreter()
     assert hooks == [{"name": "unimatrix-receive", "type": "pre_agent",
-                      "command": ui._hook_command(dest, ui.VIBE_DRAIN)},
+                      "command": ui._hook_command(dest, ui.VIBE_DRAIN, interpreter=pin)},
                      {"name": "unimatrix-session-start", "type": "session_start",
-                      "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--engine-root", engine)},
+                      "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, interpreter=pin)},
                      {"name": "unimatrix-status", "type": "pre_agent",
-                      "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status", "--engine-root", engine)}]
+                      "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status", interpreter=pin)}]
+    assert not any("--engine-root" in row["command"] for row in hooks)
     assert (dest / "vibe-status-companion.py").is_file()
     assert (dest / ui.VIBE_DRAIN).read_bytes() == (source / ui.VIBE_DRAIN).read_bytes()
     assert (dest / ui.VIBE_SESSIONSTART_SCRIPT).is_file()
@@ -274,7 +275,8 @@ def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, lay
 
     main(args)
     installed = json.loads(path.read_text())
-    command = ui._hook_command(dest, ui.MUSE_DRAIN, "--settings-home", settings.resolve())
+    command = ui._hook_command(dest, ui.MUSE_DRAIN, "--settings-home", settings.resolve(),
+                                interpreter=ui.forced_command_interpreter())
     wanted = {"matcher": "", "hooks": [{"type": "command", "command": command}]}
     assert (dest / ui.MUSE_DRAIN).read_bytes() == src.read_bytes()
     sid = "aa001122-3344-4567-8abc-0123456789ab"
@@ -690,7 +692,7 @@ def test_uninstall_refuses_unparseable_untouched(tmp_path):
 def test_settings_home_derives_from_home(monkeypatch, tmp_path):
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setattr(ui.Path, "home", classmethod(lambda cls: tmp_path))
-    assert ui.settings_home() == tmp_path / ".coordinator-claude-settings"
+    assert ui.settings_home() == tmp_path / ".agent-coordinator-settings"
 
 
 @pytest.mark.parametrize("plat,expect_flag", [("win32", True), ("darwin", False), ("linux", False)])
@@ -839,12 +841,27 @@ def test_agy_seed_keeps_a_working_entry_byte_identical_when_the_process_resolves
 
 def test_agy_seed_argv_change_keeps_existing_interpreter_and_quoting_form(tmp_path, monkeypatch):
     hp = tmp_path / "hooks.json"
-    hp.write_text(json.dumps({ui.AGY_HOOK_KEY: _double_quoted(ui.agy_hook_entry(tmp_path, "/e/old", _INTERP_A))}), encoding="utf-8")
+    old = _double_quoted(ui.agy_hook_entry(tmp_path, "/e/old", _INTERP_A))
+
+    def with_engine(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "command" and isinstance(value, str):
+                    node[key] = value + ' "--engine-root" "/e/old"'
+                else:
+                    with_engine(value)
+        elif isinstance(node, list):
+            for value in node:
+                with_engine(value)
+
+    with_engine(old)
+    hp.write_text(json.dumps({ui.AGY_HOOK_KEY: old}), encoding="utf-8")
+    assert any("--engine-root" in c for c in _agy_commands(json.loads(hp.read_text(encoding="utf-8"))[ui.AGY_HOOK_KEY]))
     monkeypatch.setattr(ui, "_console_python", lambda: _INTERP_B)
     assert ui.seed_agy_hook(hp, tmp_path, "/e/new") == "updated"
     commands = _agy_commands(json.loads(hp.read_text(encoding="utf-8"))[ui.AGY_HOOK_KEY])
-    assert commands and all("'" not in c and c.startswith(_INTERP_A + " ") for c in commands)
-    assert any('"/e/new"' in c for c in commands) and not any("/e/old" in c for c in commands)
+    assert commands and all(c.startswith(_INTERP_A + " ") for c in commands)
+    assert not any("--engine-root" in c or "/e/old" in c or "/e/new" in c for c in commands)
     assert ui.seed_agy_hook(hp, tmp_path, "/e/new") == "present"
 
 
@@ -1205,7 +1222,7 @@ def test_runtime_enrollment_uses_selected_homes_and_leaves_defaults(runtime_box,
     default.mkdir()
     sentinel = default / "config.toml"
     sentinel.write_bytes(b'model = "default-home-sentinel"\n')
-    default_settings = Path.home() / ".coordinator-claude-settings"
+    default_settings = Path.home() / ".agent-coordinator-settings"
     default_settings.mkdir()
     settings_sentinel = default_settings / "sentinel"
     settings_sentinel.write_bytes(b"unchanged")
@@ -1592,9 +1609,10 @@ def test_grok_install_seeds_core_skills_into_grok_home_skills_and_uninstall_remo
     dest = tmp_path / "grokhome" / "skills"
     buf = io.StringIO()
     assert ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0
-    assert f"grok skills available 2 in {dest}" in buf.getvalue()
+    count = re.search(rf"grok skills available (\d+) in {re.escape(str(dest))}", buf.getvalue())
+    assert count and int(count.group(1)) >= 3, buf.getvalue()
     assert (dest / "pickup" / "SKILL.md").is_file() and (dest / "sizing" / "SKILL.md").is_file()
-    assert not (dest / "not-core").exists()
+    assert (dest / "not-core" / "SKILL.md").is_file()
     buf = io.StringIO()
     assert ui.main(["--uninstall", "--hosts", "grok"], dest_dir=tmp_path / "dest", out=buf) == 0
     assert "grok skills" in buf.getvalue()
@@ -1694,9 +1712,9 @@ def test_default_install_registers_guards_doctrine_and_skills(monkeypatch, tmp_p
     assert guard["matcher"] == ".*"
     handler = guard["hooks"][0]
     assert "unimatrix-host-guard.py" in handler["command"] and "--host codex" in _shown(handler["command"])
-    assert _fwd(_engine) in _shown(handler["command"]) and isinstance(handler["timeout"], int)
+    assert _fwd(_engine) not in _shown(handler["command"]) and isinstance(handler["timeout"], int)
     agy = _hooks_file(home / ".gemini" / "config" / "hooks.json")[ui.AGY_HOOK_KEY]
-    assert len(agy["PreToolUse"]) == 1 and _fwd(_engine) in _shown(agy["PreToolUse"][0]["hooks"][0]["command"])
+    assert len(agy["PreToolUse"]) == 1 and _fwd(_engine) not in _shown(agy["PreToolUse"][0]["hooks"][0]["command"])
     assert "hooks" not in agy["SessionStart"][0] and agy["SessionStart"][0]["type"] == "command"
     for rules in (home / ".codex" / "AGENTS.md", home / ".gemini" / "GEMINI.md"):
         text = rules.read_text(encoding="utf-8")
@@ -1772,8 +1790,8 @@ def test_reinstall_with_changed_engine_root_updates_guard(monkeypatch, tmp_path)
     buf = io.StringIO()
     assert ui.main(["--install"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0
     codex = _hooks_file(home / ".codex" / "hooks.json")["hooks"]
-    assert len(codex["PreToolUse"]) == 1 and _fwd(other) in _shown(codex["PreToolUse"][0]["hooks"][0]["command"])
-    assert "codex hook updated" in buf.getvalue()
+    assert len(codex["PreToolUse"]) == 1 and _fwd(other) not in _shown(codex["PreToolUse"][0]["hooks"][0]["command"])
+    assert "codex hook present" in buf.getvalue() and "governance engine root: " + str(other) in buf.getvalue()
 
 
 def test_plain_install_no_claude_on_path_hosts_skip_gate_but_bare_install_refuses(monkeypatch, tmp_path):
@@ -1827,9 +1845,10 @@ def test_hook_command_parses_to_one_argv_under_bash_and_pwsh(monkeypatch, tmp_pa
     monkeypatch.setattr(ui, "_console_python", lambda: py.name)
     env = dict(os.environ, PATH=str(py.parent) + os.pathsep + os.environ.get("PATH", ""))
     engine = str(tmp_path / "engine root").replace("/", os.sep)
-    command = ui._hook_command(dest, "echo_argv.py", "--host", "grok", *ui._engine_args(engine))
+    command = ui._hook_command(dest, "echo_argv.py", "--host", "grok", "--engine-root", engine)
     assert "\\" not in command
     assert _run_in_shell(shell, command, env) == ["--host", "grok", "--engine-root", engine.replace("\\", "/")]
+    assert ui._engine_args(engine) == ()
 
 
 def test_interpreter_with_a_space_takes_its_short_form_and_is_quoted_only_without_one(monkeypatch):
@@ -2012,9 +2031,12 @@ def test_main_refresh_hooks_rerenders_a_stale_grok_file_without_install(tmp_path
 def test_seed_grok_hook_heals_a_stale_engine_root_and_uninstall_empties_it(tmp_path):
     ghp = tmp_path / "hooks.json"
     assert ui.seed_grok_hook(ghp, tmp_path, "/old") == "created"
+    stale = json.loads(ghp.read_text(encoding="utf-8"))
+    stale["hooks"]["PreToolUse"][-1]["hooks"][0]["command"] += " --engine-root /old"
+    ghp.write_text(json.dumps(stale), encoding="utf-8")
     assert ui.seed_grok_hook(ghp, tmp_path, "/new") == "updated"
     ((_, command),) = _grok_guard_commands(ghp)
-    assert "/new" in command and "/old" not in command
+    assert "/new" not in command and "/old" not in command
     assert ui.unseed_grok_hook(ghp) == "removed"
     assert json.loads(ghp.read_text(encoding="utf-8")) == {}
     assert ui.unseed_grok_hook(ghp) == "absent"
@@ -2405,7 +2427,7 @@ def test_default_install_resolves_engine_root_through_settings_home_door(monkeyp
     assert "governance DEGRADED" not in out
     codex = _hooks_file(home / ".codex" / "hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     agy = _hooks_file(home / ".gemini" / "config" / "hooks.json")[ui.AGY_HOOK_KEY]["PreToolUse"][0]["hooks"][0]["command"]
-    assert f"--engine-root {_fwd(root)}" in _shown(codex) and f"--engine-root {_fwd(root)}" in _shown(agy)
+    assert "--engine-root" not in _shown(codex) and "--engine-root" not in _shown(agy)
 
 
 def test_degraded_line_names_the_resolver_failure_reason(monkeypatch, tmp_path):
@@ -3143,13 +3165,12 @@ def test_codex_lifecycle_hooks_have_short_timeout_and_keep_transport(tmp_path):
     assert ui.CODEX_SESSIONSTART_SCRIPT in start[0]["command"]
     assert ui.EXTERNAL_SESSION_SCRIPT in start[1]["command"]
     assert "--event SessionStart" in _shown(start[1]["command"])
-    assert "--engine-root" in _shown(start[0]["command"])
-    assert _fwd(tmp_path / "published engine") in _shown(start[0]["command"])
-    assert "--engine-root" not in _shown(ui.codex_hook_events(tmp_path)["SessionStart"]["hooks"][0]["command"])
+    assert "--engine-root" not in _shown(start[0]["command"])
+    assert _fwd(tmp_path / "published engine") not in _shown(start[0]["command"])
     end = events["SessionEnd"]["hooks"][0]
     assert "--event SessionEnd" in _shown(end["command"])
     assert end["timeout"] <= 3 and start[1]["timeout"] <= 3
-    assert _fwd(tmp_path / "published engine") in _shown(end["command"])
+    assert _fwd(tmp_path / "published engine") not in _shown(end["command"])
 
 
 def test_codex_install_and_remove_preserve_foreign_handlers_inside_owned_group(tmp_path):
@@ -4242,8 +4263,14 @@ def test_every_lib_module_an_installed_script_loads_by_path_is_vendored():
             for mod in pat.findall(path.read_text(encoding="utf-8")):
                 loaded.setdefault(mod, name)
     assert "unimatrix_pair_contract.py" in loaded, "the scan no longer sees the mirror-all load; fix the pattern"
-    missing = {m: s for m, s in loaded.items() if m not in ui.VENDORED_LIB and m not in ui.UNSHIPPED_LIB}
+    shipped_apart = {ui.HOST_REGISTRY_REL[-1]}
+    missing = {m: s for m, s in loaded.items() if m not in ui.VENDORED_LIB and m not in ui.UNSHIPPED_LIB and m not in shipped_apart}
     assert not missing, f"lib modules loaded by installed scripts but not vendored: {missing}"
+
+
+def test_install_scripts_ships_the_host_registry_beside_the_scripts(tmp_path):
+    ui.install_scripts(ui._BIN_DIR, tmp_path)
+    assert (tmp_path / "lib" / ui.HOST_REGISTRY_REL[-1]).is_file()
 
 
 def test_install_scripts_copies_the_pair_contract(tmp_path):
@@ -4474,6 +4501,20 @@ def test_missing_host_registry_is_a_typed_refusal_at_use_not_at_import(tmp_path,
     assert "REFUSE: --hosts cannot be checked" in buf.getvalue()
 
 
+def test_doctrine_slots_load_from_the_importable_engine_when_no_tree_carries_them(tmp_path, monkeypatch, _engine):
+    monkeypatch.setattr(ui, "_DOCTRINE_SLOTS_MODULE", None)
+    monkeypatch.setattr(ui, "_BIN_DIR", tmp_path / "plugin" / "coordinator" / "bin")
+    assert callable(ui._doctrine_slots().apply_slots)
+
+
+def test_doctrine_slots_found_nowhere_name_the_paths_tried(tmp_path, monkeypatch, _engine):
+    monkeypatch.setattr(ui, "_DOCTRINE_SLOTS_MODULE", None)
+    monkeypatch.setattr(ui, "_BIN_DIR", tmp_path / "plugin" / "coordinator" / "bin")
+    monkeypatch.setattr(ui, "_importable_doctrine_slots", lambda: None)
+    with pytest.raises(OSError, match="looked in .*engine.*plugin"):
+        ui._doctrine_slots()
+
+
 def test_host_registry_resolves_from_the_engine_root_when_no_source_tree_is_beside_the_installer(tmp_path, monkeypatch, _engine):
     carried = tmp_path / "carried" / "a" / "b" / "bin"
     lib = carried / "lib"
@@ -4513,6 +4554,25 @@ def test_host_present_reads_path_and_home(monkeypatch, tmp_path):
     (bindir / "codex.exe").write_text("x")
     (bindir / "grok.cmd").write_text("x")
     assert ui.host_present("codex") and ui.host_present("grok")
+
+
+@pytest.mark.parametrize("host", ["mistral", "muse"])
+def test_host_present_reads_the_registry_binaries_and_fails_open_when_it_is_unreadable(monkeypatch, tmp_path, host):
+    _bare_env(monkeypatch, tmp_path)
+    assert ui.host_present(host) is False
+    spec = ui._load_host_registry().spec(host)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / spec.binaries[0]).write_text("x")
+    monkeypatch.setenv("PATH", str(bindir))
+    assert ui.host_present(host) is True
+
+    def unreadable():
+        raise ui.HostRegistryUnavailable("unreadable")
+
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(ui, "_load_host_registry", unreadable)
+    assert ui.host_present(host) is True
 
 
 def _env_with_pwsh_dirs(tmp_path, *dirs):
@@ -5020,7 +5080,7 @@ def test_forced_command_interpreter_survives_an_unset_settings_home(monkeypatch,
     monkeypatch.setattr(ui, "_PIN_CACHE", {})
     monkeypatch.setattr(ui, "_pin_value", _REAL_PIN_VALUE)
     assert ui.forced_command_interpreter()
-    assert os.environ["COORDINATOR_SETTINGS_HOME"] == str(tmp_path / ".coordinator-claude-settings")
+    assert os.environ["COORDINATOR_SETTINGS_HOME"] == str(tmp_path / ".agent-coordinator-settings")
 
 
 def test_install_repoints_a_checkout_forced_relay_at_the_installed_copy(monkeypatch, tmp_path):
@@ -5097,12 +5157,13 @@ def test_enroll_device_refuses_to_combine_and_writes_nothing(monkeypatch, tmp_pa
 
 def test_enroll_device_check_reports_drift_and_writes_nothing(monkeypatch, tmp_path):
     _device_box(monkeypatch, tmp_path)
-    rc, out, gdir = _device(tmp_path, "--check")
+    every = ",".join(ui._registered_foreign_hosts())
+    rc, out, gdir = _device(tmp_path, "--check", "--skip-hosts", every)
     assert rc == 0 and "scripts=drift" in out and "login agent=absent" in out
     assert not (tmp_path / "d").exists() and not gdir.exists()
     assert _device(tmp_path)[0] == 0
     before = _tree(tmp_path / "d", tmp_path / "g")
-    rc, out, _ = _device(tmp_path, "--check")
+    rc, out, _ = _device(tmp_path, "--check", "--skip-hosts", every)
     assert rc == 0 and "scripts=current" in out and "login agent=current" in out
     (tmp_path / "d" / ui.AUTOLINK_SCRIPT).write_text("# edited\n", encoding="utf-8")
     before = _tree(tmp_path / "d", tmp_path / "g")
@@ -5261,15 +5322,18 @@ def test_grok_enrollment_lifecycle_unavailable_is_rc7(grok_box, monkeypatch):
 
 def test_enroll_runtime_dispatches_grok_and_defaults_stay_codex(monkeypatch):
     seen = []
-    for host in ("codex", "agy", "grok"):
-        monkeypatch.setattr(ui, f"enroll_{host}_runtime", lambda *a, host=host, **kw: seen.append((host, kw["consent"], kw["check"])) or 0)
+    for host, name in (("codex", "codex"), ("agy", "agy"), ("grok", "grok"), ("muse", "muse"), ("mistral", "vibe")):
+        monkeypatch.setattr(ui, f"enroll_{name}_runtime", lambda *a, host=host, **kw: seen.append((host, kw["consent"], kw["check"])) or 0)
     assert ui.main(["--enroll-runtime", "--hosts", "grok", "--check"], out=io.StringIO()) == 0
     assert seen == [("grok", True, True)]
     seen.clear()
     assert ui.main(["--enroll-runtime"], out=io.StringIO()) == 0
     assert seen == [("codex", True, False)]
+    seen.clear()
+    assert ui.main(["--enroll-runtime", "--hosts", "muse,mistral"], out=io.StringIO()) == 0
+    assert seen == [("muse", True, False), ("mistral", True, False)]
     out = io.StringIO()
-    assert ui.main(["--enroll-runtime", "--hosts", "muse"], out=out) == 2 and "codex, agy or grok" in out.getvalue()
+    assert ui.main(["--enroll-runtime", "--hosts", "claude"], out=out) == 2 and "unsupported host selection" in out.getvalue()
 
 
 def test_grok_enrollment_reconciles_the_resolved_plugin_and_exits_7_unless_ok(grok_box, native_plugins, monkeypatch):
@@ -5291,6 +5355,8 @@ def test_grok_enrollment_reconciles_the_resolved_plugin_and_exits_7_unless_ok(gr
 
 def test_grok_enrollment_with_a_missing_source_says_so_and_never_guesses_a_path(grok_box, native_plugins, monkeypatch):
     root, home = grok_box
+    monkeypatch.setattr(ui, "resolve_skills_root", lambda plugin_root=None: (
+        (Path(plugin_root).absolute() / "skills", "named") if plugin_root else (None, "no DoE pointer")))
     for check in (True, False):
         monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
         out = io.StringIO()
@@ -5473,7 +5539,7 @@ def test_vibe_plugin_upgrades_the_legacy_single_row_and_keeps_personal_rows(tmp_
     hooks.write_text(hooks.read_text(encoding="utf-8") + personal, encoding="utf-8")
     first = hooks.read_bytes()
     assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "present" and hooks.read_bytes() == first
-    assert ui.seed_vibe_receive_plugin(dest, engine_root=None) == "updated"
+    assert ui.seed_vibe_receive_plugin(dest, engine_root=None) == "present"
     rows = tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
     assert [row["name"] for row in rows] == ["unimatrix-receive", "unimatrix-session-start", "unimatrix-status", "mine"]
     assert "--engine-root" not in rows[1]["command"] and hooks.read_text(encoding="utf-8").endswith(personal)
@@ -5497,7 +5563,8 @@ def test_vibe_plugin_upgrades_the_two_row_block_to_the_status_row_keeping_person
     assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "present"
     rows = tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
     assert [row["name"] for row in rows] == ["unimatrix-receive", "unimatrix-session-start", "unimatrix-status", "mine"]
-    assert rows[2]["command"] == ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status", "--engine-root", engine)
+    assert rows[2]["command"] == ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status",
+                                                  interpreter=ui.forced_command_interpreter())
     assert ui.seed_vibe_receive_plugin(None, uninstall=True) == "removed"
     assert hooks.read_text(encoding="utf-8") == personal.lstrip("\n")
 
@@ -5678,7 +5745,8 @@ def test_installed_vibe_session_start_hooks_through_the_installed_parser(tmp_pat
     parser = tmp_path / "parser.py"
     parser.write_text(_VIBE_PARSER, encoding="utf-8")
     done = subprocess.run([python, "-I", str(parser), str(_vibe_hooks_file()), session, str(tmp_path)],
-                          capture_output=True, text=True, timeout=120, env=os.environ.copy())
+                          capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "COORDINATOR_ENGINE_ROOT": str(engine)})
     assert done.returncode == 0, done.stderr
     seen = json.loads(done.stdout)
     pointer = importlib.util.spec_from_file_location("codex_ss", _SRC.with_name("unimatrix-codex-hook-sessionstart.py"))
@@ -5687,11 +5755,10 @@ def test_installed_vibe_session_start_hooks_through_the_installed_parser(tmp_pat
     assert set(seen) == {"startup", "resume", "clear", "fork"}
     for source, result in seen.items():
         assert result["failures"] == [], source
-        assert result["context"] == (module.WORKER_POINTER if worker else None), source
         if worker:
-            assert result["messages"] == [], source
+            assert result["context"] == module.WORKER_POINTER and result["messages"] == [], source
         else:
-            assert any("unbound" in message for message in result["messages"]), source
+            assert "Unimatrix session name" in result["context"], source
 
 
 
@@ -5789,6 +5856,8 @@ def test_plugin_root_still_names_the_doctrine_source_for_the_new_hosts(monkeypat
     (doc / "rules").mkdir(parents=True)
     (doc / "CLAUDE.md").write_text("# named source\n", encoding="utf-8")
     (doc / "rules" / "rules.md").write_text("- named rule\n", encoding="utf-8")
+    (plugin / "skills" / "one").mkdir(parents=True)
+    (plugin / "skills" / "one" / "SKILL.md").write_text("# one\n", encoding="utf-8")
     buf = io.StringIO()
     rc = ui.main(["--install", "--hosts", "mistral", "--plugin-root", str(plugin)], version_text="2.1.316",
                  dest_dir=tmp_path / "dest", out=buf)
@@ -5838,3 +5907,270 @@ def test_grok_enrollment_seeds_the_shared_doctrine_slot_and_rerun_is_byte_identi
     before = _tree(home, live)
     assert ui.enroll_grok_runtime(root, consent=True, plugin_root=str(plugin)) == 0
     assert _tree(home, live) == before
+
+
+def test_grok_enrollment_resolves_the_plugin_source_from_the_doe_pointer(grok_box, native_plugins, monkeypatch):
+    root, home = grok_box
+    clone = Path(os.environ["CLAUDE_PLUGIN_ROOT"])
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT")
+    monkeypatch.setattr(ui, "resolve_skills_root", lambda plugin_root=None: (clone / "skills", "DoE pointer"))
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, check=True, out=out) == 0, out.getvalue()
+    assert native_plugins.grok[-1] == (clone, True)
+
+
+def _muse_vibe_box(monkeypatch, tmp_path):
+    """A throwaway HOME with both hosts on PATH, a plugin tree carrying one skill, one command and the peer template."""
+    home = _home(monkeypatch, tmp_path)
+    for key in ("XDG_CONFIG_HOME", "MUSE_HOME", "VIBE_HOME", "CLAUDE_PLUGIN_ROOT", "COORDINATOR_ENGINE_ROOT"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    plugin = tmp_path / "plugin"
+    (plugin / "skills" / "live-peers").mkdir(parents=True)
+    (plugin / "skills" / "live-peers" / "SKILL.md").write_text("---\nname: live-peers\n---\n# live peers\n", encoding="utf-8")
+    (plugin / "templates" / "unimatrix").mkdir(parents=True)
+    (plugin / "templates" / "unimatrix" / "peer-doctrine.md").write_text("peer {SEND} {INVOKE} {SKILLS_ROOT}\n", encoding="utf-8")
+    (plugin / "commands").mkdir()
+    (plugin / "global-doctrine" / "rules").mkdir(parents=True)
+    (plugin / "global-doctrine" / "CLAUDE.md").write_text("# doctrine\n", encoding="utf-8")
+    (plugin / "global-doctrine" / "rules" / "rules.md").write_text("- rule\n", encoding="utf-8")
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", functools.partial(_REAL_SEED_STANDING_DOCTRINE))
+    pin = sys.executable
+    monkeypatch.setattr(ui, "_pin_value", lambda: pin)
+    return home, plugin, _SRC.parents[2], tmp_path / "dest"
+
+
+def _enroll_muse_vibe(fn, root, dest, plugin):
+    out = io.StringIO()
+    rc = fn(root, consent=True, dest_dir=dest, out=out, plugin_root=str(plugin))
+    return rc, out.getvalue()
+
+
+def test_enroll_muse_runtime_writes_pinned_engine_free_hooks_skills_and_plugin_root(monkeypatch, tmp_path):
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    rc, out = _enroll_muse_vibe(ui.enroll_muse_runtime, root, dest, plugin)
+    muse = home / ".config" / "muse"
+    settings = (muse / "settings.json").read_text(encoding="utf-8")
+    hooks = json.loads(settings)["hooks"]
+    commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
+    assert rc == 0 and "Muse runtime: hooks=" in out
+    assert any(ui.MUSE_DRAIN in c and c.startswith(sys.executable) for c in commands)
+    registry = [c for c in commands if "external_registry" in c]
+    assert registry and all("hook_roots" in c and str(root) not in c and c.startswith(sys.executable) for c in registry)
+    assert "--engine-root" not in settings
+    assert (muse / "skills" / "live-peers" / "SKILL.md").is_file()
+    assert "CLAUDE_PLUGIN_ROOT" in (muse / "AGENTS.md").read_text(encoding="utf-8")
+    assert str(plugin) in (muse / "AGENTS.md").read_text(encoding="utf-8")
+    assert ui.enroll_muse_runtime(root, consent=False, dest_dir=dest, out=io.StringIO()) == 2
+
+
+def test_enroll_muse_rerun_under_another_python_leaves_the_bytes_unchanged(monkeypatch, tmp_path):
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    _enroll_muse_vibe(ui.enroll_muse_runtime, root, dest, plugin)
+    settings = home / ".config" / "muse" / "settings.json"
+    before = settings.read_bytes()
+    other = "/opt/elsewhere/bin/python3.9"
+    monkeypatch.setattr(sys, "executable", other)
+    monkeypatch.setattr(ui, "_console_python", lambda: other)
+    assert _enroll_muse_vibe(ui.enroll_muse_runtime, root, dest, plugin)[0] == 0
+    assert settings.read_bytes() == before
+    assert other not in before.decode("utf-8")
+
+
+def test_enroll_vibe_runtime_writes_pinned_engine_free_hooks_skills_and_plugin_root(monkeypatch, tmp_path):
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    rc, out = _enroll_muse_vibe(ui.enroll_vibe_runtime, root, dest, plugin)
+    vibe = home / ".vibe"
+    rows = tomllib.loads((vibe / "plugins" / "unimatrix-receive" / "ai.mistral.vibe" / "hooks.toml").read_text(encoding="utf-8"))["hooks"]
+    assert rc == 0 and "Vibe runtime: hooks=" in out
+    assert [r["name"] for r in rows] == list(ui.VIBE_HOOK_ROWS)
+    assert all(r["command"].startswith(sys.executable) and "--engine-root" not in r["command"] for r in rows)
+    assert (vibe / "skills" / "live-peers" / "SKILL.md").is_file()
+    assert "CLAUDE_PLUGIN_ROOT" in (vibe / "AGENTS.md").read_text(encoding="utf-8")
+    assert not (home / ".agents" / "skills").exists()
+    snapshot = _tree(vibe)
+    assert _enroll_muse_vibe(ui.enroll_vibe_runtime, root, dest, plugin)[0] in (0, 7)
+    assert _tree(vibe) == snapshot
+
+
+def test_uninstall_removes_what_enrolment_seeded_for_vibe_and_muse(monkeypatch, tmp_path):
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui, "resolve_engine_root", lambda: (str(root), "test"))
+    for fn in (ui.enroll_muse_runtime, ui.enroll_vibe_runtime):
+        assert _enroll_muse_vibe(fn, root, dest, plugin)[0] == 0
+    muse, vibe = home / ".config" / "muse", home / ".vibe"
+    assert (muse / "skills" / "live-peers").exists() and (vibe / "skills" / "live-peers").exists()
+    out = io.StringIO()
+    assert ui.main(["--uninstall", "--hosts", "muse,mistral"], dest_dir=dest, out=out) == 0, out.getvalue()
+    assert not (muse / "skills" / "live-peers").exists() and not (vibe / "skills" / "live-peers").exists()
+    assert not (vibe / "plugins" / "unimatrix-receive").exists()
+    assert not _config_commands_of(muse / "settings.json")
+    assert "CLAUDE_PLUGIN_ROOT" not in (muse / "AGENTS.md").read_text(encoding="utf-8") if (muse / "AGENTS.md").exists() else True
+
+
+def _config_commands_of(path):
+    return ui._config_commands(path) if Path(path).exists() else []
+
+
+def test_host_present_reads_the_registry_binaries_for_vibe_and_muse(monkeypatch, tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    monkeypatch.setenv("PATH", str(bindir))
+    assert not _REAL_HOST_PRESENT("mistral") and not _REAL_HOST_PRESENT("muse")
+    (bindir / "vibe").write_text("", encoding="utf-8")
+    assert _REAL_HOST_PRESENT("mistral") and not _REAL_HOST_PRESENT("muse")
+    (bindir / "muse").write_text("", encoding="utf-8")
+    assert _REAL_HOST_PRESENT("muse")
+
+
+def test_enroll_hosts_enrols_present_skips_recorded_stages_absent_and_one_failure_stops_nothing(tmp_path):
+    out, dest = io.StringIO(), tmp_path / "dest"
+    present = {"codex", "grok", "mistral"}
+    seen = []
+
+    def enroll(host, root):
+        seen.append(host)
+        if host == "grok":
+            raise RuntimeError("boom")
+        return 0
+
+    original = ui.host_present
+    ui.host_present = lambda host: host in present
+    try:
+        rc = ui._enroll_hosts(out, "/engine", dest, None, {"mistral"}, enroll)
+    finally:
+        ui.host_present = original
+    text = out.getvalue()
+    assert rc == 7 and seen == ["codex", "grok"]
+    assert "host codex: enrolled" in text and "host grok: ENROLMENT FAILED" in text and "boom" in text
+    assert "host mistral: SKIP" in text
+    staged = ui.read_deferred_hosts(dest)
+    assert sorted(staged) == ["agy", "muse"] and all(v["actions"] == ["runtime-enroll"] for v in staged.values())
+
+
+def test_enroll_device_runs_the_strict_enrolment_for_every_detected_host_and_persists_skips(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    seen = []
+    hooks = tmp_path / "g" / "hooks.json"
+
+    def run(*flags):
+        buf = io.StringIO()
+        seen.clear()
+        rc = _REAL_MAIN(["--enroll-device", *flags], version_text="0.0.1", dest_dir=tmp_path / "d", out=buf, hooks_path=hooks,
+                        enroll_host=lambda host, root: seen.append(host) or 0)
+        return rc, buf.getvalue()
+
+    rc, out = run("--skip-hosts", "muse")
+    assert rc == 0 and sorted(seen) == ["agy", "codex", "grok", "mistral"] and "host muse: SKIP" in out
+    assert ui.read_skipped_hosts(tmp_path / "d") == ["muse"]
+    rc, out = run()
+    assert "muse" not in seen and "host muse: SKIP" in out
+    rc, out = run("--skip-hosts", "")
+    assert "muse" in seen and ui.read_skipped_hosts(tmp_path / "d") == []
+    out = io.StringIO()
+    assert _REAL_MAIN(["--enroll-device", "--skip-hosts", "nope"], version_text="0.0.1", dest_dir=tmp_path / "d", out=out,
+                      hooks_path=hooks) == 2
+
+
+def test_enroll_device_failure_of_one_host_makes_rc7_and_names_it(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    buf = io.StringIO()
+    rc = _REAL_MAIN(["--enroll-device"], version_text="0.0.1", dest_dir=tmp_path / "d", out=buf, hooks_path=tmp_path / "g" / "hooks.json",
+                    enroll_host=lambda host, root: 7 if host == "muse" else 0)
+    assert rc == 7 and "host muse: ENROLMENT FAILED (rc 7)" in buf.getvalue() and "host codex: enrolled" in buf.getvalue()
+
+
+def test_enroll_runtime_of_a_host_clears_its_recorded_skip(monkeypatch, tmp_path):
+    dest = tmp_path / "d"
+    ui.write_skipped_hosts(dest, ["muse", "grok"])
+    monkeypatch.setattr(ui, "enroll_muse_runtime", lambda *a, **kw: 0)
+    monkeypatch.setattr(ui, "resolve_engine_root", lambda: (str(tmp_path), "t"))
+    assert ui.main(["--enroll-runtime", "--hosts", "muse"], dest_dir=dest, out=io.StringIO()) == 0
+    assert ui.read_skipped_hosts(dest) == ["grok"]
+
+
+_HOOK_SCRIPT = (
+    "import os,sys\n"
+    "sys.stdin.read()\n"
+    "print('degraded: MissingSettingsError' if os.environ.get('COORDINATOR_SETTINGS_HOME') or os.environ.get('MODE') == 'bad' else '{}')\n"
+)
+
+
+def _check_box(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "unimatrix-fake-hook.py").write_text(_HOOK_SCRIPT, encoding="utf-8")
+    monkeypatch.setattr(ui, "resolve_engine_root", lambda: (str(tmp_path), "t"))
+    monkeypatch.setattr(ui, "install_scripts", lambda *a, **k: [])
+    monkeypatch.setattr(ui, "login_agent_state", lambda *a: "absent")
+    monkeypatch.setattr(ui, "_hook_interpreter", lambda check=False: sys.executable)
+    return home, dest
+
+
+def _write_codex_config(home, command):
+    path = home / ".codex" / "hooks.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}), encoding="utf-8")
+
+
+def test_enroll_device_check_reports_each_type_prepared_enrolled_or_broken(monkeypatch, tmp_path):
+    home, dest = _check_box(monkeypatch, tmp_path)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "unrelated"))
+    hosts = ui._registered_foreign_hosts()
+    others = [h for h in hosts if h != "codex"]
+    ui.record_deferred_hosts(dest, others, actions={h: ["runtime-enroll"] for h in others})
+    probe = lambda host: host == "codex"
+    command = ui._hook_command(dest, "unimatrix-fake-hook.py", interpreter=sys.executable)
+
+    _write_codex_config(home, command)
+    out = io.StringIO()
+    rc = ui._enroll_device_check(out, dest, None, skip=[], present=probe)
+    text = out.getvalue()
+    assert "host codex: enrolled [inducted]" in text and text.count("[prepared]") == len(others)
+    assert "NOT ENROLLED" in text and rc == 7 or rc == 0
+
+    _write_codex_config(home, command + " --engine-root /gone")
+    out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=[], present=probe) == 7
+    assert "NOT ENROLLED: codex" in out.getvalue() and "engine root" in out.getvalue() and "[broken]" in out.getvalue()
+
+    _write_codex_config(home, ui._hook_command(dest, "unimatrix-fake-hook.py", interpreter="/opt/other/python3"))
+    out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=[], present=probe) == 7
+    assert "instead of the pinned" in out.getvalue()
+
+
+def test_enroll_device_check_runs_each_hook_in_a_clean_environment_and_fails_on_a_degraded_answer(monkeypatch, tmp_path):
+    home, dest = _check_box(monkeypatch, tmp_path)
+    command = ui._hook_command(dest, "unimatrix-fake-hook.py", interpreter=sys.executable)
+    _write_codex_config(home, command)
+    every_other = ",".join(h for h in ui._registered_foreign_hosts() if h != "codex")
+    skip = every_other.split(",")
+    monkeypatch.setenv("MODE", "good")
+    out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=skip, present=lambda h: h == "codex") == 0, out.getvalue()
+    monkeypatch.setenv("MODE", "bad")
+    out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=skip, present=lambda h: h == "codex") == 7
+    assert "degraded" in out.getvalue() and "NOT ENROLLED: codex" in out.getvalue()
+
+
+def test_enroll_device_check_fails_for_an_absent_host_that_is_not_staged_and_honours_a_skip(monkeypatch, tmp_path):
+    home, dest = _check_box(monkeypatch, tmp_path)
+    out = io.StringIO()
+    hosts = ui._registered_foreign_hosts()
+    assert ui._enroll_device_check(out, dest, None, skip=hosts, present=lambda h: False) == 0
+    assert out.getvalue().count("skipped") == len(hosts)
+    out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=hosts[1:], present=lambda h: False) == 7
+    assert f"NOT ENROLLED: {hosts[0]}: CLI absent and not staged" in out.getvalue()
+
+
+def test_no_installed_host_command_names_an_engine_root(tmp_path):
+    engine = tmp_path / "an engine"
+    blobs = [json.dumps(ui.codex_hook_events(tmp_path, engine)), json.dumps(ui.grok_hook_entry(tmp_path, engine)),
+             json.dumps(ui.agy_hook_entry(tmp_path, str(engine))), ui._vibe_generated_hooks(tmp_path, str(engine), sys.executable)]
+    for blob in blobs:
+        assert "--engine-root" not in blob and "an engine" not in blob

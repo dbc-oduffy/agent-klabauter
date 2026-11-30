@@ -14,6 +14,8 @@ except ImportError:  # Windows: the spool is locked through msvcrt on a sidecar 
 import contextlib
 import json
 import os
+import shlex
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -59,16 +61,45 @@ def _live_roots(env=None):
             yield sid, pid
 
 
-def _routing_name(sid):
-    path = _paths.settings_home() / "host-sessions" / "mistral" / f"{sid}.json"
+def registered_name(provider, sid) -> "str | None":
+    """The engine-allocated name in host-sessions/<provider>/<sid>.json, or None without a live valid row."""
+    path = _paths.settings_home() / "host-sessions" / provider / f"{sid}.json"
     try:
         row = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        row = None
-    if (isinstance(row, dict) and row.get("provider") == "mistral" and row.get("session_id") == sid
+        return None
+    if (isinstance(row, dict) and row.get("provider") == provider and row.get("session_id") == sid
             and "ended_at" not in row and _paths.safe_alias(row.get("name"))):
         return row["name"]
-    return f"vibe-{sid}"
+    return None
+
+
+def peer_row(provider, prefix, sid) -> dict:
+    """The roster row: the registry name, with the raw `<prefix>-<uuid>` kept as a send alias when the two differ."""
+    raw = f"{prefix}-{sid}"
+    name = registered_name(provider, sid) or raw
+    row = {"name": name, "vendor": provider, "target": sid}
+    if name != raw:
+        row["aliases"] = [raw]
+    return row
+
+
+def send_command() -> str:
+    """The exact `unimatrix-send` invocation (interpreter plus installed script) a session runs, quoted for its shell."""
+    script = Path(__file__).resolve().parents[2] / "unimatrix-send.py"
+    if sys.platform == "win32":
+        return "& '{}' '{}'".format(str(sys.executable).replace("'", "''"), str(script).replace("'", "''"))
+    return f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}"
+
+
+def identity_context(name, degraded=None) -> str:
+    """The text that tells a session its own Unimatrix address and how to send, for hook additional context."""
+    send = send_command()
+    head = f"Your Unimatrix session name is {name}"
+    if degraded:
+        head += f" (raw routable address; registration degraded: {degraded})"
+    return (f"{head}. Other agents reach you with --to {name}. To message an agent: "
+            f"{send} --to <name> '<message>'. To list peers: {send} --list.")
 
 
 def live_sender(env=None, *, parent_of=None):
@@ -217,8 +248,7 @@ class VibeAdapter:
 
     def discover_peers(self, **kwargs) -> list[dict]:
         """Build peer rows from the native Vibe active locks."""
-        return [{"name": _routing_name(sid), "vendor": self.vendor, "target": sid}
-                for sid, _ in _live_roots(kwargs.get("env"))]
+        return [peer_row("mistral", "vibe", sid) for sid, _ in _live_roots(kwargs.get("env"))]
 
     async def deliver(self, peer: dict, text: str, **kwargs) -> str:
         sid = peer["target"]

@@ -41,10 +41,6 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 _SETUP_TEMPLATE_FILES = ["publish_sync.py", ".percolate-identity.example"]
 _SETUP_TEMPLATE_HOOK_FILES = [
     "percolate-hooks/README.md",
-    "percolate-hooks/percolate-store.yaml",
-    "percolate-hooks/coordinator-claude/pre-ci/.gitkeep",
-    "percolate-hooks/coordinator-claude/pre-rsync/.gitkeep",
-    "percolate-hooks/coordinator-claude-toplevel-wiki/post-rsync/publish-native-allowlist.txt",
 ]
 
 
@@ -639,7 +635,7 @@ def test_ac7_guard_tracked_path_set_derives_from_manifest_module_not_hardcoded(t
     SETUP_TEMPLATE_HOOK_FILES entries, not a hardcoded count. Load the real
     manifest module and assert `_percolation_and_path_steps` builds its
     `manifest_relative_paths`/careful-write allowlist from exactly those
-    entries (7 today) -- a change to the manifest module changes the guard's
+    entries (3 today) -- a change to the manifest module changes the guard's
     membership automatically, with no second list to keep in sync."""
     import importlib.util
 
@@ -652,7 +648,7 @@ def test_ac7_guard_tracked_path_set_derives_from_manifest_module_not_hardcoded(t
     spec.loader.exec_module(module)
 
     combined = frozenset(module.SETUP_TEMPLATE_FILES) | frozenset(module.SETUP_TEMPLATE_HOOK_FILES)
-    assert len(combined) == 7
+    assert len(combined) == 3
     assert combined == frozenset(_SETUP_TEMPLATE_FILES + _SETUP_TEMPLATE_HOOK_FILES)
 
     # And that set is exactly what a foreign-tracked overwrite in
@@ -662,3 +658,57 @@ def test_ac7_guard_tracked_path_set_derives_from_manifest_module_not_hardcoded(t
     # SOURCE of that set to the manifest module, not a hand-copied literal).
     for rel in combined:
         _assert_careful_write_in_manifest(rel, combined)  # must not raise
+
+
+_OLD_NAME_HOOK_TREE = [
+    "percolate-hooks/coordinator-claude/pre-ci/.gitkeep",
+    "percolate-hooks/coordinator-claude/pre-rsync/.gitkeep",
+    "percolate-hooks/coordinator-claude-toplevel-wiki/post-rsync/publish-native-allowlist.txt",
+]
+_RENAMED_HOOK_TREE = [
+    "percolate-hooks/agent-coordinator/pre-ci/.gitkeep",
+    "percolate-hooks/agent-coordinator/pre-rsync/.gitkeep",
+    "percolate-hooks/agent-coordinator-toplevel-wiki/post-rsync/publish-native-allowlist.txt",
+]
+
+
+@pytest.mark.parametrize(
+    "vestigial_tree",
+    [
+        pytest.param(_OLD_NAME_HOOK_TREE, id="published-453be59-old-dir-names"),
+        pytest.param(_RENAMED_HOOK_TREE, id="renamed-agent-coordinator-dirs"),
+    ],
+)
+def test_real_manifest_installs_from_a_public_source_tree_without_the_store(
+    tmp_path: Path, vestigial_tree
+) -> None:
+    """A public source tree never carries percolate-store.yaml (excluded from
+    publish), so the real manifest must install in full without it, in either
+    template-dir naming."""
+    import importlib.util
+
+    manifest_path = (
+        substrate.Path(__file__).resolve().parents[2]
+        / "coordinator" / "lib" / "setup-templates-manifest.py"
+    )
+    spec = importlib.util.spec_from_file_location("_public_install_manifest", manifest_path)
+    manifest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(manifest)
+    rows = list(manifest.SETUP_TEMPLATE_FILES) + list(manifest.SETUP_TEMPLATE_HOOK_FILES)
+
+    src_files = rows + vestigial_tree
+    setup_src = _make_src_tree(tmp_path, src_files)
+    assert not (setup_src / "percolate-hooks" / "percolate-store.yaml").exists()
+
+    install_base = tmp_path / "install_base"
+    _percolation_and_path_steps(
+        setup_src,
+        list(manifest.SETUP_TEMPLATE_FILES),
+        list(manifest.SETUP_TEMPLATE_EXEC_FILES),
+        list(manifest.SETUP_TEMPLATE_HOOK_FILES),
+        str(install_base), install_base / "bin", False,
+    )
+
+    setup_dest = install_base / ".claude" / "setup"
+    for rel in rows:
+        assert (setup_dest / rel).is_file(), rel

@@ -32,6 +32,7 @@ def _repo(tmp_path, seed_src: str):
     root = tmp_path / "repo"
     root.mkdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    (root / "coordinator_core").mkdir()
     _write(root, LIB, "def committed():\n    return 1\n")
     _write(root, SEED, seed_src)
     _git(root, "add", "-A")
