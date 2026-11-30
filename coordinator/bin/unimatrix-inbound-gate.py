@@ -18,6 +18,14 @@ The receipts oracle matches a digest absent from the baseline taken before the p
 digest covers the wire line, which the sender wraps, so the probe text cannot be hashed ahead);
 rows are never filtered by a sender field (the deployed relay records none); box names compare case-folded.
 Boxes probe one at a time, so a digest new since the baseline is that box's probe.
+
+When the alias's dial fails before any command ran (`_NOT_CONNECTED`: ssh's own connect, resolve, banner or
+host-key-verification line) the pinned ssh-config HostName may be stale after the far box changed network.
+Only then `live_routes` yields up to `ROUTES_TRIED` live addresses (fresh mDNS A records, the machine-local
+`unimatrix.addresses.<box>` list, the `<box>-lan` alias HostName, `.local` names, the roster host), each
+TCP-checked, and the probe is redialled over the same alias with `HostName=<address>`,
+`StrictHostKeyChecking=yes` and the alias's host-key identity: a different machine at that address is refused.
+The healthy path runs one ssh and no lookup. Nothing live leaves the existing single connect-timeout retry.
 """
 from __future__ import annotations
 
@@ -51,6 +59,10 @@ MISSING = "missing"
 # ssh's own connect-timeout stderr; the runner's TimeoutExpired (a hung command) never matches, so a probe is not resent.
 _CONNECT_TIMEOUT = re.compile(r"(?:Connection|Operation) timed out|Connection timeout", re.I)
 RETRY_NOTE = "ssh retried once after connect timeout"
+# trap: anchored at a line start so a mid-session fault never matches; a probe that may have run is not resent.
+_NOT_CONNECTED = re.compile(r"^(?:ssh: connect to host |ssh: Could not resolve hostname |"
+                            r"Connection timed out during banner exchange|Host key verification failed)", re.I | re.M)
+ROUTES_TRIED = 4
 
 READ_KEY = object()  # main(required=READ_KEY) reads REQUIRED_KEY; an explicit set or None (any one box) skips the read
 
@@ -197,10 +209,12 @@ exit 127
 def probe_box(member: dict, target: tuple[str, str], *, run_ssh: Any, fetch_receipts: Any, key: str,
               send_command: str | None = None, timeout: float = DEFAULT_TIMEOUT_S,
               interval: float = DEFAULT_INTERVAL_S, sleep: Any = time.sleep, now: Any = time.time,
-              local_box: str | None = None) -> tuple[str, str, str, str]:
+              local_box: str | None = None, live_routes: Any = None) -> tuple[str, str, str, str]:
     """Probe one far box: (box, status, hop, detail).
 
-    `run_ssh(member, key, command)` -> CompletedProcess, dialling `member["alias"]`; `fetch_receipts(session_id,
+    `live_routes(member)` (None = no fallback) yields `(address, [ssh option, ...])` after a dial that failed
+    before its command ran; the first redial that connects is the result, and a redial carries the options as
+    `member["ssh_options"]`. `run_ssh(member, key, command)` -> CompletedProcess, dialling `member["alias"]`; `fetch_receipts(session_id,
     since)` -> rows. The poll budget is `timeout / interval` receipts reads, never a clock deadline. With
     `local_box` the target is addressed `<name>.<local_box>`: a far box that mirrors two same-named sessions
     treats the bare name as ambiguous. `send_command` None runs `far_send_command()`."""
@@ -221,20 +235,35 @@ def probe_box(member: dict, target: tuple[str, str], *, run_ssh: Any, fetch_rece
             command += f" || {'s' if send_command is None else base} --to {shlex.quote(name)} {text}"
     res = run_ssh(member, key, command)
     retried = False
-    if res.returncode == 255 and _CONNECT_TIMEOUT.search(_text(res.stderr)):
+    reached = None
+    tried: list[str] = []
+    if live_routes is not None and res.returncode == 255 and _NOT_CONNECTED.search(_text(res.stderr)):
+        for address, options in live_routes(member):
+            tried.append(address)
+            attempt = run_ssh({**member, "ssh_options": list(options)}, key, command)
+            if not (attempt.returncode == 255 and _NOT_CONNECTED.search(_text(attempt.stderr))):
+                res, reached = attempt, address
+                break
+    if reached is None and res.returncode == 255 and _CONNECT_TIMEOUT.search(_text(res.stderr)):
         retried = True
         res = run_ssh(member, key, command)
+    note = RETRY_NOTE if retried else ""
+    if reached is not None:
+        old = member.get("pinned_hostname")
+        note = f"reached at {reached}" + (f" (pinned HostName {old} stale)" if old else "")
     if res.returncode == 255:
         detail = _text(res.stderr).strip()[:200] or "ssh failed"
-        return box, MISSING, "ssh", detail + (f"; {RETRY_NOTE}" if retried else "")
+        if tried and reached is None:
+            detail += f"; live addresses tried: {', '.join(tried)}"
+        return box, MISSING, "ssh", detail + (f"; {note}" if note else "")
     send_failed = res.returncode != 0
     polls = max(1, int(timeout // interval)) if interval > 0 else 1
     for n in range(polls):
         if _digests(fetch_receipts(sid, since)) - baseline:
-            return box, (ARRIVED if n == 0 else QUEUED), "relay-in", RETRY_NOTE if retried else ""
+            return box, (ARRIVED if n == 0 else QUEUED), "relay-in", note
         if n + 1 < polls:
             sleep(interval)
-    tail = f"; {RETRY_NOTE}" if retried else ""
+    tail = f"; {note}" if note else ""
     if send_failed:
         return box, MISSING, "send", ((_text(res.stderr) or _text(res.stdout)).strip()[:200] or f"rc {res.returncode}") + tail
     return box, MISSING, "relay-in", f"no receipt for {sid} within {timeout:g}s{tail}"
@@ -264,10 +293,84 @@ def run_gate(members: Any, target: tuple[str, str], *, run_ssh: Any, fetch_recei
     return missing
 
 
+def live_routes(member: dict, limit: int = ROUTES_TRIED) -> Any:
+    """Yield `(address, [ssh option, ...])` for each live address of far `member`, at most `limit`.
+
+    Runs only after the alias's dial failed. `ssh -G` supplies the pinned HostName, port and host-key identity once
+    (a failure yields nothing: no identity, nothing to verify). Sources in order: fresh mDNS A records of each
+    `.local` name, the machine-local address list (IPv4), the `<box>-lan` alias HostName, the `.local` names, the
+    roster host; the pinned HostName is skipped as a literal. A failing source drops only itself. Each address
+    passes a TCP connect first. Options pin `HostName`, strict host-key checking and the identity: another
+    machine at the address is refused. Sets `member["pinned_hostname"]` for the box line."""
+    try:
+        fields = _sibling("unimatrix-roster.py", "unimatrix_inbound_gate_roster").ssh_fields(member["alias"])
+        pinned = (fields.get("hostname") or "").strip()
+        port = int(fields.get("port") or 22)
+    except Exception:
+        return
+    if not pinned:
+        return
+    member["pinned_hostname"] = pinned
+    identity = fields.get("hostkeyalias") or (pinned.lower() if port == 22 else f"[{pinned.lower()}]:{port}")
+    try:
+        box_id = _sibling("lib/unimatrix_box_mux.py", "unimatrix_inbound_gate_mux").box_of(member["box"])
+    except Exception:
+        return
+    host = str(member.get("host") or "").rpartition("@")[2]
+    local_names: list[str] = []
+    for name in (pinned, host, f"{box_id}.local"):
+        if name.lower().endswith(".local") and name.lower() not in (n.lower() for n in local_names):
+            local_names.append(name)
+
+    def mdns() -> Any:
+        autolink = _sibling("unimatrix-autolink.py", "unimatrix_inbound_gate_autolink")
+        for name in local_names:
+            yield from autolink.mdns_a_records(name)
+
+    def listed() -> Any:
+        import ipaddress
+        mux = _sibling("lib/unimatrix_box_mux.py", "unimatrix_inbound_gate_mux")
+        far = _sibling("lib/unimatrix_far_addresses.py", "unimatrix_inbound_gate_far")
+        for address in far.box_addresses(box_id, mux.machine_local_value):
+            if ipaddress.ip_address(address.split("%", 1)[0]).version == 4:
+                yield address
+
+    def lan_alias() -> Any:
+        autolink = _sibling("unimatrix-autolink.py", "unimatrix_inbound_gate_autolink")
+        roster = _sibling("unimatrix-roster.py", "unimatrix_inbound_gate_roster")
+        found = autolink.ssh_hostname(roster, f"{box_id}-lan")
+        if found:
+            yield found
+
+    sources = (mdns, listed, lan_alias, lambda: iter(local_names), lambda: iter([host] if host else []))
+    seen = {pinned.lower()}
+    yielded = 0
+    for source in sources:
+        try:
+            for address in source():
+                address = str(address).strip()
+                if not address or address.lower() in seen:
+                    continue
+                seen.add(address.lower())
+                far = _sibling("lib/unimatrix_far_addresses.py", "unimatrix_inbound_gate_far")
+                if not far.tcp_connect(address, port):
+                    continue
+                yield address, [f"HostName={address}", "StrictHostKeyChecking=yes", f"HostKeyAlias={identity}"]
+                yielded += 1
+                if yielded >= limit:
+                    return
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+
+
+_DEFAULT_LIVE_ROUTES = live_routes
+
+
 def _ssh_runner(timeout: int = SSH_TIMEOUT_S) -> Any:
     def run(member: dict, key: str, command: str) -> subprocess.CompletedProcess:
+        extra = [arg for opt in member.get("ssh_options", ()) for arg in ("-o", opt)]
         argv = ["ssh", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
-                "-o", "ConnectTimeout=10", member["alias"], command]
+                "-o", "ConnectTimeout=10", *extra, member["alias"], command]
         try:
             return subprocess.run(argv, capture_output=True, timeout=timeout, creationflags=_no_window())
         except Exception as ex:
@@ -282,7 +385,7 @@ def _roster_ctx() -> tuple[Any, Any]:
 
 
 def main(argv=None, out=None, run_ssh=None, fetch_receipts=None, route_for=None, members=None, entries=None,
-         local_box=None, sleep=time.sleep, required=READ_KEY) -> int:
+         local_box=None, sleep=time.sleep, required=READ_KEY, live_routes=None) -> int:
     p = argparse.ArgumentParser(prog="unimatrix-inbound-gate.py", description=__doc__.split("\n\n")[0])
     p.add_argument("--to", help="local session name the probes address (default: first live local session)")
     p.add_argument("--session-id", help="that session's id (default: its registry sessionId)")
@@ -334,7 +437,8 @@ def main(argv=None, out=None, run_ssh=None, fetch_receipts=None, route_for=None,
         print(f"{n}: missing (hop roster: required box is not enrolled)", file=out)
     missing += run_gate(far, target, run_ssh=run_ssh or _ssh_runner(), fetch_receipts=fetch_receipts,
                         route_for=route_for, out=out, required=required, send_command=a.send_command,
-                        timeout=a.timeout, interval=a.interval, sleep=sleep, local_box=local_box)
+                        timeout=a.timeout, interval=a.interval, sleep=sleep, local_box=local_box,
+                        live_routes=live_routes or _DEFAULT_LIVE_ROUTES)
     if required is None and len(missing) < len(far):
         missing = []
     if missing:

@@ -5170,7 +5170,7 @@ def uninstall_pruner_task(repo_root: Path) -> int:
     return 1
 
 
-def install_verify_settings_home(agent_klabauter_root_resolved: Path, *, forwarders_failed: bool = False) -> None:
+def install_verify_settings_home(agent_klabauter_root_resolved: Path, *, forwarders_failed: bool = False) -> bool:
     """Install-chain step: report whether `<settings-home>` is actually
     complete, not merely whether each of its individual population steps
     (bin-forwarder install, `.percolate-identity`, machine identity
@@ -5185,10 +5185,11 @@ def install_verify_settings_home(agent_klabauter_root_resolved: Path, *, forward
     probe, so a cold re-check after this process exits uses the same
     oracle, not a second one that can drift).
 
-    ADVISORY, non-fatal (mirrors every other post-registration step in
-    `main`) — an incomplete settings home does not abort the rest of setup;
-    it is reported so the operator (or the doctor probe, later) can act on
-    it, per the plan's "checkable, not silently emergent" ask.
+    Returns True when forwarder verification FAILED (`forwarders_failed`,
+    a forwarder derivation error, a missing or unverified forwarder, or an
+    unresolvable settings home); `main` turns that into a nonzero exit. Any
+    other incompleteness stays ADVISORY: it is reported, never fatal, and the
+    rest of setup continues. A stubbed step returning None reads as no failure.
 
     `forwarders_failed` is this run's writer verdict, which the on-disk
     oracle cannot see: a stale image from an earlier install satisfies
@@ -5211,7 +5212,7 @@ def install_verify_settings_home(agent_klabauter_root_resolved: Path, *, forward
         settings_home_path = settings_home()
     except RuntimeError as exc:
         print(f"[ADVISORY] cannot resolve settings-home — skipping completeness check: {exc}", file=sys.stderr)
-        return
+        return True
 
     report = check_settings_home(settings_home_path, agent_klabauter_root_resolved)
     for line in format_report_lines(report):
@@ -5236,6 +5237,12 @@ def install_verify_settings_home(agent_klabauter_root_resolved: Path, *, forward
             "re-run scripts/setup.py to fill the gaps reported above.",
             file=sys.stderr,
         )
+    return bool(
+        forwarders_failed
+        or report.forwarder_derivation_error is not None
+        or report.forwarder_missing
+        or report.forwarder_unverified
+    )
 
 
 WORKSTATION_VERDICT_RULE = "workstation-install-verdict.md"
@@ -6005,6 +6012,7 @@ def main(argv: list[str]) -> int:
         )
 
     fleet_failed = False
+    forwarder_verify_failed = False
     if not args.register_only:
         handle_test_tooling(agent_klabauter_root_resolved, engine_py, args)
         _fleet_items = fleet_test_env_lines(agent_klabauter_root_resolved, engine_py, install=True)
@@ -6073,7 +6081,9 @@ def main(argv: list[str]) -> int:
         _announce_background_jobs()
         install_host_sampler_task(repo_root, agent_klabauter_root_resolved)
         install_pruner_task(repo_root, agent_klabauter_root_resolved)
-        install_verify_settings_home(agent_klabauter_root_resolved, forwarders_failed=forwarders_failed)
+        forwarder_verify_failed = bool(
+            install_verify_settings_home(agent_klabauter_root_resolved, forwarders_failed=forwarders_failed)
+        )
         install_record_receipt(agent_klabauter_root_resolved)
         install_write_hook_plane_verdict(repo_root, agent_klabauter_root_resolved, args)
         install_foreign_hosts(agent_klabauter_root_resolved, args, hosts=FOREIGN_HOSTS)
@@ -6095,6 +6105,8 @@ def main(argv: list[str]) -> int:
             return 1
     if probe_hard_failure:
         print("=== agent-klabauter setup: complete, but a HARD-severity health probe failed ===")
+    elif forwarder_verify_failed:
+        print("=== agent-klabauter setup: finished, but forwarder verification FAILED ===")
     else:
         print("=== agent-klabauter setup: complete ===")
     if not args.register_only:
@@ -6106,8 +6118,9 @@ def main(argv: list[str]) -> int:
         return EXIT_DIALECT_GUARD_DISARMED
     if fleet_failed:
         print("FAIL [fleet-test-env] a registered fleet repo's test env does not collect; see the lines above", file=sys.stderr)
-        return 1
-    return 0
+    if forwarder_verify_failed:
+        print("FAIL [forwarders] bin/ forwarder verification failed; see the settings-home lines above", file=sys.stderr)
+    return 1 if fleet_failed or forwarder_verify_failed else 0
 
 
 CLOSING_CHAIN_WALK_LINE = (

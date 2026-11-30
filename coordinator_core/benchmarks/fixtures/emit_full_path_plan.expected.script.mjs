@@ -518,7 +518,7 @@ const _isBaselineRed = (id, err) =>
       _rowError = String((e && e.message) || e);
     }
     let _text = JSON.stringify(result ?? null);
-    if (/(?:^|\n|\\n)[*_]{0,2}ROW-LOCAL-BLOCK[*_]{0,2}:\s*(?![*_`]*(?:[Nn]one|[Nn]\/[Aa]|[Nn]o)[*_`.]*\s*(?:$|\n|\\n|<))\S/.test(_text) && !_widenOf[id]) {
+    if (/(?:^|\n|\\n)[*_]{0,2}ROW-LOCAL-BLOCK[*_]{0,2}:\s*(?![*_`]*(?:[Nn]one|[Nn]\/[Aa]|[Nn]o)(?:[*_`.]*\s*(?:$|\n|\\n|"|<)|[*_`]*\.[*_`]*\s))\S/.test(_text) && !_widenOf[id]) {
       const _held = [];
       for (const k of Object.keys(_commitOf)) {
         if (k !== id && _commitOf[k]) _held.push(...(_commitOf[k].paths || []), ...(_commitOf[k].declared || []));
@@ -574,7 +574,7 @@ const _isBaselineRed = (id, err) =>
         incomplete = true;
       }
     }
-    if (_rowFailed || (/(?:^|\n|\\n)[*_]{0,2}STOP-RULE-FIRED[*_]{0,2}:\s*(?![*_`]*(?:[Nn]one|[Nn]\/[Aa]|[Nn]o)[*_`.]*\s*(?:$|\n|\\n|<))\S/.test(_text) && !/(?:^|\n|\\n)[*_]{0,2}ROW-LOCAL-BLOCK[*_]{0,2}:\s*(?![*_`]*(?:[Nn]one|[Nn]\/[Aa]|[Nn]o)[*_`.]*\s*(?:$|\n|\\n|<))\S/.test(_text))) {
+    if (_rowFailed || (/(?:^|\n|\\n)[*_]{0,2}STOP-RULE-FIRED[*_]{0,2}:\s*(?![*_`]*(?:[Nn]one|[Nn]\/[Aa]|[Nn]o)(?:[*_`.]*\s*(?:$|\n|\\n|"|<)|[*_`]*\.[*_`]*\s))\S/.test(_text) && !/(?:^|\n|\\n)[*_]{0,2}ROW-LOCAL-BLOCK[*_]{0,2}:\s*(?![*_`]*(?:[Nn]one|[Nn]\/[Aa]|[Nn]o)(?:[*_`.]*\s*(?:$|\n|\\n|"|<)|[*_`]*\.[*_`]*\s))\S/.test(_text))) {
       _stoppedBy.push(id);
       _stoppedText[id] = _text;
       const _haltWhy = _rowFailed ? _rowFailReason : id;

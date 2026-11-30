@@ -1783,6 +1783,18 @@ def test_the_stop_rule_pattern_matches_a_declaration_and_not_a_bare_mention() ->
     assert not rx.search(f"{emit._STOP_RULE_TOKEN}:")
 
 
+def test_the_stop_rule_pattern_reads_a_nil_value_with_trailing_prose_as_unfired() -> None:
+    rx = re.compile(emit._STOP_RULE_JS_RE.strip("/"))
+    t = emit._STOP_RULE_TOKEN
+
+    for nil in ("none", "none.", "none. Nothing fired.", "n/a. Nothing fired.", "no. Nothing fired."):
+        assert not rx.search(f"{t}: {nil}"), nil
+        assert not rx.search(f'"DONE\\n{t}: {nil}"'), nil
+    for real in ("no reproduction: the op passes", "premise refuted", "none, but refuted"):
+        assert rx.search(f"{t}: {real}"), real
+        assert rx.search(f'"DONE\\n{t}: {real}"'), real
+
+
 def test_a_solitary_writes_empty_row_rides_the_marker_as_a_pathless_chunk() -> None:
     """A `change_kind: verification` row still dispatches; it wrote nothing, so
     its chunk carries no path and the terminal commit closes the row no-change."""

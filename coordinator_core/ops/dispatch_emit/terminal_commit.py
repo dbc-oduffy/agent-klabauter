@@ -1781,7 +1781,11 @@ def _held_ids(params: dict) -> set:
     return set(_held_entries(params)) - _released_ids(params)
 
 
-_STOP_RULE_REPLY_RE = re.compile(r"^[ \t>\"]*[*_`]{0,2}STOP-RULE-FIRED[*_`]{0,2}:[ \t]*\S", re.MULTILINE)
+_STOP_RULE_REPLY_RE = re.compile(
+    r"^[ \t>\"]*[*_`]{0,2}STOP-RULE-FIRED[*_`]{0,2}:[ \t]*"
+    r"(?![*_`]*(?:[Nn]one|[Nn]/[Aa]|[Nn]o)(?:[*_`.]*[ \t]*(?:$|<|\\n|\")|[*_`]*\.[*_`]*\s))\S",
+    re.MULTILINE,
+)
 
 
 def _stop_rule_fired_ids(worktree_root: Path, request: CommitRequest) -> set:

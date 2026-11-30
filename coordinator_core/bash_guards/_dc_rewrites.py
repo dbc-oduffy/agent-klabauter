@@ -138,9 +138,15 @@ def _bare_py_word_end(cmd: str, i: int) -> int:
         if c == "\\":
             j += 2
             continue
-        if c in "'\"":
+        if c == "'":
             close = cmd.find(c, j + 1)
             j = n if close < 0 else close + 1
+            continue
+        if c == '"':
+            j += 1
+            while j < n and cmd[j] != '"':
+                j += 2 if cmd[j] == "\\" else 1
+            j += 1
             continue
         j += 1
     return min(j, n)

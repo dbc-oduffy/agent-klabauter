@@ -128,3 +128,94 @@ def test_an_allowlist_denied_live_removal_passes_and_an_allowed_one_still_refuse
     assert "denied.py" not in str(excinfo.value)
     no_list = SimpleNamespace(name="row", source_dir=tmp_path, allowlist="")
     assert publish._paths_the_row_allowlist_denies(no_list, {"kept.py"}) == set()
+
+
+_STORE_DIFF = """\
+diff --git a/setup/percolate-hooks/percolate-store.yaml b/setup/percolate-hooks/percolate-store.yaml
+index 1111111..2222222 100644
+--- a/setup/percolate-hooks/percolate-store.yaml
++++ b/setup/percolate-hooks/percolate-store.yaml
+@@ -10,3 +10,3 @@ targets:
+     - src: "tool-x.py"
+-      dst: old-tool-x.py
++      dst: new-tool-x.py
+@@ -20,1 +20,1 @@ targets:
+-    - {src: 'tool-y.py', dst: "old-tool-y.py"}  # inline spelling
++    - {src: 'tool-y.py', dst: "new-tool-y.py"}
+@@ -30,3 +30,3 @@ targets:
+-    - src: a.py
++    - src: b.py
+       dst: old-ab.py
+@@ -40,2 +40,2 @@ targets:
+-    # - src: commented.py
+-    #   dst: old-commented.py
++    - src: "libdir/"
++      dst: "newlib/"
+@@ -50,2 +50,2 @@ path_rewrite:
+-    - src: "plugins/x/y/"
+-      dst: "plugins/y/"
+"""
+
+
+def _past_names(monkeypatch, tmp_path, out):
+    calls = []
+    monkeypatch.setattr(publish, "_git_capture", lambda path, *args: calls.append(args) or out)
+    return publish._PastPublishedNames(tmp_path), calls
+
+
+def test_both_pair_spellings_and_a_changed_src_above_a_context_dst_yield_the_old_pairs(monkeypatch, tmp_path):
+    names, calls = _past_names(monkeypatch, tmp_path, _STORE_DIFF)
+
+    files, dirs, current = names.get()
+    names.get()
+
+    assert files["old-tool-x.py"] == {"tool-x.py"}
+    assert files["new-tool-x.py"] == {"tool-x.py"}
+    assert files["old-tool-y.py"] == {"tool-y.py"}
+    assert files["old-ab.py"] == {"a.py", "b.py"}
+    assert "old-commented.py" not in files
+    assert dirs == {"newlib": {"libdir"}}
+    assert "y" not in dirs and not any("/" in k for k in files)
+    assert len(calls) == 1
+    assert "--no-color" in calls[0] and "-p" in calls[0] and calls[0][-1].endswith("percolate-store.yaml")
+
+
+def test_a_failed_history_query_keeps_every_foreign_removal(monkeypatch, tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "tool-x.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(publish, "_source_repo", lambda: tmp_path)
+    names, calls = _past_names(monkeypatch, tmp_path, None)
+
+    kept = publish._removals_this_source_shipped(
+        _row(tmp_path / "bin"), {"old-tool-x.py"}, frozenset(), names
+    )
+
+    assert kept == set()
+    assert len(calls) == 1
+
+
+def test_a_renamed_removal_is_kept_for_a_live_or_deleted_source_and_the_query_runs_once(monkeypatch, tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "tool-x.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(publish, "_source_repo", lambda: tmp_path)
+    names, calls = _past_names(monkeypatch, tmp_path, _STORE_DIFF)
+    deleted = frozenset({"bin/tool-y.py"})
+
+    kept = publish._removals_this_source_shipped(
+        _row(tmp_path / "bin"), {"old-tool-x.py", "old-tool-y.py", "old-ab.py", "foreign.txt"}, deleted, names
+    )
+
+    assert kept == {"old-tool-x.py", "old-tool-y.py"}
+    assert len(calls) == 1
+
+
+def test_the_history_is_not_queried_when_every_removal_is_already_this_repos(monkeypatch, tmp_path):
+    monkeypatch.setattr(publish, "_source_repo", lambda: tmp_path)
+    names, calls = _past_names(monkeypatch, tmp_path, _STORE_DIFF)
+
+    kept = publish._removals_this_source_shipped(
+        _row(tmp_path / "bin"), {"gone.py"}, frozenset({"bin/gone.py"}), names
+    )
+
+    assert kept == {"gone.py"}
+    assert calls == []

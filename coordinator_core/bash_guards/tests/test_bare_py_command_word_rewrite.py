@@ -83,6 +83,25 @@ def test_interpreter_led_or_non_command_words_are_left_alone(cmd) -> None:
     assert _dc_rewrites._bare_py_command_word_rewrite(cmd, None) is None
 
 
+INCIDENT_ARG = (
+    'coordinator-invoke plan.tasks.mutate "{\\"text\\":\\"two shared paths dropped with owner named; '
+    'coordinator_install_entry.py refused and frozen whole\\"}"'
+)
+
+
+def test_semicolon_in_escaped_quote_double_quoted_arg_is_not_a_command_separator(tmp_path: Path) -> None:
+    assert _dc_rewrites._bare_py_insert_points(INCIDENT_ARG) == []
+    assert _dc_rewrites._bare_py_command_word_rewrite(INCIDENT_ARG, None) is None
+    assert _updated(_dispatch(INCIDENT_ARG, tmp_path)) is None
+
+
+def test_real_command_word_after_escaped_quote_arg_still_rewritten() -> None:
+    cmd = INCIDENT_ARG + "; bin/x.py"
+    assert _dc_rewrites._bare_py_insert_points(cmd) == [len(INCIDENT_ARG) + 2]
+    out = _dc_rewrites._bare_py_command_word_rewrite(cmd, None)
+    assert out is not None
+
+
 def test_rewrite_only_advises_and_never_denies(tmp_path: Path) -> None:
     out = _dispatch("bin/x.py", tmp_path)
     hso = out["hookSpecificOutput"]

@@ -2806,8 +2806,13 @@ _ROW_LOCAL_BLOCK_TOKEN = "ROW-LOCAL-BLOCK"
 #: Line-anchored for `_preflight_halt_gate`'s reason: the prompt itself names
 #: the token, so a substring test fails OPEN on an agent quoting it back.
 #: A nil value (`none`, `n/a`, `no`) is an agent declaring the line unfired,
-#: not firing it -- matching it halts a run whose every row is DONE.
-_NIL_VALUE_JS = "(?![*_`]*(?:[Nn]one|[Nn]\\/[Aa]|[Nn]o)[*_`.]*\\s*(?:$|\\n|\\\\n|<))"
+#: not firing it -- matching it halts a run whose every row is DONE. The nil
+#: invariant: a nil word followed directly by more words
+#: (`no reproduction: ...`) is a real value and must still match.
+_NIL_VALUE_JS = (
+    "(?![*_`]*(?:[Nn]one|[Nn]\\/[Aa]|[Nn]o)"
+    "(?:[*_`.]*\\s*(?:$|\\n|\\\\n|\"|<)|[*_`]*\\.[*_`]*\\s))"
+)
 _STOP_RULE_JS_RE = (
     f"/(?:^|\\n|\\\\n)[*_]{{0,2}}{_STOP_RULE_TOKEN}[*_]{{0,2}}:\\s*{_NIL_VALUE_JS}\\S/"
 )

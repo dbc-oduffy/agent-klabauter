@@ -4255,6 +4255,9 @@ def test_channel_is_candidate_with_the_doe_source_tree(setup_mod, monkeypatch, t
 
 class _CompleteReport:
     complete = True
+    forwarder_derivation_error = None
+    forwarder_missing: list = []
+    forwarder_unverified: list = []
 
 
 @pytest.mark.parametrize("forwarders_failed", [False, True])
@@ -4273,10 +4276,11 @@ def test_verify_settings_home_fails_when_the_forwarder_writer_failed(
     monkeypatch.setattr(settings_home_report, "format_report_lines", lambda _r: [])
     ensure_identity(tmp_path)
 
-    setup_mod.install_verify_settings_home(
+    failed = setup_mod.install_verify_settings_home(
         Path(__file__).resolve().parent.parent, forwarders_failed=forwarders_failed
     )
 
+    assert failed is forwarders_failed
     captured = capsys.readouterr()
     assert ("PASS [settings-home] complete" in captured.out) is not forwarders_failed
     assert ("FAIL bin/ forwarders" in captured.out) is forwarders_failed
@@ -4292,7 +4296,7 @@ def test_verify_settings_home_refuses_pass_without_box_identity(setup_mod, tmp_p
     monkeypatch.setattr(settings_home_report, "check_settings_home", lambda *_a: _CompleteReport())
     monkeypatch.setattr(settings_home_report, "format_report_lines", lambda _r: [])
 
-    setup_mod.install_verify_settings_home(Path(__file__).resolve().parent.parent)
+    assert setup_mod.install_verify_settings_home(Path(__file__).resolve().parent.parent) is False
 
     captured = capsys.readouterr()
     assert "PASS [settings-home] complete" not in captured.out
