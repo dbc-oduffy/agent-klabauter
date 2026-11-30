@@ -439,7 +439,7 @@
     "coordinator/bin/coordinator-ensure-prepare-commit-msg-hook.py": "3046dd13f501cd53eb50c69315b3b59c43177957",
     "coordinator/bin/coordinator-external-session.cmd": "3d04cd9f1a5b3e5452da8717e16dc9e6e265b6d7",
     "coordinator/bin/coordinator-external-session.ps1": "9c3f576f4fe2736cbbeb6eac4cc35746cc2e34bf",
-    "coordinator/bin/coordinator-external-session.py": "5711a7d522e21e70904dc8dbc9ab09e190ce9bce",
+    "coordinator/bin/coordinator-external-session.py": "5d7092c8b16054afe45095df5afba2c1a3d5f8e1",
     "coordinator/bin/coordinator-fold-execution-record.cmd": "5fd3a778964b205ed88d3121b09f5518e5281905",
     "coordinator/bin/coordinator-fold-execution-record.ps1": "99e373a6f140ad82f31f0ff34ad4120d17b2ea6d",
     "coordinator/bin/coordinator-fold-execution-record.py": "1b17815c12c7524c4b7353a3fe14863a623c9817",
@@ -1049,7 +1049,7 @@
     "coordinator/bin/publish-resolve-target.py": "40f0e91956f7a039b8bc9f0cc8cfdad5aceb6d7c",
     "coordinator/bin/publish-strip-inventory.cmd": "aefb208c57a959ea667f0564d73a85633d4c3583",
     "coordinator/bin/publish-strip-inventory.py": "ec3c81f36bc3533f16a7d09dadfe8c8a817c33a8",
-    "coordinator/bin/published-name-map.json": "65d47efdbcda1b3a32cbf8ea9c47ef490136a20c",
+    "coordinator/bin/published-name-map.json": "0967ef424bce6791893e9a57bb952f80fd536e93",
     "coordinator/bin/push-hold.cmd": "7c295de7e219b2475216dab124bc306bacd64025",
     "coordinator/bin/push-hold.py": "bd67283afe94b1381853652adfe0f0e3164361f9",
     "coordinator/bin/query-commit-closures.cmd": "2284445c76886198e1bc9a9bf05e85d618fc2dd6",
@@ -1678,7 +1678,7 @@
     "coordinator/bin/tests/test_coordinator_doc_new_spinoff_ordering_edge.py": "36b1daaa90ec5b0aa52278edcb1a874b6cbbfdb2",
     "coordinator/bin/tests/test_coordinator_doc_new_spinoff_resolvable_fields.py": "146b29cd8e19d6c003212e2896e28558289fa828",
     "coordinator/bin/tests/test_coordinator_doc_new_summary_gated_open.py": "f447795927faf57079fcb3a10c22ac7779c3e2a0",
-    "coordinator/bin/tests/test_coordinator_external_session_bridge.py": "ff6f16b5ae99bd8963e9756b65185d073a557f21",
+    "coordinator/bin/tests/test_coordinator_external_session_bridge.py": "30b99da2432ae219a0fcd596ee83272d3110613e",
     "coordinator/bin/tests/test_coordinator_harvest_deferrals_live_foreign_holder.py": "96a4f1bff5585b664f0cf0ab3020574bf5c31952",
     "coordinator/bin/tests/test_coordinator_initiative_central_and_attach.py": "4752d14c41e071fdd114b6aeee566458d15ec5d7",
     "coordinator/bin/tests/test_coordinator_invoke_trampoline_exit_codes.py": "d2af2bf3d293c16582925d010388e3963e1cddb7",
@@ -2932,9 +2932,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "78b31679140894d5768273f02a48adaefd68cfc9",
-    "coordinator_core/_engine_source_head": "3a5802d916c7e3842214d36896820d7182513834",
-    "coordinator_core/_engine_stamp": "3a5802d916c7e3842214d36896820d7182513834",
+    "coordinator_core/_engine_published_at": "1a0dd037b90d0fc23668f21044e96b82dde98402",
+    "coordinator_core/_engine_source_head": "4837f1fc7709e14ccfc51d2b466c81011eb60e65",
+    "coordinator_core/_engine_stamp": "4837f1fc7709e14ccfc51d2b466c81011eb60e65",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -14589,5 +14589,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "ac03a85ba41a9301a9ba139d070f039ef6e20628"
+  "source_head": "91a6c36784ec78af77776bb3521a95f27b94a1e9"
 }

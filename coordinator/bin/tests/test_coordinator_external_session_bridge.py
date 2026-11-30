@@ -186,6 +186,21 @@ def test_bad_input_is_a_typed_advisory(engine, tmp_path, argv_event, stdin):
     assert "external session context unavailable" in proc.stderr
 
 
+def test_installed_command_without_engine_root_finds_the_registry_engine(engine, tmp_path):
+    root, token = engine
+    registry = tmp_path / "machine-local"
+    registry.mkdir()
+    (registry / "registry.local.toml").write_text(
+        f"[repos]\nagent_klabauter = {json.dumps(str(root))}\n", encoding="utf-8")
+    output = {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": "ctx"}}
+    server = FakeServer(root, token, {"jsonrpc": "2.0", "id": 1, "result": {"output": output}})
+    env = {**os.environ, "COORDINATOR_ENGINE_ROOT": "", "MACHINE_LOCAL_REGISTRY_DIR": str(registry)}
+    proc = subprocess.run([sys.executable, str(BRIDGE), "--event", "Stop"], input="{}",
+                          capture_output=True, text=True, cwd=tmp_path, env=env, timeout=30)
+    server.thread.join(5)
+    assert proc.returncode == 0 and json.loads(proc.stdout) == output, proc.stderr
+
+
 def test_bridge_imports_no_coordinator_core_module(engine, tmp_path):
     root, _ = engine
     proc = subprocess.run(
