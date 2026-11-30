@@ -788,6 +788,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # OPERATOR's own machine-local registry, neither of which is the caller's own
     # dispatching tree; matches the plugin_health.* operator-machine-scoped class.
     "repo.clone_and_register":                "none",
+    "repo.induct":                            "none",
     # repo.provision_local — "show_top": reads the manifest from the invoking
     # worktree; the target is that worktree's parent's child.
     "repo.provision_local":                   "show_top",

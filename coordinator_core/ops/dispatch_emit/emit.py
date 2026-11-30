@@ -4640,6 +4640,28 @@ def _pm_verbatim_register_ids(plan_text: Optional[str], repo_root: Path) -> list
     return [i.id for i in _ledger_of(register.rows, False, None).items if i.origin == PM_VERBATIM_ORIGIN]
 
 
+def _judge_coverage_report(plan_text: Optional[str], falsifier: Optional[dict], repo_root: Path) -> Optional[dict]:
+    """Falsifier-instrument coverage against ``requirement_scope``; None without a falsifier or sized below M with no scope."""
+    if not plan_text or not falsifier:
+        return None
+    from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import (
+        instrument_path,
+        requirement_scope,
+        sized_m_or_above,
+    )
+    from coordinator_core.verify_coverage.coverage import instrument_coverage
+
+    scope = requirement_scope(plan_text)
+    if scope is None and not sized_m_or_above(plan_text, repo_root):
+        return None
+    instrument = instrument_path(falsifier["how"], repo_root)
+    try:
+        source = (Path(repo_root) / instrument).read_text(encoding="utf-8") if instrument else ""
+    except OSError:
+        source = ""
+    return dict(instrument_coverage(source, instrument or "", scope, repo_root))
+
+
 def _struck_judge_rows(plan_text: Optional[str], repo_root: Path) -> list:
     """``{id, text}`` of each register row of the plan's sizing that an out-of-scope ruling
     withheld, for the judge; empty when the plan cites no readable sizing."""
@@ -7888,6 +7910,9 @@ def compose_script(
         evidence_path=judge_evidence_path,
         evidence=judge_register,
         em_owned_rows=em_owned_rows(excluded_rows),
+        coverage_report=_judge_coverage_report(
+            plan_text, falsifier, Path(repo_root) if repo_root is not None else _REPO_ROOT
+        ),
     )
     _host_degraded = agent_type_host == _AGENT_TYPE_HOST_DEGRADED
     judge_expr = compose_criterion_judge(

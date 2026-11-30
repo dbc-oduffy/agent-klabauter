@@ -83,7 +83,7 @@ def test_stop_after_key_and_value_domain() -> None:
     assert c.STOP_AFTER_PLAN == "plan"
     from coordinator_core.ops.dispatch_emit import ask_fanout_contract as fc
 
-    assert fc.ASKS_ITEM_KEYS[-2:] == ("writes", c.STOP_AFTER_KEY)
+    assert {"writes", c.STOP_AFTER_KEY} <= set(fc.ASKS_ITEM_KEYS)
 
 
 def test_parked_next_action_text() -> None:
@@ -441,3 +441,39 @@ def test_commit_halted_record_refuses_causeless_review_blocked_halt(tmp_path: Pa
     reply = commit_halted_record(tmp_path, tmp_path, {"halted_by": {"halted": "review_blocked"}, "run_id": "warp-x"})
     assert reply["committed"] is False and reply["refused"] == c.HALT_NO_CAUSE_REFUSAL
     assert not (tmp_path / c.RECORD_DIR_ROOT).exists()
+
+
+def _stage_file(tmp_path: Path, run_id: str) -> Path:
+    return c.record_dir(tmp_path, run_id) / c.RUN_STAGE_FILE
+
+
+def test_stamp_run_fire_binds_a_live_stage_and_drops_a_prior_generation(tmp_path: Path) -> None:
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-a"), "minted", session_id="s")
+    assert c.stamp_run_fire(tmp_path, "run-a", "f1", "g1") is True
+    data = json.loads(_stage_file(tmp_path, "run-a").read_text())
+    assert (data["fire_id"], data["registration_generation"], data["stage"]) == ("f1", "g1", "minted")
+    assert c.stamp_run_fire(tmp_path, "run-a", "f2") is True
+    data = json.loads(_stage_file(tmp_path, "run-a").read_text())
+    assert data["fire_id"] == "f2" and "registration_generation" not in data
+
+
+def test_stamp_run_fire_refuses_absent_unsafe_and_terminal_stages(tmp_path: Path) -> None:
+    assert c.stamp_run_fire(tmp_path, "absent", "f1", "g1") is False
+    assert c.stamp_run_fire(tmp_path, "../escape", "f1", "g1") is False
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-h"), "halted", session_id="s")
+    before = _stage_file(tmp_path, "run-h").read_bytes()
+    assert c.stamp_run_fire(tmp_path, "run-h", "f1", "g1") is False
+    assert _stage_file(tmp_path, "run-h").read_bytes() == before
+
+
+def test_resume_restamp_over_a_halted_stage_drops_the_superseded_fire_binding(tmp_path: Path) -> None:
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "minted", session_id="s")
+    c.stamp_run_fire(tmp_path, "run-r", "f1", "g1")
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "halted")
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "minted")
+    data = json.loads(_stage_file(tmp_path, "run-r").read_text())
+    assert "fire_id" not in data and "registration_generation" not in data and data["stage"] == "minted"
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "staged")
+    c.stamp_run_fire(tmp_path, "run-r", "f2", "g2")
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "staged")
+    assert json.loads(_stage_file(tmp_path, "run-r").read_text())["fire_id"] == "f2"

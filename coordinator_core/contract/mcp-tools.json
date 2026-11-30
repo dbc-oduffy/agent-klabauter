@@ -1244,7 +1244,9 @@
                 "enum": [
                   "codex",
                   "agy",
-                  "grok"
+                  "grok",
+                  "mistral",
+                  "muse"
                 ]
               }
             },
@@ -1335,6 +1337,7 @@
               "codex",
               "agy",
               "grok",
+              "muse",
               "anthropic",
               "deepseek",
               "google",
@@ -4622,6 +4625,32 @@
         "type": "object"
       },
       "name": "repo__declared_project_type"
+    },
+    {
+      "description": "JSON-RPC \"repo.induct\" handler; runs register, doctrine fill, index and returns {ok, steps}.\n\ncoordinator_core.ops.repo_induct.handler -- the \"repo.induct\" op.\n\nInducts an existing-code repo into the fleet: registers repos.<key> and its receiver inbox,\nfills CLAUDE.md and coordinator.local.md with the declared project_type, then registers the\nexample_retrieval_repo index (detached build when absent). Returns {ok, steps}; ok is false when any step failed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "project_type": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "type": "string"
+          },
+          "repo_key": {
+            "pattern": "^repos\\.[a-z0-9_]+$",
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "root",
+          "repo_key",
+          "project_type"
+        ],
+        "type": "object"
+      },
+      "name": "repo__induct"
     },
     {
       "description": "Make `<repo_root>.parent/<name>` match the manifest; returns path, created, adopted, changed, commit data.\n\n`repo.provision_local`: idempotent create-or-update of a local sibling repo from a manifest.\n\nThe target is `<invoking repo root>.parent / <manifest name>`. Git runs as argv-list spawns (no\nshell); the repo is never given a remote, and an existing repo is touched only when it carries this\nop's marker or the manifest sets `adopt: true`. Spawns: 2 on an identical re-run, 4 on create.",

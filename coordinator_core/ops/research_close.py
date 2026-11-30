@@ -32,7 +32,9 @@ which must hold a non-empty JSON array; otherwise the close is refused with
 ``deliverable: false`` before any copy or commit), ``halted_segments`` (optional list of safe
 path segments naming pipelines whose leg halted: an entry that is also in ``segment_dirs``
 has its ``require_claims`` entries dropped and may have no dir; an entry outside
-``segment_dirs`` is only echoed; the reply carries the list, success and refusal alike), ``require_grounding`` (optional bool,
+``segment_dirs`` is only echoed; the reply carries the list, success and refusal alike; the
+Example-retrieval-repo-use gate also receives it with ``segment_dirs`` (as passed, even for scouts) and ``scratch_dir``, and excuses a
+gated agent whose launch prompt names only halted segments), ``require_grounding`` (optional bool,
 scouts only, default false: true refuses the close with ``deliverable: false`` before any write
 when ``grounding.md`` is absent or whitespace-only). A scouts ``grounding.md`` that has text is
 always enforced, with or without the param: an ungrounded or contradicted claim, an invented
@@ -1346,6 +1348,7 @@ def _close_sync(worktree: Path, params: dict) -> dict:
         or not all(isinstance(h, str) and safe_id(h) for h in halted_segments)
     ):
         return _err(f"halted_segments must be a list of safe path segments: {halted_segments!r}")
+    gate_segment_dirs = list(segment_dirs)
     require_claims = params.get("require_claims")
     if halted_segments and isinstance(require_claims, list):
         excused = set(halted_segments) & set(segment_dirs)
@@ -1447,7 +1450,8 @@ def _close_sync(worktree: Path, params: dict) -> dict:
         "required_outputs": [*(params.get("require_outputs") or ()), *(require_segment_outputs or ())],
         "session_id": str(params.get("session_id") or "") or resolve_current_session_id(worktree),
     }
-    rag_verdict = _rag_gate(worktree, run_id, meta["session_id"])
+    rag_verdict = _rag_gate(
+        worktree, run_id, meta["session_id"], halted_segments, gate_segment_dirs, scratch_raw)
     halted_by = rag_verdict.get("halted_by") if rag_verdict else None
     if halted_by:
         _stamp_rag_use(worktree, run_id, rag_verdict)
@@ -1480,7 +1484,10 @@ def _close_sync(worktree: Path, params: dict) -> dict:
     return result
 
 
-def _rag_gate(worktree: Path, run_id: str, session_id: str) -> Optional[dict]:
+def _rag_gate(
+    worktree: Path, run_id: str, session_id: str,
+    halted_segments: Optional[list] = None, segment_dirs: Optional[list] = None, scratch_dir: str = "",
+) -> Optional[dict]:
     """The workers' example-retrieval-repo-use verdict, or None when the gate does not apply (tier none).
 
     An unreadable transcript is ``transcript_unreadable`` without ``halted_by``: unknown never halts.
@@ -1489,7 +1496,9 @@ def _rag_gate(worktree: Path, run_id: str, session_id: str) -> Optional[dict]:
 
     try:
         verdict = stage_rag_gate_op._handler(
-            {"repo_root": str(worktree), "run_id": run_id, "session_id": session_id, "stage": "research"},
+            {"repo_root": str(worktree), "run_id": run_id, "session_id": session_id, "stage": "research",
+             "halted_segments": list(halted_segments or ()), "segment_dirs": list(segment_dirs or ()),
+             "scratch_dir": scratch_dir},
             worktree,
         )
     except Exception as exc:  # noqa: BLE001 -- unknown is never zero and never halts

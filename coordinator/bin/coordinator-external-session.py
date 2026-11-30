@@ -111,7 +111,7 @@ def _round_trip(root: Path, request: dict) -> dict:
     except OSError as exc:
         raise ConnectionError(f"cannot open warm engine endpoint {endpoint}: {exc}") from exc
     try:
-        fh.write(json.dumps(request, ensure_ascii=False).encode('utf-8') + b'\n')
+        fh.write(json.dumps(request).encode('ascii') + b'\n')
         fh.flush()
         line = fh.readline()
     finally:

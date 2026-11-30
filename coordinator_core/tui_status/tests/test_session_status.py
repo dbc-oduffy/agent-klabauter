@@ -154,7 +154,7 @@ def test_binding_published_during_read_does_not_mix_run_and_usage(owners, tmp_pa
     assert observed == old
     new = reader.read(first.session_id)
     assert new.run == status.SessionRun("run-new", "minted")
-    assert new.usage is None and new.version != old.version
+    assert new.usage == usage and new.version != old.version
     cleared = store.publish(first)
     assert reader.read(first.session_id) == cleared
 
@@ -164,8 +164,9 @@ def test_replaced_binding_is_discarded_during_live_stage_read(owners, tmp_path, 
     store.bind_run(first, tmp_path, "run-old")
     replacement = []
 
-    def replace_binding(repo_root, session_id, run_id, *, include_phase):
-        assert (repo_root, session_id, run_id, include_phase) == (tmp_path, first.session_id, "run-old", True)
+    def replace_binding(repo_root, session_id, run_id, *, include_phase, generation, allow_unfired):
+        assert (repo_root, session_id, run_id, include_phase, generation, allow_unfired) == (
+            tmp_path, first.session_id, "run-old", True, first.generation, True)
         replacement.append(store.publish(first))
         return status.SessionRun(run_id, "landed", "landed")
 
@@ -176,12 +177,12 @@ def test_replaced_binding_is_discarded_during_live_stage_read(owners, tmp_path, 
 
 
 @pytest.mark.parametrize("terminal", ["landed", "halted"])
-def test_dispatch_binding_tracks_stage_and_outcome_for_its_registration(owners, tmp_path, monkeypatch, terminal):
+def test_binding_tracks_stage_and_outcome_for_its_registration(owners, tmp_path, terminal):
     first, other, current, store = owners
-    monkeypatch.setattr(status, "registered_session_owner", current.get)
-    monkeypatch.setattr(status, "SessionStatusStore", lambda: store)
     ask_contract.stamp_run_stage(tmp_path, "run-a", "minted", session_id=first.session_id)
     ask_contract.stamp_run_stage(tmp_path, "run-b", "minted", session_id=other.session_id)
+    store.bind_run(first, tmp_path, "run-a")
+    store.bind_run(other, tmp_path, "run-b")
     minted = store.read(first.session_id)
     assert minted.run == status.SessionRun("run-a", "minted")
     ask_contract.write_run_stage(tmp_path, "run-a", "staged")
@@ -196,3 +197,92 @@ def test_dispatch_binding_tracks_stage_and_outcome_for_its_registration(owners, 
     current[first.session_id] = status.SessionOwner(first.session_id, "restarted")
     assert store.read(first.session_id) is None
     assert store.read(other.session_id).run == status.SessionRun("run-b", "minted")
+
+
+@pytest.fixture
+def fires(tmp_path, monkeypatch):
+    from coordinator_core.ops.workflow_fire import fire
+
+    registry = tmp_path / "fires"
+    registry.mkdir()
+    monkeypatch.setattr(fire, "_registry_dir", lambda *a: registry)
+    return registry
+
+
+def put_fire(registry, owner, fire_id, run_id, **extra):
+    record = {"fire_id": fire_id, "executor": "headless", "state": "running", "run_id": run_id,
+              "caller_session_id": owner.session_id, "registration_generation": owner.generation, **extra}
+    (registry / f"{fire_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def put_phase(registry, fire_id, label):
+    journal = registry / "headless" / fire_id / "journal.jsonl"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(json.dumps({"type": "agent", "label": label}) + "\n", encoding="utf-8")
+
+
+def stamp_fire(tmp_path, run_id, stage, owner, fire_id):
+    path = ask_contract.write_run_stage_at(ask_contract.record_dir(tmp_path, run_id), stage, session_id=owner.session_id)
+    row = json.loads(path.read_text())
+    row.update(fire_id=fire_id, registration_generation=owner.generation)
+    path.write_text(json.dumps(row))
+
+
+def test_empty_store_recovery_follows_two_active_fires_and_the_newer_ones_end(tmp_path, fires):
+    owner = status.SessionOwner(str(uuid4()), "gen-1", "muse-mine", tmp_path)
+    reader = status.SessionStatusStore(tmp_path / "snapshots", resolve_owner=lambda sid: owner)
+    stranger = status.SessionOwner(str(uuid4()), "gen-1")
+    put_fire(fires, owner, "f-old", "run-old", started_at=1)
+    put_fire(fires, owner, "f-new", "run-new", started_at=2)
+    put_fire(fires, status.SessionOwner(owner.session_id, "retired"), "f-stale", "run-stale", started_at=9)
+    put_fire(fires, stranger, "f-other", "run-other", started_at=8)
+
+    both = reader.read(owner.session_id)
+    assert both.run == status.SessionRun("run-new", "running", fire_id="f-new")
+    put_fire(fires, owner, "f-new", "run-new", started_at=2, state="exited", outcome="clean", exit_code=0)
+    older = reader.read(owner.session_id)
+    assert older.run == status.SessionRun("run-old", "running", fire_id="f-old")
+    put_fire(fires, owner, "f-old", "run-old", started_at=1, state="exited", outcome="failed", exit_code=1)
+    finished = reader.read(owner.session_id)
+    assert finished.run == status.SessionRun("run-new", "exited", "clean", "f-new", 0)
+    assert len({both.version, older.version, finished.version}) == 3
+
+    restarted = status.SessionOwner(owner.session_id, "gen-2", "muse-mine", tmp_path)
+    reader = status.SessionStatusStore(tmp_path / "snapshots", resolve_owner=lambda sid: restarted)
+    assert reader.read(owner.session_id) is None
+
+
+def test_recovered_fire_supersedes_the_halted_terminal_of_its_predecessor(tmp_path, fires):
+    owner = status.SessionOwner(str(uuid4()), "gen-1", "muse-mine", tmp_path)
+    store = status.SessionStatusStore(tmp_path / "snapshots", resolve_owner=lambda sid: owner)
+    stamp_fire(tmp_path, "run-a", "halted", owner, "fire-1")
+    put_fire(fires, owner, "fire-1", "run-a", started_at=1, state="exited", outcome="failed", exit_code=1)
+    put_fire(fires, owner, "fire-2", "run-a", started_at=2)
+    put_phase(fires, "fire-2", "review:coordinator:op-relay")
+    review = status.SessionRun("run-a", "review", fire_id="fire-2")
+
+    assert store.read(owner.session_id).run == review
+    store.bind_run(owner, tmp_path, "run-a")
+    assert store.read(owner.session_id).run == review
+
+    put_fire(fires, owner, "fire-2", "run-a", started_at=2, state="exited", outcome="clean", exit_code=0)
+    stamp_fire(tmp_path, "run-a", "halted", owner, "fire-2")
+    assert store.read(owner.session_id).run == status.SessionRun("run-a", "halted", "halted", "fire-2", 0)
+
+
+def test_bind_run_keeps_usage_of_its_own_registration_only(owners, tmp_path):
+    first, _, current, store = owners
+    rates = status.EffectiveRates("effective config", 1.5, 3.0)
+    usage = (status.ModelUsage("provider", "model-a", 1, 2, 3, rates, 4), status.ModelUsage("provider", "model-b", 5))
+    store.publish(first, usage=usage)
+    stamp_fire(tmp_path, "run-a", "minted", first, "fire-1")
+    store.bind_run(first, tmp_path, "run-a")
+    bound = store.read(first.session_id)
+    assert bound.usage == usage and bound.run == status.SessionRun("run-a", "minted")
+
+    restarted = status.SessionOwner(first.session_id, "next-generation", "muse-new")
+    current[first.session_id] = restarted
+    store.bind_run(restarted, tmp_path, "run-a")
+    assert store.read(first.session_id).usage is None
+    current[first.session_id] = first
+    assert store.read(first.session_id).usage == usage

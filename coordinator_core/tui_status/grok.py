@@ -1,8 +1,13 @@
 """Grok `[ui.status_line] type = "command"` renderer: peer name, pre-compact budget used, spend."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from coordinator_core.tui_status.agy import usd_or_none
 from coordinator_core.tui_status.fields import UNKNOWN, format_line, resolve_name
+
+if TYPE_CHECKING:
+    from coordinator_core.tui_status.session_status import SessionStatusStore
 
 _CELLS = 5
 
@@ -42,12 +47,40 @@ def _ascii_context(pct: float) -> str:
     return f"{cells} {pct:.0f}% ctx" if cells else f"{pct:.0f}% ctx"
 
 
+def _store() -> SessionStatusStore:
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    return SessionStatusStore()
+
+
+def workflow_token(session_id: object) -> str | None:
+    """`wf <run-id prefix> <outcome or stage>[ exit N]` for the run published to exactly this native session.
+
+    None for a non-UUID id, no run (idle), a superseded registration, or any failed read.
+    """
+    from coordinator_core.tui_status.session_status import _is_native_uuid
+
+    if not isinstance(session_id, str) or not _is_native_uuid(session_id):
+        return None
+    try:
+        status = _store().read(session_id)
+    except Exception:  # noqa: BLE001 - the workflow slot degrades to absent
+        return None
+    run = status.run if status is not None else None
+    if run is None or not run.run_id:
+        return None
+    token = f"wf {run.run_id[:8]} {run.terminal_outcome or run.stage or UNKNOWN}"
+    if isinstance(run.exit_code, int) and not isinstance(run.exit_code, bool) and run.exit_code != 0:
+        token += f" exit {run.exit_code}"
+    return token
+
+
 def line(payload: dict) -> str:
     """The status line for one Grok statusLine payload.
 
     Context is the rising pre-compaction budget, drawn with ASCII cells. `format_line`'s
     block gauge is not used, so an observed name, context, and cost never include `unknown`
-    or an unfilled box.
+    or an unfilled box. The session's own workflow run, when one is published, follows the name.
     """
     window = payload.get("context_window")
     window = window if isinstance(window, dict) else {}
@@ -59,7 +92,9 @@ def line(payload: dict) -> str:
     name = resolve_name("grok", [payload.get("session_id")])
     usd = usd_or_none(cost.get("total_cost_usd") if isinstance(cost, dict) else None)
     pct = budget_used(window.get("remaining_percentage"), threshold)
+    workflow = workflow_token(payload.get("session_id"))
+    middle = (workflow,) if workflow else ()
     if pct is None:
-        return format_line(name, None, usd)
+        return format_line(name, None, usd, middle=middle)
     cost_text = UNKNOWN if usd is None else f"~${usd:.2f}"
-    return " · ".join((name or UNKNOWN, _ascii_context(pct), cost_text))
+    return " · ".join((name or UNKNOWN, *middle, _ascii_context(pct), cost_text))

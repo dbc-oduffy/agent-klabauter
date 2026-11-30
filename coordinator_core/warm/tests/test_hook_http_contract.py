@@ -108,7 +108,8 @@ def test_error_envelope_is_not_read_as_a_verdict() -> None:
     out = hook_http.interpret_result("PreToolUse", frame)
     assert "permissionDecision" not in out["hookSpecificOutput"]
     assert "did not run" in out["hookSpecificOutput"]["additionalContext"]
-    assert "-32601" in out["systemMessage"]
+    assert "-32601" in out["hookSpecificOutput"]["additionalContext"]
+    assert "-32601" not in out["systemMessage"]
 
 
 def test_unparseable_response_is_reported_not_swallowed() -> None:
@@ -132,8 +133,9 @@ def test_unreachable_is_not_a_deny() -> None:
 def test_unreachable_is_not_silent() -> None:
     out = hook_http.unreachable_response("PreToolUse", "connection refused")
     assert out["suppressOutput"] is False
-    assert "connection refused" in out["systemMessage"]
-    assert "did not run" in out["hookSpecificOutput"]["additionalContext"]
+    assert "guard did not run" in out["systemMessage"]
+    assert "connection refused" not in out["systemMessage"]
+    assert "connection refused" in out["hookSpecificOutput"]["additionalContext"]
 
 
 def test_blocking_events_are_distinguished_from_advisory_ones() -> None:

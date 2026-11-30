@@ -9,7 +9,7 @@ from that grant and `cwd` to the op's repo root; a native Codex thread may suppl
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
 `em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
-`executor` (headless by default, or claude), and `backend` (codex, claude, grok or agy; omitted means the caller's own family, `grok` or `grok-em` runs
+`executor` (headless by default, or claude), and `backend` (codex, claude, grok, agy, mistral or muse; omitted means the caller's own family, `grok` or `grok-em` runs
 grok, and a caller naming no family with no backend is refused as `bad-request`; an explicit backend wins).
 Completion defaults to the submitting session UUID; notify_to explicitly overrides it.
 An empty params object reads the object in `.coordinator-local/em-submit.json` under the repo; a missing file

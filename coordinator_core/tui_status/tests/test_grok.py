@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 
 from coordinator_core.session import external_registry
-from coordinator_core.tui_status import fields, grok
+from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+from coordinator_core.tui_status import fields, grok, session_status
 from pathlib import Path
 import pytest
 
@@ -87,3 +88,91 @@ def test_ambiguous_peer_rows_print_unknown_name(tmp_path: Path, monkeypatch: pyt
     peers(tmp_path, monkeypatch, [{"vendor": "grok", "target": "s1", "name": "a"},
                                   {"vendor": "grok", "target": "s1", "name": "b"}])
     assert grok.line({"session_id": "s1"}).startswith("unknown")
+
+
+SID_A = "01a1c2d6-f3c4-7340-92bd-257341b50f06"
+SID_B = "01a1c2d6-f3c4-7340-92bd-257341b50f07"
+
+
+class Registry:
+    """A stand-in native registry: session id -> current SessionOwner."""
+
+    def __init__(self) -> None:
+        self.owners: dict[str, session_status.SessionOwner] = {}
+
+    def register(self, sid: str, generation: str) -> session_status.SessionOwner:
+        self.owners[sid] = session_status.SessionOwner(sid, generation)
+        return self.owners[sid]
+
+    def resolve(self, sid: str):
+        return self.owners.get(sid)
+
+
+@pytest.fixture
+def wf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    peers(tmp_path, monkeypatch, [])
+    registry = Registry()
+    store = session_status.SessionStatusStore(tmp_path / "status", resolve_owner=registry.resolve)
+    monkeypatch.setattr(grok, "_store", lambda: store)
+    return registry, store
+
+
+def run(stage: str, outcome: str | None = None, code: int | None = None) -> SessionRun:
+    return SessionRun("97e4fae3aa", stage, outcome, exit_code=code)
+
+
+def test_idle_session_prints_no_workflow_slot(wf) -> None:
+    registry, _ = wf
+    registry.register(SID_A, "g1")
+    assert "wf " not in grok.line({"session_id": SID_A})
+
+
+def test_run_lifecycle_start_progress_completion_and_failure(wf) -> None:
+    registry, store = wf
+    owner = registry.register(SID_A, "g1")
+    for stage in ("staged", "merging"):
+        store.publish(owner, run=run(stage))
+        assert " · wf 97e4fae3 " + stage + " · " in grok.line({"session_id": SID_A, "cost": {"total_cost_usd": 1}})
+    store.publish(owner, run=run("landed", "landed", 0))
+    assert grok.line({"session_id": SID_A}).split(" · ")[1] == "wf 97e4fae3 landed"
+    store.publish(owner, run=run("halted", "halted", 1))
+    assert grok.line({"session_id": SID_A}).split(" · ")[1] == "wf 97e4fae3 halted exit 1"
+    store.publish(owner, run=None)
+    assert "wf " not in grok.line({"session_id": SID_A})
+
+
+def test_only_the_exact_native_session_renders_its_run(wf) -> None:
+    registry, store = wf
+    store.publish(registry.register(SID_A, "g1"), run=run("staged"))
+    registry.register(SID_B, "g1")
+    assert "wf 97e4fae3" in grok.line({"session_id": SID_A})
+    assert "wf " not in grok.line({"session_id": SID_B})
+    assert "wf " not in grok.line({"session_id": "s1"})
+    assert "wf " not in grok.line({})
+
+
+def test_restart_rotates_registration_and_hides_the_previous_run(wf) -> None:
+    registry, store = wf
+    store.publish(registry.register(SID_A, "g1"), run=run("halted", "halted", 1))
+    assert "halted" in grok.line({"session_id": SID_A})
+    new_owner = registry.register(SID_A, "g2")
+    assert "wf " not in grok.line({"session_id": SID_A})
+    store.publish(new_owner, run=run("staged"))
+    assert "wf 97e4fae3 staged" in grok.line({"session_id": SID_A})
+
+
+def test_unreadable_store_degrades_to_an_absent_slot(wf, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken():
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(grok, "_store", broken)
+    assert grok.line({"session_id": SID_A, "cost": {"total_cost_usd": 1}}).endswith("~$1.00")
+    assert "wf " not in grok.line({"session_id": SID_A})
+
+
+def test_workflow_slot_precedes_context_gauge_and_cost(wf) -> None:
+    registry, store = wf
+    store.publish(registry.register(SID_A, "g1"), run=run("staged"))
+    out = grok.line({"session_id": SID_A, "context_window": {"remaining_percentage": 60, "auto_compact_threshold_percent": 80},
+                     "cost": {"total_cost_usd": 1.234}})
+    assert out.endswith("wf 97e4fae3 staged · ## 50% ctx · ~$1.23")

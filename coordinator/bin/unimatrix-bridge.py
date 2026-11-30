@@ -938,7 +938,48 @@ def _reply_mirror(msg, entries) -> "dict | None":
     return None
 
 
-def serve_return(c):
+_ROLE_CLAIM_RE = re.compile(r"(?<!unverified-)(from-role|role-box|role-status|role-reason)", re.I)
+
+
+def drop_role_claim(frame) -> bytes:
+    """`frame` as a line with no usable role claim, for when the role code cannot run: the `senderRole`
+    field is dropped and every role attribute name in the frame is prefixed `unverified-`."""
+    out = {k: v for k, v in frame.items() if k.lower() != "senderrole"}
+    return _ROLE_CLAIM_RE.sub(r"unverified-\1", json.dumps(out)).encode() + b"\n"
+
+
+def annotate_return(buf) -> bytes:
+    """`buf` with the sender's role claim replaced by the verdict for far box `cfg.remote`; a leading auth line is kept.
+    A fault delivers the frame with the claim dropped."""
+    lines = buf.splitlines()
+    try:
+        msg = json.loads(lines[-1])
+    except (ValueError, IndexError):
+        return buf
+    if not isinstance(msg, dict):
+        return buf
+    head = b"".join(l + b"\n" for l in lines[:-1])
+    try:
+        role = _unimatrix_module("sender_role")
+    except Exception as e:  # noqa: BLE001
+        log.write(f"sender role load: {type(e).__name__}: {e}\n")
+        return head + drop_role_claim(msg)
+    try:
+        verdict = role.sender_role(msg, _entries(), getattr(cfg, "remote", None))
+    except Exception as e:  # noqa: BLE001 - a role fault never blocks delivery
+        log.write(f"sender role: {type(e).__name__}: {e}\n")
+        verdict = None
+    try:
+        out = role.annotate(msg, verdict)
+    except Exception as e:  # noqa: BLE001
+        log.write(f"sender role annotate: {type(e).__name__}: {e}\n")
+        return head + drop_role_claim(msg)
+    if out is msg:
+        return buf
+    return head + json.dumps(out).encode() + b"\n"
+
+
+def serve_return(c) -> None:
     # One message per connection. The local inbox only accepts a message whose
     # client is the process registered for its `from` sender, so a message
     # from another mirrored session is handed to that session's own bridge.
@@ -948,7 +989,7 @@ def serve_return(c):
     c.close()
     if not buf.strip():
         return
-    data, port = localize_from(buf)
+    data, port = localize_from(annotate_return(buf))
     try:
         if port and port != cfg.return_port:
             log.write(f"handoff to bridge :{port}\n")

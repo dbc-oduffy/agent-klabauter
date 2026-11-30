@@ -37,6 +37,7 @@ _DOE_SUBTREES = (
 # that skips them admits the G-EM everywhere except where the guard actually denies.
 _DOE_FILES = (
     ("CLAUDE.md", "coordinator-content-repo-md"),
+    ("AGENTS.md", "doe-agents-md"),
     ("coordinator.local.md", "doe-local-config"),
     ("coordinator/snippets/em-operating-doctrine.md", "em-operating-doctrine"),
 )

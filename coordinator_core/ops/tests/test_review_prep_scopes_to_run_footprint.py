@@ -290,6 +290,15 @@ def test_a_predecessor_record_the_run_manifest_declares_stays_frozen(halted_repo
     assert not [rel for rel in PRED_RECORDS if rel != PRED_RECORDS[1] and f"a/{rel} " in whole]
 
 
+def test_an_unreadable_leg_footprint_drops_no_predecessor_record(halted_repo):
+    (record_dir(halted_repo, RUN) / "leg-footprint.json").write_text("{not json", encoding="utf-8")
+
+    reply = _prep(halted_repo)
+
+    whole = Path(reply["whole_diff_path"]).read_text(encoding="utf-8")
+    assert all(f"diff --git a/{rel} b/" in whole for rel in PRED_RECORDS)
+
+
 def test_the_runs_own_withheld_record_is_not_a_predecessor_record(halted_repo):
     reply = _prep(halted_repo)
 

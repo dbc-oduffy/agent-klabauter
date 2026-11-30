@@ -451,13 +451,37 @@ def relay_sha():
         return None
 
 
-def roster(mirrors=False):
+def _attest_rows(exported_rows, inbox_ids) -> None:
+    """Set `unimatrixSenderRole` on every exported row from the engine's box holder, read once and only
+    when a non-inbox row exists. A reply-inbox row is "none": its sessionId came from the pushing client.
+    An unreadable holder is "unknown"; a value already on the row is always overwritten."""
+    if not exported_rows:
+        return
+    module = _core_module("sender_role")
+    holder, read = None, False
+    for exported in exported_rows:
+        if id(exported) in inbox_ids:
+            role = "none"
+        else:
+            if not read:
+                read = True
+                try:
+                    from coordinator_core.group_em import nomination
+                    holder = nomination.box_holder() or {}
+                except Exception:  # noqa: BLE001 - an unreadable holder is "could not verify", not "no role"
+                    holder = None
+            role = "unknown" if holder is None else module.attest(exported.get("sessionId"), holder)["role"]
+        exported[module.ROLE_FIELD] = role
+
+
+def roster(mirrors=False) -> None:
     """Print one JSON row per exportable local session. `mirrors` (read-only diagnosis) also lists the
     mirror rows, unmodified, that the export skips."""
     fields = {**engine_fields(), "relay_sha": relay_sha()}
     helpers = load_roster()
     codex_cache = {}
     rows = []
+    inbox_rows = set()
     for pid, d, key in entries():
         reply_inbox = d.get("unimatrixMirror") is True and d.get("unimatrixReplyInbox") is True
         if mirrors and d.get("unimatrixMirror") and not reply_inbox:
@@ -474,11 +498,13 @@ def roster(mirrors=False):
             for field in ("unimatrixMirror", "unimatrixRemoteSocket", "unimatrixClient"):
                 exported.pop(field, None)
             exported.update(vendor="transport", box=local_box())
+            inbox_rows.add(id(exported))
         # `key` stays as an empty string for one release so an old receiver indexing row["key"] mints a
         # local token instead of KeyError-ing; a key body never leaves this box.
         rows.append((pid, exported, {"entry": exported, "key_name": key, "key": "", **fields}))
     for entry in _daemon_entries([e for _, e, _ in rows]):
         rows.append((entry["pid"], entry, {"entry": entry, "key_name": "", "key": "", **fields}))
+    _attest_rows([exported for _, exported, _ in rows], inbox_rows)
     holders = {}
     for pid, exported, _ in rows:
         if exported.get("messagingSocketPath") is not None:
@@ -924,6 +950,41 @@ def _read_ack_pipe(win32file, h) -> bytes:
     return box["buf"]
 
 
+_ROLE_CLAIM_RE = re.compile(r"(?<!unverified-)(from-role|role-box|role-status|role-reason)", re.I)
+
+
+def drop_role_claim(frame) -> bytes:
+    """`frame` as a line with no usable role claim, for when the role code cannot run: the `senderRole`
+    field is dropped and every role attribute name in the frame is prefixed `unverified-`."""
+    out = {k: v for k, v in frame.items() if k.lower() != "senderrole"}
+    return _ROLE_CLAIM_RE.sub(r"unverified-\1", json.dumps(out)).encode() + b"\n"
+
+
+def annotate_sender_role(line) -> bytes:
+    """`line` with any sender-supplied role removed and this relay's verdict on the authenticated peer
+    (`_PEER["box"]`) written in. A verdict fault strips the claim; a module-load or annotate fault
+    delivers `drop_role_claim`. A delivery is never refused for want of the annotation."""
+    try:
+        frame = json.loads(line)
+    except ValueError:
+        return line
+    if not isinstance(frame, dict):
+        return line
+    try:
+        module = _core_module("sender_role")
+    except Exception:  # noqa: BLE001 - a delivery is never refused for want of the annotation
+        return drop_role_claim(frame)
+    try:
+        result = module.sender_role(frame, [d for _, d, _ in entries()], _PEER.get("box"))
+    except Exception:  # noqa: BLE001
+        result = None
+    try:
+        out = module.annotate(frame, result)
+    except Exception:  # noqa: BLE001
+        return drop_role_claim(frame)
+    return line if out is frame else json.dumps(out).encode() + b"\n"
+
+
 def _write_line(path, line) -> "str | None":
     """Deliver one message line to the session endpoint `path` (pipe on Windows, unix socket elsewhere).
 
@@ -974,9 +1035,9 @@ def _own_box():
         return None
 
 
-def send(pid):
+def send(pid) -> None:
     path = _session_path(pid)
-    _write_line(path, sys.stdin.buffer.readline())
+    _write_line(path, annotate_sender_role(sys.stdin.buffer.readline()))
 
 
 def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_session_id=None, *,
@@ -1007,7 +1068,7 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
                 raise ValueError("empty message line")
             advisory = None
             if daemon:
-                frame = json.loads(local_reply_address(line))
+                frame = json.loads(local_reply_address(annotate_sender_role(line)))
                 if not isinstance(frame, dict) or not isinstance(frame.get("message"), dict):
                     raise FaceRefused("invalid inbound message")
                 protocol = _core_module("protocol")
@@ -1023,7 +1084,7 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
                                       if isinstance(ack, dict) else "native queue receipt missing")
                 reply = {"ok": True, "written": True, "queued": True, "msg_id": ack["msg_id"]}
             else:
-                advisory = _write_line(path, line)
+                advisory = _write_line(path, annotate_sender_role(line))
                 reply = {"ok": True, "written": True}
             if advisory == FLUSH_UNCONFIRMED:
                 reply["advisory"] = "delivered-unconfirmed: write completed, reader had not drained within the flush deadline"

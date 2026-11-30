@@ -41,6 +41,9 @@ def _identify(state="live", holder_sid=SID, calls=None):
 
 LABELED = [
     ("global-doctrine/CLAUDE.md", "global-doctrine"),
+    ("global-doctrine/AGENTS.md", "global-doctrine"),
+    ("AGENTS.md", "doe-agents-md"),
+    ("CLAUDE.md", "coordinator-content-repo-md"),
     ("coordinator/skills/group-em/SKILL.md", "skills"),
     ("coordinator/commands/x.md", "commands"),
     ("coordinator/agents/x.md", "agents"),
@@ -67,6 +70,9 @@ def test_claude_rules_hits_without_content_root(roots):
 def test_misses(roots, tmp_path):
     misses = [
         roots["cfg"] / "CLAUDE.md",
+        roots["cfg"] / "AGENTS.md",
+        roots["content"] / "sub" / "AGENTS.md",
+        roots["content"] / "MY-AGENTS.md",
         roots["content"] / "coordinator/templates/global-doctrine/CLAUDE.md",
         roots["content"] / "global-doctrine",
         tmp_path / "agent-klabauter/coordinator_core/x.py",

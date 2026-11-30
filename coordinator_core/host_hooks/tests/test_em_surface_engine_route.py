@@ -32,7 +32,7 @@ def test_em_session_start_names_engine_route_and_worker_model(plugin_root, tmp_p
     assert f"model={model_tiers.model_for_role(family, 'executor')}" in text
 
 
-def test_codex_worker_default_is_not_the_em_model(plugin_root, tmp_path):
+def test_codex_worker_default_is_sol_and_names_no_astra(plugin_root, tmp_path):
     text = _text(plugin_root, tmp_path, "codex")
     assert "model=gpt-6.2-sol" in text and "gpt-6.2-astra" not in text
 

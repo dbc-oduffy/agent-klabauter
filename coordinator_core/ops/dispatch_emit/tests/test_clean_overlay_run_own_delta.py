@@ -140,7 +140,7 @@ def _leg_tree(root):
     )
     result: dict = {}
     with contextlib.ExitStack() as stack:
-        tree = Path(test_leg_run._own_tree(stack, root, None, result, RUN, (), RUN))
+        tree = Path(test_leg_run._own_tree(stack, root, None, result, RUN, declared_run=RUN))
         assert "own_tree" in result, result.get("own_tree_skipped")
         return {p: (tree / p).read_bytes() if (tree / p).is_file() else None
                 for p in ("src/mod.py", "src/helper.py", "tests/test_new.py", PEER)}

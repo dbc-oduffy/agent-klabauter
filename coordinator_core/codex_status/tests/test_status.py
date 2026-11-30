@@ -424,3 +424,20 @@ def test_provider_response_overlap(response, events, expected, journal_first):
     assert result["usd"] == pytest.approx(expected)
     assert result["priced_events"] == events
     assert any("overlap" in warning for warning in result["warnings"]) == (response == "broker:1")
+
+
+def test_render_omits_only_the_fields_the_native_footer_shows_and_marks_the_workflow():
+    base = {"alias": "a", "model": "m", "effort": "e", "usd": 1.0, "priced_events": 1, "backlog_complete": True,
+            "coverage": {"subagents": True}}
+    assert render(base).split(" · ")[:3] == ["a", "m", "e"]
+    assert render({**base, "native_footer_items": ["thread-name"]}).split(" · ")[:3] == ["a", "m", "e"]
+    assert render({**base, "native_footer_items": ["model"]}).split(" · ")[:2] == ["a", "e"]
+    assert render({**base, "native_footer_items": ["reasoning"]}).split(" · ")[:2] == ["a", "m"]
+    assert render({**base, "native_footer_items": ["model", "reasoning"]}).split(" · ")[0:2] == ["a", "unknown"]
+    combined = render({**base, "native_footer_items": ["thread-name", "model-with-reasoning"]})
+    assert combined == render({**base, "native_footer_items": ["model", "reasoning"]})
+    assert " m " not in f" {combined} " and " e " not in f" {combined} "
+    run = {"run_id": "0123456789", "stage": "build", "terminal_outcome": None}
+    assert render({**base, "workflow": run}).split(" · ")[3] == "wf 01234567 build"
+    assert render({**base, "workflow": {**run, "terminal_outcome": "halted"}}).split(" · ")[3] == "wf 01234567 halted"
+    assert "wf " not in render({**base, "workflow": {"stage": "build"}})

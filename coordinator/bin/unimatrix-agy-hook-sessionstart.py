@@ -219,8 +219,8 @@ def reap_dead_peers(hook, peers_file, keep=None) -> list:
         return []
 
 
-def _repo_claude_md(cwd, max_bytes=24000):
-    """Collect standing repo conventions (CLAUDE.md) from nearest .git root down to cwd, capped cleanly at max_bytes."""
+def _repo_claude_md(cwd, max_bytes=24000) -> str | None:
+    """Collect standing repo conventions (CLAUDE.md, else AGENTS.md) from nearest .git root down to cwd, capped cleanly at max_bytes."""
     if not isinstance(cwd, str) or not cwd:
         return None
     cur = Path(cwd).resolve()
@@ -232,8 +232,8 @@ def _repo_claude_md(cwd, max_bytes=24000):
     seen = set()
     sections = []
     for d in dirs:
-        candidate = d / "CLAUDE.md"
-        if not candidate.is_file():
+        candidate = next((p for p in (d / "CLAUDE.md", d / "AGENTS.md") if p.is_file()), None)
+        if candidate is None:
             continue
         resolved = candidate.resolve()
         if resolved in seen:

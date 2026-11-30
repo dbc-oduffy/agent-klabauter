@@ -65,6 +65,26 @@ def test_raw_ask_premint_leg_is_premint_deferred_under_the_bar_and_the_spawn_cei
     assert res["spawns"] <= RAW_ASK_SPAWN_CEILING
 
 
+def test_named_resume_ask_shape_is_an_ask_form_submit_naming_the_seeded_halted_run(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    B.build_fixture(repo)
+    B.SEEDS[B.NAMED_RESUME_SHAPE](repo)
+    args = B.shape_payload(repo, B.NAMED_RESUME_SHAPE)["tool_input"]["args"]
+    assert "sizing" not in args and args["resume_run_id"] == B.HALTED_RUN
+    assert (repo / "state" / "warp" / B.HALTED_RUN / "halted.json").is_file()
+
+
+def test_named_resume_ask_shape_is_measured_and_allowed(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    B.build_fixture(repo)
+    with fixture_settings_home(tmp_path):
+        res = B.measure_shape(repo, B.NAMED_RESUME_SHAPE, runs=1)
+    assert res["decision"] == "allow", res["reason"]
+    assert res["warm_process_ms"] >= 0.0 and res["spawns"] >= 0
+
+
 def test_a_phase_function_the_hook_lacks_is_skipped_not_fatal() -> None:
     hook = types.SimpleNamespace(**{B.PHASES["emit"]: lambda: "emitted"})
     totals: dict = {}

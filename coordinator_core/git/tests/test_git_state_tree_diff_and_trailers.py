@@ -11,9 +11,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from coordinator_core.git.git_state import (  # noqa: E402
+    PUBLISH_TRAILER_SHIPPED_HEAD,
+    PUBLISH_TRAILER_SOURCE_HEAD,
     diff_commit_trees,
     format_publish_trailers,
     parse_publish_trailers,
+    published_stamp,
     read_commit,
 )
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
@@ -22,6 +25,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 SHA_A = "a" * 40
 SHA_B = "b" * 64
+SHA_C = "c" * 40
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -182,18 +186,59 @@ def test_read_commit_matches_git(repo: Path):
 def test_trailer_round_trip():
     block = format_publish_trailers(round_id="r1", source_head=SHA_A, signature=SHA_B)
     assert block.startswith("\n\n")
-    assert parse_publish_trailers("publish\n" + block) == ("r1", SHA_A, SHA_B)
+    assert parse_publish_trailers("publish\n" + block) == ("r1", SHA_A, SHA_B, None)
 
 
 def test_trailer_omits_falsy_and_parse_defaults_none():
     block = format_publish_trailers(round_id="r1", source_head=None, signature=None)
-    assert parse_publish_trailers("s" + block) == ("r1", None, None)
-    assert parse_publish_trailers("just a subject") == (None, None, None)
+    assert parse_publish_trailers("s" + block) == ("r1", None, None, None)
+    assert parse_publish_trailers("just a subject") == (None, None, None, None)
 
 
 def test_parse_tolerates_trailing_session_id():
     msg = "publish" + format_publish_trailers(round_id="r1", source_head=SHA_A, signature=SHA_B)
     msg += "\n\nSession-Id: abc-123\n"
-    assert parse_publish_trailers(msg) == ("r1", SHA_A, SHA_B)
+    assert parse_publish_trailers(msg) == ("r1", SHA_A, SHA_B, None)
     joined = msg.replace("\n\nSession-Id", "\nSession-Id")
-    assert parse_publish_trailers(joined) == ("r1", SHA_A, SHA_B)
+    assert parse_publish_trailers(joined) == ("r1", SHA_A, SHA_B, None)
+
+
+def test_shipped_head_round_trips_and_is_omitted_when_equal_or_falsy():
+    block = format_publish_trailers(
+        round_id="r1", source_head=SHA_A, signature=SHA_B, shipped_head=SHA_C
+    )
+    assert f"Percolate-Shipped-Head: {SHA_C}" in block
+    assert parse_publish_trailers("s" + block) == ("r1", SHA_A, SHA_B, SHA_C)
+    for shipped in (SHA_A, None, ""):
+        plain = format_publish_trailers(
+            round_id="r1", source_head=SHA_A, signature=SHA_B, shipped_head=shipped
+        )
+        assert "Percolate-Shipped-Head" not in plain
+        assert plain == format_publish_trailers(
+            round_id="r1", source_head=SHA_A, signature=SHA_B
+        )
+
+
+def test_published_stamp_carried_and_shipped_heads():
+    with_shipped = "s" + format_publish_trailers(
+        round_id="r1", source_head=SHA_A, signature=SHA_B, shipped_head=SHA_C
+    )
+    assert published_stamp(with_shipped) == (SHA_A, SHA_C)
+    no_shipped = "s" + format_publish_trailers(round_id="r1", source_head=SHA_A, signature=None)
+    assert published_stamp(no_shipped) == (SHA_A, SHA_A)
+
+
+def test_published_stamp_none_without_round_and_source_head():
+    assert published_stamp("just a subject") is None
+    assert published_stamp("s" + format_publish_trailers(round_id="r1", source_head=None, signature=SHA_B)) is None
+    assert published_stamp(f"s\n\n{PUBLISH_TRAILER_SOURCE_HEAD}: {SHA_A}") is None
+    assert published_stamp(f"s\n\n{PUBLISH_TRAILER_SHIPPED_HEAD}: {SHA_C}") is None
+
+
+def test_published_stamp_spawns_nothing(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("spawned")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    assert published_stamp("s\n\nPercolate-Round: r1\nPercolate-Source-Head: " + SHA_A) == (SHA_A, SHA_A)

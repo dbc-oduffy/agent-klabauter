@@ -204,6 +204,7 @@ from coordinator_core.ipc import (
     INTERNAL_ERROR,
     INVALID_REQUEST,
     PARSE_ERROR,
+    POOL_NOT_STARTED_ERROR,
     _timeout_error_envelope,
     _timeout_for,
 )
@@ -762,7 +763,18 @@ def _guard_held_verdict(msg: dict, holders: list, *, over_cap: bool) -> dict:
     if msg.get("method") == "invoke.from_argv":
         result = {"stdout": "", "stderr": f"hook-held: {text}\n", "exit_code": 0}
     else:
-        result = {"systemMessage": f"coordinator: {text}", "additionalContext": text, "suppressOutput": False}
+        from coordinator_core.warm import hook_http
+
+        params = msg.get("params")
+        payload = params.get("payload") if isinstance(params, dict) else None
+        payload = payload if isinstance(payload, dict) else {}
+        session_id = payload.get("session_id")
+        result = hook_http.failure_response(
+            payload.get("hook_event_name"),
+            hook_http.CAUSE_SATURATED,
+            text,
+            session_id=session_id if isinstance(session_id, str) else None,
+        )
     return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
 
 
@@ -1285,6 +1297,10 @@ def _run_joining_handler(coro: Any) -> Any:
 #: Well under `_POOL_RESULT_DEADLINE_SECS` so a hung op is on disk before the
 #: caller's -32004 is minted.
 STALL_DUMP_SECS = 10.0
+
+#: invariant: the margin exceeds `git.run._CAPPED_REAP_SECS`, so wall plus reap stays under `STALL_DUMP_SECS`.
+_POOL_HOLD_MARGIN_FRACTION = 0.25
+_POOL_HOLD_MARGIN_SECS = STALL_DUMP_SECS * _POOL_HOLD_MARGIN_FRACTION
 
 #: Consecutive saturated-by-stalled-holders checks before the pool is recycled.
 _STALL_RECYCLE_CHECKS = 2
@@ -3274,6 +3290,9 @@ def _is_light_mutating(method: Any) -> bool:
     )
 
 
+_QUEUES_ON_SATURATION_OPS = frozenset({"dispatch.ask_gate"})
+
+
 def _stall_arm_secs(deadline: float) -> float:
     """Stall-dump arming delay: `STALL_DUMP_SECS`, or half this op's withdrawal budget when that is
     shorter, so an op that crosses its budget always has a dump on disk first."""
@@ -3457,7 +3476,7 @@ _POOL_NOT_STARTED_MESSAGE = (
 def _pool_not_started_envelope(msg: dict, occupancy: Optional[dict] = None) -> dict:
     """The envelope for a request cancelled before it started.
 
-    INTERNAL_ERROR, never WARM_DISPATCH_INDETERMINATE: the whole value of the
+    POOL_NOT_STARTED_ERROR, never WARM_DISPATCH_INDETERMINATE: the whole value of the
     successful cancel is that it PROVES the op did not run, and an indeterminate
     code would throw that proof away and tell a caller to reconcile a write that
     cannot exist.
@@ -3472,7 +3491,7 @@ def _pool_not_started_envelope(msg: dict, occupancy: Optional[dict] = None) -> d
         "jsonrpc": "2.0",
         "id": msg.get("id"),
         "error": {
-            "code": INTERNAL_ERROR,
+            "code": POOL_NOT_STARTED_ERROR,
             "message": _POOL_NOT_STARTED_MESSAGE,
             "data": {"diagnosis": diagnosis},
         },
@@ -3513,7 +3532,7 @@ def _saturation_holders_sentence(diagnosis: dict) -> str:
 def _pool_saturated_envelope(
     msg: dict, holders: list, stall_dump, hung: Optional[list] = None, io_wait: Optional[list] = None
 ) -> dict:
-    """Determinate refusal (INTERNAL_ERROR, never indeterminate): the request was
+    """Determinate refusal (POOL_NOT_STARTED_ERROR, never indeterminate): the request was
     never submitted. `holders` names the ops pinning the workers; `hung` / `io_wait`, when given,
     split them by class."""
     diagnosis: dict = {
@@ -3531,7 +3550,7 @@ def _pool_saturated_envelope(
         "jsonrpc": "2.0",
         "id": msg.get("id"),
         "error": {
-            "code": INTERNAL_ERROR,
+            "code": POOL_NOT_STARTED_ERROR,
             "message": _POOL_SATURATED_MESSAGE.format(STALL_DUMP_SECS) + _saturation_holders_sentence(diagnosis),
             "data": {"diagnosis": diagnosis},
         },
@@ -4564,7 +4583,9 @@ def _worker_process_init(stderr_dir=None, stall_dir=None, forward_queue=None, pr
     global _worker_pristine_environ, _WORKER_STALL_DIR
     _WORKER_STALL_DIR = Path(stall_dir) if stall_dir else None
 
-    from coordinator_core.warm import polite_io
+    from coordinator_core.warm import pool_hold, polite_io
+
+    pool_hold.set_ceiling(STALL_DUMP_SECS - _POOL_HOLD_MARGIN_SECS)
 
     if forward_queue is not None:
         from coordinator_core import atomic_append
@@ -5623,6 +5644,7 @@ def _run_ask_spool_drain(repo_root: Any) -> None:
 
 # A replacement drain must start after the hung one's claims go stale, or it finds them claimed and mints nothing.
 _DRAIN_STUCK_BOUND_S = _ask_spool_drain.STALE_CLAIM_S
+CONTINUATION_SWEEP_INTERVAL_S = 300.0
 
 
 class _DrainTrigger:
@@ -5636,6 +5658,7 @@ class _DrainTrigger:
         self._lock = threading.Lock()
         self._last_start: "dict[str, float]" = {}
         self._last_end: "dict[str, float]" = {}
+        self._last_continuation_check: "dict[str, float]" = {}
         self._running: "set[str]" = set()
 
     @staticmethod
@@ -5673,11 +5696,27 @@ class _DrainTrigger:
                 last = self._last_end.get(key) if spooled_after_last_drain else self._last_start.get(key)
                 if last is None and spooled_after_last_drain:
                     return
-                if last is not None and self._newest_pending(repo_root) <= last:
+                if (
+                    last is not None
+                    and self._newest_pending(repo_root) <= last
+                    and not (not spooled_after_last_drain and self._continuation_due(key, repo_root, now))
+                ):
                     return
             self._running.add(key)
             self._last_start[key] = now
+            self._last_continuation_check[key] = now
         _spawn_background(self._drain, key, repo_root, now)
+
+    def _continuation_due(self, key: str, repo_root: Any, now: float) -> bool:
+        """True when a bug-blitz continuation record awaits its fire. Reads the clock before the disk: one scandir at
+        most per `CONTINUATION_SWEEP_INTERVAL_S` per repo, no spawn."""
+        checked = self._last_continuation_check.get(key)
+        if checked is not None and now - checked < CONTINUATION_SWEEP_INTERVAL_S:
+            return False
+        self._last_continuation_check[key] = now
+        from coordinator_core.bug_blitz import continuation_fire
+
+        return continuation_fire.has_owed(repo_root, now)
 
     def _drain(self, key: str, repo_root: Any, started: float) -> None:
         try:
@@ -6649,7 +6688,9 @@ class _ServerContext:
                 if self._saturation_confirmed(recyclable) and self._retired_workers_alive() < _max_retired_workers():
                     self._recycle_stalled_pool(pool, hung)
                     pool = self._ensure_dispatch_pool()
-                elif saturated and not (_is_hook_lane(_eff) or _is_light_mutating(_eff)):
+                elif saturated and not (
+                    _is_hook_lane(_eff) or _is_light_mutating(_eff) or _eff in _QUEUES_ON_SATURATION_OPS
+                ):
                     return _pool_saturated_envelope(
                         msg, holders, getattr(self, "_worker_stderr_dir", None), hung=hung, io_wait=io_wait
                     )

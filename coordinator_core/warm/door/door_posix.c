@@ -1051,6 +1051,33 @@ static void door_enter_leg(const char *leg) { g_leg = leg; g_leg_started_ms = mo
  * stall names its cause. One O_APPEND write; every failure here is silent --
  * the log never changes the verdict. The engine's pid/start time are not
  * known to the door and are logged as "-". */
+static char g_fail_log_path[PATH_MAX + 32];
+static char g_looked_in[PATH_MAX];
+static int g_fail_logged[DOOR_FAIL_COUNT];
+
+/* Fills `note` for a failure envelope: the log path, where the engine was sought, and whether this
+ * session already saw this cause (the log's last 16KB; unreadable reads as "not a repeat"). Call
+ * after door_log_fail_open(detail). */
+static void door_fail_note_fill(door_fail_note_t *note, const char *detail) {
+    note->repeat = 0;
+    note->where = g_looked_in[0] ? g_looked_in : NULL;
+    note->log_path = g_fail_log_path[0] ? g_fail_log_path : NULL;
+    if (!g_fail_log_path[0] || !g_hook_payload) return;
+    char session[72];
+    door_hook_session_token(g_hook_payload, g_hook_payload_len, session, sizeof session);
+    if (!session[0]) return;
+    int fd = open(g_fail_log_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    off_t size = lseek(fd, 0, SEEK_END);
+    off_t from = size > 16384 ? size - 16384 : 0;
+    char tail[16384];
+    ssize_t got = pread(fd, tail, sizeof tail, from);
+    close(fd);
+    if (got <= 0) return;
+    int kind = door_hook_failure_kind(detail);
+    note->repeat = door_hook_failure_repeats(tail, (size_t)got, session, kind, g_fail_logged[kind]);
+}
+
 static void door_log_fail_open(const char *cause) {
     char home[PATH_MAX];
     if (!settings_home_path(home, sizeof home)) return;
@@ -1058,6 +1085,7 @@ static void door_log_fail_open(const char *cause) {
     if (snprintf(path, sizeof path, "%s/state", home) >= (int)sizeof path) return;
     (void)mkdir(path, 0700);
     if (snprintf(path, sizeof path, "%s/state/door-fail-open.log", home) >= (int)sizeof path) return;
+    snprintf(g_fail_log_path, sizeof g_fail_log_path, "%s", path);
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd < 0) return;
     /* First line of <settings>/state/warm-stall-dir.txt (written by the engine); "unknown" if absent or empty. */
@@ -1081,13 +1109,24 @@ static void door_log_fail_open(const char *cause) {
     if (gmtime_r(&now, &tmv)) strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", &tmv);
     long long elapsed = g_call_started_ms ? monotonic_ms() - g_call_started_ms : 0;
     long long leg_ms = g_leg_started_ms ? monotonic_ms() - g_leg_started_ms : 0;
-    char line[768];
+    char session[72];
+    if (g_hook_payload) door_hook_session_token(g_hook_payload, g_hook_payload_len, session, sizeof session);
+    else session[0] = '\0';
+    int kind = door_hook_failure_kind(cause);
+    g_fail_logged[kind]++;
+    /* detail= carries the whole cause when cause= clips it at 160. */
+    char whole[DOOR_SERVER_ERROR_DETAIL_CAP * 2 + 16];
+    char detail_field[sizeof whole + 16] = "";
+    door_log_oneline(whole, sizeof whole, cause ? cause : "-");
+    if (strlen(whole) > 160) snprintf(detail_field, sizeof detail_field, "detail=%s ", whole);
+    char line[sizeof detail_field + 1200];
     int n = snprintf(line, sizeof line,
-                     "ts=%s deadline_ms=%d elapsed_ms=%lld op=%s door_pid=%ld leg=%s leg_ms=%lld cause=%.160s stall_dir=%.380s\n",
-                     ts, !g_door_hook_mode ? DOOR_READ_DEADLINE_MS
+                     "ts=%s session=%s kind=%s deadline_ms=%d elapsed_ms=%lld op=%s door_pid=%ld leg=%s leg_ms=%lld %scause=%.160s stall_dir=%.380s\n",
+                     ts, session[0] ? session : "-", door_hook_failure_kind_name(kind),
+                     !g_door_hook_mode ? DOOR_READ_DEADLINE_MS
                          : g_hook_read_total_ms ? g_hook_read_total_ms : door_hook_read_deadline_ms(),
                      elapsed, g_hook_op[0] ? g_hook_op : "-", (long)getpid(),
-                     g_leg, leg_ms, cause ? cause : "-", stall_dir);
+                     g_leg, leg_ms, detail_field, whole, stall_dir);
     if (n > 0) {
         if ((size_t)n >= sizeof line) { n = (int)sizeof line - 1; line[n - 1] = '\n'; }
         write_all_fd(fd, line, (size_t)n);
@@ -1177,9 +1216,11 @@ static int emit_hook_pass_loudly(const char *reason) {
         emit_submit_unspooled_advisory();
         return 0;
     }
+    door_fail_note_t note;
+    door_fail_note_fill(&note, reason);
     int built = buf_init(&out, 1024) &&
         (spooled ? build_hook_spooled_envelope(&out, spool_id, event_name)
-                 : build_hook_pass_loudly_envelope(&out, reason, event_name));
+                 : build_hook_pass_loudly_envelope(&out, reason, event_name, &note));
     if (have_event) free(event.data);
     if (!built) {
         if (spooled) emit_submit_spooled_advisory();
@@ -1256,7 +1297,9 @@ static int emit_indeterminate(const char *detail) {
 /* One-line allow advisory for a post-delivery engine failure of a
  * non-irreversible payload; never carries a permissionDecision. */
 static int door_engine_failure_allow_envelope(buf_t *out, const char *detail, const char *event_name) {
-    return build_hook_engine_failure_allow_envelope(out, detail, event_name);
+    door_fail_note_t note;
+    door_fail_note_fill(&note, detail);
+    return build_hook_engine_failure_allow_envelope(out, detail, event_name, &note);
 }
 
 /* Hook mode, any post-delivery engine failure of a non-irreversible payload:
@@ -1306,6 +1349,7 @@ hook_fall_through(int argc, char **argv, const char *engine_root,
 static int emit_post_delivery_failure(const char *detail, int argc, char **argv,
                                       const char *engine_root) {
     door_log_fail_open(detail);
+    if (engine_root) snprintf(g_looked_in, sizeof g_looked_in, "%s", engine_root);
     if (g_door_hook_mode && g_hook_payload &&
         door_payload_is_irreversible(g_hook_payload, g_hook_payload_len)) {
         door_log_cold_leg_kill(1);
@@ -1659,6 +1703,7 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
     (void)argc;
     int advisory = g_door_advisory;
     if (budget_ms > door_hook_read_deadline_ms()) budget_ms = door_hook_read_deadline_ms();
+    if (engine_root) snprintf(g_looked_in, sizeof g_looked_in, "%s", engine_root);
 
     char script_path[PATH_MAX];
     if (resolve_fallback_script(engine_root, script_path) != 0) {
@@ -2451,7 +2496,10 @@ int main(int argc, char **argv) {
         int success = parse_response_envelope_msg(resp.data, line_len, &rf,
                                                   &have_error, &error_code,
                                                   have_error_message ? &error_message : NULL);
-        if (!success && have_error && error_code == JSONRPC_WARM_DISPATCH_INDETERMINATE &&
+        if (!success && have_error && door_relays_server_error(error_code) &&
+            !(error_code == JSONRPC_POOL_NOT_STARTED &&
+              door_invocation_is_replay_safe(door_entrypoint_basename(), argc,
+                                             (const char *const *)argv)) &&
             !g_precheck_armed && !g_door_hook_mode) {
             write_all_fd(STDOUT_FILENO, resp.data, line_len);
             write_all_fd(STDOUT_FILENO, "\n", 1);

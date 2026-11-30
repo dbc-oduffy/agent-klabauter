@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from coordinator_core.host_hooks.contract import HOST_GROK, HostEvent
+from coordinator_core.project_doctrine import read_path
 
 _READ_TOOLS = frozenset({"read_file", "Read", "grep", "Grep"})
 _PATH_KEYS = ("target_file", "file_path", "path")
@@ -35,7 +36,7 @@ def _git_root(cwd: Path) -> Path | None:
 
 
 def _fleet_source(root: Path) -> bool:
-    return (root / "CLAUDE.md").is_file() or (root / "coordinator").is_dir() or (root / "coordinator_core").is_dir()
+    return read_path(root) is not None or (root / "coordinator").is_dir() or (root / "coordinator_core").is_dir()
 
 
 def _target(event: HostEvent) -> Path | None:

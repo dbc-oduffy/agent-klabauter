@@ -22,7 +22,8 @@ _TRAILING = ".,;:)]}\"'"
 def corrected_citation(row: Any) -> Optional[str]:
     """The citation after ``corrected:`` in ``row["evidence"]``, or None when the row carries none.
 
-    Backticks and trailing sentence punctuation are stripped; an empty result is None.
+    Backticks and trailing sentence punctuation are stripped; an empty result is None, and so is
+    a bare word with no ``/`` or ``.``: that is prose, and only backticks make it a citation.
     """
     if not isinstance(row, dict):
         return None
@@ -33,6 +34,8 @@ def corrected_citation(row: Any) -> Optional[str]:
     if match is None:
         return None
     value = (match.group(1) or match.group(2) or "").strip().rstrip(_TRAILING).strip()
+    if match.group(1) is None and not any(c in value for c in "/."):
+        return None
     return value or None
 
 

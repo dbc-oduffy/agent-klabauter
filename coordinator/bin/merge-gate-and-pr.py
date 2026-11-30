@@ -137,6 +137,13 @@ def _no_console_flags() -> dict:
     return no_console_creationflags()
 
 
+def _child_env() -> dict:
+    _no_console_flags()  # trap: called only for its side effect of putting the engine on sys.path
+    from coordinator_core.ambient_tool_path import child_env
+
+    return child_env()
+
+
 def _commit_log(commit_range: str) -> str:
     proc = subprocess.run(
         ["git", "log", commit_range, "--oneline"],
@@ -352,14 +359,21 @@ _QUIET_WINDOW_SECONDS = 300
 def _gh_pr_view_json(pr: str, jq_field: str) -> tuple[int, str]:
     # `--json` takes the bare field name; a jq index (`commits[-1]`) is refused.
     json_field = jq_field.split(".")[0].split("[")[0]
-    proc = subprocess.run(
-        ["gh", "pr", "view", pr, "--json", json_field, "-q", f".{jq_field}"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=_REPO_ROOT.get(),
-        **_no_console_flags(),
-    )
+    env = _child_env()
+    from coordinator_core.ambient_tool_path import resolve_argv
+
+    try:
+        proc = subprocess.run(
+            resolve_argv(["gh", "pr", "view", pr, "--json", json_field, "-q", f".{jq_field}"], env),
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=_REPO_ROOT.get(),
+            env=env,
+            **_no_console_flags(),
+        )
+    except FileNotFoundError:
+        return 127, ""
     return proc.returncode, proc.stdout.strip()
 
 
@@ -373,6 +387,7 @@ def _git_log_last_commit_iso(pr: str) -> str:
             text=True,
             check=False,
             cwd=_REPO_ROOT.get(),
+            env=_child_env(),
             **_no_console_flags(),
         )
         if proc.returncode == 0 and proc.stdout.strip():

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Launch codex, agy, grok, claude or mistral as a headless EM carrying a launcher-written fire grant.
+"""Launch codex, agy, grok, claude, mistral or muse as a headless EM carrying a launcher-written fire grant.
 
-Usage: headless-em-launch.py <codex|agy|grok|claude|mistral> [--session-id ID] [--prepare-only] [--native-executable PATH]
+Usage: headless-em-launch.py <codex|agy|grok|claude|mistral|muse> [--session-id ID] [--prepare-only] [--native-executable PATH]
        [--name NAME] [--resume ID] [--cwd DIR] [-- cli args...]
        headless-em-launch.py codex --cwd DIR --issued-submit HOST_PARAMS -- exec --json ...
        headless-em-launch.py --exit-check --session-id ID [--cwd DIR]
@@ -59,7 +59,7 @@ REFUSED = 2
 EXIT_OPEN_RUNS = 3
 SESSION_ENV = "COORDINATOR_SESSION_ID"
 PROVIDER_ENV = "COORDINATOR_AGENT_PROVIDER"
-FAMILIES = ("codex", "agy", "grok", "claude", "mistral")
+FAMILIES = ("codex", "agy", "grok", "claude", "mistral", "muse")
 BG_TIMEOUT_S = 60
 _BG_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 _BG_ID = re.compile(r"\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{6,12})\b")
@@ -214,6 +214,30 @@ def _mistral_launch_args(extra: list[str], environ) -> list[str]:
         flags += ["--model", model_for_role("mistral", "em")]
     if not any(a == "--thinking" or a.startswith("--thinking=") for a in extra):
         flags += ["--thinking", MISTRAL_EM_EFFORT]
+    return flags
+
+
+def _muse_launch_args(extra: list[str], environ) -> list[str]:
+    """`exec --contributor-mode off --model <em model> --reasoning-effort <em effort>`; caller flags win."""
+    import sys as _sys
+
+    root = Path(__file__).resolve().parents[2]
+    catalogue = root / "coordinator_core" / "agent_pipe" / "model_tiers.py"
+    if catalogue.is_file() and str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    try:
+        from coordinator_core.agent_pipe.model_tiers import MUSE_EM_EFFORT, model_for_role
+    except Exception:
+        MUSE_EM_EFFORT = model_for_role = None
+    flags: list[str] = ["exec"]
+    if not any(a == "--contributor-mode" or a.startswith("--contributor-mode=") for a in extra):
+        flags += ["--contributor-mode", "off"]
+    if model_for_role is None:
+        return flags
+    if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
+        flags += ["--model", model_for_role("muse", "em")]
+    if not any(a == "--reasoning-effort" or a.startswith("--reasoning-effort=") for a in extra):
+        flags += ["--reasoning-effort", MUSE_EM_EFFORT]
     return flags
 
 
@@ -590,6 +614,8 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
         cmd = [cli, "--bg", *(["--resume", resume] if resume else ["-n", name] if name else []), *extra]
     elif family == "mistral":
         cmd = [cli, *_mistral_launch_args(extra, environ), *extra]
+    elif family == "muse":
+        cmd = [cli, *_muse_launch_args(extra, environ), *extra]
     else:
         cmd = [cli, *extra]
     child = {SESSION_ENV: sid, HEADLESS_EM_TOKEN_ENV: token, PROVIDER_ENV: family}

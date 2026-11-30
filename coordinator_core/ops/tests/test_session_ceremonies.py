@@ -9,10 +9,11 @@ from coordinator_core.ops import session_ceremonies as ops
 
 
 @pytest.fixture(autouse=True)
-def reset_retry_state(monkeypatch):
+def reset_retry_state(monkeypatch, tmp_path_factory):
     from types import SimpleNamespace
     from contextlib import nullcontext
     from coordinator_core.bash_guards import _heavy_command_class as capacity
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path_factory.mktemp("settings-home")))
     monkeypatch.setattr(capacity, "_load_box_memory_host", lambda: SimpleNamespace(
         admission_file=lambda: "fixture", admission_lock=lambda path: nullcontext()))
     monkeypatch.setattr(capacity, "admit_before_spawn", lambda *a, **k: SimpleNamespace(admitted=True, reason="admitted", peak_gib=0.25))
@@ -394,6 +395,66 @@ def test_registered_grok_em_completion_notice_selects_grok_leg(tmp_path, monkeyp
     assert result["notify_status"] == "handed-off"
     assert "notify_error" not in result and result["notified_at"]
     assert [(b["kind"], b["id"]) for b in seen] == [("grok", sid)]
+
+
+def _notice_run(tmp_path, state="phase-done"):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+    (run_dir / "result.json").write_text(json.dumps({"state": state}), encoding="utf-8")
+    marker = tmp_path / "marker"
+    marker.write_text("{}", encoding="utf-8")
+    return run_dir, marker
+
+
+def test_unchanged_delivered_notice_is_silent_after_result_write_failure(tmp_path, monkeypatch):
+    from coordinator_core.agent_pipe import bridge
+    sent = []
+    monkeypatch.setattr(worker.bridge, "route", lambda msg: sent.append(msg.id) or bridge.Delivery("queued", None, msg))
+    run_dir, marker = _notice_run(tmp_path)
+    real_write = worker._write_json
+
+    def failing_write(path, value):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(worker, "_write_json", failing_write)
+    with pytest.raises(OSError):
+        worker._notify_claimed(run_dir, "codex-test", marker)
+    monkeypatch.setattr(worker, "_write_json", real_write)
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    result = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert len(sent) == 1
+    assert result["notify_status"] == "already-delivered" and result["notified_at"]
+    assert not marker.exists()
+
+
+def test_changed_ceremony_outcome_is_sent_again(tmp_path, monkeypatch):
+    from coordinator_core.agent_pipe import bridge
+    sent = []
+    monkeypatch.setattr(worker.bridge, "route", lambda msg: sent.append(msg.id) or bridge.Delivery("queued", None, msg))
+    run_dir, marker = _notice_run(tmp_path)
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    (run_dir / "result.json").write_text(json.dumps({"state": "phase-failed"}), encoding="utf-8")
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert len(sent) == 2 and sent[0] != sent[1]
+
+
+def test_refused_notice_stays_pending_and_resends_after_unpause(tmp_path, monkeypatch):
+    from coordinator_core.agent_pipe import bridge
+    status = ["refused"]
+    sent = []
+
+    def route(msg):
+        sent.append(msg.id)
+        return bridge.Delivery(status[0], "paused", msg)
+
+    monkeypatch.setattr(worker.bridge, "route", route)
+    run_dir, marker = _notice_run(tmp_path)
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert marker.exists()
+    assert "notified_at" not in json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    status[0] = "queued"
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert len(sent) == 2 and not marker.exists()
 
 
 def test_unregistered_grok_name_stays_unroutable(tmp_path, monkeypatch):

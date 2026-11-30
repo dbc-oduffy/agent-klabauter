@@ -113,6 +113,7 @@ def _hook_box(tmp_path, monkeypatch):
     (registry / f"{THREAD}.json").write_text(
         json.dumps({**ADDRESS, "box": socket.gethostname()}), encoding="utf-8")
     monkeypatch.setattr(hook, "codex_holder", lambda pid=None: {"codexPid": os.getpid()})
+    monkeypatch.setattr(hook, "codex_cli_ancestor", lambda pid: None)
     return hook, registry
 
 

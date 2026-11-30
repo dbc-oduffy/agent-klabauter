@@ -909,7 +909,7 @@ def test_terminal_commit_gate_returns_owed_invariant_findings_without_raising(tm
 
 
 _ALLOWLIST_NODE = (
-    "coordinator_core/session/tests/test_machinery_paths.py"
+    "coordinator_core/session/tests/test_machinery_paths_spawns.py"
     "::test_every_tracked_state_first_segment_is_on_the_allowlist"
 )
 _RUN = "warp-2026-10-27-x-aaaaaa-20261027T000000-bbbbbb"

@@ -32,7 +32,7 @@ INVOKE = "coordinator-invoke engine_ask.submit"
 
 
 def test_non_claude_hosts_get_the_invoke_route_in_every_nag_form(tmp_path):
-    for host in ("codex", "agy", "grok"):
+    for host in ("codex", "agy", "grok", "mistral", "muse"):
         assert warp_fire.fire_command(host=host) == INVOKE
         assert INVOKE in warp_fire.fire_step(host=host)
         first = warp_fire.nag_text(f"s-{host}", state_dir=tmp_path, host=host, repeat=True)

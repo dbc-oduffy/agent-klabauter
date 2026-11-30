@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from coordinator_core.bug_blitz.contract import FailingTest
 
-NOT_ADMITTED_REASON = "not admitted by the run appetite"
+NOT_ADMITTED_REASON = "not admitted under the run's agent-call or token cap, and no continuation run could take it"
+CARRIED_REASON = "not admitted under the run's agent-call cap; carried to an automatically fired continuation run"
 NOT_SELECTED_REASON = "not selected by the queue manifest"
 SELECTED_REASON = "selected by the queue manifest"
 
@@ -19,7 +20,7 @@ class TargetAccount:
     nodeid: str
     test_file: str
     row_id: str | None
-    disposition: str  # 'row' | 'declined' | 'dropped'
+    disposition: str  # 'row' | 'declined' | 'carried' | 'dropped'
     reason: str
 
     def to_json(self) -> dict:
@@ -59,8 +60,11 @@ def account_targets(
     entries: list[str],
     declined: list[Mapping],
     not_admitted: list[str],
+    carried: Collection[str] = (),
 ) -> list[TargetAccount]:
     """One account per test, in `tests` order. Never raises.
+
+    A not-admitted id in `carried` is `carried`; one outside it stays `dropped` with NOT_ADMITTED_REASON.
 
     `minted_ids` pair with the distinct node ids in first-seen order (mint_tf_rows' contract), so each
     account names its own row. On a count mismatch the targets that have an id keep it (the mint emits
@@ -78,11 +82,14 @@ def account_targets(
     declined_by_id = _declined_reasons(declined)
     entry_set = set(entries)
     refused = set(not_admitted)
+    carried_set = set(carried)
     accounts: list[TargetAccount] = []
     for test in tests:
         row_id = row_by_node.get(_nodeid(test))
         if row_id is None:
             account = TargetAccount(_nodeid(test), test.file, None, "dropped", mismatch or "no row minted")
+        elif row_id in carried_set:
+            account = TargetAccount(_nodeid(test), test.file, row_id, "carried", CARRIED_REASON)
         elif row_id in refused:
             account = TargetAccount(_nodeid(test), test.file, row_id, "dropped", NOT_ADMITTED_REASON)
         elif row_id in declined_by_id:

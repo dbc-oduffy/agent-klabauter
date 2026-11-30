@@ -27,25 +27,30 @@ contract = _load("unimatrix-peer-contract.py", "unimatrix_peer_contract_t")
 def test_standard_launch_overrides_ambient_profile(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text('model = "gpt-6-luna"\n')
-    (tmp_path / "models_cache.json").write_text(json.dumps({"models": [{"slug": "gpt-6.2-astra"}]}))
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": [{"slug": "gpt-6.2-sol"}]}))
     args, expected = launch.select_model(["--profile", "fast"])
-    assert args == ["--profile", "fast", "--model", "gpt-6.2-astra"]
-    assert expected == "gpt-6.2-astra"
+    assert args == ["--profile", "fast", "--model", "gpt-6.2-sol"]
+    assert expected == "gpt-6.2-sol"
+
+
+def test_explicit_astra_model_passes_through_unchanged():
+    assert launch.select_model(["--model", "gpt-6.2-astra"]) == (["--model", "gpt-6.2-astra"], None)
+    assert launch.select_model(["-c", 'model="gpt-6.2-astra"'])[1] is None
 
 
 @pytest.mark.parametrize("catalog", [None, "invalid json", '{"models": [{"slug": "gpt-6-luna"}]}'])
-def test_cold_or_stale_catalog_does_not_claim_astra_unavailable(tmp_path, monkeypatch, catalog):
+def test_cold_or_stale_catalog_does_not_claim_sol_unavailable(tmp_path, monkeypatch, catalog):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     if catalog is not None:
         (tmp_path / "models_cache.json").write_text(catalog)
-    assert launch.select_model([]) == (["--model", "gpt-6.2-astra"], "gpt-6.2-astra")
+    assert launch.select_model([]) == (["--model", "gpt-6.2-sol"], "gpt-6.2-sol")
 
 
 def test_model_selection_precedes_prompt_separator(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    (tmp_path / "models_cache.json").write_text('{"models": [{"slug": "gpt-6.2-astra"}]}')
+    (tmp_path / "models_cache.json").write_text('{"models": [{"slug": "gpt-6.2-sol"}]}')
     assert launch.select_model(["--", "--model", "example"])[0] == [
-        "--model", "gpt-6.2-astra", "--", "--model", "example"]
+        "--model", "gpt-6.2-sol", "--", "--model", "example"]
 
 
 @pytest.mark.parametrize("args", [["-m", "worker"], ["--model=worker"], ["-c", 'model="worker"']])
@@ -127,10 +132,10 @@ def test_existing_server_native_payload_model_wins_over_history(monkeypatch, inh
 
 
 @pytest.mark.parametrize("branch", ["existing-server", "no-server", "windows"])
-def test_main_selects_astra_on_every_standard_branch(tmp_path, monkeypatch, branch):
+def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, branch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setenv("COORDINATOR_CODEX_EXPECTED_MODEL", "")
-    (tmp_path / "models_cache.json").write_text('{"models": [{"slug": "gpt-6.2-astra"}]}')
+    (tmp_path / "models_cache.json").write_text('{"models": [{"slug": "gpt-6.2-sol"}]}')
     (tmp_path / "config.toml").write_text('model = "gpt-6-luna"\n[profiles.fast]\nmodel = "gpt-6-luna"\n')
     monkeypatch.setattr(launch.shutil, "which", lambda n: "codex.exe")
     monkeypatch.setattr(launch, "Path", type(tmp_path))
@@ -147,12 +152,12 @@ def test_main_selects_astra_on_every_standard_branch(tmp_path, monkeypatch, bran
         pytest.fail("standard session must not depend on shared server environment")
     monkeypatch.setattr(launch, "ensure_daemon", daemon)
     launch.main(["--profile", "fast"])
-    assert seen[0][-2:] == ["--model", "gpt-6.2-astra"]
+    assert seen[0][-2:] == ["--model", "gpt-6.2-sol"]
     assert "--remote" not in seen[0]
-    assert os.environ["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-astra"
+    assert os.environ["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-sol"
 
 
-def test_native_unavailable_astra_failure_is_propagated(tmp_path, monkeypatch, capsys):
+def test_native_unavailable_default_model_failure_is_propagated(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setenv("COORDINATOR_CODEX_EXPECTED_MODEL", "")
     monkeypatch.setattr(launch.shutil, "which", lambda n: "codex")
@@ -161,7 +166,7 @@ def test_native_unavailable_astra_failure_is_propagated(tmp_path, monkeypatch, c
     calls = []
     monkeypatch.setattr(launch.subprocess, "call", lambda argv, **kw: calls.append(argv) or 1)
     assert launch.main([]) == 1
-    assert calls == [["codex", "--model", "gpt-6.2-astra"]]
+    assert calls == [["codex", "--model", "gpt-6.2-sol"]]
     assert "codex login" in capsys.readouterr().err
 
 
@@ -175,9 +180,9 @@ def test_explicit_remote_attachment_preserves_endpoint_and_model(monkeypatch, re
     seen = []
     monkeypatch.setattr(launch.os, "execv", lambda p, argv: seen.append(argv))
     assert launch.main([*remote, *model]) == 0
-    selected = model or ["--model", "gpt-6.2-astra"]
+    selected = model or ["--model", "gpt-6.2-sol"]
     assert seen == [["/bin/codex", *remote, *selected]]
-    assert os.environ.get(launch.EXPECTED_MODEL_ENV) == (None if model else "gpt-6.2-astra")
+    assert os.environ.get(launch.EXPECTED_MODEL_ENV) == (None if model else "gpt-6.2-sol")
 
 
 def test_hook_main_reports_startup_mismatch(monkeypatch, capsys):

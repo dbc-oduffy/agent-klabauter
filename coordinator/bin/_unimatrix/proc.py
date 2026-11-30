@@ -391,6 +391,8 @@ def agy_face_unbacked(d, home=None) -> bool:
     try:
         peers = json.loads((base / "peers.json").read_text(encoding="utf-8"))
         row = next((p for p in peers if isinstance(p, dict) and p.get("name") == d.get("name")), None)
+    except FileNotFoundError:
+        return True
     except (OSError, ValueError, TypeError):
         return False
     if row is None:
@@ -399,7 +401,7 @@ def agy_face_unbacked(d, home=None) -> bool:
     if not isinstance(target, str) or not target:
         return True  # a row naming no conversation has no leg record to serve it
     if "/" in target or "\\" in target:
-        return False
+        return True
     try:
         rec = json.loads((base / "agy-legs" / f"{target}.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -924,13 +926,30 @@ def codex_face_holder(d, home=None, peers=False) -> "str | None":
     if (not isinstance(sid, str) or not sid.startswith("peer-") or d.get("vendor") != "codex"
             or d.get("unimatrixMirror") or d.get("macSocketPath") or d.get("unimatrixRemote")):
         return None
-    row = next(_matching_codex_peers(d, _codex_peer_rows(home) if peers is False else peers), None)
+    rows = _codex_peer_rows(home) if peers is False else peers
+    row = next(_matching_codex_peers(d, rows), None)
     if row is None:
-        return None
+        return "live" if _logged_holder_live(d.get("target"), None, rows) else None
     verdict = codex_holder_live(row)
+    if verdict is not True and verdict is not None and _logged_holder_live(row.get("target"), row, rows):
+        return "live"
     if verdict is False and not _has_recorded_pid(row):
         return "lockless"
     return "unknown" if verdict is None else ("live" if verdict else "dead")
+
+
+def _logged_holder_live(thread, row, rows) -> bool:
+    """trap: opens the Codex logs db, so reach it only for a face no recorded holder proves live."""
+    if not isinstance(thread, str) or not thread:
+        return False
+    holder = codex_thread_holder(codex_locks_dir().parent, thread)
+    pid = holder.get("codexPid")
+    if not isinstance(pid, int) or not codex_cli_process(pid):
+        return False
+    if any(isinstance(r, dict) and r is not row and r.get("vendor") == "codex" and r.get("codexPid") == pid
+           and isinstance(r.get("target"), str) and r["target"] != thread for r in rows or ()):
+        return False
+    return bool(codex_holder_live({"vendor": "codex", "target": thread, **holder}))
 
 
 def _bound_codex_thread(row):

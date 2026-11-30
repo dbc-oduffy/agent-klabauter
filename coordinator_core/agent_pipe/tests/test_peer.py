@@ -233,11 +233,11 @@ def test_non_codex_peer_env_is_the_inherited_env_scrubbed_to_worker_identity(mon
     assert "COORDINATOR_AGENT_SESSION" not in env and "CODEX_THREAD_ID" not in env
 
 
-@pytest.mark.parametrize("adapter_name", ["MistralAdapter", "GrokAdapter"])
+@pytest.mark.parametrize("adapter_name", ["MistralAdapter", "GrokAdapter", "MuseAdapter"])
 def test_every_non_codex_family_peer_env_is_scrubbed_to_worker_identity(monkeypatch: pytest.MonkeyPatch, adapter_name: str) -> None:
-    from coordinator_core.agent_pipe import mistral
+    from coordinator_core.agent_pipe import mistral, muse
 
-    adapter_cls = getattr(mistral, adapter_name, None) or getattr(peer, adapter_name)
+    adapter_cls = getattr(mistral, adapter_name, None) or getattr(muse, adapter_name, None) or getattr(peer, adapter_name)
     monkeypatch.setenv("COORDINATOR_AGENT_SESSION", "em-session")
     monkeypatch.setenv("CODEX_THREAD_ID", "em-thread")
     monkeypatch.setenv("COORDINATOR_AGENT_ROLE", "em")
@@ -246,6 +246,27 @@ def test_every_non_codex_family_peer_env_is_scrubbed_to_worker_identity(monkeypa
     assert env["COORDINATOR_AGENT_ROLE"] == "worker"
     assert env["COORDINATOR_PARENT_SESSION_ID"] == "caller-sid"
     assert "COORDINATOR_AGENT_SESSION" not in env and "CODEX_THREAD_ID" not in env
+
+
+def test_muse_peer_env_names_muse_as_the_child_vendor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("coordinator_core.session.core.attributable_session_id", lambda *a, **k: "caller-sid")
+    env = peer._Relay._participant_env(peer.muse_participant("mu", "hi"))
+    assert env["COORDINATOR_AGENT_VENDOR"] == "muse" and env["COORDINATOR_AGENT_ROLE"] == "worker"
+
+
+def test_muse_participant_runs_exec_on_one_session_and_reads_the_recorded_reply() -> None:
+    from pathlib import Path
+
+    p = peer.muse_participant("mu", "hello")
+    assert p.mode == peer.RESUME
+    first = p.adapter.spawn_argv("hello")
+    session = first[first.index("--session-id") + 1]
+    assert first[:3] == ["muse", "exec", "--json"] and "--yolo" not in first and first[-1] == "hello"
+    assert p.adapter.resume_argv(session, "again")[p.adapter.resume_argv(session, "again").index("--session-id") + 1] == session
+    fixture = Path(__file__).parents[2] / "codex_runner" / "tests" / "fixtures" / "muse-exec.jsonl"
+    parsed = [m for m in map(p.adapter.parse_line, fixture.read_text(encoding="utf-8").splitlines()) if m]
+    assert [text for _, text in parsed] == ["PONG"]
+    assert p.adapter.parse_line("not json") is None and p.adapter.parse_line("") is None
 
 
 def test_codex_peer_env_is_the_unattended_allowlist_not_the_inherited_env(monkeypatch: pytest.MonkeyPatch) -> None:

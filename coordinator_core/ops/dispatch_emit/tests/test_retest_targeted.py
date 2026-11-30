@@ -1071,7 +1071,7 @@ def test_covered_is_the_run_manifest_writes_not_foreign_dirt(repo, tmp_path: Pat
     assert set(record["covered"]) == {"test_a.py", "mine.py"}
 
 
-_STATE_INVARIANT = "coordinator_core/session/tests/test_machinery_paths.py"
+_STATE_INVARIANT = "coordinator_core/session/tests/test_machinery_paths_spawns.py"
 _STATE_NODE = _STATE_INVARIANT + "::test_every_tracked_state_first_segment_is_on_the_allowlist"
 
 

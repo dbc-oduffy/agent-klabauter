@@ -586,3 +586,76 @@ def test_resumed_per_row_run_on_a_spent_token_relands_nothing(repo) -> None:
     head = _git(["rev-parse", "HEAD"], repo)
     _call(repo, rows, grind={"per_row": True}, run_token=token)
     assert _git(["rev-parse", "HEAD"], repo) == head
+
+
+def _linked_outside(clone: Path, outside: Path) -> None:
+    outside.mkdir()
+    (outside / "secret.py").write_text("x = 'outside'\n", encoding="utf-8")
+    (clone / "link.py").symlink_to(outside / "secret.py")
+    (clone / "linkdir").symlink_to(outside, target_is_directory=True)
+
+
+@pytest.mark.skipif(not hasattr(Path, "symlink_to"), reason="symlinks unavailable")
+@pytest.mark.parametrize("escaping", ["link.py", "linkdir/secret.py"])
+def test_clone_run_drops_a_path_whose_link_resolves_outside_the_clone_and_lands_the_in_root_control(
+    clone_repo, tmp_path: Path, escaping: str,
+) -> None:
+    root, clone = clone_repo
+    outside = tmp_path / "outside"
+    try:
+        _linked_outside(clone, outside)
+    except OSError:
+        pytest.skip("symlinks not permitted")
+    (clone / "a.py").write_text("x = 'fixed'\n", encoding="utf-8")
+    out = _call(
+        root, [_row("r1", ["a.py"]), _row("r2", [escaping])],
+        grind={"work_root": str(clone), "per_row": True},
+    )
+    assert [c["row_id"] for c in out["commits"]] == ["r1"]
+    assert {(d["row_id"], d["reason"]) for d in out["dropped"]} == {("r2", land_run_grind.DROP_OUTSIDE_CLONE)}
+    assert [u["row_id"] for u in out["unlanded"]] == ["r2"]
+    assert _git(["show", "HEAD:a.py"], root) == "x = 'fixed'\n"
+    assert "outside" not in _git(["log", "-p", "--all"], root)
+    assert (outside / "secret.py").read_text(encoding="utf-8") == "x = 'outside'\n"
+
+
+def test_clone_run_drops_a_non_regular_clone_path_and_lands_the_in_root_control(clone_repo) -> None:
+    root, clone = clone_repo
+    (clone / "dir.py").mkdir()
+    (clone / "a.py").write_text("x = 'fixed'\n", encoding="utf-8")
+    out = _call(
+        root, [_row("r1", ["a.py"]), _row("r2", ["dir.py"])],
+        grind={"work_root": str(clone), "per_row": True},
+    )
+    assert [c["row_id"] for c in out["commits"]] == ["r1"]
+    assert {(d["row_id"], d["reason"]) for d in out["dropped"]} == {("r2", land_run_grind.DROP_UNREADABLE_CLONE)}
+    assert [u["row_id"] for u in out["unlanded"]] == ["r2"]
+
+
+def test_clone_run_holds_a_fixed_row_whose_fix_paths_did_not_change_and_lands_the_changed_control(clone_repo) -> None:
+    root, clone = clone_repo
+    (clone / "b.py").write_text("x = 'only the row path moved'\n", encoding="utf-8")
+    out = _call(
+        root, [{**_row("r1", ["a.py", "b.py"]), "fix_paths": ["a.py"]}],
+        grind={"work_root": str(clone), "per_row": True},
+    )
+    assert out["committed"] is False and not out.get("commits")
+    assert out["unlanded"] == [{"row_id": "r1", "reason": "no fix path changed in the worker clone; the row stays open"}]
+    (clone / "a.py").write_text("x = 'fixed'\n", encoding="utf-8")
+    out = _call(
+        root, [{**_row("r1", ["a.py", "b.py"]), "fix_paths": ["a.py"]}],
+        grind={"work_root": str(clone), "per_row": True},
+    )
+    assert [r["row_id"] for r in out["rows"]] == ["r1"] and out["unlanded"] == [] and out["committed"] is True
+
+
+@pytest.mark.parametrize("sha", ["", "   ", None])
+def test_per_row_landing_with_an_empty_receipt_sha_reports_no_commit(repo, monkeypatch: pytest.MonkeyPatch, sha) -> None:
+    monkeypatch.setattr(
+        land_run_grind, "_commit_grind_rows_once",
+        lambda *a, **k: {"committed": True, "sha": sha, "rows": [{"row_id": "r1", "outcome": "fixed", "sha": sha}]},
+    )
+    out = land_run_grind.land_green_rows(
+        repo, repo / ".git", {"script_path": "run.mjs", "run_id": RUN, "grind": {"profile": PROFILE, "rows": [_row("r1", ["a.py"])]}},
+    )
+    assert out["committed"] is False and out["commits"] == [] and out["sha"] is None

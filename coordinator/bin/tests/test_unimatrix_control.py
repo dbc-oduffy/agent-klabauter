@@ -100,14 +100,15 @@ def test_wake_claude_resumes_recorded_id_in_recorded_cwd(tmp_path):
     assert not spawn.calls
 
 
+@pytest.mark.parametrize("vendor", ["grok", "mistral", "muse"])
 @pytest.mark.parametrize("platform", ["linux", "win32"])
-def test_wake_non_claude_vendor_still_detaches_under_recorded_id(platform, tmp_path):
+def test_wake_non_claude_vendor_still_detaches_under_recorded_id(platform, vendor, tmp_path):
     c, spawn, run = load(), Spawner(), Runner()
-    entry = {"sessionId": "abc-123", "cwd": str(tmp_path), "vendor": "grok"}
+    entry = {"sessionId": "abc-123", "cwd": str(tmp_path), "vendor": vendor}
     reply = c.wake("n-1", sessions=lambda name: [(entry, False)], spawner=spawn, platform=platform, runner=run)
-    assert reply["ok"] is True and reply["session_name"] == "n-1" and reply["family"] == "grok"
+    assert reply["ok"] is True and reply["session_name"] == "n-1" and reply["family"] == vendor
     cmd, _, kw = spawn.calls[0]
-    assert cmd[2:] == ["grok", "--session-id", "abc-123", "--name", "n-1"]
+    assert cmd[2:] == [vendor, "--session-id", "abc-123", "--name", "n-1"]
     assert kw["cwd"] == str(tmp_path) and kw["platform"] == platform
     assert not run.calls
 

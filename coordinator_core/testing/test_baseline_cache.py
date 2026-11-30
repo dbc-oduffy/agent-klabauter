@@ -159,6 +159,54 @@ def test_lost_publish_race_leaves_one_entry(top) -> None:
     assert [n for n in os.listdir(root) if n.startswith(sha) and "." not in n] == [sha]
 
 
+def test_publish_retries_a_transient_access_denied_on_the_directory_rename(
+    top, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.replace
+    denied = 0
+
+    def flaky(src, dst):
+        nonlocal denied
+        if ".partial-" in str(src) and denied < 3:
+            denied += 1
+            raise PermissionError(5, "Access is denied")
+        return real(src, dst)
+
+    monkeypatch.setattr(bc, "_WINDOWS", True)
+    monkeypatch.setattr(bc.os, "replace", flaky)
+    monkeypatch.setattr(bc.time, "sleep", lambda s: None)
+    entry, built = _build(top, 1)
+    assert denied == 3 and built is True
+    assert (entry / "top.txt").exists()
+
+
+def test_publish_never_waits_off_windows(top, monkeypatch: pytest.MonkeyPatch) -> None:
+    def deny(src, dst):
+        raise PermissionError(13, "Permission denied")
+
+    slept = []
+    monkeypatch.setattr(bc, "_WINDOWS", False)
+    monkeypatch.setattr(bc.os, "replace", deny)
+    monkeypatch.setattr(bc.time, "sleep", slept.append)
+    with pytest.raises(PermissionError):
+        _build(top, 1)
+    assert slept == []
+
+
+def test_publish_gives_up_when_access_denied_persists(top, monkeypatch: pytest.MonkeyPatch) -> None:
+    def deny(src, dst):
+        raise PermissionError(5, "Access is denied")
+
+    ticks = iter(range(0, 1000, 4))
+    monkeypatch.setattr(bc, "_WINDOWS", True)
+    monkeypatch.setattr(bc.os, "replace", deny)
+    monkeypatch.setattr(bc.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bc.time, "monotonic", lambda: next(ticks))
+    with pytest.raises(PermissionError):
+        _build(top, 1)
+    assert not list(bc.cache_root(top).glob("*.partial-*"))
+
+
 def test_read_only_marking_never_alters_a_file_behind_a_data_dirs_link(top, tmp_path: Path) -> None:
     live = tmp_path / "live"
     (live / "state").mkdir(parents=True)

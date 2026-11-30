@@ -1,4 +1,4 @@
-"""agent_pipe.worker_mode -- spec for PM-launched autonomous worker sessions of codex, grok, agy and mistral.
+"""agent_pipe.worker_mode -- spec for PM-launched autonomous worker sessions of codex, grok, agy, mistral and muse.
 
 Three answers, no process spawn: WORKER_ARGV (what argv puts CLI X into autonomous execution),
 worker_branch (the branch a worker owns), preflight (may a worker start now).
@@ -27,6 +27,7 @@ from typing import Callable, Iterator, Mapping, NamedTuple, Optional
 from coordinator_core._settings_home import settings_home
 from coordinator_core.agent_pipe.model_tiers import (
     GROK_EXECUTE_EFFORT,
+    MUSE_EXECUTE_EFFORT,
     ModelSlotBlocked,
     model_for_role,
 )
@@ -66,8 +67,12 @@ class _WorkerArgv(Mapping):
         "grok": ("--always-approve",),
         "agy": ("--dangerously-skip-permissions",),
         "mistral": ("--auto-approve",),
+        "muse": (),
     }
-    _TAIL: dict[str, tuple[str, ...]] = {"grok": ("--reasoning-effort", GROK_EXECUTE_EFFORT)}
+    _TAIL: dict[str, tuple[str, ...]] = {
+        "grok": ("--reasoning-effort", GROK_EXECUTE_EFFORT),
+        "muse": ("--reasoning-effort", MUSE_EXECUTE_EFFORT),
+    }
 
     def __getitem__(self, agent: str) -> tuple[str, ...]:
         flags = self._STATIC[agent]
@@ -93,6 +98,7 @@ WORKER_ARGV_SOURCE: dict[str, str] = {
     "grok": "grok --help and grok models 2026-11-23: --always-approve, --model, --reasoning-effort; execute role is grok-4.7-build-fast at medium",
     "agy": "verified official CLI reference: https://antigravity.google/docs/cli/reference/ (2026-11-07); --model from the executor slot (gemini-4-neon)",
     "mistral": "verified: `vibe -h` (vibe 3.1.5) (--model <alias>, --thinking <level>, -p/--prompt, --output, --auto-approve, --workdir DIR, --max-turns N); binary is `vibe`, host id \"mistral\"",
+    "muse": "verified: `muse --help` (muse 1.4.25): --model, --reasoning-effort; execute role is muse-wonder-1.0 at medium",
 }
 
 _PROTECTED_BRANCHES = frozenset({"main", "master"})

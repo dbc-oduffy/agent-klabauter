@@ -5181,6 +5181,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "release.cut_tag": OpClass.MUTATING,
     "release.cut_tag_and_publish": OpClass.MUTATING,
     "repo.clone_and_register": OpClass.MUTATING,
+    "repo.induct": OpClass.MUTATING,
     # repo.provision_local — ops/sibling_repo_provision.py: writes the sibling
     # repo tree (git init, files, commit) AND the machine-local registry key.
     "repo.provision_local": OpClass.MUTATING,

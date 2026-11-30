@@ -15,6 +15,13 @@ def test_corrected_citation_parses_plain_and_backticked():
     assert pr.corrected_citation({"evidence": "see x. corrected: src/a.py:12."}) == "src/a.py:12"
 
 
+def test_corrected_citation_prose_is_none():
+    assert pr.corrected_citation(
+        {"evidence": "corrected: cite as agent-klabauter@<ref> paths"}
+    ) is None
+    assert pr.corrected_citation({"evidence": "corrected: `Makefile`"}) == "Makefile"
+
+
 def test_corrected_citation_absent_is_none():
     assert pr.corrected_citation({"evidence": "no marker here"}) is None
     assert pr.corrected_citation({"evidence": "corrected:"}) is None

@@ -323,6 +323,20 @@ def test_class_write_sink_on_the_surface_still_denies(cmd: str, tmp_path: Path) 
     assert _verdict(cmd, "Bash", tmp_path) is not None, cmd
 
 
+def test_dotdot_through_a_symlink_onto_an_existing_surface_denies(tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    (other / "sub").mkdir(parents=True)
+    (other / "CLAUDE.md").write_text("x\n", encoding="utf-8")
+    cwd = tmp_path / "a" / "b"
+    cwd.mkdir(parents=True)
+    try:
+        (cwd / "link").symlink_to(other / "sub", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    payload = {"tool_name": "Bash", "tool_input": {"command": "echo x > link/../CLAUDE.md"}, "cwd": str(cwd)}
+    assert guard.check(payload, list(SURFACES)) is not None
+
+
 @pytest.mark.parametrize("cmd", GIT_SUBST_ALLOW)
 def test_read_only_git_substitution_is_allowed(cmd: str, tmp_path: Path) -> None:
     assert _verdict(cmd, "Bash", tmp_path) is None, cmd

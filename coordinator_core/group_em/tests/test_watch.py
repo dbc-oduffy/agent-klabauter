@@ -46,6 +46,15 @@ def _quiet_host_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_fleet_resolve(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The held loop resolves the network holder through `who_fleet`, which ssh's; cases supply a row."""
+    from coordinator_core.group_em import nomination
+
+    monkeypatch.setattr(nomination, "who_fleet", lambda *a, **k: None)
+    watch._reset_network_holder()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_goal_board(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tick never reads this box's goal board; the DRIFT cases below patch the board home themselves."""
     monkeypatch.setattr(watch, "_goal_board_flags", lambda now: None)
@@ -784,6 +793,133 @@ def test_main_does_not_tear_down_on_a_same_holder_writer_only_decline(tmp_path: 
     assert record["writer_session_id"] == "cron-writer"
 
 
+def _fleet_row(**over) -> dict:
+    return {
+        "box_id": "box-far", "session_id": "successor-em", "peer_name": "far-successor",
+        "nominated_at": "2026-11-30T10:00:00Z", "remote": True, "live": True,
+        "entry_status": "verified", **over,
+    }
+
+
+def _joining_sleep(_seconds: float) -> None:
+    thread = watch._network_holder_thread
+    if thread is not None:
+        thread.join(5)
+
+
+def _run_watch_against_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row, iterations: int = 4):
+    from coordinator_core.group_em import nomination
+
+    stood_down = mock.Mock()
+    monkeypatch.setattr(nomination, "who_fleet", lambda *a, **k: row)
+    monkeypatch.setattr(nomination, "stand_down", stood_down)
+    monkeypatch.setattr(watch, "_local_box_id", lambda: "box-near")
+    stream = io.StringIO()
+    with mock.patch.object(
+        watch, "_measure_snapshot_ms", return_value=(1.0, [])
+    ), mock.patch.object(
+        watch, "poll_once", return_value=({}, [], {}, 0)
+    ) as poll_mock:
+        watch.main(
+            str(tmp_path),
+            caller_session_id="own-watcher",
+            group_em_session_id="own-em",
+            stream=stream,
+            sleep_fn=_joining_sleep,
+            max_iterations=iterations,
+        )
+    return stream.getvalue(), poll_mock.call_count, stood_down
+
+
+def test_main_stands_down_and_exits_when_the_network_holder_is_on_another_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, ticks, stood_down = _run_watch_against_fleet(tmp_path, monkeypatch, _fleet_row())
+
+    displaced = [line for line in out.splitlines() if line.startswith("DISPLACED")]
+    assert len(displaced) == 1
+    assert "far-successor [successor-em] on box box-far" in displaced[0]
+    assert ticks in (1, 2)
+    stood_down.assert_called_once_with(str(tmp_path), "own-em")
+
+
+def test_main_keeps_polling_when_the_network_holder_is_this_watchs_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _fleet_row(box_id="box-near", session_id="own-em", remote=False)
+    out, ticks, stood_down = _run_watch_against_fleet(tmp_path, monkeypatch, row)
+
+    assert "DISPLACED" not in out
+    assert ticks == 4
+    stood_down.assert_not_called()
+
+
+def test_main_keeps_polling_when_no_row_resolves_or_the_claim_is_unverified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for row in (None, _fleet_row(entry_status="pending"), _fleet_row(entry_status="rejected")):
+        watch._reset_network_holder()
+        out, ticks, stood_down = _run_watch_against_fleet(tmp_path, monkeypatch, row)
+        assert "DISPLACED" not in out
+        assert ticks == 4
+        stood_down.assert_not_called()
+
+
+def test_main_without_a_holder_session_never_resolves_the_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.group_em import nomination
+
+    who_fleet = mock.Mock(return_value=_fleet_row())
+    monkeypatch.setattr(nomination, "who_fleet", who_fleet)
+    with mock.patch.object(
+        watch, "_measure_snapshot_ms", return_value=(1.0, [])
+    ), mock.patch.object(watch, "poll_once", return_value=({}, [], {}, 0)):
+        watch.main(
+            str(tmp_path), caller_session_id="", group_em_session_id=None,
+            stream=io.StringIO(), sleep_fn=lambda s: None, max_iterations=2,
+        )
+    who_fleet.assert_not_called()
+
+
+def test_kick_network_holder_is_single_flight_rate_gapped_and_off_the_caller_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from coordinator_core.group_em import nomination
+
+    gate = threading.Event()
+    seen_threads = []
+
+    def slow(repo_root, *a, **k):
+        seen_threads.append(threading.current_thread())
+        gate.wait(5)
+        return _fleet_row()
+
+    monkeypatch.setattr(nomination, "who_fleet", slow)
+    watch._reset_network_holder()
+    first = watch.kick_network_holder("/r", now=100.0)
+    assert watch.kick_network_holder("/r", now=101.0) is first
+    gate.set()
+    first.join(5)
+    assert seen_threads == [first] and first is not threading.current_thread()
+    assert watch.kick_network_holder("/r", now=110.0) is None
+    again_at = 100.0 + watch._NETWORK_HOLDER_MIN_GAP_S
+    watch.kick_network_holder("/r", now=again_at).join(5)
+    assert watch.take_network_holder(now=again_at + 1)["session_id"] == "successor-em"
+    assert watch.take_network_holder(now=again_at + watch._NETWORK_HOLDER_FRESH_S + 1) is None
+
+
+def test_kick_network_holder_never_raises_when_resolution_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.group_em import nomination
+
+    monkeypatch.setattr(nomination, "who_fleet", mock.Mock(side_effect=RuntimeError("ssh down")))
+    watch._reset_network_holder()
+    watch.kick_network_holder("/r", now=1.0).join(5)
+    assert watch.take_network_holder(now=2.0) is None
+
+
 def test_displacement_record_is_none_when_nothing_declined(tmp_path: Path) -> None:
     from coordinator_core.group_em import watch_heartbeat
 
@@ -1358,6 +1494,8 @@ def test_transient_codex_peer_departure_emits_no_gone(key) -> None:
         "box-b:coordinator-content-repo-codex-machine-a-2455",
         "coordinator-content-repo-agy-machine-a-7",
         "coordinator-content-repo-grok-machine-a-12",
+        "coordinator-content-repo-mistral-machine-a-13",
+        "coordinator-content-repo-muse-machine-a-14",
     ],
 )
 def test_engine_worker_address_departure_emits_no_gone(key) -> None:
@@ -1369,7 +1507,7 @@ def test_engine_worker_address_departure_emits_no_gone(key) -> None:
     assert emitted == []
 
 
-@pytest.mark.parametrize("provider", ["codex", "agy", "grok"])
+@pytest.mark.parametrize("provider", ["codex", "agy", "grok", "mistral", "muse"])
 def test_registry_minted_worker_address_is_transient(provider, tmp_path) -> None:
     from coordinator_core.session import external_registry
 

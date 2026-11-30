@@ -1,12 +1,15 @@
-"""Mistral (Vibe CLI) writer: a managed example-retrieval-repo MCP block in config.toml.
+"""Mistral (Vibe CLI) writer: a managed example-retrieval-repo MCP block in config.toml and a managed
+instruction block in AGENTS.md.
 
-apply() reads and writes one config file: the delimited managed block in <home>/.vibe/config.toml
-(or $VIBE_HOME). Vibe's MCP shape is an array of tables — `[[mcp_servers]]` with `name`,
+apply() reads and writes two files under <home>/.vibe (or $VIBE_HOME): the delimited managed block
+in config.toml and, when a catalog root is supplied, the delimited managed block in AGENTS.md that
+names that root. Vibe's MCP shape is an array of tables — `[[mcp_servers]]` with `name`,
 `transport`, `url` — so the managed block renders that shape and a foreign example-retrieval-repo entry is
-any element of `mcp_servers` whose `name` is example-retrieval-repo. It never writes hooks.toml (wiring is
-DoE's) and never overwrites a foreign example-retrieval-repo entry: one that exists is reported present
-(same url) or drift (different), and config.toml is left byte-identical. Everything outside the
-managed block is preserved byte for byte. Works with no vibe CLI on the box.
+any element of `mcp_servers` whose `name` is example-retrieval-repo. It never writes hooks.toml (hook delivery
+is the SessionStart installer's) and never overwrites a foreign example-retrieval-repo entry: one that exists
+is reported present (same url) or drift (different), and config.toml is left byte-identical.
+Everything outside a managed block is preserved byte for byte, so a repeat apply leaves both files
+byte-identical. Works with no vibe CLI on the box.
 """
 from __future__ import annotations
 
@@ -36,13 +39,80 @@ MCP_DRIFT = "drift"
 MCP_MALFORMED = "malformed"
 
 
+INSTR_BEGIN = "<!-- >>> coordinator-managed vibe-instructions >>> -->"
+INSTR_END = "<!-- <<< coordinator-managed vibe-instructions <<< -->"
+
+INSTR_SKIPPED = "skipped"
+
+
 @dataclass(frozen=True)
 class MistralApply:
-    """Outcome of one apply(): the MCP status plus human-readable notes."""
+    """Outcome of one apply(): the MCP and instruction-block statuses, their files, and notes.
+
+    instructions is INSTR_SKIPPED (and instructions_path None) when no catalog root was supplied.
+    """
 
     mcp: str
     config_path: Path
     notes: tuple[str, ...] = field(default_factory=tuple)
+    instructions: str = INSTR_SKIPPED
+    instructions_path: Optional[Path] = None
+
+    @property
+    def written_paths(self) -> tuple[Path, ...]:
+        """Every file this apply wrote (or, under check=True, would write), config.toml first."""
+        out = []
+        if self.mcp in (MCP_WRITTEN, MCP_WOULD_WRITE):
+            out.append(self.config_path)
+        if self.instructions in (MCP_WRITTEN, MCP_WOULD_WRITE) and self.instructions_path is not None:
+            out.append(self.instructions_path)
+        return tuple(out)
+
+    def footer_rows(self) -> tuple[tuple[str, str], ...]:
+        """(component, detail) rows for setup's aggregate change footer: only files actually written, with their exact paths."""
+        rows = []
+        if self.mcp == MCP_WRITTEN:
+            rows.append(("host:mistral", f"{self.config_path}: managed example-retrieval-repo MCP block {MCP_WRITTEN}"))
+        if self.instructions == MCP_WRITTEN and self.instructions_path is not None:
+            rows.append(("host:mistral", f"{self.instructions_path}: managed instruction block {MCP_WRITTEN}"))
+        return tuple(rows)
+
+
+def render_instruction_block(catalog_root: Path, begin: str = INSTR_BEGIN, end: str = INSTR_END) -> str:
+    """The managed AGENTS.md block, newline-terminated: names the selected full catalog root."""
+    root = str(catalog_root)
+    return (
+        f"{begin}\n"
+        f"Coordinator skill catalog (full): {root}\n"
+        f"A skill is `{root}/<name>/SKILL.md`; read it before using the skill.\n"
+        f"{end}\n"
+    )
+
+
+def _apply_instructions(hp: HostPlan, catalog_root: Optional[Path], check: bool, notes: list[str]) -> str:
+    if catalog_root is None:
+        return INSTR_SKIPPED
+    path = hp.instructions_path
+    try:
+        text = path.read_bytes().decode("utf-8") if path.exists() else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        notes.append(f"{path}: unreadable ({exc}); left untouched")
+        return MCP_MALFORMED
+    before, block, after = split_block(text, INSTR_BEGIN, INSTR_END)
+    if block is None and (INSTR_BEGIN in text or INSTR_END in text):
+        notes.append(f"{path}: managed instruction block is incomplete; left untouched")
+        return MCP_MALFORMED
+    wanted = render_instruction_block(catalog_root)
+    if block == wanted:
+        return MCP_CURRENT
+    if check:
+        return MCP_WOULD_WRITE
+    if block is not None:
+        _atomic_write(path, before + wanted + after)
+    else:
+        sep = "" if not text else ("\n" if text.endswith("\n") else "\n\n")
+        _atomic_write(path, text + sep + wanted)
+    return MCP_WRITTEN
 
 
 def expected_url(env: Mapping[str, str]) -> str:
@@ -69,12 +139,12 @@ def render_block(url: str) -> str:
     )
 
 
-def _split_block(text: str) -> tuple[str, Optional[str], str]:
+def split_block(text: str, begin: str = BLOCK_BEGIN, end_marker: str = BLOCK_END) -> tuple[str, Optional[str], str]:
     """(before, managed block or None, after); the block spans BEGIN line through END line."""
-    start = text.find(BLOCK_BEGIN)
+    start = text.find(begin)
     if start < 0:
         return text, None, ""
-    end = text.find(BLOCK_END, start)
+    end = text.find(end_marker, start)
     if end < 0:
         return text, None, ""
     stop = text.find("\n", end)
@@ -146,7 +216,7 @@ def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:
     except (OSError, UnicodeDecodeError) as exc:
         notes.append(f"{hp.config_path}: unreadable ({exc}); left untouched")
         return MCP_MALFORMED
-    before, block, after = _split_block(text)
+    before, block, after = split_block(text)
     if block is None and BLOCK_BEGIN in text:
         notes.append(f"{hp.config_path}: managed block has no END marker; left untouched")
         return MCP_MALFORMED
@@ -187,13 +257,19 @@ def apply(
     env: Optional[Mapping[str, str]] = None,
     check: bool = False,
     platform: Optional[str] = None,
+    catalog_root: Optional[Path] = None,
 ) -> MistralApply:
-    """Install the Mistral (Vibe) managed MCP block; check=True writes nothing."""
+    """Install the Mistral (Vibe) managed MCP block, and the AGENTS.md instruction block naming
+    `catalog_root` when given; check=True writes nothing."""
     env = os.environ if env is None else env
     hp = plan(HOST_MISTRAL, home, env, platform)
     notes: list[str] = []
     mcp = _apply_mcp(hp, expected_url(env), check, notes)
-    return MistralApply(mcp, hp.config_path, tuple(notes))
+    instructions = _apply_instructions(hp, catalog_root, check, notes)
+    return MistralApply(
+        mcp, hp.config_path, tuple(notes), instructions,
+        hp.instructions_path if catalog_root is not None else None,
+    )
 
 
 WRITE_SURFACE = WriteSurfaceDeclaration(
@@ -203,6 +279,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
         StaticClause(
             entries=(
                 WriteSurfaceEntry(kind="file-path", path="<home>/.vibe/config.toml (or $VIBE_HOME/config.toml)", reason="_apply_mcp: merges the managed example-retrieval-repo MCP block into the Vibe config"),
+                WriteSurfaceEntry(kind="file-path", path="<home>/.vibe/AGENTS.md (or $VIBE_HOME/AGENTS.md)", reason="_apply_instructions: merges the managed instruction block naming the catalog root"),
             ),
         ),
     ),

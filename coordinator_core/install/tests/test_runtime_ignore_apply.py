@@ -176,22 +176,26 @@ def test_receipt_rules_appended_and_ignore_each_receipt(repo, template):
         assert _git(repo, "check-ignore", rel).strip() == rel
 
 
-def test_receipts_untracked_but_sibling_state_stays(repo, template):
+def test_test_run_receipts_untracked_but_committed_run_records_stay(repo, template):
     for rel in (*RECEIPT_PATHS, "state/queue-grind/q1/summary.md"):
         _write(repo, rel)
     _git(repo, "add", "-f", "-A")
     res = apply_runtime_ignore(repo, template)
-    assert set(res.untracked) == set(RECEIPT_PATHS)
-    assert "state/queue-grind/q1/summary.md" in _tracked(repo)
+    assert set(res.untracked) == {"state/test-runs/r1/receipt.json"}
+    assert _tracked(repo) == {
+        "state/warp/clean-clone-proofs/p1.json",
+        "state/queue-grind/q1/evidence/e.md",
+        "state/queue-grind/q1/summary.md",
+    }
 
 
-def test_warp_run_state_ignored_and_untracked_other_state_kept(repo, template):
+def test_warp_run_state_ignored_but_committed_records_and_other_state_kept(repo, template):
     for rel in ("state/warp/run1/halted.json", "state/warp/run1/receipt.json", "state/plans/p.md"):
         _write(repo, rel)
     _git(repo, "add", "-f", "-A")
     res = apply_runtime_ignore(repo, template)
-    assert {"state/warp/run1/halted.json", "state/warp/run1/receipt.json"} <= set(res.untracked)
-    assert "state/plans/p.md" in _tracked(repo)
+    assert res.untracked == ()
+    assert _tracked(repo) == {"state/warp/run1/halted.json", "state/warp/run1/receipt.json", "state/plans/p.md"}
     assert _git(repo, "check-ignore", "state/warp/run2/halted.json").strip() == "state/warp/run2/halted.json"
 
 
@@ -202,37 +206,144 @@ def test_receipt_rule_not_duplicated_when_template_carries_it(repo, tmp_path):
     assert (repo / ".gitignore").read_text(encoding="utf-8").count("state/test-runs/") == 1
 
 
-def test_one_git_spawn_when_tracked(repo, template, monkeypatch):
+def _precover(repo: Path) -> None:
+    """A .gitignore covering every rule, so the one batched check-ignore does not run."""
+    _write(repo, ".gitignore", TEMPLATE + WARP + "\n" + "\n".join(RECEIPTS) + "\n")
+
+
+def _count_spawns(monkeypatch) -> list:
+    from coordinator_core.workday_start import runtime_ignore_set as ris
+
+    calls: list = []
+    real_git, real_popen = ris.run_git, subprocess.Popen
+    monkeypatch.setattr(ris, "run_git", lambda *a, **k: (calls.append(("git", a)), real_git(*a, **k))[1])
+
+    def popen(*a, **k):
+        calls.append(("popen", a))
+        return real_popen(*a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    return calls
+
+
+def test_untrack_spawns_no_process(repo, template, monkeypatch):
+    _precover(repo)
     _write(repo, "state/watch.json")
     _write(repo, "scratch/a.txt")
     _git(repo, "add", "-f", "-A")
-    calls = []
-    real = mod.run_git
-
-    def spy(args, **kw):
-        calls.append(list(args))
-        return real(args, **kw)
-
-    monkeypatch.setattr(mod, "run_git", spy)
-    apply_runtime_ignore(repo, template)
-    assert len(calls) == 1
-    assert "rm" in calls[0] and "--pathspec-from-file=-" in calls[0]
+    calls = _count_spawns(monkeypatch)
+    res = apply_runtime_ignore(repo, template)
+    assert set(res.untracked) == {"state/watch.json", "scratch/a.txt"}
+    assert calls == []
+    assert not (repo / ".git/index.lock").exists()
 
 
-def test_no_git_spawn_when_nothing_tracked(repo, template, monkeypatch):
-    calls = []
-    monkeypatch.setattr(mod, "run_git", lambda *a, **k: calls.append(a))
+def test_no_spawn_when_nothing_tracked(repo, template, monkeypatch):
+    _precover(repo)
+    calls = _count_spawns(monkeypatch)
     apply_runtime_ignore(repo, template)
     assert calls == []
 
 
-def test_nonzero_untrack_raises_with_stderr(repo, template, monkeypatch):
+def test_index_write_error_raises_runtime_error_with_its_text(repo, template, monkeypatch):
     _write(repo, "state/watch.json")
     _git(repo, "add", "-f", "-A")
-    monkeypatch.setattr(
-        mod,
-        "run_git",
-        lambda *a, **k: type("R", (), {"returncode": 1, "stderr": "boom\n"})(),
-    )
+
+    def boom(*a, **k):
+        raise mod.index_write.IndexWriteError("boom")
+
+    monkeypatch.setattr(mod.index_write, "splice_index", boom)
     with pytest.raises(RuntimeError, match="boom"):
         apply_runtime_ignore(repo, template)
+
+
+def _setup_module():
+    import importlib.util
+    import sys
+
+    path = Path(__file__).resolve().parents[3] / "scripts" / "setup.py"
+    spec = importlib.util.spec_from_file_location("_setup_under_runtime_ignore_test", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_setup_apply_runtime_gitignore_keeps_run_records_and_untracks_scratch(repo, template, monkeypatch):
+    setup_mod = _setup_module()
+    monkeypatch.setattr(setup_mod, "resolve_repo_identity", lambda root: setup_mod.IDENTITY_AUTHORING)
+    monkeypatch.setattr(mod, "resolve_template_path", lambda: template)
+    records = ("state/warp/r1/run.json", "state/queue-grind/q1/evidence/e.md")
+    gone = ("state/watch.json", "state/warp/r1/prompts/p.md")
+    for rel in (*records, *gone):
+        _write(repo, rel)
+    _git(repo, "add", "-f", "-A")
+    setup_mod.apply_runtime_gitignore(repo, None)
+    tracked = _tracked(repo)
+    assert set(records) <= tracked
+    assert not tracked & set(gone)
+    assert not (repo / ".git/index.lock").exists()
+    assert not (repo / ".git/index.lock.owner").exists()
+
+
+def _lock_residue(repo: Path) -> list[str]:
+    return sorted(p.name for p in (repo / ".git").glob("index.lock*"))
+
+
+def test_keyboard_interrupt_in_splice_build_leaves_index_and_no_lock(repo, template, monkeypatch):
+    _write(repo, "state/watch.json")
+    _git(repo, "add", "-f", "-A")
+    before = (repo / ".git/index").read_bytes()
+
+    def interrupt(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mod.index_write, "_splice_locked", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        apply_runtime_ignore(repo, template)
+    assert (repo / ".git/index").read_bytes() == before
+    assert _lock_residue(repo) == []
+
+
+def test_dead_writer_lock_is_reclaimed_by_the_next_apply(repo, template):
+    import os
+    import sys
+
+    _write(repo, "state/watch.json")
+    _git(repo, "add", "-f", "-A")
+    root = Path(__file__).resolve().parents[3]
+    code = (
+        "import os, sys\n"
+        "from coordinator_core.git import index_write\n"
+        "held = index_write.prepare_splice(sys.argv[1], {'state/watch.json': index_write.ABSENT})\n"
+        "os._exit(1)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(repo)], cwd=root, capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": str(root)},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert (done.returncode, done.stderr) == (1, "")
+    assert (repo / ".git/index.lock").exists()
+    res = apply_runtime_ignore(repo, template)
+    assert "state/watch.json" in res.untracked
+    assert "state/watch.json" not in _tracked(repo)
+    assert _lock_residue(repo) == []
+
+
+def test_untrack_backoff_stays_under_the_500ms_bar():
+    assert sum(mod.UNTRACK_BACKOFF_S) < 0.5
+
+
+def test_foreign_held_lock_is_left_and_apply_raises(repo, template, monkeypatch):
+    _write(repo, "state/watch.json")
+    _git(repo, "add", "-f", "-A")
+    monkeypatch.setattr(mod, "UNTRACK_BACKOFF_S", (0.0, 0.0))
+    lock = repo / ".git/index.lock"
+    with open(lock, "wb") as held:
+        held.write(b"foreign")
+        held.flush()
+        with pytest.raises(RuntimeError, match="index untrack failed"):
+            apply_runtime_ignore(repo, template)
+        assert lock.read_bytes() == b"foreign"
+    assert "state/watch.json" in _tracked(repo)

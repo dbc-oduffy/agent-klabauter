@@ -71,6 +71,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import List, Optional, Sequence, TextIO
 
+from coordinator_core.git.git_state import published_stamp
 from coordinator_core.git.run import GitResult, LOCAL_PLUMBING_BUDGET_SECS, run_git
 from percolate.interrupted_op import (
     inspect_in_progress,
@@ -385,20 +386,21 @@ def _no_upstream_base(
 def _subsumed_by_source(
     repo_root: Path, upstream: str, source_root: Optional[Path], source_ref: str
 ) -> Optional[List[str]]:
-    """The upstream-only commits' source stamps when every one is already in
-    `source_ref`'s history in `source_root`; `None` when any is not (or cannot be told)."""
+    """The upstream-only commits' shipped heads when every one carries a round-written stamp and
+    is already in `source_ref`'s history in `source_root`; `None` when any is not (or cannot be
+    told). A subject-only stamp is not one."""
     if source_root is None:
         return None
-    log = _git(repo_root, ["log", "--format=%s", "HEAD.." + upstream])
+    log = _git(repo_root, ["log", "--format=%x1e%B", "HEAD.." + upstream])
     if log.returncode != 0:
         return None
-    subjects = [line for line in log.stdout.splitlines() if line.strip()]
+    messages = [rec.strip() for rec in log.stdout.split("\x1e") if rec.strip()]
     stamps: List[str] = []
-    for subject in subjects:
-        match = _SOURCE_HEAD_STAMP.search(subject)
-        if match is None:
+    for message in messages:
+        published = published_stamp(message)
+        if published is None:
             return None
-        stamps.append(match.group(1))
+        stamps.append(published.shipped_head)
     if not stamps:
         return None
     for stamp in stamps:
@@ -411,7 +413,8 @@ def _subsumed_by_source(
 def _stamps_missing_from_source(
     repo_root: Path, upstream: str, source_root: Optional[Path], source_ref: str
 ) -> List[str]:
-    """Upstream-only `[source-head]` stamps the source ref in `source_root` does not contain.
+    """Upstream-only stamps the source ref in `source_root` does not contain: a round-written
+    stamp's shipped head, else a subject `[source-head]` stamp.
 
     TRAP: a fast-forward over a peer's publish is not safe on its own. The round
     then writes this source's whole surface over the peer's bytes, so a source
@@ -419,12 +422,22 @@ def _stamps_missing_from_source(
     """
     if source_root is None:
         return []
-    log = _git(repo_root, ["log", "--format=%s", "HEAD.." + upstream])
+    log = _git(repo_root, ["log", "--format=%x1e%B", "HEAD.." + upstream])
     if log.returncode != 0:
         return []
     missing: List[str] = []
-    for match in _SOURCE_HEAD_STAMP.finditer(log.stdout):
-        stamp = match.group(1)
+    for record in log.stdout.split("\x1e"):
+        message = record.strip()
+        if not message:
+            continue
+        published = published_stamp(message)
+        if published is not None:
+            stamp = published.shipped_head
+        else:
+            match = _SOURCE_HEAD_STAMP.search(message.split("\n", 1)[0])
+            if match is None:
+                continue
+            stamp = match.group(1)
         probe = _git(Path(source_root), ["merge-base", "--is-ancestor", stamp, source_ref])
         if probe.returncode != 0 and stamp not in missing:
             missing.append(stamp)

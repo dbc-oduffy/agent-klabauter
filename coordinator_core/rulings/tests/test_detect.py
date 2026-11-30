@@ -163,3 +163,73 @@ def test_named_ruling_deferral_names_only_that_id(tmp_path):
     text = "The logo colour is settled.\n" + "\n".join(f"l{i}" for i in range(5)) + "\nplan.prep_gate is awaiting PM."
     out = _run(text, tmp_path, rulings=(R, other))
     assert out["deferred"] == ["no-pending-pm"]
+
+
+_FOLLOW_UP_PHRASES = [
+    "a follow-up ask",
+    "a follow-up baton",
+    "a follow-up plan",
+    "a follow-up run",
+    "a separate ask",
+    "a later ask",
+    "a future ask",
+]
+
+
+@pytest.mark.parametrize("phrase", _FOLLOW_UP_PHRASES)
+def test_scope_hit_follow_up_exit_is_refused_even_with_a_question_mark(tmp_path, phrase):
+    out = _run(f"Is the plan.prep_gate threshold settled? That is left to {phrase}.", tmp_path)
+    assert out["verdict"] == "refuse"
+    assert out["deferred"] == ["no-pending-pm"]
+    assert out["route"] == "coordinator:apm"
+    assert out["pm_verbatims"] == {"no-pending-pm": R.text}
+    assert "follow-up ask" in out["message"]
+
+
+def test_follow_up_phrase_outside_every_ruling_scope_passes(tmp_path):
+    out = _run("Colour of the logo goes to a follow-up ask.", tmp_path)
+    assert out["verdict"] == "pass"
+    assert "pm_verbatims" not in out
+
+
+def test_follow_up_on_a_scope_out_line_is_still_refused(tmp_path):
+    out = _run("no-pending-pm is scoped out to a follow-up ask.", tmp_path)
+    assert out["verdict"] == "refuse"
+    assert out["deferred"] == ["no-pending-pm"]
+
+
+def test_quoted_follow_up_phrase_is_a_mention(tmp_path):
+    out = _run('The plan.prep_gate rule bans the phrase "a follow-up ask".', tmp_path)
+    assert out["verdict"] == "pass"
+
+
+_SPINE = """```yaml plan-tasks
+- id: C1
+  title: apply the ruling
+  traces_to_brief: "{brief}"
+  body: |
+    {body}
+```
+"""
+
+
+def test_plan_tasks_row_citing_the_ruling_id_clears_the_follow_up_exit(tmp_path):
+    prose = "plan.prep_gate scope: the rest goes to a follow-up ask.\n\n"
+    spine = _SPINE.format(brief="no-pending-pm", body="do it")
+    assert _run(prose + spine, tmp_path)["verdict"] == "pass"
+    by_body = _SPINE.format(brief="x", body="applies no-pending-pm in the gate")
+    assert _run(prose + by_body, tmp_path)["verdict"] == "pass"
+
+
+def test_prose_naming_the_ruling_without_a_row_stays_refused(tmp_path):
+    prose = "no-pending-pm: the rest goes to a follow-up ask.\n\n"
+    unrelated_row = _SPINE.format(brief="other-id", body="something else")
+    out = _run(prose + unrelated_row, tmp_path)
+    assert out["verdict"] == "refuse"
+    assert out["deferred"] == ["no-pending-pm"]
+    assert _run(prose + "Per no-pending-pm we act.", tmp_path)["verdict"] == "refuse"
+
+
+def test_follow_up_exit_never_adds_an_unnamed_deferral(tmp_path):
+    out = _run("plan.prep_gate leftovers go to a follow-up ask.", tmp_path)
+    assert out["unnamed_deferrals"] == []

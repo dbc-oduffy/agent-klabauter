@@ -179,6 +179,15 @@ def _source_with(tmp_path: Path, merged: bool) -> "tuple[Path, str]":
     return src, peer
 
 
+def _publish_message(peer: str, *, shipped_head: "Optional[str]" = None) -> str:
+    """A round-written peer publish: subject stamp plus round and source-head trailers."""
+    from coordinator_core.git.git_state import format_publish_trailers
+
+    return "percolate publish [source-head {0}]".format(peer[:12]) + format_publish_trailers(
+        round_id="r1", source_head=peer, signature=None, shipped_head=shipped_head
+    )
+
+
 def _diverge_by_peer_publish(origin: Path, clone: Path, subject: str) -> None:
     _git(origin, "checkout", "candidate")
     (origin / "published").write_text("peer bytes", encoding="utf-8")
@@ -193,7 +202,7 @@ def _diverge_by_peer_publish(origin: Path, clone: Path, subject: str) -> None:
 def test_divergence_by_a_subsumed_peer_publish_is_reconciled(origin_and_clone, tmp_path: Path) -> None:
     origin, clone = origin_and_clone
     src, peer = _source_with(tmp_path, merged=True)
-    _diverge_by_peer_publish(origin, clone, "percolate publish [source-head {0}]".format(peer[:12]))
+    _diverge_by_peer_publish(origin, clone, _publish_message(peer))
 
     out, err = _capture()
     result = refresh_dest_from_origin(clone, out=out, err=err, source_root=src)
@@ -206,7 +215,7 @@ def test_divergence_by_a_subsumed_peer_publish_is_reconciled(origin_and_clone, t
 def test_divergence_by_a_peer_publish_the_source_lacks_is_refused(origin_and_clone, tmp_path: Path) -> None:
     origin, clone = origin_and_clone
     src, peer = _source_with(tmp_path, merged=False)
-    _diverge_by_peer_publish(origin, clone, "percolate publish [source-head {0}]".format(peer[:12]))
+    _diverge_by_peer_publish(origin, clone, _publish_message(peer))
 
     before = _git(clone, "rev-parse", "HEAD")
     out, err = _capture()
@@ -224,7 +233,7 @@ def test_subsumption_is_judged_against_the_pinned_source_ref_not_head(origin_and
     _git(src, "merge", "--no-edit", "peer")
     pin = _git(src, "rev-parse", "HEAD")
     _git(src, "checkout", "main")
-    _diverge_by_peer_publish(origin, clone, "percolate publish [source-head {0}]".format(peer[:12]))
+    _diverge_by_peer_publish(origin, clone, _publish_message(peer))
 
     out, err = _capture()
     assert not refresh_dest_from_origin(clone, out=out, err=err, source_root=src).ok
@@ -258,7 +267,7 @@ def test_fast_forward_over_a_peer_publish_the_source_lacks_is_refused(origin_and
     # Live 2026-10-10: two boxes each fast-forwarded over the other's publish and reverted it.
     origin, clone = origin_and_clone
     src, peer = _source_with(tmp_path, merged=False)
-    _peer_publish_on_origin(origin, "percolate publish [source-head {0}]".format(peer[:12]))
+    _peer_publish_on_origin(origin, _publish_message(peer))
 
     before = _git(clone, "rev-parse", "HEAD")
     out, err = _capture()
@@ -276,7 +285,7 @@ def test_fast_forward_contains_check_probes_the_source_ref_not_head(origin_and_c
     _git(src, "merge", "--no-edit", "peer")
     pin = _git(src, "rev-parse", "HEAD")
     _git(src, "checkout", "main")
-    _peer_publish_on_origin(origin, "percolate publish [source-head {0}]".format(peer[:12]))
+    _peer_publish_on_origin(origin, _publish_message(peer))
 
     out, err = _capture()
     refused = refresh_dest_from_origin(clone, out=out, err=err, source_root=src)
@@ -297,12 +306,37 @@ def test_fast_forward_contains_check_probes_the_source_ref_not_head(origin_and_c
 def test_fast_forward_over_a_peer_publish_the_source_contains_proceeds(origin_and_clone, tmp_path: Path) -> None:
     origin, clone = origin_and_clone
     src, peer = _source_with(tmp_path, merged=True)
-    _peer_publish_on_origin(origin, "percolate publish [source-head {0}]".format(peer[:12]))
+    _peer_publish_on_origin(origin, _publish_message(peer))
 
     out, err = _capture()
     result = refresh_dest_from_origin(clone, out=out, err=err, source_root=src)
 
     assert result.ok and result.fast_forwarded
+
+
+def test_fast_forward_judges_the_shipped_head_not_the_lagging_carried_head(origin_and_clone, tmp_path: Path) -> None:
+    origin, clone = origin_and_clone
+    src, peer = _source_with(tmp_path, merged=False)
+    base = _git(src, "rev-parse", "main")
+    _peer_publish_on_origin(origin, _publish_message(base, shipped_head=peer))
+
+    out, err = _capture()
+    result = refresh_dest_from_origin(clone, out=out, err=err, source_root=src)
+
+    assert not result.ok
+    assert peer[:12] in result.reason
+
+
+def test_divergence_by_a_subject_only_stamp_is_not_subsumed(origin_and_clone, tmp_path: Path) -> None:
+    origin, clone = origin_and_clone
+    src, peer = _source_with(tmp_path, merged=True)
+    _diverge_by_peer_publish(origin, clone, "percolate publish [source-head {0}]".format(peer[:12]))
+
+    out, err = _capture()
+    result = refresh_dest_from_origin(clone, out=out, err=err, source_root=src)
+
+    assert not result.ok
+    assert "diverged" in result.reason
 
 
 def test_ahead_only_clone_passes(origin_and_clone) -> None:
@@ -480,7 +514,7 @@ def test_fetch_refuses_divergence_and_unreachable_origin_without_writing(origin_
 def test_fetch_subsumed_divergence_defers_the_merge_to_fast_forward_dest(origin_and_clone, tmp_path: Path) -> None:
     origin, clone = origin_and_clone
     src, peer = _source_with(tmp_path, merged=True)
-    _diverge_by_peer_publish(origin, clone, "percolate publish [source-head {0}]".format(peer[:12]))
+    _diverge_by_peer_publish(origin, clone, _publish_message(peer))
     before = _git(clone, "rev-parse", "HEAD")
 
     out, err = _capture()

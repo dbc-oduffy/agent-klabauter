@@ -282,30 +282,54 @@ def _triage_node_id(profile: Profile) -> str:
             return node_id
     raise ValueError("profile graph has no triage node")
 
-def _out_of_root_paths(paths: Optional[Sequence[str]]) -> list[str]:
-    """Paths that lexically escape the repo root: absolute, or `..` below depth 0.
+def _fence_paths(
+    paths: Optional[Sequence[str]], source: Optional[Path] = None, work: Optional[Path] = None,
+) -> tuple[list[str], list[str]]:
+    """Split ``paths`` into repository-relative identities and refused originals.
 
-    Pure string walk, no filesystem access. Twin: ``_outOfRootPaths`` in
-    ``_ROUTING_HELPERS`` -- keep the two in lockstep.
+    A relative name, or an absolute one component-contained under the work clone or the source,
+    maps to one relative identity; traversal, sibling prefixes and foreign drives are refused.
+    With a root given, the identity must also resolve inside it (links included) through
+    ``_path_guard.contained_path``. Twin: ``_outOfRootPaths`` in ``_ROUTING_HELPERS``.
     """
-    out: list[str] = []
+    from coordinator_core.ops._path_guard import contained_path
+
+    accepted: list[str] = []
+    refused: list[str] = []
+    roots = [root.absolute().as_posix().rstrip("/") + "/" for root in (work, source) if root is not None]
+    windows = any(re.match(r"^[A-Za-z]:/|^//", root) for root in roots)
+    destination = work or source
     for p in paths or []:
         s = str(p).replace("\\", "/")
-        if s.startswith("/") or re.match(r"^[A-Za-z]:/", s):
-            out.append(p)
-            continue
-        depth = 0
+        if s.startswith("/") or re.match(r"^[A-Za-z]:", s):
+            comparable = s.lower() if windows else s
+            root = next((r for r in roots if comparable.startswith(r.lower() if windows else r)), "")
+            if not root:
+                refused.append(p)
+                continue
+            s = s[len(root):]
+        parts: list[str] = []
         for seg in s.split("/"):
             if seg in ("", "."):
                 continue
             if seg == "..":
-                depth -= 1
-                if depth < 0:
-                    out.append(p)
+                if not parts:
                     break
+                parts.pop()
+            elif ":" in seg or "\0" in seg or (windows and seg.endswith((".", " "))):
+                break
             else:
-                depth += 1
-    return out
+                parts.append(seg)
+        else:
+            rel = "/".join(parts)
+            try:
+                if rel and (destination is None or contained_path(destination / rel, [destination]) is not None):
+                    accepted.append(rel)
+                    continue
+            except (RuntimeError, ValueError):
+                pass
+        refused.append(p)
+    return list(dict.fromkeys(accepted)), refused
 
 
 _REPEAT_REFUSED_HEAD = "repeat hand-back refused: this row's earlier ruling already answered this tradeoff: "
@@ -481,12 +505,7 @@ def _has_writes(row: Row) -> bool:
 
 def _undo_paths(row: Row) -> list[str]:
     """The in-root paths a row's undo restores. Twin: ``_undoPaths``."""
-    return [p for p in _union(row.touched_files, row.created_files, row.removed_files) if not _out_of_root_paths([p])]
-
-
-def _out_of_root_written(row: Row) -> list[str]:
-    """The out-of-root paths a row wrote, which no undo reverts. Twin: ``_outOfRootWritten``."""
-    return _out_of_root_paths(_union(row.touched_files, row.created_files, row.removed_files))
+    return _fence_paths(_union(row.touched_files, row.created_files, row.removed_files))[0]
 
 
 def _nonlanding_undo_failed_head(htype: str) -> str:
@@ -577,6 +596,7 @@ def run_admission(
     undo_paths_sink: Optional[list] = None,
     pm_rulings: Optional[Mapping[str, str]] = None,
     repo_root: Optional[Path] = None,
+    work_root: Optional[Path] = None,
 ) -> dict:
     """Drive the admission policy over ``batches`` (``(batch_id,
     [row_id, ...])`` pairs, in queue order).
@@ -638,6 +658,12 @@ def run_admission(
     with real bounded concurrency via an async worker pool, since Node
     cannot be executed to verify true interleaving under pytest."""
     start_spent = budget.spent()
+
+    def _worker_paths(paths: Optional[Sequence[str]]) -> tuple[list[str], list[str]]:
+        return _fence_paths(paths, repo_root, work_root)
+
+    def _undo_scope(row: Row) -> tuple[list[str], list[str]]:
+        return _worker_paths(_union(row.touched_files, row.created_files, row.removed_files))
 
     rows: dict[str, Row] = {}
     order: list[str] = []
@@ -736,8 +762,7 @@ def run_admission(
     def _handback_row(row: Row, htype: str, reason: str, tradeoff: str = "", ruling: str = "") -> None:
         """Hand back a non-landing row, undoing its writes first unless its type is exempt. Twin: ``_handBackRow``."""
         row.done = True
-        undo_set = _undo_paths(row)
-        left = _out_of_root_written(row)
+        undo_set, left = _undo_scope(row)
         left_note = f"; {_NOT_UNDONE_OUT_OF_ROOT}: {', '.join(left)}" if left else ""
         if htype in _UNDO_EXEMPT or not _has_writes(row) or not undo_set:
             if htype == "peer-dirty" and _has_writes(row) and undo_set:
@@ -768,13 +793,6 @@ def run_admission(
         deleted = list(dict.fromkeys(row.removed_files))
         pending_commit.append({"row_id": row.row_id, "outcome": "settled", "paths": paths, "deleted_paths": deleted})
         run_dirty.update(paths, deleted)
-        settled.append({"row": row.row_id, "outcome": "committed", "sha": ""})
-
-    def _unsettle(row_id: str) -> None:
-        for i, entry in enumerate(settled):
-            if entry["row"] == row_id and entry["outcome"] == "committed":
-                del settled[i]
-                return
 
     def _entangle(row: Row, written: Sequence[str]) -> bool:
         hit = {p for p in written if p in run_dirty}
@@ -785,7 +803,6 @@ def run_admission(
         collided = [q for q in pending_commit if hit & {*q["paths"], *q["deleted_paths"]}]
         for q in collided:
             pending_commit.remove(q)
-            _unsettle(q["row_id"])
             _handback_row(
                 rows[q["row_id"]], "entangled",
                 f"a later fix wrote paths this row queued for the terminal commit: {shared}",
@@ -805,13 +822,21 @@ def run_admission(
         nonlocal terminal_params, terminal_commit_dropped
         if not pending_commit:
             return
-        queued = sorted(pending_commit, key=lambda q: q["row_id"])
+        queued = []
+        for q in sorted(pending_commit, key=lambda q: q["row_id"]):
+            paths, escaped = _worker_paths(q["paths"])
+            deleted, escaped_deleted = _worker_paths(q["deleted_paths"])
+            if escaped or escaped_deleted:
+                _handback(rows[q["row_id"]], "commit-failed", _PRE_FIX_FENCE_HEAD + ", ".join(escaped + escaped_deleted))
+            else:
+                queued.append({**q, "paths": paths, "deleted_paths": deleted})
         pending_commit.clear()
         run_dirty.clear()
+        if not queued:
+            return
 
         def _fail_all(reason: str) -> None:
             for q in queued:
-                _unsettle(q["row_id"])
                 _handback(rows[q["row_id"]], "commit-failed", reason)
 
         if not has_run_token:
@@ -839,26 +864,27 @@ def run_admission(
         landed = {r["row_id"]: r for r in reply["rows"]} if has_rows else {}
         unlanded = {u["row_id"]: u for u in (reply.get(contract.UNLANDED_KEY) or [])}
         for q in queued:
-            hit = landed.get(q["row_id"]) if has_rows else {"sha": reply.get("sha")}
+            hit = landed.get(q["row_id"])
             row = rows[q["row_id"]]
-            if hit is None and q["row_id"] in unlanded:
-                _unsettle(q["row_id"])
+            if q["row_id"] in unlanded:
                 why_unlanded = unlanded[q["row_id"]].get("reason") or "the already-landed commit did not carry this row"
                 _handback(row, "commit-failed", why_unlanded + _SETTLE_HINT_TWIN)
                 continue
             if hit is None:
                 drops = [f"{d['path']} ({d['reason']})" for d in terminal_commit_dropped if d["row_id"] == q["row_id"]]
-                _unsettle(q["row_id"])
                 _handback(
                     row, "commit-failed",
                     "every path of this row was dropped from the terminal commit"
                     + (": " + ", ".join(drops) if drops else "") + _SETTLE_HINT_TWIN,
                 )
                 continue
-            row.sha = hit.get("sha") or reply.get("sha") or ""
-            for entry in settled:
-                if entry["row"] == q["row_id"] and entry["outcome"] == "committed":
-                    entry["sha"] = row.sha
+            sha = hit.get("sha")
+            if not isinstance(sha, str) or not sha.strip():
+                _handback(row, "commit-failed", "terminal commit returned no row SHA" + _SETTLE_HINT_TWIN)
+                continue
+            row.sha = sha
+            if not any(entry["row"] == row.row_id for entry in settled):
+                settled.append({"row": row.row_id, "outcome": "committed", "sha": sha})
 
     def _pending_row(batch: _Batch) -> Optional[Row]:
         """First live row, rows waiting at a refute-close node last so one close call covers every arrival."""
@@ -1042,7 +1068,7 @@ def run_admission(
     def _undo_written(row: Row, head: str = _COVERED_UNDO_FAILED_HEAD) -> bool:
         """Put back this row's writes through the undo-only verify call; False once handed back stage-dead."""
         if undo_paths_sink is not None:
-            undo_paths_sink.append({"row": row.row_id, "paths": _undo_paths(row)})
+            undo_paths_sink.append({"row": row.row_id, "paths": _undo_scope(row)[0]})
         undo_result = (_record_call("verify", row.row_id) or {}).get("undo") or {}
         if undo_result.get("outcome") != "undone":
             _handback(row, "stage-dead", _undo_failed_reason(undo_result, head))
@@ -1072,13 +1098,18 @@ def run_admission(
         if route is None:
             _handback_row(row, "needs-judgment", f"already covered at {covered}; no retire route in this profile avoids fix")
             return
-        if _has_writes(row) and _undo_paths(row):
+        if _has_writes(row) and _undo_scope(row)[0]:
             if not _undo_written(row):
                 return
         row.touched_files, row.created_files, row.removed_files, row.fix_reported = [], [], [], False
         _flip_covered(row, covered, route, verified)
 
     def _fix_row(row: Row) -> None:
+        declared, fenced = _worker_paths(row.declared_files)
+        if fenced:
+            _handback_row(row, "needs-judgment", _PRE_FIX_FENCE_HEAD + ", ".join(fenced))
+            return
+        row.declared_files = declared
         overlap = [p for p in row.declared_files if p in run_dirty]
         if overlap:
             _handback(
@@ -1087,18 +1118,16 @@ def run_admission(
                 + ", ".join(overlap) + "; its ledger is left for the next grind",
             )
             return
-        fenced = _out_of_root_paths(row.declared_files)
-        if fenced:
-            _handback_row(row, "needs-judgment", _PRE_FIX_FENCE_HEAD + ", ".join(fenced))
-            return
         prior_node = row.node
         result = _record_call("fix", row.row_id) or {}
         tradeoff = result.get("tradeoff", "") if result.get("has_tradeoff") else ""
         outcome = result.get("outcome")
+        touched, escaped_touched = _worker_paths(result.get("touched_files"))
+        created, escaped_created = _worker_paths(result.get("created_files"))
         if result.get("touched_files"):
-            row.touched_files = _union(row.touched_files if row.fix_reported else [], result["touched_files"])
+            row.touched_files = _union(row.touched_files if row.fix_reported else [], touched, escaped_touched)
             row.fix_reported = True
-        row.created_files = _union(row.created_files, result.get("created_files"))
+        row.created_files = _union(row.created_files, created, escaped_created)
         close_result = result.get("close_result")
         if outcome == "done" and close_result:
             row.removed_files = list(row.removed_files) + [close_result.get("old", row.path)]
@@ -1127,13 +1156,15 @@ def run_admission(
         if outcome == "NEEDS_WIDER_SCOPE":
             if not row.widened:
                 row.widened = True
-                fenced = _out_of_root_paths(result.get("extra_files"))
+                extra, fenced = _worker_paths(result.get("extra_files"))
                 if fenced:
                     _handback_row(row, "needs-judgment", _PRE_FIX_FENCE_HEAD + ", ".join(fenced))
+                else:
+                    row.declared_files = _union(row.declared_files, extra)
                 return
             _handback_row(row, "widen-exhausted", "second NEEDS_WIDER_SCOPE")
             return
-        escaped = _out_of_root_paths(list(result.get("touched_files") or []) + list(result.get("created_files") or []))
+        escaped = escaped_touched + escaped_created
         if escaped:
             _handback_row(
                 row,
@@ -1142,7 +1173,7 @@ def run_admission(
                 + ", ".join(escaped),
             )
             return
-        written = [*(result.get("touched_files") or []), *(result.get("created_files") or [])]
+        written = [*touched, *created]
         historical = _historical_paths(written)
         if historical:
             if not _undo_written(row, _HISTORICAL_UNDO_FAILED_HEAD):
@@ -1203,7 +1234,7 @@ def run_admission(
                 return
             if row.node not in pre_fix_verify:
                 if undo_paths_sink is not None:
-                    undo_paths_sink.append({"row": row.row_id, "paths": _undo_paths(row)})
+                    undo_paths_sink.append({"row": row.row_id, "paths": _undo_scope(row)[0]})
                 undo_result = result.get("undo") or {}
                 if undo_result.get("outcome") != "undone":
                     _handback(row, "stage-dead", _undo_failed_reason(undo_result))
@@ -1922,16 +1953,27 @@ _MUTEX_HELPERS = (
 _ROUTING_HELPERS = (
     "const _TSHIRT_ORDER = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];\n"
     "function _tshirtRank(size) { const i = _TSHIRT_ORDER.indexOf(size || 'XS'); return i < 0 ? 0 : i; }\n"
-    "function _outOfRootPaths(paths) {\n"
+    "function _outOfRootPaths(paths, accepted = []) {\n"
     "  const out = [];\n"
+    "  const roots = (typeof WORK_ROOT === 'undefined' ? [] : [WORK_ROOT, REPO_ROOT])\n"
+    "    .filter(Boolean).map((r) => r.replace(/\\\\/g, '/').replace(/\\/+$/, '') + '/');\n"
+    "  const windows = roots.some((r) => /^[A-Za-z]:\\/|^\\/\\//.test(r));\n"
     "  for (const p of (paths || [])) {\n"
-    "    const s = String(p).replace(/\\\\/g, '/');\n"
-    "    if (s.startsWith('/') || /^[A-Za-z]:\\//.test(s)) { out.push(p); continue; }\n"
-    "    let depth = 0;\n"
+    "    let s = String(p).replace(/\\\\/g, '/');\n"
+    "    if (s.startsWith('/') || /^[A-Za-z]:/.test(s)) {\n"
+    "      const root = roots.find((r) => windows ? s.toLowerCase().startsWith(r.toLowerCase()) : s.startsWith(r));\n"
+    "      if (!root) { out.push(p); continue; }\n"
+    "      s = s.slice(root.length);\n"
+    "    }\n"
+    "    const parts = [];\n"
+    "    let valid = true;\n"
     "    for (const seg of s.split('/')) {\n"
     "      if (seg === '' || seg === '.') continue;\n"
-    "      if (seg === '..') { depth -= 1; if (depth < 0) { out.push(p); break; } } else { depth += 1; }\n"
+    "      if (seg === '..' && parts.length) parts.pop();\n"
+    "      else if (seg === '..' || /[:\\x00]/.test(seg) || (windows && /[. ]$/.test(seg))) { valid = false; break; }\n"
+    "      else parts.push(seg);\n"
     "    }\n"
+    "    if (valid && parts.length) accepted.push(parts.join('/')); else out.push(p);\n"
     "  }\n"
     "  return out;\n"
     "}\n"
@@ -2057,17 +2099,16 @@ _ISSUE_GATE_JS = (
 _TERMINAL_COMMIT_JS = (
     "function _queueCommit(rowId) {\n"
     "  const row = _rows[rowId];\n"
-    "  const paths = Array.from(new Set(row.touchedFiles.concat(row.createdFiles || [])"
-    ".concat(row.closeResult ? [row.closeResult.new] : [])));\n"
-    "  const deleted = Array.from(new Set(row.removedFiles));\n"
-    "  _pendingCommit.push({ row_id: rowId, outcome: row.lastOutcome || 'settled', paths, deleted_paths: deleted });\n"
+    "  const paths = [], deleted = [];\n"
+    "  const escaped = _outOfRootPaths(row.touchedFiles.concat(row.createdFiles || [])"
+    ".concat(row.closeResult ? [row.closeResult.new] : []), paths).concat(_outOfRootPaths(row.removedFiles, deleted));\n"
+    "  if (escaped.length) { _bookkeepIds.delete(rowId); _handBack(rowId, 'commit-failed', 'landing paths outside repo_root: ' + escaped.join(', ')); return; }\n"
+    "  if (_bookkeepIds.has(rowId)) _bookkeepReady.set(rowId, _union(paths));\n"
+    "  const fix = WORK_ROOT !== REPO_ROOT && row.fixNode && row.fixOutcome === 'done' && !row.dedupeFlipped;\n"
+    "  const fixPaths = fix ? _union(paths, deleted).filter((p) => p !== row.path && p !== _archiveDestination(row.path)) : [];\n"
+    "  _pendingCommit.push({ row_id: rowId, outcome: row.lastOutcome || 'settled', paths: _union(paths), deleted_paths: _union(deleted), ...(fix ? { fix_paths: fixPaths } : {}) });\n"
     "  paths.concat(deleted).forEach((p) => _runDirty.add(p));\n"
-    "  _settled.push({ row: rowId, outcome: 'committed', sha: '' });\n"
     "  _checkpoint();\n"
-    "}\n"
-    "function _unsettle(rowId) {\n"
-    "  const j = _settled.findIndex((s) => s.row === rowId && s.outcome === 'committed');\n"
-    "  if (j >= 0) { _settled.splice(j, 1); }\n"
     "}\n"
     "async function _entangle(rowId, written) {\n"
     "  const hit = new Set(written.filter((p) => _runDirty.has(p)));\n"
@@ -2077,7 +2118,8 @@ _TERMINAL_COMMIT_JS = (
     "  const collided = _pendingCommit.filter((q) => q.paths.concat(q.deleted_paths).some((p) => hit.has(p)));\n"
     "  for (const q of collided) {\n"
     "    _pendingCommit.splice(_pendingCommit.indexOf(q), 1);\n"
-    "    _unsettle(q.row_id);\n"
+    "    _bookkeepIds.delete(q.row_id);\n"
+    "    _bookkeepReady.delete(q.row_id);\n"
     "  }\n"
     "  _runDirty.clear();\n"
     "  for (const q of _pendingCommit) { q.paths.concat(q.deleted_paths).forEach((p) => _runDirty.add(p)); }\n"
@@ -2097,7 +2139,7 @@ _TERMINAL_COMMIT_JS = (
     "  _runDirty.clear();\n"
     "  if (queued.length === 0) return;\n"
     "  const _failAll = (reason) => {\n"
-    "    for (const q of queued) { _unsettle(q.row_id); _handBack(q.row_id, 'commit-failed', reason); }\n"
+    "    for (const q of queued) { _handBack(q.row_id, 'commit-failed', reason); }\n"
     "  };\n"
     "  if (!RUN_TOKEN) { _failAll('no run token in the fire args: the terminal commit cannot run' + SETTLE_HINT); return; }\n"
     "  const _halted = _haltReason();\n"
@@ -2114,28 +2156,25 @@ _TERMINAL_COMMIT_JS = (
     "  }\n"
     "  if (!reply || reply.committed !== true) { _failAll('terminal commit did not land' + _terminalReason(reply) + SETTLE_HINT); return; }\n"
     "  _terminalCommitDropped = _terminalCommitDropped.concat(reply.dropped || []);\n"
-    "  const _landed = {};\n"
-    "  const _hasRows = Array.isArray(reply.rows);\n"
-    "  for (const r of (_hasRows ? reply.rows : [])) { _landed[r.row_id] = r; }\n"
-    "  const _unlanded = {};\n"
+    "  const _landed = Object.create(null);\n"
+    "  for (const r of (Array.isArray(reply.rows) ? reply.rows : [])) { _landed[r.row_id] = r; }\n"
+    "  const _unlanded = Object.create(null);\n"
     "  for (const u of (Array.isArray(reply." + contract.UNLANDED_KEY + ") ? reply." + contract.UNLANDED_KEY + " : [])) { _unlanded[u.row_id] = u; }\n"
     "  for (const q of queued) {\n"
-    "    const hit = _hasRows ? _landed[q.row_id] : { sha: reply.sha };\n"
-    "    if (!hit && _unlanded[q.row_id]) {\n"
-    "      _unsettle(q.row_id);\n"
+    "    const hit = _landed[q.row_id];\n"
+    "    if (_unlanded[q.row_id]) {\n"
     "      _handBack(q.row_id, 'commit-failed', (_unlanded[q.row_id].reason || 'the already-landed commit did not carry this row') + SETTLE_HINT);\n"
     "      continue;\n"
     "    }\n"
     "    if (!hit) {\n"
     "      const drops = _terminalCommitDropped.filter((d) => d.row_id === q.row_id).map((d) => d.path + ' (' + d.reason + ')');\n"
-    "      _unsettle(q.row_id);\n"
     "      _handBack(q.row_id, 'commit-failed', 'every path of this row was dropped from the terminal commit' + (drops.length ? ': ' + drops.join(', ') : '') + SETTLE_HINT);\n"
     "      continue;\n"
     "    }\n"
-    "    const sha = hit.sha || reply.sha || '';\n"
+    "    const sha = hit.sha;\n"
+    "    if (typeof sha !== 'string' || !sha.trim()) { _handBack(q.row_id, 'commit-failed', 'terminal commit returned no row SHA' + SETTLE_HINT); continue; }\n"
     "    _rows[q.row_id].sha = sha;\n"
-    "    const s = _settled.find((x) => x.row === q.row_id && x.outcome === 'committed');\n"
-    "    if (s) { s.sha = sha; }\n"
+    "    if (!_settled.some((x) => x.row === q.row_id)) _settled.push({ row: q.row_id, outcome: 'committed', sha });\n"
     "  }\n"
     "}"
 )
@@ -2148,26 +2187,29 @@ _TERMINAL_COMMIT_JS = (
 #: `_bookkeepIds` holds it.
 _BOOKKEEP_JS = (
     "const _bookkeepIds = new Set();\n"
+    "const _bookkeepReady = new Map();\n"
     "const _bookkeepRecordRe = new RegExp(" + _js_string_literal(record_paths.record_prefix_js_regex()) + ");\n"
     "function _isRecordPath(p) {\n"
     "  const q = String(p).replace(/\\\\/g, '/').replace(/^\\.\\//, '');\n"
     "  return _bookkeepRecordRe.test(q) && (!q.startsWith('docs/') || q.endsWith('.md'));\n"
     "}\n"
     "function _bookkeepRows() {\n"
-    "  return Array.from(_bookkeepIds).filter((id) => _settled.some((s) => s.row === id && s.outcome === 'committed')).sort().map((id) => {\n"
+    "  return Array.from(_bookkeepReady.keys()).sort().map((id) => {\n"
     "    const r = _rows[id];\n"
-    "    const touched = Array.from(new Set(r.touchedFiles.concat(r.closeResult ? [r.closeResult.new] : [])));\n"
+    "    const touched = _bookkeepReady.get(id);\n"
     "    return { row_id: id, path: r.path, digest: r.digest, verdict: r.origin, evidence: r.evidence, outcome: 'deferred', closed: false, touchedFiles: touched };\n"
     "  });\n"
     "}\n"
     "function _bookkeepDefersRun() {\n"
-    "  return !_grindErr && _bookkeepIds.size > 0 && _settled.every((s) => s.outcome !== 'committed' || _bookkeepIds.has(s.row));\n"
+    "  return !_grindErr && _bookkeepReady.size > 0 && _settled.length === 0;\n"
     "}\n"
     "function _bookkeepNextAction() {\n"
     "  const rows = _bookkeepRows();\n"
     "  if (rows.length === 0) return null;\n"
-    "  return { op: 'dispatch.grind_bookkeep', params: { repo_root: REPO_ROOT, run_id: RUN_ID, rows, run_close_deferred: _bookkeepDefersRun(), "
-    "record: _bookkeepDefersRun() ? _runCostRecord() : null, declared: _bookkeepDefersRun() ? _declaredWrites() : null } };\n"
+    "  const deferRun = _bookkeepDefersRun();\n"
+    "  return { op: 'dispatch.grind_bookkeep', params: { repo_root: REPO_ROOT, run_id: RUN_ID, profile: PROFILE_NAME, "
+    "profile_dir: PROFILE_DIR, run_stamp: RUN_ID, rows, run_close_deferred: deferRun, "
+    "record: deferRun ? _runCostRecord() : null, declared: deferRun ? _declaredWrites() : null } };\n"
     "}\n"
 )
 
@@ -2175,6 +2217,7 @@ _CLOSE_DEFER_JS = (
     "function _closeDefers(p) {\n"
     "  const row = _rows[p.row_id];\n"
     "  if (!row || !row.node || !ROUTING[row.node]) return false;\n"
+    "  if (row.fixNode || row.fixReported) return false;\n"
     "  const target = ROUTING[row.node].edges.confirmed;\n"
     "  if (target === undefined || (ROUTING[target] && ROUTING[target].kind !== 'commit')) return false;\n"
     "  return _isRecordPath(p.path) && _isRecordPath(_archiveDestination(p.path))\n"
@@ -2481,6 +2524,25 @@ _SIZE_PATH_JS = (
 )
 
 
+_TICK_SENTINEL = "@@TICK@@"
+_SHARED_TAIL_OPEN = "  const _reviewHeadTail = `"
+
+
+def _restore_ticks(blocks: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Put backticks back into review blocks composed with ``_TICK_SENTINEL`` in the head.
+
+    trap: the shared-tail const is a template literal, so its backticks need a ``\\`` escape;
+    ``_share_prompt_head`` leaves a head containing a raw backtick unshared.
+    """
+    out: list[tuple[str, str]] = []
+    for title, block in blocks:
+        if block.startswith(_SHARED_TAIL_OPEN):
+            line, _, rest = block.partition("\n")
+            block = line.replace(_TICK_SENTINEL, "\\`") + "\n" + rest
+        out.append((title, block.replace(_TICK_SENTINEL, "`")))
+    return out
+
+
 def _run_key_of(run_dir: Any, repo_root: Any) -> str:
     """The sidecar/evidence key for a run: the run dir's name, or the repo's name when the run
     dir is the repo root itself (`--out` directly in `--repo`). Refuses, naming `run_dir`, when
@@ -2585,11 +2647,12 @@ def compose_grind_script(
         run_base_sha=review_run_base_sha,
         declared_paths_js="_reviewPaths",
         executor_rows_js="_settled.filter((s) => s.outcome === 'committed').length",
-        prompt_head=_BRIEF_PRECEDENCE_CLAUSE,
+        prompt_head=_BRIEF_PRECEDENCE_CLAUSE.replace("`", _TICK_SENTINEL),
         run_key=run_key,
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
         reverify=True,
     )
+    review_blocks = _restore_ticks(review_blocks)
     review_phase_titles = [title for title, _ in review_blocks]
     run_dir_s = Path(run_dir).as_posix()
     triaged: tuple[dict[str, Any], ...] = ()
@@ -2872,8 +2935,9 @@ def compose_grind_script(
     lines.append(
         f"const _UNDO_EXEMPT = {json.dumps(list(_UNDO_EXEMPT))};\n"
         "function _undoPaths(row) {\n"
-        "  return Array.from(new Set(row.touchedFiles.concat(row.createdFiles || [])"
-        ".concat(row.removedFiles || []))).filter((p) => _outOfRootPaths([p]).length === 0);\n"
+        "  const paths = [];\n"
+        "  _outOfRootPaths(row.touchedFiles.concat(row.createdFiles || []).concat(row.removedFiles || []), paths);\n"
+        "  return Array.from(new Set(paths));\n"
         "}\n"
         "function _outOfRootWritten(row) {\n"
         "  return _outOfRootPaths(Array.from(new Set(row.touchedFiles.concat(row.createdFiles || [])"
@@ -3253,19 +3317,24 @@ def compose_grind_script(
     lines.append(
         "async function _fixStage(rowId) {\n"
         "  const row = _rows[rowId];\n"
+        "  const _declared = [];\n"
+        "  const _fenced = _outOfRootPaths(row.declaredFiles, _declared);\n"
+        "  if (_fenced.length) { await _handBackRow(rowId, 'needs-judgment', '" + _PRE_FIX_FENCE_HEAD + "' + _fenced.join(', ')); return; }\n"
+        "  row.declaredFiles = _union(_declared);\n"
         "  const _overlap = row.declaredFiles.filter((p) => _runDirty.has(p));\n"
         "  if (_overlap.length) { row.done = true; _handBack(rowId, 'overlap-deferred', 'declared files overlap rows queued for the terminal commit: ' + _overlap.join(', ') + '; its ledger is left for the next grind'); return; }\n"
-        "  const _fenced = _outOfRootPaths(row.declaredFiles);\n"
-        "  if (_fenced.length) { await _handBackRow(rowId, 'needs-judgment', '" + _PRE_FIX_FENCE_HEAD + "' + _fenced.join(', ')); return; }\n"
         "  const lockKeys = _lockKeysFor(row, rowId);\n"
         "  const _priorNode = row.node;\n"
         "  const result = await _issue(row.batchId, rowId, () => withLock(lockKeys, async () => _fixCall(row)));\n"
         "  const tradeoff = result.has_tradeoff ? (result.tradeoff || '') : '';\n"
         "  const outcome = result.outcome;\n"
         "  row.lastOutcome = outcome;\n"
-        "  if (result.touched_files && result.touched_files.length) { row.touchedFiles = _union(row.fixReported ? row.touchedFiles : [], result.touched_files); row.fixReported = true; }\n"
+        "  const _touched = [], _created = [];\n"
+        "  const _escapedTouched = _outOfRootPaths(result.touched_files, _touched);\n"
+        "  const _escapedCreated = _outOfRootPaths(result.created_files, _created);\n"
+        "  if (result.touched_files && result.touched_files.length) { row.touchedFiles = _union(row.fixReported ? row.touchedFiles : [], _touched.concat(_escapedTouched)); row.fixReported = true; }\n"
         "  else if (outcome === 'done' && !row.fixReported) { row.touchedFiles = row.declaredFiles; }\n"
-        "  row.createdFiles = _union(row.createdFiles, result.created_files);\n"
+        "  row.createdFiles = _union(row.createdFiles, _created.concat(_escapedCreated));\n"
         "  if (outcome === 'done' && result.close_result) {\n"
         "    const _archived = _archiveDestination(row.path);\n"
         "    row.removedFiles = row.removedFiles.concat([row.path]);\n"
@@ -3282,15 +3351,16 @@ def compose_grind_script(
         "  if (outcome === 'NEEDS_WIDER_SCOPE') {\n"
         "    if (!row.widened) {\n"
         "      row.widened = true;\n"
-        "      const _fencedExtra = _outOfRootPaths(result.extra_files || []);\n"
+        "      const _extra = [];\n"
+        "      const _fencedExtra = _outOfRootPaths(result.extra_files, _extra);\n"
         "      if (_fencedExtra.length) { await _handBackRow(rowId, 'needs-judgment', '" + _PRE_FIX_FENCE_HEAD + "' + _fencedExtra.join(', ')); return; }\n"
-        "      row.declaredFiles = row.declaredFiles.concat(result.extra_files || []); return;\n"
+        "      row.declaredFiles = _union(row.declaredFiles, _extra); return;\n"
         "    }\n"
         "    await _handBackRow(rowId, 'widen-exhausted', 'second NEEDS_WIDER_SCOPE'); return;\n"
         "  }\n"
-        "  const _escaped = _outOfRootPaths((result.touched_files || []).concat(result.created_files || []));\n"
+        "  const _escaped = _escapedTouched.concat(_escapedCreated);\n"
         "  if (_escaped.length) { await _handBackRow(rowId, 'needs-judgment', 'fix touched files outside repo_root (ownership is the check; route via cross-repo-memo to the owning repo; left uncommitted): ' + _escaped.join(', ')); return; }\n"
-        "  const _written = (result.touched_files || []).concat(result.created_files || []);\n"
+        "  const _written = _touched.concat(_created);\n"
         "  const _historical = _historicalPaths(_written);\n"
         "  if (_historical.length) {\n"
         "    row.done = true;\n"
@@ -3303,6 +3373,7 @@ def compose_grind_script(
         "  if (await _entangle(rowId, _written)) return;\n"
         "  if (outcome === 'NOT_REPRODUCED') { _byTriageCheck.fix_not_reproduced += 1; }\n"
         "  row.fixNode = _priorNode;\n"
+        "  row.fixOutcome = outcome;\n"
         "  await _applyRouteRow(row, rowId, followEdge(row.node, outcome, row), `fix outcome ${outcome}`);\n"
         "}"
     )

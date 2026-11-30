@@ -1151,3 +1151,72 @@ def test_a_minted_ask_is_a_never_launched_candidate_and_a_landed_one_is_not(tmp_
     assert drain._never_launched_candidate(tmp_path, rd.name, read_run_stage(tmp_path, rd.name)) is True
     write_run_stage_at(rd, "landed")
     assert drain._never_launched_candidate(tmp_path, rd.name, read_run_stage(tmp_path, rd.name)) is False
+
+
+def _blitz_drain(tmp_path, monkeypatch, **hook_kwargs):
+    from coordinator_core.bug_blitz import continuation_fire
+    from coordinator_core.bug_blitz.tests.test_continuation_fire import PARENT, Hook, _park, _record
+    from coordinator_core.hooks import submit_bug_blitz
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.workflow_fire import headless
+
+    hook = Hook(tmp_path, **hook_kwargs)
+    monkeypatch.setattr(submit_bug_blitz, "evaluate", hook.evaluate)
+    monkeypatch.setattr(headless, "start", hook.start)
+    monkeypatch.setattr(run_token, "is_live", lambda root, stamp: False)
+    monkeypatch.setattr(run_token, "_read_rec", lambda root, stamp, **kind: None)
+    run_dir = _park(tmp_path, _record())
+    return hook, continuation_fire, run_dir, PARENT
+
+
+def test_a_blitz_continuation_entry_fires_one_child_and_never_reaches_the_ask_matching(tmp_path, monkeypatch):
+    hook, continuation_fire, run_dir, parent = _blitz_drain(tmp_path, monkeypatch)
+    assert continuation_fire.spool(tmp_path, parent) is True
+
+    def _never(*_a, **_k):
+        raise AssertionError("a continuation entry was matched as an ask")
+
+    monkeypatch.setattr(drain, "_find_run", _never)
+    monkeypatch.setattr(drain, "_mint", _never)
+    counts = drain.run(str(tmp_path))
+    assert counts == _counts(minted=1)
+    assert len(hook.started) == 1 and hook.evaluated[0]["continuation"]["parent_stamp"] == parent
+    assert record.list_pending(str(tmp_path)) == []
+    assert drain.run(str(tmp_path)) == _counts()
+    assert continuation_fire.spool(tmp_path, parent) is False
+    assert len(hook.started) == 1
+
+
+def test_the_drain_sweep_fires_a_dead_parents_child_that_never_spooled_and_only_once(tmp_path, monkeypatch):
+    hook, continuation_fire, run_dir, parent = _blitz_drain(tmp_path, monkeypatch)
+    assert drain.run(str(tmp_path)) == _counts(continued=1)
+    assert len(hook.started) == 1
+    assert drain.run(str(tmp_path)) == _counts()
+    assert len(hook.started) == 1
+
+
+def test_the_drain_sweep_leaves_a_live_parent_alone(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    hook, continuation_fire, run_dir, parent = _blitz_drain(tmp_path, monkeypatch)
+    monkeypatch.setattr(run_token, "is_live", lambda root, stamp: True)
+    assert drain.run(str(tmp_path)) == _counts()
+    assert hook.started == [] and continuation_fire.has_owed(tmp_path) is True
+
+
+def test_a_spooled_continuation_whose_fire_fails_is_retried_then_withdrawn_and_noticed(tmp_path, monkeypatch):
+    hook, continuation_fire, run_dir, parent = _blitz_drain(tmp_path, monkeypatch, fail_starts=99)
+    assert continuation_fire.spool(tmp_path, parent) is True
+    for _ in range(drain.FIRE_ATTEMPT_CAP - 1):
+        assert drain.run(str(tmp_path))["failed"] == 1
+        assert len(record.list_pending(str(tmp_path))) == 1
+    final = drain.run(str(tmp_path))
+    assert final["withdrawn"] == 1 and final["failed"] == 0
+    assert record.list_pending(str(tmp_path)) == []
+    assert len(hook.started) == drain.FIRE_ATTEMPT_CAP
+    assert continuation_fire.has_owed(tmp_path) is False
+    drain.run(str(tmp_path))
+    assert len(hook.started) == drain.FIRE_ATTEMPT_CAP
+    notice_file = Path(record.spool_dir(str(tmp_path))) / drain.NOTICES_DIR / "sess-c.jsonl"
+    lines = [json.loads(line) for line in notice_file.read_text(encoding="utf-8").splitlines()]
+    assert lines[-1]["status"] == "withdrawn" and "worker did not spawn" in lines[-1]["reason"]

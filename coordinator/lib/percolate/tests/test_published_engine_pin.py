@@ -10,7 +10,10 @@ _LIB = Path(__file__).resolve().parents[2]
 if str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
 
-from coordinator_core.git.git_state import format_source_sha_suffix  # noqa: E402
+from coordinator_core.git.git_state import (  # noqa: E402
+    format_publish_trailers,
+    format_source_sha_suffix,
+)
 from percolate import published_engine_pin as pep  # noqa: E402
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -46,6 +49,13 @@ def engine(tmp_path):
     return e, a
 
 
+def _round(sha: str, name: str = "round") -> str:
+    """A round-written stamp: subject suffix plus round and source-head trailers."""
+    return name + format_source_sha_suffix(sha) + format_publish_trailers(
+        round_id="r1", source_head=sha, signature=None
+    )
+
+
 def _mirror(tmp_path, subjects):
     m = _repo(tmp_path / "mirror")
     for s in subjects:
@@ -56,7 +66,7 @@ def _mirror(tmp_path, subjects):
 
 def test_tip_stamped(tmp_path, engine):
     e, a = engine
-    m, tip = _mirror(tmp_path, ["old", "round" + format_source_sha_suffix(a)])
+    m, tip = _mirror(tmp_path, ["old", _round(a)])
     pin = pep.resolve_published_engine_pin(e, m, REF)
     assert pin.source_sha == a
     assert pin.mirror_commit == tip
@@ -65,7 +75,7 @@ def test_tip_stamped(tmp_path, engine):
 
 def test_walks_back_past_unstamped_tip(tmp_path, engine):
     e, a = engine
-    m, tip = _mirror(tmp_path, ["round" + format_source_sha_suffix(a), "unstamped"])
+    m, tip = _mirror(tmp_path, [_round(a), "unstamped"])
     pin = pep.resolve_published_engine_pin(e, m, REF)
     assert pin.source_sha == a
     assert pin.mirror_commit == _git(m, "rev-parse", REF + "~1")
@@ -73,7 +83,7 @@ def test_walks_back_past_unstamped_tip(tmp_path, engine):
 
 def test_no_stamp_within_limit_raises(tmp_path, engine, monkeypatch):
     e, a = engine
-    m, _ = _mirror(tmp_path, ["round" + format_source_sha_suffix(a), "x", "y"])
+    m, _ = _mirror(tmp_path, [_round(a), "x", "y"])
     monkeypatch.setattr(pep, "_STAMP_WALK_LIMIT", 2)
     with pytest.raises(pep.PublishedEnginePinError, match="publish a klabauter round"):
         pep.resolve_published_engine_pin(e, m, REF)
@@ -81,9 +91,38 @@ def test_no_stamp_within_limit_raises(tmp_path, engine, monkeypatch):
 
 def test_stamp_sha_absent_from_engine_raises(tmp_path, engine):
     e, _ = engine
-    m, _ = _mirror(tmp_path, ["round" + format_source_sha_suffix("ab" * 20)])
+    m, _ = _mirror(tmp_path, [_round("ab" * 20)])
     with pytest.raises(pep.PublishedEnginePinError, match="fetch the engine"):
         pep.resolve_published_engine_pin(e, m, REF)
+
+
+def test_subject_only_stamp_is_skipped_for_the_round_stamped_commit_below_it(tmp_path, engine):
+    """The 96b6c73fd shape: an empty subject-stamped commit over a two-file hand commit."""
+    e, a = engine
+    m, _ = _mirror(
+        tmp_path,
+        [_round(a), "hand landing", "empty" + format_source_sha_suffix("ab" * 20)],
+    )
+    pin = pep.resolve_published_engine_pin(e, m, REF)
+    assert pin.source_sha == a
+    assert pin.mirror_commit == _git(m, "rev-parse", REF + "~2")
+
+
+def test_only_subject_only_stamps_raises(tmp_path, engine):
+    e, a = engine
+    m, _ = _mirror(tmp_path, ["round" + format_source_sha_suffix(a)])
+    with pytest.raises(pep.PublishedEnginePinError, match="publish a klabauter round"):
+        pep.resolve_published_engine_pin(e, m, REF)
+
+
+def test_lagging_stamp_pins_the_carried_source_head(tmp_path, engine):
+    e, a = engine
+    b = _git(e, "rev-parse", "HEAD")
+    msg = "round" + format_source_sha_suffix(a) + format_publish_trailers(
+        round_id="r1", source_head=a, signature=None, shipped_head=b
+    )
+    m, _ = _mirror(tmp_path, [msg])
+    assert pep.resolve_published_engine_pin(e, m, REF).source_sha == a
 
 
 def test_unresolvable_ref_raises(tmp_path, engine):
@@ -95,7 +134,7 @@ def test_unresolvable_ref_raises(tmp_path, engine):
 
 def test_success_path_is_exactly_two_git_spawns(tmp_path, engine, monkeypatch):
     e, a = engine
-    m, _ = _mirror(tmp_path, ["round" + format_source_sha_suffix(a)])
+    m, _ = _mirror(tmp_path, [_round(a)])
     calls = []
     real = pep.run_git
 

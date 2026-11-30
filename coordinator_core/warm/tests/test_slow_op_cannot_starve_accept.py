@@ -59,7 +59,7 @@ def _accept_records(ctx):
 
 def _is_typed_busy(out):
     error = out.get("error") or {}
-    return error.get("code") == server.INTERNAL_ERROR and error["data"]["diagnosis"]["phase"] == "queued"
+    return error.get("code") == server.POOL_NOT_STARTED_ERROR and error["data"]["diagnosis"]["phase"] == "queued"
 
 
 def test_a_request_behind_workers_all_held_by_a_slow_op_gets_a_typed_busy_and_no_accept_dump(tmp_path, monkeypatch):

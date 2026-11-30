@@ -255,6 +255,24 @@ def test_a_suspended_op_refusal_never_reads_as_a_maybe_completed_mutation(
     assert "may have COMPLETED" not in proc.stdout
 
 
+def test_pool_not_started_reply_is_relayed_verbatim_not_re_run_cold(tmp_path: Path) -> None:
+    root = make_stub_engine_root(tmp_path)
+    line = (
+        '{"jsonrpc":"2.0","id":1,"error":'
+        '{"code":-32010,"message":"pool saturated","data":{"phase":"queued"}}}'
+    )
+    server = ReplyingServer(pipe_name_for(root), (line + "\n").encode("utf-8"))
+    try:
+        proc = _run_door(root, timeout=60)
+    finally:
+        server.close()
+
+    assert proc.stdout == line + "\n"
+    assert proc.returncode == 1
+    assert FALLBACK_MARKER not in proc.stdout
+    assert "-32004" not in proc.stdout
+
+
 @pytest.mark.deliberate_wall_clock(
     reason="deadline: the door must terminate at its stated read deadline against a wedged "
     "server that never answers -- a behaviour only wall clock can observe"

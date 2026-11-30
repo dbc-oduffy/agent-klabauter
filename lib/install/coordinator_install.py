@@ -387,7 +387,8 @@ def _proc_text(proc) -> str:
     return ((proc.stdout or "") + (proc.stderr or "")).strip()
 
 
-def run(argv: list[str], timeout: int = 300) -> tuple[int, str]:
+def run(argv: list[str], timeout: int = 300, *, stdout_only: bool = False) -> tuple[int, str]:
+    """(rc, text). `stdout_only` drops stderr from a successful child's text; a failing child keeps both."""
     try:
         proc = subprocess.run(
             argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -399,7 +400,7 @@ def run(argv: list[str], timeout: int = 300) -> tuple[int, str]:
         return SpawnFailure(127), f"{type(exc).__name__}: {exc}"
     except subprocess.TimeoutExpired as exc:
         return SpawnFailure(127), f"{type(exc).__name__}: {exc}"
-    out = _proc_text(proc)
+    out = (proc.stdout or "").strip() if stdout_only and proc.returncode == 0 else _proc_text(proc)
     return _launch_class(proc.returncode, out), out
 
 
@@ -512,6 +513,9 @@ OPTIONAL_EXTRAS: tuple[Extra, ...] = (
     Extra("agy_runtime", "Enrol the Antigravity (agy) runtime for coordinator sessions?",
           "Agy hooks, plugin, status line and MCP registration are left unchanged.",
           "enrol", "skip", step="agy_runtime"),
+    Extra("grok_runtime", "Enrol the Grok runtime for coordinator sessions?",
+          "Grok hooks, rules, skills and status line are left unchanged.",
+          "enrol", "skip", step="grok_runtime"),
 )
 
 
@@ -640,6 +644,11 @@ def build_decisions(permission_mode: str | None = None) -> list[Decision]:
         Decision(
             "agy_runtime", extra_prompt("agy_runtime"),
             "Enrol the installed Antigravity (agy) CLI with owned hooks, strict-valid agy-plugin, status line, and example-retrieval-repo MCP; no binary is downloaded. Requires explicit consent.",
+            ("enrol", "skip"), "skip", "optional",
+        ),
+        Decision(
+            "grok_runtime", extra_prompt("grok_runtime"),
+            "enrol seeds the Grok hooks, rules, skills and status line through setup.py --host grok --enroll-runtime and needs consent.grok_runtime=true; skip leaves Grok untouched. The default is skip: enrolment writes under the Grok home, so the operator opts in.",
             ("enrol", "skip"), "skip", "optional",
         ),
         Decision(
@@ -778,31 +787,59 @@ def step_codex_runtime(ctx: Ctx) -> StepResult:
     return StepResult(RAN, detail) if proc.returncode == 0 else _fail("load", f"Codex enrollment exited {proc.returncode}: {detail}")
 
 
-def step_agy_runtime(ctx: Ctx) -> StepResult:
-    """Enrol only an explicitly consented Agy runtime after successful base installation."""
+def _step_host_runtime(ctx: Ctx, host: str, label: str, requested) -> StepResult:
+    """Enrol only an explicitly consented `host` runtime after successful base installation."""
     try:
-        if not agy_runtime_requested(ctx.answers):
-            return StepResult(SKIPPED, "Agy runtime skipped")
+        if not requested(ctx.answers):
+            return StepResult(SKIPPED, f"{label} runtime skipped")
     except ValueError as exc:
         return _fail("host", str(exc))
     if ctx.required_engine_failures:
         return _fail("load", "required prerequisite failed: " + "; ".join(ctx.required_engine_failures) +
-                     "; Agy runtime not enrolled")
+                     f"; {label} runtime not enrolled")
     if ctx.engine_deps_failed or ctx.substrate_failed:
-        return _fail("load", "base/substrate failed; Agy runtime not enrolled")
+        return _fail("load", f"base/substrate failed; {label} runtime not enrolled")
     script, why = _engine_setup_script()
     if script is None:
         return _fail("artifact", why)
     try:
         proc = subprocess.run(
-            [sys.executable, str(script), "--host", "agy", "--enroll-runtime"],
+            [sys.executable, str(script), "--host", host, "--enroll-runtime"],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", env=dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin_root())),
+            errors="replace", env=_child_env(CLAUDE_PLUGIN_ROOT=str(plugin_root())),
             timeout=60, creationflags=_no_console())
     except (OSError, subprocess.TimeoutExpired) as exc:
         return _fail("load", str(exc), retryable=True)
-    detail = (proc.stdout + proc.stderr).strip()
-    return StepResult(RAN, detail) if proc.returncode == 0 else _fail("load", f"Agy enrollment exited {proc.returncode}: {detail}")
+    detail = _proc_text(proc)
+    return StepResult(RAN, detail) if proc.returncode == 0 else _fail("load", f"{label} enrollment exited {proc.returncode}: {detail}")
+
+
+def step_agy_runtime(ctx: Ctx) -> StepResult:
+    return _step_host_runtime(ctx, "agy", "Agy", agy_runtime_requested)
+
+
+def step_grok_runtime(ctx: Ctx) -> StepResult:
+    return _step_host_runtime(ctx, "grok", "Grok", grok_runtime_requested)
+
+
+def step_unimatrix_device(ctx: Ctx) -> StepResult:
+    """Enrol this device in Unimatrix: relay, router code and login agent; no agent app is seeded."""
+    if ctx.engine_deps_failed or ctx.substrate_failed:
+        return _fail("load", "base/substrate failed; Unimatrix device not enrolled")
+    ok, root = _engine_root()
+    script = Path(root) / "coordinator" / "bin" / "unimatrix-install.py" if ok else None
+    if script is None or not script.is_file():
+        return _fail("artifact", f"unimatrix-install.py not found under engine root {root or '(unresolved)'}")
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script), "--enroll-device"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", env=_child_env(CLAUDE_PLUGIN_ROOT=str(plugin_root())),
+            timeout=180, creationflags=_no_console())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _fail("load", str(exc), retryable=True)
+    detail = _proc_text(proc)
+    return StepResult(RAN, detail) if proc.returncode == 0 else _fail("load", f"Unimatrix device enrollment exited {proc.returncode}: {detail}")
 
 
 def _read_json(path: Path) -> dict:
@@ -1520,7 +1557,7 @@ def _engine_root() -> tuple[bool, str]:
     own_root = _bundled_engine_root()
     if own_root is not None:
         return True, str(own_root)
-    rc, out = run(_py(str(plugin_root() / "hooks" / "scripts" / "_engine_root.py")), timeout=60)
+    rc, out = run(_py(str(plugin_root() / "hooks" / "scripts" / "_engine_root.py")), timeout=60, stdout_only=True)
     root = out.splitlines()[-1].strip() if out.strip() else ""
     return (rc == 0 and bool(root) and Path(root).is_dir()), root
 
@@ -1619,11 +1656,15 @@ STEPS: tuple[Step, ...] = (
          risky=True, optional=True),
     Step("agy_runtime", step_agy_runtime, exempt="operator choice: Agy runtime enrolment through the strict setup path",
          risky=True, optional=True),
+    Step("grok_runtime", step_grok_runtime, exempt="operator choice: Grok runtime enrolment through the strict setup path",
+         risky=True, optional=True),
+    Step("unimatrix_device", step_unimatrix_device, exempt="device enrolment: relay, router code and login agent, no agent app"),
     Step("open_claude_home", step_open_claude_home, exempt="presentation only", optional=True),
 )
 
 STEP_DECISION = {"orientation": "orientation", "claude_md_seed": "posture", "claude_home_repo": "track_claude_home", "settings_env": "settings_env", "posture": "posture",
                  "codex_runtime": "codex_runtime", "agy_runtime": "agy_runtime",
+                 "grok_runtime": "grok_runtime",
                  "machine_profile": "machine_profile", "guard_level": "guard_level",
                  "forwarder_route": "forwarder_route",
                  "context7": "context7", "notebooklm": "notebooklm", "status_lines": "status_lines",
@@ -2195,6 +2236,10 @@ def answers_shape() -> dict:
                 "enrol": "Requires consent.agy_runtime to be literal true. Missing or false consent refuses the install before setup writes.",
                 "skip": "Omits Agy runtime enrollment. No consent is required.",
             },
+            "grok_runtime": {
+                "enrol": "Requires consent.grok_runtime to be literal true. Missing or false consent refuses the install before setup writes.",
+                "skip": "Omits Grok runtime enrollment. No consent is required.",
+            },
             "other_risky_steps": "Missing or false consent skips the step.",
             "risky_step_ids": risky,
             "example": {sid: True for sid in risky},
@@ -2493,14 +2538,17 @@ def execute(answers: dict, only: set[str] | None = None, permission_mode: str | 
         extra = _codex_backup_covers()
     backup = backup_block(plan_id, extra)
     receipt = None
+    refused = "codex_runtime"
     try:
         codex_runtime_requested(answers)
+        refused = "grok_runtime"
+        grok_runtime_requested(answers)
         backup["saved"] = take_backup(plan_id, extra)
     except EnrollmentConsentRequired as exc:
         receipt = {"written": False, "detail": str(exc)}
         backup["saved"] = []
-        results.append({"id": "codex_runtime", "status": FAILED, "detail": str(exc),
-                        "follow_up": "re-run with consent.codex_runtime=true", "stage": "host", "retryable": False})
+        results.append({"id": refused, "status": FAILED, "detail": str(exc),
+                        "follow_up": f"re-run with consent.{refused}=true", "stage": "host", "retryable": False})
         steps = []
     except OSError as exc:
         backup["saved"] = []
@@ -2514,7 +2562,7 @@ def execute(answers: dict, only: set[str] | None = None, permission_mode: str | 
         declined = answers.get(STEP_DECISION.get(step.id, "")) == "skip"
         try:
             probe = _INHERITED_PROBES.get(step.id)
-            if step.risky and not declined and consent.get(step.id) is not True and not (probe and probe()) and step.id not in ("codex_runtime", "agy_runtime"):
+            if step.risky and not declined and consent.get(step.id) is not True and not (probe and probe()) and step.id not in ("codex_runtime", "agy_runtime", "grok_runtime"):
                 res = StepResult(SKIPPED, "consent required", f"re-run with consent.{step.id}=true")
             else:
                 res = step.fn(ctx)
@@ -2555,7 +2603,7 @@ def render_text(block: dict) -> str:
     lines += [f"ADDED     {e}" for e in block["added_extras"]]
     lines += [f"NEXT      {f}" for f in block["follow_ups"]]
     if block.get("unimatrix_next"):
-        lines.append(f"NEXT      (optional) {block['unimatrix_next']}")
+        lines.append(f"NEXT      a normal install enrols this device in Unimatrix; add an agent app with: {block['unimatrix_next']} --hosts <host>")
     for t in block.get("tour", []):
         lines.append(f"TOUR {t['movement']}   {t['title']}: {t['text']}")
     lines.append("restart needed: " + ("yes" if block["restart_needed"] else "no"))
@@ -2732,6 +2780,19 @@ def agy_runtime_requested(answers: dict) -> bool:
     return True
 
 
+def grok_runtime_requested(answers: dict) -> bool:
+    """Validate enrol and skip without prompting or writing; enrol without literal-true consent is refused."""
+    choice = answers.get("grok_runtime", "skip")
+    if choice not in ("enrol", "skip"):
+        raise ValueError(f"grok_runtime: unsupported answer {choice!r}; expected enrol or skip")
+    if choice == "skip":
+        return False
+    consent = answers.get("consent")
+    if not isinstance(consent, dict) or consent.get("grok_runtime") is not True:
+        raise EnrollmentConsentRequired("grok_runtime FAILED: consent.grok_runtime=true required")
+    return True
+
+
 def ask_agy_runtime(stdin, stdout) -> dict:
     """Collect a single Agy runtime decision for the manifest-driven public wrapper."""
     decision = next(d for d in build_decisions() if d.id == "agy_runtime")
@@ -2783,6 +2844,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 raw = _load_answers(args.answers)
                 codex_runtime_requested(raw)
+                grok_runtime_requested(raw)
             except EnrollmentConsentRequired:
                 # Emit the normal FAILED step without changing the selected engine.
                 register = False

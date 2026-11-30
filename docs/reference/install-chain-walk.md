@@ -81,7 +81,7 @@ plus the declared `functional_probe`); `consent_gate` is the last barrier before
 proceeds with a hard dep missing; `run_prereq_gate` unifies the machine-environment prerequisite
 probe set with the manifest-dep probe set behind one PASS/FAIL/WARN table; and `main` is the CLI
 entrypoint that wires argument parsing, the agent-direct short-circuit, phase dispatch, and the
-consent gate together. `coordinator-claude` itself is the terminal node of the walker's upstream
+consent gate together. `agent-coordinator` itself is the terminal node of the walker's upstream
 direction — "chain step 5 of 5" in that module's own banner means *root of the OSS
 plugin-adoption chain*, not "step five of five installs remaining."
 
@@ -143,7 +143,7 @@ is the documented default for a new node joining the chain.
 The full worked chain, root to an unnamed leaf:
 
 ```
-coordinator-claude  (root, terminal — "chain step 5 of 5" means root of the OSS
+agent-coordinator   (root, terminal — "chain step 5 of 5" means root of the OSS
                       plugin-adoption chain, NOT "step five of five")
        |
        v  hard dep
@@ -156,12 +156,12 @@ coordinator-claude  (root, terminal — "chain step 5 of 5" means root of the OS
    a private downstream leaf   (the chain's public members cannot name this repo)
 ```
 
-`coordinator-claude` is the walker's terminal upstream node — it has exactly one hard direct dep
+`agent-coordinator` is the walker's terminal upstream node — it has exactly one hard direct dep
 of its own (`agent-klabauter`, the engine) and, once that dep resolves, the recursive walker (§1)
 has nowhere further upstream to go.
 
 The centrepiece worked example is the fourth node: **a private downstream leaf that neither
-`coordinator-claude` nor the public klabauter mirror knows about, or could name in their own
+`agent-coordinator` nor the public klabauter mirror knows about, or could name in their own
 source.** This is exactly the case the baton rendezvous (§2) exists to solve. That leaf's own
 installer seeds a `kind: spinoff` baton carrying `install_chain_order:` into
 `$(coordinator-settings-home)/state/handoffs/` — nothing upstream needs to be told its name in

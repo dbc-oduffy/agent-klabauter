@@ -621,6 +621,43 @@ def test_judge_prompt_asks_for_the_boolean_comparison():
     assert "differs_from_baseline" in call and "baseline_output" in call
 
 
+def test_judge_prompt_inlines_every_handed_pm_verbatim_unparaphrased_and_names_the_recorded_ask_files():
+    from coordinator_core.ops.review_mint.execute_review import compose_criterion_judge
+
+    words = [("R1", "pfft, I outrank the APM.  we publish."), ("R7", "more halts and refires are fine; a false pass is not")]
+    call = compose_criterion_judge(
+        _judge_review(), stage_schemas={**_STAGE_SCHEMAS, "judge-result": {"type": "object"}},
+        plan_path="docs/plans/example.md", run_base_sha="a" * 40, falsifier=None, pm_verbatims=words,
+    )
+    for label, text in words:
+        assert f"PM verbatim ({label}):\\n{text}" in call
+    for recorded in ("pm-intent.md", "relayed-ask.md", "requirements.md", "baton.pm_turns"):
+        assert recorded in call
+
+
+def test_judge_prompt_without_handed_verbatims_carries_no_verbatim_block():
+    call = _compose_judge({**_STAGE_SCHEMAS, "judge-result": {"type": "object"}})
+    assert "PM verbatim (" not in call
+
+
+def test_judge_prompt_without_a_coverage_report_says_requirement_scope_is_not_owed():
+    call = _compose_judge({**_STAGE_SCHEMAS, "judge-result": {"type": "object"}})
+    assert "coverage_report: none handed in" in call
+    assert "never return REQUIREMENT_SCOPE_UNDECLARED" in call
+
+
+def test_judge_prompt_with_a_coverage_report_inlines_it_and_drops_the_not_owed_note():
+    from coordinator_core.ops.review_mint.execute_review import compose_criterion_judge
+
+    call = compose_criterion_judge(
+        _judge_review(), stage_schemas={**_STAGE_SCHEMAS, "judge-result": {"type": "object"}},
+        plan_path="docs/plans/example.md", run_base_sha="a" * 40, falsifier=None,
+        coverage_report={"verdict": "SCOPE_SMALLER_THAN_REQUIREMENT", "missed_sites": ["a/b.py"]},
+    )
+    assert "a/b.py" in call and "coverage_report: {" in call
+    assert "never return REQUIREMENT_SCOPE_UNDECLARED" not in call
+
+
 def test_judge_prompt_treats_landed_sha_and_sha_memo_clauses_as_post_commit_acts():
     call = _compose_judge({**_STAGE_SCHEMAS, "judge-result": {"type": "object"}})
     assert "never a reason for not_met" in call

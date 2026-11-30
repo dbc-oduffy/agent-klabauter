@@ -1243,7 +1243,9 @@ def _make_handler(ctx: "_ServerContext"):
                     # A DECLARED-BUT-VETOED CHANNEL IS AN UNRUN GUARD, NOT A CLEAN ONE. The
                     self._respond_json(
                         hook_http.unreachable_response(
-                            event_name or "PreToolUse", disarm_reason
+                            event_name or "PreToolUse",
+                            disarm_reason,
+                            session_id=event.get("session_id"),
                         )
                     )
                     return
@@ -1282,7 +1284,9 @@ def _make_handler(ctx: "_ServerContext"):
                     self.end_headers()
                     self.wfile.write(raw_response)
                     return
-                response = hook_http.interpret_result(event_name, raw_response)
+                response = hook_http.interpret_result(
+                    event_name, raw_response, session_id=event.get("session_id")
+                )
 
                 body = json.dumps(response, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)

@@ -350,21 +350,21 @@ class TestVersionBumpOverride:
             if args[0] == "rev-list":
                 return SimpleNamespace(returncode=0, stdout="0\t1\n", stderr="")
             if args[0] == "tag":
-                return SimpleNamespace(returncode=0, stdout="rel-1.0.0\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout="rel-v1.0.0\n", stderr="")
             if args[0] == "ls-remote":
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
             raise AssertionError(f"unexpected git call: {args}")
 
         monkeypatch.setattr(merge_assemble, "_run_git", _fake_run_git)
         decisions = {
-            "version_bump_final": {"disposition": "override", "value": "rel-2.5.0"}
+            "version_bump_final": {"disposition": "override", "value": "rel-v2.5.0"}
         }
         do = merge_assemble.brief(
             repo_root=tmp_path, decisions=decisions, tag_prefix="rel-"
         ).decision_object
-        assert do["artifact"]["release_tag_cut"] == "rel-2.5.0"
+        assert do["artifact"]["release_tag_cut"] == "rel-v2.5.0"
         d2 = next(d for d in do["directives"] if d["id"] == "d2")
-        assert d2["args"] == ["plan-tag", "rel-2.5.0"]
+        assert d2["args"] == ["plan-tag", "rel-v2.5.0"]
 
         bad_decisions = {
             "version_bump_final": {"disposition": "override", "value": "v2.5.0"}
@@ -500,6 +500,148 @@ class TestVersionBumpDecline:
             d["value"] for d in point["dispositions"] if "d2" not in (d.get("resolves") or [])
         }
         assert non_version_values == set(merge_assemble._VERSION_BUMP_FINAL_BARE_DECLINE)
+
+
+class TestVersionBumpPatchMinor:
+    def _stub_git(self, monkeypatch, *, tag_out="v1.2.3\nv1.2.2\n", remote=""):
+        def _fake_run_git(args, cwd, **_kw):
+            if args[0] == "rev-list":
+                return SimpleNamespace(returncode=0, stdout="0\t1\n", stderr="")
+            if args[0] == "tag":
+                return SimpleNamespace(returncode=0, stdout=tag_out, stderr="")
+            if args[0] == "ls-remote":
+                return SimpleNamespace(returncode=0, stdout=remote, stderr="")
+            raise AssertionError(f"unexpected git call: {args}")
+
+        monkeypatch.setattr(merge_assemble, "_run_git", _fake_run_git)
+
+    @pytest.mark.parametrize("shape", ["mapping", "bare"])
+    @pytest.mark.parametrize(
+        "disposition, expected", [("minor", "v1.3.0"), ("patch", "v1.2.4")]
+    )
+    def test_patch_and_minor_cut_the_next_tag(
+        self, tmp_path, monkeypatch, shape, disposition, expected
+    ):
+        self._stub_git(monkeypatch)
+        entry = {"disposition": disposition} if shape == "mapping" else disposition
+        result = merge_assemble.brief(
+            repo_root=tmp_path, decisions={"version_bump_final": entry}
+        )
+        assert result.exit_code == merge_assemble.EXIT_OK
+        do = result.decision_object
+        assert do["artifact"]["release_tag_cut"] == expected
+        assert do["decisions"]["version_bump_final"] == {"disposition": disposition}
+        d2 = next(d for d in do["directives"] if d["id"] == "d2")
+        assert d2["args"] == ["plan-tag", expected]
+
+    def test_patch_skips_a_tag_taken_on_origin(self, tmp_path, monkeypatch):
+        self._stub_git(monkeypatch, remote="a\trefs/tags/v1.2.4\n")
+        decisions = {"version_bump_final": "patch"}
+        do = merge_assemble.brief(repo_root=tmp_path, decisions=decisions).decision_object
+        assert do["artifact"]["release_tag_cut"] == "v1.2.5"
+
+    def test_minor_ignores_a_declared_version_the_proposal_would_prefer(
+        self, tmp_path, monkeypatch
+    ):
+        self._stub_git(monkeypatch)
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "9.0.0"\n')
+        do = merge_assemble.brief(
+            repo_root=tmp_path, decisions={"version_bump_final": "patch"}
+        ).decision_object
+        assert do["artifact"]["version_bump"]["proposed"] == "v9.0.0"
+        assert do["artifact"]["release_tag_cut"] == "v1.2.4"
+
+    def test_minor_with_the_minor_tag_taken_names_the_reason_and_cuts_nothing(
+        self, tmp_path, monkeypatch
+    ):
+        self._stub_git(monkeypatch, remote="a\trefs/tags/v1.3.0\n")
+        result = merge_assemble.brief(
+            repo_root=tmp_path, decisions={"version_bump_final": "minor"}
+        )
+        assert result.exit_code == merge_assemble.EXIT_BUSINESS_FAIL
+        assert "v1.3.0" in result.decision_object["error"]
+        assert "already taken" in result.decision_object["error"]
+        assert "artifact" not in result.decision_object
+
+    @pytest.mark.parametrize("disposition", ["patch", "minor"])
+    def test_no_latest_tag_names_the_reason_and_cuts_nothing(
+        self, tmp_path, monkeypatch, disposition
+    ):
+        self._stub_git(monkeypatch, tag_out="")
+        result = merge_assemble.brief(
+            repo_root=tmp_path, decisions={"version_bump_final": disposition}
+        )
+        assert result.exit_code == merge_assemble.EXIT_BUSINESS_FAIL
+        assert "none exists" in result.decision_object["error"]
+        assert "artifact" not in result.decision_object
+
+    @pytest.mark.parametrize("entry", [{"disposition": "major"}, {"value": "v2.0.0"}])
+    def test_unknown_disposition_names_every_accepted_value(self, tmp_path, monkeypatch, entry):
+        self._stub_git(monkeypatch)
+        result = merge_assemble.brief(
+            repo_root=tmp_path, decisions={"version_bump_final": entry}
+        )
+        assert result.exit_code == merge_assemble.EXIT_BUSINESS_FAIL
+        error = result.decision_object["error"]
+        for accepted in merge_assemble.VERSION_BUMP_FINAL_DISPOSITIONS:
+            assert f'"{accepted}"' in error
+
+    def test_malformed_bare_string_override_error_names_accepted_values(
+        self, tmp_path, monkeypatch
+    ):
+        self._stub_git(monkeypatch)
+        result = merge_assemble.brief(
+            repo_root=tmp_path, decisions={"version_bump_final": "mnior"}
+        )
+        assert result.exit_code == merge_assemble.EXIT_BUSINESS_FAIL
+        assert '"minor"' in result.decision_object["error"]
+
+    def test_judgment_point_text_lists_every_accepted_value(self):
+        point = next(
+            p for p in merge_assemble.build_judgment_points() if p["id"] == "version_bump_final"
+        )
+        declared = {d["value"] for d in point["dispositions"]}
+        assert declared == set(merge_assemble.VERSION_BUMP_FINAL_DISPOSITIONS)
+        for value in declared:
+            assert value in point["question"]
+
+    def test_confirmed_override_decline_are_unchanged(self, tmp_path, monkeypatch):
+        self._stub_git(monkeypatch)
+        brief = merge_assemble.brief
+        confirmed = brief(
+            repo_root=tmp_path, decisions={"version_bump_final": {"disposition": "confirmed"}}
+        ).decision_object
+        assert confirmed["artifact"]["release_tag_cut"] == "v1.2.4"
+        override = brief(
+            repo_root=tmp_path, decisions={"version_bump_final": "v0.16.0"}
+        ).decision_object
+        assert override["artifact"]["release_tag_cut"] == "v0.16.0"
+        declined = brief(
+            repo_root=tmp_path, decisions={"version_bump_final": "decline"}
+        ).decision_object
+        assert declined["artifact"]["release_tag_cut"] is None
+
+    @pytest.mark.parametrize("disposition", ["patch", "minor"])
+    def test_apply_lands_tag_plan_and_pr_body(self, tmp_path, monkeypatch, disposition):
+        monkeypatch.setenv("COORDINATOR_SESSION_ID", "test-session")
+        self._stub_git(monkeypatch)
+        calls = []
+        for name in merge_apply._CLI_DISPATCH:
+            monkeypatch.setitem(
+                merge_apply._CLI_DISPATCH,
+                name,
+                lambda args, repo_root, _n=name: calls.append((_n, list(args))) or {"cli": _n},
+            )
+        decisions = {
+            "ship_verdict": {"disposition": "ship"},
+            "version_bump_final": disposition,
+        }
+        _exit, report = merge_apply.apply(repo_root=tmp_path, decisions=decisions, force=True)
+        assert "d2" in report["landed"]
+        assert "d4" in report["landed"]
+        assert "version_bump_final" not in report.get("unresolved_judgment_points", [])
+        expected = "v1.3.0" if disposition == "minor" else "v1.2.4"
+        assert ("merge-recovery-and-tag-cut", ["plan-tag", expected]) in calls
 
 
 class TestApplyForceBypass:

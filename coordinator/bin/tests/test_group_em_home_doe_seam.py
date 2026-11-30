@@ -111,19 +111,19 @@ def test_ensure_refresh_takes_newer_plugin_template_and_prints_lag_line(tmp_path
     mod, home, doe, plug = _twin_env(tmp_path, monkeypatch, "v1", "v2", (), ("v1", "v2"))
     assert mod.main(["ensure", "--refresh"]) == 0
     err = capsys.readouterr().err
-    assert (home / "CLAUDE.md").read_text(encoding="utf-8") == "v2"
+    assert (home / "AGENTS.md").read_text(encoding="utf-8") == "v2"
     assert str(doe) in err and str(plug) in err and "lags" in err
 
 
 def test_ensure_refresh_refuses_diverged_templates_nonzero_and_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     mod, home, _doe, _plug = _twin_env(tmp_path, monkeypatch, "a", "b", ("a",), ("b",))
-    (home / "CLAUDE.md").write_bytes(b"keep me")
+    (home / "AGENTS.md").write_bytes(b"keep me")
     assert mod.main(["ensure", "--refresh"]) == 6
-    assert (home / "CLAUDE.md").read_bytes() == b"keep me"
+    assert (home / "AGENTS.md").read_bytes() == b"keep me"
     assert "diverged" in capsys.readouterr().err
 
 
-def test_ensure_refresh_saves_diverged_copy_then_replaces_claude_md(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_ensure_refresh_saves_diverged_copy_then_replaces_agents_md(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     from coordinator_core.group_em import gem_home, session_registry
 
     settings, reg, elsewhere = tmp_path / "settings", tmp_path / "registry", tmp_path / "elsewhere"
@@ -146,14 +146,14 @@ def test_ensure_refresh_saves_diverged_copy_then_replaces_claude_md(tmp_path: Pa
     home = gem_home.ensure_home_report()["home"]
     tpl.write_text("seed v2", encoding="utf-8")
     assert mod.main(["ensure", "--refresh"]) == 0
-    assert (home / "CLAUDE.md").read_text(encoding="utf-8") == "seed v2"
+    assert (home / "AGENTS.md").read_text(encoding="utf-8") == "seed v2"
     assert "differed" not in capsys.readouterr().err
 
-    (home / "CLAUDE.md").write_bytes(b"PM-ruled local content")
+    (home / "AGENTS.md").write_bytes(b"PM-ruled local content")
     tpl.write_text("seed v3", encoding="utf-8")
     assert mod.main(["ensure", "--refresh"]) == 0
     err = capsys.readouterr().err
-    assert (home / "CLAUDE.md").read_text(encoding="utf-8") == "seed v3"
+    assert (home / "AGENTS.md").read_text(encoding="utf-8") == "seed v3"
     saved = list((home / gem_home.DIVERGED_DIR).glob("*.md"))
     assert len(saved) == 1 and saved[0].read_bytes() == b"PM-ruled local content"
     assert "differed" in err and str(saved[0]) in err

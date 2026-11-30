@@ -30,8 +30,8 @@
     {
       "id": "coordinator-claude",
       "severity": "hard",
-      "sibling_dir_name": "coordinator-claude",
-      "upstream_url": "https://github.com/dbc-oduffy/coordinator-claude",
+      "sibling_dir_name": "agent-coordinator",
+      "upstream_url": "https://github.com/dbc-oduffy/agent-coordinator",
       "functional_probe_kind": "file_exists",
       "functional_probe_args": {
         "path": ".claude-plugin/plugin.json"

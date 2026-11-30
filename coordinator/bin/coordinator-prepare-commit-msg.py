@@ -1065,6 +1065,7 @@ def _mirrored_trailer_args(commit_msg_file: str, git_dir: str, session_id: str) 
         "agy": "agy <noreply@google.com>",
         "grok": "Grok <noreply@x.ai>",
         "mistral": "Mistral <noreply@mistral.ai>",
+        "muse": "Muse <noreply@meta.com>",
         "deepseek": "DeepSeek <noreply@deepseek.com>",
     }.get(provider)
     if attribution and not _fallback_provider_attribution_present(commit_msg_file, attribution):

@@ -21,7 +21,7 @@ from coordinator_core.ops.dispatch_emit import retest_targeted
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cadence]
 
 RUN_ID = "run-pd"
-MACHINERY = "coordinator_core/session/tests/test_machinery_paths.py"
+MACHINERY = "coordinator_core/session/tests/test_machinery_paths_spawns.py"
 MACHINERY_NODE = MACHINERY + "::test_every_tracked_state_first_segment_is_on_the_allowlist"
 RAW_WRITES = "coordinator_core/tests/test_raw_writes_have_a_disposition.py"
 FLOOR = "coordinator/tests/test_every_session_floor.py"

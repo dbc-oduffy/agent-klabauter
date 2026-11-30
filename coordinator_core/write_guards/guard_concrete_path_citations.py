@@ -182,7 +182,7 @@ _LOUD_PATH_PREFIXES: Tuple[str, ...] = (
 )
 # Root CLAUDE.md specifically (an exact repo-relative match, not every
 # nested CLAUDE.md) -- the always-on doctrine entrypoint.
-_LOUD_EXACT_FILES = frozenset({"CLAUDE.md"})
+_LOUD_EXACT_FILES = frozenset({"CLAUDE.md", "AGENTS.md"})
 # Any *.local.md, anywhere -- this fleet's convention for tracked
 # collaboration doctrine that happens to use the `.local.md` naming
 # (coordinator.local.md, CLAUDE.local.md), not personal/gitignored config.

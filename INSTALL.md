@@ -1,53 +1,35 @@
 # Install
 
-> This document describes an install path that already works today. It is not a design
-> proposal.
-
 ## What agent-klabauter is
 
 Agent-klabauter is the **control-plane engine** for a fleet of repositories whose engineering
-work is executed by AI agents — the `coordinator_core` Python package: a JSON-RPC 2.0 operation
-registry, command-type and spawn-per-call, with no resident daemon. It is **not a plugin and not
-usable standalone.** It produces and mutates the authoritative on-disk work-state and computes
-the answers doctrine would otherwise have to ask someone to remember, but it owns mechanism, not
-meaning.
+work is executed by AI agents — the `coordinator_core` Python package, a JSON-RPC 2.0 operation
+registry. It is **not a plugin and not usable standalone**: it owns mechanism, and its counterpart
+owns the doctrine, skills and artifact-shape contract it controls.
 
-**coordinator-claude is a hard prerequisite, stated plainly: most mutating coordinator
-operations fail without this engine present, and this engine has nothing to control without
-coordinator-claude's doctrine, skills, and artifact-shape contract.** coordinator-claude is
-public at <https://github.com/dbc-oduffy/coordinator-claude>. Installing that repo and
-installing this one is one joint installation, not two independent ones — from a Claude Code
-session with coordinator-claude present, its setup flow walks the whole install chain and
-delegates here for this leg.
+**The counterpart is [agent-coordinator](https://github.com/dbc-oduffy/agent-coordinator), and it
+is a hard prerequisite: most mutating coordinator operations fail without this engine, and this
+engine has nothing to control without it.** The two install as one chain. From a Claude Code
+session with agent-coordinator present, its setup flow walks the chain and delegates here for this
+leg.
 
 ## Release channels
 
-We ship two branches, and we're forthright about both rather than mentioning only one:
+- **`main`** — the release channel. A plain clone lands on it; install from it.
+- **`candidate`** — public, and our nightly: the makers run it themselves for dogfooding before
+  changes reach `main`. Open to anyone to track; most users should stay on `main`.
 
-- **`main`** — the release channel. This install path installs from `main`, and that is what
-  you should install from.
-- **`candidate`** — public, and our nightly. We (the makers) run `candidate` ourselves, for
-  maximum dogfooding before changes reach `main`. It's open for anyone to track, but most users
-  should stay on `main`.
+## Agent or human
 
-The commands below all operate on whatever branch your clone is checked out to — a plain clone
-of this repository lands on `main`.
-
-## Are you an agent or a human?
-
-**If you are an AI agent** dispatched to install this repository: run the non-interactive path
-below (`--i-am-agent`), verify with the commands under **Verify**, and report back to whoever
-sent you. Do not improvise beyond what this file and `AGENTS.md` state.
-
-**If you are a human**, the interactive path (no `--i-am-agent`) will prompt you where a
-decision is needed. Either path installs the same engine.
+**An AI agent** runs the non-interactive path (`--i-am-agent`), verifies with **Verify**, and
+reports back; do not improvise beyond this file and `AGENTS.md`. **A human** runs the interactive
+path, which prompts where a decision is needed. Both install the same engine.
 
 ## Install
 
-**This repository is the engine coordinator-claude's installer requires; installing it is
-installing the engine.** There is no second engine package to fetch.
-
-**Prerequisite:** Python 3.11+.
+**Prerequisite:** Python 3.11+. On Windows, first disable the App Execution Alias stubs —
+Settings › Apps › App execution aliases › turn off `python` / `python3` — or `python3` resolves to
+a Microsoft Store shim and every later diagnostic misleads.
 
 ```
 python3 scripts/setup.py --i-am-agent      # agent path, non-interactive
@@ -55,66 +37,40 @@ python3 scripts/setup.py                   # human path, interactive prompts whe
 python3 scripts/setup.py --check           # verifies the install, one PASS/FAIL line per item; exit 1 on any FAIL
 ```
 
-Windows: `python scripts\setup.py` with the same flags.
+Windows: `python scripts\setup.py` with the same flags. The machine-readable declaration behind
+these commands — dependencies, entry points, override flags — is
+[`docs/install/agent-install-manifest.json`](docs/install/agent-install-manifest.json); the chain
+walk is in [`docs/reference/install-chain-walk.md`](docs/reference/install-chain-walk.md).
 
-The machine-readable declaration backing these commands — dependencies, the entry-point
-contract, and the override flags — lives at
-[`docs/install/agent-install-manifest.json`](docs/install/agent-install-manifest.json). A
-chain-walker reads it, not this file; see
-[`docs/reference/install-chain-walk.md`](docs/reference/install-chain-walk.md) for how.
+**Where the installer looks for agent-coordinator:** a directory named `agent-coordinator` next to
+this clone — so clone agent-coordinator into a sibling directory of that name — or the path given
+by `--coordinator-root <path>`, or by `COORDINATOR_CLAUDE_ROOT`. Those are the flag and the
+environment variable the installer reads; the variable keeps its old name.
+Without it the dependency check fails loud. The documented degraded path is the explicit pair
+`--skip-dep-check --accept-missing-deps-risk` (both together; one alone is an error).
 
-**On Windows, before anything else:** disable the App Execution Alias stubs — Settings › Apps ›
-App execution aliases › turn off `python` / `python3`. Left on, `python3` resolves to a
-Microsoft Store shim and every diagnostic afterwards will mislead you.
+**Cloning is not installing, and the order matters.** agent-coordinator's repo ships
+`bin/machine-local` as a forwarder; the real resolver is deposited only once its own
+`/coordinator:install` has run, which includes a restart. Until then the forwarder exits 127 with
+`resolver not installed`. That is not circular: one side needs the other's clone, the other needs
+its install. On a fresh machine:
 
-Without coordinator-claude present, the installer's dependency check fails loud rather than
-warning and continuing — this engine has nothing to control on its own. The documented
-degraded path is the explicit override pair `--skip-dep-check --accept-missing-deps-risk`
-(both together; passing only one is an error).
-
-**Cloning coordinator-claude is not the same as installing it, and the order matters.** Its
-repository ships `bin/machine-local` as a forwarder; the real resolver is only deposited once
-coordinator-claude's own `/coordinator:install` has run, which includes a restart. Until then the
-forwarder exits 127, reporting `resolver not installed` and directing you to
-`run /coordinator:setup (Phase 3)`.
-
-Read alongside coordinator-claude's own `commands/install.md`, which requires this engine's
-repo cloned *and* `repos.agent_klabauter` registered before it runs, that looks circular — each
-side apparently demanding the other first. It is not: **one side needs the other's clone, the
-other needs its install.** An installing agent that reads it as circular interleaves the two legs
-and re-enters coordinator's Phase 2, re-asking operator identity and engagement posture that were
-already answered. The one true sequence on a fresh machine:
-
-1. **Clone both repos**, side by side. Clone only — neither installer runs yet.
-   coordinator-claude needs this engine's *files* on disk (its command fences resolve out of that
-   tree); it does not need this engine installed.
-2. **Register `repos.agent_klabauter`** at the clone from step 1 —
-   `machine-local set repos.agent_klabauter <path>`. Hard, never auto-discovered;
-   coordinator-claude's `commands/install.md` § Requirements states the exact invocation.
-3. **Run coordinator-claude's `/coordinator:install`** (the depositor), restart, and confirm `machine-local`
-   resolves. `/coordinator:setup` is the verifier that runs after the engine install, not the
-   step-3 command. Operator identity and engagement posture are captured **here, once**.
+1. **Clone both repos**, side by side. Clone only; neither installer runs yet.
+2. **Register `repos.agent_klabauter`** at this clone — `machine-local set repos.agent_klabauter
+   <path>`. Never auto-discovered; agent-coordinator's `commands/install.md` § Requirements gives
+   the exact invocation.
+3. **Run agent-coordinator's `/coordinator:install`**, restart, and confirm `machine-local`
+   resolves. Operator identity and engagement posture are captured here, once.
 4. **Run this repo's installer.**
 
-Running step 4 before step 3 produces that 127 and a remediation instruction that cannot succeed
-until the prerequisite side is finished. This is deliberate on their side: a resolver that fails
-loudly is preferable to one that returns nothing and lets every consumer silently fall through to
-a last-resort guess.
+Running step 4 before step 3 produces the 127 above. If this installer asks for your name or
+engagement posture, you have re-entered agent-coordinator's setup; this engine's leg asks neither.
+It prompts for two things only: a Homebrew-uninstall offer on macOS and the warm-engine opt-in.
 
-**If you are asked for your name or your engagement posture during step 4, that is coordinator's
-Phase 2 being re-entered — not a question this repo needs answered.** Nothing in this engine's
-leg asks either: its installer prompts for exactly two things (a Homebrew-uninstall offer on
-macOS, and the warm-engine opt-in), and its Phase B is a read-only check that reports
-`operator_identity: ready` when `~/.claude/coordinator-identity.yaml` exists. That file is the
-answer.
-
-Windows note, accurate as of 2026-08-05 and expected to lapse: coordinator-claude's *published*
-snapshot predates their Windows de-bash work, so the forwarder a fresh clone gets today is a bash
-script with no `.cmd` counterpart and will not resolve at all on a bash-less host rather than
-failing with the message above. Their current source resolves this — the forwarder is Python and
-probes the `.cmd` sibling first on Windows — and a completed `/coordinator:install` installs a
-working Windows path regardless. If you are testing on Windows before their next release, expect
-the prerequisite leg rather than this installer to be where you get stuck, and report it as such.
+**Warm engine.** The installer offers an optional resident engine that answers ops without a fresh
+interpreter start. It is on by default for non-interactive installs and on at Enter for interactive
+ones; nothing starts until a session begins, an idle server shuts down after 15 minutes, and
+`COORDINATOR_WARM=0` always turns it off. With it off, every op falls back to a cold call.
 
 ## Verify
 
@@ -126,10 +82,19 @@ python3 -m pip install '.[test]'
 python3 -m pytest coordinator_core
 ```
 
-The suite is marker-tiered and the tiers are not equal — see
-[`README.md`](README.md#install) and
-[`docs/reference/test-tiers.md`](docs/reference/test-tiers.md) for the surviving-test-count
-figure and how to read the result; a raw pass/fail count on its own is not a verdict.
+The suite is marker-tiered and the tiers are not equal; read
+[`docs/reference/test-tiers.md`](docs/reference/test-tiers.md) before treating a raw pass/fail
+count as a verdict.
+
+## Shared environment
+
+On a fleet machine the shared Python environment is `.fleet-env` under this repo's root, not
+`.venv` and not the system interpreter; not finding either is no evidence it is unprovisioned. Its
+location is authoritative in the machine-local key `fleet_env.root`:
+
+```
+machine-local get fleet_env.root
+```
 
 ## Licence
 
@@ -137,10 +102,3 @@ figure and how to read the result; a raw pass/fail count on its own is not a ver
 resale of the software itself, not internal use, modification, or redistribution of derivative
 works. See [`LICENSE`](LICENSE) and [`COMMERCIAL.md`](COMMERCIAL.md); the licence file is
 authoritative over this summary.
-
-## Where this fits in the chain
-
-This repo is one leg of a larger install chain — coordinator-claude at the root, this engine as
-its hard dependency, and further downstream repos joining beyond it, some of them unknown to
-either. See [`docs/reference/install-chain-walk.md`](docs/reference/install-chain-walk.md) for
-the full walk and the mechanisms that make an unnamed downstream leg installable at all.

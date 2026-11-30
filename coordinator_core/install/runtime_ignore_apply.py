@@ -1,19 +1,20 @@
 """Apply the repo-setup template's runtime ignore set to a repo.
 
 `apply_runtime_ignore` appends the template rules the root `.gitignore` does not cover and
-untracks (`git rm --cached`, index only) the tracked runtime files they match. Paths under
-`UNTRACK_EXEMPT_PREFIXES` (memo-outbox) are never untracked. `ENGINE_RULES` (engine-owned, e.g.
+untracks (in-process `index_write.splice_index` removal, index only, no git spawn) the tracked
+runtime files they match. Paths under `UNTRACK_EXEMPT_PREFIXES` (memo-outbox, committed warp and
+queue-grind records) are never untracked, except warp run prompts. `ENGINE_RULES` (engine-owned,
 warp run prompts) and `ENGINE_RUNTIME_IGNORE_RULES` (machine receipts) apply in addition to the
 template and even when the template is absent.
 `UNREAL_ONLY_RULES` apply only to a repo root carrying a `.uproject`/`.uplugin`. Never commits.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
-from pathlib import Path, PurePath
+from pathlib import Path
 
-from coordinator_core.git.run import run_git
-from coordinator_core.session import record_homes
+from coordinator_core.git import index_write
 from coordinator_core.install.write_surface import (
     ShapedClause,
     StaticClause,
@@ -22,6 +23,7 @@ from coordinator_core.install.write_surface import (
 )
 from coordinator_core.workday_start.runtime_ignore_set import (
     ENGINE_RUNTIME_IGNORE_RULES,
+    WARP_PROMPTS_RULE,
     load_template_rules,
     resolve_template_path,
     runtime_ignore_findings,
@@ -44,7 +46,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
         ),
         ShapedClause(
             effect="delete",
-            discovered_by="runtime_ignore_findings (tracked files matching the template rules, git rm --cached)",
+            discovered_by="runtime_ignore_findings (tracked files matching the template rules, index entry removed)",
             entry_template=WriteSurfaceEntry(
                 kind="file-path",
                 path="<repo-root>/<tracked-runtime-path>",
@@ -73,8 +75,7 @@ class ApplyResult:
     skipped: str | None = None
 
 
-# Derived from the warp record home, so a relocated home moves the rule with it; posix for gitignore.
-ENGINE_RULES: tuple[str, ...] = (PurePath(record_homes.home_dir("", "warp")).as_posix() + "/*/prompts/",)
+ENGINE_RULES: tuple[str, ...] = (WARP_PROMPTS_RULE,)
 UNREAL_ONLY_RULES = frozenset({"Intermediate/"})
 _UNREAL_SUFFIXES = frozenset({".uproject", ".uplugin"})
 
@@ -105,6 +106,24 @@ def _append_rules(root: Path, rules: tuple[str, ...]) -> None:
     target.write_bytes(text.encode("utf-8", errors="surrogateescape"))
 
 
+UNTRACK_BACKOFF_S = (0.05, 0.1, 0.15)
+
+
+def _untrack(root: Path, paths: tuple[str, ...]) -> None:
+    """Drop `paths` from the index in process; a held lock is retried over a 300ms worst-case backoff."""
+    updates = {p: index_write.ABSENT for p in paths}
+    for pause in (*UNTRACK_BACKOFF_S, None):
+        try:
+            index_write.splice_index(root, updates, shape_fallback=False)
+            return
+        except index_write.IndexWriteLockBusy as exc:
+            if pause is None:
+                raise RuntimeError(f"index untrack failed: {exc}") from exc
+            time.sleep(pause)
+        except index_write.IndexWriteError as exc:
+            raise RuntimeError(f"index untrack failed: {exc}") from exc
+
+
 def apply_runtime_ignore(repo_root: Path, template: Path | None = None) -> ApplyResult:
     """Raises `IndexParseError` on an unreadable index and `RuntimeError` on a failed untrack."""
     root = Path(repo_root)
@@ -118,14 +137,7 @@ def apply_runtime_ignore(repo_root: Path, template: Path | None = None) -> Apply
     if findings.missing:
         _append_rules(root, findings.missing)
     if findings.tracked:
-        payload = ("\n".join(findings.tracked) + "\n").encode("utf-8")
-        done = run_git(
-            ["--literal-pathspecs", "rm", "--cached", "--force", "--quiet", "--pathspec-from-file=-"],
-            cwd=str(root),
-            input=payload,
-        )
-        if done.returncode != 0:
-            raise RuntimeError(f"git rm --cached failed ({done.returncode}): {done.stderr.strip()}")
+        _untrack(root, findings.tracked)
     _record_resolution(
         _UNTRACK_CLAUSE_INDEX,
         tuple(

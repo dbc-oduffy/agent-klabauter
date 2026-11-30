@@ -121,7 +121,7 @@ def test_launched_em_passes_require_fire_authority(family, monkeypatch: pytest.M
     rc, calls, env = _run(family, extra=["-m", "x"])
     assert rc == 0
     head = {"codex": _add_dir(), "grok": _grok_head(model=False), "agy": _agy_head(),
-            "mistral": ["--thinking", "high"]}.get(family, [])
+            "mistral": ["--thinking", "high"], "muse": ["exec", "--contributor-mode", "off", "--reasoning-effort", "high"]}.get(family, [])
     cli = f"/bin/{_CLI_NAME.get(family, family)}"
     assert calls == [(cli, [cli, *head, "-m", "x"])]
     assert g.headless_em_grant_matches(env, env[hel.SESSION_ENV], family)
@@ -198,7 +198,9 @@ def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFix
     rc, out = _win_prepare(family, lambda n: f"pathbin/{n}" if n.endswith(".exe") else None, capsys)
     tail = ["--bg"] if family == "claude" else _add_dir() if family == "codex" else \
         _grok_head("win32") if family == "grok" else _agy_head() if family == "agy" else \
-        ["--model", "mistral-large-4", "--thinking", "high"] if family == "mistral" else []
+        ["--model", "mistral-large-4", "--thinking", "high"] if family == "mistral" else \
+        ["exec", "--contributor-mode", "off", "--model", "muse-wonder-1.0", "--reasoning-effort", "high"] \
+        if family == "muse" else []
     assert rc == 0 and json.loads(out.out)["argv"] == [f"pathbin/{_CLI_NAME.get(family, family)}.exe", *tail]
 
 
@@ -994,3 +996,9 @@ def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypat
     assert argv[0] == str(generation / "codex")
     assert f'shell_environment_policy.set.COORDINATOR_HOST_SUBMIT_SOCKET="{home}/sockets/submit.sock"' in argv
     assert any(word.startswith(f'shell_environment_policy.set.PATH="{generation}:') for word in argv)
+
+
+def test_muse_launch_args_keep_exec_base_when_catalogue_import_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "coordinator_core.agent_pipe.model_tiers", None)
+    assert hel._muse_launch_args([], {}) == ["exec", "--contributor-mode", "off"]
+    assert hel._muse_launch_args(["--contributor-mode", "on"], {}) == ["exec"]

@@ -1594,6 +1594,8 @@ def write_run_stage_at(
             data[SUBMITTER_FIELD] = data["session_id"]
     if rearms_run_wall(prior, stage):
         data[WALL_START_FIELD] = stamp
+        data.pop("fire_id", None)
+        data.pop("registration_generation", None)
     stage = _stage_after_mint_stamp(stage, prior)
     data["stage"] = stage
     data["last_activity_at"] = stamp
@@ -1803,6 +1805,31 @@ def read_run_stage(repo_root: Path, run_id: str) -> dict[str, Any] | None:
         return _read_json_object(record_dir(repo_root, run_id) / RUN_STAGE_FILE)
     except ValueError:
         return None
+
+
+def stamp_run_fire(
+    repo_root: Path, run_id: str, fire_id: str, registration_generation: str | None = None,
+) -> bool:
+    """Bind the run's stage record to the headless fire that just reserved it.
+
+    Sets `fire_id` and `registration_generation` (dropped when None, so a prior owner's token never
+    labels this fire). True when it wrote. False, nothing written, for an unsafe run id, an absent or
+    malformed record, or a halted/landed one: a terminal stage belongs to a superseded attempt.
+    Never raises."""
+    try:
+        path = record_dir(repo_root, run_id) / RUN_STAGE_FILE
+        data = _read_json_object(path)
+        if not data or data.get("stage") in _HEARTBEAT_TERMINAL or not fire_id:
+            return False
+        data["fire_id"] = fire_id
+        if registration_generation:
+            data["registration_generation"] = registration_generation
+        else:
+            data.pop("registration_generation", None)
+        atomic_write_bytes(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    except (ValueError, OSError):
+        return False
+    return True
 
 
 def stamp_run_stage(

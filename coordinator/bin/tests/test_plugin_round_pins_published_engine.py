@@ -44,7 +44,10 @@ def _load_publish_module():
 publish = _load_publish_module()
 publish._bootstrap_engine()
 
-from coordinator_core.git.git_state import format_source_sha_suffix  # noqa: E402
+from coordinator_core.git.git_state import (  # noqa: E402
+    format_publish_trailers,
+    format_source_sha_suffix,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -115,7 +118,12 @@ class _World:
         self.mirror = tmp_path / "mirror"
         subjects = mirror_subjects
         if subjects is None:
-            subjects = ["older round", "round" + format_source_sha_suffix(self.sha_a)]
+            subjects = [
+                "older round",
+                "round"
+                + format_source_sha_suffix(self.sha_a)
+                + format_publish_trailers(round_id="r1", source_head=self.sha_a, signature=None),
+            ]
         self.mirror_tip = _mirror(self.mirror, subjects)
 
         self.content = tmp_path / "content"

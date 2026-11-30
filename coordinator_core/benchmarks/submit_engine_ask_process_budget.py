@@ -162,8 +162,12 @@ def seed_halted(repo: Path) -> None:
 
 
 #: shape -> function leaving the fixture in the state the shape's submission starts from.
-SEEDS = {HALTED_SHAPE: seed_halted}
+NAMED_RESUME_SHAPE = "named_resume_ask"
+SEEDS = {HALTED_SHAPE: seed_halted, NAMED_RESUME_SHAPE: seed_halted}
 SHAPES[HALTED_SHAPE] = lambda repo: _payload(repo, {"sizing": SIZING_REL})
+SHAPES[NAMED_RESUME_SHAPE] = lambda repo: _payload(repo, {
+    "ask": "bench: resume the named halted run", "source": "relayed", "resume_run_id": HALTED_RUN,
+})
 ENVELOPE_OVERRUN = "started after an emit overrun"
 ENVELOPE_PREMINT_DEFERRED = "premint-deferred"
 ENVELOPE_DEFERRED = "deferred"
@@ -269,7 +273,9 @@ def _call_once(repo: Path, shape: str, counted: bool = False) -> dict:
         return repo / "scratch" / "bench-launcher.workflow.mjs"
 
     if shape in SEEDS:
-        SEEDS[shape](repo)
+        with pytest.MonkeyPatch.context() as seed_mp:
+            seed_mp.setenv("COORDINATOR_SESSION_ID", _SESSION_ID)
+            SEEDS[shape](repo)
     payload = shape_payload(repo, shape)
     totals: dict = {}
     imports: dict = {}

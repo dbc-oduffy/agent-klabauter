@@ -35,6 +35,8 @@ def test_real_nag_text_names_size_and_bound(tmp_path):
     ({"ANTIGRAVITY_CONVERSATION_ID": "x"}, "agy"),
     ({"AGY_SESSION_ID": "x"}, "agy"),
     ({"COORDINATOR_AGENT_VENDOR": "grok"}, "grok"),
+    ({"COORDINATOR_AGENT_VENDOR": "muse"}, "muse"),
+    ({"COORDINATOR_AGENT_PROVIDER": "mistral"}, "mistral"),
 ])
 def test_family_fallbacks(env, family):
     assert nag.caller_family(env) == family

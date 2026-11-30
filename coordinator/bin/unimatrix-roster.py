@@ -1778,7 +1778,7 @@ def bridge_unlisted(pid):
     return not os.path.exists(os.path.join(sessions_dir(), f"{pid}.json"))
 
 
-def mirror_record(row, cfg, scan, owner, ip):
+def mirror_record(row, cfg, scan, owner, ip) -> dict:
     e = row["entry"]
     far_sock = e["messagingSocketPath"]
     d = {k: v for k, v in e.items() if k not in ("pid", "procStart", "pidDomain", "messagingSocketPath")}
@@ -1793,6 +1793,9 @@ def mirror_record(row, cfg, scan, owner, ip):
         d[REMOTE_IP_FIELD] = ip
     d.update(farPid=e["pid"], unimatrixRemote=cfg.remote,
              **{FAR_SOCKET_FIELD: far_sock}, **owner, **far_seen_fields(), **engine_fields(row))
+    role = _core_module("sender_role")
+    if d.get(role.ROLE_FIELD) not in role.ROLES:
+        d.pop(role.ROLE_FIELD, None)
     return d
 
 
@@ -1900,13 +1903,21 @@ def rename_live_mirror(pid, sock, row, cfg, say, scan=None, adopt_restart=False)
             updates[field] = value
     if not _liveness().stamp_fresh(d, FAR_SEEN_FIELD, POLL_SECONDS):
         updates.update(far_seen_fields())
-    if isinstance(name, str) and name and not far_identity_crossed(d, row, sock):
+    crossed = far_identity_crossed(d, row, sock)
+    if isinstance(name, str) and name and not crossed:
         want = mirror_entry_name(row["entry"], cfg.remote, sock, scan)
         if d.get("unimatrixFarName") != name:
             updates["unimatrixFarName"] = name
         if d.get("name") != want:
             updates["name"] = want
-    if updates or left_pending:
+    role = _core_module("sender_role")
+    far_role = row["entry"].get(role.ROLE_FIELD)
+    role_dropped = False
+    if crossed or far_role not in role.ROLES:
+        role_dropped = d.pop(role.ROLE_FIELD, None) is not None
+    elif d.get(role.ROLE_FIELD) != far_role:
+        updates[role.ROLE_FIELD] = far_role
+    if updates or left_pending or role_dropped:
         d.update(updates)
         write_json_atomic(path, d)
         if left_pending or set(updates) != {FAR_SEEN_FIELD}:

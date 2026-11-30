@@ -186,6 +186,40 @@ def test_bash_log_capture_to_home_is_denied(home, tmp_path, cmd):
     assert _denied(_enveloped(guard.check)(_payload(cmd, cwd=tmp_path)))
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cd /tmp && echo x > foo",
+        "cd /tmp; echo x > foo",
+        "( cd /tmp && echo a > foo )",
+        "pushd /tmp; echo a > foo",
+        "cd ~/X && echo a > foo",
+        "[[ a > b ]]",
+        "(( a > b ))",
+        r"echo a \> b",
+        "echo x > $F",
+        "cd $SOMEWHERE && echo x > foo",
+    ],
+)
+def test_home_cwd_command_that_writes_nothing_in_home_is_allowed(home, cmd):
+    assert _enveloped(guard.check)(_payload(cmd, cwd=home)) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo x > fo.txt",
+        "cd . && echo x > fo.txt",
+        "cd ~ && echo x > fo.txt",
+        "cd /tmp && echo x > ~/fo.txt",
+        "[[ a > b ]] && echo x > fo.txt",
+        "echo a \\> b; echo x > fo.txt",
+    ],
+)
+def test_home_cwd_command_that_writes_in_home_is_still_flagged(home, cmd):
+    assert _denied(_enveloped(guard.check)(_payload(cmd, cwd=home)))
+
+
 def test_powershell_redirect_to_home_subdir_or_dollar_null_is_allowed(home, tmp_path):
     check = _enveloped(guard.check)
     assert check(_payload(r"pytest x > $HOME\X\scratch\rv.log", tool="PowerShell", cwd=tmp_path)) is None

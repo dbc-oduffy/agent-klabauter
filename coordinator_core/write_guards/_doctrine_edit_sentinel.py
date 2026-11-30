@@ -16,8 +16,10 @@ from coordinator_core.content_root import read_content_root
 SENTINEL_BASENAME = ".coordinator-doctrine-edit-approved"
 FRESH_SECONDS = 1800
 
+DOCTRINE_BASENAMES = ("CLAUDE.md", "AGENTS.md")
+
 DENY_REASON = (
-    "[doctrine-surface guard] EM writes to CLAUDE.md and rules files are denied. "
+    "[doctrine-surface guard] EM writes to CLAUDE.md, AGENTS.md and rules files are denied. "
     "Alternative: a PM-approved .coordinator-doctrine-edit-approved in the git dir admits for 30 minutes, "
     "then removes itself. Nothing to clean up."
 )

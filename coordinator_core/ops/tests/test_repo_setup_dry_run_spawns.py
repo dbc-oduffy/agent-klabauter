@@ -60,13 +60,25 @@ def test_dry_run_true_writes_nothing_and_reports_would_create(repo) -> None:
     assert verdict["created"], "dry run must report what it would create"
     assert all(i["detail"].startswith("dry-run, not written:") or "would" in i["detail"] for i in verdict["created"])
     assert not (repo / "coordinator.local.md").exists()
+    assert not (repo / "AGENTS.md").exists()
     assert not (repo / "CLAUDE.md").exists()
+
+
+def test_dry_run_on_a_claude_md_repo_reports_the_migration_and_renders_nothing(repo) -> None:
+    (repo / "CLAUDE.md").write_bytes(b"mine\n")
+    before_tree = _tree(repo)
+    verdict = mod.handle({"root": str(repo), "dry_run": True})
+    assert _tree(repo) == before_tree
+    render = [i for i in verdict["created"] if i["step"] == "render" and i["path"] == "AGENTS.md"]
+    assert [i["detail"] for i in render] == ["dry-run, not written: CLAUDE.md moved into AGENTS.md"]
+    assert not any(i["step"] == "render" and "rendered" in i["detail"] and "AGENTS" in i["detail"] for i in verdict["created"])
 
 
 def test_dry_run_false_and_absent_still_write(repo) -> None:
     verdict = mod.handle({"root": str(repo), "dry_run": False})
     assert (repo / "coordinator.local.md").is_file()
-    assert (repo / "CLAUDE.md").is_file()
+    assert (repo / "AGENTS.md").is_file()
+    assert not (repo / "CLAUDE.md").exists()
     assert verdict["created"]
     assert not any(i["detail"].startswith("dry-run") for i in verdict["created"])
 

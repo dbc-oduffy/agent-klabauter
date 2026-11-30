@@ -3253,10 +3253,11 @@ def _agy_enroll_rig(inst, tmp_path, monkeypatch, mcp_bytes):
     monkeypatch.setattr(inst, "_write_agy_plugin_tree", lambda ns, out, dest: True)
     monkeypatch.setattr(inst, "agy_sidecars_dir", lambda: tmp_path / "agy" / "sidecars")
     monkeypatch.setattr(inst, "agy_rules_path", lambda: tmp_path / "agy" / "GEMINI.md")
-    monkeypatch.setattr(inst, "render_peer_doctrine", lambda dest: "")
+    monkeypatch.setattr(inst, "render_peer_doctrine", lambda *a, **k: "")
     monkeypatch.setattr(inst, "_seed_standing_doctrine", lambda *a, **k: [])
     for name in _AGY_SEED_STUBS:
         monkeypatch.setattr(inst, name, lambda *a, **k: "created")
+    monkeypatch.setattr(inst, "register_agy_plugin", lambda *a, **k: types.SimpleNamespace(status="current", ok=True))
     return cfg
 
 

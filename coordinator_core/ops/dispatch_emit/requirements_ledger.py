@@ -139,6 +139,7 @@ _PARAMS = (
     Field("accept_partial", "list"),
     Field("add_paths", "list"),
     Field("widened", "list"),
+    Field("unwiden", "list"),
     Field("credit_chunks", "list"),
     Field("order_rows", "list"),
     Field("owned_red", "list"),
@@ -157,6 +158,9 @@ _PARAMS = (
     Field("ledger_verdict", "dict"),
     Field("objective_loop", "dict"),
 )
+# invariant: `unwiden` removes only a W<n> row whose body starts with this marker, the one `_widen_footprint` writes.
+ENGINE_WIDEN_MARKER = "Engine-written by workflow.revise on run "
+_ENGINE_ROW_ID = re.compile(r"W[0-9]+")
 #: `workflow.revise` `origin` value: the verbatim is the PM's own words, cited by `turn`.
 PM_ORIGIN_PARAM = "pm"
 #: Separator between a revision anchor's UTC stamp and the peer session that sent it.
@@ -573,9 +577,11 @@ def run_footprint(repo_root: Path, dir_: Path, sizing_rel: Optional[str]) -> Opt
         return None
     if not isinstance(manifest, dict):
         return None
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+
     files: set[str] = {w for w in manifest.get("doc_writes") or [] if isinstance(w, str)}
     dirs: list[str] = []
-    for row in manifest.get("rows") or []:
+    for row in in_run_widen.live_manifest_rows(dir_, manifest.get("rows") or []):
         if isinstance(row, dict):
             files.update(w for w in row.get("writes") or [] if isinstance(w, str))
             dirs.extend(d.rstrip("/") for d in row.get("writes_under") or [] if isinstance(d, str))
@@ -868,7 +874,15 @@ def _widen_footprint(
         rows = _spine_rows(plan.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return False
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+
+    try:
+        home = run_dir(root, run_id)
+    except LedgerRefused:
+        home = None
     taken = {r.get("id") for r in rows if isinstance(r, dict)} if isinstance(rows, list) else set()
+    if home is not None:
+        taken |= in_run_widen.unwidened_rows(home)
     n = 1
     while f"W{n}" in taken:
         n += 1
@@ -889,25 +903,134 @@ def _widen_footprint(
         "queue_scope": "project",
         "disposition": "open",
         "acceptance": f"The write footprint of run {run_id} covers {', '.join(paths)}.",
-        "body": f"Engine-written by workflow.revise on run {run_id} to widen its footprint.\nRevise: {quoted}\n",
+        "body": f"{ENGINE_WIDEN_MARKER}{run_id} to widen its footprint.\nRevise: {quoted}\n",
     }
     reply = plan_tasks_mutate._add_task(plan_rel, task, root, root)
     if not reply.get("applied"):
         return False
     # The run's manifest rows are frozen at staging, so the widen record is what carries these paths
     # into the next `measured_rev._run_landing_paths` (a pre-widen `measured-touched.json` goes stale).
-    from coordinator_core.ops.dispatch_emit import in_run_widen
-
-    try:
-        home = run_dir(root, run_id)
-    except LedgerRefused:
-        home = None
     if home is not None:
         for p in paths:
             in_run_widen.record_widen(home, row_id, p)
     if outcome is not None:
         outcome.setdefault("footprint_widened", []).append({"row": row_id, "paths": list(paths)})
     return True
+
+
+def _engine_row_refusal(row: Mapping) -> Optional[str]:
+    """Why `row` is not a removable engine-written widen row, else None."""
+    rid = row.get("id")
+    body = row.get("body")
+    if not (isinstance(rid, str) and _ENGINE_ROW_ID.fullmatch(rid)):
+        return "not an engine footprint row (id W<n>)"
+    if not (isinstance(body, str) and body.startswith(ENGINE_WIDEN_MARKER)):
+        return "not engine-written: its body lacks the workflow.revise marker, so only its owner may change it"
+    if row.get("disposition") != "open":
+        return f"disposition is {row.get('disposition')!r}, not open"
+    return None
+
+
+def _unwiden_homes(root: Path, run_id: str, run: Mapping, row_id: str) -> list[Path]:
+    """Record dirs that hold `row_id`'s widen state: this run's `state/warp` dir and its `scratch/warp`
+    twin when present, plus the same two homes of each predecessor run with a live record or a manifest
+    row of that id."""
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    def twin(pid: str) -> list[Path]:
+        scratch = contained_path(root / RUN_DIR_ROOT / pid, [root / RUN_DIR_ROOT])
+        return [scratch] if scratch is not None and scratch.is_dir() else []
+
+    def holds(pdir: Path) -> bool:
+        if row_id in in_run_widen.widened_by_row(pdir):
+            return True
+        try:
+            doc = json.loads((pdir / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        rows = doc.get("rows") if isinstance(doc, dict) else None
+        return any(isinstance(r, dict) and r.get("id") == row_id for r in rows or [])
+
+    homes = [run_dir(root, run_id), *twin(run_id)]
+    for pid, _ in _predecessors(root, run_id, run):
+        homes += [h for h in (run_dir(root, pid), *twin(pid)) if holds(h)]
+    return list(dict.fromkeys(homes))
+
+
+def _unwiden_rows(
+    root: Path, run_id: str, run: Optional[Mapping], entries: Sequence[Mapping], outcome: Optional[dict],
+) -> None:
+    """Removes each engine-written widen row of `entries` (`{row, reason}`) from the plan the run's sizing
+    names and tombstones its widen records (`in_run_widen.record_unwiden`) in every home that holds the row,
+    so `run_footprint` stops covering its paths. Every row is validated by a read before any write; a
+    refusal writes nothing. Records `outcome["unwidened"] = [{row, paths, still_covered}]`."""
+    from coordinator_core.ops import plan_tasks_mutate
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+
+    if run is None:
+        raise LedgerRefused(
+            "unwiden needs an emitted run: a held, pipeline or bug-blitz run has no footprint rows to withdraw"
+        )
+    sizing_rel = run.get("sizing_rel") if isinstance(run.get("sizing_rel"), str) else None
+    if not sizing_rel:
+        raise LedgerRefused("unwiden needs a run bound to a sizing: the widen rows live on its plan")
+    plan_rel, plan, _ = _sizing_plan(root, sizing_rel)
+    if plan_rel is None or plan is None:
+        raise LedgerRefused(f"unwiden needs {sizing_rel} to name a readable plan with a task spine")
+    rows = _spine_rows(plan.read_text(encoding="utf-8", errors="replace"))
+    if not isinstance(rows, list):
+        raise LedgerRefused(f"unwiden needs {plan_rel} to hold a readable task spine")
+    ids = [e["row"] for e in entries]
+    removed = set(ids)
+    by_id = {i: [r for r in rows if isinstance(r, dict) and r.get("id") == i] for i in ids}
+    for i in ids:
+        if len(by_id[i]) != 1:
+            raise LedgerRefused(
+                f"unwiden {i}: " + ("no such row on the plan spine" if not by_id[i] else "the plan spine repeats this id")
+            )
+        reason = _engine_row_refusal(by_id[i][0])
+        if reason:
+            raise LedgerRefused(f"unwiden {i}: {reason}")
+    for r in rows:
+        if isinstance(r, dict) and r.get("id") not in removed:
+            for edge in r.get("depends_on") or []:
+                if plan_tasks_mutate._edge_target(edge) in removed:
+                    raise LedgerRefused(
+                        f"unwiden {plan_tasks_mutate._edge_target(edge)}: row {r.get('id')!r} depends on it; "
+                        "nothing was written"
+                    )
+    if not any(isinstance(r, dict) and r.get("id") not in removed for r in rows):
+        raise LedgerRefused(f"unwiden {', '.join(ids)}: removal would leave the plan spine with no rows; nothing was written")
+    dir_ = run_dir(root, run_id)
+    declared: dict[str, list[str]] = {}
+    for i in ids:
+        paths = [w.replace("\\", "/") for w in by_id[i][0].get("writes") or [] if isinstance(w, str)]
+        paths += in_run_widen.widened_by_row(dir_).get(i, [])
+        declared[i] = list(dict.fromkeys(paths))
+        for home in _unwiden_homes(root, run_id, run, i):
+            in_run_widen.record_unwiden(home, i)
+            declare_write(home / in_run_widen.WIDEN_RECORD_NAME)
+    reply = plan_tasks_mutate._remove_tasks(
+        plan_rel, ids, root, root, refuse=lambda r: _engine_row_refusal(r) if r.get("id") in removed else None,
+    )
+    if not reply.get("applied"):
+        raise LedgerRefused(str(reply.get("error") or "unwiden: the plan refused the removal"))
+    declare_write(plan)
+    footprint = run_footprint(root, dir_, sizing_rel)
+    if footprint is None:
+        plan_files, plan_dirs = _plan_row_writes(root, sizing_rel)
+        footprint = ({*_sizing_writes(root, sizing_rel), *plan_files}, plan_dirs)
+    files, dirs = footprint
+    if outcome is not None:
+        outcome["unwidened"] = [
+            {
+                "row": i,
+                "paths": declared[i],
+                "still_covered": [p for p in declared[i] if p in files or any(p.startswith(d + "/") for d in dirs)],
+            }
+            for i in ids
+        ]
 
 
 def _footprint_route(run_id: str, paths: Sequence[str]) -> str:
@@ -2288,7 +2411,7 @@ def revise(
     claim: bool = False, owned_red: Sequence = (), pre_existing: Sequence = (), add_paths: Sequence = (), retract_row: Optional[dict] = None,
     widened: Sequence = (), accept_partial: Sequence = (), ledger_verdict: Optional[dict] = None,
     base_ref: Optional[str] = None, order_rows: Optional[Sequence] = None,
-    origin: Optional[str] = None, turn: Optional[Mapping] = None,
+    origin: Optional[str] = None, turn: Optional[Mapping] = None, unwiden: Sequence = (),
 ) -> tuple[Ledger, Path, Optional[str]]:
     """Append the EM's revision (and/or set the flag) on an emitted run: a register row when the
     run's sizing is bound, else a queued revision `bind` folds in. `origin="pm"` with a cited `turn`
@@ -2357,8 +2480,33 @@ def revise(
     A `verbatim` naming live plan-spine rows by id (`C2 must also ...`) binds its minted row to them: the id
     joins those rows' `register_rows` and the plan's `register_claims.rows` (`_bind_to_named_rows`), and
     `outcome["claimed"]` receives `[id]`; a plan that cannot take the claim leaves the row unclaimed.
+    `unwiden` (`[{row, reason}]`, both non-empty strings) withdraws engine-written footprint rows: each
+    `row` must be a `W<n>` row of the bound plan's spine whose body starts with `ENGINE_WIDEN_MARKER` and
+    whose disposition is `open`, and no surviving row may depend on it; any other row refuses with
+    nothing written. It removes the row from the spine and tombstones it in the widen record of this run
+    and of each predecessor that holds the row (`in_run_widen.record_unwiden`), so `run_footprint` stops
+    covering its paths and `_widen_footprint` never reuses the id. It alone satisfies the non-empty
+    precondition, combines with `note` only, needs an emitted run bound to a sizing with a readable plan,
+    and is never rerouted to an executing run; `outcome["unwidened"] = [{row, paths, still_covered}]`.
     Returns (ledger, run dir, the new row id or None)."""
     text = verbatim.strip() if isinstance(verbatim, str) else ""
+    unwiden_entries: list[dict] = []
+    if unwiden:
+        for entry in unwiden:
+            row_id = entry.get("row") if isinstance(entry, Mapping) else None
+            why = entry.get("reason") if isinstance(entry, Mapping) else None
+            if not (isinstance(row_id, str) and row_id.strip() and isinstance(why, str) and why.strip()):
+                raise LedgerRefused("unwiden must be a list of {row, reason}, both non-empty strings")
+            unwiden_entries.append({"row": row_id.strip(), "reason": why.strip()})
+        if len({e["row"] for e in unwiden_entries}) != len(unwiden_entries):
+            raise LedgerRefused("unwiden names a row twice")
+        if (
+            text or out_of_scope or all_of_pm_ask is not None or withhold_paths or credit_chunks or build_only
+            or stop_after or retract_note is not None or claim or owned_red or pre_existing or add_paths
+            or retract_row is not None or widened or accept_partial or ledger_verdict or base_ref
+            or order_rows is not None or origin is not None
+        ):
+            raise LedgerRefused("unwiden combines with note only: add_paths and widened write before it can refuse")
     named = [str(i) for i in out_of_scope]
     has_note = isinstance(note, str) and bool(note.strip())
     withheld_entries: list[dict] = []
@@ -2442,10 +2590,11 @@ def revise(
         not text and all_of_pm_ask is None and not has_note and not withheld_entries and not credit_entries
         and not accept_entries and not red_entries and not pre_entries and not build_only and stop_after is None and retraction is None and not add_paths
         and not widened and row_retraction is None and not ledger_verdict and base_ref is None and order_entries is None
+        and not unwiden_entries
     ):
         raise LedgerRefused(
             "workflow.revise needs a non-empty verbatim, note, all_of_pm_ask, withhold_paths, "
-            "accept_partial, credit_chunks, order_rows, retract_note, retract_row, build_only, stop_after, base_ref, ledger_verdict, or a combination"
+            "accept_partial, credit_chunks, order_rows, retract_note, retract_row, unwiden, build_only, stop_after, base_ref, ledger_verdict, or a combination"
         )
     if named and not text:
         raise LedgerRefused("out_of_scope needs a non-empty verbatim: the ruling carries its words")
@@ -2474,7 +2623,7 @@ def revise(
     verbatim_only = not (
         named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
         or stop_after or retraction is not None or row_retraction is not None or claim or accept_entries
-        or add_paths or widened or ledger_verdict or base_ref or order_entries is not None
+        or add_paths or widened or ledger_verdict or base_ref or order_entries is not None or unwiden_entries
     )
     if (
         (text or has_note) and str(run_id).startswith("ask-")
@@ -2499,6 +2648,8 @@ def revise(
             if outcome is not None:
                 outcome["executing_run"] = executing
             return revise(root, executing, verbatim=verbatim, note=note, sender=sender, outcome=outcome, origin=origin, turn=turn)
+    if unwiden_entries:
+        _unwiden_rows(root, run_id, run, unwiden_entries, outcome)
     _refuse_additions(root, dir_, run_id, run, add_paths, outcome)
     if widened and run is not None:
         _stamp_widened_rows(root, dir_, run_id, run, widened, outcome)
@@ -3647,6 +3798,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     `add_paths` (list of repo-relative path strings: write paths the run was not sized for, widening
     the plan by an engine-written row; needs a run bound to a sizing with a readable plan; replied as
     `footprint_widened`),
+    `unwiden` (list of `{row, reason}`: withdraws engine-written `W<n>` footprint rows, each an open row whose
+    body starts `Engine-written by workflow.revise on run ` and that no other row depends on, from the
+    plan spine and tombstones them in the widen records of this run and its predecessors; any other row
+    refuses with nothing written; combines with `note` only; needs an emitted run bound to a sizing with a
+    readable plan; replied as `unwidened: [{row, paths, still_covered}]`),
     `origin` (str, only "pm", needs `verbatim` and `turn` `{session, ts}`: the verbatim is the PM's words
     re-carried by the EM; it mints a `pm_verbatims` row, never a `revision` row; refused without a turn),
     `claim` (bool, needs `verbatim` and a run bound to a sizing whose plan claims it: the minted row is
@@ -3710,6 +3866,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             retract_row=params.get("retract_row"), widened=params.get("widened") or (),
             accept_partial=params.get("accept_partial") or (), ledger_verdict=params.get("ledger_verdict"),
             order_rows=params.get("order_rows"), origin=params.get("origin"), turn=params.get("turn"),
+            unwiden=params.get("unwiden") or (),
         )
     except LedgerRefused as exc:
         return {"error": str(exc)}
@@ -3780,6 +3937,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["footprint_widened"] = outcome["footprint_widened"]
     if "footprint_ignored_dropped" in outcome:
         out["footprint_ignored_dropped"] = outcome["footprint_ignored_dropped"]
+    if "unwidened" in outcome:
+        out["unwidened"] = outcome["unwidened"]
     if outcome.get("widened"):
         out["widened"] = outcome["widened"]
     if params.get("stop_after"):
@@ -3967,7 +4126,7 @@ def _land_on_verdict(
     return full, None
 
 
-_APPLIED_KEYS = ("widened", "footprint_widened", "research_dropped", "claimed", "stop_after", "base_ref", "withhold_paths", "accept_partial", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
+_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "research_dropped", "claimed", "stop_after", "base_ref", "withhold_paths", "accept_partial", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
 _ORDERING_WORDS = re.compile(r"order|ahead of|before|first|priorit", re.IGNORECASE)
 _CHUNK_ID_TOKEN = re.compile(r"\b[A-Za-z]{1,3}\d{1,3}(?:-?[A-Za-z]{1,2})?\b")
 

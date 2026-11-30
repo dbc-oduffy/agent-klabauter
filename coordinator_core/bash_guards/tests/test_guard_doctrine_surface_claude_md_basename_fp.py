@@ -30,6 +30,39 @@ def test_suffix_named_file_is_not_class_file(cmd):
 @pytest.mark.parametrize(
     "cmd",
     [
+        "echo x > docs/wiki/dispatching-parallel-agents.md",
+        "echo x > my_agents.md",
+        "cp a.md docs/my_agents.md",
+        "sed -i s/a/b/ install/DOE-AGENTS.md",
+        "git restore install/doe-agents.md",
+    ],
+)
+def test_suffix_named_file_is_not_agents_md(cmd):
+    assert g._class_write_denied(cmd, {"agent_id": "a"}, _CWD) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo x > AGENTS.md",
+        "echo x > agents.md",
+        "echo x > docs/sub/AGENTS.md",
+        "sed -i s/a/b/ a/b/c/agents.md",
+        "git restore install/doe-agents.md AGENTS.md",
+        "echo x | tee 'sub/AGEN''TS.md'",
+    ],
+)
+def test_real_agents_md_still_denied(cmd, tmp_path):
+    for rel in ("AGENTS.md", "agents.md", "docs/sub/AGENTS.md", "a/b/c/agents.md", "sub/AGENTS.md"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+    assert _denied(cmd, str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
         "echo x > CLAUDE.md",
         "echo x > claude.md",
         "echo x > docs/sub/CLAUDE.md",

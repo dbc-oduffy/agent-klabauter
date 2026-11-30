@@ -666,11 +666,14 @@ def _is_halt_resume_hint(
     root: Path, reserved: object, sizing_doc: Optional[dict], sizing_rel: Optional[str],
     caller_session: Optional[str] = None,
 ) -> bool:
-    """True when `reserved` is the halted run (`warp-` or `ask-`) the hook's lookup resumes for the sizing.
+    """True when `reserved` is a halted run (`warp-` or `ask-`) of the sizing: the lookup's pick, a candidate it chose
+    between, or a run still halted under the sizing's stem that the listings have since dropped.
 
     invariant: a slice's own reservation (`ask_parent` run) is never a hint; it settles in `_reserved_run`."""
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import parse_ask_parent
-    from coordinator_core.ops.dispatch_emit.halted_run import AmbiguousHaltedRuns, halted_run_to_resume
+    from coordinator_core.ops.dispatch_emit.halted_run import (
+        AmbiguousHaltedRuns, halted_run_to_resume, still_halted_for,
+    )
 
     if not sizing_rel or sizing_doc is None:
         return False
@@ -678,9 +681,14 @@ def _is_halt_resume_hint(
     if marker is not None and marker[1] == reserved:
         return False
     try:
-        return reserved == halted_run_to_resume(root, sizing_rel, caller_session=caller_session)
+        picked = halted_run_to_resume(root, sizing_rel, caller_session=caller_session)
     except AmbiguousHaltedRuns as exc:
-        return reserved in exc.candidates
+        picked = None
+        if reserved in exc.candidates:
+            return True
+    if reserved == picked:
+        return True
+    return still_halted_for(root, reserved, sizing_rel)
 
 
 def _terminal_under_fresh(root: Path, run_id: Optional[str], params: dict) -> bool:

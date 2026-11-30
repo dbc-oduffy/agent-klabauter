@@ -196,6 +196,19 @@ def test_sweep_orphans_failed_delete_not_counted_as_pruned(tmp_path, monkeypatch
     assert "WARNING: delete failed, not counted as pruned" in capsys.readouterr().err
 
 
+def test_sweep_orphans_keeps_a_directory_holding_only_agents_md(tmp_path):
+    parent_root = tmp_path / "parent"
+    parent_root.mkdir()
+    child = _make_orphan_fixture(parent_root)
+    (child / "AGENTS.md").write_text("# a migrated repo\n")
+
+    total_bytes, total_items = cruft_sweep.sweep_orphans(
+        [parent_root], [], apply=True, json_mode=False, quiet=True,
+    )
+    assert total_items == 0 and total_bytes == 0
+    assert child.exists()
+
+
 def test_sweep_orphans_successful_delete_counted_as_pruned(tmp_path):
     parent_root = tmp_path / "parent"
     parent_root.mkdir()

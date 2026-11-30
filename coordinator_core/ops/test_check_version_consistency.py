@@ -42,7 +42,7 @@ def _make_bundle(
         '{\n  "name": "coordinator",\n  "version": "%s"\n}\n' % pver
     )
     (root / ".claude-plugin" / "marketplace.json").write_text(
-        '{\n  "name": "coordinator-claude",\n  "metadata": {\n    "version": "%s"\n  },\n'
+        '{\n  "name": "agent-coordinator",\n  "metadata": {\n    "version": "%s"\n  },\n'
         '  "plugins": [\n    { "name": "coordinator", "source": "./coordinator", "tags": ["x"] }\n  ]\n}\n'
         % mver
     )
@@ -156,7 +156,7 @@ def test_ac9_plugin_entry_version_ignored(tmp_path):
         '{\n  "name": "coordinator",\n  "version": "2.9.0"\n}\n'
     )
     (d / ".claude-plugin" / "marketplace.json").write_text(
-        '{\n  "name": "coordinator-claude",\n  "metadata": {\n    "version": "2.9.0"\n  },\n'
+        '{\n  "name": "agent-coordinator",\n  "metadata": {\n    "version": "2.9.0"\n  },\n'
         '  "plugins": [\n    { "name": "coordinator", "source": "./coordinator", '
         '"version": "9.9.9", "tags": ["x"] }\n  ]\n}\n'
     )
@@ -209,7 +209,7 @@ def test_bad_root_reproduces_oracle_double_message_bug(tmp_path, capsys):
     assert "no CHANGELOG.md found" in captured.err
 
 
-def _make_v3_bundle(root: Path, pver: str, mver: str, cver: str, name: str = "coordinator-claude") -> None:
+def _make_v3_bundle(root: Path, pver: str, mver: str, cver: str, name: str = "agent-coordinator") -> None:
     """coordinator-content-repo's real v3 source layout: the bundle lives under
     `<root>/coordinator/.claude-plugin/`, with the CHANGELOG one level below
     that at `dist/publish-repo-toplevel/` — mirrors the actual on-disk shape
@@ -377,3 +377,79 @@ def test_locate_surfaces_no_bundle_is_none(tmp_path):
     from coordinator_core.ops.check_version_consistency import locate_surfaces
 
     assert locate_surfaces(str(tmp_path)) is None
+
+
+def _prefixed_repo(d: Path, pver: str, tags: list, name: str = "agent-coordinator") -> None:
+    _make_v3_bundle(d, pver, pver, pver, name=name)
+    (d / "coordinator.local.md").write_text("---\ntag_prefix: agent-coordinator-\n---\n")
+    _git_bundle(d)
+    for t in tags:
+        subprocess.run(
+            ["git", "-c", "tag.gpgSign=false", "-c", "tag.forcesignannotated=false", "tag", t],
+            cwd=d, check=True, **no_console_passthrough_kwargs(),
+        )
+
+
+def test_prefixed_strict_matches_prefixed_tag_not_bare_v(tmp_path, capsys):
+    d = tmp_path / "pfx-ok"
+    d.mkdir()
+    _prefixed_repo(d, "0.1.1", ["v4.6.28", "agent-coordinator-v0.1.1"])
+    assert main(["--root", str(d / "coordinator"), "--strict", "--quiet"]) == 0
+
+
+def test_prefixed_strict_mismatch_names_prefixed_tag(tmp_path, capsys):
+    d = tmp_path / "pfx-bad"
+    d.mkdir()
+    _prefixed_repo(d, "0.1.0", ["v4.6.28", "agent-coordinator-v0.1.1"])
+    rc = main(["--root", str(d / "coordinator"), "--strict"])
+    err = capsys.readouterr().err
+    assert rc == 3
+    assert "agent-coordinator-v0.1.1" in err and "v4.6.28" not in err
+
+
+def test_prefixed_series_without_tag_is_no_mismatch(tmp_path):
+    d = tmp_path / "pfx-none"
+    d.mkdir()
+    _prefixed_repo(d, "0.1.0", ["v4.6.28"])
+    assert main(["--root", str(d / "coordinator"), "--strict", "--quiet"]) == 0
+
+
+def test_prefixed_v_suffixed_declaration_is_same_series(tmp_path):
+    d = tmp_path / "pfx-v"
+    d.mkdir()
+    _prefixed_repo(d, "0.1.1", ["agent-coordinator-v0.1.1"])
+    (d / "coordinator.local.md").write_text("---\ntag_prefix: agent-coordinator-v\n---\n")
+    assert main(["--root", str(d / "coordinator"), "--strict", "--quiet"]) == 0
+
+
+def test_prefixed_quoted_value_fails_exit_1_only_with_check_tag(tmp_path):
+    d = tmp_path / "pfx-quoted"
+    d.mkdir()
+    _prefixed_repo(d, "0.1.0", [])
+    (d / "coordinator.local.md").write_text('---\ntag_prefix: "agent-coordinator-"\n---\n')
+    assert main(["--root", str(d / "coordinator"), "--strict"]) == 1
+    assert main(["--root", str(d / "coordinator"), "--quiet"]) == 0
+
+
+def test_prefixed_tag_must_continue_with_a_digit(tmp_path):
+    d = tmp_path / "pfx-digit"
+    d.mkdir()
+    _prefixed_repo(d, "0.1.0", ["agent-coordinator-vnext", "agent-coordinator-v0.1.0"])
+    assert main(["--root", str(d / "coordinator"), "--strict", "--quiet"]) == 0
+
+
+def test_prefixed_repo_root_discovers_agent_coordinator_bundle(tmp_path, capsys):
+    d = tmp_path / "pfx-disc"
+    d.mkdir()
+    _prefixed_repo(d, "0.1.0", [])
+    rc = main(["--repo-root", str(d)])
+    out = capsys.readouterr().out
+    assert rc == 0 and "OK" in out and "N/A" not in out
+
+
+def test_prefixed_unrelated_marketplace_name_still_na(tmp_path, capsys):
+    d = tmp_path / "pfx-na"
+    d.mkdir()
+    _make_v3_bundle(d, "0.1.0", "0.1.0", "0.1.0", name="project-rag")
+    assert main(["--repo-root", str(d)]) == 0
+    assert "N/A" in capsys.readouterr().out

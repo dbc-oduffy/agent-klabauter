@@ -172,3 +172,55 @@ def test_module_import_set_excludes_the_guard_trees() -> None:
     top = [n.module or "" for n in tree.body if isinstance(n, ast.ImportFrom)]
     assert not [m for m in top if m.startswith(("coordinator_core.bash_guards", "coordinator_core.write_guards"))]
     assert isinstance(w.classify_block(_reply("CLAUDE.md"), ROOT, ()), w.Halt)
+
+
+def test_tombstone_hides_the_row_in_widened_paths_and_widened_by_row(tmp_path: Path) -> None:
+    w.record_widen(tmp_path, "W2", "a.py")
+    w.record_widen(tmp_path, "W3", "b.py")
+    w.record_unwiden(tmp_path, "W2")
+    assert w.widened_paths(tmp_path) == ["b.py"]
+    assert w.widened_by_row(tmp_path) == {"W3": ["b.py"]}
+    assert w.unwidened_rows(tmp_path) == frozenset({"W2"})
+
+
+def test_another_row_naming_the_same_path_keeps_it(tmp_path: Path) -> None:
+    w.record_widen(tmp_path, "W2", "a.py")
+    w.record_widen(tmp_path, "W3", "a.py")
+    w.record_unwiden(tmp_path, "W2")
+    assert w.widened_paths(tmp_path) == ["a.py"]
+    assert w.widened_by_row(tmp_path) == {"W3": ["a.py"]}
+
+
+def test_record_after_tombstone_counts_and_lifts_it(tmp_path: Path) -> None:
+    w.record_widen(tmp_path, "W2", "a.py")
+    w.record_unwiden(tmp_path, "W2")
+    w.record_widen(tmp_path, "W2", "a.py")
+    assert w.widened_by_row(tmp_path) == {"W2": ["a.py"]}
+    assert w.unwidened_rows(tmp_path) == frozenset()
+
+
+def test_no_record_file_is_empty(tmp_path: Path) -> None:
+    assert w.unwidened_rows(tmp_path) == frozenset()
+    assert w.live_manifest_rows(tmp_path, [{"id": "W2"}]) == [{"id": "W2"}]
+
+
+def test_record_unwiden_is_idempotent_and_appends_only(tmp_path: Path) -> None:
+    w.record_widen(tmp_path, "W2", "a.py")
+    w.record_unwiden(tmp_path, "W2")
+    w.record_unwiden(tmp_path, "W2")
+    lines = (tmp_path / w.WIDEN_RECORD_NAME).read_text(encoding="utf-8").splitlines()
+    assert [json.loads(x) for x in lines] == [{"row": "W2", "path": "a.py"}, {"unwiden": "W2"}]
+    w.record_widen(tmp_path, "W2", "a.py")
+    w.record_unwiden(tmp_path, "W2")
+    assert len((tmp_path / w.WIDEN_RECORD_NAME).read_text(encoding="utf-8").splitlines()) == 4
+
+
+def test_tombstone_for_a_row_with_no_record_is_written(tmp_path: Path) -> None:
+    w.record_unwiden(tmp_path, "W5")
+    assert w.unwidened_rows(tmp_path) == frozenset({"W5"})
+
+
+def test_live_manifest_rows_drops_only_tombstoned_ids(tmp_path: Path) -> None:
+    w.record_unwiden(tmp_path, "W2")
+    rows = [{"id": "C1"}, {"id": "W2"}, {"id": "W3"}]
+    assert w.live_manifest_rows(tmp_path, rows) == [{"id": "C1"}, {"id": "W3"}]

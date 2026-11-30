@@ -512,6 +512,23 @@ def _agy_state_under_tmp(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
 
 
+class _SpawnedLauncher:
+    def wait(self):
+        return 0
+
+
+@pytest.fixture(autouse=True)
+def pending_leg_spawns(monkeypatch):
+    """Every launcher argv the router would spawn; no test starts a real leg."""
+    argvs = []
+    monkeypatch.setattr(pr._roster(), "spawn", lambda argv, **kw: argvs.append(argv) or _SpawnedLauncher())
+    return argvs
+
+
+def _start_request(argv):
+    return json.loads(argv[argv.index("--request") + 1])
+
+
 def write_leg(legs, conv, pid=None, proc_start="stamp", **extra):
     legs.mkdir(parents=True, exist_ok=True)
     pid = os.getpid() if pid is None else pid
@@ -571,6 +588,171 @@ def test_static_agy_row_is_served_only_while_its_leg_is_live(box):
         finally:
             await r.stop()
     run(go())
+
+
+def _static_router(box, legs, **row):
+    static = {"name": "agy-static", "vendor": "agy", "target": "conv-static", **row}
+    return pr.Router([static], sessions_dir=box / "sessions", state_dir=box / "state",
+                     endpoint_dir=box / "eps", adapters=echo_adapters([]), legs_dir=legs)
+
+
+def test_a_leg_gone_agy_face_starts_one_pending_leg_under_its_name(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        r = _static_router(box, legs, cwd="/work/repo")
+        await r.start()
+        try:
+            assert "agy-static" in r.dead_holders and len(pending_leg_spawns) == 1
+            assert _start_request(pending_leg_spawns[0]) == {
+                "conversationId": "conv-static", "name": "agy-static", "cwd": "/work/repo",
+                "pending": True, "routerStarted": True}
+            for _ in range(3):
+                await r.refresh_discovered()
+            assert len(pending_leg_spawns) == 1
+            write_leg(legs, "conv-static")
+            await r.refresh_discovered()
+            write_leg(legs, "conv-static", proc_start="stale-boot")
+            await r.refresh_discovered()
+            assert len(pending_leg_spawns) == 2
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_one_router_life_starts_once_across_start_pending_demotion_and_pid_death(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        face = pr.readable_peer_name("agy", "conv-static")
+        r = _static_router(box, legs, name=face)
+        await r.start()
+        try:
+            assert len(pending_leg_spawns) == 1
+            write_leg(legs, "conv-static", mode="pending", agy_pid=None, name=face)
+            await r.refresh_discovered()
+            assert face not in r.peers and face in r.pending_legs  # demoted through _demote_to_pending
+            write_leg(legs, "conv-static", mode="pending", agy_pid=None, name=face, proc_start="stale-boot")
+            for _ in range(3):
+                await r.refresh_discovered()
+            assert len(pending_leg_spawns) == 1
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_a_restarted_router_starts_nothing_while_a_live_pending_leg_holds_the_record(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        write_leg(legs, "conv-static", mode="pending", agy_pid=None)
+        r = _static_router(box, legs)
+        await r.start()
+        try:
+            assert not pending_leg_spawns
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_a_new_router_finding_no_live_leg_starts_one(box, pending_leg_spawns):
+    async def go():
+        for _ in range(2):
+            r = _static_router(box, box / "legs")
+            await r.start()
+            await r.stop()
+        assert len(pending_leg_spawns) == 2
+    run(go())
+
+
+def test_a_discovered_live_leg_whose_pid_dies_gets_one_start(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
+                      endpoint_dir=box / "eps", adapters=echo_adapters([]), legs_dir=legs)
+        await r.start()
+        try:
+            write_leg(legs, "conv-disc")
+            await r.refresh_discovered()
+            name = pr.readable_peer_name("agy", "conv-disc")
+            assert name in r.peers and not pending_leg_spawns
+            write_leg(legs, "conv-disc", proc_start="stale-boot")
+            for _ in range(3):
+                await r.refresh_discovered()
+            assert name not in r.peers and len(pending_leg_spawns) == 1
+            assert _start_request(pending_leg_spawns[0])["name"] == name
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_a_discovered_leg_whose_agy_session_is_dead_gets_no_start(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
+                      endpoint_dir=box / "eps", adapters=echo_adapters([]), legs_dir=legs)
+        await r.start()
+        try:
+            write_leg(legs, "conv-disc")
+            await r.refresh_discovered()
+            write_leg(legs, "conv-disc", agy_pid=DEAD_AGY_PID)
+            await r.refresh_discovered()
+            assert not pending_leg_spawns
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_a_presence_held_conversation_with_no_leg_record_gets_one_start_on_the_second_scan(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
+                      endpoint_dir=box / "eps", adapters=echo_adapters([]), legs_dir=legs,
+                      presence_dir=pr.default_presence_dir())
+        await r.start()
+        held = _hold_presence("conv-pres")
+        try:
+            await r.refresh_discovered()
+            assert not pending_leg_spawns
+            for _ in range(3):
+                await r.refresh_discovered()
+            assert len(pending_leg_spawns) == 1
+            assert _start_request(pending_leg_spawns[0])["conversationId"] == "conv-pres"
+        finally:
+            held.close()
+            await r.stop()
+    run(go())
+
+
+def test_a_presence_held_conversation_with_a_leg_record_gets_no_start(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
+                      endpoint_dir=box / "eps", adapters=echo_adapters([]), legs_dir=legs,
+                      presence_dir=pr.default_presence_dir())
+        await r.start()
+        held = _hold_presence("conv-pres")
+        try:
+            write_leg(legs, "conv-pres", mode="pending", agy_pid=None)
+            for _ in range(4):
+                await r.refresh_discovered()
+            assert not pending_leg_spawns
+        finally:
+            held.close()
+            await r.stop()
+    run(go())
+
+
+def test_a_cwd_named_pending_leg_keeps_its_face_name_through_the_next_scan(tmp_path):
+    repo = tmp_path / "projrepo"
+    (repo / ".git").mkdir(parents=True)
+    face = pr.readable_peer_name("agy", "conv-named", str(repo))
+    legs = tmp_path / "legs"
+    write_leg(legs, "conv-named", mode="pending", agy_pid=None, name=face)  # the router-started leg: no cwd recorded
+    pending = {}
+    pr.load_leg_peers(legs, pending_out=pending)
+    assert list(pending) == [face]
+    write_leg(legs, "conv-other", mode="pending", agy_pid=None, name="agy-forged-name")
+    pending = {}
+    pr.load_leg_peers(legs, pending_out=pending)
+    assert "agy-forged-name" not in pending  # only a name embedding this conversation's hash is kept
 
 
 def test_leg_records_become_peers_and_peers_json_wins(tmp_path):
@@ -1628,7 +1810,8 @@ FAR_ROW = {"unimatrixRemote": "user@far-box", "unimatrixFarName": "em"}
 @portable
 def test_peer_send_to_a_far_session_carries_the_peer_name_as_the_reply_address(dirs, monkeypatch):
     r, sent = _frames_sent_to(dirs, monkeypatch, FAR_ROW, "codex-a")
-    assert sent[0]["message"]["content"].startswith(f'<cross-session-message from="codex-a.{pr._contract().local_box()}" from-name="codex-a"')
+    listed = pr._roster().labelled("codex-a", socket.gethostname())
+    assert sent[0]["message"]["content"].startswith(f'<cross-session-message from="{listed}" from-name="codex-a"')
     assert sent[0]["from"] == f"uds:{r.endpoint_of('codex-a')}"
 
 
@@ -1654,7 +1837,8 @@ def test_reply_to_a_far_sender_carries_the_peer_name_as_the_reply_address_and_ta
     assert len(sent) == 1
     endpoint, frame = sent[0]
     assert endpoint == em_sock
-    assert frame["message"]["content"].startswith(f'<cross-session-message from="codex-a.{pr._contract().local_box()}" from-name="codex-a"')
+    listed = pr._roster().labelled("codex-a", socket.gethostname())
+    assert frame["message"]["content"].startswith(f'<cross-session-message from="{listed}" from-name="codex-a"')
 
 
 @portable
@@ -2121,6 +2305,48 @@ def test_a_relay_pushed_mirror_with_no_bridge_is_listed_mirror_only_and_a_bridge
             rows = {a["name"]: a for a in (await r._dispatch({"op": "list", "as": "cli"}))["agents"]}
             assert rows["g-em.lan-a"]["mirror_only"] is True
             assert "mirror_only" not in rows["g-em.lan-b"] and "mirror_only" not in rows["codex-a"]
+        finally:
+            s1.close()
+            s2.close()
+    run(go())
+
+
+def _list_states(box, monkeypatch, capsys, resp):
+    spec = importlib.util.spec_from_file_location("unimatrix_send_far_live", BIN / "unimatrix-send.py")
+    us = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(us)
+
+    class _Router:
+        ROUTER_ENDPOINT_SEED = "x"
+
+        def endpoint_path(self, seed, d=None):
+            return "ctl"
+
+        def request_line(self, ctl, req):
+            return resp
+
+    monkeypatch.setattr(us, "_session_entries", lambda: [])
+    monkeypatch.setattr(us, "_router", lambda: _Router())
+    assert us.main(["--list"]) == 0
+    return {ln.split("\t")[0]: ln.split("\t")[4] for ln in capsys.readouterr().out.strip().split("\n")[1:-1]}
+
+
+def test_a_push_only_mirror_with_a_fresh_far_liveness_stamp_lists_as_a_session_and_an_expired_one_stays_mirror_only(box, monkeypatch, capsys):
+    async def go():
+        r = make_router(box, echo_adapters())
+        s1, s2 = FakeSender(str(box / "s1.sock")), FakeSender(str(box / "s2.sock"))
+        try:
+            now = time.time()
+            _mirror_row(box, "fresh", "g-em.machine-a", s1.path, unimatrixMirror=True, unimatrixBox="machine-a",
+                        unimatrixFarLiveAt=now - 30)
+            _mirror_row(box, "stale", "old.machine-a", s2.path, unimatrixMirror=True, unimatrixBox="machine-a",
+                        unimatrixFarLiveAt=now - 3600)
+            resp = await r._dispatch({"op": "list", "as": "cli"})
+            rows = {a["name"]: a for a in resp["agents"]}
+            assert "mirror_only" not in rows["g-em.machine-a"]
+            assert rows["old.machine-a"]["mirror_only"] is True
+            states = _list_states(box, monkeypatch, capsys, resp)
+            assert states["g-em.machine-a"] == "session" and states["old.machine-a"] == "mirror-only"
         finally:
             s1.close()
             s2.close()
@@ -3768,3 +3994,149 @@ def test_conflicting_host_sender_targets_never_stamp_another_root(tmp_path):
     router = pr.Router(peers, sessions_dir=tmp_path, state_dir=tmp_path / "state")
     result = run(router._dispatch({"op": "send", "as_target": sid, "to": "external", "text": "reply"}))
     assert result == {"ok": False, "error": "sender session ID belongs to multiple registered hosts"}
+
+
+def test_failed_pending_leg_launch_is_logged_and_frees_the_target_for_retry():
+    r = pr.Router.__new__(pr.Router)
+    logged = []
+    r.log = lambda *a: logged.append(a)
+    r.leg_started = {"conv-a", "conv-b"}
+
+    class Child:
+        def __init__(self, code):
+            self.returncode = code
+
+        def wait(self):
+            return self.returncode
+
+    r._reap_leg_start("face-a", "conv-a", Child(1))
+    r._reap_leg_start("face-b", "conv-b", Child(0))
+    assert r.leg_started == {"conv-b"}
+    assert logged == [("PENDING-LEG-START-FAILED", "face-a", "launcher-exit", 1)]
+
+
+PROMOTE_CONV = "6a1f0000-aaaa-4bbb-9ccc-0123456789ab"
+
+
+class _FakeLeg:
+    """A listener on the leg endpoint answering each {"text"} line with the live leg's ok reply."""
+
+    def __init__(self, endpoint):
+        self.texts = []
+        self.srv = socket.socket(socket.AF_UNIX)
+        self.srv.bind(endpoint)
+        self.srv.listen(4)
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                return
+            with conn:
+                buf = b""
+                while not buf.endswith(b"\n"):
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                if buf:
+                    self.texts.append(json.loads(buf)["text"])
+                    conn.sendall(b'{"ok": true, "status": 200, "body": ""}\n')
+
+
+class _SidecarLaunch:
+    """The launcher a sidecar hub starts legs through: writes the live record and binds a fake leg."""
+
+    CONV_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+    def __init__(self, endpoint):
+        self.endpoint, self.legs, self.started = endpoint, [], []
+
+    def start(self, req, roster, state):
+        self.started.append(req)
+        self.legs.append(_FakeLeg(self.endpoint(req["conversationId"])))
+        rec = {"pid": os.getpid(), "procStart": roster.proc_start(os.getpid()), "conversation": req["conversationId"],
+               "endpoint": self.endpoint(req["conversationId"]), "ls_address": "127.0.0.1:1", "mode": "live",
+               "agy_pid": req["agyPid"], "agy_proc_start": req["agyProcStart"], "cwd": req.get("cwd")}
+        (state / f"{req['conversationId']}.json").write_text(json.dumps(rec))
+
+
+def _promotion_box(box, tmp_path, monkeypatch, record, sidecar_up):
+    """A router over one pending agy leg record owned by this process; with `sidecar_up`, a real sidecar serve loop answers its handoff."""
+    monkeypatch.setenv("UNIMATRIX_LOOPBACK_SOCKS", str(box / "socks"))
+    (box / "socks").mkdir()
+    legs = pr.default_legs_dir()
+    legs.mkdir(parents=True)
+    me, roster = os.getpid(), pr._roster()
+    stamp = roster.proc_start(me)
+    base = {"mode": "pending", "conversation": PROMOTE_CONV, "agy_pid": me, "agy_proc_start": stamp}
+    (legs / f"{PROMOTE_CONV}.json").write_text(json.dumps({**base, **record(roster, stamp)}))
+    launch = None
+    if sidecar_up:
+        spec = importlib.util.spec_from_file_location("unimatrix_agy_sidecar_promote", BIN / "unimatrix-agy-sidecar.py")
+        sidecar = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sidecar)
+        fresh = importlib.util.spec_from_file_location("unimatrix_roster_promote", BIN / "unimatrix-roster.py")
+        leg_roster = importlib.util.module_from_spec(fresh)
+        fresh.loader.exec_module(leg_roster)
+        launch = _SidecarLaunch(lambda conv: leg_roster.local_endpoint(f"agy-leg-{conv}"))
+        hub = sidecar.Hub(launch, roster, me, "nonce-promote")
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        records = sidecar.record_dir(roster.settings_home())
+        records.mkdir(parents=True, exist_ok=True)
+        sidecar.write_private_json(records / f"{me}.json",
+                                   {"pid": me, "agy_pid": me, "port": srv.getsockname()[1], "nonce": "nonce-promote"})
+        threading.Thread(target=sidecar.serve, args=(hub, srv, lambda pid: True), daemon=True).start()
+    return legs, launch
+
+
+PENDING_SHAPES = {
+    "processless": lambda roster, stamp: {"spooled": True},
+    "leg-process": lambda roster, stamp: {"pid": os.getpid(), "procStart": stamp, "endpoint": "x"},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(PENDING_SHAPES))
+def test_a_send_to_a_live_agy_session_with_a_pending_leg_is_promoted_and_delivered_into_the_live_leg(box, tmp_path, monkeypatch, shape):
+    legs, launch = _promotion_box(box, tmp_path, monkeypatch, PENDING_SHAPES[shape], sidecar_up=True)
+    name = pr.readable_peer_name("agy", PROMOTE_CONV)
+
+    async def go():
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                      adapters=pr.default_adapters(), legs_dir=legs)
+        await r.start()
+        try:
+            assert name in r.pending_legs and name not in r.peers
+            return await r._dispatch({"op": "send", "to": name, "text": "hello live agy", "as": "cli"})
+        finally:
+            await r.stop()
+
+    result = run(go())
+    assert result["ok"] is True and result.get("written") is True and "queued" not in result
+    assert len(launch.started) == 1 and launch.started[0]["conversationId"] == PROMOTE_CONV
+    assert any("hello live agy" in t for t in launch.legs[0].texts)
+    assert json.loads((legs / f"{PROMOTE_CONV}.json").read_text())["mode"] == "live"
+    assert not (legs / f"{PROMOTE_CONV}.queue.jsonl").exists()
+
+
+def test_a_send_to_a_pending_leg_whose_agy_process_has_no_sidecar_is_still_spooled_not_promoted(box, tmp_path, monkeypatch):
+    legs, _ = _promotion_box(box, tmp_path, monkeypatch, PENDING_SHAPES["processless"], sidecar_up=False)
+    name = pr.readable_peer_name("agy", PROMOTE_CONV)
+
+    async def go():
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                      adapters=pr.default_adapters(), legs_dir=legs)
+        await r.start()
+        try:
+            return await r._dispatch({"op": "send", "to": name, "text": "hello spool", "as": "cli"})
+        finally:
+            await r.stop()
+
+    result = run(go())
+    assert result["ok"] is True and result["queued"] is True and "written" not in result
+    assert json.loads((legs / f"{PROMOTE_CONV}.json").read_text())["mode"] == "pending"
+    assert "hello spool" in (legs / f"{PROMOTE_CONV}.queue.jsonl").read_text()

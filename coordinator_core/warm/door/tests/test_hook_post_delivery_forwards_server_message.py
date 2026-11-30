@@ -44,7 +44,7 @@ int main(void) {
     door_format_server_error_detail(detail, sizeof detail, code, &msg);
     buf_t out;
     if (!buf_init(&out, 64)) return 2;
-    build_hook_engine_failure_allow_envelope(&out, detail, "PreToolUse");
+    build_hook_engine_failure_allow_envelope(&out, detail, "PreToolUse", NULL);
     printf("%d\n", have_error);
     fwrite(out.data, 1, out.len, stdout);
     return 0;
@@ -78,26 +78,33 @@ def _advisory(harness: Path, message: str, code: int = -32603) -> dict:
     return json.loads(body)
 
 
-def test_a_600_char_server_message_reaches_the_advisory_whole(harness):
+def test_a_600_char_server_message_reaches_the_context_whole_and_stays_out_of_the_system_message(harness):
     message = "targets path refused: " + "x" * 570 + " END"
     assert len(message) > 590
     body = _advisory(harness, message)
-    for text in (body["systemMessage"], body["hookSpecificOutput"]["additionalContext"]):
-        assert f"server error -32603: {message}" in text
-        assert text.endswith("; guard not evaluated, command allowed.")
+    context = body["hookSpecificOutput"]["additionalContext"]
+    assert f"server error -32603: {message}" in context
+    assert "xxxx" not in body["systemMessage"]
+    assert "command allowed" in body["systemMessage"]
     assert "permissionDecision" not in json.dumps(body)
 
 
-def test_the_message_is_bounded_at_the_ipc_caller_facing_cap_and_the_suffix_survives(harness):
+def test_the_message_is_bounded_at_the_ipc_caller_facing_cap_in_the_context(harness):
     body = _advisory(harness, "m" * 5000)
-    text = body["systemMessage"]
+    text = body["hookSpecificOutput"]["additionalContext"]
     assert "m" * _MESSAGE_CAP in text and "m" * (_MESSAGE_CAP + 1) not in text
-    assert text.endswith("command allowed.")
 
 
 def test_escaped_characters_in_the_message_decode_before_they_are_reported(harness):
     body = _advisory(harness, 'path "a\\b" not found\nline2')
-    assert 'server error -32603: path "a\\b" not found\nline2' in body["systemMessage"]
+    assert 'server error -32603: path "a\\b" not found\nline2' in body["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_routing_key_message_reaches_neither_the_system_message_nor_the_context(harness):
+    body = _advisory(harness, "Missing required routing key: op 'x' scope=common_dir requires _origin_worktree")
+    text = json.dumps(body)
+    assert "routing key" not in text and "_origin_worktree" not in text
+    assert "not a git project" in body["systemMessage"]
 
 
 @WINDOWS_ONLY
@@ -120,5 +127,6 @@ def test_the_windows_door_forwards_the_server_message_in_hook_mode(tmp_path):
     finally:
         server.close()
     body = json.loads(proc.stdout.decode("utf-8"))
-    assert f"server error -32603: {message}" in body["systemMessage"]
+    assert f"server error -32603: {message}" in body["hookSpecificOutput"]["additionalContext"]
+    assert "yyyy" not in body["systemMessage"]
     assert "does not prove" not in body["systemMessage"]

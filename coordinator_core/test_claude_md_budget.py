@@ -135,6 +135,52 @@ def test_governed_surface_paths_excludes_coordinator_claude_md_without_sentinel(
     assert paths == [home / ".claude" / "CLAUDE.md"]
 
 
+def test_agents_md_answers_like_claude_md_in_every_directory(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (tmp_path / DEV_REPO_SENTINEL).write_text("s\n", encoding="utf-8")
+    for rel in [
+        "home/.claude/{n}",
+        "coordinator/{n}",
+        "{n}",
+        "global-doctrine/{n}",
+        "coordinator/templates/{n}.tmpl",
+        "sub/{n}",
+    ]:
+        c = tmp_path / rel.format(n="CLAUDE.md")
+        a = tmp_path / rel.format(n="AGENTS.md")
+        assert is_claude_md_class(a) is is_claude_md_class(c) is True
+        assert is_ledger_admission_scoped(a) is is_ledger_admission_scoped(c)
+        assert is_governed_claude_md(a, home=home) is is_governed_claude_md(c, home=home)
+    assert is_governed_claude_md(tmp_path / "coordinator" / "AGENTS.md", home=home) is True
+    assert is_governed_claude_md(home / ".claude" / "AGENTS.md", home=home) is True
+    assert is_governed_claude_md(tmp_path / "AGENTS.md", home=home) is False
+
+
+@pytest.mark.parametrize("name", ["myagents.md", "xAGENTS.md", "AGENTS.local.md", "agents.md.bak"])
+def test_name_merely_containing_agents_md_is_not_class(tmp_path: Path, name: str) -> None:
+    assert is_claude_md_class(tmp_path / name) is False
+    assert is_claude_md_class(tmp_path / "coordinator" / name) is False
+
+
+def test_governed_surface_paths_lists_agents_md_only_when_it_exists(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (tmp_path / DEV_REPO_SENTINEL).write_text("s\n", encoding="utf-8")
+    (tmp_path / "coordinator").mkdir()
+    default = governed_surface_paths(home=home, repo_root=tmp_path)
+    assert default == [home / ".claude" / "CLAUDE.md", tmp_path / "coordinator" / "CLAUDE.md"]
+
+    (home / ".claude" / "AGENTS.md").write_text("x", encoding="utf-8")
+    (tmp_path / "coordinator" / "AGENTS.md").write_text("x", encoding="utf-8")
+    assert governed_surface_paths(home=home, repo_root=tmp_path) == [
+        home / ".claude" / "CLAUDE.md",
+        home / ".claude" / "AGENTS.md",
+        tmp_path / "coordinator" / "CLAUDE.md",
+        tmp_path / "coordinator" / "AGENTS.md",
+    ]
+
+
 def test_global_home_claude_md_is_claude_md_class(tmp_path: Path) -> None:
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
@@ -495,6 +541,22 @@ class TestBudgetVerdict:
         assert len(self._verdict(root, SOFT_LIMIT_BYTES + 1).soft) == 1
         assert self._verdict(root, SOFT_LIMIT_BYTES) == BudgetVerdict((), ())
         assert self._verdict(root, SOFT_LIMIT_BYTES - 1) == BudgetVerdict((), ())
+
+    def test_agents_md_gets_the_claude_md_verdict(self, tmp_path: Path) -> None:
+        root = self._dev_repo(tmp_path)
+        path = "coordinator/AGENTS.md"
+        assert len(self._verdict(root, HARD_LIMIT_BYTES + 1, path=path).hard) == 1
+        assert self._verdict(root, SOFT_LIMIT_BYTES, path=path) == BudgetVerdict((), ())
+        assert self._verdict(root, HARD_LIMIT_BYTES + 50000, path="AGENTS.md") == BudgetVerdict((), ())
+
+    def test_agents_md_shares_the_claude_md_watermark_ledger(self, tmp_path: Path) -> None:
+        root = self._dev_repo(tmp_path, self.WM)
+        v = self._verdict(root, 6001, path="coordinator/AGENTS.md")
+        assert len(v.hard) == 1 and "6000" in v.hard[0]
+
+    def test_name_ending_in_agents_md_is_not_gated(self, tmp_path: Path) -> None:
+        v = self._verdict(self._dev_repo(tmp_path), HARD_LIMIT_BYTES + 50000, path="coordinator/myagents.md")
+        assert v == BudgetVerdict((), ())
 
     def test_repo_root_claude_md_ungoverned(self, tmp_path: Path) -> None:
         v = self._verdict(self._dev_repo(tmp_path), HARD_LIMIT_BYTES + 50000, path="CLAUDE.md")

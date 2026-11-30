@@ -100,7 +100,7 @@ def test_missing_cli_exits_127(repo, stub_wm):
     assert rc == 127 and calls == []
 
 
-@pytest.mark.parametrize("agent", ["grok", "agy", "mistral"])
+@pytest.mark.parametrize("agent", ["grok", "agy", "mistral", "muse"])
 def test_each_cli_gets_its_own_argv(repo, stub_wm, agent):
     rc, calls, _ = _run(repo, stub_wm, agent=agent)
     assert rc == 0 and calls[0][1] == [f"/bin/{awl.BINARY.get(agent, agent)}", *wm.WORKER_ARGV[agent]]

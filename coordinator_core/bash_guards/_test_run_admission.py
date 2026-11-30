@@ -75,10 +75,13 @@ def render_remedy(leg: str, **fields: str) -> str:
     return _FORMS_BY_LEG[leg].command.format(**{**_PRINTED_FIELDS, **fields})
 
 
-def printed_remedy(leg: str, **fields: str) -> str:
-    """The remedy line a deny text prints for `leg`: its prose when it has one, else `render_remedy`."""
+def printed_remedy(leg: str, *, caller: str = "", **fields: str) -> str:
+    """The remedy line a deny text prints for `leg`: its prose when it has one, else `render_remedy`.
+    A `caller` that is itself a scoped-run type gets the runnable command, never the dispatch prose."""
     prose = _PRINTED_PROSE.get(leg)
-    return prose if prose is not None else render_remedy(leg, **fields)
+    if prose is None or caller in SCOPED_RUN_TYPES:
+        return render_remedy(leg, **fields)
+    return prose
 
 
 _REMEDY = printed_remedy("scope-refusal")
@@ -101,7 +104,7 @@ class TestRunVerdict:
 _ALLOW = TestRunVerdict(True)
 
 
-def _deny(leg: str, fact: str, remedy: str = _REMEDY) -> TestRunVerdict:
+def _deny(leg: str, fact: str, remedy: str) -> TestRunVerdict:
     return TestRunVerdict(False, leg, fact, remedy)
 
 
@@ -276,18 +279,19 @@ def over_admit_ceiling(payload: Mapping[str, Any]) -> Optional[str]:
 def _scope_verdict(payload: Mapping[str, Any], args: Sequence[str], cwd: str) -> TestRunVerdict:
     from coordinator_core.bash_guards._heavy_command_class import _SCOPED_PYTEST_MAX_FILES, _pytest_targets
 
+    remedy = printed_remedy("scope-refusal", caller=str(payload.get("agent_type") or ""))
     if _has_workers(args):
-        return _deny(LEG_SCOPE, "a subagent test run is serial: -n workers refused")
+        return _deny(LEG_SCOPE, "a subagent test run is serial: -n workers refused", remedy)
     targets = [_unquote(t) for t in _pytest_targets(args)]
     if not targets:
-        return _deny(LEG_SCOPE, "a subagent test run names touched test files or node ids: a bare run refused")
+        return _deny(LEG_SCOPE, "a subagent test run names touched test files or node ids: a bare run refused", remedy)
     files = [t.split("::", 1)[0] for t in targets]
     distinct = len(set(files))
     if distinct > _SCOPED_PYTEST_MAX_FILES:
-        return _deny(LEG_SCOPE, "a subagent test run names at most %d test files, not %d" % (_SCOPED_PYTEST_MAX_FILES, distinct))
+        return _deny(LEG_SCOPE, "a subagent test run names at most %d test files, not %d" % (_SCOPED_PYTEST_MAX_FILES, distinct), remedy)
     bad = [t for t, f in zip(targets, files) if not f.lower().endswith(".py")]
     if bad:
-        return _deny(LEG_SCOPE, "a subagent test run names test files, not %s" % bad[0])
+        return _deny(LEG_SCOPE, "a subagent test run names test files, not %s" % bad[0], remedy)
     repo_root = _git_root(cwd)
     read = _read_touched(payload, repo_root)
     if read is None:
@@ -323,7 +327,11 @@ def test_run_verdict(
         # A caller with no agent_type (a workflow-phase agent) is admitted only through the engine's export wrapper.
         export_only = not agent_type and all(is_engine_export_run(a) for a in pytest_argvs)
         if agent_type not in SCOPED_RUN_TYPES and not export_only:
-            return _deny(LEG_IDENTITY, "only coordinator:test-runner runs pytest in a subagent (the executor's row gate: named test files only)")
+            return _deny(
+                LEG_IDENTITY,
+                "only coordinator:test-runner runs pytest in a subagent (the executor's row gate: named test files only)",
+                _REMEDY,
+            )
         for argv in pytest_argvs:
             verdict = _scope_verdict(payload, _pytest_arg_list(argv), cwd)
             if not verdict.allowed:

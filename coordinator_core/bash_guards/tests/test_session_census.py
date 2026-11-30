@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from coordinator_core.bash_guards._heavy_admission_contract import ProcRow
 from coordinator_core.bash_guards._session_census import heavy_roots, resolve_anchor, session_census
 
@@ -255,3 +257,17 @@ def test_grok_launcher_and_helper_are_not_session_anchors():
     assert resolve_anchor(
         {"pid": 2}, _Prims([R(1, 0, 10, "grok-helper"), R(2, 1, 20, "bash")])
     ) is None
+
+
+@pytest.mark.parametrize("image", ["muse", "muse.exe", "muse-bin-1.4.25", "muse-bin", "vibe", "vibe.exe"])
+def test_muse_and_vibe_images_anchor_a_guarded_command(image):
+    rows = [R(1, 0, 10, image), R(2, 1, 20, "bash"), R(3, 2, 30, "node")]
+    p = _Prims(rows)
+    assert resolve_anchor({"pid": 3}, p).pid == 1
+    assert [r.pid for r in session_census(rows[0], p).heavy] == [3]
+
+
+@pytest.mark.parametrize("image", ["muse-coordinator", "vibe-coordinator", "museum", "vibe-helper", "python", "python3"])
+def test_launchers_and_lookalikes_are_not_session_hosts(image):
+    rows = [R(1, 0, 10, image), R(2, 1, 20, "bash"), R(3, 2, 30, "node")]
+    assert resolve_anchor({"pid": 3}, _Prims(rows)) is None

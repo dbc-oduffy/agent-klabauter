@@ -3673,3 +3673,14 @@ class TestWaitFlagDeferral:
     ])
     def test_still_denied_without_the_wait_flag(self, grant_repo, held_mutex, command):
         assert _enveloped(guard.check)(_payload(command, grant_repo)) is not None
+
+
+def test_script_flag_value_drops_value_word_but_keeps_existing_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "tests").mkdir()
+    value_cfg = ["python", "run.py", "--tier", "fast"]
+    assert guard._is_script_flag_value(value_cfg, "fast") is True
+    assert guard._runner_positionals(value_cfg) == []
+    dir_cfg = ["python", "run.py", "--verbose", "tests"]
+    assert guard._is_script_flag_value(dir_cfg, "tests") is False
+    assert guard._runner_positionals(dir_cfg) == ["tests"]

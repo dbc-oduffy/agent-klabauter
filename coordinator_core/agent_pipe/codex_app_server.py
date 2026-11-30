@@ -244,6 +244,52 @@ def enqueue(argv: list[str], thread_id: str, text: str, message_id: str) -> str:
         return submission["id"]
 
 
+_NO_HISTORY_CODE = -32600
+_NO_HISTORY_TEXT = ("no rollout", "not materialized")
+
+
+def submission_state(argv: list[str], thread_id: str, message_id: str) -> bool:
+    """True when `enqueue(..., message_id)` was accepted: still queued, or already a recorded user message.
+
+    Read-only: never thread/resume, turn/start or turn/steer. Only a `thread/turns/list` -32600
+    error saying "no rollout" or "not materialized" means the thread has no history (False);
+    every other RPC error, timeout, EOF and unreachable daemon raises.
+    """
+    deadline = time.monotonic() + 0.2
+    with _connect(argv, experimental=True, timeout=0.2) as conn:
+        cursor: Optional[str] = None
+        seen: set[str] = set()
+        while True:
+            params: dict = {"threadId": thread_id}
+            if cursor:
+                params["cursor"] = cursor
+            result = conn.request("thread/queue/list", params, deadline) or {}
+            for sub in result.get("data") or []:
+                if isinstance(sub, dict) and sub.get("clientUserMessageId") == message_id:
+                    return True
+            cursor = result.get("nextCursor")
+            if not cursor or cursor in seen:
+                break
+            seen.add(cursor)
+        try:
+            listed = conn.request(
+                "thread/turns/list",
+                {"threadId": thread_id, "limit": 20, "sortDirection": "desc", "itemsView": "full"},
+                deadline,
+            ) or {}
+        except AppServerError as exc:
+            text = exc.message.lower()
+            if exc.code == _NO_HISTORY_CODE and any(t in text for t in _NO_HISTORY_TEXT):
+                return False
+            raise
+        for turn in listed.get("data") or []:
+            for item in (turn or {}).get("items") or []:
+                if (isinstance(item, dict) and item.get("type") == "userMessage"
+                        and item.get("clientId") == message_id):
+                    return True
+        return False
+
+
 def loaded_threads(argv: list[str]) -> list[str]:
     """Ids of every thread loaded in the daemon (all pages), the live TUI's included."""
     ids: list[str] = []

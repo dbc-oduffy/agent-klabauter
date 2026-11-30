@@ -67,6 +67,11 @@ def test_other_file_hit_names_path_and_line(tmp_path):
     assert got == {_OLD: [f"{_A}:2"]}
 
 
+def test_root_agents_md_citation_is_a_live_hit(tmp_path):
+    repo = _repo(tmp_path, {_OLD: "# DR-5\n", "AGENTS.md": "see DR-5\n"})
+    assert live_citations(repo, [CitationTarget(_OLD, 5, "DR-6")]) == {_OLD: ["AGENTS.md:1"]}
+
+
 def test_git_grep_failure_returns_empty(tmp_path):
     failed = subprocess.CompletedProcess([], 2, stdout=b"", stderr=b"fatal: boom")
     with patch.object(dc.subprocess, "run", return_value=failed):

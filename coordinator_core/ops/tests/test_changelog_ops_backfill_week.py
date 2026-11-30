@@ -127,3 +127,24 @@ def test_handler_returns_composed_and_writes_nothing(repo) -> None:
     ]
     assert result["backfilled"] == []
     assert not (repo / "archive").exists()
+
+
+def test_week_summary_lands_through_the_atomic_writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import _week_summary
+
+    calls: list[tuple[Path, bytes]] = []
+    real = _week_summary.atomic_write_bytes
+
+    def spy(target, data, **kw):
+        calls.append((Path(target), data))
+        return real(target, data, **kw)
+
+    monkeypatch.setattr(_week_summary, "atomic_write_bytes", spy)
+    dest = tmp_path / "wk"
+    dest.mkdir()
+    (dest / "2026-03-03.md").write_text("x", encoding="utf-8")
+    out = _week_summary.write_week_summary(dest, "2026-03-02")
+    assert out == dest / "WEEK-SUMMARY.md"
+    assert [c[0] for c in calls] == [out], "write bypassed atomic_write_bytes"
+    assert calls[0][1] == out.read_bytes()
+    assert out.read_bytes().startswith(b"---\nrollup_schema: 1\n") and b"\r" not in out.read_bytes()

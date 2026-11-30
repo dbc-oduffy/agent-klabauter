@@ -85,3 +85,23 @@ def test_cap_is_not_hang_restart_cap():
     from coordinator_core.warm import hang_restart
 
     assert bd.RESPAWN_BACKOFF_CAP_SECS < hang_restart.RESTART_BACKOFF_CAP_SECS
+
+
+def test_trim_lands_through_the_atomic_writer(tmp_path, monkeypatch):
+    from coordinator_core import atomic_replace
+
+    calls = []
+    real = atomic_replace.atomic_write_bytes
+
+    def spy(target, data, **kw):
+        calls.append(target)
+        return real(target, data, **kw)
+
+    monkeypatch.setattr(atomic_replace, "atomic_write_bytes", spy)
+    p = bd.boot_death_path(tmp_path)
+    _death(p, bd.MAX_ROWS)
+    assert calls == []
+    _death(p)
+    assert calls == [p], "trim bypassed atomic_write_bytes"
+    assert len(p.read_text().splitlines()) == bd.MAX_ROWS
+    assert [f.name for f in tmp_path.iterdir()] == [p.name]

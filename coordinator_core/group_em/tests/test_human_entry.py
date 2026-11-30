@@ -31,6 +31,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     h = tmp_path / "home"
     (h / ".claude" / "projects" / "proj-a").mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(h / ".claude"))
+    monkeypatch.setenv("CODEX_HOME", str(h / ".codex"))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     return h
 
@@ -236,5 +237,107 @@ def test_a_new_claim_misses_the_prior_claims_cached_verdict(home, tmp_path: Path
     nomination.claim(str(repo), SID, prompt_id=PID)
     _write(home, _line())
     assert _status(repo) == "verified"
-    nomination.claim(str(repo), SID, prompt_id="forged-second")
+    second = nomination.claim(str(repo), SID, prompt_id="forged-second")
+    assert second["claimed"] is False
+    assert second["entry_status"] == "pending"
+    assert nomination.read_record(str(repo))["entry_evidence"]["prompt_id"] == PID
+
+    forged = dict(nomination.read_record(str(repo)))
+    forged["entry_evidence"] = {"prompt_id": "forged-second", "claimed_at": "2026-10-06T00:00:00Z"}
+    assert nomination.entry_status(forged, time.time() + 120)["status"] == "rejected"
+
+
+CODEX_HOME_DIR = "/the/group-em-home"
+
+
+def _codex_meta(cwd=CODEX_HOME_DIR, source="vscode", thread_source="user", sid=SID, **over) -> str:
+    payload = {
+        "session_id": sid, "id": sid, "timestamp": "2026-11-30T00:00:00.000Z", "cwd": cwd,
+        "originator": "codex-tui", "source": source, "thread_source": thread_source,
+    }
+    payload.update(over)
+    return json.dumps({"timestamp": "2026-11-30T00:00:01.000Z", "type": "session_meta", "payload": payload})
+
+
+def _codex_write(home, *lines, sid=SID) -> Path:
+    d = home / ".codex" / "sessions" / "2026" / "11" / "30"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"rollout-2026-11-30T00-00-00-{sid}.jsonl"
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def codex_home(home, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(human_entry, "_in_home", lambda cwd: cwd.startswith(CODEX_HOME_DIR))
+    return home
+
+
+def _home_claim(repo, **extra) -> dict:
+    return nomination.claim(str(repo), SID, entry_kind=human_entry.HOME_START, **extra)
+
+
+def test_codex_home_start_claim_verifies_from_the_native_rollout(codex_home, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _codex_write(codex_home, _codex_meta())
+
+    assert _home_claim(repo)["claimed"] is True
+    assert _status(repo) == "verified"
+    assert nomination.read_authoritative(str(repo))["session_id"] == SID
+    assert nomination.who(str(repo))["entry_status"] == "verified"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _codex_meta(cwd="/elsewhere"),
+        _codex_meta(source="exec"),
+        _codex_meta(source={"subagent": {"other": "guardian"}}, thread_source="guardian_review", parent_thread_id="p"),
+        _codex_meta(id="00000000-0000-0000-0000-000000000000"),
+    ],
+    ids=["wrong-cwd", "headless", "subagent", "wrong-uuid"],
+)
+def test_codex_home_start_claim_against_refuting_rollout_is_refused(codex_home, tmp_path: Path, line) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _codex_write(codex_home, line)
+    with pytest.raises(nomination.NotHumanEnteredError):
+        _home_claim(repo)
+    assert nomination.who(str(repo)) is None
+
+
+def test_codex_claim_pends_inside_the_window_rejects_after_and_verifies_on_authentic_arrival(codex_home, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    path = _codex_write(codex_home)
+    _home_claim(repo)
+    assert _status(repo) == "pending"
+    assert nomination.read_authoritative(str(repo)) is None
     assert _status(repo, time.time() + 120) == "rejected"
+
+    path.write_text(_codex_meta() + "\n", encoding="utf-8")
+    assert _status(repo, time.time() + 125) == "verified"
+
+
+def test_codex_rollout_with_group_em_text_never_verifies_a_prompt_id_claim(codex_home, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _codex_write(codex_home, _codex_meta(), _line())
+    nomination.claim(str(repo), SID, prompt_id=PID)
+    assert _status(repo, time.time() + 120) == "rejected"
+
+
+def test_codex_lookup_stays_fast_over_a_deep_session_store(codex_home) -> None:
+    root = codex_home / ".codex" / "sessions"
+    for day in range(1, 29):
+        for month in range(1, 13):
+            d = root / "2026" / f"{month:02d}" / f"{day:02d}"
+            d.mkdir(parents=True)
+            for n in range(4):
+                (d / f"rollout-2026-{month:02d}-{day:02d}T00-00-0{n}-0000000{n}-0000-0000-0000-000000000000.jsonl").write_text("{}\n")
+    _codex_write(codex_home, _codex_meta())
+
+    assert len(human_entry.codex_rollout_paths(SID)) == 1
+    scan = in_process_time_ms(lambda: human_entry.earliest_cwd_entry(SID))
+    assert scan["process_time_ms"] < 500

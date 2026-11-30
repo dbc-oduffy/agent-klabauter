@@ -7,12 +7,22 @@ emits. A result without an integer exit is red: an agent that skipped the comman
 
 from __future__ import annotations
 
+import json
 import shlex
 from typing import Any, Iterable, Mapping, Optional
 
 from coordinator_core.ops.dispatch_emit import objective_check
 
-__all__ = ["DEMOTE_RED_JS", "acceptance_test_command_rows", "demote_red"]
+__all__ = [
+    "DEMOTE_RED_JS",
+    "FLUSH_FAILURE_EXIT",
+    "TEST_INFRA_ITEM_KEY",
+    "acceptance_test_command_rows",
+    "demote_red",
+]
+
+TEST_INFRA_ITEM_KEY = "test_infra"
+FLUSH_FAILURE_EXIT = 120  # invariant: a member of retest_targeted.INFRA_EXITS (test-pinned)
 
 _RUNNER_HEADS = ("python", "python3", "py")
 
@@ -75,24 +85,42 @@ def demote_red(verdicts: list, results: list) -> list:
     """A copy of `verdicts` where every `met` item named in a red result's `register_rows` becomes
     `not_met` with `remaining: ["acceptance exit <n>: <command>"]`. A result is `{row_id,
     register_rows, command, exit}`; red is any exit that is not the integer 0 (`<n>` reads
-    `unreported` when absent or non-integer)."""
+    `unreported` when absent or non-integer). An integer exit of FLUSH_FAILURE_EXIT is not red: the
+    met item keeps its status, gains `test_infra: true` and an `acceptance infra exit <n>: <command>`
+    entry in `test_infra_detail`, unless another result for the item is red (red wins)."""
     red = []
+    infra = []
     for result in results:
         if not isinstance(result, Mapping):
             continue
         code = _exit_of(result)
         if code == 0:
             continue
-        shown = "unreported" if code is None else str(code)
         regs = result.get("register_rows")
-        red.append((regs if isinstance(regs, list) else [], f"acceptance exit {shown}: {result.get('command')}"))
+        regs = regs if isinstance(regs, list) else []
+        if code == FLUSH_FAILURE_EXIT:
+            infra.append((regs, f"acceptance infra exit {code}: {result.get('command')}"))
+            continue
+        shown = "unreported" if code is None else str(code)
+        red.append((regs, f"acceptance exit {shown}: {result.get('command')}"))
     out = []
     for item in verdicts:
         if isinstance(item, Mapping) and item.get("status") == "met":
+            demoted = False
             for regs, message in red:
                 if item.get("id") in regs:
                     item = {**item, "status": "not_met", "remaining": [message]}
+                    demoted = True
                     break
+            if not demoted:
+                details = [m for regs, m in infra if item.get("id") in regs]
+                if details:
+                    prior = item.get("test_infra_detail")
+                    item = {
+                        **item,
+                        TEST_INFRA_ITEM_KEY: True,
+                        "test_infra_detail": (prior if isinstance(prior, list) else []) + details,
+                    }
         out.append(item)
     return out
 
@@ -100,19 +128,30 @@ def demote_red(verdicts: list, results: list) -> list:
 DEMOTE_RED_JS = """\
 const _demoteRed = (verdicts, results) => {
   const red = [];
+  const infra = [];
   for (const r of results ?? []) {
     if (!r || typeof r !== 'object') continue;
     const ok = Number.isInteger(r.exit);
     if (ok && r.exit === 0) continue;
-    red.push([Array.isArray(r.register_rows) ? r.register_rows : [], 'acceptance exit ' + (ok ? String(r.exit) : 'unreported') + ': ' + String(r.command)]);
+    const regs = Array.isArray(r.register_rows) ? r.register_rows : [];
+    if (ok && r.exit === %(infra_exit)s) {
+      infra.push([regs, 'acceptance infra exit ' + String(r.exit) + ': ' + String(r.command)]);
+      continue;
+    }
+    red.push([regs, 'acceptance exit ' + (ok ? String(r.exit) : 'unreported') + ': ' + String(r.command)]);
   }
   return (verdicts ?? []).map((item) => {
     if (item && typeof item === 'object' && item.status === 'met') {
       for (const [regs, message] of red) {
         if (regs.includes(item.id)) return { ...item, status: 'not_met', remaining: [message] };
       }
+      const details = infra.filter(([regs]) => regs.includes(item.id)).map(([, message]) => message);
+      if (details.length) {
+        const prior = Array.isArray(item.test_infra_detail) ? item.test_infra_detail : [];
+        return { ...item, %(infra_key)s: true, test_infra_detail: prior.concat(details) };
+      }
     }
     return item;
   });
 };
-"""
+""" % {"infra_exit": json.dumps(FLUSH_FAILURE_EXIT), "infra_key": TEST_INFRA_ITEM_KEY}

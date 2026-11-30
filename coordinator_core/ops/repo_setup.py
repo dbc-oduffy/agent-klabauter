@@ -1,8 +1,8 @@
 """
 coordinator_core.ops.repo_setup -- the "repo.setup" op: onboard ONE git work tree and return a verdict.
 
-Purpose: the deterministic half of DoE's repo-setup mechanics (detection, CLAUDE.md and
-docs/README.md render, directories, .gitignore block, hooks, git config, substrate seeds, tripwire
+Purpose: the deterministic half of DoE's repo-setup mechanics (detection, CLAUDE.md migration into
+AGENTS.md, AGENTS.md and docs/README.md render, directories, .gitignore block, hooks, git config, substrate seeds, tripwire
 copies) as one in-process op. The reply is the contract verdict ``{created, already_existed, open,
 needs_attention}`` (``repo_setup_contract.VERDICT_SCHEMA``).
 
@@ -33,6 +33,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional
 
+from coordinator_core import project_doctrine
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.repo_setup_contract import Verdict, make_item, validate_answers
 from coordinator_core.session import record_homes
@@ -46,8 +47,9 @@ _CONSUMER_DIRS = (
     "docs/plans",
     Path(record_homes.home_dir("", "handoffs")).as_posix(),
     "scratch/subagent-sandbox",
+    "state/cross-repo/inbox",
 )
-_AUTHOR_DIRS = ("docs", "scratch/subagent-sandbox")
+_AUTHOR_DIRS = ("docs", "scratch/subagent-sandbox", "state/cross-repo/inbox")
 _ORIENTATION_CACHE = "## Active workstreams\n\n## Branch\n\n## Pinboard\n"
 _TRIPWIRE_BASE = (
     "test_machine_local_state_tracked.py",
@@ -65,7 +67,7 @@ _HOOK_KEPT = frozenset({"already-current", "left-append-form", "left-legacy-appe
 class _Ctx:
     """One onboarding run: the target, the resolved answers, and the verdict being built."""
 
-    def __init__(self, root: Path, answers: dict, verdict: Verdict, dry_run: bool = False):
+    def __init__(self, root: Path, answers: dict, verdict: Verdict, dry_run: bool = False) -> None:
         self.root = root
         self.answers = answers
         self.v = verdict
@@ -73,7 +75,7 @@ class _Ctx:
         self.project_type = "general"
         self.subtypes: list = []
         self.cross_platform = False
-        self.rendered_claude_md = False
+        self.rendered_agents_md = False
 
     def rel(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
@@ -246,11 +248,18 @@ def _step_project_type(ctx: _Ctx) -> None:
 
 
 def _step_render_docs(ctx: _Ctx) -> None:
-    claude_md, readme = ctx.root / "CLAUDE.md", ctx.root / "docs" / "README.md"
-    todo = [p for p in (claude_md, readme) if not p.exists()]
-    for p in (claude_md, readme):
-        if p.exists():
-            ctx.existed("render", f"{ctx.rel(p)} present", p)
+    agents_md, readme = ctx.root / project_doctrine.AGENTS_MD, ctx.root / "docs" / "README.md"
+    outcome = project_doctrine.migrate(ctx.root, dry_run=ctx.dry_run)
+    if outcome in ("moved", "merged", "removed"):
+        ctx.created("render", f"CLAUDE.md {outcome} into AGENTS.md", agents_md)
+    elif outcome == "blocked":
+        ctx.attention("render", "CLAUDE.md migration into AGENTS.md blocked; AGENTS.md not rendered", agents_md)
+    render_agents = outcome == "absent"
+    todo = ([agents_md] if render_agents else []) + ([readme] if not readme.exists() else [])
+    if outcome == "present":
+        ctx.existed("render", "AGENTS.md present", agents_md)
+    if readme.exists():
+        ctx.existed("render", f"{ctx.rel(readme)} present", readme)
     if not todo:
         return
     templates = _templates_dir(_plugin_root())
@@ -259,7 +268,7 @@ def _step_render_docs(ctx: _Ctx) -> None:
             ctx.attention("render", "repo-setup templates directory not resolvable (no plugin root)", p)
         return
     name = ctx.answers.get("project_name") or ctx.root.name
-    if claude_md in todo:
+    if agents_md in todo:
         from coordinator_core._settings_home import claude_config_dir
         from coordinator_core.ops.render_template import render
 
@@ -283,12 +292,12 @@ def _step_render_docs(ctx: _Ctx) -> None:
             ],
         )
         if err is not None:
-            ctx.attention("render", f"CLAUDE.md not rendered: {err}", claude_md)
+            ctx.attention("render", f"AGENTS.md not rendered: {err}", agents_md)
         else:
-            ctx.write_new(claude_md, rendered)
-            ctx.rendered_claude_md = True
-            ctx.created("render", "CLAUDE.md rendered", claude_md)
-            ctx.open("render", "fill in CLAUDE.md Project Overview, Build & Test and Runtime conventions", claude_md)
+            ctx.write_new(agents_md, rendered)
+            ctx.rendered_agents_md = True
+            ctx.created("render", "AGENTS.md rendered", agents_md)
+            ctx.open("render", "fill in AGENTS.md Project Overview, Build & Test and Runtime conventions", agents_md)
     if readme in todo:
         tpl = templates / "README.md.template"
         if not tpl.is_file():
@@ -509,14 +518,14 @@ def _step_seeds(ctx: _Ctx) -> None:
         ctx.open("seed-fnm-pin", f"install the pinned Node version with: setup-fnm-pin {ctx.root.as_posix()}")
 
     if _machine_profile() == "author":
-        claude_md = ctx.root / "CLAUDE.md"
-        before = _read(claude_md) if claude_md.is_file() else None
+        agents_md = ctx.root / project_doctrine.AGENTS_MD
+        before = _read(agents_md) if agents_md.is_file() else None
         rc, out, err = _capture(setup_rag_decision.setup_rag_decision, ["--root", str(ctx.root)])
         if rc != 0:
             ctx.attention("seed-rag-decision", err or out or f"exit {rc}")
-        elif claude_md.is_file() and _read(claude_md) != before:
-            declare_write(claude_md)
-            ctx.created("seed-rag-decision", "un-indexed tripwire recorded in CLAUDE.md", claude_md)
+        elif agents_md.is_file() and _read(agents_md) != before:
+            declare_write(agents_md)
+            ctx.created("seed-rag-decision", "un-indexed tripwire recorded in AGENTS.md", agents_md)
         else:
             ctx.existed("seed-rag-decision", "RAG decision already recorded or index offered")
 

@@ -1136,31 +1136,73 @@ def _configured_root() -> str:
     return _configured_root_and_source()[0]
 
 
+_stale_root_warned: set = set()
+
+
+def _warn_stale_root_once(root: str, source: str) -> None:
+    key = (root, source)
+    if key in _stale_root_warned:
+        return
+    _stale_root_warned.add(key)
+    print(
+        f"[warm-client] {source} names an engine root that does not exist: {root}; "
+        "stale pointer, skipped.",
+        file=sys.stderr,
+    )
+
+
+def _resolve_configured_root() -> "tuple[str, str, list]":
+    """(root, source, stale): the first channel naming an engine root that exists
+    (`COORDINATOR_CLONE_ROOT`, settings `.agent-klabauter-root`, door sidecar);
+    `stale` lists the (root, source) pairs of nonexistent roots skipped before it.
+    No root exists: the first named stale root, with every stale pair in `stale`.
+    Nothing named: ("", sidecar path, [])."""
+    sidecar = str(_settings_home() / "bin" / "door.engine-root.txt")
+    channels = (
+        (CONFIGURED_ROOT_ENV, lambda: os.environ.get(CONFIGURED_ROOT_ENV, "").strip()),
+        (str(_settings_home() / "machine-local" / ".agent-klabauter-root"), _settings_configured_root),
+        (sidecar, _door_sidecar_root),
+    )
+    stale: list = []
+    for source, read in channels:
+        root = read()
+        if not root:
+            continue
+        if os.path.isdir(root):
+            for stale_root, stale_source in stale:
+                _warn_stale_root_once(stale_root, stale_source)
+            return root, source, stale
+        stale.append((root, source))
+    for stale_root, stale_source in stale:
+        _warn_stale_root_once(stale_root, stale_source)
+    if stale:
+        return stale[0][0], stale[0][1], stale
+    return "", sidecar, []
+
+
 def _configured_root_and_source() -> "tuple[str, str]":
     """The configured engine root and the channel that named it."""
-    root = os.environ.get(CONFIGURED_ROOT_ENV, "").strip()
-    if root:
-        return root, CONFIGURED_ROOT_ENV
-    root = _settings_configured_root()
-    if root:
-        return root, str(_settings_home() / "machine-local" / ".agent-klabauter-root")
-    root = _door_sidecar_root()
-    return root, str(_settings_home() / "bin" / "door.engine-root.txt")
+    root, source, _ = _resolve_configured_root()
+    return root, source
 
 
 def _describe_foreign_root() -> str:
-    root, source = _configured_root_and_source()
-    if not os.path.isdir(root):
-        return f"{source} names an engine root that does not exist: {root}"
-    return f"{source} names another engine root: {root}"
+    root, source, stale = _resolve_configured_root()
+    if os.path.isdir(root):
+        return f"{source} names another engine root: {root}"
+    return "; ".join(
+        f"{src} names an engine root that does not exist: {r}" for r, src in stale
+    ) or f"{source} names an engine root that does not exist: {root}"
 
 
 def _configured_root_is_foreign() -> bool:
     """True when the session names an engine root other than the clone this
     client was imported from: `COORDINATOR_CLONE_ROOT`, else the settings-home
-    `.agent-klabauter-root`, else the door sidecar's root. This clone's endpoint reaches only this clone's
+    `.agent-klabauter-root`, else the door sidecar's root, each skipped when its
+    root does not exist. This clone's endpoint reaches only this clone's
     server, so serving the session would run another root's code; the caller
-    goes cold, never spawns. No named root is not foreign."""
+    goes cold, never spawns. No named root is not foreign; only nonexistent
+    roots are foreign."""
     configured = _configured_root()
     if not configured:
         return False
@@ -1189,12 +1231,12 @@ def _endpoint_name(token: str) -> str:
 
 
 def _sidecar_keyed_clone() -> "Optional[Path]":
-    """The door sidecar's root when it is the only configured source, so the
+    """The door sidecar's root when it is the channel the selection chose, so the
     endpoint is keyed on it; None keeps the import clone's key."""
-    if os.environ.get(CONFIGURED_ROOT_ENV, "").strip() or _settings_configured_root():
-        return None
-    root = _door_sidecar_root()
-    return Path(root) if root else None
+    root, source, _ = _resolve_configured_root()
+    if root and os.path.isdir(root) and source == str(_settings_home() / "bin" / "door.engine-root.txt"):
+        return Path(root)
+    return None
 
 
 def _open_pipe(endpoint: str):

@@ -195,6 +195,7 @@ doctrine-cut-and-refill-gate.md § C7a (coordinator-content-repo)
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import posixpath
 import re
@@ -987,14 +988,17 @@ def _mentions_governed_identifier(text: str, identifiers_lower: Tuple[str, ...])
     return any(_identifier_in(identifier, folded) for identifier in identifiers_lower)
 
 
-#: ``claude.md`` is matched as a whole basename: a name that merely ends in it
-#: (``coordinator-content-repo.md``, ``my_claude.md``) is not the doctrine file.
+#: invariant: ``claude.md`` and ``agents.md`` are matched as whole basenames: a name that merely ends in
+#: one (``coordinator-content-repo.md``, ``my_agents.md``) is not the doctrine file.
 _BARE_CLAUDE_MD_RE = re.compile(r"(?<![\w.-])claude\.md")
+_BARE_AGENTS_MD_RE = re.compile(r"(?<![\w.-])agents\.md")
 
 
 def _identifier_in(identifier: str, lowered: str) -> bool:
     if identifier == "claude.md":
         return bool(_BARE_CLAUDE_MD_RE.search(lowered))
+    if identifier == "agents.md":
+        return bool(_BARE_AGENTS_MD_RE.search(lowered))
     return identifier in lowered
 
 
@@ -2026,9 +2030,11 @@ def _is_unimatrix_send_read_shape(segment: str) -> bool:
     return os.path.basename(script.replace("\\", "/")).lower() == "unimatrix-send.py"
 
 
-def _split_top_level_segments(cmd: str) -> "list[str]":
-    segments: "list[str]" = []
-    current: "list[str]" = []
+def _segment_spans(cmd: str, *, pipelines: bool = False) -> "list[tuple[int, int]]":
+    """``(start, end)`` of each top-level segment. ``pipelines=True`` keeps ``|`` inside a
+    segment and also cuts at a lone ``&``."""
+    spans: "list[tuple[int, int]]" = []
+    start = 0
     quote: Optional[str] = None
     paren_depth = 0
     i = 0
@@ -2036,45 +2042,49 @@ def _split_top_level_segments(cmd: str) -> "list[str]":
     while i < n:
         ch = cmd[i]
         if quote:
-            current.append(ch)
             if ch == quote and (quote == "'" or cmd[i - 1] != "\\"):
                 quote = None
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
-            current.append(cmd[i: i + 2])
             i += 2
             continue
         if ch in ("'", '"'):
             quote = ch
-            current.append(ch)
             i += 1
             continue
         if ch == "(":
             paren_depth += 1
-            current.append(ch)
             i += 1
             continue
         if ch == ")":
             paren_depth = max(0, paren_depth - 1)
-            current.append(ch)
             i += 1
             continue
         if paren_depth == 0:
             if cmd[i: i + 2] in ("&&", "||"):
-                segments.append("".join(current))
-                current = []
+                spans.append((start, i))
                 i += 2
+                start = i
                 continue
-            if ch in (";", "|", "\n"):
-                segments.append("".join(current))
-                current = []
+            lone_amp = (
+                pipelines
+                and ch == "&"
+                and cmd[i - 1: i] not in ("<", ">", "|")
+                and cmd[i + 1: i + 2] != ">"
+            )
+            if ch in (";", "\n") or (ch == "|" and not pipelines) or lone_amp:
+                spans.append((start, i))
                 i += 1
+                start = i
                 continue
-        current.append(ch)
         i += 1
-    segments.append("".join(current))
-    return segments
+    spans.append((start, n))
+    return spans
+
+
+def _split_top_level_segments(cmd: str) -> "list[str]":
+    return [cmd[start:end] for start, end in _segment_spans(cmd)]
 
 
 def _leading_assignment_text(segment: str) -> str:
@@ -2615,6 +2625,17 @@ def _is_fetch_to_ungoverned_file_shape(
 
 _GIT_WORD_RE = re.compile(r"(?<![\w.-])git(?![\w-])")
 _SUBST_PLACEHOLDER_RE = re.compile(r"\$s(?!\w)")
+
+
+def _literal_non_md_suffix(text: str, pos: int) -> bool:
+    """True when the shell word continues past ``pos`` with literal text not ending in ``.md``."""
+    end = pos
+    while end < len(text) and not text[end].isspace() and text[end] not in ";&|<>()":
+        end += 1
+    suffix = text[pos:end].replace('"', "").replace("'", "")
+    if not suffix or any(ch in suffix for ch in "$`*?[{~\\"):
+        return False
+    return not suffix.lower().endswith(".md")
 _GIT_SUBST_READ_SUBCOMMANDS = frozenset({
     "ls-tree", "show", "log", "diff", "ls-files", "rev-parse", "cat-file", "blame",
     "status", "rev-list", "merge-base", "show-ref",
@@ -2724,8 +2745,7 @@ class _SinkClassifier:
             if segment.strip()
         )
 
-    @staticmethod
-    def _extract_substitutions(text: str) -> "Optional[tuple[str, list[str]]]":
+    def _extract_substitutions(self, text: str) -> "Optional[tuple[str, list[str]]]":
         out: "list[str]" = []
         inners: "list[str]" = []
         quote = ""
@@ -2744,14 +2764,30 @@ class _SinkClassifier:
                 quote = ch
             if quote != "'" and (ch == "`" or text.startswith("$(", i)):
                 if ch == "`":
-                    return None
-                span, consumed = _copy_command_substitution(text, i)
-                if not span.endswith(")"):
-                    return None
-                inners.append(span[2:-1])
-                # invariant: a git-derived value names a path nobody resolved, so the placeholder
-                # must fail sink_ok and command-position checks; other substitutions keep "x".
-                out.append("$s" if _GIT_WORD_RE.search(span) else "x")
+                    end = text.find("`", i + 1)
+                    span, consumed = text[i: end + 1], end + 1 - i
+                    if (
+                        end == -1
+                        or "\\" in span
+                        or "$(" in span
+                        or _GIT_WORD_RE.search(span)
+                    ):
+                        return None
+                    inner = span[1:-1]
+                else:
+                    span, consumed = _copy_command_substitution(text, i)
+                    if not span.endswith(")"):
+                        return None
+                    inner = span[2:-1]
+                inners.append(inner)
+                # invariant: a git-derived value, or a substitution naming a governed file with
+                # nothing literal after it in its word, names a path nobody resolved: the
+                # placeholder must fail sink_ok and command-position checks.
+                unresolved = bool(_GIT_WORD_RE.search(span)) or (
+                    _mentions_governed_identifier(inner, self.ids)
+                    and not _literal_non_md_suffix(text, i + consumed)
+                )
+                out.append("$s" if unresolved else "x")
                 i += consumed
                 continue
             out.append(ch)
@@ -2954,6 +2990,185 @@ class _SinkClassifier:
         return not _has_non_redirect_write_marker("".join(blanked))
 
 
+_BINDING_HEADS = frozenset({
+    "for", "case", "select", "read", "declare", "typeset", "local", "export", "readonly",
+    "let", "mapfile", "readarray", "getopts",
+})
+_SCOPE_DEFINING_RE = re.compile(
+    r"(?<![\w.-])(?:alias|source|function)\s|(?:^|[;&|(\n])\s*\.\s+\S|\w\s*\(\s*\)\s*\{"
+    r"|(?<![\w$])PATH\+?="
+)
+_UNRESOLVED_PARAM_RE = re.compile(r"\$(?:[@*_0-9]|\{)")
+_XARGS_WORD_RE = re.compile(r"(?<![\w-])xargs(?![\w-])")
+_PRINTF_V_RE = re.compile(r"(?<![\w-])printf\s+-v\b")
+
+
+def _binds_a_variable(pipeline: str) -> bool:
+    for segment in _split_top_level_segments(pipeline):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            return True
+        while words and words[0].lower() in _SINK_LEADING_KEYWORDS:
+            words = words[1:]
+        if words and (_ASSIGN_RE.match(words[0]) or words[0] in _BINDING_HEADS):
+            return True
+    return bool(_PRINTF_V_RE.search(pipeline))
+
+
+def _moves_cwd(pipeline: str) -> bool:
+    for segment in _split_top_level_segments(pipeline):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            return True
+        while words and (_ASSIGN_RE.match(words[0]) or words[0].lower() in _SINK_LEADING_KEYWORDS):
+            words = words[1:]
+        if words and re.sub(r"\.exe\Z", "", words[0].replace("\\", "/").rsplit("/", 1)[-1].lower()) in _SINK_CWD_MOVERS:
+            return True
+    return False
+
+
+def _has_dynamic_word(pipeline: str) -> bool:
+    """A substitution, glob, brace or tilde word, or a parameter this command may not have bound."""
+    if _has_live_command_substitution(pipeline) or "`" in pipeline:
+        return True
+    if _UNRESOLVED_PARAM_RE.search(pipeline) or re.search(r"(?<!\S)~", pipeline):
+        return True
+    mask = _unquoted_mask(pipeline)
+    for k, ch in enumerate(pipeline):
+        if not mask[k]:
+            continue
+        if ch in "*[" or (ch == "?" and pipeline[k - 1: k] != "$"):
+            return True
+        if ch == "{" and not pipeline[k + 1: k + 2].isspace():
+            return True
+    return False
+
+
+def _names_a_bound_variable(pipeline: str, whole: str) -> bool:
+    for match in re.finditer(r"\$\{?([A-Za-z_]\w*)", pipeline):
+        name = re.escape(match.group(1))
+        rest = re.sub(r"\$\{?" + name + r"\}?", " ", whole)
+        if re.search(r"(?<![\w$])" + name + r"(?!\w)", rest):
+            return True
+    return False
+
+
+def _pipeline_sink_literals(pipeline: str) -> "list[str]":
+    targets = list(_resolved_write_sink_targets(pipeline))
+    for match in _ANY_REDIRECT_RE.finditer(pipeline):
+        targets.append(match.group("dq") or match.group("sq") or match.group("bare") or "")
+    return [t.strip().strip("\"'") for t in targets if t.strip().strip("\"'") not in ("", "/dev/null")]
+
+
+def _read_only_pipeline_spans(
+    original: str, text: str, identifiers_lower: Tuple[str, ...]
+) -> "list[tuple[int, int]]":
+    """Spans of ``text`` holding a governed pipeline that a fresh sink classifier proves read-only
+    on its own, empty unless every other pipeline is plain: it names no value this command
+    computes, and none of the proven pipeline's own sinks."""
+    if "<<" in original and _without_data_heredocs(original) is None:
+        return []
+    if _SCOPE_DEFINING_RE.search(text):
+        return []
+    probe = _SinkClassifier(identifiers_lower)
+    split = probe._extract_substitutions(text)
+    if split is None:
+        return []
+    has_substitution = bool(split[1])
+    pipelines = [
+        (start, end, text[start:end])
+        for start, end in _segment_spans(text, pipelines=True)
+        if text[start:end].strip()
+    ]
+    proven: "list[bool]" = []
+    moved = False
+    for _start, _end, pipeline in pipelines:
+        fresh = _SinkClassifier(identifiers_lower)
+        fresh.moved = moved
+        fresh.has_substitution = has_substitution
+        proven.append(not _binds_a_variable(pipeline) and fresh.command_ok(pipeline))
+        moved = moved or _moves_cwd(pipeline)
+    unproven = [p for (_s, _e, p), ok in zip(pipelines, proven) if not ok]
+    redirect_checker = _SinkClassifier(identifiers_lower)
+    redirect_checker.moved = moved
+    for pipeline in unproven:
+        if (
+            _has_dynamic_word(pipeline)
+            or _XARGS_WORD_RE.search(pipeline)
+            or _names_a_bound_variable(pipeline, text)
+            or redirect_checker._strip_redirects(pipeline) is None
+        ):
+            return []
+    spans: "list[tuple[int, int]]" = []
+    for (start, end, pipeline), ok in zip(pipelines, proven):
+        if not ok or not _mentions_governed_identifier(pipeline, identifiers_lower):
+            continue
+        if any(lit in other for lit in _pipeline_sink_literals(pipeline) for other in unproven):
+            continue
+        spans.append((start, end))
+    return spans
+
+
+_REMOVAL_DOCTRINE_NAMES = ("claude.md", "agents.md")
+_REMOVAL_WRAPPERS = frozenset({"sudo", "command", "env", "nohup", "exec", "time"})
+
+
+def _removal_operands(segment: str) -> List[str]:
+    """The operands one command segment removes or replaces: every operand of
+    ``rm``, the operand of ``unlink``, and the destination of a forced ``ln``.
+    ``[]`` for any other command, so a read or a ``ln -s <doctrine> other`` is untouched."""
+    try:
+        tokens = shlex.split(segment, comments=True)
+    except ValueError:
+        tokens = segment.split()
+    while tokens and (
+        re.fullmatch(r"\w+=.*", tokens[0]) or tokens[0].lstrip("\\") in _REMOVAL_WRAPPERS
+    ):
+        tokens.pop(0)
+    if not tokens:
+        return []
+    verb = posixpath.basename(tokens[0].lstrip("\\").replace("\\", "/")).lower()
+    if verb not in ("rm", "unlink", "ln"):
+        return []
+    operands: List[str] = []
+    forced = False
+    flags_done = False
+    for token in tokens[1:]:
+        if not flags_done and token == "--":
+            flags_done = True
+        elif not flags_done and token.startswith("--"):
+            forced = forced or token == "--force"
+        elif not flags_done and token.startswith("-") and len(token) > 1:
+            forced = forced or "f" in token[1:]
+        else:
+            operands.append(token)
+    if verb == "ln":
+        return operands[-1:] if forced and len(operands) >= 2 else []
+    return operands
+
+
+def _is_doctrine_removal_operand(operand: str, identifiers_lower: Tuple[str, ...]) -> bool:
+    base = operand.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    return any(
+        name in identifiers_lower and fnmatch.fnmatchcase(name, base)
+        for name in _REMOVAL_DOCTRINE_NAMES
+    ) if base else False
+
+
+def _doctrine_removal_targets(cmd: str, identifiers_lower: Tuple[str, ...]) -> List[str]:
+    """Literal-or-glob operands of an ``rm``, ``unlink`` or forced ``ln`` in any segment of
+    ``cmd`` whose file name is a governed CLAUDE.md or AGENTS.md."""
+    out: List[str] = []
+    for segment in _split_top_level_segments(_strip_data_heredoc_bodies(cmd)):
+        out.extend(
+            op for op in _removal_operands(segment)
+            if _is_doctrine_removal_operand(op, identifiers_lower)
+        )
+    return out
+
+
 def is_denied_bash_write(cmd: str, identifiers_lower: Tuple[str, ...]) -> bool:
     """The whole predicate, isolated from payload plumbing so it is directly
     unit-testable. ``identifiers_lower`` is the per-call resolved governed-
@@ -2986,6 +3201,9 @@ def is_denied_bash_write(cmd: str, identifiers_lower: Tuple[str, ...]) -> bool:
         # this command writes, and the resolved form is what writes it.
         cmd = expanded
 
+    if _doctrine_removal_targets(cmd, identifiers_lower):
+        return True
+
     # Judged on the unexpanded text: a `$VAR` sink is unresolvable there.
     if _SinkClassifier(identifiers_lower).command_ok(original):
         return False
@@ -3016,10 +3234,15 @@ def is_denied_bash_write(cmd: str, identifiers_lower: Tuple[str, ...]) -> bool:
     ):
         return True
 
-    data_stripped_segments = _split_top_level_segments(
-        _strip_data_heredoc_bodies(_blank_prose_literal_mentions(cmd, identifiers_lower))
+    data_stripped_text = _strip_data_heredoc_bodies(_blank_prose_literal_mentions(cmd, identifiers_lower))
+    read_spans = (
+        _read_only_pipeline_spans(original, data_stripped_text, identifiers_lower)
+        if cmd == original
+        else []
     )
-    for segment in data_stripped_segments:
+    for lo, hi in read_spans:
+        data_stripped_text = data_stripped_text[:lo] + " " * (hi - lo) + data_stripped_text[hi:]
+    for segment in _split_top_level_segments(data_stripped_text):
         segment = _neutralize_mention_only_python_substitutions(segment, identifiers_lower)
         segment = _blank_quoted_flag_value_mentions(segment, identifiers_lower)
         segment = _blank_prose_operand_mentions(segment, identifiers_lower)
@@ -3082,6 +3305,7 @@ _ADVISORY_LEG_NAME = _GUARD_NAME + "-governed"
 
 def _governed_write_targets(cmd: str, identifiers_lower: Tuple[str, ...]) -> List[str]:
     targets = list(_resolved_write_sink_targets(cmd))
+    targets.extend(_doctrine_removal_targets(cmd, identifiers_lower))
     for segment in _split_top_level_segments(cmd):
         target = _redirect_target_token(segment)
         if target:
@@ -3092,7 +3316,7 @@ def _governed_write_targets(cmd: str, identifiers_lower: Tuple[str, ...]) -> Lis
 def _is_onboarding_write(
     cmd: str, identifiers_lower: Tuple[str, ...], cwd: str
 ) -> bool:
-    """Every governed sink is a missing `CLAUDE.md`, or `coordinator.local.md`
+    """Every governed sink is a missing `CLAUDE.md` or `AGENTS.md`, or `coordinator.local.md`
     written without a `*_cmd`/`*_reason`/`*_post_command`/`*_shape` key and
     either missing or carrying `project_type`."""
     targets = _governed_write_targets(cmd, identifiers_lower)
@@ -3106,13 +3330,14 @@ def _is_onboarding_write(
             path = os.path.expanduser(raw)
             if not os.path.isabs(path):
                 path = os.path.join(cwd or os.getcwd(), path)
-            exists = os.path.lexists(path)
+            # trap: `..` through a missing directory hides the file from the raw path; through a symlink, from normpath.
+            exists = os.path.lexists(path) or os.path.lexists(os.path.normpath(path))
         if base == "coordinator.local.md":
             if _PRIVILEGED_KEY_RE.search(cmd):
                 return False
             if exists and "project_type" not in cmd:
                 return False
-        elif base == "claude.md":
+        elif base in ("claude.md", "agents.md"):
             if exists or dynamic or "global-doctrine" in raw or "snippets" in raw:
                 return False
         else:
@@ -3283,7 +3508,7 @@ def _expanded_governed_targets(cmd: str, identifiers: Tuple[str, ...], cwd: str)
 
 
 def _class_write_denied(cmd: str, payload: Dict[str, Any], cwd: str) -> Any:
-    """The verdict for a write to a CLAUDE.md-class or rules file.
+    """The verdict for a write to a CLAUDE.md, AGENTS.md or rules file.
 
     ``None`` when the command writes no such file (the governed-manifest leg decides);
     ``""`` when it does and the write is admitted (onboarding); the sentinel-admit advisory
@@ -3292,7 +3517,7 @@ def _class_write_denied(cmd: str, payload: Dict[str, Any], cwd: str) -> Any:
     """
     identifiers = tuple(
         sorted(
-            {*_governed_identifiers_lower(["CLAUDE.md"]), *_ADVISORY_EXTRA_IDENTIFIERS},
+            {*_governed_identifiers_lower(["CLAUDE.md", "AGENTS.md"]), *_ADVISORY_EXTRA_IDENTIFIERS},
             key=len,
             reverse=True,
         )
@@ -3307,14 +3532,14 @@ def _class_write_denied(cmd: str, payload: Dict[str, Any], cwd: str) -> Any:
         return _sentinel_admit_advisory(cwd, targets)
     return _levelled_deny(
         _SUBAGENT_CLASS_DENY if dispatched else deny_reason(cwd, targets),
-        doctrine_surface_risk("this command writes a CLAUDE.md-class or rules file."),
+        doctrine_surface_risk("this command writes a CLAUDE.md, AGENTS.md or rules file."),
         offer_edit=False,
         floor=True,
     )
 
 
 _SUBAGENT_CLASS_DENY = (
-    "BLOCKED: writes a CLAUDE.md-class or rules file. Report the change you need to whoever dispatched you."
+    "BLOCKED: writes a CLAUDE.md, AGENTS.md or rules file. Report the change you need to whoever dispatched you."
 )
 
 

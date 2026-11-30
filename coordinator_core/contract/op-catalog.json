@@ -1550,7 +1550,9 @@
                 "enum": [
                   "codex",
                   "agy",
-                  "grok"
+                  "grok",
+                  "mistral",
+                  "muse"
                 ]
               }
             },
@@ -1641,6 +1643,7 @@
               "codex",
               "agy",
               "grok",
+              "muse",
               "anthropic",
               "deepseek",
               "google",
@@ -6683,6 +6686,36 @@
         "type": "object"
       },
       "summary": "JSON-RPC \"repo.declared_project_type\" handler; returns the four declared fields.",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "JSON-RPC \"repo.induct\" handler; runs register, doctrine fill, index and returns {ok, steps}.\n\ncoordinator_core.ops.repo_induct.handler -- the \"repo.induct\" op.\n\nInducts an existing-code repo into the fleet: registers repos.<key> and its receiver inbox,\nfills CLAUDE.md and coordinator.local.md with the declared project_type, then registers the\nexample_retrieval_repo index (detached build when absent). Returns {ok, steps}; ok is false when any step failed.",
+      "module": "coordinator_core.ops.repo_induct.handler",
+      "name": "repo.induct",
+      "op_class": "mutating",
+      "params_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "project_type": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "type": "string"
+          },
+          "repo_key": {
+            "pattern": "^repos\\.[a-z0-9_]+$",
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "root",
+          "repo_key",
+          "project_type"
+        ],
+        "type": "object"
+      },
+      "summary": "JSON-RPC \"repo.induct\" handler; runs register, doctrine fill, index and returns {ok, steps}.",
       "timeout_s": 30.0
     },
     {

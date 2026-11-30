@@ -163,9 +163,34 @@ def _non_literal(token: str) -> bool:
     return "$" in token or "`" in token
 
 
+_CAPTURE_ASSIGN_RE = re.compile(r"^\$?[A-Za-z_][A-Za-z0-9_]*=(\$?\()")
+
+
+def _unwrap_capture(stage: List[str]) -> List[str]:
+    """trap: strips only an output-capture wrap (`$out = `, `out=$(`, `$(`, the `&` call operator) from a
+    stage head so the command it wraps is classified; a bare `$VAR` head or `eval` stays and is opaque."""
+    tokens = list(stage)
+    while tokens:
+        head = tokens[0]
+        capture = _CAPTURE_ASSIGN_RE.match(head)
+        if head == "&" or head == "$(":
+            tokens = tokens[1:]
+        elif head.startswith("$(") and len(head) > 2:
+            tokens = [head[2:]] + tokens[1:]
+        elif capture:
+            tokens = [head[capture.end() :]] + tokens[1:]
+        elif re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", head) and len(tokens) > 1 and tokens[1] == "=":
+            tokens = tokens[2:]
+        else:
+            break
+        if tokens and tokens[0] == "":
+            tokens = tokens[1:]
+    return tokens
+
+
 def _stage_is_opaque(stage: List[str]) -> bool:
     """True when the detached stage's command cannot be named from the text alone."""
-    peeled, _conf = _peel_command_position(stage)
+    peeled, _conf = _peel_command_position(_unwrap_capture(stage))
     if not peeled:
         return True
     head = peeled[0]
@@ -212,7 +237,10 @@ def _stages_with_separator(tokens: List[str]) -> List[tuple]:
     """(stage tokens, the separator token that ends it or '') in order."""
     out: List[tuple] = []
     cur: List[str] = []
-    for tok in tokens:
+    for i, tok in enumerate(tokens):
+        if tok == "&" and i + 1 < len(tokens) and (not cur or cur[-1].endswith(("=", "("))):
+            cur.append(tok)
+            continue
         if re.fullmatch(r"[;&|]+", tok):
             if cur:
                 out.append((cur, tok))

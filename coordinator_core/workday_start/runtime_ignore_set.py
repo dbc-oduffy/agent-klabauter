@@ -4,7 +4,9 @@
 `runtime_ignore_findings` answers which of them the repo's ignore config does not cover
 (`missing`) and which index paths they match (`tracked`). Pure reads: no `.gitignore` write,
 no index write, no per-rule or per-path git spawn (at most one batched `git check-ignore`).
-Also hosts the gitignore parser the sweep and apply share.
+Paths under `UNTRACK_EXEMPT_PREFIXES` (memo-outbox, committed warp and queue-grind records) are
+never reported tracked, except those `WARP_PROMPTS_RULE` matches. Also hosts the gitignore parser
+the sweep and apply share.
 """
 from __future__ import annotations
 
@@ -31,8 +33,16 @@ ENGINE_RUNTIME_IGNORE_RULES: tuple[str, ...] = (
     _home_rule("queue-grind", "**/evidence/"),
 )
 
-# Memo delivery force-tracks these; neither the sweep nor apply reports or untracks them.
-UNTRACK_EXEMPT_PREFIXES: tuple[str, ...] = (".coordinator-local/memo-outbox/",)
+# Local scratch under the warp home: ignored and untracked, though the home is otherwise exempt.
+WARP_PROMPTS_RULE = _home_rule("warp", "*/prompts/")
+
+# Memo delivery force-tracks memo-outbox and the engine commits warp and queue-grind records;
+# neither the sweep nor apply reports or untracks them, bar `WARP_PROMPTS_RULE` paths.
+UNTRACK_EXEMPT_PREFIXES: tuple[str, ...] = (
+    ".coordinator-local/memo-outbox/",
+    _home_rule("warp"),
+    _home_rule("queue-grind"),
+)
 
 _Rule = tuple[bool, bool, bool, "re.Pattern[str]"]  # negated, dir_only, anchored, regex
 _GLOB_CHARS = "*?[\\"
@@ -230,6 +240,10 @@ def _match_rule(sorted_paths: list[str], path_set: frozenset, rule: str) -> list
     return [p for p in sorted_paths if rx.match(p.rsplit("/", 1)[-1])]
 
 
+def _exempt(path: str, prompt_rules: list[_Rule]) -> bool:
+    return path.startswith(UNTRACK_EXEMPT_PREFIXES) and not _covered(prompt_rules, path)
+
+
 def runtime_ignore_findings(repo_root: Path, rules: tuple[str, ...]) -> RuntimeIgnoreFindings:
     """Raises `IndexParseError` when the index cannot be read."""
     root = Path(repo_root)
@@ -245,6 +259,7 @@ def runtime_ignore_findings(repo_root: Path, rules: tuple[str, ...]) -> RuntimeI
         ignored = _confirm_ignored(root, [_probe(r) for r in uncovered])
         missing = tuple(r for r in uncovered if _probe(r) not in ignored)
 
+    prompt_rules = _parse_rules(WARP_PROMPTS_RULE)
     sorted_paths = sorted(paths)
     candidates: set[str] = set()
     for rule in rules:
@@ -253,6 +268,6 @@ def runtime_ignore_findings(repo_root: Path, rules: tuple[str, ...]) -> RuntimeI
     tracked = tuple(
         p
         for p in sorted(candidates)
-        if not p.startswith(UNTRACK_EXEMPT_PREFIXES) and _covered(effective, p)
+        if not _exempt(p, prompt_rules) and _covered(effective, p)
     )
     return RuntimeIgnoreFindings(missing=missing, tracked=tracked)

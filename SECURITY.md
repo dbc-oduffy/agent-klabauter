@@ -2,9 +2,10 @@
 
 ## What this repository contains
 
-`coordinator_core` is executable Python that runs on a developer machine or in CI. It is
-not a network service: there is no resident daemon, no listening socket, and no server to
-attack. Every operation is a spawn-per-call subprocess invoked locally.
+`coordinator_core` is executable Python that runs on a developer machine or in CI. Calls run
+locally. An optional warm engine, offered at install (on by default for non-interactive
+installs), keeps a server resident during sessions. It listens on a local socket or named pipe
+and on loopback (127.0.0.1) HTTP, never on a network interface.
 
 That said, it is not inert configuration either. It reads and writes files, shells out to
 `git`, resolves paths from environment and machine-local settings, and is invoked from

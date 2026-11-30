@@ -49,6 +49,7 @@ Negative-spec:
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -153,6 +154,19 @@ def _dispatch_in_process(cli: str, script_name: str, args: list[str]) -> dict[st
     return {"cli": cli, "returncode": exit_code, "stdout": stdout.strip()}
 
 
+def _node_ceremony_gate_env() -> dict[str, str]:
+    """The inherited environment with COORDINATOR_ENGINE_ROOT set: an already set value wins, else this engine's root."""
+    from coordinator_core.engine_root import (  # noqa: PLC0415
+        coordinator_engine_root_env,
+        coordinator_engine_root_env_exports,
+    )
+
+    env = dict(os.environ)
+    if not coordinator_engine_root_env(__name__):
+        env.update(coordinator_engine_root_env_exports(str(_BIN_DIR.parents[1])))
+    return env
+
+
 def _dispatch_node_ceremony_gate(args: list[str], repo_root: Path) -> dict[str, Any]:
     from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root  # noqa: PLC0415
 
@@ -160,7 +174,7 @@ def _dispatch_node_ceremony_gate(args: list[str], repo_root: Path) -> dict[str, 
     if plugin_root is None:
         message = (
             "[merge-assemble] d0 NOT RUN: plugin root unresolvable — the plugin-ecosystem "
-            "runner was never located; set CLAUDE_PLUGIN_ROOT to the coordinator-claude "
+            "runner was never located; set CLAUDE_PLUGIN_ROOT to the agent-coordinator "
             "content root (<DoE clone>/coordinator)"
         )
         print(message, file=sys.stderr)
@@ -183,6 +197,7 @@ def _dispatch_node_ceremony_gate(args: list[str], repo_root: Path) -> dict[str, 
             cwd=str(repo_root),
             capture_output=True,
             text=True,
+            env=_node_ceremony_gate_env(),
             creationflags=_NO_WINDOW,
             timeout=NODE_CEREMONY_GATE_TIMEOUT_SECS,
         )
@@ -525,7 +540,7 @@ def apply(
     repo_root: Optional[Path] = None,
     decisions: Optional[dict[str, Any]] = None,
     force: bool = False,
-    tag_prefix: str = "v",
+    tag_prefix: Optional[str] = None,
 ) -> tuple[int, dict[str, Any]]:
     root = repo_root or resolve_repo_root()
     if root is None:

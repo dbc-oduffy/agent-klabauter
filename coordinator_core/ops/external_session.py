@@ -36,7 +36,8 @@ def _observed_launch(caller_pid: int) -> dict:
 def handle(params, repo_root=None) -> dict:
     """Apply one Codex lifecycle event: registry side effect, then the hook output for it.
 
-    SessionEnd unregisters the thread; a top-level SessionStart registers it; SessionStart and
+    SessionEnd unregisters the thread; a top-level SessionStart registers it; SubagentStart binds a
+    named Codex teammate and a successful close_agent PostToolUse retires it; SessionStart and
     SubagentStart render session context; every other event goes to the Codex lifecycle
     handler. Returns `{"output": <hook envelope>, "notices": [<stderr lines>]}`; a registry
     failure is a notice, never a lost context result.
@@ -62,6 +63,10 @@ def handle(params, repo_root=None) -> dict:
             external_registry.unregister(payload["session_id"], payload=payload)
         elif event == "SessionStart" and not payload.get("agent_id"):
             external_registry.register_current(payload, host_pid=caller_pid, env=env)
+        elif event == "SubagentStart":
+            external_registry.register_codex_teammate(payload, host_pid=caller_pid)
+        elif event == "PostToolUse":
+            external_registry.close_codex_teammate(payload, host_pid=caller_pid)
     except Exception as exc:  # noqa: BLE001 -- registration is best-effort beside the context result
         notices.append(f"external session registration unavailable: {type(exc).__name__}: {exc}")
     output = {}

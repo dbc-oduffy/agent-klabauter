@@ -325,7 +325,7 @@ class TestExistingCorpusStillValidates:
             old_schema_path.unlink(missing_ok=True)
 
 
-@pytest.mark.parametrize("family", ["claude", "codex", "grok", "agy"])
+@pytest.mark.parametrize("family", ["claude", "codex", "grok", "agy", "mistral", "muse"])
 def test_family_routing_key_validates(family) -> None:
     assert validate_frontmatter(_minimal_sizing_object(family=family), _SIZING_OBJECT_SCHEMA) == []
 

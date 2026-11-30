@@ -46,10 +46,10 @@ def test_vendored_versions() -> None:
     # 3.22 -> 3.23: pinned forward per PM ruling.
     # 3.23 -> 3.24: bump authored here first, adding optional `expect_partial`; pinned at 3.24.0.
     # test_register_rows_shape tracks 3.24.0 too (minItems dropped).
-    # DoE re-sync is out of scope here.
-    assert _version(_SIZING) == "1.55.0"
+    # 3.24 -> 3.25: vendored from DoE (d64b482ea9), adopting `test_criterion`.
+    assert _version(_SIZING) == "1.57.0"
     assert _version(_HANDOFF) == "11.7.1"
-    assert _version(_PLAN_TASKS) == "3.24.0"
+    assert _version(_PLAN_TASKS) == "3.25.0"
 
 
 def _find_key(node, key):

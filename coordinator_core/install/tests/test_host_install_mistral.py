@@ -1,4 +1,4 @@
-"""host_install_mistral.apply: managed [[mcp_servers]] block in <home>/.vibe/config.toml, existing bytes kept, check mode."""
+"""host_install_mistral.apply: managed [[mcp_servers]] block in <home>/.vibe/config.toml and managed AGENTS.md instruction block, existing bytes kept, check mode."""
 from __future__ import annotations
 
 import tomllib
@@ -14,6 +14,21 @@ from coordinator_core.install.host_install_agy import HostInstallRefused
 def _mutation_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     # The suite sets COORDINATOR_DISABLE_MACHINE_MUTATION=1; these tests write only under tmp_path.
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.delenv("VIBE_HOME", raising=False)
+
+
+def test_inherited_vibe_home_never_escapes_an_explicit_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    sentinel = outer / "config.toml"
+    sentinel.write_text("# personal\n")
+    monkeypatch.setenv("VIBE_HOME", str(outer))
+    home = tmp_path / "private"
+    home.mkdir()
+    him.apply(home, {"PATH": "", "HOME": str(home), "USERPROFILE": str(home)}, catalog_root=home / "c")
+    assert sentinel.read_text() == "# personal\n"
+    assert not (outer / "AGENTS.md").exists()
+    assert (home / ".vibe" / "config.toml").is_file()
 
 
 def _env(tmp_path: Path, **extra: str) -> dict[str, str]:
@@ -179,3 +194,77 @@ def test_healthy_models_entry_produces_no_health_note(tmp_path: Path) -> None:
     f.write_text('[[models]]\nname = "mistral-large-4-0"\nalias = "mistral-large-4-0"\ninput_price = 0.7\n')
     r = him.apply(tmp_path, _env(tmp_path))
     assert not any("model entry" in n for n in r.notes)
+
+
+def _agents(tmp_path: Path) -> Path:
+    return tmp_path / ".vibe" / "AGENTS.md"
+
+
+def test_no_catalog_root_writes_no_instruction_block(tmp_path: Path) -> None:
+    r = him.apply(tmp_path, _env(tmp_path))
+    assert r.instructions == him.INSTR_SKIPPED and r.instructions_path is None
+    assert not _agents(tmp_path).exists()
+
+
+def test_instruction_block_names_the_catalog_root_and_keeps_personal_text(tmp_path: Path) -> None:
+    _agents(tmp_path).parent.mkdir()
+    _agents(tmp_path).write_bytes(b"# mine\nkeep this line\n")
+    root = tmp_path / "catalog" / "skills"
+    r = him.apply(tmp_path, _env(tmp_path), catalog_root=root)
+    assert r.instructions == him.MCP_WRITTEN and r.instructions_path == _agents(tmp_path)
+    text = _agents(tmp_path).read_text()
+    assert text.startswith("# mine\nkeep this line\n")
+    assert f"Coordinator skill catalog (full): {root}" in text
+    assert r.written_paths == (r.config_path, _agents(tmp_path))
+
+
+def test_instruction_block_repeat_is_byte_identical_and_reapply_with_new_root_keeps_personal_text(tmp_path: Path) -> None:
+    _agents(tmp_path).parent.mkdir()
+    _agents(tmp_path).write_bytes(b"before\n")
+    him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "a")
+    first = _agents(tmp_path).read_bytes()
+    r = him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "a")
+    assert r.instructions == him.MCP_CURRENT and r.written_paths == ()
+    assert _agents(tmp_path).read_bytes() == first
+    _agents(tmp_path).write_bytes(first + b"personal tail\n")
+    r = him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "b")
+    assert r.instructions == him.MCP_WRITTEN
+    got = _agents(tmp_path).read_text()
+    assert got.startswith("before\n") and got.endswith("personal tail\n")
+    assert str(tmp_path / "b") in got and str(tmp_path / "a") not in got
+
+
+def test_instruction_block_check_mode_writes_nothing(tmp_path: Path) -> None:
+    r = him.apply(tmp_path, _env(tmp_path), check=True, catalog_root=tmp_path / "c")
+    assert r.instructions == him.MCP_WOULD_WRITE
+    assert not (tmp_path / ".vibe").exists()
+
+
+def test_incomplete_instruction_block_is_left_byte_identical(tmp_path: Path) -> None:
+    _agents(tmp_path).parent.mkdir()
+    _agents(tmp_path).write_bytes(f"{him.INSTR_BEGIN}\nno end\n".encode())
+    r = him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "c")
+    assert r.instructions == him.MCP_MALFORMED
+    assert _agents(tmp_path).read_bytes() == f"{him.INSTR_BEGIN}\nno end\n".encode()
+    assert r.written_paths == (r.config_path,)
+
+
+def test_vibe_home_destination_holds_both_files(tmp_path: Path) -> None:
+    vh = tmp_path / "elsewhere"
+    r = him.apply(tmp_path, _env(tmp_path, VIBE_HOME=str(vh)), catalog_root=tmp_path / "c")
+    assert r.written_paths == (vh / "config.toml", vh / "AGENTS.md")
+    assert not (tmp_path / ".vibe").exists()
+
+
+def test_repeat_install_keeps_personal_comment_and_config_hash(tmp_path: Path) -> None:
+    import hashlib
+
+    _file(tmp_path).parent.mkdir()
+    _file(tmp_path).write_bytes(b"# my personal note\ntheme = \"x\"\n")
+    him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "c")
+    first = _file(tmp_path).read_bytes()
+    assert first.startswith(b"# my personal note\n")
+    digest = hashlib.sha256(first).hexdigest()
+    r = him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "c")
+    assert (r.mcp, r.instructions) == (him.MCP_CURRENT, him.MCP_CURRENT)
+    assert hashlib.sha256(_file(tmp_path).read_bytes()).hexdigest() == digest

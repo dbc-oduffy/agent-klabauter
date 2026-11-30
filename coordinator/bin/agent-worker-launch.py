@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Launch codex, grok, agy or mistral as an autonomous worker on its own branch.
+"""Launch codex, grok, agy, mistral or muse as an autonomous worker on its own branch.
 
-Usage: agent-worker-launch.py <codex|grok|agy|mistral> [--session-id ID] [--run RUN] [--allow-engine-repo] [-- cli args...]
+Usage: agent-worker-launch.py <codex|grok|agy|mistral|muse> [--session-id ID] [--run RUN] [--allow-engine-repo] [-- cli args...]
        (--help prints this text)
 
 Order: preflight (box load + G-EM slot, see coordinator_core.agent_pipe.worker_mode), refuse a
@@ -126,7 +126,7 @@ def main(argv=None, **kw):
     else:
         extra = []
     ap = argparse.ArgumentParser(prog="agent-worker-launch", add_help=False)
-    ap.add_argument("agent", choices=("codex", "grok", "agy", "mistral"))
+    ap.add_argument("agent", choices=("codex", "grok", "agy", "mistral", "muse"))
     ap.add_argument("--session-id")
     ap.add_argument("--run")
     ap.add_argument("--allow-engine-repo", action="store_true")

@@ -149,3 +149,24 @@ def test_release_mode_none_is_unstamped_or_nothing(repo) -> None:
     _write(repo, f"{NOTES}/2026-10-12-v0.7.0.md")
     _commit(repo)
     assert _state(repo, "none").state == "unstamped"
+
+
+@pytest.mark.parametrize("prefix", ["agent-coordinator-", "agent-coordinator-v"])
+def test_prefixed_series_ignores_bare_tags(repo, prefix) -> None:
+    _g(repo, "tag", "v4.6.28")
+    _g(repo, "tag", "agent-coordinator-v0.1.1")
+    _pending(repo)
+    s = detect(repo, tag_prefix=prefix, release_mode="git-tag")
+    assert (s.state, s.version, s.tag) == (
+        "merged-unpublished", "0.6.0", "agent-coordinator-v0.6.0",
+    )
+
+
+@pytest.mark.parametrize("prefix", ["v", ""])
+def test_bare_prefix_selects_bare_tags(repo, prefix) -> None:
+    _g(repo, "tag", "v4.6.28")
+    _g(repo, "tag", "agent-coordinator-v0.1.1")
+    _pending(repo)
+    _write(repo, f"{NOTES}/2026-10-12-v0.2.0.md")
+    _commit(repo)
+    assert detect(repo, tag_prefix=prefix, release_mode="git-tag").state == "unstamped"

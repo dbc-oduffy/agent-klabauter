@@ -439,6 +439,20 @@ def test_marker_for_live_doctrine_incident_evidence(tmp_path: Path) -> None:
     assert target.read_bytes() == before
 
 
+def test_marker_for_root_agents_md_incident_evidence(tmp_path: Path) -> None:
+    target = tmp_path / "AGENTS.md"
+    target.write_text(
+        "the corrupted path was /Users/example-operator/X/agent-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
+        encoding="utf-8",
+    )
+    before = target.read_bytes()
+    result = sweep(tmp_path, _FAMILIES, apply=True, list_files=_list_files(["AGENTS.md"]))
+    assert result.findings
+    assert all(f.outcome == MARKER for f in result.findings)
+    assert all("incident evidence" in f.reason for f in result.findings)
+    assert target.read_bytes() == before
+
+
 def test_substitute_for_live_doctrine_without_incident_words(tmp_path: Path) -> None:
     wiki_dir = tmp_path / "coordinator" / "docs" / "wiki"
     wiki_dir.mkdir(parents=True)

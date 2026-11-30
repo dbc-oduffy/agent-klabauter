@@ -28,6 +28,21 @@ def test_extra_property_refused():
         jsonschema.validate({**GOOD, "extra": 1}, PARAMS_SCHEMA)
 
 
+def test_schema_uses_exported_pattern_and_validator_agrees():
+    from coordinator_core.ops.repo_induct._contract import PROJECT_TYPE_PATTERN, is_plain_project_type
+
+    assert PARAMS_SCHEMA["properties"]["project_type"]["pattern"] == PROJECT_TYPE_PATTERN
+    assert is_plain_project_type("unreal") and is_plain_project_type("a.b-c_d")
+    assert not is_plain_project_type("a..b") and not is_plain_project_type("-x") and not is_plain_project_type("x\n")
+
+
+def test_canonical_project_types_are_does_set():
+    from coordinator_core.ops.repo_induct._contract import is_canonical_project_type
+
+    assert all(is_canonical_project_type(t) for t in ("general", "game-dev", "web-dev", "data-science"))
+    assert not any(is_canonical_project_type(t) for t in ("web", "meta", "unreal", "", "General"))
+
+
 def test_make_step_shape():
     assert make_step("a", "done") == {"step": "a", "status": "done", "detail": "", "changed": []}
     paths = ["p"]

@@ -19,9 +19,9 @@ NOW = 1_800_000_000.0
 
 NOMINATION_KEYS = {
     "version", "repo_root", "session_id", "peer_name", "nominated_at", "nominated_by", "note",
-    "entered_via", "entry_evidence",
+    "entered_via", "entry_evidence", "box_id",
 }
-DISPLACED_EXTRA_KEYS = {"displaced_holder", "displaced_holder_live"}
+DISPLACED_EXTRA_KEYS = {"displaced_holder", "displaced_holder_live", "displaced_holder_box_id"}
 REPLACED_EXTRA_KEYS = {
     "replaced_holder_session_id", "replaced_holder_name", "replaced_nominated_at",
     "replaced_live_reason",

@@ -7,7 +7,7 @@ from coordinator_core.warm.entry_seam import per_request_state
 from pathlib import Path
 
 
-@pytest.mark.parametrize("provider,label", [("codex", "Codex"), ("claude", "Claude"), ("agy", "agy"), ("grok", "Grok"), ("mistral", "Mistral"), ("deepseek", "DeepSeek")])
+@pytest.mark.parametrize("provider,label", [("codex", "Codex"), ("claude", "Claude"), ("agy", "agy"), ("grok", "Grok"), ("mistral", "Mistral"), ("muse", "Muse"), ("deepseek", "DeepSeek")])
 def test_explicit_provider(monkeypatch: pytest.MonkeyPatch, provider, label) -> None:
     monkeypatch.setenv("COORDINATOR_AGENT_PROVIDER", provider)
     assert attribution_value().startswith(label + " <")

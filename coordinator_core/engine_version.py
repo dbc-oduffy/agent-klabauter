@@ -36,7 +36,7 @@ Public surface (pinned contract):
 
 `resolve_engine_source_head` names the AGENT-KLABAUTER commit the running engine is built
 from: HEAD for a source tree, the publish commit's `Percolate-Source-Head`
-trailer (else its `[source-head <sha>]` subject stamp) for a mirror, detected by
+trailer (a round-written stamp only; a subject-only stamp is unstamped) for a mirror, detected by
 the `PUBLISH_MIRROR` marker at the repo root. Negative-spec: zero spawns; never
 raises; `engine_dir` defaults to `Path(__file__)`, never the caller's
 `repo_root`; the mirror's own HEAD is not a agent-klabauter sha and is never returned as
@@ -88,8 +88,7 @@ def resolve_engine_source_head(engine_dir: Path | None = None) -> SourceHead:
     """
     from coordinator_core.git.git_state import (
         head_sha,
-        parse_publish_trailers,
-        parse_source_sha_suffix,
+        published_stamp,
         read_commit,
     )
     from coordinator_core.git.repo_root import _walk_for_repo
@@ -109,10 +108,8 @@ def resolve_engine_source_head(engine_dir: Path | None = None) -> SourceHead:
         if info is None:
             return SourceHead(None, "mirror-stamp", head)
         def _stamp_of(message: str) -> str | None:
-            found_stamp = parse_publish_trailers(message).source_head
-            if not found_stamp:
-                found_stamp = parse_source_sha_suffix(message.strip().split("\n", 1)[0])
-            return found_stamp or None
+            stamp = published_stamp(message)
+            return stamp.source_head if stamp else None
 
         stamped = _stamp_of(info.message)
         if stamped:

@@ -133,18 +133,29 @@ def resolve_native_cli(
     pinned = e.get(f"COORDINATOR_{family.upper()}_CLI")
     if pinned and os.path.isfile(pinned):
         return pinned
+    binary = _binary_name(family)
     if not windows:
-        found = _search_user_prefixes(family, e, home, which)
+        found = _search_user_prefixes(binary, e, home, which)
         if found:
             return found
     try:
-        found = _resolve_on_path(family, windows, which)
+        found = _resolve_on_path(binary, windows, which)
     except CodexUnavailable:
-        home_exe = _home_bin_exe(family, windows, env, home)
+        home_exe = _home_bin_exe(binary, windows, env, home)
         if home_exe:
             return home_exe
         raise
-    return found or _home_bin_exe(family, windows, env, home)
+    return found or _home_bin_exe(binary, windows, env, home)
+
+
+def _binary_name(family: str) -> str:
+    """The executable a family id installs (mistral -> vibe), from the host registry; an unregistered id names itself."""
+    from coordinator_core.install.host_registry import REGISTRY
+
+    for host in REGISTRY:
+        if host.id == family:
+            return host.binaries[0]
+    return family
 
 
 class UntraversableCliDir(UserWarning):

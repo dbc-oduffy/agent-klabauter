@@ -158,3 +158,17 @@ def test_apply_leaves_an_ok_repo_untouched(tmp_path: Path) -> None:
     before = path.read_bytes()
     assert ptc.check_and_apply(tmp_path, apply=True)["applied"] is False
     assert path.read_bytes() == before
+
+
+def test_seed_lands_through_the_atomic_writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[Path] = []
+    real = ptc.atomic_write_bytes
+
+    def spy(target, data, **kw):
+        calls.append(Path(target))
+        return real(target, data, **kw)
+
+    monkeypatch.setattr(ptc, "atomic_write_bytes", spy)
+    target = ptc.seed(tmp_path, {"project_type": "general"})
+    assert calls == [target], "seed bypassed atomic_write_bytes"
+    assert target.read_bytes() == b"---\nproject_type: general\n---\n"

@@ -215,8 +215,14 @@ _DECL_LIST = re.compile(r"\b(?:let|const|var)\s+([^;=]*?=[^;]*?);")
 _PARAMS = re.compile(r"\bfunction\b[^(\n]*\(([^)]*)\)|\(([^()]*)\)\s*=>")
 
 
+_PY_SNIPPET = re.compile(r"python -c \\'.*?runpy\.run_module\([^)]*\)\\'")
+
+
 def _undeclared_assignments(script: str) -> set[str]:
-    """Identifiers assigned bare at statement start with no let/const/var/function/class decl."""
+    """Identifiers assigned bare at statement start with no let/const/var/function/class decl.
+
+    The engine-command `python -c` text embedded in a prompt string is Python, not script code."""
+    script = _PY_SNIPPET.sub("", script)
     declared = set(_DECL.findall(script))
     for m in _DECL_LIST.finditer(script):
         declared.update(re.findall(r"(?:^|,)\s*([A-Za-z_$][\w$]*)\s*=", m.group(1), re.M))
@@ -348,7 +354,7 @@ def test_no_leg_labelled_undo_or_run_record_close_is_emitted() -> None:
 def test_commit_failed_hand_back_names_the_runnable_settle_run_command() -> None:
     script = _compose()
     assert "SWEEP_HINT" not in script
-    assert script.count("+ SETTLE_HINT") == 6
+    assert script.count("+ SETTLE_HINT") == 7
     hint = script[script.index("const SETTLE_HINT"):]
     hint = hint[: hint.index("\n")]
     assert "backlog-grind-assemble grind-row settle-run --profile-dir " in hint
@@ -433,7 +439,7 @@ def test_agent_call_site_count_independent_of_row_count() -> None:
     small_count, _small_bytes = _agent_count(7)
     large_count, large_bytes = _agent_count(300)
     assert small_count == large_count
-    assert large_bytes < 190 * 1024  # measured 188.2 KiB at 300 rows
+    assert large_bytes < 204 * 1024  # measured 199.1 KiB at 300 rows
 
 
 def test_prep_empty_retry_loop_is_bounded_by_the_attempt_cap() -> None:
@@ -510,9 +516,10 @@ def test_fix_commit_undo_interpolate_live_row_state_not_static_manifest_path() -
     for m in re.finditer(r"Stage exactly this touched list: \[", script):
         assert script[m.end() : m.end() + 40].startswith(("' + ((_reviewPaths", "' + ((Array.from(new Set(row.touched"))
     # a finished row queues the paths a fix actually wrote, never the manifest path alone
-    queue_fn = script[script.index("function _queueCommit"): script.index("function _unsettle")]
+    queue_fn = script[script.index("function _queueCommit"): script.index("async function _entangle")]
     assert "row.touchedFiles.concat(row.createdFiles || [])" in queue_fn
     assert "row.removedFiles" in queue_fn
+    assert "_settled.push" not in queue_fn
 
 
 # ---------------------------------------------------------------------------
@@ -599,6 +606,10 @@ def _fixture_routing():
 
 
 _RUN_CLOSE_REPLIES = {"ledger-sweep": {"outcome": "recorded", "swept": True}}
+
+
+def _receipt(sha, *row_ids):
+    return {"committed": True, "sha": sha, "rows": [{"row_id": rid, "sha": sha, "outcome": "closed"} for rid in row_ids]}
 
 
 def _agent_stub(script_by_kind, budget):
@@ -743,7 +754,7 @@ def test_close_confirmed_routed_straight_to_handback_commits_inline_and_settles(
     script_by_kind = {
         "triage": lambda bid: [{"row": "r0", "verdict": "not-reproduced", "tshirt_size": "S", "tradeoff": ""}],
         "refute-close": lambda bid: {"confirmed": [{"row": "r0", "new_path": "archive/r0.yaml"}], "refuted": []},
-        "commit": lambda _unit: {"committed": True, "sha": "deadbeef"},
+        "commit": lambda _unit: _receipt("deadbeef", "r0"),
     }
     budget = _StubBudgetSpender()
     agent_fn = _agent_stub(script_by_kind, budget)
@@ -967,7 +978,7 @@ def test_refute_close_confirmed_routes_to_commit_refuted_revives_to_fix() -> Non
         "refute-close": lambda bid: {"confirmed": [{"row": "r0", "new_path": "archive/r0.yaml"}], "refuted": [{"row": "r1", "reason": "still broken"}]},
         "fix": lambda rid: {"outcome": "done"},
         "verify": lambda rid: {"outcome": "pass"},
-        "commit": lambda _unit: {"committed": True, "sha": "x"},
+        "commit": lambda _unit: _receipt("x", "r0", "r1"),
     }
     result, _budget = _run([("b0", ["r0", "r1"])], script_by_kind, batch_size=2)
     settled_rows = {s["row"] for s in result["settled"]}
@@ -1861,7 +1872,184 @@ def test_golden_run_cost_record_holds_no_sized_key_and_counts_by_triage_check() 
     ],
 )
 def test_out_of_root_paths_classifier(path, escapes) -> None:
-    assert gc._out_of_root_paths([path]) == ([path] if escapes else [])
+    assert gc._fence_paths([path])[1] == ([path] if escapes else [])
+
+
+@pytest.fixture
+def roots(tmp_path: Path) -> tuple[Path, Path]:
+    source, clone = tmp_path / "src", tmp_path / "clone"
+    source.mkdir()
+    clone.mkdir()
+    return source, clone
+
+
+def _external(source: Path, clone: Path) -> list[str]:
+    return [
+        f"{clone}-evil/x.py", f"{source}-evil/x.py", f"{clone}/../x.py", f"{source}/a/../../x.py",
+        "Z:/other/x.py", "//srv/share/x.py", "../x.py", "/etc/passwd",
+    ]
+
+
+def test_fence_paths_maps_relative_and_component_contained_absolute_names_to_one_identity(roots) -> None:
+    source, clone = roots
+    names = [
+        "a/f.py", "./a/f.py", f"{clone}/a/f.py", f"{source}/a/f.py", f"{clone}/a/b/../f.py", f"{source}\\a\\f.py".replace("\\", "/"),
+    ]
+    accepted, refused = gc._fence_paths(names, source, clone)
+    assert accepted == ["a/f.py"] and refused == []
+
+
+def test_fence_paths_refuses_traversal_sibling_prefix_and_foreign_names_before_any_write(roots) -> None:
+    source, clone = roots
+    external = _external(source, clone)
+    accepted, refused = gc._fence_paths(["a/ok.py", *external], source, clone)
+    assert accepted == ["a/ok.py"] and refused == external
+
+
+def test_fence_paths_refuses_a_name_whose_link_resolves_outside_the_clone(roots, tmp_path: Path) -> None:
+    source, clone = roots
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (clone / "linkdir").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks not permitted")
+    (clone / "real").mkdir()
+    accepted, refused = gc._fence_paths(["real/x.py", "linkdir/x.py", f"{clone}/linkdir/x.py"], source, clone)
+    assert accepted == ["real/x.py"] and refused == ["linkdir/x.py", f"{clone}/linkdir/x.py"]
+
+
+def test_the_emitted_fence_agrees_with_the_python_fence_on_the_same_names(roots) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node absent")
+    source, clone = roots
+    names = ["a/ok.py", "./a/ok.py", f"{clone}/a/ok.py", f"{source}/b/ok.py", *_external(source, clone), "a/x.py:s", "."]
+    script = _compose()
+    probe = (
+        f"const WORK_ROOT = {json.dumps(clone.as_posix())}; const REPO_ROOT = {json.dumps(source.as_posix())};\n"
+        + script[script.index("function _outOfRootPaths("): script.index("function _tradeoffDisposition(")]
+        + f"\nconst acc = []; const out = _outOfRootPaths({json.dumps(names)}, acc);"
+        + "\nconsole.log(JSON.stringify([Array.from(new Set(acc)), out]));"
+    )
+    run = subprocess.run(
+        [node, "-e", probe], capture_output=True, text=True, check=False, timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert run.returncode == 0, run.stderr
+    accepted, refused = gc._fence_paths(names, source, clone)
+    assert json.loads(run.stdout.strip()) == [accepted, refused]
+
+
+def test_the_emitted_fence_is_case_insensitive_and_drive_aware_for_windows_roots() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node absent")
+    script = _compose()
+    names = [
+        "c:/WORK/clone/a/x.py", "C:\\src\\b\\y.py", "C:/work/clone-evil/x.py", "D:/x.py", "C:\\work\\clone\\..\\x.py",
+        "a/b.", "a/x.py:s", "rel/ok.py",
+    ]
+    probe = (
+        "const WORK_ROOT = 'C:\\\\work\\\\clone'; const REPO_ROOT = 'C:\\\\src';\n"
+        + script[script.index("function _outOfRootPaths("): script.index("function _tradeoffDisposition(")]
+        + f"\nconst acc = []; const out = _outOfRootPaths({json.dumps(names)}, acc);"
+        + "\nconsole.log(JSON.stringify([acc, out]));"
+    )
+    run = subprocess.run(
+        [node, "-e", probe], capture_output=True, text=True, check=False, timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout.strip()) == [
+        ["a/x.py", "b/y.py", "rel/ok.py"],
+        ["C:/work/clone-evil/x.py", "D:/x.py", "C:\\work\\clone\\..\\x.py", "a/b.", "a/x.py:s"],
+    ]
+
+
+def _landed_rows(sha: str = "tip"):
+    return lambda _unit: {"committed": True, "sha": sha, "rows": [{"row_id": "r0", "outcome": "settled", "sha": sha}]}
+
+
+def test_in_root_absolute_declared_touched_and_widened_paths_queue_one_relative_identity(roots) -> None:
+    source, clone = roots
+    replies = iter([
+        {"outcome": "NEEDS_WIDER_SCOPE", "extra_files": [f"{source}/a/more.py"]},
+        {"outcome": "done", "touched_files": [f"{clone}/a/ok.py"], "created_files": [f"{source}/a/new.py"]},
+    ])
+    seen: list = []
+    script = _fix_script(
+        ["r0"], fix=lambda rid: (seen.append("fix"), next(replies))[1], declared={"r0": [f"{clone}/a/ok.py"]},
+        commit=_landed_rows(),
+    )
+    result, sink = _run_sink([("b0", ["r0"])], script, repo_root=source, work_root=clone)
+    assert seen == ["fix", "fix"]
+    assert not [h for h in result["handed_back"] if h["row"] == "r0"]
+    row = sink[0]["grind"]["rows"][0]
+    assert row["paths"] == ["a/ok.py", "a/new.py"]
+    assert result["settled"] == [{"row": "r0", "outcome": "committed", "sha": "tip"}]
+
+
+@pytest.mark.parametrize("index", range(8))
+def test_a_mixed_declared_list_with_an_external_path_hands_back_before_the_fix_runs(roots, index: int) -> None:
+    source, clone = roots
+    external = _external(source, clone)[index]
+    seen: list = []
+    script = _fix_script(
+        ["r0"], fix=lambda rid: (seen.append("fix"), {"outcome": "done"})[1], declared={"r0": [f"{clone}/a/ok.py", external]},
+    )
+    result, sink = _run_sink([("b0", ["r0"])], script, repo_root=source, work_root=clone)
+    assert seen == [] and sink == []
+    (hb,) = [h for h in result["handed_back"] if h["row"] == "r0"]
+    assert hb["type"] == "needs-judgment" and external in hb["reason"] and "no fix applied" in hb["reason"]
+
+
+@pytest.mark.parametrize("index", range(8))
+def test_a_widened_external_path_hands_back_without_a_second_fix(roots, index: int) -> None:
+    source, clone = roots
+    external = _external(source, clone)[index]
+    seen: list = []
+    script = _fix_script(
+        ["r0"], fix=lambda rid: (seen.append("fix"), {"outcome": "NEEDS_WIDER_SCOPE", "extra_files": [f"{clone}/a/ok.py", external]})[1],
+    )
+    result, _sink = _run_sink([("b0", ["r0"])], script, repo_root=source, work_root=clone)
+    assert seen == ["fix"]
+    (hb,) = [h for h in result["handed_back"] if h["row"] == "r0"]
+    assert hb["type"] == "needs-judgment" and external in hb["reason"]
+
+
+def test_a_fix_that_wrote_an_external_path_undoes_only_the_in_root_identity(roots) -> None:
+    source, clone = roots
+    external = f"{clone}-evil/x.py"
+    script = _fix_script(
+        ["r0"], fix=lambda rid: {"outcome": "done", "touched_files": [f"{clone}/a/ok.py", external]},
+    )
+    script["verify"] = lambda rid: {"undo": {"outcome": "undone"}}
+    undo_sink: list = []
+    result, sink = _run_sink([("b0", ["r0"])], script, repo_root=source, work_root=clone, undo_paths_sink=undo_sink)
+    assert [e["paths"] for e in undo_sink] == [["a/ok.py"]] and sink == []
+    (hb,) = [h for h in result["handed_back"] if h["row"] == "r0"]
+    assert hb["type"] == "needs-judgment" and external in hb["reason"]
+
+
+def test_a_terminal_commit_receipt_with_an_empty_sha_keeps_the_row_open_and_unsettled(roots) -> None:
+    source, clone = roots
+    for bad in ({"row_id": "r0", "outcome": "settled", "sha": ""}, {"row_id": "r0", "outcome": "settled"}):
+        script = _fix_script(
+            ["r0"], commit=lambda _unit, bad=bad: {"committed": True, "sha": "tip", "rows": [bad]},
+        )
+        result, _sink = _run_sink([("b0", ["r0"])], script, repo_root=source, work_root=clone)
+        assert result["settled"] == []
+        (hb,) = [h for h in result["handed_back"] if h["row"] == "r0"]
+        assert hb["type"] == "commit-failed" and "no row SHA" in hb["reason"]
+
+
+def test_a_terminal_commit_without_a_receipt_for_the_row_keeps_it_open_with_work_root(roots) -> None:
+    source, clone = roots
+    script = _fix_script(["r0"], commit=lambda _unit: {"committed": True, "sha": "tip", "rows": []})
+    result, _sink = _run_sink([("b0", ["r0"])], script, repo_root=source, work_root=clone)
+    assert result["settled"] == []
+    assert [h["type"] for h in result["handed_back"] if h["row"] == "r0"] == ["commit-failed"]
 
 
 def test_fix_exit_out_of_root_path_hands_back_needs_judgment_without_verify_or_commit() -> None:
@@ -1895,7 +2083,7 @@ def test_fix_exit_in_root_path_routes_unchanged() -> None:
 
 def test_fixstage_script_carries_out_of_root_check_before_follow_edge() -> None:
     script = _compose()
-    assert "function _outOfRootPaths(paths)" in script
+    assert "function _outOfRootPaths(paths, accepted = [])" in script
     fix_fn = script[script.index("async function _fixStage"): script.index("async function _verifyStage")]
     assert fix_fn.index("_outOfRootPaths(") < fix_fn.index("followEdge(")
     assert "outside repo_root" in fix_fn
@@ -1947,8 +2135,8 @@ def test_widened_in_root_extra_files_keep_the_one_widen_retry() -> None:
 def test_fixstage_script_fences_declared_and_widened_files_before_the_fix_call() -> None:
     script = _compose()
     fix_fn = script[script.index("async function _fixStage"): script.index("async function _verifyStage")]
-    assert fix_fn.index("_outOfRootPaths(row.declaredFiles)") < fix_fn.index("withLock(")
-    assert fix_fn.index("_outOfRootPaths(result.extra_files") < fix_fn.index("row.declaredFiles.concat(")
+    assert fix_fn.index("_outOfRootPaths(row.declaredFiles, _declared)") < fix_fn.index("withLock(")
+    assert fix_fn.index("_outOfRootPaths(result.extra_files, _extra)") < fix_fn.index("_union(row.declaredFiles, _extra)")
     assert gc._PRE_FIX_FENCE_HEAD in fix_fn
 
 
@@ -2031,7 +2219,7 @@ def _fix_script(rows, *, fix=None, declared=None, commit=None):
         ],
         "fix": fix or (lambda rid: {"outcome": "done", "touched_files": [f"src/{rid}.py"]}),
         "verify": lambda rid: {"outcome": "pass"},
-        "commit": commit or (lambda _unit: {"committed": True, "sha": "tip"}),
+        "commit": commit or (lambda _unit: _receipt("tip", *rows)),
     }
 
 
@@ -2425,8 +2613,8 @@ def test_the_emitted_fix_stage_accumulates_touched_and_created_paths_across_atte
     script = _compose()
     fix = script[script.index("async function _fixStage(rowId)"):]
     fix = fix[: fix.index("\n}\n")]
-    assert "row.touchedFiles = _union(row.fixReported ? row.touchedFiles : [], result.touched_files); row.fixReported = true;" in fix
-    assert "row.createdFiles = _union(row.createdFiles, result.created_files);" in fix
+    assert "row.touchedFiles = _union(row.fixReported ? row.touchedFiles : [], _touched.concat(_escapedTouched)); row.fixReported = true;" in fix
+    assert "row.createdFiles = _union(row.createdFiles, _created.concat(_escapedCreated));" in fix
     assert "row.createdFiles = result.created_files || [];" not in fix
     assert "_undoPaths(row)" in script[script.index("async function _verifyCall"):script.index("async function _terminalCommitCall")]
 
@@ -2443,7 +2631,7 @@ def test_a_fix_that_writes_a_historical_record_is_undone_and_handed_back_needs_j
     assert "undo" not in kinds
     handed = [h for h in result["handed_back"] if h["row"] == "r0"]
     assert [h["type"] for h in handed] == ["needs-judgment"]
-    assert written in handed[0]["reason"] and "historical" in handed[0]["reason"]
+    assert written.removeprefix("./") in handed[0]["reason"] and "historical" in handed[0]["reason"]
     assert result["settled"] == []
 
 
@@ -2618,7 +2806,7 @@ def test_an_out_of_root_needs_judgment_row_undoes_only_its_in_root_paths() -> No
     assert "/etc/outside.conf" not in undo_sink[0]["paths"]
     script_js = _compose()
     undo_paths = script_js[script_js.index("function _undoPaths(row)"):script_js.index("function _hasWrites")]
-    assert "_outOfRootPaths([p]).length === 0" in undo_paths
+    assert "_outOfRootPaths(row.touchedFiles.concat(row.createdFiles || []).concat(row.removedFiles || []), paths)" in undo_paths
 
 
 def test_a_row_reaching_stage_dead_through_a_verify_edge_with_writes_is_undone() -> None:
@@ -2940,10 +3128,10 @@ def test_the_emitted_terminal_commit_reads_unlanded_rows_with_the_engines_reason
     body = script[script.index("async function _terminalCommit()"):]
     body = body[: body.index("\n}\n")]
     assert f"reply.{grind_commit_contract.UNLANDED_KEY}" in body
-    unlanded_branch = body[body.index("if (!hit && _unlanded[q.row_id])"):]
+    unlanded_branch = body[body.index("if (_unlanded[q.row_id])"):]
     unlanded_branch = unlanded_branch[: unlanded_branch.index("continue;")]
     assert "_unlanded[q.row_id].reason" in unlanded_branch
-    assert "'commit-failed'" in unlanded_branch and "_unsettle(q.row_id)" in unlanded_branch
+    assert "'commit-failed'" in unlanded_branch and "_settled.push" not in unlanded_branch
     assert "every path of this row was dropped" not in unlanded_branch
 
 
@@ -3173,7 +3361,7 @@ def _split_run(items, *, split_reply=None, size: str = "M"):
         "triage": lambda bid: [{"row": "r0", **record}],
         "split": _split,
         "size": lambda rid: _scout("M", exit_code=0),
-        "commit": lambda _unit: {"committed": True, "sha": "abc"},
+        "commit": lambda _unit: _receipt("abc", "r0"),
     }
     routing, triage_node = _fixture_routing()
     budget = _StubBudgetSpender()
@@ -3804,7 +3992,7 @@ def test_the_run_close_and_terminal_commit_skip_only_for_deferred_rows() -> None
     close = script[script.index("async function _runClose()"):]
     close = close[: close.index("\n}\n")]
     assert close.index("if (_bookkeepDefersRun()) { return; }") < close.index("await _drainCall()")
-    assert "return !_grindErr && _bookkeepIds.size > 0 && _settled.every(" in script
+    assert "return !_grindErr && _bookkeepReady.size > 0 && _settled.length === 0;" in script
     terminal = script[script.index("async function _terminalCommit()"):]
     terminal = terminal[: terminal.index("\n}\n")]
     assert "filter((q) => !_bookkeepIds.has(q.row_id))" in terminal
@@ -3840,6 +4028,56 @@ def test_a_mixed_run_defers_the_discard_row_but_keeps_the_commit_and_sweep_for_t
     assert [r["row_id"] for r in action["params"]["rows"]] == ["row0"]
     assert action["params"]["run_close_deferred"] is False
     assert action["params"]["record"] is None
+
+
+def _replay_action(tmp_path: Path, action: dict, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Hand the emitted action to ``grind_bookkeep.run_next_action`` as emitted, naming a real git dir; `bookkeep` is recorded."""
+    from coordinator_core.ops.dispatch_emit import grind_bookkeep
+
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    seen: dict = {}
+    monkeypatch.setattr(grind_bookkeep, "bookkeep", lambda *a, **k: seen.update(args=a, kwargs=k) or {"ok": True})
+    grind_bookkeep.run_next_action({**action, "params": {**action["params"], "repo_root": str(root)}})
+    return seen
+
+
+def test_the_emitted_row_only_action_carries_profile_profile_dir_and_run_stamp_into_bookkeep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _run_bookkeep_harness(tmp_path, {"row0": "not-reproduced", "row1": "confirmed-bug"})
+    (action,) = seen["logged"]
+    assert action["params"]["run_close_deferred"] is False and action["params"]["record"] is None
+    got = _replay_action(tmp_path, action, monkeypatch)
+    assert got["kwargs"]["profile"] == "fixture"
+    assert got["kwargs"]["profile_dir"] == "pd"
+    assert got["kwargs"]["run_stamp"] == "20261017T000000Z"
+    assert got["kwargs"]["record"] is None
+    assert [r["row_id"] for r in got["args"][2]] == ["row0"]
+
+
+def test_the_emitted_deferred_close_action_carries_the_same_identity_with_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _run_bookkeep_harness(tmp_path, {"row0": "not-reproduced"})
+    action = seen["next_action"]
+    got = _replay_action(tmp_path, action, monkeypatch)
+    assert (got["kwargs"]["profile"], got["kwargs"]["profile_dir"], got["kwargs"]["run_stamp"]) == (
+        "fixture", "pd", "20261017T000000Z",
+    )
+    assert got["kwargs"]["record"]
+
+
+def test_a_row_only_action_without_the_identity_is_refused_by_bookkeep(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import grind_bookkeep
+
+    seen = _run_bookkeep_harness(tmp_path, {"row0": "not-reproduced", "row1": "confirmed-bug"})
+    (action,) = seen["logged"]
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    bare = {k: v for k, v in action["params"].items() if k not in ("profile", "profile_dir", "run_stamp")}
+    reply = grind_bookkeep.run_next_action({**action, "params": {**bare, "repo_root": str(root)}})
+    assert reply["refused"] == grind_bookkeep.REFUSED_PARAMS
 
 
 def test_the_register_still_declares_the_grind_legs_the_no_product_arm_skips() -> None:
@@ -3912,3 +4150,4 @@ def test_a_run_with_a_work_root_provisions_its_clone_before_the_first_stage_and_
         else script[script.index("async function _provisionWorkClone()"):]
     call = call[: call.index("\n}\n")]
     assert "targeted-test-run\" provision --repo ' + (_shq(REPO_ROOT)) + ' --run-id ' + (_shq(RUN_ID)) + ' --work-root ' + (_shq(WORK_ROOT))" in call
+    assert "ONE Bash call with the Bash timeout set to 600000 ms" in call

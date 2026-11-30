@@ -1,6 +1,7 @@
 """
 coordinator_core.group_em.human_entry -- proof that a session's Group EM entry was a human-typed
-`/group-em`, read from the session's own transcript.
+`/group-em`, read from the session's own transcript; a Codex session's home-start is read from
+its native rollout's harness-written `session_meta` line.
 
 Ported from DoE `coordinator/hooks/scripts/_group_em_human_entry.py` (same names, same return
 shape, so that copy can forward here). The transcript path is derived from the session id and
@@ -72,6 +73,14 @@ _INTERACTIVE_ENTRYPOINTS = frozenset({"cli"})
 
 _CWD_NEEDLE = b'"cwd"'
 
+# external-constraint: Codex writes `session_meta.source` `cli`/`vscode` only for an interactive
+# root thread; `exec`/`mcp` are headless and a dict `{"subagent": ...}` is a child.
+_CODEX_INTERACTIVE_SOURCES = frozenset({"cli", "vscode"})
+_CODEX_META_MAX_BYTES = 1 << 20
+_CODEX_ROLLOUT_RE = re.compile(
+    r"^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([A-Za-z0-9_-]{1,128})\.jsonl$"
+)
+
 _Key = tuple[str, "str | None", "str | None"]
 
 
@@ -138,7 +147,11 @@ def _write_cache(cache_path: Path | None, key: _Key, verdict: dict, offsets: dic
 
 
 def resolve_entry_evidence(
-    record: dict, now: float, projects_root: Path | None = None, cache_path: Path | None = None
+    record: dict,
+    now: float,
+    projects_root: Path | None = None,
+    cache_path: Path | None = None,
+    codex_root: Path | None = None,
 ) -> dict:
     """Read-time verdict on a nomination record's entry evidence.
 
@@ -163,7 +176,7 @@ def resolve_entry_evidence(
     ):
         return {k: v for k, v in cached.items() if k not in ("session_id", "offsets")}
     if kind == HOME_START:
-        verdict = _home_start_verdict(session_id, key[1], now, projects_root)
+        verdict = _home_start_verdict(session_id, key[1], now, projects_root, codex_root)
         if verdict.get("reason") != _NO_START_ENTRY:
             _write_cache(cache_path, key, verdict, {})
         return verdict
@@ -201,46 +214,116 @@ def _in_home(cwd: str) -> bool | None:
         return None
 
 
-def earliest_cwd_entry(session_id: str, projects_root: Path | None = None) -> dict | None:
-    """The session's earliest cwd-bearing transcript entry, or None.
+def _claude_cwd_entry(path: Path) -> dict | None:
+    try:
+        with path.open("rb") as handle:
+            for line in handle:
+                if not line.endswith(b"\n"):
+                    return None
+                if _CWD_NEEDLE not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not (isinstance(entry, dict) and isinstance(entry.get("cwd"), str)):
+                    continue
+                return {
+                    "transcript": str(path),
+                    "uuid": entry.get("uuid"),
+                    "timestamp": entry.get("timestamp"),
+                    "cwd": entry["cwd"],
+                    "entrypoint": entry.get("entrypoint"),
+                }
+    except OSError:
+        return None
+    return None
 
-    Leading `last-prompt`/`mode` lines carry no cwd; the first cwd line is the SessionStart
-    attachment. Each file is read only to its first cwd line. Returns
-    `{transcript, uuid, timestamp, cwd, entrypoint}`."""
+
+def _codex_start_entry(path: Path, session_id: str) -> dict | None:
+    """The start entry of one Codex rollout, from its FIRST line only: the harness-written
+    `session_meta` record. Conversation lines never take part, so text a model or user types
+    cannot supply provenance. None when that line is absent, incomplete or not `session_meta`
+    (missing evidence, never a verdict). `entrypoint` is `cli` only for an interactive root
+    thread whose id is the requested one; any id disagreement sets `contradiction`."""
+    try:
+        with path.open("rb") as handle:
+            line = handle.readline(_CODEX_META_MAX_BYTES)
+    except OSError:
+        return None
+    if not line.endswith(b"\n"):
+        return None
+    try:
+        meta = json.loads(line)
+    except ValueError:
+        return None
+    if not (isinstance(meta, dict) and meta.get("type") == "session_meta"):
+        return None
+    payload = meta.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    entry = {
+        "transcript": str(path),
+        "uuid": payload.get("id"),
+        "timestamp": payload.get("timestamp") or meta.get("timestamp"),
+        "cwd": cwd,
+        "harness": "codex",
+    }
+    thread_id = payload.get("id")
+    root_id = payload.get("session_id", thread_id)
+    name_id = _codex_rollout_session_id(path)
+    if thread_id != session_id or name_id != session_id:
+        entry["contradiction"] = True
+    source = payload.get("source")
+    interactive = (
+        isinstance(source, str)
+        and source in _CODEX_INTERACTIVE_SOURCES
+        and payload.get("thread_source") == "user"
+        and not payload.get("parent_thread_id")
+        and root_id == thread_id
+    )
+    entry["entrypoint"] = "cli" if interactive else f"codex:{json.dumps(source, sort_keys=True)}"
+    return entry
+
+
+def earliest_cwd_entry(
+    session_id: str, projects_root: Path | None = None, codex_root: Path | None = None
+) -> dict | None:
+    """The session's earliest cwd-bearing start entry, or None.
+
+    Claude: leading `last-prompt`/`mode` lines carry no cwd; the first cwd line is the
+    SessionStart attachment, and each file is read only to it. Codex: the rollout's `session_meta`
+    first line. Codex rollouts for one id that disagree on cwd or entrypoint yield an entry with
+    `contradiction` set. Returns `{transcript, uuid, timestamp, cwd, entrypoint}`."""
+    candidates = [
+        entry
+        for entry in (_claude_cwd_entry(path) for path in _claude_transcript_paths(session_id, projects_root))
+        if entry is not None
+    ]
+    codex = [
+        entry
+        for entry in (_codex_start_entry(path, session_id) for path in codex_rollout_paths(session_id, codex_root))
+        if entry is not None
+    ]
+    if len({(e["cwd"], e["entrypoint"]) for e in codex}) > 1:
+        return {**codex[0], "contradiction": True}
+    candidates += codex
     best: dict | None = None
     best_ts = float("inf")
-    for path in transcript_paths(session_id, projects_root):
-        try:
-            with path.open("rb") as handle:
-                for line in handle:
-                    if not line.endswith(b"\n"):
-                        break
-                    if _CWD_NEEDLE not in line:
-                        continue
-                    try:
-                        entry = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not (isinstance(entry, dict) and isinstance(entry.get("cwd"), str)):
-                        continue
-                    ts = _parse_iso(entry.get("timestamp"))
-                    ts = float("inf") if ts is None else ts
-                    if best is None or ts < best_ts:
-                        best_ts = ts
-                        best = {
-                            "transcript": str(path),
-                            "uuid": entry.get("uuid"),
-                            "timestamp": entry.get("timestamp"),
-                            "cwd": entry["cwd"],
-                            "entrypoint": entry.get("entrypoint"),
-                        }
-                    break
-        except OSError:
-            continue
+    for entry in candidates:
+        ts = _parse_iso(entry.get("timestamp"))
+        ts = float("inf") if ts is None else ts
+        if best is None or ts < best_ts:
+            best, best_ts = entry, ts
     return best
 
 
 def _home_start_reason(entry: dict) -> str | None:
+    if entry.get("contradiction"):
+        return "contradictory-evidence"
     in_home = _in_home(entry["cwd"])
     if in_home is None:
         return "home-unresolved"
@@ -251,20 +334,26 @@ def _home_start_reason(entry: dict) -> str | None:
     return None
 
 
-def home_start_refusal(session_id: str, projects_root: Path | None = None) -> str | None:
+def home_start_refusal(
+    session_id: str, projects_root: Path | None = None, codex_root: Path | None = None
+) -> str | None:
     """Why a home-start claim is refused now, or None when nothing refutes it yet (including
     when the session has no cwd-bearing entry on disk)."""
     if not valid_session_id(session_id):
         return "bad-session-id"
-    entry = earliest_cwd_entry(session_id, projects_root)
+    entry = earliest_cwd_entry(session_id, projects_root, codex_root)
     return None if entry is None else _home_start_reason(entry)
 
 
 def _home_start_verdict(
-    session_id: str, claimed_at: str, now: float, projects_root: Path | None
+    session_id: str,
+    claimed_at: str,
+    now: float,
+    projects_root: Path | None,
+    codex_root: Path | None = None,
 ) -> dict:
     base = {"kind": HOME_START, "claimed_at": claimed_at}
-    entry = earliest_cwd_entry(session_id, projects_root)
+    entry = earliest_cwd_entry(session_id, projects_root, codex_root)
     if entry is None:
         claimed = _parse_iso(claimed_at)
         if claimed is not None and 0 <= now - claimed < PENDING_WINDOW_SECONDS:
@@ -281,8 +370,30 @@ def _projects_root() -> Path:
     return (Path(config) if config else Path.home() / ".claude") / "projects"
 
 
-def transcript_paths(session_id: str, projects_root: Path | None = None) -> list[Path]:
-    """Every transcript the harness wrote for `session_id`, across project dirs."""
+def _codex_sessions_root() -> Path:
+    home = os.environ.get("CODEX_HOME")
+    return (Path(home) if home else Path.home() / ".codex") / "sessions"
+
+
+def _codex_rollout_session_id(path: Path) -> str | None:
+    match = _CODEX_ROLLOUT_RE.match(path.name)
+    return match.group(1) if match else None
+
+
+def codex_rollout_paths(session_id: str, codex_root: Path | None = None) -> list[Path]:
+    """The Codex rollout files named for exactly `session_id` under the native session store
+    (`<CODEX_HOME or ~/.codex>/sessions/YYYY/MM/DD/rollout-<stamp>-<id>.jsonl`)."""
+    if not valid_session_id(session_id):
+        return []
+    root = codex_root or _codex_sessions_root()
+    try:
+        found = root.glob(f"*/*/*/rollout-*-{session_id}.jsonl")
+        return sorted(p for p in found if _codex_rollout_session_id(p) == session_id)
+    except OSError:
+        return []
+
+
+def _claude_transcript_paths(session_id: str, projects_root: Path | None = None) -> list[Path]:
     if not session_id or any(sep in session_id for sep in ("/", "\\", "..")):
         return []
     root = projects_root or _projects_root()
@@ -290,6 +401,16 @@ def transcript_paths(session_id: str, projects_root: Path | None = None) -> list
         return sorted(root.glob(f"*/{session_id}.jsonl"))
     except OSError:
         return []
+
+
+def transcript_paths(
+    session_id: str, projects_root: Path | None = None, codex_root: Path | None = None
+) -> list[Path]:
+    """Every transcript the harness wrote for `session_id`: Claude project transcripts, then
+    Codex rollouts."""
+    return _claude_transcript_paths(session_id, projects_root) + codex_rollout_paths(
+        session_id, codex_root
+    )
 
 
 def _is_human_group_em_entry(entry: dict) -> bool:
@@ -327,7 +448,7 @@ def _scan_transcripts(
     needles = [b"command-name>/", b"group-em"]
     if prompt_id is not None:
         needles.append(prompt_id.encode("utf-8"))
-    for path in transcript_paths(session_id, projects_root):
+    for path in _claude_transcript_paths(session_id, projects_root):
         start = offsets.get(str(path))
         try:
             with path.open("rb") as handle:

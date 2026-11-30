@@ -200,6 +200,37 @@ def _resume_run_id(tool_input: Mapping[str, Any]) -> Optional[str]:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+_NAMED_RUN_PREFIXES = ("warp-", "ask-")
+
+
+def _named_halt_sizing(root: Path, named_id: str) -> tuple[Optional[str], Optional[str]]:
+    """(sizing_rel, refusal) for an ask-form submit naming `named_id`: the sizing its halt marker records,
+    read once, else a refusal naming the id. A non-prefixed or unsafe id reads no marker. A `resumed` marker
+    passes: the resume route re-halts it when its resumer is dead. Never rebinds the marker."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import STALLED
+
+    if not named_id.startswith(_NAMED_RUN_PREFIXES) or not safe_id(named_id):
+        return None, f"resume_run_id {named_id} is not a warp or ask run id. Next: drop it, or name the halted run."
+    try:
+        rd = record_dir(root, named_id)
+        marker = _bounded_call(("named-halt", str(root), named_id), lambda: halted_run.read_strict_run(rd))
+    except halted_run.UnreadableHaltRecord:
+        return None, f"Run {named_id} has an unreadable halt marker. Next: resume it with its `sizing`."
+    except (OSError, ValueError):
+        return None, f"Run {named_id} has no readable record. Next: drop resume_run_id, or name the halted run."
+    if marker is STALLED:
+        return None, f"The halt-marker read of run {named_id} outran its budget. Next: submit again."
+    if not isinstance(marker, dict) or marker.get("status") not in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED):
+        return None, f"Run {named_id} is not halted. Next: drop resume_run_id, or name the halted run."
+    sizing_rel = marker.get("sizing_rel")
+    if not isinstance(sizing_rel, str) or not sizing_rel.strip():
+        return None, f"Run {named_id} records no sizing. Next: resume it with its `sizing`."
+    return sizing_rel.strip(), None
+
+
 def _fresh_flag(tool_input: Mapping[str, Any]) -> bool:
     """True when `args.fresh` is the bool true: the refire closes the prior run and mints a new one."""
     args = tool_input.get("args")
@@ -3659,9 +3690,14 @@ def _resume_route(
     reserved_run_id: Optional[str] = None,
     ask_parent_id: Optional[str] = None,
     retired: Optional[list] = None,
+    named_ask_form: bool = False,
 ) -> tuple[Optional[dict], Optional[dict]]:
     """(envelope, emit result) for a refire of a halted sizing, else (None, None); a halt this call
     retires so the plain emit mints a fresh run is appended to `retired`.
+
+    `named_ask_form`: the sizing came from the marker of `args.resume_run_id`; a run other than the named
+    one or its `resumed_from` successor, a deferred lookup, and an engine swap without `resume_in_place`
+    are refusals naming the id.
 
     A halted marker for the sizing wins over a fan-out slice's reserved run id: the halted run
     resumes, and the revisions queued under the reserved or parent ask id are carried into its record.
@@ -3697,7 +3733,17 @@ def _resume_route(
         return None, None
     if halted_id is hrr.STALLED:
         halted_id = hrr.read_hint(root, sizing_rel)
+        if halted_id is not None:
+            from coordinator_core.ops.dispatch_emit.halted_run import still_halted_for
+
+            try:
+                if not still_halted_for(root, halted_id, sizing_rel):
+                    halted_id = None
+            except (OSError, ValueError):
+                halted_id = None
         if halted_id is None:
+            if named_ask_form:
+                return _refuse(f"The halted-run lookup for {named_id} outran its budget. Next: submit again."), None
             # The deferred emit resolves the halted run off the hook path through the same lookup; when
             # its script cannot be written the plain emit follows (None, None), never a refusal.
             return _taken_as_deferred(root, params), None
@@ -3730,6 +3776,12 @@ def _resume_route(
             return _taken_as_deferred(root, params), None
     if not isinstance(halted_id, str):
         return None, None
+    if named_ask_form and halted_id != named_id:
+        from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+        from coordinator_core.ops.dispatch_emit.halted_run import _resumes
+
+        if not _resumes(Path(root) / RECORD_DIR_ROOT, halted_id, named_id):
+            return _refuse(f"Run {named_id} is not the halted run of its sizing ({halted_id} is). Next: name {halted_id}."), None
     rd = record_dir(root, halted_id)
     from coordinator_core.warm import live_runs
 
@@ -3757,6 +3809,19 @@ def _resume_route(
             # cancelled run is still `halted`, so it falls through to the supersede below.
             params["fresh"] = True
             return None, None
+    prior_engine = ran_under_engine(rd)
+    current_engine = hrr.engine_sha()
+    tool_input = payload.get("tool_input") or {}
+    # A stamp mismatch closes the run for a fresh mint by default; `resume_in_place` is the EM's opt-out for a
+    # halt the engine itself caused, which the engine fix cures without redoing the run.
+    differs = bool(
+        prior_engine and current_engine and prior_engine != current_engine and not _resume_in_place_flag(tool_input)
+    )
+    if named_ask_form and differs and not _fresh_flag(tool_input):
+        return _refuse(
+            f"Run {halted_id} ran under another engine. Next: resubmit with `resume_in_place: true` to resume it, "
+            "or submit its `sizing` to mint a fresh run."
+        ), None
     params.pop("takeover", None)
     if session_id:
         # Invariant: run-stage.json names the session executing the run; a refire resumes it here, so
@@ -3769,14 +3834,6 @@ def _resume_route(
         except (OSError, ValueError):
             pass
     params.pop("fresh", None)
-    prior_engine = ran_under_engine(rd)
-    current_engine = hrr.engine_sha()
-    tool_input = payload.get("tool_input") or {}
-    # A stamp mismatch closes the run for a fresh mint by default; `resume_in_place` is the EM's opt-out for a
-    # halt the engine itself caused, which the engine fix cures without redoing the run.
-    differs = bool(
-        prior_engine and current_engine and prior_engine != current_engine and not _resume_in_place_flag(tool_input)
-    )
     if _fresh_flag(tool_input) or differs:
         # An unmarked or already-terminal run closes False and resumes: a fresh mint beside it would
         # leave its kept chunks creditable through own_records_run.
@@ -4216,6 +4273,23 @@ def _evaluate(
 
     transcript = payload.get("transcript_path") if isinstance(payload.get("transcript_path"), str) else None
 
+    named_ask_form = False
+    named_id = None if sizing_submitted else _resume_run_id(payload["tool_input"])
+    if named_id is not None:
+        if asks is not None:
+            return _refuse(f"resume_run_id {named_id} names one run; asks names several. Next: submit one ask per run.")
+        sizing_rel, why = _named_halt_sizing(root, named_id)
+        if why:
+            return _refuse(why)
+        named_ask_form = True
+        joined = ask
+        em_text = item_em_context if item_em_context is not None else (call_args or {}).get("em_context")
+        if isinstance(em_text, str) and em_text.strip():
+            joined = f"{ask}\n\n{em_text.strip()}"
+        base = (call_args or {}).get("brief")
+        brief["ask_brief"] = with_em_context(base if isinstance(base, str) and base.strip() else None, joined)
+        brief[EM_CONTEXT_DIGEST_PARAM] = em_context_digest(joined)
+
     from coordinator_core import warp_live
 
     fan_reply: Optional[dict] = None
@@ -4392,6 +4466,8 @@ def _evaluate(
 
     params: dict = {"session_id": session_id or ""}
     if sizing_rel and _has_research_block(sizing_doc):
+        if named_ask_form:
+            return _refuse(f"Run {named_id} is bound to a research sizing. Next: resume it with its `sizing`.")
         if "ask_brief" in brief or "ask_brief_file" in brief:
             return _refuse(
                 "A research sizing takes no brief or inline-prose context: the research route has no brief slot. "
@@ -4437,9 +4513,12 @@ def _evaluate(
         resume_envelope, result = _resume_route(
             root, sizing_rel, payload, params, session_id, launch,
             reserved_run_id=reserved_run_id, ask_parent_id=ask_parent_id, retired=retired,
+            named_ask_form=named_ask_form,
         )
         if resume_envelope is not None:
             return resume_envelope
+        if named_ask_form and result is None and not _fresh_flag(payload["tool_input"]):
+            return _refuse(f"Run {named_id} resolved no resumable run. Next: resume it with its `sizing`, or submit with `fresh: true`.")
     if (
         result is None
         and emit is None

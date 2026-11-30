@@ -40,6 +40,14 @@ def test_grok_review_request_requires_artifact_only() -> None:
         contract.RunRequest(mode="grok-review", repo_root="/r", artifact="a", plan="p", chunk="C0")
 
 
+@pytest.mark.parametrize("provider", ["codex", "agy", "grok", "mistral", "muse"])
+def test_named_review_accepts_every_family_provider_and_refuses_others(provider: str) -> None:
+    fields = dict(mode="named-review", repo_root="/r", agent_type="a", model="m", brief="b")
+    assert contract.RunRequest(provider=provider, **fields).serving_provider == provider
+    with pytest.raises(ValueError, match="muse"):
+        contract.RunRequest(provider="gemini", **fields)
+
+
 def test_execute_request_requires_plan_and_chunk_only() -> None:
     contract.RunRequest(mode="execute", repo_root="/r", plan="p.md", chunk="C0")
     with pytest.raises(ValueError):

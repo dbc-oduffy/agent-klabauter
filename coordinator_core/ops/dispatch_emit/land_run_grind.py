@@ -24,11 +24,12 @@ as its own commit instead of one batch. A row carrying
 from __future__ import annotations
 
 import os
+import stat
 from functools import partial
 from pathlib import Path
 from typing import Optional, Sequence
 
-from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit.grind_commit_contract import (
     ALREADY_LANDED_KEY,
     DROP_LEDGER_ROOT,
@@ -63,6 +64,8 @@ WORK_ROOT_KEY = "work_root"
 
 #: ``dropped``/``stranded`` reason of a path whose main-worktree copy a peer dirtied while the run edited its clone.
 DROP_PEER_DIRTY_IN_MAIN = "peer-dirty-in-main"
+DROP_OUTSIDE_CLONE = "outside-worker-clone"
+DROP_UNREADABLE_CLONE = "unreadable-worker-clone-path"
 
 #: Drops that never hold a row open: a ledger-root path is evidence, not product, and an unseen deletion is already true.
 _NON_PRODUCT_DROPS = frozenset({DROP_LEDGER_ROOT, DROP_UNSEEN_DELETION})
@@ -166,9 +169,11 @@ def land_green_rows(main_root: Path, repo_root: Path, params: dict, ledger_paths
         for key in ("dropped", "stranded", "rows", UNLANDED_KEY, "reopened"):
             merged[key] += reply.get(key) or []
         refused += reply.get(CLOSE_REFUSED_KEY) or []
-        if reply.get("committed") is True:
-            commits.append({"row_id": row["row_id"], "sha": reply["sha"]})
-        elif reply.get("error") and error is None:
+        for receipt in reply.get("rows") or []:
+            sha = receipt.get("sha")
+            if receipt["row_id"] == row["row_id"] and isinstance(sha, str) and sha.strip():
+                commits.append({"row_id": row["row_id"], "sha": sha})
+        if reply.get("error") and error is None:
             error = reply
     out = {"committed": bool(commits), "sha": commits[-1]["sha"] if commits else None, "commits": commits, **merged}
     if error is not None:
@@ -331,14 +336,32 @@ class _CloneView:
     in the clone), ``head`` (``{path: (mode, sha)}``) and ``changed`` (paths whose clone bytes differ from HEAD)."""
 
     def __init__(self, main_root: Path, clone: Path, paths: Sequence[str]) -> None:
-        from coordinator_core.bug_blitz import worker_clone
         from coordinator_core.git.git_state import head_blobs
 
         self.main_root = main_root
-        self.head = head_blobs(main_root, list(paths))
+        paths = list(dict.fromkeys(paths))
+        self.head = head_blobs(main_root, paths)
         self.blobs: dict = {}
         self.changed: set = set()
-        for p, raw in worker_clone.carried_blobs(clone, list(paths)).items():
+        self.rejected: dict[str, str] = {}
+        for p in paths:
+            try:
+                target = contained_path(clone / p, (clone,))
+            except (RuntimeError, ValueError):
+                target = None
+            if target is None:
+                self.rejected[p] = DROP_OUTSIDE_CLONE
+                continue
+            try:
+                if not stat.S_ISREG(target.stat().st_mode):
+                    self.rejected[p] = DROP_UNREADABLE_CLONE
+                    continue
+                raw = target.read_bytes()
+            except FileNotFoundError:
+                raw = None
+            except OSError:
+                self.rejected[p] = DROP_UNREADABLE_CLONE
+                continue
             data = None if raw is None else grind_landing_select._checkin(main_root, p, raw)
             self.blobs[p] = data
             if raw is None:
@@ -423,6 +446,11 @@ def _land(
     staged: list = []
     for row, paths, deleted in plans:
         row_id = row["row_id"]
+        if view is not None:
+            rejected = [p for p in dict.fromkeys(paths + deleted) if p in view.rejected]
+            if rejected:
+                dropped.extend({"row_id": row_id, "path": p, "reason": view.rejected[p]} for p in rejected)
+                continue
         live = []
         for p in paths:
             if p in deleted or p not in changed:
@@ -468,7 +496,12 @@ def _land(
         selected.append((row, live, removed))
 
     # A row with any dropped path is incomplete: it neither lands, settles nor reports committed.
-    held = {d["row_id"] for d in dropped if d["reason"] not in _NON_PRODUCT_DROPS}
+    no_fix = {
+        row["row_id"] for row, live, removed in selected
+        if view is not None and "fix_paths" in row
+        and not set(live + removed).intersection(row["fix_paths"] or [])
+    }
+    held = {d["row_id"] for d in dropped if d["reason"] not in _NON_PRODUCT_DROPS} | no_fix
     commit_files: list = []
     commit_deleted: list = []
     landing: list = []
@@ -484,7 +517,10 @@ def _land(
     commit_files = list(dict.fromkeys(commit_files + ledger_riders))
     stranded = [dict(d) for d in dropped]
     unlanded = [
-        {"row_id": i, "reason": "a declared product path was dropped from the landing; the row stays open"}
+        {"row_id": i, "reason": (
+            "no fix path changed in the worker clone; the row stays open" if i in no_fix
+            else "a declared product path was dropped from the landing; the row stays open"
+        )}
         for i in sorted(held)
     ]
     reopened = (

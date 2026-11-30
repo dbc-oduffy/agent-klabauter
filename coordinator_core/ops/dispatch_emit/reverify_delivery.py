@@ -37,6 +37,7 @@ from coordinator_core.ops.review_mint.execute_review import (
     _DELIVERY_VERIFIER_ROLE_PREAMBLE,
     CRITERION_JUDGE_PHASE_TITLE,
     NEW_GATE_CORPUS_PROBE_CLAUSE,
+    guard_file_cap,
     _agent_opts_for,
     _host_native,
     _schema_literal,
@@ -63,6 +64,7 @@ from coordinator_core.ops.dispatch_emit.verdict_supersession import (  # noqa: F
     repo_rel,
 )
 from coordinator_core.ops.dispatch_emit.interpreter_pin import interpreter_clause
+from coordinator_core.verify_coverage.contract import RED_VERDICTS
 from coordinator_core.ops.dispatch_emit.wake_digest import stage_schema_literal
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
 
@@ -90,8 +92,57 @@ _TESTS_FIELD = (
 )
 _CRITERION_FIELD = (
     ", criterion: _judge ? { status: _judge.status ?? null, "
-    "observation: _judge.observation ?? null } : null"
+    "observation: _judge.observation ?? null, coverage: _judge.coverage ?? null } : null"
 )
+
+
+def _plan_text(plan_path: Optional[str], repo_root: Optional[Path]) -> Optional[str]:
+    if not plan_path or repo_root is None:
+        return None
+    path = Path(plan_path)
+    try:
+        return (path if path.is_absolute() else Path(repo_root) / path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _coverage_report(plan_path: Optional[str], repo_root: Optional[Path]) -> Optional[dict]:
+    """The plan falsifier's instrument coverage against its `requirement_scope`, recomputed from the plan on disk."""
+    text = _plan_text(plan_path, repo_root)
+    if not text:
+        return None
+    from coordinator_core.ops.dispatch_emit import emit
+
+    return emit._judge_coverage_report(text, emit._prime_exit_criterion_falsifier(text), Path(repo_root))
+
+
+def _plan_pm_verbatims(plan_path: Optional[str], repo_root: Optional[Path]) -> List[Tuple[str, str]]:
+    """The recorded PM verbatims of the sizing the plan cites, handed to every rejudge and reverify judge."""
+    text = _plan_text(plan_path, repo_root)
+    if not text or not text.startswith("---\n"):
+        return []
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops.dispatch_emit.ask_compose import _sizing_pm_verbatims
+
+    rel = rr._fm_scalar(text.split("\n---", 1)[0], "sizing_object")
+    return _sizing_pm_verbatims(str(repo_root), rel) if rel else []
+
+
+def _met_over_red_coverage(
+    criterion: dict, plan_path: Optional[str], repo_root: Optional[Path]
+) -> dict:
+    """`criterion`, with a `met` ruled over a red coverage recorded as `not_met` naming the verdict: the judge's
+    own `coverage`, or the report recomputed here when the judge omitted it."""
+    if criterion.get("status") != "met":
+        return criterion
+    claimed = criterion.get("coverage")
+    verdict = claimed.get("verdict") if isinstance(claimed, dict) else None
+    if verdict not in RED_VERDICTS:
+        verdict = (_coverage_report(plan_path, repo_root) or {}).get("verdict")
+    if verdict not in RED_VERDICTS:
+        return criterion
+    prior = criterion.get("observation")
+    return {**criterion, "status": "not_met", "observation": f"met over uncovered paths: {verdict}" + (f"; {prior}" if prior else "")}
 
 
 def _sidecar(call: str, plan_path: str, label: str) -> str:
@@ -125,8 +176,7 @@ def _select_scope(repo_root: Optional[Path], base: Optional[str], head_sha: str)
     return tests, "", unmapped, picked.get("notice", "")
 
 
-#: Paths per `python -m pytest` invocation: keeps each command line well under OS limits.
-_BATCH_SIZE = 40
+_BATCH_SIZE = guard_file_cap()
 
 _NO_STDIN_ASSEMBLY = (
     "Pass each batch's paths as literal arguments to `python -m pytest <paths> -q`; never assemble "
@@ -574,6 +624,8 @@ def compose_reverify_script(
         evidence_path=evidence_path,
         evidence=_register_evidence(plan_path, repo_root),
         em_owned_rows=owned,
+        coverage_report=_coverage_report(plan_path, repo_root),
+        pm_verbatims=_plan_pm_verbatims(plan_path, repo_root),
     )
     judge_call = compose_criterion_judge(review, sidecar_workflow="reverify", **judge_kwargs)
     phases = [_js_string_literal(_PHASE)] if call else []
@@ -844,6 +896,7 @@ def record_delivery_verdict(
     if diff_sha:
         fm[DIFF_SHA_KEY] = diff_sha
     if criterion is not None:
+        criterion = _met_over_red_coverage(criterion, plan_path, repo_root)
         status = criterion.get("status")
         if status not in _CRITERION_STATUSES:
             raise ReverifyRefused(f"reverify-delivery: criterion status {status!r} is not one of {_CRITERION_STATUSES}")
@@ -1214,6 +1267,8 @@ def _rejudge_judge_kwargs(
         "evidence_path": _row_evidence_path(plan_path, repo_root),
         "evidence": _register_evidence(plan_path, repo_root),
         "em_owned_rows": _em_owned_rows(plan_path, repo_root),
+        "coverage_report": _coverage_report(plan_path, repo_root),
+        "pm_verbatims": _plan_pm_verbatims(plan_path, repo_root),
     }
 
 
@@ -1260,7 +1315,7 @@ def compose_rejudge_script(
         f"  const _judge = await {call};\n"
         f"  return {{ reverify_delivery: {json.dumps(ident, sort_keys=True)}, "
         "criterion: _judge ? { status: _judge.status ?? null, observation: _judge.observation ?? null, "
-        "register_rows: _judge.register_rows ?? null } : null };\n"
+        "register_rows: _judge.register_rows ?? null, coverage: _judge.coverage ?? null } : null };\n"
     )
 
 
@@ -1437,10 +1492,13 @@ def record_criterion_rejudge(
     criterion: Optional[dict],
     session_id: str = "",
     run_base_sha: Optional[str] = None,
+    plan_path: Optional[str] = None,
 ) -> str:
     """Exclusive-create the `criterion-rejudge` record from the judge's returned `criterion`;
     returns its repo-relative path. Carries no delivery block, so delivery supersession
-    never reads it."""
+    never reads it. A `met` over a red coverage lands as `not_met`."""
+    if criterion:
+        criterion = _met_over_red_coverage(criterion, plan_path, repo_root)
     status = (criterion or {}).get("status")
     if not plan_id or status not in _CRITERION_STATUSES:
         raise ReverifyRefused(
@@ -1652,9 +1710,10 @@ def main(argv: "Optional[list[str]]" = None) -> int:
                 repo_root=Path(args.repo_root) if args.repo_root else _repo_of_cwd(),
                 plan_id=ident.get("plan_id"),
                 head_sha=ident["head_sha"],
-                criterion={k: judged.get(k) for k in ("status", "observation", "register_rows")},
+                criterion={k: judged.get(k) for k in ("status", "observation", "register_rows", "coverage")},
                 session_id=args.session_id,
                 run_base_sha=ident.get("run_base_sha"),
+                plan_path=ident.get("plan_path"),
             ))
             return 0
         if args.result_json is None:
@@ -1671,6 +1730,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
                 criterion=result.get("criterion"),
                 session_id=args.session_id,
                 run_base_sha=ident.get("run_base_sha"),
+                plan_path=ident.get("plan_path"),
             ))
             return 0
         if not args.run_record:

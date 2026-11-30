@@ -111,9 +111,9 @@ def _assert_one_line_allow(proc) -> dict:
     assert out.count("\n") == 1 and out.endswith("\n"), out
     body = json.loads(out)
     assert "permissionDecision" not in out
-    assert body["systemMessage"].startswith("coordinator: engine failed (")
-    assert body["systemMessage"].endswith("guard not evaluated, command allowed.")
-    assert body["hookSpecificOutput"]["additionalContext"] == body["systemMessage"]
+    assert body["systemMessage"].startswith("coordinator: guard not evaluated, command allowed. ")
+    assert "Your work is not affected." in body["systemMessage"]
+    assert body["hookSpecificOutput"]["additionalContext"].startswith(body["systemMessage"])
     return body
 
 
@@ -142,7 +142,8 @@ def test_worker_died_response_allows_a_commit_and_warns_then_allows_a_push(door,
     finally:
         server.close()
     body = _assert_one_line_allow(committed)
-    assert "server returned an error" in body["systemMessage"]
+    assert "server error -32004" in body["hookSpecificOutput"]["additionalContext"]
+    assert "server error -32004" not in body["systemMessage"]
 
     server = _ReplyServer(sock, _WORKER_DIED.encode())
     try:
@@ -167,7 +168,9 @@ def test_a_never_answering_engine_allows_a_commit_and_warns_then_allows_a_push(d
     finally:
         wedge.close()
     body = _assert_one_line_allow(committed)
-    assert "no response within" in body["systemMessage"]
+    assert "did not answer in time" in body["systemMessage"]
+    assert "no response within" in body["hookSpecificOutput"]["additionalContext"]
+    assert "no response within" not in body["systemMessage"]
 
     _make_socket_dir(sock)
     wedge = _WedgedServer(sock)
@@ -191,3 +194,118 @@ def test_both_doors_route_every_non_irreversible_hook_failure_to_the_one_line_al
     assert "door_engine_failure_allow_envelope(&out, detail, event_name)" in text
     assert "build_hook_post_delivery_envelope" not in text
     assert "!g_precheck_armed && !g_door_hook_mode" in text
+
+
+_ROUTING_KEY = (
+    "Missing required routing key: op 'hooks.guard_x' scope=common_dir requires _origin_worktree"
+)
+_ROUTING_KEY_REPLY = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": _ROUTING_KEY}}) + "\n"
+
+
+def _run_event(door: Path, root: Path, base: Path, settings: Path, event: str, session: str, reply: bytes):
+    sock = _socket_path_for(base, root)
+    _make_socket_dir(sock)
+    settings.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env.update(
+        COORDINATOR_DOOR_ENGINE_ROOT=str(root),
+        COORDINATOR_WARM_RUNTIME_BASE=str(base),
+        COORDINATOR_DOOR_STDIN_MODE="hook",
+        COORDINATOR_SETTINGS_HOME=str(settings),
+    )
+    payload = json.dumps({"hook_event_name": event, "session_id": session, "cwd": str(root)}).encode()
+    server = _ReplyServer(sock, reply)
+    try:
+        return subprocess.run(
+            [str(door), _PRECHECK_OP], input=payload, capture_output=True, env=env, timeout=60,
+            **no_console_creationflags(),
+        )
+    finally:
+        server.close()
+
+
+@_posix_only
+@pytest.mark.spawns_process
+@pytest.mark.warm_tier
+@pytest.mark.cadence
+@pytest.mark.parametrize("event", ["Stop", "SubagentStop"])
+def test_an_engine_error_on_a_continuation_event_keeps_the_system_message_and_adds_no_context(
+    door, tmp_path: Path, runtime_base, event
+) -> None:
+    root = _make_stub_engine_root(tmp_path)
+    proc = _run_event(door, root, runtime_base, tmp_path / "settings", event, "sess-a", _WORKER_DIED.encode())
+
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout.decode("utf-8")
+    assert out.count("\n") == 1
+    body = json.loads(out)
+    assert "hookSpecificOutput" not in body and "additionalContext" not in out
+    assert body["systemMessage"].startswith("coordinator: guard not evaluated, command allowed. ")
+
+
+@_posix_only
+@pytest.mark.spawns_process
+@pytest.mark.warm_tier
+@pytest.mark.cadence
+def test_other_events_keep_their_context_on_the_same_engine_error(door, tmp_path: Path, runtime_base) -> None:
+    root = _make_stub_engine_root(tmp_path)
+    proc = _run_event(door, root, runtime_base, tmp_path / "settings", "PostToolUse", "sess-a", _WORKER_DIED.encode())
+
+    body = json.loads(proc.stdout.decode("utf-8"))
+    assert body["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    assert "worker_died" in body["hookSpecificOutput"]["additionalContext"]
+
+
+@_posix_only
+@pytest.mark.spawns_process
+@pytest.mark.warm_tier
+@pytest.mark.cadence
+@pytest.mark.parametrize("event", ["Stop", "PreToolUse"])
+def test_the_routing_key_error_is_a_plain_not_a_git_project_message_and_the_raw_text_goes_to_the_log(
+    door, tmp_path: Path, runtime_base, event
+) -> None:
+    root = _make_stub_engine_root(tmp_path)
+    settings = tmp_path / "settings"
+    proc = _run_event(door, root, runtime_base, settings, event, "sess-b", _ROUTING_KEY_REPLY.encode())
+
+    out = proc.stdout.decode("utf-8")
+    body = json.loads(out)
+    assert "not a git project" in body["systemMessage"]
+    assert "door-fail-open.log" in body["systemMessage"]
+    assert "routing key" not in out and "_origin_worktree" not in out
+    log = (settings / "state" / "door-fail-open.log").read_text(encoding="utf-8")
+    assert _ROUTING_KEY in log and "kind=not_git" in log and "session=sess-b" in log
+    assert ("hookSpecificOutput" in body) is (event == "PreToolUse")
+
+
+@_posix_only
+@pytest.mark.spawns_process
+@pytest.mark.warm_tier
+@pytest.mark.cadence
+def test_the_second_failure_of_a_cause_in_a_session_is_one_short_line(door, tmp_path: Path, runtime_base) -> None:
+    root = _make_stub_engine_root(tmp_path)
+    settings = tmp_path / "settings"
+    first = json.loads(_run_event(door, root, runtime_base, settings, "Stop", "sess-c", _ROUTING_KEY_REPLY.encode()).stdout)
+    second = json.loads(_run_event(door, root, runtime_base, settings, "Stop", "sess-c", _ROUTING_KEY_REPLY.encode()).stdout)
+    other = json.loads(_run_event(door, root, runtime_base, settings, "Stop", "sess-d", _ROUTING_KEY_REPLY.encode()).stdout)
+
+    assert "Open a git project" in first["systemMessage"]
+    assert second["systemMessage"].startswith("coordinator: guard not evaluated again, command allowed (this folder is not a git project")
+    assert "Open a git project" not in second["systemMessage"]
+    assert other["systemMessage"] == first["systemMessage"]
+
+
+@_posix_only
+@pytest.mark.spawns_process
+@pytest.mark.warm_tier
+@pytest.mark.cadence
+def test_a_long_server_message_stays_whole_in_the_log(door, tmp_path: Path, runtime_base) -> None:
+    root = _make_stub_engine_root(tmp_path)
+    settings = tmp_path / "settings"
+    message = "targets path refused: " + "x" * 900 + " END"
+    reply = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": message}}) + "\n"
+    proc = _run_event(door, root, runtime_base, settings, "PreToolUse", "sess-e", reply.encode())
+
+    assert message not in proc.stdout.decode("utf-8").split("additionalContext")[0]
+    log = (settings / "state" / "door-fail-open.log").read_text(encoding="utf-8")
+    assert f"detail=server error -32603: {message}" in log

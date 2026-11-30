@@ -109,6 +109,13 @@ def test_grep_pattern_selects_by_vendor() -> None:
     assert not any_re.search("s\n\nSession-Id: x\n")
 
 
+def test_codex_sol_and_astra_attribute_frontier_and_older_sol_standard() -> None:
+    from coordinator_core.agent_pipe.model_tiers import model_tier
+    for model in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"):
+        assert model_tier("codex", model) == "frontier"
+    assert model_tier("codex", "gpt-6.1-sol") == "standard"
+
+
 def test_writer_waits_for_both_consumer_readiness_acks(monkeypatch: pytest.MonkeyPatch) -> None:
     p = ap.AgentProvenance("codex", "gpt-6-astra", "frontier", "native-session")
     monkeypatch.setattr(ap, "WRITER_READINESS_ACKS", {})

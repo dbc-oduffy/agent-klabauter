@@ -63,12 +63,12 @@ def _append(path: Path, row: dict) -> None:
         fh.write(line)
     rows = _read_rows(path)
     if len(rows) > MAX_ROWS:
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(
-            "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows[-MAX_ROWS:]),
-            encoding="utf-8",
+        from coordinator_core.atomic_replace import atomic_write_bytes  # trap: its tempfile import is ~3ms on the client boot path
+
+        atomic_write_bytes(
+            path,
+            "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows[-MAX_ROWS:]).encode("utf-8"),
         )
-        os.replace(tmp, path)
 
 
 def record_boot_death(

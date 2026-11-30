@@ -104,3 +104,18 @@ def test_empty_register_passes_a_named_question(root):
     assert _call(root, {"body": "Logo colour pending a PM ruling: red or blue?"})["result"][
         "verdict"
     ] == "pass"
+
+
+def test_follow_up_exit_refuses_and_carries_the_ruling_text(root):
+    res = _call(root, {"body": "plan.prep_gate threshold: is it settled? Left to a follow-up ask."})["result"]
+    assert res["verdict"] == "refuse"
+    assert res["deferred"] == ["no-pending-pm"]
+    assert res["pm_verbatims"] == {"no-pending-pm": "a pending PM ruling is not a state"}
+
+
+def test_follow_up_exit_cleared_by_a_plan_tasks_row_citing_the_id(root):
+    body = (
+        "plan.prep_gate threshold left to a follow-up ask.\n\n"
+        "```yaml plan-tasks\n- id: C1\n  traces_to_brief: no-pending-pm\n  body: apply it\n```\n"
+    )
+    assert _call(root, {"body": body})["result"]["verdict"] == "pass"

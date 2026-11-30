@@ -2857,7 +2857,11 @@ def sweep_orphans(
             if child_name in whitelist_set:
                 continue
 
-            if (child_path / "CLAUDE.md").is_file() or (child_path / "CLAUDE.local.md").is_file():
+            if (
+                (child_path / "CLAUDE.md").is_file()
+                or (child_path / "AGENTS.md").is_file()
+                or (child_path / "CLAUDE.local.md").is_file()
+            ):
                 continue
 
             if not _is_orphan_name_match(child_name):

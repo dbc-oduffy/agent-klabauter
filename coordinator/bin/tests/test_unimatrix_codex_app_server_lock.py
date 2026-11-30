@@ -207,6 +207,84 @@ def test_a_pidless_legacy_face_whose_lock_a_codex_cli_holds_stays_live_and_backe
     assert lv.codex_face_unbacked(face) is False
 
 
+def _log_writer(box, thread, pid) -> None:
+    import sqlite3
+    from contextlib import closing
+    codex_home = box["tmp"] / "codex"
+    codex_home.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(codex_home / "logs_1.sqlite")) as conn:
+        conn.execute("CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, "
+                     "ts_nanos INTEGER NOT NULL, thread_id TEXT, process_uuid TEXT)")
+        conn.execute("INSERT INTO logs (ts, ts_nanos, thread_id, process_uuid) VALUES (?,?,?,?)",
+                     (int(time.time()), 0, thread, f"pid:{pid}:x"))
+        conn.commit()
+
+
+def _logged_cli(box, monkeypatch, is_cli=True):
+    lv = box["roster"]._liveness()
+    monkeypatch.setattr(lv, "lock_holder_pids", lambda path: [])
+    monkeypatch.setattr(lv, "codex_cli_process", lambda pid: is_cli)
+    monkeypatch.setattr(lv, "_process_argv", lambda pid: ["codex"])
+    _log_writer(box, THREAD, os.getpid())
+    return lv
+
+
+def test_a_dead_recorded_holder_recovers_to_live_when_the_logs_name_a_live_codex_cli(box, monkeypatch) -> None:
+    lv = _logged_cli(box, monkeypatch)
+    assert lv.codex_face_holder(box["face"]) == "live"
+
+
+def test_a_dead_recorded_holder_stays_dead_when_the_logged_writer_is_not_a_codex_cli(box, monkeypatch) -> None:
+    lv = _logged_cli(box, monkeypatch, is_cli=False)
+    assert lv.codex_face_holder(box["face"]) == "dead"
+
+
+def test_a_dead_recorded_holder_stays_dead_when_the_logged_writer_is_dead(box, monkeypatch) -> None:
+    lv = _logged_cli(box, monkeypatch)
+    monkeypatch.setattr(lv, "pid_alive", lambda pid: False)
+    assert lv.codex_face_holder(box["face"]) == "dead"
+
+
+def test_the_recovery_declines_a_thread_another_row_names_under_the_same_codex_pid(box, monkeypatch) -> None:
+    lv = _logged_cli(box, monkeypatch)
+    cleared = {"name": "other-codex", "vendor": "codex", "target": "019a0000-0000-7000-8000-00000000cafe",
+               "codexPid": os.getpid(), "codexProcStart": "x"}
+    (box["tmp"] / "home" / "unimatrix" / "peers.json").write_text(
+        json.dumps([box["peer"], cleared]), encoding="utf-8")
+    assert lv.codex_face_holder(box["face"]) == "dead"
+
+
+def test_a_pidless_row_recovers_to_live_when_the_logs_name_a_live_codex_cli(box, monkeypatch) -> None:
+    lv = _logged_cli(box, monkeypatch)
+    (box["tmp"] / "home" / "unimatrix" / "peers.json").write_text(json.dumps([_PIDLESS_ROW]), encoding="utf-8")
+    assert lv.codex_face_holder(_pidless_face()) == "live"
+
+
+def _no_row_identity(box, monkeypatch, logged_pid=None, is_cli=True):
+    lv = box["roster"]._liveness()
+    monkeypatch.setattr(lv, "lock_holder_pids", lambda path: [])
+    monkeypatch.setattr(lv, "codex_cli_process", lambda pid: is_cli)
+    monkeypatch.setattr(lv, "_process_argv", lambda pid: ["codex"])
+    if logged_pid is not None:
+        _log_writer(box, THREAD, logged_pid)
+    (box["tmp"] / "home" / "unimatrix" / "peers.json").write_text("[]", encoding="utf-8")
+    return box["roster"].session_identity(_pidless_face(int(time.time() * 1000) - 7_200_000))
+
+
+def test_session_identity_stamps_codex_holder_live_for_a_live_face_with_no_peers_row(box, monkeypatch) -> None:
+    assert _no_row_identity(box, monkeypatch, logged_pid=os.getpid()).get("codexHolder") == "live"
+
+
+def test_session_identity_stamps_nothing_for_a_dead_face_with_no_peers_row(box, monkeypatch) -> None:
+    lv = box["roster"]._liveness()
+    monkeypatch.setattr(lv, "pid_alive", lambda pid: False)
+    assert "codexHolder" not in _no_row_identity(box, monkeypatch, logged_pid=os.getpid())
+
+
+def test_session_identity_stamps_nothing_for_an_unlogged_face_with_no_peers_row(box, monkeypatch) -> None:
+    assert "codexHolder" not in _no_row_identity(box, monkeypatch)
+
+
 @pytest.mark.spawns_process
 @pytest.mark.skipif(os.name == "nt", reason="isolated daemon control uses a Unix socket")
 def test_disconnected_root_is_unavailable_even_when_daemon_retains_it(tmp_path, monkeypatch):

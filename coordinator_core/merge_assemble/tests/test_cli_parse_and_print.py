@@ -27,7 +27,7 @@ def test_parse_apply_argv_defaults():
         "session_id": None,
         "decisions": None,
         "force": False,
-        "tag_prefix": "v",
+        "tag_prefix": None,
     }
 
 

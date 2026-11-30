@@ -743,3 +743,104 @@ def test_windows_cmdline_quoting_round_trips_through_the_runtime_parser(argv) ->
     ctypes.windll.shell32.CommandLineToArgvW.restype = ctypes.POINTER(ctypes.c_wchar_p)
     ptr = ctypes.windll.shell32.CommandLineToArgvW(cmd, ctypes.byref(n))
     assert [ptr[i] for i in range(n.value)] == ["python", *argv]
+
+
+_POINTER = re.compile(r"\n\n---\nThis skill continues in `\$\{PLUGIN_ROOT\}/skills/([^/]+)/(part-\d+\.md)`\. Read it before acting past this point\.\n$")
+
+
+def _big_command(name: str, sections: int = 40) -> bytes:
+    body = "".join(f"## Step {i}\n" + "".join(f"line {i}.{j} " + "é" * 24 + "\n" for j in range(40)) for i in range(sections))
+    return f"---\ndescription: {name}\n---\n{body}".encode("utf-8")
+
+
+def _skill_chain(out: Path, name: str) -> list:
+    files, current = [], out / "skills" / name / "SKILL.md"
+    while True:
+        text = current.read_text(encoding="utf-8")
+        files.append(text)
+        match = _POINTER.search(text)
+        if not match:
+            return files
+        assert match.group(1) == name
+        current = out / "skills" / name / match.group(2)
+        assert current.is_file()
+
+
+def test_oversize_command_is_split_into_a_linked_chain_that_loses_nothing(plugin, tmp_path: Path) -> None:
+    source = _big_command("mise-en-place")
+    (plugin / "commands" / "mise-en-place.md").write_bytes(source)
+    cap = gen.load_table()["agy"]["max_text_bytes"]
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "agy")
+    assert not {u for u in _unmapped(report) if u[0] == "oversize"}
+    chain = _skill_chain(out, "mise-en-place")
+    assert len(chain) > 1 and all(len(t.encode("utf-8")) <= cap for t in chain)
+    assert chain[0].startswith("---\nname: mise-en-place\ndescription: mise-en-place\n---\n")
+    assert "".join(_POINTER.sub("", t) for t in chain).encode("utf-8") == source.replace(b"---\n", b"---\nname: mise-en-place\n", 1)
+    assert sorted(p.name for p in (out / "skills" / "mise-en-place").iterdir()) == ["SKILL.md"] + [f"part-{i}.md" for i in range(2, len(chain) + 1)]
+
+
+def test_oversize_command_regeneration_is_byte_identical(plugin, tmp_path: Path) -> None:
+    (plugin / "commands" / "install.md").write_bytes(_big_command("install", 25))
+    out = tmp_path / "a"
+    gen.generate(plugin, out, "agy")
+    first = {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    gen.generate(plugin, out, "agy")
+    assert {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()} == first
+    assert any(name.startswith("skills/install/part-") for name in first)
+
+
+def test_a_piece_never_exceeds_the_budget_after_a_heading_cut() -> None:
+    text = "".join(["a" * 9 + "\n"] * 3 + ["# H\n", "d" * 39 + "\n", "e" * 69 + "\n", "f" * 5 + "\n"])
+    pieces = gen._split_text(text, 100)
+    assert "".join(pieces) == text
+    assert all(len(p.encode("utf-8")) <= 100 for p in pieces)
+    assert len(pieces) > 1
+
+
+def test_a_hash_line_inside_a_code_fence_is_not_a_heading_cut() -> None:
+    body = ["a" * 29 + "\n", "b" * 29 + "\n"]
+    tail = ["# c\n", "d" * 39 + "\n"]
+    fenced = "".join(body + ["```\n"] + tail)
+    plain = "".join(body + ["\n"] + tail)
+    assert not any(p.startswith("# c") for p in gen._split_text(fenced, 100))
+    assert any(p.startswith("# c") for p in gen._split_text(plain, 100))
+    assert "".join(gen._split_text(fenced, 100)) == fenced
+
+
+def test_a_single_line_longer_than_the_cap_is_still_preserved(plugin, tmp_path: Path) -> None:
+    cap = gen.load_table()["agy"]["max_text_bytes"]
+    body = "x" * (cap * 2 + 7)
+    (plugin / "commands" / "wide.md").write_bytes(f"---\ndescription: w\n---\n{body}\n".encode())
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "agy")
+    chain = _skill_chain(out, "wide")
+    assert all(len(t.encode("utf-8")) <= cap for t in chain)
+    assert "".join(_POINTER.sub("", t) for t in chain).endswith(body + "\n")
+
+
+def test_a_split_part_that_collides_with_a_skill_file_is_reported_not_overwritten(plugin, tmp_path: Path) -> None:
+    (plugin / "commands" / "real-name.md").write_bytes(_big_command("real-name", 20))
+    (plugin / "skills" / "real-dir" / "part-2.md").write_bytes(b"mine\n")
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "agy")
+    assert (out / "skills" / "real-name" / "part-2.md").read_bytes().startswith(b"## Step")
+    assert ("skill-file", "skills/real-dir/part-2.md") in _unmapped(report)
+    assert ("skill", "skills/real-dir/SKILL.md") in _unmapped(report)
+
+
+def test_command_and_skill_with_one_name_report_the_collision_and_keep_one_copy(plugin, tmp_path: Path) -> None:
+    (plugin / "commands" / "real-name.md").write_bytes(b"---\ndescription: cmd\n---\ncommand body\n")
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "agy")
+    assert ("skill", "skills/real-dir/SKILL.md") in _unmapped(report)
+    assert (out / "skills" / "real-name" / "SKILL.md").read_text(encoding="utf-8").endswith("command body\n")
+
+
+def test_other_hosts_still_drop_an_oversize_command(plugin, tmp_path: Path) -> None:
+    cap = gen.load_table()["vibe"]["max_text_bytes"]
+    (plugin / "commands" / "huge.md").write_bytes(b"---\ndescription: h\n---\n" + b"x" * (cap + 1))
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "vibe")
+    assert ("oversize", "commands/huge.md") in _unmapped(report)
+    assert not (out / "skills" / "huge").exists()

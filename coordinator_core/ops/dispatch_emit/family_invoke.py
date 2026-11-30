@@ -2,7 +2,7 @@
 
 `python -m coordinator_core.ops.dispatch_emit.family_invoke --root R --run-id ID --row ROW --family F
 --stage S --prompt FILE [--writes P ...]` fingerprints the declared writes, runs the family's vendor CLI
-from an argv list (agy and grok through `workflow.run_agent`; codex here, under the scoped sandbox),
+from an argv list (agy, grok, mistral and muse through `workflow.run_agent`; codex here, under the scoped sandbox),
 fingerprints again, and in a `finally` writes `<stage>.invocation.json` plus the raw stdout/stderr
 (`family_invoke_record`), so every exit path leaves the record dir. It prints the family result JSON and
 exits 0 only when `family_authored`. The record is the only proof `family_credit` accepts that the CLI
@@ -27,7 +27,7 @@ from coordinator_core.session.claimed_write import replace_bytes, replace_text
 
 __all__ = ("invoke", "main", "resolve_session_id")
 
-_BACKENDS = ("codex", "grok", "agy")
+_BACKENDS = ("codex", "grok", "agy", "mistral", "muse")
 _UNCHANGED = rec_mod.UNCHANGED_CAUSE
 _WIN32_CODEX_WRITE = f"{stage_family.WIN32_CODEX_WRITE_REASON}; route this write stage to another family"
 _TIMEOUT_S = 3600
@@ -74,7 +74,7 @@ def _process_exit(artifact_dir: Path) -> Optional[int]:
 
 def _agent_runner(prompt: str, *, backend: str, repo_root: Path, artifact_dir: Path, parent_session_id: Optional[str] = None,
                   on_spawn: Optional[Callable[[int], None]] = None) -> dict:
-    """agy/grok: `workflow.run_agent`; the CLI's own exit code comes from its process receipt."""
+    """agy/grok/mistral/muse: `workflow.run_agent`; the CLI's own exit code comes from its process receipt."""
     from coordinator_core.codex_runner import workflow
 
     error: Optional[str] = None

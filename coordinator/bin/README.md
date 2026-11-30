@@ -17,7 +17,7 @@ The `argparse` main and the `.cmd` launcher exist for the second consumer
 and are REQUIRED — an assembler never touches either, but an agent
 invoking the script by name at a prompt does, every time.
 
-Checkable live examples of the second consumer (in the coordinator-claude
+Checkable live examples of the second consumer (in the agent-coordinator
 skills tree, `coordinator-content-repo/coordinator/skills/`, not this repo):
 
 - `archive-stamp-cli claim-handoff <path>` — `skills/pickup`
@@ -27,6 +27,12 @@ skills tree, `coordinator-content-repo/coordinator/skills/`, not this repo):
 - `gem-inbox-apply <manifest.json>` — applies a fleet-inbox-blitz APPLY
   MANIFEST (ledger, writes, baton lint, guarded stamps, moves, sends, one
   scoped commit); exit 1 = baton lint refused, 3 = transport or commit failure
+- `verify-snippet-sync <name> [--fix|--list] --consumer-root <repo>` —
+  resolves that snippet's consumers under `<repo>` instead of the plugin
+  root, so a sibling repo carrying sentinel blocks is verified or fixed in
+  place; a missing or non-directory `<repo>` exits 2. `--fix` rewrites
+  declared consumers only and never deletes an orphan block. See
+  `docs/wiki/snippet-sync-registry.md`
 
 An earlier investigation concluded these were vestigial (54 of 54, no
 consumer outside the assembler); that reading is REFUTED — the probe

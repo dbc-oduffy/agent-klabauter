@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from pathlib import Path
 
@@ -16,6 +17,7 @@ VENDORS = ("codex", "agy", "grok", "mistral", "muse")
 VENDOR_FIELD = "unimatrixVendor"
 BOX_FIELD = "unimatrixBox"
 FAR_LIVE_AT_FIELD = "unimatrixFarLiveAt"
+FAR_LIVE_TTL_S = 90
 PROVENANCE_FIELDS = ("peer", "vendor", "target", "router_pid", "msg_id")
 
 _RE_CACHE = {}
@@ -288,9 +290,19 @@ def split_by_box(rows, local_box_name, self_name=None):
     return same, other
 
 
+def far_liveness_fresh(entry, now=None) -> bool:
+    """True when the relay's epoch-second stamp on `entry` is within FAR_LIVE_TTL_S of `now` (default: this box's clock).
+
+    Absent, non-numeric, expired and future-dated (more than the TTL ahead) stamps are not fresh."""
+    stamp = entry.get(FAR_LIVE_AT_FIELD) if isinstance(entry, dict) else None
+    if not isinstance(stamp, (int, float)) or isinstance(stamp, bool) or stamp != stamp:
+        return False
+    return abs((time.time() if now is None else now) - stamp) <= FAR_LIVE_TTL_S
+
+
 __all__ = [
-    "BOX_FIELD", "FAR_LIVE_AT_FIELD", "PROVENANCE_FIELDS", "PeerConfigError", "VENDOR_FIELD", "VENDORS",
-    "agent_row", "box_id", "build_frame", "holds_receiver", "inbound_box", "intended_receiver",
+    "BOX_FIELD", "FAR_LIVE_AT_FIELD", "FAR_LIVE_TTL_S", "PROVENANCE_FIELDS", "PeerConfigError", "VENDOR_FIELD", "VENDORS",
+    "agent_row", "box_id", "build_frame", "far_liveness_fresh", "holds_receiver", "inbound_box", "intended_receiver",
     "is_ip_literal", "label", "load_peers", "local_box", "mirror_addresses", "owned_codex_address",
     "parse_inbound", "projected_addresses", "read_codex_address", "role_of",
     "safe_alias", "self_row", "split_by_box", "stamp", "wrapper_re",

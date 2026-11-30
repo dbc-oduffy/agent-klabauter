@@ -48,6 +48,16 @@ def test_warm_env_axis_carries_native_identity_without_inheriting_server(monkeyp
     assert merged.env["COORDINATOR_SESSION_ID"] == SID
 
 
+@pytest.mark.parametrize("vendor", ["muse", "mistral"])
+def test_opaque_session_for_muse_and_vibe_is_vendor_namespaced(monkeypatch: pytest.MonkeyPatch, vendor) -> None:
+    monkeypatch.setenv("COORDINATOR_AGENT_VENDOR", vendor)
+    monkeypatch.setenv("COORDINATOR_AGENT_SESSION", "conversation-7")
+    sid = core.resolve_session_id()
+    assert str(uuid.UUID(sid)) == sid
+    monkeypatch.setenv("COORDINATOR_AGENT_VENDOR", "grok")
+    assert core.resolve_session_id() != sid
+
+
 def test_warm_opaque_identity_uses_wire_vendor_not_spawner(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COORDINATOR_AGENT_VENDOR", "agy")
     caller = CallerContext(plugin_root=None, cwd=None, session_id=None, agent_id=None, pid=None)

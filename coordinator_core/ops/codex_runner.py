@@ -64,7 +64,7 @@ _START_SCHEMA = {
         "mode": {"type": "string", "enum": list(contract.MODES)},
         "repo_root": {"type": "string", "minLength": 1, "description": "Existing working checkout directory, used verbatim as the child's cwd."},
         **{key: {"type": ["string", "null"]} for key in _STRING_PARAMS if key not in {"mode", "repo_root", "provider"}},
-        "provider": {"type": ["string", "null"], "enum": [None, "codex", "agy", "grok", *_PROVIDERS]},
+        "provider": {"type": ["string", "null"], "enum": [None, "codex", "agy", "grok", "muse", *_PROVIDERS]},
         "assignment": {"type": ["object", "null"]},
     },
     "oneOf": [
@@ -89,7 +89,7 @@ _START_SCHEMA = {
 
 _START_SCHEMA["properties"]["verdicts"] = {"type": "array", "items": {"type": "string", "minLength": 1}}
 _START_SCHEMA["oneOf"].append({
-    "properties": {"mode": {"const": "named-review"}, "provider": {"enum": ["codex", "agy", "grok", "mistral"]},
+    "properties": {"mode": {"const": "named-review"}, "provider": {"enum": ["codex", "agy", "grok", "mistral", "muse"]},
                    **{key: {"type": "string", "minLength": 1} for key in ("agent_type", "model", "brief")},
                    **{key: {"enum": [None, ""]} for key in ("artifact", "plan", "chunk")}},
     "required": ["agent_type", "provider", "model", "brief"],

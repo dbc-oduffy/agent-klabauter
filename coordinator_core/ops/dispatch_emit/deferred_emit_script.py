@@ -37,7 +37,7 @@ const EMIT_OP = __EMIT_OP__;
 const EMIT_SCHEMA = {
   type: 'object',
   required: ['path', 'run_id', 'fire_args'],
-  properties: { path: { type: 'string' }, run_id: { type: 'string' }, fire_args: { type: 'object' }, error: { type: 'string' }, status: { type: 'string' }, retry_after: { type: 'number' } },
+  properties: { path: { type: 'string' }, run_id: { type: 'string' }, fire_args: { type: 'object' }, error: { type: 'string' }, status: { type: 'string' }, retry_after: { type: 'number' }, retry_safe: { type: 'boolean' } },
 };
 // Trap: the relay can answer a quoted-empty path (`""` or `''`), which is not the empty string.
 function _blankPath(p) {
@@ -110,7 +110,7 @@ const PARAMS_FILE = __PARAMS_FILE__;
 const EMIT_PROMPT = __AUTHORITY__
   + ' Run `' + INVOKE + ' ' + EMIT_OP + ' --params-file "' + PARAMS_FILE + '"` once, with the command word exactly as written. '
   + 'Do not delete or modify any file. Then '
-  + 'return path, run_id and fire_args from its JSON reply verbatim; when the reply carries status or retry_after, return those verbatim too. When the command is denied or fails, '
+  + 'return path, run_id and fire_args from its JSON reply verbatim; when the reply carries status, retry_after or retry_safe, return those verbatim too. When the command is denied or fails, '
   + "return the command's error text verbatim in the error field, with path as an empty string and fire_args as {}; on success omit error. "
   + 'If you do not run the command for any reason, put that reason verbatim in the error field the same way.';
 // Trap: handover_pending is a reply with no path and no error, taken only across stop-and-copy; wait it out, bounded.
@@ -123,7 +123,9 @@ function _isHandover(r) {
 // Trap: a -32004 reply means the warm client timed out while the engine may have finished the mint and the script write; its
 // error text names the re-send, which a live run holding the same ask or sizing answers with that run, never a second mint.
 const INDETERMINATE_MAX_RESENDS = 2;
+// Trap: a retry_safe reply (staged-prompt-write-indeterminate) carries a non-blank path, so the blank-path gate must not apply to it; error text alone never qualifies.
 function _isIndeterminate(r) {
+  if (!!r && r.retry_safe === true) return true;
   return !!r && _blankPath(r.path) && typeof r.error === 'string'
     && (r.error.indexOf('-32004') !== -1 || r.error.indexOf('warm dispatch indeterminate') !== -1 || r.error.indexOf('resend_returns_existing_run') !== -1);
 }
@@ -148,6 +150,9 @@ for (let attempt = 1; attempt <= HANDOVER_MAX_ATTEMPTS; attempt++) {
 }
 if (!reply || _blankPath(reply.path)) {
   return _halted({ status: 'emit_refused', error: (reply && reply.error) || (_isHandover(reply) ? 'handover_pending persisted across ' + HANDOVER_MAX_ATTEMPTS + ' emit attempts' : 'the deferred emit returned no script path') });
+}
+if (typeof reply.error === 'string' && reply.error.trim() !== '') {
+  return _halted({ status: 'emit_refused', error: reply.error });
 }
 const _verified = await _verifiedScriptPath(reply);
 if (_verified.error) {

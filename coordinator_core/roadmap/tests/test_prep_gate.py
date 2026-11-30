@@ -1823,3 +1823,38 @@ def test_a_readable_decisions_dir_still_flags_a_pinned_new_number(tmp_path):
     (decisions / "DR-001-a.md").write_text("x", encoding="utf-8")
     assert pg._new_dr_number_pinned([_dr_row("docs/decisions/DR-002-new.md")], tmp_path) is not None
     assert pg._new_dr_number_pinned([_dr_row("docs/decisions/DR-001-a.md")], tmp_path) is None
+
+
+def _seed_ruling(root: Path) -> None:
+    from coordinator_core.rulings import store
+    from coordinator_core.rulings.contract import Ruling
+
+    (root / ".git").mkdir(exist_ok=True)
+    store.append(
+        root,
+        Ruling(
+            id="no-pending-pm",
+            pm_turn="state/sizings/x.yaml R2",
+            scope=("plan.prep_gate",),
+            text="a pending PM ruling is not a state",
+            recorded="2026-11-21",
+        ),
+    )
+
+
+def test_rulings_class_refuses_a_follow_up_ask_exit_and_carries_the_pm_verbatim(tmp_path):
+    _seed_ruling(tmp_path)
+    out = pg._rulings("plan.prep_gate threshold: is it settled? Left to a follow-up ask.", tmp_path)
+    assert out["status"] == "DEFECT"
+    assert out["kind"] == pg.RULINGS_KIND
+    assert "no-pending-pm" in out["detail"]
+    assert 'PM verbatim behind no-pending-pm: "a pending PM ruling is not a state"' in out["detail"]
+
+
+def test_rulings_class_passes_when_a_plan_tasks_row_cites_the_ruling(tmp_path):
+    _seed_ruling(tmp_path)
+    text = (
+        "plan.prep_gate threshold left to a follow-up ask.\n\n"
+        "```yaml plan-tasks\n- id: C1\n  traces_to_brief: no-pending-pm\n  body: apply it\n```\n"
+    )
+    assert pg._rulings(text, tmp_path)["status"] == "PASS"

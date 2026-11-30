@@ -986,6 +986,25 @@ def test_sessionstart_injects_repo_claude_md_from_root_and_subdir(home, tmp_path
     assert msg.index("Be concise.") < msg.index("Local rule.")
 
 
+def test_repo_conventions_read_agents_md_when_claude_md_absent(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "AGENTS.md").write_text("# Agents Standing\nUse AGENTS.\n", encoding="utf-8")
+    text = sess._repo_claude_md(str(repo))
+    assert text is not None
+    assert f"[Project standing conventions: {(repo / 'AGENTS.md').resolve()}]" in text
+    assert "Use AGENTS." in text
+
+
+def test_repo_conventions_prefer_claude_md_when_both_exist(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "CLAUDE.md").write_text("claude text\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text("agents text\n", encoding="utf-8")
+    text = sess._repo_claude_md(str(repo))
+    assert text is not None and "claude text" in text and "agents text" not in text
+
+
 def test_sessionstart_missing_claude_md_injects_nothing_extra(home, tmp_path, monkeypatch, capsys):
     repo = tmp_path / "empty_repo"
     (repo / ".git").mkdir(parents=True)
@@ -1237,3 +1256,37 @@ def test_darwin_proc_reader_resolves_self_without_subprocess(monkeypatch):
 
 
 PASS_ASK = {"decision": "ask"}
+
+
+def test_preinvocation_drains_a_spool_written_pending_record(home, capsys, monkeypatch):
+    spec = importlib.util.spec_from_file_location("agy_spool_for_hook_test", BIN / "_unimatrix" / "agy_spool.py")
+    spool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(spool)
+    d = home / "unimatrix" / "agy-legs"
+    assert spool.ensure_pending_record(d, CONV, name="agy-session-x", cwd="/w") is True
+    record = json.loads((d / f"{CONV}.json").read_text())
+    assert record["mode"] == "pending" and "pid" not in record and "agy_pid" not in record
+    spool.spool_append(d, CONV, "[from doe-b9 on machine-a · abc]\nhello", "doe-b9")
+    steps = _preinvocation(monkeypatch, capsys)["injectSteps"]
+    assert len(steps) == 1 and "hello" in steps[0]["systemMessage"]["systemMessage"]
+    assert not list(d.glob(f"{CONV}.queue.claimed.*"))
+    assert _preinvocation(monkeypatch, capsys) == {}
+
+
+def test_spool_without_any_pending_record_is_left_undrained(home, capsys, monkeypatch):
+    d = home / "unimatrix" / "agy-legs"
+    d.mkdir(parents=True)
+    (d / f"{CONV}.queue.jsonl").write_text(json.dumps({"text": "x"}) + "\n")
+    assert _preinvocation(monkeypatch, capsys) == {}
+    assert (d / f"{CONV}.queue.jsonl").read_text() != ""
+
+
+def test_router_request_refusal_exits_nonzero_with_reason_while_hook_stays_zero(home, agy_env, monkeypatch, capsys):
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: FakeProc())
+    monkeypatch.setattr(launch, "_start_locked", lambda *a: "dead-leg")
+    router_req = json.dumps({"conversationId": CONV, "routerStarted": True})
+    assert launch.main(["--request", router_req]) == 1
+    assert "dead-leg" in capsys.readouterr().err
+    assert launch.main(["--request", json.dumps({"conversationId": CONV})]) == 0
+    assert launch.main(["--conversation", CONV, "--agy-pid", "99"]) == 0
+    assert capsys.readouterr().err == ""

@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from coordinator_core.bash_guards._command_tokenizer import (
     ResolutionConfidence,
     normalize_executable_basename,
     resolve_command_positions,
 )
+from coordinator_core.bash_guards._write_bump_sink_shapes import resolve_relative
 from coordinator_core.bash_guards._dialect import (
     Dialect,
     dialect_from_tool_name,
@@ -97,13 +98,40 @@ def _expand_home_var(target: str, dialect: Optional[Dialect]) -> str:
     return target
 
 
-def _bash_targets(cmd: str) -> Iterable[str]:
-    for rc in resolve_command_positions(cmd, preserve_windows_backslashes=_host_is_windows()):
+_NON_REDIRECT_RE = re.compile(r"\[\[.*?\]\]|\(\([^()]*\)\)")
+_ESCAPED_GT_RE = re.compile(r"(?<!\\)\\>")
+_CD_HEADS = frozenset({"cd", "pushd", "chdir"})
+
+
+def _mask_non_redirects(cmd: str) -> str:
+    cmd = _NON_REDIRECT_RE.sub(":", cmd)
+    return _ESCAPED_GT_RE.sub("_", cmd)
+
+
+def _cd_destination(tokens: List[str], cwd: Optional[str]) -> Optional[str]:
+    """The cwd after a `cd`/`pushd` segment, or None when the destination is not a literal path."""
+    args = [t for t in tokens[1:] if not t.startswith("-")]
+    if len(args) != 1 or "$" in args[0] or "`" in args[0] or args[0] == "-":
+        return None
+    dest = translate_msys_path(args[0]) or args[0]
+    if cwd is None and not (dest.startswith("~") or os.path.isabs(dest)):
+        return None
+    resolved = resolve_relative(cwd or "", dest)
+    return resolved if resolved and os.path.isabs(resolved) else None
+
+
+def _bash_targets(cmd: str, cwd: Optional[str]) -> Iterable[Tuple[str, Optional[str]]]:
+    """(raw target, cwd in force at that segment); the cwd is None once a `cd` makes it unknowable."""
+    for rc in resolve_command_positions(_mask_non_redirects(cmd), preserve_windows_backslashes=_host_is_windows()):
         if rc.confidence == ResolutionConfidence.UNRESOLVED or not rc.tokens:
             continue
-        yield from extract_write_sink_targets_for_segment(
-            rc.tokens, normalize_executable_basename(rc.tokens[0])
-        )
+        head = normalize_executable_basename(rc.tokens[0])
+        if head in _CD_HEADS:
+            cwd = _cd_destination(rc.tokens, cwd)
+        elif head == "popd":
+            cwd = None
+        for target in extract_write_sink_targets_for_segment(rc.tokens, head):
+            yield target, cwd
 
 
 def ps_home_var_redirects(tokens: List[str]) -> Iterable[str]:
@@ -127,10 +155,15 @@ def _powershell_targets(cmd: str) -> Iterable[str]:
 
 def _created_home_entry(cmd: str, cwd: Optional[str], dialect: Optional[Dialect]) -> Optional[str]:
     """The first expanded sink target that creates a home-root entry, else None."""
-    targets = _powershell_targets(cmd) if dialect is Dialect.POWERSHELL else _bash_targets(cmd)
-    for raw in targets:
+    if dialect is Dialect.POWERSHELL:
+        targets: Iterable[Tuple[str, Optional[str]]] = ((t, cwd) for t in _powershell_targets(cmd))
+    else:
+        targets = _bash_targets(cmd, cwd)
+    for raw, at_cwd in targets:
         target = _expand_home_var(raw, dialect)
-        if creates_home_root_entry(target, cwd):
+        if "$" in target or "`" in target:
+            continue
+        if creates_home_root_entry(target, at_cwd):
             return target
     return None
 

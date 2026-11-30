@@ -206,6 +206,20 @@ def test_spool_no_leg_writes_pending_record_and_spools(missing_leg):
         "id": receipt["msg_id"], "text": "hi", "from": "codex-peer"}
 
 
+def test_queue_for_resume_writes_pending_record_line_and_wake(missing_leg):
+    state, _ = missing_leg
+    agy = _adapter()
+    (state / f"{CONV}.log").write_text("x")
+    assert not (state / f"{CONV}.json").exists()
+    receipt = agy._queue_for_resume(CONV, "hi", "codex-peer")
+    assert receipt != agy.NO_LEG
+    assert set(receipt) == {"queued", "spooled", "msg_id", "from"}
+    assert receipt["queued"] is True and receipt["spooled"] is True
+    assert json.loads((state / f"{CONV}.json").read_text())["mode"] == "pending"
+    assert json.loads((state / f"{CONV}.queue.jsonl").read_text())["id"] == receipt["msg_id"]
+    assert (state / f"{CONV}.queue.wake").is_file()
+
+
 def test_spool_no_leg_keeps_existing_live_record(missing_leg):
     state, deliver = missing_leg
     (state / f"{CONV}.log").write_text("x")

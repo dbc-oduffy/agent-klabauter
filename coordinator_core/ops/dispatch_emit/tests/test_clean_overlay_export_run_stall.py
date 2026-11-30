@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.spawns_process]
 
 def _route_export(monkeypatch, tmp_path: Path) -> None:
     @contextmanager
-    def fake_export(root, run_id, paths, leg=None, argv=()):
+    def fake_export(root, run_id, paths, leg=None, argv=(), overrides=None):
         yield tmp_path
 
     monkeypatch.setattr(cov, "clean_export", fake_export)

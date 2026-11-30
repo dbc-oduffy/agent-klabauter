@@ -23,11 +23,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import time
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Mapping, Optional, Sequence
 
+from coordinator_core.bounded_io import READ_DEADLINE_SECS as RUN_ID_SCAN_DEADLINE_SECS, run_bounded
 from coordinator_core.ops import _research_contract as rc
 from coordinator_core.ops import _research_trail
 from coordinator_core.ops._path_guard import safe_id
@@ -184,16 +187,36 @@ def run_id_for(root: Path, run_dir_root: str, prefix: str, digest: str, now: str
     id is minted.
     """
     base = root / run_dir_root
-    found = sorted(base.glob(f"{prefix}*-{digest}{SCRIPT_SUFFIX}"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for script in found:
-        run_id = script.name[: -len(SCRIPT_SUFFIX)]
-        if not _run_id_used(root, base, run_id):
-            return run_id
-    fresh, bump = f"{prefix}{now}-{digest}", 0
-    while (base / f"{fresh}{SCRIPT_SUFFIX}").exists() or _run_id_used(root, base, fresh):
-        bump += 1
-        fresh = f"{prefix}{now}{bump}-{digest}"
-    return fresh
+
+    def scan() -> str:
+        tail = f"-{digest}{SCRIPT_SUFFIX}"
+        found: list[tuple[float, str]] = []
+        try:
+            with os.scandir(base) as it:
+                for entry in it:
+                    if not (entry.name.startswith(prefix) and entry.name.endswith(tail)):
+                        continue
+                    try:
+                        found.append((entry.stat().st_mtime, entry.name))
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        found.sort(reverse=True)
+        for _, name in found:
+            run_id = name[: -len(SCRIPT_SUFFIX)]
+            if not _run_id_used(root, base, run_id):
+                return run_id
+        fresh, bump = f"{prefix}{now}-{digest}", 0
+        while (base / f"{fresh}{SCRIPT_SUFFIX}").exists() or _run_id_used(root, base, fresh):
+            bump += 1
+            fresh = f"{prefix}{now}{bump}-{digest}"
+        return fresh
+
+    stalled = run_bounded(f"research-run-id:{base}", scan, deadline=RUN_ID_SCAN_DEADLINE_SECS, default="")
+    if stalled:
+        return stalled
+    return f"{prefix}{now}{time.time_ns()}-{digest}"
 
 
 def live_research_runs(root: Path, run_dir_root: str, prefix: str, own_id: str, now: float) -> list[str]:

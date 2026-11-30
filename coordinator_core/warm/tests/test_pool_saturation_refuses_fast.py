@@ -53,7 +53,7 @@ def test_saturated_pool_refuses_fast_naming_holders_and_does_not_submit(tmp_path
     assert time.process_time() - t0 < 0.5
 
     assert len(pool.submitted) == before
-    assert out["error"]["code"] == server.INTERNAL_ERROR
+    assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
     diagnosis = out["error"]["data"]["diagnosis"]
     assert diagnosis["phase"] == "saturated"
     assert sorted(diagnosis["holders"]) == ["dispatch.ask_gate", "review.prep"]

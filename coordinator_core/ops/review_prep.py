@@ -1736,8 +1736,8 @@ def _predecessor_records(repo_root: Path, run_id: str, paths: Sequence[str]) -> 
     try:
         base = record_dir(repo_root, run_id)
         manifest, _cause = _read_manifest(base)
-        footprint, _cause = _read_run_record(base / LEG_FOOTPRINT_FILE)
-        if manifest is None:
+        footprint, fp_cause = _read_run_record(base / LEG_FOOTPRINT_FILE)
+        if manifest is None or (footprint is None and fp_cause != "absent"):
             return set()
         declared = [*(manifest.get("review_declared_paths") or []), *((footprint or {}).get("writes") or [])]
 

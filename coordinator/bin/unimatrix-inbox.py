@@ -307,13 +307,63 @@ def record_receipt(pid, line, box) -> None:
             log.write(f"receipt not recorded: {type(e).__name__}: {e}\n")
 
 
+_STRIP = object()
+
+
+def _sender_role() -> object:
+    directory = str(Path(__file__).resolve().parent)
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    return importlib.import_module("_unimatrix.sender_role")
+
+
+def role_verdict(frame, box) -> object:
+    """The role verdict for `frame` from far box `box` (None: no role in play); `_STRIP` when it could not be computed."""
+    try:
+        return _sender_role().sender_role(frame, list(_mirrors()), box)
+    except Exception as e:  # noqa: BLE001 - a role fault never blocks delivery; the sender's claim is stripped instead
+        if log:
+            log.write(f"sender role: {type(e).__name__}: {e}\n")
+        return _STRIP
+
+
+_ROLE_CLAIM_RE = re.compile(r"(?<!unverified-)(from-role|role-box|role-status|role-reason)", re.I)
+
+
+def drop_role_claim(frame) -> bytes:
+    """`frame` as a line with no usable role claim, for when the role code cannot run: the `senderRole`
+    field is dropped and every role attribute name in the frame is prefixed `unverified-`."""
+    out = {k: v for k, v in frame.items() if k.lower() != "senderrole"}
+    return _ROLE_CLAIM_RE.sub(r"unverified-\1", json.dumps(out)).encode() + b"\n"
+
+
+def annotate_line(line, verdict) -> bytes:
+    """`line` with any sender-supplied role replaced by the receiver's `verdict`; unchanged when nothing differs.
+    A fault delivers the frame with the claim dropped."""
+    try:
+        frame = json.loads(line)
+    except ValueError:
+        return line
+    if not isinstance(frame, dict):
+        return line
+    try:
+        out = _sender_role().annotate(frame, None if verdict is _STRIP else verdict)
+        return line if out is frame else json.dumps(out).encode() + b"\n"
+    except Exception as e:  # noqa: BLE001 - a role fault never blocks delivery; the claim is dropped instead
+        if log:
+            log.write(f"sender role annotate: {type(e).__name__}: {e}\n")
+        return drop_role_claim(frame)
+
+
 def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=None) -> bytes:
     """Hand one far frame (with its preceding `auth` line) to the local session; return the next `auth`.
 
     `on_fail` is called with the exception when the session cannot be reached, so the caller can stop
     advertising a mirror nobody reads. With `pid` (the local session) a delivered frame is receipted."""
+    verdict = role_verdict(frame, box)
     if deliver_endpoint:
         line = localize(frame, line, box)
+        receipted, line = line, annotate_line(line, verdict)
         log.write(f"<< {deliver_endpoint} {line!r}\n")
         try:
             write_local(deliver_endpoint, auth + line)
@@ -323,9 +373,10 @@ def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=No
                 on_fail(e)
         else:
             if pid is not None:
-                record_receipt(pid, line, box)
+                record_receipt(pid, receipted, box)
         return b""
     port = inject_port(frame, box)
+    receipted, line = line, annotate_line(line, verdict)
     log.write(f"<< :{port} {line!r}\n")
     try:
         with socket.create_connection((LOOPBACK, port)) as s:
@@ -336,7 +387,7 @@ def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=No
             on_fail(e)
     else:
         if pid is not None:
-            record_receipt(pid, line, box)
+            record_receipt(pid, receipted, box)
     return b""
 
 

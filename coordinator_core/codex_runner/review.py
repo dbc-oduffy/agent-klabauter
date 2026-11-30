@@ -73,7 +73,7 @@ CREDENTIAL_CONTEXT_ENV_WINDOWS = ("USERDOMAIN", "PROGRAMDATA", "ALLUSERSPROFILE"
 # The one user-profile inheritance rule for spawned claude/grok children: each key is copied from the
 # parent only when present. Sign-in stores and the machine-local registry both resolve through these.
 USER_PROFILE_ENV = (
-    "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "USERNAME",
+    "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USER",
     "COORDINATOR_SETTINGS_HOME",
 )
 

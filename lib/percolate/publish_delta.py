@@ -8,6 +8,7 @@ here reads git objects in process: zero spawns.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, FrozenSet, Iterable, Mapping, Optional, Tuple, Union
@@ -21,6 +22,7 @@ from coordinator_core.git.git_state import (
     parse_publish_trailers,
     read_commit,
 )
+from percolate.round_derived import EXPECTED_MANIFEST_REL, is_peer_merge_derived
 
 TRANSFORM_RULE_PATHS: Tuple[str, ...] = (
     "setup/percolate-hooks/",
@@ -46,8 +48,8 @@ class PublishBase:
 @dataclass(frozen=True)
 class ColdReason:
     """`code` is one of: no-stamp, foreign-commit, partial-round, object-unreadable,
-    signature-changed, rule-path-changed, multi-source-toplevel, sync-module-lacks-only-paths,
-    requested."""
+    base-bytes-differ, signature-changed, rule-path-changed, multi-source-toplevel,
+    sync-module-lacks-only-paths, requested."""
 
     code: str
     detail: str
@@ -71,11 +73,58 @@ def find_publish_base(dest_repo_root: Path) -> Union[PublishBase, ColdReason]:
         return ColdReason("object-unreadable", sha[:12])
     t = parse_publish_trailers(info.message)
     if t.source_head and t.signature:
+        differs = _base_bytes_differ(dest_repo_root, info.tree)
+        if differs is not None:
+            return differs
         return PublishBase(sha, t.source_head, t.signature)
     if t.round_id:
         return ColdReason("partial-round", sha[:12])
     subject = info.message.strip().split("\n", 1)[0]
     return ColdReason("foreign-commit", f"{sha[:12]} {subject}")
+
+
+def _tree_blob_shas(common: Path, tree_sha: str) -> Optional[Dict[str, str]]:
+    """Every non-tree entry of `tree_sha` as `{path: sha}`; None when an object is unreadable."""
+    out: Dict[str, str] = {}
+    stack = [("", tree_sha)]
+    while stack:
+        prefix, sha = stack.pop()
+        obj = read_object(common, sha)
+        entries = _parse_tree_entries(obj[1]) if obj is not None and obj[0] == "tree" else None
+        if entries is None:
+            return None
+        for name, (mode, entry_sha) in entries.items():
+            if mode == _TREE:
+                stack.append((f"{prefix}{name}/", entry_sha))
+            else:
+                out[f"{prefix}{name}"] = entry_sha
+    return out
+
+
+def _base_bytes_differ(dest_repo_root: Path, tree_sha: str) -> Optional[ColdReason]:
+    """`base-bytes-differ` naming the first path where the base tree disagrees with its own
+    `.coordinator/expected-manifest.json`; None when they agree or the base has no manifest.
+    Round-derived paths (the manifest, the regenerated stamp files) are exempt on both sides."""
+    common = resolve_git_common_dir(dest_repo_root)
+    tree = _tree_blob_shas(common, tree_sha)
+    if tree is None:
+        return ColdReason("object-unreadable", f"tree {tree_sha[:12]}")
+    manifest_sha = tree.get(EXPECTED_MANIFEST_REL)
+    if manifest_sha is None:
+        return None
+    obj = read_object(common, manifest_sha)
+    try:
+        listed = json.loads(obj[1].decode("utf-8"))["paths"] if obj is not None else None
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        listed = None
+    if not isinstance(listed, dict):
+        return ColdReason("base-bytes-differ", f"{EXPECTED_MANIFEST_REL} unreadable")
+    for rel in sorted(set(listed) | set(tree)):
+        if is_peer_merge_derived(rel):
+            continue
+        if listed.get(rel) != tree.get(rel):
+            return ColdReason("base-bytes-differ", rel)
+    return None
 
 
 def _under(path: str, prefix: str) -> bool:

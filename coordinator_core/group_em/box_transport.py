@@ -889,3 +889,43 @@ def send(
         params["from_session"] = from_session
         params["sig"] = box_key.sign(claim, home)["sig"]
     return _remote_invoke(box, "groupem.box_send", params, runner, timeout)
+
+
+def send_outcome(
+    box: dict,
+    to_session: str,
+    text: str,
+    runner: Optional[Runner] = None,
+    timeout: float = DEFAULT_TIMEOUT_S,
+    from_session: Optional[str] = None,
+    from_box: Optional[str] = None,
+    home: Optional[Path] = None,
+    now: Optional[float] = None,
+) -> dict:
+    """`send`, reported as what actually happened; neither ``enqueued`` nor ``transport_ok`` is an ACK.
+
+    ``{"outcome": "enqueued" | "far_declined" | "transport_failed", "transport_ok", "enqueued",
+    "acked": False, "reason", "reply"}``. ``enqueued``: the far ``groupem.box_send`` accepted the line
+    into its inbox (the recipient has not read it). ``far_declined``: ssh round trip completed and the
+    far op reported ``sent`` false. ``transport_failed``: no far reply. ``acked`` is always False:
+    a recipient's own response is the only ACK. Never raises.
+    """
+    try:
+        res = send(
+            box, to_session, text, runner=runner, timeout=timeout, from_session=from_session,
+            from_box=from_box, home=home, now=now,
+        )
+    except Exception as exc:  # noqa: BLE001 - contract: never raises
+        res = _unknown(f"send_failed:{type(exc).__name__}:{exc}")
+    if not res.get("ok"):
+        return {
+            "outcome": "transport_failed", "transport_ok": False, "enqueued": False,
+            "acked": False, "reason": res.get("reason"), "reply": None,
+        }
+    reply = res.get("reply") if isinstance(res.get("reply"), dict) else {}
+    enqueued = reply.get("sent") is True
+    return {
+        "outcome": "enqueued" if enqueued else "far_declined", "transport_ok": True,
+        "enqueued": enqueued, "acked": False,
+        "reason": None if enqueued else str(reply.get("reason") or "far_not_sent"), "reply": reply,
+    }

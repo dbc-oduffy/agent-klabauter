@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import json
 import os
 from pathlib import Path
 import sys
 import time
+import tomllib
 import uuid
 
 from coordinator_core.agent_pipe import codex_app_server
@@ -28,8 +30,33 @@ HANDSHAKE_TIMEOUT_S = 5.0
 REQUEST_TIMEOUT_S = 2.0
 
 
+COMPASS = "\U0001F9ED"
+
+
 def status_title(value: dict) -> str:
-    return render(value)
+    line = render(value)
+    return f"{COMPASS} {line}" if value.get("group_em_holder") is True else line
+
+
+def strip_compass(name: object) -> object:
+    """The observed name without a leading compass; a name that was only the compass is None."""
+    if isinstance(name, str) and name.startswith(COMPASS):
+        return name[len(COMPASS):].strip() or None
+    return name
+
+
+def is_box_holder(sid: str) -> bool:
+    """True only when the verified, live box holder is exactly this session; any read failure is False.
+
+    invariant: reads standing, never grants it.
+    """
+    try:
+        from coordinator_core.group_em import nomination
+        holder = nomination.box_holder()
+        return (isinstance(holder, dict) and holder.get("live") is True
+                and str(uuid.UUID(str(holder.get("session_id")))) == sid)
+    except Exception:  # noqa: BLE001 -- an unreadable record degrades to no marker
+        return False
 
 
 def apply_title(value: dict, cwd: str) -> dict:
@@ -70,13 +97,34 @@ def apply_title(value: dict, cwd: str) -> dict:
         # The identity owner performs the atomic metadata update. A status title
         # never becomes the source of truth for the task that was assigned. The registry is keyed
         # by the hook session id, never the thread id.
-        record = preserve(sid, actual.get("name"))
+        record = preserve(sid, strip_compass(actual.get("name")))
         if not isinstance(record, dict) or record.get("session_id") != sid or "original_task_title" not in record:
             return {"updated": False, "reason": "original task title was not durably preserved"}
         if actual.get("name") == title:
             return {"updated": False, "reason": "unchanged", "title": title}
         connection.request("thread/name/set", {"threadId": thread, "name": title}, deadline)
     return {"updated": True, "title": title}
+
+
+def native_footer_items() -> list[str]:
+    """The user's native `tui.status_line` items; empty on any unreadable or malformed config."""
+    base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        with (base / "config.toml").open("rb") as handle:
+            items = tomllib.load(handle).get("tui", {}).get("status_line")
+    except (OSError, ValueError, AttributeError):
+        return []
+    return items if isinstance(items, list) and all(isinstance(item, str) for item in items) else []
+
+
+def current_workflow(sid: str) -> dict | None:
+    """This exact session's current-registration run, or None; a failed read never reaches the title."""
+    try:
+        from coordinator_core.tui_status.session_status import SessionStatusStore
+        status = SessionStatusStore().read(sid)
+        return asdict(status.run) if status is not None and status.run is not None else None
+    except Exception:  # noqa: BLE001 -- the workflow slot degrades to absent
+        return None
 
 
 def rollout_thread_id(transcript_path: object) -> str | None:
@@ -148,6 +196,10 @@ def _handle(payload: dict, event: str) -> dict:
         value = snapshot({"session_id": sid, "rollouts": paths})
         if ownership is not None:
             value["subagent_stop_ownership"] = ownership
+        value["native_footer_items"] = native_footer_items()
+        value["workflow"] = current_workflow(sid)
+        value["text"] = render(value)
+        value["group_em_holder"] = is_box_holder(sid)
         thread_id = rollout_thread_id(payload.get("transcript_path"))
         if thread_id and thread_id != sid:
             value["thread_id"] = thread_id
@@ -176,9 +228,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         payload = json.load(sys.stdin)
-        result = handle(payload, args.event)
-        if not result.get("updated") and result.get("reason") != "unchanged":
-            print(f"codex status: {result.get('reason')}", file=sys.stderr)
+        handle(payload, args.event)
     except Exception as exc:
         print(f"codex status: {type(exc).__name__}: {exc}", file=sys.stderr)
     print("{}")

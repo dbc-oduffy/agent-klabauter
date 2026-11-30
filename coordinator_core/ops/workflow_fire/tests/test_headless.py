@@ -454,3 +454,179 @@ def test_headless_gate_journals_tool_output_and_separates_diagnostics(
     assert result["exit_code"] == int(worker_failed)
     if worker_failed:
         assert "gate worker reply invalid" in result["error"]
+
+
+SESSION = '11111111-2222-4333-8444-555555555555'
+RUN = 'warp-fixture-run'
+
+
+@pytest.fixture
+def owned_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_worker_root):
+    """A reserved headless start that stops after the record, with a minted stage and a spying status store."""
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.tui_status import session_status
+
+    source = tmp_path / 'workflow.mjs'
+    source.write_text('export const meta={}; return {};')
+    registry = tmp_path / 'registry'
+    monkeypatch.setattr(headless.fire, '_resolve_target_repo', lambda *a: str(tmp_path))
+    monkeypatch.setattr(headless.fire, '_assert_script_under_repo_root', lambda *a: None)
+    monkeypatch.setattr(headless.fire, '_registry_dir', lambda *a: registry)
+    monkeypatch.setattr(headless.fire, '_acquire_cap_lock', lambda *a: None)
+    monkeypatch.setattr(headless.fire, '_release_cap_lock', lambda *a: None)
+    monkeypatch.setattr(headless.fire, 'count_live_fires', lambda *a, **k: 0)
+
+    def stop(*a):
+        raise OSError('stop after record')
+
+    monkeypatch.setattr(headless, 'stamp_fire_ownership', stop)
+    ask_contract.write_run_stage_at(ask_contract.record_dir(tmp_path, RUN), 'minted', session_id=SESSION)
+    owner = session_status.SessionOwner(SESSION, 'gen-1', None, tmp_path)
+    binds: list = []
+    real_bind = session_status.SessionStatusStore.bind_run
+    monkeypatch.setattr(session_status, 'settings_home', lambda: tmp_path / 'home')
+
+    def spy(self, o, root, run_id):
+        binds.append((o, Path(root), run_id))
+        real_bind(self, o, root, run_id)
+
+    monkeypatch.setattr(session_status.SessionStatusStore, 'bind_run', spy)
+
+    class Fixture:
+        pass
+
+    fx = Fixture()
+    fx.tmp, fx.source, fx.registry, fx.owner, fx.binds = tmp_path, source, registry, owner, binds
+    fx.stage = lambda: ask_contract.read_run_stage(tmp_path, RUN)
+    fx.register = lambda value: monkeypatch.setattr(session_status, 'registered_session_owner', lambda sid: value)
+    return fx
+
+
+def _start(fx, **kw):
+    with pytest.raises(OSError, match='stop after record'):
+        headless.start(str(fx.source), run_id=RUN, **kw)
+    return json.loads(next(fx.registry.glob('*.json')).read_text())
+
+
+def test_registered_caller_stamps_stage_and_fire_record_and_binds_once(owned_start) -> None:
+    fx = owned_start
+    fx.register(fx.owner)
+    record = _start(fx, caller_session_id=SESSION)
+    stage = fx.stage()
+    assert record['registration_generation'] == 'gen-1'
+    assert (stage['fire_id'], stage['registration_generation']) == (record['fire_id'], 'gen-1')
+    assert fx.binds == [(fx.owner, fx.tmp, RUN)]
+
+
+def test_preflight_failure_after_reservation_shows_as_that_attempts_terminal_outcome(owned_start) -> None:
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    fx = owned_start
+    fx.register(fx.owner)
+    record = _start(fx, caller_session_id=SESSION)
+    assert record['state'] == 'exited' and record['outcome'] == 'failed'
+    seen = SessionStatusStore(fx.tmp / 'home' / 'session-status', resolve_owner=lambda sid: fx.owner).read(SESSION).run
+    assert (seen.run_id, seen.stage, seen.terminal_outcome, seen.fire_id) == (RUN, 'exited', 'failed', record['fire_id'])
+
+
+@pytest.mark.parametrize('caller', ['unregistered', 'absent'])
+def test_unregistered_or_absent_caller_binds_nothing_but_still_stamps_the_fire(owned_start, caller) -> None:
+    fx = owned_start
+    fx.register(None)
+    record = _start(fx, caller_session_id=SESSION if caller == 'unregistered' else None)
+    stage = fx.stage()
+    assert 'registration_generation' not in record and 'registration_generation' not in stage
+    assert stage['fire_id'] == record['fire_id']
+    assert fx.binds == []
+
+
+def test_status_write_failure_never_fails_the_fire(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.tui_status import session_status
+
+    fx = owned_start
+    fx.register(fx.owner)
+
+    def boom(*a, **k):
+        raise OSError('status store unwritable')
+
+    monkeypatch.setattr(ask_contract, 'stamp_run_fire', boom)
+    monkeypatch.setattr(session_status.SessionStatusStore, 'bind_run', boom)
+    record = _start(fx, caller_session_id=SESSION)
+    assert 'status store unwritable' not in record['error'] and 'stop after record' in record['error']
+
+
+def test_already_fired_return_never_restamps_or_rebinds(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    fx = owned_start
+    fx.register(fx.owner)
+    before = fx.stage()
+    path = fx.registry / 'old.json'
+    monkeypatch.setattr(headless.fire, 'reserve_fire',
+                        lambda *a, **k: (fx.registry, 'old', path, {'fire_id': 'old', 'already_fired': True}))
+    assert headless.start(str(fx.source), run_id=RUN, caller_session_id=SESSION)['already_fired'] is True
+    assert fx.stage() == before and fx.binds == []
+
+
+def test_two_simultaneous_owners_each_read_only_their_own_current_fire(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.ops.workflow_fire.session_runs import session_run_status
+    from coordinator_core.tui_status import session_status
+
+    fx = owned_start
+    other, other_run = '99999999-2222-4333-8444-555555555555', 'warp-other-run'
+    owners = {SESSION: fx.owner, other: session_status.SessionOwner(other, 'gen-2', None, fx.tmp)}
+    ask_contract.write_run_stage_at(ask_contract.record_dir(fx.tmp, other_run), 'minted', session_id=other)
+    monkeypatch.setattr(session_status, 'registered_session_owner', lambda sid: owners.get(sid))
+    for sid, run_id in ((SESSION, RUN), (other, other_run)):
+        with pytest.raises(OSError, match='stop after record'):
+            headless.start(str(fx.source), run_id=run_id, caller_session_id=sid)
+    store = session_status.SessionStatusStore(fx.tmp / 'home' / 'session-status', resolve_owner=owners.get)
+    seen = {sid: store.read(sid).run for sid in owners}
+    assert (seen[SESSION].run_id, seen[other].run_id) == (RUN, other_run)
+    assert seen[SESSION].fire_id != seen[other].fire_id
+    assert session_run_status(fx.tmp, SESSION, other_run, generation='gen-1') is None
+    assert session_run_status(fx.tmp, other, RUN, generation='gen-2') is None
+
+
+def test_forwarded_start_leaves_stamping_to_the_host(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.warm import sandboxed_spawn
+
+    fx = owned_start
+    fx.register(fx.owner)
+    sent = []
+    monkeypatch.setattr(sandboxed_spawn, 'caller_is_sandboxed', lambda: True)
+    monkeypatch.setattr(sandboxed_spawn, 'forward_spawn_to_warm', lambda op, params, repo: sent.append(params) or {'forwarded': True})
+    before = fx.stage()
+    assert headless.start(str(fx.source), cwd=str(fx.tmp), run_id=RUN, caller_session_id=SESSION) == {'forwarded': True}
+    assert sent[0]['caller_session_id'] == SESSION and sent[0]['run_id'] == RUN
+    assert fx.stage() == before and fx.binds == []
+
+
+def test_headless_fire_status_reports_exit_one_without_harness_task_or_session_journal(owned_start) -> None:
+    fx = owned_start
+    fx.register(fx.owner)
+    record = _start(fx, caller_session_id=SESSION)
+    assert not (fx.tmp / 'coordinator-sessions.jsonl').exists()
+    assert 'harness_task_id' not in record
+    seen = headless.fire.fire_status(record['fire_id'], str(fx.tmp))
+    assert (seen['state'], seen['outcome'], seen['exit_code']) == ('exited', 'failed', 1)
+
+
+def test_known_usage_survives_two_submissions_of_the_same_owner(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.tui_status import session_status
+
+    fx = owned_start
+    fx.register(fx.owner)
+    usage = (session_status.ModelUsage('provider', 'model-a', 7, 3),)
+    store = session_status.SessionStatusStore(fx.tmp / 'home' / 'session-status', resolve_owner=lambda sid: fx.owner)
+    store.publish(fx.owner, usage=usage)
+    second = 'warp-second-run'
+    ask_contract.write_run_stage_at(ask_contract.record_dir(fx.tmp, second), 'minted', session_id=SESSION)
+    with pytest.raises(OSError, match='stop after record'):
+        headless.start(str(fx.source), run_id=RUN, caller_session_id=SESSION)
+    assert store.read(SESSION).usage == usage
+    with pytest.raises(OSError, match='stop after record'):
+        headless.start(str(fx.source), run_id=second, caller_session_id=SESSION)
+    final = store.read(SESSION)
+    assert final.usage == usage and final.run.run_id == second

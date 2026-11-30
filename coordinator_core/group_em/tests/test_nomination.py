@@ -23,6 +23,7 @@ from coordinator_core.session import liveness as _liveness
 
 _REAL_CLAIM = nomination.claim
 _SESSION_IS_REAL = nomination._session_is_real
+_ENTRY_STATUS = nomination.entry_status
 
 
 @pytest.fixture(autouse=True)
@@ -605,10 +606,10 @@ def test_every_identify_line_fits_the_doe_head_leg_budget(tmp_path: Path, record
     repo = tmp_path / "r"
     repo.mkdir()
     lines = []
+    nomination.claim(str(repo), "sid-h", peer_name=name, directory=record_dir)
     for status, live in (("verified", True), ("verified", False), ("rejected", True)):
         monkeypatch.setattr(nomination, "entry_status", lambda *a, _s=status, **k: {"status": _s})
         _stub_live(monkeypatch, live, "live" if live else "pid_not_running")
-        nomination.claim(str(repo), "sid-h", peer_name=name, directory=record_dir)
         lines.append(nomination.identify(str(repo), record_dir)["line"])
     assert len({line for line in lines}) == 3
     assert all(name in line and len(line.encode("utf-8")) <= 250 for line in lines), [
@@ -623,6 +624,108 @@ def test_claim_with_a_fabricated_session_id_writes_nothing(repo_root, record_dir
     with pytest.raises(nomination.NotHumanEnteredError):
         _REAL_CLAIM(repo_root, "sid-fabricated", directory=record_dir, prompt_id="p-1")
     assert list(record_dir.rglob("*.json")) == []
+
+
+_CODEX_SID = "01a228be-0237-7ab2-a3ac-ce6c692b9f26"
+_CODEX_CLAIM_TIME = 1_764_442_800.0
+
+
+@pytest.fixture
+def native_rollout(repo_root, tmp_path, monkeypatch):
+    from coordinator_core.group_em import gem_home
+
+    codex_home = tmp_path / "codex"
+    day = codex_home / "sessions" / "2026" / "11" / "29"
+    day.mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setattr(gem_home, "resolve_home", lambda: Path(repo_root))
+    monkeypatch.setattr(nomination, "claim", _REAL_CLAIM)
+    monkeypatch.setattr(nomination, "entry_status", _ENTRY_STATUS)
+    monkeypatch.setattr(nomination, "_session_is_real", _SESSION_IS_REAL)
+    monkeypatch.setattr(nomination.session_registry, "find_registry_row", lambda sid: None)
+    path = day / f"rollout-2026-11-29T19-17-50-{_CODEX_SID}.jsonl"
+    metadata = {
+        "id": _CODEX_SID,
+        "timestamp": "2026-11-29T19:17:50Z",
+        "cwd": repo_root,
+        "source": "vscode",
+        "originator": "codex-tui",
+        "thread_source": "user",
+    }
+    return path, metadata
+
+
+def _native_header(metadata):
+    return json.dumps({"type": "session_meta", "payload": metadata}) + "\n"
+
+
+def test_nomination_verifies_native_interactive_home_start(native_rollout, repo_root, record_dir):
+    path, metadata = native_rollout
+    path.write_text(_native_header(metadata), encoding="utf-8")
+    result = nomination.claim(
+        repo_root, _CODEX_SID, directory=record_dir, entry_kind="home-start", now=_CODEX_CLAIM_TIME
+    )
+    assert result["claimed"] is True
+    record = nomination.read_record(repo_root, record_dir)
+    verdict = nomination.entry_status(record, _CODEX_CLAIM_TIME, record_dir)
+    assert verdict["status"] == "verified"
+    assert (verdict["uuid"], verdict["cwd"], verdict["transcript"]) == (_CODEX_SID, repo_root, str(path))
+    assert nomination.read_authoritative(repo_root, record_dir, _CODEX_CLAIM_TIME) == record
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"id": "11111111-2222-4333-8444-555555555555"},
+        {"cwd": ".."},
+        {"cwd": None},
+        {"source": "exec"},
+        {"source": {"subagent": {"thread_spawn": {}}}},
+        {"parent_thread_id": "11111111-2222-4333-8444-555555555555"},
+    ],
+    ids=["wrong-uuid", "relative-cwd", "outside-home", "headless", "subagent", "has-parent"],
+)
+def test_nomination_rejects_contradictory_native_evidence(
+    native_rollout, repo_root, record_dir, overrides
+):
+    path, metadata = native_rollout
+    if "cwd" in overrides and overrides["cwd"] is None:
+        overrides = {"cwd": str(Path(repo_root).parent)}
+    path.touch()
+    assert nomination.claim(
+        repo_root, _CODEX_SID, directory=record_dir, entry_kind="home-start", now=_CODEX_CLAIM_TIME
+    )["claimed"]
+    record = nomination.read_record(repo_root, record_dir)
+    path.write_text(_native_header({**metadata, **overrides}), encoding="utf-8")
+    verdict = nomination.entry_status(record, _CODEX_CLAIM_TIME + 1, record_dir)
+    assert verdict["status"] == "rejected"
+    assert nomination.read_authoritative(repo_root, record_dir, _CODEX_CLAIM_TIME + 1) is None
+    with pytest.raises(nomination.NotHumanEnteredError):
+        nomination.claim(repo_root, _CODEX_SID, directory=record_dir, entry_kind="home-start")
+    assert nomination.read_record(repo_root, record_dir) == record
+
+
+@pytest.mark.parametrize("evidence_arrives", [False, True], ids=["spoofed-text", "genuine-header"])
+def test_nomination_native_grace_window(native_rollout, repo_root, record_dir, evidence_arrives):
+    path, metadata = native_rollout
+    header = _native_header(metadata)
+    initial = header[:-1] if evidence_arrives else json.dumps(
+        {"type": "event_msg", "payload": {"type": "user_message", "message": header}}
+    ) + "\n" + header
+    path.write_text(initial, encoding="utf-8")
+    nomination.claim(
+        repo_root, _CODEX_SID, directory=record_dir, entry_kind="home-start", now=_CODEX_CLAIM_TIME
+    )
+    record = nomination.read_record(repo_root, record_dir)
+    assert nomination.entry_status(record, _CODEX_CLAIM_TIME + 1, record_dir)["status"] == "pending"
+    if evidence_arrives:
+        with path.open("a", encoding="utf-8") as rollout:
+            rollout.write("\n")
+        assert nomination.read_authoritative(repo_root, record_dir, _CODEX_CLAIM_TIME + 2) == record
+    else:
+        assert nomination.entry_status(record, _CODEX_CLAIM_TIME + 60, record_dir)["status"] == "rejected"
+        assert nomination.read_authoritative(repo_root, record_dir, _CODEX_CLAIM_TIME + 60) is None
 
 
 @pytest.mark.parametrize("known", ["registry", "transcript"])
@@ -740,19 +843,127 @@ def _far_runner(replies: dict, calls: list):
     return run
 
 
-def _identity(state: str = "live", sid: str = "sid-far", name: str = "group-em-92") -> dict:
-    return {"state": state, "holder": {"session_id": sid, "name": name}, "source": "box"}
+def _identity(
+    state: str = "live", sid: str = "sid-far", name: str = "group-em-92",
+    nominated_at: str | None = None, **extra,
+) -> dict:
+    holder = {"session_id": sid, "name": name}
+    if nominated_at is not None:
+        holder["nominated_at"] = nominated_at
+    return {"state": state, "holder": holder, "source": "box", **extra}
 
 
-def test_who_fleet_local_record_wins_and_no_far_call_is_made(
-    repo_root, record_dir, far_home, monkeypatch: pytest.MonkeyPatch
+def _local_claim_at(repo_root, record_dir, sid: str, nominated_at: str) -> None:
+    nomination.claim(repo_root, sid, directory=record_dir)
+    record = nomination.read_record(repo_root, record_dir)
+    nomination._write_claim(repo_root, {**record, "nominated_at": nominated_at}, record_dir)
+
+
+def test_who_fleet_newer_local_beats_older_far_and_the_far_box_is_still_read(
+    repo_root, record_dir, far_home
+) -> None:
+    _register_far("box-far", "far-host")
+    _local_claim_at(repo_root, record_dir, "sid-local", "2026-11-29T12:00:00Z")
+    calls: list = []
+    runner = _far_runner({"far-host": _identity(nominated_at="2026-11-29T11:00:00Z")}, calls)
+    out = nomination.who_fleet(repo_root, record_dir, runner)
+    assert out["session_id"] == "sid-local" and out["remote"] is False
+    assert out["entry_status"] == "verified" and out["nominated_at"] == "2026-11-29T12:00:00Z"
+    assert out["box_id"] == nomination.box_registry.local_box_id()
+    assert [c[0] for c in calls] == ["far-host"]
+
+
+def test_who_fleet_newer_far_displaces_the_local_record(repo_root, record_dir, far_home) -> None:
+    _register_far("box-far", "far-host")
+    _local_claim_at(repo_root, record_dir, "sid-local", "2026-11-29T11:00:00Z")
+    runner = _far_runner({"far-host": _identity(nominated_at="2026-11-29T12:00:00Z")}, [])
+    out = nomination.who_fleet(repo_root, record_dir, runner)
+    assert (out["box_id"], out["session_id"], out["remote"]) == ("box-far", "sid-far", True)
+    assert out["nominated_at"] == "2026-11-29T12:00:00Z" and out["entry_status"] == "verified"
+
+
+@pytest.mark.parametrize("far_stamp", [None, "not-a-date", ""], ids=["absent", "malformed", "empty"])
+def test_who_fleet_far_row_without_a_parseable_stamp_never_outranks_a_local_row(
+    repo_root, record_dir, far_home, far_stamp
+) -> None:
+    _register_far("box-far", "far-host")
+    _local_claim_at(repo_root, record_dir, "sid-local", "2001-01-01T00:00:00Z")
+    runner = _far_runner({"far-host": _identity(nominated_at=far_stamp)}, [])
+    assert nomination.who_fleet(repo_root, record_dir, runner)["session_id"] == "sid-local"
+
+
+def test_who_fleet_far_row_without_a_stamp_stands_alone_when_nothing_else_ranks(
+    repo_root, record_dir, far_home
+) -> None:
+    _register_far("box-far", "far-host")
+    out = nomination.who_fleet(repo_root, record_dir, _far_runner({"far-host": _identity()}, []))
+    assert out["session_id"] == "sid-far" and out["nominated_at"] is None
+
+
+def test_who_fleet_tie_goes_to_the_lowest_box_id(repo_root, record_dir, far_home, monkeypatch) -> None:
+    monkeypatch.setattr(nomination.box_registry, "local_box_id", lambda *a, **k: "box-m")
+    stamp = "2026-11-29T12:00:00Z"
+    _register_far("box-z", "host-z")
+    _register_far("box-a", "host-a")
+    _local_claim_at(repo_root, record_dir, "sid-local", stamp)
+    runner = _far_runner(
+        {"host-z": _identity(sid="sid-z", nominated_at=stamp),
+         "host-a": _identity(sid="sid-a", nominated_at=stamp)}, [],
+    )
+    assert nomination.who_fleet(repo_root, record_dir, runner)["box_id"] == "box-a"
+    runner = _far_runner({"host-z": _identity(sid="sid-z", nominated_at=stamp), "host-a": None}, [])
+    assert nomination.who_fleet(repo_root, record_dir, runner)["box_id"] == "box-m"
+
+
+def test_fleet_rank_breaks_a_box_tie_on_session_id() -> None:
+    rows = [
+        {"box_id": "b", "session_id": "s-2", "nominated_at": "2026-11-29T12:00:00Z"},
+        {"box_id": "b", "session_id": "s-1", "nominated_at": "2026-11-29T12:00:00Z"},
+        {"box_id": "a", "session_id": "s-9", "nominated_at": "2026-11-29T11:59:59Z"},
+    ]
+    assert min(rows, key=nomination._fleet_rank)["session_id"] == "s-1"
+
+
+@pytest.mark.parametrize("status", ["pending", "rejected"])
+def test_who_fleet_local_pending_or_rejected_record_never_ranks(
+    repo_root, record_dir, far_home, monkeypatch: pytest.MonkeyPatch, status
 ) -> None:
     _register_far("box-far", "far-host")
     nomination.claim(repo_root, "sid-local", directory=record_dir)
-    calls: list = []
-    out = nomination.who_fleet(repo_root, record_dir, _far_runner({"far-host": _identity()}, calls))
-    assert out["session_id"] == "sid-local" and not out.get("remote")
-    assert calls == []
+    monkeypatch.setattr(nomination, "entry_status", lambda *a, **k: {"status": status})
+    runner = _far_runner({"far-host": _identity(nominated_at="2001-01-01T00:00:00Z")}, [])
+    out = nomination.who_fleet(repo_root, record_dir, runner)
+    assert out["session_id"] == "sid-far"
+    assert nomination.who_fleet(repo_root, record_dir, _far_runner({"far-host": None}, [])) is None
+
+
+def test_who_fleet_local_leg_reads_the_box_holder_before_the_repo_record(
+    tmp_path: Path, repo_root, record_dir, far_home
+) -> None:
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    nomination.claim(repo_root, "sid-stale", directory=record_dir)
+    nomination.claim(str(other), "sid-box", directory=record_dir)
+    out = nomination.who_fleet(repo_root, record_dir, _far_runner({}, []))
+    assert out["session_id"] == "sid-box" and out["remote"] is False
+
+
+def test_who_fleet_local_leg_falls_back_to_a_verified_pre_box_repo_record(
+    repo_root, record_dir, far_home
+) -> None:
+    nomination.claim(repo_root, "sid-repo", directory=record_dir)
+    nomination._box_record_path(record_dir).unlink()
+    out = nomination.who_fleet(repo_root, record_dir, _far_runner({}, []))
+    assert out["session_id"] == "sid-repo" and out["entry_status"] == "verified"
+    assert "live" in out and out["remote"] is False
+
+
+def test_who_fleet_drops_a_far_holder_whose_entry_is_not_verified(repo_root, record_dir, far_home) -> None:
+    _register_far("box-far", "far-host")
+    runner = _far_runner({"far-host": _identity(entry_status="pending", nominated_at="2026-11-29T12:00:00Z")}, [])
+    assert nomination.who_fleet(repo_root, record_dir, runner) is None
+    runner = _far_runner({"far-host": _identity(entry_status="verified", nominated_at="2026-11-29T12:00:00Z")}, [])
+    assert nomination.who_fleet(repo_root, record_dir, runner)["session_id"] == "sid-far"
 
 
 def test_who_fleet_falls_back_to_the_live_far_group_em(repo_root, record_dir, far_home) -> None:
@@ -792,3 +1003,187 @@ def test_who_fleet_reads_every_box_and_the_lowest_live_box_id_wins(repo_root, re
     assert out["box_id"] == "box-a" and out["session_id"] == "sid-a"
     assert sorted(c[0] for c in calls) == ["host-a", "host-b", "host-dead"]
     assert {c[2] for c in calls} == {3.0}
+
+
+@pytest.fixture
+def network(monkeypatch: pytest.MonkeyPatch):
+    """This box is `box-me`; the roster snapshot is read at `_NOW`; any spawn fails the test."""
+    import subprocess
+
+    monkeypatch.setattr(nomination.box_registry, "local_box_id", lambda *a, **k: "box-me")
+
+    def spawned(*a, **k):
+        pytest.fail("a claim must read roster snapshot files, never spawn or ssh")
+
+    monkeypatch.setattr(subprocess, "run", spawned)
+    monkeypatch.setattr(subprocess, "Popen", spawned)
+
+
+def _network_claim(repo_root, record_dir, sid, **kw):
+    return nomination.claim(repo_root, sid, directory=record_dir, now=_NOW, **kw)
+
+
+def _status_pending_for(monkeypatch, sid: str) -> None:
+    monkeypatch.setattr(
+        nomination, "entry_status",
+        lambda record, *a, **k: {"status": "pending" if record.get("session_id") == sid else "verified"},
+    )
+
+
+def test_claim_displaces_a_remote_holder_reading_the_snapshot_on_every_claim(
+    repo_root, record_dir, network, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_registry_name(monkeypatch)
+    _publish(record_dir, "box-win", [_gem_row("sid-remote", "group-em-56")])
+    out = _network_claim(repo_root, record_dir, "sid-new")
+    assert out["claimed"] is True and out["already_held"] is False
+    assert out["displaced_holder"] == "sid-remote" and out["displaced_holder_live"] is True
+    assert out["displaced"]["box_id"] == "box-win" and out["displaced"]["session_id"] == "sid-remote"
+    assert out["displaced"]["live"] is True and out["displaced_others"] == []
+    assert out["replaced_holder"] is None
+    on_disk = nomination.read_record(repo_root, record_dir)
+    assert (on_disk["box_id"], on_disk["displaced_holder_box_id"]) == ("box-me", "box-win")
+    assert nomination.box_holder(record_dir, _NOW)["session_id"] == "sid-new"
+
+
+def test_claim_names_the_remote_and_lists_a_live_local_holder_in_others(
+    tmp_path: Path, repo_root, record_dir, network, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    _stub_live(monkeypatch, True, "live")
+    nomination.claim(str(other), "sid-local", peer_name="gem-local", directory=record_dir)
+    _publish(record_dir, "box-win", [_gem_row("sid-remote", "group-em-56")])
+
+    out = _network_claim(repo_root, record_dir, "sid-new")
+
+    assert out["displaced"]["session_id"] == "sid-remote"
+    assert out["displaced"]["box_id"] == "box-win"
+    (local,) = out["displaced_others"]
+    assert set(local) == set(out["displaced"])
+    assert (local["box_id"], local["session_id"], local["live"]) == ("box-me", "sid-local", True)
+    assert local["peer_name"] == "gem-local"
+
+
+def test_claim_over_a_live_local_holder_alone_has_no_others(
+    repo_root, record_dir, network, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_live(monkeypatch, True, "live")
+    nomination.claim(repo_root, "sid-local", directory=record_dir)
+    out = _network_claim(repo_root, record_dir, "sid-new")
+    assert out["displaced"]["box_id"] == "box-me" and out["displaced"]["session_id"] == "sid-local"
+    assert out["displaced_others"] == [] and out["displaced_holder_live"] is True
+
+
+def test_claim_over_a_dead_local_holder_and_a_live_remote_owes_the_dead_one_nothing(
+    tmp_path: Path, repo_root, record_dir, network, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    _stub_live(monkeypatch, False, "pid_not_running")
+    nomination.claim(str(other), "sid-dead", directory=record_dir)
+    _publish(record_dir, "box-win", [_gem_row("sid-remote", "group-em-56")])
+    out = _network_claim(repo_root, record_dir, "sid-new")
+    assert out["displaced"]["session_id"] == "sid-remote" and out["displaced_others"] == []
+
+
+def test_claim_over_a_positively_dead_holder_fills_replaced_without_an_ack(
+    repo_root, record_dir, network, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_live(monkeypatch, True, "live")
+    nomination.claim(repo_root, "sid-dead", directory=record_dir)
+    _stub_live(monkeypatch, False, "pid_not_running")
+    out = _network_claim(repo_root, record_dir, "sid-new")
+    assert out["claimed"] is True and out["displaced_holder_live"] is False
+    assert out["replaced_holder"]["session_id"] == "sid-dead"
+    assert out["replaced_holder"]["live_reason"] == "pid_not_running"
+    assert out["displaced_others"] == []
+
+
+def test_claim_same_holder_reentry_refreshes_and_still_displaces_a_remote(
+    repo_root, record_dir, network, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_live(monkeypatch, True, "live")
+    nomination.claim(repo_root, "sid-us", directory=record_dir)
+    _publish(record_dir, "box-win", [_gem_row("sid-remote", "group-em-56")])
+    out = _network_claim(repo_root, record_dir, "sid-us")
+    assert out["claimed"] is True and out["already_held"] is True
+    assert out["displaced"]["session_id"] == "sid-remote" and out["displaced_others"] == []
+    assert nomination.read_record(repo_root, record_dir)["session_id"] == "sid-us"
+
+
+def test_claim_over_an_empty_standing_reports_no_displacement(repo_root, record_dir, network) -> None:
+    out = _network_claim(repo_root, record_dir, "sid-new")
+    assert out == {
+        "claimed": True, "holder": "sid-new", "already_held": False,
+        "superseded_incumbent": None, "replaced_holder": None,
+    }
+
+
+def test_claim_never_displaces_this_boxs_own_roster_or_a_teammate_name(
+    repo_root, record_dir, network
+) -> None:
+    _publish(record_dir, "box-me", [_gem_row("sid-self-box", "group-em-01")])
+    _publish(record_dir, "box-win", [_gem_row("sid-asst", "group-em-assistant")])
+    out = _network_claim(repo_root, record_dir, "sid-new")
+    assert "displaced" not in out and out["claimed"] is True
+
+
+@pytest.mark.parametrize("remote", [True, False], ids=["remote-incumbent", "local-incumbent"])
+def test_pending_evidence_leaves_every_standing_record_intact(
+    tmp_path: Path, repo_root, record_dir, network, monkeypatch: pytest.MonkeyPatch, remote
+) -> None:
+    _stub_live(monkeypatch, True, "live")
+    nomination.claim(repo_root, "sid-held", directory=record_dir)
+    if remote:
+        _publish(record_dir, "box-win", [_gem_row("sid-remote", "group-em-56")])
+    before = {p: p.read_bytes() for p in record_dir.rglob("*.json") if "remote-roster" not in str(p)}
+    _status_pending_for(monkeypatch, "sid-new")
+
+    out = _network_claim(repo_root, record_dir, "sid-new")
+
+    assert out["claimed"] is False and out["entry_status"] == "pending"
+    assert out["holder"] == ("sid-remote" if remote else "sid-held")
+    assert "displaced" not in out
+    assert before == {p: p.read_bytes() for p in before}
+    assert nomination.box_holder(record_dir, _NOW)["session_id"] == "sid-held"
+
+
+def test_pending_evidence_with_no_incumbent_is_written_and_later_verifies(
+    repo_root, record_dir, network, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _status_pending_for(monkeypatch, "sid-new")
+    out = _network_claim(repo_root, record_dir, "sid-new")
+    assert out["claimed"] is True
+    assert nomination.read_record(repo_root, record_dir)["session_id"] == "sid-new"
+    assert nomination.read_authoritative(repo_root, record_dir, _NOW) is None
+    monkeypatch.setattr(nomination, "entry_status", lambda *a, **k: {"status": "verified"})
+    assert nomination.read_authoritative(repo_root, record_dir, _NOW)["session_id"] == "sid-new"
+
+
+def test_rejected_evidence_raises_and_leaves_every_standing_record_intact(
+    repo_root, record_dir, network, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_live(monkeypatch, True, "live")
+    nomination.claim(repo_root, "sid-held", directory=record_dir)
+    _publish(record_dir, "box-win", [_gem_row("sid-remote", "group-em-56")])
+    before = {p: p.read_bytes() for p in record_dir.rglob("*.json")}
+    monkeypatch.setattr(
+        nomination, "entry_status",
+        lambda record, *a, **k: (
+            {"status": "rejected", "reason": "not-interactive"}
+            if record.get("session_id") == "sid-new" else {"status": "verified"}
+        ),
+    )
+    with pytest.raises(nomination.NotHumanEnteredError, match="not-interactive"):
+        _network_claim(repo_root, record_dir, "sid-new")
+    assert before == {p: p.read_bytes() for p in before}
+
+
+def test_a_claim_for_another_box_names_the_displaced_box_on_disk_and_in_the_result(
+    repo_root, record_dir, network
+) -> None:
+    _publish(record_dir, "box-a", [_gem_row("sid-a", "group-em-01")])
+    out = _network_claim(repo_root, record_dir, "sid-new")
+    assert out["displaced"]["box_id"] == "box-a"
+    assert nomination.who(repo_root, record_dir)["displaced_holder_box_id"] == "box-a"

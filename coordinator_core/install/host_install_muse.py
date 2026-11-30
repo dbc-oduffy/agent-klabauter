@@ -4,20 +4,31 @@ apply() sets each REQUIRED key path and writes only when a value differs, atomic
 `settings.json.lock` (O_EXCL create plus an advisory lock; a held lock skips with a note and writes
 nothing). A missing file starts as {"schema_version": 1}. A file that is unreadable, not a JSON
 object, or holds a non-object where a key path needs one is reported malformed and left
-byte-identical. verify() lists the key paths that are missing or wrong. Works with no muse binary
-on the box: the home comes from host_registry.
+byte-identical. It also installs one owned SessionStart and SessionEnd hook handler that runs
+session.external_registry for provider muse, one SessionStart handler that starts the per-session
+persistent status row (muse-coordinator.py --status-row-start), and one PreToolUse and PostToolUse handler
+scoped to the `workflow` tool that runs muse-coordinator.py --workflow-hook, keeping every foreign
+handler. It also writes the saved native workflow coordinator-engine-run.js under the directory muse reads
+saved workflows from ($XDG_CONFIG_HOME or ~/.config, then muse/workflows; MUSE_HOME is ignored there).
+uninstall() removes every owned handler, the saved workflow and the managed instruction block, and keeps
+everything personal. When a catalog root
+resolves it also merges one delimited managed block naming that root into <muse home>/AGENTS.md,
+every byte outside the block kept. verify() lists the key paths that are missing or wrong. Works
+with no muse binary on the box: the home comes from host_registry.
 """
 from __future__ import annotations
 
 import json
 import os
+import shlex
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, NamedTuple, Optional
 
 from coordinator_core.agent_pipe import model_tiers
-from coordinator_core.install import host_registry
+from coordinator_core.install import host_install_mistral, host_registry
 from coordinator_core.install.host_install_agy import HostInstallRefused
 from coordinator_core.install.host_install_grok import _try_lock, _unlock
 from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
@@ -42,6 +53,111 @@ REQUIRED: tuple[tuple[tuple[str, ...], Any], ...] = (
     (("model_reasoning_efforts", _MODEL), model_tiers.MUSE_EXECUTE_EFFORT),
 )
 
+HOOK_EVENTS = ("SessionStart", "SessionEnd")
+HOOK_OWNER_MARKER = "coordinator_core.session import external_registry"
+
+WORKFLOW_HOOK_EVENTS = ("PreToolUse", "PostToolUse")
+WORKFLOW_HOOK_MATCHER = "workflow"
+WORKFLOW_HOOK_FLAG = "--workflow-hook"
+WORKFLOW_HOOK_SCRIPT = "muse-coordinator.py"
+WORKFLOW_NAME = "coordinator-engine-run"
+WORKFLOW_DIR = "workflows"
+FOLLOW_RUN_FLAG = "--follow-run"
+ROW_HOOK_FLAG = "--status-row-start"
+ROW_HOOK_EVENT = "SessionStart"
+
+# external-constraint: muse 1.4.25 workflow API v2 scripts have no shell, fetch or sleep and must start
+# at least one Agent; the child agent is the only process that can read the engine's run state, so it
+# runs one `--follow-run` command per step and submits the JSON that command prints.
+_WORKFLOW_TEMPLATE = """\
+// coordinator-managed: follows the engine run bound to this launch by the muse-coordinator workflow hook
+export const meta = {
+  name: "coordinator-engine-run",
+  phases: [{ key: "engine-run", title: "Engine run" }],
+};
+const FOLLOW = __FOLLOW__;
+const MAX_STEPS = 40;
+const SAFE = /^[A-Za-z0-9._-]+$/;
+const SCHEMA = {
+  type: "object",
+  required: ["run_id", "stage", "terminal"],
+  properties: { run_id: { type: "string" }, stage: { type: "string" }, terminal: { type: "string" } },
+};
+export default async function workflow() {
+  const run = typeof args.engine_run_id === "string" && SAFE.test(args.engine_run_id) ? args.engine_run_id : "unknown";
+  const session = typeof args.native_session_id === "string" && SAFE.test(args.native_session_id) ? args.native_session_id : "unknown";
+  let phase = null;
+  for (const options of [{ key: "engine-run" }, { title: "Engine run " + run }]) {
+    try {
+      phase = await Phase.create(options);
+      break;
+    } catch (error) {
+      if (!(error instanceof WorkflowCommandError)) throw error;
+    }
+  }
+  const note = (message) => (phase ? phase.log(message) : log(message));
+  note("coordinator engine run " + run);
+  const stages = [];
+  let after = "-";
+  let terminal = "";
+  let refusal = "";
+  for (let step = 0; step < MAX_STEPS && terminal === ""; step++) {
+    const command = FOLLOW + " " + session + " " + run + " " + after;
+    let seen = null;
+    try {
+      const options = {
+        name: "follow-" + step,
+        input: "Call the bash tool once with exactly this command and no other tool: " + command +
+          "\\nThen submit_result with the JSON line it printed (run_id, stage, terminal) and nothing else.",
+        schema: SCHEMA,
+      };
+      if (phase) options.phase = phase;
+      const agent = await Agent.start(options);
+      const result = await agent.latestAttempt.result();
+      seen = result && result.data ? result.data : null;
+    } catch (error) {
+      if (!(error instanceof WorkflowCommandError)) throw error;
+      refusal = error.code + ": " + error.message;
+      break;
+    }
+    if (!seen || typeof seen.stage !== "string" || !SAFE.test(seen.stage)) {
+      refusal = "follower returned no stage";
+      break;
+    }
+    if (seen.stage !== after) {
+      stages.push(seen.stage);
+      note("stage " + seen.stage);
+    }
+    after = seen.stage;
+    terminal = typeof seen.terminal === "string" ? seen.terminal : "";
+  }
+  if (terminal !== "") note("terminal " + terminal);
+  else if (refusal !== "") note("not followed to the end: " + refusal);
+  return { engine_run_id: run, stages, terminal_outcome: terminal || null, followed_to_end: terminal !== "" };
+}
+"""
+
+
+def follow_command(platform: Optional[str] = None) -> str:
+    """The shell command prefix a workflow child runs; the script appends session, run and last-seen stage."""
+    script = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / WORKFLOW_HOOK_SCRIPT
+    argv = [sys.executable, str(script), FOLLOW_RUN_FLAG]
+    return subprocess.list2cmdline(argv) if (platform or sys.platform) == "win32" else shlex.join(argv)
+
+
+def workflow_script(platform: Optional[str] = None) -> str:
+    """The saved native workflow text, generated from this checkout's interpreter and muse-coordinator.py."""
+    return _WORKFLOW_TEMPLATE.replace("__FOLLOW__", json.dumps(follow_command(platform)))
+
+_HOOK_CODE = (
+    "import io,json,os,sys;sys.path.insert(0,{root!r})\n"
+    "try:\n d=json.load(sys.stdin)\nexcept Exception:\n d={{}}\n"
+    "if isinstance(d,dict):d.setdefault('cwd',os.getcwd())\n"
+    "sys.stdin=io.StringIO(json.dumps(d))\n"
+    "from coordinator_core.session import external_registry as r\n"
+    "r.main(['--event',{event!r},'--provider','muse'])"
+)
+
 MCP_WRITTEN = "written"
 MCP_CURRENT = "current"
 MCP_WOULD_WRITE = "would-write"
@@ -51,13 +167,259 @@ MCP_SKIPPED = "skipped"
 _MISSING = object()
 
 
+def hook_command(event: str, platform: Optional[str] = None) -> str:
+    """The shell command that registers (SessionStart) or unregisters (SessionEnd) a Muse session in
+    the engine's external registry; cwd defaults to the hook's working directory when the payload has none."""
+    root = str(Path(__file__).resolve().parents[2])
+    code = _HOOK_CODE.format(root=root, event=event)
+    if (platform or sys.platform) == "win32":
+        # trap: cmd /c truncates a command line at its first newline, so win32 gets one line.
+        return subprocess.list2cmdline([sys.executable, "-c", f"exec({code!r})"])
+    return shlex.join([sys.executable, "-c", code])
+
+
+def workflow_hook_command(event: str, platform: Optional[str] = None) -> str:
+    """The shell command that binds a native `workflow` tool launch to a real engine run (PreToolUse)
+    and records its end (PostToolUse); muse-coordinator.py reads the hook payload from stdin."""
+    script = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / WORKFLOW_HOOK_SCRIPT
+    argv = [sys.executable, str(script), WORKFLOW_HOOK_FLAG, event]
+    if (platform or sys.platform) == "win32":
+        return subprocess.list2cmdline(argv)
+    return shlex.join(argv)
+
+
+def row_hook_command(platform: Optional[str] = None) -> str:
+    """The shell command that starts (once per session) the persistent status row; muse-coordinator.py
+    reads the hook payload from stdin and returns at once."""
+    script = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / WORKFLOW_HOOK_SCRIPT
+    argv = [sys.executable, str(script), ROW_HOOK_FLAG]
+    if (platform or sys.platform) == "win32":
+        return subprocess.list2cmdline(argv)
+    return shlex.join(argv)
+
+
+def _command(handler: Any) -> str:
+    return str(handler.get("command", "")) if isinstance(handler, dict) else ""
+
+
+def _registry_owned(handler: Any) -> bool:
+    command = _command(handler)
+    return HOOK_OWNER_MARKER in command and "--provider" in command and "muse" in command
+
+
+def _row_owned(handler: Any) -> bool:
+    command = _command(handler)
+    return WORKFLOW_HOOK_SCRIPT in command and ROW_HOOK_FLAG in command
+
+
+def _workflow_owned(handler: Any) -> bool:
+    command = _command(handler)
+    return WORKFLOW_HOOK_SCRIPT in command and WORKFLOW_HOOK_FLAG in command
+
+
+class _Spec(NamedTuple):
+    label: str
+    owned: Callable[[Any], bool]
+    matcher: str
+    command: str
+
+
+_ALL_EVENTS = (*HOOK_EVENTS, *WORKFLOW_HOOK_EVENTS)
+_OWNERS = (_registry_owned, _row_owned, _workflow_owned)
+
+
+def _specs(event: str) -> tuple[_Spec, ...]:
+    """The handlers this installer owns for `event`: registry on a session event, the status row beside it
+    on SessionStart, the workflow binder on the workflow tool events."""
+    if event in WORKFLOW_HOOK_EVENTS:
+        return (_Spec(f"hooks.{event}", _workflow_owned, WORKFLOW_HOOK_MATCHER, workflow_hook_command(event)),)
+    specs = (_Spec(f"hooks.{event}", _registry_owned, "", hook_command(event)),)
+    if event == ROW_HOOK_EVENT:
+        specs += (_Spec(f"hooks.{event}.status-row", _row_owned, "", row_hook_command()),)
+    return specs
+
+
+def _groups(doc: dict[str, Any], event: str) -> Optional[list]:
+    hooks = doc.get("hooks", {})
+    groups = hooks.get(event, []) if isinstance(hooks, dict) else None
+    return groups if isinstance(groups, list) else None
+
+
+def _spec_current(groups: list, spec: _Spec) -> bool:
+    found = [(g, h) for g in groups if isinstance(g, dict) and isinstance(g.get("hooks"), list)
+             for h in g["hooks"] if spec.owned(h)]
+    return len(found) == 1 and found[0][1].get("command") == spec.command and found[0][0].get("matcher", "") == spec.matcher
+
+
+def _stale_hooks(doc: dict[str, Any]) -> list[str]:
+    """Labels of the owned handlers that are missing, duplicated, edited or wrongly scoped."""
+    stale: list[str] = []
+    for event in _ALL_EVENTS:
+        groups = _groups(doc, event)
+        stale.extend(spec.label for spec in _specs(event) if groups is None or not _spec_current(groups, spec))
+    return stale
+
+
+def _without(groups: list, owned: Callable[[Any], bool]) -> list:
+    kept = []
+    for g in groups:
+        if isinstance(g, dict) and isinstance(g.get("hooks"), list) and any(owned(h) for h in g["hooks"]):
+            rest = [h for h in g["hooks"] if not owned(h)]
+            if rest:
+                kept.append({**g, "hooks": rest})
+        else:
+            kept.append(g)
+    return kept
+
+
+def _merge_hooks(doc: dict[str, Any], notes: list[str]) -> bool:
+    """Install each owned handler; True when the doc changed."""
+    hooks = doc.get("hooks", {})
+    if not isinstance(hooks, dict):
+        notes.append("hooks: not an object; left untouched")
+        raise _Blocked
+    changed = False
+    for event in _ALL_EVENTS:
+        if _groups(doc, event) is None:
+            notes.append(f"hooks.{event}: not a list; left untouched")
+            raise _Blocked
+        for spec in _specs(event):
+            groups = hooks.get(event, [])
+            if _spec_current(groups, spec):
+                continue
+            kept = _without(groups, spec.owned)
+            kept.append({"matcher": spec.matcher, "hooks": [{"type": "command", "command": spec.command}]})
+            doc.setdefault("hooks", hooks)[event] = kept
+            changed = True
+    return changed
+
+
+INSTR_FILE = "AGENTS.md"
+INSTR_BEGIN = "<!-- >>> coordinator-managed muse-instructions >>> -->"
+INSTR_END = "<!-- <<< coordinator-managed muse-instructions <<< -->"
+INSTR_SKIPPED = "skipped"
+
+
+def render_instruction_block(catalog_root: Path) -> str:
+    """The managed AGENTS.md block, newline-terminated: names the selected full catalog root."""
+    return host_install_mistral.render_instruction_block(catalog_root, INSTR_BEGIN, INSTR_END)
+
+
+def default_catalog_root() -> Optional[Path]:
+    """The selected full skill catalog root under the resolved content root; None when none resolves."""
+    try:
+        from coordinator_core.content_root import read_content_root
+
+        raw = read_content_root()
+    except Exception:  # noqa: BLE001 - an unresolved root only skips the instruction block
+        return None
+    if not raw:
+        return None
+    base = Path(raw)
+    return next((c for c in (base / "skills", base / "coordinator" / "skills") if c.is_dir()), None)
+
+
+_RESOLVE = object()
+
+
+def _catalog(catalog_root: Any) -> Optional[Path]:
+    return default_catalog_root() if catalog_root is _RESOLVE else catalog_root
+
+
+def _instruction_state(path: Path, catalog_root: Optional[Path], notes: list[str]) -> tuple[str, str, str, Optional[str]]:
+    """(status, before, after, current block): status is current, would-write, malformed or skipped."""
+    if catalog_root is None:
+        return INSTR_SKIPPED, "", "", None
+    try:
+        text = path.read_bytes().decode("utf-8") if path.exists() else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        notes.append(f"{path}: unreadable ({exc}); left untouched")
+        return MCP_MALFORMED, "", "", None
+    before, block, after = host_install_mistral.split_block(text, INSTR_BEGIN, INSTR_END)
+    if block is None and (INSTR_BEGIN in text or INSTR_END in text):
+        notes.append(f"{path}: managed instruction block is incomplete; left untouched")
+        return MCP_MALFORMED, "", "", None
+    if block == render_instruction_block(catalog_root):
+        return MCP_CURRENT, before, after, block
+    return MCP_WOULD_WRITE, text if block is None else before, after, block
+
+
+def _apply_instructions(path: Path, catalog_root: Optional[Path], check: bool, notes: list[str]) -> str:
+    status, before, after, block = _instruction_state(path, catalog_root, notes)
+    if status != MCP_WOULD_WRITE or check:
+        return status
+    wanted = render_instruction_block(catalog_root)
+    if block is not None:
+        data = before + wanted + after
+    else:
+        sep = "" if not before else ("\n" if before.endswith("\n") else "\n\n")
+        data = before + sep + wanted
+    from coordinator_core.install import substrate as _substrate_mod
+
+    blocked = _substrate_mod._refuse_machine_mutation(str(path), what="muse instruction write", check_temp_path=False)
+    if blocked:
+        raise HostInstallRefused(blocked)
+    _atomic_write(path, data.encode("utf-8"))
+    return MCP_WRITTEN
+
+
+def _workflow_state(path: Path, notes: list[str]) -> str:
+    """current, would-write or malformed for the installer-owned saved workflow file."""
+    try:
+        if not path.exists():
+            return MCP_WOULD_WRITE
+        return MCP_CURRENT if path.read_bytes() == workflow_script().encode("utf-8") else MCP_WOULD_WRITE
+    except (OSError, UnicodeDecodeError) as exc:
+        notes.append(f"{path}: unreadable ({exc}); left untouched")
+        return MCP_MALFORMED
+
+
+def _apply_workflow(path: Path, check: bool, notes: list[str]) -> str:
+    status = _workflow_state(path, notes)
+    if status != MCP_WOULD_WRITE or check:
+        return status
+    from coordinator_core.install import substrate as _substrate_mod
+
+    blocked = _substrate_mod._refuse_machine_mutation(str(path), what="muse workflow write", check_temp_path=False)
+    if blocked:
+        raise HostInstallRefused(blocked)
+    _atomic_write(path, workflow_script().encode("utf-8"))
+    return MCP_WRITTEN
+
+
 @dataclass(frozen=True)
 class MuseApply:
-    """Outcome of one apply(): the status, the file it targets, and human-readable notes."""
+    """Outcome of one apply(): the settings status and file, the managed instruction block's status and
+    file (INSTR_SKIPPED and None when no catalog root resolved), the saved native workflow file's status
+    and path, and human-readable notes."""
 
     mcp: str
     config_path: Path
     notes: tuple[str, ...] = field(default_factory=tuple)
+    instructions: str = INSTR_SKIPPED
+    instructions_path: Optional[Path] = None
+    workflow: str = INSTR_SKIPPED
+    workflow_path: Optional[Path] = None
+
+    @property
+    def written_paths(self) -> tuple[Path, ...]:
+        """Every file this apply wrote (or, under check=True, would write), settings.json first."""
+        out = []
+        if self.mcp in (MCP_WRITTEN, MCP_WOULD_WRITE):
+            out.append(self.config_path)
+        if self.instructions in (MCP_WRITTEN, MCP_WOULD_WRITE) and self.instructions_path is not None:
+            out.append(self.instructions_path)
+        if self.workflow in (MCP_WRITTEN, MCP_WOULD_WRITE) and self.workflow_path is not None:
+            out.append(self.workflow_path)
+        return tuple(out)
+
+
+def workflow_file(home: Optional[Path] = None, env: Optional[Mapping[str, str]] = None) -> Path:
+    """Where muse reads the saved workflow: $XDG_CONFIG_HOME, else <home>/.config, then muse/workflows.
+    MUSE_HOME does not move it (muse 1.4.25 `workflows save --scope user` writes here)."""
+    env = os.environ if env is None else env
+    base = Path(env["XDG_CONFIG_HOME"]) if env.get("XDG_CONFIG_HOME") else (Path(home) if home is not None else Path.home()) / ".config"
+    return base / "muse" / WORKFLOW_DIR / f"{WORKFLOW_NAME}.js"
 
 
 def dotted(key_path: tuple[str, ...]) -> str:
@@ -137,7 +499,7 @@ def _merge(doc: dict[str, Any], notes: list[str]) -> bool:
         for seg in key_path[:-1]:
             node = node.setdefault(seg, {})
         node[key_path[-1]] = value
-    return bool(plan)
+    return _merge_hooks(doc, notes) or bool(plan)
 
 
 class _Blocked(Exception):
@@ -153,8 +515,25 @@ def apply(
     env: Optional[Mapping[str, str]] = None,
     check: bool = False,
     platform: Optional[str] = None,
+    catalog_root: Any = _RESOLVE,
 ) -> MuseApply:
-    """Merge REQUIRED into muse's settings.json; check=True writes nothing."""
+    """Merge REQUIRED into muse's settings.json and the managed instruction block naming `catalog_root`
+    into <muse home>/AGENTS.md; check=True writes nothing. Left unset, catalog_root resolves from the
+    content root; None skips the block."""
+    result = _apply_settings(home, env, check, platform)
+    notes: list[str] = list(result.notes)
+    instr_path = result.config_path.parent / INSTR_FILE
+    root = _catalog(catalog_root)
+    status = _apply_instructions(instr_path, root, check, notes)
+    workflow_path = workflow_file(home, env)
+    workflow = _apply_workflow(workflow_path, check, notes)
+    return MuseApply(result.mcp, result.config_path, tuple(notes), status,
+                     instr_path if root is not None else None, workflow, workflow_path)
+
+
+def _apply_settings(
+    home: Optional[Path], env: Optional[Mapping[str, str]], check: bool, platform: Optional[str],
+) -> MuseApply:
     path = settings_path(home, env, platform)
     notes: list[str] = []
     doc = _read(path, notes)
@@ -220,23 +599,87 @@ def apply(
     return MuseApply(MCP_WRITTEN, path, tuple(notes))
 
 
+def uninstall(home: Optional[Path] = None, env: Optional[Mapping[str, str]] = None,
+              platform: Optional[str] = None) -> tuple[str, ...]:
+    """Remove every installer-owned artifact and return the paths changed: the owned hook handlers (registry,
+    status row, workflow binder), the saved workflow file and the managed AGENTS.md block. Personal hooks,
+    workflows, AGENTS.md text and every settings key outside hooks stay byte-identical; an unreadable
+    settings file is left alone."""
+    from coordinator_core.install import substrate as _substrate_mod
+
+    path = settings_path(home, env, platform)
+    changed: list[str] = []
+    workflow = workflow_file(home, env)
+    instructions = path.parent / INSTR_FILE
+    for target in (path, workflow, instructions):
+        blocked = _substrate_mod._refuse_machine_mutation(str(target), what="muse uninstall", check_temp_path=False)
+        if blocked:
+            raise HostInstallRefused(blocked)
+    doc = _read(path, []) if path.exists() else None
+    hooks = doc.get("hooks") if isinstance(doc, dict) else None
+    stripped = False
+    if isinstance(hooks, dict):
+        for event in list(hooks):
+            if isinstance(hooks[event], list):
+                kept = hooks[event]
+                for owned in _OWNERS:
+                    kept = _without(kept, owned)
+                if kept != hooks[event]:
+                    hooks[event] = kept
+                    stripped = True
+                if not kept:
+                    del hooks[event]
+        if stripped:
+            if not hooks:
+                del doc["hooks"]
+            _atomic_write(path, _render(doc))
+            changed.append(str(path))
+    if workflow.is_file() and workflow.read_bytes().startswith(b"// coordinator-managed:"):
+        workflow.unlink()
+        changed.append(str(workflow))
+    if instructions.is_file():
+        try:
+            text = instructions.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            return tuple(changed)
+        before, block, after = host_install_mistral.split_block(text, INSTR_BEGIN, INSTR_END)
+        if block is not None:
+            kept = before[:-1] if not after and before.endswith("\n\n") else before
+            _atomic_write(instructions, (kept + after).encode("utf-8"))
+            changed.append(str(instructions))
+    return tuple(changed)
+
+
 def verify(
-    home: Optional[Path] = None, env: Optional[Mapping[str, str]] = None, platform: Optional[str] = None
+    home: Optional[Path] = None, env: Optional[Mapping[str, str]] = None, platform: Optional[str] = None,
+    catalog_root: Any = _RESOLVE,
 ) -> list[str]:
-    """Dotted key paths in REQUIRED that are missing or wrong in settings.json; an unreadable file
-    returns one entry naming the file."""
+    """Dotted key paths in REQUIRED that are missing or wrong in settings.json, plus `AGENTS.md` when the
+    managed instruction block is stale; an unreadable settings file returns one entry naming the file."""
+    bad = _verify_settings(home, env, platform)
+    root = _catalog(catalog_root)
+    status = _instruction_state(settings_path(home, env, platform).parent / INSTR_FILE, root, [])[0]
+    if status in (MCP_WOULD_WRITE, MCP_MALFORMED):
+        bad.append(INSTR_FILE)
+    if _workflow_state(workflow_file(home, env), []) != MCP_CURRENT:
+        bad.append(f"{WORKFLOW_DIR}/{WORKFLOW_NAME}.js")
+    return bad
+
+
+def _verify_settings(home: Optional[Path], env: Optional[Mapping[str, str]], platform: Optional[str]) -> list[str]:
     path = settings_path(home, env, platform)
     notes: list[str] = []
     doc = _read(path, notes)
     if doc is None:
         return [f"{path}: unreadable or not a JSON object"]
     if not path.exists():
-        return [dotted(k) for k, _ in REQUIRED]
+        return [dotted(k) for k, _ in REQUIRED] + [spec.label for event in _ALL_EVENTS for spec in _specs(event)]
     bad: list[str] = []
     for key_path, value in REQUIRED:
         got = _get(doc, key_path)
         if got is _MISSING or got != value or type(got) is not type(value):
             bad.append(dotted(key_path))
+    bad.extend(_stale_hooks(doc))
     return bad
 
 
@@ -247,6 +690,8 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
         StaticClause(
             entries=(
                 WriteSurfaceEntry(kind="file-path", path="<home>/.config/muse/settings.json", reason="apply: (under $MUSE_HOME when set) sets the REQUIRED key paths, every other key kept"),
+                WriteSurfaceEntry(kind="file-path", path="<home>/.config/muse/AGENTS.md", reason="apply: (under $XDG_CONFIG_HOME/muse when set) merges the managed instruction block naming the catalog root; personal text kept"),
+                WriteSurfaceEntry(kind="file-path", path="<home>/.config/muse/workflows/coordinator-engine-run.js", reason="apply: (under $XDG_CONFIG_HOME/muse when set, never $MUSE_HOME) the saved native workflow the PreToolUse hook binds to an engine run; installer-owned"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.config/muse/settings.json.lock", reason="apply: advisory lock held across the write; the file is removed after only when apply created it"),
             ),
         ),

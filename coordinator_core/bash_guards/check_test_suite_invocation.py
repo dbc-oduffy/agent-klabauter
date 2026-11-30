@@ -767,6 +767,10 @@ _PYTEST_VALUE_FLAGS = frozenset({
     "--log-cli-format", "--log-cli-date-format", "--show-capture",
     "--code-highlight", "--timeout", "--reruns", "--maxprocesses",
     "--max-worker-restart", "--pythonwarnings", "--doctest-report",
+    "--cache-dir", "--lfnf", "--verbosity", "--junit-suite-name", "--log-auto-indent", "--log-disable",
+    "--pythonpath", "--ds", "--tx", "--html", "--alluredir", "--reportlog", "--randomly-seed",
+    "--cov-fail-under", "--cov-context", "--timeout-method", "--session-timeout", "--splits", "--group",
+    "--hypothesis-seed", "--hypothesis-profile", "--asyncio-mode",
 })
 
 _PYTEST_SCOPING_FLAGS = frozenset({
@@ -1876,8 +1880,8 @@ def _py_scoped_alternatives() -> str:
     )
 
 
-def _subagent_test_runner_offer() -> str:
-    return "  %s\n" % _remedy("subagent-suite")
+def _subagent_test_runner_offer(caller: str = "") -> str:
+    return "  %s\n" % printed_remedy("subagent-suite", caller=caller)
 
 
 def _scoped_alternatives_block(detected: str) -> str:
@@ -2337,8 +2341,22 @@ def _runner_positionals(cfg_seg: Sequence[str]) -> List[str]:
     never reaches the positional list)."""
     _, pos = _walk_pytest_args(cfg_seg[1:])
     if cfg_seg[0] == "python" and "-m" not in cfg_seg[1:] and pos:
-        return pos[1:]
+        return [p for p in pos[1:] if not _is_script_flag_value(cfg_seg, p)]
     return pos
+
+
+def _is_script_flag_value(cfg_seg: Sequence[str], token: str) -> bool:
+    """trap: a runner script's own `--flag value` (`--tier fast`) is no test target; only a bare word
+    right after an unknown long flag is read so, never a path, file, node id or existing directory
+    (`--verbose tests` keeps `tests`). Every occurrence of `token` must follow such a flag."""
+    if os.path.isdir(token):
+        return False
+    idxs = [i for i, t in enumerate(cfg_seg) if t == token]
+    if not idxs or re.fullmatch(r"[A-Za-z0-9_-]+", token) is None:
+        return False
+    return all(
+        i > 0 and cfg_seg[i - 1].startswith("--") and "=" not in cfg_seg[i - 1] for i in idxs
+    )
 
 
 def _names_only_test_files(cfg_seg: Sequence[str], inv_seg: Sequence[str]) -> bool:
@@ -2627,7 +2645,7 @@ def _deny_reason_subagent(
     _override_line = ""
     return (
         "Full-suite subagent runs are denied (concurrency). Use instead:\n"
-        + _subagent_test_runner_offer()
+        + _subagent_test_runner_offer(str((payload or {}).get("agent_type") or ""))
         + _override_line
         + "  Detected: %s\n"
         "  Command:  %s\n\n"

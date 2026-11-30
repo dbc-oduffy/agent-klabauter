@@ -339,7 +339,7 @@ _PAT_NETWORK = re.compile(
 # shape the `spawn-error` and `timeout` arms took.
 _PAT_AUTH = re.compile(
     r"(Permission denied|Authentication failed|Host key verification|publickey|"
-    r"could not read from remote|access denied)",
+    r"could not read from remote|could not read (?:Username|Password) for |access denied)",
     re.IGNORECASE,
 )
 # Catch-all for server-side rejections we haven't pattern-matched yet (HTTP

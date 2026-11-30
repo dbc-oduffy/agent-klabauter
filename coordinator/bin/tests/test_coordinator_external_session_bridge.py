@@ -121,6 +121,24 @@ def test_hit_writes_op_output_and_sends_env_event_and_pid(engine, tmp_path):
     assert isinstance(params["caller_pid"], int) and params["caller_pid"] > 0
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="surrogateescape env bytes are POSIX-only")
+def test_lone_surrogate_in_payload_and_env_still_returns_op_output(engine, tmp_path):
+    root, token = engine
+    output = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "ctx"}}
+    server = FakeServer(root, token, {"jsonrpc": "2.0", "id": 1, "result": {"output": output}})
+    env = {**os.environ, "BRIDGE_SURROGATE": os.fsdecode(b"bad\x9dbyte")}
+    assert "\udc9d" in env["BRIDGE_SURROGATE"]
+    proc = subprocess.run(
+        [sys.executable, str(BRIDGE), "--event", "UserPromptSubmit", "--engine-root", str(root)],
+        input=json.dumps({"session_id": "s-1", "prompt": "x\udc9dy"}),
+        capture_output=True, text=True, cwd=tmp_path, env=env, timeout=30)
+    server.thread.join(5)
+    assert proc.returncode == 0
+    assert json.loads(proc.stdout) == output
+    assert server.request["params"]["payload"]["prompt"] == "x\udc9dy"
+    assert server.request["params"]["env"]["BRIDGE_SURROGATE"] == "bad\udc9dbyte"
+
+
 def _degraded(stdout: str) -> bool:
     """A miss answers the typed advisory, never a silent `{}`: the operator must see the hook degraded."""
     out = json.loads(stdout)

@@ -254,11 +254,12 @@ def _roles_file(tmp_path, payload):
     return tmp_path / "plug"
 
 
-def test_load_gated_roles_reads_the_doe_file(tmp_path):
+def test_load_gated_roles_reads_the_legacy_file(tmp_path):
     root = _roles_file(tmp_path, {"gated": ["plan-author", "*reviewer"], "exempt": ["executor"],
                                   "ue_cadence": {"window_tool_calls": 5, "min_rag_calls": 2}})
     roles = rag_use.load_gated_roles(root)
     assert roles["source"] == "file" and roles["gated"] == ["plan-author", "*reviewer"]
+    assert roles["exempt"] == ["executor"]
     assert roles["ue_cadence"] == {"window_tool_calls": 5, "min_rag_calls": 2}
     assert rag_use.is_gated("coordinator:plan-author", roles)
     assert not rag_use.is_gated("coordinator:executor", roles)
@@ -270,9 +271,12 @@ def test_missing_or_bad_roles_file_falls_back_to_the_r3_list_and_says_so(tmp_pat
     roles = rag_use.load_gated_roles(root)
     assert roles["source"] == "fallback" and roles["reason"]
     for t in ("sizing-scout", "plan-author", "enricher", "prior-art-checker", "premise-checker",
-              "coordinator:code-reviewer", "coordinator:staff-eng", "repo-specialist"):
+              "coordinator:code-reviewer", "coordinator:staff-eng", "repo-specialist",
+              "coordinator:research-specialist", "coordinator:research-synthesizer", "research-scout"):
         assert rag_use.is_gated(t, roles), t
-    for t in ("coordinator:executor", "test-runner", "op-relay", "", None, "something-else"):
+    for t in ("coordinator:executor", "test-runner", "op-relay", "", None, "something-else",
+              "coordinator:research-brief-author", "coordinator:notebooklm-research-scout",
+              "coordinator:repo-scout"):
         assert not rag_use.is_gated(t, roles), t
 
 

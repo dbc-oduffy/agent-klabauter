@@ -85,8 +85,8 @@ from pathlib import Path
 
 CLONES: dict[str, dict[str, str]] = {
     "coordinator-claude": {
-        "url": "https://github.com/dbc-oduffy/coordinator-claude.git",
-        "dest": "/root/coordinator-claude",
+        "url": "https://github.com/dbc-oduffy/agent-coordinator.git",
+        "dest": "/root/agent-coordinator",
     },
     "klabauter": {
         "url": "https://github.com/dbc-oduffy/agent-klabauter.git",
@@ -610,7 +610,7 @@ def _pin_origin_head(dest: str) -> None:
 
 #: The directory name the platform mounts each `CLONES` repo under when the
 #: environment selects it. Keys mirror `CLONES`; values are repo basenames.
-MOUNTED_CLONE_NAMES = {"coordinator-claude": "coordinator-claude", "klabauter": "agent-klabauter"}
+MOUNTED_CLONE_NAMES = {"coordinator-claude": "agent-coordinator", "klabauter": "agent-klabauter"}
 
 
 def _mounted_clone_source(name: str) -> Path | None:
@@ -2155,7 +2155,7 @@ def _find_doctrine_source() -> tuple[Path | None, list[str]]:
     (a self-hosted runner checked out with one alongside it), any
     `/workspace/*/global-doctrine` (the claude.ai cloud-environment mount), and
     the coordinator-claude clone's `templates/global-doctrine` (published to
-    `dbc-oduffy/coordinator-claude`, verified end-to-end 2026-09-07). Re-add a
+    `dbc-oduffy/agent-coordinator`, verified end-to-end 2026-09-07). Re-add a
     candidate when a new source starts shipping there, not in anticipation.
     """
     candidates: list[Path] = [Path.cwd() / "global-doctrine"]
@@ -2554,7 +2554,7 @@ def register_mounted_sibling_keys(report: Report) -> None:
 
     for key, path in mounted_sibling_checkouts().items():
         # The served plugin mirror is a publish target, never a memo receiver.
-        if path.name == "coordinator-claude":
+        if path.name == "agent-coordinator":
             continue
         if key in report.machine_local_keys or key in MACHINE_LOCAL_REPO_KEYS.values() or str(path) in claimed:
             continue

@@ -5269,9 +5269,15 @@ def _evaluate_powershell_destructive(cmd_norm: str) -> Optional[str]:
 
 _PS_LEGACY_SEPARATOR_RE = re.compile(r"[;\n]|&&|\|\||\|")
 
+#: trap: `strip_powershell_prose_noise` deletes every quoted span, so a quoted `-C` operand vanishes
+#: and `-C` swallows the subcommand as its value; this substitutes a placeholder first.
+_PS_GIT_QUOTED_REPO_ARG_RE = re.compile(r"""(?<![\w-])(-C)(\s+)(?:"[^"\r\n]*"|'[^'\r\n]*')""")
 
-def _evaluate_legacy_powershell_git(text):
-    stripped = strip_powershell_prose_noise(text)
+
+def _evaluate_legacy_powershell_git(text) -> Optional[str]:
+    stripped = strip_powershell_prose_noise(
+        _PS_GIT_QUOTED_REPO_ARG_RE.sub(r"\1\2_repo_", text)
+    )
     for raw_segment in _PS_LEGACY_SEPARATOR_RE.split(stripped):
         seg = raw_segment.strip()
         if not seg:

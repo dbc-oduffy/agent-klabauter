@@ -18,11 +18,11 @@ CHECK_SECONDS = 5  # bounds the git spawns a PreToolUse burst can cost; the nag 
 _STAMP_FILENAME = "op-dispatch-nag.stamp"
 _CHECK_STAMP_FILENAME = "op-dispatch-nag.checked"
 _SUBAGENT_ROLES = ("worker", "reviewer", "workflow-agent")
-_FAMILIES = ("codex", "grok", "agy")
+_FAMILIES = ("codex", "grok", "agy", "mistral", "muse")
 
 
 def caller_family(env: Mapping[str, str]) -> Optional[str]:
-    """codex|grok|agy for a non-Claude EM caller, None for Claude, a subagent or an unmarked caller."""
+    """codex|grok|agy|mistral|muse for a non-Claude EM caller, None for Claude, a subagent or an unmarked caller."""
     if env.get("COORDINATOR_AGENT_ROLE") in _SUBAGENT_ROLES:
         return None
     for key in ("COORDINATOR_AGENT_PROVIDER", "COORDINATOR_AGENT_VENDOR"):

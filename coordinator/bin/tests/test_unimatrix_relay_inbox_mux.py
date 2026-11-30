@@ -274,3 +274,82 @@ def test_a_send_through_a_mirror_socket_writes_an_outbound_delivery_row(host, mo
     assert "secret" not in json.dumps(rows)
     os.close(w)
     t.join(5)
+
+
+FAR_LIVE = relay._core_module("protocol").FAR_LIVE_AT_FIELD
+
+
+class Wall:
+    def __init__(self, t: float) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def start_mux_wall(wall):
+    r, w = os.pipe()
+    t = threading.Thread(target=relay.serve_mux, args=(r, Out()), kwargs={"wall": wall}, daemon=True)
+    t.start()
+    return w, t
+
+
+def far_live(sess: Path, name: str):
+    for p in sess.glob("*.json"):
+        e = json.loads(p.read_text())
+        if e["name"].startswith(f"{name}."):
+            return e.get(FAR_LIVE)
+    return None
+
+
+def test_an_add_frame_stamps_far_liveness_on_the_entry(host) -> None:
+    sess, _ = host
+    wall = Wall(1000.0)
+    w, t = start_mux_wall(wall)
+    send(w, op="add", name="face-0", entry={}, key="K")
+    assert wait(lambda: far_live(sess, "face-0") == 1000.0)
+    os.close(w)
+    t.join(5)
+
+
+def test_a_heartbeat_past_half_the_lease_restamps_far_liveness_on_disk(host) -> None:
+    sess, _ = host
+    wall = Wall(1000.0)
+    w, t = start_mux_wall(wall)
+    send(w, op="add", name="face-0", entry={}, key="K")
+    assert wait(lambda: far_live(sess, "face-0") == 1000.0)
+    wall.t = 1000.0 + relay.LEASE_SECONDS / 2 + 1
+    os.write(w, relay.PING_LINE)
+    assert wait(lambda: far_live(sess, "face-0") == wall.t)
+    os.close(w)
+    t.join(5)
+
+
+def test_a_heartbeat_within_half_the_lease_leaves_the_stamp_alone(host) -> None:
+    sess, _ = host
+    wall = Wall(1000.0)
+    w, t = start_mux_wall(wall)
+    send(w, op="add", name="face-0", entry={}, key="K")
+    assert wait(lambda: far_live(sess, "face-0") == 1000.0)
+    wall.t = 1000.0 + relay.LEASE_SECONDS / 2 - 1
+    os.write(w, relay.PING_LINE)
+    send(w, op="add", name="face-1", entry={}, key="K")
+    assert wait(lambda: far_live(sess, "face-1") == wall.t)
+    assert far_live(sess, "face-0") == 1000.0
+    os.close(w)
+    t.join(5)
+
+
+def test_without_a_heartbeat_the_stamp_is_not_restamped_however_old(host) -> None:
+    sess, _ = host
+    wall = Wall(1000.0)
+    w, t = start_mux_wall(wall)
+    send(w, op="add", name="face-0", entry={}, key="K")
+    assert wait(lambda: far_live(sess, "face-0") == 1000.0)
+    wall.t = 1000.0 + relay.LEASE_SECONDS * 10
+    send(w, op="data", name="face-0", line="ignored")
+    send(w, op="add", name="face-1", entry={}, key="K")
+    assert wait(lambda: far_live(sess, "face-1") == wall.t)
+    assert far_live(sess, "face-0") == 1000.0
+    os.close(w)
+    t.join(5)

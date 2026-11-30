@@ -261,6 +261,6 @@ GUARD_DOCTRINE_SURFACE_RATIO_SCOPE_DESCRIPTOR = GuardScopeDescriptor(
 CHECK_CLAUDE_MD_SIZE_SCOPE_DESCRIPTOR = GuardScopeDescriptor(
     guard_module="check-claude-md-size.py",
     path_suffixes=frozenset(
-        {"CLAUDE.md", "em-operating-doctrine.md", "agent-role-dispatched.md"}
+        {"CLAUDE.md", "AGENTS.md", "em-operating-doctrine.md", "agent-role-dispatched.md"}
     ),
 )

@@ -20,11 +20,25 @@ def test_exact_entry_maps_to_opus_equivalent(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("provider", ["codex", "agy", "grok", "mistral"])
+def test_muse_provider_resolves_to_its_reviewer_slot(monkeypatch):
+    monkeypatch.setenv(PROVIDER_ENV, "coordinator:staff-eng=muse")
+    assert resolve_reviewer_provider("coordinator:staff-eng") == ProviderChoice("muse", "muse-wonder-1.0")
+
+
+@pytest.mark.parametrize("provider", ["codex", "agy", "grok", "mistral", "muse"])
 def test_reviewer_model_is_the_role_resolution(provider):
     from coordinator_core.agent_pipe.model_tiers import model_for_role
 
     assert OPUS_EQUIVALENT_MODELS[provider] == model_for_role(provider, "reviewer")
+
+
+def test_wildcard_codex_reviewer_is_sol_and_passes_frontier_gate(monkeypatch):
+    from coordinator_core.agent_pipe.model_tiers import model_tier
+
+    monkeypatch.setenv(PROVIDER_ENV, "*=codex")
+    choice = resolve_reviewer_provider("coordinator:staff-eng")
+    assert choice == ProviderChoice("codex", "gpt-6.2-sol")
+    assert model_tier("codex", choice.model) == "frontier"
 
 
 def test_unlisted_agent_stays_claude(monkeypatch):

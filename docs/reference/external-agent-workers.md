@@ -17,7 +17,7 @@ On Windows invoke the PowerShell script by path from the existing interactive Po
 The Python helper only prepares admission, branch and argv. PowerShell launches the native `.exe`
 directly. `.cmd` wrappers and Python as the interactive parent violate the console input contract;
 see [interactive launch chain](interactive-launch-chain.md). The native executable must already be
-installed and authenticated. Substitute `grok` or `agy` for the other supported worker providers.
+installed and authenticated. Substitute `grok`, `agy`, `mistral` (CLI `vibe`) or `muse` for the other supported worker providers; `headless-em-launch.py` takes the same families as an EM launch, with Claude.
 Their autonomous flags are documented in `agent_pipe.worker_mode.WORKER_ARGV_SOURCE`.
 
 Named reviewer routing is optional. Set `COORDINATOR_REVIEWER_PROVIDER` in the caller environment
@@ -31,7 +31,7 @@ returns the persona's ordinary verdict/findings, and never applies fixes.
 A direct engine request has this shape (use the warm `coordinator-invoke` installed on the host):
 
 ```json
-{"mode":"named-review","repo_root":"/absolute/project","agent_type":"coordinator:staff-eng","provider":"codex","model":"gpt-6-astra","brief":"Review the plan at docs/plans/example.md","verdicts":["READY","READY_WITH_CONCERNS","NOT_READY"]}
+{"mode":"named-review","repo_root":"/absolute/project","agent_type":"coordinator:staff-eng","provider":"codex","model":"gpt-6.2-sol","brief":"Review the plan at docs/plans/example.md","verdicts":["READY","READY_WITH_CONCERNS","NOT_READY"]}
 ```
 
 Pass that JSON to `coordinator-invoke codex_runner.start --params-file REQUEST.json --bare`.
@@ -42,7 +42,8 @@ Use the actual persona schema's verdicts, or omit the optional list.
 The provider binary and the named persona definition must be available in the worker's settings home.
 
 `agent_pipe.model_tiers` records supported model routing roles and their sources. Codex uses Luna
-for the fast role, Sol for workhorse and Astra for frontier. Terra's quality tier is unknown.
+for the fast role and Sol for both workhorse and frontier (Opus-tier roles, EM included). Astra,
+priced near twice Opus, routes no role and is an explicit choice by model name. Terra's quality tier is unknown.
 Grok routing roles, checked against `grok models` on 2026-11-23: `grok-4.5` fast, `grok-4.7-build-fast` workhorse, `grok-4.7` frontier. A headless EM and `grok-coordinator` plan on the frontier id at high effort. An autonomous worker executes on the workhorse id at medium effort. A workflow stage passes its own tier and effort through. A tier with no effort uses low, medium, or high for fast, workhorse, and frontier. Omitted model and effort stay with the CLI. `grok-4.6` is the previous generation and is not a routing tier. The old `grok-build` alias stays unattributed so historical receipts are not treated as frontier. Fable and Mythos stay unset.
 
 Agy routing roles, verified on `agy 1.5.15` on 2026-11-23: `gemini-4-hydrogen` fast, `gemini-4-neon` workhorse, `gemini-4-carbon` frontier, with reasoning effort passed separately via `--effort`. `agy-coordinator` (and alias `coordinator-agy`) launches `agy` with coordinator EM defaults (`--dangerously-skip-permissions`, frontier model, high effort) via `os.execvp` on POSIX while leaving bare `agy` unchanged; native Unimatrix hooks handle live peer delivery.

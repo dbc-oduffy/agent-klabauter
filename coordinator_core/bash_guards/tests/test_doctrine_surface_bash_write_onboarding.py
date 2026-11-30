@@ -50,6 +50,19 @@ def test_existing_claude_md_write_still_denies(tmp_path: Path) -> None:
     assert _check("cat tpl > CLAUDE.md", tmp_path) is not None
 
 
+def test_first_time_agents_md_render_is_allowed(tmp_path: Path) -> None:
+    assert _check("cat tpl > AGENTS.md", tmp_path) is None
+
+
+def test_existing_agents_md_write_still_denies(tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("x")
+    assert _check("cat tpl > AGENTS.md", tmp_path) is not None
+
+
+def test_agents_md_write_through_a_dynamic_path_still_denies(tmp_path: Path) -> None:
+    assert _check('cat tpl > "$d/AGENTS.md"', tmp_path) is not None
+
+
 def test_project_type_only_local_config_write_is_allowed(tmp_path: Path) -> None:
     (tmp_path / "coordinator.local.md").write_text("x")
     assert _check("printf 'project_type: general\\n' > coordinator.local.md", tmp_path) is None

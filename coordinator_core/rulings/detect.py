@@ -6,6 +6,10 @@ A tripwire, not a judge. Limits, stated so a caller never over-reads a pass:
     paragraph (blank-line separated) is matched against each accepted ruling's scope tokens
     (word-boundary, case-insensitive; glob tokens via fnmatch) and its id. A deferral phrased
     outside the family is not seen.
+  - Follow-up exit: a scope-hit paragraph naming a follow-up ask/baton/plan/run, a separate ask or
+    a later/future ask defers that ruling with or without a `?`, scope-out line or not. Only a
+    `plan-tasks` row whose `traces_to_brief` or `body` cites the ruling id (or a `pm_turn:` line)
+    clears it. A refuse reply carries `pm_verbatims` {ruling id: Ruling.text}.
   - A defer phrase inside double quotes or backticks is a mention, not a deferral, and is skipped.
   - Unnamed deferral: a defer phrase whose paragraph holds no `?`. It is refused whether or not
     a ruling matches; a named question is the only legitimate shape for surfacing to the PM.
@@ -54,6 +58,11 @@ DEFER_RE = re.compile(
     r"|\bTBD\b|\bopen\s+questions?\b",
     re.IGNORECASE,
 )
+FOLLOW_UP_RE = re.compile(
+    r"\bfollow[\s-]?ups?\s+(?:ask|baton|plan|run)s?\b|\bseparate\s+asks?\b|\b(?:later|future)\s+asks?\b",
+    re.IGNORECASE,
+)
+_PLAN_TASKS_FENCE_RE = re.compile(r"^[ \t]*```[^\n]*plan-tasks[^\n]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
 NEGATION_RE = re.compile(
     r"\b(?:not|no\s+longer|never|without|withdraw\w*|overrid\w+|supersed\w+|revok\w+|rescind\w*"
     r"|reject\w*|ignor\w+|waiv\w+|drop(?:s|ped)?|revers\w+|contrary\s+to|instead\s+of|despite)\b"
@@ -301,6 +310,46 @@ def _silent_negation(para_sentences: list[str], ruling: Ruling) -> bool:
     return False
 
 
+def _task_cited_ids(text: str, rulings: list[Ruling]) -> set[str]:
+    """Ids of `rulings` cited by `traces_to_brief` or `body` of a `plan-tasks` spine row: the plan
+    doing what the ruling orders. Prose naming the ruling outside such a row never counts."""
+    import yaml
+
+    fields: list[str] = []
+    for block in _PLAN_TASKS_FENCE_RE.findall(text):
+        try:
+            rows = yaml.safe_load(block)
+        except yaml.YAMLError:
+            continue
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict):
+                fields.extend(row[k] for k in ("traces_to_brief", "body") if isinstance(row.get(k), str))
+    return {r.id for r in rulings if any(_cites_id(f, r.id) for f in fields)}
+
+
+def _followup_deferred(text: str, accepted: list[Ruling], skip: set[str]) -> list[str]:
+    """Ids of accepted rulings whose scope-hit paragraph leaves them to a follow-up ask. A scope-out
+    line is no exemption and a `?` is no escape: the ruling already answered the question."""
+    out: list[str] = []
+    for para in _paragraphs(text):
+        phrases = list(FOLLOW_UP_RE.finditer(_blank_headings(_blank_quoted(para))))
+        if not phrases:
+            continue
+        lines = para.split("\n")
+        near_idx = {
+            j
+            for m in phrases
+            for j in range(para.count("\n", 0, m.start()) - 1, para.count("\n", 0, m.start()) + 2)
+        }
+        near = "\n".join(ln for j, ln in enumerate(lines) if j in near_idx)
+        for r in accepted:
+            if r.id in out or r.id in skip:
+                continue
+            if _cites_id(para, r.id) or _scope_hit(near, r):
+                out.append(r.id)
+    return out
+
+
 def cleared_ids(text: str, rulings: Iterable[Ruling], root: Path) -> set[str]:
     """Ruling ids cleared by a valid `pm_turn:` citation in `text` (see module docstring)."""
     by_id = {r.id: r for r in rulings}
@@ -358,6 +407,11 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
             whole, local = (rest, near_rest) if r.id in scoped_out else (para, near)
             if _cites_id(whole, r.id) or _scope_hit(local, r):
                 deferred.append(r.id)
+
+    followed_up = _followup_deferred(
+        text, accepted, cleared | set(deferred) | _task_cited_ids(text, accepted)
+    )
+    deferred.extend(followed_up)
 
     contradicted: list[str] = []
     reasons: dict[str, list[str]] = {}
@@ -420,6 +474,11 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
         parts.append(f"contradicts accepted ruling {', '.join(contradicted)} ({why})")
     if unnamed:
         parts.append(f"defers to the PM with no named question ({len(unnamed)})")
+    if followed_up:
+        parts.append(
+            f"leaves accepted ruling {', '.join(followed_up)} to a follow-up ask (no exit: "
+            "a plan-tasks row whose traces_to_brief or body cites the ruling id does what it orders)"
+        )
     out: dict = {
         "verdict": "refuse",
         "deferred": deferred,
@@ -433,6 +492,10 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
     }
     if reasons:
         out["reasons"] = reasons
+    by_id = {r.id: r.text for r in accepted}
+    verbatims = {rid: by_id[rid] for rid in dict.fromkeys([*deferred, *contradicted]) if rid in by_id}
+    if verbatims:
+        out["pm_verbatims"] = verbatims
     return out
 
 

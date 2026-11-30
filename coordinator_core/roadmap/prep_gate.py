@@ -2613,11 +2613,15 @@ def _rulings(text: str, repo_root: Path) -> Dict[str, Any]:
     if unnamed:
         parts.append(f"{unnamed} unnamed defer-to-PM phrase(s)")
     route = reply.get("route") or "coordinator:apm"
+    verbatims = "".join(
+        f' PM verbatim behind {rid}: "{text}".' for rid, text in (reply.get("pm_verbatims") or {}).items()
+    )
     return _defect(
         RULINGS_KIND,
         f"{'; '.join(parts)}. Route: {route}. Fix: drop the deferral, or cite the newer PM turn "
         "(`pm_turn: <ref> <YYYY-MM-DD> <ruling-id>`); an unruled question goes to the route "
-        "as a named question.",
+        "as a named question; a follow-up ask is no exit: add a plan-tasks row whose "
+        f"traces_to_brief or body cites the ruling id.{verbatims}",
     )
 
 

@@ -178,7 +178,7 @@ def test_tier_ue_low_cadence_halts_and_tier_rag_does_not(env):
 
 
 def test_missing_roles_file_gates_by_fallback_and_reports_it(env):
-    env.add("a1", "scout-A", 0)
+    env.add("a1", "scout-A", 0, agent_type="coordinator:research-scout")
     out = env(plugin_root=str(env.tmp / "no-such-plugin"))
     assert out["roles_source"] == "fallback" and out["roles_reason"]
     assert out["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED

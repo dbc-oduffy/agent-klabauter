@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start a verified Astra EM directly, or attach an explicit model launch with --remote.
+"""Start a verified Sol EM directly, or attach an explicit model launch with --remote.
 
 Using this launcher is NOT required for peer delivery. A plain `codex` TUI started without
 --remote and without a peers.json entry is reached by the router through the queue route;
@@ -88,7 +88,7 @@ def tui_argv(codex, sock, args):
 
 
 def select_model(args):
-    """Select Astra for standard EM launches; explicit native model overrides remain caller-owned."""
+    """Select the codex em-role model (Sol) for standard EM launches; explicit native model overrides remain caller-owned."""
     option_end = args.index("--") if "--" in args else len(args)
     for i, arg in enumerate(args[:option_end]):
         if arg in ("-m", "--model") or arg.startswith(("--model=", "-m=")):

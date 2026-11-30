@@ -77,7 +77,9 @@ class OverlayVerdict:
     a "red" or "pre_existing" verdict (empty on every other verdict). `argv` is the pytest argv (with its
     `--basetemp`) of each run behind the verdict, one shell-joined string per run; `cause` is
     `ZERO_RUN_TEST_INFRA` when every outcome was a setup error, else `""`. `guard_refusal` is the verbatim text
-    of the guard that ended or refused the run's pytest command, else `""`; a zero-run halt quotes it."""
+    of the guard that ended or refused the run's pytest command, else `""`; a zero-run halt quotes it.
+    `summaries` is each pytest invocation's own `label: summary line` when seeds and the importer shard both
+    ran, else empty; `failing` is their union."""
 
     verdict: str
     detail: str = ""
@@ -87,6 +89,7 @@ class OverlayVerdict:
     argv: tuple = field(default_factory=tuple)
     cause: str = ""
     guard_refusal: str = ""
+    summaries: tuple = field(default_factory=tuple)
 
     @property
     def red(self) -> bool:
@@ -423,6 +426,28 @@ def failing_ids(output: str) -> tuple:
     FAILED/ERROR line whose remainder is not node-id-shaped (a summary or count line) yields none."""
     found = (m.strip() for m in _FAILED_ID_RE.findall(output))
     return tuple(dict.fromkeys(i for i in found if _node_id_shaped(i)))
+
+
+_SUMMARY_COUNT_RE = re.compile(r"\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected)\b")
+
+
+def summary_line(output: str) -> str:
+    """The last pytest summary line of `output` (`13 failed, 749 passed in 12s`), without its `=` frame; `""`
+    when none."""
+    for line in reversed(output.splitlines()):
+        text = line.strip().strip("=").strip()
+        if _SUMMARY_COUNT_RE.match(text) and " in " in text:
+            return text
+    return ""
+
+
+def invocation_summaries(runs: Sequence[tuple]) -> tuple:
+    """`label: summary` per `(label, output)` pytest invocation, in run order; `()` unless two or more ran.
+    Trap: the verdict detail tail is the concatenated output and ends with the last invocation's summary, so a
+    count read from it describes that invocation alone, while `failing` is the union over every invocation."""
+    if len(runs) < 2:
+        return ()
+    return tuple(f"{label}: {summary_line(out) or 'no summary line'}" for label, out in runs)
 
 
 _SETUP_ERROR_RE = re.compile(r"^_+ ERROR (?:at setup of|collecting) (.+?) _+$", re.MULTILINE)
@@ -1335,13 +1360,25 @@ def _prepare(
     raise AssertionError("unreachable: the second pass is cold and either returns or raises")
 
 
+def _past_head_overrides(root: Path, overlay: Sequence[str], overrides: Optional[Mapping[str, bytes]]) -> Sequence[str]:
+    """`overlay` without the paths whose override equals their HEAD blob: the mirror holds them at HEAD, so their
+    worktree imports are no dependency. `overlay` whole when HEAD cannot be read."""
+    if not overrides:
+        return overlay
+    try:
+        heads = _head_sources(root, [rel for rel in overlay if rel in overrides])
+    except Exception:  # noqa: BLE001 -- HEAD unreadable: check every path
+        return overlay
+    return [rel for rel in overlay if heads.get(rel) is None or heads[rel] != overrides.get(rel)]
+
+
 def _prepare_guarded(
     root: Path, mroot: Path, sha: str, leg: LegHook, overlay: Sequence[str] = (), closure: Optional[Collection[str]] = None,
     overrides: Optional[Mapping[str, bytes]] = None, *, run_id: str = "",
 ) -> Path:
     """`_prepare` with a timeout or OS failure named as an `ExportError`."""
     try:
-        _check_overlay_imports(root, overlay, **({"run_id": run_id} if run_id else {}))
+        _check_overlay_imports(root, _past_head_overrides(root, overlay, overrides), **({"run_id": run_id} if run_id else {}))
         return _prepare(root, mroot, sha, leg, overlay, closure, overrides)
     except subprocess.TimeoutExpired as exc:
         raise ExportError(
@@ -2116,6 +2153,7 @@ def verify(
                 tail = f"{notes}: {tail}"
                 if ids:
                     tail = f"failing: {', '.join(ids[:_NOTE_FAILING_IDS])}; {tail}"
+            summaries = invocation_summaries(list(zip(("seeds", "importer shard"), (r.stdout + r.stderr for r in runs))))
             at_base: frozenset = frozenset()
             kept = kept_collection_traceback("".join(r.stdout + r.stderr for r in bad), tail)
             collected = any(collection_error(r.returncode, r.stdout + r.stderr) for r in bad)
@@ -2185,15 +2223,18 @@ def verify(
             if residue:
                 return OverlayVerdict(
                     "green", f"managed-temp residue after every test passed (exit {codes}): {'; '.join(residue)}: {tail}", seeds,
-                    argv=argv,
+                    argv=argv, summaries=summaries,
                 )
-            return OverlayVerdict("green", f"pytest teardown error after every test passed (exit {codes}): {tail}", seeds, argv=argv)
-        return OverlayVerdict("green", tail, seeds, argv=argv)
+            return OverlayVerdict(
+                "green", f"pytest teardown error after every test passed (exit {codes}): {tail}", seeds, argv=argv,
+                summaries=summaries,
+            )
+        return OverlayVerdict("green", tail, seeds, argv=argv, summaries=summaries)
     if failed:
         if ids and at_base == frozenset(ids):
             return OverlayVerdict(
                 "pre_existing", f"every failing test also fails at base {str(base_sha)[:12]}: {', '.join(ids)}: {tail}", seeds,
-                failing=ids, argv=argv,
+                failing=ids, argv=argv, summaries=summaries,
             )
         setup = infra or first_setup_error(full)
         body = f"test collection failed: {tail}" if collected else tail
@@ -2208,7 +2249,7 @@ def verify(
         lead = f"run-owned collection failure: {own_path}" if own_path else ""
         return OverlayVerdict(
             "red", "; ".join(p for p in (lead, setup, facts, f"{kept}{body}") if p), seeds, failing=ids, argv=argv,
-            cause=ZERO_RUN_TEST_INFRA if infra else ZERO_RUN_OWNED_COLLECTION if own_path else "",
+            summaries=summaries, cause=ZERO_RUN_TEST_INFRA if infra else ZERO_RUN_OWNED_COLLECTION if own_path else "",
         )
     if not completed_a_test(full):
         return OverlayVerdict(
@@ -2290,6 +2331,7 @@ def write_verdict(root: Path, run_id: str, measured: dict, outcome: OverlayVerdi
                 "keyed": keyed_components(measured), "argv": list(outcome.argv),
                 **({"zero_run_cause": outcome.cause} if outcome.cause else {}),
                 **({"guard_refusal": outcome.guard_refusal} if outcome.guard_refusal else {}),
+                **({"summaries": list(outcome.summaries)} if outcome.summaries else {}),
             },
             indent=2, sort_keys=True,
         ),
@@ -2481,7 +2523,7 @@ def check_verdict(root: Path, run_id: str, measured: dict, git_root: Optional[Pa
     return OverlayVerdict(
         verdict, str(data.get("detail", "")), seeds, failing=tuple(data.get("failing_ids") or ()),
         argv=tuple(data.get("argv") or ()), cause=str(data.get("zero_run_cause") or ""),
-        guard_refusal=str(data.get("guard_refusal") or ""),
+        guard_refusal=str(data.get("guard_refusal") or ""), summaries=tuple(data.get("summaries") or ()),
     )
 
 
@@ -2692,35 +2734,73 @@ def own_hunk_overrides(root: Path, run_id: str, paths: Sequence[str]) -> dict:
         return {}
 
 
+def _worktree_heads(root: Path, rels: Sequence[str]) -> dict[str, Optional[bytes]]:
+    """`{path: HEAD blob bytes, or None when HEAD lacks it}` for each of `rels` that is a regular file in the worktree
+    and inside it; one batched in-process HEAD read."""
+    from coordinator_core.ops.dispatch_emit import review_edits
+
+    files = [rel for rel in rels if not review_edits.out_of_worktree(rel) and (root / rel).is_file()]
+    return _head_sources(root, files) if files else {}
+
+
+def _prints_unread(root: Path, run_id: str) -> bool:
+    """True when the run's write-prints file exists but does not read; an absent file is an empty record."""
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        present = (record_dir(Path(root), run_id) / run_write_prints.PRINTS_FILE).exists()
+    except ValueError:
+        return True
+    return present and run_write_prints.read(root, run_id) is None
+
+
 def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     """`(paths, overrides)`: `seed` plus the run's own delta it lacks (the manifest's `review_declared_paths`
-    and `_own_written`), and `{path: bytes}` for each of those paths another live run declared or any run's record names (`peer_hunk_runs`, halted included), at HEAD
-    plus only the run's own hunks (`own_hunk_overrides`). A shared path with no splittable own hunks (an
-    untracked new file has no HEAD blob to split) stays in `paths` and reaches the mirror at its worktree
-    bytes, peer hunks included; never HEAD or absent. A path only a peer declares is never added, so it stays
-    at HEAD. Every path reaches the mirror at its
-    worktree bytes, so a test the run created or a symbol it added is there when the command collects. Never
-    raises: an own-write set that cannot be read leaves `seed` as it was, with an advisory. The run's whole
-    recorded write set (`_own_write_set`: revise-widened and EM-row paths, untracked new modules included)
-    joins the delta too. The mirror's git HEAD is the clone base and stays stale by design; `state.json`
-    holds the advanced tree, so a HEAD that predates the run is not itself a missing-file cause."""
+    and `_own_written`; the run's whole recorded write set `_own_write_set`, untracked new modules included, joins
+    it), and `{path: bytes}` for the paths whose mirror bytes are not their worktree bytes. The overlay is HEAD plus
+    the run's own delta:
+    - a tracked seed or snapshot-only path the run never declared or wrote whose worktree differs from HEAD is
+      overridden to its HEAD blob, a co-tenant's hunk included, unless `own_hunk_overrides` split it;
+    - a path the run declared (tracked, worktree differing) or that a peer shares (`peer_hunk_runs`, halted
+      included) is overridden to HEAD plus only the run's own hunks; one it cannot split keeps its worktree
+      bytes, never HEAD;
+    - an untracked seed path the run neither declared nor snapshotted has no HEAD blob and leaves `paths`.
+    A path only a peer declares is never added. Never raises. When an own-write source cannot be read, or all
+    name no path, a path outside the delta may be the run's own: the HEAD override and the drop are skipped
+    (advisory) and it keeps its worktree bytes. The mirror's git HEAD is the clone base and stays stale by
+    design; `state.json` holds the advanced tree, so a HEAD that predates the run is not itself a missing-file cause."""
     from coordinator_core.ops.dispatch_emit import review_edits
 
     have = {review_edits.norm(p) for p in seed}
+    unread: list = []
 
     def read(label: str, source) -> list:
         # One unreadable source never discards what the others name: the run's declared source must not drop to HEAD with it.
         try:
             return list(source())
         except Exception as exc:  # the own delta only widens the seed; an unreadable source never refuses the export
+            unread.append(label)
             print(f"[clean-export] advisory: run's own delta not read ({label}: {type(exc).__name__}: {exc}); that source skipped", file=sys.stderr)
             return []
 
-    manifest = read("manifest", lambda: _manifest_declared_paths(measured_rev_record_path(root, run_id).with_name("manifest.json")) or [])
+    def manifest_paths() -> list:
+        paths = _manifest_declared_paths(measured_rev_record_path(root, run_id).with_name("manifest.json"))
+        if paths is None:
+            raise OSError("manifest unreadable or carries no review_declared_paths list")
+        return paths
+
+    def printed() -> list:
+        got = _printed_writes(root, run_id)
+        if not got and _prints_unread(root, run_id):
+            raise OSError("write prints exist but do not read")
+        return got
+
+    manifest = read("manifest", manifest_paths)
     owned = [
         *manifest, *read("write set", lambda: _own_write_set(root, run_id)),
         *read("own written", lambda: _own_written(root, run_id)),
-        *read("write prints", lambda: _printed_writes(root, run_id)),
+        *read("write prints", printed),
     ]
     snapshot = read("snapshot", lambda: _snapshot_scope(root, run_id))
     extra = [p for p in (*owned, *snapshot) if review_edits.norm(p) not in have]
@@ -2747,9 +2827,28 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
         except Exception:  # noqa: BLE001 -- peers unknown: the path is not split
             return False
 
-    shared = [p for p in (*(review_edits.norm(s) for s in seed), *wanted) if peer_named(p)]
-    split = own_hunk_overrides(root, run_id, list(dict.fromkeys(shared)))
-    return [*seed, *wanted], {p: split[p] for p in dict.fromkeys(shared) if p in split}
+    candidates = list(dict.fromkeys([*(review_edits.norm(s) for s in seed), *wanted]))
+    shared = [p for p in candidates if peer_named(p)]
+    try:
+        heads = _worktree_heads(root, candidates)
+    except Exception as exc:  # noqa: BLE001 -- HEAD unreadable: today's behaviour, no HEAD override
+        print(f"[clean-export] advisory: HEAD bytes not read ({type(exc).__name__}: {exc}); shared paths split only", file=sys.stderr)
+        heads = None
+    dirty = {p for p, head in (heads or {}).items() if head is not None and (root / p).read_bytes() != head}
+    split_in = list(dict.fromkeys([*shared, *(p for p in candidates if p in declared and p in dirty)]))
+    split = own_hunk_overrides(root, run_id, split_in)
+    overrides = {p: split[p] for p in split_in if p in split}
+    if heads is None:
+        return [*seed, *wanted], overrides
+    if unread or not any(owned):
+        print("[clean-export] advisory: run's own delta incomplete; paths outside it keep their worktree bytes", file=sys.stderr)
+        return [*seed, *wanted], overrides
+    for p in candidates:
+        if p in dirty and p not in declared and p not in overrides:
+            overrides[p] = heads[p]
+    snapshotted = {review_edits.norm(p) for p in snapshot}
+    gone = {p for p in have if p in heads and heads[p] is None and p not in declared and p not in snapshotted}
+    return [p for p in (*seed, *wanted) if review_edits.norm(p) not in gone], overrides
 
 
 def run_own_delta(root: Path, run_id: str, seed: Sequence[str]) -> list:

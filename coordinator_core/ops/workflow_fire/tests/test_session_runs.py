@@ -154,6 +154,45 @@ def test_active_canonical_binding_reads_the_keyed_fire(tmp_path, registry, monke
     )
 
 
+def test_two_active_fires_then_newer_ends_selects_the_survivor_and_keeps_open_only(tmp_path, registry):
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+
+    scope = {"executor": "headless", "registration_generation": "current"}
+    put(registry, "f-old", **scope, run_id="run-old", started_at=1)
+    put(registry, "f-new", **scope, run_id="run-new", started_at=2)
+    for run_id in ("run-old", "run-new"):
+        write_run_stage_at(record_dir(tmp_path, run_id), "staged", session_id=SESSION)
+    assert scoped_session_run_status(tmp_path, SESSION, "current", None) == SessionRun(
+        "run-new", "running", fire_id="f-new")
+
+    put(registry, "f-new", **scope, run_id="run-new", started_at=2, state="exited", outcome="clean", exit_code=0)
+    write_run_stage_at(record_dir(tmp_path, "run-new"), "landed", session_id=SESSION)
+    assert scoped_session_run_status(tmp_path, SESSION, "current", None) == SessionRun(
+        "run-old", "running", fire_id="f-old")
+    assert open_ids(tmp_path).keys() == {"f-old"}
+
+    put(registry, "f-old", **scope, run_id="run-old", started_at=1, state="exited", outcome="clean", exit_code=0)
+    write_run_stage_at(record_dir(tmp_path, "run-old"), "landed", session_id=SESSION)
+    finished = scoped_session_run_status(tmp_path, SESSION, "current", None)
+    assert finished == SessionRun("run-new", "exited", "clean", "f-new", 0)
+    assert open_ids(tmp_path) == {}
+    assert scoped_session_run_status(tmp_path, SESSION, "retired", None) is None
+
+
+@pytest.mark.parametrize("outcome", [None, "clean", "failed"])
+def test_headless_nonzero_exit_is_failed_from_the_fire_record_alone(tmp_path, registry, outcome):
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+
+    scope = {"executor": "headless", "registration_generation": "current"}
+    extra = {"outcome": outcome} if outcome else {}
+    put(registry, "f1", **scope, run_id="run-a", started_at=1, state="exited", exit_code=1, **extra)
+    assert scoped_session_run_status(tmp_path, SESSION, "current", None) == SessionRun(
+        "run-a", "exited", "failed", "f1", 1)
+    put(registry, "f1", **scope, run_id="run-a", started_at=1, state="exited", exit_code=0, outcome="clean")
+    assert scoped_session_run_status(tmp_path, SESSION, "current", None) == SessionRun(
+        "run-a", "exited", "clean", "f1", 0)
+
+
 @pytest.mark.parametrize(("stage", "outcome"), [("staged", None), ("landed", "landed"), ("halted", "halted")])
 def test_session_run_status_reads_exact_owner_and_keeps_terminals(tmp_path, monkeypatch, stage, outcome):
     def fail_scan(*args):

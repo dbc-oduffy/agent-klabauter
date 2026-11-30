@@ -706,6 +706,15 @@ def test_derive_project_title_falls_back_to_basename(tmp_path):
     assert mod._derive_project_title(str(repo_dir)) == "no-readme-repo"
 
 
+@pytest.mark.parametrize("name", ["AGENTS.md", "CLAUDE.md"])
+def test_title_and_identity_read_the_doctrine_file_when_no_readme(tmp_path, name):
+    repo_dir = tmp_path / "doctrine-only"
+    repo_dir.mkdir()
+    (repo_dir / name).write_text("# Heading\n\nThe doctrine first line.\n", encoding="utf-8")
+    assert mod._derive_project_title(str(repo_dir)) == "The doctrine first line."
+    assert mod._derive_identity(str(repo_dir)) == "The doctrine first line."
+
+
 def test_derive_project_title_cap_200_chars(tmp_path):
     repo_dir = tmp_path / "capped"
     repo_dir.mkdir()

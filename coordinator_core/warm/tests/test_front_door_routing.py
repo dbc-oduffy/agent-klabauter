@@ -223,7 +223,7 @@ class TestUnroutableResponse:
         res = routing.RouteResolution(state=routing.KEY_ABSENT)
         body = routing.unroutable_response(res, "PreToolUse")
         assert body["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-        assert "no clone identity" in body["systemMessage"]
+        assert "no clone identity" in body["hookSpecificOutput"]["additionalContext"]
 
     def test_root_unresolvable_detail_names_the_identity(self):
         res = routing.RouteResolution(state=routing.ROOT_UNRESOLVABLE, identity="/nope")
@@ -233,14 +233,17 @@ class TestUnroutableResponse:
     def test_root_unstamped_detail_names_the_root(self, tmp_path: Path):
         res = routing.RouteResolution(state=routing.ROOT_UNSTAMPED, identity=str(tmp_path), engine_root=tmp_path)
         body = routing.unroutable_response(res, "PreToolUse")
-        assert str(tmp_path) in body["systemMessage"]
-        assert "no valid engine stamp" in body["systemMessage"]
+        context = body["hookSpecificOutput"]["additionalContext"]
+        assert str(tmp_path) in context
+        assert "no valid engine stamp" in context
+        assert "broken or too old" in body["systemMessage"]
 
     def test_no_listener_detail_names_the_root(self, tmp_path: Path):
         res = routing.RouteResolution(state=routing.NO_LISTENER, identity=str(tmp_path), engine_root=tmp_path)
         body = routing.unroutable_response(res, "PreToolUse")
         assert str(tmp_path) in body["systemMessage"]
-        assert "no live listener" in body["systemMessage"]
+        assert "no live listener" in body["hookSpecificOutput"]["additionalContext"]
+        assert "no live listener" not in body["systemMessage"]
 
     def test_the_four_unroutable_states_produce_four_distinct_details(self, tmp_path: Path):
         states = [
@@ -256,7 +259,10 @@ class TestUnroutableResponse:
         res = routing.RouteResolution(state=routing.NO_LISTENER, identity="/x")
         body = routing.unroutable_response(res, "PreToolUse")
         assert body == routing.hook_http.unreachable_response(
-            "PreToolUse", "clone root None has no live listener"
+            "PreToolUse",
+            "clone root None has no live listener",
+            cause=routing.hook_http.CAUSE_NOT_FOUND,
+            where="/x",
         )
 
 

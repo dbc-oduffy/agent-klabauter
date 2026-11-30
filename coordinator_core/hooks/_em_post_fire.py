@@ -390,10 +390,12 @@ def _deny_text(paths: tuple[str, ...]) -> str:
         from coordinator_core.claude_md_budget import is_claude_md_class
         from coordinator_core.session.claude_md_grant import GRANT_CLI_COMMAND
 
-        if any(is_claude_md_class(p) for p in paths):
+        hit = next((p for p in paths if is_claude_md_class(p)), None)
+        if hit is not None:
+            name = "AGENTS.md" if hit.replace("\\", "/").rsplit("/", 1)[-1] == "AGENTS.md" else "CLAUDE.md"
             return (
-                "CLAUDE.md edit in a fired run: with the PM's approval run "
-                f"`{GRANT_CLI_COMMAND}` from the repo that holds the CLAUDE.md, then send the edit "
+                f"{name} edit in a fired run: with the PM's approval run "
+                f"`{GRANT_CLI_COMMAND}` from the repo that holds the {name}, then send the edit "
                 "through workflow.revise. "
                 f"Commit via: `{COMMIT_ROUTE}`."
             )

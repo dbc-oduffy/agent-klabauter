@@ -186,13 +186,15 @@ class SearchReply(TypedDict):
 
 
 class GateReply(TypedDict):
-    """rulings.gate reply. `route` is GATE_ROUTE on refuse, absent on pass."""
+    """rulings.gate reply. `route` is GATE_ROUTE on refuse, absent on pass. `pm_verbatims` maps each
+    deferred or contradicted ruling id to its `Ruling.text` on refuse."""
 
     verdict: str
     deferred: list[str]
     contradicted: list[str]
     unnamed_deferrals: list[str]
     reasons: NotRequired[dict[str, list[str]]]
+    pm_verbatims: NotRequired[dict[str, str]]
     route: NotRequired[str]
     message: str
 

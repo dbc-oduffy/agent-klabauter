@@ -262,6 +262,11 @@ class TestPinnedFloorReachability:
             assert verdict in (CAUSE_FLOOR_ABSENT, CAUSE_SHALLOW)
 
 
+def _published(sha: str, prefix: str = "publish") -> str:
+    """A round-written stamp message: subject suffix plus round and source-head trailers."""
+    return f"{prefix} [source-head {sha}]\n\nPercolate-Round: r1\nPercolate-Source-Head: {sha}"
+
+
 def _mirror(path, message):
     shas = _commit_repo(path, n=1)
     (path / "PUBLISH_MIRROR").write_text("")
@@ -277,7 +282,7 @@ class TestProbeMirrorStamp:
         src = tmp_path / "src"
         shas = _commit_repo(src, n=3)
         mirror = tmp_path / "mirror"
-        _mirror(mirror, f"publish [source-head {shas[stamp_index][:12]}]")
+        _mirror(mirror, _published(shas[stamp_index][:12]))
         monkeypatch.setattr("coordinator_core.ops.engine_drift.MIN_KNOWN_GOOD_SHA", floor(shas))
         monkeypatch.setattr(
             "coordinator_core.engine_root.engine_source_root",
@@ -358,6 +363,15 @@ class TestProbeMirrorStamp:
         ref.write_text(_git(mirror, "rev-parse", "HEAD") + "\n")
         assert probe_engine_drift(mirror)["state"] == "behind"
 
+    def test_subject_only_stamp_over_a_hand_commit_is_named_indeterminate(self, tmp_path):
+        """The 96b6c73fd shape: an empty subject-stamped commit, no trailers."""
+        mirror = tmp_path / "mirror"
+        _mirror(mirror, "hand landing")
+        _git(mirror, "commit", "-q", "--allow-empty", "-m", "publish [source-head " + "1" * 12 + "]")
+        result = probe_engine_drift(mirror)
+        assert result["state"] == "indeterminate"
+        assert result["cause"] == CAUSE_MIRROR_UNSTAMPED
+
     def test_unstamped_mirror_head_is_named_indeterminate(self, tmp_path, monkeypatch):
         mirror = tmp_path / "mirror"
         _mirror(mirror, "publish with no stamp")
@@ -372,13 +386,13 @@ class TestProbeMirrorUnstampedFallbacks:
 
     def _merge_mirror(self, tmp_path, stamp_b=False):
         mirror = tmp_path / "mirror"
-        _mirror(mirror, "publish [source-head " + "1" * 12 + "]")
+        _mirror(mirror, _published("1" * 12))
         trunk = _git(mirror, "rev-parse", "--abbrev-ref", "HEAD")
         stamped = _git(mirror, "rev-parse", "HEAD")
         _git(mirror, "checkout", "-q", "-b", "side", "HEAD~1")
         (mirror / "g.txt").write_text("side")
         _git(mirror, "add", "g.txt")
-        _git(mirror, "commit", "-q", "-m", "side publish [source-head " + "2" * 12 + "]" if stamp_b else "side")
+        _git(mirror, "commit", "-q", "-m", _published("2" * 12, "side publish") if stamp_b else "side")
         _git(mirror, "checkout", "-q", trunk)
         _git(mirror, "merge", "-q", "-s", "ours", "--no-ff", "-m", "Merge side", "side")
         return mirror, stamped

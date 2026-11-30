@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 _spec = importlib.util.spec_from_file_location(
     "vibe_status_companion", Path(__file__).resolve().parent.parent / "vibe-status-companion.py")
 vsc = importlib.util.module_from_spec(_spec)
@@ -66,15 +68,225 @@ def test_end_time_set_still_live_but_is_not_a_live_marker(tmp_path: Path):
     assert len(vsc.live_sessions(tmp_path)) == 1
 
 
-def test_routing_name_from_engine_binding(tmp_path: Path, monkeypatch):
+def _owner(sid: str, alias: str | None = "proj-mistral-box-7", generation: str = "g1"):
+    from coordinator_core.tui_status.session_status import SessionOwner
+
+    return SessionOwner(sid, generation, alias, None, None)
+
+
+def test_routing_name_is_the_registered_owners_alias(tmp_path: Path, monkeypatch):
     sid = "947d8f79-0000-0000-0000-000000000005"
-    settings = tmp_path / "settings"
-    d = settings / "host-sessions" / "mistral"
-    d.mkdir(parents=True)
-    (d / f"{sid}.json").write_text(json.dumps({"name": "proj-mistral-box-7", "session_id": sid}))
-    assert vsc.routing_name(sid, {"COORDINATOR_SETTINGS_HOME": str(settings)}) == "proj-mistral-box-7"
-    assert vsc.routing_name("947d8f79-0000-0000-0000-000000000006",
-                            {"COORDINATOR_SETTINGS_HOME": str(settings)}) is None
+    assert vsc.routing_name(sid, lambda s: _owner(s)) == "proj-mistral-box-7"
+    assert vsc.routing_name(sid, lambda s: _owner(s, alias=None)) is None
+    assert vsc.routing_name(sid, lambda s: None) is None
+
+
+def _registry_row(tmp_path: Path, monkeypatch, sid: str, *, wrong_birth: bool) -> None:
+    import psutil
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    folder = tmp_path / "settings" / "host-sessions" / "mistral"
+    folder.mkdir(parents=True, exist_ok=True)
+    birth = int(psutil.Process().create_time())
+    row = {"schema_version": 1, "provider": "mistral", "session_id": sid, "pid": os.getpid(),
+           "start_epoch": 1_000_000 if wrong_birth else birth, "cwd": str(tmp_path), "name": "proj-mistral-box-7",
+           "address_version": 1, "registration_generation": "gen-1", "observed_at": 1.0}
+    (folder / f"{sid}.json").write_text(json.dumps(row))
+
+
+def test_a_stale_row_with_a_wrong_birth_resolves_no_owner_and_the_address_is_unknown(tmp_path: Path, monkeypatch):
+    sid = "947d8f79-0000-0000-0000-000000000006"
+    _registry_row(tmp_path, monkeypatch, sid, wrong_birth=False)
+    assert vsc.status_line(sid, tmp_path / "home").split(" · ")[0] == "proj-mistral-box-7"
+    _registry_row(tmp_path, monkeypatch, sid, wrong_birth=True)
+    assert vsc.registered_owner(sid) is None
+    assert vsc.status_line(sid, tmp_path / "home").split(" · ")[0] == "unknown"
+
+
+def _call(action: str, *, inp=11055, cached=3072, out=20, write=0, model=None) -> str:
+    result = {"finish_reason": "stop", "usage": {"cache_write_tokens": write, "cached_input_tokens": cached,
+                                                  "input_tokens": inp, "output_tokens": out, "total_tokens": inp + out}}
+    if model:
+        result["model"] = model
+    return json.dumps({"type": "action_result", "payload": {"result": {"action_id": action, "result": result,
+                                                                        "type": "completion_succeeded"}}})
+
+
+def _journal(home: Path, sid: str, *lines: str) -> None:
+    d = home / "logs" / "session" / "unified" / sid / "journal"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "0000000000000001.jsonl").write_text("\n".join(lines) + "\n")
+
+
+def _prices(home: Path, body: str) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text(body)
+
+
+PRICED = '[[models]]\nname = "m1"\ninput_price = 0.5\noutput_price = 1.5\ncached_input_price = 0.1\n'
+
+
+def test_cost_counts_cached_input_once_at_its_own_rate(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000010"
+    _journal(tmp_path, sid, _call("a"), _call("a"))  # the same action journaled twice counts once
+    _prices(tmp_path, PRICED)
+    usages = vsc.model_usages(vsc.journal_calls(tmp_path, sid), "m1", vsc.rates_from_config(tmp_path))
+    assert [(u.input_tokens, u.cache_read_tokens, u.output_tokens) for u in usages] == [(7983, 3072, 20)]
+    usd, partial = vsc.usage_usd(usages)
+    assert usd == pytest.approx((7983 * 0.5 + 20 * 1.5 + 3072 * 0.1) / 1e6) and partial is False
+
+
+def test_cached_price_defaults_to_the_input_price(tmp_path: Path):
+    _prices(tmp_path, '[[models]]\nname = "m1"\ninput_price = 2\noutput_price = 4\n')
+    assert vsc.rates_from_config(tmp_path)("m1").cache_read_per_million == 2.0
+
+
+def test_mixed_models_sum_independently_and_unpriced_one_marks_partial(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000011"
+    _journal(tmp_path, sid, _call("a", model="m1"), _call("b", model="m2", inp=100, cached=0, out=10))
+    _prices(tmp_path, PRICED)
+    usages = vsc.model_usages(vsc.journal_calls(tmp_path, sid), None, vsc.rates_from_config(tmp_path))
+    assert [u.model for u in usages] == ["m1", "m2"]
+    usd, partial = vsc.usage_usd(usages)
+    assert usd == pytest.approx((7983 * 0.5 + 20 * 1.5 + 3072 * 0.1) / 1e6) and partial is True
+
+
+def test_zero_usage_is_zero_dollars_and_no_journal_is_unknown(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000012"
+    _journal(tmp_path, sid, json.dumps({"type": "command_reserved", "payload": {}}))
+    calls = vsc.journal_calls(tmp_path, sid)
+    assert calls == [] and vsc.usage_usd(vsc.model_usages(calls, "m1", vsc.rates_from_config(tmp_path))) == (0.0, False)
+    assert vsc.journal_calls(tmp_path, "947d8f79-0000-0000-0000-000000000013") is None
+    assert vsc.status_line("947d8f79-0000-0000-0000-000000000013", tmp_path, resolve_owner=lambda s: None).endswith("unknown")
+
+
+def test_missing_counts_or_rates_are_unknown_never_zero(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000014"
+    bad = json.dumps({"type": "action_result", "payload": {"result": {"action_id": "x", "type": "completion_succeeded",
+                      "result": {"usage": {"input_tokens": 10, "output_tokens": 1}}}}})  # no cache fields
+    _journal(tmp_path, sid, bad)
+    _prices(tmp_path, PRICED)
+    usages = vsc.model_usages(vsc.journal_calls(tmp_path, sid), "m1", vsc.rates_from_config(tmp_path))
+    assert vsc.usage_usd(usages) == (None, False)
+    _journal(tmp_path, sid, _call("c", write=5))
+    usages = vsc.model_usages(vsc.journal_calls(tmp_path, sid), "m1", vsc.rates_from_config(tmp_path))
+    assert vsc.usage_usd(usages) == (None, False)  # cache writes with no declared rate
+    _prices(tmp_path, "")
+    usages = vsc.model_usages(vsc.journal_calls(tmp_path, sid), "m1", vsc.rates_from_config(tmp_path))
+    assert vsc.usage_usd(usages) == (None, False)
+
+
+def test_a_completion_without_usage_marks_the_total_partial(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000015"
+    bare = json.dumps({"type": "action_result", "payload": {"result": {"action_id": "z", "type": "completion_succeeded",
+                                                                       "result": {"model": "m2"}}}})
+    _journal(tmp_path, sid, _call("a", model="m1"), bare)
+    _prices(tmp_path, PRICED)
+    calls = vsc.journal_calls(tmp_path, sid)
+    assert [c["model"] for c in calls] == ["m1", "m2"]
+    usd, partial = vsc.usage_usd(vsc.model_usages(calls, None, vsc.rates_from_config(tmp_path)))
+    assert usd == pytest.approx((7983 * 0.5 + 20 * 1.5 + 3072 * 0.1) / 1e6) and partial is True
+
+
+def test_an_unchanged_journal_is_not_read_again_and_a_grown_one_is(tmp_path: Path, monkeypatch):
+    sid = "947d8f79-0000-0000-0000-000000000016"
+    _journal(tmp_path, sid, _call("a"))
+    reads = []
+    real = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: reads.append(self.name) or real(self, *a, **k))
+    assert len(vsc.journal_calls(tmp_path, sid)) == 1 and len(vsc.journal_calls(tmp_path, sid)) == 1
+    assert reads == ["0000000000000001.jsonl"]
+    _journal(tmp_path, sid, _call("a"), _call("b"))
+    assert len(vsc.journal_calls(tmp_path, sid)) == 2 and len(reads) == 2
+
+
+def _store(tmp_path: Path, owner):
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    return SessionStatusStore(tmp_path / "status", resolve_owner=lambda s: owner if s == owner.session_id else None)
+
+
+def test_status_line_follows_stage_changes_without_a_refresh(tmp_path: Path):
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+
+    sid = "947d8f79-0000-0000-0000-000000000015"
+    home = tmp_path / "vibe"
+    _make_session(home, sid, model="m1")
+    _journal(home, sid, _call("a"))
+    _prices(home, PRICED)
+    owner = _owner(sid)
+    store = _store(tmp_path, owner)
+    store.publish(owner, run=SessionRun("abcdef0123456789", "plan"))
+    seen: list[str] = []
+    later = iter([SessionRun("abcdef0123456789", "build"), SessionRun("abcdef0123456789", "build"),
+                  SessionRun("abcdef0123456789", "done", "landed")])
+
+    vsc.follow(sid, seen.append, home=home, iterations=4, sleep=lambda _: store.publish(owner, run=next(later)),
+               resolve_owner=lambda s: owner, store=store)
+    assert [line.split(" · ")[2] for line in seen] == ["wf abcdef01 plan", "wf abcdef01 build", "wf abcdef01 landed"]
+    first = seen[0].split(" · ")
+    assert first[0] == "proj-mistral-box-7" and first[1] == "m1" and first[-1].startswith("~$0.00")
+
+
+def test_a_replaced_registration_shows_neither_old_run_nor_old_address(tmp_path: Path):
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+
+    sid = "947d8f79-0000-0000-0000-000000000016"
+    old, new = _owner(sid, "old-addr", "g1"), _owner(sid, "new-addr", "g2")
+    store = _store(tmp_path, new)
+    store.publish(old, run=SessionRun("11111111aaaa", "plan"))
+    line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: new, store=store)
+    assert "new-addr" in line and "old-addr" not in line and "wf 11111111" not in line and " idle" in line
+
+
+def test_follow_ends_when_its_own_session_lock_goes_away_and_not_before(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000017"
+    home = tmp_path / "vibe"
+    _make_session(home, sid)
+    lock = home / "logs" / "session" / "active" / f"{sid}.lock.json"
+    assert vsc.session_live(home, sid)
+    ticks = []
+
+    def sleep(_):
+        ticks.append(1)
+        if len(ticks) == 2:
+            lock.unlink()
+
+    vsc.follow(sid, lambda line: None, home=home, iterations=50, sleep=sleep, resolve_owner=lambda s: None,
+               alive=lambda: vsc.session_live(home, sid))
+    assert len(ticks) == 2 and not vsc.session_live(home, sid)
+    assert not vsc.session_live(home, "another-uuid")
+
+
+def test_one_follower_per_session_and_a_dead_holder_is_replaced(tmp_path: Path, monkeypatch):
+    sid = "947d8f79-0000-0000-0000-000000000018"
+    held = vsc.claim_follower(sid, tmp_path)
+    assert held is not None and held.read_text() == str(os.getpid())
+    monkeypatch.setattr(vsc.os, "getpid", lambda: 999999)
+    assert vsc.claim_follower(sid, tmp_path) is None
+    monkeypatch.setattr(vsc, "pid_alive", lambda pid: False)
+    assert vsc.claim_follower(sid, tmp_path) is not None
+    assert vsc.claim_follower("another-uuid", tmp_path) is not None
+
+
+def test_without_a_loadable_engine_the_line_is_unknown_and_nothing_raises(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(vsc, "_engine_ready", lambda: False)
+    assert vsc.status_line("947d8f79-0000-0000-0000-000000000019", tmp_path) == "unknown"
+
+
+def test_a_hook_engine_root_is_used_only_when_stamped(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(vsc, "_ENGINE_ROOT", None)
+    vsc.use_engine_root(str(tmp_path))
+    try:
+        assert vsc._engine_ready() is False
+        (tmp_path / "coordinator_core").mkdir()
+        (tmp_path / "coordinator_core" / "_engine_stamp").write_text("", encoding="utf-8")
+        assert vsc._engine_ready() is False
+        (tmp_path / "coordinator_core" / "_engine_stamp").write_text("stamped", encoding="utf-8")
+        monkeypatch.setattr(vsc.sys, "path", list(vsc.sys.path))
+        assert vsc._engine_ready() is True and vsc.sys.path[0] == str(tmp_path)
+    finally:
+        vsc.use_engine_root(None)
 
 
 def test_vibe_home_env_override(tmp_path: Path):

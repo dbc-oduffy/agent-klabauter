@@ -69,7 +69,7 @@ def test_ignore_list_ignores_box_runtime_and_tracks_inbox(migrate_env):
         ".coordinator-local/x",
     ):
         assert _git(home, "check-ignore", "-q", rel).returncode == 0, rel
-    for rel in ("state/cross-repo/inbox/m.md", "state/handoffs/h.md", "CLAUDE.md"):
+    for rel in ("state/cross-repo/inbox/m.md", "state/handoffs/h.md", "AGENTS.md"):
         assert _git(home, "check-ignore", "-q", rel).returncode == 1, rel
 
 
@@ -101,3 +101,105 @@ def test_ensure_report_attaches_recorded_remote(migrate_env, env, tmp_path):
     assert str(bare) not in (rep["home"] / ".gitignore").read_text()
     again = gem_home.ensure_home_report()
     assert again["remote"] == rep["remote"]
+
+
+def _remote_with_claude_md(tmp_path, write, monkeypatch):
+    for k, v in (("NAME", "t"), ("EMAIL", "t@t")):
+        monkeypatch.setenv(f"GIT_AUTHOR_{k}", v)
+        monkeypatch.setenv(f"GIT_COMMITTER_{k}", v)
+    seed_repo = tmp_path / "seed"
+    seed_repo.mkdir()
+    _git(seed_repo, "init", "-q", "-b", "main")
+    (seed_repo / "CLAUDE.md").write_bytes(b"remote home text\r\n")
+    (seed_repo / "other.md").write_text("other")
+    _git(seed_repo, "add", "-A")
+    _git(seed_repo, "commit", "-q", "-m", "x")
+    bare = tmp_path / "remote.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(seed_repo), str(bare))
+    write(f'[coordinator]\ngroup_em_home_remote_url = "{_toml_path(bare)}"\n')
+
+
+def test_migrated_home_records_the_rename_and_pulls_ok(migrate_env, env, tmp_path, monkeypatch):
+    from coordinator_core.group_em import gem_home_sync
+
+    _, _, write = env
+    _remote_with_claude_md(tmp_path, write, monkeypatch)
+    rep = gem_home.ensure_home_report()
+    home = rep["home"]
+    assert (home / "AGENTS.md").read_bytes() == b"remote home text\r\n"
+    assert not (home / "CLAUDE.md").exists()
+    assert _git(home, "ls-tree", "--name-only", "HEAD").stdout.split() == ["AGENTS.md", "other.md"]
+    assert gem_home_sync.pull_on_entry(home)["sync"] == "ok"
+    head = _git(home, "rev-parse", "HEAD").stdout
+    gem_home.ensure_home_report()
+    assert _git(home, "rev-parse", "HEAD").stdout == head
+
+
+def test_record_commits_only_the_two_paths(migrate_env, env, tmp_path, monkeypatch):
+    _, _, write = env
+    _remote_with_claude_md(tmp_path, write, monkeypatch)
+    from types import SimpleNamespace
+
+    real = gem_home.run_git
+
+    def no_commit(args, **kw):
+        if args[0] == "commit":
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        return real(args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(gem_home, "run_git", no_commit)
+        home = gem_home.ensure_home_report()["home"]
+    (home / "other.md").write_text("staged edit")
+    _git(home, "add", "other.md")
+    gem_home.ensure_home_report()
+    assert _git(home, "diff", "--cached", "--name-only").stdout.split() == ["other.md"]
+    assert _git(home, "ls-tree", "--name-only", "HEAD").stdout.split() == ["AGENTS.md", "other.md"]
+
+
+def test_ensure_after_a_failed_record_retries_it(migrate_env, env, tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from coordinator_core.group_em import gem_home_sync
+
+    _, _, write = env
+    _remote_with_claude_md(tmp_path, write, monkeypatch)
+    real = gem_home.run_git
+
+    def flaky(args, **kw):
+        if args[0] == "commit":
+            return SimpleNamespace(returncode=1, stdout="", stderr="boom")
+        return real(args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(gem_home, "run_git", flaky)
+        home = gem_home.ensure_home_report()["home"]
+    assert "boom" in capsys.readouterr().err
+    assert gem_home_sync.pull_on_entry(home)["sync"] == "refused"
+    gem_home.ensure_home_report()
+    assert gem_home_sync.pull_on_entry(home)["sync"] == "ok"
+
+
+def test_no_record_when_head_never_held_claude_md(migrate_env, env, tmp_path, monkeypatch):
+    home = gem_home.ensure_home()
+    (home / "AGENTS.md").write_text("x")
+    assert _git(home, "rev-parse", "-q", "--verify", "HEAD").returncode != 0
+    gem_home.ensure_home()
+    assert _git(home, "rev-parse", "-q", "--verify", "HEAD").returncode != 0
+
+
+def test_steady_state_ensure_spawns_no_record_git(migrate_env, env, tmp_path, monkeypatch):
+    _, _, write = env
+    _remote_with_claude_md(tmp_path, write, monkeypatch)
+    home = gem_home.ensure_home_report()["home"]
+    assert not (home / gem_home.MIGRATION_PENDING).exists()
+    real = gem_home.run_git
+    seen = []
+
+    def spy(args, **kw):
+        seen.append(args[0])
+        return real(args, **kw)
+
+    monkeypatch.setattr(gem_home, "run_git", spy)
+    gem_home.ensure_home_report()
+    assert "ls-tree" not in seen

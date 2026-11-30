@@ -956,7 +956,7 @@ def _evaluate_cold(body: bytes) -> Optional[bytes]:
         return None
 
 
-def _proceed_body(hook_event_name: str, cause: str) -> bytes:
+def _proceed_body(hook_event_name: str, cause: str, session_id: Optional[str] = None) -> bytes:
     """RUNG 3 -- the act proceeds, said out loud.
 
     NOT AN AFFIRMATIVE `permissionDecision: "allow"`, AND THE DIFFERENCE IS THE WHOLE CARE TAKEN
@@ -975,8 +975,12 @@ def _proceed_body(hook_event_name: str, cause: str) -> bytes:
     vanishing -- loudness is a DR-402 requirement, not a nicety, and the durable row in
     `degrade_log_path()` is its other half.
     """
-    payload = {
-        "hookSpecificOutput": {
+    payload: Dict[str, Any] = {
+        "systemMessage": _proceed_message(hook_event_name, cause, session_id),
+        "suppressOutput": False,
+    }
+    if hook_event_name not in _CONTINUATION_EVENTS:
+        payload["hookSpecificOutput"] = {
             "hookEventName": hook_event_name,
             "additionalContext": (
                 "COORDINATOR GUARD DEGRADED (rung 3 of 3, proceeding): {0}, and the in-process "
@@ -988,8 +992,27 @@ def _proceed_body(hook_event_name: str, cause: str) -> bytes:
                 "engine's warm listener is down and wants fixing.".format(cause, degrade_log_path())
             ),
         }
-    }
     return json.dumps(payload).encode("utf-8")
+
+
+#: `hook_http._CONTINUATION_EVENTS`, inlined: this module must answer when `hook_http` cannot be imported.
+_CONTINUATION_EVENTS = frozenset({"Stop", "SubagentStop"})
+
+
+def _proceed_message(hook_event_name: str, reason: str, session_id: Optional[str]) -> str:
+    """The plain `systemMessage` of a rung-3 answer: `hook_http.failure_message` when the engine
+    imports, else the same wording for an unreachable engine naming this module's own log."""
+    kind = "engine_error" if reason == REFUSED_REASON else "not_found"
+    try:
+        from coordinator_core.warm.hook_http import failure_message
+
+        return failure_message(hook_event_name, kind, reason, session_id=session_id)
+    except Exception:  # noqa: BLE001 -- the answer must not depend on the import that may have failed
+        return (
+            "coordinator: guard did not run -- the coordinator engine was not found or is not "
+            "running. Nothing was blocked and your work is not affected; the check was skipped. "
+            "To fix it, reinstall or update the coordinator plugin. Details: %s." % degrade_log_path()
+        )
 
 
 def _ladder_response(
@@ -1032,7 +1055,16 @@ def _ladder_response(
         hook_event_name,
         detail="cold evaluation unavailable",
     )
-    return _proceed_body(hook_event_name, reason), RUNG_PROCEED
+    return _proceed_body(hook_event_name, reason, _session_id_of(body)), RUNG_PROCEED
+
+
+def _session_id_of(body: bytes) -> Optional[str]:
+    try:
+        event = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    sid = event.get("session_id") if isinstance(event, dict) else None
+    return sid if isinstance(sid, str) else None
 
 
 def _extract_cwd(body: bytes) -> Optional[str]:

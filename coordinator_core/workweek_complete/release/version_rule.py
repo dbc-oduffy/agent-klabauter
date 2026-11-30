@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from coordinator_core.git.run import git_out
+from coordinator_core.release_tag_prefix import tag_stem
 from coordinator_core.workweek_complete.release.contract import ReleaseState, RuleResult
 
 _STAMPED_OR_LATER = ("stamped", "merged-unpublished", "published-unarchived")
@@ -143,6 +144,7 @@ def evaluate(
         return _fail("no-recommendation")
 
     repo_root = Path(repo_root)
+    tag_prefix = tag_stem(tag_prefix)
     tags = local_release_tags(repo_root, tag_prefix)
     latest = tags[0] if tags else None
     current = merge_assemble._parse_version_tag(latest, tag_prefix) if latest else None

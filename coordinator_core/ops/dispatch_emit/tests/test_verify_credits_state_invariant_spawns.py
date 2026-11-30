@@ -15,7 +15,7 @@ from coordinator_core.session.record_homes import home_dir
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 RUN_ID = "ask-20261027T000000-abc123"
-INVARIANT = "coordinator_core/session/tests/test_machinery_paths.py"
+INVARIANT = "coordinator_core/session/tests/test_machinery_paths_spawns.py"
 NODE = f"{INVARIANT}::test_every_tracked_state_first_segment_is_on_the_allowlist"
 SIZING = "state/sizings/2026-10-27-fixture.yaml"
 PRODUCT = "state/lessons/2026-10-27-fixture.md"

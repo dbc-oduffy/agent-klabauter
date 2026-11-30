@@ -545,6 +545,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "cartography.count_references":           "coordinator_core.ops.cartography_edges",
     "doctrine.assert_cross_reference_counts": "coordinator_core.ops.assert_doctrine_cross_reference_counts",
     "repo.clone_and_register":                "coordinator_core.ops.repo_bootstrap",
+    "repo.induct":                            "coordinator_core.ops.repo_induct.handler",
     "repo.provision_local":                   "coordinator_core.ops.sibling_repo_provision",
     "release.cut_tag":                        "coordinator_core.ops.release_tagging",
     "release.cut_tag_and_publish":            "coordinator_core.ops.release_tagging",

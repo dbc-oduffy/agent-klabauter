@@ -82,7 +82,7 @@ def test_round_leg_stamps_the_same_shape():
 
 
 def test_round_commit_subject_carries_the_stamp():
-    subject = round_mod._build_commit_subject("some-row", [], [])
+    subject = round_mod._build_commit_subject("some-row", [], [], source_sha=_PIN)
     assert _STAMP.search(subject), f"round subject carries no stamp: {subject!r}"
     # The stamp is appended, never a replacement: the pre-existing report is intact.
     assert subject.startswith("percolate publish: some-row")
@@ -103,6 +103,14 @@ def test_manifest_carries_the_pin_and_an_old_manifest_reads_empty():
     m = RoundManifest(round_id="r", source_sha="abc123")
     assert RoundManifest.from_dict(m.to_dict()).source_sha == "abc123"
     assert RoundManifest.from_dict({"round_id": "r"}).source_sha == ""
+
+
+def test_round_subject_without_a_stamp_head_carries_no_head_read(monkeypatch):
+    import coordinator_core.git.git_state as git_state
+
+    monkeypatch.setattr(git_state, "head_sha", lambda _repo: _PIN)
+    assert round_mod._source_sha_suffix("") == ""
+    assert "[source-head" not in round_mod._build_commit_subject("some-row", [], [])
 
 
 def test_stamp_degrades_to_empty_rather_than_raising(monkeypatch):
@@ -258,7 +266,7 @@ def test_the_stamp_has_exactly_one_definition():
     assert "source_sha_suffix" in git_state.__all__
 
     body = (_BIN_DIR / "percolate-round.py").read_text(encoding="utf-8")
-    assert "from coordinator_core.git.git_state import source_sha_suffix" in body, (
+    assert "from coordinator_core.git.git_state import format_source_sha_suffix" in body, (
         "percolate-round.py must delegate to the engine's single definition"
     )
     assert 'f" [source-head {' not in body, (

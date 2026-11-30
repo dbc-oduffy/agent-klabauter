@@ -103,6 +103,9 @@ __all__ = [
     "format_source_sha_suffix",
     "read_tree_spine",
     "head_blobs",
+    "PUBLISH_TRAILER_SHIPPED_HEAD",
+    "PublishStamp",
+    "published_stamp",
 ]
 
 _SIGNATURE = b"DIRC"
@@ -811,23 +814,41 @@ def diff_commit_trees(
 PUBLISH_TRAILER_ROUND = "Percolate-Round"
 PUBLISH_TRAILER_SOURCE_HEAD = "Percolate-Source-Head"
 PUBLISH_TRAILER_SIGNATURE = "Percolate-Signature"
+PUBLISH_TRAILER_SHIPPED_HEAD = "Percolate-Shipped-Head"
 
 
 class PublishTrailers(NamedTuple):
     round_id: Optional[str]
     source_head: Optional[str]
     signature: Optional[str]
+    shipped_head: Optional[str] = None
+
+
+class PublishStamp(NamedTuple):
+    """`source_head` is the carried head the stamp names; `shipped_head` is the
+    source the round's content was selected from (equal to `source_head` when
+    the stamp carries no separate shipped trailer)."""
+
+    source_head: str
+    shipped_head: str
 
 
 def format_publish_trailers(
-    *, round_id: str, source_head: Optional[str], signature: Optional[str]
+    *,
+    round_id: str,
+    source_head: Optional[str],
+    signature: Optional[str],
+    shipped_head: Optional[str] = None,
 ) -> str:
     """`"\\n\\n"`-prefixed git-trailer block, one key per line; a falsy
-    `source_head`/`signature` is omitted. Inverse of `parse_publish_trailers`.
+    `source_head`/`signature` is omitted, as is a `shipped_head` that is falsy
+    or equal to `source_head`. Inverse of `parse_publish_trailers`.
     """
     lines = [f"{PUBLISH_TRAILER_ROUND}: {round_id}"]
     if source_head:
         lines.append(f"{PUBLISH_TRAILER_SOURCE_HEAD}: {source_head}")
+    if shipped_head and shipped_head != source_head:
+        lines.append(f"{PUBLISH_TRAILER_SHIPPED_HEAD}: {shipped_head}")
     if signature:
         lines.append(f"{PUBLISH_TRAILER_SIGNATURE}: {signature}")
     return "\n\n" + "\n".join(lines)
@@ -847,13 +868,26 @@ def parse_publish_trailers(message: str) -> PublishTrailers:
                 PUBLISH_TRAILER_ROUND,
                 PUBLISH_TRAILER_SOURCE_HEAD,
                 PUBLISH_TRAILER_SIGNATURE,
+                PUBLISH_TRAILER_SHIPPED_HEAD,
             ):
                 found[key] = value.strip()
     return PublishTrailers(
         found.get(PUBLISH_TRAILER_ROUND),
         found.get(PUBLISH_TRAILER_SOURCE_HEAD),
         found.get(PUBLISH_TRAILER_SIGNATURE),
+        found.get(PUBLISH_TRAILER_SHIPPED_HEAD),
     )
+
+
+def published_stamp(message: str) -> Optional[PublishStamp]:
+    """The round-written stamp in `message`: `None` unless both the round and
+    source-head trailers are present. `shipped_head` defaults to `source_head`.
+    Zero-spawn.
+    """
+    t = parse_publish_trailers(message)
+    if not t.round_id or not t.source_head:
+        return None
+    return PublishStamp(t.source_head, t.shipped_head or t.source_head)
 
 
 def _parse_tree_entries(payload: bytes) -> Optional[Dict[str, Tuple[int, str]]]:

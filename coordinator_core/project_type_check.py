@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ue_project_detection import (
     LOCAL_MD_RELPATHS,
     declared_project,
@@ -99,13 +100,7 @@ def seed(root: str | os.PathLike, writes: dict) -> Path:
     if target.is_file():
         with open(target, encoding="utf-8", newline="") as fh:
             text = fh.read()
-    tmp = target.with_name(f".{target.name}.tmp{os.getpid()}")
-    try:
-        tmp.write_text(_splice_keys(text, writes), encoding="utf-8", newline="")
-        os.replace(tmp, target)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    atomic_write_bytes(target, _splice_keys(text, writes).encode("utf-8"))
     return target
 
 

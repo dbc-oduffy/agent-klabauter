@@ -8,7 +8,7 @@ credentials, a verified Agy owner gets a pending record and an on-disk queue. In
 `--conversation <id> --agy-pid <pid>`, else one JSON object on stdin {"conversationId", "agyPid"}.
 The record it writes (see the pretool hook's docstring) stamps the agy pid and LS address the leg
 was started under; the pretool hook compares against them.
-Never fails the agent's command: every path exits 0 silently.
+Never fails the agent's command: every hook path exits 0 silently; only a router-started `--request` exits 1 on a refusal.
 
 unimatrix-agy-leg.py and unimatrix-roster.py are resolved beside this file, so it runs from
 coordinator/bin and from the installed <settings home>/unimatrix copy alike.
@@ -52,11 +52,18 @@ def write_record(record, data):
     os.replace(tmp, record)
 
 
-def read_request(argv):
+def read_request(argv) -> dict:
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("--conversation")
     ap.add_argument("--agy-pid", type=int)
+    ap.add_argument("--request")
     ns, _ = ap.parse_known_args(argv)
+    if ns.request:
+        try:
+            req = json.loads(ns.request)
+        except ValueError:
+            return {}
+        return req if isinstance(req, dict) else {}
     if ns.conversation:
         return {"conversationId": ns.conversation, "agyPid": ns.agy_pid}
     try:
@@ -104,11 +111,14 @@ def start(req, roster, state):
         return _start_locked(req, roster, state, conv)
 
 
-def _start_locked(req, roster, state, conv):
+def _start_locked(req, roster, state, conv) -> "str | None":
     from _unimatrix import proc
     ls = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
-    live = bool(ls and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"))
+    router = bool(req.get("routerStarted"))
+    live = bool(ls and os.environ.get("ANTIGRAVITY_CSRF_TOKEN")) and not router
     env = dict(os.environ, ANTIGRAVITY_CONVERSATION_ID=conv)
+    if router:
+        env["AGY_LEG_ROUTER_STARTED"] = "1"
     if not live:
         env.pop("ANTIGRAVITY_CSRF_TOKEN", None)  # a token without an LS address would make a live leg with no target
     record = state / f"{conv}.json"
@@ -140,7 +150,7 @@ def _start_locked(req, roster, state, conv):
                 or old.get("agy_pid") != owner_pid
                 or (old.get("spooled") and proc.agy_pending_owner_state(old) != "live")):
             return "unverified-owner"
-    cwd = launch_cwd(req.get("cwd"), os.getcwd(), old_cwd)  # the request, this process's dir, then what an earlier start recorded
+    cwd = launch_cwd(req["cwd"]) if router and "cwd" in req else launch_cwd(req.get("cwd"), os.getcwd(), old_cwd)  # invariant: a router request's cwd is the face's, null included
     try:
         old = json.loads(record.read_text())
         old_alive = roster.pid_alive(int(old["pid"]))
@@ -149,6 +159,8 @@ def _start_locked(req, roster, state, conv):
                 old_alive = proc.proc_start(int(old["pid"])) == old["procStart"]
             except OSError:
                 return "unverified-leg"
+        if router and old_alive:
+            return
         old_live = old.get("mode", "live") == "live"
         old_ep = old.get("endpoint")
         old_ep_ok = os.name == "nt" or not (isinstance(old_ep, str) and os.path.isabs(old_ep)) or os.path.exists(old_ep)
@@ -164,7 +176,7 @@ def _start_locked(req, roster, state, conv):
             os.kill(int(old["pid"]), signal.SIGTERM)  # stale, or pending being made live
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    if not live:
+    if not live and not router:
         if not owner_stamp:
             return "unverified-owner"
         pending = {"mode": "pending", "spooled": True, "conversation": conv, "cwd": cwd,
@@ -178,27 +190,40 @@ def _start_locked(req, roster, state, conv):
         return
     ep = roster.local_endpoint(f"agy-leg-{conv}")
     env["AGY_LEG_LOG"] = str(state / f"{conv}.log")
-    if isinstance(req.get("agyPid"), int) and req["agyPid"] > 0:
-        env["AGY_LEG_PARENT_PID"] = str(req["agyPid"])  # the leg exits when this agy does
+    if not router and isinstance(req.get("agyPid"), int) and req["agyPid"] > 0:
+        env["AGY_LEG_PARENT_PID"] = str(req["agyPid"])
     p = subprocess.Popen([roster.console_python(), str(HERE / "unimatrix-agy-leg.py"), ep], env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          **detach_kwargs())
     if p.poll() is not None:
         return "dead-leg"
     data = {"pid": p.pid, "conversation": conv, "endpoint": ep, "ls_address": ls,
-            "cwd": cwd, "agy_pid": owner_pid, "agy_proc_start": owner_stamp, "mode": "live"}
-    if isinstance(old, dict) and old.get("name") and old.get("cwd") == cwd:
+            "cwd": cwd, "agy_pid": owner_pid, "agy_proc_start": owner_stamp, "mode": "live" if live else "pending"}
+    if router:
+        try:
+            data["procStart"] = roster.proc_start(p.pid)
+        except OSError:
+            pass
+    if router and isinstance(req.get("name"), str) and req["name"]:
+        data["name"] = req["name"]
+    elif isinstance(old, dict) and old.get("name") and old.get("cwd") == cwd:
         data["name"] = old["name"]
     write_record(record, data)
 
 
 def main(argv=None):
+    """Exit 0 always for hook callers; a router-started request exits 1 with the refusal on stderr."""
+    router = False
     try:
         roster = load_sibling("unimatrix-roster")
-        start(read_request(sys.argv[1:] if argv is None else argv), roster,
-              roster.settings_home() / "unimatrix" / "agy-legs")
-    except Exception:
-        pass
+        req = read_request(sys.argv[1:] if argv is None else argv)
+        router = bool(req.get("routerStarted"))
+        reason = start(req, roster, roster.settings_home() / "unimatrix" / "agy-legs")
+    except Exception as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+    if router and reason:
+        print(reason, file=sys.stderr)
+        return 1
     return 0
 
 

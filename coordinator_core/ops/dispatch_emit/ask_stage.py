@@ -105,6 +105,7 @@ from coordinator_core.ops.dispatch_emit.emit import (
     _EXECUTOR_AGENT_TYPE,
     _dispatch_report_path,
     _plan_deliverable_id,
+    _plan_section_body,
     _dedupe_preserve_order,
     _AGENT_MODELS,
     _model_opt,
@@ -118,6 +119,7 @@ from coordinator_core.ops.dispatch_emit.emit import (
 from coordinator_core.ops.dispatch_emit.pathspec import (
     NoTestTargetError,
     NoWritesDeclaredError,
+    _is_test_file,
     commit_pathspec_or_none,
     terminal_test_scope,
 )
@@ -373,6 +375,42 @@ def _widen_with_existing_tests(paths: Sequence[str], root: Path, probes: Optiona
         p for p in _widen_with_test_candidates(declared, root, probes)
         if p in keep or _memo_is_file(root_s, strip_literal_pathspec(p), probes)
     ]
+
+
+_PYTEST_COMMAND = re.compile(
+    r"(?:^|`)[ \t]*(?:\$[ \t]+)?(?:(?:python(?:3)?[ \t]+-m|uv[ \t]+run)[ \t]+)?"
+    r"pytest[ \t]+([^`\n;&|]+)",
+    re.MULTILINE,
+)
+
+
+def _declared_pytest_targets(plan_text: str, root: Path) -> tuple[str, ...]:
+    """Return repo-relative pytest files named by commands in the plan's Test surface."""
+    surface = _plan_section_body(plan_text, "Test surface")
+    if not surface:
+        return ()
+    from coordinator_core.bash_guards._heavy_command_class import _pytest_targets
+
+    targets: dict[str, None] = {}
+    for args in _PYTEST_COMMAND.findall(re.sub(r"\\[ \t]*\n[ \t]*", " ", surface)):
+        lexer = shlex.shlex(args, posix=True)
+        lexer.whitespace_split = True
+        lexer.escape = ""
+        try:
+            operands = _pytest_targets(list(lexer))
+        except ValueError:
+            continue
+        for token in operands:
+            rel = token.split("::", 1)[0].replace("\\", "/")
+            if not re.fullmatch(r"(?:\./)?[\w. -]+(?:/[\w. -]+)*", rel):
+                continue
+            path = PurePosixPath(rel)
+            target = path.as_posix()
+            if target in targets:
+                continue
+            if ".." not in path.parts and _is_test_file(path) and contained_path(root / path, [root]):
+                targets[target] = None
+    return tuple(targets)
 
 
 def _test_scope(waves, root: Path, probes: Optional[dict] = None) -> tuple[tuple[str, ...], Optional[dict]]:
@@ -2121,7 +2159,10 @@ def stage(
         intent = intent + ("\n" if intent else "") + em_block
     widen_probes: dict = {}
     with leg("test_scope"):
-        test_targets, no_test_target = _test_scope(waves, root, widen_probes)
+        declared_targets = _declared_pytest_targets(plan_text, root) if plan_rel else ()
+        test_targets, no_test_target = (
+            (declared_targets, None) if declared_targets else _test_scope(waves, root, widen_probes)
+        )
         wave_test_targets = _wave_test_scopes(waves, root, widen_probes)
 
     after = {node.row.id: tuple(node.after) for node in dag_from_waves(waves).nodes}

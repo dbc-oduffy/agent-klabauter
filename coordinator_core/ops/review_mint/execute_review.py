@@ -59,6 +59,7 @@ from coordinator_core.ops import requirement_register as _rr
 from coordinator_core.ops.requirement_register import JudgeEvidence
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.session import record_homes
+from coordinator_core.verify_coverage.contract import VERDICTS as COVERAGE_VERDICTS
 
 _DELIVERY_VERIFIER_AGENT_TYPE = "coordinator:delivery-verifier"
 
@@ -1235,6 +1236,13 @@ def _export_failing_file(run_key: str, run_id: str, prep_slice_id: str) -> str:
     return f"scratch/reverify-export-{token}.txt"
 
 
+def guard_file_cap() -> int:
+    """The most test files a subagent pytest may name, read from the guard that refuses a larger one."""
+    from coordinator_core.bash_guards._heavy_command_class import _SCOPED_PYTEST_MAX_FILES
+
+    return _SCOPED_PYTEST_MAX_FILES
+
+
 def _export_rerun_clause(run_id: str, repo_root: Optional[str], export_failing_path: str) -> str:
     """Prompt step re-running the failing ids ONCE in the run's clean export (HEAD plus its declared paths),
     saving the output to ``export_failing_path``. Empty without a run id, so the prompt stays unchanged."""
@@ -1251,6 +1259,9 @@ def _export_rerun_clause(run_id: str, repo_root: Optional[str], export_failing_p
         "First re-run the failing ids ONCE in the run's clean export, never the whole re-verify: "
         f"`{command} python -m pytest -rf <the failing ids above>`, its combined output saved to "
         f"`{export_failing_path}` (create `scratch/` first if absent; run it once). "
+        f"A command names at most {guard_file_cap()} distinct test files: for ids in more files, run one such "
+        f"command per group of at most {guard_file_cap()} files (ids of one file stay together, no flag added), "
+        "appending each group's output to that file. "
         "An id that passes there is peer dirt in the shared tree, not a failure of this run. "
     )
 
@@ -2701,6 +2712,47 @@ def _tier1_clause(evidence: Optional[JudgeEvidence]) -> str:
     return "\n".join(out)
 
 
+COVERAGE_KEY = "coverage"
+
+COVERAGE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": True,
+    "required": ["verdict"],
+    "properties": {
+        "verdict": {"type": "string", "enum": list(COVERAGE_VERDICTS)},
+        "requirement_sites": {"type": "array", "items": {"type": "string"}},
+        "instrument_roots": {"type": "array", "items": {"type": "string"}},
+        "missed_sites": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
+PM_WORDS_SEARCH = (
+    "PM words: read the run's recorded ask (`state/warp/<run>/pm-intent.md`, `relayed-ask.md` and "
+    "`requirements.md`, each in full) and `baton.pm_turns` before ruling, whatever slice or refire you judge: "
+    "rule against every pm_turn the ask cites, unparaphrased, never a slice's lever text. Search the whole tree, not the plan's lever register, for a site those words cover "
+    "that the instrument's roots or match rule miss. A site missed is `not_met`, reason "
+    "SCOPE_SMALLER_THAN_REQUIREMENT; no declared requirement_scope is REQUIREMENT_SCOPE_UNDECLARED; an "
+    "unreadable instrument is UNCHECKABLE."
+)
+
+PM_WORDS_RULE = (
+    f"{PM_WORDS_SEARCH} Return `coverage` {{verdict, requirement_sites, instrument_roots, "
+    "missed_sites}; verdict COVERED only when every site is reached. `met` over a red coverage never completes the run."
+)
+
+
+def pm_words_clause(coverage_report: Optional[dict], pm_verbatims: Optional[List[Tuple[str, str]]] = None) -> str:
+    """The PM-words rule, the PM's recorded verbatims inline, and the coverage report (inline JSON, or a note that none was handed in)."""
+    report = (
+        json.dumps(coverage_report, sort_keys=True)
+        if coverage_report
+        else "none handed in; compute it from the instrument's roots and match rule. "
+        "requirement_scope is not owed here, so never return REQUIREMENT_SCOPE_UNDECLARED"
+    )
+    carried = "".join(f"\nPM verbatim ({label}):\n{text}" for label, text in pm_verbatims or [])
+    return f"{carried}\n{PM_WORDS_RULE}\ncoverage_report: {report}"
+
+
 #: The criterion-block key carrying clauses a withheld row delivers: open, never met.
 WITHHELD_CLAUSES_KEY = "withheld_clauses"
 
@@ -2747,6 +2799,7 @@ def _widen_judge_schema(schema_literal: str) -> str:
             "baseline_output": {"type": "string", "maxLength": 300},
         }
     )
+    properties.setdefault(COVERAGE_KEY, COVERAGE_SCHEMA)
     properties.setdefault("roots_read", ROOTS_READ_SCHEMA)
     properties.setdefault("failing", {"type": "array", "items": {"type": "string"}})
     properties.setdefault(
@@ -2945,6 +2998,8 @@ def _criterion_judge_prompt(
     ledger_charter: Optional[str],
     withheld_rows: Optional[List[dict]] = None,
     struck_rows: Optional[List[dict]] = None,
+    coverage_report: Optional[dict] = None,
+    pm_verbatims: Optional[List[Tuple[str, str]]] = None,
 ) -> Tuple[str, str]:
     """``(emitted agent type, prompt)`` of the roster judge; ``review.judge`` must be set."""
     falsifier_clause = ""
@@ -2971,6 +3026,7 @@ def _criterion_judge_prompt(
         f"{_criterion_clause(criterion)}"
         f"{struck_rows_clause(struck_rows)}"
         f"{falsifier_clause}"
+        f"{pm_words_clause(coverage_report, pm_verbatims)}"
         f"{em_owned_clause(em_owned_rows)}"
         + (f"\nrow_evidence: {evidence_path} (operator-recorded per-row evidence and `criterion_evidence` clause entries; weigh them, cite them)" if evidence_path else "")
         + (f"\n{ledger_charter} {LEDGER_STRUCK_RULE}" if ledger_charter else "")
@@ -2993,6 +3049,8 @@ def criterion_judge_brief(
     em_owned_rows: Optional[List[str]] = None,
     withheld_rows: Optional[List[dict]] = None,
     struck_rows: Optional[List[dict]] = None,
+    coverage_report: Optional[dict] = None,
+    pm_verbatims: Optional[List[Tuple[str, str]]] = None,
 ) -> Optional[Tuple[str, dict]]:
     """The roster judge's ``(prompt, widened result schema)`` for a caller that runs the judging
     inside another agent, or ``None`` when the roster declares no judge. The prompt is the judge's
@@ -3004,7 +3062,7 @@ def criterion_judge_brief(
         review, plan_path=plan_path, run_base_sha=run_base_sha, falsifier=falsifier, prompt_head=prompt_head,
         criterion=criterion, host_degraded=False, evidence_path=evidence_path, evidence=evidence,
         em_owned_rows=em_owned_rows, ledger_charter=ledger_charter, withheld_rows=withheld_rows,
-        struck_rows=struck_rows,
+        struck_rows=struck_rows, coverage_report=coverage_report, pm_verbatims=pm_verbatims,
     )
     schema = json.loads(_widen_judge_schema(_schema_literal(review.judge.schema, stage_schemas)))
     return prompt, schema
@@ -3043,6 +3101,8 @@ def criterion_judge_parts(
     ledger_schema: Optional[dict] = None,
     withheld_rows: Optional[List[dict]] = None,
     struck_rows: Optional[List[dict]] = None,
+    coverage_report: Optional[dict] = None,
+    pm_verbatims: Optional[List[Tuple[str, str]]] = None,
 ) -> Optional[CriterionJudgeParts]:
     """The roster judge's call parts, or ``None`` when the roster declares no judge. The one
     source both ``compose_criterion_judge`` and an Agent-tool brief render from."""
@@ -3053,6 +3113,7 @@ def criterion_judge_parts(
         prompt_head=prompt_head, criterion=criterion, host_degraded=host_degraded,
         evidence_path=evidence_path, evidence=evidence, em_owned_rows=em_owned_rows,
         ledger_charter=ledger_charter, withheld_rows=withheld_rows, struck_rows=struck_rows,
+        coverage_report=coverage_report, pm_verbatims=pm_verbatims,
     )
     schema_literal = _widen_judge_schema(_schema_literal(review.judge.schema, stage_schemas))
     if ledger_schema is not None:
@@ -3084,6 +3145,8 @@ def compose_criterion_judge(
     withheld_rows: Optional[List[dict]] = None,
     phase_title: str = CRITERION_JUDGE_PHASE_TITLE,
     struck_rows: Optional[List[dict]] = None,
+    coverage_report: Optional[dict] = None,
+    pm_verbatims: Optional[List[Tuple[str, str]]] = None,
 ) -> Optional[str]:
     """The roster's ``judge`` agent as one ``agent(...)`` call EXPRESSION, or
     ``None`` when the roster declares no judge. ``evidence_path`` names the
@@ -3102,7 +3165,7 @@ def compose_criterion_judge(
         falsifier=falsifier, prompt_head=prompt_head, criterion=criterion, host_degraded=host_degraded,
         evidence_path=evidence_path, evidence=evidence, em_owned_rows=em_owned_rows,
         ledger_charter=ledger_charter, ledger_schema=ledger_schema, withheld_rows=withheld_rows,
-        struck_rows=struck_rows,
+        struck_rows=struck_rows, coverage_report=coverage_report, pm_verbatims=pm_verbatims,
     )
     if parts is None:
         return None

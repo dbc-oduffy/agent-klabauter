@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 from coordinator_core.install.host_targets import HOST_AGY, MCP_SERVER_NAME, HostPlan, plan
@@ -127,6 +129,206 @@ def apply(
     return AgyApply(mcp, hp.config_path, tuple(notes))
 
 
+PLUGIN_NAME = "coordinator"
+PLUGIN_TREE_DIR = "agy-plugin"
+PLUGIN_TIMEOUT_S = 90
+
+PLUGIN_REGISTERED = "registered"
+PLUGIN_UPDATED = "updated"
+PLUGIN_CURRENT = "current"
+PLUGIN_WOULD_REGISTER = "would-register"
+PLUGIN_DEFERRED = "deferred"
+PLUGIN_FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class PluginRegistration:
+    """Outcome of one register_plugin(): status, the native row it was verified against, and notes."""
+
+    status: str
+    tree: Path
+    notes: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def ok(self) -> bool:
+        """False only for a registration that is not effective; a deferred (CLI absent) tree is staged, not failed."""
+        return self.status != PLUGIN_FAILED
+
+
+def staged_tree() -> Path:
+    """The generated agy plugin tree the enrol step stages: <settings home>/unimatrix/agy-plugin."""
+    from coordinator_core._settings_home import settings_home
+
+    return settings_home() / "unimatrix" / PLUGIN_TREE_DIR
+
+
+def _run_agy(argv: list[str], env: Mapping[str, str]) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run(
+        argv, capture_output=True, text=True, encoding="utf-8", errors="replace", env=dict(env),
+        timeout=PLUGIN_TIMEOUT_S, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def _tail(proc: "subprocess.CompletedProcess[str]") -> str:
+    text = ((proc.stdout or "") + (proc.stderr or "")).strip().splitlines()
+    return text[-1][:200] if text else f"exit {proc.returncode}"
+
+
+def _staged_skills(tree: Path) -> list[str]:
+    root = tree / "skills"
+    if not root.is_dir():
+        return []
+    return sorted(c.name for c in root.iterdir() if (c / "SKILL.md").is_file())
+
+
+def _tree_version(tree: Path) -> Optional[str]:
+    try:
+        loaded = json.loads((tree / "plugin.json").read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    version = loaded.get("version") if isinstance(loaded, dict) else None
+    return version if isinstance(version, str) else None
+
+
+def _assess(rows: list[dict], tree: Path) -> list[str]:
+    """Why the native inventory is not this tree's effective registration; empty when it is."""
+    if not rows:
+        return ["not registered natively"]
+    if len(rows) > 1:
+        return [f"{len(rows)} native {PLUGIN_NAME} registrations"]
+    row = rows[0]
+    problems: list[str] = []
+    if row.get("enabled") is not True:
+        problems.append("disabled")
+    version = _tree_version(tree)
+    if version is not None and row.get("version") != version:
+        problems.append(f"version {row.get('version')} != staged {version}")
+    wanted = _staged_skills(tree)
+    got = row.get("skills")
+    if not isinstance(got, list) or sorted(set(got)) != wanted:
+        problems.append("native skill inventory differs from the staged tree")
+        return problems
+    installed = row.get("path")
+    if not isinstance(installed, str) or not installed:
+        return [*problems, "native row carries no install path"]
+    for skill in wanted:
+        try:
+            same = (Path(installed) / "skills" / skill / "SKILL.md").read_bytes() == (tree / "skills" / skill / "SKILL.md").read_bytes()
+        except OSError:
+            same = False
+        if not same:
+            problems.append(f"loaded skill {skill} differs from the staged bytes")
+            break
+    return problems
+
+
+def _native_rows(binary: str, env: Mapping[str, str], runner: Callable[..., Any]) -> tuple[list[dict], Optional[str]]:
+    try:
+        proc = runner([binary, "plugin", "list", "--json"], env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [], f"agy plugin list failed: {exc}"
+    if proc.returncode != 0:
+        return [], f"agy plugin list exited {proc.returncode}: {_tail(proc)}"
+    try:
+        rows = json.loads(proc.stdout or "[]")
+    except ValueError as exc:
+        return [], f"agy plugin list is not JSON: {exc}"
+    if not isinstance(rows, list):
+        return [], "agy plugin list is not a JSON array"
+    return [r for r in rows if isinstance(r, dict) and r.get("name") == PLUGIN_NAME], None
+
+
+def _drop_legacy_entry(config_dir: Path, tree: Path, notes: list[str]) -> None:
+    """Remove only our plugins.json `entries` registration once the native one is verified; other entries and keys stay."""
+    path = config_dir / "plugins.json"
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return
+    entries = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return
+
+    def ours(entry: Any) -> bool:
+        return (isinstance(entry, dict) and entry.get("include_only") == [tree.name]
+                and os.path.normcase(os.path.normpath(str(entry.get("path", "")))) == os.path.normcase(os.path.normpath(str(tree.parent))))
+
+    kept = [e for e in entries if not ours(e)]
+    if len(kept) != len(entries):
+        data["entries"] = kept
+        _atomic_write(path, json.dumps(data, indent=2) + "\n")
+        notes.append(f"{path}: dropped the legacy path entry for {tree}")
+
+
+def register_plugin(
+    tree: Optional[Path] = None,
+    home: Optional[Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+    check: bool = False,
+    platform: Optional[str] = None,
+    runner: Optional[Callable[..., Any]] = None,
+) -> PluginRegistration:
+    """Register the staged agy plugin tree through agy's native `plugin install` and verify the native inventory.
+
+    Effective means exactly one enabled `coordinator` row whose version, skill names and loaded
+    SKILL.md bytes equal the staged tree. A missing CLI is deferred, any other unmet check is failed;
+    check=True installs nothing. Callers pass argv, never a shell string, so paths with spaces hold.
+    """
+    env = os.environ if env is None else env
+    runner = runner or _run_agy
+    hp = plan(HOST_AGY, home, env, platform)
+    tree = Path(tree) if tree is not None else staged_tree()
+    if not (tree / "plugin.json").is_file():
+        return PluginRegistration(PLUGIN_FAILED, tree, (f"{tree}: no staged plugin.json; generate the agy plugin tree first",))
+    if not hp.binary:
+        return PluginRegistration(PLUGIN_DEFERRED, tree, ("agy CLI absent; the staged tree registers on the next setup after agy is installed",))
+    child_env = dict(env)
+    if home is not None:
+        child_env["USERPROFILE" if (platform or sys.platform).startswith("win") else "HOME"] = str(home)
+    rows, err = _native_rows(hp.binary, child_env, runner)
+    if err:
+        return PluginRegistration(PLUGIN_FAILED, tree, (err,))
+    if not _assess(rows, tree):
+        return PluginRegistration(PLUGIN_CURRENT, tree)
+    if check:
+        return PluginRegistration(PLUGIN_WOULD_REGISTER, tree, tuple(_assess(rows, tree)))
+    config_dir = hp.config_path.parent
+    from coordinator_core.install import substrate as _substrate_mod
+
+    blocked = _substrate_mod._refuse_machine_mutation(str(config_dir), what="agy native plugin registration", check_temp_path=False)
+    if blocked:
+        raise HostInstallRefused(blocked)
+    had = bool(rows)
+    steps: list[list[str]] = []
+    if len(rows) > 1:
+        steps.append([hp.binary, "plugin", "uninstall", PLUGIN_NAME])
+    steps.append([hp.binary, "plugin", "install", str(tree)])
+    for argv in steps:
+        try:
+            proc = runner(argv, child_env)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return PluginRegistration(PLUGIN_FAILED, tree, (f"agy plugin {argv[2]} failed: {exc}",))
+        if proc.returncode != 0:
+            return PluginRegistration(PLUGIN_FAILED, tree, (f"agy plugin {argv[2]} exited {proc.returncode}: {_tail(proc)}",))
+    rows, err = _native_rows(hp.binary, child_env, runner)
+    if not err and len(rows) == 1 and rows[0].get("enabled") is not True:
+        try:
+            proc = runner([hp.binary, "plugin", "enable", PLUGIN_NAME], child_env)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return PluginRegistration(PLUGIN_FAILED, tree, (f"agy plugin enable failed: {exc}",))
+        if proc.returncode != 0:
+            return PluginRegistration(PLUGIN_FAILED, tree, (f"agy plugin enable exited {proc.returncode}: {_tail(proc)}",))
+        rows, err = _native_rows(hp.binary, child_env, runner)
+    if err:
+        return PluginRegistration(PLUGIN_FAILED, tree, (err,))
+    problems = _assess(rows, tree)
+    if problems:
+        return PluginRegistration(PLUGIN_FAILED, tree, tuple(f"native registration not effective: {p}" for p in problems))
+    notes: list[str] = []
+    _drop_legacy_entry(config_dir, tree, notes)
+    return PluginRegistration(PLUGIN_UPDATED if had else PLUGIN_REGISTERED, tree, tuple(notes))
+
+
 WRITE_SURFACE = WriteSurfaceDeclaration(
     writer_id="host-install-agy",
     source_module="coordinator_core.install.host_install_agy",
@@ -134,6 +336,8 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
         StaticClause(
             entries=(
                 WriteSurfaceEntry(kind="file-path", path="<home>/.gemini/config/mcp_config.json", reason="_apply_mcp: merges the managed example-retrieval-repo mcpServers entry into the agy MCP config"),
+                WriteSurfaceEntry(kind="file-path", path="<home>/.gemini/config/plugins/coordinator", reason="register_plugin: agy's own `plugin install` copies the staged tree here"),
+                WriteSurfaceEntry(kind="file-path", path="<home>/.gemini/config/plugins.json", reason="register_plugin: drops only our legacy path entry once the native registration is verified"),
             ),
         ),
     ),

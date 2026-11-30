@@ -35,8 +35,9 @@ class _VersionState:
 
 
 class _FakeIO:
-    def __init__(self, method: str, request_id: int) -> None:
-        frame = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {}, "_engine_token": "t"}
+    def __init__(self, method: str, request_id: int, event: str = "PreToolUse") -> None:
+        params = {"payload": {"hook_event_name": event, "session_id": "s-held"}}
+        frame = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params, "_engine_token": "t"}
         self._lines = [(json.dumps(frame) + "\n").encode("utf-8")]
         self.written: list = []
 
@@ -92,8 +93,12 @@ def lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ctx._guard_pool.shutdown(wait=True, cancel_futures=True)
 
 
-def _call(ctx, op: str, request_id: int) -> dict:
-    io = _FakeIO(op, request_id)
+def _context(reply: dict) -> str:
+    return reply["result"]["hookSpecificOutput"]["additionalContext"]
+
+
+def _call(ctx, op: str, request_id: int, event: str = "PreToolUse") -> dict:
+    io = _FakeIO(op, request_id, event)
     ctx._serve_queued(io, (time.time(), 0), lane="guard")
     return json.loads(io.written[0])
 
@@ -113,8 +118,12 @@ def test_over_cap_hook_op_gets_a_verdict_and_another_hook_op_still_runs(lane) ->
     over = _call(ctx, _HELD_OP, 200)
     assert "error" not in over, over
     assert "permissionDecision" not in json.dumps(over)
-    assert _HELD_OP in over["result"]["additionalContext"]
-    assert "allowed, not evaluated" in over["result"]["additionalContext"]
+    assert _HELD_OP in _context(over)
+    assert "allowed, not evaluated" in _context(over)
+    assert "guard did not run" in over["result"]["systemMessage"]
+    assert _HELD_OP not in over["result"]["systemMessage"]
+    assert "busy" in over["result"]["systemMessage"]
+    assert "did not answer in time" not in over["result"]["systemMessage"]
     disposition, _reason = warm_guard_result.interpret(True, over)
     assert disposition == warm_guard_result.NO_OBJECTION
 
@@ -141,10 +150,26 @@ def test_every_worker_held_gives_a_hook_op_the_verdict_naming_holders(lane) -> N
 
     reply = _call(ctx, _THIRD_OP, 700)
     assert "error" not in reply, reply
-    text = reply["result"]["additionalContext"]
+    text = _context(reply)
     assert _HELD_OP in text and _OTHER_OP in text
     assert "every guard worker is held" in text
     assert "permissionDecision" not in json.dumps(reply)
+
+
+@pytest.mark.parametrize("event", ["Stop", "SubagentStop"])
+def test_a_held_verdict_on_a_continuation_event_carries_no_context(lane, event) -> None:
+    ctx, _release, held = lane
+    held.add(_OTHER_OP)
+    cap = server._guard_held_per_op_cap()
+    _hold(ctx, _HELD_OP, cap, 1100)
+    _hold(ctx, _OTHER_OP, server._guard_pool_workers() - cap, 1200)
+
+    reply = _call(ctx, _THIRD_OP, 1300, event)
+    assert "additionalContext" not in json.dumps(reply)
+    assert "guard did not run" in reply["result"]["systemMessage"]
+    body = hook_http.interpret_result(event, json.dumps(reply).encode("utf-8"))
+    assert "additionalContext" not in json.dumps(body)
+    assert "guard did not run" in body["systemMessage"]
 
 
 def test_every_worker_held_still_refuses_a_light_mutating_op_determinately(lane) -> None:
@@ -168,7 +193,8 @@ def test_an_invoke_from_argv_hook_frame_gets_the_exit_zero_stderr_notice() -> No
 
 
 def test_the_verdict_text_is_read_by_the_door_as_no_objection_with_the_notice() -> None:
-    reply = server._guard_held_verdict({"id": 1, "method": _HELD_OP}, [], over_cap=False)
+    msg = {"id": 1, "method": _HELD_OP, "params": {"payload": {"hook_event_name": "PreToolUse"}}}
+    reply = server._guard_held_verdict(msg, [], over_cap=False)
     body = hook_http.interpret_result("PreToolUse", json.dumps(reply).encode("utf-8"))
     assert "permissionDecision" not in json.dumps(body)
     assert "allowed, not evaluated" in json.dumps(body)

@@ -1049,7 +1049,7 @@ def test_flag_pair_violation_accept_only(setup_mod):
 
 
 def test_check_mode_returns_run_check_exit_code_before_flag_pair_gate(setup_mod, monkeypatch):
-    monkeypatch.setattr(setup_mod, "run_check", lambda root: 7)
+    monkeypatch.setattr(setup_mod, "run_check", lambda root, **kw: 7)
     assert setup_mod.main(["--check"]) == 7
 
 
@@ -1283,6 +1283,7 @@ def _stub_main_beyond_provisioning(setup_mod, monkeypatch, tmp_path):
     ):
         monkeypatch.setattr(setup_mod, name, lambda *a, **k: None)
     monkeypatch.setattr(setup_mod, "apply_settings_manifest_env", lambda *a, **k: True)
+    monkeypatch.setattr(setup_mod, "enroll_device_in_unimatrix", lambda *a, **k: True)
 
 
 _SETTINGS_ENV_CHECKER = """
@@ -1485,11 +1486,11 @@ def test_resolve_coordinator_claude_root_sibling_default(setup_mod, monkeypatch)
     # machine, which is not a property a unit test may have.
     monkeypatch.setattr(setup_mod, "_coordinator_root_from_content_root", lambda: None)
     args = setup_mod.Args()
-    # /repo/coordinator-claude does not exist on any box running this test --
+    # /repo/agent-coordinator does not exist on any box running this test --
     # exercises the honesty-gated branch (C1Cc) alongside the rung-selection
     # itself, so the suffix is asserted rather than a bare source string.
     root, source = setup_mod._resolve_coordinator_claude_root(Path("/repo/agent-klabauter"), args)
-    assert root == Path("/repo/coordinator-claude")
+    assert root == Path("/repo/agent-coordinator")
     assert source.rung is setup_mod.CoordSourceRung.SIBLING_DIR_DEFAULT
     assert source.is_unresolved is True
     assert source.display == "sibling-dir default [UNRESOLVED -- PATH DOES NOT EXIST]"
@@ -1503,13 +1504,42 @@ def test_resolve_coordinator_claude_root_sibling_default_verified_exists(setup_m
     monkeypatch.setattr(setup_mod, "_coordinator_root_from_content_root", lambda: None)
     repo_root = tmp_path / "agent-klabauter"
     repo_root.mkdir()
-    (tmp_path / "coordinator-claude").mkdir()
+    (tmp_path / "agent-coordinator").mkdir()
     args = setup_mod.Args()
     root, source = setup_mod._resolve_coordinator_claude_root(repo_root, args)
-    assert root == tmp_path / "coordinator-claude"
+    assert root == tmp_path / "agent-coordinator"
     assert source.rung is setup_mod.CoordSourceRung.SIBLING_DIR_DEFAULT
     assert source.is_unresolved is False
     assert source.display == "sibling-dir default"
+
+
+def test_sibling_default_ignores_lone_coordinator_claude_folder(setup_mod, monkeypatch, tmp_path):
+    monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
+    monkeypatch.setattr(setup_mod, "_coordinator_root_from_content_root", lambda: None)
+    repo_root = tmp_path / "agent-klabauter"
+    repo_root.mkdir()
+    (tmp_path / "coordinator-claude").mkdir()
+    root, source = setup_mod._resolve_coordinator_claude_root(repo_root, setup_mod.Args())
+    assert root == tmp_path / "agent-coordinator"
+    assert source.is_unresolved is True
+
+
+def test_unresolved_sibling_hint_clones_agent_coordinator(setup_mod, monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
+    monkeypatch.setattr(setup_mod, "_coordinator_root_from_content_root", lambda: None)
+    monkeypatch.setattr(
+        "coordinator_core.bash_guards._write_bump_applicability.target_is_publish_destination",
+        lambda target_root, env=None: False,
+    )
+    repo_root = tmp_path / "agent-klabauter"
+    repo_root.mkdir()
+    (tmp_path / "coordinator-claude").mkdir()
+    with pytest.raises(SystemExit) as exc_info:
+        setup_mod.check_coordinator_claude_dep(repo_root, setup_mod.Args())
+    assert exc_info.value.code == setup_mod.EXIT_HARD_DEP_MISSING
+    err = capsys.readouterr().err
+    assert f"git clone https://github.com/dbc-oduffy/agent-coordinator {tmp_path / 'agent-coordinator'}" in err
+    assert "dbc-oduffy/coordinator-claude" not in err
 
 
 # The two tests above only assert on
@@ -1757,11 +1787,11 @@ def test_check_coordinator_claude_dep_exits_hard_on_publish_mirror(setup_mod, mo
 
 
 def _publisher_box(setup_mod, monkeypatch, tmp_path, registry):
-    """Sibling default `<X>/coordinator-claude` is a registered mirror; `registry`
+    """Sibling default `<X>/agent-coordinator` is a registered mirror; `registry`
     is the fake flat registry served to `registry_get`."""
     x = tmp_path / "X"
     repo = x / "agent-klabauter"
-    mirror = x / "coordinator-claude"
+    mirror = x / "agent-coordinator"
     repo.mkdir(parents=True, exist_ok=True)
     mirror.mkdir(exist_ok=True)
     _add_source_evidence(mirror)
@@ -1806,7 +1836,7 @@ def test_content_root_key_wins_over_source_path_and_mirror_is_never_chosen(setup
     # content_root naming the mirror itself is skipped; source_path is used instead
     repo, mirror = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
-        {"engine.working_repos.content_root": str(tmp_path / "X" / "coordinator-claude"),
+        {"engine.working_repos.content_root": str(tmp_path / "X" / "agent-coordinator"),
          "plugin.mirrors.coordinator-claude.source_path": str(b)},
     )
     assert setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())[0] == b
@@ -2862,7 +2892,7 @@ def test_register_agent_klabauter_root_keeps_existing_mirror_owner(setup_mod, tm
 
 
 def _coordinator_claude_clone(tmp_path: Path) -> Path:
-    clone = tmp_path / "coordinator-claude"
+    clone = tmp_path / "agent-coordinator"
     (clone / ".claude-plugin").mkdir(parents=True)
     (clone / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
     (clone / "commands").mkdir()
@@ -4421,7 +4451,7 @@ def test_run_check_prints_target_and_published_remediation_on_failure(
     assert failed and "re-run scripts/setup.py" not in failed[0]
 
 
-def _run_check_with_profile(setup_mod, monkeypatch, profile, fleet_items):
+def _run_check_with_profile(setup_mod, monkeypatch, profile, fleet_items, **run_check_kwargs):
     from coordinator_core import machine_profile as mp
     from coordinator_core.install import fleet_test_env, setup_check
 
@@ -4439,7 +4469,7 @@ def _run_check_with_profile(setup_mod, monkeypatch, profile, fleet_items):
 
     monkeypatch.setattr(fleet_test_env, "fleet_test_env_items", _fleet)
     root = Path(__file__).resolve().parent.parent
-    return setup_mod.run_check(root), calls, root
+    return setup_mod.run_check(root, **run_check_kwargs), calls, root
 
 
 def test_run_check_author_prints_fleet_fail_line_and_exits_1(setup_mod, monkeypatch, capsys):
@@ -4451,6 +4481,30 @@ def test_run_check_author_prints_fleet_fail_line_and_exits_1(setup_mod, monkeypa
     assert rc == 1
     assert "FAIL [fleet-test-env:doe] missing: yaml" in out
     assert calls == [(root / "coordinator" / "bin", sys.executable, False)]
+
+
+def test_skip_fleet_test_env_flag_reaches_run_check_and_needs_check(setup_mod, monkeypatch, capsys):
+    from coordinator_core.install import setup_check
+
+    assert setup_mod.parse_args(["--i-am-agent", "--check", "--skip-fleet-test-env"]).skip_fleet_test_env is True
+    assert setup_mod.parse_args(["--i-am-agent", "--check"]).skip_fleet_test_env is False
+    for refused in (["--i-am-agent", "--skip-fleet-test-env"], ["--i-am-agent", "--register-only", "--skip-fleet-test-env"]):
+        with pytest.raises(setup_mod.ArgError, match="--skip-fleet-test-env requires --check"):
+            setup_mod.parse_args(refused)
+
+    seen = []
+    with monkeypatch.context() as patched:
+        patched.setattr(setup_mod, "run_check", lambda root, **kw: seen.append(kw) or 0)
+        patched.setattr(setup_mod, "install_foreign_hosts", lambda *a, **k: 0)
+        assert setup_mod.main(["--i-am-agent", "--check", "--skip-fleet-test-env"]) == 0
+        assert setup_mod.main(["--i-am-agent", "--check"]) == 0
+    assert seen == [{"skip_fleet_test_env": True}, {"skip_fleet_test_env": False}]
+
+    bad = setup_check.CheckItem("fleet-test-env:doe", False, "missing: yaml")
+    rc, calls, _root = _run_check_with_profile(setup_mod, monkeypatch, "author", [bad], skip_fleet_test_env=True)
+    assert rc == 0 and calls == [] and "fleet-test-env" not in capsys.readouterr().out
+    rc, calls, _root = _run_check_with_profile(setup_mod, monkeypatch, "author", [bad])
+    assert rc == 1 and len(calls) == 1 and "fleet-test-env:doe" in capsys.readouterr().out
 
 
 def test_run_check_consumer_prints_no_fleet_line_and_skips_the_walk(setup_mod, monkeypatch, capsys):
@@ -4528,7 +4582,7 @@ def test_main_register_only_exits_nonzero_when_forwarders_missing(setup_mod, mon
 
 
 def _f20_box(setup_mod, monkeypatch, tmp_path, *, evidence=True):
-    """A DoE box: sentinel-bearing DoE tree plus a sibling OSS `coordinator-claude` clone."""
+    """A DoE box: sentinel-bearing DoE tree plus a sibling OSS `agent-coordinator` clone."""
     doe = tmp_path / "DoE-tree"
     (doe / "coordinator").mkdir(parents=True)
     (doe / ".coordinator-dev-repo").write_text("", encoding="utf-8")
@@ -4685,13 +4739,11 @@ def test_f21_stale_repair_leaves_deliberate_values_alone(setup_mod, monkeypatch,
 
 def test_refresh_group_em_home_states_arming_is_post_install(setup_mod, monkeypatch, tmp_path, capsys):
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
-    hooks = tmp_path / "plugin" / "hooks" / "scripts"
-    hooks.mkdir(parents=True)
-    (hooks / "_gem_home.py").write_text(
-        "def ensure_home(refresh=False):\n    return 'HOME'\n", encoding="utf-8"
+    from coordinator_core.group_em import gem_home
+
+    monkeypatch.setattr(
+        gem_home, "ensure_home_report", lambda refresh=False: {"home": "HOME", "seed": "refreshed"}
     )
-    monkeypatch.setattr(setup_mod, "_resolve_coordinator_claude_root", lambda *a, **k: (tmp_path, None))
-    monkeypatch.setattr(setup_mod, "_resolve_plugin_root_for_machine_local", lambda *a, **k: tmp_path / "plugin")
 
     setup_mod.refresh_group_em_home(tmp_path, None)
 

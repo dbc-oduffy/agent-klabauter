@@ -118,6 +118,41 @@ def _worker_engine_root() -> Path:
     return Path(resolved.root)
 
 
+def _publish_owned_fire(record: dict, repo: Path, fire_id: str, run_id: str | None, caller_session_id: str | None) -> None:
+    """Stamp the reserved fire on its run stage and bind the registered caller's status to the run.
+
+    invariant: only the exact registered caller owns a generation; an absent or unregistered caller binds
+    nothing. Each leg fails alone and none reaches the fire."""
+    owner = None
+    try:
+        if caller_session_id:
+            from coordinator_core.tui_status.session_status import registered_session_owner
+
+            owner = registered_session_owner(caller_session_id)
+            if owner is not None and owner.session_id != caller_session_id:
+                owner = None
+    except Exception:  # noqa: BLE001 -- status publication never fails a fire
+        owner = None
+    if owner is not None:
+        record['registration_generation'] = owner.generation
+    if not run_id:
+        return
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
+
+        stamp_run_fire(repo, run_id, fire_id, owner.generation if owner is not None else None)
+    except Exception:  # noqa: BLE001
+        pass
+    if owner is None:
+        return
+    try:
+        from coordinator_core.tui_status.session_status import SessionStatusStore
+
+        SessionStatusStore().bind_run(owner, repo, run_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = None,
           backend: str = 'codex', concurrency_cap: int | None = fire.DEFAULT_CONCURRENCY_CAP,
           timeout_s: int = DEFAULT_TIMEOUT_S, args: dict | None = None, run_id: str | None = None,
@@ -177,6 +212,7 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
     record.update(backend=backend, executor='headless', timeout_s=timeout_s,
                   args=args or {}, run_id=run_id, caller_session_id=caller_session_id,
                   script_sha256=digest, artifact_dir=str(artifacts), journal_path=str(artifacts / 'journal.jsonl'))
+    _publish_owned_fire(record, Path(repo), identifier, run_id, caller_session_id)
     child = None
     try:
         if backend == 'codex' and caller_session_id:

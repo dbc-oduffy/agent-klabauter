@@ -3,25 +3,17 @@
 from __future__ import annotations
 
 import datetime
-import os
 import re
-import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+from coordinator_core.atomic_replace import atomic_write_bytes
 
 _ARCHIVED_DAY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-[^/\\]+)?\.md$")
 
 
 def _replace_atomically(path: Path, content: str) -> None:
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(content)
-        os.replace(tmp, path)
-    except Exception:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    atomic_write_bytes(path, content.encode("utf-8"))
 
 
 def write_week_summary(

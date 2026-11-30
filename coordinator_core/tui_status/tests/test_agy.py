@@ -77,6 +77,73 @@ def test_unpriced_model_shows_token_total_and_zero_tokens_stay_unknown(tmp_path:
         assert agy.line(payload).endswith("unknown · unknown") and "$" not in agy.line(payload)
 
 
+CONV = "11111111-2222-4333-8444-555555555555"
+OTHER = "66666666-7777-4888-9999-000000000000"
+
+
+def _store(tmp_path, monkeypatch, owners):
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    store = SessionStatusStore(tmp_path / "status", resolve_owner=lambda sid: owners.get(sid))
+    monkeypatch.setattr(agy, "_status_store", lambda: store)
+    return store
+
+
+def _owner(sid, generation="g1"):
+    from coordinator_core.tui_status.session_status import SessionOwner
+
+    return SessionOwner(sid, generation)
+
+
+def test_workflow_token_follows_idle_start_progress_completion_failure_and_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+
+    peers(tmp_path, monkeypatch, [])
+    owners = {CONV: _owner(CONV)}
+    store = _store(tmp_path, monkeypatch, owners)
+    payload = {"conversation_id": CONV, "session_id": "s1", "cost": 0.5}
+    store.publish(owners[CONV])
+    assert agy.line(payload) == "unknown · wf idle · unknown · ~$0.50"
+    for run, expected in (
+        (SessionRun("abcdef0123", "staged"), "wf abcdef01 staged"),
+        (SessionRun("abcdef0123", "running"), "wf abcdef01 running"),
+        (SessionRun("abcdef0123", "landed", "landed"), "wf abcdef01 landed"),
+        (SessionRun("abcdef0123", "halted", "failed", "f1", 1), "wf abcdef01 failed"),
+    ):
+        store.publish(owners[CONV], run=run)
+        assert agy.line(payload) == f"unknown · {expected} · unknown · ~$0.50"
+    owners[CONV] = _owner(CONV, "g2")
+    store.publish(owners[CONV])
+    assert "wf idle" in agy.line(payload) and "abcdef01" not in agy.line(payload)
+
+
+def test_workflow_token_is_only_the_exact_registered_native_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+
+    peers(tmp_path, monkeypatch, [])
+    owners = {CONV: _owner(CONV), OTHER: _owner(OTHER)}
+    store = _store(tmp_path, monkeypatch, owners)
+    store.publish(owners[OTHER], run=SessionRun("deadbeef00", "running"))
+    assert "wf" not in agy.line({"conversation_id": CONV, "cost": 0.5})
+    store.publish(owners[CONV])
+    assert "wf deadbeef" not in agy.line({"conversation_id": CONV, "cost": 0.5})
+    assert agy.line({"conversation_id": OTHER, "cost": 0.5}) == "unknown · wf deadbeef running · unknown · ~$0.50"
+    for payload in ({"conversation_id": "c1", "session_id": CONV}, {"session_id": "s1"}, {}):
+        assert agy.workflow_token(payload) is None
+    unregistered = {"conversation_id": "99999999-aaaa-4bbb-8ccc-dddddddddddd"}
+    assert agy.workflow_token(unregistered) is None
+
+
+def test_failed_status_read_leaves_the_line_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+
+    def boom():
+        raise OSError("store unreadable")
+
+    monkeypatch.setattr(agy, "_status_store", boom)
+    assert agy.line({"conversation_id": CONV, "cost": 0.5}) == "unknown · unknown · ~$0.50"
+
+
 def test_payload_cost_still_wins_unmarked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [])
     assert agy.line({**PROBE, "cost": 0.5}).endswith("~$0.50")

@@ -525,7 +525,7 @@ entered below.
 ## Adjudicated and CLOSED 2026-07-21 — no longer a residual
 
 `coordinator_core/install/substrate.py` `_write_agent_forwarder` (formerly a generated
-`#!/bin/sh` bin-forwarder onto the coordinator-claude/DoE tree) was the one open scope decision
+`#!/bin/sh` bin-forwarder onto the agent-coordinator/DoE tree) was the one open scope decision
 under this section. Resolved as **native port**, not a carve-out (`daca1c74`): the forwarder emits
 `#!/usr/bin/env python3`. The carve-out case did not survive inspection — its `sh` shebang was
 never load-bearing, because both target classes resolve their sibling `lib/` from their OWN file

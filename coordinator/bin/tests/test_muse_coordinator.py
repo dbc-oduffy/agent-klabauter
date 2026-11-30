@@ -41,7 +41,7 @@ def test_a_missing_muse_bin_falls_to_the_next_rung(tmp_path):
     on_path = _touch(tmp_path / "bin" / "muse.exe")
     env = {"MUSE_BIN": str(tmp_path / "gone"), "PATH": str(tmp_path / "bin"), "PATHEXT": ".EXE"}
     got = mc.resolve_muse_binary(env, "win32", NAMES)
-    assert got.rung == "PATH" and Path(got.binary) == Path(on_path)
+    assert got.rung == "PATH" and str(got.binary).lower() == str(on_path).lower()
 
 
 def test_win32_localappdata_rung_resolves_without_path(tmp_path):
@@ -155,3 +155,649 @@ def test_posix_launch_execs_the_resolved_binary(tmp_path, monkeypatch):
 
 def test_the_registry_muse_binaries_are_what_the_path_walk_uses():
     assert mc._muse_binaries() == NAMES
+
+
+SID = "01a229a1-22f3-7ae3-9268-af9da81f4448"
+M = 1_000_000
+
+
+def _rates(i=3.0, o=15.0, cr=0.3, cw=3.75):
+    from coordinator_core.tui_status.session_status import EffectiveRates
+
+    return EffectiveRates("test", i, o, cr, cw)
+
+
+def _usage(model="m", i=0, o=0, cr=0, cw=0, rates="default"):
+    from coordinator_core.tui_status.session_status import ModelUsage
+
+    return ModelUsage("muse", model, i, o, cr, _rates() if rates == "default" else rates, cw)
+
+
+def test_mixed_models_sum_each_models_own_rates_without_double_counting_cache():
+    cheap = _usage("a", i=M, o=M, cr=M, cw=M)
+    dear = _usage("b", i=2 * M, o=0, cr=0, cw=0, rates=_rates(i=10.0))
+    assert mc.usage_usd((cheap, dear)) == pytest.approx(3.0 + 15.0 + 0.3 + 3.75 + 20.0)
+
+
+def test_zero_usage_is_a_known_zero_even_without_rates():
+    assert mc.usage_usd((_usage(rates=None),)) == 0.0
+
+
+@pytest.mark.parametrize("usage", [
+    None,
+    (),
+    (_usage(i=None),),
+    (_usage(cr=None),),
+    (_usage(cw=None),),
+    (_usage(i=-1),),
+    (_usage(i=True),),
+    (_usage(i=5, rates=None),),
+    (_usage(o=5, rates=_rates(o=None)),),
+    (_usage(cr=5, rates=_rates(cr=None)),),
+    (_usage("a", i=M), _usage("b", i=M, rates=None)),
+])
+def test_missing_counts_or_rates_are_unknown_not_zero(usage):
+    assert mc.usage_usd(usage) is None
+
+
+def _registry(monkeypatch, rows):
+    from coordinator_core.session import external_registry
+
+    monkeypatch.setattr(external_registry, "lookup", lambda sid, directory=None: rows.get(sid))
+
+
+def _row(name="repo-muse-ab-1"):
+    return {"pid": 4242, "start_epoch": 1.0, "cwd": str(Path(__file__).resolve().parent), "name": name,
+            "address_version": 1, "registration_generation": "gen-1", "observed_at": 1.0}
+
+
+def _store(tmp_path):
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    return SessionStatusStore(tmp_path / "status")
+
+
+def test_the_row_shows_the_registered_address_and_reproducible_dollars(tmp_path, monkeypatch):
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+    from coordinator_core.tui_status.session_status import registered_session_owner
+
+    _registry(monkeypatch, {SID: _row()})
+    store = _store(tmp_path)
+    store.publish(registered_session_owner(SID), run=SessionRun("run-77", "running"),
+                  usage=(_usage(i=M, o=M),))
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · ~$18.00 · run run-77 running"
+    assert mc.status_row(SID, store) == mc.status_row(SID, store)
+
+
+def test_a_terminal_outcome_replaces_the_stage_in_the_row(tmp_path, monkeypatch):
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+    from coordinator_core.tui_status.session_status import registered_session_owner
+
+    _registry(monkeypatch, {SID: _row()})
+    store = _store(tmp_path)
+    store.publish(registered_session_owner(SID), run=SessionRun("run-77", "done", terminal_outcome="landed"),
+                  usage=(_usage(),))
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · ~$0.00 · run run-77 landed"
+
+
+def test_without_the_muse_provider_the_address_and_dollars_show_unknown(tmp_path, monkeypatch):
+    from coordinator_core.session import external_registry
+
+    monkeypatch.setattr(external_registry, "PROVIDERS", ("codex", "agy", "grok", "mistral"))
+    assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown"
+
+
+def test_a_registered_session_without_published_usage_shows_unknown_dollars(tmp_path, monkeypatch):
+    _registry(monkeypatch, {SID: _row()})
+    assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown"
+
+
+def test_another_uuid_never_borrows_a_registered_address(tmp_path, monkeypatch):
+    _registry(monkeypatch, {SID: _row()})
+    assert mc.status_row("01a229a1-22f3-7ae3-9268-af9da81f4449", _store(tmp_path)) == "unknown · unknown"
+
+
+def test_status_row_flag_prints_the_row_and_never_resolves_a_binary(monkeypatch, capsys):
+    monkeypatch.setattr(mc, "resolve_muse_binary", lambda *a, **k: pytest.fail("resolved a binary"))
+    monkeypatch.setattr(mc, "status_row", lambda sid: f"row for {sid}")
+    assert mc.main([mc.STATUS_ROW_FLAG, SID], {}, "linux") == 0
+    assert capsys.readouterr().out.strip() == f"row for {SID}"
+
+
+def test_status_row_flag_with_extra_arguments_is_still_a_launch(tmp_path, capsys):
+    muse = _touch(tmp_path / ".local" / "bin" / "muse")
+    assert mc.main([mc.STATUS_ROW_FLAG, SID, "--dry-run"], {"HOME": str(tmp_path), "PATH": ""}, "linux") == 0
+    assert json.loads(capsys.readouterr().out)["argv"][0] == muse
+
+
+def _registry_row(tmp_path, monkeypatch, *, start_epoch, name="repo-muse-ab-1"):
+    import os
+
+    import psutil
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    folder = tmp_path / "settings" / "host-sessions" / "muse"
+    folder.mkdir(parents=True)
+    row = {"schema_version": 1, "provider": "muse", "session_id": SID, "pid": os.getpid(),
+           "start_epoch": start_epoch if start_epoch is not None else int(psutil.Process().create_time()),
+           "cwd": str(tmp_path), "name": name, "address_version": 1, "registration_generation": "gen-1",
+           "observed_at": 1.0}
+    (folder / f"{SID}.json").write_text(json.dumps(row))
+
+
+def test_a_row_for_this_process_birth_shows_its_registered_address(tmp_path, monkeypatch):
+    from coordinator_core.tui_status.session_status import registered_session_owner
+
+    _registry_row(tmp_path, monkeypatch, start_epoch=None)
+    store = _store(tmp_path)
+    store.publish(registered_session_owner(SID), usage=(_usage(i=M),))
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · ~$3.00"
+
+
+def test_a_stale_address_with_the_wrong_birth_shows_unknown(tmp_path, monkeypatch):
+    from coordinator_core.tui_status.session_status import SessionOwner
+
+    _registry_row(tmp_path, monkeypatch, start_epoch=None)
+    store = _store(tmp_path)
+    store.publish(SessionOwner(SID, "gen-1", "repo-muse-ab-1"), usage=(_usage(i=M),))
+    path = tmp_path / "settings" / "host-sessions" / "muse" / f"{SID}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "start_epoch": 1_000_000}))
+    assert mc.status_row(SID, store) == "unknown · unknown"
+
+
+WF_NAME = "coordinator-engine-run"
+
+
+def _hook_payload(**over):
+    payload = {"session_id": SID, "turn_id": "t-1", "tool_name": "workflow", "cwd": "/repo",
+               "tool_input": {"name": WF_NAME, "args": {"ask": "do the thing"}}}
+    return {**payload, **over}
+
+
+class _Submit:
+    def __init__(self, reply=None):
+        self.calls = []
+        self.reply = {"run_id": "run-engine-1"} if reply is None else reply
+
+    def __call__(self, params):
+        self.calls.append(params)
+        return self.reply
+
+
+def _lookup(name="repo-muse-ab-1"):
+    return lambda sid: {"name": name, "address_version": 1} if sid == SID else None
+
+
+def _hook(event, payload, tmp_path, submit, lookup=None, store=None):
+    return mc.workflow_hook(event, payload, submit=submit, directory=tmp_path / "corr",
+                            lookup=lookup or _lookup(), store=store or _store(tmp_path))
+
+
+def test_a_workflow_launch_submits_one_engine_ask_as_the_registered_session_and_passes_the_run_id_on(tmp_path):
+    submit = _Submit()
+    out = _hook("PreToolUse", _hook_payload(), tmp_path, submit)["hookSpecificOutput"]
+    assert submit.calls == [{"ask": "do the thing", "ask_source": "relayed", "session_id": SID,
+                             "caller": "repo-muse-ab-1", "cwd": "/repo", "backend": "muse"}]
+    assert out["updatedInput"]["args"] == {"ask": "do the thing", "engine_run_id": "run-engine-1",
+                                           "native_session_id": SID}
+    assert out["updatedInput"]["name"] == WF_NAME
+    assert "run-engine-1" in out["additionalContext"]
+
+
+def test_a_retried_launch_reuses_the_stored_run_and_submits_nothing(tmp_path):
+    submit = _Submit()
+    first = _hook("PreToolUse", _hook_payload(), tmp_path, submit)
+    again = _hook("PreToolUse", _hook_payload(), tmp_path, submit)
+    assert len(submit.calls) == 1 and again == first
+
+
+def test_the_same_ask_in_another_turn_is_a_new_launch(tmp_path):
+    submit = _Submit()
+    _hook("PreToolUse", _hook_payload(), tmp_path, submit)
+    _hook("PreToolUse", _hook_payload(turn_id="t-2"), tmp_path, submit)
+    assert len(submit.calls) == 2
+
+
+def test_the_correlation_is_on_disk_before_the_hook_returns(tmp_path):
+    _hook("PreToolUse", _hook_payload(), tmp_path, _Submit())
+    rows = [json.loads(p.read_text()) for p in (tmp_path / "corr" / SID).glob("*.json")]
+    assert [(r["session_id"], r["run_id"], r["alias"]) for r in rows] == [(SID, "run-engine-1", "repo-muse-ab-1")]
+
+
+def test_the_launch_binds_the_run_so_the_status_row_names_the_engine_run(tmp_path, monkeypatch):
+    from coordinator_core.tui_status import session_status
+
+    _registry(monkeypatch, {SID: _row()})
+    store = _store(tmp_path)
+    bound = []
+    monkeypatch.setattr(store, "bind_run", lambda owner, root, run_id: bound.append((owner.session_id, run_id)))
+    _hook("PreToolUse", _hook_payload(), tmp_path, _Submit(), store=store)
+    assert bound == [(SID, "run-engine-1")]
+    assert session_status.registered_session_owner(SID).session_id == SID
+
+
+def test_a_session_without_a_registered_address_submits_nothing_and_says_so(tmp_path):
+    submit = _Submit()
+    out = _hook("PreToolUse", _hook_payload(), tmp_path, submit, lookup=lambda sid: None)
+    assert submit.calls == []
+    assert "no registered address" in out["hookSpecificOutput"]["additionalContext"]
+    assert "updatedInput" not in out["hookSpecificOutput"]
+
+
+def test_a_refused_submit_leaves_no_correlation_and_never_denies(tmp_path):
+    out = _hook("PreToolUse", _hook_payload(), tmp_path, _Submit({"refused": "bad-request"}))
+    assert "bad-request" in out["hookSpecificOutput"]["additionalContext"]
+    assert "permissionDecision" not in out["hookSpecificOutput"]
+    assert not (tmp_path / "corr" / SID).exists()
+    retry = _Submit()
+    _hook("PreToolUse", _hook_payload(), tmp_path, retry)
+    assert len(retry.calls) == 1
+
+
+def test_a_launch_without_an_ask_submits_nothing(tmp_path):
+    submit = _Submit()
+    payload = _hook_payload(tool_input={"name": WF_NAME, "args": {}})
+    assert "no args.ask" in _hook("PreToolUse", payload, tmp_path, submit)["hookSpecificOutput"]["additionalContext"]
+    assert submit.calls == []
+
+
+@pytest.mark.parametrize("payload", [
+    {"tool_name": "bash"},
+    {"tool_input": {"name": "someone-elses-workflow", "args": {"ask": "x"}}},
+    {"session_id": 7},
+])
+def test_any_other_tool_call_is_left_alone(tmp_path, payload):
+    submit = _Submit()
+    assert _hook("PreToolUse", _hook_payload(**payload), tmp_path, submit) is None
+    assert submit.calls == []
+
+
+@pytest.mark.parametrize("bad", ["../escape", "..", ".", f"{SID}\n", "a/b", "a\\b", ""])
+def test_an_unsafe_session_id_never_reaches_a_path_or_the_engine(tmp_path, bad):
+    submit = _Submit()
+    for event in ("PreToolUse", "PostToolUse"):
+        assert _hook(event, _hook_payload(session_id=bad), tmp_path, submit,
+                     lookup=lambda sid: {"name": "x", "address_version": 1}) is None
+    assert submit.calls == [] and not (tmp_path / "corr").exists() and not (tmp_path / "escape").exists()
+    assert mc.status_row(bad, object()) == "unknown · unknown"
+
+
+def test_a_safe_id_is_matched_in_full_and_a_dot_only_name_is_refused():
+    assert mc._safe_id(SID) and mc._safe_id("run-1.a_b")
+    assert not mc._safe_id(SID + "\n") and not mc._safe_id("..") and not mc._safe_id(None)
+
+
+def test_identical_launches_without_a_call_id_are_separate_once_the_first_has_ended(tmp_path):
+    submit = _Submit()
+    bare = _hook_payload(turn_id=None)
+    first = _hook("PreToolUse", bare, tmp_path, submit)
+    assert _hook("PreToolUse", bare, tmp_path, submit) == first and len(submit.calls) == 1
+    _hook("PostToolUse", bare, tmp_path, submit)
+    _hook("PreToolUse", bare, tmp_path, submit)
+    assert len(submit.calls) == 2
+
+
+def test_a_launch_with_a_call_id_stays_one_launch_after_its_terminal_callback(tmp_path):
+    submit = _Submit()
+    _hook("PreToolUse", _hook_payload(), tmp_path, submit)
+    _hook("PostToolUse", _hook_payload(), tmp_path, submit)
+    _hook("PreToolUse", _hook_payload(), tmp_path, submit)
+    assert len(submit.calls) == 1
+
+
+def test_the_terminal_callback_stamps_the_correlation_and_submits_nothing(tmp_path):
+    submit = _Submit()
+    _hook("PreToolUse", _hook_payload(), tmp_path, submit)
+    landed = _hook_payload(tool_input={"name": WF_NAME, "args": {"ask": "do the thing", "engine_run_id": "run-engine-1"}})
+    assert _hook("PostToolUse", landed, tmp_path, submit) is None
+    rows = [json.loads(p.read_text()) for p in (tmp_path / "corr" / SID).glob("*.json")]
+    assert [r["native_terminal"] for r in rows] == ["completed"] and len(submit.calls) == 1
+    failed = _hook_payload(tool_input={"name": WF_NAME, "args": {"ask": "do the thing"}}, tool_response={"is_error": True})
+    _hook("PostToolUse", failed, tmp_path, submit)
+    assert [json.loads(p.read_text())["native_terminal"] for p in (tmp_path / "corr" / SID).glob("*.json")] == ["failed"]
+
+
+def test_the_hook_flag_prints_the_rewrite_and_never_resolves_a_binary(monkeypatch, capsys):
+    import io
+
+    monkeypatch.setattr(mc, "resolve_muse_binary", lambda *a, **k: pytest.fail("resolved a binary"))
+    monkeypatch.setattr(mc, "workflow_hook", lambda event, payload: {"event": event, "sid": payload["session_id"]})
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": SID})))
+    assert mc.main([mc.WORKFLOW_HOOK_FLAG, "PreToolUse"], {}, "linux") == 0
+    assert json.loads(capsys.readouterr().out) == {"event": "PreToolUse", "sid": SID}
+
+
+def test_the_hook_flag_swallows_a_broken_payload_and_prints_nothing(monkeypatch, capsys):
+    import io
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
+    assert mc.main([mc.WORKFLOW_HOOK_FLAG, "PreToolUse"], {}, "linux") == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_engine_submit_reports_an_unreachable_engine_as_a_refusal(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "none"))
+    assert mc.engine_submit({"ask": "x"})["refused"].startswith("engine unreachable")
+
+
+def test_a_retry_carrying_the_rewritten_args_is_the_same_launch(tmp_path):
+    submit = _Submit()
+    first = _hook("PreToolUse", _hook_payload(), tmp_path, submit)
+    rewritten = first["hookSpecificOutput"]["updatedInput"]
+    again = _hook("PreToolUse", _hook_payload(tool_input=rewritten), tmp_path, submit)
+    assert len(submit.calls) == 1
+    assert again["hookSpecificOutput"]["updatedInput"]["args"]["engine_run_id"] == "run-engine-1"
+
+
+@pytest.mark.parametrize("response", [
+    {"workflowRunId": "wf-9"},
+    {"result": {"workflow_run_id": "wf-9"}},
+    json.dumps({"workflowRunId": "wf-9"}),
+])
+def test_the_native_workflow_run_id_is_stored_against_the_engine_run(tmp_path, response):
+    submit = _Submit()
+    _hook("PreToolUse", _hook_payload(), tmp_path, submit)
+    landed = _hook_payload(tool_response=response)
+    _hook("PostToolUse", landed, tmp_path, submit)
+    rows = [json.loads(p.read_text()) for p in (tmp_path / "corr" / SID).glob("*.json")]
+    assert [(r["run_id"], r["native_run_id"]) for r in rows] == [("run-engine-1", "wf-9")]
+    assert len(submit.calls) == 1
+
+
+class _Run:
+    def __init__(self, run_id, stage, terminal_outcome=None):
+        self.run_id, self.stage, self.terminal_outcome = run_id, stage, terminal_outcome
+
+
+class _Status:
+    def __init__(self, run):
+        self.run = run
+
+
+class _Seq:
+    """A store whose read() yields each scripted status in turn, then repeats the last."""
+
+    def __init__(self, *runs):
+        self.runs, self.reads = list(runs), 0
+
+    def read(self, sid):
+        run = self.runs[min(self.reads, len(self.runs) - 1)]
+        self.reads += 1
+        return _Status(run)
+
+
+def test_follow_run_returns_at_once_when_the_stage_already_differs():
+    store = _Seq(_Run("r1", "staged"))
+    assert mc.follow_run(SID, "r1", "minted", store=store, sleep=lambda s: pytest.fail("slept")) == {
+        "run_id": "r1", "stage": "staged", "terminal": ""}
+
+
+def test_follow_run_waits_for_the_next_stage_and_reports_the_terminal_outcome():
+    store = _Seq(_Run("r1", "minted"), _Run("r1", "minted"), _Run("r1", "staged", "landed"))
+    ticks = iter(range(100))
+    got = mc.follow_run(SID, "r1", "minted", store=store, sleep=lambda s: None, now=lambda: next(ticks))
+    assert got == {"run_id": "r1", "stage": "landed", "terminal": "landed"} and store.reads == 3
+
+
+def test_follow_run_gives_up_at_the_deadline_with_the_unchanged_stage():
+    ticks = iter(range(0, 1000, 40))
+    got = mc.follow_run(SID, "r1", "minted", store=_Seq(_Run("r1", "minted")), sleep=lambda s: None,
+                        now=lambda: next(ticks), wait=90.0)
+    assert got == {"run_id": "r1", "stage": "minted", "terminal": ""}
+
+
+def test_follow_run_never_reports_another_runs_stage_as_this_runs():
+    got = mc.follow_run(SID, "r1", "unknown", store=_Seq(_Run("r2", "staged", "landed")), sleep=lambda s: None,
+                        now=iter(range(0, 1000, 40)).__next__)
+    assert got == {"run_id": "r1", "stage": "unknown", "terminal": ""}
+    assert mc.run_state(SID, "r1", _Seq(None))["stage"] == "unknown"
+
+
+def test_the_follow_run_flag_prints_one_json_line_and_ignores_unsafe_ids(monkeypatch, capsys):
+    monkeypatch.setattr(mc, "follow_run", lambda sid, run, after: {"run_id": run, "stage": after, "terminal": ""})
+    assert mc.main([mc.FOLLOW_RUN_FLAG, SID, "r1", "staged"], {}, "linux") == 0
+    assert json.loads(capsys.readouterr().out) == {"run_id": "r1", "stage": "staged", "terminal": ""}
+    monkeypatch.setattr(mc, "resolve_muse_binary", lambda *a, **k: pytest.fail("fell through to launching muse"))
+    for bad in ([SID, "r1; rm", "staged"], [SID, "r1"], [SID, "r1", "staged", "extra"], [SID, "r1", "..\n"]):
+        assert mc.main([mc.FOLLOW_RUN_FLAG, *bad], {}, "linux") == 2
+
+
+def _pipe_row(tmp_path, monkeypatch, *, lookups, sizes, lines, **kw):
+    """Run row_follow once per scripted step against a pipe standing in for the terminal; returns (reason, bytes)."""
+    import os
+
+    r, w = os.pipe()
+    os.set_blocking(r, False)
+    steps = iter(lookups)
+    dims = iter(sizes)
+    rendered = iter(lines)
+    monkeypatch.setattr(mc, "status_row", lambda sid, store=None: next(rendered))
+    spawned = []
+    monkeypatch.setattr(mc.subprocess, "Popen", lambda *a, **k: spawned.append(a) or pytest.fail("spawned"))
+    monkeypatch.setattr(mc.subprocess, "run", lambda *a, **k: spawned.append(a) or pytest.fail("spawned"))
+    clock = iter(range(0, 10_000))
+    reason = mc.row_follow(SID, w, store=object(), lookup=lambda sid: next(steps), size=lambda: next(dims),
+                           sleep=lambda s: None, now=lambda: next(clock) * 0.001, **kw)
+    os.close(w)
+    out = b""
+    while chunk := os.read(r, 65536):
+        out += chunk
+    os.close(r)
+    assert spawned == []
+    return reason, out.decode()
+
+
+def test_the_row_paints_the_last_line_reversed_between_cursor_save_and_restore(tmp_path, monkeypatch):
+    _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}], sizes=[(80, 24)], lines=["repo-muse-ab-1 · ~$1.00"],
+                       iterations=1)
+    assert out == "\x1b7\x1b[24;1H\x1b[2K\x1b[7mrepo-muse-ab-1 · ~$1.00\x1b[0m\x1b8"
+
+
+def test_an_unchanged_line_is_not_repainted_but_a_change_or_a_resize_is(tmp_path, monkeypatch):
+    _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}] * 4, sizes=[(80, 24), (80, 24), (80, 24), (60, 10)],
+                       lines=["a", "a", "b", "b"], iterations=4)
+    assert out.count("\x1b7") == 3
+    assert "\x1b[24;1H\x1b[2K\x1b[7ma" in out and "\x1b[24;1H\x1b[2K\x1b[7mb" in out and "\x1b[10;1H\x1b[2K\x1b[7mb" in out
+
+
+def test_the_row_is_repainted_on_its_interval_so_a_host_repaint_is_undone(tmp_path, monkeypatch):
+    _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}] * 3, sizes=[(80, 24)] * 3, lines=["a"] * 3,
+                       iterations=3, repaint=0.0015)
+    assert out.count("\x1b7") == 2
+
+
+def test_a_line_wider_than_the_terminal_is_cut_to_fit(tmp_path, monkeypatch):
+    _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}], sizes=[(10, 5)], lines=["0123456789ABCDEF"], iterations=1)
+    assert "\x1b[7m012345678\x1b[0m" in out
+
+
+def test_the_row_ends_and_is_cleared_once_the_registration_is_gone(tmp_path, monkeypatch):
+    reason, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}, None, None], sizes=[(80, 24)] * 4,
+                            lines=["a", "a", "a"], iterations=10)
+    assert reason == "ended"
+    assert out.endswith("\x1b7\x1b[24;1H\x1b[2K\x1b8")
+
+
+def test_a_session_that_never_registers_ends_after_the_grace(tmp_path, monkeypatch):
+    reason, _ = _pipe_row(tmp_path, monkeypatch, lookups=[None] * 50, sizes=[(80, 24)] * 50, lines=["u"] * 50,
+                          iterations=50, grace=0.005)
+    assert reason == "ended"
+
+
+def test_a_session_still_registering_within_the_grace_keeps_the_row_running(tmp_path, monkeypatch):
+    reason, _ = _pipe_row(tmp_path, monkeypatch, lookups=[None, None, {"x": 1}], sizes=[(80, 24)] * 3, lines=["u"] * 3,
+                          iterations=3, grace=60.0)
+    assert reason == "running"
+
+
+def test_an_unwritable_terminal_ends_the_follower_quietly(tmp_path, monkeypatch):
+    import os
+
+    r, w = os.pipe()
+    os.close(r)
+    monkeypatch.setattr(mc, "status_row", lambda sid, store=None: "a")
+    reason = mc.row_follow(SID, w, store=object(), lookup=lambda sid: {"x": 1}, size=lambda: (80, 24),
+                           sleep=lambda s: None, iterations=2)
+    os.close(w)
+    assert reason == "tty-lost"
+
+
+def test_the_follower_renders_the_same_text_as_the_status_row_flag(tmp_path, monkeypatch):
+    import os
+
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+    from coordinator_core.tui_status.session_status import registered_session_owner
+
+    _registry(monkeypatch, {SID: _row()})
+    store = _store(tmp_path)
+    store.publish(registered_session_owner(SID), run=SessionRun("run-77", "staged"), usage=(_usage(i=M, o=M),))
+    r, w = os.pipe()
+    os.set_blocking(r, False)
+    mc.row_follow(SID, w, store=store, lookup=lambda sid: {"x": 1}, size=lambda: (120, 30), sleep=lambda s: None,
+                  iterations=1)
+    os.close(w)
+    painted = os.read(r, 65536).decode()
+    os.close(r)
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · ~$18.00 · run run-77 staged"
+    assert f"\x1b[7m{mc.status_row(SID, store)}\x1b[0m" in painted
+
+
+def test_the_session_start_hook_starts_one_follower_per_session(tmp_path):
+    spawned = []
+    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="linux",
+                        alive=lambda pidfile, sid: False) is True
+    assert spawned == [SID]
+    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="linux",
+                        alive=lambda pidfile, sid: True) is False
+    assert spawned == [SID]
+
+
+def test_the_session_start_hook_starts_a_follower_on_win32_too(tmp_path):
+    spawned = []
+    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="win32",
+                        alive=lambda pidfile, sid: False) is True
+    assert spawned == [SID]
+
+
+def test_the_win32_follower_inherits_the_console_and_is_not_spawned_without_one(monkeypatch):
+    popen = []
+    monkeypatch.setattr(mc.sys, "platform", "win32")
+    monkeypatch.setattr(mc.subprocess, "Popen", lambda *a, **k: popen.append(k))
+    monkeypatch.setattr(mc, "_has_console", lambda: False)
+    mc._spawn_follower(SID)
+    assert popen == []
+    monkeypatch.setattr(mc, "_has_console", lambda: True)
+    mc._spawn_follower(SID)
+    assert popen[0]["creationflags"] == 0
+
+
+def test_the_posix_follower_is_spawned_without_a_console_of_its_own(monkeypatch):
+    popen = []
+    monkeypatch.setattr(mc.sys, "platform", "linux")
+    monkeypatch.setattr(mc.subprocess, "Popen", lambda *a, **k: popen.append(k))
+    monkeypatch.setattr(mc, "_has_console", lambda: pytest.fail("posix probed a console"))
+    mc._spawn_follower(SID)
+    assert popen[0]["creationflags"] == getattr(mc.subprocess, "CREATE_NO_WINDOW", 0)
+
+
+@pytest.mark.parametrize("payload,platform", [
+    ({"session_id": 7}, "linux"),
+    ({"session_id": "a b"}, "linux"),
+    ({}, "linux"),
+])
+def test_the_session_start_hook_starts_nothing_without_a_usable_session(tmp_path, payload, platform):
+    spawned = []
+    assert mc.start_row(payload, directory=tmp_path, spawn=spawned.append, platform=platform,
+                        alive=lambda pidfile, sid: False) is False
+    assert spawned == []
+
+
+def test_the_follower_pidfile_names_a_live_follower_of_that_session_only(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    pidfile = tmp_path / f"{SID}.pid"
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", mc.ROW_FOLLOW_FLAG, SID])
+    try:
+        pidfile.write_text(str(child.pid))
+        assert mc._follower_alive(pidfile, SID) is True
+        assert mc._follower_alive(pidfile, "other-session") is False
+        pidfile.write_text(str(os.getpid()))
+        assert mc._follower_alive(pidfile, SID) is False
+    finally:
+        child.kill()
+        child.wait()
+    assert mc._follower_alive(pidfile, SID) is False
+
+
+def test_a_live_follower_is_recognised_without_psutil_and_a_dead_pid_is_not(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    pidfile = tmp_path / f"{SID}.pid"
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", mc.ROW_FOLLOW_FLAG, SID])
+    try:
+        pidfile.write_text(str(child.pid))
+        with monkeypatch.context() as m:
+            m.setitem(sys.modules, "psutil", None)
+            assert mc._follower_alive(pidfile, SID) is True
+    finally:
+        child.kill()
+        child.wait()
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "psutil", None)
+        assert mc._follower_alive(pidfile, SID) is False
+
+
+def test_the_follower_claim_is_atomic_and_yields_only_to_a_live_follower(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    pidfile = tmp_path / "rows" / f"{SID}.pid"
+    pidfile.parent.mkdir()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", mc.ROW_FOLLOW_FLAG, SID])
+    try:
+        pidfile.write_text(str(child.pid))
+        assert mc._claim_pidfile(pidfile, SID) is False and pidfile.read_text() == str(child.pid)
+    finally:
+        child.kill()
+        child.wait()
+    assert mc._claim_pidfile(pidfile, SID) is True and pidfile.read_text() == str(os.getpid())
+    assert mc._claim_pidfile(pidfile, SID) is True
+    assert [p.name for p in pidfile.parent.iterdir()] == [pidfile.name]
+
+
+def test_a_second_follower_for_a_live_session_exits_without_touching_the_first_claim(tmp_path, monkeypatch):
+    import os
+
+    r, w = os.pipe()
+    monkeypatch.setattr(mc, "_open_terminal", lambda: w)
+    monkeypatch.setattr(mc, "_follower_alive", lambda pidfile, sid: False)
+    monkeypatch.setattr(mc, "_claim_pidfile", lambda pidfile, sid: False)
+    monkeypatch.setattr(mc, "row_follow", lambda *a, **k: pytest.fail("ran a second follower"))
+    pidfile = tmp_path / f"{SID}.pid"
+    pidfile.write_text("4242")
+    assert mc._run_follower(SID, tmp_path) == 0
+    assert pidfile.read_text() == "4242"
+    os.close(r)
+
+
+def test_the_row_start_flag_reads_the_payload_and_never_resolves_a_binary(monkeypatch):
+    import io
+
+    started = []
+    monkeypatch.setattr(mc, "resolve_muse_binary", lambda *a, **k: pytest.fail("resolved a binary"))
+    monkeypatch.setattr(mc, "start_row", lambda payload: started.append(payload["session_id"]))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": SID})))
+    assert mc.main([mc.ROW_START_FLAG], {}, "linux") == 0
+    assert started == [SID]
+    monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
+    assert mc.main([mc.ROW_START_FLAG], {}, "linux") == 0
+
+
+def test_the_follower_without_a_controlling_terminal_exits_quietly_and_claims_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(mc.os, "open", lambda *a, **k: (_ for _ in ()).throw(OSError("no tty")))
+    assert mc._run_follower(SID, tmp_path) == 0
+    assert not list(tmp_path.glob("*.pid"))

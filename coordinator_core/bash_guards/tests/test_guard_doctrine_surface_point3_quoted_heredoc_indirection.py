@@ -107,6 +107,10 @@ ALLOW_CASES = [
         "a live marker elsewhere, an inert mention, and no write at all",
         f"eval \"$(printf %s x)\" && python - <<'PY'\nnote = 'see {GOV}'\nPY",
     ),
+    (
+        "governed read in a substitution, written only to an ungoverned path",
+        f"echo `cat {GOV}` > {UNGOVERNED}",
+    ),
 ]
 
 DENY_CASES = [
@@ -154,10 +158,6 @@ DENY_CASES = [
     (
         "subprocess smuggling a governed write out of a quoted body",
         _heredoc("import subprocess\n" f"subprocess.run(['tee','{GOV}'])"),
-    ),
-    (
-        "governed mention outside the heredoc, with a live marker",
-        f"echo `cat {GOV}` > {UNGOVERNED}",
     ),
 ]
 

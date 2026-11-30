@@ -358,3 +358,36 @@ def test_exit_zero_carries_no_cli_failure(tmp_path, monkeypatch):
     _setup(tmp_path)
     assert "cli_failure" not in _invoke(tmp_path, _writer("new"))
     assert "cli_failure" not in _invoke(tmp_path, _writer(None))
+
+
+@pytest.mark.parametrize("family", ["muse", "mistral"])
+def test_muse_and_mistral_reach_run_agent_with_their_backend(tmp_path, monkeypatch, family):
+    from coordinator_core.codex_runner import workflow
+
+    _setup(tmp_path)
+    seen: dict = {}
+    monkeypatch.setattr(fi.sys, "platform", "linux")
+
+    def run_agent(prompt, options, *, repo_root, artifact_dir, backend, **_kw):
+        seen.update(prompt=prompt, backend=backend)
+        (repo_root / "a.txt").write_text("by cli", encoding="utf-8")
+
+    monkeypatch.setattr(workflow, "run_agent", run_agent)
+    out = _invoke(tmp_path, None, family=family)
+    assert seen == {"prompt": "do it", "backend": family}
+    assert out["family_authored"] is True and out["verdict"] == "OK" and out["family"] == family
+
+
+@pytest.mark.parametrize("family", ["muse", "mistral"])
+def test_a_muse_or_mistral_launch_failure_is_recorded(tmp_path, monkeypatch, family):
+    from coordinator_core.codex_runner import workflow
+
+    _setup(tmp_path)
+
+    def missing(*a, **kw):
+        raise workflow.AgentFailed(f"{family} executable unavailable")
+
+    monkeypatch.setattr(workflow, "run_agent", missing)
+    out = _invoke(tmp_path, None, family=family)
+    assert out["family_authored"] is False and "executable unavailable" in out["blocked_reason"]
+    assert fir.read(tmp_path, "r1", "C1")[0]["exit_code"] == 1

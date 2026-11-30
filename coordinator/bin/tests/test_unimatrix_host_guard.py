@@ -754,6 +754,49 @@ def allow_rows(home):
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
 
+_WRITER = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("hg", sys.argv[1])
+hg = importlib.util.module_from_spec(spec); spec.loader.exec_module(hg)
+tag, count = sys.argv[2], int(sys.argv[3])
+pad = "x" * 24000
+for n in range(count):
+    hg._record_degrade("codex", f"{tag}-{n}", 0.5, 0.0, detail={"pad": pad})
+    hg._record_allow("codex", {"route": "warm", "guards_evaluated": [f"{tag}-{n}"], "verdicts": []})
+"""
+
+
+def test_concurrent_hook_processes_append_whole_parseable_records(settings_home):
+    writers, per = 8, 40
+    env = {**__import__("os").environ, "COORDINATOR_SETTINGS_HOME": str(settings_home)}
+    procs = [subprocess.Popen([sys.executable, "-c", _WRITER, str(SCRIPT), f"w{w}", str(per)], env=env)
+             for w in range(writers)]
+    assert [p.wait(timeout=120) for p in procs] == [0] * writers
+    submitted = sorted(f"w{w}-{n}" for w in range(writers) for n in range(per))
+    degrade = (settings_home / "host-hooks" / hg.DEGRADE_LOG_NAME).read_text().splitlines()
+    allow = (settings_home / "host-hooks" / hg.ALLOW_LOG_NAME).read_text().splitlines()
+    assert sorted(json.loads(line)["cause"] for line in degrade) == submitted
+    assert sorted(json.loads(line)["guards_evaluated"][0] for line in allow) == submitted
+
+
+def test_append_record_writes_one_newline_terminated_line_and_never_raises_through_the_recorders(tmp_path, settings_home):
+    target = tmp_path / "log.jsonl"
+    hg._append_record(target, {"a": 1})
+    hg._append_record(target, {"a": 2})
+    assert target.read_bytes() == b'{"a": 1}\n{"a": 2}\n'
+    (settings_home / "host-hooks").mkdir(parents=True)
+    (settings_home / "host-hooks" / hg.DEGRADE_LOG_NAME).mkdir()
+    hg._record_degrade("codex", "x", 0.5, 0.0)
+
+
+def test_append_record_finishes_a_record_the_kernel_wrote_short(tmp_path, monkeypatch):
+    real = hg.os.write
+    monkeypatch.setattr(hg.os, "write", lambda fd, data: real(fd, bytes(data)[:5]))
+    target = tmp_path / "log.jsonl"
+    hg._append_record(target, {"a": "x" * 40})
+    assert json.loads(target.read_bytes()) == {"a": "x" * 40} and target.read_bytes().endswith(b"\n")
+
+
 def stub_shim_with_evaluation(monkeypatch, answer, evaluation):
     monkeypatch.setattr(hg, "_load_shim", lambda root: types.SimpleNamespace(
         run=lambda host, text: answer, take_evaluation=lambda: evaluation))

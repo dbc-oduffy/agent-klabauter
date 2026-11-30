@@ -677,6 +677,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
         'registers "release.cut_tag", "release.cut_tag_and_publish"',
     ),
     ("coordinator_core.ops.repo_bootstrap", 'registers "repo.clone_and_register"'),
+    ("coordinator_core.ops.repo_induct.handler", 'registers "repo.induct"'),
     ("coordinator_core.ops.sibling_repo_provision", 'registers "repo.provision_local"'),
     ("coordinator_core.ops.resolve_mcp_server_cli_path", 'registers "mcp.resolve_server_cli_path"'),
     ("coordinator_core.ops.resolve_swept_baton", 'registers "baton.resolve_swept_in_archive"'),

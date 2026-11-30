@@ -356,7 +356,7 @@ def _merge_assemble_cold_call(op: str, params: dict) -> dict:
             repo_root=None,
             decisions=params.get("decisions"),
             force=bool(params.get("force", False)),
-            tag_prefix=params.get("tag_prefix", "v"),
+            tag_prefix=params.get("tag_prefix"),
         )
         return {"exit_code": exit_code, "report": report}
     raise ValueError(f"_merge_assemble_cold_call: unknown op {op!r}")

@@ -24,6 +24,7 @@ PAYLOAD = {"session_id": "thread-1", "cwd": "/nowhere"}
 @pytest.fixture(autouse=True)
 def _isolated_settings_home(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     for key in ("COORDINATOR_CODEX_EXPECTED_MODEL", "COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_ROLE", wm.WORKER_ENV):
         monkeypatch.delenv(key, raising=False)
 
@@ -175,6 +176,47 @@ def test_run_records_parent_as_holder_on_the_peer_row(tmp_path, monkeypatch):
     assert "bound to Codex thread" in out["systemMessage"]
     row = first_row(peers)
     assert (row["codexPid"], row["codexProcStart"]) == (9, "s")
+
+
+def _holder_box(tmp_path, monkeypatch, *, cli_pids, ancestor=None, logged=None):
+    """recorded_holder with a transient parent (pid 100): which pids are codex CLIs, the ancestor, the logged writer."""
+    liveness = hook.load_sibling("unimatrix-liveness")
+    monkeypatch.setattr(hook, "load_sibling", lambda name: liveness)
+    monkeypatch.setattr(liveness, "proc_start", lambda pid: f"start-{pid}")
+    monkeypatch.setattr(liveness, "codex_cli_process", lambda pid: pid in cli_pids)
+    monkeypatch.setattr(liveness, "codex_thread_holder", lambda home, thread: logged or {})
+    monkeypatch.setattr(hook.os, "getppid", lambda: 100)
+    monkeypatch.setattr(hook, "codex_cli_ancestor", lambda pid: ancestor if pid == 100 else None)
+
+
+def test_the_parent_is_recorded_when_it_is_the_codex_cli(tmp_path, monkeypatch):
+    _holder_box(tmp_path, monkeypatch, cli_pids={100}, ancestor=7, logged={"codexPid": 8})
+    assert hook.recorded_holder(THREAD) == {"codexPid": 100, "codexProcStart": "start-100"}
+
+
+def test_a_transient_parent_gives_way_to_the_codex_cli_ancestor(tmp_path, monkeypatch):
+    _holder_box(tmp_path, monkeypatch, cli_pids={7}, ancestor=7, logged={"codexPid": 8})
+    assert hook.recorded_holder(THREAD) == {"codexPid": 7, "codexProcStart": "start-7"}
+
+
+def test_a_resumed_thread_logs_its_dead_process_only_after_the_ancestors_are_exhausted(tmp_path, monkeypatch):
+    stale = {"codexPid": 8, "codexProcStart": "start-8"}
+    _holder_box(tmp_path, monkeypatch, cli_pids={7}, ancestor=7, logged=stale)
+    assert hook.recorded_holder(THREAD)["codexPid"] == 7
+    _holder_box(tmp_path, monkeypatch, cli_pids=set(), ancestor=None, logged=stale)
+    assert hook.recorded_holder(THREAD) == stale
+
+
+def test_with_no_codex_ancestor_and_no_log_the_parent_is_recorded_and_read_failures_fall_through(tmp_path, monkeypatch):
+    _holder_box(tmp_path, monkeypatch, cli_pids=set())
+    assert hook.recorded_holder(THREAD) == {"codexPid": 100, "codexProcStart": "start-100"}
+    liveness = hook.load_sibling("unimatrix-liveness")
+
+    def boom(*args):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(liveness, "codex_thread_holder", boom)
+    assert hook.recorded_holder(THREAD) == {"codexPid": 100, "codexProcStart": "start-100"}
 
 
 @pytest.fixture

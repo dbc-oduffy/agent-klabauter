@@ -58,3 +58,31 @@ def test_wave_without_a_testable_write_has_no_key(tmp_path: Path) -> None:
 def test_single_wave_stage_has_no_wave_targets(tmp_path: Path) -> None:
     root = _repo(tmp_path, [("C1", "pkg/a.py", None)])
     assert stage(root, run_id="r1", plan_rel=PLAN_REL).wave_test_targets == {}
+
+
+def test_declared_terminal_targets_preserve_wave_scope(three_wave: Path) -> None:
+    for name in ("test_contract.py", "test_message budget.py", "test_windows.py", "test_unrelated.py"):
+        (three_wave / "pkg" / "tests" / name).touch()
+    with (three_wave / PLAN_REL).open("a", encoding="utf-8") as plan:
+        plan.write(
+            "\n## Test surface\n\n"
+            "Run `python -m pytest pkg/tests/test_contract.py 'pkg/tests/test_message budget.py' "
+            r".\pkg\tests\test_windows.py::test_example .\pkg\tests\test_contract.py "
+            "--ignore 'pkg/tests/test_unrelated.py'`. "
+            "See `pkg/tests/test_unrelated.py` for background.\n"
+            "\n## Exit criteria\n\n"
+            "Do not run `pytest pkg/tests/test_unrelated.py` for this change.\n"
+        )
+
+    manifest = stage(three_wave, run_id="r1", plan_rel=PLAN_REL)
+
+    assert manifest.test_targets == (
+        "pkg/tests/test_contract.py",
+        "pkg/tests/test_message budget.py",
+        "pkg/tests/test_windows.py",
+    )
+    assert manifest.no_test_target is None
+    assert manifest.wave_test_targets == {
+        "0": ("pkg/tests/test_a.py",),
+        "1": ("pkg/tests/test_a.py", "pkg/tests/test_b.py"),
+    }

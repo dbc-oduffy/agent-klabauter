@@ -244,7 +244,6 @@ def _carries_hand_repair(text: object) -> bool:
 
 
 INVOKE_SUBMIT = "coordinator-invoke engine_ask.submit"
-RESUME_RUN_ID_ARG = "resume_run_id"
 # `Workflow(...)` has no counterpart on a host without the Workflow tool; the engine-ask refire there is the CLI submit.
 _ENGINE_ASK_WORKFLOW_CALL = re.compile(r'Workflow\(\{name: "coordinator:engine-ask", args: (\{.*\})\}\)', re.S)
 
@@ -267,8 +266,8 @@ def detect_host(env: dict | None = None) -> str | None:
 def host_native_call(call: str, host: str | None) -> str:
     """`call` as the host runs it: an engine-ask `Workflow(...)` call becomes the CLI submit on a Workflow-less host.
 
-    Any other call, or a Claude host, comes back unchanged. `resume_run_id` is not an `engine_ask.submit` param
-    and is dropped; the halted run resumes through `workflow.revise`.
+    Any other call, or a Claude host, comes back unchanged. `resume_run_id` rides into the submit
+    (`engine_ask_submit._EXTRA_KEYS`), which resumes the halted run.
     """
     from coordinator_core.warp_fire import NO_WORKFLOW_HOSTS
 
@@ -281,7 +280,6 @@ def host_native_call(call: str, host: str | None) -> str:
         return call
     if not isinstance(args, dict):
         return call
-    args.pop(RESUME_RUN_ID_ARG, None)
     return f"{INVOKE_SUBMIT} '{json.dumps(args, separators=(',', ':'))}'"
 
 
@@ -437,7 +435,6 @@ _HOST_NATIVE_JS = "\n".join(
         "  let _a;",
         "  try { _a = JSON.parse(_m[1]); } catch (_e) { return _call; }",
         "  if (!_a || typeof _a !== 'object' || Array.isArray(_a)) return _call;",
-        f"  delete _a[{json.dumps(RESUME_RUN_ID_ARG)}];",
         f"  return {json.dumps(INVOKE_SUBMIT + ' ')} + \"'\" + JSON.stringify(_a) + \"'\";",
         "}",
     ]

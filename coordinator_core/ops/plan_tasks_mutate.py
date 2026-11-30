@@ -712,6 +712,11 @@ def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> di
 
     if not isinstance(task, dict) or not task.get("id"):
         return _err("add-task: 'task' must be a dict with a non-empty 'id'")
+    body = task.get("body")
+    if "description" in task and not (isinstance(body, str) and body.strip()):
+        return _err(
+            "add-task: 'task.description' is ignored by dispatch. Use 'task.body' for worker instructions."
+        )
 
     _state: dict = {"applied": False, "message": "", "warnings": []}
 
@@ -785,6 +790,67 @@ def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> di
         return _err(exc.args[0] if exc.args else "add-task: mutation aborted")
 
     return _ok(_state["applied"], _state["message"], warnings=_state["warnings"])
+
+
+def _remove_tasks(plan_path: str, ids: list, worktree: Path, repo_root: Path, *, refuse) -> dict:
+    """invariant: all-or-nothing; any abort leaves the plan byte-identical."""
+    try:
+        path = _resolve_path(plan_path, worktree)
+    except _PathNotContained as exc:
+        return _err(f"remove-tasks: {exc}")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+        return _err("remove-tasks: 'ids' must be a non-empty list of row ids")
+    removed = set(ids)
+    if len(removed) != len(ids):
+        return _err("remove-tasks: duplicate id in 'ids'")
+
+    def mutate(old_text: str) -> str:
+        result = locate_fenced_block(old_text)
+        if result.status is not LocateStatus.LOCATED:
+            raise MutateAbort("remove-tasks: plan has no readable task spine")
+        rows = _parse_rows_or_abort(result.body, "remove-tasks")
+        original_rows = copy.deepcopy(rows)
+        for task_id in ids:
+            count = sum(1 for r in rows if isinstance(r, dict) and r.get("id") == task_id)
+            if count != 1:
+                raise MutateAbort(
+                    f"remove-tasks: task id {task_id!r} "
+                    + ("not found" if count == 0 else f"appears {count} times")
+                )
+        for r in rows:
+            if isinstance(r, dict) and r.get("id") in removed:
+                reason = refuse(r)
+                if reason:
+                    raise MutateAbort(f"remove-tasks: row {r.get('id')!r} refused: {reason}")
+        survivors = [r for r in rows if not (isinstance(r, dict) and r.get("id") in removed)]
+        for r in survivors:
+            if not isinstance(r, dict):
+                continue
+            for edge in r.get("depends_on") or []:
+                if _edge_target(edge) in removed:
+                    raise MutateAbort(
+                        f"remove-tasks: row {r.get('id')!r} depends_on removed row {_edge_target(edge)!r}"
+                    )
+        if not survivors:
+            raise MutateAbort("remove-tasks: removal would leave a spine with no rows")
+        start, end = result.span
+        return old_text[:start] + _patch_body(result.body, original_rows, survivors) + old_text[end:]
+
+    crlf = _uses_crlf(path)
+
+    def rewrite(old: str) -> str:
+        new = mutate(old)
+        return new.replace("\n", "\r\n") if crlf and new != old else new
+
+    try:
+        locked_rmw(path, rewrite, repo_root=repo_root)
+    except FileNotFoundError:
+        return _err(f"remove-tasks: plan not found: {plan_path}")
+    except LockTimeout as exc:
+        return _err(f"remove-tasks: timed out waiting for file lock on {plan_path}: {exc}")
+    except MutateAbort as exc:
+        return _err(exc.args[0] if exc.args else "remove-tasks: mutation aborted")
+    return _ok(True, f"remove-tasks: removed {sorted(removed)}")
 
 
 _STAMP_RESERVED_DISPOSITION_FIELDS = frozenset(

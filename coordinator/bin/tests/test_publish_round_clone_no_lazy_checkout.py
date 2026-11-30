@@ -52,7 +52,7 @@ def _many_file_origin(tmp_path: Path) -> Path:
     _git_out("add", "-A", cwd=seed)
     _git_out("commit", "-m", "many files", cwd=seed)
     bare = tmp_path / "origin.git"
-    _git_out("clone", "--bare", str(seed), str(bare), cwd=tmp_path)
+    _git_out("clone", "--bare", "--no-local", str(seed), str(bare), cwd=tmp_path)
     _git_out("config", "uploadpack.allowFilter", "true", cwd=bare)
     _git_out("config", "uploadpack.allowAnySHA1InWant", "true", cwd=bare)
     return bare
@@ -146,6 +146,29 @@ def test_silent_clone_is_killed_after_the_stall_window_with_a_refusal_naming_the
         with pytest.raises(publish._PublishRoundRefused, match=r"stalled"):
             publish._clone_round_mirrors(["klab"], None)
     assert time.monotonic() - started < 1 + 2
+
+
+_LEAVES_READONLY_DEST = (
+    "import os\n"
+    "git_dir = os.path.join(sys.argv[-1], '.git')\n"
+    "os.makedirs(git_dir)\n"
+    "marker = os.path.join(git_dir, 'pack-partial')\n"
+    "open(marker, 'w').write('x')\n"
+    "os.chmod(marker, 0o444)\n"
+)
+
+
+@pytest.mark.parametrize("tail", ["time.sleep(3)\n", "sys.exit(1)\n"], ids=["stall", "non-zero-exit"])
+def test_failed_clone_leaves_no_dest_behind(monkeypatch, tmp_path, tail):
+    from coordinator_core import publish_round
+
+    _stub_round_registry(monkeypatch, tmp_path, "https://example.invalid/klab.git")
+    _use_fake_git(monkeypatch, _fake_git(tmp_path, _LEAVES_READONLY_DEST + tail), stall_s=1)
+
+    with publish_round.round_dir():
+        with pytest.raises(publish._PublishRoundRefused):
+            publish._clone_round_mirrors(["klab"], None)
+        assert not publish_round.mirror_dest("klab").exists()
 
 
 def test_streaming_runner_raises_timeout_expired_only_after_stall_s_without_output(monkeypatch, tmp_path):

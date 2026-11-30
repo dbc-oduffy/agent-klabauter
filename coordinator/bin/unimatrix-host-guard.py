@@ -160,7 +160,19 @@ def _exc_detail(exc):
     return detail
 
 
-def _record_degrade(host, cause, budget_secs, cpu_secs, verdict=None, unchecked=None, detail=None):
+def _append_record(path, rec) -> None:
+    """Append `rec` as one JSON line in a single O_APPEND write, so concurrent hook processes never split a record."""
+    data = (json.dumps(rec) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+    finally:
+        os.close(fd)
+
+
+def _record_degrade(host, cause, budget_secs, cpu_secs, verdict=None, unchecked=None, detail=None) -> None:
     """Append one JSON line naming why the guard degraded; never raises."""
     try:
         path = degrade_log_path()
@@ -173,8 +185,7 @@ def _record_degrade(host, cause, budget_secs, cpu_secs, verdict=None, unchecked=
             rec["verdict"] = verdict
         if unchecked:
             rec["unchecked"] = unchecked
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec) + "\n")
+        _append_record(path, rec)
     except Exception:
         pass
 
@@ -203,8 +214,7 @@ def _record_allow(host, evaluation, answer=None) -> None:
                "kind": "evaluated-deny" if verdict == "deny" else "evaluated-allow", "verdict": verdict,
                "route": route, "guards_evaluated": guards, "verdicts": verdicts, "chain": chain,
                "backstop_class": backstop_class}
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec) + "\n")
+        _append_record(path, rec)
     except Exception:
         pass
 

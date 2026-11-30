@@ -92,6 +92,36 @@ class TestCheckSevenGovernedGlobalSurfaceBoundaries:
         assert out["permissionDecision"] == "deny"
         assert "CLAUDE.md" in out["permissionDecisionReason"]
 
+    def test_agents_md_over_hard_limit_denies(self, tmp_path):
+        root = self._init_dev_repo(tmp_path)
+        _stage_claude_md(root, "coordinator/AGENTS.md", HARD_LIMIT_BYTES + 1)
+
+        result = _enveloped(dispatch_checks.check_validate_commit)(
+            'git commit -m "bump doctrine"', "no-session", cwd=root
+        )
+        assert result is not None
+        out = result["hookSpecificOutput"]
+        assert out["permissionDecision"] == "deny"
+        assert "AGENTS.md" in out["permissionDecisionReason"]
+
+    def test_agents_md_at_exact_hard_limit_does_not_deny(self, tmp_path):
+        root = self._init_dev_repo(tmp_path)
+        _stage_claude_md(root, "coordinator/AGENTS.md", HARD_LIMIT_BYTES)
+
+        result = _enveloped(dispatch_checks.check_validate_commit)(
+            'git commit -m "bump doctrine"', "no-session", cwd=root
+        )
+        assert result is None or result["hookSpecificOutput"]["permissionDecision"] != "deny"
+
+    def test_name_ending_in_agents_md_is_not_gated(self, tmp_path):
+        root = self._init_dev_repo(tmp_path)
+        _stage_claude_md(root, "coordinator/myagents.md", HARD_LIMIT_BYTES + 5000)
+
+        result = _enveloped(dispatch_checks.check_validate_commit)(
+            'git commit -m "bump doctrine"', "no-session", cwd=root
+        )
+        assert result is None or result["hookSpecificOutput"]["permissionDecision"] != "deny"
+
     def test_at_exact_hard_limit_does_not_deny(self, tmp_path):
         root = self._init_dev_repo(tmp_path)
         _stage_claude_md(root, "coordinator/CLAUDE.md", HARD_LIMIT_BYTES)

@@ -53,3 +53,19 @@ def test_env_argument_drives_role_and_parent_not_os_environ(tmp_path, monkeypatc
 def test_host_pid_and_env_are_keyword_only() -> None:
     with pytest.raises(TypeError):
         registry.register_current({}, None, 1)  # type: ignore[misc]
+
+
+def test_codex_teammate_roles_map_aliases_to_two_roles() -> None:
+    assert set(registry._CODEX_TEAMMATE_ROLES.values()) == {"fleet-watch", "group-em-assistant"}
+
+
+def test_register_codex_teammate_ignores_an_unnamed_agent(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    registry.register_codex_teammate({"agent_type": "worker", "agent_id": SID}, host_pid=1)
+    assert not list(tmp_path.rglob("*.json"))
+
+
+def test_close_codex_teammate_ignores_a_subagent_caller(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    registry.close_codex_teammate({"agent_id": SID, "tool_name": "close_agent"}, host_pid=1)
+    assert not list(tmp_path.rglob("*.json"))

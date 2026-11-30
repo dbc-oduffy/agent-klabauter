@@ -15,8 +15,9 @@ Spec backlink: docs/plans/2026-09-21-bug-blitz-emitter-engine-leg.md § Design
 - `check --manifest <script> --batch <batch-id> --repo-root D`: reads the
   emitted script's `const QUEUE_GRIND_MANIFEST = {...};` and one-line
   `const BATCHES = [...];`, takes that batch's row ids, recomputes each row's
-  digest under D, and prints `{"stale": [...], "vanished": [...]}`. This
-  module owns the manifest const's name.
+  digest under D, and prints `{"stale": [...], "vanished": [...]}`. Missing
+  or unreadable images also appear under `unavailable` by manifest row ID.
+  This module owns the manifest const's name.
 - `append --profile P --row-id R --digest D --stage S --verdict V --outcome O
   --evidence-file F --run-stamp T`: appends one `json.dumps(sort_keys=True)`
   line (LEDGER_LINE_FIELDS order, per `grind_vocab.LEDGER_LINE_FIELDS`) to
@@ -317,21 +318,34 @@ def cmd_check(rest: list[str]) -> int:
     if batch_rows is None:
         return _usage(f"grind-row check: batch {flags['batch']!r} is not in the manifest script")
 
+    from coordinator_core.bug_blitz.worker_clone import unavailable_rows
+
     stale: list[str] = []
-    vanished: list[str] = []
+    unavailable: list[str] = []
+    unavailable_images = unavailable_rows(repo_root)
     wanted = set(batch_rows)
     for entry in manifest:
         if entry.get("row_id") not in wanted:
             continue
         row_id = entry.get("row_id")
         entry_path = repo_root / entry.get("path", "")
-        current_digest = _sha256_file(entry_path)
+        if entry_path.stem in unavailable_images:
+            unavailable.append(row_id)
+            continue
+        try:
+            current_digest = _sha256_file(entry_path)
+        except OSError:
+            current_digest = None
         if current_digest is None:
-            vanished.append(row_id)
+            unavailable.append(row_id)
         elif current_digest != entry.get("digest"):
             stale.append(row_id)
 
-    print(json.dumps({"stale": stale, "vanished": vanished}, sort_keys=True))
+    # invariant: `vanished` keeps carrying every unavailable id; the emitted triage caller reads only it.
+    result = {"stale": stale, "vanished": unavailable}
+    if unavailable:
+        result["unavailable"] = unavailable
+    print(json.dumps(result, sort_keys=True))
     return EXIT_OK
 
 
@@ -1305,6 +1319,21 @@ def _record_token_from_transcript(open_marker: str) -> tuple[Optional[str], str]
     )
 
 
+def _spool_continuation(repo_root: Path, run_id: str) -> None:
+    """Queue the bug-blitz continuation the closing run owes. Best-effort: an error never changes the verb's exit,
+    the drain's sweep recovers the record."""
+    try:
+        from coordinator_core.bug_blitz.contract import SCRATCH_ROOT
+
+        if not (repo_root / SCRATCH_ROOT / run_id / "continuation.json").is_file():
+            return
+        from coordinator_core.bug_blitz import continuation_fire
+
+        continuation_fire.spool(repo_root, run_id)
+    except Exception:  # noqa: BLE001 - the sweep recovers it
+        return
+
+
 def cmd_run_record(rest: list[str]) -> int:
     """`run-record --profile P --run-id T [--record-file F|- | --record-urlenc E] --repo-root D`:
     atomically writes `<repo_root>/state/queue-grind/<P>/runs/<T>.json` from
@@ -1553,6 +1582,7 @@ def cmd_run_record(rest: list[str]) -> int:
         if sha is None:
             print(f"grind-row run-record: commit refused: {refusal}", file=sys.stderr)
             return EXIT_REFUSAL
+    _spool_continuation(repo_root, run_id)
     print(
         json.dumps(
             {

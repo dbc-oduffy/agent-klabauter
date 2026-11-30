@@ -26,7 +26,7 @@ def _busy() -> dict[str, float]:
 
 
 def test_argv_table_covers_the_worker_clis_with_a_source_each() -> None:
-    assert set(wm.WORKER_ARGV) == {"codex", "grok", "agy", "mistral"} == set(wm.WORKER_ARGV_SOURCE)
+    assert set(wm.WORKER_ARGV) == {"codex", "grok", "agy", "mistral", "muse"} == set(wm.WORKER_ARGV_SOURCE)
     from coordinator_core.agent_pipe.model_tiers import GROK_EXECUTE_EFFORT, model_for_role
 
     assert wm.WORKER_ARGV["codex"] == (
@@ -49,6 +49,16 @@ def test_mistral_worker_argv_carries_the_executor_model_and_no_add_dir() -> None
     assert argv == ("--auto-approve", "--model", model_for_role("mistral", "executor"))
     assert "--add-dir" not in argv
     assert "mistral" in wm.WORKER_ARGV_SOURCE["mistral"]
+
+
+def test_muse_worker_argv_is_unattended_with_the_executor_model_and_effort() -> None:
+    from coordinator_core.agent_pipe.model_tiers import MUSE_EXECUTE_EFFORT, model_for_role
+
+    argv = wm.WORKER_ARGV["muse"]
+    assert argv == ("--model", model_for_role("muse", "executor"), "--reasoning-effort", MUSE_EXECUTE_EFFORT)
+    assert "--yolo" not in argv
+    assert "--add-dir" not in argv
+    assert wm.worker_branch("muse", "box", "2026-11-30").endswith("/worker-muse-2026-11-30")
 
 
 def test_agy_worker_argv_carries_the_executor_model() -> None:

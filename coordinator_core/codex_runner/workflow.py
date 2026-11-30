@@ -32,7 +32,7 @@ from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
 from coordinator_core.codex_runner.capture_provider import captured_usage, spawn_collector
 from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
 from coordinator_core.codex_runner.resolve import (
-    codex_family_stage_argv, darwin_observed_exec, preflight_auth, resolve_codex,
+    codex_family_stage_argv, darwin_observed_exec, preflight_auth, resolve_codex, resolve_native_cli,
 )
 from coordinator_core.codex_runner.sandbox_preflight import (
     SandboxSetupRefused,
@@ -47,7 +47,10 @@ from coordinator_core import tenant_priority
 from coordinator_core.bash_guards import _heavy_command_class as capacity
 from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.agent_pipe.agy import family_stage_argv
-from coordinator_core.agent_pipe.model_tiers import GROK_EFFORTS, model_for_tier
+from coordinator_core.agent_pipe.mistral import MistralAdapter
+from coordinator_core.agent_pipe.model_tiers import (
+    AGY_EFFORTS, CLAUDE_EFFORTS, GROK_EFFORTS, MUSE_EFFORTS, model_for_tier,
+)
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
 from coordinator_core.ops.workflow_fire.headless_agents import fill_omitted_nullable, unwrap_rpc_envelope
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
@@ -862,6 +865,8 @@ def _event_provenance(path: Path, backend: str) -> dict:
         result["model"] = _grok_envelope_model(raw) or "unknown"
     elif backend == "agy":
         result["model"] = _agy_log_model(path.with_name(_AGY_LOG_NAME)) or "unknown"
+    elif backend == "muse":
+        result["model"] = _muse_event_model(lines) or "unknown"
     for line in lines:
         try:
             event = json.loads(line)
@@ -1109,7 +1114,7 @@ def _record_execution(parent, fire, request, phase, *, receipt=None) -> None:
         return
 
 
-_FAMILY_BACKENDS = ("grok", "agy")
+_FAMILY_BACKENDS = ("grok", "agy", "muse", "mistral")
 _AGY_LOG_NAME = "agy.log"
 _AGY_OK = frozenset({"success", "ok", "completed", "done"})
 _FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
@@ -1274,14 +1279,75 @@ def _agy_effort(options: dict) -> str | None:
     effort = options.get("effort")
     if effort is None:
         return None
+    if not isinstance(effort, str) or effort not in AGY_EFFORTS:
+        raise AgentFailed(f"effort must be an Agy reasoning effort: {', '.join(sorted(AGY_EFFORTS))}")
+    return effort
+
+
+def _claude_effort(options: dict) -> str | None:
+    """A named `claude --effort` level. Omitted effort is not invented."""
+    effort = options.get("effort")
+    if effort is None:
+        return None
+    if not isinstance(effort, str) or effort not in CLAUDE_EFFORTS:
+        raise AgentFailed(f"effort must be a Claude reasoning effort: {', '.join(sorted(CLAUDE_EFFORTS))}")
+    return effort
+
+
+def _muse_event_model(lines: list[str]) -> str | None:
+    """Model id muse's run.model.configured event reports."""
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        payload = event.get("payload") if isinstance(event, dict) else None
+        if isinstance(event, dict) and event.get("payload_type") == "run.model.configured" and isinstance(payload, dict):
+            model = payload.get("model_id")
+            if isinstance(model, str) and model.strip():
+                return model.strip()
+    return None
+
+
+def _mapped_model(family: str, options: dict) -> str | None:
+    """Native model for a Workflow tier of muse or mistral; omitted tier keeps the CLI default."""
+    tier = options.get("model")
+    if tier is None:
+        return None
+    if not isinstance(tier, str) or not tier.strip():
+        raise AgentFailed("model must be an explicit known Workflow tier")
+    model = model_for_tier(family, tier)
+    if not model:
+        raise AgentFailed(f"no verified {family} model mapping for Workflow tier {tier!r}")
+    return model
+
+
+def _muse_effort(options: dict) -> str | None:
+    """A named muse --reasoning-effort level; omitted effort is not invented."""
+    effort = options.get("effort")
+    if effort is None:
+        return None
+    if not isinstance(effort, str) or effort not in MUSE_EFFORTS:
+        raise AgentFailed(f"effort must be a muse reasoning effort: {', '.join(sorted(MUSE_EFFORTS))}")
+    return effort
+
+
+def _mistral_effort(options: dict) -> str | None:
+    """A named vibe --thinking level; vibe sends any other word as written, so only the shape is checked."""
+    effort = options.get("effort")
+    if effort is None:
+        return None
     if not isinstance(effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", effort):
-        raise AgentFailed("effort must be a non-empty native reasoning effort name")
+        raise AgentFailed("effort must be a non-empty native thinking level name")
     return effort
 
 
 def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None,
                  model: str | None = None, effort: str | None = None) -> list[str]:
-    """Write-capable argv for a grok/agy stage (prompt via file for grok, stdin for agy).
+    """Write-capable argv for a grok/agy/muse/mistral stage (prompt via file for grok, muse and vibe; stdin for agy).
+
+    muse and vibe run in the child's cwd (the repo root); vibe carries --auto-approve, muse keeps its own approval and sandbox; a backend
+    outside _FAMILY_BACKENDS raises AgentFailed.
 
     Never carries grok.FORBIDDEN_FLAGS; the agy arm delegates to family_stage_argv (single builder)
     and runs unrestricted (--dangerously-skip-permissions, no sandbox, shell and file permission
@@ -1323,6 +1389,24 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
             if effort:
                 argv += ["--reasoning-effort", effort]
             return argv
+        if backend == "muse":
+            argv = [*_resolve_family_cli("muse"), "exec", "--json", "--contributor-mode", "off",
+                    "--prompt-file", str(artifact_dir / "prompt.txt")]
+            if model:
+                argv += ["--model", model]
+            if effort:
+                argv += ["--reasoning-effort", effort]
+            return argv
+        if backend == "mistral":
+            argv = [*_resolve_family_cli("mistral"), "--prompt-file", str(artifact_dir / "prompt.txt"),
+                    "--output", "streaming", "--auto-approve", "--trust"]
+            if model:
+                argv += ["--model", model]
+            if effort:
+                argv += ["--thinking", effort]
+            return argv
+        if backend != "agy":
+            raise AgentFailed(f"unknown family backend: {backend}")
         return family_stage_argv(
             resolve_agy(),
             log_file=str(artifact_dir / _AGY_LOG_NAME),
@@ -1331,6 +1415,14 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
         )
     except (GrokUnavailable, AgyUnavailable) as exc:
         raise AgentFailed(f"{backend} executable unavailable: {exc}") from exc
+
+
+def _resolve_family_cli(family: str) -> list[str]:
+    """[executable] for muse or mistral (vibe), honouring COORDINATOR_<FAMILY>_CLI; AgentFailed when absent."""
+    found = resolve_native_cli(family)
+    if not found:
+        raise AgentFailed(f"{family} executable unavailable: not found on PATH or in its home bin dir")
+    return [found]
 
 
 def _grok_child_path(env: dict[str, str]) -> str:
@@ -1363,8 +1455,37 @@ def _stderr_note(stderr: Path | None) -> str:
 
 
 def _family_text(backend: str, stdout: Path, stderr: Path | None = None) -> str:
-    """Final response text from a Grok or Agy receipt."""
+    """Final response text from a grok, agy, muse or mistral receipt; an unknown backend raises AgentFailed."""
+    if backend not in _FAMILY_BACKENDS:
+        raise AgentFailed(f"unknown family backend: {backend}")
     raw = stdout.read_text(encoding="utf-8", errors="replace")
+    if backend == "muse":
+        terminal = None
+        for line in raw.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and str(event.get("payload_type", "")).startswith("run.terminal."):
+                terminal = event
+        if terminal is None:
+            raise ValueError("muse emitted no terminal event" + _stderr_note(stderr))
+        if terminal["payload_type"] != "run.terminal.completed":
+            payload = terminal.get("payload") if isinstance(terminal.get("payload"), dict) else {}
+            raise ValueError(f"muse ended {terminal['payload_type']}: {payload.get('reason')}{_stderr_note(stderr)}")
+        text = (terminal.get("payload") or {}).get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("muse completed with no reply text" + _stderr_note(stderr))
+        return text
+    if backend == "mistral":
+        adapter, reply = MistralAdapter(), None
+        for line in raw.splitlines():
+            parsed = adapter.parse_line(line)
+            if parsed is not None:
+                reply = parsed[1]
+        if reply is None:
+            raise ValueError("vibe emitted no assistant reply" + _stderr_note(stderr))
+        return reply
     if backend == "grok":
         if not raw.strip():
             raise ValueError("grok wrote nothing to stdout" + _stderr_note(stderr))
@@ -1862,6 +1983,7 @@ def run_agent(
             argv += ["-c", "model_reasoning_effort=" + json.dumps(effort)]
         argv += ["-"]
     elif backend == "claude":
+        claude_effort = _claude_effort(options)
         executable = shutil.which("claude", path=env.get("PATH"))
         if not executable:
             raise AgentFailed("claude executable unavailable")
@@ -1870,17 +1992,22 @@ def run_agent(
             argv += ["--json-schema", json.dumps(schema)]
         if options.get("model"):
             argv += ["--model", str(options["model"])]
+        if claude_effort is not None:
+            argv += ["--effort", claude_effort]
         argv += _operation_allow(options)
     elif backend in _FAMILY_BACKENDS:
-        family_model = _agy_model(options) if backend == "agy" else _grok_model(options) if backend == "grok" else None
-        family_effort = _agy_effort(options) if backend == "agy" else _grok_effort(options) if backend == "grok" else None
+        family_model = {"agy": _agy_model, "grok": _grok_model,
+                        "muse": lambda o: _mapped_model("muse", o),
+                        "mistral": lambda o: _mapped_model("mistral", o)}[backend](options)
+        family_effort = {"agy": _agy_effort, "grok": _grok_effort,
+                         "muse": _muse_effort, "mistral": _mistral_effort}[backend](options)
         argv = _family_argv(backend, artifact_dir, options.get("agentType"), family_model, family_effort)
     else:
         raise AgentFailed(f"unknown agent backend: {backend}")
     stdin_text = full_prompt
     if backend == "agy":
         stdin_text = json.dumps({"event": "user", "message": {"content": full_prompt}}) + "\n"
-    elif backend == "grok":
+    elif backend in ("grok", "muse", "mistral"):
         stdin_text = ""
     stall_window_s = None
     if backend in ("codex", "agy"):
@@ -1923,7 +2050,7 @@ def run_agent(
     finally:
         if backend == "codex":
             writeback_codex_auth(env)
-    requested_model = model if backend == "codex" else (family_model if backend in ("agy", "grok") and family_model is not None else options.get("model"))
+    requested_model = model if backend == "codex" else (family_model if backend in _FAMILY_BACKENDS and family_model is not None else options.get("model"))
     receipt = _save_process(artifact_dir, proc, backend, options, requested_model,
                   broker_root_session_id=parent_session_id, broker_request_id=request_id,
                   broker_fire_id=fire_id, usage_owner_session_id=usage_owner_session_id, provider_trace=provider_trace)

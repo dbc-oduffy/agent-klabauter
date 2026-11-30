@@ -149,6 +149,18 @@ HARD_LIMIT_BYTES: int = 40000
 #: sentinel exists to support.
 DEV_REPO_SENTINEL: str = ".coordinator-dev-repo"
 
+DOCTRINE_FILENAMES: Tuple[str, ...] = ("CLAUDE.md", "AGENTS.md")
+DOCTRINE_TEMPLATE_NAMES: Tuple[str, ...] = ("CLAUDE.md.tmpl", "AGENTS.md.tmpl")
+_DOCTRINE_PATH_RE = re.compile(r"(^|/)(CLAUDE|AGENTS)\.md$")
+
+
+def doctrine_surface_name(surface: str) -> str:
+    """Map a repo-relative `.../AGENTS.md` onto its `.../CLAUDE.md` sibling so both names
+    share one ledger and one watermark; any other path comes back unchanged."""
+    if surface == "AGENTS.md" or surface.endswith("/AGENTS.md"):
+        return surface[: -len("AGENTS.md")] + "CLAUDE.md"
+    return surface
+
 
 #: Conventional per-repo file (repo-root-relative) a consuming repo may
 #: author to enumerate ADDITIONAL governed CLAUDE.md-class surfaces without
@@ -236,10 +248,10 @@ def is_governed_claude_md(
     resolved = Path(path).resolve()
     home_dir = (home or Path.home()).resolve()
 
-    if resolved == (home_dir / ".claude" / "CLAUDE.md").resolve():
+    if any(resolved == (home_dir / ".claude" / n).resolve() for n in DOCTRINE_FILENAMES):
         return True
 
-    if resolved.name == "CLAUDE.md" and resolved.parent.name == "coordinator":
+    if resolved.name in DOCTRINE_FILENAMES and resolved.parent.name == "coordinator":
         repo_root_for_sentinel = resolved.parent.parent
         if (repo_root_for_sentinel / DEV_REPO_SENTINEL).is_file():
             return True
@@ -305,10 +317,10 @@ def is_claude_md_class(path: Union[str, Path]) -> bool:
     """
     resolved = Path(path).resolve()
 
-    if resolved.name == "CLAUDE.md":
+    if resolved.name in DOCTRINE_FILENAMES:
         return True
 
-    if resolved.name == "CLAUDE.md.tmpl" and resolved.parent.name == "templates":
+    if resolved.name in DOCTRINE_TEMPLATE_NAMES and resolved.parent.name == "templates":
         return True
 
     return False
@@ -406,11 +418,15 @@ def governed_surface_paths(
     """
     home_dir = home or Path.home()
     paths: List[Path] = [home_dir / ".claude" / "CLAUDE.md"]
+    if (home_dir / ".claude" / "AGENTS.md").is_file():
+        paths.append(home_dir / ".claude" / "AGENTS.md")
 
     if repo_root is not None:
         root = Path(repo_root)
         if (root / DEV_REPO_SENTINEL).is_file():
             paths.append(root / "coordinator" / "CLAUDE.md")
+            if (root / "coordinator" / "AGENTS.md").is_file():
+                paths.append(root / "coordinator" / "AGENTS.md")
 
         manifest = (
             list(audience_manifest)
@@ -589,7 +605,7 @@ def budget_verdict(
     reads under `repo_root`. Override handling is the caller's."""
     root = str(repo_root) if repo_root else ""
     manifest = load_audience_manifest(root) if root else []
-    named = [f for f in candidate_paths if re.search(r"(^|/)CLAUDE\.md$", f)]
+    named = [f for f in candidate_paths if _DOCTRINE_PATH_RE.search(f)]
     manifested = [f for f in candidate_paths if f in manifest]
     governed = [
         cf
@@ -627,7 +643,7 @@ def budget_verdict(
 
         if root:
             try:
-                watermark = parse_watermark(resolve_ledger_path(root, cf))
+                watermark = parse_watermark(resolve_ledger_path(root, doctrine_surface_name(cf)))
             except RatchetWatermarkError as exc:
                 hard.append("\n  %s: %s" % (cf, exc))
                 continue

@@ -80,7 +80,7 @@ Each sub-module self-registers its op via `register_op()` at import time.
 | `handoff_stamp.py` | `handoff.stamp` | Port of `stamp-shipped-in.js` |
 | `handoff_transition.py` | `handoff.transition` | Port of `handoff-transition.js` — atomic lifecycle frontmatter mutation |
 | `hibernate_machine.py` | `machine.hibernate` | Cross-platform (macOS pmset/Windows/Linux systemctl) machine hibernate dispatch, no shell-out |
-| `init_anchor_injection_state.py` | `ceremony.init_anchor_injection_state` | Resolves the coordinator-claude/DoE root + today's date and initializes the empty anchor-injection accumulator |
+| `init_anchor_injection_state.py` | `ceremony.init_anchor_injection_state` | Resolves the agent-coordinator/DoE root + today's date and initializes the empty anchor-injection accumulator |
 | `initiatives_serve.py` | `initiative.serve_set` | Read-only — serves attachable-initiative set |
 | `lessons_filter.py` | `lessons.filter_undated_universal`, `lessons.reject_orphan_strip_entries` | learn-lessons routing-set filters — undated-universal-lesson filter + orphan strip-list-entry rejection |
 | `list_files_newer_than_marker.py` | `percolate.list_files_newer_than_marker` | Lists files newer than a marker file (`Path.stat().st_mtime` comparison), capped at 20 results |

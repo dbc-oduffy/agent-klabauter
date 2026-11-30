@@ -65,7 +65,21 @@ _SHA_B = "b" * 40
 _REFS_PUSHED = f"refs/heads/candidate {_SHA_A}\nrefs/remotes/origin/candidate {_SHA_A}\n"
 _REFS_LAGGING = f"refs/heads/candidate {_SHA_B}\nrefs/remotes/origin/candidate {_SHA_A}\n"
 _REFS_ABSENT = f"refs/heads/candidate {_SHA_B}\n"
-_TIP_SUBJECT_OK = "percolate round [source-head abcdef012345]\n"
+_SOURCE_FULL = "abcdef012345" + "0" * 28
+_TIP_SUBJECT_OK = (
+    "percolate round [source-head abcdef012345]\n\n"
+    f"Percolate-Round: r1\nPercolate-Source-Head: {_SOURCE_FULL}\n"
+)
+_TIP_EMPTY_SUBJECT_STAMP = "percolate round [source-head 813dca9bb39d]\n"
+_TIP_LAGGING = (
+    "percolate round [source-head abcdef012345]\n\n"
+    f"Percolate-Round: r1\nPercolate-Source-Head: {_SOURCE_FULL}\n"
+    f"Percolate-Shipped-Head: {'1' * 40}\n"
+)
+_TIP_SUBJECT_DISAGREES = (
+    "percolate round [source-head 813dca9bb39d]\n\n"
+    f"Percolate-Round: r1\nPercolate-Source-Head: {_SOURCE_FULL}\n"
+)
 
 
 def _recent_committer_date(*, minutes_ago: int = 30) -> str:
@@ -151,10 +165,10 @@ class _SubprocessSpy:
             return _completed(self._push_returncode, "", self._push_stderr)
         if cmd[:1] == ["git"] and "fetch" in cmd and "." in cmd:
             return _completed(0, "", "")
-        if cmd[:1] == ["git"] and "log" in cmd and "--format=%s" in cmd:
-            if cmd[-1].endswith("^{commit}"):
-                return _completed(self._source_returncode, self._source_subject, "")
+        if cmd[:1] == ["git"] and "log" in cmd and "--format=%B" in cmd:
             return _completed(0, self._tip_subject, "")
+        if cmd[:1] == ["git"] and "log" in cmd and "--format=%s" in cmd:
+            return _completed(self._source_returncode, self._source_subject, "")
         if cmd[:1] == ["git"] and "log" in cmd:
             return _completed(0, self._log_stdout, "")
         raise AssertionError(f"unhandled subprocess call in test stub: {cmd!r}")
@@ -378,7 +392,23 @@ def test_all_failures_reported_together_not_just_first(tmp_path, monkeypatch, ca
 def test_non_wip_source_head_passes_predicate_4(tmp_path, monkeypatch):
     rc, spy, dest = _run_promote(tmp_path, monkeypatch, confirm=True)
     assert rc == _mod._EXIT_OK
-    assert any(c[-1] == "abcdef012345^{commit}" for c in spy.calls)
+    assert any(c[-1] == f"{_SOURCE_FULL}^{{commit}}" for c in spy.calls)
+
+
+def test_lagging_stamp_judges_the_shipped_head_for_predicate_4(tmp_path, monkeypatch):
+    rc, spy, dest = _run_promote(tmp_path, monkeypatch, confirm=True, tip_subject=_TIP_LAGGING)
+    assert rc == _mod._EXIT_OK
+    assert any(c[-1] == f"{'1' * 40}^{{commit}}" for c in spy.calls)
+
+
+@pytest.mark.parametrize("tip", [_TIP_EMPTY_SUBJECT_STAMP, _TIP_SUBJECT_DISAGREES])
+def test_subject_stamp_without_round_stamp_is_refused(tmp_path, monkeypatch, capsys, tip):
+    rc, spy, dest = _run_promote(tmp_path, monkeypatch, confirm=True, tip_subject=tip)
+    assert rc == _mod._EXIT_USAGE
+    err = capsys.readouterr().err
+    assert "predicate 4 (source-head not WIP)" in err
+    assert "run a publish round" in err
+    assert [c for c in spy.calls if c[:1] == ["git"] and "push" in c] == []
 
 
 def test_wip_source_head_refuses_naming_predicate_4(tmp_path, monkeypatch, capsys):
@@ -404,7 +434,7 @@ def test_unparseable_stamp_fails_closed_predicate_4(tmp_path, monkeypatch, capsy
     assert rc == _mod._EXIT_USAGE
     err = capsys.readouterr().err
     assert "predicate 4 (source-head not WIP)" in err
-    assert "no parseable" in err
+    assert "no round-written source-head stamp" in err
     assert [c for c in spy.calls if c[:1] == ["git"] and "push" in c] == []
 
 
@@ -700,3 +730,22 @@ def test_promote_candidate_takes_only_confirm_as_a_keyword():
     assert {n for n, p in params.items() if p.kind is inspect.Parameter.KEYWORD_ONLY} == {"confirm"}
     assert not hasattr(_mod, "_select_soaked_candidate")
     assert not hasattr(_mod, "_UNATTENDED_SOAK_FLOOR_SECONDS")
+
+
+def test_predicate_4_imports_the_engine_without_a_preset_pythonpath(tmp_path):
+    repo = tmp_path / "dest"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    code = (
+        "import importlib.util, sys\n"
+        f"s = importlib.util.spec_from_file_location('kp', {str(_BIN_DIR / 'klabauter-promote.py')!r})\n"
+        "m = importlib.util.module_from_spec(s); sys.modules['kp'] = m; s.loader.exec_module(m)\n"
+        f"print(m._check_source_head_not_wip({str(repo)!r}, {str(repo)!r}))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert out.returncode == 0, out.stderr
+    assert "predicate 4 (source-head not WIP) could not be evaluated" in out.stdout

@@ -6,6 +6,7 @@ the sender, never with plain text to the human at the keyboard.
 
     unimatrix-send.py --to <peer-name> 'Reviewed the plan: two issues, ...'
     unimatrix-send.py --list
+    unimatrix-send.py --gem
 
 The sender is identified from the shell this runs in: CODEX_THREAD_ID (Codex),
 ANTIGRAVITY_CONVERSATION_ID (agy), the enrolled Muse shell owner, VIBE_SESSION_ID,
@@ -17,6 +18,7 @@ that name and its box, so nothing is signed by hand. Reads no token and puts no 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -88,13 +90,35 @@ def _core_module(subname):
     return importlib.import_module(f"_unimatrix.{subname}")
 
 
-def _mirror_name(name):
+def _mirror_name(name, entries=None) -> str:
     """The live mirror entry's own name when `name` is that name or its far name, else ''.
 
-    The bridge keys its deliveries.jsonl row on the mirror's own name, never the bare far name."""
+    trap: the bridge keys its deliveries.jsonl row on the mirror's own name, never the bare far name.
+    `entries` is a prior `_session_entries()` snapshot; None reads the sessions dir now."""
     contract = _core_module("protocol")
-    return next((e["name"] for e in _session_entries()
+    return next((e["name"] for e in (_session_entries() if entries is None else entries)
                  if any(e.get(f) for f in _MIRROR_FIELDS) and name in contract.mirror_addresses(e)), "")
+
+
+def _print_gem() -> int:
+    """`--gem`: print the live Group EM holder and the send command that reaches it; 1 unless exactly one holder is live."""
+    found = _core_module("gem_holder").resolve(_session_entries())
+    state, cands = found["state"], found["candidates"]
+    if state == "live" and len(cands) == 1:
+        c = cands[0]
+        print(f"G-EM: {c['name']} (box {c['box'] or 'unknown'}, {c['evidence']})")
+        print(f"reach: unimatrix-send.py --to {c['address'] or c['name']} '<message>'")
+        return 0
+    if state == "ambiguous":
+        print("G-EM ambiguous: several live sessions hold the seat: "
+              + ", ".join(f"{c['address'] or c['name']} (box {c['box'] or 'unknown'}, {c['evidence']})" for c in cands)
+              + "; address one with unimatrix-send.py --to <name> '<message>'", file=sys.stderr)
+    elif state == "unknown":
+        print("G-EM unknown: the holder record could not be read and no live session is named group-em-*; "
+              "check unimatrix-send.py --list", file=sys.stderr)
+    else:
+        print("G-EM vacant: no live session holds the seat", file=sys.stderr)
+    return 1
 
 
 def relay_outcome(name, since, receipt, wait=None, sleep=time.sleep, now=time.monotonic) -> "dict | None":
@@ -198,9 +222,50 @@ def _pending_cell(pending) -> str:
 
 
 def _print_rows(rows) -> None:
-    print("NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tPENDING")
-    for name, box, this_box, vendor, state, pending in rows:
-        print(f"{name}\t{box}\t{this_box}\t{vendor}\t{state}\t{pending}")
+    print("NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING")
+    for name, box, this_box, vendor, state, alive, pending in rows:
+        print(f"{name}\t{box}\t{this_box}\t{vendor}\t{state}\t{alive}\t{pending}")
+
+
+def _agy_alive(name) -> str:
+    """`yes`/`no`/`?` for the agy process behind this-box row `name`; `-` when no leg record or presence lock names it.
+
+    Process liveness only: STATE says whether the leg can inject a turn."""
+    proc = _core_module("proc")
+    home = _sibling("unimatrix-roster.py", "unimatrix_roster_send").delivery_settings_home() / "unimatrix"
+    try:
+        files = sorted(os.listdir(home / "agy-legs"))
+    except OSError:
+        files = []
+    for f in files:
+        if not f.endswith(".json"):
+            continue
+        try:
+            with open(home / "agy-legs" / f, encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and rec.get("name") == name:
+            conv = rec.get("conversation") or f[:-len(".json")]
+            return {"live": "yes", "dead": "no"}.get(proc.agy_session_state(conv, rec), "?")
+    try:
+        locks = sorted(os.listdir(proc.agy_presence_dir()))
+    except OSError:
+        return "-"
+    for f in locks:
+        conv = f[:-len(".lock")] if f.endswith(".lock") else ""
+        if conv and f"-{hashlib.sha256(conv.encode()).hexdigest()[:10]}-on-" in name:
+            return "yes" if proc.agy_presence_held(conv) else "no"
+    return "-"
+
+
+def _alive_cell(row) -> str:
+    """The ALIVE cell for a router roster row: `no` for a stale row, the agy process probe for a this-box agy row, else `-`."""
+    if row.get("stale") is True:
+        return "no"
+    if row.get("vendor") == "agy" and row.get("this_box") is True and isinstance(row.get("name"), str):
+        return _agy_alive(row["name"])
+    return "-"
 
 
 def _yes_no(flag):
@@ -238,7 +303,7 @@ def _list_from_sessions() -> None:
         for r in rows:
             if c.is_ip_literal(r["box"]):
                 r["box"] = c.box_id(r["box"], ip_hosts)
-    _print_rows([(r["name"], r["box"], _yes_no(r["box"] == box), r["vendor"], "local record", "-") for r in rows])
+    _print_rows([(r["name"], r["box"], _yes_no(r["box"] == box), r["vendor"], "local record", "-", "-") for r in rows])
     print("When the router is reachable, use unimatrix-send.py --to <listed-name> <message>.")
 
 
@@ -298,15 +363,23 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="unimatrix-send.py", description=__doc__.split("\n\n")[0])
     p.add_argument("--to", help="name of the agent to message (see --list)")
     p.add_argument("--list", action="store_true", help="list the agents you can message")
+    p.add_argument("--gem", action="store_true", help="name the live Group EM and the command that reaches it")
     p.add_argument("--endpoint-dir", default=None)
     p.add_argument("text", nargs="*")
     a = p.parse_args(argv)
+    if a.gem:
+        clash = [n for n, v in (("message text", a.text), ("--to", a.to), ("--list", a.list)) if v]
+        if clash:
+            p.error("--gem takes no text, --to or --list; got " + ", ".join(clash))
+        return _print_gem()
     r = _router()
     started = time.time() - 1  # one second of slack: the bridge stamps `at` on its own clock read, after ours
     ctl = r.endpoint_path(r.ROUTER_ENDPOINT_SEED, a.endpoint_dir)
     # Resolved before the send: a misrouted mirror is unmirrored by the roster sync while the bridge
     # records its FAILED row, so a lookup after the router's reply finds no mirror and reads success.
     to_mirror_name = _mirror_name(a.to) if a.to and not a.list else ""
+    # trap: a send the router folds may unmirror the roster entry; the snapshot keeps it findable after the reply.
+    before_send = _session_entries() if a.to and a.text and not a.list and not to_mirror_name else []
     if a.list:
         req = {"op": "list", "as": "cli"}
     elif a.to and a.text:
@@ -337,7 +410,10 @@ def main(argv=None) -> int:
     if not resp.get("ok"):
         prefix = "" if a.list else f"undelivered: {a.to}: "
         print(prefix + resp.get("error", "failed"), file=sys.stderr)
-        if resp.get("peers"):
+        nearest = [n for n in resp.get("nearest") or () if isinstance(n, str) and n]
+        if nearest:
+            print("nearest live: " + ", ".join(nearest), file=sys.stderr)
+        elif resp.get("peers"):
             print("agents: " + ", ".join(resp["peers"]), file=sys.stderr)
         return 1
     if a.list:
@@ -354,6 +430,7 @@ def main(argv=None) -> int:
                       else "pending" if agents.get(name, {}).get("leg_mode") == "pending"
                       else "ready" if name in peers
                       else "mirror-only" if agents.get(name, {}).get("mirror_only") is True else "session",
+                      _alive_cell({"name": name, **agents.get(name, {})}),
                       _pending_cell(pend.get(name))) for name in reachable])
         print("Send with unimatrix-send.py --to <listed-name> <message>.")
     elif resp.get("queued") is True:
@@ -365,28 +442,32 @@ def main(argv=None) -> int:
     elif resp.get("reply"):
         print(resp["reply"])
     elif resp.get("written") is True or resp.get("msg_id"):
+        resolved = resp.get("resolved_to")
+        shown = resolved if isinstance(resolved, str) and resolved else a.to
+        if shown != a.to and not to_mirror_name:
+            to_mirror_name = _mirror_name(shown, before_send)
         if resp.get("wire_digest") and resp.get("reached"):
             to_mirror_name = resp["reached"]
         outcome = relay_outcome(to_mirror_name, started, resp) if to_mirror_name else {"ok": True}
         if outcome is None:
-            print(f"unconfirmed: {a.to}: no far ingest ack within {RELAY_SETTLE_SECONDS}s; receiver enqueue: "
+            print(f"unconfirmed: {shown}: no far ingest ack within {RELAY_SETTLE_SECONDS}s; receiver enqueue: "
                   "unknown (a cold leg can outlast this wait). Ask the receiving box's relay: "
-                  f"`receipts {a.to.partition('.')[0]} {started - 60:.0f}` lists a row per message it enqueued "
+                  f"`receipts {shown.partition('.')[0]} {started - 60:.0f}` lists a row per message it enqueued "
                   f"for comparison with wire digest {resp.get('wire_digest') or 'unavailable'}; verify before resending",
                   file=sys.stderr)
             return 1
         elif not outcome.get("ok"):
             state = enqueue_state(outcome)
             status = "unconfirmed" if state == "unknown" else "undelivered"
-            print(f"{status}: {a.to}: {outcome.get('error', 'far relay refused')}"
+            print(f"{status}: {shown}: {outcome.get('error', 'far relay refused')}"
                   + (_route_note(outcome) if to_mirror_name else "") + f"; receiver enqueue: {state}",
                   file=sys.stderr)
             return 1
         elif outcome.get("side") == "mirror-out":
-            print(f"mirrored, not delivered: {a.to}: the relay's mirror socket forwarded it onto the push channel; "
+            print(f"mirrored, not delivered: {shown}: the relay's mirror socket forwarded it onto the push channel; "
                   "no session has confirmed reading it, so check the reply or resend")
         else:
-            print(f"sent to {a.to}" + _reached_note(resp) + (_route_note(outcome) if to_mirror_name else "")
+            print(f"sent to {shown}" + _reached_note(resp) + (_route_note(outcome) if to_mirror_name else "")
                   + _advisory_note(outcome))
     else:
         print(f"unconfirmed: router gave no delivery receipt for {a.to}; the message may have been delivered, "

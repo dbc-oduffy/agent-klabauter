@@ -16,16 +16,18 @@ GROK_EXECUTE_EFFORT = "medium"
 # Canonical `agy --effort` levels (`agy --help`: low|medium|high|xhigh|max).
 AGY_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 AGY_EM_EFFORT = "high"
+# external-constraint: `claude --help` lists --effort levels low, medium, high, xhigh, max.
+CLAUDE_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 # Canonical `vibe --thinking` levels (`vibe -h`: off|low|medium|high|xhigh|max, or a
 # level the model lists). Headless EM plans at high, matching agy and grok.
 MISTRAL_EM_EFFORT = "high"
-# external-constraint: muse 1.4.25 reasoning_effort levels; one catalogued model, so only the sonnet slot is verified.
+# external-constraint: muse 1.4.25 reasoning_effort levels; muse-wonder-1.0 is the only model verified by a run, so every routing slot holds it.
 MUSE_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
 MUSE_EM_EFFORT = "high"
 MUSE_EXECUTE_EFFORT = "medium"
 PROVIDER_TIER_MODELS: dict[str, dict[str, str | None]] = {
-    "muse": dict(zip(TIERS, (None, "muse-wonder-1.0", None, None, None))),
-    "codex": dict(zip(TIERS, ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", None, None))),
+    "muse": dict(zip(TIERS, ("muse-wonder-1.0", "muse-wonder-1.0", "muse-wonder-1.0", None, None))),
+    "codex": dict(zip(TIERS, ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-sol", None, None))),
     "agy": dict(zip(TIERS, ("gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", None, None))),
     "grok": dict(zip(TIERS, ("grok-4.5", "grok-4.7-build-fast", "grok-4.7", None, None))),
     "mistral": dict(zip(TIERS, ("deepseek-v4-1-flash-1017", "mistral-large-4", "mistral-large-4", None, None))),
@@ -33,8 +35,8 @@ PROVIDER_TIER_MODELS: dict[str, dict[str, str | None]] = {
 }
 
 MODEL_SOURCES = {
-    "muse": "muse 1.4.25 on this host 2026-11-28: muse-wonder-1.0 is the only catalogued model (settings model_reasoning_efforts key)",
-    "codex": "Codex native catalog IDs pinned by enrollment contract 2026-11-20: gpt-6.2-astra frontier, gpt-6.2-sol workhorse, gpt-6-luna fast",
+    "muse": "`muse exec --list-models` 2026-11-30 lists muse-wonder-1.0, muse-wonder-full-1.0, muse-ember-1.0, muse-spark-1.3 and muse-spark-1.2; muse-wonder-1.0 is the only id verified by a run, so the haiku, sonnet and opus routing slots all hold it",
+    "codex": "Codex native catalog IDs pinned by enrollment contract 2026-11-20: gpt-6.2-sol fills the sonnet and opus routing slots (workhorse and frontier), gpt-6-luna fast; gpt-6.2-astra is priced at about twice Opus, routes no role and is selectable by explicit name only",
     "agy": "Gemini 4 catalog IDs verified 2026-11-23 on agy 1.5.15 (effort passed separately via --effort): gemini-4-carbon frontier (opus), gemini-4-neon workhorse (sonnet), gemini-4-hydrogen fast (haiku); https://antigravity.google/docs/cli/headless/",
     "grok": "grok models on this host 2026-11-23 (default grok-4.7; also grok-4.7-build-fast, grok-4.6, grok-4.5); https://docs.x.ai/developers/models/grok-4.7",
     "mistral": "vibe model catalog on this host 2026-11-28 serves mistral-large-4-0 (alias mistral-large-4) and deepseek-v4-1-flash-1017, not mistral-small-2603; https://docs.mistral.ai/models/mistral-large-4-0",
@@ -60,8 +62,9 @@ _EXPLICIT_STANDARD = frozenset({
     ("agy", "gemini-3.8-flash"), ("agy", "gemini-3.8-flash-medium"),
     # Previous generation. Selectable, not a routing tier.
     ("grok", "grok-4.6"),
+    ("muse", "muse-wonder-1.0"),
 })
-_EXPLICIT_FRONTIER = frozenset({("codex", "gpt-6-astra"), ("agy", "gemini-4-argon"), ("agy", "gemini-4-argon-high"), ("grok", "grok-4.7")})
+_EXPLICIT_FRONTIER = frozenset({("codex", "gpt-6-astra"), ("codex", "gpt-6.2-astra"), ("agy", "gemini-4-argon"), ("agy", "gemini-4-argon-high"), ("grok", "grok-4.7")})
 
 
 def model_for_tier(provider: str, tier: str) -> str | None:

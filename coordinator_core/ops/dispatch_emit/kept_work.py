@@ -366,8 +366,16 @@ def manifest_paths(record_dirs: Iterable[Path]) -> Optional[set[str]]:
             return None
         if any(not _norm(path) for path in declared):
             return None
-        raw = [path for row in rows for path in row["writes"]]
-        raw.extend(base)
+        from coordinator_core.ops.dispatch_emit import in_run_widen
+
+        live = in_run_widen.live_manifest_rows(rdir, rows)
+        raw = [path for row in live for path in row["writes"]]
+        if len(live) != len(rows):
+            kept = {_norm(p) for p in (*raw, *widened)}
+            dead = {_norm(p) for row in rows if row not in live for p in row["writes"]}
+            raw.extend(p for p in base if _norm(p) in kept or _norm(p) not in dead)
+        else:
+            raw.extend(base)
         raw.extend(widened)
         if not raw:
             return None

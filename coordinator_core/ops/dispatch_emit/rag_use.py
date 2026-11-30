@@ -253,10 +253,14 @@ def rag_tier(
 
 
 _EXEMPT_FALLBACK = ("*executor*", "*test-runner*", "*op-relay*")
+#: trap: is_gated matches the bare suffix after ":", so exact names keep "notebooklm-research-scout"
+#: out while "research-scout" stays in.
 _GATED_FALLBACK = (
-    "*sizing-scout*", "*plan-author*", "*enricher*", "*prior-art-checker*", "*premise-checker*",
-    "*research*", "*specialist*", "*scout*", "*reviewer*", "*staff-eng*",
+    "sizing-scout", "prior-art-checker", "premise-checker", "plan-author", "enricher", "repo-specialist",
+    "research-specialist", "code-reviewer", "staff-eng", "coverage-auditor", "research-scout",
+    "research-synthesizer", "structured-synthesizer", "*-reviewer",
 )
+_INSTALLED_ROLES_RELPATH = "contract/project-rag-gated-roles.json"
 #: Fallback cadence when the DoE file is missing: one example-retrieval-repo call in every 12 tool calls.
 _UE_CADENCE_FALLBACK = {"window_tool_calls": 12, "min_rag_calls": 1}
 
@@ -265,23 +269,47 @@ def _pattern_list(value: Any) -> list[str]:
     return [str(v).strip().lower() for v in value if str(v).strip()] if isinstance(value, list) else []
 
 
+def _resolve_roles_file(root: Path) -> Optional[Path]:
+    """The roles file under `root`: installed layout (`contract/`) first, then the repo layout."""
+    for rel in (_INSTALLED_ROLES_RELPATH, GATED_ROLES_RELPATH):
+        cand = root / rel
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _file_cadence(data: dict) -> dict:
+    """ue_cadence: top-level, else the first `providers[]` entry of tier ue carrying a valid one."""
+    cands = [data.get("ue_cadence")]
+    providers = data.get("providers")
+    if isinstance(providers, list):
+        cands += [p.get("ue_cadence") for p in providers
+                  if isinstance(p, dict) and str(p.get("tier") or "").lower() == "ue"]
+    for cad in cands:
+        if isinstance(cad, dict) and _as_int(cad.get("window_tool_calls")) > 0 and _as_int(cad.get("min_rag_calls")) > 0:
+            return {"window_tool_calls": _as_int(cad["window_tool_calls"]),
+                    "min_rag_calls": _as_int(cad["min_rag_calls"])}
+    return dict(_UE_CADENCE_FALLBACK)
+
+
 def load_gated_roles(plugin_root: str | Path | None = None) -> dict:
     """Gated-role config `{gated, exempt, ue_cadence, tool_prefix, source[, reason]}`.
 
-    Reads `coordinator/contract/project-rag-gated-roles.json` under `plugin_root` (else the first
-    installed plugin root carrying it). A missing, unreadable or malformed file yields the built-in
-    fallback with `source: "fallback"` and a `reason`, so the hard rule never lapses silently.
-    Role entries are fnmatch patterns over the agent type (plugin prefix optional).
+    Reads `contract/project-rag-gated-roles.json` (else `coordinator/contract/...`) under `plugin_root`
+    (else the first installed plugin root carrying it). DoE's shape (`gated_roles` exact names plus
+    `gated_role_suffixes`) and the legacy `gated`/`exempt` lists are both read. A missing, unreadable
+    or malformed file yields the built-in fallback with `source: "fallback"` and a `reason`, so the
+    hard rule never lapses silently. Role entries are fnmatch patterns over the agent type (plugin
+    prefix optional).
     """
     path: Optional[Path] = None
     if plugin_root is not None:
-        path = Path(plugin_root) / GATED_ROLES_RELPATH
+        path = _resolve_roles_file(Path(plugin_root))
     else:
         try:
             from coordinator_core.ops.dispatch_emit.plugin_review_overlay import installed_plugin_roots
 
-            path = next((r / GATED_ROLES_RELPATH for r in installed_plugin_roots()
-                         if (r / GATED_ROLES_RELPATH).is_file()), None)
+            path = next((p for p in (_resolve_roles_file(r) for r in installed_plugin_roots()) if p), None)
         except Exception:
             path = None
     fallback = {
@@ -297,14 +325,14 @@ def load_gated_roles(plugin_root: str | Path | None = None) -> dict:
             raise ValueError("not a JSON object")
     except (OSError, ValueError) as exc:
         return {**fallback, "reason": f"gated-roles file unreadable: {exc}"}
-    gated, exempt = _pattern_list(data.get("gated")), _pattern_list(data.get("exempt"))
+    gated = list(dict.fromkeys(
+        _pattern_list(data.get("gated")) + _pattern_list(data.get("gated_roles"))
+        + ["*" + s for s in _pattern_list(data.get("gated_role_suffixes"))]))
     if not gated:
         return {**fallback, "reason": "gated-roles file lists no gated roles"}
-    cad = data.get("ue_cadence")
-    cadence = dict(_UE_CADENCE_FALLBACK)
-    if isinstance(cad, dict) and _as_int(cad.get("window_tool_calls")) > 0 and _as_int(cad.get("min_rag_calls")) > 0:
-        cadence = {"window_tool_calls": _as_int(cad["window_tool_calls"]),
-                   "min_rag_calls": _as_int(cad["min_rag_calls"])}
+    file_exempt = data.get("exempt")
+    exempt = _pattern_list(file_exempt) if isinstance(file_exempt, list) else list(_EXEMPT_FALLBACK)
+    cadence = _file_cadence(data)
     prefix = data.get("tool_prefix")
     return {"gated": gated, "exempt": exempt, "ue_cadence": cadence,
             "tool_prefix": prefix if isinstance(prefix, str) and prefix else DEFAULT_TOOL_PREFIX,

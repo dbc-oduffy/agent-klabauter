@@ -89,10 +89,12 @@ def test_a_cold_guard_that_does_not_answer_passes_loudly(door, tmp_path, runtime
     assert b"not a verdict" not in proc.stdout
     body = json.loads(proc.stdout.decode("utf-8").strip())
     assert "guard did not run" in body["systemMessage"]
-    assert "cold guard" in body["systemMessage"]
+    assert "found" in body["systemMessage"] and "would not run" in body["systemMessage"]
+    assert "cold guard" not in body["systemMessage"]
     hso = body["hookSpecificOutput"]
     assert "permissionDecision" not in hso
     assert "did not run" in hso["additionalContext"]
+    assert "cold guard" in hso["additionalContext"]
 
 
 def test_no_cold_entrypoint_passes_loudly(door, tmp_path, runtime_base):
@@ -111,13 +113,23 @@ def test_no_cold_entrypoint_passes_loudly(door, tmp_path, runtime_base):
 
     assert proc.returncode == 0
     body = json.loads(proc.stdout.decode("utf-8").strip())
-    assert "no cold entrypoint" in body["systemMessage"]
+    assert "engine was not found" in body["systemMessage"]
+    assert str(root) in body["systemMessage"]
+    assert "no cold entrypoint" not in body["systemMessage"]
+    assert "no cold entrypoint" in body["hookSpecificOutput"]["additionalContext"]
     assert "permissionDecision" not in body["hookSpecificOutput"]
 
 
 @pytest.mark.parametrize(
     ("event", "has_hso"),
-    [("PostToolUse", True), ("SessionEnd", False), (None, False)],
+    [
+        ("PostToolUse", True),
+        ("PreToolUse", True),
+        ("SessionEnd", False),
+        ("Stop", False),
+        ("SubagentStop", False),
+        (None, False),
+    ],
 )
 def test_the_loud_pass_names_the_payloads_own_event(door, tmp_path, runtime_base, event, has_hso):
     root = _make_stub_engine_root(tmp_path)

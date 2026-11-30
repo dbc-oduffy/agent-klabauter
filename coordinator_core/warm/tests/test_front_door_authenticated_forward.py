@@ -173,8 +173,9 @@ def _post(port: int, headers: dict, path: str = "/hook/warm_guard.evaluate") -> 
 
 
 def _did_not_run(payload: dict) -> str:
-    """The loud did-not-run shape's operator-facing sentence."""
-    return payload.get("systemMessage", "")
+    """The loud did-not-run shape: the operator's sentence, then the model's context (which
+    carries the routing detail the plain sentence leaves to the log)."""
+    return payload.get("systemMessage", "") + " " + payload.get("hookSpecificOutput", {}).get("additionalContext", "")
 
 
 def test_absent_credential_is_refused_and_never_forwarded(door) -> None:

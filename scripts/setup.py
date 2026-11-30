@@ -61,7 +61,7 @@ Usage:
   python3 scripts/setup.py [--i-am-agent] [--skip-dep-check --accept-missing-deps-risk]
                             [--agent-klabauter-live-root <path>] [--coordinator-root <path>]
                             [--with-test-deps]
-                            [--register-only] [--deps-only] [--check] [--host codex,agy,grok]
+                            [--register-only] [--deps-only] [--check [--skip-fleet-test-env]] [--host codex,agy,grok]
                             [--warm on|off] [--repair forwarders] [--help]
 
 Negative-spec:
@@ -355,12 +355,13 @@ Options:
                                       (no registration, forwarders or verification)
   --check                            Verify the install, one PASS/FAIL line per item (forwarders, door,
                                       guards, repos.* pointers, statusline); exits 1 on any FAIL
+  --skip-fleet-test-env              With --check only: skip the fleet test-env collection walk
   --host <csv>                       Host-only install for Codex / agy / Grok (codex, agy, grok): writes only the
                                       example-retrieval-repo MCP entry; no root registration, warm
                                       opt-in or seeding. Advisory: one [host:<id>] report each, never
                                       changes the exit status; with --check it writes nothing. An
                                       unknown id exits 1
-  --enroll-runtime                   With --host codex: carry validated configure consent and require
+  --enroll-runtime                   With --host codex, agy or grok: carry validated configure consent and require
                                       lifecycle, native trust and MCP readiness; nonzero on failure.
                                       --check reports drift without changing runtime or trust.
   --preflight                        Read-only OSS Step Zero probe: python, git, uv, gh, node, pwsh,
@@ -446,6 +447,9 @@ FOREIGN_HOSTS = _load_host_registry().FOREIGN
 
 SETUP_HOSTS = tuple(s.id for s in _load_host_registry().REGISTRY if s.foreign)
 
+ENROLLABLE_RUNTIME_HOSTS = ("codex", "agy", "grok")
+_ENROLL_RUNTIME_ERROR = "ERROR: --enroll-runtime requires --host codex, agy and/or grok"
+
 
 WARM_CHOICES = ("on", "off")
 REPAIR_CHOICES = ("forwarders",)
@@ -487,6 +491,7 @@ class Args:
         self.register_only = False
         self.deps_only = False
         self.check = False
+        self.skip_fleet_test_env = False
         self.preflight = False
         self.uninstall_pruner = False
         self.help = False
@@ -529,6 +534,8 @@ def parse_args(argv: list[str]) -> Args:
             args.deps_only = True
         elif tok == "--check":
             args.check = True
+        elif tok == "--skip-fleet-test-env":
+            args.skip_fleet_test_env = True
         elif tok == "--preflight":
             args.preflight = True
         elif tok == "--uninstall-pruner":
@@ -580,6 +587,8 @@ def parse_args(argv: list[str]) -> Args:
         i += 1
     if args.deps_only and (args.check or args.register_only):
         raise ArgError("ERROR: --deps-only cannot be combined with --check or --register-only.")
+    if args.skip_fleet_test_env and not args.check:
+        raise ArgError("ERROR: --skip-fleet-test-env requires --check.")
     if not args.agent_mode and not _stdin_can_answer():
         # A prompt written to a stdin nobody is reading is not a question, it is
         # a hang. The prompt sites already handle a CLOSED stdin (EOFError /
@@ -2131,7 +2140,7 @@ class CoordSourceResolution:
 def _resolve_coordinator_claude_root(repo_root: Path, args: Args) -> tuple[Path, CoordSourceResolution]:
     """Resolve the coordinator-claude sibling root and describe the source
     used: --coordinator-root flag -> COORDINATOR_CLAUDE_ROOT env ->
-    `read_content_root()` -> sibling-dir default
+    `read_content_root()` -> sibling-dir default (`../agent-coordinator`)
     (now honesty-gated, see below). Shared by `check_coordinator_claude_dep`
     and `register_agent_klabauter_root` so both resolve the SAME candidate root
     regardless of whether the (hard) dep-check ran (e.g. --skip-dep-check) —
@@ -2191,7 +2200,7 @@ def _resolve_coordinator_claude_root(repo_root: Path, args: Args) -> tuple[Path,
         if content_root is not None:
             candidate, rung, display = content_root, CoordSourceRung.CONTENT_ROOT, "content root (repos.content_root)"
         else:
-            candidate = repo_root.parent / "coordinator-claude"
+            candidate = repo_root.parent / "agent-coordinator"
             rung, display = CoordSourceRung.SIBLING_DIR_DEFAULT, "sibling-dir default"
             doe_tree = None if _is_doe_tree(candidate) else _doe_tree_from_evidence()
             if doe_tree is not None:
@@ -2441,7 +2450,7 @@ def check_coordinator_claude_dep(repo_root: Path, args: Args) -> None:
     # amount of decorating `.display` can change it.
     if coord_source.rung is CoordSourceRung.SIBLING_DIR_DEFAULT:
         print("  To install coordinator-claude:", file=sys.stderr)
-        print(f"    git clone https://github.com/dbc-oduffy/coordinator-claude {coord_path}", file=sys.stderr)
+        print(f"    git clone https://github.com/dbc-oduffy/agent-coordinator {coord_path}", file=sys.stderr)
     else:
         print(f"  coordinator-claude not found at {coord_path} (resolved from: {coord_source.display})", file=sys.stderr)
     print("  To proceed anyway, accept the risk explicitly (both flags together):", file=sys.stderr)
@@ -3896,10 +3905,10 @@ GROUP_EM_ARMING_NOTE = (
 
 
 def refresh_group_em_home(repo_root: Path, args: Args) -> None:
-    """Redeploy the shipped group-em CLAUDE.md template into the group-em home.
+    """Redeploy the shipped group-em template into the group-em home as AGENTS.md.
 
     Calls the engine's `gem_home.ensure_home_report(refresh=True)` in process (no interpreter
-    spawn); a CLAUDE.md matching no known template version is saved under the home's
+    spawn); an AGENTS.md matching no known template version is saved under the home's
     `.coordinator-local/diverged-home-CLAUDE/` and then replaced. ADVISORY like its siblings: any
     failure prints WARN and returns.
     """
@@ -3915,12 +3924,12 @@ def refresh_group_em_home(repo_root: Path, args: Args) -> None:
         return
     home, seed = report["home"], report["seed"]
     if seed == "replaced-diverged":
-        print(f"WARN [group-em] home CLAUDE.md matched no known template version; prior copy saved: {report.get('diverged_copy', '')}")
+        print(f"WARN [group-em] home AGENTS.md matched no known template version; prior copy saved: {report.get('diverged_copy', '')}")
     if seed == "kept-diverged":
-        print(f"WARN [group-em] home CLAUDE.md differs from every known template version and could not be saved; left unchanged: {home}")
+        print(f"WARN [group-em] home AGENTS.md differs from every known template version and could not be saved; left unchanged: {home}")
         return
     if seed == "no-template":
-        print(f"SKIP [group-em] no CLAUDE.md template resolved; home unchanged: {home}")
+        print(f"SKIP [group-em] no AGENTS.md template resolved; home unchanged: {home}")
         return
     print(f"OK   [group-em] home refreshed from template: {home}")
     _note_change("group-em", f"home refreshed from template: {home}")
@@ -5407,8 +5416,9 @@ def fleet_test_env_lines(agent_klabauter_root: Path, engine_py: str, *, install:
     )
 
 
-def run_check(agent_klabauter_root: Path) -> int:
-    """`--check`: verify the install and print one PASS/FAIL line per item; exit 1 on any FAIL."""
+def run_check(agent_klabauter_root: Path, *, skip_fleet_test_env: bool = False) -> int:
+    """`--check`: verify the install and print one PASS/FAIL line per item; exit 1 on any FAIL.
+    `skip_fleet_test_env` omits the author-box fleet collection walk."""
     if str(agent_klabauter_root) not in sys.path:
         sys.path.insert(0, str(agent_klabauter_root))
     from coordinator_core._settings_home import claude_config_dir, settings_home
@@ -5426,7 +5436,8 @@ def run_check(agent_klabauter_root: Path) -> int:
         setup_check.run_checks(agent_klabauter_root, settings_home(), claude_config_dir(), keys, registry_get)
     )
     items.append(check_installed_exec_bit_parity(Path(__file__).resolve().parent.parent, settings_home()))
-    items.extend(fleet_test_env_lines(agent_klabauter_root, sys.executable, install=False))
+    if not skip_fleet_test_env:
+        items.extend(fleet_test_env_lines(agent_klabauter_root, sys.executable, install=False))
     for item in items:
         print(item.line())
     code = setup_check.exit_code(items)
@@ -5770,6 +5781,20 @@ def _print_spotlight_advice(repo_root: Path, agent_klabauter_root_resolved: Path
         print(f"[ADVISORY] {advice}")
 
 
+def _vibe_catalog_root() -> "Path | None":
+    """The selected full skill catalog root the Vibe instruction block names; None when no content root resolves."""
+    try:
+        from coordinator_core.content_root import read_content_root
+
+        raw = read_content_root()
+    except Exception:  # noqa: BLE001 - an unresolved catalog root only skips the instruction block
+        return None
+    if not raw:
+        return None
+    base = Path(raw)
+    return next((c for c in (base / "skills", base / "coordinator" / "skills") if c.is_dir()), None)
+
+
 def install_foreign_hosts(
     agent_klabauter_root_resolved: Path, args: Args, check: bool = False, hosts: Optional[Sequence[str]] = None
 ) -> int:
@@ -5785,8 +5810,8 @@ def install_foreign_hosts(
     if not targets:
         return 0
     if args.enroll_runtime and hosts is None:
-        if not args.hosts or any(h not in ("codex", "agy") for h in args.hosts):
-            print("ERROR: --enroll-runtime requires --host codex and/or agy", file=sys.stderr)
+        if not args.hosts or any(h not in ENROLLABLE_RUNTIME_HOSTS for h in args.hosts):
+            print(_ENROLL_RUNTIME_ERROR, file=sys.stderr)
             return 1
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -5799,6 +5824,8 @@ def install_foreign_hosts(
                 rc = rc or module.enroll_codex_runtime(agent_klabauter_root_resolved, consent=True, check=check)
             elif host == "agy":
                 rc = rc or module.enroll_agy_runtime(agent_klabauter_root_resolved, consent=True, check=check)
+            elif host == "grok":
+                rc = rc or module.enroll_grok_runtime(agent_klabauter_root_resolved, consent=True, check=check)
         return rc
     print()
     print("--- Install: foreign hosts ---")
@@ -5823,9 +5850,10 @@ def install_foreign_hosts(
             continue
         try:
             hp = plan(host)
-            result = writers[host](check=check)
+            result = writers[host](check=check, **({"catalog_root": _vibe_catalog_root()} if host == "mistral" else {}))
+            instructions = f" instructions={result.instructions}" if host == "mistral" else ""
             print(
-                f"[host:{host}] binary={hp.binary or 'absent'} mcp={result.mcp} "
+                f"[host:{host}] binary={hp.binary or 'absent'} mcp={result.mcp}{instructions} "
                 f"config={result.config_path}"
             )
             verb = {"written": "writes", "would-write": "would write"}.get(str(result.mcp))
@@ -5834,6 +5862,12 @@ def install_foreign_hosts(
                 print(f"  {verb}: {result.config_path} ({scope})")
             else:
                 print(f"  writes: nothing (mcp {result.mcp})")
+            if host == "mistral":
+                if result.instructions in ("written", "would-write"):
+                    print(f"  {'writes' if result.instructions == 'written' else 'would write'}: {result.instructions_path} (managed instruction block only; personal text kept)")
+                if not check:
+                    for component, detail in result.footer_rows():
+                        _note_change(component, detail)
             for note in result.notes:
                 print(f"  note: {note}")
             for item in hp.unreachable:
@@ -5843,6 +5877,37 @@ def install_foreign_hosts(
         except Exception as exc:  # noqa: BLE001 - advisory step never fails the install
             print(f"[host:{host}] WARN could not report: {type(exc).__name__}: {exc}", file=sys.stderr)
     return rc
+
+
+DEVICE_ENROLL_TIMEOUT_S = 180
+
+
+def enroll_device_in_unimatrix(agent_klabauter_root: Path, engine_py: str) -> bool:
+    """Install this box's Unimatrix relay, router code and login agent; True when enrolled or skipped."""
+    print()
+    print("--- Install: Unimatrix device ---")
+    if os.environ.get("COORDINATOR_DISABLE_MACHINE_MUTATION", "").strip() not in ("", "0"):
+        print("SKIP [unimatrix-device] COORDINATOR_DISABLE_MACHINE_MUTATION set")
+        return True
+    env = dict(os.environ)
+    if resolve_repo_identity(agent_klabauter_root) == IDENTITY_MIRROR:
+        env["COORDINATOR_ENGINE_ROOT"] = str(agent_klabauter_root)
+    elif not _discover_klabauter_root(agent_klabauter_root, None):
+        print("SKIP [unimatrix-device] no published engine: repos.agent_klabauter is unset or missing")
+        return True
+    script = agent_klabauter_root / "coordinator" / "bin" / "unimatrix-install.py"
+    try:
+        proc = subprocess.run(
+            [engine_py, str(script), "--enroll-device"],
+            stdin=subprocess.DEVNULL, env=env, timeout=DEVICE_ENROLL_TIMEOUT_S, **_NO_CONSOLE,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"FAIL [unimatrix-device] {type(exc).__name__}: {exc}", file=sys.stderr)
+        return False
+    if proc.returncode != 0:
+        print(f"FAIL [unimatrix-device] unimatrix-install.py --enroll-device exited {proc.returncode}", file=sys.stderr)
+        return False
+    return True
 
 
 def _install_muse(check: bool) -> int:
@@ -5910,8 +5975,8 @@ def main(argv: list[str]) -> int:
         print(HELP_TEXT, end="")
         return 0
 
-    if args.enroll_runtime and (not args.hosts or any(h not in ("codex", "agy") for h in args.hosts)):
-        print("ERROR: --enroll-runtime requires --host codex and/or agy", file=sys.stderr)
+    if args.enroll_runtime and (not args.hosts or any(h not in ENROLLABLE_RUNTIME_HOSTS for h in args.hosts)):
+        print(_ENROLL_RUNTIME_ERROR, file=sys.stderr)
         return 1
 
     if args.preflight:
@@ -5940,7 +6005,7 @@ def main(argv: list[str]) -> int:
     repo_root = script_path.parent.parent
     agent_klabauter_root_resolved, agent_klabauter_root_source = resolve_agent_klabauter_root(repo_root, args)
     if args.check:
-        check_rc = run_check(agent_klabauter_root_resolved)
+        check_rc = run_check(agent_klabauter_root_resolved, skip_fleet_test_env=args.skip_fleet_test_env)
         host_rc = install_foreign_hosts(agent_klabauter_root_resolved, args, check=True)
         return check_rc or host_rc or 0
 
@@ -6012,6 +6077,7 @@ def main(argv: list[str]) -> int:
         )
 
     fleet_failed = False
+    device_failed = False
     forwarder_verify_failed = False
     if not args.register_only:
         handle_test_tooling(agent_klabauter_root_resolved, engine_py, args)
@@ -6087,6 +6153,7 @@ def main(argv: list[str]) -> int:
         install_record_receipt(agent_klabauter_root_resolved)
         install_write_hook_plane_verdict(repo_root, agent_klabauter_root_resolved, args)
         install_foreign_hosts(agent_klabauter_root_resolved, args, hosts=FOREIGN_HOSTS)
+        device_failed = not enroll_device_in_unimatrix(agent_klabauter_root_resolved, engine_py)
 
     if not args.register_only:
         _print_spotlight_advice(repo_root, agent_klabauter_root_resolved)
@@ -6120,7 +6187,7 @@ def main(argv: list[str]) -> int:
         print("FAIL [fleet-test-env] a registered fleet repo's test env does not collect; see the lines above", file=sys.stderr)
     if forwarder_verify_failed:
         print("FAIL [forwarders] bin/ forwarder verification failed; see the settings-home lines above", file=sys.stderr)
-    return 1 if fleet_failed or forwarder_verify_failed else 0
+    return 1 if fleet_failed or device_failed or forwarder_verify_failed else 0
 
 
 CLOSING_CHAIN_WALK_LINE = (
@@ -6129,7 +6196,7 @@ CLOSING_CHAIN_WALK_LINE = (
 
 
 CLOSING_UNIMATRIX_LINE = (
-    "  NEXT (optional): python3 coordinator/bin/unimatrix-install.py --install"
+    "  NEXT: a normal install enrols this device in Unimatrix; --hosts adds an agent app: python3 coordinator/bin/unimatrix-install.py --install"
 )
 
 

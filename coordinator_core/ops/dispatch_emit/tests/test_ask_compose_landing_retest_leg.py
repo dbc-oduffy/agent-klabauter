@@ -32,7 +32,7 @@ from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
-INV_FILE = "coordinator_core/session/tests/test_machinery_paths.py"
+INV_FILE = "coordinator_core/session/tests/test_machinery_paths_spawns.py"
 INV = f"{INV_FILE}::test_every_tracked_state_first_segment_is_on_the_allowlist"
 _START = re.compile(r'"[^"]*-m coordinator_core\.ops\.dispatch_emit\.retest_targeted ([^"]*)"')
 

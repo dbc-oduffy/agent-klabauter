@@ -1,6 +1,9 @@
 """host_install_grok.apply: trust tables appended, existing bytes kept, idempotent, lock-gated, check mode."""
 from __future__ import annotations
 
+import json
+import os
+import shutil
 import tomllib
 from pathlib import Path
 
@@ -176,3 +179,321 @@ def test_default_checkouts_include_the_agent_klabauter_root(tmp_path: Path) -> N
     root = tmp_path / "agent-klabauter"
     root.mkdir()
     assert root in hig.default_checkouts(root)
+
+
+class FakeGrok:
+    """The `grok plugin` / `grok inspect` behaviour observed on grok 1.0.92, driven against a private GROK_HOME.
+
+    Observed: install of an already-registered source key exits 1; uninstall by name removes the first
+    registry entry carrying the name; update of a local plugin prints "already live" and exits 0 without
+    refreshing the copy; any change to `plugins.enabled` rewrites config.toml without its comments.
+    """
+
+    def __init__(self, home: Path) -> None:
+        self.dir = home / ".grok"
+        self.calls: list[list[str]] = []
+        self.fail: str | None = None
+        self.mangle_config = False
+        self.untrusted = False
+
+    @property
+    def registry(self) -> Path:
+        return self.dir / "installed-plugins" / "registry.json"
+
+    def _repos(self) -> dict:
+        return json.loads(self.registry.read_text())["repos"] if self.registry.exists() else {}
+
+    def _save(self, repos: dict) -> None:
+        self.registry.parent.mkdir(parents=True, exist_ok=True)
+        self.registry.write_text(json.dumps({"version": 1, "repos": repos}, indent=2))
+
+    def __call__(self, argv, env):
+        args = list(argv[1:])
+        self.calls.append(args)
+        if args[:1] == ["inspect"]:
+            return 0, json.dumps(self._inspect())
+        if len(args) > 1 and self.fail == args[1]:
+            return 1, f"Error: {args[1]} refused"
+        if args[:2] == ["plugin", "update"]:
+            return 0, "plug: local symlink, already live"
+        if args[:2] == ["plugin", "uninstall"]:
+            repos = self._repos()
+            for key, entry in repos.items():
+                if args[2] in entry["plugins"]:
+                    shutil.rmtree(Path(entry["path"]))
+                    del repos[key]
+                    self._save(repos)
+                    self._rewrite_config(args[2], enabled=any(args[2] in e["plugins"] for e in repos.values()))
+                    return 0, f"Uninstalled 1 plugin(s): {args[2]}"
+            return 1, f'Error: Plugin "{args[2]}" not found.'
+        if args[:2] == ["plugin", "install"]:
+            return self._install(Path(args[2]))
+        return 2, "unknown"
+
+    def _install(self, src: Path):
+        manifest = json.loads((src / ".grok-plugin" / "plugin.json").read_text())
+        key = f"{src.name}-{abs(hash(os.path.realpath(src))) % 10**8:08d}"
+        repos = self._repos()
+        if key in repos:
+            return 1, f"Error: repo '{key}' already installed"
+        dest = self.dir / "installed-plugins" / key
+        shutil.copytree(src, dest)
+        repos[key] = {"kind": {"type": "Local", "source_path": str(src)}, "path": str(dest),
+                      "plugins": {manifest["name"]: {"version": manifest.get("version")}}}
+        self._save(repos)
+        self._rewrite_config(manifest["name"], enabled=True)
+        return 0, f"Installed 1 plugin(s) from {src}: {manifest['name']}"
+
+    def _rewrite_config(self, name: str, enabled: bool) -> None:
+        config = self.dir / "config.toml"
+        text = config.read_text() if config.exists() else ""
+        if enabled == (f'"{name}"' in text):
+            return
+        kept = [ln.split(" #")[0] for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")
+                and not ln.startswith("[plugins]") and not ln.startswith("enabled")]
+        if self.mangle_config:
+            kept = [ln.replace('"x"', '"changed"') for ln in kept]
+        tail = f'\n[plugins]\nenabled = ["{name}"]\n' if enabled else ""
+        config.write_text("\n".join(kept) + "\n" + tail)
+
+    def _inspect(self) -> dict:
+        plugins, skills = [], []
+        for entry in self._repos().values():
+            for name in entry["plugins"]:
+                plugins.append({"name": name, "path": entry["path"], "enabled": True, "trusted": not self.untrusted})
+                for skill in sorted(Path(entry["path"]).glob("skills/*/SKILL.md")):
+                    skills.append({"name": skill.parent.name, "source": {"type": "plugin", "plugin_name": name, "path": str(skill)}})
+        rules = [{"path": str(p), "scope": "global", "fileType": "rules"} for p in sorted((self.dir / "rules").glob("*.md"))
+                 if p.name != "hidden.md"]
+        return {"plugins": plugins, "skills": skills, "projectInstructions": rules}
+
+
+def _plugin(root: Path, name: str = "coord-demo", body: str = "body\n") -> Path:
+    (root / ".grok-plugin").mkdir(parents=True, exist_ok=True)
+    (root / ".grok-plugin" / "plugin.json").write_text(json.dumps({"name": name, "version": "1.0.0"}))
+    (root / "skills" / "demo").mkdir(parents=True, exist_ok=True)
+    (root / "skills" / "demo" / "SKILL.md").write_text(f"---\nname: demo\n---\n{body}")
+    return root
+
+
+PERSONAL_CONFIG = '# my comment\n[ui]\ntheme = "x" # inline\n'
+
+
+def _personal(fake: FakeGrok) -> None:
+    fake.dir.mkdir(parents=True, exist_ok=True)
+    (fake.dir / "config.toml").write_text(PERSONAL_CONFIG)
+    (fake.dir / "skills" / "mine").mkdir(parents=True)
+    (fake.dir / "skills" / "mine" / "SKILL.md").write_text("personal skill\n")
+    (fake.dir / "rules").mkdir()
+    (fake.dir / "rules" / "personal.md").write_text("personal rule\n")
+
+
+def _tree(path: Path) -> dict[str, bytes]:
+    return {p.relative_to(path).as_posix(): p.read_bytes() for p in sorted(path.rglob("*")) if p.is_file()}
+
+
+def _reconcile(tmp_path: Path, fake: FakeGrok, source: Path, **kw):
+    return hig.reconcile_plugin(source, home=tmp_path, env=_env(tmp_path), runner=fake, now=7, **kw)
+
+
+def _mutating(fake: FakeGrok) -> list[list[str]]:
+    return [c for c in fake.calls if c[:2] in (["plugin", "install"], ["plugin", "uninstall"])]
+
+
+def test_fresh_home_registers_one_effective_copy_matching_the_source(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _personal(fake)
+    r = _reconcile(tmp_path, fake, src)
+    assert (r.status, r.ok) == (hig.PLUGIN_REGISTERED, True)
+    (entry,) = fake._repos().values()
+    assert entry["kind"]["source_path"] == str(src)
+    assert _tree(Path(entry["path"])) == _tree(src)
+    assert (fake.dir / "config.toml").read_text().startswith(PERSONAL_CONFIG)
+
+
+def test_repeat_setup_is_current_and_spawns_nothing(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _reconcile(tmp_path, fake, src)
+    before, config = len(fake.calls), (fake.dir / "config.toml").read_bytes()
+    r = _reconcile(tmp_path, fake, src)
+    assert (r.status, r.ok) == (hig.PLUGIN_CURRENT, True)
+    assert len(fake.calls) == before and (fake.dir / "config.toml").read_bytes() == config
+
+
+def test_deep_check_of_a_current_registration_reads_native_inventory(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _reconcile(tmp_path, fake, src)
+    fake.untrusted = True
+    r = _reconcile(tmp_path, fake, src, deep=True)
+    assert r.status == hig.PLUGIN_FAILED and "trusted=False" in r.notes[-1]
+
+
+def test_stale_bytes_after_a_successful_update_are_refreshed(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _reconcile(tmp_path, fake, src)
+    (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nchanged\n")
+    code, out = fake(["grok", "plugin", "update", "coord-demo"], {})
+    assert code == 0 and "already live" in out
+    (entry,) = fake._repos().values()
+    assert _tree(Path(entry["path"])) != _tree(src)
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_REGISTERED and any("bytes differ" in n for n in r.notes)
+    (entry,) = fake._repos().values()
+    assert _tree(Path(entry["path"])) == _tree(src)
+    assert len(list((fake.dir / hig.BACKUP_DIR).glob("coord-demo-*"))) == 1
+
+
+def test_moved_source_leaves_one_registration_and_keeps_personal_files(tmp_path: Path) -> None:
+    fake, old = FakeGrok(tmp_path), _plugin(tmp_path / "old")
+    _personal(fake)
+    _reconcile(tmp_path, fake, old)
+    new = tmp_path / "new"
+    shutil.move(str(old), str(new))
+    # Grok's own reaction to the moved source: a second registration beside the dangling first.
+    fake._install(new)
+    assert len(fake._repos()) == 2
+    skills, rules = _tree(fake.dir / "skills"), _tree(fake.dir / "rules")
+    r = _reconcile(tmp_path, fake, new)
+    assert (r.status, r.ok) == (hig.PLUGIN_REGISTERED, True)
+    assert any("source is missing" in n for n in r.notes)
+    (entry,) = fake._repos().values()
+    assert entry["kind"]["source_path"] == str(new) and _tree(Path(entry["path"])) == _tree(new)
+    assert _tree(fake.dir / "skills") == skills and _tree(fake.dir / "rules") == rules
+    assert (fake.dir / "config.toml").read_text().startswith(PERSONAL_CONFIG)
+
+
+def test_refused_overwrite_of_the_same_source_key_is_resolved_by_replacing(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _reconcile(tmp_path, fake, src)
+    (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nv2\n")
+    assert fake._install(src)[0] == 1
+    assert _reconcile(tmp_path, fake, src).status == hig.PLUGIN_REGISTERED
+    assert [c[1] for c in _mutating(fake)] == ["install", "uninstall", "install"]
+
+
+def _snapshot_state(fake: FakeGrok) -> dict[str, bytes]:
+    return _tree(fake.dir)
+
+
+@pytest.mark.parametrize("step", ["uninstall", "install"])
+def test_a_refused_cli_step_rolls_back_to_the_prior_install(tmp_path: Path, step: str) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _personal(fake)
+    _reconcile(tmp_path, fake, src)
+    (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nv2\n")
+    before = _snapshot_state(fake)
+    fake.fail = step
+    r = _reconcile(tmp_path, fake, src)
+    assert (r.status, r.ok) == (hig.PLUGIN_FAILED, False)
+    assert "restored from" in r.notes[-1]
+    after = {k: v for k, v in _snapshot_state(fake).items() if not k.startswith(hig.BACKUP_DIR)}
+    assert after == {k: v for k, v in before.items() if not k.startswith(hig.BACKUP_DIR)}
+
+
+def test_install_failure_on_a_fresh_home_leaves_no_registration(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    fake.fail = "install"
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_FAILED and not r.ok
+    assert fake._repos() == {} and not (fake.dir / "config.toml").exists()
+
+
+def test_grok_dropping_personal_comments_from_config_is_repaired(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _personal(fake)
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_REGISTERED
+    text = (fake.dir / "config.toml").read_text()
+    assert text.startswith(PERSONAL_CONFIG) and tomllib.loads(text)["plugins"]["enabled"] == ["coord-demo"]
+    stale_src = _plugin(tmp_path / "again", body="v2\n")
+    again = _reconcile(tmp_path, fake, stale_src)
+    assert again.ok and (fake.dir / "config.toml").read_text().startswith(PERSONAL_CONFIG)
+
+
+def test_grok_changing_another_config_key_is_rolled_back(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _personal(fake)
+    fake.mangle_config = True
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_FAILED and "config.toml changed outside [plugins]" in r.notes[-1]
+    assert (fake.dir / "config.toml").read_text() == PERSONAL_CONFIG
+    assert fake._repos() == {}
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (b"", b'\n[plugins]\nenabled = ["p"]\n'),
+    (b"# c\n[ui]\na = 1", b'# c\n[ui]\na = 1\n\n[plugins]\nenabled = ["p"]\n'),
+    (b'[plugins]\n# keep\nother = 1\n', b'[plugins]\nenabled = ["p"]\n# keep\nother = 1\n'),
+    (b'[plugins]\nenabled = ["a"] # note\n', b'[plugins]\nenabled = ["a", "p"] # note\n'),
+    (b'[plugins]\nenabled = []\n[ui]\nx = 1\n', b'[plugins]\nenabled = ["p"]\n[ui]\nx = 1\n'),
+    (b'[plugins]\nenabled = ["p"]\n', b'[plugins]\nenabled = ["p"]\n'),
+])
+def test_enable_in_config_edits_only_the_enabled_line(raw: bytes, expected: bytes) -> None:
+    assert hig._enable_in_config(raw, "p") == expected
+
+
+def test_enable_in_config_declines_a_multiline_array_it_cannot_edit_line_wise() -> None:
+    assert hig._enable_in_config(b'[plugins]\nenabled = [\n  "a",\n]\n', "p") is None
+
+
+def test_untrusted_native_view_fails_the_installer_and_restores(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    fake.untrusted = True
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_FAILED and "trusted=False" in r.notes[-1]
+    assert fake._repos() == {}
+
+
+def test_personal_rule_grok_does_not_list_makes_the_result_not_ok(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _personal(fake)
+    (fake.dir / "rules" / "hidden.md").write_text("never listed\n")
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_REGISTERED and not r.ok
+    assert [Path(p).name for p in r.rules_undiscovered] == ["hidden.md"]
+
+
+def test_check_mode_reports_the_drift_and_runs_nothing(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    r = _reconcile(tmp_path, fake, src, check=True)
+    assert r.status == hig.PLUGIN_WOULD_CHANGE and fake.calls == [] and not fake.dir.exists()
+
+
+def test_absent_grok_cli_is_unavailable_and_writes_nothing(tmp_path: Path) -> None:
+    src = _plugin(tmp_path / "src")
+    r = hig.reconcile_plugin(src, home=tmp_path, env=_env(tmp_path))
+    assert (r.status, r.ok) == (hig.PLUGIN_UNAVAILABLE, False)
+    assert not (tmp_path / ".grok").exists()
+
+
+def test_malformed_registry_is_refused_and_left_alone(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    fake.registry.parent.mkdir(parents=True)
+    fake.registry.write_text("{not json")
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_REFUSED and fake.calls == [] and fake.registry.read_text() == "{not json"
+
+
+def test_source_without_a_manifest_name_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "bare").mkdir()
+    r = _reconcile(tmp_path, FakeGrok(tmp_path), tmp_path / "bare")
+    assert r.status == hig.PLUGIN_REFUSED
+
+
+def test_mutation_switch_refuses_the_registration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
+    with pytest.raises(HostInstallRefused):
+        _reconcile(tmp_path, fake, src)
+    assert _mutating(fake) == [] and not fake.dir.exists()
+
+
+def test_tree_digest_tracks_bytes_and_paths_and_skips_git(tmp_path: Path) -> None:
+    a, b = _plugin(tmp_path / "a"), _plugin(tmp_path / "b")
+    assert hig.tree_digest(a) == hig.tree_digest(b)
+    (b / ".git").mkdir()
+    (b / ".git" / "HEAD").write_text("x")
+    assert hig.tree_digest(a) == hig.tree_digest(b)
+    (b / "skills" / "demo" / "SKILL.md").write_text("other")
+    assert hig.tree_digest(a) != hig.tree_digest(b)
+    assert hig.tree_digest(tmp_path / "missing") is None

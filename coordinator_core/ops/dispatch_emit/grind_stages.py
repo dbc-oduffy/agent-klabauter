@@ -1837,7 +1837,7 @@ def compose_work_clone_call(
     non-zero exit, so no stage edits the shared checkout when the clone cannot be made."""
     parts: list[tuple[str, str]] = [
         *_REPO_ANCHOR_PARTS,
-        ("lit", "Run exactly this one command as ONE Bash call, with no wrapper and no edit to it:\n```\n"
+        ("lit", "Run exactly this one command as ONE Bash call with the Bash timeout set to 600000 ms, with no wrapper and no edit to it:\n```\n"
                 + RUNNER_CMD + " provision --repo "),
         _shq_part("REPO_ROOT"),
         ("lit", " --run-id "),

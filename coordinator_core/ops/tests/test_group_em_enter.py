@@ -146,7 +146,12 @@ def test_roster_failure_degrades_digest_but_not_baseline(tmp_path, monkeypatch):
 
 
 def test_registry_outage_reports_roster_unknown_not_an_empty_fleet(tmp_path, monkeypatch):
-    monkeypatch.setattr(gee.group_em_read_pass, "caller_session_id", lambda: "caller-sid-outage")
+    sid = "aaaaaaaa-bbbb-cccc-dddd-222222222222"
+    repo_root = _group_em_with_teammates(
+        tmp_path, monkeypatch, [{"agentType": "coordinator:fleet-watch"}], sid
+    )
+    monkeypatch.setenv("CODEX_THREAD_ID", sid)
+    monkeypatch.setattr(gee.group_em_read_pass, "caller_session_id", lambda: sid)
 
     def _outage_aware_fetch(*a, raise_on_empty_snapshot=False, **k):
         if raise_on_empty_snapshot:
@@ -159,10 +164,10 @@ def test_registry_outage_reports_roster_unknown_not_an_empty_fleet(tmp_path, mon
     monkeypatch.setattr(
         gee.group_em_nomination,
         "claim",
-        lambda *a, **k: {"claimed": True, "holder": "caller-sid-outage", "superseded_incumbent": None},
+        lambda *a, **k: {"claimed": True, "holder": sid, "superseded_incumbent": None},
     )
 
-    result = gee._group_em_enter({"repo_root": str(tmp_path)})
+    result = gee._group_em_enter({"repo_root": repo_root})
 
     assert result["roster"] is None
     assert result["roster_error"] == "enumeration-leg-failed"
@@ -174,6 +179,10 @@ def test_registry_outage_reports_roster_unknown_not_an_empty_fleet(tmp_path, mon
     assert result["digest_error"] == "roster-leg-failed"
     assert result["baseline"] is None
     assert result["baseline_error"] == "enumeration-leg-failed"
+    assert result["teammates"]["probe"] == "box-session-inventory"
+    assert result["teammates"]["unreadable"] is True
+    assert result["teammates"]["missing"] == ["fleet_watch", "group_em_assistant"]
+    assert result["watch_liveness"]["verdict"] == "armed"
 
 
 def test_baseline_tracks_the_peer_set_not_the_candidate_roster(tmp_path, monkeypatch):
@@ -1155,3 +1164,261 @@ def test_digest_drops_gate_declaration_required(tmp_path, monkeypatch):
     digest, error = gee._run_digest(str(tmp_path), [], "sid")
     assert error is None
     assert digest == {"entries": []}
+
+
+def test_codex_entry_shares_box_snapshot_between_peers_and_teammates(tmp_path, monkeypatch):
+    sid = "aaaaaaaa-bbbb-cccc-dddd-123456789abc"
+    build_roster = gee.group_em_read_pass.build_roster
+    _stub_legs(monkeypatch, sid)
+    calls = []
+    peer_sid = "aaaaaaaa-bbbb-cccc-dddd-111111111111"
+    other_root = str(tmp_path / "other-repo")
+    inventory = [
+        {"sessionId": sid, "provider": "codex", "role": "em", "cwd": str(tmp_path)},
+        {"sessionId": peer_sid, "provider": "codex", "role": "em", "cwd": other_root,
+         "status": "busy", "name": "peer"},
+        {"sessionId": "watch-id", "provider": "codex", "role": "worker_leg",
+         "parentSessionId": sid, "cwd": other_root, "name": "fleet-watch"},
+        {"sessionId": "assistant-id", "provider": "codex", "role": "worker_leg",
+         "parentSessionId": sid, "cwd": other_root, "name": "gem-assistant"},
+        {"sessionId": "orphan-id", "provider": "codex", "role": "subagent",
+         "cwd": other_root, "name": "gem-assistant"},
+        {"sessionId": "codex:run-id", "provider": "codex", "role": "worker_leg",
+         "cwd": other_root, "name": "codex-exec"},
+    ]
+
+    def fetch(*_args, box_wide=False, **_kwargs):
+        calls.append(box_wide)
+        return inventory if box_wide else inventory[:1]
+
+    monkeypatch.setattr(gee.group_em_read_pass, "fetch_live_agents", fetch)
+    monkeypatch.setattr(gee.group_em_read_pass, "build_roster", build_roster)
+    monkeypatch.setattr(gee, "_stamp_entry_heartbeat", lambda *a, **k: None)
+
+    result = gee._group_em_enter({"repo_root": str(tmp_path)})
+
+    assert calls == [True]
+    assert result["roster_considered"] == 1
+    assert [row["session_id"] for row in result["roster"] + result["roster_excluded"]] == [peer_sid]
+    assert result["teammates"]["missing"] == []
+    assert result["watch_liveness"]["verdict"] == "absent"
+
+
+CALLER = "aaaaaaaa-bbbb-cccc-dddd-000000000001"
+LOCAL_HOLDER = "aaaaaaaa-bbbb-cccc-dddd-000000000002"
+REMOTE_HOLDER = "aaaaaaaa-bbbb-cccc-dddd-000000000003"
+
+
+def _notice_env(monkeypatch, tmp_path, claim, local_send=None, remote_send=None):
+    """Stub entry down to the release-notice leg; return (local_calls, remote_calls, log_path)."""
+    _stub_legs(monkeypatch, CALLER)
+    monkeypatch.setattr(gee, "_stamp_entry_heartbeat", lambda *a, **k: None)
+    monkeypatch.setattr(gee.group_em_nomination, "claim", lambda *a, **k: claim)
+    log_path = tmp_path / "send-log.jsonl"
+    monkeypatch.setattr(gee.group_em_send_pass, "send_log_path", lambda *a, **k: str(log_path))
+    monkeypatch.setattr(gee.group_em_box_registry, "local_box_id", lambda *a, **k: "box-a")
+    monkeypatch.setattr(
+        gee.group_em_box_registry, "read_boxes", lambda *a, **k: [{"box_id": "box-b"}]
+    )
+    local_calls: list[dict] = []
+    remote_calls: list[tuple] = []
+
+    from coordinator_core.ops import group_em_box_federation
+
+    def _local(params, repo_root=None):
+        local_calls.append(params)
+        return (local_send or (lambda p: {"sent": True, "box_id": "box-a", "handoff": "mailbox"}))(params)
+
+    def _remote(box, sid, text, **kwargs):
+        remote_calls.append((box, sid, text, kwargs))
+        return (remote_send or (lambda *a: {"ok": True, "reply": {"sent": True}}))(box, sid, text)
+
+    monkeypatch.setattr(group_em_box_federation, "_groupem_box_send", _local)
+    monkeypatch.setattr(gee.group_em_box_transport, "send", _remote)
+    return local_calls, remote_calls, log_path
+
+
+def _join_remote_sends():
+    for thread in list(gee._remote_send_threads):
+        thread.join(5)
+
+
+def _log_rows(log_path):
+    import json
+
+    if not log_path.exists():
+        return []
+    return [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+
+
+def _claim(displaced=None, others=None, already_held=False, claimed=True):
+    claim = {
+        "claimed": claimed,
+        "holder": CALLER,
+        "already_held": already_held,
+        "superseded_incumbent": None,
+        "replaced_holder": None,
+    }
+    if displaced is not None:
+        claim["displaced_holder"] = displaced["session_id"]
+        claim["displaced_holder_live"] = displaced["live"]
+        claim["displaced"] = displaced
+    if others is not None:
+        claim["displaced_others"] = others
+    return claim
+
+
+def test_local_live_holder_gets_release_notice_reported_beside_displaced_holder(tmp_path, monkeypatch):
+    row = {"session_id": LOCAL_HOLDER, "box_id": "box-a", "live": True}
+    local_calls, remote_calls, log_path = _notice_env(monkeypatch, tmp_path, _claim(row))
+
+    result = gee._group_em_enter({"repo_root": str(tmp_path)})
+
+    assert result["standing"]["displaced_holder"] == LOCAL_HOLDER
+    notice = result["standing"]["displaced_holder_notice"]
+    assert notice["status"] == "delivered"
+    assert notice["session_id"] == LOCAL_HOLDER
+    assert [c["to_session"] for c in local_calls] == [LOCAL_HOLDER]
+    assert local_calls[0]["local"] is True
+    assert "Release your watch" in local_calls[0]["text"]
+    assert CALLER in local_calls[0]["text"]
+    assert remote_calls == []
+    assert _log_rows(log_path) == []
+
+
+def test_failed_local_send_is_owed_never_delivered(tmp_path, monkeypatch):
+    row = {"session_id": LOCAL_HOLDER, "box_id": "box-a", "live": True}
+    _notice_env(
+        monkeypatch, tmp_path, _claim(row),
+        local_send=lambda p: {"sent": False, "reason": "write_failed:OSError:disk"},
+    )
+
+    result = gee._group_em_enter({"repo_root": str(tmp_path)})
+
+    notice = result["standing"]["displaced_holder_notice"]
+    assert notice["status"] == "owed"
+    assert notice["reason"] == "write_failed:OSError:disk"
+
+
+def test_remote_live_holder_is_queued_and_outcome_lands_in_send_log(tmp_path, monkeypatch):
+    row = {"session_id": REMOTE_HOLDER, "box_id": "box-b", "live": True}
+    local_calls, remote_calls, log_path = _notice_env(monkeypatch, tmp_path, _claim(row))
+
+    result = gee._group_em_enter({"repo_root": str(tmp_path)})
+    _join_remote_sends()
+
+    notice = result["standing"]["displaced_holder_notice"]
+    assert notice == {"session_id": REMOTE_HOLDER, "box_id": "box-b", "status": "queued"}
+    assert local_calls == []
+    box, sid, text, kwargs = remote_calls[0]
+    assert box == {"box_id": "box-b"} and sid == REMOTE_HOLDER
+    assert "Release your watch" in text
+    assert (kwargs["from_session"], kwargs["from_box"]) == (CALLER, "box-a")
+    (logged,) = _log_rows(log_path)
+    assert logged["outcome"] == "release_notice"
+    assert (logged["to_session"], logged["box_id"], logged["status"]) == (REMOTE_HOLDER, "box-b", "delivered")
+
+
+@pytest.mark.parametrize(
+    "remote_send",
+    [
+        lambda *a: {"ok": False, "reason": "ssh_timeout"},
+        lambda *a: {"ok": True, "reply": {"sent": False, "reason": "unknown_box"}},
+        lambda *a: (_ for _ in ()).throw(RuntimeError("boom")),
+    ],
+)
+def test_failed_remote_send_is_logged_owed_and_reply_still_says_queued(tmp_path, monkeypatch, remote_send):
+    row = {"session_id": REMOTE_HOLDER, "box_id": "box-b", "live": True}
+    _, _, log_path = _notice_env(monkeypatch, tmp_path, _claim(row), remote_send=remote_send)
+
+    result = gee._group_em_enter({"repo_root": str(tmp_path)})
+    _join_remote_sends()
+
+    assert result["standing"]["displaced_holder_notice"]["status"] == "queued"
+    (logged,) = _log_rows(log_path)
+    assert logged["status"] == "owed"
+    assert logged["reason"]
+
+
+def test_stalled_remote_send_does_not_delay_the_reply(tmp_path, monkeypatch):
+    import threading
+
+    release = threading.Event()
+    row = {"session_id": REMOTE_HOLDER, "box_id": "box-b", "live": True}
+
+    def _stalled(box, sid, text):
+        release.wait(10)
+        return {"ok": True, "reply": {"sent": True}}
+
+    _, remote_calls, log_path = _notice_env(monkeypatch, tmp_path, _claim(row), remote_send=_stalled)
+    started = time.monotonic()
+    try:
+        result = gee._group_em_enter({"repo_root": str(tmp_path)})
+        elapsed = time.monotonic() - started
+        assert result["standing"]["displaced_holder_notice"]["status"] == "queued"
+        assert elapsed < 2.0
+        assert _log_rows(log_path) == []
+    finally:
+        release.set()
+        _join_remote_sends()
+    assert [r["status"] for r in _log_rows(log_path)] == ["delivered"]
+
+
+def test_unknown_remote_box_is_owed_without_a_send(tmp_path, monkeypatch):
+    row = {"session_id": REMOTE_HOLDER, "box_id": "box-z", "live": True}
+    _, remote_calls, _ = _notice_env(monkeypatch, tmp_path, _claim(row))
+
+    result = gee._group_em_enter({"repo_root": str(tmp_path)})
+
+    notice = result["standing"]["displaced_holder_notice"]
+    assert (notice["status"], notice["reason"]) == ("owed", "unknown_box")
+    assert remote_calls == []
+
+
+def test_displaced_others_each_get_a_notice_by_box(tmp_path, monkeypatch):
+    remote = {"session_id": REMOTE_HOLDER, "box_id": "box-b", "live": True}
+    local = {"session_id": LOCAL_HOLDER, "box_id": "box-a", "live": True}
+    dead = {"session_id": "aaaaaaaa-bbbb-cccc-dddd-000000000004", "box_id": "box-a", "live": False}
+    local_calls, remote_calls, log_path = _notice_env(
+        monkeypatch, tmp_path, _claim(remote, others=[local, dead])
+    )
+
+    result = gee._group_em_enter({"repo_root": str(tmp_path)})
+    _join_remote_sends()
+
+    standing = result["standing"]
+    assert standing["displaced_holder_notice"]["status"] == "queued"
+    assert [n["session_id"] for n in standing["displaced_others_notices"]] == [LOCAL_HOLDER]
+    assert standing["displaced_others_notices"][0]["status"] == "delivered"
+    assert [c["to_session"] for c in local_calls] == [LOCAL_HOLDER]
+    assert [c[1] for c in remote_calls] == [REMOTE_HOLDER]
+    assert len(_log_rows(log_path)) == 1
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        _claim({"session_id": LOCAL_HOLDER, "box_id": "box-a", "live": False}),
+        _claim(already_held=True),
+        _claim(),
+        _claim(claimed=False),
+    ],
+)
+def test_no_notice_without_a_live_displaced_holder(tmp_path, monkeypatch, claim):
+    local_calls, remote_calls, _ = _notice_env(monkeypatch, tmp_path, claim)
+
+    result = gee._group_em_enter({"repo_root": str(tmp_path)})
+
+    assert local_calls == [] and remote_calls == []
+    assert "displaced_holder_notice" not in result["standing"]
+
+
+def test_row_without_box_id_is_delivered_locally(tmp_path, monkeypatch):
+    local_calls, _, _ = _notice_env(
+        monkeypatch, tmp_path, _claim({"session_id": LOCAL_HOLDER, "live": True})
+    )
+
+    result = gee._group_em_enter({"repo_root": str(tmp_path)})
+
+    assert result["standing"]["displaced_holder_notice"]["status"] == "delivered"
+    assert [c["to_session"] for c in local_calls] == [LOCAL_HOLDER]

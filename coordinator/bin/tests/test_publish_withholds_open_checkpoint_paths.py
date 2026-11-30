@@ -136,3 +136,70 @@ def test_withholding_does_not_apply_to_a_different_toplevel(repo, monkeypatch, t
     monkeypatch.setattr(publish, "_WITHHELD_PATHS", {})
     monkeypatch.setattr(publish, "_WITHHELD_TOPLEVEL", str(root))
     assert publish._withholds_root(root) is False
+
+
+def _warm_plan(root, head, changed, deleted):
+    from types import SimpleNamespace
+
+    warm = SimpleNamespace(changed={"row": frozenset(changed)}, deleted={"row": frozenset(deleted)})
+    return publish._RootPlan(None, warm, root, head, "sig", {"row": ""})
+
+
+def test_warm_shadow_overlays_withheld_paths_among_the_changed_ones(repo, monkeypatch, tmp_path):
+    root, base, head = repo
+    monkeypatch.setattr(publish, "_WITHHELD_PATHS", {"tests/x.py": None, "y.py": base})
+    monkeypatch.setattr(publish, "_WITHHELD_TOPLEVEL", str(root.resolve()))
+    plan = _warm_plan(root, head, {"tests/x.py", "y.py", "z.py"}, set())
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    publish._warm_shadow_for_row(plan, dest, "row")
+
+    shadow = plan.shadow_top
+    assert not (shadow / "tests" / "x.py").exists()
+    assert (shadow / "y.py").read_bytes() == b"Y = 'base'\n"
+    assert (shadow / "z.py").read_bytes() == b"Z = 'fix'\n"
+    publish._discard_publish_staging_dir(shadow)
+
+
+def test_warm_shadow_ships_a_withheld_path_the_pin_deleted_at_its_base_bytes(repo, monkeypatch, tmp_path):
+    root, base, _head = repo
+    (root / "y.py").unlink()
+    _git(root, "commit", "-q", "-am", "delete y")
+    head = _git(root, "rev-parse", "HEAD")
+    monkeypatch.setattr(publish, "_WITHHELD_PATHS", {"y.py": base})
+    monkeypatch.setattr(publish, "_WITHHELD_TOPLEVEL", str(root.resolve()))
+    plan = _warm_plan(root, head, {"z.py"}, {"y.py"})
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    publish._warm_shadow_for_row(plan, dest, "row")
+
+    assert (plan.shadow_top / "y.py").read_bytes() == b"Y = 'base'\n"
+    publish._discard_publish_staging_dir(plan.shadow_top)
+
+
+def test_warm_shadow_without_withholding_materializes_the_pin_alone(repo, monkeypatch, tmp_path):
+    root, base, head = repo
+    monkeypatch.setattr(publish, "_WITHHELD_PATHS", {})
+    plan = _warm_plan(root, head, {"tests/x.py", "y.py"}, set())
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    publish._warm_shadow_for_row(plan, dest, "row")
+
+    assert (plan.shadow_top / "y.py").read_bytes() == b"Y = 'checkpoint'\n"
+    assert (plan.shadow_top / "tests" / "x.py").exists()
+    publish._discard_publish_staging_dir(plan.shadow_top)
+
+
+def test_a_withheld_removal_is_exempt_from_the_live_source_refusal(repo, monkeypatch):
+    root, base, head = repo
+    monkeypatch.setattr(publish, "_WITHHELD_PATHS", {"tests/x.py": None})
+    monkeypatch.setattr(publish, "_WITHHELD_TOPLEVEL", str(root.resolve()))
+    plan = _warm_plan(root, head, set(), set())
+    target = type("T", (), {"name": "row"})()
+
+    assert publish._withheld_removals(plan, target, ["tests/x.py", "z.py"]) == {"tests/x.py"}
+    monkeypatch.setattr(publish, "_WITHHELD_PATHS", {})
+    assert publish._withheld_removals(plan, target, ["tests/x.py"]) == set()

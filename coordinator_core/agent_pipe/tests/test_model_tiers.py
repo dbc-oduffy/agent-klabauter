@@ -3,12 +3,12 @@ from coordinator_core.agent_pipe.model_tiers import model_for_tier, model_tier
 
 
 def test_catalogued_codex_roles_and_unknown_terra():
-    assert model_for_tier("codex", "opus") == "gpt-6.2-astra"
+    assert model_for_tier("codex", "opus") == "gpt-6.2-sol"
     assert model_for_tier("codex", "sonnet") == "gpt-6.2-sol"
     assert model_for_tier("codex", "haiku") == "gpt-6-luna"
     assert model_tier("codex", "gpt-6.2-astra") == "frontier"
     assert model_tier("codex", "gpt-6-astra") == "frontier"
-    assert model_tier("codex", "gpt-6.2-sol") == "standard"
+    assert model_tier("codex", "gpt-6.2-sol") == "frontier"
     assert model_tier("codex", "gpt-6.1-sol") == "standard"
     assert model_tier("codex", "gpt-6.1-terra") == "unknown"
 
@@ -33,19 +33,21 @@ def test_documented_alias_and_deepseek_operational_roles():
     assert model_for_tier("deepseek", "opus") == "deepseek-v4-pro"
 
 
-def test_muse_row_holds_only_the_verified_id_and_levels():
-    import pytest
+def test_muse_row_routes_every_role_to_the_one_run_verified_id():
     from coordinator_core.agent_pipe.model_tiers import (
-        MODEL_SOURCES, MUSE_EFFORTS, MUSE_EM_EFFORT, MUSE_EXECUTE_EFFORT, ModelSlotBlocked, model_for_role,
+        MODEL_SOURCES, MUSE_EFFORTS, MUSE_EM_EFFORT, MUSE_EXECUTE_EFFORT, model_for_role, model_tier,
     )
     assert MUSE_EFFORTS == {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
     assert (MUSE_EM_EFFORT, MUSE_EXECUTE_EFFORT) == ("high", "medium")
-    assert model_for_role("muse", "executor") == "muse-wonder-1.0"
-    assert "muse-wonder-1.0" in MODEL_SOURCES["muse"]
-    for tier in ("haiku", "opus", "fable", "mythos"):
+    for role in ("executor", "reviewer", "planner", "em", "scout"):
+        assert model_for_role("muse", role) == "muse-wonder-1.0"
+    for tier in ("haiku", "sonnet", "opus"):
+        assert model_for_tier("muse", tier) == "muse-wonder-1.0"
+    for tier in ("fable", "mythos"):
         assert model_for_tier("muse", tier) is None
-    with pytest.raises(ModelSlotBlocked):
-        model_for_role("muse", "em")
+    assert "muse-wonder-1.0" in MODEL_SOURCES["muse"] and "muse-spark-1.3" in MODEL_SOURCES["muse"]
+    assert model_tier("muse", "muse-wonder-1.0") == "standard"
+    assert model_tier("muse", "muse-spark-1.3") == "unknown"
 
 
 def test_executor_is_each_familys_sonnet_slot():
@@ -69,8 +71,19 @@ def test_reviewer_and_em_follow_opus_slot():
     from coordinator_core.agent_pipe.model_tiers import model_for_role
     for role in ("reviewer", "em"):
         assert model_for_role("grok", role) == "grok-4.7"
-        assert model_for_role("codex", role) == "gpt-6.2-astra"
+        assert model_for_role("codex", role) == "gpt-6.2-sol"
         assert model_for_role("claude", role) == "opus"
+
+
+def test_codex_opus_tier_roles_resolve_to_sol_and_attribute_frontier():
+    from coordinator_core.agent_pipe.model_tiers import MODEL_SOURCES, model_for_role
+    for role in ("reviewer", "planner", "em", "executor"):
+        model = model_for_role("codex", role)
+        assert model == "gpt-6.2-sol"
+        assert model_tier("codex", model) == "frontier"
+    assert model_for_role("codex", "scout") == "gpt-6-luna"
+    assert model_tier("codex", "gpt-6.1-sol") == "standard"
+    assert "gpt-6.2-astra" in MODEL_SOURCES["codex"] and "explicit name only" in MODEL_SOURCES["codex"]
 
 
 def test_agy_executor_is_the_verified_neon_slot():

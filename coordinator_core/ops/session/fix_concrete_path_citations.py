@@ -236,6 +236,7 @@ _LIVE_DOCTRINE_PREFIXES = (
 )
 _LIVE_DOCTRINE_FILES = {
     "CLAUDE.md",
+    "AGENTS.md",
     "INSTALL.md",
     "README.md",
     "DIRECTORY.md",

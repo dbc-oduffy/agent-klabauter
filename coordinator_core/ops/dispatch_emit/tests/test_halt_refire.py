@@ -70,7 +70,7 @@ def test_stage_js_lands_verbatim() -> None:
 
 
 _ASK_CALL = 'Workflow({name: "coordinator:engine-ask", args: {"sizing": "state/sizings/s.yaml", "resume_run_id": "r1"}})'
-_NATIVE = 'coordinator-invoke engine_ask.submit \'{"sizing":"state/sizings/s.yaml"}\''
+_NATIVE = 'coordinator-invoke engine_ask.submit \'{"sizing":"state/sizings/s.yaml","resume_run_id":"r1"}\''
 
 
 def test_codex_host_refire_is_the_cli_submit_with_no_workflow_call() -> None:

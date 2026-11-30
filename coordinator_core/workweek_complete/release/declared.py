@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from coordinator_core.git.run import run_git
-from coordinator_core.ops.check_version_consistency import locate_surfaces
+from coordinator_core.ops.check_version_consistency import BUNDLE_NAME, locate_surfaces
 
 _NOTES_DIR = "archive/release-notes"
 _NOTES_RE = re.compile(r"-v(\d+(?:\.\d+)+)\.md$")
@@ -23,7 +23,7 @@ _BUNDLES = tuple(
         f"{pre}.claude-plugin/marketplace.json",
         (f"{pre}.claude-plugin/plugin.json", f"{pre}coordinator/.claude-plugin/plugin.json"),
     )
-    for pre in ("", "coordinator/", "plugins/coordinator-claude/")
+    for pre in ("", "coordinator/")
 )
 
 
@@ -79,7 +79,7 @@ def _declared_at(repo_root: str, treeish: str) -> Optional[str]:
     blobs = _cat_file_batch(repo_root, treeish, paths)
     for mk, plugins in _BUNDLES:
         try:
-            is_bundle = json.loads(blobs.get(mk, "")).get("name") == "coordinator-claude"
+            is_bundle = json.loads(blobs.get(mk, "")).get("name") == BUNDLE_NAME
         except (ValueError, AttributeError):
             is_bundle = False
         if not is_bundle:
@@ -96,7 +96,7 @@ def _declared_at(repo_root: str, treeish: str) -> Optional[str]:
 def declared_version(repo_root, *, treeish: Optional[str] = None) -> Optional[str]:
     """The version `repo_root` declares, or None.
 
-    With a coordinator-claude bundle: the plugin manifest's version. Without one: the
+    With an agent-coordinator bundle: the plugin manifest's version. Without one: the
     highest version named by an `archive/release-notes/*-<tag>.md` file whose name parses
     as a version (a placeholder such as `vX.Y.Z` does not). With `treeish`, the same read
     against that commit via git plumbing (two git children at most) instead of the worktree.

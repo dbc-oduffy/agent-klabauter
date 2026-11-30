@@ -16,7 +16,8 @@ session whose engine address is absent is reported unbound, never guessed at.
 
 Vibe reads structured JSON stdout: {"decision": "allow", "system_message": ...} (note the
 snake_case field, unlike the codex hook's systemMessage) — session_start hooks in Vibe cannot
-block, so decision is always "allow" and only additional_context and system_message are read.
+block, so decision is always "allow" and only hook_specific_output.additional_context and
+system_message are read.
 Startup-model verification is deliberately not ported from the codex hook: Vibe reports the
 selected model natively in the payload and there is no launch-expectation env contract for it.
 
@@ -101,19 +102,49 @@ def allocate_engine_address(payload, engine_root) -> None:
 def run(payload, peers_file=None, registry_dir=None, engine_root=None) -> "dict | None":
     """Register the payload's session; return the hook's stdout object, or None when nothing applies.
 
-    A set worker env marker adds the doctrine pointer as additional_context (Vibe's session_start
-    reads additional_context and system_message; it cannot block). With engine_root the engine
-    allocates the session's address first, so publishing is never unbound.
+    A set worker env marker adds the doctrine pointer as hook_specific_output.additional_context
+    (Vibe's session_start parser drops a top-level additional_context; it cannot block). With
+    engine_root the engine allocates the session's address first, so publishing is never unbound.
     """
     pointer = load_sibling("unimatrix-codex-hook-sessionstart").worker_pointer()
     if pointer:
-        return {"decision": "allow", "additional_context": pointer}
+        return {"decision": "allow", "hook_specific_output": {"additional_context": pointer}}
     if isinstance(payload, dict):
         if payload.get("agent_id") or payload.get("parent_session_id"):
             return None
         if engine_root:
             allocate_engine_address(payload, engine_root)
-    return _register(payload, peers_file, registry_dir)
+    return _with_status(_register(payload, peers_file, registry_dir), payload, engine_root)
+
+
+def status_line_for(payload, engine_root=None) -> "str | None":
+    """The companion's status line for the payload's exact native UUID; None without a session id, `unknown` when it cannot load."""
+    session = payload.get("session_id") if isinstance(payload, dict) else None
+    if not isinstance(session, str) or not session.strip():
+        return None
+    try:
+        companion = load_sibling("vibe-status-companion")
+        companion.use_engine_root(engine_root)
+        return companion.status_line(session)
+    except Exception:
+        return "unknown"
+
+
+def _with_status(out, payload, engine_root) -> "dict | None":
+    """Put the status line first in out's system_message, keeping any binding outcome after it."""
+    line = status_line_for(payload, engine_root) if out is not None else None
+    if line:
+        prior = out.get("system_message")
+        out["system_message"] = f"{line} | {prior}" if prior else line
+    return out
+
+
+def status_only(payload, engine_root=None) -> "dict | None":
+    """The pre_agent row's output: the status line as system_message, no context and no registration."""
+    if isinstance(payload, dict) and (payload.get("agent_id") or payload.get("parent_session_id")):
+        return None
+    line = status_line_for(payload, engine_root)
+    return {"decision": "allow", "system_message": line} if line else None
 
 
 def _register(payload, peers_file=None, registry_dir=None):
@@ -146,7 +177,7 @@ def main() -> int:
         root = argv[argv.index("--engine-root") + 1] if "--engine-root" in argv[:-1] else None
         if not isinstance(payload, dict):
             raise ValueError("hook payload must be an object")
-        out = run(payload, engine_root=root)
+        out = status_only(payload, root) if "--status" in argv else run(payload, engine_root=root)
         if out:
             print(json.dumps(out))
     except BaseException as exc:  # a hook must never break the session (and Vibe cannot block anyway)

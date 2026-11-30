@@ -127,6 +127,7 @@ import yaml
 
 from coordinator_core.ipc import register_op
 from coordinator_core.memo_corpus import memo_corpus_root
+from coordinator_core.project_doctrine import read_path
 
 _LOG = logging.getLogger(__name__)
 
@@ -341,9 +342,9 @@ def _corpus_tokens_docs_decisions(worktree_root: Path) -> Tuple[Set[str], bool]:
 
 
 def _corpus_tokens_claude_md(worktree_root: Path) -> Set[str]:
-    """Whole-token corpus from the repo's CLAUDE.md content."""
-    fpath = worktree_root / "CLAUDE.md"
-    if not fpath.is_file():
+    """Whole-token corpus from the repo's project doctrine file (AGENTS.md, else CLAUDE.md)."""
+    fpath = read_path(worktree_root)
+    if fpath is None:
         return set()
     try:
         return _tokenize(fpath.read_text(encoding="utf-8"))

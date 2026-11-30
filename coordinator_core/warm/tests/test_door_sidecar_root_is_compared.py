@@ -28,6 +28,7 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(client, "engine_token", lambda: "faketoken")
     monkeypatch.setattr(client, "_spawned_this_process", False)
     monkeypatch.setattr(client, "_live_tree_cold", False)
+    monkeypatch.setattr(client, "_stale_root_warned", set())
     monkeypatch.setattr(breadcrumb, "should_spawn", lambda engine_root=None, **kw: False)
     path = election.socket_path("faketoken")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -101,7 +102,8 @@ def test_stale_pointer_is_named_and_never_waits_on_a_respawn(
 
     from coordinator_core.invoke.warm_miss import settle_warm_miss
 
-    _land_sidecar(str(client._engine_clone_root()))
+    sidecar_root = client._engine_clone_root() if exists else tmp_path / "gone-sidecar"
+    _land_sidecar(str(sidecar_root))
     pointer = Path(os.environ["COORDINATOR_SETTINGS_HOME"]) / "machine-local" / ".agent-klabauter-root"
     pointer.parent.mkdir(parents=True)
     stale = tmp_path / "other-checkout"
@@ -119,8 +121,77 @@ def test_stale_pointer_is_named_and_never_waits_on_a_respawn(
     err = capsys.readouterr().err
     assert str(pointer) in err and str(stale) in err
     assert ("does not exist" in err) is not exists
+    if not exists:
+        assert str(sidecar_root) in err
     assert "respawn" not in err and "ENGINE UNREACHABLE" not in err
     assert stub == []
+
+
+def _land_pointer(value: str) -> Path:
+    import os
+
+    pointer = Path(os.environ["COORDINATOR_SETTINGS_HOME"]) / "machine-local" / ".agent-klabauter-root"
+    pointer.parent.mkdir(parents=True)
+    pointer.write_text(value + "\n")
+    return pointer
+
+
+@posix_only
+@pytest.mark.parametrize("channel", ["env", "pointer"])
+def test_stale_root_over_a_live_sidecar_reaches_the_sidecar_server(
+    stub: list, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, channel: str
+) -> None:
+    gone = tmp_path / "gone"
+    _land_sidecar(str(client._engine_clone_root()))
+    if channel == "env":
+        monkeypatch.setenv(client.CONFIGURED_ROOT_ENV, str(gone))
+        named = client.CONFIGURED_ROOT_ENV
+    else:
+        named = str(_land_pointer(str(gone)))
+
+    assert client._configured_root_is_foreign() is False
+    assert client.try_warm_dispatch(_MSG) is not None
+    assert len(stub) == 1
+    client.try_warm_dispatch(_MSG)
+    assert len(stub) == 2
+
+    err = capsys.readouterr().err
+    assert err.count(f"{named} names an engine root that does not exist: {gone}") == 1
+    assert client.last_foreign_root_reason() is None
+
+
+@posix_only
+def test_stale_pointer_over_a_foreign_sidecar_names_the_sidecar(
+    stub: list, tmp_path: Path
+) -> None:
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    _land_sidecar(str(foreign))
+    _land_pointer(str(tmp_path / "gone"))
+
+    assert client.try_warm_dispatch(_MSG) is None
+    assert client._cold_bucket_for_row() == client.COLD_BUCKET_FOREIGN_ROOT
+    reason = client.last_foreign_root_reason()
+    assert "door.engine-root.txt" in reason and str(foreign) in reason
+    assert stub == []
+
+
+def test_selection_skips_a_stale_root_for_the_live_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "settings"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.delenv(client.CONFIGURED_ROOT_ENV, raising=False)
+    monkeypatch.setattr(client, "_stale_root_warned", set())
+    live = client._engine_clone_root()
+    (home / "bin").mkdir(parents=True)
+    (home / "bin" / "door.engine-root.txt").write_text(f"{live}\n")
+    monkeypatch.setenv(client.CONFIGURED_ROOT_ENV, str(tmp_path / "gone"))
+
+    root, source = client._configured_root_and_source()
+    assert Path(root) == live and source.endswith("door.engine-root.txt")
+    assert client._configured_root_is_foreign() is False
+    assert client._sidecar_keyed_clone() == live
 
 
 @posix_only

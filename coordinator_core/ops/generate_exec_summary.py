@@ -80,6 +80,7 @@ from typing import List, Optional, Sequence, Tuple
 from coordinator_core import meta_repo_identity as _meta_repo_identity
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.ops._relative_link import relative_markdown_target
+from coordinator_core.project_doctrine import read_path
 from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.state_root import StateRootError
 from coordinator_core.state_root import _agent_klabauter_state as _guarded_agent_klabauter_state
@@ -288,9 +289,9 @@ def _derive_project_title(repo_root: str) -> str:
     if os.path.isfile(readme):
         result = _first_h1(_read_lines(readme))
 
-    claude_md = os.path.join(repo_root, "CLAUDE.md")
-    if not result and os.path.isfile(claude_md):
-        result = _first_nonblank_after_h1(_read_lines(claude_md))
+    doctrine = None if result else read_path(repo_root)
+    if doctrine is not None:
+        result = _first_nonblank_after_h1(_read_lines(str(doctrine)))
 
     if not result:
         result = os.path.basename(repo_root.rstrip(os.sep))
@@ -329,9 +330,9 @@ def _derive_identity(repo_root: str) -> str:
             if lead:
                 result = f"{result}\n\n{lead}"
 
-    claude_md = os.path.join(repo_root, "CLAUDE.md")
-    if not result and os.path.isfile(claude_md):
-        result = _first_nonblank_after_h1(_read_lines(claude_md))
+    doctrine = None if result else read_path(repo_root)
+    if doctrine is not None:
+        result = _first_nonblank_after_h1(_read_lines(str(doctrine)))
 
     if not result:
         result = f"Project at {os.path.basename(repo_root.rstrip(os.sep))}"

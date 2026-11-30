@@ -813,6 +813,22 @@ def own_halt_named(repo_root: Path, run_id: object, sizing_rel: str) -> bool:
     return halted_run_named(repo_root, run_id, sizing_rel) is not None
 
 
+def still_halted_for(repo_root: Path, run_id: object, sizing_rel: str) -> bool:
+    """True when `run_id` is a `halted` run of `sizing_rel`'s stem: a `warp-<stem>-` id, or an `ask-` id bound to the stem.
+    One marker read, no write: a `resumed` or closed run, and a run of another sizing, answer False."""
+    if not isinstance(run_id, str) or not run_id.startswith(("warp-", "ask-")) or not safe_id(run_id):
+        return False
+    stem = PurePosixPath(_norm(sizing_rel)).stem
+    if run_id.startswith("warp-") and not run_id.startswith(f"warp-{stem}-"):
+        return False
+    marker = _read(Path(repo_root) / RECORD_DIR_ROOT / run_id)
+    bound = marker.get("sizing_rel") if marker else None
+    return (
+        marker is not None and marker.get("status") == STATUS_HALTED
+        and isinstance(bound, str) and PurePosixPath(_norm(bound)).stem == stem
+    )
+
+
 class AmbiguousHaltedRuns(ValueError):
     """Several halted runs of one sizing and none is the caller's: `candidates` names every one."""
 

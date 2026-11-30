@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 from typing import Optional, Sequence
 
-FAMILIES = ("claude", "codex", "grok", "agy")
+FAMILIES = ("claude", "codex", "grok", "agy", "mistral", "muse")
 STAGES = ("size", "plan", "review", "write", "scout", "research", "other")
 ROLES = ("scout", "research", "review")
 FALLBACK = "claude"

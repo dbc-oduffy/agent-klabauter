@@ -116,6 +116,7 @@ from coordinator_core.frontmatter.schema_validate import _lint_is_sidecar_file
 from coordinator_core.git.run import run_git
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.fleet._common import main_worktree_root
+from coordinator_core.project_doctrine import read_path
 from coordinator_core.updatedocs._common import UpdatedocsTargetMissing
 from coordinator_core.updatedocs.directory_md import (
     COUNT_FORMAT_HINT,
@@ -518,7 +519,7 @@ def _gate_fresh_scaffold_probe(repo_root: Path, _settings: Path, _overrides: dic
     """3-axis conjunctive freshly-scaffolded-repo probe. A FINDING (not a
     CLEAN) when it fires — "the repo is too fresh to run the rest of the
     battery" is itself the thing the caller needs to act on."""
-    if not (repo_root / "CLAUDE.md").is_file() and not (repo_root / ".git" / "HEAD").is_file():
+    if read_path(repo_root) is None and not (repo_root / ".git" / "HEAD").is_file():
         return GateResult(
             "fresh-scaffold-probe",
             GateVerdict.UNAVAILABLE,

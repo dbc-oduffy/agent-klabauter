@@ -227,6 +227,75 @@ def test_resume_missing_model_removes_old_observation_not_refreshes_it(live) -> 
     assert changed['session_start_model_evidence']=={'source':'session_start_payload','observed_at':changed['observed_at'],'session_source':'resume'}
 
 
+def _start(live, **extra):
+    return registry.register_current(
+        {'session_id':SID,'cwd':str(live),'hook_event_name':'SessionStart','source':'startup',**extra},live)
+
+
+def test_legacy_live_row_gains_token_keeping_address_and_repeats_preserve_it(live):
+    assert 'registration_generation' not in read(live)
+    first=_start(live)
+    token=first['registration_generation']
+    assert isinstance(token,str) and token
+    again=_start(live,source='resume')
+    assert again['registration_generation']==token
+    assert again['name']==first['name'] and read(live)['registration_generation']==token
+
+
+def test_retained_legacy_address_survives_token_mint(live):
+    row=read(live);row.update(address_version=1,box='machine-a',name='repo-codex-machine-a-7')
+    (live/f'{SID}.json').write_text(json.dumps(row))
+    minted=_start(live)
+    assert minted['name']=='repo-codex-machine-a-7' and minted['registration_generation']
+
+
+def test_end_then_rebind_with_identical_uuid_pid_and_birth_rotates_token(live):
+    token=_start(live)['registration_generation']
+    registry.unregister(SID,live)
+    ended=read(live)
+    assert ended['registration_generation']==token and 'ended_at' in ended
+    rebound=_start(live)
+    assert 'ended_at' not in rebound
+    assert (rebound['pid'],rebound['start_epoch'])==(ended['pid'],ended['start_epoch'])
+    assert rebound['registration_generation'] not in (token,'')
+
+
+def test_rebound_host_pid_or_birth_rotates_token_without_end(live,monkeypatch: pytest.MonkeyPatch):
+    import psutil
+    token=_start(live)['registration_generation']
+    host=SimpleNamespace(pid=124,name=lambda:'codex.exe',create_time=lambda:456,cmdline=lambda:['codex'])
+    monkeypatch.setattr(psutil,'Process',lambda pid:SimpleNamespace(parents=lambda:[host]))
+    assert _start(live)['registration_generation']!=token
+
+
+def test_retired_callbacks_cannot_act_on_the_new_incarnation(live):
+    old=_start(live)['registration_generation']
+    registry.unregister(SID,live,payload={'hook_event_name':'SessionEnd','session_id':SID,'registration_generation':old})
+    new=_start(live)['registration_generation']
+    before=(live/f'{SID}.json').read_bytes()
+    registry.unregister(SID,live,payload={'hook_event_name':'SessionEnd','session_id':SID,'registration_generation':old})
+    assert (live/f'{SID}.json').read_bytes()==before and not registry.is_ended(SID,live)
+    stale=_start(live,registration_generation=old)
+    assert (live/f'{SID}.json').read_bytes()==before and stale['registration_generation']==new
+    registry.unregister(SID,live,payload={'hook_event_name':'SessionEnd','session_id':SID,'registration_generation':new})
+    assert registry.is_ended(SID,live)
+
+
+def test_callback_replayed_after_its_own_end_does_not_resurrect_row(live):
+    token=_start(live)['registration_generation']
+    registry.unregister(SID,live)
+    before=(live/f'{SID}.json').read_bytes()
+    _start(live,registration_generation=token)
+    assert (live/f'{SID}.json').read_bytes()==before and registry.is_ended(SID,live)
+
+
+def test_late_start_keeps_ended_rows_token_and_mints_none_for_legacy(live,monkeypatch: pytest.MonkeyPatch):
+    row=read(live);row.update(ended_at=20)
+    (live/f'{SID}.json').write_text(json.dumps(row))
+    monkeypatch.setattr(registry.time,'time',lambda:10)
+    assert 'registration_generation' not in _start(live,source='resume')
+
+
 @pytest.mark.parametrize('event,model',[('SessionStart','  '),('SessionStart',None),('SessionStart',{}),('OtherEvent','claimed-model')])
 def test_unsupplied_or_non_start_model_never_promotes_requested_setting(live,monkeypatch: pytest.MonkeyPatch,event,model) -> None:
     monkeypatch.setenv('COORDINATOR_AGENT_MODEL','parent-model')

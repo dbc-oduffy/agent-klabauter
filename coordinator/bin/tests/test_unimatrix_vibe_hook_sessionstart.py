@@ -88,20 +88,20 @@ def test_a_foreign_provider_binding_is_refused(tmp_path):
         hook.run(PAYLOAD, tmp_path / "peers.json", tmp_path / "bindings")
 
 
-def test_worker_marker_adds_additional_context_not_hookSpecificOutput(tmp_path, monkeypatch):
+def test_worker_marker_adds_hook_specific_additional_context_only(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
     out = hook.run(PAYLOAD, tmp_path / "peers.json")
-    assert out["decision"] == "allow" and out["additional_context"] == hook.load_sibling(
-        "unimatrix-codex-hook-sessionstart").WORKER_POINTER
-    assert "hookSpecificOutput" not in out
+    pointer = hook.load_sibling("unimatrix-codex-hook-sessionstart").WORKER_POINTER
+    assert out["decision"] == "allow" and out["hook_specific_output"] == {"additional_context": pointer}
+    assert "additional_context" not in out and "hookSpecificOutput" not in out
     json.dumps(out)
 
 
 def test_worker_marker_without_a_session_id_still_injects(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
     out = hook.run({}, tmp_path / "peers.json")
-    assert out == {"decision": "allow", "additional_context":
-                   hook.load_sibling("unimatrix-codex-hook-sessionstart").WORKER_POINTER}
+    assert out == {"decision": "allow", "hook_specific_output": {"additional_context":
+                   hook.load_sibling("unimatrix-codex-hook-sessionstart").WORKER_POINTER}}
 
 
 @pytest.fixture
@@ -179,3 +179,126 @@ def test_main_reports_a_degraded_payload_without_raising(tmp_path, monkeypatch, 
     assert hook.main() == 0
     out = json.loads(capsys.readouterr().out)
     assert out["decision"] == "allow" and "degraded" in out["system_message"]
+
+
+def test_native_owner_evidence_rejects_the_retired_callback_after_a_same_uuid_rebind(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import psutil
+    from coordinator_core.session import core, external_registry
+    from coordinator_core.tui_status.session_status import SessionStatusStore, registered_session_owner
+
+    monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: True)
+    monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
+    vibe = SimpleNamespace(pid=4242, name=lambda: "vibe", create_time=lambda: 1700000000,
+                           cmdline=lambda: ["vibe"])
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(parents=lambda: [vibe]))
+    root = tmp_path / "engine"
+    (root / "coordinator_core").mkdir(parents=True)
+    (root / "coordinator_core" / "_engine_stamp").write_text("stamped", encoding="utf-8")
+    monkeypatch.setattr(hook, "codex_holder", lambda: {}, raising=False)
+    payload = {**PAYLOAD, "cwd": str(tmp_path)}
+
+    def start():
+        hook.run(payload, tmp_path / "peers.json", engine_root=str(root))
+        return registered_session_owner(THREAD)
+
+    store = SessionStatusStore(tmp_path / "status", resolve_owner=registered_session_owner)
+    first = start()
+    assert first is not None and first.session_id == THREAD
+    assert start().generation == first.generation
+    external_registry.unregister(THREAD, payload={"hook_event_name": "SessionEnd", "session_id": THREAD})
+    assert registered_session_owner(THREAD) is None
+    fresh = start()
+    assert fresh is not None and fresh.generation != first.generation
+    store.publish(first)
+    assert store.read(THREAD) is None
+    store.publish(fresh)
+    published = store.read(THREAD)
+    assert published is not None and published.owner.generation == fresh.generation
+
+
+def _vibe_python() -> "str | None":
+    import shutil
+    binary = shutil.which("vibe")
+    if not binary:
+        return None
+    try:
+        first = Path(binary).read_text(encoding="utf-8", errors="replace").splitlines()[0]
+    except OSError:
+        return None
+    return first[2:].strip() if first.startswith("#!") and Path(first[2:].strip()).exists() else None
+
+
+def _native_parse(stdout):
+    """(additional_context, system_message, failure) from the installed Vibe's own session_start parser."""
+    import subprocess
+    python = _vibe_python()
+    if python is None:
+        import shutil
+        if shutil.which("vibe"):
+            pytest.fail("vibe is installed but its interpreter could not be resolved from the launcher")
+        pytest.skip("vibe is not installed")
+    code = ("import json,sys;from vibe.app_server._host_hooks import _session_start_output as p;"
+            "print(json.dumps(p(sys.stdin.read())))")
+    done = subprocess.run([python, "-I", "-c", code], input=stdout, capture_output=True, text=True, timeout=60)
+    if done.returncode != 0:
+        pytest.fail(f"installed vibe parser not importable: {done.stderr[-200:]}")
+    return json.loads(done.stdout)
+
+
+def test_status_line_leads_the_system_message_and_the_binding_outcome_stays_readable(tmp_path):
+    out = hook.run(PAYLOAD, tmp_path / "peers.json", registry_dir=tmp_path / "none")
+    line, _, binding = out["system_message"].partition(" | ")
+    assert "unknown" in line and "unbound" in binding and "additional_context" not in out
+
+
+def test_a_bound_session_keeps_the_binding_text_after_the_status_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(hook, "status_line_for", lambda payload, root=None: "ADDR · model · $0.00")
+    reg = tmp_path / "registry"
+    write_address(reg)
+    out = hook.run(PAYLOAD, tmp_path / "peers.json", registry_dir=reg)
+    assert out["system_message"].startswith("ADDR · model · $0.00 | unimatrix: peer repo-mistral-um01-7 bound")
+
+
+def test_the_status_line_is_for_the_payloads_own_uuid_only(tmp_path, monkeypatch):
+    seen = []
+    companion = hook.load_sibling("vibe-status-companion")
+    monkeypatch.setattr(hook, "load_sibling", lambda name: companion)
+    monkeypatch.setattr(companion, "status_line", lambda sid, *a, **k: seen.append(sid) or f"line for {sid}")
+    out = hook.status_only({**PAYLOAD, "session_id": "other-uuid"}, None)
+    assert seen == ["other-uuid"] and out == {"decision": "allow", "system_message": "line for other-uuid"}
+
+
+def test_pre_agent_status_row_returns_a_system_message_and_no_context(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(hook, "status_line_for", lambda payload, root=None: "ADDR · idle")
+    monkeypatch.setattr(sys, "argv", ["hook", "--status", "--engine-root", str(tmp_path)])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": THREAD, "hook_event_name": "pre_agent"})))
+    assert hook.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"decision": "allow", "system_message": "ADDR · idle"}
+    assert hook.status_only({"session_id": THREAD, "agent_id": "child"}) is None
+    monkeypatch.undo()
+    assert hook.status_line_for({}) is None
+
+
+def test_native_parser_reads_the_worker_pointer_and_shows_no_status_line_for_a_worker(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
+    monkeypatch.setattr(hook, "status_line_for", lambda payload, root=None: "ADDR · idle")
+    pointer = hook.load_sibling("unimatrix-codex-hook-sessionstart").WORKER_POINTER
+    out = hook.run(PAYLOAD, tmp_path / "peers.json")
+    context, message, failure = _native_parse(json.dumps(out))
+    assert (context, message, failure) == (pointer, None, None)
+
+
+def test_native_parser_shows_the_status_line_and_adds_no_em_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(hook, "status_line_for", lambda payload, root=None: "ADDR · idle")
+    reg = tmp_path / "registry"
+    write_address(reg)
+    out = hook.run(PAYLOAD, tmp_path / "peers.json", registry_dir=reg)
+    context, message, failure = _native_parse(json.dumps(out))
+    assert context is None and failure is None and message.startswith("ADDR · idle")
+    assert _native_parse(json.dumps(hook.status_only(PAYLOAD)))[:2] == [None, "ADDR · idle"]
+
+
+def test_the_top_level_additional_context_is_what_the_native_parser_drops():
+    assert _native_parse(json.dumps({"decision": "allow", "additional_context": "x"}))[0] is None

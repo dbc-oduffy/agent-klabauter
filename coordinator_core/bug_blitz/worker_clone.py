@@ -1,22 +1,26 @@
 """worker_clone: one `clone --shared` of HEAD per bug-blitz run, where every worker stage edits and tests.
 
 Bulk-transfer class (a throwaway clone, like `foreign_edits.head_tree`); never call it inside an engine op hot
-path. A real `git clone`, never `git worktree`. Reads of carried blobs are in-process file reads, no spawn.
+path. A real `git clone`, never `git worktree`.
 """
 from __future__ import annotations
 
 import os
+import sys
+import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Mapping, Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from coordinator_core import temp_layout
-from coordinator_core.git.run import run_git
+from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.git.run import GitResult, run_git, run_git_stream
 from coordinator_core.ops._path_guard import safe_id
 
 CLONES_DIRNAME = "bug-blitz-clones"
 BASE_FILE = "blitz-base"
 CONE_FILE = "blitz-cone.txt"
+UNAVAILABLE_FILE = "blitz-unavailable"
 # git's exit status for an unrecognised option: the only failure the plain-cone retry answers.
 _GIT_USAGE_ERROR = 129
 # A clone provisioned this recently is kept by the sibling sweep whatever the liveness predicate says: the
@@ -25,6 +29,10 @@ FRESH_S = 900.0
 # An empty cone checks out the whole tree only when it is no larger than this; a larger tree gets root files only.
 FULL_CHECKOUT_MAX_FILES = 3000
 _TAIL = 400
+
+#: How many commits back from HEAD `_mint_tree` looks for the run's mint; a commit-count bound, because a
+#: `--grep` walks the whole history. A mint older than this reads as absent.
+MINT_SEARCH_COMMITS = 5000
 
 
 class WorkerCloneError(RuntimeError):
@@ -143,6 +151,23 @@ def _reap_dead_siblings(
     return reaped
 
 
+def _bulk_git(args: Sequence[str], *, cwd: str) -> GitResult:
+    """Run one bulk-transfer leg with no deadline; a git that cannot spawn is a non-zero result, never an exception.
+
+    trap: never `communicate()`: a grandchild that inherits a pipe (a hook, fsmonitor) holds EOF open and an
+    unbounded call never returns. stderr goes to a file read back lossily."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    try:
+        with tempfile.TemporaryFile("w+b") as err:
+            with run_git_stream(list(args), cwd=cwd, timeout=None, stderr=err, env=env) as proc:
+                proc.wait()
+                code = proc.returncode
+            err.seek(0)
+            return GitResult(code, "", err.read().decode("utf-8", errors="replace"), False)
+    except OSError as exc:
+        return GitResult(127, "", str(exc), False)
+
+
 def _tree_too_large(clone: Path, sha: str) -> bool:
     """True when `sha` lists more than `FULL_CHECKOUT_MAX_FILES` files, or the listing fails or times out: an
     unresolved cone then narrows to root files instead of a full-tree checkout."""
@@ -150,6 +175,160 @@ def _tree_too_large(clone: Path, sha: str) -> bool:
     if listing.returncode or listing.timed_out:
         return True
     return listing.stdout.count("\n") > FULL_CHECKOUT_MAX_FILES
+
+
+def _manifest_paths(directory: Path) -> dict[str, bool]:
+    from coordinator_core.ops.dispatch_emit import minted_records
+    from coordinator_core.ops.dispatch_emit.run_artifacts import _norm_rel
+
+    paths: dict[str, bool] = {}
+    for row in minted_records.read(directory):
+        rel = _norm_rel(row["path"])
+        if (rel and Path(rel).suffix == ".yaml" and not rel.startswith("-")
+                and not any(ord(c) < 32 or c == ":" for c in rel)
+                and ".git" not in rel.casefold().split("/")):
+            paths[rel] = paths.get(rel, False) or row["created"]
+    return paths
+
+
+def _mint_tree(root: Path, sha: str, run_id: str) -> Optional[str]:
+    subject = f"bug-blitz {run_id}: mint TF rows"
+    log = run_git(["log", f"--max-count={MINT_SEARCH_COMMITS}", "--format=%T%x09%s", sha], cwd=str(root))
+    if log.returncode or log.timed_out:
+        raise WorkerCloneError("cannot resolve the run's mint revision")
+    for line in log.stdout.splitlines():
+        tree, _, title = line.partition("\t")
+        if title == subject:
+            return tree
+    return None
+
+
+def _row_objects(root: Path, tree: str, paths: Sequence[str]) -> dict[str, str]:
+    from coordinator_core.git.git_state import read_tree_spine
+
+    spine = read_tree_spine(root, paths, root_tree_sha=tree)
+    objects = {}
+    for rel in paths:
+        parent, _, name = rel.rpartition("/")
+        mode, oid = (spine or {}).get(parent, {}).get(name, (0, ""))
+        if mode in (0o100644, 0o100755):
+            objects[rel] = oid
+    return objects
+
+
+def _settled_images(root: Path, sha: str, tree: str, run_id: str, paths: dict[str, bool]) -> dict[str, str]:
+    """`{row path: blob oid}` of the manifest rows whose image at HEAD still equals the run's mint revision."""
+    try:
+        mint = _mint_tree(root, sha, run_id)
+    except WorkerCloneError:
+        return {}
+    current = _row_objects(root, tree, list(paths))
+    if mint == tree:
+        return current
+    if mint is None:
+        # invariant: a reused row can settle without a commit; a newly created row needs the run's mint.
+        return {rel: oid for rel, oid in current.items() if not paths[rel]}
+    minted = _row_objects(root, mint, list(paths))
+    return {rel: oid for rel, oid in current.items() if minted.get(rel) == oid}
+
+
+def _checkout_images(clone: Path, objects: dict[str, str]) -> dict[str, bytes]:
+    from uuid import uuid4
+
+    if not objects:
+        return {}
+    token = uuid4().hex
+    request = "".join(f"{oid} {rel}\n{token}{i}\n" for i, (rel, oid) in enumerate(objects.items()))
+    answer = run_git(["cat-file", "--batch", "--filters"], cwd=str(clone), input=request.encode("utf-8"), binary=True)
+    if answer.returncode or answer.timed_out:
+        return {}
+    data = answer.stdout_bytes
+    end = 0
+    images = {}
+    for i, (rel, oid) in enumerate(objects.items()):
+        sentinel = f"{token}{i} missing\n".encode("ascii")
+        marker = data.find(sentinel, end)
+        if marker < 0:
+            return {}
+        header, _, body = data[end:marker].partition(b"\n")
+        if header.startswith(f"{oid} blob ".encode("ascii")) and body.endswith(b"\n"):
+            images[rel] = body[:-1]
+        end = marker + len(sentinel)
+    return images
+
+
+def unavailable_rows(clone: Path | str) -> set[str]:
+    """The row-file stems the last `provision` could not make match their mint image in `clone` (one per line of
+    `<clone>/.git/blitz-unavailable`); empty when the file is absent."""
+    try:
+        return set((Path(clone) / ".git" / UNAVAILABLE_FILE).read_text(encoding="utf-8").splitlines())
+    except (OSError, UnicodeDecodeError):
+        return set()
+
+
+def _ensure_image(clone: Path, rel: str, image: bytes, restore_absent: bool) -> bool:
+    path = clone / rel
+    try:
+        if path.resolve().relative_to(clone.resolve()) != Path(rel):
+            return False
+        if path.is_symlink():
+            return False
+        if path.exists():
+            return path.is_file() and path.read_bytes() == image
+        if not restore_absent:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as handle:
+            handle.write(image)
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _verify_images(
+    clone: Path, paths: dict[str, bool], objects: dict[str, str], changes: Optional[dict[str, bool]],
+) -> None:
+    # trap: matching bytes alone cannot rule out a staged conflict when `git status` failed (changes is None).
+    images = _checkout_images(clone, objects) if changes is not None else {}
+    index_conflicts = {rel for rel, conflict in (changes or {}).items() if conflict}
+    missing = sorted({
+        Path(rel).stem for rel in paths
+        if rel in index_conflicts or rel not in images
+        or not _ensure_image(clone, rel, images[rel], changes is not None and rel not in changes)
+    })
+    atomic_write_bytes(clone / ".git" / UNAVAILABLE_FILE, "".join(f"{row}\n" for row in missing).encode("utf-8"))
+    if missing:
+        print(f"bug-blitz {clone.name}: unavailable minted rows: {', '.join(missing)}", file=sys.stderr)
+
+
+def _advance_checkout(clone: Path, sha: str) -> bool:
+    return _bulk_git(["checkout", "-q", "--detach", "--no-overwrite-ignore", sha], cwd=str(clone)).returncode == 0
+
+
+def _resume(clone: Path, sha: str) -> Optional[dict[str, bool]]:
+    """Advance a clean clone whose HEAD is its base and an ancestor of `sha`; return the changed paths keyed to
+    whether the index conflicts, None when `git status` failed."""
+    from coordinator_core.git.git_state import head_sha
+
+    status = run_git(
+        ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--no-renames"], cwd=str(clone),
+    )
+    if status.returncode or status.timed_out:
+        return None
+    if status.stdout:
+        changes: dict[str, bool] = {}
+        for item in filter(None, status.stdout.split("\0")):
+            xy, rel = item[:2], item[3:]
+            conflict = xy[0] not in (" ", "?")
+            # trap: a staged deletion can be followed by an untracked entry for the same path.
+            changes[rel] = changes.get(rel, False) or conflict
+        return changes
+    base = base_sha(clone)
+    if base and base != sha and head_sha(clone, fresh=True) == base:
+        ancestor = run_git(["merge-base", "--is-ancestor", base, sha], cwd=str(clone))
+        if ancestor.returncode == 0 and _advance_checkout(clone, sha):
+            atomic_write_bytes(clone / ".git" / BASE_FILE, (sha + "\n").encode("ascii"))
+    return {}
 
 
 def provision(
@@ -161,43 +340,57 @@ def provision(
 ) -> Path:
     """The run's clone: `clone --shared --no-checkout` of `repo_root`'s HEAD, checked out detached at that sha,
     its sha recorded in `<clone>/.git/blitz-base`. The run's cone list (`read_cone`) narrows the checkout to those
-    top-level directories plus root files; an empty list checks out the whole tree only when it holds at most
-    `FULL_CHECKOUT_MAX_FILES` files, else root files only. Idempotent per `run_id`.
+    top-level directories, the directories of the run's settled minted rows, and root files; an empty cone checks
+    out the whole tree only when it holds at most `FULL_CHECKOUT_MAX_FILES` files, else root files only.
+    Idempotent per `run_id`: a reused clone has each expected minted image verified against the run's mint
+    revision, absent tracked images restored where safe, and a clean clone at its base advanced to the repo HEAD
+    with its marker; pending edits and their base are kept. Rows that cannot match are listed by
+    `unavailable_rows(clone)`.
     Also reaps sibling clones whose run
     is no longer live (`is_live(repo_root, id)`, default: the run's owner record). Raises `InvalidRunId` for an
     unsafe `run_id` before touching disk, `WorkerCloneError` when git fails."""
     _checked(run_id)
     root = Path(repo_root)
-    dirs = read_cone(run_dir(root, run_id))
+    directory = run_dir(root, run_id)
+    dirs = read_cone(directory)
+    paths = _manifest_paths(directory)
     existing = clone_root(root, run_id)
     _reap_dead_siblings(root, run_id, is_live or _default_live, fresh_s)
+    if existing is not None and not paths:
+        return existing
+    refs = ["HEAD^{commit}", "HEAD^{tree}"] if paths else ["--verify", "-q", "HEAD^{commit}"]
+    head = run_git(["rev-parse", *refs], cwd=str(root))
+    sha, _, tree = head.stdout.strip().partition("\n")
+    if head.returncode or not sha:
+        raise WorkerCloneError(f"run {run_id}: cannot resolve HEAD of {root.name}: {head.stderr.strip()[-_TAIL:]}")
+    objects = _settled_images(root, sha, tree, run_id, paths) if paths else {}
     if existing is not None:
+        _verify_images(existing, paths, objects, _resume(existing, sha))
         return existing
     dest = _clones_dir(root) / run_id
     _drop(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    head = run_git(["rev-parse", "--verify", "-q", "HEAD^{commit}"], cwd=str(root))
-    sha = head.stdout.strip()
-    if head.returncode or not sha:
-        raise WorkerCloneError(f"run {run_id}: cannot resolve HEAD of {root.name}: {head.stderr.strip()[-_TAIL:]}")
     try:
-        # trap: remote=True is only the 30s bulk ceiling, no remote is contacted; it covers clone, ls-tree,
-        # sparse-checkout and checkout. A leg still over 30s fails as WorkerCloneError("timed out").
-        clone = run_git(["clone", "--shared", "--no-checkout", "-q", str(root), str(dest)], cwd=str(root), remote=True)
+        # trap: clone, sparse-checkout and checkout are bulk transfer (CLAUDE.md § The brightline) and carry no
+        # deadline; run_git's remote ceiling cannot be raised (DR-349) and a whole-engine cone outruns it.
+        clone = _bulk_git(["clone", "--shared", "--no-checkout", "-q", str(root), str(dest)], cwd=str(root))
         if clone.returncode:
-            why = "timed out" if clone.timed_out else clone.stderr.strip()[-_TAIL:]
-            raise WorkerCloneError(f"run {run_id}: clone failed: {why}")
+            raise WorkerCloneError(f"run {run_id}: clone failed: {clone.stderr.strip()[-_TAIL:]}")
         if dirs or _tree_too_large(dest, sha):
-            cone = run_git(["sparse-checkout", "set", "--cone", "--sparse-index", *dirs], cwd=str(dest), remote=True)
-            if cone.returncode == _GIT_USAGE_ERROR and not cone.timed_out:
-                cone = run_git(["sparse-checkout", "set", "--cone", *dirs], cwd=str(dest), remote=True)
+            dirs = tuple(dict.fromkeys((*dirs, *(rel.rpartition("/")[0] for rel in objects if "/" in rel))))
+            cone = _bulk_git(["sparse-checkout", "set", "--cone", "--sparse-index", *dirs], cwd=str(dest))
+            if cone.returncode == _GIT_USAGE_ERROR:
+                cone = _bulk_git(["sparse-checkout", "set", "--cone", *dirs], cwd=str(dest))
             if cone.returncode:
-                why = "timed out" if cone.timed_out else cone.stderr.strip()[-_TAIL:]
-                raise WorkerCloneError(f"run {run_id}: sparse-checkout of {', '.join(dirs) or 'root files'} failed: {why}")
-        out = run_git(["checkout", "-q", "--detach", sha], cwd=str(dest), remote=True)
+                raise WorkerCloneError(
+                    f"run {run_id}: sparse-checkout of {', '.join(dirs) or 'root files'} failed: "
+                    f"{cone.stderr.strip()[-_TAIL:]}"
+                )
+        out = _bulk_git(["checkout", "-q", "--detach", sha], cwd=str(dest))
         if out.returncode:
-            why = "timed out" if out.timed_out else out.stderr.strip()[-_TAIL:]
-            raise WorkerCloneError(f"run {run_id}: checkout of {sha[:12]} failed: {why}")
+            raise WorkerCloneError(f"run {run_id}: checkout of {sha[:12]} failed: {out.stderr.strip()[-_TAIL:]}")
+        if paths:
+            _verify_images(dest, paths, objects, {})
         (dest / ".git" / BASE_FILE).write_text(sha + "\n", encoding="utf-8")
     except BaseException:
         _drop(dest)
@@ -211,24 +404,6 @@ def base_sha(clone: Path | str) -> str:
         return (Path(clone) / ".git" / BASE_FILE).read_text(encoding="utf-8").strip()
     except OSError:
         return ""
-
-
-def carried_blobs(clone: Path | str, paths: Sequence[str]) -> Mapping[str, Optional[bytes]]:
-    """`{path: bytes}` of each repo-relative `paths` entry as it stands in the clone's worktree; None for a path
-    absent there (a deletion). In-process reads. A path that is absolute or climbs out of the clone raises
-    `WorkerCloneError`."""
-    base = Path(clone).resolve()
-    out: dict = {}
-    for p in paths:
-        rel = Path(p)
-        if rel.is_absolute() or ".." in rel.parts:
-            raise WorkerCloneError(f"carried path {p!r} is not repo-relative inside the clone")
-        target = base / rel
-        try:
-            out[p] = target.read_bytes() if target.is_file() else None
-        except OSError:
-            out[p] = None
-    return out
 
 
 def reap(repo_root: Path | str, run_id: str) -> bool:

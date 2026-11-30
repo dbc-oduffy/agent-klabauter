@@ -574,15 +574,208 @@ def allow_response(event_name: str, result: Optional[Mapping[str, Any]] = None) 
     return _with_context(body, result.get("additionalContext"))
 
 
-def unreachable_response(event_name: str, detail: str) -> Dict[str, Any]:
+CAUSE_NOT_GIT = "not_git"
+CAUSE_NOT_FOUND = "not_found"
+CAUSE_BROKEN = "broken"
+CAUSE_TIMEOUT = "timeout"
+CAUSE_ENGINE_ERROR = "engine_error"
+CAUSE_SATURATED = "saturated"
+
+#: cause -> (why the guard did not run, what to do, the short label a repeat carries).
+_FAILURE_TEXT = {
+    CAUSE_NOT_GIT: (
+        "this folder is not inside a git project, so the coordinator cannot tell which "
+        "repository to check.",
+        "To get its checks, work from inside a git repository.",
+        "folder is not a git project",
+    ),
+    CAUSE_NOT_FOUND: (
+        "the coordinator engine was not found or is not running%s.",
+        "To fix it, reinstall or update the coordinator plugin, or set COORDINATOR_ENGINE_ROOT "
+        "to the engine's folder.",
+        "engine not found",
+    ),
+    CAUSE_BROKEN: (
+        "the coordinator engine was found but is broken or too old to run this check.",
+        "To fix it, update the coordinator plugin and restart the session.",
+        "engine broken or too old",
+    ),
+    CAUSE_TIMEOUT: (
+        "the coordinator engine did not answer in time.",
+        "If this keeps happening, restart the session.",
+        "engine did not answer in time",
+    ),
+    CAUSE_SATURATED: (
+        "the coordinator engine is busy with other work and has no free guard worker.",
+        "Retry in a moment; the check was not evaluated for this action.",
+        "engine busy",
+    ),
+    CAUSE_ENGINE_ERROR: (
+        "the coordinator engine reported an error.",
+        "If this keeps happening, restart the session and report the details.",
+        "engine reported an error",
+    ),
+}
+
+#: `(needle, cause)` in match order, over the lower-cased detail. First hit wins; no hit is
+#: `CAUSE_ENGINE_ERROR`, never a guessed cause.
+_CAUSE_NEEDLES = (
+    ("_origin_worktree", CAUSE_NOT_GIT),
+    ("routing key", CAUSE_NOT_GIT),
+    ("not a git", CAUSE_NOT_GIT),
+    ("timed out", CAUSE_TIMEOUT),
+    ("timeout", CAUSE_TIMEOUT),
+    ("deadline", CAUSE_TIMEOUT),
+    ("did not answer", CAUSE_TIMEOUT),
+    ("verdict in time", CAUSE_TIMEOUT),
+    ("no response within", CAUSE_TIMEOUT),
+    ("-32004", CAUSE_TIMEOUT),
+    ("no live listener", CAUSE_NOT_FOUND),
+    ("names no engine root", CAUSE_NOT_FOUND),
+    ("no dispatch engine", CAUSE_NOT_FOUND),
+    ("no cold entrypoint", CAUSE_NOT_FOUND),
+    ("connection refused", CAUSE_NOT_FOUND),
+    ("listener down", CAUSE_NOT_FOUND),
+    ("-32601", CAUSE_BROKEN),
+    ("method not found", CAUSE_BROKEN),
+    ("-32005", CAUSE_BROKEN),
+    ("engine stamp", CAUSE_BROKEN),
+    ("unparseable", CAUSE_BROKEN),
+    ("malformed", CAUSE_BROKEN),
+    ("returned no result", CAUSE_BROKEN),
+    ("no module named", CAUSE_BROKEN),
+    ("could not be started", CAUSE_BROKEN),
+    ("no verdict", CAUSE_BROKEN),
+    ("connection closed", CAUSE_BROKEN),
+    ("not a well-formed", CAUSE_BROKEN),
+)
+
+FAILURE_LOG_NAME = "door-fail-open.log"
+_FAILURE_LOG_TAIL_BYTES = 16384
+
+
+def classify_failure(detail: Optional[str]) -> str:
+    """The cause token for a failure's raw `detail`. Callers that know the cause pass it."""
+    lowered = (detail or "").lower()
+    for needle, cause in _CAUSE_NEEDLES:
+        if needle in lowered:
+            return cause
+    return CAUSE_ENGINE_ERROR
+
+
+def _record_failure(
+    event_name: Optional[str], cause: str, detail: str, session_id: Optional[str]
+) -> Tuple[Optional[str], bool]:
+    """Append the whole `detail` to the settings-home fail-open log; return `(log path or None
+    when the write failed, whether this session already logged this cause)`. The repeat read is
+    the log's bounded tail; unreadable means not a repeat. Never raises."""
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        path = settings_home() / "state" / FAILURE_LOG_NAME
+    except Exception:  # noqa: BLE001 -- a log that cannot be located never changes the answer
+        return None, False
+    sid = "".join(str(session_id).split()) if session_id else ""
+    key = "class=%s session=%s " % (cause, sid or "-")
+    repeat = False
+    if sid:
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(0, 2)
+                fh.seek(max(0, fh.tell() - _FAILURE_LOG_TAIL_BYTES))
+                repeat = key in fh.read().decode("utf-8", "replace")
+        except OSError:
+            repeat = False
+    try:
+        from datetime import datetime, timezone
+
+        from coordinator_core.atomic_append import append_line
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = "ts=%s op=hook leg=hook-http event=%s %sdetail=%s\n" % (
+            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            event_name,
+            key,
+            " ".join(str(detail).split()),
+        )
+        append_line(path, line.encode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None, repeat
+    return str(path), repeat
+
+
+def failure_message(
+    event_name: Optional[str],
+    cause: str,
+    detail: str,
+    *,
+    where: Optional[str] = None,
+    session_id: Optional[str] = None,
+) -> str:
+    """The operator-facing `systemMessage` for one failed guard: one plain cause, what it means
+    for the reader's work, what to do. Logs `detail` whole and names the log; a repeat of the
+    same cause in the same session is one short line. Never carries `detail`."""
+    why, todo, label = _FAILURE_TEXT.get(cause) or _FAILURE_TEXT[CAUSE_ENGINE_ERROR]
+    log, repeat = _record_failure(event_name, cause, detail, session_id)
+    tail = " Details: %s." % log if log else ""
+    if repeat:
+        return "coordinator: guard did not run again (%s).%s" % (label, tail)
+    if "%s" in why:
+        why = why % (" (looked in %s)" % where if where else "")
+    return (
+        "coordinator: guard did not run -- %s Nothing was blocked and your work is not "
+        "affected; the check was skipped. %s%s" % (why, todo, tail)
+    )
+
+
+def failure_response(
+    event_name: str,
+    cause: str,
+    detail: str,
+    *,
+    where: Optional[str] = None,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """A guard that did not run: a no-objection body with a plain `systemMessage`.
+
+    A continuation event (`_CONTINUATION_EVENTS`) gets the `systemMessage` alone -- context
+    attached there starts a new model turn whose end fires the same failing guard again.
+    Other events also carry model-facing context, which names the cause and may carry the
+    detail but never routing-key text."""
+    body: Dict[str, Any] = {
+        "systemMessage": failure_message(
+            event_name, cause, detail, where=where, session_id=session_id
+        ),
+        "suppressOutput": False,
+    }
+    if not isinstance(event_name, str) or event_name in _CONTINUATION_EVENTS:
+        return body
+    label = _FAILURE_TEXT.get(cause, _FAILURE_TEXT[CAUSE_ENGINE_ERROR])[2]
+    lowered = (detail or "").lower()
+    if detail and cause != CAUSE_NOT_GIT and "routing key" not in lowered and "_origin_worktree" not in lowered:
+        label = "%s: %s" % (label, detail)
     return _with_context(
-        {
-            **_envelope(event_name),
-            "systemMessage": "coordinator: guard did not run (%s)" % detail,
-            "suppressOutput": False,
-        },
+        {**_envelope(event_name), **body},
         "A coordinator guard for %s could not be evaluated (%s). "
-        "It did not pass -- it did not run." % (event_name, detail),
+        "It did not pass -- it did not run." % (event_name, label),
+    )
+
+
+def unreachable_response(
+    event_name: str,
+    detail: str,
+    *,
+    cause: Optional[str] = None,
+    where: Optional[str] = None,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """`failure_response` for a raw `detail`, classifying it when the caller names no cause."""
+    return failure_response(
+        event_name,
+        cause or classify_failure(detail),
+        detail,
+        where=where,
+        session_id=session_id,
     )
 
 
@@ -684,7 +877,9 @@ def _decision_to_response(event_name: str, result: Mapping[str, Any]) -> Dict[st
     return allow_response(event_name, result)
 
 
-def interpret_result(event_name: str, frame: bytes) -> Dict[str, Any]:
+def interpret_result(
+    event_name: str, frame: bytes, session_id: Optional[str] = None
+) -> Dict[str, Any]:
     """Turn one `_serve_line` response frame into the hook's response body.
 
     AN ERROR ENVELOPE IS NOT A VERDICT. `warm.client.try_warm_dispatch` counts any
@@ -697,19 +892,23 @@ def interpret_result(event_name: str, frame: bytes) -> Dict[str, Any]:
     try:
         obj = json.loads(frame.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
-        return unreachable_response(event_name, "unparseable engine response")
+        return unreachable_response(event_name, "unparseable engine response", session_id=session_id)
 
     if not isinstance(obj, dict):
-        return unreachable_response(event_name, "malformed engine response")
+        return unreachable_response(event_name, "malformed engine response", session_id=session_id)
 
     if "error" in obj:
-        err = obj.get("error") or {}
-        code = err.get("code")
-        return unreachable_response(event_name, "engine error %s" % code)
+        err = obj.get("error")
+        err = err if isinstance(err, dict) else {}
+        return unreachable_response(
+            event_name,
+            "engine error %s: %s" % (err.get("code"), err.get("message")),
+            session_id=session_id,
+        )
 
     result = obj.get("result")
     if not isinstance(result, dict):
-        return unreachable_response(event_name, "engine returned no result")
+        return unreachable_response(event_name, "engine returned no result", session_id=session_id)
 
     return _decision_to_response(event_name, result)
 
@@ -825,4 +1024,9 @@ def evaluate_cold(event: Mapping[str, Any]) -> Dict[str, Any]:
             record_degrade(kind=KIND_COLD_FAILED, cause=detail)
         except Exception:  # noqa: BLE001 -- the instrument may not be the failure
             pass
-        return unreachable_response(event_name, detail)
+        return unreachable_response(
+            event_name,
+            detail,
+            cause=CAUSE_BROKEN if isinstance(exc, ImportError) else CAUSE_ENGINE_ERROR,
+            session_id=event.get("session_id") if isinstance(event.get("session_id"), str) else None,
+        )

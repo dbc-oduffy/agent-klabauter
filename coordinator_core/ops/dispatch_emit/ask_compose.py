@@ -68,6 +68,7 @@ from coordinator_core.ops.dispatch_emit.sizing_fire import DATE_HEAD_PATTERN, PL
 from coordinator_core.ops.dispatch_emit.pre_halt_credit import CREDIT_MATCH_JS, SINCE_HALT_CREDIT_JS
 from coordinator_core.ops.dispatch_emit.memo_rows import MEMO_CLOSE_KEY
 from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
+from coordinator_core.ops.dispatch_emit.acceptance_gate import FLUSH_FAILURE_EXIT, TEST_INFRA_ITEM_KEY
 from coordinator_core.ops.dispatch_emit.halt_resume_record import RESUME_FILE
 from coordinator_core.ops.dispatch_emit.phase_ledger import RESUME_PHASES_FIELD
 from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (
@@ -288,16 +289,19 @@ from coordinator_core.ops.dispatch_emit.work_label import build_work_label
 from coordinator_core.ops.dispatch_emit.write_baseline import DIRTY_BEFORE_RUN_KEY, MEANT_TO_LAND_KEY, NO_CHANGE_REFUSAL
 from coordinator_core.ops.review_mint.execute_review import (
     NO_SLICES_HALT,
+    PM_WORDS_SEARCH,
     PREP_BUSY_HALT,
     PREP_MALFORMED_HALT,
     REVERIFY_PHASE,
     REVIEW_MISSING_HALT,
     SLICE_ID_UNKNOWN_HALT,
     compose_execute_review,
+    guard_file_cap,
     WITHHELD_RULE,
     criterion_judge_brief,
     owner_repo_clause_js,
 )
+from coordinator_core.verify_coverage.contract import RED_VERDICTS as _COVERAGE_RED_VERDICTS
 from coordinator_core.ops.review_mint.roster import EMIT_ROUTE_PLAN, parse_execute_review
 from coordinator_core.ops.review_mint.wave_bookkeeping import review_wave_bookkeeping_stem
 from coordinator_core.ops.requirement_register import REGISTER_PIN_DRIFT_KIND, REPIN_OP
@@ -1380,7 +1384,13 @@ _LEDGER_ITEMS_RULES = (
     "judged 'met' names met_by (or evidence), else it is refused. "
     "On every item judged 'met', re-run the tests covering the files it touched after your last edit and set "
     + TESTS_RAN_AT_KEY + " to that run's finish time (ISO-8601 UTC); an earlier run, or an existing test not "
-    "re-run, is not evidence and the item is 'not_met'. "
+    "re-run, is not evidence and the item is 'not_met', save for the next two sentences. "
+    "A re-run that exits 120 with no test results is test infra, not a test result, and is never cited as a "
+    "failing test. When that re-run is the item's only gap and the run's own test result handed inline in step (1) "
+    "ran those files and passed (status pass or pass-with-skips, tests_run above 0, no failing ids), judge the "
+    "item from the change with that result as its test evidence: 'met' if the change makes it true, with "
+    + TESTS_RAN_AT_KEY + " omitted. With no such inline result the item is 'not_met' and remaining names the exit. "
+    "Never set test_infra or infra on an item: the engine derives that flag. "
 )
 _LEDGER_SIZE_RULE = (
     "For any size requirement (shrink, hold, byte or line cap), compare the LF-normalized committed or "
@@ -2017,11 +2027,7 @@ def _export_argv_shape(repo_root: Optional[str]) -> str:
     """The argv shape an `--export-run --` command takes: interpreter, `-m pytest`, then the targets. Trap: the
     runner is an LLM that copies the `test_leg_run` shape (targets only after `--`); the export runs the argv
     verbatim, so a bare test path is exec'd (WinError 193)."""
-    from coordinator_core.ops.dispatch_emit.interpreter_pin import resolve_targeted_test_python
-
-    pin = resolve_targeted_test_python(repo_root) if repo_root else None
-    py = pin.command if pin and pin.command and pin.defect is None else "python3"
-    return f"`{py} -m pytest <the scoped test targets>`"
+    return f"`{_export_pytest_prefix(repo_root)} <the scoped test targets>`"
 
 #: Cause a verify verdict carries when `dispatch.measured_rev` stayed -32004 after the one reconcile;
 #: `_TEST_UNPROVEN_CAUSE_JS` renders it.
@@ -2051,16 +2057,31 @@ _MEASURED_REV_32004_CLAUSE = (
     "never reshape the denied command. "
 )
 
+_BATCH_TARGETS_JS = (
+    "((_t, _n) => { const _by = new Map(); for (const t of _t) { const f = String(t).split('::')[0]; "
+    "if (!_by.has(f)) _by.set(f, []); _by.get(f).push(t); } const _out = []; let _cur = [], _files = 0; "
+    "for (const ids of _by.values()) { if (_files === _n) { _out.push(_cur); _cur = []; _files = 0; } "
+    "_cur.push(...ids); _files += 1; } if (_cur.length) _out.push(_cur); return _out; })"
+)
 
-def _export_argv_shape(repo_root: Optional[str]) -> str:
-    """The argv shape an `--export-run --` command takes: interpreter, `-m pytest`, then the targets. Trap: the
-    runner is an LLM that copies the `test_leg_run` shape (targets only after `--`); the export runs the argv
-    verbatim, so a bare test path is exec'd (WinError 193)."""
+
+def _export_pytest_prefix(repo_root: Optional[str]) -> str:
     from coordinator_core.ops.dispatch_emit.interpreter_pin import resolve_targeted_test_python
 
     pin = resolve_targeted_test_python(repo_root) if repo_root else None
     py = pin.command if pin and pin.command and pin.defect is None else "python3"
-    return f"`{py} -m pytest <the scoped test targets>`"
+    return f"{py} -m pytest"
+
+
+def _export_batch_lines_js(export_command: str, repo_root: Optional[str]) -> str:
+    """JS expression: one complete export command per batch of the manifest's test targets, each batch within
+    the guard's file cap, one `[batch i/n]` line each."""
+    head = _lit(f"{export_command} {_export_pytest_prefix(repo_root)} ")
+    return (
+        f"({_BATCH_TARGETS_JS})(_manifest.test_targets ?? [], {guard_file_cap()})"
+        f".map((b, i, all) => '[batch ' + (i + 1) + '/' + all.length + '] ' + {head} + "
+        f"b.map(t => {_NODE_ID_QUOTE_BASH}).join(' ')).join('\\n')"
+    )
 
 
 def _test_instruction_js(
@@ -2088,7 +2109,12 @@ def _test_instruction_js(
             "targets alone are no command and fail to start on Windows); it runs that argv with a clean export "
             "(HEAD plus the run's declared paths, none of the shared worktree's other changes) as the working "
             f"directory and removes the export itself:\n\n{export_command}\n\n"
-            f"Set {MEASURED_REV_ENV} to the sha in the test process environment. If the op or the export command "
+            f"A command may name at most {guard_file_cap()} test files, so run the targets as the batches below: "
+            "each line after its `[batch i/n]` label is one complete command, run as written, in order, with no "
+            "flag added. Report the sum of tests_run and tests_failed over the batches and the union of their "
+            "failing ids; a batch that cannot start makes the status error.\n\n",
+            "js:" + _export_batch_lines_js(export_command, repo_root),
+            f"\n\nSet {MEASURED_REV_ENV} to the sha in the test process environment. If the op or the export command "
             "exits 2 or reports a failed export or a timeout, report that as a red verify result naming the "
             "cause; never fall back to the working tree. "
             "On a `co_tenant_dependency: {...}` line, return `zero_run_cause` set to its `parked` or `cause` value "
@@ -2559,20 +2585,35 @@ def _review_recover_js(
     )
 
 
+def _uncovered_verdict_js(fv: str) -> str:
+    """JS predicate: the judge verdict `fv` names a red coverage (verdict field or reason), an instrument that misses a PM-covered site."""
+    red = json.dumps(list(_COVERAGE_RED_VERDICTS))
+    return (
+        f"({red}.some((v) => String({fv}.reason ?? '').includes(v)) "
+        f"|| {red}.includes({fv}.coverage?.verdict))"
+    )
+
+
 def _criterion_latest_test_reconcile_js() -> str:
     """JS promoting a `not_met` falsifier verdict that names failing tests to `met` when the run's later
     `_testResult` is green (`pass` / `pass-with-skips`). A red or absent `_testResult`, a falsifier with no
-    failing list, and a `not wired up:` reason leave the verdict alone. Reuses the held result: no new leg."""
+    failing list, a `not wired up:` reason and a verdict naming a red coverage leave the verdict alone. A `met`
+    over a red coverage becomes `not_met`, so the criterion stays open for a refire or halt. Reuses the held
+    result: no new leg."""
     fv = _emit._FALSIFIER_RESULT_VAR
     tv = _emit._TEST_RESULT_VAR
     return (
         f"  if ({fv} && {fv}.status === 'not_met' && !String({fv}.reason ?? '').startsWith('not wired up: ') "
         f"&& (Array.isArray({fv}.failing) ? {fv}.failing.length > 0 : (typeof {fv}.failing === 'string' && {fv}.failing)) "
+        f"&& !{_uncovered_verdict_js(fv)} "
         f"&& typeof {tv} !== 'undefined' && {tv} && ['pass', 'pass-with-skips'].includes({tv}.status) "
         "&& !(typeof _pmVerbatimIds !== 'undefined' && typeof _ledger !== 'undefined' && _ledger "
         "&& (_ledger.items ?? []).some((i) => i && _pmVerbatimIds.includes(i.id) && i.status !== 'met'))) "
         f"{{ {fv} = {{ ...{fv}, status: 'met', reconciled_from: 'not_met', "
-        f"reason: 'later test result ' + {tv}.status + ' supersedes the falsifier failures' }}; }}"
+        f"reason: 'later test result ' + {tv}.status + ' supersedes the falsifier failures' }}; }}\n"
+        f"  if ({fv} && {fv}.status === 'met' && {json.dumps(list(_COVERAGE_RED_VERDICTS))}.includes({fv}.coverage?.verdict)) "
+        f"{{ {fv} = {{ ...{fv}, status: 'not_met', reconciled_from: 'met', "
+        f"reason: 'met over uncovered paths: ' + String({fv}.coverage?.verdict ?? {fv}.reason ?? '') }}; }}"
     )
 
 
@@ -3026,7 +3067,14 @@ _FALSIFIER_SUFFIX_JS = (
 
 
 def _criterion_judge_brief(
-    review, stage_schemas: dict, *, run_base_sha: str, intent: str, ledger_charter: str
+    review,
+    stage_schemas: dict,
+    *,
+    run_base_sha: str,
+    intent: str,
+    ledger_charter: str,
+    ask_dir: str = "",
+    pm_verbatims: Optional[list[tuple[str, str]]] = None,
 ) -> Optional[tuple[str, dict]]:
     """The roster judge's `(prompt, result schema)` for the verify agent, or None without a judge.
 
@@ -3042,12 +3090,19 @@ def _criterion_judge_brief(
         run_base_sha=run_base_sha,
         prompt_head=(
             intent
+            + (
+                f" Read {ask_dir}/requirements.md in full, and {ask_dir}/pm-intent.md and {ask_dir}/relayed-ask.md when they exist: "
+                "every revision note and PM turn they cite reaches your ruling unparaphrased, on every slice and refire."
+                if ask_dir
+                else ""
+            )
             + " For the stage-start ledger read, capture the full text and the SHA-256 of the same "
             "byte buffer together. Keep both for this verdict."
             + _JUDGE_PATH_CLAUSE
         ),
         ledger_charter=ledger_charter,
         evidence_path=_EVIDENCE_SLOT,
+        pm_verbatims=pm_verbatims,
     )
     if brief is None:
         return None
@@ -3237,6 +3292,43 @@ _ACCEPT_RESULTS_VAR = "_acceptResults"
 _ACCEPT_SCHEMA = _obj(
     ["results"],
     {"results": {"type": "array", "items": _obj(["row_id"], {"row_id": _STR, "exit": {"type": ["integer", "null"]}})}},
+)
+# trap: the judge can write any of these keys, so the strip runs before `_demoteRed` re-derives the flag from the integer exit.
+TEST_INFRA_STRIP_JS = (
+    "for (const i of (_ledger?.items ?? [])) { if (i && typeof i === 'object') { "
+    f"delete i.{TEST_INFRA_ITEM_KEY}; delete i.test_infra_detail; delete i.tests_from; }} }}"
+)
+# invariant: a flagged item stays met only when the run's test leg passed with tests and `_manifest.test_targets`
+# cover every test path of its exit-120 command; `REFIRE_EXPR` is replaced by `_refire_js(sizing_rel)` at the emit site.
+TEST_INFRA_COERCE_JS = (
+    "{ const _tiFlagged = (_ledger?.items ?? []).filter((i) => i && i[" + json.dumps(TEST_INFRA_ITEM_KEY) + "] === true);\n"
+    "    if (_tiFlagged.length) {\n"
+    "      const _tiNorm = (p) => String(p).replace(/\\\\/g, '/').replace(/^\\.\\//, '').replace(/\\/+$/, '');\n"
+    "      const _tiTargets = (_manifest?.test_targets ?? []).map(_tiNorm);\n"
+    "      const _tiPassed = !!(" + _TEST_RAN_JS + ") && ['pass', 'pass-with-skips'].includes(_testResult.status) "
+    "&& Number(_testResult.tests_run) > 0 "
+    "&& !(Array.isArray(_testResult.failing_ids) && _testResult.failing_ids.some((x) => typeof x === 'string' && x.trim()));\n"
+    "      const _tiPaths = (argv) => { const a = (Array.isArray(argv) ? argv : []).map(String); "
+    "const k = a.findIndex((x) => x === 'pytest' || /[\\\\/]pytest(\\.exe)?$/.test(x)); "
+    "return a.slice(k + 1).filter((x) => !x.startsWith('-')).map((x) => _tiNorm(x.split('::')[0]))"
+    ".filter((x) => x.endsWith('.py') || x.includes('/')); };\n"
+    f"      const _tiCovered = (it) => {{ const rows = ({_ACCEPT_RESULTS_VAR} ?? []).filter((r) => r && r.exit === "
+    + json.dumps(FLUSH_FAILURE_EXIT) + " && Array.isArray(r.register_rows) && r.register_rows.includes(it.id)); "
+    f"return rows.length > 0 && rows.every((r) => {{ const row = {_ACCEPT_ROWS_VAR}.find((x) => x.row_id === r.row_id); "
+    "const ps = _tiPaths(row?.argv); return ps.length > 0 && ps.every((p) => _tiTargets.some((t) => p === t || p.startsWith(t + '/'))); }); };\n"
+    "      const _tiBad = [];\n"
+    "      for (const i of _tiFlagged) {\n"
+    "        if (_tiPassed && _tiCovered(i)) { i.status = 'met'; delete i.remaining; i.tests_from = 'test-leg'; }\n"
+    "        else _tiBad.push(i);\n"
+    "      }\n"
+    "      if (_tiBad.length && !_halted) {\n"
+    "        _halted = { halted: " + json.dumps(TEST_INFRA_CAUSE) + ", run_id: _runId, "
+    "detail: 'acceptance command exited ' + " + json.dumps(str(FLUSH_FAILURE_EXIT))
+    + " + ' (test infra) and no passing test leg covers its test files, for ledger item(s) ' "
+    "+ _tiBad.map((i) => String(i.id) + ' (' + ((Array.isArray(i.test_infra_detail) && i.test_infra_detail.length) "
+    "? i.test_infra_detail.join('; ') : (Array.isArray(i.remaining) ? i.remaining.join('; ') : '')) + ')').join(', '), "
+    "next_action: 'Fix the cause named in detail first (a rerun repeats it), then refire: ' + REFIRE_EXPR }; }\n"
+    "    } }"
 )
 
 
@@ -4550,6 +4642,26 @@ def _pm_verbatim_row_ids(repo_root: str, sizing_rel: Optional[str]) -> list[str]
     ]
 
 
+def _sizing_pm_verbatims(repo_root: str, sizing_rel: Optional[str]) -> list[tuple[str, str]]:
+    """`(row id, source_text)` of every register row whose anchor origin is `pm_verbatims`, in register order."""
+    from coordinator_core.ops.dispatch_emit.completion_gate import PM_VERBATIM_ORIGIN
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import _origin
+
+    if not sizing_rel:
+        return []
+    try:
+        register = load_sizing_effective(Path(repo_root), sizing_rel).get("requirement_register")
+    except (SizingFireRefused, OSError, ValueError, KeyError):
+        return []
+    rows = register.get("rows") if isinstance(register, dict) else None
+    return [
+        (r["id"], str(r.get("source_text") or ""))
+        for r in rows or []
+        if isinstance(r, dict) and isinstance(r.get("id"), str) and str(r.get("source_text") or "").strip()
+        and _origin(r.get("anchor"))[0] == PM_VERBATIM_ORIGIN
+    ]
+
+
 def _pm_unruled_row_ids(repo_root: str, sizing_rel: Optional[str]) -> list[str]:
     """Ids of the sizing's PM-origin rows with no recorded PM ruling on the register ruling them out;
     the ledger-unmet remedy never offers `out_of_scope` for one."""
@@ -5298,7 +5410,7 @@ def _objective_js(
         "js:JSON.stringify({ objective_path: " + _lit(objective_rel) + ", failing: last.failing, diff_range: _runBase, "
         "budget_left_usd: budgetLeft, iteration })",
         ". You rule not_met with the failing axes, never indeterminate and never done: only a passing falsifier "
-        "ends this. Write a delta plan to "
+        f"ends this. {PM_WORDS_SEARCH} A scope miss is a failing axis: the delta plan widens the instrument. Write a delta plan to "
         f"{objective_rel.rsplit('/', 1)[0]}/delta-plan-<iteration>.md and return it as `delta_plan_path` with `rows` "
         "([{id, title, body, writes, wave}]) that make the failing axes pass. Do not edit the falsifier, base.json or objective.json."
         f"{session_tail}",
@@ -5914,6 +6026,8 @@ def compose_ask_script(
         run_base_sha=run_base_sha,
         intent=intent_clause,
         ledger_charter=ledger_charter,
+        ask_dir=record_abs,
+        pm_verbatims=_sizing_pm_verbatims(repo_root, sizing_rel),
     )
     judged = judge_brief is not None
 
@@ -8439,8 +8553,10 @@ def compose_ask_script(
         f"    const _designPrefix = {json.dumps(_DESIGN_ANCHOR_PREFIX)};\n"
         "    const _normaliseLedger = () => {\n"
         f"    {STALL_ONLY_COERCE_JS}\n"
+        f"    {TEST_INFRA_STRIP_JS}\n"
         + (
             f"    if (_ledger && Array.isArray(_ledger.items)) _ledger.items = _demoteRed(_ledger.items, {_ACCEPT_RESULTS_VAR} ?? (_halted ? [] : _acceptOf(null)));\n"
+            f"    {TEST_INFRA_COERCE_JS.replace('REFIRE_EXPR', _refire_js(sizing_rel))}\n"
             if accept_rows
             else ""
         )

@@ -198,6 +198,20 @@ def test_claude_md_class_path_gets_the_grant_route_variant(rel) -> None:
         assert needle in text
 
 
+@pytest.mark.parametrize("rel", ["AGENTS.md", "sub/AGENTS.md", ".claude/AGENTS.md"])
+def test_agents_md_class_path_gets_the_grant_route_variant_naming_agents_md(rel) -> None:
+    from coordinator_core.session.claude_md_grant import GRANT_CLI_COMMAND
+
+    text = _advisory(pf.deny_envelope(paths=(ROOT + "/" + rel,)))
+    for needle in (GRANT_CLI_COMMAND, "from the repo that holds the AGENTS.md", "AGENTS.md edit in a fired run"):
+        assert needle in text
+
+
+def test_name_merely_ending_in_agents_md_keeps_the_generic_advisory() -> None:
+    text = _advisory(pf.deny_envelope(paths=(ROOT + "/myagents.md",)))
+    assert "edit in a fired run: with the PM's approval" not in text
+
+
 @pytest.mark.parametrize("rel", ["src/x.py", "CLAUDE.md"])
 def test_every_advisory_variant_names_the_commit_route(rel) -> None:
     from coordinator_core.bash_guards._commit_route import COMMIT_ROUTE

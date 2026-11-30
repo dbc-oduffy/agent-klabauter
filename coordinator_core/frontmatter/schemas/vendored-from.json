@@ -120,9 +120,9 @@
     "mirror_blob": "80aafde5f3c7ae10273a189b17d1ac8200f3d5f9"
   },
   "plan-tasks.schema.json": {
-    "blob": "0e5b3d2a87b455508d015d3765a2c75ea704b48d",
-    "doe_commit": "9eaf5d7b9981036892d09d8e4251a385c133ccd8",
-    "mirror_blob": "0e5b3d2a87b455508d015d3765a2c75ea704b48d"
+    "blob": "a4c77f55b69ff1b47f89795c370b699a5adce25c",
+    "doe_commit": "f847e0af03885be816d8c8f402af98bc23dd901c",
+    "mirror_blob": "a4c77f55b69ff1b47f89795c370b699a5adce25c"
   },
   "plan.schema.json": {
     "blob": "84d40ad396bd52e28fa9c0bcfd6e512f744b734f",

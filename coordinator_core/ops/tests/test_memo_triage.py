@@ -231,6 +231,14 @@ def test_cross_check_disqualifies_on_dr_id_hit_in_docs_decisions(tmp_path):
     assert _already_captured(terms, corpus) is True
 
 
+def test_corpus_tokens_read_agents_md_like_claude_md(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("The DR-620 subsystem is documented here.\n", encoding="utf-8")
+    only_agents = _corpus_tokens_claude_md(tmp_path)
+    (tmp_path / "AGENTS.md").unlink()
+    (tmp_path / "CLAUDE.md").write_text("The DR-620 subsystem is documented here.\n", encoding="utf-8")
+    assert only_agents and only_agents == _corpus_tokens_claude_md(tmp_path)
+
+
 def test_cross_check_disqualifies_on_dr_id_hit_in_claude_md(tmp_path):
     (tmp_path / "CLAUDE.md").write_text(
         "The DR-620 subsystem is documented here.\n", encoding="utf-8"

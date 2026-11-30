@@ -272,6 +272,13 @@ _UNROUTABLE_DETAILS: dict = {
 }
 
 
+_UNROUTABLE_CAUSES: dict = {
+    ROOT_UNRESOLVABLE: hook_http.CAUSE_NOT_FOUND,
+    ROOT_UNSTAMPED: hook_http.CAUSE_BROKEN,
+    NO_LISTENER: hook_http.CAUSE_NOT_FOUND,
+}
+
+
 def unroutable_response(resolution: RouteResolution, event_name: str) -> Optional[Dict[str, Any]]:
     """Turn an unroutable `RouteResolution` into `hook_http.unreachable_response`'s
     EXISTING loud did-not-run shape (AC15) -- never a third reporting vocabulary
@@ -318,7 +325,11 @@ def unroutable_response(resolution: RouteResolution, event_name: str) -> Optiona
     if resolution.state == ROUTED:
         return None
     detail = _UNROUTABLE_DETAILS[resolution.state](resolution)
-    return hook_http.unreachable_response(event_name, detail)
+    cause = _UNROUTABLE_CAUSES.get(resolution.state, hook_http.CAUSE_ENGINE_ERROR)
+    where = resolution.engine_root or resolution.identity
+    return hook_http.unreachable_response(
+        event_name, detail, cause=cause, where=str(where) if where else None
+    )
 
 
 # ---------------------------------------------------------------------------

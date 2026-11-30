@@ -89,6 +89,83 @@ def test_entry_point_passes_a_real_run_command_through_unrewritten_and_starts_no
 # --- launcher -------------------------------------------------------------------------------
 
 
+class _Child:
+    pid = 4242
+
+    def poll(self):
+        return None
+
+
+class _LaunchRoster:
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+
+    def pid_alive(self, pid):
+        return False
+
+    def local_endpoint(self, name):
+        return str(self.tmp / name)
+
+    def console_python(self):
+        return sys.executable
+
+    def proc_start(self, pid):
+        return "stamp"
+
+
+def _router_start(tmp_path, monkeypatch, req):
+    seen = {}
+    monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda *a, **k: seen.update(env=k["env"]) or _Child())
+    launch.start(req, _LaunchRoster(tmp_path), tmp_path / "legs")
+    return seen, json.loads((tmp_path / "legs" / f"{CONV}.json").read_text())
+
+
+def test_a_router_request_with_a_null_cwd_never_takes_the_launchers_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _, rec = _router_start(tmp_path, monkeypatch, {"conversationId": CONV, "cwd": None, "routerStarted": True, "pending": True})
+    assert rec["cwd"] is None
+
+
+def test_a_request_without_a_cwd_key_still_takes_the_launchers_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _, rec = _router_start(tmp_path, monkeypatch, {"conversationId": CONV, "agyPid": os.getpid()})
+    assert rec["cwd"] == str(tmp_path)
+
+
+def test_a_router_request_keeps_the_face_cwd_and_starts_a_conversation_bound_pending_leg(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:1")
+    monkeypatch.setenv("ANTIGRAVITY_CSRF_TOKEN", "t")
+    seen = {}
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda *a, **k: seen.update(env=k["env"]) or _Child())
+    launch.start({"conversationId": CONV, "cwd": "/work/repo", "routerStarted": True, "pending": True, "name": "agy-face"},
+                 _LaunchRoster(tmp_path), tmp_path / "legs")
+    rec = json.loads((tmp_path / "legs" / f"{CONV}.json").read_text())
+    assert (rec["cwd"], rec["mode"], rec["name"], rec["agy_pid"]) == ("/work/repo", "pending", "agy-face", None)
+    assert rec["procStart"] == "stamp"
+    assert "owner_pid" not in rec and "AGY_LEG_OWNER_PID" not in seen["env"]
+    assert seen["env"]["AGY_LEG_ROUTER_STARTED"] == "1" and "AGY_LEG_PARENT_PID" not in seen["env"]
+    assert "ANTIGRAVITY_CSRF_TOKEN" not in seen["env"]
+
+
+def test_a_router_request_never_replaces_a_leg_whose_process_is_alive(tmp_path, monkeypatch):
+    legs = tmp_path / "legs"
+    legs.mkdir()
+    (legs / f"{CONV}.json").write_text(json.dumps({"pid": 7, "mode": "pending", "conversation": CONV, "name": "kept"}))
+    roster = _LaunchRoster(tmp_path)
+    roster.pid_alive = lambda pid: True
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda *a, **k: pytest.fail("a second leg was started"))
+    launch.start({"conversationId": CONV, "cwd": None, "routerStarted": True, "name": "agy-face"}, roster, legs)
+    assert json.loads((legs / f"{CONV}.json").read_text())["name"] == "kept"
+
+
+def test_request_flag_is_read_as_given_and_a_bad_one_is_empty():
+    assert launch.read_request(["--request", '{"conversationId": "c", "cwd": null}']) == {"conversationId": "c", "cwd": None}
+    assert launch.read_request(["--request", "not json"]) == {}
+
+
 # --- SessionStart hook ----------------------------------------------------------------------
 
 sess = load("unimatrix-agy-hook-sessionstart")

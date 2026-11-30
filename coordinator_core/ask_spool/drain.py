@@ -21,6 +21,9 @@ Traps:
 - Then `_sweep_minted_never_launched` names, notices (owner and live G-EM) and refires an ask record dir quiet over
   `NEVER_LAUNCHED_SECONDS` with no run, warp run or live token, and closes `minted` dirs past the lookback; its counts
   `never_launched`/`refired`/`closed` join `run`'s dict only when one is non-zero.
+- An entry whose payload carries a `continuation` object is a bug-blitz continuation, never an ask: it goes to
+  `bug_blitz.continuation_fire.mint_and_fire` before any ask matching. Last of all, `run` fires the continuation of
+  every ended parent run that never spooled (`continuation_fire.sweep`); its count `continued` joins the dict only when non-zero.
 """
 
 from __future__ import annotations
@@ -521,6 +524,16 @@ def _fail(root: str, sid: str, path: str, header: dict, payload: bytes, why: str
             counts["notified"] += 1
 
 
+def _notify_gem(root: str, sid: str, header: dict, fields: dict) -> None:
+    """One notice line to the live G-EM when it is not the entry's own session; never raises."""
+    try:
+        gem = _gem_session()
+        if gem and gem != header.get("session_id"):
+            _notify(root, {"spool_id": sid, "session_id": gem}, {**fields, "queued_session": header.get("session_id")})
+    except Exception:  # noqa: BLE001 - the submitter's notice already went out
+        pass
+
+
 def _drain_remote_failover(root: Optional[Path] = None) -> None:
     """Run the queued remote-engine failover retries (bounded batch) and, given `root`, the remote_run blocker status checks; never raises, not counted."""
     try:
@@ -529,6 +542,54 @@ def _drain_remote_failover(root: Optional[Path] = None) -> None:
         background.drain_pending(root=root)
     except Exception:  # noqa: BLE001 - the ask entries are already settled
         pass
+
+
+def _notify_continuation_exhausted(root: str, rec: dict, result: dict) -> None:
+    """Tell the parent run's session and the live G-EM that a continuation ran out of fire attempts; its rows stay open."""
+    header = {"spool_id": "continuation:" + str(rec.get("parent_stamp")), "session_id": rec.get("session_id")}
+    fields = {"status": "withdrawn", "reason": "unfireable: " + str(result.get("fire_failed") or "")}
+    _notify(root, header, fields)
+    _notify_gem(root, header["spool_id"], header, fields)
+
+
+def _fire_continuation(root: str, sid: str, header: dict, rec: dict, counts: dict, attempted: set) -> None:
+    """Fire the bug-blitz continuation an entry carries, then retire the entry; its parent stamp joins `attempted`.
+
+    A failed attempt below `FIRE_ATTEMPT_CAP` raises, so the entry returns to pending; at the cap the entry is
+    withdrawn and noticed, and the carried rows stay open."""
+    from coordinator_core.bug_blitz import continuation_fire
+
+    attempted.add(rec.get("parent_stamp"))
+    result = continuation_fire.mint_and_fire(root, rec)
+    if result["status"] == "exhausted":
+        reason = "unfireable: " + str(result.get("fire_failed") or "")
+        if not record.withdraw(root, sid, reason, by="drain")["withdrawn"]:
+            raise RuntimeError("the exhausted continuation entry could not be withdrawn")
+        counts["withdrawn"] += 1
+        if _notify(root, header, {"status": "withdrawn", "reason": reason}):
+            counts["notified"] += 1
+        _notify_gem(root, sid, header, {"status": "withdrawn", "reason": reason})
+        return
+    record.mark_minted(root, sid)
+    counts["minted" if result["status"] == "fired" else "skipped"] += 1
+
+
+def _sweep_continuations(repo_root: str, now: float, counts: dict, attempted: set) -> None:
+    """Fire the continuation of every ended parent run this drain did not just attempt; `continued` joins `counts`
+    when non-zero. Never raises."""
+    try:
+        from coordinator_core.bug_blitz import continuation_fire
+
+        swept = continuation_fire.sweep(
+            repo_root,
+            now=now,
+            skip=attempted,
+            on_exhausted=lambda rec, result: _notify_continuation_exhausted(repo_root, rec, result),
+        )
+    except Exception:  # noqa: BLE001 - the next drain sweeps again
+        return
+    if swept["fired"]:
+        counts["continued"] = swept["fired"]
 
 
 #: Pending listings one drain takes: the first, then a re-list for entries spooled while it ran.
@@ -1131,6 +1192,7 @@ def run(
     by_key: dict = {}
     by_ask: dict = {}  # normalized bare-ask hash -> the run this drain holds, so an identical entry joins it
     seen: set = set()
+    attempted: set = set()
     for sid in itertools.chain(_pending_passes(repo_root, seen), _late_duplicates(repo_root, seen, by_key)):
         path = record.claim(repo_root, sid)
         if path is None:
@@ -1147,6 +1209,9 @@ def run(
             parsed: Any = json.loads(payload)
             if not isinstance(parsed, dict):
                 raise ValueError("the spooled payload is not a JSON object")
+            if isinstance(parsed.get("continuation"), dict):
+                _fire_continuation(repo_root, sid, header, parsed["continuation"], counts, attempted)
+                continue
             key = record.coalesce_key(parsed)
             why = _stale_reason(root, key) if key else None
             if why:
@@ -1222,5 +1287,6 @@ def run(
     if swept["never_launched"] or swept["closed"]:
         counts.update(swept)
     _fire_minted(repo_root, fire, sweep_now)  # last: the fire call has no timeout of its own and must not delay a sweep; a hung fire still holds the drain
+    _sweep_continuations(repo_root, sweep_now, counts, attempted)
     return counts
 

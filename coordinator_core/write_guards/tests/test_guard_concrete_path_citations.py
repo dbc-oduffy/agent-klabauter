@@ -98,6 +98,25 @@ def test_root_claude_md_is_loud_tier(repo_root: Path) -> None:
     assert second is not None and "permissionDecision" not in second["hookSpecificOutput"]
 
 
+def test_exact_doctrine_files_are_loud_nested_and_suffixed_are_not_listed() -> None:
+    from coordinator_core.write_guards import guard_concrete_path_citations as g
+
+    assert {"CLAUDE.md", "AGENTS.md"} <= g._LOUD_EXACT_FILES
+    assert "sub/AGENTS.md" not in g._LOUD_EXACT_FILES
+    assert "MY-AGENTS.md" not in g._LOUD_EXACT_FILES
+    assert g._classify_tier("AGENTS.md") == "loud"
+
+
+def test_root_agents_md_is_loud_tier(repo_root: Path) -> None:
+    target = repo_root / "AGENTS.md"
+    offending = "see " + "X:" + r"\example-game-workbench-repo" + " for details"
+    first = check(_write_payload(str(target), offending, session_id="agents-md-session"))
+    second = check(_write_payload(str(target), offending, session_id="agents-md-session"))
+    assert first is not None and "permissionDecision" not in first["hookSpecificOutput"]
+    assert second is not None and "permissionDecision" not in second["hookSpecificOutput"]
+    assert "additionalContext" in second["hookSpecificOutput"]
+
+
 def test_local_md_anywhere_is_loud_tier(repo_root: Path) -> None:
     target = repo_root / "nested" / "dir" / "coordinator.local.md"
     target.parent.mkdir(parents=True)

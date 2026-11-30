@@ -1189,16 +1189,49 @@ def _resolve_receiver_path(receiver_em_id: str) -> tuple[str | None, bool]:
 # reason (its only two call sites were inside this function's body).
 
 
+_SENDER_REPO: str | None = None
+
+
 def _current_repo_root() -> str | None:
-    """The git repo root of the cwd this CLI was invoked from — the sender's
-    repo. Returns None when cwd is not inside a git repo or git is unavailable."""
+    """The sender's git repo root: the `--sender-repo` path when one was
+    passed, else the cwd's repo. None when that path is not inside a git
+    working tree."""
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     import cc_invoke
 
     cc_invoke.ensure_engine_on_path(__file__)
     from coordinator_core.git.repo_root import show_toplevel
 
-    return show_toplevel()
+    return show_toplevel(_SENDER_REPO)
+
+
+def _add_sender_repo_arg(parser: argparse.ArgumentParser) -> None:
+    """Add `--sender-repo` (the sending repo's path) to a verb subparser."""
+    parser.add_argument(
+        "--sender-repo",
+        metavar="PATH",
+        default=None,
+        help="Path of the sending git repo, for a run from outside any repo. "
+             "The sender id is still derived from that repo, never asserted.",
+    )
+
+
+def _apply_sender_repo(args: argparse.Namespace) -> int | None:
+    """Bind `--sender-repo` for `_current_repo_root`. Returns an exit code when
+    the path is not a git working tree, else None."""
+    global _SENDER_REPO
+    path = getattr(args, "sender_repo", None)
+    if path is None:
+        return None
+    _SENDER_REPO = os.path.abspath(os.path.expanduser(path))
+    if _current_repo_root() is None:
+        print(
+            f"cross-repo-memo {args.verb}: --sender-repo {path!r} is not inside a git "
+            f"working tree. Pass the path of the repo the memo is sent from.",
+            file=sys.stderr,
+        )
+        return 2
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1582,10 +1615,12 @@ def _guard_sender_identity_before_delivery() -> str | None:
         f"cross-repo-memo: cannot determine sender identity — cwd is not inside "
         f"a git repo, so 'from:' would silently become 'unknown-sender-em'.\n"
         f"  Current directory: {cwd}\n"
-        f"  Sender identity is resolved DETERMINISTICALLY from your cwd's git "
-        f"root against the machine-local registry — it is never self-asserted. "
-        f"`cd` into the sending repo's working tree (not a parent directory "
-        f"containing multiple repos) and re-run."
+        f"  Sender identity is resolved DETERMINISTICALLY from the sending repo's "
+        f"git root against the machine-local registry — it is never self-asserted.\n"
+        f"  Re-run with --sender-repo <path of the sending repo's working tree>, "
+        f"or `cd` into it.\n"
+        f"  No repo at hand: file engine friction as a public issue at "
+        f"https://github.com/dbc-oduffy/agent-klabauter/issues instead."
     )
 
 
@@ -3155,7 +3190,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     if sender_root is None:
         print(
             "cross-repo-memo list: must be invoked from inside a git repo (sender). "
-            "Current cwd is not a git working tree.",
+            "Current cwd is not a git working tree; pass --sender-repo <path>.",
             file=sys.stderr,
         )
         return 2
@@ -3389,7 +3424,7 @@ def _cmd_discard(args: argparse.Namespace) -> int:
     if sender_root is None:
         print(
             "cross-repo-memo discard: must be invoked from inside a git repo (sender). "
-            "Current cwd is not a git working tree.",
+            "Current cwd is not a git working tree; pass --sender-repo <path>.",
             file=sys.stderr,
         )
         return 2
@@ -3852,7 +3887,7 @@ def _cmd_compose(args: argparse.Namespace) -> int:
     if sender_root is None:
         print(
             "cross-repo-memo compose: must be invoked from inside a git repo (sender). "
-            "Current cwd is not a git working tree.",
+            "Current cwd is not a git working tree; pass --sender-repo <path>.",
             file=sys.stderr,
         )
         return 2
@@ -4123,6 +4158,7 @@ def _build_combined_parser(for_help: bool = False) -> argparse.ArgumentParser:
         help="Stage a new draft in the repo's outbox as <topic>.md",
     )
     draft_p.add_argument("topic", metavar="TOPIC", help="Topic slug (lowercase-alphanum + dashes)")
+    _add_sender_repo_arg(draft_p)
     draft_p.add_argument("--to", required=True, metavar="RECEIVER_EM_ID", help="Receiver-EM identifier")
     # --title has NO --title-file sibling: every real call site surveyed
     # (bin/cross-repo-memo.md, cross-repo/README.md, and every historical
@@ -4190,12 +4226,13 @@ def _build_combined_parser(for_help: bool = False) -> argparse.ArgumentParser:
     )
     compose_p.add_argument("topic", metavar="TOPIC", help="Topic slug")
     compose_p.add_argument("--open", action="store_true", default=False, help="Open $EDITOR (human opt-in)")
+    _add_sender_repo_arg(compose_p)
 
     # list subparser (handler is _cmd_list)
-    subparsers.add_parser(
+    _add_sender_repo_arg(subparsers.add_parser(
         "list",
         help="List outbox drafts in the sender repo with age (marks >24h stale)",
-    )
+    ))
 
     # inbox subparser (handler is _cmd_inbox)
     subparsers.add_parser(
@@ -4219,6 +4256,7 @@ def _build_combined_parser(for_help: bool = False) -> argparse.ArgumentParser:
         help="Remove an outbox draft without sending (hard-errors on missing topic)",
     )
     discard_p.add_argument("topic", metavar="TOPIC", help="Topic slug")
+    _add_sender_repo_arg(discard_p)
 
     # send subparser (handler is _cmd_send) — forwarder onto memo.send;
     # every other field is read off the already-staged outbox draft, so
@@ -4228,6 +4266,7 @@ def _build_combined_parser(for_help: bool = False) -> argparse.ArgumentParser:
         help="Deliver a staged outbox draft (<topic>.md) to its receiver",
     )
     send_p.add_argument("topic", metavar="TOPIC", help="Topic slug of the staged draft")
+    _add_sender_repo_arg(send_p)
 
     # redeliver subparser (handler is _cmd_redeliver) — forwarder onto memo.redeliver
     redeliver_p = subparsers.add_parser(
@@ -4410,6 +4449,9 @@ def main(argv: list[str] | None = None) -> int:
         if folded_topic != getattr(args, "topic", None):
             print(f"cross-repo-memo {verb}: topic {args.topic!r} -> {folded_topic!r}", file=sys.stderr)
             args.topic = folded_topic
+        bad_sender_repo = _apply_sender_repo(args)
+        if bad_sender_repo is not None:
+            return bad_sender_repo
         if verb == "draft":
             return _cmd_draft(args)
         elif verb == "list":
@@ -4495,7 +4537,8 @@ def main(argv: list[str] | None = None) -> int:
         if self_root is None:
             print(
                 "check-addressee: current directory is not inside a git repo — "
-                "cannot resolve self EM identity",
+                "cannot resolve self EM identity. Run it from inside the repo "
+                "whose identity is compared (cd there first).",
                 file=sys.stderr,
             )
             return 1
@@ -4580,11 +4623,11 @@ def main(argv: list[str] | None = None) -> int:
     # `memo.list` op (enumeration mode, `to` absent) — the engine owns the
     # registry read; the CLI only renders the returned candidates.
     if args.list_receivers:
-        self_root = _current_repo_root()
+        self_root = _current_repo_root() or cc_invoke.ensure_engine_on_path(__file__)
         if self_root is None:
             print(
-                "cross-repo-memo --list-receivers: current directory is not "
-                "inside a git repo — cannot resolve the agent-klabauter engine seam",
+                "cross-repo-memo --list-receivers: the engine root does not "
+                "resolve — set COORDINATOR_ENGINE_ROOT to the engine checkout",
                 file=sys.stderr,
             )
             return 1

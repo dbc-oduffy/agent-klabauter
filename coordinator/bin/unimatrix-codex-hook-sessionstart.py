@@ -87,6 +87,37 @@ def codex_holder(pid=None):
     return holder
 
 
+def codex_cli_ancestor(pid) -> "int | None":
+    """Pid of the nearest codex CLI/TUI strictly above pid; None when there is none or ancestry is unreadable."""
+    try:
+        import psutil
+        is_cli = load_sibling("unimatrix-liveness").codex_cli_process
+        return next((p.pid for p in psutil.Process(pid).parents() if is_cli(p.pid)), None)
+    except Exception:
+        return None
+
+
+def recorded_holder(thread) -> dict:
+    """Holder to record for thread: the parent if a codex CLI/TUI, else its nearest codex ancestor, else the logged writer, else the parent.
+
+    trap: a resumed thread's newest log row can name its previous, dead process, so the log is read after the ancestors."""
+    first = codex_holder()
+    try:
+        liveness = load_sibling("unimatrix-liveness")
+        pid = first.get("codexPid")
+        if pid and liveness.codex_cli_process(pid):
+            return first
+        ancestor = codex_cli_ancestor(pid) if pid else None
+        if ancestor:
+            return codex_holder(ancestor)
+        logged = liveness.codex_thread_holder(liveness.codex_locks_dir().parent, thread)
+        if logged:
+            return logged
+    except Exception:
+        pass
+    return first
+
+
 @contextlib.contextmanager
 def _peers_lock(peers_file, *, wait=True):
     """Hold the exclusive peers.json writer lock (flock; msvcrt byte zero with a 15s deadline on Windows)."""
@@ -375,7 +406,7 @@ def run(payload, peers_file=None, registry_dir=None, engine_root=None) -> "dict 
     return out
 
 
-def _register(payload, peers_file=None, registry_dir=None, *, binding=None):
+def _register(payload, peers_file=None, registry_dir=None, *, binding=None) -> "dict | None":
     """Register the payload's thread; return the hook's stdout object, or None when nothing applies."""
     thread = payload.get("session_id")
     if not isinstance(thread, str) or not thread.strip():
@@ -397,7 +428,7 @@ def _register(payload, peers_file=None, registry_dir=None, *, binding=None):
         chosen.append(address['name'])
         return chosen[0]
 
-    status = register_peer(peers_file, pick, VENDOR, thread, address=address, holder=codex_holder())
+    status = register_peer(peers_file, pick, VENDOR, thread, address=address, holder=recorded_holder(thread))
     if (isinstance(binding, dict) and binding.get("role") == "em"
             and binding.get("session_id") == thread and binding.get("name") == chosen[0]):
         try:

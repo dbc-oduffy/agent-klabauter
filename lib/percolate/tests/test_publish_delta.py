@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -247,3 +249,81 @@ def test_a_test_file_under_a_rule_dir_is_not_a_rule_change(tmp_path):
     plan = plan_publish_round(head_sha=head, base=PublishBase("d" * 40, b, SIG), signature=SIG, **kw)
 
     assert not isinstance(plan, ColdReason)
+
+
+_MANIFEST_REL = ".coordinator/expected-manifest.json"
+
+
+def _blob_sha(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _manifest(files: dict) -> bytes:
+    paths = {rel: _blob_sha(data) for rel, data in files.items()}
+    return json.dumps({"schema": 1, "source_head": "h" * 40, "paths": paths}, sort_keys=True).encode()
+
+
+def _round(dest, files, listed=None, delete=()):
+    """A trailered commit holding `files` and a manifest listing `listed` (default: `files`)."""
+    body = dict(files)
+    body[_MANIFEST_REL] = _manifest(files if listed is None else listed)
+    message = "round" + format_publish_trailers(round_id="r", source_head="b" * 40, signature=SIG)
+    return _commit(dest, body, message, delete=delete)
+
+
+def test_a_base_whose_tree_matches_its_manifest_is_warm_with_no_spawn(tmp_path, spawn_counter):
+    dest = _repo(tmp_path, "d")
+    sha = _round(dest, {"out/a.txt": b"1", "out/b.txt": b"2"})
+    n = len(spawn_counter)
+
+    assert find_publish_base(dest) == PublishBase(sha, "b" * 40, SIG)
+    assert len(spawn_counter) == n
+
+
+def test_a_base_without_a_manifest_keeps_the_trailer_rule(tmp_path):
+    dest = _repo(tmp_path, "d")
+    sha = _commit(
+        dest, {"a": b"1"}, "r" + format_publish_trailers(round_id="r", source_head="b" * 40, signature=SIG)
+    )
+
+    assert find_publish_base(dest) == PublishBase(sha, "b" * 40, SIG)
+
+
+def test_a_changed_listed_file_is_cold_naming_it(tmp_path):
+    dest = _repo(tmp_path, "d")
+    _round(dest, {"out/a.txt": b"tampered", "out/b.txt": b"2"}, listed={"out/a.txt": b"1", "out/b.txt": b"2"})
+
+    assert find_publish_base(dest) == ColdReason("base-bytes-differ", "out/a.txt")
+
+
+def test_a_lost_listed_file_is_cold_naming_it(tmp_path):
+    dest = _repo(tmp_path, "d")
+    _round(dest, {"out/b.txt": b"2"}, listed={"out/a.txt": b"1", "out/b.txt": b"2"})
+
+    assert find_publish_base(dest) == ColdReason("base-bytes-differ", "out/a.txt")
+
+
+def test_an_unlisted_tree_path_is_cold_naming_it(tmp_path):
+    dest = _repo(tmp_path, "d")
+    _round(dest, {"out/a.txt": b"1", "out/extra.txt": b"x"}, listed={"out/a.txt": b"1"})
+
+    assert find_publish_base(dest) == ColdReason("base-bytes-differ", "out/extra.txt")
+
+
+def test_only_the_regenerated_stamp_files_differing_leaves_the_base_warm(tmp_path):
+    dest = _repo(tmp_path, "d")
+    tree = {"out/a.txt": b"1", "out/_engine_stamp": b"as committed", "_engine_published_at": b"now"}
+    listed = {"out/a.txt": b"1", "out/_engine_stamp": b"as hashed before the stamp", "_engine_published_at": b"then"}
+    sha = _round(dest, tree, listed=listed)
+
+    assert find_publish_base(dest) == PublishBase(sha, "b" * 40, SIG)
+
+
+def test_an_unreadable_manifest_is_cold(tmp_path):
+    dest = _repo(tmp_path, "d")
+    message = "round" + format_publish_trailers(round_id="r", source_head="b" * 40, signature=SIG)
+    _commit(dest, {"out/a.txt": b"1", _MANIFEST_REL: b"{not json"}, message)
+
+    reason = find_publish_base(dest)
+
+    assert isinstance(reason, ColdReason) and reason.code == "base-bytes-differ"

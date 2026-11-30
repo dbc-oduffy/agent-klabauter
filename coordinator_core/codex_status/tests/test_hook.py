@@ -11,6 +11,12 @@ import pytest
 SID = "01a1b63c-040a-76f2-a9b9-929d9a0d0098"
 
 
+@pytest.fixture(autouse=True)
+def isolated_native_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: None)
+
+
 def value():
     return {"session_id": SID, "alias": "actual-route", "usd": 1.23, "priced_events": 3,
             "backlog_complete": True, "coverage": {"subagents": True, "workflows": True},
@@ -326,3 +332,170 @@ def test_refresh_outcome_reason_is_persisted_never_swallowed(tmp_path: Path, mon
     hook.handle({"session_id": SID, "cwd": str(tmp_path)}, "Stop")
     logged = json.loads((tmp_path / "settings" / "state" / "codex-status" / f"{SID}.last-refresh.json").read_text())
     assert logged["reason"] == "thread is not in this loaded app-server namespace"
+
+
+def _footer_config(tmp_path: Path, items: object) -> None:
+    home = tmp_path / "codex-home"
+    home.mkdir(exist_ok=True)
+    (home / "config.toml").write_text(f"[tui]\nstatus_line = {json.dumps(items)}\n", encoding="utf-8")
+
+
+def _handled_title(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **snap) -> str:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    base = {**value(), "model": "gpt-6.2-sol", "effort": "high", "cache_path": str(tmp_path / "cache.json"), **snap}
+    monkeypatch.setattr(hook, "snapshot", lambda p: dict(base))
+    seen = []
+    monkeypatch.setattr(hook, "apply_title", lambda v, cwd: seen.append(hook.status_title(v)) or {"updated": False, "reason": "x"})
+    hook.handle({"session_id": SID, "cwd": str(tmp_path)}, "Stop")
+    return seen[0]
+
+
+def test_native_model_and_reasoning_items_are_not_repeated_in_the_title(tmp_path, monkeypatch) -> None:
+    assert " · gpt-6.2-sol · high · " in _handled_title(tmp_path, monkeypatch)
+    _footer_config(tmp_path, ["thread-name", "git-branch", "model", "reasoning"])
+    title = _handled_title(tmp_path, monkeypatch)
+    assert "gpt-6.2-sol" not in title and "high" not in title
+    assert title.startswith("actual-route · ") and title.endswith("~$1.23")
+    _footer_config(tmp_path, ["thread-name", "model"])
+    assert _handled_title(tmp_path, monkeypatch).startswith("actual-route · high · ")
+    _footer_config(tmp_path, ["model-with-reasoning", "thread-name"])
+    title = _handled_title(tmp_path, monkeypatch)
+    assert "gpt-6.2-sol" not in title and "high" not in title and title.startswith("actual-route · ")
+
+
+@pytest.mark.parametrize("footer,model_native,effort_native", [
+    (["thread-name"], False, False),
+    (["thread-name", "model", "reasoning"], True, True),
+    (["thread-name", "model"], True, False),
+    (["thread-name", "reasoning"], False, True),
+    (["thread-name", "model-with-reasoning"], True, True),
+])
+def test_model_and_effort_show_exactly_once_across_title_and_footer(tmp_path, monkeypatch, footer, model_native, effort_native) -> None:
+    _footer_config(tmp_path, footer)
+    title = _handled_title(tmp_path, monkeypatch)
+    assert (title.count("gpt-6.2-sol") + int(model_native)) == 1
+    assert (title.count(" high ") + int(effort_native)) == 1
+    assert title.startswith("actual-route · ") and "~$1.23" in title
+
+
+def test_failed_footer_read_never_rewrites_the_personal_config(tmp_path, monkeypatch) -> None:
+    _footer_config(tmp_path, ["thread-name", "git-branch"])
+    config = tmp_path / "codex-home" / "config.toml"
+    before = config.read_bytes()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(hook, "snapshot", lambda p: {**value(), "cache_path": str(tmp_path / "c.json")})
+    monkeypatch.setattr(hook, "apply_title", lambda v, cwd: (_ for _ in ()).throw(RuntimeError("Status line failed")))
+    result = hook.handle({"session_id": SID, "cwd": str(tmp_path)}, "Stop")
+    assert result["updated"] is False and "RuntimeError" in result["reason"]
+    assert config.read_bytes() == before
+
+
+def test_unreadable_or_malformed_native_footer_config_keeps_model_and_effort(tmp_path, monkeypatch) -> None:
+    (tmp_path / "codex-home").mkdir()
+    (tmp_path / "codex-home" / "config.toml").write_text("[tui\nnot toml", encoding="utf-8")
+    assert hook.native_footer_items() == []
+    _footer_config(tmp_path, "model")
+    assert hook.native_footer_items() == []
+    assert " · gpt-6.2-sol · high · " in _handled_title(tmp_path, monkeypatch)
+
+
+def test_current_session_workflow_is_shown_with_alias_and_coverage_mark(tmp_path, monkeypatch) -> None:
+    run = {"run_id": "97e4fae3aabbccdd", "stage": "review", "terminal_outcome": None, "fire_id": "f", "exit_code": None}
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: run if sid == SID else None)
+    title = _handled_title(tmp_path, monkeypatch, coverage={"subagents": False, "workflows": True})
+    assert title.startswith("actual-route · gpt-6.2-sol · high · wf 97e4fae3 review · ")
+    assert title.endswith(f"~$1.23{PARTIAL_MARK}")
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: {**run, "terminal_outcome": "failed", "exit_code": 1})
+    assert " · wf 97e4fae3 failed · " in _handled_title(tmp_path, monkeypatch)
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: None)
+    assert "wf " not in _handled_title(tmp_path, monkeypatch)
+
+
+def test_failed_workflow_read_leaves_the_title_without_a_workflow_slot(tmp_path, monkeypatch) -> None:
+    from coordinator_core.tui_status import session_status
+    monkeypatch.undo()
+    def broken(self, session_id):
+        raise RuntimeError("store unreadable")
+    monkeypatch.setattr(session_status.SessionStatusStore, "read", broken)
+    assert hook.current_workflow(SID) is None
+
+
+def test_alias_rebinds_on_the_first_event_after_registration_following_new(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    rows = []
+    from coordinator_core.codex_status import __main__ as status_main
+    monkeypatch.setattr(status_main, "registered_alias", lambda sid: rows[0] if rows else None)
+    rollout = tmp_path / "rollout.jsonl"
+    _sol_rollout(rollout, "gpt-6.2-sol")
+    seen = []
+    monkeypatch.setattr(hook, "apply_title", lambda v, cwd: seen.append(hook.status_title(v)) or {"updated": False, "reason": "x"})
+    payload = {"session_id": SID, "cwd": str(tmp_path), "transcript_path": str(rollout)}
+    hook.handle(payload, "SessionStart")
+    rows.append("coordinator-content-repo-codex-machine-a-3043")
+    hook.handle(payload, "Stop")
+    assert seen[0].startswith("unregistered · ") and seen[1].startswith("coordinator-content-repo-codex-machine-a-3043 · ")
+
+
+def test_failed_title_refresh_is_silent_on_stderr_and_recorded(tmp_path, monkeypatch, capsys) -> None:
+    import io
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps({"session_id": SID, "cwd": str(tmp_path)})))
+    monkeypatch.setattr(hook, "snapshot", lambda p: {**value(), "cache_path": str(tmp_path / "c.json")})
+    monkeypatch.setattr(hook, "apply_title", lambda v, cwd: {"updated": False, "reason": "thread is not in this loaded app-server namespace"})
+    assert hook.main(["--event", "Stop"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "{}" and captured.err == ""
+    assert (tmp_path / "settings" / "state" / "codex-status" / f"{SID}.last-refresh.json").is_file()
+
+
+def _holder(monkeypatch, record):
+    from coordinator_core.group_em import nomination
+    def read(*a, **kw):
+        if isinstance(record, Exception):
+            raise record
+        return record
+    monkeypatch.setattr(nomination, "box_holder", read)
+
+
+def test_verified_live_box_holder_title_starts_with_the_compass_and_others_never(tmp_path, monkeypatch) -> None:
+    _holder(monkeypatch, {"session_id": SID, "live": True, "peer_name": "group-em-x"})
+    assert _handled_title(tmp_path, monkeypatch).startswith(f"{hook.COMPASS} actual-route · ")
+    _holder(monkeypatch, {"session_id": "11111111-2222-4333-8444-555555555555", "live": True, "peer_name": "actual-route"})
+    assert hook.COMPASS not in _handled_title(tmp_path, monkeypatch)
+    _holder(monkeypatch, {"session_id": SID, "live": False})
+    assert hook.COMPASS not in _handled_title(tmp_path, monkeypatch)
+
+
+def test_displacement_pending_and_unreadable_records_return_the_ordinary_title(tmp_path, monkeypatch) -> None:
+    _holder(monkeypatch, {"session_id": SID, "live": True})
+    assert _handled_title(tmp_path, monkeypatch).startswith(hook.COMPASS)
+    _holder(monkeypatch, None)
+    assert _handled_title(tmp_path, monkeypatch).startswith("actual-route · ")
+    _holder(monkeypatch, OSError("unreadable"))
+    assert _handled_title(tmp_path, monkeypatch).startswith("actual-route · ")
+    _holder(monkeypatch, {"session_id": "not-a-uuid", "live": True})
+    assert hook.COMPASS not in _handled_title(tmp_path, monkeypatch)
+
+
+def test_session_with_no_nomination_record_is_not_the_box_holder(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    assert hook.is_box_holder(SID) is False
+
+
+def test_preserve_never_stores_the_compass_as_the_original_task_title(tmp_path, monkeypatch) -> None:
+    calls = []
+    connection = _connection(calls, [SID], tmp_path)
+    original = connection.request
+    def request(method, params, deadline):
+        if method == "thread/read":
+            return {"thread": {"id": SID, "cwd": str(tmp_path), "name": f"{hook.COMPASS} Original assigned work"}}
+        return original(method, params, deadline)
+    connection.request = request
+    _patch_app_server(monkeypatch, connection)
+    stored = []
+    monkeypatch.setattr(hook.external_registry, "preserve_task_title",
+                        lambda sid, title: stored.append(title) or {"session_id": sid, "original_task_title": title}, raising=False)
+    result = hook.apply_title({**value(), "group_em_holder": True}, str(tmp_path))
+    assert stored == ["Original assigned work"]
+    assert result["updated"] is True and result["title"].startswith(f"{hook.COMPASS} actual-route")
+    assert hook.strip_compass(hook.COMPASS) is None

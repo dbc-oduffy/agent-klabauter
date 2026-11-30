@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Mapping, NamedTuple, Optional
 
@@ -15,6 +18,22 @@ PROVIDER_ENV = "COORDINATOR_AGENT_PROVIDER"
 CONTRIBUTOR_FLAG = "--contributor-mode"
 DRY_RUN_FLAGS = frozenset({"--dry-run", "--print-config"})
 FALLBACK_BINARIES = ("muse", "muse.exe", "muse.cmd")
+STATUS_ROW_FLAG = "--status-row"
+WORKFLOW_HOOK_FLAG = "--workflow-hook"
+FOLLOW_RUN_FLAG = "--follow-run"
+ROW_START_FLAG = "--status-row-start"
+ROW_FOLLOW_FLAG = "--status-follow"
+UNKNOWN = "unknown"
+SAFE_ID = re.compile(r"[A-Za-z0-9._-]+")
+FOLLOW_WAIT_SECONDS = 90.0
+ROW_POLL_SECONDS = 1.0
+ROW_REPAINT_SECONDS = 5.0
+ROW_REGISTRATION_GRACE_SECONDS = 30.0
+
+
+def _safe_id(value) -> bool:
+    """True for a string that is one safe path component: SAFE_ID in full, and not a dot-only name."""
+    return isinstance(value, str) and SAFE_ID.fullmatch(value) is not None and bool(value.strip("."))
 
 
 class Resolution(NamedTuple):
@@ -119,9 +138,480 @@ def env_delta(environ: Mapping[str, str]) -> dict[str, str]:
     return {} if PROVIDER_ENV in environ else {PROVIDER_ENV: "muse"}
 
 
+def usage_usd(usage) -> Optional[float]:
+    """USD for per-model usage: each independently observed count (uncached input, output, cache read,
+    cache write) times its per-million rate, so a cached token is never also priced as input.
+
+    None (unknown) when usage is absent or empty, a count is missing or invalid, or a nonzero count has no rate.
+    """
+    if not usage:
+        return None
+    total = 0.0
+    for model in usage:
+        rates = model.rates
+        for count, rate in (
+            (model.input_tokens, getattr(rates, "input_per_million", None)),
+            (model.output_tokens, getattr(rates, "output_per_million", None)),
+            (model.cache_read_tokens, getattr(rates, "cache_read_per_million", None)),
+            (model.cache_write_tokens, getattr(rates, "cache_write_per_million", None)),
+        ):
+            if type(count) is not int or count < 0:
+                return None
+            if count == 0:
+                continue
+            if type(rate) not in (int, float) or rate < 0:
+                return None
+            total += count * rate / 1_000_000
+    return total
+
+
+def status_row(session_id: str, store=None) -> str:
+    """`address · ~$usd[ · run <engine run id> <stage>]` for one exact native session UUID; any field
+    that is not observed prints `unknown`, and the registry's absence of the UUID prints `unknown` for the address."""
+    status = None
+    try:
+        if not _safe_id(session_id):
+            raise ValueError("unsafe session id")
+        root = str(Path(__file__).resolve().parents[2])
+        if store is None:
+            if root not in sys.path:
+                sys.path.insert(0, root)
+            from coordinator_core.tui_status.session_status import SessionStatusStore
+
+            store = SessionStatusStore()
+        status = store.read(session_id)
+    except Exception:
+        status = None
+    address = status.owner.alias if status is not None and status.owner.alias else UNKNOWN
+    usd = usage_usd(status.usage) if status is not None else None
+    cells = [address, UNKNOWN if usd is None else f"~${usd:.2f}"]
+    if status is not None and status.run is not None:
+        cells.append(f"run {status.run.run_id} {status.run.terminal_outcome or status.run.stage}")
+    return " · ".join(cells)
+
+
+def _engine_root() -> str:
+    root = str(Path(__file__).resolve().parents[2])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    return root
+
+
+def engine_submit(params: dict) -> dict:
+    """Submit one ask through the installed `coordinator-invoke engine_ask.submit`; the reply's `result`,
+    or {"refused": <reason>} when the engine answers an error or nothing parseable."""
+    _engine_root()
+    from coordinator_core._settings_home import settings_home
+
+    launcher = settings_home() / "bin" / "coordinator-invoke"
+    try:
+        proc = subprocess.run(
+            [str(launcher), "engine_ask.submit", "--params-file", "-"], input=json.dumps(params),
+            capture_output=True, text=True, timeout=60, cwd=params.get("cwd") or None,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        reply = json.loads(proc.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {"refused": f"engine unreachable: {type(exc).__name__}"}
+    result = reply.get("result") if isinstance(reply, dict) else None
+    if isinstance(result, dict):
+        return result
+    error = reply.get("error") if isinstance(reply, dict) else None
+    return {"refused": str(error.get("message") if isinstance(error, dict) else "no result")}
+
+
+def _workflow_args(tool_input: dict) -> dict:
+    args = tool_input.get("args", tool_input.get("arguments"))
+    return args if isinstance(args, dict) else {}
+
+
+def _call_ident(payload: dict) -> str:
+    return payload.get("tool_call_id") or payload.get("tool_use_id") or payload.get("turn_id") or ""
+
+
+def launch_key(payload: dict) -> str:
+    """Stable identity of one native workflow launch: a retried hook for the same call maps to the same key."""
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    args = {k: v for k, v in _workflow_args(tool_input).items() if k not in ("engine_run_id", "native_session_id")}
+    ident = _call_ident(payload)
+    blob = json.dumps([payload.get("session_id"), ident, tool_input.get("name"), args], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
+
+
+def _correlation_file(session_id: str, key: str, directory: Optional[Path]) -> Path:
+    if directory is None:
+        _engine_root()
+        from coordinator_core._settings_home import settings_home
+
+        directory = settings_home() / "muse-workflow"
+    return Path(directory) / session_id / f"{key}.json"
+
+
+def _read_correlation(path: Path) -> Optional[dict]:
+    try:
+        row = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    return row if isinstance(row, dict) and isinstance(row.get("run_id"), str) and row["run_id"] else None
+
+
+def _context(text: str, **extra) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text, **extra}}
+
+
+def workflow_hook(event: str, payload: dict, *, submit=None, directory: Optional[Path] = None,
+                  lookup=None, store=None) -> Optional[dict]:
+    """The native workflow trigger and terminal callback for the saved coordinator workflow.
+
+    PreToolUse on the muse `workflow` tool submits the launch's `ask` through engine_ask.submit as the
+    registered session, persists native-to-engine correlation under the launch key before returning,
+    binds the run to the session's status, and hands the engine run id to the script through
+    args.engine_run_id. A retried hook for the same launch returns the stored run id and submits nothing.
+    PostToolUse stamps the correlation record with the end of the native launch. Advisory only: it
+    never denies the tool call, and any launch that is not the saved workflow is left alone (None).
+    """
+    session_id = payload.get("session_id")
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    if payload.get("tool_name") != "workflow" or not _safe_id(session_id):
+        return None
+    _engine_root()
+    from coordinator_core.install.host_install_muse import WORKFLOW_NAME
+
+    if tool_input.get("name") != WORKFLOW_NAME or event not in ("PreToolUse", "PostToolUse"):
+        return None
+    key = launch_key(payload)
+    path = _correlation_file(session_id, key, directory)
+    stored = _read_correlation(path)
+    if event == "PostToolUse":
+        if stored is not None:
+            response = payload.get("tool_response")
+            failed = isinstance(response, dict) and bool(response.get("is_error") or response.get("error"))
+            native = _native_run_id(response)
+            _write_correlation(path, {**stored, "native_terminal": "failed" if failed else "completed",
+                                      **({"native_run_id": native} if native else {})})
+        return None
+    if stored is not None and not (stored.get("native_terminal") and not _call_ident(payload)):
+        return _rewrite(payload, tool_input, stored["run_id"])
+    ask = _workflow_args(tool_input).get("ask")
+    if not isinstance(ask, str) or not ask.strip():
+        return _context("coordinator engine run not started: the launch carries no args.ask")
+    if lookup is None:
+        from coordinator_core.session import external_registry
+
+        lookup = external_registry.lookup
+    row = lookup(session_id)
+    alias = row.get("name") if isinstance(row, dict) and row.get("address_version") == 1 else None
+    if not isinstance(alias, str) or not alias:
+        return _context("coordinator engine run not started: this muse session has no registered address")
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else os.getcwd()
+    reply = (submit or engine_submit)({
+        "ask": ask, "ask_source": "relayed", "session_id": session_id, "caller": alias,
+        "cwd": cwd, "backend": "muse",
+    })
+    run_id = reply.get("run_id") if isinstance(reply, dict) else None
+    if not isinstance(run_id, str) or not run_id:
+        return _context(f"coordinator engine run not started: {reply.get('refused', 'no run id') if isinstance(reply, dict) else 'no run id'}")
+    _write_correlation(path, {"session_id": session_id, "key": key, "run_id": run_id, "alias": alias,
+                              "cwd": cwd, "started_at": time.time()})
+    _bind_status(session_id, Path(cwd), run_id, store)
+    return _rewrite(payload, tool_input, run_id)
+
+
+def _native_run_id(response: object) -> Optional[str]:
+    """The opaque native `workflowRunId` in a workflow tool result (top level or under result), else None."""
+    if isinstance(response, str):
+        try:
+            response = json.loads(response)
+        except ValueError:
+            return None
+    for node in (response, response.get("result") if isinstance(response, dict) else None):
+        if isinstance(node, dict):
+            for key in ("workflowRunId", "workflow_run_id"):
+                if isinstance(node.get(key), str) and node[key]:
+                    return node[key]
+    return None
+
+
+def _rewrite(payload: dict, tool_input: dict, run_id: str) -> dict:
+    args = {**_workflow_args(tool_input), "engine_run_id": run_id, "native_session_id": payload.get("session_id")}
+    return _context(f"coordinator engine run {run_id}", updatedInput={**tool_input, "args": args})
+
+
+def _write_correlation(path: Path, row: dict) -> None:
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(path, json.dumps(row, allow_nan=False).encode("utf-8"))
+
+
+def _bind_status(session_id: str, repo_root: Path, run_id: str, store=None) -> None:
+    try:
+        from coordinator_core.tui_status.session_status import SessionStatusStore, registered_session_owner
+
+        owner = registered_session_owner(session_id)
+        if owner is not None:
+            (store or SessionStatusStore()).bind_run(owner, repo_root, run_id)
+    except Exception:
+        return
+
+
+def _status_store(store=None) -> object:
+    if store is not None:
+        return store
+    _engine_root()
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    return SessionStatusStore()
+
+
+def run_state(session_id: str, run_id: str, store=None) -> dict:
+    """{run_id, stage, terminal} of the engine run bound to this exact native session; a different or absent
+    bound run reads `unknown`, so a superseded run never shows another run's stage."""
+    try:
+        status = _status_store(store).read(session_id)
+    except Exception:
+        status = None
+    run = status.run if status is not None else None
+    if run is None or run.run_id != run_id:
+        return {"run_id": run_id, "stage": UNKNOWN, "terminal": ""}
+    outcome = run.terminal_outcome or ""
+    return {"run_id": run.run_id, "stage": outcome or run.stage, "terminal": outcome}
+
+
+def follow_run(session_id: str, run_id: str, after: str, *, store=None, sleep=time.sleep, now=time.monotonic,
+               wait: float = FOLLOW_WAIT_SECONDS, interval: float = ROW_POLL_SECONDS) -> dict:
+    """Block until the run's stage differs from `after`, it is terminal, or `wait` seconds pass; return run_state."""
+    deadline = now() + wait
+    state = run_state(session_id, run_id, store)
+    while state["stage"] == after and not state["terminal"] and now() < deadline:
+        sleep(interval)
+        state = run_state(session_id, run_id, store)
+    return state
+
+
+def paint_row(fd: int, line: str, rows: int, cols: int) -> None:
+    """Draw `line` reversed on the terminal's last row between a cursor save and restore."""
+    text = line[: max(cols - 1, 0)]
+    os.write(fd, f"\x1b7\x1b[{rows};1H\x1b[2K\x1b[7m{text}\x1b[0m\x1b8".encode("utf-8"))
+
+
+def clear_row(fd: int, rows: int) -> None:
+    os.write(fd, f"\x1b7\x1b[{rows};1H\x1b[2K\x1b8".encode("utf-8"))
+
+
+def row_follow(session_id: str, fd: int, *, store=None, lookup=None, size=None, sleep=time.sleep,
+               now=time.monotonic, interval: float = ROW_POLL_SECONDS, repaint: float = ROW_REPAINT_SECONDS,
+               grace: float = ROW_REGISTRATION_GRACE_SECONDS, iterations: Optional[int] = None) -> str:
+    """The persistent row for one native session, rendered in this process: repaint when the line or the
+    terminal size changes and every `repaint` seconds (so a host repaint is undone); returns `ended` once the
+    registration is gone, `tty-lost` when the terminal cannot be written. Spawns nothing."""
+    if lookup is None:
+        _engine_root()
+        from coordinator_core.session import external_registry
+
+        lookup = external_registry.lookup
+    store = _status_store(store)
+    size = size or (lambda: tuple(os.get_terminal_size(fd)))
+    started, seen, gone, last, painted_at, rows = now(), False, 0, None, None, 0
+    count = 0
+    while iterations is None or count < iterations:
+        count += 1
+        if lookup(session_id) is not None:
+            seen, gone = True, 0
+        else:
+            gone += 1
+            if (seen and gone >= 2) or (not seen and now() - started > grace):
+                try:
+                    clear_row(fd, rows or size()[1])
+                except OSError:
+                    pass
+                return "ended"
+        try:
+            cols, rows = size()
+            line = status_row(session_id, store)
+            if (line, cols, rows) != last or painted_at is None or now() - painted_at >= repaint:
+                paint_row(fd, line, rows, cols)
+                last, painted_at = (line, cols, rows), now()
+        except OSError:
+            return "tty-lost"
+        sleep(interval)
+    return "running"
+
+
+def _row_pidfile(session_id: str, directory: Optional[Path] = None) -> Path:
+    if directory is None:
+        _engine_root()
+        from coordinator_core._settings_home import settings_home
+
+        directory = settings_home() / "muse-status-row"
+    return Path(directory) / f"{session_id}.pid"
+
+
+def _follower_alive(pidfile: Path, session_id: str) -> bool:
+    """True when the pidfile names a live process running this session's --status-follow."""
+    try:
+        pid = int(pidfile.read_text().strip())
+        if pid == os.getpid():
+            return False
+        try:
+            import psutil
+        except ImportError:
+            return _pid_exists(pid)
+        cmd = psutil.Process(pid).cmdline()
+        return ROW_FOLLOW_FLAG in cmd and session_id in cmd
+    except Exception:
+        return False
+
+
+def _pid_exists(pid: int) -> bool:
+    """invariant: used only when psutil is absent, so the pid is unverified; a live pid counts as the follower."""
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+        return True
+    import ctypes
+
+    handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
+
+
+def _claim_pidfile(pidfile: Path, session_id: str) -> bool:
+    """Atomically publish this process as the session's follower; False when a live follower holds it."""
+    pidfile.parent.mkdir(parents=True, exist_ok=True)
+    staged = pidfile.with_name(f"{pidfile.name}.{os.getpid()}.tmp")
+    staged.write_text(str(os.getpid()))
+    try:
+        for _ in range(2):
+            try:
+                os.link(staged, pidfile)
+                return True
+            except FileExistsError:
+                if _follower_alive(pidfile, session_id):
+                    return False
+                pidfile.unlink(missing_ok=True)
+        return False
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _has_console() -> bool:
+    """win32: True when this process is attached to a console (the hook's own, inherited from muse)."""
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.kernel32.GetConsoleWindow())
+    except Exception:
+        return False
+
+
+def _spawn_follower(session_id: str) -> None:
+    """Start the follower. posix: no console of its own, it opens /dev/tty. win32: it must inherit the hook's
+    console (CREATE_NO_WINDOW would give it a hidden one), so nothing is spawned when the hook has none."""
+    flags = 0 if sys.platform == "win32" else getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if sys.platform == "win32" and not _has_console():
+        return
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), ROW_FOLLOW_FLAG, session_id],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     close_fds=True, creationflags=flags)  # popup-intentional-last-resort: win32 follower must share the muse console
+
+
+def _open_terminal() -> int:
+    """Write handle on the session's terminal: /dev/tty, or CONOUT$ with VT processing on win32."""
+    if sys.platform != "win32":
+        return os.open("/dev/tty", os.O_WRONLY | os.O_NOCTTY)
+    fd = os.open("CONOUT$", os.O_WRONLY)
+    try:
+        import ctypes
+        import msvcrt
+
+        handle, mode = msvcrt.get_osfhandle(fd), ctypes.c_uint32()
+        if ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            ctypes.windll.kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:
+        pass
+    return fd
+
+
+def start_row(payload: dict, *, directory: Optional[Path] = None, spawn=None, platform: Optional[str] = None,
+              alive=None) -> bool:
+    """SessionStart hook body: start the one persistent row follower for this session; False when one is
+    already running or the payload has no usable session id. win32 is built but unqualified on a live console."""
+    session_id = payload.get("session_id")
+    if not _safe_id(session_id):
+        return False
+    if (alive or _follower_alive)(_row_pidfile(session_id, directory), session_id):
+        return False
+    (spawn or _spawn_follower)(session_id)
+    return True
+
+
+def _run_follower(session_id: str, directory: Optional[Path] = None) -> int:
+    """--status-follow: claim the session's pidfile, open the controlling terminal, run row_follow, release."""
+    if not _safe_id(session_id):
+        return 0
+    pidfile = _row_pidfile(session_id, directory)
+    if _follower_alive(pidfile, session_id):
+        return 0
+    try:
+        fd = _open_terminal()
+    except OSError:
+        return 0
+    claimed = False
+    try:
+        claimed = _claim_pidfile(pidfile, session_id)
+        if claimed:
+            row_follow(session_id, fd)
+    except Exception:
+        pass
+    finally:
+        if claimed:
+            pidfile.unlink(missing_ok=True)
+        os.close(fd)
+    return 0
+
+
 def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] = None,
          platform: Optional[str] = None) -> int:
-    args = strip_coordinator(list(sys.argv[1:] if argv is None else argv))
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == [FOLLOW_RUN_FLAG]:
+        if len(raw) != 4 or not all(_safe_id(a) for a in raw[1:]):
+            print(f"muse-coordinator: {FOLLOW_RUN_FLAG} takes <session> <run> <stage>, each a safe id", file=sys.stderr)
+            return 2
+        print(json.dumps(follow_run(raw[1], raw[2], raw[3])))
+        return 0
+    if raw[:1] == [ROW_FOLLOW_FLAG] and len(raw) == 2:
+        return _run_follower(raw[1])
+    if raw[:1] == [ROW_START_FLAG] and len(raw) == 1:
+        try:
+            payload = json.load(sys.stdin)
+            if isinstance(payload, dict):
+                start_row(payload)
+        except Exception:
+            pass
+        return 0
+    if raw[:1] == [STATUS_ROW_FLAG] and len(raw) == 2:
+        print(status_row(raw[1]))
+        return 0
+    if raw[:1] == [WORKFLOW_HOOK_FLAG] and len(raw) == 2:
+        try:
+            payload = json.load(sys.stdin)
+            out = workflow_hook(raw[1], payload) if isinstance(payload, dict) else None
+        except Exception:
+            out = None
+        if out is not None:
+            print(json.dumps(out))
+        return 0
+    args = strip_coordinator(raw)
     env = os.environ if environ is None else environ
     plat = sys.platform if platform is None else platform
     dry = any(a in DRY_RUN_FLAGS for a in args)

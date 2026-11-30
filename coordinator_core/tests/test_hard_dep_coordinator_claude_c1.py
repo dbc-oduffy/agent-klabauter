@@ -121,12 +121,12 @@ def _ladder_manifest(tmp_path: Path) -> tuple[Path, Path]:
     """A synthetic manifest declaring coordinator-claude as a hard dep with
     the SAME configurable_locations shape the real manifest carries — the
     ladder `dep_probe` must consult: --coordinator-root flag ->
-    COORDINATOR_CLAUDE_ROOT env -> ../coordinator-claude sibling default."""
+    COORDINATOR_CLAUDE_ROOT env -> ../agent-coordinator sibling default."""
     coord_dep = {
         "id": "coordinator-claude",
         "severity": "hard",
-        "sibling_dir_name": "coordinator-claude",
-        "upstream_url": "https://github.com/dbc-oduffy/coordinator-claude",
+        "sibling_dir_name": "agent-coordinator",
+        "upstream_url": "https://github.com/dbc-oduffy/agent-coordinator",
         "functional_probe": {
             "kind": "file_exists_any",
             "paths": [".claude-plugin/plugin.json", "coordinator/.claude-plugin/plugin.json"],
@@ -138,7 +138,7 @@ def _ladder_manifest(tmp_path: Path) -> tuple[Path, Path]:
             {
                 "name": "coordinator_root",
                 "dependency_id": "coordinator-claude",
-                "default": "../coordinator-claude",
+                "default": "../agent-coordinator",
                 "override": {
                     "flag": "--coordinator-root",
                     "env": "COORDINATOR_CLAUDE_ROOT",
@@ -174,7 +174,7 @@ def test_walker_consent_gate_hard_dep_broken_exits_90(tmp_path, monkeypatch):
     monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
     monkeypatch.setattr(sys, "argv", ["prog"])
     repo_root, manifest_path = _ladder_manifest(tmp_path)
-    (repo_root.parent / "coordinator-claude").mkdir(parents=True)
+    (repo_root.parent / "agent-coordinator").mkdir(parents=True)
     # sibling dir exists but neither functional-probe file is present.
     with pytest.raises(scw._SetupError) as exc_info:
         scw.consent_gate(False, False, True, manifest_path, repo_root, tmp_path)
@@ -206,7 +206,7 @@ def test_walker_consent_gate_ladder_env_override_no_sibling_passes(tmp_path, mon
     (override_root / ".claude-plugin" / "plugin.json").write_text("{}")
     monkeypatch.setenv("COORDINATOR_CLAUDE_ROOT", str(override_root))
     monkeypatch.setattr(sys, "argv", ["prog"])
-    assert not (repo_root.parent / "coordinator-claude").is_dir()
+    assert not (repo_root.parent / "agent-coordinator").is_dir()
 
     scw.consent_gate(False, False, True, manifest_path, repo_root, tmp_path)  # must not raise
     assert scw.dep_probe("coordinator-claude", manifest_path, repo_root) == "present"
@@ -220,7 +220,7 @@ def test_walker_consent_gate_ladder_flag_override_no_sibling_passes(tmp_path, mo
     (override_root / "coordinator" / ".claude-plugin" / "plugin.json").write_text("{}")
     monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
     monkeypatch.setattr(sys, "argv", ["prog", "--coordinator-root", str(override_root)])
-    assert not (repo_root.parent / "coordinator-claude").is_dir()
+    assert not (repo_root.parent / "agent-coordinator").is_dir()
 
     scw.consent_gate(False, False, True, manifest_path, repo_root, tmp_path)  # must not raise
     assert scw.dep_probe("coordinator-claude", manifest_path, repo_root) == "present"
@@ -288,7 +288,7 @@ def test_setup_py_check_coordinator_claude_dep_present_passes(setup_mod, tmp_pat
     monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
     repo_root = tmp_path / "agent-klabauter"
     repo_root.mkdir()
-    coord = tmp_path / "coordinator-claude"
+    coord = tmp_path / "agent-coordinator"
     (coord / ".claude-plugin").mkdir(parents=True)
     (coord / ".claude-plugin" / "plugin.json").write_text("{}")
     # plugin.json ALONE stopped being sufficient at 336aad969 -- a publish mirror
@@ -310,7 +310,7 @@ def test_setup_py_check_coordinator_claude_dep_case3_env_only_passes(setup_mod, 
     (override_root / ".claude-plugin" / "plugin.json").write_text("{}")
     (override_root / "commands").mkdir()  # see 336aad969 note above
     monkeypatch.setenv("COORDINATOR_CLAUDE_ROOT", str(override_root))
-    assert not (tmp_path / "coordinator-claude").is_dir()
+    assert not (tmp_path / "agent-coordinator").is_dir()
     args = setup_mod.Args()
     setup_mod.check_coordinator_claude_dep(repo_root, args)  # must not raise
 

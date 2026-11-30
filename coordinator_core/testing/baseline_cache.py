@@ -48,10 +48,27 @@ _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _STALE_RE = re.compile(r"([0-9a-f]{40})\.(?:partial|evicting|dirs\.tmp)-(\d+)")
 _MANIFEST_WAIT_S = 3.0
 _NO_WRITE = ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
+_REPLACE_RETRY_S = 10.0
+_WINDOWS = os.name == "nt"
 
 _lease_lock = threading.Lock()
 _leases_held: dict[Path, int] = {}
 _last_touch_ns = 0
+
+
+def _replace_retry(src: Path, dst: Path) -> None:
+    """trap: Windows denies a directory rename (PermissionError) while a scanner or exiting child holds a handle inside it."""
+    deadline = time.monotonic() + _REPLACE_RETRY_S
+    delay = 0.05
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if not _WINDOWS or time.monotonic() >= deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 1.0)
 
 
 def cache_root(toplevel: os.PathLike[str] | str) -> Path:
@@ -210,7 +227,7 @@ def _evict_one(root: Path, sha: str, ignore_pid: int | None = None, *, into: Pat
     entry = root / sha
     aside = into if into is not None else root / f"{sha}.evicting-{os.getpid()}"
     try:
-        os.replace(entry, aside)
+        _replace_retry(entry, aside)
     except OSError:
         return False
     if _live_leases(root, sha, ignore_pid):
@@ -356,7 +373,7 @@ def ensure_entry(
             _unseal_and_remove(partial)
             raise
     try:
-        os.replace(partial, entry)
+        _replace_retry(partial, entry)
     except OSError:
         _unseal_and_remove(partial)
         if entry.is_dir():

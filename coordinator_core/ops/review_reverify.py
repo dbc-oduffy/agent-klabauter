@@ -56,7 +56,9 @@ failure is shared-tree contamination, evidence rather than a blocker; so is a no
 a test file outside the footprint that reaches no footprint path (``_reaches``: imports followed
 transitively, string literals, ``conftest.py``) and whose failure text names none, and so is a node with
 no cause file whose test file reaches a path another halted run withholds and no footprint path
-(``_withheld_reach``; ``foreign_red_runs`` maps it to the holding run ids); a node green at the run base
+(``_withheld_reach``; ``foreign_red_runs`` maps it to the holding run ids), and so is any node not
+``pre_existing`` that is red in one export of HEAD plus its test file's foreign hunks alone
+(``_foreign_only_red``; it leaves ``owned_red`` and is never reverted for); a node green at the run base
 (``failing_at_base`` supplied) classes there only when every such cause file is untracked. Absent ``cause_files``
 they are derived (``_derive_cause_files``); a bare file name resolving nowhere falls back to the sole
 dirty tracked path of that basename. A failing node id's
@@ -260,6 +262,100 @@ def _measure_at_base(
 
     new_red, new_green, error = reverify_base_measure.measure_ids(sha, todo, str(repo_root), _BASE_MEASURE_BUDGET_S)
     return red | new_red, green | new_green, error
+
+
+def _foreign_only_overrides(repo_root: Path, run_id: str, files: List[str], wrote: Set[str]) -> Dict[str, bytes]:
+    """``{test file: HEAD plus only the foreign hunks}`` for each tracked ``files`` entry whose worktree bytes
+    carry hunks beyond the run's own. A file the run never wrote is its worktree bytes whole; one it wrote is
+    the worktree's delta over the run's own blob applied onto HEAD, and a file that cannot be split, or whose
+    foreign hunks collide with HEAD, is absent. Never raises."""
+    from coordinator_core.git.own_delta_merge import apply_own_delta
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    try:
+        heads = cov._head_sources(repo_root, files)
+        tracked = [f for f in files if heads.get(f) is not None]
+        own_blobs = cov.own_hunk_overrides(repo_root, run_id, [f for f in tracked if f in wrote])
+    except Exception:  # noqa: BLE001 -- unmeasured classes nothing foreign
+        return {}
+    out: Dict[str, bytes] = {}
+    for rel in tracked:
+        try:
+            post = (repo_root / rel).read_bytes()
+        except OSError:
+            continue
+        if rel not in wrote:
+            merged: Optional[bytes] = post
+        elif rel in own_blobs:
+            merged = apply_own_delta(own_blobs[rel], post, heads[rel])
+        else:
+            merged = None
+        if merged is not None and merged != heads[rel]:
+            out[rel] = merged
+    return out
+
+
+def _red_at_foreign_only(repo_root: Path, live: Dict[str, str], overrides: Dict[str, bytes]) -> Set[str]:
+    """The ids of ``live`` (``{node id: test file}``) that fail in ONE clean export of HEAD plus those test
+    files at their foreign-only bytes. A ``CoTenantDependency`` drops its importer's ids and retries; any other
+    fault, a stall, or a pytest exit other than 0 or 1 classes nothing."""
+    from coordinator_core.ops import test_leg_run
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    py = cov._gate_python(repo_root)
+    while live:
+        paths = sorted(set(live.values()))
+        argv = [py, "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", *live]
+        try:
+            proc = cov.run_in_export(repo_root, "", paths, argv, {p: overrides[p] for p in paths})
+        except cov.CoTenantDependency as exc:
+            kept = {n: f for n, f in live.items() if f != exc.importer}
+            if len(kept) == len(live):
+                return set()
+            live = kept
+            continue
+        except Exception:  # noqa: BLE001 -- an unmeasured leg never classes foreign
+            return set()
+        if proc.returncode not in (0, 1):
+            return set()
+        reds = test_leg_run._reds((proc.stdout or "").splitlines())
+        return {n for n in live if n in reds}
+    return set()
+
+
+def _foreign_only_red(
+    repo_root: Path, run_id: str, ids: List[str], footprint: Set[str],
+) -> Tuple[Dict[str, List[str]], Dict[str, List[str]]]:
+    """``({node: [test file]}, {node: [holding run ids]})`` for the ``ids`` still red at HEAD plus the foreign
+    hunks alone. invariant: with no ``run_id``, readable manifest or owned set nothing is classed, since the
+    run's own red test would pass as foreign."""
+    if not run_id or not ids:
+        return {}, {}
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    declared = cov._manifest_declared_paths(measured_rev_record_path(repo_root, run_id).with_name(_MANIFEST))
+    wrote = {
+        _norm(p) for p in (
+            *footprint, *(declared or []), *cov._own_write_set(repo_root, run_id), *cov._printed_writes(repo_root, run_id),
+        )
+    }
+    if declared is None or not wrote:
+        return {}, {}
+    files = sorted({_node_file(n) for n in ids if _node_file(n).endswith(".py")})
+    overrides = _foreign_only_overrides(repo_root, run_id, files, wrote)
+    live = {n: _node_file(n) for n in ids if _node_file(n) in overrides}
+    red = sorted(_red_at_foreign_only(repo_root, live, overrides)) if live else []
+    runs: Dict[str, List[str]] = {}
+    for node in red:
+        try:
+            held = co_tenant_owner.peer_hunk_runs(repo_root, _node_file(node), exclude_run_id=run_id)
+        except Exception:  # noqa: BLE001 -- peers unknown: the node is foreign without a named holder
+            held = ()
+        if held:
+            runs[node] = sorted(held)
+    return {n: [_node_file(n)] for n in red}, runs
 
 
 def _norm(path: str) -> str:
@@ -1408,6 +1504,14 @@ def review_reverify(
             and NOT_FOUND_RE.search(str((failing_output or {}).get(n) or ""))
         )
         skip = set(pre_existing) | set(owned_red) | set(not_base_red) | set(renamed_node)
+        foreign_leg, foreign_leg_runs = _foreign_only_red(
+            repo_root, run_id, [n for n in ids if n not in pre_existing], {*edited, *created_set, *outside},
+        )
+        if foreign_leg:
+            owned_red = [n for n in owned_red if n not in foreign_leg]
+            not_base_red = [n for n in not_base_red if n not in foreign_leg]
+            renamed_node = [n for n in renamed_node if n not in foreign_leg]
+            skip |= set(foreign_leg)
         peer_dirt: List[str] = []
         export_own: Set[str] = set()
         if export_failing_path:
@@ -1433,6 +1537,7 @@ def review_reverify(
         mirror_only = []
         export_own = set()
         ruled = {}
+        foreign_leg, foreign_leg_runs = {}, {}
     foreign_set, foreign_ids = set(foreign), []  # type: Set[str], List[str]
     foreign_node = {n for n in ids if n not in skip and n not in base_green and _node_file(n) in foreign_set}
     implication = _implication(repo_root, [n for n in ids if n not in skip and n not in foreign_node], edited, created)
@@ -1542,6 +1647,9 @@ def review_reverify(
             }
     if mirror_only:
         foreign_red = {**foreign_red, **{n: [_node_file(n)] for n in mirror_only}}
+    if foreign_leg:
+        foreign_red = {**foreign_red, **foreign_leg}
+        foreign_red_runs = {**foreign_leg_runs, **foreign_red_runs}
     if sibling_owned or foreign_red:
         unattributed = [n for n in unattributed if n not in sibling_owned and n not in foreign_red]
     unmeasured: List[str] = []

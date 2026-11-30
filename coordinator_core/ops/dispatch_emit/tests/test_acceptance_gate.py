@@ -111,6 +111,57 @@ def _node_demote(items, results):
     return json.loads(out.stdout)
 
 
-@pytest.mark.parametrize("name,results", CASES, ids=[c[0] for c in CASES])
+INFRA_CASES = [
+    ("infra-120", [_result(120)]),
+    ("infra-then-red", [_result(120), _result(1, command="pytest b.py")]),
+    ("red-then-infra", [_result(1), _result(120, command="pytest b.py")]),
+    ("two-infra", [_result(120), _result(120, command="pytest b.py")]),
+    ("infra-other-row", [_result(120, regs=("R3",))]),
+    ("exit-4", [_result(4)]),
+    ("exit-1", [_result(1)]),
+    ("unreported", [_result(...)]),
+    ("string-120", [_result("120")]),
+    ("agent-infra-flag", [{**_result(1), "infra": True}]),
+    ("agent-infra-flag-no-exit", [{**_result(...), "infra": True}]),
+]
+
+
+def test_flush_failure_exit_is_a_retest_infra_exit():
+    from coordinator_core.ops.dispatch_emit import retest_targeted
+
+    assert ag.FLUSH_FAILURE_EXIT == 120
+    assert ag.FLUSH_FAILURE_EXIT in retest_targeted.INFRA_EXITS
+    assert ag.TEST_INFRA_ITEM_KEY == "test_infra"
+    assert {"FLUSH_FAILURE_EXIT", "TEST_INFRA_ITEM_KEY"} <= set(ag.__all__)
+
+
+def test_exit_120_keeps_met_and_marks_test_infra():
+    out = ag.demote_red(_items(), [_result(120)])
+    assert out[0] == {
+        "id": "R1",
+        "status": "met",
+        "test_infra": True,
+        "test_infra_detail": ["acceptance infra exit 120: pytest a.py"],
+    }
+    assert out[1] == {"id": "R2", "status": "met"}
+
+
+def test_red_result_beats_infra_result_for_the_same_item():
+    out = ag.demote_red(_items(), [_result(120), _result(1, command="pytest b.py")])
+    assert out[0] == {"id": "R1", "status": "not_met", "remaining": ["acceptance exit 1: pytest b.py"]}
+
+
+@pytest.mark.parametrize("code", [1, 4, ..., None, "120", True])
+def test_non_120_exit_demotes_and_never_marks_infra(code):
+    out = ag.demote_red(_items(), [_result(code)])
+    assert out[0]["status"] == "not_met" and "test_infra" not in out[0]
+
+
+def test_agent_set_infra_flag_never_qualifies():
+    out = ag.demote_red(_items(), [{**_result(1), "infra": True}])
+    assert out[0]["status"] == "not_met" and "test_infra" not in out[0]
+
+
+@pytest.mark.parametrize("name,results", CASES + INFRA_CASES, ids=[c[0] for c in CASES + INFRA_CASES])
 def test_js_twin_matches_python(name, results):
     assert _node_demote(_items(), results) == ag.demote_red(_items(), results)

@@ -22,7 +22,7 @@ from pathlib import Path
 _ENGINE_ROOT = Path(__file__).resolve().parents[2]
 _OUTER_DEADLINE_S = 900
 
-# Child body: wraps worker_clone.run_git to record each git call, then runs the production provision CLI entry.
+# Child body: wraps worker_clone.run_git and worker_clone._bulk_git to record each git call, then runs the production provision CLI entry.
 _CHILD = r"""
 import json, os, sys, time
 from coordinator_core.bug_blitz import worker_clone, targeted_run
@@ -44,19 +44,22 @@ def _cpu_ms():
     t = os.times()
     return (t.children_user + t.children_system) * 1000.0
 
-def wrapped(args, **kw):
-    before, t0 = _cpu_ms(), time.monotonic()
-    res = real(args, **kw)
-    calls.append({
-        "git": " ".join(str(a) for a in args[:3]),
-        "rc": res.returncode,
-        "timed_out": bool(res.timed_out),
-        "process_ms": round(_cpu_ms() - before, 1),
-        "wall_ms": round((time.monotonic() - t0) * 1000.0, 1),
-    })
-    return res
+def recorder(real_call):
+    def wrapped(args, **kw):
+        before, t0 = _cpu_ms(), time.monotonic()
+        res = real_call(args, **kw)
+        calls.append({
+            "git": " ".join(str(a) for a in args[:3]),
+            "rc": res.returncode,
+            "timed_out": bool(res.timed_out),
+            "process_ms": round(_cpu_ms() - before, 1),
+            "wall_ms": round((time.monotonic() - t0) * 1000.0, 1),
+        })
+        return res
+    return wrapped
 
-worker_clone.run_git = wrapped
+worker_clone.run_git = recorder(real)
+worker_clone._bulk_git = recorder(worker_clone._bulk_git)
 rc = targeted_run.main(["provision", *sys.argv[2:]])
 with open(out_path, "w", encoding="utf-8") as fh:
     json.dump({"calls": calls, "spawn_count": spawn_counter.spawn_count()}, fh)

@@ -1,6 +1,6 @@
 """agent_pipe.muse -- Adapter for headless Muse (`muse exec --json`) sessions.
 
-Every entry is `muse exec --json --contributor-mode off --yolo --session-id <uuid> <prompt>`; the session id
+Every entry is `muse exec --json --contributor-mode off --session-id <uuid> <prompt>`; the session id
 is ours (`--session-id`), so a resume is the same argv on the same id. `--json` emits one durable event per
 line; the reply is `payload.text` of the `run.terminal.completed` line, the session id is `stream.id`.
 """
@@ -13,7 +13,6 @@ from typing import Optional
 from coordinator_core.agent_pipe.model_tiers import MUSE_EFFORTS
 
 MUSE_HEADLESS_FLAGS = ("--json", "--contributor-mode", "off")
-MUSE_UNATTENDED_FLAGS = ("--yolo",)
 
 
 def muse_exec_argv(prompt: str, session: Optional[str] = None, *, effort: Optional[str] = None) -> list[str]:
@@ -32,9 +31,8 @@ class MuseAdapter:
     """Adapter for `muse exec`. `parse_line` is stateless: the session id rides on every event."""
 
     def spawn_argv(self, prompt: str, conversation: Optional[str] = None) -> list[str]:
-        """`muse exec --json --contributor-mode off --yolo --session-id <conversation or new uuid> <prompt>`."""
-        argv = muse_exec_argv(prompt, conversation or str(uuid.uuid4()))
-        return [*argv[:-1], *MUSE_UNATTENDED_FLAGS, argv[-1]]
+        """`muse exec --json --contributor-mode off --session-id <conversation or new uuid> <prompt>`; muse's own approval and sandbox stay on."""
+        return muse_exec_argv(prompt, conversation or str(uuid.uuid4()))
 
     def resume_argv(self, conversation: str, text: str) -> list[str]:
         """The same argv on the same `--session-id`."""

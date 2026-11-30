@@ -1,8 +1,13 @@
 """agy statusLine renderer: name from the registry, context from window remaining/used percentage, spend from cost, lifetime tokens, or token total."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from coordinator_core.tui_status.fields import UNKNOWN, _gauge, format_line, resolve_name
 from coordinator_core.usage.price_table import estimate_usd
+
+if TYPE_CHECKING:
+    from coordinator_core.tui_status.session_status import SessionStatusStore
 
 MIN_VISIBLE_USD = 0.005  # a cost below one rounded cent is unpriced, not "$0.00"
 
@@ -81,17 +86,57 @@ def priced_lifetime_usd(payload: dict) -> float | None:
     return usd_or_none(usd)
 
 
+def native_session_id(payload: dict) -> str | None:
+    """The one canonical native UUID this payload names: `conversation_id`, else `session_id`; None otherwise."""
+    from coordinator_core.tui_status.session_status import _is_native_uuid
+
+    for key in ("conversation_id", "session_id"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value if _is_native_uuid(value) else None
+    return None
+
+
+def _status_store() -> "SessionStatusStore":
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    return SessionStatusStore()
+
+
+def workflow_token(payload: dict) -> str | None:
+    """`wf idle` or `wf <run-id prefix> <outcome or stage>` for exactly this native session's current registration.
+
+    None when the payload names no native UUID, the UUID is unregistered, or the read fails: a
+    failed read never prints another session's run.
+    """
+    sid = native_session_id(payload)
+    if sid is None:
+        return None
+    try:
+        status = _status_store().read(sid)
+    except Exception:  # noqa: BLE001
+        return None
+    if status is None:
+        return None
+    run = status.run
+    if run is None:
+        return "wf idle"
+    return f"wf {run.run_id[:8]} {run.terminal_outcome or run.stage}"
+
+
 def line(payload: dict) -> str:
     """The status line for one agy statusLine payload."""
     name = resolve_name("agy", [payload.get("session_id"), payload.get("conversation_id")])
     ctx = context_pct(payload)
+    token = workflow_token(payload)
+    middle = (token,) if token else ()
     cost = usd_or_none(payload.get("cost"))
     if cost is not None:
-        return format_line(name, ctx, cost)
+        return format_line(name, ctx, cost, middle=middle)
     priced = priced_lifetime_usd(payload)
     if priced is not None:
-        return format_line(name, ctx, priced, partial=True)
+        return format_line(name, ctx, priced, partial=True, middle=middle)
     tok = _token_total_label(payload)
     if tok is not None:
-        return " · ".join((name or UNKNOWN, UNKNOWN if ctx is None else _gauge(ctx), tok))
-    return format_line(name, ctx, None)
+        return " · ".join((name or UNKNOWN, *middle, UNKNOWN if ctx is None else _gauge(ctx), tok))
+    return format_line(name, ctx, None, middle=middle)

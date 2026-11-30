@@ -89,13 +89,17 @@ answer, not a defect in this entry.
 
   --check-only  probe install state without mutating the box
   --plan        print the default planner without installing
-  --answers     shared codex_runtime enrol/skip and literal boolean consent
-  --host <list> comma-separated hosts (e.g. codex,agy) configured after base setup
-                Bare codex uses legacy host setup. With --answers, enrol
-                enrolls the Codex runtime with consent.codex_runtime=true.
-                Skip omits Codex setup. Other selected hosts use legacy setup.
+  --answers     shared codex_runtime, agy_runtime and grok_runtime enrol/skip with
+                literal boolean consent (consent.<key>=true). The device is
+                enrolled automatically; an agent app only by consent, default skip.
+  --host <list> comma-separated hosts (e.g. codex,agy,grok) configured after base setup
+                Bare codex, agy or grok uses legacy host setup. With --answers,
+                enrol enrolls that runtime (codex, then agy, then grok); an agy
+                enrol then verifies its native plugin registration and exits 7
+                when it is not effective. Skip omits that host's setup. Other
+                selected hosts use legacy setup.
   -- <args>     forwarded verbatim to the underlying installer. A forwarded
-                --host containing codex conflicts with an explicit skip.
+                --host naming a host with an explicit skip conflicts with it.
 
 Exit codes: 0 success. 96 designed refusal (an interpreter this installer will
 not override, e.g. PEP 668 externally-managed) — remediation names a supported
@@ -134,6 +138,49 @@ def _runtime_selection(root: Path, answers_spec: str | None) -> bool | None:
     return requested if "codex_runtime" in raw else None
 
 
+def _host_selection(root: Path, answers_spec: str | None, key: str) -> bool | None:
+    """Validate the `key` runtime answer against the selected engine's planner; None preserves an omitted key."""
+    if not answers_spec:
+        return None
+    module = _planner(root)
+    if module is None:
+        raise InstallEntryError("coordinator-install: runtime planner missing from selected engine")
+    raw = module._load_answers(answers_spec)
+    if key not in raw:
+        return None
+    gate = getattr(module, f"{key}_requested", None)
+    if gate is None:
+        raise InstallEntryError(f"coordinator-install: the selected engine's planner has no {key} gate")
+    return gate(raw)
+
+
+def _grok_selection(root: Path, answers_spec: str | None) -> bool | None:
+    """Validate the grok answer; None preserves an omitted key."""
+    return _host_selection(root, answers_spec, "grok_runtime")
+
+
+def _agy_selection(root: Path, answers_spec: str | None) -> bool | None:
+    """Validate the agy answer; None preserves an omitted key."""
+    return _host_selection(root, answers_spec, "agy_runtime")
+
+
+def _verify_agy_registration() -> int:
+    """Exit status for the staged agy plugin's native registration after a successful enrol: 0, or 7 when not effective. Installs nothing."""
+    from coordinator_core.install import host_install_agy
+
+    try:
+        result = host_install_agy.register_plugin(check=True)
+    except (OSError, host_install_agy.HostInstallRefused) as exc:
+        print(f"coordinator-install: agy plugin registration refused: {exc}", file=sys.stderr)
+        return 7
+    ok = result.ok and result.status != host_install_agy.PLUGIN_WOULD_REGISTER
+    stream = sys.stdout if ok else sys.stderr
+    for note in result.notes:
+        print(f"coordinator-install: agy plugin: {note}", file=stream)
+    print(f"coordinator-install: agy plugin {result.status}: {result.tree}", file=stream)
+    return 0 if ok else 7
+
+
 def _enrollment_roots(script: Path, base_args: list[str]) -> tuple[Path, Path]:
     """Resolve the base setup selection once and bind both subprocesses to it."""
     import runpy
@@ -146,13 +193,13 @@ def _enrollment_roots(script: Path, base_args: list[str]) -> tuple[Path, Path]:
     if (args.help or args.check or args.preflight or args.uninstall_pruner
             or args.deps_only or args.register_only or args.repair or args.hosts):
         raise InstallEntryError(
-            "Codex runtime enrollment requires a full base install. Remove the "
+            "Runtime enrollment requires a full base install. Remove the "
             "setup mode after --, or use coordinator-install --help or --check-only."
         )
     source, resolution = setup["_resolve_coordinator_claude_root"](script.parent.parent, args)
     plugin = setup["_resolve_plugin_root_for_machine_local"](source)
     if resolution.is_publish_mirror_rejected or plugin is None:
-        raise InstallEntryError(f"cannot enroll Codex from coordinator root {source} ({resolution.display})")
+        raise InstallEntryError(f"cannot enroll a runtime from coordinator root {source} ({resolution.display})")
     return source.resolve(), plugin.resolve()
 
 
@@ -275,9 +322,14 @@ def main(argv: "Optional[list[str]]" = None) -> int:
             return 1
         from coordinator_core.install.host_registry import plugin_host_ids
 
+        try:
+            supported = getattr(planner, "plugin_hosts", plugin_host_ids)() if host_args else ()
+        except Exception as exc:  # noqa: BLE001
+            print(f"coordinator-install: --host: {exc}", file=sys.stderr)
+            return 2
         plan_argv = ["--plan"]
         for host in host_args[1].split(",") if host_args else []:
-            if host.strip() in plugin_host_ids():
+            if host.strip() in supported:
                 plan_argv.extend(["--host", host.strip()])
         return planner.main(plan_argv)
     if check_only:
@@ -302,8 +354,14 @@ def main(argv: "Optional[list[str]]" = None) -> int:
     from coordinator_core.win_portability import no_console_passthrough_kwargs
 
     try:
-        enroll = False if check_only else _runtime_selection(Path(agent_klabauter_root_str), answers_spec)
-        if enroll:
+        root = Path(agent_klabauter_root_str)
+        choices = {
+            "codex": None if check_only else _runtime_selection(root, answers_spec),
+            "agy": None if check_only else _agy_selection(root, answers_spec),
+            "grok": None if check_only else _grok_selection(root, answers_spec),
+        }
+        strict = [h for h, picked in choices.items() if picked]
+        if strict:
             source, plugin = _enrollment_roots(script, cmd[2:])
             if "--coordinator-root" not in passthrough:
                 cmd.extend(["--coordinator-root", str(source)])
@@ -311,39 +369,44 @@ def main(argv: "Optional[list[str]]" = None) -> int:
         print(f"coordinator-install: {exc}", file=sys.stderr)
         return getattr(exc, "exit_code", 2)
 
-    if enroll is False and not check_only:
-        # Stripping the last forwarded host would turn host-only setup into a full install.
+    skipped = {h for h, picked in choices.items() if picked is False and not check_only}
+    if skipped:
+        # trap: stripping the last forwarded host would turn host-only setup into a full install.
         for option, hosts in zip(passthrough, passthrough[1:]):
-            if option == "--host" and "codex" in (host.strip() for host in hosts.split(",")):
-                print("coordinator-install: codex_runtime=skip conflicts with forwarded "
-                      "--host codex. Select other hosts before --.", file=sys.stderr)
+            clash = sorted(skipped & {host.strip() for host in hosts.split(",")}) if option == "--host" else []
+            if clash:
+                print(f"coordinator-install: {clash[0]}_runtime=skip conflicts with forwarded "
+                      f"--host {clash[0]}. Select other hosts before --.", file=sys.stderr)
                 return 2
 
-    if enroll is False and not check_only and host_args:
-        remaining = [h for h in host_args[1].split(",") if h.strip().lower() != "codex"]
-        host_args = ["--host", ",".join(remaining)] if remaining else []
+    decided = skipped | set(strict)
+    legacy = [h.strip() for h in (host_args[1].split(",") if host_args else [])
+              if h.strip() and h.strip().lower() not in decided]
 
     rc = subprocess.call(cmd, **no_console_passthrough_kwargs())
-    if rc != 0 or check_only or not (host_args or enroll):
+    if rc != 0 or check_only:
         return rc
-    # setup.py --host is host-only: the full install runs first, the host step is its own call.
+    # trap: setup.py --host is host-only; each host step is its own call after the full install.
     host_cmd = [sys.executable, str(script)]
     flag = contract.get("non_interactive_flag")
     if isinstance(flag, str) and flag:
         host_cmd.append(flag)
-    if enroll:
-        # Other requested hosts keep their legacy MCP-only leg.
-        others = [h for h in (host_args[1].split(",") if host_args else []) if h.strip() != "codex"]
-        if others:
-            rc = subprocess.call([*host_cmd, "--host", ",".join(others)], **no_console_passthrough_kwargs())
-            if rc:
-                return rc
-        host_cmd.extend(["--host", "codex", "--enroll-runtime"])
+    if legacy:
+        rc = subprocess.call([*host_cmd, "--host", ",".join(legacy)], **no_console_passthrough_kwargs())
+        if rc:
+            return rc
+    for host in strict:
         env = dict(os.environ)
         env["CLAUDE_PLUGIN_ROOT"] = str(plugin)
-        return subprocess.call(host_cmd, stdin=subprocess.DEVNULL, env=env, **no_console_passthrough_kwargs())
-    host_cmd.extend(host_args)
-    return subprocess.call(host_cmd, **no_console_passthrough_kwargs())
+        rc = subprocess.call([*host_cmd, "--host", host, "--enroll-runtime"],
+                             stdin=subprocess.DEVNULL, env=env, **no_console_passthrough_kwargs())
+        if rc:
+            return rc
+        if host == "agy":
+            rc = _verify_agy_registration()
+            if rc:
+                return rc
+    return rc
 
 
 if __name__ == "__main__":

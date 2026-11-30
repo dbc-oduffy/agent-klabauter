@@ -374,3 +374,18 @@ def test_spawn_failure_is_codex_unavailable() -> None:
         raise FileNotFoundError("node")
     with pytest.raises(resolve.CodexUnavailable, match="could not run"):
         resolve.require_subscription(["n"], {}, boom)
+
+
+def test_mistral_searches_the_vibe_binary_and_keeps_its_own_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+    assert resolve.resolve_native_cli("mistral", "linux", which=lambda n: seen.append(n) or f"/bin/{n}") == "/bin/vibe"
+    assert "mistral" not in seen
+    exe = tmp_path / ".vibe" / "bin" / "vibe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("", encoding="utf-8")
+    assert resolve.resolve_native_cli("mistral", "linux", which=lambda n: None, home=tmp_path) == str(exe)
+    pin = tmp_path / "pinned-vibe"
+    pin.write_text("", encoding="utf-8")
+    env = {"COORDINATOR_MISTRAL_CLI": str(pin), "PATH": ""}
+    assert resolve.resolve_native_cli("mistral", "linux", env, which=lambda n: "/bin/vibe") == str(pin)
+    assert resolve.resolve_native_cli("muse", "linux", which=lambda n: f"/bin/{n}") == "/bin/muse"

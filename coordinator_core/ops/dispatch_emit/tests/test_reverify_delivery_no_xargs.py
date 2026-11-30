@@ -16,11 +16,16 @@ def test_175_paths_are_batched_explicit_and_forbid_stdin_assembly():
     clause = _clause(175)
     assert "never assemble a command from stdin (`xargs`" in clause
     assert "python -m pytest <paths> -q" in clause
-    assert clause.count("[batch ") == 5
-    assert "[batch 5/5]" in clause
+    n_batches = -(-175 // rd._BATCH_SIZE)
+    assert clause.count("[batch ") == n_batches
+    assert f"[batch {n_batches}/{n_batches}]" in clause
     assert all(f"test_tripwire_{i:03d}.py" in clause for i in range(175))
-    sizes = [len(b.split()) for b in re.findall(r"\[batch \d+/5\]((?: [\w/]+\.py)+)", clause)]
-    assert sizes == [rd._BATCH_SIZE] * 4 + [175 - 4 * rd._BATCH_SIZE]
+    sizes = [
+        len(b.split())
+        for b in re.findall(rf"\[batch \d+/{n_batches}\]((?: [\w/]+\.py)+)", clause)
+    ]
+    last = 175 - (n_batches - 1) * rd._BATCH_SIZE
+    assert sizes == [rd._BATCH_SIZE] * (n_batches - 1) + [last]
 
 
 def test_small_set_stays_one_comma_list():

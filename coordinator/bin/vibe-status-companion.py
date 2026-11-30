@@ -1,27 +1,59 @@
 #!/usr/bin/env python3
-"""Vibe status companion: live Mistral (Vibe) sessions on this box, read-only.
+"""Vibe status companion: one Mistral (Vibe) session's address, spend and workflow, read-only.
 
-Answers "which vibe sessions are live, on what model, in which cwd, under what routing name"
-from Vibe's own session files. Liveness is the session's active lock
-(`<vibe home>/logs/session/active/<sid>.lock.json`) whose `process_id` is still alive —
-`meta.json`'s `end_time` is NOT a live marker (it updates at turn end while the session stays
-open). Row fields come from `unified/<sid>/meta.json`; an optional
-`unified/.session-index.json` lookup adds the index status. The routing name, when the session
-registered with the engine, is the `name` field of
-`<settings home>/host-sessions/mistral/<sid>.json` (the SessionStart hook's binding).
+The owner is the registered native session UUID: the address is the alias the engine registry
+holds for that exact UUID (a stale or wrong-PID row resolves to nothing, shown `unknown`), and the
+workflow is the run published to that UUID's registration. Vibe's own session files supply the
+rest: the model from `unified/<sid>/meta.json`, per-call token usage from the session journal,
+and effective USD-per-million rates from `[[models]]` in `<vibe home>/config.toml`. A missing
+count or rate shows `unknown`, never 0. `--follow` re-renders on every change without a refresh.
 
-No liveness of our own is invented: a gone PID is a dead session, a stale lock is skipped.
-Never writes anything. Vibe session paths derive from $VIBE_HOME, else `<home>/.vibe`.
+`live_sessions` still lists the sessions Vibe's active locks report, for inventory only; a lock is
+never used to pick the owner. Never writes anything. Vibe paths derive from $VIBE_HOME, else
+`<home>/.vibe`.
 """
 from __future__ import annotations
 
 import json
 import os
 import sys
+import time
+import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _unimatrix.proc import pid_alive  # trap: os.kill(pid, 0) is CTRL_C_EVENT on Windows
+
+
+_ENGINE_ROOT: str | None = None
+
+
+def use_engine_root(root: str | None) -> None:
+    """Resolve the engine from this verified root (a hook's --engine-root) instead of the locator ladder."""
+    global _ENGINE_ROOT
+    _ENGINE_ROOT = root
+
+
+def _engine_ready() -> bool:
+    """Put the engine on sys.path (the same route vibe-coordinator uses); False when it is absent."""
+    try:
+        if _ENGINE_ROOT:
+            if not (Path(_ENGINE_ROOT) / "coordinator_core" / "_engine_stamp").read_bytes():
+                return False
+            if _ENGINE_ROOT not in sys.path:
+                sys.path.insert(0, _ENGINE_ROOT)
+        else:
+            lib = str(Path(__file__).resolve().parent / "lib")
+            if lib not in sys.path:
+                sys.path.insert(0, lib)
+            import cc_invoke
+
+            cc_invoke.ensure_engine_on_path(__file__)
+        import coordinator_core.tui_status.session_status  # noqa: F401
+        return True
+    except Exception:
+        return False
 
 
 def vibe_home(env: dict[str, str] | None = None) -> Path:
@@ -47,20 +79,263 @@ def _index_entry(home: Path, sid: str) -> dict:
     return {}
 
 
-def routing_name(sid: str, env: dict[str, str] | None = None) -> str | None:
-    """The engine address bound to this session, when the SessionStart hook registered it."""
-    settings = env.get("COORDINATOR_SETTINGS_HOME") if env else None
-    base = Path(settings) if settings else Path.home() / ".coordinator-claude-settings"
+def registered_owner(sid: str) -> object | None:
+    """The engine's SessionOwner for exactly this native UUID, or None (unregistered, ended, stale PID/birth)."""
+    if not _engine_ready():
+        return None
+    from coordinator_core.tui_status.session_status import registered_session_owner
+
     try:
-        row = json.loads((base / "host-sessions" / "mistral" / f"{sid}.json").read_text(encoding="utf-8"))
-        name = row.get("name")
-        return name if isinstance(name, str) and name else None
-    except (OSError, ValueError, AttributeError):
+        return registered_session_owner(sid)
+    except Exception:
         return None
 
 
+def routing_name(sid: str, resolve_owner=None) -> str | None:
+    """The versioned engine address registered for this session UUID; None when it has none."""
+    owner = (resolve_owner or registered_owner)(sid)
+    alias = getattr(owner, "alias", None)
+    return alias if isinstance(alias, str) and alias else None
+
+
+def session_meta(home: Path, sid: str) -> dict:
+    sdir = _session_dir(home, sid)
+    if sdir is None:
+        return {}
+    try:
+        return json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def meta_model(meta: dict) -> str | None:
+    cfg = meta.get("config") or {}
+    model = cfg.get("active_model") or cfg.get("model_name")
+    return model if isinstance(model, str) and model else None
+
+
+_JOURNAL_CACHE: dict[Path, tuple[tuple[int, int], list[tuple[str, str | None, dict]]]] = {}
+
+
+def _journal_completions(path: Path) -> list[tuple[str, str | None, dict]] | None:
+    """(action id, model, usage) per completed call in one journal file; re-parsed only when its mtime or size changes."""
+    try:
+        info = path.stat()
+        stamp = (info.st_mtime_ns, info.st_size)
+        cached = _JOURNAL_CACHE.get(path)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    rows: list[tuple[str, str | None, dict]] = []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        res = (rec.get("payload") or {}).get("result") if isinstance(rec, dict) else None
+        if not isinstance(res, dict) or res.get("type") != "completion_succeeded":
+            continue
+        action = res.get("action_id")
+        if not isinstance(action, str):
+            continue
+        result = res.get("result") or {}
+        usage, model = result.get("usage"), result.get("model")
+        rows.append((action, model if isinstance(model, str) else None, usage if isinstance(usage, dict) else {}))
+    _JOURNAL_CACHE[path] = (stamp, rows)
+    return rows
+
+
+def journal_calls(home: Path, sid: str) -> list[dict] | None:
+    """Each completed model call's usage object once (by action id), oldest first; a call that reports no usage
+    carries an empty usage, so its model prices as unknown; None when no journal is readable."""
+    jdir = home / "logs" / "session" / "unified" / sid / "journal"
+    try:
+        files = sorted(jdir.glob("*.jsonl"))
+    except OSError:
+        return None
+    if not files:
+        return None
+    seen: set[str] = set()
+    calls: list[dict] = []
+    for path in files:
+        rows = _journal_completions(path)
+        if rows is None:
+            return None
+        for action, model, usage in rows:
+            if action not in seen:
+                seen.add(action)
+                calls.append({"model": model, "usage": usage})
+    return calls
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def model_usages(calls: list[dict], default_model: str | None, rates_for) -> tuple:
+    """One ModelUsage per model: uncached input (input minus cached, so no token bills twice), output, cache reads and writes.
+
+    A count absent from any call of that model is None for the whole model.
+    """
+    from coordinator_core.tui_status.session_status import ModelUsage
+
+    totals: dict[str, dict] = {}
+    for call in calls:
+        model = call["model"] or default_model or "unknown"
+        u = call["usage"]
+        cached = _count(u.get("cached_input_tokens"))
+        total_in = _count(u.get("input_tokens"))
+        fields = {
+            "input": None if total_in is None or cached is None or cached > total_in else total_in - cached,
+            "output": _count(u.get("output_tokens")),
+            "cache_read": cached,
+            "cache_write": _count(u.get("cache_write_tokens")),
+        }
+        acc = totals.setdefault(model, {k: 0 for k in fields})
+        for key, value in fields.items():
+            acc[key] = None if acc[key] is None or value is None else acc[key] + value
+    return tuple(
+        ModelUsage("mistral", model, acc["input"], acc["output"], acc["cache_read"], rates_for(model), acc["cache_write"])
+        for model, acc in sorted(totals.items())
+    )
+
+
+def rates_from_config(home: Path) -> "Callable[[str], object | None]":
+    """A resolver model-name -> EffectiveRates from `[[models]]` price keys (USD per million tokens), None when unpriced.
+
+    `cached_input_price` unset bills cache reads at `input_price`, as Vibe's schema declares; no
+    cache-write price exists, so a nonzero cache-write count leaves the model's cost unknown.
+    """
+    from coordinator_core.tui_status.session_status import EffectiveRates
+
+    try:
+        models = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("models") or []
+    except (OSError, tomllib.TOMLDecodeError):
+        models = []
+
+    def resolve(model: str) -> object | None:
+        for entry in models:
+            if isinstance(entry, dict) and model in (entry.get("name"), entry.get("alias")):
+                inp, out = entry.get("input_price"), entry.get("output_price")
+                cached = entry.get("cached_input_price", inp)
+                nums = [v for v in (inp, out, cached) if type(v) in (int, float)]
+                if len(nums) != 3:
+                    return None
+                return EffectiveRates(f"{home / 'config.toml'} [[models]] {model}", float(inp), float(out), float(cached))
+        return None
+
+    return resolve
+
+
+def usage_usd(usages: tuple) -> tuple[float | None, bool]:
+    """(USD, partial): the sum over models whose counts and rates are all known; partial when some model is not.
+
+    An empty tuple (a session with no completed call) is $0.00; no priced model at all is None.
+    """
+    total, priced, unpriced = 0.0, 0, 0
+    for u in usages:
+        r = u.rates
+        counts = (u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens)
+        write_ok = u.cache_write_tokens == 0 or (u.cache_write_tokens is not None and r is not None
+                                                  and r.cache_write_per_million is not None)
+        if r is None or None in counts or None in (r.input_per_million, r.output_per_million, r.cache_read_per_million) \
+                or not write_ok:
+            unpriced += 1
+            continue
+        total += (u.input_tokens * r.input_per_million + u.output_tokens * r.output_per_million
+                  + u.cache_read_tokens * r.cache_read_per_million
+                  + u.cache_write_tokens * (r.cache_write_per_million or 0.0)) / 1_000_000
+        priced += 1
+    if not usages:
+        return 0.0, False
+    return (total if priced else None), bool(priced and unpriced)
+
+
+def workflow_token(sid: str, store=None) -> str | None:
+    """`wf <run-id prefix> <outcome or stage>[ exit N]` for the run published to this exact registration; None when idle or unreadable."""
+    if not _engine_ready():
+        return None
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    try:
+        status = (store or SessionStatusStore()).read(sid)
+    except Exception:
+        return None
+    run = status.run if status is not None else None
+    if run is None:
+        return None
+    token = f"wf {run.run_id[:8]} {run.terminal_outcome or run.stage or 'unknown'}"
+    return token + (f" exit {run.exit_code}" if run.exit_code not in (None, 0) else "")
+
+
+def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store=None) -> str:
+    """`address · model · ctx · ~$usd · workflow` for one session UUID; every unobserved slot is `unknown`."""
+    if not _engine_ready():
+        return "unknown"
+    from coordinator_core.tui_status.fields import UNKNOWN, format_line
+
+    home = home or vibe_home()
+    meta = session_meta(home, sid)
+    model = meta_model(meta)
+    calls = journal_calls(home, sid)
+    usd, partial = (None, False)
+    if calls is not None:
+        usd, partial = usage_usd(model_usages(calls, model, rates_from_config(home)))
+    workflow = workflow_token(sid, store) or "idle"
+    return format_line(routing_name(sid, resolve_owner), None, usd, partial, middle=(model or UNKNOWN, workflow))
+
+
+def session_live(home: Path, sid: str) -> bool:
+    """True while Vibe's active lock for exactly this session names a live process."""
+    try:
+        rec = json.loads((home / "logs" / "session" / "active" / f"{sid}.lock.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(rec, dict) and pid_alive(rec.get("process_id"))
+
+
+def follow(sid: str, emit, *, home: Path | None = None, interval: float = 0.5, iterations: int | None = None,
+           sleep=time.sleep, resolve_owner=None, store=None, alive=None) -> None:
+    """Emit the status line now and again each time it changes; stop once `alive()` goes false after being true."""
+    last = None
+    count = 0
+    seen_live = False
+    while iterations is None or count < iterations:
+        line = status_line(sid, home, resolve_owner=resolve_owner, store=store)
+        if line != last:
+            emit(line)
+            last = line
+        if alive is not None:
+            if alive():
+                seen_live = True
+            elif seen_live:
+                return
+        count += 1
+        if iterations is None or count < iterations:
+            sleep(interval)
+
+
+def claim_follower(sid: str, directory: Path) -> Path | None:
+    """Take the one follower slot for this session; None when a live follower already holds it.
+
+    invariant: the pid file is the only thing a follower writes, and a dead holder's file is replaced.
+    """
+    path = directory / f"{sid}.follower.pid"
+    try:
+        held = int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        held = None
+    if held is not None and held != os.getpid() and pid_alive(held):
+        return None
+    directory.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(os.getpid()), encoding="utf-8")
+    return path
+
+
 def live_sessions(home: Path | None = None, env: dict[str, str] | None = None) -> list[dict]:
-    """One row per live vibe session, keyed on the lock file (the liveness source)."""
+    """One inventory row per session Vibe's active locks report live; never the owner selector."""
     home = home or vibe_home(env)
     active = home / "logs" / "session" / "active"
     rows: list[dict] = []
@@ -84,7 +359,7 @@ def live_sessions(home: Path | None = None, env: dict[str, str] | None = None) -
                 meta = json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
                 row.update({
                     "title": meta.get("title"),
-                    "model": (meta.get("config") or {}).get("active_model") or (meta.get("config") or {}).get("model_name"),
+                    "model": meta_model(meta),
                     "cwd": (meta.get("environment") or {}).get("working_directory"),
                     "start_time": meta.get("start_time"),
                     "bumped_at": meta.get("bumped_at"),
@@ -95,7 +370,7 @@ def live_sessions(home: Path | None = None, env: dict[str, str] | None = None) -
         status = (entry.get("session") or {}).get("status") or entry.get("status")
         if isinstance(status, dict) and status.get("type"):
             row["status"] = status["type"]
-        name = routing_name(sid, env)
+        name = routing_name(sid)
         if name:
             row["routing_name"] = name
         rows.append(row)
@@ -103,11 +378,28 @@ def live_sessions(home: Path | None = None, env: dict[str, str] | None = None) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    if any(a in ("-h", "--help") for a in (argv if argv is not None else sys.argv[1:])):
-        print("usage: vibe-status-companion [--json]\nLive Mistral (Vibe) sessions from Vibe's own session files; read-only.")
+    args = list(sys.argv[1:] if argv is None else argv)
+    if any(a in ("-h", "--help") for a in args):
+        print("usage: vibe-status-companion [--json] | --session UUID [--follow]\n"
+              "Live Mistral (Vibe) sessions from Vibe's own session files, or one session's address, spend and workflow; read-only.")
+        return 0
+    if "--session" in args[:-1]:
+        sid = args[args.index("--session") + 1]
+        if "--follow" in args:
+            home = vibe_home()
+            slot = claim_follower(sid, Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings")
+                                  / "unimatrix" / "vibe-follow")
+            if slot is None:
+                return 0
+            try:
+                follow(sid, lambda line: print(line, flush=True), home=home, interval=2.0, alive=lambda: session_live(home, sid))
+            finally:
+                slot.unlink(missing_ok=True)
+        else:
+            print(status_line(sid))
         return 0
     rows = live_sessions()
-    if "--json" in (argv if argv is not None else sys.argv[1:]):
+    if "--json" in args:
         print(json.dumps({"sessions": rows}, indent=2))
         return 0
     for row in rows:

@@ -238,7 +238,65 @@ def _command_skills(plan, plugin_root) -> None:
         else:
             head[i] = f"name: {name}"
         _ensure_description(head, body, name)
-        _put_skill_md(plan, out, _join_frontmatter(head, body), src)
+        text = _join_frontmatter(head, body)
+        if getattr(plan, "host", None) == "agy" and len(text.encode("utf-8")) > plan.cfg["max_text_bytes"]:
+            _put_split_skill(plan, name, text, src)
+        else:
+            _put_skill_md(plan, out, text, src)
+
+
+def _split_text(text, budget) -> list:
+    """Pieces of `text` that each encode within `budget` bytes, cut at line ends (mid-line only for a line wider than `budget`) and before an unfenced heading when one sits late in the piece; their concatenation is `text`."""
+    pieces, current, size, fenced = [], [], 0, False
+
+    def flush(keep=()):
+        nonlocal current, size
+        pieces.append("".join(ln for ln, _ in current))
+        current = list(keep)
+        size = sum(len(ln.encode("utf-8")) for ln, _ in current)
+
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            heading = False
+        else:
+            heading = not fenced and line.startswith("#")
+        width = len(line.encode("utf-8"))
+        while width > budget:
+            head, rest = "", line
+            while rest and len((head + rest[0]).encode("utf-8")) <= budget - size:
+                head, rest = head + rest[0], rest[1:]
+            if not head and not current:
+                head, rest = rest[0], rest[1:]
+            if head:
+                current.append((head, False))
+            flush()
+            line, width, heading = rest, len(rest.encode("utf-8")), False
+        while size + width > budget:
+            cut = max((i for i, (_, h) in enumerate(current) if h), default=-1)
+            if cut > len(current) // 2:
+                kept = current[cut:]
+                current = current[:cut]
+                flush(kept)
+            else:
+                flush()
+        current.append((line, heading))
+        size += width
+    if current:
+        pieces.append("".join(ln for ln, _ in current))
+    return [p for p in pieces if p]
+
+
+def _put_split_skill(plan, name, text, src) -> None:
+    """Write an oversize command skill as SKILL.md plus part-N.md files, each within the cap and each pointing at the next."""
+    token = plan.cfg["plugin_root_token"]
+    pointer = f"\n\n---\nThis skill continues in `{token}/skills/{name}/part-999.md`. Read it before acting past this point.\n"
+    pieces = _split_text(text, plan.cfg["max_text_bytes"] - len(pointer.encode("utf-8")))
+    for i, piece in enumerate(pieces):
+        if i + 1 < len(pieces):
+            piece += pointer.replace("part-999", f"part-{i + 2}")
+        rel = f"skills/{name}/SKILL.md" if i == 0 else f"skills/{name}/part-{i + 1}.md"
+        plan.put(rel, piece.encode("utf-8"), "skill" if i == 0 else "skill-file", src)
 
 
 def _put_skill_md(plan, out, text, src) -> None:

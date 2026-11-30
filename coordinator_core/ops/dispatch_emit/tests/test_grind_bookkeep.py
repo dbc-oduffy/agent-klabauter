@@ -129,6 +129,44 @@ def test_a_refused_close_leaves_the_row_open_and_unlanded_but_still_sweeps(repo,
     assert _git(["rev-parse", "HEAD"], repo) == before
 
 
+def _fake_land(monkeypatch, reply: dict) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run_grind
+
+    monkeypatch.setattr(land_run_grind, "commit_grind_rows", lambda *_a, **_k: reply)
+
+
+def test_a_verified_landing_receipt_reports_the_row_closed(repo, verbs):
+    reply = _call(repo, [_row()])
+    head = _git(["rev-parse", "HEAD"], repo).strip()
+    assert reply["closed"] == ["r1"] and reply["sha"] == head and reply["committed"] is True
+    assert not (repo / ROW).exists() and (repo / ARCHIVE).exists()
+
+
+def test_an_empty_sha_receipt_reports_nothing_closed_and_reopens_the_row(repo, verbs, monkeypatch):
+    _fake_land(monkeypatch, {
+        "committed": True, "sha": "", "rows": [{"row_id": "r1", "sha": "", "outcome": "closed"}],
+    })
+    reply = _call(repo, [_row()])
+    assert reply["closed"] == [] and reply["committed"] is False and reply["sha"] is None
+    assert "r1: no verified close receipt" in reply["error"]
+    assert (repo / ROW).read_text(encoding="utf-8") == "row one\n"
+    assert not (repo / ARCHIVE).exists()
+
+
+def test_a_commit_without_the_rows_closed_trailer_is_unverified_and_reopened(repo, verbs, monkeypatch):
+    (repo / "state" / "backlog" / "other.md").write_text("x\n", encoding="utf-8")
+    _git(["add", "state/backlog/other.md"], repo)
+    _git(["commit", "-q", "-m", "unrelated\n\nGrind-Row: r2 closed"], repo)
+    sha = _git(["rev-parse", "HEAD"], repo).strip()
+    _fake_land(monkeypatch, {
+        "committed": True, "sha": sha, "rows": [{"row_id": "r1", "sha": sha, "outcome": "closed"}],
+    })
+    reply = _call(repo, [_row()])
+    assert reply["closed"] == [] and reply["committed"] is False
+    assert "r1: no verified close receipt" in reply["error"]
+    assert (repo / ROW).exists() and not (repo / ARCHIVE).exists()
+
+
 def test_a_failed_sweep_is_reported_not_swallowed(repo, verbs):
     verbs["sweep_swept"] = False
     reply = _call(repo, [_row()], record=_record())

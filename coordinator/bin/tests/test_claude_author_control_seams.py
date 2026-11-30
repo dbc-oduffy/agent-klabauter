@@ -52,9 +52,7 @@ def test_make_transport_serve_blocks_and_answers_over_real_socket():
 
         th = threading.Thread(target=t.serve, args=(H(),), daemon=True)
         th.start()
-        deadline = time.time() + 5
-        while not os.path.exists(t.address) and time.time() < deadline:
-            time.sleep(0.02)
+        assert t.ready.wait(5), "serve never bound"
         assert th.is_alive(), "serve must block while the transport is open"
         s = socket.socket(socket.AF_UNIX)
         s.settimeout(5)

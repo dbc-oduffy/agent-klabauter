@@ -814,7 +814,7 @@
       "path_globs": ["docs/plans/**/*.md"],
       "path_globs_source": "schema applies_to",
       "schema": "coordinator_core/frontmatter/schemas/plan.schema.json",
-      "schema_version": "2.46.0"
+      "schema_version": "2.47.0"
     },
     "plan-coverage-check": {
       "field_order": ["plan", "author", "created", "status", "verdict", "title"],
@@ -904,7 +904,7 @@
       "path_globs": ["docs/plans/**/*.md"],
       "path_globs_source": "authored: a fenced block inside a plan, schema applies_to is null",
       "schema": "coordinator_core/frontmatter/schemas/plan-tasks.schema.json",
-      "schema_version": "3.24.0"
+      "schema_version": "3.25.0"
     },
     "prior-art-check": {
       "field_order": ["reviewer", "verdict", "plan", "author", "created", "status", "conflicts", "compatible", "silent", "title"],
@@ -1191,7 +1191,7 @@
         "em_analysis": {"type": "object"},
         "estimate": {"required": true, "type": "object"},
         "exit_criterion": {"nullable": true, "type": "object"},
-        "family": {"enum": ["claude", "codex", "grok", "agy"], "type": "string"},
+        "family": {"enum": ["claude", "codex", "grok", "agy", "mistral", "muse"], "type": "string"},
         "fork": {"enum": ["cut_to_fit", "raise_appetite"], "nullable": true, "required": true, "type": "string"},
         "goal_id": {"type": "string"},
         "initiatives": {"items": "string", "type": "array"},
@@ -1230,7 +1230,7 @@
       "path_globs": ["state/sizings/**/*.yaml"],
       "path_globs_source": "schema applies_to",
       "schema": "coordinator_core/frontmatter/schemas/sizing-object.schema.json",
-      "schema_version": "1.55.0"
+      "schema_version": "1.57.0"
     },
     "spike-result": {
       "field_order": ["title", "created", "author", "mechanism", "verdict", "gated_route", "discharged_by", "evidence_commit"],

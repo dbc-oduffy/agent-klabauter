@@ -46,12 +46,12 @@ def test_list_without_router_lists_sessions_dir_and_succeeds(monkeypatch: pytest
         rc = us.main(["--list", "--endpoint-dir", d])
     cap = capsys.readouterr()
     rows = _rows(cap.out)
-    assert rc == 0 and cap.out.split("\n")[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tPENDING"
+    assert rc == 0 and cap.out.split("\n")[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING"
     assert [r[0] for r in rows] == ["mac-claude", "codex-x", "dp-claude"]
     assert [r[3] for r in rows] == ["claude", "codex", "claude"]
     assert rows[2][1] == "machine-b" and rows[0][1] == rows[1][1] != "machine-b"
     assert [r[2] for r in rows] == ["yes", "yes", "no"]
-    assert all(r[4] == "local record" for r in rows)
+    assert all(r[4] == "local record" and r[5] == "-" for r in rows)
     assert "When the router is reachable, use unimatrix-send.py --to <listed-name> <message>" in cap.out
 
 
@@ -241,8 +241,8 @@ def test_list_prints_agents_rows_with_box_and_vendor(monkeypatch: pytest.MonkeyP
                        {"name": "sess", "box": "machine-b", "vendor": "claude", "this_box": True}]}
     rc, fake = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
-    assert out[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tPENDING"
-    assert rc == 0 and out[1:3] == ["p\tmac\tno\tcodex\tready\t-", "sess\tmachine-b\tyes\tclaude\tsession\t-"]
+    assert out[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING"
+    assert rc == 0 and out[1:3] == ["p\tmac\tno\tcodex\tready\t-\t-", "sess\tmachine-b\tyes\tclaude\tsession\t-\t-"]
     assert "stale" not in "".join(out) and "q" not in out
     assert "unimatrix-send.py --to <listed-name> <message>" in out[-2]
     assert fake.reqs[0]["as"] == "cli"
@@ -256,7 +256,7 @@ def test_list_renders_each_codex_peers_pending_count_and_oldest_age(monkeypatch:
                               "idle": {"pending": 0, "oldest_age_s": 0.0, "failed": []}}}
     rc, _ = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
-    assert rc == 0 and [row.split("\t")[5] for row in out[1:4]] == ["7, oldest 2m05s", "0", "-"]
+    assert rc == 0 and [row.split("\t")[6] for row in out[1:4]] == ["7, oldest 2m05s", "0", "-"]
 
 
 def test_send_the_router_held_prints_held_not_sent_and_exits_zero(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -278,7 +278,7 @@ def test_list_marks_a_router_stale_agent_row_stale(monkeypatch: pytest.MonkeyPat
                        {"name": "q", "box": "mac", "vendor": "codex", "stale": False}]}
     rc, _ = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
-    assert rc == 0 and out[1:3] == ["p\tmac\t-\tcodex\tstale\t-", "q\tmac\t-\tcodex\tready\t-"]
+    assert rc == 0 and out[1:3] == ["p\tmac\t-\tcodex\tstale\tno\t-", "q\tmac\t-\tcodex\tready\t-\t-"]
 
 
 def test_send_the_router_refuses_exits_nonzero_with_nothing_sent(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -291,7 +291,7 @@ def test_list_from_older_router_renders_dashes(monkeypatch: pytest.MonkeyPatch, 
     resp = {"ok": True, "peers": ["p"], "reachable": ["p", "sess"]}
     rc, _ = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
-    assert rc == 0 and out[1:3] == ["p\t-\t-\t-\tready\t-", "sess\t-\t-\t-\tsession\t-"]
+    assert rc == 0 and out[1:3] == ["p\t-\t-\t-\tready\t-\t-", "sess\t-\t-\t-\tsession\t-\t-"]
 
 
 def test_list_without_reachable_field_fails(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -412,6 +412,64 @@ def test_list_prints_pending_for_an_agy_row_whose_leg_is_not_live_and_ready_for_
     rc, _ = _run(monkeypatch, resp, ["--list"])
     rows = {r[0]: r[4] for r in _rows(capsys.readouterr().out)}
     assert rc == 0 and rows == {"agy-live": "ready", "agy-pend": "pending", "cx": "ready"}
+
+
+def _agy_leg(legs: Path, conv: str, name: str, agy_pid: int) -> None:
+    import json
+    import os
+
+    proc = us._core_module("proc")
+    legs.mkdir(parents=True, exist_ok=True)
+    (legs / f"{conv}.json").write_text(json.dumps({
+        "mode": "pending", "spooled": True, "agy_pid": agy_pid, "agy_proc_start": proc.proc_start(agy_pid) if agy_pid == os.getpid() else "x",
+        "conversation": conv, "name": name}))
+
+
+def test_list_shows_a_live_agy_process_alive_beside_its_pending_state_and_a_dead_one_not(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    import os
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("AGY_BRAIN_DIR", str(tmp_path / "agy" / "brain"))
+    legs = tmp_path / "settings" / "unimatrix" / "agy-legs"
+    _agy_leg(legs, "conv-live", "agy-repo-aaaaaaaaaa-on-box", os.getpid())
+    _agy_leg(legs, "conv-dead", "agy-repo-bbbbbbbbbb-on-box", 2 ** 22 + 12345)
+    row = {"box": "box", "vendor": "agy", "this_box": True, "leg_mode": "pending"}
+    resp = {"ok": True, "peers": [], "reachable": ["agy-repo-aaaaaaaaaa-on-box", "agy-repo-bbbbbbbbbb-on-box", "agy-nolog", "cx"],
+            "agents": [{"name": "agy-repo-aaaaaaaaaa-on-box", **row}, {"name": "agy-repo-bbbbbbbbbb-on-box", **row},
+                       {"name": "agy-nolog", **row}, {"name": "cx", "box": "box", "vendor": "codex", "this_box": True}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    rows = {r[0]: (r[4], r[5]) for r in _rows(capsys.readouterr().out)}
+    assert rc == 0 and rows == {"agy-repo-aaaaaaaaaa-on-box": ("pending", "yes"), "agy-repo-bbbbbbbbbb-on-box": ("pending", "no"),
+                                "agy-nolog": ("pending", "-"), "cx": ("session", "-")}
+
+
+def test_list_shows_a_presence_locked_agy_row_without_a_leg_record_alive(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    import hashlib
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("AGY_BRAIN_DIR", str(tmp_path / "agy" / "brain"))
+    presence = tmp_path / "agy" / "presence"
+    presence.mkdir(parents=True)
+    (presence / "conv-lock.lock").write_bytes(b"")
+    (presence / "conv-gone.lock").write_bytes(b"")
+    name = f"agy-repo-{hashlib.sha256(b'conv-lock').hexdigest()[:10]}-on-box"
+    gone = f"agy-repo-{hashlib.sha256(b'conv-gone').hexdigest()[:10]}-on-box"
+    proc = us._core_module("proc")
+    monkeypatch.setattr(proc, "agy_presence_held", lambda conv, presence_dir=None: conv == "conv-lock")
+    row = {"box": "box", "vendor": "agy", "this_box": True}
+    resp = {"ok": True, "peers": [name], "reachable": [name, gone], "agents": [{"name": name, **row}, {"name": gone, **row}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    rows = {r[0]: (r[4], r[5]) for r in _rows(capsys.readouterr().out)}
+    assert rc == 0 and rows == {name: ("ready", "yes"), gone: ("session", "no")}
+
+
+def test_list_marks_a_stale_row_not_alive_and_a_far_agy_row_unprobed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    resp = {"ok": True, "peers": [], "reachable": ["gone", "far"],
+            "agents": [{"name": "gone", "box": "b", "vendor": "claude", "this_box": False, "stale": True},
+                       {"name": "far", "box": "b", "vendor": "agy", "this_box": False}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    rows = {r[0]: (r[4], r[5]) for r in _rows(capsys.readouterr().out)}
+    assert rc == 0 and rows == {"gone": ("stale", "no"), "far": ("session", "-")}
 
 
 def test_list_prints_pending_for_a_far_mirrored_pending_agy_row_projected_by_agent_row(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -636,3 +694,83 @@ def test_mirror_label_is_stable_across_ssh_alias_generations_and_old_name_stays_
     bridge = us._sibling("unimatrix-bridge.py", "unimatrix_bridge_label_t")
     assert bridge._roster_wrote_name("coordinator-content-repo-3b.Mac-mini", "coordinator-content-repo-3b", "Mac-mini.local")
     assert bridge._roster_wrote_name("coordinator-content-repo-3b.Mac-mini.local", "coordinator-content-repo-3b", "Mac-mini.local")
+
+
+def _gem(monkeypatch, holder, entries):
+    monkeypatch.setattr(us, "_session_entries", lambda: entries)
+    monkeypatch.setattr(us, "_router", lambda: (_ for _ in ()).throw(AssertionError("router contacted")))
+    monkeypatch.setattr(us._core_module("gem_holder"), "_read_holder", lambda: (holder, holder is None))
+
+
+def test_gem_prints_holder_box_evidence_and_the_exact_send_command_without_a_router(monkeypatch, capsys) -> None:
+    holder = {"live": True, "session_id": "s9", "peer_name": "group-em-9d", "box_id": "macmini"}
+    _gem(monkeypatch, holder, [{"name": "group-em-9d", "pid": 5, "sessionId": "s9"}])
+    assert us.main(["--gem"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["G-EM: group-em-9d (box macmini, record)",
+                   "reach: unimatrix-send.py --to group-em-9d '<message>'"]
+
+
+def test_gem_reach_names_a_far_holder_by_its_full_address(monkeypatch, capsys) -> None:
+    holder = {"live": True, "session_id": "s9", "peer_name": "group-em-9d", "box_id": "machine-a", "remote": True}
+    _gem(monkeypatch, holder, [{"name": "group-em-9d.machine-a", "unimatrixFarName": "group-em-9d", "unimatrixRemote": "machine-a",
+                                "pid": 5, "sessionId": "s9"}])
+    assert us.main(["--gem"]) == 0
+    assert "reach: unimatrix-send.py --to group-em-9d.machine-a '<message>'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("holder,entries,word", [
+    (False, [], "vacant"),
+    (None, [], "unknown"),
+    (False, [{"name": "group-em-1a", "pid": 1, "sessionId": "a"}, {"name": "group-em-2b", "pid": 2, "sessionId": "b"}], "ambiguous"),
+])
+def test_gem_exits_one_with_distinct_text_when_not_exactly_one_live_holder(monkeypatch, capsys, holder, entries, word) -> None:
+    _gem(monkeypatch, holder, entries)
+    assert us.main(["--gem"]) == 1
+    cap = capsys.readouterr()
+    assert cap.out == "" and f"G-EM {word}" in cap.err
+
+
+@pytest.mark.parametrize("extra", [["hi"], ["--to", "x"], ["--list"]])
+def test_gem_refuses_text_to_and_list(monkeypatch, capsys, extra) -> None:
+    _gem(monkeypatch, False, [])
+    with pytest.raises(SystemExit) as exc:
+        us.main(["--gem", *extra])
+    assert exc.value.code == 2 and "--gem takes no text, --to or --list" in capsys.readouterr().err
+
+
+def test_a_miss_prints_nearest_live_and_drops_the_agents_line(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(us, "_mirror_name", lambda n: "")
+    rc, _ = _run(monkeypatch, {"ok": False, "error": "no unique live session named fo", "nearest": ["foo", "fob"],
+                               "peers": ["a", "b"]}, ["--to", "fo", "hi"])
+    err = capsys.readouterr().err
+    assert rc == 1 and "nearest live: foo, fob" in err and "agents:" not in err
+
+
+def test_a_miss_without_nearest_keeps_the_agents_line(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(us, "_mirror_name", lambda n: "")
+    rc, _ = _run(monkeypatch, {"ok": False, "error": "no peer", "peers": ["a", "b"]}, ["--to", "fo", "hi"])
+    err = capsys.readouterr().err
+    assert rc == 1 and "agents: a, b" in err and "nearest live" not in err
+
+
+def _far_entries(monkeypatch):
+    far = {"name": "grp.farbox", "unimatrixFarName": "grp", "unimatrixRemote": "farbox", "pid": 7}
+    local = {"name": "Grp", "pid": 8}
+    monkeypatch.setattr(us, "_session_entries", lambda: [far, local])
+
+
+def test_a_cased_far_name_the_router_folded_waits_on_the_relay_row_and_a_failed_row_is_not_sent(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(us, "_session_entries", lambda: [{"name": "grp.farbox", "unimatrixFarName": "grp", "unimatrixRemote": "farbox", "pid": 7}])
+    seen = []
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: seen.append(n) or {"ok": False, "error": "refused"})
+    rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True, "resolved_to": "grp"}, ["--to", "GRP", "hi"])
+    cap = capsys.readouterr()
+    assert rc == 1 and seen == ["grp.farbox"] and "sent to" not in cap.out and "undelivered: grp: refused" in cap.err
+
+
+def test_an_exact_local_name_beside_a_differently_cased_far_mirror_never_waits(monkeypatch, capsys) -> None:
+    _far_entries(monkeypatch)
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: (_ for _ in ()).throw(AssertionError("waited")))
+    rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "Grp", "hi"])
+    assert rc == 0 and "sent to Grp" in capsys.readouterr().out

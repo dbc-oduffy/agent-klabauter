@@ -470,6 +470,75 @@ def kick_remote_refresh(directory: Any = None) -> Optional[threading.Thread]:
     return _refresh_thread
 
 
+_NETWORK_HOLDER_MIN_GAP_S = 30.0
+_NETWORK_HOLDER_FRESH_S = 120.0
+_network_holder_thread: Optional[threading.Thread] = None
+_network_holder_last_kick: Optional[float] = None
+_network_holder_seen: Optional[tuple] = None
+
+
+def _reset_network_holder() -> None:
+    global _network_holder_thread, _network_holder_last_kick, _network_holder_seen
+    _network_holder_thread = None
+    _network_holder_last_kick = None
+    _network_holder_seen = None
+
+
+def kick_network_holder(repo_root: str, now: Optional[float] = None) -> Optional[threading.Thread]:
+    """Resolve the network Group EM through `nomination.who_fleet` on a daemon thread; never on the tick.
+
+    One resolution at a time, and none within `_NETWORK_HOLDER_MIN_GAP_S` of the last start, so the
+    ssh fan-out stays inside box_transport's per-box rate window. Never raises.
+    """
+    global _network_holder_thread, _network_holder_last_kick, _network_holder_seen
+    if _network_holder_thread is not None and _network_holder_thread.is_alive():
+        return _network_holder_thread
+    stamp = time.monotonic() if now is None else now
+    if _network_holder_last_kick is not None and stamp - _network_holder_last_kick < _NETWORK_HOLDER_MIN_GAP_S:
+        return None
+    _network_holder_last_kick = stamp
+
+    def _run() -> None:
+        global _network_holder_seen
+        try:
+            from coordinator_core.group_em import nomination
+
+            row = nomination.who_fleet(repo_root)
+            _network_holder_seen = (row, time.monotonic() if now is None else stamp)
+        except Exception:
+            pass
+
+    _network_holder_thread = threading.Thread(target=_run, name="network-holder-resolve", daemon=True)
+    _network_holder_thread.start()
+    return _network_holder_thread
+
+
+def take_network_holder(now: Optional[float] = None) -> Optional[dict]:
+    """The last resolved network holder row when it is under `_NETWORK_HOLDER_FRESH_S` old, else None."""
+    seen = _network_holder_seen
+    if seen is None or not isinstance(seen[0], dict):
+        return None
+    at = time.monotonic() if now is None else now
+    return seen[0] if at - seen[1] <= _NETWORK_HOLDER_FRESH_S else None
+
+
+def _local_box_id() -> Optional[str]:
+    try:
+        return box_registry.local_box_id()
+    except Exception:
+        return None
+
+
+def _stand_down_own_holder(repo_root: str, group_em_session_id: str) -> None:
+    """Remove this watch's own holder session's nomination; another session's record is refused by `stand_down`."""
+    try:
+        from coordinator_core.group_em import nomination
+
+        nomination.stand_down(repo_root, group_em_session_id)
+    except Exception:
+        pass
+
+
 _admission_drain_thread: Optional[threading.Thread] = None
 
 
@@ -585,12 +654,12 @@ def _canonical_keys(prior: Optional[Mapping[str, Any]], local_id: str) -> dict[s
 _TRANSIENT_CODEX_PREFIX = "peer-codex-"
 
 
-#: Engine-worker address `<repo>-<codex|agy|grok>-<box>-<n>` (the shape `session.external_registry` mints).
-_ENGINE_WORKER_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]*-(?:codex|agy|grok)-[a-z0-9][a-z0-9-]*-[1-9][0-9]*")
+#: Engine-worker address `<repo>-<codex|agy|grok|mistral|muse>-<box>-<n>` (the shape `session.external_registry` mints).
+_ENGINE_WORKER_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]*-(?:codex|agy|grok|mistral|muse)-[a-z0-9][a-z0-9-]*-[1-9][0-9]*")
 
 
 def _is_transient_worker_peer(key: str, local_id: str) -> bool:
-    """True for a short-lived engine worker (router Codex peer or minted codex/agy/grok address): its departure is not a GONE event.
+    """True for a short-lived engine worker (router Codex peer or minted codex/agy/grok/mistral/muse address): its departure is not a GONE event.
 
     The roster row the watch reads carries no vendor field, so the marker is the id shape.
     """
@@ -1107,6 +1176,8 @@ def _displacement_line(record: dict, now: datetime) -> str:
         who = f"{holder_name} [{holder_session_id}]"
     else:
         who = str(holder_session_id or holder_name or "an unknown holder")
+    if record.get("box_id"):
+        who += f" on box {record['box_id']}"
     return (
         f"DISPLACED now_held_by={who} as_of={watch_heartbeat.iso_instant(now.timestamp())} "
         "(this watch's record now names a different holder -- a successor entered and "
@@ -2313,6 +2384,7 @@ def main(
     prev_inbox_open: Optional[int] = None
     prev_links: Optional[dict[str, str]] = None
     iterations = 0
+    _reset_network_holder()
     while max_iterations is None or iterations < max_iterations:
         declinations: list = []
         tick_now = datetime.now(timezone.utc)
@@ -2363,6 +2435,21 @@ def main(
                 if displaced_by is not None:
                     emit(_displacement_line(displaced_by, tick_now))
                     return
+            if group_em_session_id:
+                kick_network_holder(repo_root)
+                held = take_network_holder()
+                if held is not None:
+                    displaced_by = watch_heartbeat.displacement_record(
+                        repo_root,
+                        group_em_session_id,
+                        caller_session_id,
+                        network_holder=held,
+                        local_box_id=_local_box_id(),
+                    )
+                    if displaced_by is not None:
+                        _stand_down_own_holder(repo_root, group_em_session_id)
+                        emit(_displacement_line(displaced_by, tick_now))
+                        return
             _prune_spool(repo_root)
             prev_parked = cur_parked
             prev_names = peer_notes

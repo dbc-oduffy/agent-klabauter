@@ -232,6 +232,12 @@ def test_fresh_scaffold_probe_fires_on_all_three_axes(tmp_path: Path) -> None:
     assert result.severity == udg.Severity.INFORMATIONAL
 
 
+def test_fresh_scaffold_probe_fires_with_only_agents_md(tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("x")
+    result = udg._gate_fresh_scaffold_probe(tmp_path, tmp_path, {})
+    assert result.verdict == udg.GateVerdict.FINDING
+
+
 def test_fresh_scaffold_probe_clean_when_content_present(tmp_path: Path) -> None:
     (tmp_path / "CLAUDE.md").write_text("x")
     (tmp_path / "DIRECTORY.md").write_text("x")

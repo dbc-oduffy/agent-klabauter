@@ -11,13 +11,11 @@ the persisted result/landing truth after its writer releases notification owners
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from dataclasses import replace
 import json
-from uuid import NAMESPACE_URL, uuid5
 from typing import Any
 from pathlib import Path
 
-from coordinator_core.agent_pipe import bridge
+from coordinator_core.agent_pipe import notice_ledger
 
 FROM_IDENTITY = "workflow.fire"
 _NON_TERMINAL = ("pending", "running")
@@ -88,24 +86,31 @@ def _refresh_headless(record: dict) -> dict:
 def notify_terminal(record: dict) -> dict:
     """Send one bridge message to ``record['notify_to']``; return a copy with ``notified_at``/``notify_status`` set.
 
-    No-op (record returned unchanged) when ``notify_to`` is absent, ``notified_at`` is already set, or the
-    state is pending/running, or a headless writer still owns the record.
+    No-op (record returned unchanged) when ``notify_to`` is absent, the state is pending/running, a headless
+    writer still owns the record, or the notice ledger holds this exact outcome as delivered.
     ``refused``/``unroutable`` deliveries and any exception set ``notify_error``
-    and leave ``notified_at`` unset. Never raises.
+    and leave ``notified_at`` unset (cleared when a changed outcome fails). Never raises.
     """
     try:
         target = record.get("notify_to")
-        if not target or record.get("notified_at") or record.get("state") in _NON_TERMINAL:
+        if not target or record.get("state") in _NON_TERMINAL:
             return record
         if record.get("executor") == "headless" and _headless_owner_live(record):
             return record
         out: dict[str, Any] = dict(record)
-        message = bridge.make_message(FROM_IDENTITY, target, _text(record))
-        message = replace(message, id=uuid5(NAMESPACE_URL, f"workflow.fire:{record['fire_id']}:{target}").hex)
-        delivery = bridge.route(message)
+        delivery = notice_ledger.deliver(record["fire_id"], FROM_IDENTITY, target, _text(record),
+                                         already_notified=bool(record.get("notified_at")))
+        if delivery.status == notice_ledger.ALREADY_DELIVERED:
+            if record.get("notified_at"):
+                return record
+            out["notify_status"] = "delivered"
+            out["notified_at"] = datetime.now(timezone.utc).isoformat()
+            out.pop("notify_error", None)
+            return out
         out["notify_status"] = delivery.status
         if delivery.status in ("refused", "unroutable"):
             out["notify_error"] = f"{delivery.status}: {delivery.reason}"
+            out.pop("notified_at", None)
         else:
             out["notified_at"] = datetime.now(timezone.utc).isoformat()
             out.pop("notify_error", None)
@@ -125,7 +130,7 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True) -> dict:
     from coordinator_core.locked_write import LockTimeout, held_lock
     from coordinator_core.ops.workflow_fire import fire
 
-    def persist(value):
+    def persist(value: dict) -> dict:
         if value.get("executor") == "headless":
             # Preserve engine-authored run/landing truth instead of parsing a Claude log.
             from coordinator_core.ops.workflow_fire import headless
@@ -133,7 +138,7 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True) -> dict:
             return value
         return fire._write_record(path, value)
 
-    def update(current):
+    def update(current: dict) -> dict:
         if current.get("executor") == "headless":
             if _headless_owner_live(current):
                 return current
@@ -144,7 +149,7 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True) -> dict:
             refreshed = fire._refresh_record_state(current)
         if refreshed is not current:
             refreshed = persist(refreshed)
-        if notify and refreshed.get("notify_to") and not refreshed.get("notified_at") and refreshed.get("state") == "exited":
+        if notify and refreshed.get("notify_to") and refreshed.get("state") == "exited":
             notified = notify_terminal(refreshed)
             if notified != refreshed:
                 return persist(notified)
