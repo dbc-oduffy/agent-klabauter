@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.rulings import detect as detect_module
-from coordinator_core.rulings.contract import Ruling
+from coordinator_core.rulings.contract import Ruling, Target
 from coordinator_core.rulings.detect import _quantity_re, detect
 
 R = Ruling(
@@ -233,3 +233,156 @@ def test_prose_naming_the_ruling_without_a_row_stays_refused(tmp_path):
 def test_follow_up_exit_never_adds_an_unnamed_deferral(tmp_path):
     out = _run("plan.prep_gate leftovers go to a follow-up ask.", tmp_path)
     assert out["unnamed_deferrals"] == []
+
+
+_NEGATED_HANDOFFS = [
+    "plan.prep_gate: no row asks the PM for a grant.",
+    "plan.prep_gate: never ask the PM.",
+    "plan.prep_gate: never ask the PM to approve it.",
+    "plan.prep_gate: Nothing is deferred to the PM.",
+    "plan.prep_gate: Do not wait for the PM.",
+    "plan.prep_gate: we won't park this on the PM.",
+    "plan.prep_gate: there are no open questions.",
+]
+_REAL_HANDOFFS = [
+    "plan.prep_gate: Do not change the parser; awaiting the PM.",
+    "plan.prep_gate: The gate is not built, needs a PM ruling.",
+    "plan.prep_gate: The gate is not built and needs a PM ruling.",
+    "plan.prep_gate: Do not guess, wait for the PM.",
+    "plan.prep_gate: not without the PM to decide.",
+    "plan.prep_gate: Never mind that. The PM to decide.",
+]
+
+
+@pytest.mark.parametrize("text", _NEGATED_HANDOFFS)
+def test_a_negated_handoff_in_scope_of_a_ruling_passes(tmp_path, text):
+    out = _run(text, tmp_path)
+    assert out["verdict"] == "pass", out
+    assert out["deferred"] == [] and out["unnamed_deferrals"] == []
+
+
+@pytest.mark.parametrize("text", _REAL_HANDOFFS)
+def test_a_handoff_outside_the_negation_clause_still_refuses(tmp_path, text):
+    out = _run(text, tmp_path)
+    assert out["verdict"] == "refuse", out
+    assert out["locations"][0]["line"] == 1
+
+
+def test_a_negation_word_inside_an_identifier_is_not_negation(tmp_path):
+    out = _run("plan.prep_gate: no-pending-pm is not-a-thing_never, awaiting the PM.", tmp_path)
+    assert out["verdict"] == "refuse"
+    assert _run("plan.prep_gate: do-not-touch/never.md is awaiting the PM.", tmp_path)["verdict"] == "refuse"
+
+
+def test_a_negated_follow_up_exit_is_not_a_deferral_and_a_real_one_stays(tmp_path):
+    assert _run("plan.prep_gate: there is no follow-up ask.", tmp_path)["verdict"] == "pass"
+    assert _run("plan.prep_gate: leftovers go to a follow-up ask.", tmp_path)["deferred"] == ["no-pending-pm"]
+
+
+FRONTMATTER = "---\ntitle: t\n---\n\n"
+
+
+def test_locations_name_phrase_line_and_text_for_each_unnamed_phrase(tmp_path):
+    text = FRONTMATTER + "Intro.\n\nThe repo is awaiting the PM.\n\nmid\n\nThe repo is awaiting the PM.\n"
+    out = _run(text, tmp_path)
+    assert out["unnamed_deferrals"] == ["The repo is awaiting the PM."]
+    assert [(loc["kind"], loc["phrase"], loc["line"], loc["text"]) for loc in out["locations"]] == [
+        ("unnamed", "awaiting the PM", 7, "The repo is awaiting the PM."),
+        ("unnamed", "awaiting the PM", 11, "The repo is awaiting the PM."),
+    ]
+
+
+def test_locations_hold_for_crlf_text(tmp_path):
+    text = (FRONTMATTER + "Intro.\n\nThe repo is awaiting the PM.\n").replace("\n", "\r\n")
+    (loc,) = _run(text, tmp_path)["locations"]
+    assert (loc["line"], loc["text"]) == (7, "The repo is awaiting the PM.")
+
+
+def test_a_deferred_ruling_is_located_at_the_defer_phrase(tmp_path):
+    text = FRONTMATTER + "Intro.\n\nplan.prep_gate threshold is pending a PM ruling on what to block?\n"
+    out = _run(text, tmp_path)
+    assert out["deferred"] == ["no-pending-pm"]
+    assert out["locations"] == [
+        {
+            "kind": "deferred",
+            "phrase": "pending a PM ruling",
+            "line": 7,
+            "text": "plan.prep_gate threshold is pending a PM ruling on what to block?",
+            "ruling": "no-pending-pm",
+        }
+    ]
+
+
+def test_a_follow_up_deferral_is_located_at_the_follow_up_phrase(tmp_path):
+    text = FRONTMATTER + "Intro.\n\nplan.prep_gate leftovers go to a follow-up ask.\n"
+    (loc,) = _run(text, tmp_path)["locations"]
+    assert (loc["kind"], loc["phrase"], loc["line"], loc["ruling"]) == ("deferred", "follow-up ask", 7, "no-pending-pm")
+
+
+def test_each_contradiction_reason_is_located(tmp_path):
+    text = FRONTMATTER + "Intro.\n\nWe override no-pending-pm here.\n"
+    (loc,) = _run(text, tmp_path)["locations"]
+    assert loc == {
+        "kind": "contradicted",
+        "phrase": "no-pending-pm",
+        "line": 7,
+        "text": "We override no-pending-pm here.",
+        "ruling": "no-pending-pm",
+        "reason": "cited_with_negation",
+    }
+    explicit = _run(FRONTMATTER + "a\n\ncontradicts: no-pending-pm\n", tmp_path)["locations"][0]
+    assert (explicit["reason"], explicit["line"]) == ("explicit_contradicts", 7)
+
+
+def test_a_target_mismatch_is_located_past_a_dropped_pm_turn_line(tmp_path):
+    ruling = Ruling(
+        id="cap",
+        pm_turn="x",
+        scope=("budget",),
+        text="the gate threshold is 5 mm",
+        recorded="2026-11-21",
+        targets=(Target(quantity="gate threshold", value=5, unit="mm", comparator="=="),),
+    )
+    text = "pm_turn: turn.md 2026-11-22 other-id\n\nThe budget gate threshold is 9 mm.\n"
+    (loc,) = _run(text, tmp_path, [ruling])["locations"]
+    assert (loc["reason"], loc["line"], loc["text"]) == ("target_mismatch", 3, "The budget gate threshold is 9 mm.")
+
+
+_RULE_TEXT = "choose views before seeing the score"
+V = Ruling(id="view-rule", pm_turn="x", scope=("views",), text=_RULE_TEXT, recorded="2026-11-21")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No executor chooses between view 0 only and all views after seeing a score (view-rule).",
+        "Never choose between view 0 only and all views after seeing a score (view-rule).",
+        "Do not choose between view 0 only and all views after seeing a score (view-rule).",
+        "Do not choose between view 0 only and all views after seeing a score [view-rule].",
+        "Do not wait for the PM, per view-rule.",
+        "Do not wait for the PM; view-rule says so.",
+        "Not a rewrite. view-rule governs the choice.",
+    ],
+)
+def test_a_citation_outside_the_negation_clause_or_behind_a_negative_rule_is_no_contradiction(tmp_path, text):
+    assert _run(text, tmp_path, [V])["verdict"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We will not follow view-rule",
+        "We are not honouring view-rule here",
+        "We withdraw view-rule",
+        "We will not follow this ruling (view-rule).",
+        "We withdraw this ruling (view-rule).",
+        "We will not follow it (view-rule).",
+        "Never choose views early (not view-rule).",
+        "We will not follow view-rule, which is wrong.",
+    ],
+)
+def test_a_citation_rejected_in_its_own_clause_is_a_contradiction(tmp_path, text):
+    out = _run(text, tmp_path, [V])
+    assert out["contradicted"] == ["view-rule"]
+    assert out["reasons"] == {"view-rule": ["cited_with_negation"]}
+    assert out["locations"][0]["line"] == 1

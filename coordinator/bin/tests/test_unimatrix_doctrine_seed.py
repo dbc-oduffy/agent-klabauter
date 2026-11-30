@@ -527,3 +527,85 @@ def test_rendered_peer_doctrine_binds_skills_root_and_leaves_no_token(tmp_path: 
 def test_main_is_a_refusing_library_entrypoint(capsys: pytest.CaptureFixture[str]) -> None:
     assert ds.main(["--any"]) == 2
     assert "library module" in capsys.readouterr().err
+
+
+def test_block_write_is_atomic_keeps_mode_and_a_slot_symlink(tmp_path: Path) -> None:
+    real = tmp_path / "dots" / "AGENTS.md"
+    real.parent.mkdir()
+    real.write_bytes(b"user\r\n")
+    os.chmod(real, 0o640)
+    link = tmp_path / "AGENTS.md"
+    link.symlink_to(real)
+    assert ds.seed_block(link, f"{B}\nA\n{E}\n", B, E) == "added"
+    assert link.is_symlink()
+    assert real.read_bytes().startswith(b"user\r\n")
+    assert (real.stat().st_mode & 0o777) == 0o640
+    assert [p.name for p in real.parent.iterdir()] == ["AGENTS.md"]
+
+
+def test_a_new_block_file_takes_the_umask_default(tmp_path: Path) -> None:
+    previous = os.umask(0o022)
+    try:
+        f = tmp_path / "AGENTS.md"
+        assert ds.seed_block(f, f"{B}\nA\n{E}\n", B, E) == "created"
+    finally:
+        os.umask(previous)
+    assert (f.stat().st_mode & 0o777) == 0o644
+
+
+def test_write_leaves_the_file_when_it_changed_since_it_was_read(tmp_path: Path) -> None:
+    f = tmp_path / "AGENTS.md"
+    f.write_bytes(b"read this\n")
+    with pytest.raises(OSError):
+        ds._write_rules(f, "new\n", expected=b"older bytes\n")
+    with pytest.raises(OSError):
+        ds._write_rules(tmp_path / "absent.md", "new\n", expected=b"was here\n")
+    assert f.read_bytes() == b"read this\n"
+    assert not (tmp_path / "absent.md").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["AGENTS.md"]
+
+
+def test_seed_and_unseed_raise_when_a_peer_edits_before_the_replace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    f = tmp_path / "AGENTS.md"
+    f.write_bytes(b"user\n")
+    real = ds._managed_parts
+
+    def edit_first(text, begin, end):
+        f.write_bytes(b"peer edit\n")
+        return real(text, begin, end)
+
+    monkeypatch.setattr(ds, "_managed_parts", edit_first)
+    with pytest.raises(OSError):
+        ds.seed_block(f, f"{B}\nA\n{E}\n", B, E)
+    assert f.read_bytes() == b"peer edit\n"
+    monkeypatch.setattr(ds, "_managed_parts", real)
+    ds.seed_block(f, f"{B}\nA\n{E}\n", B, E)
+    seeded = f.read_bytes()
+    monkeypatch.setattr(ds, "_managed_parts", edit_first)
+    with pytest.raises(OSError):
+        ds.unseed_block(f, B, E)
+    assert f.read_bytes() == b"peer edit\n"
+    assert seeded.startswith(b"peer edit\n")
+
+
+def test_check_reports_the_status_and_writes_nothing(tmp_path: Path) -> None:
+    f = tmp_path / "AGENTS.md"
+    assert ds.seed_block(f, f"{B}\nA\n{E}\n", B, E, check=True) == "created"
+    assert not f.exists()
+    f.write_bytes(b"user\n")
+    assert ds.seed_block(f, f"{B}\nA\n{E}\n", B, E, check=True) == "added"
+    assert f.read_bytes() == b"user\n"
+    ds.seed_block(f, f"{B}\nA\n{E}\n", B, E)
+    assert ds.seed_block(f, f"{B}\nA\n{E}\n", B, E, check=True) == "present"
+    before = f.read_bytes()
+    assert ds.seed_block(f, f"{B}\nB\n{E}\n", B, E, check=True) == "updated"
+    assert f.read_bytes() == before
+
+
+def test_doctrine_block_from_texts_matches_the_tree_render(tmp_path: Path) -> None:
+    (tmp_path / "global-doctrine" / "rules").mkdir(parents=True)
+    (tmp_path / "global-doctrine" / "CLAUDE.md").write_text("claude\n\n")
+    (tmp_path / "global-doctrine" / "rules" / "rules.md").write_text("rules\n")
+    assert ds.render_doctrine_block("claude\n\n", "rules\n", 10000) == ds.render_coordinator_doctrine(tmp_path, 10000)
+    with pytest.raises(ValueError):
+        ds.render_doctrine_block("claude", "rules", 50)

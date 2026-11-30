@@ -163,6 +163,9 @@ _FAMILY = "handoff"
 #: gate rather than duplicated (the two copies used to read byte-for-byte
 #: the same string from two module-local constants).
 _SCAN_REASON_WORKTREE_DIRTY = REASON_WORKTREE_DIRTY
+_SCAN_REASON_GIT_EXCLUDED = (
+    "git-excluded: untracked and matched by an ignore rule, not archivable"
+)
 _SCAN_REASON_NOT_TERMINAL = "not-terminal"
 _SCAN_REASON_SHIPPED_IN_UNRESOLVABLE = "shipped-in-unresolvable"
 #: A record carrying a `status` this repo's own handoff.schema.json does not
@@ -612,6 +615,30 @@ def _dirty_relpaths_in_process(worktree: Path, ordered: Sequence[str]) -> Option
         if not matches:
             dirty.add(rel)
     return dirty
+
+
+def _git_excluded_relpaths(worktree: Path, relpaths: Sequence[str]) -> set:
+    """Untracked paths an ignore rule excludes, answered in process.
+
+    trap: porcelain omits ignored paths and the in-process dirty arm calls any
+    index-absent path dirty, so without this an excluded baton is archived on
+    one arm and mislabelled worktree-dirty on the other. A tracked path that
+    matches a rule is not excluded. A matcher gap or index parse failure
+    answers "not excluded" and leaves the dirty rail to decide.
+    """
+    if not relpaths:
+        return set()
+    from coordinator_core.git.ignore_match import IgnoreMatcher
+
+    matcher = IgnoreMatcher(worktree)
+    ignored = [rel for rel in relpaths if matcher.ignored(rel, False)]
+    if not ignored:
+        return set()
+    try:
+        tracked = parse_index_identity(worktree, wanted=ignored)
+    except _IndexParseError:
+        return set()
+    return {rel for rel in ignored if rel not in tracked}
 
 
 def _dirty_handoff_relpaths(
@@ -1101,6 +1128,18 @@ def _scan_terminal(
 
     if not survivors:
         return results
+
+    excluded = _git_excluded_relpaths(worktree_root, [rel for _p, rel, _m, _s, _b in survivors])
+    if excluded:
+        kept = []
+        for item in survivors:
+            if item[1] in excluded:
+                _refuse(item[1], _SCAN_REASON_GIT_EXCLUDED)
+            else:
+                kept.append(item)
+        survivors = kept
+        if not survivors:
+            return results
 
     # Rail 1 — worktree-dirty exclusion, scoped to SURVIVORS ONLY (C3).
     # known_dirty_relpaths (in-plane reuse) short-circuits the git status

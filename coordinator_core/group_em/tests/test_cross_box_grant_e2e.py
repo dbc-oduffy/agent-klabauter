@@ -70,14 +70,14 @@ def signed_membership(tmp_path_factory):
     for box, pub in (("box-aaaa0001", keys["relay-a"][1]), ("box-bbbb0002", keys["relay-b"][1])):
         member = {"box": box, "host": f"{box}.local", "user": "tester", "relay_pub": pub, "from_cidrs": ["10.0.0.0/24"]}
         snap = mem.next_snapshot(snap, {"op": "join", "member": member})
-    sig = mem.FakeSigner(keys["signer"][0], environ={}).sign(mem.canonical_bytes(snap))
     home = root / "home"
     mem.write_pin(home, keys["signer"][1])
-    # adopt's ssh verify does `import lib` then `from cc_invoke import ...`: an ambient namespace `lib`
-    # on sys.path would shadow coordinator/bin/lib, so bind the bin package for the adopt only.
+    # trap: sign and adopt do `import lib` then `from cc_invoke import ...`: an ambient namespace `lib`
+    # on sys.path would shadow coordinator/bin/lib, so bind the bin package around both.
     with pytest.MonkeyPatch.context() as mp:
         mp.syspath_prepend(str(BIN))
         mp.delitem(sys.modules, "lib", raising=False)
+        sig = mem.FakeSigner(keys["signer"][0], environ={}).sign(mem.canonical_bytes(snap))
         mem.adopt(home, snap, sig, notifier=lambda *_: None)
     return mem.membership_dir(home)
 
@@ -334,6 +334,11 @@ def _pinned_world(w, peer, pin_key_of):
                     arg, stdin_text, peer=peer,
                     receive=lambda env: suite_grant.receive_relayed_grant(env, home=home_b),
                 )
+            elif mode == "revoke":
+                reply = relay.revoke(
+                    arg, stdin_text, peer=peer,
+                    receive=lambda env: relayed_grant_peer.receive_relayed_revoke(env, home_b),
+                )
             else:
                 reply = relay.keypin(
                     arg, stdin_text, peer=peer,
@@ -384,3 +389,103 @@ def test_a_stale_pin_whose_key_belongs_to_another_member_still_refuses_and_store
     assert replies and all(r.get("reason") == "issuer_not_peer" for _, r in replies)
     assert not _relayed_file(w).exists()
     assert box_key.pinned_fingerprint(w["ids"]["a"], w["home_b"]) is None
+
+
+GIPSY_OPAQUE = "box-bbbb0002"
+
+
+@pytest.fixture(scope="module")
+def signing_keys(tmp_path_factory):
+    root = tmp_path_factory.mktemp("opaque-keys")
+    return {name: _keygen(root / name) for name in ("signer", "machine-a", "gipsy")}
+
+
+def _install_membership(w, machine_a_box_id, gipsy_box_id):
+    """Replace both homes' verified membership with name-keyed rows `machine-a`/`gipsy` carrying the given signed `box_id`s."""
+    keys, mem = w["keys"], member_box._membership()
+    snap = None
+    for name, box_id in (("machine-a", machine_a_box_id), ("gipsy", gipsy_box_id)):
+        member = {
+            "box": name, "host": f"{name}.local", "user": "tester", "relay_pub": keys[name][1],
+            "from_cidrs": ["10.0.0.0/24"], "box_id": box_id,
+        }
+        snap = mem.next_snapshot(snap, {"op": "join", "member": member})
+    parent = w["home_a"].parent
+    scratch = parent / f"membership-scratch-{len(list(parent.glob('membership-scratch-*')))}"
+    mem.write_pin(scratch, keys["signer"][1])
+    with pytest.MonkeyPatch.context() as mp:
+        mp.syspath_prepend(str(BIN))
+        mp.delitem(sys.modules, "lib", raising=False)
+        sig = mem.FakeSigner(keys["signer"][0], environ={}).sign(mem.canonical_bytes(snap))
+        mem.adopt(scratch, snap, sig, notifier=lambda *_: None)
+    for home in (w["home_a"], w["home_b"]):
+        target = mem.membership_dir(home)
+        shutil.rmtree(target, ignore_errors=True)
+        shutil.copytree(mem.membership_dir(scratch), target)
+
+
+@pytest.fixture
+def opaque_world(world, signing_keys):
+    """A issues under its real minted `box-<hex>` id; membership rows are keyed by name and bind that id."""
+    w = world
+    w["keys"] = signing_keys
+    box_registry._identity_path(w["home_a"]).unlink()
+    a_id = box_registry.ensure_identity(w["home_a"])
+    assert a_id.startswith("box-") and a_id == box_registry.local_box_id(w["home_a"])
+    box_registry._write(box_registry._identity_path(w["home_b"]), {"schema_version": 1, "box_id": "gipsy", "minted_at": 0})
+    w["ids"] = {"a": a_id, "b": "gipsy"}
+    w["target"] = f"gipsy:{PEER}"
+    _install_membership(w, a_id, GIPSY_OPAQUE)
+    return w
+
+
+def test_opaque_issuer_box_id_under_a_name_pin_is_accepted_and_b_checks_granted(opaque_world, capsys):
+    w = opaque_world
+    replies = _pinned_world(w, "machine-a", "machine-a")
+    _no_spawn(w)
+    code, out = _grant(w, capsys)
+    assert code == 0, out
+    assert [(m, r.get("ok")) for m, r in replies] == [("grant", False), ("keypin", True), ("grant", True)]
+    stored = json.loads(_relayed_file(w).read_text(encoding="utf-8"))["envelope"]
+    assert stored["issuer_box_id"] == w["ids"]["a"] and stored["issuer_box_id"] != "machine-a"
+    assert box_key.pinned_fingerprint("machine-a", w["home_b"]) == box_key.own_fingerprint(w["home_a"])
+    code, out = _check(w, capsys)
+    assert code == 0 and "basis: group-em-grant" in out
+
+
+def test_opaque_issuer_box_id_revoke_under_a_name_pin_reaches_b_and_check_reads_revoked(opaque_world, capsys):
+    w = opaque_world
+    replies = _pinned_world(w, "machine-a", "machine-a")
+    _no_spawn(w)
+    assert _grant(w, capsys)[0] == 0
+    _as(w, "a", HOLDER)
+    assert w["cli"].main(["group-em-revoke", w["target"]]) == 0
+    capsys.readouterr()
+    assert replies[-1][0] == "revoke" and replies[-1][1].get("ok") is True
+    assert not _relayed_file(w).exists()
+    code, out = _check(w, capsys)
+    assert code != 0 and "revoked" in out and "basis:" not in out
+
+
+@pytest.mark.parametrize("bind", ["unbound", "bound_to_another_member"])
+def test_opaque_issuer_box_id_not_bound_to_the_pinned_member_is_issuer_not_peer(opaque_world, capsys, bind):
+    w = opaque_world
+    a_id = w["ids"]["a"]
+    if bind == "unbound":
+        _install_membership(w, "box-0000dead", GIPSY_OPAQUE)
+    else:
+        _install_membership(w, GIPSY_OPAQUE, a_id)
+    replies = _pinned_world(w, "machine-a", "machine-a")
+    _no_spawn(w)
+    code, out = _grant(w, capsys)
+    assert code != 0, out
+    assert replies and all(r.get("reason") == "issuer_not_peer" for _, r in replies)
+    assert not _relayed_file(w).exists()
+    assert box_key.pinned_fingerprint("machine-a", w["home_b"]) is None
+    assert box_key.pinned_fingerprint(a_id, w["home_b"]) is None
+
+
+def test_neither_resolver_takes_the_engine_identity_alias():
+    mini = [{"box": "mac-mini"}]
+    assert member_box.member_name_for_issuer(mini, "box-65fdb5b0") is None
+    assert member_box._membership().member_for_box_id(mini, "box-65fdb5b0") is None

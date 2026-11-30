@@ -52,6 +52,11 @@ STAGED_UNPACK_JS = (
 STAGED_TWIN_OVER_CAP_HEAD = "staged twin over the Workflow runner cap"
 
 
+# invariant: whole-line markers; text between them is read only before stage, and no region holds the STAGED_INLINE_SLOT line.
+PLANNING_REGION_OPEN = "// planning-region:open"
+PLANNING_REGION_CLOSE = "// planning-region:close"
+
+
 # Suffix of an emitted run script; the JS readers splice this constant rather than restate it.
 RUN_SCRIPT_SUFFIX = ".workflow.mjs"
 

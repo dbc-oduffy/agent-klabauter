@@ -2592,6 +2592,22 @@ def _is_stamp_field_error(error: Mapping[str, Any]) -> bool:
 RULINGS_KIND = "ruling-deferred-or-contradicted"
 
 
+_RULING_LOCATIONS_SHOWN = 12
+
+
+def _ruling_locations(locations: List[Dict[str, Any]]) -> str:
+    """Where in the plan each RULINGS finding matched: line number, matched phrase and line text."""
+    if not locations:
+        return ""
+    rows = []
+    for loc in locations[:_RULING_LOCATIONS_SHOWN]:
+        tag = ", ".join(str(loc[k]) for k in ("ruling", "reason") if loc.get(k)) or "unnamed"
+        rows.append(f"line {loc['line']} '{loc['phrase']}' [{tag}]: {loc['text']}")
+    more = len(locations) - _RULING_LOCATIONS_SHOWN
+    tail = f" (+{more} more)" if more > 0 else ""
+    return " Matched: " + " | ".join(rows) + tail + "."
+
+
 def _rulings(text: str, repo_root: Path) -> Dict[str, Any]:
     """Gate the already-read plan ``text`` against the accepted PM rulings register.
 
@@ -2618,7 +2634,8 @@ def _rulings(text: str, repo_root: Path) -> Dict[str, Any]:
     )
     return _defect(
         RULINGS_KIND,
-        f"{'; '.join(parts)}. Route: {route}. Fix: drop the deferral, or cite the newer PM turn "
+        f"{'; '.join(parts)}.{_ruling_locations(reply.get('locations') or [])} Route: {route}. "
+        "Fix: drop the deferral, or cite the newer PM turn "
         "(`pm_turn: <ref> <YYYY-MM-DD> <ruling-id>`); an unruled question goes to the route "
         "as a named question; a follow-up ask is no exit: add a plan-tasks row whose "
         f"traces_to_brief or body cites the ruling id.{verbatims}",

@@ -17,9 +17,14 @@ _PLUGIN_ROOT = resolve_plugin_root()
 _SCHEMA = '{"type": "object", "required": ["a", "b"], "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}'
 
 
-def _compose(monkeypatch, *, hoist: bool) -> str:
-    """The production bare ask (installed plan-blitz asset, no stubs), cap lifted so size never refuses."""
+def _compose(monkeypatch, *, hoist: bool, shorten: bool = False) -> str:
+    """The production bare ask (installed plan-blitz asset, no stubs), cap lifted so size never refuses; the rename and minify passes run only with `shorten`."""
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", hoist)
+    monkeypatch.setattr(ask_compose, "_share_body_blocks", lambda script: script)
+    if not shorten:
+        monkeypatch.setattr(ask_compose, "_STAGE_MEMO", {})
+        monkeypatch.setattr(ask_compose._script_rename, "shorten_identifiers", lambda s, _reserved: s)
+        monkeypatch.setattr(ask_compose._script_minify, "minify_code", lambda s, _protected: s)
     assert _PLUGIN_ROOT, "plugin root did not resolve at import; plan-blitz.mjs is unreachable"
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", _PLUGIN_ROOT)
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)

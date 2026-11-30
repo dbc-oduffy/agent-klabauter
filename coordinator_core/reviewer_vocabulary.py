@@ -126,4 +126,4 @@ DELEGATE_REVIEWERS = frozenset(
 #: a derived superset does not reintroduce the drift hazard that passage
 #: forbids. Adding a name here does NOT arm commit credit; adding a name to
 #: ``DELEGATE_REVIEWERS`` does.
-CLOSE_RECEIPT_REVIEWERS = DELEGATE_REVIEWERS | {"overengineering-reviewer"}
+CLOSE_RECEIPT_REVIEWERS = DELEGATE_REVIEWERS | {"overengineering-reviewer", "staff-game-dev"}

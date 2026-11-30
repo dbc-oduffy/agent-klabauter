@@ -28,9 +28,31 @@ from pathlib import Path
 
 import pytest
 
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from coordinator_core.testing import setup_test_guard  # noqa: E402
+
 pytestmark = pytest.mark.complete
 
 _SETUP_PY_PATH = Path(__file__).resolve().parent / "setup.py"
+
+
+# trap: the names equal the root conftest's fixtures so these override rather than stack; renaming one double-applies it.
+@pytest.fixture(autouse=True)
+def _real_home_tripwire(request):
+    yield from setup_test_guard.real_home_tripwire(request)
+
+
+@pytest.fixture(autouse=True)
+def _checkout_runtime_untrack_stub(request):
+    yield from setup_test_guard.checkout_runtime_untrack_stub(request, always=True)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_settings_home(request, tmp_path_factory):
+    yield from setup_test_guard.isolate_settings_home(request, tmp_path_factory, repoint_home=True)
 
 
 def _load_setup_module():
@@ -1277,6 +1299,7 @@ def _stub_main_beyond_provisioning(setup_mod, monkeypatch, tmp_path):
         "seed_gem_cross_repo_commit_default", "repair_status_lines",
         "refresh_group_em_home", "migrate_group_em_inbox",
         "apply_transcript_retention_default", "install_global_doctrine_files",
+        "install_host_doctrine_slots",
         "install_precompiled_bytecode", "install_general_work_ensure", "install_box_capability",
         "install_box_identity",
         "install_repo_discovery", "install_record_receipt", "install_write_hook_plane_verdict",

@@ -17,7 +17,9 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 
 DOCTRINE_BEGIN = "<!-- BEGIN coordinator-doctrine (managed by unimatrix-install; edits inside are overwritten) -->"
@@ -67,12 +69,44 @@ def _managed_parts(text, begin, end):
     return text[:start], text[start:stop], tail, note
 
 
-def _read_rules(path):
-    return path.read_bytes().decode("utf-8", errors="surrogateescape")
+def _decode(raw) -> str:
+    return raw.decode("utf-8", errors="surrogateescape")
 
 
-def _write_rules(path, text):
-    path.write_bytes(text.encode("utf-8", errors="surrogateescape"))
+_UNSET = object()
+
+
+def _write_rules(path, text, expected=_UNSET) -> None:
+    """Replace the resolved file atomically (a slot symlink stays a symlink); OSError when it no longer holds `expected` bytes (None: absent)."""
+    target = Path(os.path.realpath(path))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text.encode("utf-8", errors="surrogateescape"))
+        if mode is None:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        os.chmod(tmp, mode)
+        if expected is not _UNSET:
+            try:
+                current = target.read_bytes()
+            except FileNotFoundError:
+                current = None
+            if current != expected:
+                raise OSError(f"{target} changed while it was being rewritten; left as found")
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def split_block(text, begin, end):
@@ -85,17 +119,18 @@ def _outside(before, after, note):
     return (before.removesuffix("\n") if note else before) + after
 
 
-def seed_block(path, block, begin, end) -> str:
-    """Append after operator rules, or update the existing span in place."""
+def seed_block(path, block, begin, end, check=False) -> str:
+    """Append after operator rules, or update the existing span in place; check=True returns the status and writes nothing."""
     path = Path(path)
     exists = path.exists()
-    text = _read_rules(path) if exists else ""
+    raw = path.read_bytes() if exists else None
+    text = _decode(raw) if exists else ""
     parts = _managed_parts(text, begin, end)
     if parts is None:
         # invariant: each new block owns one preceding LF and carries the original file's existence.
         note = _CREATED if not exists or _CREATED in text.splitlines() else _EXISTING
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _write_rules(path, text + "\n" + block.rstrip("\r\n") + "\n" + note + "\n")
+        if not check:
+            _write_rules(path, text + "\n" + block.rstrip("\r\n") + "\n" + note + "\n", raw)
         return "added" if exists else "created"
     before, managed, _, _ = parts
     eol = re.match(r"\r\n|[\r\n]", managed[len(begin):]).group()
@@ -103,16 +138,17 @@ def seed_block(path, block, begin, end) -> str:
     new = content.replace("\n", eol) + managed[managed.rindex(end) + len(end):]
     if new == managed:
         return "present"
-    _write_rules(path, before + new + text[len(before) + len(managed):])
+    if not check:
+        _write_rules(path, before + new + text[len(before) + len(managed):], raw)
     return "updated"
 
 
-def unmanaged_extent(path, *blocks):
+def unmanaged_extent(path, *blocks) -> "tuple[int, int]":
     """Return the count of non-blank lines and the exact byte extent of unmanaged text."""
     path = Path(path)
     if not path.exists():
         return 0, 0
-    outside = _read_rules(path)
+    outside = _decode(path.read_bytes())
     for begin, end in blocks:
         parts = _managed_parts(outside, begin, end)
         if parts:
@@ -126,13 +162,14 @@ def unseed_block(path, begin, end) -> str:
     path = Path(path)
     if not path.exists():
         return "absent"
-    parts = _managed_parts(_read_rules(path), begin, end)
+    raw = path.read_bytes()
+    parts = _managed_parts(_decode(raw), begin, end)
     if parts is None:
         return "absent"
     before, _, after, note = parts
     rest = _outside(before, after, note)
     if rest or note != _CREATED:
-        _write_rules(path, rest)
+        _write_rules(path, rest, raw)
     else:
         path.unlink()
     return "removed"
@@ -141,7 +178,12 @@ def unseed_block(path, begin, end) -> str:
 def render_coordinator_doctrine(plugin_root, cap_bytes) -> str:
     """Return the managed block of global-doctrine CLAUDE.md then rules.md; ValueError above cap_bytes UTF-8 bytes."""
     root = Path(plugin_root)
-    body = "\n\n".join((root / rel).read_text(encoding="utf-8").strip("\n") for rel in DOCTRINE_SOURCES)
+    return render_doctrine_block(*((root / rel).read_text(encoding="utf-8") for rel in DOCTRINE_SOURCES), cap_bytes)
+
+
+def render_doctrine_block(claude_text, rules_text, cap_bytes) -> str:
+    """Return the managed block of the two doctrine texts; ValueError above cap_bytes UTF-8 bytes."""
+    body = "\n\n".join(t.strip("\n") for t in (claude_text, rules_text))
     block = f"{DOCTRINE_BEGIN}\n{body}\n\n{PER_PROJECT_STEER}\n{PROJECT_STEER}\n{DOCTRINE_END}\n"
     size = len(block.encode("utf-8")) + len(_EXISTING) + 2
     if size > cap_bytes:

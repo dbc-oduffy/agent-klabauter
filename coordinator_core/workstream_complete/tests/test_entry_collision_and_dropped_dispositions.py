@@ -54,6 +54,49 @@ def test_second_close_with_different_title_is_a_collision(monkeypatch: pytest.Mo
     assert code != 0
 
 
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_unfilled_scaffold_with_computed_title_takes_the_decided_title(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    entry = tmp_path / "entry.md"
+    cce._write_entry(
+        str(entry), "sid-123456", "", "chain-x", False, _LOE, "", "2026-10-13", "",
+        computed_title="Accomplished: Plan Title From The Baton",
+    )
+    assert "Plan Title From The Baton" in entry.read_text(encoding="utf-8")
+
+    _code, res = _run(monkeypatch, tmp_path, entry, {"prose": _PROSE, "nature": "roadmap", "title": "Close WS1"})
+    assert res["failed"] == []
+    text = entry.read_text(encoding="utf-8")
+    assert "title: Close WS1" in text or 'title: "Close WS1"' in text
+    assert "Plan Title From The Baton" not in text
+    assert _PROSE in text
+
+    _code, again = _run(monkeypatch, tmp_path, entry, {"prose": _PROSE, "nature": "roadmap", "title": "Close WS1"})
+    assert again["failed"] == []
+    assert entry.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_filled_entry_of_another_close_still_collides_and_is_unchanged(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    entry = tmp_path / "entry.md"
+    cce._write_entry(
+        str(entry), "sid-123456", "", "chain-x", False, _LOE, "", "2026-10-13", "",
+        computed_title="Accomplished: Plan Title From The Baton",
+    )
+    base = {"prose": _PROSE, "nature": "roadmap"}
+    _code, first = _run(monkeypatch, tmp_path, entry, {**base, "title": "Close WS1"})
+    assert first["failed"] == []
+    filled = entry.read_text(encoding="utf-8")
+
+    code, second = _run(monkeypatch, tmp_path, entry, {**base, "title": "Close WS4"})
+    assert second["failed"] and "collision" in second["failed"][0]["error"]
+    assert code != 0
+    assert entry.read_text(encoding="utf-8") == filled
+
+
 def test_own_accomplished_scaffold_title_is_not_a_collision(tmp_path: Path) -> None:
     entry = tmp_path / "entry.md"
     entry.write_text('---\ntitle: "Accomplished: Close WS1"\n---\nbody\n', encoding="utf-8")

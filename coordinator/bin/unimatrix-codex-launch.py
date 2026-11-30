@@ -87,11 +87,18 @@ def tui_argv(codex, sock, args):
     return [codex, "--remote", f"unix://{sock}", *args]
 
 
+_VALUE_OPTIONS = frozenset({
+    "-c", "--config", "--enable", "--disable", "--remote", "--remote-auth-token-env",
+    "-i", "--image", "--local-provider", "-p", "--profile", "-s", "--sandbox",
+    "-C", "--cd", "--add-dir", "-a", "--ask-for-approval",
+})
+
+
 def select_model(args):
     """Select the codex em-role model (Sol) for standard EM launches; explicit native model overrides remain caller-owned."""
     option_end = args.index("--") if "--" in args else len(args)
     for i, arg in enumerate(args[:option_end]):
-        if arg in ("-m", "--model") or arg.startswith(("--model=", "-m=")):
+        if arg == "--model" or arg.startswith("--model=") or (arg.startswith("-m") and not arg.startswith("--")):
             return args, None
         if arg in ("-c", "--config") and i + 1 < len(args):
             if args[i + 1].split("=", 1)[0].strip() == "model":
@@ -101,7 +108,25 @@ def select_model(args):
     from coordinator_core.agent_pipe.model_tiers import model_for_role
 
     model = model_for_role("codex", "em")
-    return [*args[:option_end], "--model", model, *args[option_end:]], model
+    insert_at = 0
+    while insert_at < option_end and args[insert_at].startswith("-"):
+        insert_at += 2 if args[insert_at] in _VALUE_OPTIONS else 1
+    insert_at = min(insert_at, option_end)
+    return [*args[:insert_at], "--model", model, *args[insert_at:]], model
+
+
+def redirected_streams() -> dict[str, object]:
+    """Standard streams that are redirected to a real handle, keyed for subprocess; the rest are inherited."""
+    streams = {}
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            if stream is not None and not stream.isatty():
+                stream.fileno()
+                streams[name] = stream
+        except (ValueError, OSError, AttributeError):
+            continue
+    return streams
 
 
 def main(argv=None):
@@ -126,7 +151,8 @@ def main(argv=None):
               "starting codex without --remote", file=sys.stderr)
         sys.path.insert(0, str(HERE.parents[1]))
         from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh
-        return subprocess.call([codex, *args], env=place_installed_pwsh(dict(os.environ), os.environ, windows=True))
+        return subprocess.call([codex, *args], env=place_installed_pwsh(dict(os.environ), os.environ, windows=True),
+                               **redirected_streams())
     options = args[:args.index("--")] if "--" in args else args
     if expected or any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
         os.execv(codex, [codex, *args])

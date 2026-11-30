@@ -14,6 +14,7 @@ a measurement. Old commits are measurable only near HEAD; earlier growth needs t
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -243,6 +244,8 @@ def measure(literals: bool = True, pad_blitz: int = 0) -> dict:
             out["arms"][arm_key] = arm_out
         out["production_m_plus"] = production_m_plus(padded)
         out["ceiling_arms"] = ceiling_table(padded, pad_blitz)
+        out["ceiling_arms"]["arms"]["standalone_m_plus"] = standalone_m_plus(plugin_root)
+        out["twin"] = twin_table(plugin_root)
         out["in_run_commit_split"] = in_run_commit_split(plugin_root)
         out["bare_relayed_base"] = _bare_relayed_base(patches)
         out["budgets"] = {k: dict(v) for k, v in asb.STAGE_BUDGETS.items()}
@@ -503,6 +506,188 @@ def _bare_relayed_base(patches: _Patches) -> dict:
                 continue
             out[shape] = _size(script)
     return out
+
+
+STANDALONE_M_PLUS_REFERENCE_BYTES = 522971
+STANDALONE_REFIRE_NOTES = 4
+STANDALONE_BRIEF_REPEATS = 100
+TWIN_RUN_ID = "warp-2026-11-28-executor-leg-routing-and-deferred-emit-error-surfacing-b8ceb0-20261130T162724-804bc3"
+TWIN_PLAN_REL = "docs/plans/2026-11/2026-11-30-twin-fixture.md"
+TWIN_SIZING_REL = "state/sizings/2026-11/2026-11-30-twin-fixture.yaml"
+TWIN_SHAPES: dict[str, tuple[int, int, int]] = {"e56ee1": (4, 22_000, 537222), "c3fbf1": (7, 35_000, 549486)}
+_TWIN_ROWS = 8
+_TWIN_OVER_CAP = re.compile(r"twin is (\d+) bytes")
+
+
+def _mask_box_terms(patches) -> None:
+    """Mask the machine-local box terms, as the dispatch_emit test conftest does, so a size never varies per box."""
+    from coordinator_core import machine_resolver
+    from coordinator_core.bash_guards._heavy_admission_contract import KEY_VITEST_MAX_WORKERS
+    from coordinator_core.ops.dispatch_emit.cli import BOX_TERMS_KEY
+
+    real = machine_resolver.registry_get
+    masked = {BOX_TERMS_KEY, KEY_VITEST_MAX_WORKERS}
+    patches.setattr(machine_resolver, "registry_get", lambda key: None if key in masked else real(key))
+
+
+def _isolate_machine_local(patches, home: Path) -> None:
+    """Point the settings home's machine-local dir at `home`, so the measured run's tokens and live-run index never reach the real engine-records."""
+    from coordinator_core import _settings_home
+
+    patches.setattr(_settings_home, "machine_local_dir", lambda: home)
+
+
+def _emit_kwargs() -> dict:
+    """The `compose_ask_script` inputs `dispatch.emit` adds over a bare call: review roster and schemas, agent host, in-run commit, a refire's carried notes."""
+    from coordinator_core.ops.dispatch_emit import emit
+    from coordinator_core.ops.dispatch_emit.ask_brief import EmBrief
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
+    from coordinator_core.ops.review_mint.roster import EMIT_ROUTE_PLAN
+
+    roster, schemas = _load_review_inputs(EMIT_ROUTE_PLAN)
+    host = emit.resolve_agent_type_host(
+        coordinator_agent_type_host=os.environ.get("COORDINATOR_AGENT_TYPE_HOST"),
+        claude_plugin_root=os.environ.get("CLAUDE_PLUGIN_ROOT"),
+    )
+    return {
+        "review_roster_fragment": roster, "review_stage_schemas": schemas, "agent_type_host": host,
+        "in_run_commit": True, "ask_source": "pm", "restore_evicted_run": True,
+        "carried_notes": refire_notes(STANDALONE_REFIRE_NOTES), "prior_run_ids": REFIRE_PRIOR_RUN_IDS[:1],
+        "em_brief": EmBrief(text="Frame: probe brief. " * STANDALONE_BRIEF_REPEATS, source="inline", context=()),
+    }
+
+
+def standalone_m_plus(plugin_root: Optional[str]) -> dict:
+    """The b8ceb0 base: a standalone m_plus ask (no launcher child) composed with `dispatch.emit`'s inputs, as written to disk.
+
+    Bytes are those of `bind_script_literals(script)` with the repo root counted at the reference length.
+    `delta_from_reference` is the gap to `STANDALONE_M_PLUS_REFERENCE_BYTES`, the pre-reduction on-disk b8ceb0 script; negative is the saving."""
+    from coordinator_core.ops.dispatch_emit import ask_compose
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
+    from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_script_size_budget import _SIZING_REL, _measured, _write_sizing
+    from coordinator_core.temp_layout import managed_temp_dir
+
+    p = _Patches()
+    try:
+        _fixture_stack(p, plugin_root)
+        _mask_box_terms(p)
+        with managed_temp_dir("ask-bytes-probe-standalone-") as tmp:
+            root = Path(tmp)
+            _isolate_machine_local(p, root / ".machine-local")
+            _write_sizing(root)
+            script = ask_compose.compose_ask_script(
+                repo_root=str(root), prompt=None, sizing_rel=_SIZING_REL, run_id=TWIN_RUN_ID, session_id=None,
+                script_path=f"scratch/warp/{TWIN_RUN_ID}.workflow.mjs", staged_out={}, **_emit_kwargs(),
+            )
+            total = _measured(bind_script_literals(script), root)
+    finally:
+        p.undo()
+    return {
+        **_margin_row(total, ceiling), "reference_bytes": STANDALONE_M_PLUS_REFERENCE_BYTES,
+        "delta_from_reference": total - STANDALONE_M_PLUS_REFERENCE_BYTES,
+    }
+
+
+def _twin_plan(root: Path, per_row: int) -> None:
+    """A plan of `_TWIN_ROWS` rows, each writing `per_row` module and test pairs: the writes drive the manifest's size."""
+    rows = []
+    for i in range(_TWIN_ROWS):
+        writes = [
+            path for j in range(per_row) for path in (
+                f"coordinator_core/ops/dispatch_emit/stage_{j}/module_{i}_{j}.py",
+                f"coordinator_core/ops/dispatch_emit/stage_{j}/tests/test_module_{i}_{j}.py",
+            )
+        ]
+        listed = "".join(f"    - {w}\n" for w in writes)
+        rows.append(
+            f"- id: C{i}\n  title: t{i}\n  change_kind: script-edit\n  surface: {writes[0]}\n  writes:\n{listed}"
+            f"  body: |\n    row body.\n"
+        )
+    path = root / TWIN_PLAN_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "---\ntitle: p\ndeliverable_id: dlv-twin-abc123\n---\n\n# p\n\nprose\n\n## Tasks\n\n"
+        f"```yaml plan-tasks\n{''.join(rows)}```\n",
+        encoding="utf-8", newline="\n",
+    )
+    sizing = {
+        "schema": "sizing-object", "intent": "bound the twin", "estimate": {"tshirt": "M", "provisional": True},
+        "route": "plan", "detents": [], "fork": None, "xl_exit": None, "status": "sized",
+        "premise": {"provenance": "not-applicable", "evidence": "fixture"},
+        "pm_verbatims": [{"turn": 1, "text": "bound the twin"}], "interaction_mode": "pm",
+        "deliverable_id": "dlv-twin-abc123", "plan": TWIN_PLAN_REL,
+        "exit_criterion": {"statement": "done", "accepted": {"pm_quote": "yes", "on": "2026-11-24", "mode": "pm"}},
+    }
+    import yaml
+
+    target = root / TWIN_SIZING_REL
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(yaml.safe_dump(sizing, sort_keys=False), encoding="utf-8")
+
+
+def staged_twin(shape: str, plugin_root: Optional[str]) -> dict:
+    """Base, manifest and twin bytes of the launcher-child refire arm for a `TWIN_SHAPES` manifest, the twin left by `dispatch.ask_stage`.
+
+    The child script is composed with `dispatch.emit`'s inputs, bound, and written to `scratch/warp/<run>.workflow.mjs`
+    of a temp root; the installed plan-blitz is used and `ask_stage` runs under the real runner cap. The twin is
+    left by the production `ask_stage._handler` at the unlifted `reply_sidecar.READER_MAX_BYTES`: a twin the engine
+    refuses as over the cap is read from the refusal text (`refused: true`). `ValueError` when the manifest falls
+    under the shape's minimum, so a fixture that stops reproducing the shape fails loudly."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, ask_stage
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
+    from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_TWIN_OVER_CAP_HEAD
+    from coordinator_core.temp_layout import managed_temp_dir
+
+    per_row, min_manifest, refused_at = TWIN_SHAPES[shape]
+    p = _Patches()
+    try:
+        _fixture_stack(p, plugin_root)
+        _mask_box_terms(p)
+        with managed_temp_dir("ask-bytes-probe-twin-") as tmp:
+            root = Path(tmp)
+            _isolate_machine_local(p, root / ".machine-local")
+            (root / ".git").mkdir()
+            _twin_plan(root, per_row)
+            rd = record_dir(root, TWIN_RUN_ID)
+            rd.mkdir(parents=True, exist_ok=True)
+            (rd / "run.json").write_text(json.dumps({"sizing_rel": TWIN_SIZING_REL}), encoding="utf-8")
+            script = ask_compose.compose_ask_script(
+                repo_root=root.as_posix(), prompt=None, sizing_rel=TWIN_SIZING_REL, run_id=TWIN_RUN_ID, session_id=None,
+                script_path=f"scratch/warp/{TWIN_RUN_ID}.workflow.mjs", staged_out={},
+                launcher_child=True, chain_hop=True, **_emit_kwargs(),
+            )
+            body = bind_script_literals(script)
+            out = root / "scratch" / "warp" / f"{TWIN_RUN_ID}.workflow.mjs"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(body, encoding="utf-8", newline="\n")
+            from coordinator_core.ops.dispatch_emit import emit
+
+            p.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 524288)
+            reply = ask_stage._handler({"run_id": TWIN_RUN_ID, "sizing_path": TWIN_SIZING_REL}, repo_root=root)
+            manifest_bytes = (rd / "manifest.json").stat().st_size
+            error = reply.get("error")
+            if error is None:
+                twin_bytes, refused = (root / reply["twin_path"]).stat().st_size, False
+            elif STAGED_TWIN_OVER_CAP_HEAD in error and (m := _TWIN_OVER_CAP.search(error)):
+                twin_bytes, refused = int(m.group(1)), True
+            else:
+                raise RuntimeError(f"ask_stage refused the twin fixture: {error}")
+    finally:
+        p.undo()
+    if manifest_bytes < min_manifest:
+        raise ValueError(f"{shape}: manifest is {manifest_bytes} bytes, under the shape's {min_manifest}")
+    return {
+        **_margin_row(twin_bytes, ceiling), "shape": shape, "base_bytes": _size(body), "manifest_bytes": manifest_bytes,
+        "refused": refused, "margin_under_cap": 524288 - twin_bytes, "refused_at_on_disk": refused_at,
+    }
+
+
+def twin_table(plugin_root: Optional[str]) -> dict:
+    """`staged_twin` for every `TWIN_SHAPES` manifest, keyed by shape."""
+    return {shape: staged_twin(shape, plugin_root) for shape in TWIN_SHAPES}
 
 
 def _commits() -> list[str]:

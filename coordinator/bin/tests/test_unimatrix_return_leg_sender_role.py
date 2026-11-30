@@ -202,7 +202,7 @@ def test_inbox_keeps_the_body_bytes_and_a_plain_frame_unchanged(inbox):
     line, out, got = deliver(inbox, plain)
     assert "senderRole" not in got
     assert "role-status" not in got["message"]["content"].partition(">")[0]
-    assert protocol.parse_inbound(got)[2] == protocol.parse_inbound(plain)[2]
+    assert protocol.parse_inbound(got)[2] == protocol.parse_inbound(plain)[2].replace("<", "&lt;")
 
 
 def test_inbox_body_is_never_altered_by_the_annotation(inbox):

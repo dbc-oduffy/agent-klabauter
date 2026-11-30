@@ -505,7 +505,7 @@ OPTIONAL_EXTRAS: tuple[Extra, ...] = (
           "the .py route is used instead: slower (an interpreter start per call) but Smart App Control and UAC stay on.",
           "exe", "py"),
     Extra("codex_runtime", "Enrol Codex on this profile (coordinator hooks and doctrine seeded for the Codex CLI)?",
-          "Codex sessions on this machine get no coordinator hooks or doctrine; Claude is unaffected.",
+          "Codex sessions on this machine get no coordinator hooks; the managed global doctrine is still added to a present Codex; Claude is unaffected.",
           "enrol", "skip", step="codex_runtime"),
     Extra("open_claude_home", "Open ~/.claude in your file manager?",
           "nothing opens; browse to ~/.claude yourself to edit CLAUDE.md.",
@@ -648,12 +648,12 @@ def build_decisions(permission_mode: str | None = None) -> list[Decision]:
         ),
         Decision(
             "grok_runtime", extra_prompt("grok_runtime"),
-            "enrol seeds the Grok hooks, rules, skills and status line through setup.py --host grok --enroll-runtime and needs consent.grok_runtime=true; skip leaves Grok untouched. The default is skip: enrolment writes under the Grok home, so the operator opts in.",
+            "enrol seeds the Grok hooks, rules, skills and status line through setup.py --host grok --enroll-runtime and needs consent.grok_runtime=true; skip leaves runtime enrolment out, and the install still adds the managed global doctrine to a present host. The default is skip: enrolment writes under the Grok home, so the operator opts in.",
             ("enrol", "skip"), "skip", "optional",
         ),
         Decision(
             "codex_runtime", extra_prompt("codex_runtime"),
-            "enrol seeds the Codex hooks and doctrine through unimatrix-install and needs consent.codex_runtime=true; skip leaves Codex untouched. The default is skip: enrolment writes under ~/.codex, so the operator opts in.",
+            "enrol seeds the Codex hooks and doctrine through unimatrix-install and needs consent.codex_runtime=true; skip leaves runtime enrolment out, and the install still adds the managed global doctrine to a present host. The default is skip: enrolment writes under ~/.codex, so the operator opts in.",
             ("enrol", "skip"), "skip", "optional",
         ),
         Decision(
@@ -2125,13 +2125,30 @@ def _codex_backup_covers() -> list[tuple[str, Path]]:
             ("AGENTS.md", "AGENTS.override.md", "config.toml", "hooks.json", "rules/unimatrix.rules")]
 
 
+def _host_slot_covers() -> list[tuple[str, Path]]:
+    """trap: named host-slots/<host>/..., never codex/: take_backup reads an existing codex/ dir as a Codex snapshot."""
+    home = Path.home()
+    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    grok = Path(os.environ.get("GROK_HOME") or home / ".grok")
+    vibe = Path(os.environ["VIBE_HOME"]) if os.environ.get("VIBE_HOME") else home / ".vibe"
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    muse = Path(xdg) / "muse" if xdg else home / ".config" / "muse"
+    return [("host-slots/codex/AGENTS.md", codex / "AGENTS.md"),
+            ("host-slots/codex/AGENTS.override.md", codex / "AGENTS.override.md"),
+            ("host-slots/agy/GEMINI.md", home / ".gemini" / "GEMINI.md"),
+            ("host-slots/mistral/AGENTS.md", vibe / "AGENTS.md"),
+            ("host-slots/muse/AGENTS.md", muse / "AGENTS.md"),
+            ("host-slots/grok/rules/coordinator-global-doctrine.md", grok / "rules" / "coordinator-global-doctrine.md")]
+
+
 def _backup_covers() -> list[tuple[str, Path]]:
     """Named base configuration files covered by the planner's backup."""
     registry = Path(os.environ.get("MACHINE_LOCAL_REGISTRY_DIR") or settings_home() / "machine-local")
     return [("claude/settings.json", claude_dir() / "settings.json"),
             ("claude/CLAUDE.md", claude_dir() / "CLAUDE.md"),
             ("machine-local/registry.local.toml", registry / "registry.local.toml"),
-            ("machine-local/registry.toml", registry / "registry.toml")]
+            ("machine-local/registry.toml", registry / "registry.toml"),
+            *_host_slot_covers()]
 
 
 def backup_block(plan_id: str, extra=()) -> dict:
@@ -2230,15 +2247,15 @@ def answers_shape() -> dict:
             "type": "object of booleans keyed by risky step id",
             "codex_runtime": {
                 "enrol": "Requires consent.codex_runtime to be literal true. Missing or false consent reports FAILED (exit 1) before setup writes.",
-                "skip": "Omits Codex runtime enrollment. No consent is required.",
+                "skip": "Omits Codex runtime enrollment; the install still adds the managed global doctrine to a present host. No consent is required.",
             },
             "agy_runtime": {
                 "enrol": "Requires consent.agy_runtime to be literal true. Missing or false consent refuses the install before setup writes.",
-                "skip": "Omits Agy runtime enrollment. No consent is required.",
+                "skip": "Omits Agy runtime enrollment; the install still adds the managed global doctrine to a present host. No consent is required.",
             },
             "grok_runtime": {
                 "enrol": "Requires consent.grok_runtime to be literal true. Missing or false consent refuses the install before setup writes.",
-                "skip": "Omits Grok runtime enrollment. No consent is required.",
+                "skip": "Omits Grok runtime enrollment; the install still adds the managed global doctrine to a present host. No consent is required.",
             },
             "other_risky_steps": "Missing or false consent skips the step.",
             "risky_step_ids": risky,

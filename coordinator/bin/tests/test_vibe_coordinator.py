@@ -1,6 +1,7 @@
 """vibe-coordinator launches vibe with EM defaults and does not shadow a bare vibe."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -13,14 +14,105 @@ vc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vc)
 
 
-def test_interactive_argv_sets_coordinator_defaults():
+@pytest.fixture(autouse=True)
+def vibe_home(tmp_path, monkeypatch):
+    home = tmp_path / "vibe-home"
+    home.mkdir()
+    monkeypatch.setenv("VIBE_HOME", str(home))
+    monkeypatch.delenv("VIBE_COORDINATOR_MODEL", raising=False)
+    return home
+
+
+def _write_catalog(home, models, stamp=1):
+    (home / "model_catalog_cache.json").write_text(
+        json.dumps({"k": {"stored_at_timestamp": stamp, "payload": {"models": models}}}),
+        encoding="utf-8",
+    )
+
+
+def _em_alias():
     from coordinator_core.agent_pipe.model_tiers import model_for_role
 
+    engine_id = model_for_role("mistral", "em")
+    return vc.ENGINE_ID_TO_VIBE_ALIAS.get(engine_id, engine_id)
+
+
+def test_engine_tier_models_map_to_the_host_map_vibe_tiers():
+    from coordinator_core.agent_pipe.model_tiers import PROVIDER_TIER_MODELS
+
+    host_map = json.loads((BIN.parent / "unimatrix-host-map.json").read_text(encoding="utf-8"))
+    tiers = next(v for k, v in _walk(host_map) if k == "vibe" and "tiers" in v)["tiers"]
+    engine = PROVIDER_TIER_MODELS["mistral"]
+    for tier in ("haiku", "sonnet", "opus"):
+        assert vc.ENGINE_ID_TO_VIBE_ALIAS.get(engine[tier], engine[tier]) == tiers[tier]
+    assert engine["fable"] is None and engine["mythos"] is None
+
+
+def _walk(obj):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield k, v
+            yield from _walk(v)
+
+
+def test_unlisted_engine_id_passes_through():
+    assert vc.ENGINE_ID_TO_VIBE_ALIAS.get("deepseek-v4-1-flash-1017", "deepseek-v4-1-flash-1017") == "deepseek-v4-1-flash-1017"
+
+
+def test_catalog_serves_listed_alias_and_id(vibe_home):
+    _write_catalog(vibe_home, [{"id": "mistral-large-4-0", "aliases": ["mistral-large-4"], "requires": None}])
+    assert vc._catalog_serves("mistral-large-4-0") is True
+    assert vc._catalog_serves("mistral-large-4") is True
+    assert vc.interactive_argv("vibe", [])[1:].count("--model") == 1
+
+
+def test_catalog_absent_alias_uses_env_override_else_no_model(vibe_home, monkeypatch, capsys):
+    _write_catalog(vibe_home, [{"id": "other", "aliases": [], "requires": {}}])
+    assert vc._catalog_serves("mistral-large-4-0") is False
+    assert "--model" not in vc.interactive_argv("vibe", [])
+    assert "not served" in capsys.readouterr().err
+    monkeypatch.setenv("VIBE_COORDINATOR_MODEL", "other")
+    argv = vc.interactive_argv("vibe", [])
+    assert argv[argv.index("--model") + 1] == "other"
+
+
+@pytest.mark.parametrize("requires", [{"kind": "plan"}, {"kind": "subscription", "plan": "pro"}])
+def test_catalog_restricted_alias_is_not_served(vibe_home, requires):
+    _write_catalog(vibe_home, [{"id": "mistral-large-4-0", "aliases": [], "requires": requires}])
+    assert vc._catalog_serves("mistral-large-4-0") is False
+
+
+@pytest.mark.parametrize("requires", [None, {}, {"kind": None}])
+def test_catalog_unrestricted_requires_is_served(vibe_home, requires):
+    _write_catalog(vibe_home, [{"id": "mistral-large-4-0", "aliases": [], "requires": requires}])
+    assert vc._catalog_serves("mistral-large-4-0") is True
+
+
+def test_catalog_reads_only_the_newest_entry(vibe_home):
+    (vibe_home / "model_catalog_cache.json").write_text(json.dumps({
+        "old": {"stored_at_timestamp": 1, "payload": {"models": [{"id": "x", "aliases": []}]}},
+        "new": {"stored_at_timestamp": 2, "payload": {"models": [{"id": "mistral-large-4-0", "aliases": []}]}},
+    }), encoding="utf-8")
+    assert vc._catalog_serves("mistral-large-4-0") is True
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", "{}", '{"k": {"stored_at_timestamp": 1}}',
+                                     '{"k": {"stored_at_timestamp": 1, "payload": {"models": []}}}'])
+def test_catalog_unreadable_or_modelless_counts_as_served(vibe_home, content):
+    (vibe_home / "model_catalog_cache.json").write_text(content, encoding="utf-8")
+    assert vc._catalog_serves("mistral-large-4-0") is True
+
+
+def test_catalog_missing_file_counts_as_served(vibe_home):
+    assert vc._catalog_serves("mistral-large-4-0") is True
+
+
+def test_interactive_argv_sets_coordinator_defaults():
     argv = vc.interactive_argv("vibe", ["--trust"])
     assert argv[0] == "vibe"
     assert argv.count("--auto-approve") == 1
     assert argv[-1] == "--trust"
-    assert argv[argv.index("--model") + 1] == model_for_role("mistral", "em")
+    assert argv[argv.index("--model") + 1] == _em_alias() == "mistral-large-4-0"
     assert argv[argv.index("--thinking") + 1] == "medium"
 
 
@@ -57,12 +149,10 @@ def test_headless_explicit_policy_replaces_the_bypass_flag():
 
 
 def test_headless_argv_is_one_turn_with_json_output():
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
-
     argv = vc.headless_argv("vibe", "hello", ["--max-turns", "3"])
     assert argv[argv.index("-p") + 1] == "hello"
     assert argv[argv.index("--output") + 1] == "json"
-    assert argv[argv.index("--model") + 1] == model_for_role("mistral", "em")
+    assert argv[argv.index("--model") + 1] == _em_alias()
     assert argv[argv.index("--thinking") + 1] == "medium"
     assert argv[-2:] == ["--max-turns", "3"]
     assert "-r" not in argv and "--resume" not in argv
@@ -75,6 +165,40 @@ def test_headless_argv_is_one_turn_with_json_output():
 def test_strip_coordinator_is_not_forwarded():
     assert vc.strip_coordinator(["--coordinator", "--trust"]) == ["--trust"]
     assert "--coordinator" not in vc.interactive_argv("vibe", vc.strip_coordinator(["--coordinator"]))
+
+
+class _Stream:
+    def __init__(self, tty=False, fileno=3):
+        self._tty, self._fileno = tty, fileno
+
+    def isatty(self):
+        return self._tty
+
+    def fileno(self):
+        if self._fileno is None:
+            raise OSError("no handle")
+        return self._fileno
+
+
+def test_windows_vibe_hands_only_redirected_streams_to_the_child(monkeypatch):
+    calls = []
+    out = _Stream()
+    monkeypatch.setattr(sys, "stdin", _Stream(tty=True))
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", _Stream(fileno=None))
+    monkeypatch.setattr(vc.os, "name", "nt")
+    monkeypatch.setattr(vc.subprocess, "run",
+                        lambda argv, **kw: calls.append(kw) or type("R", (), {"returncode": 5})())
+    assert vc.exec_vibe(["vibe"]) == 5
+    assert calls == [{"stdout": out}]
+
+
+def test_posix_vibe_execs_without_streams(monkeypatch):
+    execed = []
+    monkeypatch.setattr(vc.os, "name", "posix")
+    monkeypatch.setattr(vc.os, "execvp", lambda f, argv: execed.append(argv))
+    vc.exec_vibe(["vibe", "x"])
+    assert execed == [["vibe", "x"]]
 
 
 def test_main_dispatches_interactive_and_headless(monkeypatch):

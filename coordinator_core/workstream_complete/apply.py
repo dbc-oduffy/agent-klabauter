@@ -916,6 +916,44 @@ def _decided_nature(decisions: dict[str, Any]) -> Optional[str]:
     )
 
 
+def _entry_prose_unfilled(text: str) -> bool:
+    """True while the entry still holds its scaffold prose placeholder: no close
+    has filled it, so any title on it is the scaffold's computed one."""
+    from coordinator_core.completion_record_integrity import PROSE_PLACEHOLDER_MARKERS
+
+    return any(marker in text for marker in PROSE_PLACEHOLDER_MARKERS)
+
+
+def _adopt_decided_title(repo_root: Path, entry: Path, decided_title: Any) -> None:
+    """Replaces the computed title of the scaffold this close just filled with
+    the close's decided title; `fill_authored_surfaces` only replaces the placeholder."""
+    wanted = str(decided_title or "").strip()
+    if not wanted:
+        return
+    from coordinator_core.frontmatter.primitives import (
+        read_fm_field,
+        rebuild,
+        replace_fm_field_raw,
+        split_frontmatter,
+    )
+    from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
+    from coordinator_core.ops.ceremony.completion_entry import _yaml_quote
+
+    def _mutate(text: str) -> str:
+        split = split_frontmatter(text)
+        if split is None:
+            return text
+        current = (read_fm_field(split.fm_text, "title") or "").strip().strip("\"'")
+        if not current or current == wanted:
+            return text
+        return rebuild(split, replace_fm_field_raw(split.fm_text, "title", _yaml_quote(wanted)))
+
+    try:
+        locked_rmw(entry, _mutate, repo_root=repo_root)
+    except (LockTimeout, MutateAbort, OSError):
+        return
+
+
 def _entry_title_collision(entry: Path, decided_title: Any, placeholder: str) -> Optional[str]:
     """An error when `entry` already carries an authored title that differs from
     the close's decided title: the CLI stood down onto another close's entry,
@@ -926,7 +964,8 @@ def _entry_title_collision(entry: Path, decided_title: Any, placeholder: str) ->
     try:
         from coordinator_core.frontmatter.schema_validate import parse_frontmatter
 
-        fm = parse_frontmatter(entry.read_text(encoding="utf-8")).get("frontmatter") or {}
+        text = entry.read_text(encoding="utf-8")
+        fm = parse_frontmatter(text).get("frontmatter") or {}
     except OSError:
         return None
     current = str(fm.get("title") or "").strip()
@@ -934,6 +973,7 @@ def _entry_title_collision(entry: Path, decided_title: Any, placeholder: str) ->
 
     if (
         not current
+        or _entry_prose_unfilled(text)
         or placeholder in current
         or current == wanted
         or current == scaffold_prefix + wanted
@@ -993,6 +1033,7 @@ def _fill_completion_entry_surfaces(
     collision = _entry_title_collision(entry, surfaces.title, PLACEHOLDER_TITLE)
     if collision is not None:
         return collision
+    was_unfilled = _entry_prose_unfilled(entry.read_text(encoding="utf-8"))
     try:
         fill_authored_surfaces(
             repo_root,
@@ -1003,6 +1044,8 @@ def _fill_completion_entry_surfaces(
         )
     except AuthoredSurfaceMissing as exc:
         return f"{entry.name} left placeholder; set decisions key(s): {', '.join(exc.keys)}"
+    if was_unfilled:
+        _adopt_decided_title(repo_root, entry, surfaces.title)
     if review_notes_section:
         text = entry.read_text(encoding="utf-8")
         if "## Review notes" not in text:

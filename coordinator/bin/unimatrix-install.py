@@ -3380,6 +3380,55 @@ def _seed():
     return _SEED_MODULE
 
 
+DOCTRINE_SLOTS_REL = ("coordinator_core", "install", "host_doctrine_slots.py")
+_DOCTRINE_SLOTS_MODULE = None
+
+
+def _doctrine_slots() -> types.ModuleType:
+    """The shared host-doctrine-slot module, loaded by file path from the resolved engine root, else the source tree.
+    OSError naming the paths tried when none carries it."""
+    global _DOCTRINE_SLOTS_MODULE
+    if _DOCTRINE_SLOTS_MODULE is None:
+        engine, _ = resolve_engine_root()
+        tried = ([Path(engine).joinpath(*DOCTRINE_SLOTS_REL)] if engine else []) + [_BIN_DIR.parent.parent.joinpath(*DOCTRINE_SLOTS_REL)]
+        path = next((p for p in tried if p.is_file()), None)
+        if path is None:
+            raise OSError(f"host_doctrine_slots.py not found; looked in {', '.join(str(p) for p in tried)}")
+        if engine and importlib.util.find_spec("coordinator_core") is None:
+            sys.path.insert(0, str(engine))
+        spec = importlib.util.spec_from_file_location("unimatrix_host_doctrine_slots", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod  # invariant: dataclass resolution needs the module registered
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop(spec.name, None)
+            raise
+        _DOCTRINE_SLOTS_MODULE = mod
+    return _DOCTRINE_SLOTS_MODULE
+
+
+def _doctrine_slot_context(hooks_path) -> dict:
+    """Where the live copy and the slots land: the real settings home and host homes, or, when `hooks_path` is
+    overridden, siblings of it (an empty env keeps every host home inside them)."""
+    if hooks_path is None:
+        return {"settings_home": settings_home(), "home": None, "env": None, "paths": {}}
+    sib = Path(hooks_path)
+    return {"settings_home": sib.with_name("doctrine-settings-home"), "home": sib.with_name("doctrine-home"), "env": {},
+            "paths": {"grok": sib.with_name("grok-global-doctrine.md"), "mistral": sib.with_name("mistral-AGENTS.md"),
+                      "muse": sib.with_name("muse-AGENTS.md")}}
+
+
+def _remove_doctrine_slot(host, ctx) -> str:
+    """Remove `host`'s doctrine slot through the shared module: its status, or OSError/ValueError when it could not."""
+    res = _doctrine_slots().remove_slots([host], ctx["settings_home"], home=ctx["home"], env=ctx["env"], paths=ctx["paths"])[0]
+    if res.status in ("refused", "error"):
+        raise OSError(f"{host} doctrine slot {res.path}: {res.note}")
+    if res.status == "half-marker":
+        raise ValueError(f"{host} doctrine slot {res.path}: {res.note}")
+    return res.status
+
+
 def _plugin_gen():
     """The plugin-tree generator module, loaded from beside this file."""
     spec = importlib.util.spec_from_file_location("unimatrix_plugin_gen", _BIN_DIR / PLUGIN_GEN_SCRIPT)
@@ -3959,6 +4008,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     grok_rp = grok_rules_path() if hooks_path is None else Path(hooks_path).with_name("grok-peer-doctrine.md")
     grok_hp = grok_hooks_path() if hooks_path is None else Path(hooks_path).with_name("grok-hooks.json")
     grok_sd = grok_skills_path() if hooks_path is None else Path(hooks_path).with_name("grok-skills")
+    doctrine_ctx = _doctrine_slot_context(hooks_path)
     if codex_trust is None and codex_default:
         codex_trust = lambda hp: trust_codex_hook(hp, dest_dir=dest_dir)
     agy_sj = Path(agy_skills_json) if agy_skills_json else (
@@ -4171,6 +4221,11 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             muse_path = Path(hooks_path).with_name("muse-settings.json") if hooks_path else muse_settings_path()
             muse_dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
             steps.append(("Muse receive hooks", muse_path, lambda: seed_muse_hooks(muse_path, muse_dest, uninstall=True)))
+        for slot_host, slot_wanted in (("mistral", hosts is None or "mistral" in hosts),
+                                       ("muse", hosts is None or "muse" in hosts), ("grok", want_grok)):
+            if slot_wanted:
+                steps.append((f"{slot_host} coordinator doctrine", doctrine_ctx["paths"].get(slot_host) or slot_host,
+                              lambda h=slot_host: _remove_doctrine_slot(h, doctrine_ctx)))
         if want_grok:
             steps.append(("grok status line", grok_status, lambda: seed_host_status_line(grok_status, "grok", uninstall=True)))
             steps.append(("grok peer doctrine", grok_rp, lambda: unseed_peer_doctrine(grok_rp)))
@@ -4462,7 +4517,8 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             missing.append("codex send rule")
             print(f"WARN: codex send rule not installed: {exc}", file=out)
     missing += _seed_standing_doctrine(out, want_codex, want_agy, codex_rp, agy_rp, codex_sd, agy_sj,
-                                       args.plugin_root, None, want_grok, grok_sd)
+                                       args.plugin_root, None, want_grok, grok_sd,
+                                       bool(hosts and "mistral" in hosts), bool(hosts and "muse" in hosts), doctrine_ctx)
     if missing:
         print(f"PARTIAL INSTALL: not installed: {', '.join(missing)}", file=out)
         rc = rc or 7
@@ -4513,9 +4569,11 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
 
 
 def _seed_standing_doctrine(out, want_codex, want_agy, codex_rp, agy_rp, codex_sd, agy_sj,
-                            plugin_root=None, skills_root=None, want_grok=False, grok_sd=None) -> list:
+                            plugin_root=None, skills_root=None, want_grok=False, grok_sd=None,
+                            want_mistral=False, want_muse=False, doctrine_ctx=None) -> list:
     """Seed wanted doctrine and skills, returning every incomplete required surface.
 
+    The doctrine goes through the shared slot module for every wanted host (codex, agy, mistral, muse, grok).
     Returns required doctrine or skill surfaces left incomplete.
     """
     seed = _seed()
@@ -4524,22 +4582,35 @@ def _seed_standing_doctrine(out, want_codex, want_agy, codex_rp, agy_rp, codex_s
     if skills_root is None:
         skills_root, skills_detail = resolve_skills_root(plugin_root)
     root, rung, detail = resolve_doctrine(plugin_root)
-    for label, (wanted, rp, cap) in {"codex": (want_codex, codex_rp, seed.CODEX_CAP_BYTES),
-                                     "agy": (want_agy, agy_rp, seed.AGY_CAP_BYTES)}.items():
-        if not wanted:
-            continue
+    ctx = doctrine_ctx or _doctrine_slot_context(None)
+    doctrine_hosts = [h for h, wanted in (("codex", want_codex), ("agy", want_agy), ("mistral", want_mistral),
+                                          ("muse", want_muse), ("grok", want_grok)) if wanted]
+    explicit = {h: Path(rp) for h, rp in (("codex", codex_rp), ("agy", agy_rp)) if rp is not None}
+    results, failure = {}, None
+    if doctrine_hosts:
         try:
             if root is None:
                 raise OSError(f"global-doctrine/ not found: {detail}")
-            res = seed.seed_block(rp, seed.render_coordinator_doctrine(root, cap), seed.DOCTRINE_BEGIN, seed.DOCTRINE_END)
-            print(f"{label} coordinator doctrine {res} in {rp} (doctrine from {rung}: {detail})", file=out)
-            lines, size = seed.unmanaged_extent(rp, (seed.DOCTRINE_BEGIN, seed.DOCTRINE_END), (DOCTRINE_BEGIN, DOCTRINE_END))
-            if lines:
-                print(f"WARN: {label} rules file {rp} holds {lines} non-blank line(s) ({size} bytes) outside the "
-                      f"coordinator-doctrine block, left untouched; project rules belong in that repo's AGENTS.md", file=out)
+            slots = _doctrine_slots()
+            slots.refresh_live_copy(root / "global-doctrine", ctx["settings_home"])
+            results = {r.host: r for r in slots.apply_slots(doctrine_hosts, ctx["settings_home"], home=ctx["home"],
+                                                            env=ctx["env"], paths={**ctx["paths"], **explicit})}
         except (OSError, ValueError) as exc:
+            failure = exc
+    for label in doctrine_hosts:
+        res = results.get(label)
+        if failure is not None or res is None or res.status in ("refused", "error", "half-marker", "no-live-copy"):
             missing.append(f"{label} coordinator doctrine")
-            print(f"WARN: {label} coordinator doctrine not installed: {exc}", file=out)
+            why = failure if failure is not None else (f"{res.status}: {res.note}" if res else "no result")
+            print(f"WARN: {label} coordinator doctrine not installed: {why}", file=out)
+            continue
+        print(f"{label} coordinator doctrine {res.status} in {res.path} (doctrine from {rung}: {detail})"
+              + (f"; {res.note}" if res.note else ""), file=out)
+        if label in ("codex", "agy"):
+            lines, size = seed.unmanaged_extent(res.path, (seed.DOCTRINE_BEGIN, seed.DOCTRINE_END), (DOCTRINE_BEGIN, DOCTRINE_END))
+            if lines:
+                print(f"WARN: {label} rules file {res.path} holds {lines} non-blank line(s) ({size} bytes) outside the "
+                      f"coordinator-doctrine block, left untouched; project rules belong in that repo's AGENTS.md", file=out)
     try:
         if skills_root is None and (want_codex or want_agy or want_grok):
             raise OSError(f"required skills source not found: {skills_detail}")

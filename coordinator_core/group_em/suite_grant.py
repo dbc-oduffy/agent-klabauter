@@ -445,7 +445,7 @@ def _receive_relayed_grant(
         issuer_box = envelope.get("issuer_box_id")
         if not box_registry._valid_id(issuer_box):
             return {"ok": False, "reason": "bad_issuer_box"}
-        why = box_key.diagnose(envelope, issuer_box, home)
+        why = box_key.diagnose(envelope, member_box.issuer_pin_name(issuer_box, home), home)
         if why is not None:
             return {"ok": False, "reason": _bad_signature_reason(why)}
         grantee_sid = envelope.get("grantee_session_id")
@@ -715,7 +715,7 @@ def _check_relayed(sid, cwd, repo_root, directory, now) -> tuple[bool, Optional[
     local_scope = body.get("scope_root") if isinstance(body, dict) else None
     if not isinstance(envelope, dict):
         return False, None, "forged"
-    why = box_key.diagnose(envelope, str(envelope.get("issuer_box_id")), home)
+    why = box_key.diagnose(envelope, member_box.issuer_pin_name(envelope.get("issuer_box_id"), home), home)
     if why is not None:
         return False, None, _DENIAL_KIND.get(why.get("kind"), "forged")
     record = {**envelope, "scope_root": local_scope}

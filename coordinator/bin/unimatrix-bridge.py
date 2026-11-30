@@ -941,10 +941,38 @@ def _reply_mirror(msg, entries) -> "dict | None":
 _ROLE_CLAIM_RE = re.compile(r"(?<!unverified-)(from-role|role-box|role-status|role-reason)", re.I)
 
 
+_LOOKALIKE_TAG_RE = re.compile(r"<(?=/?cross-session-message(?![\w-])[^>]*>)", re.I)
+_LOOKALIKE_VERDICT_RE = re.compile(r"\[(?=[ \t]*Unimatrix[ \t]+sender[ \t]+role[ \t]*:[^\]\r\n]*\])", re.I)
+_WRAPPER_HEAD_RE = re.compile(r"""^\s*<cross-session-message(?:"[^"]*"|'[^']*'|[^>"'])*>""", re.I)
+_WRAPPER_TAIL_RE = re.compile(r"</cross-session-message[ \t]*>\s*\Z", re.I)
+
+
+def _escape_lookalikes(value, wrapped=True) -> object:
+    """`value` with every string in it escaped as `sender_role.escape_body` does, keeping a string's leading
+    wrapper header and its one closing tag. Standalone: it must run where the role code cannot."""
+    if isinstance(value, list):
+        return [_escape_lookalikes(v, False) for v in value]
+    if isinstance(value, dict):
+        return {k: _escape_lookalikes(v, False) for k, v in value.items()}
+    if not isinstance(value, str):
+        return value
+    head = _WRAPPER_HEAD_RE.match(value) if wrapped else None
+    head = head.group(0) if head else ""
+    rest = value[len(head):]
+    tail = _WRAPPER_TAIL_RE.search(rest) if head else None
+    cut = tail.start() if tail else len(rest)
+    body = _LOOKALIKE_VERDICT_RE.sub("&#91;", _LOOKALIKE_TAG_RE.sub("&lt;", rest[:cut]))
+    return head + body + rest[cut:]
+
+
 def drop_role_claim(frame) -> bytes:
     """`frame` as a line with no usable role claim, for when the role code cannot run: the `senderRole`
-    field is dropped and every role attribute name in the frame is prefixed `unverified-`."""
+    field is dropped, every role attribute name in the frame is prefixed `unverified-` and look-alike
+    wrapper tags and verdict lines in the message content are escaped."""
     out = {k: v for k, v in frame.items() if k.lower() != "senderrole"}
+    message = out.get("message")
+    if isinstance(message, dict) and "content" in message:
+        out["message"] = {**message, "content": _escape_lookalikes(message["content"])}
     return _ROLE_CLAIM_RE.sub(r"unverified-\1", json.dumps(out)).encode() + b"\n"
 
 

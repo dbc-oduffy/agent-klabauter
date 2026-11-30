@@ -5693,3 +5693,148 @@ def test_installed_vibe_session_start_hooks_through_the_installed_parser(tmp_pat
         else:
             assert any("unbound" in message for message in result["messages"]), source
 
+
+
+def _slot_box(monkeypatch, tmp_path, host):
+    source = _stub_src(monkeypatch, tmp_path)
+    for name in (ui.VIBE_DRAIN, ui.MUSE_DRAIN):
+        shutil.copy2(_SRC.with_name(name), source / name)
+    home = _home(monkeypatch, tmp_path)
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    spec = ui._load_host_registry().spec(host)
+    if spec.home_env:
+        monkeypatch.delenv(spec.home_env, raising=False)
+    slot = ui._doctrine_slots().slot_path(host, home, {})
+    live = ui.settings_home() / "global-doctrine"
+    return home, slot, live
+
+
+@pytest.mark.parametrize("host", ["mistral", "muse", "grok"])
+def test_install_hosts_seeds_the_shared_doctrine_slot_rerun_and_uninstall(monkeypatch, tmp_path, host):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, host)
+    user = b"user line, no final newline"
+    if host != "grok":
+        slot.parent.mkdir(parents=True, exist_ok=True)
+        slot.write_bytes(user)
+    argv = ["--install", "--hosts", host]
+    buf = io.StringIO()
+    assert ui.main(argv, version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert f"{host} coordinator doctrine {'created' if host == 'grok' else 'added'} in {slot}" in buf.getvalue()
+    if host == "grok":
+        assert slot.is_symlink() and Path(os.path.realpath(slot)) == (live / "doctrine.md").resolve()
+    else:
+        assert ui._seed().DOCTRINE_BEGIN in slot.read_text(encoding="utf-8") and slot.read_bytes().startswith(user)
+    assert (live / "CLAUDE.md").read_text(encoding="utf-8") == "# doctrine\n"
+    before = slot.read_bytes()
+    buf = io.StringIO()
+    assert ui.main(argv, version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert f"{host} coordinator doctrine present in {slot}" in buf.getvalue() and slot.read_bytes() == before
+    buf = io.StringIO()
+    assert ui.main(["--uninstall", "--hosts", host], dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert f"{host} coordinator doctrine removed" in buf.getvalue()
+    if host == "grok":
+        assert not os.path.lexists(slot)
+    else:
+        assert slot.read_bytes() == user
+    assert live.is_dir()
+
+
+@pytest.mark.parametrize("host", ["mistral", "muse", "grok"])
+def test_install_check_writes_no_doctrine_slot_or_live_copy(monkeypatch, tmp_path, host):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, host)
+    buf = io.StringIO()
+    assert ui.main(["--install", "--check", "--hosts", host], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0
+    assert not os.path.lexists(slot) and not live.exists()
+
+
+def test_hosts_not_named_get_no_new_doctrine_slot(monkeypatch, tmp_path):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, "mistral")
+    assert ui.main(["--install", "--hosts", "codex"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=io.StringIO()) == 0
+    for host in ("mistral", "muse", "grok"):
+        assert not os.path.lexists(ui._doctrine_slots().slot_path(host, home, {}))
+
+
+def test_overridden_hooks_path_puts_the_new_slots_and_live_copy_beside_it(monkeypatch, tmp_path):
+    source = _stub_src(monkeypatch, tmp_path)
+    for name in (ui.VIBE_DRAIN, ui.MUSE_DRAIN):
+        shutil.copy2(_SRC.with_name(name), source / name)
+    home = _home(monkeypatch, tmp_path)
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    for var in ("VIBE_HOME", "GROK_HOME", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    hooks = tmp_path / "g" / "hooks.json"
+    rc, out = _run(["--install", "--hosts", "mistral,muse,grok"], "2.1.316", tmp_path / "d", hooks)
+    assert rc == 0, out
+    side = hooks.parent
+    assert ui._seed().DOCTRINE_BEGIN in (side / "mistral-AGENTS.md").read_text(encoding="utf-8")
+    assert ui._seed().DOCTRINE_BEGIN in (side / "muse-AGENTS.md").read_text(encoding="utf-8")
+    assert (side / "grok-global-doctrine.md").is_symlink()
+    assert (side / "doctrine-settings-home" / "global-doctrine" / "doctrine.md").is_file()
+    assert not (home / ".vibe" / "AGENTS.md").exists() and not (home / ".grok").exists()
+    assert not (home / ".config" / "muse" / "AGENTS.md").exists()
+    assert not (ui.settings_home() / "global-doctrine").exists()
+    before = _tree(side)
+    assert _run(["--install", "--hosts", "mistral,muse,grok"], "2.1.316", tmp_path / "d", hooks)[0] == 0
+    assert _tree(side) == before
+    buf = io.StringIO()
+    assert ui.main(["--uninstall", "--hosts", "mistral,muse,grok"], out=buf, hooks_path=hooks, dest_dir=tmp_path / "d") == 0, buf.getvalue()
+    assert not (side / "mistral-AGENTS.md").exists() and not (side / "muse-AGENTS.md").exists()
+    assert not os.path.lexists(side / "grok-global-doctrine.md")
+
+
+def test_plugin_root_still_names_the_doctrine_source_for_the_new_hosts(monkeypatch, tmp_path):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, "mistral")
+    plugin = tmp_path / "named" / "coordinator"
+    doc = plugin.parent / "global-doctrine"
+    (doc / "rules").mkdir(parents=True)
+    (doc / "CLAUDE.md").write_text("# named source\n", encoding="utf-8")
+    (doc / "rules" / "rules.md").write_text("- named rule\n", encoding="utf-8")
+    buf = io.StringIO()
+    rc = ui.main(["--install", "--hosts", "mistral", "--plugin-root", str(plugin)], version_text="2.1.316",
+                 dest_dir=tmp_path / "dest", out=buf)
+    assert rc == 0, buf.getvalue()
+    assert "named source" in slot.read_text(encoding="utf-8") and "# doctrine\n" != (live / "CLAUDE.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("host", ["mistral", "muse", "grok"])
+def test_install_without_a_doctrine_source_flags_the_new_host_partial(monkeypatch, tmp_path, host):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, host)
+    monkeypatch.setattr(ui, "PLUGIN_ROOT", tmp_path / "no-doctrine" / "coordinator")
+    monkeypatch.setattr(ui, "_content_root_pointer", lambda: ("", []))
+    buf = io.StringIO()
+    rc = ui.main(["--install", "--hosts", host], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf)
+    assert rc == 7 and f"not installed: {host} coordinator doctrine" in buf.getvalue()
+    assert not os.path.lexists(slot)
+
+
+def test_a_user_owned_grok_file_is_left_and_reported_not_partial(monkeypatch, tmp_path):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, "grok")
+    slot.parent.mkdir(parents=True)
+    slot.write_bytes(b"my own grok rule\n")
+    buf = io.StringIO()
+    assert ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0
+    assert "grok coordinator doctrine user-file" in buf.getvalue() and slot.read_bytes() == b"my own grok rule\n"
+    assert ui.main(["--uninstall", "--hosts", "grok"], dest_dir=tmp_path / "dest", out=io.StringIO()) == 0
+    assert slot.read_bytes() == b"my own grok rule\n"
+
+
+def test_grok_enrollment_seeds_the_shared_doctrine_slot_and_rerun_is_byte_identical(grok_box, monkeypatch):
+    root, home = grok_box
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    plugin = Path(os.environ["CLAUDE_PLUGIN_ROOT"])
+    (plugin / "global-doctrine" / "rules").mkdir(parents=True)
+    (plugin / "global-doctrine" / "CLAUDE.md").write_text("# plugin doctrine\n", encoding="utf-8")
+    (plugin / "global-doctrine" / "rules" / "rules.md").write_text("- r\n", encoding="utf-8")
+    (plugin / "skills" / "required").mkdir(parents=True)
+    (plugin / "skills" / "required" / "SKILL.md").write_text("# required\n", encoding="utf-8")
+    (plugin / "skills" / "codex-core-skills.txt").write_text("required\n", encoding="utf-8")
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out, plugin_root=str(plugin)) == 0, out.getvalue()
+    slot = home / "rules" / "coordinator-global-doctrine.md"
+    live = ui.settings_home() / "global-doctrine"
+    assert "grok coordinator doctrine created" in out.getvalue()
+    assert slot.is_symlink() and "plugin doctrine" in slot.read_text(encoding="utf-8")
+    assert (live / "doctrine.md").is_file()
+    before = _tree(home, live)
+    assert ui.enroll_grok_runtime(root, consent=True, plugin_root=str(plugin)) == 0
+    assert _tree(home, live) == before

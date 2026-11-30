@@ -31,7 +31,7 @@ HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z
 USER_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
 KEY_BODY_RE = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
 MEMBER_FIELDS = ("box", "host", "user", "relay_pub", "from_cidrs")
-OPTIONAL_MEMBER_FIELDS = ("file_pub", "relay_pubs")  # file_pub: the file-transfer key, absent = no file leg; relay_pubs: {peer box: per-pair relay key}
+OPTIONAL_MEMBER_FIELDS = ("file_pub", "relay_pubs", "box_id")  # file_pub: the file-transfer key, absent = no file leg; relay_pubs: {peer box: per-pair relay key}; box_id: the opaque issuer id the member signs envelopes with
 SNAPSHOT_FIELDS = ("collective", "epoch", "prev_digest", "members")
 RUN_TIMEOUT_SECONDS = 30
 
@@ -68,7 +68,7 @@ def is_ip_literal(host):
         return False
 
 
-def _validate_member(m):
+def _validate_member(m) -> None:
     if not isinstance(m, dict) or not set(MEMBER_FIELDS) <= set(m) <= set(MEMBER_FIELDS) | set(OPTIONAL_MEMBER_FIELDS):
         raise MembershipError(f"member must have {list(MEMBER_FIELDS)} and at most {list(OPTIONAL_MEMBER_FIELDS)}")
     box, host, user, pub, cidrs = (m[k] for k in MEMBER_FIELDS)
@@ -103,6 +103,11 @@ def _validate_member(m):
             if "file_pub" in m and kparts[1] == m["file_pub"].split()[1]:
                 raise MembershipError(f"member {box}: relay_pubs[{peer}] must differ from file_pub")
             seen.add(kparts[1])
+    if "box_id" in m:
+        box_id = m["box_id"]
+        # invariant: matches box_registry._valid_id without requiring the engine on the relay host
+        if not isinstance(box_id, str) or not box_id or not all(c.isalnum() or c in "-_" for c in box_id):
+            raise MembershipError(f"member {box}: invalid box_id {box_id!r}")
     if not isinstance(cidrs, list):
         raise MembershipError(f"member {box}: from_cidrs must be a list")
     for c in cidrs:
@@ -112,7 +117,7 @@ def _validate_member(m):
             raise MembershipError(f"member {box}: invalid from_cidr {c!r}") from None
 
 
-def _validate_shape(snap):
+def _validate_shape(snap) -> None:
     if not isinstance(snap, dict) or set(snap) != set(SNAPSHOT_FIELDS):
         raise MembershipError(f"snapshot must have exactly {list(SNAPSHOT_FIELDS)}")
     if not isinstance(snap["collective"], str) or not snap["collective"]:
@@ -130,6 +135,37 @@ def _validate_shape(snap):
         if m["box"] in seen:
             raise MembershipError(f"duplicate member {m['box']}")
         seen.add(m["box"])
+    names = {_fold(m["box"]) for m in snap["members"]}
+    ids = set()
+    for m in snap["members"]:
+        if "box_id" in m:
+            f = _fold(m["box_id"])
+            if f in ids:
+                raise MembershipError(f"duplicate box_id {m['box_id']}")
+            if f in names:
+                raise MembershipError(f"member {m['box']}: box_id {m['box_id']} collides with a member box name")
+            ids.add(f)
+
+
+def _fold(name) -> str:
+    """The box-identity fold of `box_registry.fold_box_id`, inlined: this module runs without the engine."""
+    folded = name.lower()
+    for suffix in (".local", "-lan"):
+        if folded.endswith(suffix) and len(folded) > len(suffix):
+            folded = folded[: -len(suffix)]
+    return folded
+
+
+def member_for_box_id(members, box_id) -> "dict | None":
+    """The member whose box name folds to `box_id`, else the one whose signed `box_id` does, else None."""
+    f = _fold(box_id)
+    for m in members:
+        if _fold(m["box"]) == f:
+            return m
+    for m in members:
+        if "box_id" in m and _fold(m["box_id"]) == f:
+            return m
+    return None
 
 
 # ---- pin ----------------------------------------------------------------------------------------
@@ -316,8 +352,8 @@ def verify_snapshot(snap, sig, pin, held=None, run=subprocess.run):
 
 # ---- snapshot build -----------------------------------------------------------------------------
 
-def next_snapshot(prev, change):
-    """The unsigned epoch+1 snapshot for `change`: `{"op": "join", "member": {...}}` or `{"op": "revoke", "box": name}`.
+def next_snapshot(prev, change) -> dict:
+    """The unsigned epoch+1 snapshot for `change`: `{"op": "join", "member": {...}}`, `{"op": "update", "member": {...}}` (replaces an existing member's record; a no-op is refused) or `{"op": "revoke", "box": name}`.
 
     `prev` None creates epoch 1 (change may carry `collective`, default "unimatrix")."""
     if not isinstance(change, dict):
@@ -335,6 +371,15 @@ def next_snapshot(prev, change):
         if any(m["box"] == member["box"] for m in members):
             raise MembershipError(f"{member['box']} is already a member")
         members.append(dict(member))
+    elif op == "update":
+        member = change.get("member")
+        _validate_member(member)
+        idx = next((i for i, m in enumerate(members) if m["box"] == member["box"]), None)
+        if idx is None:
+            raise MembershipError(f"{member['box']} is not a member")
+        if members[idx] == member:
+            raise MembershipError(f"update of {member['box']} is a no-op")
+        members[idx] = dict(member)
     elif op == "revoke":
         box = change.get("box")
         if not any(m["box"] == box for m in members):

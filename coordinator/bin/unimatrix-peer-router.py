@@ -806,6 +806,8 @@ def wrap_inbound(sender, body, reply_to=None, role=None) -> str:
     `role` is an `inbound_role` verdict; when set its line leads, ahead of any sender-controlled text.
     """
     head = role_line(role)
+    escape = _sender_role().escape_body
+    sender, body, reply_to = escape(sender), escape(body), escape(reply_to)
     if reply_to == "" or (sender == "cli" and reply_to is None):
         return f"{head}[{sender}] {body}\n\nNo verified reply address; ask the sender to use native SendMessage."
     # Run through the interpreter, never the exec bit: Windows has none (check_posix_exec_assumptions).
@@ -1360,13 +1362,32 @@ def default_adapters() -> dict:
     return {"codex": codex, "agy": agy, "grok": grok, "mistral": vibe, "muse": muse}
 
 
+class _Resolved(threading.local):
+    """resolve_sender's last answer, per thread: a resolve under asyncio.to_thread must not change the loop's."""
+
+    refusal = ""
+    far = False
+    row = None  # (name, box) of the one session resolve_sender last matched
+    identity = None
+
+
+def _resolved(field):
+    return property(lambda self: getattr(self._resolved, field),
+                    lambda self, value: setattr(self._resolved, field, value))
+
+
 class Router:
     """Owns native peer faces, shared transport routes, the control endpoint and turn locks."""
 
-    last_refusal = ""
-    last_resolved_far = False
-    last_resolved_row = None  # (name, box) of the one session resolve_sender last matched
-    last_transport_identity = None
+    last_refusal = _resolved("refusal")
+    last_resolved_far = _resolved("far")
+    last_resolved_row = _resolved("row")
+    last_transport_identity = _resolved("identity")
+
+    def __new__(cls, *args, **kwargs):
+        self = super().__new__(cls)
+        self._resolved = _Resolved()
+        return self
 
     def __init__(self, peers, sessions_dir=None, state_dir=None, endpoint_dir=None,
                  adapters=None, ready_seconds=15, legs_dir=None,
@@ -3438,7 +3459,8 @@ class Router:
             self._transport_started(transport)
             content = f"[{source} via Unimatrix transport] {text}"
             box = _contract().local_box()
-            frame = _contract().build_frame(self.endpoint_of(transport), transport, content, from_box=box)
+            frame = _sender_role().escape_frame(
+                _contract().build_frame(self.endpoint_of(transport), transport, content, from_box=box))
             if far:
                 # A sender with no registered session has no `<source>.<box>` row anywhere; the face is the
                 # only addressable identity carrying this frame, so a reply goes to it, not to a ghost.
@@ -3520,9 +3542,9 @@ class Router:
             self.log("TRANSPORT-RECEIVER-REFUSED", transport, sender, "->", held, "intended", receiver)
             return
         box = _contract().local_box()
-        outgoing = _contract().build_frame(self.endpoint_of(transport), transport,
-                                          f"[forwarded message from {sender}] {body}", from_box=box,
-                                          to_name=receiver)
+        outgoing = _sender_role().escape_frame(_contract().build_frame(
+            self.endpoint_of(transport), transport, f"[forwarded message from {sender}] {body}", from_box=box,
+            to_name=receiver))
         verdict = relayed_role(sender, sender_endpoint, self._session_rows(), box)
         if verdict:
             outgoing = _sender_role().annotate(outgoing, verdict)
@@ -3560,7 +3582,8 @@ class Router:
             return {"ok": False, "error": refusal}
         p = self.peers[peer]
         box = _contract().local_box()
-        frame = _contract().build_frame(self.endpoint_of(peer), peer, _contract().label(peer, text), from_box=box)
+        frame = _sender_role().escape_frame(
+            _contract().build_frame(self.endpoint_of(peer), peer, _contract().label(peer, text), from_box=box))
         if far:
             frame = routable_from(frame, far_session_name(peer))
         frame = _contract().stamp(frame, peer, p["vendor"], p["target"], os.getpid(), from_box=box)
@@ -3836,11 +3859,13 @@ class Router:
         if not resolved:
             self.log("NO-REPLY-UNRESOLVED", peer, "->", sender_name, self.last_refusal)
             return
-        if self.last_transport_identity != origin_id or (origin_id is None and resolved != sender_ep):
+        far = self.last_resolved_far
+        keeps = not reply_to and resolved != sender_ep and not far
+        if not (keeps and origin_id is None) and (
+                self.last_transport_identity != origin_id or (origin_id is None and resolved != sender_ep)):
             self.log("NO-REPLY-ORIGIN-CHANGED", peer, "->", sender_name)
             return
-        far = self.last_resolved_far
-        if not reply_to and resolved != sender_ep and not far:
+        if keeps:
             self.log("REPLY-KEEPS-FRAME-ENDPOINT", peer, "->", sender_name)  # a local row sharing a far sender's name is not that sender
         else:
             sender_ep = resolved
@@ -3848,8 +3873,8 @@ class Router:
         box = _contract().local_box()
 
         def reply_frame(far) -> dict:
-            frame = _contract().build_frame(self.endpoint_of(peer), peer, f"[reply] {peer}: {str(reply).strip()}",
-                                            from_box=box)
+            frame = _sender_role().escape_frame(_contract().build_frame(
+                self.endpoint_of(peer), peer, f"[reply] {peer}: {str(reply).strip()}", from_box=box))
             if far:
                 frame = routable_from(frame, far_session_name(peer))
             return _contract().stamp(frame, peer, p["vendor"], p["target"], os.getpid(), from_box=box)

@@ -631,6 +631,46 @@ def test_check_names_revoked_when_only_the_tombstone_remains(two_boxes, capsys):
     assert "revoked:" in _denied_reason_on_b(two_boxes, capsys)
 
 
+class _OpaqueMembership:
+    class MembershipError(Exception):
+        pass
+
+    def __init__(self, members) -> None:
+        self.members = members
+
+    def verified_members(self, home, run=None):
+        return list(self.members)
+
+
+def _bind_opaque_issuer(boxes, name="machine-a"):
+    mem = _OpaqueMembership([{"box": name, "box_id": boxes["ida"], "host": "h", "user": "u"}])
+    boxes["mp"].setattr(suite_grant.member_box, "_membership", lambda: mem)
+    _as_box(boxes, "a", HOLDER)
+    key_b64 = base64.b64encode(box_key.ensure_key(boxes["home_a"])).decode()
+    box_key.pin_peer_key(name, key_b64, boxes["home_b"])
+
+
+def test_receive_and_check_accept_an_opaque_issuer_id_over_a_name_keyed_pin(two_boxes, capsys):
+    _bind_opaque_issuer(two_boxes)
+    envelope = _valid_envelope(two_boxes)
+    assert envelope["issuer_box_id"] == two_boxes["ida"]
+
+    _as_box(two_boxes, "b", PEER)
+    assert op._groupem_suite_grant_receive({"envelope": envelope})["ok"] is True
+    assert _relayed_file(two_boxes).is_file()
+    assert _load_cli().main(["check"]) == 0
+    assert "basis: group-em-grant" in capsys.readouterr().out
+
+
+def test_receive_refuses_an_opaque_issuer_id_bound_to_no_member_and_not_pinned(two_boxes):
+    _bind_opaque_issuer(two_boxes)
+    envelope = _signed(two_boxes, issuer_box_id="box-deadbeef")
+    _as_box(two_boxes, "b", PEER)
+    reply = op._groupem_suite_grant_receive({"envelope": envelope})
+    assert reply["ok"] is False and reply["reason"].startswith("bad_signature")
+    assert not _relayed_file(two_boxes).exists()
+
+
 def test_check_still_grants_a_valid_relayed_grant_and_stays_spawn_free(two_boxes, capsys):
     assert _pin_a_on_b(two_boxes)["pinned"] is True
     _plant(two_boxes, _valid_envelope(two_boxes))

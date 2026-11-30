@@ -8003,6 +8003,7 @@ def _run_guarded() -> int:
     this one with a different endpoint under it.
     """
     _log_priority_boost("accept", _raise_engine_priority())
+    hang_restart.apply_service_affinity()
     repo_root = _engine_clone_root()
     if idle.ladder_gone_tombstoned(Path(repo_root)):
         print(f"[warm-server] ladder gone for {repo_root}; not starting", file=sys.stderr)

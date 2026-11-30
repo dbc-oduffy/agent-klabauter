@@ -25,12 +25,20 @@ def test_close_receipt_reviewers_is_strict_superset_of_delegate_reviewers():
     assert DELEGATE_REVIEWERS < CLOSE_RECEIPT_REVIEWERS
 
 
-def test_the_difference_is_exactly_overengineering_reviewer():
-    assert CLOSE_RECEIPT_REVIEWERS - DELEGATE_REVIEWERS == {"overengineering-reviewer"}
+def test_the_difference_is_exactly_the_close_only_reviewers():
+    assert CLOSE_RECEIPT_REVIEWERS - DELEGATE_REVIEWERS == {
+        "overengineering-reviewer",
+        "staff-game-dev",
+    }
 
 
 def test_overengineering_reviewer_is_not_a_delegate_reviewer():
     assert "overengineering-reviewer" not in DELEGATE_REVIEWERS
+
+
+def test_staff_game_dev_counts_at_close_but_arms_no_commit_credit():
+    assert "staff-game-dev" in CLOSE_RECEIPT_REVIEWERS
+    assert "staff-game-dev" not in DELEGATE_REVIEWERS
 
 
 def test_derivation_is_live_not_a_hand_listed_literal():

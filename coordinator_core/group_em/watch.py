@@ -2020,6 +2020,8 @@ def _balance_rows(now: float) -> tuple[list, dict[str, list], dict[str, list], d
             }
             if isinstance(rec.get("gpus"), list):
                 fresh["gpus"] = rec["gpus"]
+            if isinstance(rec.get("jobs"), list):
+                fresh["jobs"] = rec["jobs"]
             merged = {**(base or {"box": local, "alias": local}), **{k: v for k, v in fresh.items() if v is not None}}
             if merged.get("cores") is None:
                 merged["cores"] = rec.get("cores_logical")
@@ -2057,8 +2059,12 @@ def _balance_tick(
         rows, waits, grants, aliases = _balance_rows(clock)
         alerts, dwell = fleet_balance.scan(rows, waits, grants, prior, clock)
         for alert in alerts:
-            work = ",".join(aliases.get(b, b) for b in alert["busy_boxes"])
             name = aliases.get(alert["idle_box"], alert["idle_box"])
+            names = [aliases.get(b, b) for b in alert["busy_boxes"]]
+            names = [n for n in names if n.lower() != name.lower()]
+            if not names:
+                continue
+            work = ",".join(names)
             emit(
                 f"IDLE-BOX {name} idle {int(alert['idle_s'] // 60)}m while work on {work}"
                 " -- route via groupem.fleet_book"

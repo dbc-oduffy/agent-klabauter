@@ -203,8 +203,10 @@ def parse_inbound(frame, *, with_reply_to=False):
         if consistent and isinstance(stamp, dict) and stamp.get("vendor") == "transport":
             origin = stamp.get("target")
         # invariant: an inconsistent named return must never fall back to an alias on another box.
-        reply_to = (addr.group(1) if consistent and safe_alias(origin) and safe_alias(box)
-                    and addr.group(1) == f"{origin}.{box}" else "")
+        # A sender spells its box as the roster does ("Mac-mini"); the two name one box when their ids match.
+        named = addr.group(1).removeprefix(f"{origin}.")
+        reply_to = (f"{origin}.{box}" if consistent and safe_alias(origin) and safe_alias(box)
+                    and named != addr.group(1) and box_id(named) == box_id(box) else "")
     return sender, display, body, reply_to
 
 

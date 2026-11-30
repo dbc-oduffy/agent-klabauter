@@ -24,6 +24,8 @@ from __future__ import annotations
 import time
 from typing import Mapping, Optional
 
+from coordinator_core.group_em.box_registry import fold_box_id
+
 IDLE_UTIL_PCT = 10.0
 IDLE_LOAD_PCT = 50.0
 BUSY_LOAD_PCT = 80.0
@@ -84,16 +86,26 @@ def _p_cores_half_free(row: dict) -> Optional[bool]:
     return free_p / total_p * 100.0 >= 100.0 - IDLE_LOAD_PCT
 
 
+def _live(row: dict) -> bool:
+    """True when the row reports a live session (``sessions`` > 0) or a live engine run (``jobs`` entry)."""
+    sessions = _num(row.get("sessions"))
+    jobs = row.get("jobs")
+    return (sessions is not None and sessions > 0) or _rows(jobs)
+
+
 def is_idle(row: object, now: Optional[float] = None) -> bool:
     """True for a fresh ``ok`` row with a GPU under ``IDLE_UTIL_PCT`` or half its cores free.
 
     A heterogeneous row carries ``free_cores_by_class`` and ``cores_by_class`` (``{"p": n, "e": n}``):
     half the P-cores free counts, E-cores never make a box idle. A homogeneous row uses ``load_pct``.
+    A row with live sessions or engine runs is never idle.
     """
     try:
         if not isinstance(row, dict) or row.get("state") != _STATE_OK:
             return False
         if not _fresh(row, time.time() if now is None else now):
+            return False
+        if _live(row):
             return False
         if _gpu_idle(row):
             return True
@@ -107,7 +119,8 @@ def is_idle(row: object, now: Optional[float] = None) -> bool:
 
 
 def has_work(row: object, waits: object, grants: object, now: Optional[float] = None) -> bool:
-    """True when the box has a wait or grant row, or a fresh ``ok`` sample at ``BUSY_LOAD_PCT`` or more."""
+    """True when the box has a wait or grant row, or a fresh ``ok`` sample with live sessions or engine
+    runs or at ``BUSY_LOAD_PCT`` or more."""
     try:
         if _rows(waits) or _rows(grants):
             return True
@@ -115,6 +128,8 @@ def has_work(row: object, waits: object, grants: object, now: Optional[float] = 
             return False
         if not _fresh(row, time.time() if now is None else now):
             return False
+        if _live(row):
+            return True
         load = load_pct(row)
         return load is not None and load >= BUSY_LOAD_PCT
     except Exception:  # contract: never raises
@@ -123,6 +138,55 @@ def has_work(row: object, waits: object, grants: object, now: Optional[float] = 
 
 def _rows(value: object) -> bool:
     return isinstance(value, (list, tuple)) and any(isinstance(r, dict) for r in value)
+
+
+def _names(row: dict) -> set:
+    raw = [row.get("box"), row.get("alias"), row.get("registered_as"), row.get("host"), *(row.get("aliases") or [])]
+    return {fold_box_id(n) for n in raw if isinstance(n, str) and n.strip()}
+
+
+def _collapse(rows: object) -> list[tuple[str, list[dict], list[str]]]:
+    """``(key, member rows, member box ids)`` per physical box: rows sharing any name (box id, alias,
+    registered_as, host, aliases; folded) join one group keyed by its first row's box id."""
+    groups: list[list] = []
+    for row in rows if isinstance(rows, (list, tuple)) else []:
+        box = row.get("box") if isinstance(row, dict) else None
+        if not (isinstance(box, str) and box):
+            continue
+        names = _names(row)
+        hits = [g for g in groups if g[3] & names]
+        if not hits:
+            groups.append([box, [row], [box], names])
+            continue
+        head = hits[0]
+        for other in hits[1:]:
+            head[1] += other[1]
+            head[2] += other[2]
+            head[3] |= other[3]
+            groups.remove(other)
+        head[1].append(row)
+        head[2].append(box)
+        head[3] |= names
+    return [(g[0], g[1], g[2]) for g in groups]
+
+
+def _freshest(members: list[dict], now: float) -> dict:
+    """The member row to judge: the newest sample (smallest age), the first row on a tie."""
+    def age(r: dict) -> float:
+        a = _num(r.get("age_s"))
+        s = _num(r.get("sampled_at"))
+        return a if a is not None else (now - s if s is not None else float("inf"))
+
+    return min(members, key=age) if len(members) > 1 else members[0]
+
+
+def _merged(by_box: Mapping, ids: list[str]) -> list:
+    out: list = []
+    for i in ids:
+        v = by_box.get(i)
+        if isinstance(v, (list, tuple)):
+            out.extend(v)
+    return out
 
 
 def scan(
@@ -143,12 +207,12 @@ def scan(
         clock = time.time() if now is None else now
         waits = waits_by_box if isinstance(waits_by_box, Mapping) else {}
         grants = grants_by_box if isinstance(grants_by_box, Mapping) else {}
-        boxes: dict = {}
-        for row in rows if isinstance(rows, (list, tuple)) else []:
-            box = row.get("box") if isinstance(row, dict) else None
-            if isinstance(box, str) and box and box not in boxes:
-                boxes[box] = row
-        busy = [b for b, r in boxes.items() if has_work(r, waits.get(b), grants.get(b), clock)]
+        groups = _collapse(rows)
+        boxes = {g[0]: _freshest(g[1], clock) for g in groups}
+        busy = [
+            g[0] for g in groups
+            if has_work(boxes[g[0]], _merged(waits, g[2]), _merged(grants, g[2]), clock)
+        ]
         carried: dict = {}
         alerts: list[dict] = []
         for box, row in boxes.items():

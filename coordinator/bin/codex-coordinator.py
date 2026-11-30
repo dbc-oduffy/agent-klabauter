@@ -3,7 +3,8 @@
 
 `coordinator-codex` and `codex-coordinator` drop `--coordinator`, put
 `--dangerously-bypass-approvals-and-sandbox` first (a caller `--yolo` folds into it, never
-stacks), default `-c agents.max_concurrent_threads_per_session=8` unless the caller sets
+stacks) unless the caller states a sandbox, approval or profile policy, which is kept as given,
+default `-c agents.max_concurrent_threads_per_session=8` unless the caller sets
 that key, and hand the rest to `unimatrix-codex-launch.main`. That launcher owns the EM model
 (`select_model` also sets COORDINATOR_CODEX_EXPECTED_MODEL), the daemon, and the exec: on
 Windows a console-inheriting `subprocess.call` with no timeout, on POSIX the daemon then
@@ -29,8 +30,14 @@ def strip_coordinator(argv: list[str]) -> list[str]:
     return [arg for arg in argv if arg != "--coordinator"]
 
 
-def _sets_concurrency(options: list[str]) -> bool:
-    """True when the caller's `-c`/`--config` options set the thread-concurrency key."""
+_POLICY_FLAGS = frozenset({"--sandbox", "--ask-for-approval", "--profile", "--full-auto"})
+_POLICY_SHORT = ("-s", "-a", "-p")
+_POLICY_CONFIG_KEYS = frozenset({"approval_policy", "profile", "permissions", "default_permissions"})
+
+
+def _config_keys(options: list[str]) -> list[str]:
+    """Dotted keys the caller's `-c`/`--config` options set."""
+    keys = []
     for i, arg in enumerate(options):
         if arg in ("-c", "--config"):
             value = options[i + 1] if i + 1 < len(options) else ""
@@ -40,17 +47,30 @@ def _sets_concurrency(options: list[str]) -> bool:
             value = arg[2:].lstrip("=")
         else:
             continue
-        if value.split("=", 1)[0].strip() == CONCURRENCY_KEY:
+        keys.append(value.split("=", 1)[0].strip())
+    return keys
+
+
+def _sets_concurrency(options: list[str]) -> bool:
+    """True when the caller's `-c`/`--config` options set the thread-concurrency key."""
+    return CONCURRENCY_KEY in _config_keys(options)
+
+
+def _has_explicit_policy(options: list[str]) -> bool:
+    """True when the caller chose a sandbox, approval or profile, by flag or by config key."""
+    for arg in options:
+        if arg.split("=", 1)[0] in _POLICY_FLAGS or (arg.startswith(_POLICY_SHORT) and not arg.startswith("--")):
             return True
-    return False
+    return any(key in _POLICY_CONFIG_KEYS or key.startswith("sandbox_") for key in _config_keys(options))
 
 
 def interactive_argv(binary: str, extra: list[str]) -> list[str]:
-    """TUI launch: bypass first, a default thread-concurrency override, then the caller's args."""
+    """TUI launch: a default thread-concurrency override and, unless the caller chose a policy, bypass first."""
     option_end = extra.index("--") if "--" in extra else len(extra)
-    kept = [a for i, a in enumerate(extra) if i >= option_end or a not in _BYPASS_SPELLINGS]
+    explicit = _has_explicit_policy(extra[:option_end])
+    kept = extra if explicit else [a for i, a in enumerate(extra) if i >= option_end or a not in _BYPASS_SPELLINGS]
     default = [] if _sets_concurrency(kept[:option_end]) else ["-c", CONCURRENCY_DEFAULT]
-    return [binary, BYPASS, *default, *kept]
+    return [binary, *([] if explicit else [BYPASS]), *default, *kept]
 
 
 def load_launcher() -> ModuleType:

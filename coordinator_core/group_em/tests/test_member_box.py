@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 
 from coordinator_core.group_em import box_registry, box_transport, member_box
@@ -190,3 +192,60 @@ def test_key_change_rewrites_row(tmp_path: Path, wired) -> None:
     wired(key="/keys/other")
     box = member_box.resolve_member_box("machine-b", home=tmp_path)["box"]
     assert box["transport"]["relay_key"] == "/keys/other"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Machine-b", "machine-b.local", "Machine-b-LAN", "machine-b-lan.local", "mac-mini", "machine-b-lan2", "-lan", ".local", "box-931C698E"],
+)
+def test_membership_fold_equals_box_registry_fold(name) -> None:
+    assert member_box._membership()._fold(name) == box_registry.fold_box_id(name)
+
+
+def test_member_for_issuer_resolves_name_and_signed_id_and_refuses_others(tmp_path, monkeypatch) -> None:
+    members = [
+        {"box": "machine-a", "box_id": "box-931c698e", "host": "s.local", "user": "u"},
+        {"box": "mac-mini", "host": "m.local", "user": "u"},
+    ]
+    mem = _Mem(members)
+    monkeypatch.setattr(member_box, "_membership", lambda: mem)
+    for claimed, expected in [
+        ("machine-a", "machine-a"),
+        ("MACHINE-A.local", "machine-a"),
+        ("box-931c698e", "machine-a"),
+        ("box-65fdb5b0", None),
+        ("box-evil", None),
+        ("", None),
+    ]:
+        assert member_box.member_for_issuer(claimed, tmp_path) == expected
+    assert mem.calls == 6
+    mem.error = "bad"
+    assert member_box.member_for_issuer("machine-a", tmp_path) is None
+
+
+def test_issuer_pin_name_prefers_a_name_pin_then_a_raw_pin_then_the_raw_id(tmp_path, monkeypatch) -> None:
+    from coordinator_core.group_em import box_key
+
+    mem = _Mem([{"box": "machine-a", "box_id": "box-931c698e", "host": "s.local", "user": "u"}])
+    monkeypatch.setattr(member_box, "_membership", lambda: mem)
+    key = base64.b64encode(b"k" * 32).decode()
+    assert member_box.issuer_pin_name("box-931c698e", tmp_path) == "box-931c698e"
+    box_key.pin_peer_key("box-931c698e", key, tmp_path)
+    assert member_box.issuer_pin_name("box-931c698e", tmp_path) == "box-931c698e"
+    box_key.pin_peer_key("machine-a", key, tmp_path)
+    assert member_box.issuer_pin_name("box-931c698e", tmp_path) == "machine-a"
+    assert member_box.issuer_pin_name("box-evil", tmp_path) == "box-evil"
+
+
+def test_issuer_pin_name_skips_the_membership_read_for_a_named_issuer_pinned_under_its_name(tmp_path, monkeypatch) -> None:
+    from coordinator_core.group_em import box_key
+
+    mem = _Mem([{"box": "machine-a", "box_id": "box-931c698e", "host": "s.local", "user": "u"}])
+    monkeypatch.setattr(member_box, "_membership", lambda: mem)
+    box_key.pin_peer_key("machine-a", base64.b64encode(b"k" * 32).decode(), tmp_path)
+    assert member_box.issuer_pin_name("machine-a", tmp_path) == "machine-a"
+    assert mem.calls == 0
+    assert member_box.issuer_pin_name("box-931c698e", tmp_path) == "machine-a"
+    assert mem.calls == 1
+    assert member_box.issuer_pin_name("mac-mini", tmp_path) == "mac-mini"
+    assert mem.calls == 2

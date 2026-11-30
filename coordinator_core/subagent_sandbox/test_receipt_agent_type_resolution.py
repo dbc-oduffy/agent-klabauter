@@ -92,6 +92,17 @@ def test_close_floor_reviewer_resolves_and_stamps_a_receipt():
     )
 
 
+def test_ue_domain_reviewer_resolves_and_stamps_a_receipt_without_commit_credit():
+    agent_type, subagent_type = "game-dev:staff-game-dev", ""
+
+    assert "staff-game-dev" not in DELEGATE_REVIEWERS
+    assert _is_close_receipt_reviewer(agent_type, subagent_type)
+    assert (
+        _receipt_agent_type(agent_type, subagent_type, CLOSE_RECEIPT_REVIEWERS)
+        == "game-dev:staff-game-dev"
+    )
+
+
 def test_a_non_reviewer_teammate_name_stamps_nothing():
     agent_type, subagent_type = "archive-guard", ""
 

@@ -20,7 +20,7 @@ STAGES = ("planBlitz", "roadmapBlitz", "staged", "core")
 
 STAGE_BUDGETS: dict[str, dict[str, int]] = {
     "bare": {"planBlitz": 4096, "roadmapBlitz": 37308, "staged": 4096, "core": 285670},
-    "m_plus": {"planBlitz": 244669, "roadmapBlitz": 4096, "staged": 4096, "core": 265492},
+    "m_plus": {"planBlitz": 159429, "roadmapBlitz": 4096, "staged": 4096, "core": 265492},
 }
 
 
@@ -66,7 +66,12 @@ def _carried_bytes(script: str, name: str, wrapped: str) -> int:
         if score > best_score:
             best_score = score
             best_bytes = len("\n".join(lines[:n]).encode("utf-8")) + 1
-    return best_bytes
+    if best_score >= 0:
+        return best_bytes
+    for i in range(len(lines) - 1):
+        if lines[i].strip() == "}" and lines[i + 1].strip() == f"return {name};":
+            return len("\n".join(lines[: i + 1]).encode("utf-8")) + 1
+    return 0
 
 
 def stage_bytes(script: str, wrapped: Optional[Mapping[str, str]] = None) -> dict[str, int]:

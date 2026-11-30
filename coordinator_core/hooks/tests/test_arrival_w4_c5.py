@@ -138,6 +138,21 @@ def test_check_claude_md_size_bootstrap_admission_denies_growth(tmp_path: Path) 
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _isolated_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in ("CODEX_HOME", "GROK_HOME", "VIBE_HOME", "XDG_CONFIG_HOME", "CLAUDE_HOME",
+                "COORDINATOR_DISABLE_MACHINE_MUTATION"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+
+
+def _write_rules(root: Path) -> None:
+    (root / "global-doctrine" / "rules").mkdir(parents=True, exist_ok=True)
+    (root / "global-doctrine" / "rules" / "rules.md").write_text("rules", encoding="utf-8")
+
+
 def test_derive_global_doctrine_live_copy_noop_without_dev_sentinel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dgdlc, "_resolve_doctrine_repo_root", lambda: tmp_path)
     result = dgdlc.evaluate({"hook_event_name": "SessionStart"})
@@ -148,6 +163,7 @@ def test_derive_global_doctrine_live_copy_session_start_derives(tmp_path: Path, 
     (tmp_path / ".coordinator-dev-repo").write_text("", encoding="utf-8")
     (tmp_path / "global-doctrine").mkdir()
     (tmp_path / "global-doctrine" / "CLAUDE.md").write_text("tracked content", encoding="utf-8")
+    _write_rules(tmp_path)
     monkeypatch.setattr(dgdlc, "_resolve_doctrine_repo_root", lambda: tmp_path)
     monkeypatch.setattr(dgdlc.Path, "home", staticmethod(lambda: tmp_path / "home"))
 
@@ -169,6 +185,13 @@ def test_derive_global_doctrine_live_copy_already_synced_is_silent(tmp_path: Pat
     published = tmp_path / "coordinator" / "templates" / "global-doctrine" / "CLAUDE.md"
     published.parent.mkdir(parents=True)
     published.write_text("same", encoding="utf-8")
+    _write_rules(tmp_path)
+    for rules_dir in (home / ".claude" / "rules", tmp_path / "coordinator" / "templates" / "global-doctrine" / "rules"):
+        rules_dir.mkdir(parents=True, exist_ok=True)
+        (rules_dir / "rules.md").write_text("rules", encoding="utf-8")
+    from coordinator_core.install import host_doctrine_slots as slots
+
+    slots.refresh_live_copy(tmp_path / "global-doctrine", tmp_path / "settings")
     monkeypatch.setattr(dgdlc, "_resolve_doctrine_repo_root", lambda: tmp_path)
     monkeypatch.setattr(dgdlc.Path, "home", staticmethod(lambda: home))
 
@@ -184,6 +207,7 @@ def test_derive_global_doctrine_live_copy_rederives_on_a_bash_write(tmp_path: Pa
     (tmp_path / ".coordinator-dev-repo").write_text("", encoding="utf-8")
     (tmp_path / "global-doctrine").mkdir()
     (tmp_path / "global-doctrine" / "CLAUDE.md").write_text("edited by heredoc", encoding="utf-8")
+    _write_rules(tmp_path)
     monkeypatch.setattr(dgdlc, "_resolve_doctrine_repo_root", lambda: tmp_path)
     monkeypatch.setattr(dgdlc.Path, "home", staticmethod(lambda: tmp_path / "home"))
 

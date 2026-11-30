@@ -150,6 +150,35 @@ def test_balance_tick_never_raises_and_returns_the_prior_dwell(monkeypatch: pyte
     assert watch._balance_tick("repo", lambda line: None, None, now=NOW) == {}
 
 
+def test_one_host_under_two_ids_never_emits_idle_box_naming_itself() -> None:
+    _seed([_row("local", "machine-a", 5.0), _row("machine-a-lan", "machine-a", 95.0)])
+    _stamp_local(5.0)
+    out: list = []
+    _tick({"local": NOW - 3600}, out)
+    assert out == []
+
+
+def test_a_local_engine_run_in_the_capacity_record_is_work_for_a_far_idle_box() -> None:
+    _seed([_row("local", "machine-a", 5.0), _row("far-1", "gipsy", 5.0)])
+    assert capacity_record.stamp(
+        {"cores_logical": 8, "load_pct": 5.0, "ram_avail_mb": 9000, "jobs": [{"run": "r1", "job_type": "x"}]},
+        now=NOW,
+    )
+    out: list = []
+    dwell = _tick({"local": NOW - 3600, "far-1": NOW - 3600}, out)
+    assert out == ["IDLE-BOX gipsy idle 60m while work on machine-a -- route via groupem.fleet_book"]
+    assert "local" not in dwell
+
+
+def test_a_far_row_with_live_sessions_is_not_idle() -> None:
+    _seed([_row("local", "machine-a", 5.0), _row("far-1", "gipsy", 5.0, sessions=3)])
+    _stamp_local(5.0)
+    out: list = []
+    dwell = _tick({"local": NOW - 3600, "far-1": NOW - 3600}, out)
+    assert out == ["IDLE-BOX machine-a idle 60m while work on gipsy -- route via groupem.fleet_book"]
+    assert "far-1" not in dwell
+
+
 def test_missing_snapshot_and_record_is_silent() -> None:
     out: list = []
     assert _tick({}, out) == {}
@@ -157,6 +186,7 @@ def test_missing_snapshot_and_record_is_silent() -> None:
 
 
 def test_save_prev_parked_persists_the_balance_key(tmp_path: Path) -> None:
+    (tmp_path / "repo").mkdir()
     repo = str(tmp_path / "repo")
     assert watch.save_prev_parked(repo, {}, balance={"local": 12.5})
     assert watch._load_prev_record(repo)["balance"] == {"local": 12.5}
@@ -167,6 +197,7 @@ def test_save_prev_parked_persists_the_balance_key(tmp_path: Path) -> None:
 def test_tick_once_runs_the_balance_check_and_carries_its_dwell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    (tmp_path / "repo").mkdir()
     repo = str(tmp_path / "repo")
     seen: list = []
 

@@ -403,10 +403,17 @@ def cmd_active_branch_guard(args: argparse.Namespace) -> int:
     if returncode != 0 or not last_iso:
         last_iso = _git_log_last_commit_iso(args.pr)
     if not last_iso:
+        gh_note = ""
+        if returncode == 127:
+            searched = _child_env().get("PATH", "")
+            gh_note = (
+                f"; gh was not found on PATH ({searched}) — install gh or add its "
+                "directory to PATH, or pass --force to skip the guard"
+            )
         print(
             f"merge-gate-and-pr active-branch-guard: verdict=indeterminate — "
             f"could not read commit timestamps for PR {args.pr!r} via gh pr "
-            "view or git log",
+            f"view or git log{gh_note}",
             file=sys.stderr,
         )
         return 1

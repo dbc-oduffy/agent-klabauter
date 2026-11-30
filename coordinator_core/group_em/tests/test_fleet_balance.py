@@ -103,6 +103,40 @@ def test_stale_idle_row_never_alerts_and_duplicate_box_counts_once() -> None:
     assert len(alerts) == 1
 
 
+def test_two_rows_for_one_host_never_name_it_idle_with_itself_busy() -> None:
+    local = _row("local", cpu_pct=5.0, alias="machine-a")
+    twin = _row("Machine-a-LAN", cpu_pct=95.0, alias="machine-a")
+    alerts, dwell = fb.scan([local, twin], {}, {}, {"local": NOW - 2000}, NOW)
+    assert alerts == [] and dwell == {"local": NOW - 2000}
+    by_host = fb.scan([_row("a", cpu_pct=5.0, host="Box-1"), _row("b", cpu_pct=95.0, aliases=["box-1.local"])],
+                      {}, {}, {"a": NOW - 2000}, NOW)
+    assert by_host[0] == []
+    assert fb.scan([local, _row("far", cpu_pct=95.0, alias="gipsy")], {}, {}, {"local": NOW - 2000}, NOW)[0]
+
+
+def test_a_wait_or_grant_under_the_twin_id_counts_for_the_collapsed_box() -> None:
+    rows = [_row("a", cpu_pct=5.0, alias="x"), _row("b", cpu_pct=5.0, alias="x"), _row("c", cpu_pct=5.0)]
+    alerts, _ = fb.scan(rows, {}, {"b": [{"job_type": "j"}]}, {"c": NOW - 2000}, NOW)
+    assert alerts == [{"idle_box": "c", "idle_s": 2000.0, "busy_boxes": ["a"]}]
+
+
+def test_live_sessions_or_engine_runs_make_a_box_not_idle_and_busy() -> None:
+    assert not fb.is_idle(_row("a", cpu_pct=1.0, sessions=2), NOW)
+    assert not fb.is_idle(_row("a", cpu_pct=1.0, jobs=[{"run": "r"}]), NOW)
+    assert fb.is_idle(_row("a", cpu_pct=1.0, sessions=0, jobs=[]), NOW)
+    assert fb.has_work(_row("b", cpu_pct=1.0, sessions=1), None, None, NOW)
+    assert fb.has_work(_row("b", cpu_pct=1.0, jobs=[{"run": "r"}]), None, None, NOW)
+    assert not fb.has_work(_row("b", cpu_pct=1.0, sessions=0, jobs=[]), None, None, NOW)
+    assert not fb.has_work(_row("b", state="stale", cpu_pct=1.0, sessions=3), None, None, NOW)
+
+
+def test_a_box_with_live_runs_is_not_alerted_idle_and_is_work_for_a_far_idle_box() -> None:
+    rows = [_row("a", cpu_pct=5.0, sessions=4), _row("b", cpu_pct=5.0)]
+    alerts, dwell = fb.scan(rows, {}, {}, {"a": NOW - 2000, "b": NOW - 2000}, NOW)
+    assert alerts == [{"idle_box": "b", "idle_s": 2000.0, "busy_boxes": ["a"]}]
+    assert "a" not in dwell
+
+
 def test_never_raises_on_garbage() -> None:
     assert fb.scan(None, None, None, None, NOW) == ([], {})
     assert fb.scan([1, {"box": 3}, None], {"a": 5}, [], {"a": "x"}, NOW) == ([], {})

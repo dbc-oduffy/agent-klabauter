@@ -300,3 +300,75 @@ def test_cli_json_output(tmp_path: Path, capsys):
     rows = vsc.live_sessions(tmp_path)
     assert json.dumps({"sessions": rows})
     assert out is None or True
+
+
+def _catalog(home: Path, *models: dict, stored_at: int = 100, extra: dict | None = None) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    cache = {"k1": {"stored_at_timestamp": stored_at, "payload": {"models": list(models)}}, **(extra or {})}
+    (home / "model_catalog_cache.json").write_text(json.dumps(cache))
+
+
+def _cat_model(mid: str, threshold, aliases=()) -> dict:
+    return {"id": mid, "aliases": list(aliases), "parameters": {"auto_compact_threshold": threshold}}
+
+
+def _pct(home: Path, sid: str, default: str | None = "m1"):
+    return vsc.context_pct(vsc.journal_calls(home, sid), default, home)
+
+
+def test_context_percent_is_the_newest_calls_input_plus_output_over_the_catalog_threshold(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000020"
+    _make_session(tmp_path, sid, model="m1")
+    _journal(tmp_path, sid, _call("a", inp=1, cached=0, out=1), _call("b", inp=90_000, cached=50_000, out=10_000))
+    _catalog(tmp_path, _cat_model("m1-id", 400_000, aliases=("m1",)))
+    assert _pct(tmp_path, sid) == pytest.approx(25.0)
+    line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None)
+    assert "25% ctx" in line
+
+
+def test_a_config_threshold_beats_the_catalog(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000021"
+    _journal(tmp_path, sid, _call("a", inp=90_000, cached=0, out=10_000))
+    _prices(tmp_path, PRICED + "auto_compact_threshold = 200000\n")
+    _catalog(tmp_path, _cat_model("m1", 400_000))
+    assert _pct(tmp_path, sid) == pytest.approx(50.0)
+    _prices(tmp_path, PRICED)
+    assert _pct(tmp_path, sid) == pytest.approx(25.0)
+
+
+def test_an_unmatched_model_is_unknown_never_another_models_threshold(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000022"
+    _journal(tmp_path, sid, _call("a", model="other", inp=100, cached=0, out=1))
+    _catalog(tmp_path, _cat_model("m1", 400_000))
+    assert _pct(tmp_path, sid) is None
+    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None).split(" · ")[-2] == "unknown"
+
+
+def test_no_journal_or_a_non_positive_or_malformed_threshold_is_unknown(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000023"
+    assert vsc.context_pct(None, "m1", tmp_path) is None
+    _journal(tmp_path, sid, _call("a"))
+    for bad in (0, -5, True, "400000", 1.5, None):
+        _catalog(tmp_path, _cat_model("m1", bad))
+        assert _pct(tmp_path, sid) is None
+    (tmp_path / "model_catalog_cache.json").write_text("{not json")
+    assert _pct(tmp_path, sid) is None
+    (tmp_path / "model_catalog_cache.json").write_text(json.dumps({"k": {"payload": {"models": None}}}))
+    assert _pct(tmp_path, sid) is None
+
+
+def test_the_newest_catalog_entry_is_the_only_one_read(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000024"
+    _journal(tmp_path, sid, _call("a", inp=1000, cached=0, out=0))
+    _catalog(tmp_path, _cat_model("m1", 1000), stored_at=100,
+             extra={"k2": {"stored_at_timestamp": 200, "payload": {"models": [_cat_model("m1", 2000)]}}})
+    assert _pct(tmp_path, sid) == pytest.approx(50.0)
+
+
+def test_a_call_missing_token_counts_leaves_the_gauge_unknown(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000025"
+    bare = json.dumps({"type": "action_result", "payload": {"result": {"action_id": "z", "type": "completion_succeeded",
+                                                                       "result": {"usage": {"input_tokens": 10}}}}})
+    _journal(tmp_path, sid, bare)
+    _catalog(tmp_path, _cat_model("m1", 1000))
+    assert _pct(tmp_path, sid) is None

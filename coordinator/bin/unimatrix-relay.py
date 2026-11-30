@@ -55,11 +55,13 @@ Modes, read from SSH_ORIGINAL_COMMAND:
                     hand it to relayed_grant_peer.receive_relayed_revoke; exit 0 only when revoked.
   keypin <box_id>   read {"box_id", "key_b64"} (one JSON line on stdin) and pin that key through
                     relayed_grant_peer.receive_key_pin; refused `no_peer` without the forced command's
-                    `--peer`, `issuer_not_peer` unless box_id is that peer.
+                    `--peer`, `issuer_not_peer` unless box_id is that peer or the opaque id its member row binds.
   freshness         print {"ok": true, "box_id", "result"}: this box's klabauter clone freshness from the
                     engine (fetching, and advancing the clone when the engine's freshness pass does);
                     {"ok": false, "reason"} and exit 1 when the engine cannot run.
-  grant, revoke and keypin refuse `issuer_not_peer` when `--peer` is set and the envelope's issuer box differs.
+  grant, revoke and keypin accept an issuer box that is the pinned member's name, or the opaque
+  `issuer_box_id` (`box-<hex>`) the signed membership row binds in its `box_id` to the member the
+  pinned key belongs to; any other issuer is refused `issuer_not_peer`.
   membership get    print the held signed membership snapshot (canonical JSON line, then its
                     base64 signature line); exit 1 when none is held.
   membership put    read the snapshot line and base64 signature line (and an optional signer
@@ -953,10 +955,38 @@ def _read_ack_pipe(win32file, h) -> bytes:
 _ROLE_CLAIM_RE = re.compile(r"(?<!unverified-)(from-role|role-box|role-status|role-reason)", re.I)
 
 
+_LOOKALIKE_TAG_RE = re.compile(r"<(?=/?cross-session-message(?![\w-])[^>]*>)", re.I)
+_LOOKALIKE_VERDICT_RE = re.compile(r"\[(?=[ \t]*Unimatrix[ \t]+sender[ \t]+role[ \t]*:[^\]\r\n]*\])", re.I)
+_WRAPPER_HEAD_RE = re.compile(r"""^\s*<cross-session-message(?:"[^"]*"|'[^']*'|[^>"'])*>""", re.I)
+_WRAPPER_TAIL_RE = re.compile(r"</cross-session-message[ \t]*>\s*\Z", re.I)
+
+
+def _escape_lookalikes(value, wrapped=True) -> object:
+    """`value` with every string in it escaped as `sender_role.escape_body` does, keeping a string's leading
+    wrapper header and its one closing tag. Standalone: it must run where the role code cannot."""
+    if isinstance(value, list):
+        return [_escape_lookalikes(v, False) for v in value]
+    if isinstance(value, dict):
+        return {k: _escape_lookalikes(v, False) for k, v in value.items()}
+    if not isinstance(value, str):
+        return value
+    head = _WRAPPER_HEAD_RE.match(value) if wrapped else None
+    head = head.group(0) if head else ""
+    rest = value[len(head):]
+    tail = _WRAPPER_TAIL_RE.search(rest) if head else None
+    cut = tail.start() if tail else len(rest)
+    body = _LOOKALIKE_VERDICT_RE.sub("&#91;", _LOOKALIKE_TAG_RE.sub("&lt;", rest[:cut]))
+    return head + body + rest[cut:]
+
+
 def drop_role_claim(frame) -> bytes:
     """`frame` as a line with no usable role claim, for when the role code cannot run: the `senderRole`
-    field is dropped and every role attribute name in the frame is prefixed `unverified-`."""
+    field is dropped, every role attribute name in the frame is prefixed `unverified-` and look-alike
+    wrapper tags and verdict lines in the message content are escaped."""
     out = {k: v for k, v in frame.items() if k.lower() != "senderrole"}
+    message = out.get("message")
+    if isinstance(message, dict) and "content" in message:
+        out["message"] = {**message, "content": _escape_lookalikes(message["content"])}
     return _ROLE_CLAIM_RE.sub(r"unverified-\1", json.dumps(out)).encode() + b"\n"
 
 
@@ -1892,8 +1922,8 @@ def _pinned_key_bodies(pin, path):
     return bodies
 
 
-def resolve_peer(peer, issuer_box, home=None, authorized_keys=None, run=None):
-    """The member box name `issuer_box` is accepted as under the `--peer` pin, else None; every failure refuses."""
+def resolve_peer(peer, issuer_box, home=None, authorized_keys=None, run=None) -> "str | None":
+    """The member box name `issuer_box` (a name or the opaque id its signed row binds) is accepted as under the `--peer` pin, else None."""
     if not isinstance(peer, str) or not isinstance(issuer_box, str) or not issuer_box:
         return None
     if fold_box_id(peer) == fold_box_id(issuer_box):
@@ -1906,7 +1936,7 @@ def resolve_peer(peer, issuer_box, home=None, authorized_keys=None, run=None):
             return None
         members = membership.verified_members(Path(home) if home is not None else settings_home(),
                                               **({"run": run} if run is not None else {}))
-        row = next((m for m in members if fold_box_id(m["box"]) == fold_box_id(issuer_box)), None)
+        row = membership.member_for_box_id(members, issuer_box)
         if row is not None and pinned & set(membership.member_key_bodies(row)):
             return row["box"]
     except Exception:  # noqa: BLE001 -- an unreadable or unverifiable membership refuses
@@ -1943,7 +1973,7 @@ def revoke(args, line, receive=None, peer=None):
     return (receive or receive_revoke())(env)
 
 
-def keypin(args, line, peer=None, receive=None):
+def keypin(args, line, peer=None, receive=None) -> dict:
     """Pin the key on `line` (``{"box_id", "key_b64"}``) for the forced command's `peer`.
 
     Fails closed: no `peer` is `no_peer`; a claimed box the peer pin does not accept is `issuer_not_peer`.
@@ -1956,7 +1986,8 @@ def keypin(args, line, peer=None, receive=None):
     member = resolve_peer(peer, body.get("box_id"))
     if member is None:
         return {"ok": False, "reason": "issuer_not_peer"}
-    if fold_box_id(args["box_id"]) != fold_box_id(member):
+    claimed = fold_box_id(args["box_id"])
+    if claimed != fold_box_id(member) and claimed != fold_box_id(body["box_id"]):
         return {"ok": False, "reason": "argv_mismatch:box_id"}
     return (receive or receive_keypin())(member, body.get("key_b64"), member)
 

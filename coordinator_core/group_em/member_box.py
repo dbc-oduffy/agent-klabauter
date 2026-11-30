@@ -95,6 +95,44 @@ def member_box_id(token: str, home=None, run=None) -> Optional[str]:
     return member["box"] if member else None
 
 
+def member_name_for_issuer(members, box_id: object) -> Optional[str]:
+    """The verified member's box name that ``box_id`` names: by name fold, then by signed ``box_id``.
+    None for an unlisted id."""
+    if not isinstance(box_id, str) or not box_id:
+        return None
+    same = box_registry.same_box
+    for key in ("box", "box_id"):
+        found = next((m["box"] for m in members or () if same(m.get(key), box_id)), None)
+        if found is not None:
+            return found
+    return None
+
+
+def member_for_issuer(box_id: object, home=None, run=None) -> Optional[str]:
+    """The verified member box name for an issuer's ``box_id`` (a member name or its opaque ``box-<hex>`` id),
+    else None. One snapshot read; an unverifiable membership is None."""
+    home_path = Path(home) if home is not None else box_registry.settings_home()
+    try:
+        members = _membership().verified_members(home_path, run=run or subprocess.run)
+        return member_name_for_issuer(members, box_id)
+    except Exception:  # noqa: BLE001 - an unverifiable membership resolves nothing
+        return None
+
+
+def issuer_pin_name(box_id: object, home=None, run=None) -> str:
+    """The name ``box_key`` looks the issuer's pin up under: the resolved member name when a key is pinned
+    there, else the raw ``box_id`` (an unresolved id, or a key pinned under the opaque id)."""
+    from coordinator_core.group_em import box_key
+
+    raw = str(box_id)
+    if not raw.lower().startswith("box-") and box_key.pinned_fingerprint(raw, home) is not None:
+        return raw
+    name = member_for_issuer(box_id, home, run)
+    if name is not None and box_key.pinned_fingerprint(name, home) is not None:
+        return name
+    return raw
+
+
 def _registered_alias(al, roster, member: dict, run) -> Optional[str]:
     """The ``unimatrix.far_boxes`` ssh alias this box's links dial for ``member``, else None.
 

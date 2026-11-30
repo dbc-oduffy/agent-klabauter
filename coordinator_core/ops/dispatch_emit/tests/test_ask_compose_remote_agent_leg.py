@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, emit
+from coordinator_core.ops.dispatch_emit import ask_compose, emit, script_minify, script_rename
 from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -122,6 +122,9 @@ def script() -> str:
     mp = pytest.MonkeyPatch()
     mp.setenv("CLAUDE_PLUGIN_ROOT", _PLUGIN_ROOT)
     mp.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    # The oracle reads the script by its source spelling.
+    mp.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    mp.setattr(script_minify, "minify_code", lambda script, _protected: script)
     try:
         return ask_compose.compose_ask_script(
             repo_root=str(_REPO_ROOT), prompt="probe ask", sizing_rel=None, run_id="ask-probe-000000", session_id="probe"

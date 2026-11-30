@@ -272,6 +272,29 @@ def test_pipe_endpoint_off_windows_with_no_relay_route_is_refused_never_opened(t
     assert sent == []
 
 
+def test_a_resolve_in_another_thread_leaves_this_threads_answer(tmp_path, monkeypatch):
+    import threading
+
+    r = make_router(tmp_path, home_roster(tmp_path, STYLES["unix"], monkeypatch))
+    r.resolve_send_target(TARGET)
+    answer = (r.last_resolved_far, r.last_resolved_row, r.last_transport_identity, r.last_refusal)
+    assert answer[0] and answer[1]
+    worker = threading.Thread(target=r.resolve_sender, args=("no-such-session",))
+    worker.start()
+    worker.join()
+    assert (r.last_resolved_far, r.last_resolved_row, r.last_transport_identity, r.last_refusal) == answer
+
+
+@pytest.mark.parametrize("spelled, expected", [
+    ("root-codex-host-7.Mini", "root-codex-host-7.mini"), ("root-codex-host-7.mini", "root-codex-host-7.mini"),
+    ("root-codex-host-7.other", ""), ("another-name.mini", "")])
+def test_a_return_address_names_its_box_by_id_not_by_spelling(spelled, expected):
+    frame = {"from": "uds:/x", "msg_id": "m", "message": {"content":
+             f'<cross-session-message from="{spelled}" from-name="face" from-box="mini">\nhi\n</cross-session-message>'},
+             "provenance": {"peer": "face", "vendor": "transport", "target": "root-codex-host-7", "box": "mini", "msg_id": "m"}}
+    assert router._contract().parse_inbound(frame, with_reply_to=True)[3] == expected
+
+
 def test_concurrent_cli_sends_to_one_mirror_get_their_own_outcomes(tmp_path, monkeypatch, capsys):
     from concurrent.futures import ThreadPoolExecutor
     import hashlib
@@ -279,13 +302,21 @@ def test_concurrent_cli_sends_to_one_mirror_get_their_own_outcomes(tmp_path, mon
 
     r = make_router(tmp_path, home_roster(tmp_path, STYLES["unix"], monkeypatch))
     capture(r, monkeypatch)
-    monkeypatch.setattr(send_cli, "_router", lambda: RouterOverDispatch(r))
+    # invariant: the router's send state belongs to one event loop; both senders share it, as in production.
+    loop = asyncio.new_event_loop()
+    runner = threading.Thread(target=loop.run_forever)
+
+    class OnOneLoop(RouterOverDispatch):
+        def request_line(self, ctl, req, *a):
+            return asyncio.run_coroutine_threadsafe(self._r._dispatch(req), loop).result(30)
+
+    monkeypatch.setattr(send_cli, "_router", lambda: OnOneLoop(r))
     monkeypatch.setattr(send_cli, "own_target", lambda: None)
     monkeypatch.setattr(send_cli, "own_session_name", lambda: None)
     bridge = _load("unimatrix-bridge.py", "concurrent_receipt_bridge")
     monkeypatch.setattr(bridge, "notify_sender", lambda *args: None)
     ids = {}
-    both_recorded = threading.Barrier(2)
+    both_recorded = asyncio.Barrier(2)
     target = f"{TARGET}.mini (pid 7, session far-sid)"
 
     async def deliver(peer, endpoint, frame):
@@ -297,12 +328,18 @@ def test_concurrent_cli_sends_to_one_mirror_get_their_own_outcomes(tmp_path, mon
                                     "digest": hashlib.sha256(line).hexdigest()})
         else:
             bridge._record_outcome(line, target, "now", 0, "far refused second-message")
-        both_recorded.wait(timeout=3)
+        await asyncio.wait_for(both_recorded.wait(), 10)
 
     monkeypatch.setattr(r, "_deliver_as_peer", deliver)
     args = [["--to", TARGET, text] for text in ("first-message", "second-message")]
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        assert list(pool.map(send_cli.main, args)) == [0, 1]
+    runner.start()
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert list(pool.map(send_cli.main, args)) == [0, 1]
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        runner.join()
+        loop.close()
     output = capsys.readouterr()
     assert ids[True] != ids[False]
     assert f"sent to {TARGET}" in output.out

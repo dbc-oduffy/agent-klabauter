@@ -62,6 +62,32 @@ def test_a_config_flag_after_the_option_terminator_does_not_replace_the_default(
     assert argv[2:4] == ["-c", CONCURRENCY]
 
 
+@pytest.mark.parametrize("extra", [
+    ["--sandbox", "read-only"], ["--sandbox=read-only"], ["-s", "read-only"], ["-sread-only"],
+    ["--ask-for-approval", "never"], ["-a", "never"], ["--profile", "p"], ["-p", "p"], ["-pp"],
+    ["--full-auto"], ["-c", "approval_policy=never"], ["--config=sandbox_mode=read-only"],
+    ["-c", "sandbox_workspace_write.network_access=true"], ["-cprofile=p"], ["-c", "default_permissions=x"],
+])
+def test_a_callers_explicit_policy_is_kept_with_no_bypass(extra):
+    argv = cc.interactive_argv("codex", ["--cd", "/w", *extra])
+    assert argv == ["codex", "-c", CONCURRENCY, "--cd", "/w", *extra]
+
+
+def test_an_explicit_policy_keeps_the_callers_yolo_untouched_and_the_callers_concurrency():
+    extra = ["--yolo", "-s", "read-only", "-c", "agents.max_concurrent_threads_per_session=2"]
+    assert cc.interactive_argv("codex", extra) == ["codex", *extra]
+
+
+@pytest.mark.parametrize("extra", [
+    ["--cd", "/w"], ["-c", "model_reasoning_effort=high"], ["--", "--sandbox", "read-only"],
+    ["--", "-c", "approval_policy=never"],
+])
+def test_no_policy_or_a_policy_after_the_terminator_keeps_the_bypass_default(extra):
+    argv = cc.interactive_argv("codex", extra)
+    assert argv[:4] == ["codex", BYPASS, "-c", CONCURRENCY]
+    assert argv[4:] == extra
+
+
 def test_strip_coordinator_drops_only_that_flag():
     assert cc.strip_coordinator(["--coordinator", "--cd", "/w", "--coordinator"]) == ["--cd", "/w"]
 
@@ -88,6 +114,9 @@ def test_main_on_windows_inherits_the_console_with_one_model_and_the_env_set(mon
     from coordinator_core.agent_pipe.model_tiers import model_for_role
 
     calls = _launcher(monkeypatch, nt=True)
+    tty = types.SimpleNamespace(isatty=lambda: True, write=len, flush=lambda: None)
+    for name in ("stdin", "stdout", "stderr"):
+        monkeypatch.setattr("sys." + name, tty)
     assert cc.main(["--coordinator", "--yolo", "--cd", "/w"]) == 7
     assert calls["execv"] == []
     (argv, kw), = calls["call"]
@@ -99,6 +128,15 @@ def test_main_on_windows_inherits_the_console_with_one_model_and_the_env_set(mon
     assert os.environ[EXPECTED_ENV] == model_for_role("codex", "em")
     assert "timeout" not in kw and "creationflags" not in kw
     assert "stdout" not in kw and "stderr" not in kw and "stdin" not in kw
+
+
+def test_main_on_windows_with_a_policy_and_a_subcommand_puts_the_model_before_it(monkeypatch):
+    calls = _launcher(monkeypatch, nt=True)
+    cc.main(["-s", "read-only", "exec", "hi"])
+    (argv, _), = calls["call"]
+    assert BYPASS not in argv
+    assert argv[argv.index("exec") - 2] == "--model"
+    assert argv[argv.index("-s") + 1] == "read-only"
 
 
 def test_main_on_posix_execs_codex_with_one_model_and_the_env_set(monkeypatch):

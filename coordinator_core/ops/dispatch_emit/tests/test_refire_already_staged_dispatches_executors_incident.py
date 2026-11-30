@@ -110,7 +110,7 @@ def _blitz_fn() -> str:
     return f"  async function planBlitz(args) {{\n    return {{ ready: [{json.dumps({'planPath': PLAN_REL})}] }};\n  }}"
 
 
-def _run_composed(root, monkeypatch, recorded=None) -> tuple[dict, dict]:
+def _run_composed(root, monkeypatch, recorded=None, gate_extra=None, mutate_script=None) -> tuple[dict, dict]:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
@@ -123,7 +123,9 @@ def _run_composed(root, monkeypatch, recorded=None) -> tuple[dict, dict]:
         wrap_stage=lambda _t: (_blitz_fn(), ["Size", "Plan"]), plan_blitz_text="stub",
         script_path="scratch/warp/x.mjs", in_run_commit=True, **REVIEW_KW,
     )
-    gate_reply = agent_gate_reply(root, gate)
+    if mutate_script is not None:
+        script = mutate_script(script)
+    gate_reply = {**agent_gate_reply(root, gate), **(gate_extra or {})}
     cfg = {
         "token": TOKEN, "commit": COMMITTED, **readers_cfg(root),
         "replies": {"gate": gate_reply, "gate-stage": gate_reply, "blitz-stage-read": {"stage_reply": staged}},
@@ -219,3 +221,67 @@ def test_with_no_dispatchable_executor_the_run_halts_typed_before_any_review_leg
     assert halted["halted"] != HALT_REVIEW_FLOOR
     labels = _labels(out)
     assert not [lab for lab in labels[: labels.index("halt-commit")] if lab and lab.startswith("review:")], labels
+
+
+MISPLACED_LEDGER = {"resume_ledger": {"acceptance": {"rows": [{"id": "R1"}], "note": "the op's acceptance, not a ledger"}}}
+_NORMALISE = "if (_ledgerMisplaced) { _gate = { ..._gate, resume_ledger: null }; }"
+
+
+def test_a_gate_reply_with_the_acceptance_under_resume_ledger_still_dispatches_the_staged_rows(repo, monkeypatch):  # noqa: F811
+    """The 2026-11-30 refire: resume_rows beside `resume_ledger: {acceptance}` read as a ledger resume and skipped execution."""
+    _refire_repo(repo)
+    out, _ = _run_composed(repo, monkeypatch, gate_extra=MISPLACED_LEDGER)
+    assert {"C2", "C5"} <= _dispatched(out), _labels(out)
+    assert (out["result"]["halted_by"] or {}).get("kind") != HALT_NO_DISPATCHABLE_EXECUTOR
+
+
+def test_staged_rows_that_reach_no_executor_halt_naming_execution_before_review_prep(repo, monkeypatch):  # noqa: F811
+    """With the misplaced ledger left in place, the staged rows get no executor and the run stops typed, not as review prep."""
+    _refire_repo(repo)
+
+    def keep_the_misplaced_ledger(script: str) -> str:
+        assert _NORMALISE in script
+        return script.replace(_NORMALISE, "")
+
+    out, _ = _run_composed(repo, monkeypatch, gate_extra=MISPLACED_LEDGER, mutate_script=keep_the_misplaced_ledger)
+    assert not _dispatched(out), _labels(out)
+    res = out["result"]
+    halted = res["halted_by"]
+    assert halted["kind"] == HALT_NO_DISPATCHABLE_EXECUTOR and halted["halted"] != HALT_REVIEW_FLOOR, halted
+    assert "execution" in halted["reason"] and all(r in halted["reason"] for r in RESUME_ROWS[:2]), halted
+    assert set(RESUME_ROWS) <= set(halted["stopped_rows"]) and set(RESUME_ROWS) <= set(res["incomplete"]), res
+    labels = _labels(out)
+    assert not [lab for lab in labels[: labels.index("halt-commit")] if lab and lab.startswith(("review", "test")) or lab == "plan"], labels
+
+
+@pytest.mark.parametrize("gate_resume_rows, ledger, kept", [
+    (None, {"plan": "p.md", "unlanded": []}, True),
+    (None, {}, True),
+    (["C2"], {"acceptance": {}}, False),
+    (["C2"], None, None),
+])
+def test_only_a_ledger_beside_resume_rows_is_dropped_before_the_ledger_resume_binds(gate_resume_rows, ledger, kept):
+    """A genuine ledger (the op sends it with `resume_rows` null) survives; the normalisation is the composed text itself."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    script = compose_ask_script(
+        repo_root="REPO", prompt=None, sizing_rel=REL, run_id=RUN, session_id=None,
+        wrap_stage=lambda _t: (_blitz_fn(), ["Size", "Plan"]), plan_blitz_text="stub",
+        script_path="scratch/warp/x.mjs", in_run_commit=True, **REVIEW_KW,
+    )
+    start = script.index("const _ledgerMisplaced")
+    block = script[start: script.index("let _execLaunched", start)]
+    program = (
+        "let _gate = JSON.parse(process.env.GATE);\n" + block
+        + "\nconsole.log(JSON.stringify({ misplaced: _ledgerMisplaced, ledger: _gate.resume_ledger ?? null }));"
+    )
+    gate = {"resume_rows": gate_resume_rows, "resume_ledger": ledger}
+    proc = subprocess.run(
+        [node, "-e", program], capture_output=True, text=True, encoding="utf-8", timeout=30,
+        env={**os.environ, "GATE": json.dumps(gate)}, **no_console_creationflags(),
+    )
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert got["ledger"] == (ledger if kept else None)
+    assert got["misplaced"] is (kept is False)

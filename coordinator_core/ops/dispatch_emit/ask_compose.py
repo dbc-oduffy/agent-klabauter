@@ -31,6 +31,8 @@ from coordinator_core.ops.dispatch_emit.engine_command import OVERLAY_VERIFY_MOD
 from coordinator_core.ops.dispatch_emit.engine_command import engine_module_command, powershell_quote as _powershell_quote
 from coordinator_core.ops.dispatch_emit import agent_body_dedupe as _agent_body_dedupe
 from coordinator_core.ops.dispatch_emit import prompt_fragments as _prompt_fragments
+from coordinator_core.ops.dispatch_emit import script_minify as _script_minify
+from coordinator_core.ops.dispatch_emit import script_rename as _script_rename
 from coordinator_core.ops.dispatch_emit import run_notes as _run_notes
 from coordinator_core.ops.dispatch_emit import compose_size as _compose_size
 from coordinator_core.ops.dispatch_emit import test_leg_freshness as _leg_freshness
@@ -47,6 +49,8 @@ from coordinator_core.ops.dispatch_emit.fan_launcher import EMIT_RELAY_AUTHORITY
 from coordinator_core.ops.dispatch_emit.nested_run_contract import (
     CHAIN_HANDOFF_KEY,
     LAUNCHER_CHILD_EMIT_PARAM,
+    PLANNING_REGION_CLOSE,
+    PLANNING_REGION_OPEN,
     RUN_SCRIPT_SUFFIX,
     STAGE_PENDING_KEY,
     STAGED_INLINE_SLOT,
@@ -6124,7 +6128,11 @@ def compose_ask_script(
         f"{_lit(ledger_clause_text.format(ledger=ledger_abs) + (chr(10) * 2 + _notes_text if _notes_text else '') + chr(10) * 2 + source_memo_clause)};"
     )
     if blitz_fn:
+        if launcher_child:
+            b.append(PLANNING_REGION_OPEN)
         b.append(_ledger_shadowed(blitz_fn, em_brief=bool(em_brief), rag_block=prefetch))
+        if launcher_child:
+            b.append(PLANNING_REGION_CLOSE)
     runner_js = _row_runner_js()
     if em_brief:
         if runner_js.count(_ROW_VERIFY_PROMPT_OPEN) != 1:
@@ -6988,6 +6996,11 @@ def compose_ask_script(
     )
     judged_identity = _judged_work_identity(repo_root, run_id, writes, prior_run_ids)
     b.append(f"  let _legStale = {json.dumps(judged_identity['stale'])};")
+    # trap: the op sends `resume_rows` only without a ledger; a reply with both has another field (the op's
+    # `acceptance`) under `resume_ledger`, and treating it as a ledger skips execution.
+    b.append(f"  const _ledgerMisplaced = Array.isArray(_gate.resume_rows) && !!{_rl0};")
+    b.append(f"  if (_ledgerMisplaced) {{ _gate = {{ ..._gate, {RESUME_LEDGER_KEY}: null }}; }}")
+    b.append("  let _execLaunched = 0;")
     b.append(f"  const _resumeLedger = !_halted && !!{_rl0};")
     b.append(
         f"  const _ledgerUnlanded = _resumeLedger ? ({_rl0}.{RESUME_LEDGER_UNLANDED_FIELD} ?? []) : [];"
@@ -7266,6 +7279,8 @@ def compose_ask_script(
     b.append("  }")
     if blitz_fn:
         b.append(f"  if (!_halted && {_NO_RESUME} && _gate.arm === {_lit(ARM_M_PLUS)}) {{")
+        if launcher_child:
+            b.append(PLANNING_REGION_OPEN)
         b.append("    phase('plan');")
         # gateReportPath binds from the runtime `_sizingRel`: a raw ask's sizing is minted in-run.
         blitz_spread = f"...{json.dumps(plan_blitz_args, sort_keys=True)}, " if plan_blitz_args else ""
@@ -7677,6 +7692,8 @@ def compose_ask_script(
         )
         b.append("    }")
         b.append("    }")
+        if launcher_child:
+            b.append(PLANNING_REGION_CLOSE)
         b.append("  }")
         _append_split_stage(b)
     elif chain_final:
@@ -8024,6 +8041,7 @@ def compose_ask_script(
     # Invariant: `_launchRow` is the one dispatch of a manifest row. The wave loop and `_lateLeg` both call it, so a
     # row a revise or re-plan added meets the same reviewer, kept, route, family and group arms as an original row.
     b.append("  const _launchRow = (r) => {")
+    b.append(f"    if (r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.kept_from) _execLaunched++;")
     b.append(_placed_leg_js(anchor, run_id, repo_root_abs, run_abs, exec_phase))
     b.extend(_reviewer_row_js(anchor, work_label, run_id))
     routed_arm = f"r.route ? {_routed_row_js(work_label, exec_phase)} : " if routed else ""
@@ -8135,6 +8153,16 @@ def compose_ask_script(
     # covers every row's scope, except on the XS arm where its test waits on review applying a fix.
     b.append("  await Promise.all(_verifications);")
     b.append("  }")
+    b.append(
+        "  const _unlaunched = (_manifest && !_manifest.error) ? (_manifest.rows ?? [])"
+        f".filter((r) => r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.kept_from).map((r) => String(r.id)) : [];\n"
+        "  if (!_halted && !_parked && _execLaunched === 0 && _unlaunched.length && (!_resumeLedger || _ledgerMisplaced)) {\n"
+        "    for (const id of _unlaunched) { if (!_incompleteChunks.includes(id)) _incompleteChunks.push(id); }\n"
+        f"    _halted = {{ halted: {_lit(HALT_NO_DISPATCHABLE_EXECUTOR)}, kind: {_lit(HALT_NO_DISPATCHABLE_EXECUTOR)}, "
+        "reason: 'execution never ran: no executor leg dispatched for staged row(s) ' + _unlaunched.join(', '), "
+        "stopped_rows: _unlaunched, sizing: _sizingRel, plan: _planRel, run_id: _runId };\n"
+        "  }"
+    )
     b.append(
         "  if (!_halted) { const _r = _heldDependentsReason(); if (_r) "
         f"_halted = {{ halted: {_lit(HALT_DEPENDENTS_UNSTARTED)}, detail: _r }}; }}"
@@ -10002,7 +10030,26 @@ def _hoist_stage_passes(script: str) -> str:
     script = _prompt_fragments.hoist_repeated_fragments(script, anchor=ASK_MANIFEST_MARKER)
     script = _agent_body_dedupe.dedupe_agent_payloads(script, anchor=ASK_MANIFEST_MARKER)
     script = _share_agent_read(script)
-    return _share_blitz_call(script)
+    script = _share_blitz_call(script)
+    if _prompt_fragments.HOIST_ENABLED:
+        script = _script_rename.shorten_identifiers(script, _minify_reserved(script))
+        script = _script_minify.minify_code(script, _minify_protected)
+    return script
+
+
+# external-constraint: the twin writer and the const-reading helpers match these names by spelling.
+_MINIFY_RESERVED = frozenset({"_STAGED_INLINE", "_STAGED_RESUME", "_RUN_TOKEN"})
+_MINIFY_RESERVED_REF = re.compile(r"\b_(?:PFC?|BB)\d*\b")
+# external-constraint: the slot line is matched whole and `resolve_fragment_refs` splits const declarations on ` + `.
+_MINIFY_PROTECTED_DECL = re.compile(r"\s*const (?:_PFC?\d+|_BB\d+) = ")
+
+
+def _minify_reserved(script: str) -> frozenset[str]:
+    return _MINIFY_RESERVED | frozenset(_MINIFY_RESERVED_REF.findall(script))
+
+
+def _minify_protected(line: str) -> bool:
+    return line.rstrip("\r\n") == STAGED_INLINE_SLOT or _MINIFY_PROTECTED_DECL.match(line) is not None
 
 
 def _run_value_slots(values: tuple) -> dict[str, int]:

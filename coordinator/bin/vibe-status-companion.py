@@ -5,8 +5,10 @@ The owner is the registered native session UUID: the address is the alias the en
 holds for that exact UUID (a stale or wrong-PID row resolves to nothing, shown `unknown`), and the
 workflow is the run published to that UUID's registration. Vibe's own session files supply the
 rest: the model from `unified/<sid>/meta.json`, per-call token usage from the session journal,
-and effective USD-per-million rates from `[[models]]` in `<vibe home>/config.toml`. A missing
-count or rate shows `unknown`, never 0. `--follow` re-renders on every change without a refresh.
+and effective USD-per-million rates and `auto_compact_threshold` from `[[models]]` in
+`<vibe home>/config.toml` (the threshold falls back to `model_catalog_cache.json`, which feeds
+the context gauge). A missing count or rate shows `unknown`, never 0. `--follow` re-renders on
+every change without a refresh.
 
 `live_sessions` still lists the sessions Vibe's active locks report, for inventory only; a lock is
 never used to pick the owner. Never writes anything. Vibe paths derive from $VIBE_HOME, else
@@ -229,6 +231,51 @@ def rates_from_config(home: Path) -> "Callable[[str], object | None]":
     return resolve
 
 
+def _threshold(value: object) -> int | None:
+    return value if type(value) is int and value > 0 else None
+
+
+def compact_threshold(home: Path, model: str | None) -> int | None:
+    """Tokens at which Vibe compacts `model`: its `[[models]]` entry in config.toml, else the id or alias in
+    the newest `model_catalog_cache.json` entry; None when neither names a positive int. Never raises.
+
+    trap: no fallback to another model's threshold; a wrong denominator reads as a true gauge.
+    """
+    if not model:
+        return None
+    try:
+        models = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("models") or []
+    except (OSError, tomllib.TOMLDecodeError):
+        models = []
+    for entry in models:
+        if isinstance(entry, dict) and model in (entry.get("name"), entry.get("alias")):
+            found = _threshold(entry.get("auto_compact_threshold"))
+            if found is not None:
+                return found
+    try:
+        cache = json.loads((home / "model_catalog_cache.json").read_text(encoding="utf-8"))
+        entries = [e for e in cache.values() if isinstance(e, dict)]
+        newest = max(entries, key=lambda e: e.get("stored_at_timestamp") if type(e.get("stored_at_timestamp")) in (int, float) else -1)
+        for m in newest["payload"]["models"]:
+            if isinstance(m, dict) and (m.get("id") == model or model in (m.get("aliases") or [])):
+                return _threshold((m.get("parameters") or {}).get("auto_compact_threshold"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def context_pct(calls: list[dict] | None, default_model: str | None, home: Path) -> float | None:
+    """Percent of the pre-compaction budget the newest call's context holds (100 = compaction fires); None when any part is unknown."""
+    if not calls:
+        return None
+    newest = calls[-1]
+    used_in, used_out = _count(newest["usage"].get("input_tokens")), _count(newest["usage"].get("output_tokens"))
+    limit = compact_threshold(home, newest["model"] or default_model)
+    if used_in is None or used_out is None or limit is None:
+        return None
+    return 100 * (used_in + used_out) / limit
+
+
 def usage_usd(usages: tuple) -> tuple[float | None, bool]:
     """(USD, partial): the sum over models whose counts and rates are all known; partial when some model is not.
 
@@ -284,7 +331,7 @@ def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store
     if calls is not None:
         usd, partial = usage_usd(model_usages(calls, model, rates_from_config(home)))
     workflow = workflow_token(sid, store) or "idle"
-    return format_line(routing_name(sid, resolve_owner), None, usd, partial, middle=(model or UNKNOWN, workflow))
+    return format_line(routing_name(sid, resolve_owner), context_pct(calls, model, home), usd, partial, middle=(model or UNKNOWN, workflow))
 
 
 def session_live(home: Path, sid: str) -> bool:

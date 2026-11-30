@@ -62,7 +62,7 @@ Usage:
                             [--agent-klabauter-live-root <path>] [--coordinator-root <path>]
                             [--with-test-deps]
                             [--register-only] [--deps-only] [--check [--skip-fleet-test-env]] [--host codex,agy,grok]
-                            [--warm on|off] [--repair forwarders] [--help]
+                            [--warm on|off] [--repair forwarders|doctrine] [--help]
 
 Negative-spec:
   coordinator_core is NOT stdlib-only — pyproject.toml's [project].dependencies
@@ -349,6 +349,9 @@ Options:
                                       a full install. A missing forwarder member: use --repair forwarders
   --repair forwarders                Restore missing bin-forwarder members only; touches no other
                                       default and prints what it changed
+  --repair doctrine                  Refresh the live global-doctrine copy and rewrite the doctrine
+                                      slot of each present host (codex, agy, grok, mistral, muse);
+                                      text outside the managed block is kept. Not with --host
   --warm on|off                      Answer the warm-engine opt-in without prompting (never blocks on
                                       a non-TTY stdin; unset = the non-interactive default)
   --deps-only                        Provision the engine's declared deps into this interpreter, then exit
@@ -356,9 +359,9 @@ Options:
   --check                            Verify the install, one PASS/FAIL line per item (forwarders, door,
                                       guards, repos.* pointers, statusline); exits 1 on any FAIL
   --skip-fleet-test-env              With --check only: skip the fleet test-env collection walk
-  --host <csv>                       Host-only install for Codex / agy / Grok (codex, agy, grok): writes only the
-                                      example-retrieval-repo MCP entry; no root registration, warm
-                                      opt-in or seeding. Advisory: one [host:<id>] report each, never
+  --host <csv>                       Host-only install for Codex / agy / Grok (codex, agy, grok): writes the
+                                      example-retrieval-repo MCP entry and the host's global-doctrine slot; no root
+                                      registration, warm opt-in or seeding. Advisory: one [host:<id>] report each, never
                                       changes the exit status; with --check it writes nothing. An
                                       unknown id exits 1
   --enroll-runtime                   With --host codex, agy or grok: carry validated configure consent and require
@@ -452,7 +455,7 @@ _ENROLL_RUNTIME_ERROR = "ERROR: --enroll-runtime requires --host codex, agy and/
 
 
 WARM_CHOICES = ("on", "off")
-REPAIR_CHOICES = ("forwarders",)
+REPAIR_CHOICES = ("forwarders", "doctrine")
 
 #: (component, detail) rows a run appends via `_note_change`; printed by `_print_change_summary`.
 _CHANGES: list[tuple[str, str]] = []
@@ -498,7 +501,7 @@ class Args:
         self.hosts: list[str] = []
         self.enroll_runtime = False
         self.warm: str = ""  # "" | "on" | "off"
-        self.repair: str = ""  # "" | "forwarders"
+        self.repair: str = ""  # "" | "forwarders" | "doctrine"
         self.agent_klabauter_root: str = ""
         self.coordinator_root: str = ""
 
@@ -5932,6 +5935,86 @@ def _install_muse(check: bool) -> int:
     return 0
 
 
+_DOCTRINE_FAILED = ("error", "refused", "no-live-copy")
+
+
+def _present_doctrine_hosts(candidates: Sequence[str]) -> list[str]:
+    """Hosts among `candidates` whose home dir exists or whose CLI is on PATH."""
+    from coordinator_core.install import host_registry
+
+    env = os.environ
+    present = []
+    for host in candidates:
+        spec = host_registry.spec(host)
+        if host_registry.home(spec, env).is_dir() or any(shutil.which(b) for b in spec.binaries):
+            present.append(host)
+    return present
+
+
+def install_host_doctrine_slots(
+    repo_root: Path, agent_klabauter_root_resolved: Path, args: Args, hosts: Sequence[str], check: bool = False
+) -> int:
+    """Refresh the live doctrine copy, then bring each of `hosts`' global doctrine slot to it.
+
+    Returns the count of failed slots. An unresolved source warns and applies from the existing live
+    copy. check=True writes nothing.
+    """
+    hosts = list(hosts)
+    if not hosts:
+        return 0
+    print()
+    print("--- Install: host global doctrine slots ---")
+    try:
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
+        from coordinator_core._settings_home import settings_home
+        from coordinator_core.install import host_doctrine_slots
+    except Exception as exc:  # noqa: BLE001 - advisory step never fails the install
+        print(f"WARN [doctrine] slot module unavailable: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return len(hosts)
+    home = settings_home()
+    coord_path, coord_resolution = _resolve_coordinator_claude_root(repo_root, args)
+    source = None
+    if not coord_resolution.is_unresolved and _looks_like_coordinator_claude_source(coord_path):
+        coord_root = coord_path / "coordinator" if (coord_path / "coordinator").is_dir() else coord_path
+        source = host_doctrine_slots.resolve_source(coord_root)
+    if source is None:
+        print(
+            f"WARN [doctrine] no doctrine source resolved at {coord_path} ({coord_resolution.display}); "
+            "applying from the existing live copy",
+            file=sys.stderr,
+        )
+    else:
+        try:
+            for name, state in host_doctrine_slots.refresh_live_copy(source, home, check=check):
+                if state == "written":
+                    _note_change("global-doctrine-live-copy", f"{home / host_doctrine_slots.LIVE_DIRNAME / name}")
+        except (host_doctrine_slots.DoctrineSourceError, OSError) as exc:
+            print(f"WARN [doctrine] live copy not refreshed ({exc}); applying from the existing live copy", file=sys.stderr)
+    failed = 0
+    for result in host_doctrine_slots.apply_slots(hosts, home, check=check):
+        failure = result.status in _DOCTRINE_FAILED
+        failed += failure
+        note = f" ({result.note})" if result.note else ""
+        line = f"[doctrine:{result.host}] {result.status} mode={result.mode or '-'} {result.path or '-'}{note}"
+        print(("WARN " + line) if failure or result.status in ("user-file", "half-marker") else line,
+              file=sys.stderr if failure else sys.stdout)
+        if not check and result.status in ("created", "added", "updated", "removed"):
+            _note_change(f"doctrine:{result.host}", f"{result.path} ({result.status})")
+    return failed
+
+
+def run_repair_doctrine(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args) -> int:
+    """`--repair doctrine`: refresh the live copy and every present host's slot, touching nothing else."""
+    hosts = _present_doctrine_hosts(SETUP_HOSTS)
+    if not hosts:
+        print("[doctrine] no host present; nothing to repair")
+        return 0
+    failed = install_host_doctrine_slots(repo_root, agent_klabauter_root_resolved, args, hosts)
+    _print_change_summary()
+    return 1 if failed else 0
+
+
 def run_deps_only(args: Args) -> int:
     """`--deps-only`: provision the engine deps into the launching interpreter and exit.
 
@@ -6007,6 +6090,9 @@ def main(argv: list[str]) -> int:
     if args.check:
         check_rc = run_check(agent_klabauter_root_resolved, skip_fleet_test_env=args.skip_fleet_test_env)
         host_rc = install_foreign_hosts(agent_klabauter_root_resolved, args, check=True)
+        if not args.enroll_runtime:
+            install_host_doctrine_slots(
+                repo_root, agent_klabauter_root_resolved, args, args.hosts or _present_doctrine_hosts(SETUP_HOSTS), check=True)
         return check_rc or host_rc or 0
 
     if not (args.hosts and args.repair != "forwarders") and not _check_durable_install_root(agent_klabauter_root_resolved, args):
@@ -6015,10 +6101,17 @@ def main(argv: list[str]) -> int:
     if args.repair == "forwarders":
         return run_repair_forwarders(repo_root, agent_klabauter_root_resolved, args)
 
+    if args.repair == "doctrine":
+        if args.hosts:
+            print("ERROR: --repair doctrine repairs the default host set and conflicts with --host", file=sys.stderr)
+            return 1
+        return run_repair_doctrine(repo_root, agent_klabauter_root_resolved, args)
+
     if args.hosts:
         host_rc = install_foreign_hosts(agent_klabauter_root_resolved, args)
         # Strict enrollment reports each host operation, including writes before a failure.
         if not args.enroll_runtime:
+            install_host_doctrine_slots(repo_root, agent_klabauter_root_resolved, args, args.hosts)
             _print_change_summary()
         return host_rc or 0
 
@@ -6153,6 +6246,8 @@ def main(argv: list[str]) -> int:
         install_record_receipt(agent_klabauter_root_resolved)
         install_write_hook_plane_verdict(repo_root, agent_klabauter_root_resolved, args)
         install_foreign_hosts(agent_klabauter_root_resolved, args, hosts=FOREIGN_HOSTS)
+        install_host_doctrine_slots(
+            repo_root, agent_klabauter_root_resolved, args, _present_doctrine_hosts(SETUP_HOSTS))
         device_failed = not enroll_device_in_unimatrix(agent_klabauter_root_resolved, engine_py)
 
     if not args.register_only:

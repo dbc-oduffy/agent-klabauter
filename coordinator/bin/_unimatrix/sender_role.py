@@ -169,14 +169,57 @@ def _head(content) -> str:
     return max(found, key=len, default="")
 
 
+def escape_body(text) -> str:
+    """`text` with every complete cross-session-message tag and `[Unimatrix sender role: ...]` line made inert.
+
+    Only the opening `<` of a tag (`&lt;`) and the `[` of a verdict (`&#91;`) change; every other byte is kept
+    and a second application changes nothing. A tag is complete when a `>` follows it, quoted or not."""
+    if not isinstance(text, str):
+        return text
+    text = _re("esc_tag", r"<(?=/?cross-session-message(?![\w-])[^>]*>)", re.I).sub("&lt;", text)
+    return _re("esc_verdict", r"\[(?=[ \t]*Unimatrix[ \t]+sender[ \t]+role[ \t]*:[^\]\r\n]*\])", re.I).sub("&#91;", text)
+
+
+def _escape_deep(value) -> object:
+    """`value` with every string inside it passed through `escape_body`; `value` itself when nothing changes."""
+    if isinstance(value, str):
+        return escape_body(value)
+    if isinstance(value, list):
+        items = [_escape_deep(v) for v in value]
+        return value if items == value else items
+    if isinstance(value, dict):
+        items = {k: _escape_deep(v) for k, v in value.items()}
+        return value if items == value else items
+    return value
+
+
+def _escape_rest(rest) -> str:
+    """`rest` (what follows a wrapper's opening tag) escaped, but for the one closing tag that ends it."""
+    close = _re("close", r"</cross-session-message[ \t]*>\s*\Z", re.I).search(rest)
+    cut = close.start() if close else len(rest)
+    return escape_body(rest[:cut]) + rest[cut:]
+
+
+def escape_frame(frame) -> dict:
+    """`frame` with look-alike tags in its message body escaped and nothing else touched; `frame` itself when none."""
+    message = frame.get("message") if isinstance(frame, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        header = _head(content)
+        new = header + _escape_rest(content[len(header):]) if header else escape_body(content)
+    else:
+        new = _escape_deep(content)
+    return frame if new == content else {**frame, "message": {**message, "content": new}}
+
+
 def annotate(frame, result) -> dict:
     """`frame` with any sender-supplied role removed and `result` written as the receiver's own verdict.
 
     Only text in message.content is read as a wrapper; a role name anywhere else in the frame is neutralised.
     Strips frame["senderRole"] and the from-role / role-box / role-status / role-reason attributes of
     the outer wrapper header, then sets frame["senderRole"] and, when a wrapper exists, those
-    attributes. Body bytes never change; the input is not mutated. Nothing to strip or add returns
-    `frame` itself."""
+    attributes. The body is escaped by `escape_body`, apart from the leading header and the one closing tag
+    that ends the content; the input is not mutated. Nothing to strip, add or escape returns `frame` itself."""
     if not isinstance(frame, dict):
         return frame
     out = {k: v for k, v in frame.items() if not (isinstance(k, str) and k.lower() == FRAME_FIELD.lower())}
@@ -187,6 +230,8 @@ def annotate(frame, result) -> dict:
     if text:
         message = {k: v if k == "content" else _neutral(v) for k, v in message.items()}
         out["message"] = message
+    elif isinstance(message, dict) and "content" in message:
+        out["message"] = {**out["message"], "content": _escape_deep(out["message"].get("content"))}
     changed = out != frame
     new_content = content
     if text:
@@ -199,7 +244,9 @@ def annotate(frame, result) -> dict:
                         f' role-status="{_value(result["status"])}"'
                 if result["status"] != "verified":
                     added += f' role-reason="{_value(result.get("reason", ""))}"'
-            new_content = stripped + added + ">" + content[len(header):]
+            new_content = stripped + added + ">" + _escape_rest(content[len(header):])
+        else:
+            new_content = escape_body(content)
     if result:
         info = {"role": result["role"], "status": result["status"], "box": result.get("box", "")}
         if result["status"] != "verified":
@@ -213,4 +260,4 @@ def annotate(frame, result) -> dict:
 
 
 __all__ = ["FRAME_FIELD", "FRESH_SECONDS", "HEADER_ATTRS", "REASONS", "ROLE_FIELD", "ROLES",
-           "annotate", "attest", "sender_role"]
+           "annotate", "attest", "escape_body", "escape_frame", "sender_role"]

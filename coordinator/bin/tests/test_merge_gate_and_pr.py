@@ -297,6 +297,38 @@ def test_active_branch_guard_without_the_standard_dir_does_not_find_gh(
     assert "verdict=indeterminate" in capsys.readouterr().err
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="posix executable script")
+def test_active_branch_guard_gh_absent_and_no_git_answer_names_gh_remedy_and_path(
+    monkeypatch, tmp_path, capsys
+):
+    _narrow_path_with_standard_dir(monkeypatch, tmp_path, [])
+    monkeypatch.setattr(_mod, "_git_log_last_commit_iso", lambda pr: "")
+
+    assert _mod.main(["active-branch-guard", "--pr", "123"]) == 1
+    err = capsys.readouterr().err
+    assert "gh was not found" in err
+    assert "install gh or add its directory to PATH" in err
+    assert str(tmp_path / "narrow") in err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="posix executable script")
+def test_active_branch_guard_gh_present_but_failing_does_not_say_gh_is_missing(
+    monkeypatch, tmp_path, capsys
+):
+    standard = tmp_path / "standard"
+    standard.mkdir()
+    gh = standard / "gh"
+    gh.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    gh.chmod(0o755)
+    _narrow_path_with_standard_dir(monkeypatch, tmp_path, [str(standard)])
+    monkeypatch.setattr(_mod, "_git_log_last_commit_iso", lambda pr: "")
+
+    assert _mod.main(["active-branch-guard", "--pr", "123"]) == 1
+    err = capsys.readouterr().err
+    assert "verdict=indeterminate" in err
+    assert "gh was not found" not in err
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="posix exec search of the child PATH")
 def test_active_branch_guard_with_gh_absent_everywhere_uses_git_log_and_never_raises(
     monkeypatch, tmp_path

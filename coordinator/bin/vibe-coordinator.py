@@ -10,10 +10,16 @@ Explicit caller settings take precedence.
 
 Headless is one turn: `vibe -p TEXT` with `--output json` (flag name verified
 against `vibe -h`: `--output <OUTPUT>`, possible values text|json|streaming).
+
+The EM model is the engine id translated to a Vibe alias (ENGINE_ID_TO_VIBE_ALIAS).
+When the readable catalog under `$VIBE_HOME` (default `~/.vibe`) does not serve that
+alias for this plan, the shim prints one stderr line and passes `VIBE_COORDINATOR_MODEL`
+as `--model`, or no `--model` when that variable is unset.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -33,6 +39,48 @@ def strip_coordinator(argv: list[str]) -> list[str]:
     return [arg for arg in argv if arg != "--coordinator"]
 
 
+ENGINE_ID_TO_VIBE_ALIAS = {"mistral-large-4": "mistral-large-4-0"}
+
+
+def _catalog_serves(alias: str) -> bool:
+    """True unless a readable catalog lists `alias` as absent or plan-restricted. Never raises."""
+    try:
+        home = os.environ.get("VIBE_HOME") or str(Path.home() / ".vibe")
+        cache = json.loads((Path(home) / "model_catalog_cache.json").read_text(encoding="utf-8"))
+        newest = max(
+            (e for e in cache.values() if isinstance(e, dict)),
+            key=lambda e: e.get("stored_at_timestamp") or 0,
+        )
+        models = newest["payload"]["models"]
+        if not isinstance(models, list) or not models:
+            return True
+        matches = [
+            m for m in models
+            if isinstance(m, dict) and (m.get("id") == alias or alias in (m.get("aliases") or ()))
+        ]
+        if not matches:
+            return False
+        return any(not (m.get("requires") or {}).get("kind") for m in matches)
+    except Exception:
+        return True
+
+
+def _plan_model_flags() -> list[str]:
+    from coordinator_core.agent_pipe.model_tiers import model_for_role
+
+    engine_id = model_for_role("mistral", "em")
+    alias = ENGINE_ID_TO_VIBE_ALIAS.get(engine_id, engine_id)
+    if _catalog_serves(alias):
+        return ["--model", alias]
+    override = os.environ.get("VIBE_COORDINATOR_MODEL")
+    print(
+        f"vibe-coordinator: {alias} is not served on this plan; "
+        + (f"using VIBE_COORDINATOR_MODEL={override}" if override else "passing no --model"),
+        file=sys.stderr,
+    )
+    return ["--model", override] if override else []
+
+
 def _plan_flags(extra: list[str]) -> list[str]:
     """Plan-role model and thinking level, unless the caller already set them.
 
@@ -46,12 +94,12 @@ def _plan_flags(extra: list[str]) -> list[str]:
         import cc_invoke
 
         cc_invoke.ensure_engine_on_path(__file__)
-        from coordinator_core.agent_pipe.model_tiers import model_for_role
+        from coordinator_core.agent_pipe import model_tiers  # noqa: F401
     except Exception:
         return []
     flags: list[str] = []
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
-        flags += ["--model", model_for_role("mistral", "em")]
+        flags += _plan_model_flags()
     if not any(a == "--thinking" or a.startswith("--thinking=") for a in extra):
         flags += ["--thinking", "medium"]
     return flags
@@ -93,11 +141,25 @@ def headless_argv(binary: str, text: str, extra: list[str] | None = None) -> lis
     return [binary, *_permission_flags(rest), *_plan_flags(rest), "-p", text, *fmt_flags, *rest]
 
 
+def _redirected_streams() -> dict:
+    """Standard streams redirected to a real handle, keyed for subprocess; the rest are inherited."""
+    streams = {}
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            if stream is not None and not stream.isatty():
+                stream.fileno()
+                streams[name] = stream
+        except (ValueError, OSError, AttributeError):
+            continue
+    return streams
+
+
 def exec_vibe(argv: list[str]) -> int:
     """Replace this process with vibe on POSIX; run synchronously on Windows."""
     if os.name != "nt":
         os.execvp(argv[0], argv)
-    return subprocess.run(argv).returncode
+    return subprocess.run(argv, **_redirected_streams()).returncode
 
 
 def main(argv: list[str] | None = None) -> int:

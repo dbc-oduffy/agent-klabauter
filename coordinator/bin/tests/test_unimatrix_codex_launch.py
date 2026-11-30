@@ -58,6 +58,75 @@ def test_deliberate_model_overrides_remain_explicit(args):
     assert launch.select_model(args) == (args, None)
 
 
+@pytest.mark.parametrize("args", [["-mworker"], ["-m=worker"], ["-m", "worker"]])
+def test_attached_short_model_is_the_callers_model(args):
+    assert launch.select_model(args) == (args, None)
+
+
+@pytest.mark.parametrize("args, expected", [
+    (["exec", "hi"], lambda m: ["--model", m, "exec", "hi"]),
+    (["resume", "--last"], lambda m: ["--model", m, "resume", "--last"]),
+    (["-c", "a=b", "exec"], lambda m: ["-c", "a=b", "--model", m, "exec"]),
+    (["--dangerously-bypass-approvals-and-sandbox", "-c", "a=b", "--cd", "/w", "exec", "x"],
+     lambda m: ["--dangerously-bypass-approvals-and-sandbox", "-c", "a=b", "--cd", "/w", "--model", m, "exec", "x"]),
+    (["--cd", "/w"], lambda m: ["--cd", "/w", "--model", m]),
+    (["--cd", "/w", "--", "exec"], lambda m: ["--cd", "/w", "--model", m, "--", "exec"]),
+    (["-c"], lambda m: ["-c", "--model", m]),
+])
+def test_default_model_lands_before_the_first_positional_and_never_splits_an_option(tmp_path, monkeypatch, args, expected):
+    from coordinator_core.agent_pipe.model_tiers import model_for_role
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    em = model_for_role("codex", "em")
+    assert launch.select_model(args) == (expected(em), em)
+
+
+class _Stream:
+    def __init__(self, tty=False, fileno=3, closed=False):
+        self._tty, self._fileno, self._closed = tty, fileno, closed
+
+    def write(self, text):
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        if self._closed:
+            raise ValueError("closed")
+        return self._tty
+
+    def fileno(self):
+        if self._fileno is None:
+            raise OSError("no handle")
+        return self._fileno
+
+
+def test_only_redirected_streams_with_a_handle_are_passed(monkeypatch):
+    redirected, tty, handleless, closed = _Stream(), _Stream(tty=True), _Stream(fileno=None), _Stream(closed=True)
+    monkeypatch.setattr(sys, "stdin", redirected)
+    monkeypatch.setattr(sys, "stdout", tty)
+    monkeypatch.setattr(sys, "stderr", handleless)
+    assert launch.redirected_streams() == {"stdin": redirected}
+    monkeypatch.setattr(sys, "stdin", closed)
+    monkeypatch.setattr(sys, "stdout", None)
+    assert launch.redirected_streams() == {}
+
+
+def test_windows_launch_hands_redirected_streams_to_the_child(monkeypatch):
+    calls = []
+    out = _Stream()
+    monkeypatch.setattr(sys, "stdin", _Stream(tty=True))
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", _Stream(tty=True))
+    monkeypatch.setattr(launch.shutil, "which", lambda n: "codex-bin")
+    monkeypatch.setattr(launch.os, "name", "nt")
+    monkeypatch.setattr(launch.subprocess, "call", lambda argv, **kw: calls.append(kw) or 0)
+    assert launch.main(["-m", "x"]) == 0
+    (kw,) = calls
+    assert kw["stdout"] is out and "stdin" not in kw and "stderr" not in kw
+
+
 @pytest.mark.parametrize("observed", ["gpt-6.2-astra", "gpt-6-luna", None])
 def test_startup_verification_uses_native_metadata(tmp_path, monkeypatch, observed):
     monkeypatch.setenv("COORDINATOR_CODEX_EXPECTED_MODEL", "gpt-6.2-astra")
