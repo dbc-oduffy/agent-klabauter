@@ -382,6 +382,7 @@ IMPORT_NAME_OVERRIDES = {
     "beautifulsoup4": "bs4",
     "pytest-xdist": "xdist",
     "pywin32": "win32api",
+    "markdown-it-py": "markdown_it",
 }
 
 # The [project.optional-dependencies] key holding the test tier's tooling.
