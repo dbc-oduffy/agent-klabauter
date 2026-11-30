@@ -88,7 +88,7 @@ def _capture_real_engine_root():
     Same capture-before-quarantine shape as `coordinator_core/conftest.py`'s
     own `_REAL_USER_SITE` and its real content-root capture, for the same class of
     reason. `resolve_engine_root_for_install` walks a home-anchored ladder
-    (`machine-local repos.claude_klabauter`, then the published-mirror probe),
+    (`machine-local repos.agent_klabauter`, then the published-mirror probe),
     and conftest monkeypatches HOME/USERPROFILE per test -- so resolving it
     INSIDE a test yields `kind='none'` on a box that demonstrably has a
     published engine root, and this test would fail for the environment
@@ -127,8 +127,8 @@ def _ensure_warm_listener() -> str:
     parameter is named `engine_root` and is gated on a stamped one before
     any of its three branches -- "an unstamped tree is not an engine ...
     so a listener spawned against it could only ever answer
-    `_serve_line`'s untrusted-caller refusal". Claude-klabauter is a
-    CONSUMER of the engine, never a host of it (`claude-klabauter` is the
+    `_serve_line`'s untrusted-caller refusal". Agent-klabauter is a
+    CONSUMER of the engine, never a host of it (`agent-klabauter` is the
     published twin that carries the stamp), so the old call could only
     ever return `None`, and this test could only ever fail here -- not
     because the hot path had regressed, but because it was asking an

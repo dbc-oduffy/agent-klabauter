@@ -21,7 +21,7 @@ _SEAM_STUB = '''\
 import os
 
 
-def resolve_claude_klabauter_root():
+def resolve_agent_klabauter_root():
     return os.environ["GEMH_TEST_ENGINE"]
 
 
@@ -54,8 +54,8 @@ def _doe_shaped_mirror(tmp_path, text):
 def _publish_rewritten(text) -> str:
     from coordinator_core.percolate.rewrite_stem import rewrite_stems
 
-    text = re.sub(r"\bclaude-klabauter\b", "claude_klabauter", text)
-    return rewrite_stems(text, {"claude-klabauter": "claude_klabauter"})
+    text = re.sub(r"\bagent-klabauter\b", "agent_klabauter", text)
+    return rewrite_stems(text, {"agent-klabauter": "agent_klabauter"})
 
 
 def test_doe_shaped_tree_places_through_the_seam_before_and_after_the_stem_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

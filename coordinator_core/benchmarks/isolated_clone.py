@@ -383,27 +383,33 @@ class WarmEngineBootTimeout(RuntimeError):
     pass
 
 
-def _link_tree(src: Path, dst: Path, *, skip_dirs: tuple = ("__pycache__",)) -> None:
+def _link_tree(
+    src: Path, dst: Path, *, skip_dirs: tuple = ("__pycache__",), skip_root_file: str | None = None
+) -> None:
     for root, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if d not in skip_dirs]
-        out = dst / Path(root).relative_to(src)
+        directory = Path(root)
+        out = dst / directory.relative_to(src)
         out.mkdir(parents=True, exist_ok=True)
+        if skip_root_file is not None and directory == src:
+            files = [name for name in files if name != skip_root_file]
         for name in files:
-            os.link(Path(root) / name, out / name)
+            os.link(directory / name, out / name)
 
 
 def clone_engine(source_root: Path, root: Path, *, entrypoint: str) -> None:
     """Hardlink the engine package plus the one CLI script `entrypoint` and its `lib`, which the
     entrypoint resolver reads, into `root`; stamp it so the clone is its own engine identity."""
-    _link_tree(source_root / "coordinator_core", root / "coordinator_core")
+    package = root / "coordinator_core"
+    stamp_name = "_engine_stamp"
+    _link_tree(source_root / "coordinator_core", package, skip_root_file=stamp_name)
     bin_src = source_root / "coordinator" / "bin"
     bin_dst = root / "coordinator" / "bin"
     bin_dst.mkdir(parents=True)
     os.link(bin_src / f"{entrypoint}.py", bin_dst / f"{entrypoint}.py")
     _link_tree(bin_src / "lib", bin_dst / "lib")
-    (root / "coordinator_core" / "_engine_stamp").write_text(
-        f"sha:isolated-clone-{time.time_ns()}\n", encoding="utf-8"
-    )
+    with (package / stamp_name).open("x", encoding="utf-8") as stamp:
+        stamp.write(f"sha:isolated-clone-{time.time_ns()}\n")
 
 
 def engine_env(engine_root: Path) -> dict:

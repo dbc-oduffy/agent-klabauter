@@ -13,7 +13,7 @@ pytestmark = pytest.mark.complete
 
 from coordinator_core.ops.dispatch_emit import co_tenant_cycle, live_run_index, run_token, stage_wait
 
-SHARED = "bin/claude-klabauter-doctor-probe.py"
+SHARED = "bin/agent-klabauter-doctor-probe.py"
 A = "ask-20261121T100000-aaaaaa"
 B = "ask-20261121T101000-bbbbbb"
 C = "ask-20261121T102000-cccccc"

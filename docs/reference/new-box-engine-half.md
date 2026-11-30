@@ -1,4 +1,4 @@
-# New box: the claude-klabauter engine half
+# New box: the agent-klabauter engine half
 
 What the DoE box-onboarding playbook can cite for a third box (Mac Mini, 64GB, example-retrieval-repo + ue-addon host, no direct ethernet yet). Shipped rows name command, op and file; GUARDED-STOP rows name the row they wait on. Functions are cited by name.
 

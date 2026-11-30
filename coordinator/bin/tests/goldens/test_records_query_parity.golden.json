@@ -11,7 +11,7 @@
       "stderr": "",
       "args": {
         "type": "handoff",
-        "where": "kind=spinoff-roadmap AND roadmap_id=claude-klabauter-strangler-2026-07-04",
+        "where": "kind=spinoff-roadmap AND roadmap_id=agent-klabauter-strangler-2026-07-04",
         "format": "paths",
         "limit": 50
       }
@@ -22,7 +22,7 @@
       "stderr": "",
       "args": {
         "type": "handoff",
-        "where": "kind=spinoff-roadmap AND roadmap_id=claude-klabauter-strangler-2026-07-04 AND deployment_state=ready_to_fire",
+        "where": "kind=spinoff-roadmap AND roadmap_id=agent-klabauter-strangler-2026-07-04 AND deployment_state=ready_to_fire",
         "format": "paths",
         "limit": 50
       }
@@ -33,18 +33,18 @@
       "stderr": "",
       "args": {
         "type": "handoff",
-        "where": "kind=spinoff-roadmap AND roadmap_id=claude-klabauter-strangler-2026-07-04 AND deployment_state=awaiting_gate",
+        "where": "kind=spinoff-roadmap AND roadmap_id=agent-klabauter-strangler-2026-07-04 AND deployment_state=awaiting_gate",
         "format": "paths",
         "limit": 50
       }
     },
     "handoff_json_quoted_roadmap_id": {
       "returncode": 0,
-      "stdout": "[\n  {\n    \"path\": \"state/handoffs/2026-07-01-consumed-lagged.md\",\n    \"frontmatter\": {\n      \"kind\": \"spinoff-roadmap\",\n      \"roadmap_id\": \"claude-klabauter-strangler-2026-07-04\",\n      \"deployment_state\": \"shipped\",\n      \"stub_id\": \"strang-11\",\n      \"status\": \"consumed\",\n      \"consumed_at\": \"2026-07-01\",\n      \"liveness\": \"DONE\"\n    }\n  },\n  {\n    \"path\": \"state/handoffs/2026-07-01-spinoff-awaiting.md\",\n    \"frontmatter\": {\n      \"kind\": \"spinoff-roadmap\",\n      \"roadmap_id\": \"claude-klabauter-strangler-2026-07-04\",\n      \"deployment_state\": \"awaiting_gate\",\n      \"stub_id\": \"strang-11\",\n      \"liveness\": \"BLOCKED\"\n    }\n  },\n  {\n    \"path\": \"state/handoffs/2026-07-01-spinoff-rtf.md\",\n    \"frontmatter\": {\n      \"kind\": \"spinoff-roadmap\",\n      \"roadmap_id\": \"claude-klabauter-strangler-2026-07-04\",\n      \"deployment_state\": \"ready_to_fire\",\n      \"stub_id\": \"strang-11\",\n      \"liveness\": \"LIVE\"\n    }\n  }\n]\n",
+      "stdout": "[\n  {\n    \"path\": \"state/handoffs/2026-07-01-consumed-lagged.md\",\n    \"frontmatter\": {\n      \"kind\": \"spinoff-roadmap\",\n      \"roadmap_id\": \"agent-klabauter-strangler-2026-07-04\",\n      \"deployment_state\": \"shipped\",\n      \"stub_id\": \"strang-11\",\n      \"status\": \"consumed\",\n      \"consumed_at\": \"2026-07-01\",\n      \"liveness\": \"DONE\"\n    }\n  },\n  {\n    \"path\": \"state/handoffs/2026-07-01-spinoff-awaiting.md\",\n    \"frontmatter\": {\n      \"kind\": \"spinoff-roadmap\",\n      \"roadmap_id\": \"agent-klabauter-strangler-2026-07-04\",\n      \"deployment_state\": \"awaiting_gate\",\n      \"stub_id\": \"strang-11\",\n      \"liveness\": \"BLOCKED\"\n    }\n  },\n  {\n    \"path\": \"state/handoffs/2026-07-01-spinoff-rtf.md\",\n    \"frontmatter\": {\n      \"kind\": \"spinoff-roadmap\",\n      \"roadmap_id\": \"agent-klabauter-strangler-2026-07-04\",\n      \"deployment_state\": \"ready_to_fire\",\n      \"stub_id\": \"strang-11\",\n      \"liveness\": \"LIVE\"\n    }\n  }\n]\n",
       "stderr": "",
       "args": {
         "type": "handoff",
-        "where": "kind=spinoff-roadmap AND roadmap_id=claude-klabauter-strangler-2026-07-04",
+        "where": "kind=spinoff-roadmap AND roadmap_id=agent-klabauter-strangler-2026-07-04",
         "format": "json",
         "limit": 50
       }
@@ -55,18 +55,18 @@
       "stderr": "",
       "args": {
         "type": "handoff-archived",
-        "where": "kind=spinoff-roadmap AND roadmap_id=claude-klabauter-strangler-2026-07-04",
+        "where": "kind=spinoff-roadmap AND roadmap_id=agent-klabauter-strangler-2026-07-04",
         "format": "paths",
         "limit": 50
       }
     },
     "handoff_archived_json": {
       "returncode": 0,
-      "stdout": "[\n  {\n    \"path\": \"archive/handoffs/2026-06-01-archived-spinoff.md\",\n    \"frontmatter\": {\n      \"kind\": \"spinoff-roadmap\",\n      \"roadmap_id\": \"claude-klabauter-strangler-2026-07-04\",\n      \"deployment_state\": \"awaiting_gate\",\n      \"stub_id\": \"strang-11\",\n      \"liveness\": \"BLOCKED\"\n    }\n  }\n]\n",
+      "stdout": "[\n  {\n    \"path\": \"archive/handoffs/2026-06-01-archived-spinoff.md\",\n    \"frontmatter\": {\n      \"kind\": \"spinoff-roadmap\",\n      \"roadmap_id\": \"agent-klabauter-strangler-2026-07-04\",\n      \"deployment_state\": \"awaiting_gate\",\n      \"stub_id\": \"strang-11\",\n      \"liveness\": \"BLOCKED\"\n    }\n  }\n]\n",
       "stderr": "",
       "args": {
         "type": "handoff-archived",
-        "where": "kind=spinoff-roadmap AND roadmap_id=claude-klabauter-strangler-2026-07-04",
+        "where": "kind=spinoff-roadmap AND roadmap_id=agent-klabauter-strangler-2026-07-04",
         "format": "json",
         "limit": 50
       }
@@ -128,7 +128,7 @@
     },
     "cross_repo_memo_json_status_open": {
       "returncode": 0,
-      "stdout": "[\n  {\n    \"path\": \"cross-repo/inbox/2026-07-01-memo-open-ask.md\",\n    \"frontmatter\": {\n      \"title\": \"A cross-repo memo\",\n      \"from\": \"claude-klabauter\",\n      \"to\": \"example-retrieval-repo\",\n      \"status\": \"open\",\n      \"kind\": \"ask\",\n      \"created\": \"2026-07-01\",\n      \"liveness\": \"LIVE\"\n    }\n  },\n  {\n    \"path\": \"cross-repo/inbox/2026-07-01-memo-open-fyi.md\",\n    \"frontmatter\": {\n      \"title\": \"A cross-repo memo\",\n      \"from\": \"claude-klabauter\",\n      \"to\": \"example-retrieval-repo\",\n      \"status\": \"open\",\n      \"kind\": \"fyi\",\n      \"created\": \"2026-07-01\",\n      \"liveness\": \"LIVE\"\n    }\n  }\n]\n",
+      "stdout": "[\n  {\n    \"path\": \"cross-repo/inbox/2026-07-01-memo-open-ask.md\",\n    \"frontmatter\": {\n      \"title\": \"A cross-repo memo\",\n      \"from\": \"agent-klabauter\",\n      \"to\": \"example-retrieval-repo\",\n      \"status\": \"open\",\n      \"kind\": \"ask\",\n      \"created\": \"2026-07-01\",\n      \"liveness\": \"LIVE\"\n    }\n  },\n  {\n    \"path\": \"cross-repo/inbox/2026-07-01-memo-open-fyi.md\",\n    \"frontmatter\": {\n      \"title\": \"A cross-repo memo\",\n      \"from\": \"agent-klabauter\",\n      \"to\": \"example-retrieval-repo\",\n      \"status\": \"open\",\n      \"kind\": \"fyi\",\n      \"created\": \"2026-07-01\",\n      \"liveness\": \"LIVE\"\n    }\n  }\n]\n",
       "stderr": "",
       "args": {
         "type": "cross-repo-memo",

@@ -18,8 +18,8 @@ Coverage:
                   no system block)
   (e) AC1/AC3/AC4 — content-keyed idempotency: identical re-run → one file; distinct
                   content, same title+date → two files (both survive)
-  (f) AC13     — caller_worktree=X writes X/state/<queue>/, NOT claude-klabauter's own tree
-  (g) AC6      — _ClaudeKlabauterUnresolvable graceful-degrade: WARN+skip, exit 0, no cwd fallback
+  (f) AC13     — caller_worktree=X writes X/state/<queue>/, NOT agent-klabauter's own tree
+  (g) AC6      — _AgentKlabauterUnresolvable graceful-degrade: WARN+skip, exit 0, no cwd fallback
   (h) F9/AC14  — node + schema-cli.js reachability asserted as explicit precondition;
                   ≥1 parseable-reject case confirming typed-error mapping
 
@@ -75,7 +75,7 @@ assert resolves("queue.promote"), (
 import coordinator_core.ops.queue_append as _qa_mod  # noqa: E402
 from coordinator_core.testing.content_root import content_root_and_present  # noqa: E402
 from coordinator_core.ops.queue_append import (  # noqa: E402
-    _ClaudeKlabauterUnresolvable as _AppendUnresolvable,
+    _AgentKlabauterUnresolvable as _AppendUnresolvable,
     _queue_append_handler,
     append_queue_entry,
 )
@@ -191,7 +191,7 @@ def _extract_yaml_scalar(text: str, field: str) -> Optional[str]:
 
 _TEST_DATE = "2026-01-15"
 _TEST_SESSION = "test-parity-session-0001-abc"
-_TEST_FROM_REPO = "claude-klabauter-em"
+_TEST_FROM_REPO = "agent-klabauter-em"
 
 # Independent expected-path oracle (op now derives these from schema-cli --describe
 # applies_to; this fixture is the cross-check — deliberately NOT derived the same way,
@@ -304,7 +304,7 @@ def _run_oracle_append(
     """Run the coordinator-queue-append oracle subprocess and return output file bytes.
 
     Sets QUEUE_APPEND_OUTPUT_ROOT for test isolation, CLAUDE_CODE_SESSION_ID for
-    provenance pinning, and strips CLAUDE_KLABAUTER_ROOT to avoid oracle writing to a live tree.
+    provenance pinning, and strips AGENT_KLABAUTER_ROOT to avoid oracle writing to a live tree.
     The oracle resolves schema-cli.js relative to its own __file__ — no COORDINATOR_SCHEMA_CLI
     override needed on the oracle side.
 
@@ -315,7 +315,7 @@ def _run_oracle_append(
     env = os.environ.copy()
     env["QUEUE_APPEND_OUTPUT_ROOT"] = str(out_root)
     env["CLAUDE_CODE_SESSION_ID"] = session_id
-    env.pop("CLAUDE_KLABAUTER_ROOT", None)
+    env.pop("AGENT_KLABAUTER_ROOT", None)
 
     args = _oracle_append_cli_args(schema, params)
     result = subprocess.run(
@@ -353,7 +353,7 @@ def _run_native_append(
     """
     monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(out_root))
     monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
     # Collect schema-specific keyword args from params dict (exclude universal params
     # handled by positional args below).
@@ -474,7 +474,7 @@ class TestSchemaCliPrecondition:
         """
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         with pytest.raises(ValueError, match="invalid value for"):
             append_queue_entry(
@@ -581,7 +581,7 @@ class TestProvenanceBranches:
         """CLAUDE_CODE_SESSION_ID present → system block: provenance_completeness: complete."""
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         result = append_queue_entry(
             schema="debt-backlog",
@@ -611,7 +611,7 @@ class TestProvenanceBranches:
         """CLAUDE_CODE_SESSION_ID absent → system block: provenance_completeness: unknown."""
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
         result = append_queue_entry(
@@ -658,7 +658,7 @@ class TestUnquotedCreated:
         """created: is a bare date (no quotes) in lessons schema output."""
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         result = append_queue_entry(
             schema="lessons",
@@ -712,7 +712,7 @@ class TestQueuePromoteByteParity:
 
         env = os.environ.copy()
         env["LESSON_PROMOTE_OUTBOX_ROOT"] = str(oracle_outbox)
-        env.pop("CLAUDE_KLABAUTER_ROOT", None)
+        env.pop("AGENT_KLABAUTER_ROOT", None)
 
         assert _DOE_LESSON_PROMOTE_CLI is not None
         oracle_args = [
@@ -757,7 +757,7 @@ class TestQueuePromoteByteParity:
         native_outbox.mkdir()
         monkeypatch.setenv("LESSON_PROMOTE_OUTBOX_ROOT", str(native_outbox))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         promote_lesson(
             title="Promote parity test lesson entry",
@@ -796,7 +796,7 @@ class TestQueuePromoteByteParity:
         """
         monkeypatch.setenv("LESSON_PROMOTE_OUTBOX_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         fixed_ts = "2026-01-15T10:30:00+00:00"
         result = promote_lesson(
@@ -838,7 +838,7 @@ class TestQueuePromoteByteParity:
         env = os.environ.copy()
         env["LESSON_PROMOTE_OUTBOX_ROOT"] = str(tmp_path / "oracle_outbox")
         (tmp_path / "oracle_outbox").mkdir()
-        env.pop("CLAUDE_KLABAUTER_ROOT", None)
+        env.pop("AGENT_KLABAUTER_ROOT", None)
 
         assert _DOE_LESSON_PROMOTE_CLI is not None
         oracle_result = subprocess.run(
@@ -876,7 +876,7 @@ class TestQueuePromoteByteParity:
         native_outbox.mkdir()
         monkeypatch.setenv("LESSON_PROMOTE_OUTBOX_ROOT", str(native_outbox))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         fixed_ts = "2026-01-15T10:30:00+00:00"
         result = promote_lesson(
@@ -928,7 +928,7 @@ class TestWriteAlways:
         """Two append calls with IDENTICAL body, same title+date → exactly 1 file (idempotent)."""
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         base_kwargs: dict = dict(
             schema="debt-backlog",
@@ -974,7 +974,7 @@ class TestWriteAlways:
         """
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         base_kwargs: dict = dict(
             schema="debt-backlog",
@@ -1022,9 +1022,9 @@ class TestWriteAlways:
 
 @_requires_schema_cli
 class TestCallerContext:
-    """Caller repo_root=X writes X/state/<queue>/, NOT claude-klabauter's own tree (AC13).
+    """Caller repo_root=X writes X/state/<queue>/, NOT agent-klabauter's own tree (AC13).
 
-    The daemon serves many repos; cwd-based resolution would silently target claude-klabauter's
+    The daemon serves many repos; cwd-based resolution would silently target agent-klabauter's
     own tree. queue.append must resolve against main_worktree_root(caller_repo_root).
     """
 
@@ -1035,7 +1035,7 @@ class TestCallerContext:
 
         # No QUEUE_APPEND_OUTPUT_ROOT — exercise the real path resolution logic.
         monkeypatch.delenv("QUEUE_APPEND_OUTPUT_ROOT", raising=False)
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
         # Set CLAUDE_HOME to a dummy so meta-repo check (_same_path) does not match caller_repo.
         monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "dummy_claude_home"))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
@@ -1059,7 +1059,7 @@ class TestCallerContext:
         # Output must be rooted under caller_repo.
         assert out_path.is_relative_to(caller_repo), (
             f"output path {out_path} must be under caller_repo {caller_repo}, "
-            "not under claude-klabauter's own tree"
+            "not under agent-klabauter's own tree"
         )
         # Must contain the schema's state subdirectory. `rel` is a
         # locally-computed Path.relative_to() result, not a product wire
@@ -1079,7 +1079,7 @@ class TestCallerContext:
         caller_repo.mkdir()
 
         monkeypatch.delenv("QUEUE_APPEND_OUTPUT_ROOT", raising=False)
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
         monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "dummy_claude_home"))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
 
@@ -1109,25 +1109,25 @@ class TestCallerContext:
 
 
 # ---------------------------------------------------------------------------
-# Tests: AC6 _ClaudeKlabauterUnresolvable graceful-degrade
+# Tests: AC6 _AgentKlabauterUnresolvable graceful-degrade
 # ---------------------------------------------------------------------------
 
 
 @_requires_schema_cli
-class TestClaudeKlabauterUnresolvable:
+class TestAgentKlabauterUnresolvable:
     """Unresolvable-root → WARN+skip, exit 0, no cwd fallback (AC6).
 
-    queue.append (queue_scope='central') triggers this path when CLAUDE_KLABAUTER_ROOT cannot
+    queue.append (queue_scope='central') triggers this path when AGENT_KLABAUTER_ROOT cannot
     be resolved via env or machine-local registry. queue.promote triggers the content-side
     counterpart when the content root cannot be resolved via
     ``read_content_root()`` (registry / pointer-file rungs) — the outbox is
-    content-rooted, not claude-klabauter-rooted (see queue_promote's ``_outbox_root`` docstring).
+    content-rooted, not agent-klabauter-rooted (see queue_promote's ``_outbox_root`` docstring).
     """
 
-    def test_append_central_scope_raises_claude_klabauter_unresolvable(self, tmp_path, monkeypatch):
-        """queue_scope='central' + unresolvable CLAUDE_KLABAUTER_ROOT → _ClaudeKlabauterUnresolvable raised."""
+    def test_append_central_scope_raises_agent_klabauter_unresolvable(self, tmp_path, monkeypatch):
+        """queue_scope='central' + unresolvable AGENT_KLABAUTER_ROOT → _AgentKlabauterUnresolvable raised."""
         monkeypatch.delenv("QUEUE_APPEND_OUTPUT_ROOT", raising=False)
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
         # Stub MACHINE_LOCAL_IMPL to a non-existent script so machine-local lookup fails cleanly.
         monkeypatch.setenv(
@@ -1137,7 +1137,7 @@ class TestClaudeKlabauterUnresolvable:
         with pytest.raises(_AppendUnresolvable):
             append_queue_entry(
                 schema="improvement-queue",
-                title="Unresolvable claude-klabauter central test",
+                title="Unresolvable agent-klabauter central test",
                 body="Test body.",
                 surface="some/path.py",
                 proposed_action="Fix it.",
@@ -1150,9 +1150,9 @@ class TestClaudeKlabauterUnresolvable:
             )
 
     def test_append_handler_returns_skipped_on_unresolvable(self, tmp_path, monkeypatch):
-        """Handler wraps _ClaudeKlabauterUnresolvable → returns {skipped: True, reason: str} (AC6)."""
+        """Handler wraps _AgentKlabauterUnresolvable → returns {skipped: True, reason: str} (AC6)."""
         monkeypatch.delenv("QUEUE_APPEND_OUTPUT_ROOT", raising=False)
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
         monkeypatch.setenv(
@@ -1174,7 +1174,7 @@ class TestClaudeKlabauterUnresolvable:
             repo_root=None,
         )
         assert result.get("skipped") is True, (
-            f"expected result['skipped'] = True on unresolvable CLAUDE_KLABAUTER_ROOT, got: {result}"
+            f"expected result['skipped'] = True on unresolvable AGENT_KLABAUTER_ROOT, got: {result}"
         )
         assert "reason" in result and result["reason"], (
             f"expected non-empty 'reason' in result, got: {result}"
@@ -1192,7 +1192,7 @@ class TestClaudeKlabauterUnresolvable:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(fake_home / ".claude"))
         monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
 
-    def test_promote_raises_claude_klabauter_unresolvable_no_cwd_fallback(self, tmp_path, monkeypatch):
+    def test_promote_raises_agent_klabauter_unresolvable_no_cwd_fallback(self, tmp_path, monkeypatch):
         """promote_lesson with unresolvable content root → _ContentRootUnresolvable, no cwd fallback.
 
         Negative-spec: stop-the-rot C12 closes the cwd-fallback landmine.
@@ -1262,7 +1262,7 @@ class TestHandlerSessionIdParam:
         """
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
         # AC-2: deliberately set env to a different value — the param must win.
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "env-session-should-not-appear")
 
@@ -1313,7 +1313,7 @@ class TestSchemaFieldsUnrecognizedKeyWarning:
         """A schema_fields key the contract does not declare logs a warning naming it."""
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         with caplog.at_level("WARNING", logger="coordinator_core.ops.queue_append"):
             append_queue_entry(
@@ -1341,7 +1341,7 @@ class TestSchemaFieldsUnrecognizedKeyWarning:
         """A schema_fields key the contract DOES declare (optional) logs no warning."""
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         with caplog.at_level("WARNING", logger="coordinator_core.ops.queue_append"):
             append_queue_entry(
@@ -1387,7 +1387,7 @@ class TestUnknownSchema:
         """
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
         monkeypatch.setenv("COORDINATOR_SCHEMA_CLI", str(_DOE_SCHEMA_CLI))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         with pytest.raises(
             ValueError,
@@ -1410,13 +1410,13 @@ class TestUnknownSchema:
 
 class TestQueueAppendMachineLocalImplSettingsHomeRepoint:
     """queue_append resolves machine-local through the shared
-    ``coordinator_core._claude_klabauter_root._machine_local_impl()``, which prefers
+    ``coordinator_core._agent_klabauter_root._machine_local_impl()``, which prefers
     <settings-home>/bin/_machine_local.py, falling back to the legacy
     ~/.claude/bin path only when the settings-home impl is absent.
     """
 
     def test_prefers_settings_home_impl_when_present(self, tmp_path, monkeypatch):
-        from coordinator_core import _claude_klabauter_root as _mr_mod
+        from coordinator_core import _agent_klabauter_root as _mr_mod
 
         monkeypatch.delenv("MACHINE_LOCAL_IMPL", raising=False)
         settings_home_root = tmp_path / "settings_home"
@@ -1432,7 +1432,7 @@ class TestQueueAppendMachineLocalImplSettingsHomeRepoint:
     def test_falls_back_to_claude_home_when_settings_home_impl_absent(
         self, tmp_path, monkeypatch
     ):
-        from coordinator_core import _claude_klabauter_root as _mr_mod
+        from coordinator_core import _agent_klabauter_root as _mr_mod
 
         monkeypatch.delenv("MACHINE_LOCAL_IMPL", raising=False)
         settings_home_root = tmp_path / "settings_home_missing"
@@ -1503,7 +1503,7 @@ class TestQueuePromoteRoutesViaContentRootResolver:
             body="Body text.",
             change_kind="doctrine-edit",
             target_wiki="docs/wiki/explicit-content-root-test.md",
-            from_repo="claude-klabauter-em",
+            from_repo="agent-klabauter-em",
             content_root=str(explicit_root),
         )
 
@@ -1535,7 +1535,7 @@ class TestQueuePromoteRoutesViaContentRootResolver:
                 "body": "Body text.",
                 "change_kind": "doctrine-edit",
                 "target_wiki": "docs/wiki/handler-content-root-test.md",
-                "from_repo": "claude-klabauter-em",
+                "from_repo": "agent-klabauter-em",
                 "content_root": str(explicit_root),
             },
             repo_root=None,
@@ -1547,51 +1547,51 @@ class TestQueuePromoteRoutesViaContentRootResolver:
 
 
 # ---------------------------------------------------------------------------
-# Regression guard: _outbox_root() DOES NOT fall back to claude-klabauter / cwd-relative
+# Regression guard: _outbox_root() DOES NOT fall back to agent-klabauter / cwd-relative
 # state/ when the DoE root is unresolvable (C12 negative-spec).
 #
-# Background: for weeks _outbox_root() was claude-klabauter-rooted (resolved via
-# CLAUDE_KLABAUTER_ROOT env / machine-local `repos.claude_klabauter`, mirroring
+# Background: for weeks _outbox_root() was agent-klabauter-rooted (resolved via
+# AGENT_KLABAUTER_ROOT env / machine-local `repos.agent_klabauter`, mirroring
 # queue_append's central-scope resolver) instead of content-rooted, causing ~103
-# lessons-outbox entries from OTHER repos' sessions to land in claude-klabauter's own
+# lessons-outbox entries from OTHER repos' sessions to land in agent-klabauter's own
 # state/lessons-outbox/ (see queue_promote.py module docstring, corrected
 # 2026-07-22/23). The prose negative-spec at queue_promote.py:117-122 was
 # unguarded by any test — this class is the regression guard that would have
-# caught the claude-klabauter-rooted bug before it shipped.
+# caught the agent-klabauter-rooted bug before it shipped.
 #
-# Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § C12 / AC13
+# Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § C12 / AC13
 # ---------------------------------------------------------------------------
 
 
-class TestOutboxRootContentRootedNotClaudeKlabauterRooted:
+class TestOutboxRootContentRootedNotAgentKlabauterRooted:
     """``_outbox_root()`` resolves under ``read_content_root()`` — never under
-    claude-klabauter's own root (CLAUDE_KLABAUTER_ROOT / ``main_worktree_root()``) and never with a
+    agent-klabauter's own root (AGENT_KLABAUTER_ROOT / ``main_worktree_root()``) and never with a
     silent cwd-relative fallback on an unresolvable content root.
     """
 
-    def test_outbox_root_is_content_rooted_not_claude_klabauter_rooted(self, tmp_path, monkeypatch):
+    def test_outbox_root_is_content_rooted_not_agent_klabauter_rooted(self, tmp_path, monkeypatch):
         """_outbox_root() with no env override resolves under read_content_root(),
-        and specifically NOT under claude-klabauter's root / CLAUDE_KLABAUTER_ROOT / main_worktree_root().
+        and specifically NOT under agent-klabauter's root / AGENT_KLABAUTER_ROOT / main_worktree_root().
 
-        Fixture uses DISTINCT content and claude-klabauter roots so the negative assertion has
+        Fixture uses DISTINCT content and agent-klabauter roots so the negative assertion has
         teeth — a fixture where both happen to resolve to the same directory would
-        pass even if the claude-klabauter-rooted bug reappeared.
+        pass even if the agent-klabauter-rooted bug reappeared.
 
         This recreates the historical bug's exact inputs: the pre-fix _outbox_root()
-        resolved via CLAUDE_KLABAUTER_ROOT env (mirroring queue_append's central-scope
+        resolved via AGENT_KLABAUTER_ROOT env (mirroring queue_append's central-scope
         resolver) rather than read_content_root() — setting both env vars to
         distinct values here means this test would have failed under that code.
         """
         import coordinator_core.ops.queue_promote as _qp_mod
 
         content_root = tmp_path / "content-clone-root"
-        claude_klabauter_root = tmp_path / "claude-klabauter-live-root"
+        agent_klabauter_root = tmp_path / "agent-klabauter-live-root"
         content_root.mkdir()
-        claude_klabauter_root.mkdir()
-        assert content_root != claude_klabauter_root
+        agent_klabauter_root.mkdir()
+        assert content_root != agent_klabauter_root
 
         monkeypatch.delenv("LESSON_PROMOTE_OUTBOX_ROOT", raising=False)
-        monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+        monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
         monkeypatch.setattr(_qp_mod, "read_content_root", lambda: str(content_root))
         monkeypatch.setattr(
             _qp_mod,
@@ -1605,23 +1605,23 @@ class TestOutboxRootContentRootedNotClaudeKlabauterRooted:
 
         expected = str(content_root / "state" / "lessons-outbox")
         assert result == expected, f"expected content-rooted path, got: {result}"
-        assert not result.startswith(str(claude_klabauter_root)), (
-            f"_outbox_root() must NOT resolve under claude-klabauter's root; got: {result}"
+        assert not result.startswith(str(agent_klabauter_root)), (
+            f"_outbox_root() must NOT resolve under agent-klabauter's root; got: {result}"
         )
-        assert str(claude_klabauter_root) not in result, (
-            f"_outbox_root() must NOT reference CLAUDE_KLABAUTER_ROOT at all; got: {result}"
+        assert str(agent_klabauter_root) not in result, (
+            f"_outbox_root() must NOT reference AGENT_KLABAUTER_ROOT at all; got: {result}"
         )
 
     def test_outbox_root_raises_when_content_root_unresolvable_no_fallback(
         self, tmp_path, monkeypatch
     ):
-        """_outbox_root() raises _ContentRootUnresolvable — no silent cwd/claude-klabauter fallback —
+        """_outbox_root() raises _ContentRootUnresolvable — no silent cwd/agent-klabauter fallback —
         when read_content_root() returns "" and no env override is set.
         """
         import coordinator_core.ops.queue_promote as _qp_mod
 
         monkeypatch.delenv("LESSON_PROMOTE_OUTBOX_ROOT", raising=False)
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
         monkeypatch.setattr(_qp_mod, "read_content_root", lambda: "")
 
         with pytest.raises(_qp_mod._ContentRootUnresolvable):

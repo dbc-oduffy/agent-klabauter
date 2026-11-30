@@ -30,7 +30,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Development Status :: 4 - Beta",
 ]
-urls = { Homepage = "https://github.com/dbc-oduffy/claude-klabauter", Repository = "https://github.com/dbc-oduffy/claude-klabauter" }
+urls = { Homepage = "https://github.com/dbc-oduffy/agent-klabauter", Repository = "https://github.com/dbc-oduffy/agent-klabauter" }
 dependencies = [
     "pydantic>=2",
     # psutil is the load-bearing mechanism for the Windows session-liveness path:

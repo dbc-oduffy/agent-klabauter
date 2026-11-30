@@ -51,7 +51,7 @@ Supported types:
   run-report         — universal subagent run-report sidecar requires --plan <path> --chunk <id> --out <path>
                        --out is REQUIRED (no default path); the live output location is
                        .coordinator-local/subagent-share/<session-id>/<key>.md, path owned and computed
-                       by claude-klabauter's provision_report engine at spawn time
+                       by agent-klabauter's provision_report engine at spawn time
                        (superset schema — subsumes flight-recorder; DEC-3, plan
                        2026-07-13-subagent-run-report-subsume.md § C4)
   flight-recorder    — BACKWARD-COMPAT ALIAS for --type run-report (same emitter,
@@ -89,7 +89,7 @@ Supported types:
   lesson             — DELEGATES to coordinator-lesson-promote
                        (lessons-outbox YAML, NOT a lessons.md capture line — per tc-2 D3)
 
-  Workflow type (delegate to coordinator-workflow-scaffold.py, claude-klabauter workflow.scaffold op):
+  Workflow type (delegate to coordinator-workflow-scaffold.py, agent-klabauter workflow.scaffold op):
   workflow           — DELEGATES to coordinator-workflow-scaffold.py
                        requires --name (or --title) --description (or --title)
                        COMPUTE_ONLY op: returns Workflow-skeleton script text, not a
@@ -141,17 +141,17 @@ from typing import NamedTuple
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ---------------------------------------------------------------------------
-# Engine seam — claude-klabauter checkout on sys.path
+# Engine seam — agent-klabauter checkout on sys.path
 # ---------------------------------------------------------------------------
-_CLAUDE_KLABAUTER_ROOT_RESOLVED: str | None = None
+_AGENT_KLABAUTER_ROOT_RESOLVED: str | None = None
 
 
 def _ensure_engine_on_path() -> str | None:
-    """Put the claude-klabauter checkout on ``sys.path`` so ``coordinator_core`` imports.
+    """Put the agent-klabauter checkout on ``sys.path`` so ``coordinator_core`` imports.
 
     Memoizing wrapper over ``cc_invoke.ensure_engine_on_path`` — that function
     owns the ladder (env var → self-location walk-up → settings-home
-    pointer file → machine-local ``repos.claude_klabauter``), so a hand-set
+    pointer file → machine-local ``repos.agent_klabauter``), so a hand-set
     ``PYTHONPATH`` is never a prerequisite of this CLI and the ordering cannot
     drift away from the ~26 sibling entrypoints resolving through the same seam.
 
@@ -166,7 +166,7 @@ def _ensure_engine_on_path() -> str | None:
     ``_assert_no_archived_handoff_twin``) rather than failing a scaffold that
     has no engine work to do.
 
-    Memoization applies only to a SUCCESSFUL resolution — ``_CLAUDE_KLABAUTER_ROOT_RESOLVED``
+    Memoization applies only to a SUCCESSFUL resolution — ``_AGENT_KLABAUTER_ROOT_RESOLVED``
     is only ever assigned a non-None value, so a failed/degraded resolution is
     never cached and re-attempts on every subsequent call. This costs repeated
     resolution work per call site on a failing install, not a correctness bug.
@@ -174,15 +174,15 @@ def _ensure_engine_on_path() -> str | None:
     Spec backlink: cross-repo memo — coordinator-doc-new broken from its .cmd
     forwarder (ModuleNotFoundError: coordinator_core without a hand-set
     PYTHONPATH); the engine-touching seams below resolved the root ad hoc
-    through ``cc_invoke._resolve_claude_klabauter_root`` (registry-only, no
+    through ``cc_invoke._resolve_agent_klabauter_root`` (registry-only, no
     self-location rung) or not at all.
 
     Negative-spec: does NOT export the engine root into ``os.environ`` — child
     processes run their own resolution through the same ladder.
     """
-    global _CLAUDE_KLABAUTER_ROOT_RESOLVED
-    if _CLAUDE_KLABAUTER_ROOT_RESOLVED is not None:
-        return _CLAUDE_KLABAUTER_ROOT_RESOLVED
+    global _AGENT_KLABAUTER_ROOT_RESOLVED
+    if _AGENT_KLABAUTER_ROOT_RESOLVED is not None:
+        return _AGENT_KLABAUTER_ROOT_RESOLVED
     try:
         # The resolution CALL, not just the
         # import, must sit inside this guard: ensure_engine_on_path's internal
@@ -192,10 +192,10 @@ def _ensure_engine_on_path() -> str | None:
         # so an uncaught OSError here would crash every invocation outright —
         # restores ce48a1adb's wrap-the-whole-attempt posture the refit narrowed.
         from cc_invoke import ensure_engine_on_path  # noqa: PLC0415
-        _CLAUDE_KLABAUTER_ROOT_RESOLVED = ensure_engine_on_path(__file__)
+        _AGENT_KLABAUTER_ROOT_RESOLVED = ensure_engine_on_path(__file__)
     except Exception:  # noqa: BLE001 -- lib seam absent or resolution failed; degrade to no-engine
         return None
-    return _CLAUDE_KLABAUTER_ROOT_RESOLVED
+    return _AGENT_KLABAUTER_ROOT_RESOLVED
 
 
 _BOOTSTRAP_DONE = False
@@ -288,7 +288,7 @@ def _bootstrap_engine() -> None:
     `lib` first bootstraps `coordinator/bin/lib` onto `sys.path` so the three
     sibling-module imports that follow (`memo_compose`, `machine_local_impl_
     resolve`, `dr_allocator`) resolve; `_ensure_engine_on_path()` then puts
-    the claude-klabauter checkout on `sys.path` before the three best-effort
+    the agent-klabauter checkout on `sys.path` before the three best-effort
     `coordinator_core` imports and the `coordinator_registry` import that
     close out the sequence. What moved, and what did NOT: this whole
     sequence used to run at MODULE scope, which made every import of this
@@ -559,7 +559,7 @@ def _slug_from_scope(scope: str) -> str:
 # '..' after whitelisting) so a self-scaffolded review-findings sidecar's session directory leaf gets
 # the identical sanitization discipline as the engine's spawn-time provisioning. Duplicated
 # rather than imported: this CLI is invoked from an arbitrary consumer repo's cwd (the
-# reviewer's own confined Bash call), and must keep working even when claude-klabauter's own
+# reviewer's own confined Bash call), and must keep working even when agent-klabauter's own
 # package tree is not importable from there — see _resolve_session_id's docstring.
 _SESSION_SEGMENT_WHITELIST_RE = re.compile(r"[^A-Za-z0-9._@-]+")  # Was missing '@', diverging from provision_report._sanitize_segment despite the "exactly" claim above
 _REJECTED_SESSION_SEGMENTS = {"", ".", ".."}
@@ -591,7 +591,7 @@ def _resolve_session_id() -> str:
     whoever spawned the server rather than the session whose request is being
     served. The stamp was therefore intermittently correct -- right whenever the
     frozen env happened to match the caller -- which is worse than constantly
-    wrong: five confirmed misattributions across claude-klabauter and example-retrieval-repo in
+    wrong: five confirmed misattributions across agent-klabauter and example-retrieval-repo in
     a single day, three of which reached a peer as a false ownership claim.
     Audit: state/audits/2026-08-30-author-stamp-resolves-machine-wide.md.
 
@@ -845,7 +845,7 @@ def _stamp_completion_scaffold_liveness(repo_root: str | None) -> None:
     entry has been written to disk — never on a write failure, and never for any
     other `--type`). Mirrors `sweep-terminal-plans.py::_import_housekeeping_seam` /
     `_stamp_archive_sweeps_liveness` verbatim: this trampoline's own `__file__` lives
-    inside the claude-klabauter checkout, but `repo_root` here is the CALLER's repo (may be a
+    inside the agent-klabauter checkout, but `repo_root` here is the CALLER's repo (may be a
     sibling repo), so the seam is imported via the resolved engine root rather than a
     relative import. Never raises -- a liveness-stamp failure must not surface as a
     scaffold failure.
@@ -887,7 +887,7 @@ def _assert_no_archived_handoff_twin(out_path: str, handoff_id: str | None, repo
     scaffold on an environment this tool already tolerates elsewhere.
 
     Spec backlink: docs/audits/2026-07-26-handoff-live-archive-duplication-origin.md
-    (coordinator-content-repo); coordinator_core.handoff_creation_guard (claude-klabauter) — the
+    (coordinator-content-repo); coordinator_core.handoff_creation_guard (agent-klabauter) — the
     shared guard this call delegates to, also enforced at the two engine-side
     handoff-creation ops (handoff.author_fork, handoff.scaffold_from_queue).
     """
@@ -945,7 +945,7 @@ def _assert_scaffold_content_valid(
     Scoped to doc types whose kind or output path resolves to a schema in
     that corpus (``match_schema``/``match_schema_for_path``) — most doc
     types this CLI scaffolds (memo, plan, decision, completion, goal,
-    review sidecars, etc.) have no schema in claude-klabauter's own ~14-schema corpus
+    review sidecars, etc.) have no schema in agent-klabauter's own ~14-schema corpus
     and resolve to no match, so this check is a no-op for them rather than
     a weakened warning: only doc types WITH a schema are actually enforced.
     Content with no parseable frontmatter is likewise left alone here (this
@@ -1059,7 +1059,7 @@ def _assert_scaffold_content_valid(
 def _resolve_state_root(central: bool = False) -> str | None:
     """Resolve the coordinator state root via the coordinator_state_root seam.
 
-    Invokes coordinator-state-root.py (a Python CLI trampoline over claude-klabauter's
+    Invokes coordinator-state-root.py (a Python CLI trampoline over agent-klabauter's
     native coordinator_core.state_root — de-bash campaign,
     docs/plans/2026-07-16-bash-clean-slate-residual-migration.md) from the
     sibling lib/ directory (relative to this script's bin/ location) as a
@@ -1067,11 +1067,11 @@ def _resolve_state_root(central: bool = False) -> str | None:
     (the engine root not configured, git unavailable, lib absent).
 
     Placement law spec backlink:
-        docs/plans/2026-07-03-stop-the-rot-claude-klabauter-state-home-placement.md § C10 / AC7
+        docs/plans/2026-07-03-stop-the-rot-agent-klabauter-state-home-placement.md § C10 / AC7
 
     Taxonomy:
-        central=True  → coordinator_state_root --central → claude-klabauter/state (always)
-        central=False → coordinator_state_root            → claude-klabauter/state when meta-repo,
+        central=True  → coordinator_state_root --central → agent-klabauter/state (always)
+        central=False → coordinator_state_root            → agent-klabauter/state when meta-repo,
                                                             $GIT_ROOT/state for siblings
 
     Negative-spec: does NOT fall back silently — returns None on any failure so callers
@@ -1084,8 +1084,8 @@ def _resolve_state_root(central: bool = False) -> str | None:
     reverted: `_import_state_root()`'s `require_dispatch_engine_on_path()` call
     raises `cc_invoke.ProvenanceDivergenceError` when THIS process has already
     bound `coordinator_core` from a different tree than the dispatch root
-    resolves to (observed live in this checkout: local `claude-klabauter` vs.
-    dispatch root `claude-klabauter`) -- exactly "which tree it would import
+    resolves to (observed live in this checkout: local `agent-klabauter` vs.
+    dispatch root `agent-klabauter`) -- exactly "which tree it would import
     from depends on how the CLI was launched." The pre-conversion spawn works
     unconditionally because the child interpreter starts with no
     `coordinator_core` pre-bound. See C3's audit record for the reproduction.
@@ -1359,7 +1359,7 @@ def _resolve_from_repo() -> str:
 
 
 def _resolve_session_display_name(session_id: str) -> str | None:
-    """Resolve the human-readable harness name (e.g. `claude-klabauter-76`) of
+    """Resolve the human-readable harness name (e.g. `agent-klabauter-76`) of
     `session_id`, or `None` when it can't be resolved. `session_id` is
     required — every production caller already holds a resolved sid (from
     `_resolve_session_id()`) before calling this, so an optional default here
@@ -1451,7 +1451,7 @@ def _resolve_minted_by_line() -> str | None:
 
 def _resolve_plan_author() -> str:
     """Stamp a plan's `author:` with the minting session's name AND its uuid,
-    as `claude-klabauter-76 (7f3a...-...)`, not the repo-wide EM role string
+    as `agent-klabauter-76 (7f3a...-...)`, not the repo-wide EM role string
     `_resolve_from_repo()` returns.
 
     WHY THE UUID IS NOT OPTIONAL HERE. A display name is not an identifier:
@@ -1461,7 +1461,7 @@ def _resolve_plan_author() -> str:
     durable record cannot be resolved back to a session by any later reader,
     and there is no historical name->uuid map to recover it from, so the value
     has to be written at mint time or it is lost. It was: a bug row crediting
-    "claude-klabauter-49" reached the wrong one of two live sessions with that
+    "agent-klabauter-49" reached the wrong one of two live sessions with that
     name, and the correction had to be hand-applied.
 
     The name is KEPT rather than replaced. It is what a human scanning
@@ -1473,7 +1473,7 @@ def _resolve_plan_author() -> str:
     uuid when the session resolves, else `_resolve_from_repo()`'s repo-level
     identity. Never fabricates either half. Both halves now derive from a
     SINGLE `_resolve_session_id()` result (see WHY THE UUID IS NOT OPTIONAL
-    HERE, below), so the bare-name shape (`author: claude-klabauter-d8`, a name
+    HERE, below), so the bare-name shape (`author: agent-klabauter-d8`, a name
     with no uuid) that a two-ladder resolution used to permit is unreachable:
     an unresolvable session yields no name either and drops straight to the
     repo identity.
@@ -1999,7 +1999,7 @@ def _resolve_same_title_baton_deliverable_id(
     direction: that tier lets a handoff with no carry rung join a sizing-
     object scaffolded moments earlier under the same title (5ec297b2); this
     tier lets a sizing-object scaffolded FOR an already-existing baton (25a,
-    docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md) join that
+    docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md) join that
     baton's deliverable_id instead of minting a second id off the same title
     slug. `state/handoffs/YYYY-MM-DD-<slug>.md` is the shared output path for
     handoff/spinoff/recovery batons (see main()'s own `--out` naming
@@ -2329,7 +2329,7 @@ def _delegate_to_lesson_promote() -> None:
 def _delegate_to_workflow_scaffold() -> None:
     """Delegate --type workflow to coordinator-workflow-scaffold.py.
 
-    workflow.scaffold is a COMPUTE_ONLY claude-klabauter op — it returns Workflow-skeleton
+    workflow.scaffold is a COMPUTE_ONLY agent-klabauter op — it returns Workflow-skeleton
     text, it does not write a frontmatter document. There is no local schema to
     scaffold; the veneer is a Python bin invoked via the shared resolver's
     console interpreter (owns the cc_invoke transport seam), not a
@@ -2662,7 +2662,7 @@ def _scaffold_handoff(
     Spec backlink (handoff_id): docs/plans/2026-07-08-lifecycle-vocab-c2-durable-links-rollup.md § C1
     Spec backlink (handoff_phase): docs/plans/2026-07-17-execution-handoff-phase-doe-contract.md § C4
     Spec backlink (origin_handoff_id/predecessor_id): cross-repo memo
-    2026-07-22-claude-klabauter-em-c2-id-companions (ask 1);
+    2026-07-22-agent-klabauter-em-c2-id-companions (ask 1);
     docs/plans/2026-07-08-lifecycle-vocab-c2-durable-links-rollup.md § C2
     Spec backlink (sizing_object): docs/plans/2026-09-26-batons-carry-their-work-c7-c11.md § C8
     Negative-spec: does NOT generate body prose — placeholder comments only.
@@ -2977,7 +2977,7 @@ def _scaffold_recovery(
 
     origin_handoff_id/predecessor_id are pure carry-through (see _scaffold_handoff's
     docstring for the full carry-not-mint contract) — omitted entirely when not supplied.
-    Spec backlink: cross-repo memo 2026-07-22-claude-klabauter-em-c2-id-companions (ask 1).
+    Spec backlink: cross-repo memo 2026-07-22-agent-klabauter-em-c2-id-companions (ask 1).
     Negative-spec: does NOT generate body prose — placeholder comments only, same convention
     as _scaffold_handoff. Does NOT add a hard cross-field rule requiring recovers_session
     non-null when kind=recovery — left as a follow-up per CROSS_FIELD_RULES['handoff'] comment.
@@ -3188,7 +3188,7 @@ def _scaffold_spinoff(
     Spec backlink: pln-fleet-deliverable-spine-identity-and-facets-2b331c § D1, D2, C3b
     Spec backlink (handoff_id): docs/plans/2026-07-08-lifecycle-vocab-c2-durable-links-rollup.md § C1
     Spec backlink (origin_handoff_id/predecessor_id): cross-repo memo
-    2026-07-22-claude-klabauter-em-c2-id-companions (ask 1);
+    2026-07-22-agent-klabauter-em-c2-id-companions (ask 1);
     docs/plans/2026-07-08-lifecycle-vocab-c2-durable-links-rollup.md § C2
 
     category (--category) is validated against _HANDOFF_CATEGORY_ENUM before the
@@ -3753,7 +3753,7 @@ def _scaffold_goal_seed(
     Spec backlink: docs/plans/2026-07-07-spinoff-provenance-ancestry.md § Field shape
     Spec backlink: coordinator/skills/goal-setting/SKILL.md § Step 5b
     Spec backlink (origin_handoff_id/predecessor_id): cross-repo memo
-    2026-07-22-claude-klabauter-em-c2-id-companions (ask 1);
+    2026-07-22-agent-klabauter-em-c2-id-companions (ask 1);
     docs/plans/2026-07-08-lifecycle-vocab-c2-durable-links-rollup.md § C2
 
     category (--category) is validated against _HANDOFF_CATEGORY_ENUM before the
@@ -3909,7 +3909,7 @@ def _scaffold_roadmap_seed(
     Spec backlink: docs/plans/2026-07-07-spinoff-provenance-ancestry.md § Field shape
     Spec backlink: coordinator/skills/goal-setting/SKILL.md § Step 5a
     Spec backlink (origin_handoff_id/predecessor_id): cross-repo memo
-    2026-07-22-claude-klabauter-em-c2-id-companions (ask 1);
+    2026-07-22-agent-klabauter-em-c2-id-companions (ask 1);
     docs/plans/2026-07-08-lifecycle-vocab-c2-durable-links-rollup.md § C2
 
     category (--category) is validated against _HANDOFF_CATEGORY_ENUM before the
@@ -5790,7 +5790,7 @@ def _scaffold_goal(title: str) -> str:
 
     Output path: state/goals/YYYY-MM-DD-<slug>.yaml — routed through the
     coordinator_state_root seam (sibling repos → $GIT_ROOT/state/goals/;
-    meta-repo → claude-klabauter/state/goals/).
+    meta-repo → agent-klabauter/state/goals/).
 
     Spec backlink: docs/plans/2026-07-06-deliverable-rollup-render-and-fk-population.md § C1
     Spec backlink: docs/plans/2026-07-13-close-weekly-goal-loop.md § C1 (.md→.yaml migration)
@@ -6144,7 +6144,7 @@ def _scaffold_research_synthesis(title: str) -> str:
 # dispatch_feed block, not an import of it: provision_report.py lives in the
 # coordinator_core engine checkout, reached only through this file's
 # best-effort _ensure_engine_on_path() seam (may be unresolvable on a
-# published/vendored install with no claude-klabauter checkout on disk), while this
+# published/vendored install with no agent-klabauter checkout on disk), while this
 # scaffolder's dispatch_feed placeholder must render even when the engine is
 # absent (same degrade-open posture as SESSION_LEDGER_BLOCK_LINES above).
 # Importing across that seam would make an otherwise engine-independent
@@ -6175,7 +6175,7 @@ def _scaffold_run_report(
     spawned_at, commits: [], sidecar_schema: v1, started_at/finished_at (null —
     executor-written), divergence (block-style `diverged: false` nested mapping —
     executor-written, post-run), and dispatch_feed (INERT placeholder — the
-    field is optional/claude-klabauter-emitter-written per pcli-04/C3, executor-READ-ONLY;
+    field is optional/agent-klabauter-emitter-written per pcli-04/C3, executor-READ-ONLY;
     emitted as a block-style object containing ONLY the sub-fields with a
     real value at scaffold time (`gate_kind: none`, `write_files: []`) —
     every other declared sub-property (label/agent_type/model/effort/
@@ -6246,7 +6246,7 @@ def _scaffold_run_report(
         "<!-- Run-report lifecycle: dispatched → in_flight → complete | blocked | thrashing.",
         "     Lives at .coordinator-local/subagent-share/<session-id>/<key>.md",
         "     (applies_to: .coordinator-local/subagent-share/*/*.md), path owned and",
-        "     computed by claude-klabauter's",
+        "     computed by agent-klabauter's",
         "     provision_report engine at spawn time (see CONTRACT.md). This scaffold's",
         "     --out path is caller-supplied; there is no default path.",
         "     Swept at /workstream-complete: complete entries are folded-and-deleted.",
@@ -6370,7 +6370,7 @@ def _scaffold_subagent_sidecar(
     """Generate a subagent-sidecar decision-object container.
 
     Schema-of-record: schemas/decision-object.schema.json $defs/subagent_sidecar
-    (DoE-owned CONTRACT artifact — this scaffolder is the claude-klabauter-side GENERATE
+    (DoE-owned CONTRACT artifact — this scaffolder is the agent-klabauter-side GENERATE
     altitude, not a schema fork). Reuses the run-report dispatch frontmatter
     shape (plan/chunk/dispatched_at/dispatched_by/status/agent_type/spawned_at/
     commits/sidecar_schema — see _scaffold_run_report) and layers the THREE
@@ -6386,7 +6386,7 @@ def _scaffold_subagent_sidecar(
     subagent-sidecar: the plan->wiki->prior-art divergence-truth pipeline).
 
     completion_status: a durable, queryable "task done" marker that backlinks
-    the existing query-completions records surface (claude-klabauter work-state
+    the existing query-completions records surface (agent-klabauter work-state
     emission) -- NOT a fourth store; defaults to the literal "pending" at
     scaffold time, executor-written thereafter.
     divergence_from_plan: block-style nested mapping (diverged/summary/detail)
@@ -6658,7 +6658,7 @@ def _safe_output_roots() -> list:
 
     Safe roots:
       - Git repo root of cwd (allows repo-relative paths: docs/plans/..., state/handoffs/...).
-      - Coordinator state roots (per-repo and central) — may point to claude-klabauter sibling repo
+      - Coordinator state roots (per-repo and central) — may point to agent-klabauter sibling repo
         when the seam redirects state/ paths (placement law, AC7 / C10 stop-the-rot plan).
       - The platform temp dir (``tempfile.gettempdir()``) — resolves to $TMPDIR/
         /var/folders/... on macOS, /tmp on Linux, and %TEMP%
@@ -6669,19 +6669,19 @@ def _safe_output_roots() -> list:
         it's set to something tempfile itself wouldn't resolve to).
       - /tmp and /var/folders (POSIX fixed paths; harmless no-ops on Windows).
 
-    Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § C10 / AC7
+    Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § C10 / AC7
     """
     roots = []
     repo_root = _current_repo_root()
     if repo_root:
         roots.append(os.path.realpath(repo_root))
-    # Placement law (AC7): coordinator_state_root may redirect state/ paths to claude-klabauter.
+    # Placement law (AC7): coordinator_state_root may redirect state/ paths to agent-klabauter.
     # Add both the per-repo and central state roots so seam-routed paths pass containment.
     for _central in (False, True):
         _sr = _resolve_state_root(central=_central)
         if _sr:
             try:
-                # The state root is a subdirectory (e.g. /claude-klabauter/state); we want the
+                # The state root is a subdirectory (e.g. /agent-klabauter/state); we want the
                 # parent repo root as the allowed root so any subpath passes containment.
                 roots.append(os.path.realpath(os.path.dirname(_sr)))
             except OSError:
@@ -7189,7 +7189,7 @@ Examples:
   # Architecture audit record (requires --system):
   coordinator-doc-new --type audit-record --system coordinator-runtime
 
-  # Workflow skeleton (delegates to claude-klabauter's workflow.scaffold op via
+  # Workflow skeleton (delegates to agent-klabauter's workflow.scaffold op via
   # coordinator-workflow-scaffold.py):
   coordinator-doc-new --type workflow --name migrate-baton-shape \\
       --description "Migrate consumers to the new baton shape" \\
@@ -7358,7 +7358,7 @@ Spec backlink (workflow): pln-workflow-skeleton-stamper-maki-adab0d
             "(run-report, alias flight-recorder) Chunk identifier matching the dispatch "
             "ledger row (e.g. C1-executor-prompt). Sets the chunk: frontmatter field. "
             "Output path has no default — pass --out explicitly (the live run-report "
-            "sidecar lives under .coordinator-local/subagent-share/, computed by claude-klabauter's "
+            "sidecar lives under .coordinator-local/subagent-share/, computed by agent-klabauter's "
             "provision_report engine at spawn time). "
             "Required for --type run-report (or its --type flight-recorder alias). "
             "(subagent-sidecar) Same usage as run-report above. Required for --type "
@@ -7811,7 +7811,7 @@ Spec backlink (workflow): pln-workflow-skeleton-stamper-maki-adab0d
             "carried as-is (never resolved or minted here). The calling skill resolves "
             "this by reading handoff_id off the artifact origin_handoff names. Omitted "
             "entirely (not null) when not supplied. "
-            "Spec: cross-repo memo 2026-07-22-claude-klabauter-em-c2-id-companions (ask 1); "
+            "Spec: cross-repo memo 2026-07-22-agent-klabauter-em-c2-id-companions (ask 1); "
             "docs/plans/2026-07-08-lifecycle-vocab-c2-durable-links-rollup.md § C2"
         ),
     )
@@ -7919,7 +7919,7 @@ Spec backlink (workflow): pln-workflow-skeleton-stamper-maki-adab0d
             "carried as-is (never resolved or minted here). The calling skill resolves "
             "this by reading handoff_id off the artifact predecessor names. Omitted "
             "entirely (not null) when not supplied. "
-            "Spec: cross-repo memo 2026-07-22-claude-klabauter-em-c2-id-companions (ask 1); "
+            "Spec: cross-repo memo 2026-07-22-agent-klabauter-em-c2-id-companions (ask 1); "
             "docs/plans/2026-07-08-lifecycle-vocab-c2-durable-links-rollup.md § C2"
         ),
     )
@@ -8599,7 +8599,7 @@ def main(argv: "list[str] | None" = None) -> int:
         from_id = args.from_repo if args.from_repo else _resolve_from_repo()
 
     # Resolve author (for plan) — the MINTING SESSION's own name (e.g.
-    # claude-klabauter-76), not a repo-wide EM role string, and never the
+    # agent-klabauter-76), not a repo-wide EM role string, and never the
     # hardcoded central-EM literal this replaced (D1 authorship).
     plan_author: str = ""
     if doc_type == "plan":
@@ -8944,7 +8944,7 @@ def main(argv: "list[str] | None" = None) -> int:
             # fresh id manufactures a fork rather than defending a root.
             # `--new-chain` is how an author asserts the root case explicitly.
             #
-            # 25a (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md
+            # 25a (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md
             # § R25): a same-title tier ordered ahead of the title-mint —
             # mirrors 5ec297b2's handoff-side join in the opposite direction.
             # A baton scaffolded moments earlier under this same title has
@@ -9565,7 +9565,7 @@ def main(argv: "list[str] | None" = None) -> int:
         # right location regardless of the caller's cwd.
         #
         # Placement law (AC7 / stop-the-rot): state/ paths route through the
-        # coordinator_state_root seam so new artifacts land in claude-klabauter (not ~/.claude/state)
+        # coordinator_state_root seam so new artifacts land in agent-klabauter (not ~/.claude/state)
         # when running from the coordinator meta-repo. Falls back to repo-root anchoring
         # on un-migrated installs where the seam is unresolvable.
         #
@@ -9573,7 +9573,7 @@ def main(argv: "list[str] | None" = None) -> int:
         #
         # Spec backlinks:
         #   docs/plans/2026-07-02-coordinator-doc-new-path-anchor-fix.md (original anchor fix)
-        #   docs/plans/2026-07-03-stop-the-rot-claude-klabauter-state-home-placement.md § C10 / AC7
+        #   docs/plans/2026-07-03-stop-the-rot-agent-klabauter-state-home-placement.md § C10 / AC7
         if not os.path.isabs(out_path):
             # Detect state/ prefix (cross-platform: use os.path.join to get native separator).
             _state_prefix = "state" + os.sep
@@ -9588,9 +9588,9 @@ def main(argv: "list[str] | None" = None) -> int:
                     # For the printed output pointer: if the seam resolved to a path within the
                     # current repo root (non-meta-repo: seam returns $GIT_ROOT/state), keep the
                     # existing relative-path print behaviour by setting _anchored_repo_root.
-                    # When the seam redirects to claude-klabauter (a DIFFERENT repo), _anchored_repo_root
+                    # When the seam redirects to agent-klabauter (a DIFFERENT repo), _anchored_repo_root
                     # stays None and the absolute path is printed — callers need the absolute path
-                    # to commit to the correct (claude-klabauter) repo.
+                    # to commit to the correct (agent-klabauter) repo.
                     _repo_root_for_relpath = _current_repo_root()
                     if _repo_root_for_relpath:
                         _rr = os.path.realpath(_repo_root_for_relpath)
@@ -9661,7 +9661,7 @@ def main(argv: "list[str] | None" = None) -> int:
 
     # cwd is the repo the write actually landed in (may differ from the
     # caller's process cwd when the placement-law state/ seam re-anchors to
-    # a different repo, e.g. Claude-klabauter). Resolved here (rather than just before
+    # a different repo, e.g. Agent-klabauter). Resolved here (rather than just before
     # the plan-file write below) because the C4 reverse write-back also
     # needs it, ahead of the plan-file write it precedes.
     _write_repo_root = _anchored_repo_root or _current_repo_root() or os.getcwd()

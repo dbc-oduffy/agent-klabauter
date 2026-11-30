@@ -8,7 +8,7 @@ from coordinator_core.ops.dispatch_emit import engine_owned_rows
 from coordinator_core.ops.dispatch_emit.engine_owned_rows import engine_owner_rows
 from pathlib import Path
 
-MENTION = [{"id": "R1", "source_text": "see memo about claude-klabauter coordinator_core", "met_by": "klabauter memo"}]
+MENTION = [{"id": "R1", "source_text": "see memo about agent-klabauter coordinator_core", "met_by": "klabauter memo"}]
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +27,7 @@ def test_engine_plan_row_keeps_engine_routing(tmp_path: Path) -> None:
 
 
 def test_engine_owner_gate_keeps_mention_routing_with_peer_writes(tmp_path: Path) -> None:
-    plan = [{"id": "C1", "writes": ["addon/x.cpp"], "external_gate": [{"owner_repo": "claude-klabauter"}]}]
+    plan = [{"id": "C1", "writes": ["addon/x.cpp"], "external_gate": [{"owner_repo": "agent-klabauter"}]}]
     assert [r["id"] for r in engine_owner_rows(plan, MENTION, "", tmp_path)] == ["C1", "R1"]
 
 

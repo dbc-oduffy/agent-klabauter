@@ -42,7 +42,7 @@ from contextvars import ContextVar
 
 IS_WIN = sys.platform == "win32"
 LOOPBACK = "localhost"
-SESSIONS = "~/.claude/sessions"
+SESSIONS = ""  # empty: resolve as the roster does (_sessions_dir); tests pin a directory here
 # Registry field the mirror entries carry for the far session's real socket.
 FAR_SOCKET_FIELD = "macSocketPath"
 BOX_FIELD = "unimatrixBox"  # the peer contract's mirror-row box stamp
@@ -63,6 +63,14 @@ def default_key():
     home = settings_home()
     cands = [home / ".secrets" / "ssh" / "unimatrix-zero", home / "group-em" / ".secrets" / "ssh" / "unimatrix-zero"]
     return str(next((c for c in cands if c.is_file()), cands[0]))
+
+
+def _sessions_dir():
+    """The session registry the roster reads (`unimatrix-roster.py` sessions_dir): `$CLAUDE_CONFIG_DIR/sessions`, else `~/.claude/sessions`."""
+    if SESSIONS:
+        return os.path.expanduser(SESSIONS)
+    config = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    return os.path.join(config, "sessions") if config else os.path.expanduser("~/.claude/sessions")
 
 
 def _roster():
@@ -246,7 +254,7 @@ def accept_loop(endpoint):
 
 def write_local(endpoint, data):
     """Deliver `data` to a local endpoint (named pipe on Windows, unix socket elsewhere)."""
-    data = _roster().authenticated_data(endpoint, data, os.path.expanduser(SESSIONS))
+    data = _roster().authenticated_data(endpoint, data, _sessions_dir())
     if IS_WIN:
         import win32file
         h = win32file.CreateFile(endpoint, win32file.GENERIC_READ | win32file.GENERIC_WRITE,
@@ -264,7 +272,7 @@ def _load(f):
     if not f.endswith(".json"):
         return None
     try:
-        with open(os.path.join(os.path.expanduser(SESSIONS), f), encoding="utf-8") as fh:
+        with open(os.path.join(_sessions_dir(), f), encoding="utf-8") as fh:
             return json.load(fh)
     except (OSError, ValueError):
         return None
@@ -678,7 +686,7 @@ def _mark_misroute():
     if route:
         route.misrouted.set()
         return
-    path = os.path.join(os.path.expanduser(SESSIONS), f"{os.getpid()}.misroute")
+    path = os.path.join(_sessions_dir(), f"{os.getpid()}.misroute")
     try:
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     except FileExistsError:
@@ -725,7 +733,7 @@ def _ssh_relay(command, data) -> "subprocess.CompletedProcess":
         r.transport = "none"
         return r
     except Exception as e:  # any send-leg fault is a failed delivery, never a silent one
-        r = subprocess.CompletedProcess([], LOCAL_FAULT_EXIT, b"", f"{LOCAL_FAULT}: {type(e).__name__}: {e}".encode())
+        r = subprocess.CompletedProcess([], LOCAL_FAULT_EXIT, b"", f"{LOCAL_FAULT}: {type(e).__name__}: {e} [transport tried: {label}]".encode())
         r.transport = "none"  # raised in this process: nothing reached ssh
         return r
 
@@ -846,7 +854,7 @@ def serve_one(conn) -> None:
 
 
 def _entries():
-    return [d for d in map(_load, os.listdir(os.path.expanduser(SESSIONS))) if d]
+    return [d for d in map(_load, os.listdir(_sessions_dir())) if d]
 
 
 def mirror_for(src, entries=None):
@@ -978,7 +986,7 @@ def supervisor_gone():
 
 def drop_own_files(endpoint=True):
     """Remove this bridge's registry entry, peer key and (unix) endpoint unless `endpoint` is False."""
-    base = os.path.expanduser(SESSIONS)
+    base = _sessions_dir()
     try:
         names = [f for f in os.listdir(base) if f.startswith(f"{os.getpid()}.")]
     except OSError:

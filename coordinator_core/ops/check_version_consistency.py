@@ -34,7 +34,7 @@ or none whose name matches, is genuinely NOT the gate's subject: the gate
 prints a stated not-applicable line and exits 0, rather than failing a caller
 on a fact it cannot act on. This is a DELIBERATE departure from the retired
 bash oracle, which exited 1 from every repo on the box (no caller ever exits 0
-having "checked nothing" any more; see docs/decisions/ for the claude-klabauter DR this
+having "checked nothing" any more; see docs/decisions/ for the agent-klabauter DR this
 implements). An explicit `--root` is unaffected: it stays fail-loud, exactly
 as it always has, because the release callers (DoE's own ceremony step,
 `publish.py`) depend on that behaviour.

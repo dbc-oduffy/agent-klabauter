@@ -51,7 +51,7 @@ _DIR = posixpath.dirname(sidecar.SIDECAR_REL)
 INDEX_REL = f"{_DIR}/workstate-index.json"
 ANCHORS_REL = f"{_DIR}/workstate-anchors.ndjson"
 CACHE_REL = f"{_DIR}/workstate-cache.json"
-PRODUCER = "claude-klabauter/code_intel.workstate_index@1"
+PRODUCER = "agent-klabauter/code_intel.workstate_index@1"
 SCHEMA_VERSION = 1
 
 # (path prefix, WorkstateRef doc_kind, edge-batch record_kind or None, relation for an explicit edge)

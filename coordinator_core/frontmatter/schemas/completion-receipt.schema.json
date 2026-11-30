@@ -4,7 +4,7 @@
   "x-schema-name": "completion-receipt",
   "x-schema-version": "1.1.0",
   "x-bump-class": "nested-field-additive",
-  "x-bump-note": "1.0.0 -> 1.1.0 (minor) adds the optional top-level `usage` {tokens, agents, usd}, the run's measured spend; absent when not measured, not in `required`. Every 1.0.0 receipt still validates. RE-VENDOR: claude-klabauter. The full 1.0.0 note is in SCHEMA-BUMP-HISTORY.md.",
+  "x-bump-note": "1.0.0 -> 1.1.0 (minor) adds the optional top-level `usage` {tokens, agents, usd}, the run's measured spend; absent when not measured, not in `required`. Every 1.0.0 receipt still validates. RE-VENDOR: agent-klabauter. The full 1.0.0 note is in SCHEMA-BUMP-HISTORY.md.",
   "applies_to": "state/completion-receipts/**/*.md",
   "description": "What one execute-plan or mise-en-place run concluded for one baton, and who vouched for it. Stored as state/completion-receipts/<YYYY-MM>/<receipt_id>.md: this frontmatter, then a prose body (what concluded, what was observed, what remains). Append-only: a receipt is never edited after its commit; human approval is a new human-approved receipt whose supersedes names the agent-delivered one. `superseded` is never written into a file; a reader derives it from a later receipt's supersedes. The verdict lives here and never on the baton (DR-176). Spec backlink: pln-run-end-completion-receipts-69aeb1 § Pinned interfaces.",
   "type": "object",

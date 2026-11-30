@@ -20,7 +20,7 @@ now that its wire shape is confirmed by example-market-data-repo + cockpit (D30)
 Spec backlink: coordinator-content-repo:pln-cockpit-contract-widen-competi-0d708f
 Spec backlink: coordinator/docs/wiki/cockpit-contract-entity-addition-protocol.md
 Spec backlink: cross-repo/inbox/2026-07-14-example-cockpit-repo-em-market-intel-cockpit-contract-widen.md
-Spec backlink: cross-repo/inbox/2026-07-14-claude-klabauter-em-intelligence-signal-widen-conflict.md
+Spec backlink: cross-repo/inbox/2026-07-14-agent-klabauter-em-intelligence-signal-widen-conflict.md
 Spec backlink: cross-repo/inbox/2026-07-14-example-market-data-repo-em-doe-intelligence-signal-confidence-interval-type-confirmed.md
 Spec backlink: DECISIONS.md D29, D30
 Spec backlink: coordinator-content-repo:pln-bash-to-naked-python-engine-mi-c09292 § T4e

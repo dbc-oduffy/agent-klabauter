@@ -53,19 +53,19 @@ def _atomic_write(path: Path, data: bytes) -> None:
         raise
 
 
-def default_checkouts(claude_klabauter_root: Optional[Path] = None) -> list[Path]:
+def default_checkouts(agent_klabauter_root: Optional[Path] = None) -> list[Path]:
     """The install's registered clones (registry.toml `repos.*` paths, then unset keys found beside
-    the claude-klabauter root) plus the claude-klabauter root itself; existing directories only, de-duplicated."""
+    the agent-klabauter root) plus the agent-klabauter root itself; existing directories only, de-duplicated."""
     from coordinator_core.install import repo_discovery
 
-    root = Path(claude_klabauter_root) if claude_klabauter_root else Path(__file__).resolve().parents[2]
+    root = Path(agent_klabauter_root) if agent_klabauter_root else Path(__file__).resolve().parents[2]
     found: list[Path] = [root]
     try:
         keys = repo_discovery.declared_repo_keys()
         for clone in repo_discovery.find_clones([root.parent], repo_discovery.wanted_for_keys(keys))[0].values():
             found.append(clone)
         found.extend(_registry_repo_paths())
-    except Exception:  # noqa: BLE001 - best-effort: a discovery fault is dropped silently (no note), the claude-klabauter root still stages
+    except Exception:  # noqa: BLE001 - best-effort: a discovery fault is dropped silently (no note), the agent-klabauter root still stages
         pass
     return [p for p in found if p.is_dir()]
 

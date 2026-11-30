@@ -1,6 +1,6 @@
 """coordinator/lib/generate-doctrine-surfaces.py — emits
 coordinator/doctrine-surfaces.json, the DoE-supplied doctrine-surface
-manifest consumed by claude-klabauter's
+manifest consumed by agent-klabauter's
 `coordinator_core.ops.verify_skill_anchor_links`.
 
 WHY THIS EXISTS. That gate resolves each `<path>.md § <section>` citation

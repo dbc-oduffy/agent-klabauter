@@ -207,12 +207,12 @@ def _sidecar_path(session_id: str) -> Path:
     """FROZEN CROSS-PLANE CONTRACT (DR-190 § 10, 2026-09-02). The path shape
     `<settings-home>/state/context-window/<session_id>.json` and, in the
     written record, the keys `captured_at` and `context_window` are consumed
-    by claude-klabauter's context-pressure advisory. Renaming either the path
+    by agent-klabauter's context-pressure advisory. Renaming either the path
     shape or those two keys breaks that advisory silently -- it has no other
     consumer today, so nothing on this side would notice the break.
     `$comment`: do not rename `_sidecar_path`'s output location or the
     `captured_at`/`context_window` keys in `_publish` without a coordinated
-    change on claude-klabauter's side."""
+    change on agent-klabauter's side."""
     return _settings_home() / "state" / "context-window" / f"{_safe_stem(session_id)}.json"
 
 
@@ -268,7 +268,7 @@ def _publish(payload: dict, session_id: str) -> None:
 
     FROZEN (DR-190 § 10): the written record's `captured_at` and
     `context_window` keys are a cross-plane contract consumed by
-    claude-klabauter's context-pressure advisory -- see `_sidecar_path`'s
+    agent-klabauter's context-pressure advisory -- see `_sidecar_path`'s
     docstring. Do not rename them."""
     context = payload.get("context_window")
     if not isinstance(context, dict) or not session_id:

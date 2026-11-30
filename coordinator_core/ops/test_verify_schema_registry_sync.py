@@ -169,7 +169,7 @@ def test_main_no_argv_success_path(tmp_path, monkeypatch, capsys):
 def _find_content_root() -> Optional[Path]:
     """Resolve the content checkout's coordinator/ dir via the shared test
     resolver (`coordinator_core.testing.content_root`) -- the established
-    sibling-resolution convention used across claude-klabauter's other suites, not an
+    sibling-resolution convention used across agent-klabauter's other suites, not an
     author-machine hardcoded path.
 
     Only ever consulted during an explicit CAPTURE_GOLDENS=1 recapture -- never on

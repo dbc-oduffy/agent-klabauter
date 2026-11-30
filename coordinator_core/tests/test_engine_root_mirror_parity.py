@@ -3,7 +3,7 @@
 Spec backlink: docs/plans/2026-08-20-an-engine-root-is-not-named-for-the-repo.md § C10/C14, AC17.
 
 WHY THIS TEST EXISTS: C10's whole argument for `COORDINATOR_ENGINE_ROOT` over the retired
-`CLAUDE_KLABAUTER_ROOT` spelling is that the publish depersonalization transform, which rewrites any
+`AGENT_KLABAUTER_ROOT` spelling is that the publish depersonalization transform, which rewrites any
 literal containing the repo token, is a NO-OP on a token-free name — so the live tree and the
 published mirror ship the SAME spelling and a dual-read fallback is even meaningful to close.
 That claim is falsifiable only by reading the mirror ON DISK, not by inspecting this tree's own
@@ -74,7 +74,7 @@ def test_mirror_engine_root_module_ships_the_same_new_spelling():
     """
     mirror_root = _mirror_root()
     if mirror_root is None:
-        pytest.skip("no published-engine mirror registered (repos.claude_klabauter absent/unusable)")
+        pytest.skip("no published-engine mirror registered (repos.agent_klabauter absent/unusable)")
 
     mirror_file = mirror_root / "coordinator_core" / "engine_root.py"
     if not mirror_file.is_file():
@@ -92,7 +92,7 @@ def test_mirror_engine_root_module_ships_the_same_new_spelling():
     assert mirror_value == live_value, (
         f"{_PINNED_NAME} diverged across the publish boundary: live tree says {live_value!r}, "
         f"mirror ({mirror_file}) says {mirror_value!r}. The whole premise of retiring the "
-        "CLAUDE_KLABAUTER_ROOT fallback (C14) is that the new spelling survives the depersonalization "
+        "AGENT_KLABAUTER_ROOT fallback (C14) is that the new spelling survives the depersonalization "
         "transform unchanged — this is the case where it did not."
     )
 
@@ -111,7 +111,7 @@ def test_mirror_cc_invoke_carve_out_ships_the_same_new_spelling():
     """
     mirror_root = _mirror_root()
     if mirror_root is None:
-        pytest.skip("no published-engine mirror registered (repos.claude_klabauter absent/unusable)")
+        pytest.skip("no published-engine mirror registered (repos.agent_klabauter absent/unusable)")
 
     mirror_cc_invoke = mirror_root / "coordinator" / "bin" / "lib" / "cc_invoke.py"
     if not mirror_cc_invoke.is_file():

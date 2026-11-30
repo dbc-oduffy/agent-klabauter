@@ -1,6 +1,6 @@
 # `handoff.reconcile_open` producer contract (TURNABLE-ON, op name RATIFIED)
 
-> **What this is.** The producer-side wire contract for claude-klabauter's `handoff.reconcile_open` op —
+> **What this is.** The producer-side wire contract for agent-klabauter's `handoff.reconcile_open` op —
 > the auto-reconcile orchestrator that enumerates every currently-open handoff and evaluates each
 > against the unified gate evaluator (C3), driving a structured gate-cascade-clear transition or
 > surfacing the handoff for EM judgment. This doc pins the op's params/return shape, the C3
@@ -36,7 +36,7 @@
 > **Two open facts a reader should not mistake for settled.** (i) DoE accounts for exactly ONE fire
 > per `/workday-start`, and § 1.10.6 is the only `reconcile_open` call site in their whole plugin
 > tree — measured usage is ~13 per session, so ~12 fires per session are unattributed and are
-> presumed claude-klabauter-side. The sink cannot currently name them: `origin` is null on 63 of those 65
+> presumed agent-klabauter-side. The sink cannot currently name them: `origin` is null on 63 of those 65
 > rows, so it records that an op fired and not who asked. (ii) **Pre-rebuild**, each fire cost
 > **5,546 ms of process time** (0 spawns), 11x this repo's 500 ms brightline —
 > `state/audits/2026-08-25-the-steady-state-residual-evaporated-and-the-cpu-blind-spot-behind-it.md`.
@@ -49,20 +49,20 @@
 > same path the cartography op names walked from provisional to ratified.
 >
 > **Boundary authority.** `/Users/example-operator/X/coordinator-content-repo/docs/decisions/DR-047-content-engine-boundary-redraw-contract-vs-e.md`
-> is the operative DoE↔claude-klabauter boundary authority underlying this op's design: **claude-klabauter owns the
+> is the operative DoE↔agent-klabauter boundary authority underlying this op's design: **agent-klabauter owns the
 > engine** (the compute — matcher, evaluator, orchestration, the fail-closed reader), **DoE owns
 > the policy** (the threshold/data — the `auto-reconcile-policy.yaml` file DoE authors against
-> claude-klabauter's grammar pin, `coordinator_core/contract/auto-reconcile-policy.grammar.md`). The
+> agent-klabauter's grammar pin, `coordinator_core/contract/auto-reconcile-policy.grammar.md`). The
 > superseded 2026-07-03 tri-plane-ownership-boundary doc is NOT the citation for this split — DR-047
 > is. Concretely: `dry_run` resolution is **DoE-owned data pinned by the C9 grammar**, not a
-> claude-klabauter-hardcoded named constant — a DoE-side policy edit changes the op's mutation-gating
-> behavior with zero claude-klabauter code change. **The DEC-1 conservative auto-ship policy this paragraph
+> agent-klabauter-hardcoded named constant — a DoE-side policy edit changes the op's mutation-gating
+> behavior with zero agent-klabauter code change. **The DEC-1 conservative auto-ship policy this paragraph
 > used to cite as the concrete instance is dead** — C10 killed the matcher it gated (§ 1.3, § 3
 > below) — so `mechanical_commit_denylist`/`cross_handoff_attribution` are now DoE-owned keys
 > describing a route this op no longer serves, not a live example of the boundary.
 >
 > **Spec backlinks.**
-> - Plan (source of truth): `docs/plans/2026-07-13-claude-klabauter-auto-reconcile-open-handoffs.md` § C4/C5
+> - Plan (source of truth): `docs/plans/2026-07-13-agent-klabauter-auto-reconcile-open-handoffs.md` § C4/C5
 > - Op module: `coordinator_core/ops/handoff_reconcile.py`
 > - Compute engines: `coordinator_core/reconcile/commit_reality.py` (C2, DEC-1),
 >   `coordinator_core/reconcile/gate_eval.py` (C3), `coordinator_core/reconcile/policy_loader.py` (C9)
@@ -189,7 +189,7 @@ actually belongs to a different open handoff Y with overlapping scope. Governed 
 **The matcher encodes no threshold constant itself** — it reads `mechanical_commit_denylist` and
 `cross_handoff_attribution` from the caller-supplied **loaded policy dict** (C9). This is the
 concrete instance of the DR-047 boundary language above: a DoE-authored denylist edit changes
-matcher behavior with zero claude-klabauter code change.
+matcher behavior with zero agent-klabauter code change.
 
 ---
 
@@ -206,7 +206,7 @@ one-liner on other handoff kinds). Load-bearing rules, converging with
 - **Abandoned-blocker → surface.** A `blocked_by` member that is `abandoned` routes to `surface`
   when it's the *only* unresolved state (no shipped, no still-open) — the dependent's premise is
   now likely-false/moot and needs EM judgment, not a silent auto-flip. **This rule (abandoned→
-  surface) is a claude-klabauter extension flagged to DoE as a proposed spec addition** — the canonical
+  surface) is a agent-klabauter extension flagged to DoE as a proposed spec addition** — the canonical
   status-propagation-primitive spec (§68-73) covers the shipped/asymmetry/gate_cleared_by rules but
   is silent on the abandoned-blocker case (see the C8 memo, § 7).
 - **Partial-satisfaction → narrow, never fire-on-first-edge.** AND-reduce over EVERY member: when
@@ -366,7 +366,7 @@ substitute for, that memo.
 
 ---
 
-<!-- producer-contract: claude-klabauter handoff.reconcile_open op — turnable-on, op name RATIFIED (DoE 2026-07-13),
+<!-- producer-contract: agent-klabauter handoff.reconcile_open op — turnable-on, op name RATIFIED (DoE 2026-07-13),
      rebuilt 2026-08-26 (C4, gate-eval only, auto-ship/reconciled[] deleted with DEC-1/C10), live
-     caller is DoE's workday-start.md § 1.10.6. Spec backlinks: pln-claude-klabauter-auto-reconcile-pass-off-425848
+     caller is DoE's workday-start.md § 1.10.6. Spec backlinks: pln-agent-klabauter-auto-reconcile-pass-off-425848
      § C5; docs/plans/2026-08-25-reconcile-open-comes-back-under-the-bar.md § C4/C8/C10/C12. -->

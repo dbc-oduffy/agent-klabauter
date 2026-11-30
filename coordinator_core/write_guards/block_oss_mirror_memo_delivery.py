@@ -11,7 +11,7 @@ publish DESTINATION, never a working tree, and it must NEVER receive a
 cross-repo memo: a memo delivered there sits unactioned, invisible to every
 ``/pickup`` and every inbox sweep, because no EM lives there to read it.
 
-The sanctioned ``cross-repo-memo`` CLI (``claude-klabauter
+The sanctioned ``cross-repo-memo`` CLI (``agent-klabauter
 coordinator/bin/cross-repo-memo.py``) already closes this for the op path —
 ``_memo_resolver.resolve_receiver_inbox`` reroutes a publish mirror or a
 redirect alias to its owner (``reroute_owner``), so draft, send, cc and list

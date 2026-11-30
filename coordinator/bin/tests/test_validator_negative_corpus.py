@@ -3,7 +3,7 @@ coordinator.bin.tests.test_validator_negative_corpus
 
 Standing regression oracle for the validator-negative fixture corpus. Re-port of
 testNegativeCorpus(fixturesDir, schemasDir) from coordinator-content-repo coordinator/bin/lib/schema.js,
-deleted (not ported) in commit 480ad8f8 ("D1: retire claude-klabauter oracle .js + bin/lib/*.js").
+deleted (not ported) in commit 480ad8f8 ("D1: retire agent-klabauter oracle .js + bin/lib/*.js").
 The corpus itself (fixtures/validator-negative/*.md + expected-rejections.json) survived
 the port; its loader did not, so nothing exercised the corpus from 480ad8f8 until this file.
 

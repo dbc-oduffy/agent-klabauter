@@ -761,7 +761,7 @@ def _release_build_sibling(
     reply = run_close.sibling_release(worktree, run_id, landed_sha=None, closed_by=trail_rel)
     if not reply and sizing_rel:
         split = _split_ask_run(worktree, sizing_rel)
-        if split is not None and split[1] != run_id:
+        if split is not None:
             parent_id, split_id = split
             own = worktree / contract.status_rel(split_id)
             if not own.exists():

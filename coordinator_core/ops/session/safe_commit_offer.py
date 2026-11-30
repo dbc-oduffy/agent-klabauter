@@ -503,7 +503,7 @@ class DroppedGroup(TypedDict):
     fallback): that grouping is computed FROM `safe_paths` itself, so it can
     never lose a path to this filter -- see `commit_session_offer_async`.
 
-    WHY A COUNT WAS NOT ENOUGH (2026-09-01, claude-klabauter-02). `named`/
+    WHY A COUNT WAS NOT ENOUGH (2026-09-01, agent-klabauter-02). `named`/
     `matched` alone answer "how many did I lose", never "which one". A caller
     closing a queue entry the way the quick-wrap checklist prescribes --
     `git mv state/<q>/<slug>.yaml archive/<q>/<YYYY-MM>/<slug>.yaml`, both

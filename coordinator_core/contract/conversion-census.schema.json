@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/conversion-census.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/conversion-census.schema.json",
   "title": "Conversion-census row",
-  "description": "Shape of one row in coordinator-content-repo's conversion census — the per-step classification of converting a skill into a computed skill. Coordinator-content-repo owns the procedure and tooling that produces rows; this schema defines only the shape a producing row must conform to, so claude-klabauter's compute-layer scaffolder can read a conforming census and know what to generate versus stub, without further co-design on the claude-klabauter side. The document envelope that carries rows — file format, filename, location, transport — is coordinator-content-repo's, per contract § 5. Spec: coordinator_core/contract/conversion-census-producer-contract.md.",
+  "description": "Shape of one row in coordinator-content-repo's conversion census — the per-step classification of converting a skill into a computed skill. Coordinator-content-repo owns the procedure and tooling that produces rows; this schema defines only the shape a producing row must conform to, so agent-klabauter's compute-layer scaffolder can read a conforming census and know what to generate versus stub, without further co-design on the agent-klabauter side. The document envelope that carries rows — file format, filename, location, transport — is coordinator-content-repo's, per contract § 5. Spec: coordinator_core/contract/conversion-census-producer-contract.md.",
   "type": "object",
   "additionalProperties": false,
   "required": ["step_id", "classification"],
@@ -89,7 +89,7 @@
     },
     "x_producer": {
       "type": "object",
-      "description": "Producer-owned extension namespace. The producer's own per-row fields — the locus in the SKILL.md, structured classification rationale, evidence citation — live here and are never read by the scaffolder. Open inside, so the producer needs no claude-klabauter change to add one; the row itself stays closed, so a misspelling of a field this schema DOES model still fails loudly instead of being silently absorbed as an extra property. Named for the producer role this contract defines (§ 0), not for the current occupant of it.",
+      "description": "Producer-owned extension namespace. The producer's own per-row fields — the locus in the SKILL.md, structured classification rationale, evidence citation — live here and are never read by the scaffolder. Open inside, so the producer needs no agent-klabauter change to add one; the row itself stays closed, so a misspelling of a field this schema DOES model still fails loudly instead of being silently absorbed as an extra property. Named for the producer role this contract defines (§ 0), not for the current occupant of it.",
       "additionalProperties": true
     }
   },

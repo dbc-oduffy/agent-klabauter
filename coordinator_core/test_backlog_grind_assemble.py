@@ -96,8 +96,8 @@ _CADENCES = ("bug-blitz", "mise-en-place", "bug-sweep", "debt-triage", "dogfood"
 
 _FAKE_OPERATOR_CONFIG = {
     "settings_home": "/fake/settings-home",
-    "claude_klabauter_bin": "/fake/settings-home/bin",
-    "claude_klabauter_root": "/fake/claude-klabauter-live-root",
+    "agent_klabauter_bin": "/fake/settings-home/bin",
+    "agent_klabauter_root": "/fake/agent-klabauter-live-root",
     "content_root": "/fake/content-root",
 }
 
@@ -3719,7 +3719,7 @@ class TestTrampolineDispatchRouting:
 
     def test_mint_run_id_routes_to_brief_module_main_not_main_drop(self, monkeypatch, tmp_path):
         # A stamped engine root is pinned explicitly: the resolver never
-        # accepts the unstamped claude-klabauter checkout as the engine.
+        # accepts the unstamped agent-klabauter checkout as the engine.
         monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", write_fake_engine_root(tmp_path))
         shim = _load_entry_point_shim()
         brief_calls: list = []

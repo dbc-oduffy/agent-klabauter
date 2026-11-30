@@ -82,7 +82,7 @@ bare `docs/...` citation happen to resolve" but "is this citation anchored
 at all". A citation with NO explicit root anchor (`_CITATION_RE`'s `prefix`
 group empty) is reported `unanchored` — the PRIMARY finding class —
 regardless of whether it resolves uniquely on the machine running the lint;
-eight filenames now collide between DoE's tree and claude-klabauter's own
+eight filenames now collide between DoE's tree and agent-klabauter's own
 (`baton-lifecycle.md`, `cockpit-contract.md`, `code-review.md`,
 `cross-repo.md`, `guard-messaging.md`, `test-infrastructure.md`,
 `write-confinement.md`, `plans/INDEX.md`), so a bare citation resolving
@@ -161,7 +161,7 @@ _CITATION_RE = re.compile(
 # docs/wiki/uninstall-agentic-judgment.md` (coordinator/commands/uninstall.md)
 # is not an anchored citation -- `<resolved-engine-root>` is not a recognized
 # anchor prefix -- yet without this gate its trailing "/" resolved cleanly
-# against the claude-klabauter default tree and the citation was silently never
+# against the agent-klabauter default tree and the citation was silently never
 # reported as unanchored.
 
 # Matches the census's own definition (state/audits/2026-07-23-doctrine-doc-
@@ -182,7 +182,7 @@ _DEFAULT_TREE_SHORTNAMES: dict[str, tuple[str, str]] = {
     "content_root": ("coordinator-content-repo", ""),
     "doe_coordinator": ("coordinator-content-repo", "coordinator"),
     "plugin_root": ("coordinator-content-repo", "coordinator"),
-    "claude-klabauter": ("claude-klabauter", ""),
+    "agent-klabauter": ("agent-klabauter", ""),
 }
 
 
@@ -257,7 +257,7 @@ def _default_tree_roots() -> tuple[dict[str, str], list[tuple[str, str]]]:
     failures: list[tuple[str, str]] = []
     resolved_shortnames: dict[str, tuple[str, str]] = {}
     for tree_name, (shortname, subpath) in _DEFAULT_TREE_SHORTNAMES.items():
-        if shortname == "claude-klabauter":
+        if shortname == "agent-klabauter":
             base, err = _REPO_ROOT, ""
         else:
             if shortname not in resolved_shortnames:
@@ -460,7 +460,7 @@ def find_dead_from_consumer(citations: list[Citation], tree_roots: dict[str, str
     would read it) is checked against `consumer_root` first — resolving
     there means it is correct as written and not reported. Failing there, it
     is reported dead-from-consumer only if it resolves in a DoE tree (never
-    against the claude-klabauter/consumer tree entry, which is the question already
+    against the agent-klabauter/consumer tree entry, which is the question already
     answered by the first check).
 
     A citation that resolves cwd-independently (`_resolves_cwd_independently`
@@ -604,7 +604,7 @@ def main(argv: list[str]) -> int:
         action="append",
         default=[],
         metavar="NAME=PATH",
-        help="Override or add a tree root (content_root, doe_coordinator, claude-klabauter); repeatable.",
+        help="Override or add a tree root (content_root, doe_coordinator, agent-klabauter); repeatable.",
     )
     parser.add_argument(
         "--no-default-trees",

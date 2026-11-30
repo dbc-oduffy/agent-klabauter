@@ -73,7 +73,7 @@ from pathlib import Path
 
 PROG = "refresh-plugin-live-install.py"
 
-GENERATES = []  # writes live_path (a registered plugin's live checkout under the Claude plugins dir), the refresh audit log, and snapshot dirs — all under the operator's Claude home, outside claude-klabauter's own tree (abs-path-ok: descriptive prose, not a resolve site)
+GENERATES = []  # writes live_path (a registered plugin's live checkout under the Claude plugins dir), the refresh audit log, and snapshot dirs — all under the operator's Claude home, outside agent-klabauter's own tree (abs-path-ok: descriptive prose, not a resolve site)
 
 
 def _resolved_uv():
@@ -159,9 +159,9 @@ def _no_console_kwargs() -> dict:
     """
     try:
         _bootstrap_lib()
-        from cc_invoke import _resolve_claude_klabauter_root, require_dispatch_engine_on_path
+        from cc_invoke import _resolve_agent_klabauter_root, require_dispatch_engine_on_path
 
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
         from coordinator_core.win_portability import no_console_creationflags
 
         return no_console_creationflags()
@@ -1403,7 +1403,7 @@ def _resolve_contained_live_path(
 # correct by design, and precisely the class of difference that makes an
 # installer behave differently under the door than from a shell. A failure log
 # that omits them cannot show the difference it exists to show.
-_FAILURE_ENV_KEY_PREFIXES = ("PYTHON", "CONDA", "COORDINATOR_", "CLAUDE_KLABAUTER_", "CLAUDE_")
+_FAILURE_ENV_KEY_PREFIXES = ("PYTHON", "CONDA", "COORDINATOR_", "AGENT_KLABAUTER_", "CLAUDE_")
 _FAILURE_ENV_KEYS = ("PATH", "VIRTUAL_ENV", "PATHEXT")
 
 

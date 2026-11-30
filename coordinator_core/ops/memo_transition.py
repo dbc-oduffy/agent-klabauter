@@ -9,7 +9,7 @@ JS mirror (see Parity note below). No subprocess / node reach-back.
 
 Parity oracle: coordinator-content-repo coordinator/bin/memo-transition.js — covers claim/action/release
 only. ``resolve`` is a native-only composition introduced by C1 of
-docs/plans/2026-07-26-memo-disposition-flip-op-and-hand-edit-hole.md; claude-klabauter owns
+docs/plans/2026-07-26-memo-disposition-flip-op-and-hand-edit-hole.md; agent-klabauter owns
 cross-repo-memo tooling outright post-strangler-cut (DR-210), so this verb has no JS-side
 oracle to stay byte-faithful to and none is expected. Do NOT read the module-level
 "byte-faithful to the node oracle" claim above as covering ``resolve`` — it covers only the
@@ -72,7 +72,7 @@ memo-transition-ignores-cwd-and-its-errors-misdirect.md). See ``_containment_che
 Dup-key guard (C5): ≥2 status: keys before any mutation → fail-loud no-write.
 Post-write self-verify: exactly 1 status: key must remain after write → INTERNAL ERROR.
 
-Return contract (AC6, claude-klabauter-client op-result):
+Return contract (AC6, agent-klabauter-client op-result):
   {"exit_code": 0, "applied": bool,  "message": str, "commit_sha": str} — applied
     (the "commit_sha" key is additive — DR-273/C13 — and present ONLY when a
     real write landed and was committed this call; an idempotent no-op reply

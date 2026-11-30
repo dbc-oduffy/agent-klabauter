@@ -27,10 +27,10 @@ def test_manifest_removed_entry_with_a_live_source_refuses(tmp_path):
     (tmp_path / "pkg" / "still_here.py").write_text("x = 1\n", encoding="utf-8")
 
     with pytest.raises(RemovalSourceLiveError) as excinfo:
-        refuse_removals_with_live_source(tmp_path, ["pkg/still_here.py"], "claude-klabauter")
+        refuse_removals_with_live_source(tmp_path, ["pkg/still_here.py"], "agent-klabauter")
 
     msg = str(excinfo.value)
-    assert "pkg/still_here.py" in msg and "manifest.removed, row claude-klabauter" in msg
+    assert "pkg/still_here.py" in msg and "manifest.removed, row agent-klabauter" in msg
 
 
 def test_refuses_when_a_candidate_is_still_on_disk(tmp_path):

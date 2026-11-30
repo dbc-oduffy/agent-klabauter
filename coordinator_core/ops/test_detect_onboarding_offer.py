@@ -58,21 +58,21 @@ def _make_fake_plugin_root(base, version):
 
 
 @pytest.fixture(autouse=True)
-def _fake_claude_klabauter_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Autouse: pins CLAUDE_KLABAUTER_ROOT deterministically (env monkeypatch, never
-    the real machine-local registry or a real claude-klabauter checkout) to a
-    synthetic claude-klabauter root containing coordinator/lib/coordinator_currency.py
+def _fake_agent_klabauter_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Autouse: pins AGENT_KLABAUTER_ROOT deterministically (env monkeypatch, never
+    the real machine-local registry or a real agent-klabauter checkout) to a
+    synthetic agent-klabauter root containing coordinator/lib/coordinator_currency.py
     -- the file detect_onboarding_offer's fallback branch presence-gates on.
     Without this every fallback-branch test would see the file "missing"
     and silently fall through to the final "no probe available" return,
     masking the branch this suite exists to exercise."""
-    claude_klabauter_root = tmp_path / "fake-claude-klabauter-live-root"
-    (claude_klabauter_root / "coordinator" / "lib").mkdir(parents=True, exist_ok=True)
-    (claude_klabauter_root / "coordinator" / "lib" / "coordinator_currency.py").write_text(
+    agent_klabauter_root = tmp_path / "fake-agent-klabauter-live-root"
+    (agent_klabauter_root / "coordinator" / "lib").mkdir(parents=True, exist_ok=True)
+    (agent_klabauter_root / "coordinator" / "lib" / "coordinator_currency.py").write_text(
         "# stub — not sourced by port\n"
     )
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
-    return claude_klabauter_root
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
+    return agent_klabauter_root
 
 
 def test_case1_unonboarded_working_repo_offers(tmp_path: Path) -> None:
@@ -274,21 +274,21 @@ def test_main_never_fails_on_missing_plugin_root(tmp_path: Path, monkeypatch: py
 
 
 # ---------------------------------------------------------------------------
-# Fallback-branch reachability -- CLAUDE_KLABAUTER_ROOT resolution (2026-07-22 repoint:
-# coordinator_currency.py migrated out of plugin_root's lib/ into claude-klabauter's
+# Fallback-branch reachability -- AGENT_KLABAUTER_ROOT resolution (2026-07-22 repoint:
+# coordinator_currency.py migrated out of plugin_root's lib/ into agent-klabauter's
 # own coordinator/lib/; the fallback branch must resolve it there, not
 # silently always miss and return "" regardless of actual drift).
 # ---------------------------------------------------------------------------
 
 
-def test_fallback_unresolvable_claude_klabauter_root_degrades_to_silent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """CLAUDE_KLABAUTER_ROOT unresolvable (no env, no settings-home pointer, no
+def test_fallback_unresolvable_agent_klabauter_root_degrades_to_silent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """AGENT_KLABAUTER_ROOT unresolvable (no env, no settings-home pointer, no
     machine-local entry) must degrade to the "no probe available" silent
     return -- never raise -- matching detect_onboarding_offer's own
     "Never raises" contract."""
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
-    repo = tmp_path / "case-unresolvable-claude-klabauter-live-root"
+    repo = tmp_path / "case-unresolvable-agent-klabauter-live-root"
     repo.mkdir()
     _init_git_repo(repo)
     _mark_onboarded(repo)
@@ -308,8 +308,8 @@ def test_fallback_unresolvable_claude_klabauter_root_degrades_to_silent(tmp_path
     assert out == ""
 
 
-def test_fallback_reaches_probe_when_claude_klabauter_root_resolved(tmp_path: Path) -> None:
-    """With CLAUDE_KLABAUTER_ROOT resolved (via the autouse fixture) and
+def test_fallback_reaches_probe_when_agent_klabauter_root_resolved(tmp_path: Path) -> None:
+    """With AGENT_KLABAUTER_ROOT resolved (via the autouse fixture) and
     coordinator/lib/coordinator_currency.py present under it, the fallback
     branch actually reaches coordinator_currency_probe() and surfaces
     drift -- this is the reachability the repoint restores; sibling to

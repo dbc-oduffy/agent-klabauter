@@ -88,7 +88,7 @@ form, `detect_staged_rollback_fired`) and a plain `import
 coordinator_core.ops.detect_staged_rollback` (`ops_detect_staged_rollback`,
 added by C3 of `docs/plans/2026-08-25-the-commit-gate-stops-importing-a
 -subsystem.md`). Both rows are deleted along with the op module and its CLI
-trampoline they measured -- claude-klabauter ends with no pre-commit hook on that
+trampoline they measured -- agent-klabauter ends with no pre-commit hook on that
 gate, so there is nothing left to target. See those plans' own history for
 the shape this file used to gate; not restated here.
 
@@ -113,7 +113,7 @@ _coordinator_core_lazy_ops`, see its own module docstring) mirroring
 armed that channel, so this entrypoint paid the package's default-eager path
 (all 15 `hooks.*` modules, 765 newly-imported modules total, 412.5ms process
 time) -- and, being coordinator-content-repo-tree territory, was out of scope for this
-(claude-klabauter-side) gate to fix directly.
+(agent-klabauter-side) gate to fix directly.
 <!-- Review: coordinator:code-reviewer ab67e1fde9751a8ff -- paragraph was stale,
 contradicting the numbers a few hundred lines below it. -->
 That gap is CLOSED: `postuse-advisory-dispatch.py` (coordinator-content-repo tree) now calls
@@ -121,7 +121,7 @@ That gap is CLOSED: `postuse-advisory-dispatch.py` (coordinator-content-repo tre
 and `preuse-write-dispatch.py`. Re-measured 2026-08-31: 73 newly-imported
 modules, 101.6ms process time / 2.00 procs per call (`batched_process_time_ms`,
 K=20) -- under CLAUDE.md's 200ms per-process bar. The fix landed entirely on
-the coordinator-content-repo side; nothing in claude-klabauter's own tree changed, which is why this
+the coordinator-content-repo side; nothing in agent-klabauter's own tree changed, which is why this
 paragraph went stale here unnoticed -- the durable lesson for the next reader
 of a cross-tree residual note is to re-check the OTHER tree before trusting
 this file's account of it.

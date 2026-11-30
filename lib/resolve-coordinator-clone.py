@@ -131,7 +131,7 @@ def _import_registry_get():
     except ImportError:
         return None
     try:
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
     except Exception:
         return None
     try:

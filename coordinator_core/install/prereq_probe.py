@@ -48,10 +48,10 @@ the bash original's one-_co_pp_emit-call-per-probe shape. probe_all()
 calls all thirteen (the original eleven plus probe_skill_frontmatter_valid
 and probe_windows_terminal_presence, added 2026-07-22 — see the op-key
 extension note above) in the SAME order as _co_prereq_probe_all plus the
-two claude-klabauter-native additions, and returns the list of lines. main(argv) is
+two agent-klabauter-native additions, and returns the list of lines. main(argv) is
 a thin CLI parity aid (mirrors the bash
 file's own standalone `if [[ BASH_SOURCE == 0 ]]` entrypoint) — NOT a
-registered op; this module has no claude-klabauter-mutating side effect (read-only
+registered op; this module has no agent-klabauter-mutating side effect (read-only
 machine probes only), so there is nothing to route through cc_invoke.
 
 Negative-spec — deliberate scope narrowings vs. the bash original:
@@ -234,7 +234,7 @@ def probe_git() -> str:
 # _co_probe_python — precedence assertion (C3 leg 2)
 # ---------------------------------------------------------------------------
 # Arm taken: B. C1 (docs/research/2026-09-11-appx-alias-vs-path-precedence.md,
-# this repo, claude-klabauter) recorded UNRUN — no PM-run observation was
+# this repo, agent-klabauter) recorded UNRUN — no PM-run observation was
 # supplied — so per that plan's C3 body "Arm selection, from C1", the
 # dispatched default is arm B: a live WindowsApps App Execution Alias stub is
 # treated as intercepting ahead of PATH resolution REGARDLESS of order, so a

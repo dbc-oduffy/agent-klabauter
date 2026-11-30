@@ -732,24 +732,30 @@ def codex_cli_process(pid) -> bool:
 
 def codex_writer_daemon(row, binding, locks_dir) -> "int | None":
     """Return the birth-verified managed daemon if it alone holds this binding's writer lock."""
-    if sys.platform != "darwin":
+    if sys.platform not in ("darwin", "win32"):
         return None
     pid = row.get("codexPid")
     birth = row.get("codexProcStart")
     epoch = binding.get("start_epoch")
-    if (type(pid) is not int or pid <= 0 or binding.get("pid") != pid or not birth
-            or type(epoch) is not int or epoch <= 0):
+    daemon = binding.get("pid")
+    if (type(pid) is not int or pid <= 0 or not birth or type(daemon) is not int
+            or daemon <= 0 or type(epoch) is not int or epoch <= 0):
         return None
     try:
-        if proc_start(pid) != birth or process_start_epoch(pid) != epoch:
+        if pid == daemon:
+            if proc_start(pid) != birth:
+                return None
+        elif sys.platform != "win32" or pid_alive(pid):
             return None
-        argv = _process_argv(pid) or []
+        if process_start_epoch(daemon) != epoch:
+            return None
+        argv = _process_argv(daemon) or []
         if "app-server" not in argv[1:] or "--managed-daemon" not in argv[1:]:
             return None
         target = row["target"]
         if (agy_presence_held(target, presence_dir=locks_dir)
-                and lock_holder_pids(locks_dir / f"{target}.lock") == [pid]):
-            return pid
+                and lock_holder_pids(locks_dir / f"{target}.lock") == [daemon]):
+            return daemon
     except OSError:
         return None
     return None
@@ -768,6 +774,32 @@ def _darwin_tty_pids(device):
 
 def codex_terminal_snapshot():
     """Read one bounded Terminal tab snapshot for an explicit routing operation."""
+    if sys.platform == "win32":
+        from _unimatrix import console_title
+
+        try:
+            import psutil
+        except ImportError:
+            return []
+        try:
+            ports = {}
+            for conn in psutil.net_connections(kind="tcp4"):
+                if conn.status == psutil.CONN_LISTEN and conn.laddr.ip == "127.0.0.1":
+                    ports.setdefault(conn.pid, []).append(conn.laddr.port)
+            tabs = []
+            for process in psutil.process_iter(["name"]):
+                pid = process.pid
+                if pid not in ports or (process.info["name"] or "").lower() != "codex.exe":
+                    continue
+                if not codex_cli_process(pid):
+                    continue
+                with console_title.CONSOLE_LOCK:
+                    title = console_title._read_title(pid)
+                if title and process.is_running():
+                    tabs.extend((port, title) for port in ports[pid])
+            return tabs
+        except (OSError, psutil.Error):
+            return []
     from _unimatrix.terminal_tabs import terminal_tab_snapshot
 
     return terminal_tab_snapshot()
@@ -775,6 +807,9 @@ def codex_terminal_snapshot():
 
 def codex_terminal_owns_listener(name, port, tabs=None) -> bool:
     """Whether the exact Terminal tab's foreground native Codex owns the loopback listener."""
+    if sys.platform == "win32":
+        tabs = codex_terminal_snapshot() if tabs is None else tabs
+        return [title.partition(" · ")[0] for bound, title in tabs if bound == port and " · " in title] == [name]
     if sys.platform != "darwin":
         return False
     try:

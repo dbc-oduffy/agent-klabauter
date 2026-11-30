@@ -1,6 +1,6 @@
 """A relay-pushed mirror holding a far session's name never unmirrors that session's live roster bridge.
 
-Mac-mini and Machine-b 2026-11-23: Machine-a's relay pushed a mirror of claude-klabauter-0e, `inbound_names()`
+Mac-mini and Machine-b 2026-11-23: Machine-a's relay pushed a mirror of agent-klabauter-0e, `inbound_names()`
 then dropped the far row from `mirrorable`, and `sync` read the missing row as a vanished session."""
 import importlib.util
 import json
@@ -11,7 +11,7 @@ import pytest
 
 BIN = Path(__file__).resolve().parents[1]
 REMOTE = "example-operator@farbox"
-NAME, SID, SOCK = "claude-klabauter-0e", "217c73d7-2e34-4008-bb67-298d4f9c067a", "/far/0e.sock"
+NAME, SID, SOCK = "agent-klabauter-0e", "217c73d7-2e34-4008-bb67-298d4f9c067a", "/far/0e.sock"
 
 
 class Proc:

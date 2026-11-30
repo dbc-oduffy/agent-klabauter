@@ -61,7 +61,7 @@ coordinator_artifact_subject = _MOD.coordinator_artifact_subject
 
 
 _CLASSIFICATION_CASES = [
-    ("claude-klabauter install script -> engine", "claude-klabauter/install.sh", "engine", 0),
+    ("agent-klabauter install script -> engine", "agent-klabauter/install.sh", "engine", 0),
     (
         "coordinator commands/install.md -> doctrine",
         "plugins/coordinator-claude/coordinator/commands/install.md",
@@ -69,8 +69,8 @@ _CLASSIFICATION_CASES = [
         0,
     ),
     (
-        "to-claude-klabauter memo -> engine",
-        "state/memos/to-claude-klabauter-pcore-roadmap-q3.md",
+        "to-agent-klabauter memo -> engine",
+        "state/memos/to-agent-klabauter-pcore-roadmap-q3.md",
         "engine",
         0,
     ),
@@ -149,8 +149,8 @@ _CLASSIFICATION_CASES = [
         0,
     ),
     (
-        "claude-klabauter-install slug -> engine",
-        "docs/plans/2026-07-04-claude-klabauter-install-chain-rewire.md",
+        "agent-klabauter-install slug -> engine",
+        "docs/plans/2026-07-04-agent-klabauter-install-chain-rewire.md",
         "engine",
         0,
     ),

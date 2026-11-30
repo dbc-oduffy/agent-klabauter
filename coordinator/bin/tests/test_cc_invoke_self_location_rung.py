@@ -1,21 +1,21 @@
 """test_cc_invoke_self_location_rung.py — AC1 for the terminal self-locating
-rung added to cc_invoke.py::_resolve_claude_klabauter_root().
+rung added to cc_invoke.py::_resolve_agent_klabauter_root().
 
 Chunk: docs/plans/2026-08-08-the-engine-root-s-own-codename-ladder-an.md § C1
 
 C1 adds ONE terminal rung to the existing env/pointer/registry ladder in
-`_resolve_claude_klabauter_root()`: when all three miss, self-locate from cc_invoke's
+`_resolve_agent_klabauter_root()`: when all three miss, self-locate from cc_invoke's
 own `__file__` via the module's existing `_walk_up_to_checkout()` helper,
 immediately before the function would otherwise raise.
 
 A test that passes with THIS box's ambient state visible (a real
-`repos.claude_klabauter` registry key, a real pointer file, a real CLAUDE_KLABAUTER_ROOT
+`repos.agent_klabauter` registry key, a real pointer file, a real AGENT_KLABAUTER_ROOT
 already exported by the dev shell) proves nothing — it could pass on the old,
 unpatched ladder just by hitting an earlier rung. Every case below therefore
 runs cc_invoke.py as a SUBPROCESS under a from-scratch environment: HOME
 redirected to a fresh empty temp directory (so the settings-home and
 claude-home mirrors both resolve to nonexistent paths — no ambient pointer
-file, no ambient registry impl reachable) and every CLAUDE_KLABAUTER_ROOT/
+file, no ambient registry impl reachable) and every AGENT_KLABAUTER_ROOT/
 REPO_*/CLAUDE*/COORDINATOR_* variable dropped from the child's env by
 construction (the env dict is built explicitly, never inherited from
 `os.environ`).
@@ -78,14 +78,14 @@ pytestmark = [
 # ---------------------------------------------------------------------------
 
 _DROP_PREFIXES = ("REPO_", "CLAUDE", "COORDINATOR_")
-_DROP_EXACT = ("CLAUDE_KLABAUTER_ROOT",)
+_DROP_EXACT = ("AGENT_KLABAUTER_ROOT",)
 
 
 def _hermetic_child_env(isolated_home: str, extra: dict[str, str] | None = None) -> dict[str, str]:
     """Build a from-scratch child env: HOME/USERPROFILE/CLAUDE_HOME anchored
     to a fresh empty directory, PATH/SYSTEMROOT passed through (needed to
     launch the child interpreter at all on Windows), and every
-    CLAUDE_KLABAUTER_ROOT/REPO_*/CLAUDE*/COORDINATOR_* key from the AMBIENT
+    AGENT_KLABAUTER_ROOT/REPO_*/CLAUDE*/COORDINATOR_* key from the AMBIENT
     os.environ deliberately left OUT — this dict is built from a minimal
     passthrough set, never from `dict(os.environ)`, so there is nothing to
     strip: absence is the starting state, not a post-hoc deletion.
@@ -151,7 +151,7 @@ def _build_checkout(root: Path, shape: str) -> tuple[Path, Path]:
     # verbatim — so a fixture whose sole purpose is to be self-located must
     # also be a real enough package for that delegation to succeed. This stub
     # answers exactly what the real function would on a single-tree box with
-    # no CLAUDE_KLABAUTER_ROOT/registry/published mirror: the checkout root itself.
+    # no AGENT_KLABAUTER_ROOT/registry/published mirror: the checkout root itself.
     # A regular package (``__init__.py`` present), not an implicit namespace
     # package: this box has a real, ambiently-importable ``coordinator_core``
     # (editable install) elsewhere on ``sys.path`` — a namespace-package stub
@@ -178,7 +178,7 @@ _RESOLVE_SNIPPET = textwrap.dedent(
     import sys
     sys.path.insert(0, {lib_dir!r})
     import cc_invoke
-    print(cc_invoke._resolve_claude_klabauter_root())
+    print(cc_invoke._resolve_agent_klabauter_root())
     """
 )
 
@@ -217,15 +217,15 @@ def test_terminal_rung_resolves_under_both_home_shapes_with_no_prior_rung(shape)
         )
 
 
-def test_explicit_claude_klabauter_root_wins_over_self_location_on_the_locator_axis():
+def test_explicit_agent_klabauter_root_wins_over_self_location_on_the_locator_axis():
     """LOCATOR-axis subject, moved here 2026-08-19 by § C6 of
     docs/plans/2026-08-19-an-engine-root-is-a-stamped-build.md.
 
-    This test used to pin that an explicit CLAUDE_KLABAUTER_ROOT wins over self-location
-    INSIDE `_resolve_claude_klabauter_root()` (the DISPATCH axis). C6 makes rungs 1 and 3
+    This test used to pin that an explicit AGENT_KLABAUTER_ROOT wins over self-location
+    INSIDE `_resolve_agent_klabauter_root()` (the DISPATCH axis). C6 makes rungs 1 and 3
     of that function both delegate their final answer to the single gated
     ladder (`coordinator_engine_root_with_class()`) instead of racing each
-    other directly — so a bare, marker-only directory set via CLAUDE_KLABAUTER_ROOT (this
+    other directly — so a bare, marker-only directory set via AGENT_KLABAUTER_ROOT (this
     fixture's `other_root`, which deliberately has no real
     `coordinator_core/engine_root.py`) is no longer trusted verbatim on the
     DISPATCH axis; delegation now raises for it (see the sibling raise-path
@@ -241,7 +241,7 @@ def test_explicit_claude_klabauter_root_wins_over_self_location_on_the_locator_a
         tmp_path = Path(tmp)
         checkout_root, cc_invoke_copy = _build_checkout(tmp_path, "flat")
 
-        # A second, distinct, EXISTING checkout directory — CLAUDE_KLABAUTER_ROOT
+        # A second, distinct, EXISTING checkout directory — AGENT_KLABAUTER_ROOT
         # is expected to win outright over self-location on the LOCATOR axis.
         # Deliberately marker-only (no coordinator_core/engine_root.py): this
         # is exactly resolve_engine_root()'s isdir-only gate, unlike the
@@ -273,7 +273,7 @@ def test_explicit_claude_klabauter_root_wins_over_self_location_on_the_locator_a
         assert result.returncode == 0, f"expected success; stderr:\n{result.stderr}"
         resolved = result.stdout.strip()
         assert os.path.realpath(resolved) == os.path.realpath(str(other_root)), (
-            f"expected explicit CLAUDE_KLABAUTER_ROOT ({other_root!r}) to win over the "
+            f"expected explicit AGENT_KLABAUTER_ROOT ({other_root!r}) to win over the "
             f"self-located checkout ({checkout_root!r}); got {resolved!r}"
         )
 
@@ -282,11 +282,11 @@ def test_dispatch_axis_env_still_wins_but_now_via_delegation_not_verbatim_trust(
     """DISPATCH-axis Rung 1, the half § C6 warns not to silently drop.
 
     An explicit COORDINATOR_ENGINE_ROOT still resolves outright over
-    self-location, but no longer verbatim: `_resolve_claude_klabauter_root()` supplies it
+    self-location, but no longer verbatim: `_resolve_agent_klabauter_root()` supplies it
     as a CANDIDATE and `coordinator_engine_root_with_class()` re-decides, answering
     an env root only when it carries an engine stamp
     (`coordinator_core/_engine_stamp`, non-empty). The stub `other_root` is
-    therefore stamped; an unstamped tree is a claude-klabauter shape and is refused.
+    therefore stamped; an unstamped tree is a agent-klabauter shape and is refused.
     """
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
@@ -318,15 +318,15 @@ def test_dispatch_axis_env_still_wins_but_now_via_delegation_not_verbatim_trust(
         )
 
 
-def test_exactly_one_walk_up_to_checkout_ladder_inside_resolve_claude_klabauter_root():
+def test_exactly_one_walk_up_to_checkout_ladder_inside_resolve_agent_klabauter_root():
     """Guards against a future edit silently adding a competing ladder to
-    `_resolve_claude_klabauter_root()` — a source-inspection assertion, not a behavioral
+    `_resolve_agent_klabauter_root()` — a source-inspection assertion, not a behavioral
     one, so it catches a fifth copy even if it happened to resolve the same
     answer as this one."""
-    source = inspect.getsource(_mod._resolve_claude_klabauter_root)
+    source = inspect.getsource(_mod._resolve_agent_klabauter_root)
     occurrences = source.count("_walk_up_to_checkout(")
     assert occurrences == 1, (
         f"expected exactly one _walk_up_to_checkout(...) call inside "
-        f"_resolve_claude_klabauter_root(), found {occurrences} — a competing ladder "
+        f"_resolve_agent_klabauter_root(), found {occurrences} — a competing ladder "
         "was added to this function"
     )

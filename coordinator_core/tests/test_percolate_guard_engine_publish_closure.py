@@ -14,7 +14,7 @@ _CORE = _REPO_ROOT / "coordinator_core"
 _DECLARATIONS = _REPO_ROOT / "setup" / "publish-allowlist-declarations.yaml"
 _PORTABLE = _REPO_ROOT / "setup" / "publish-targets.portable"
 _PKG = "coordinator_core.percolate"
-_ROW = "claude-klabauter"
+_ROW = "agent-klabauter"
 _FORBIDDEN = {
     "codename_provenance_seed",
     "depersonalize",

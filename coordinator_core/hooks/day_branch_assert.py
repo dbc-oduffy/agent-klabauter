@@ -8,7 +8,7 @@ delivered here by cross-repo memo
 ``2026-08-18-coordinator-content-repo-em-day-branch-cut-tree-invariant-engine-work.md``.
 
 Split rationale: the DoE SessionStart fan-in loads guards BY FILENAME from its
-own directory, so a claude-klabauter-resident module is structurally unreachable from
+own directory, so a agent-klabauter-resident module is structurally unreachable from
 that loader. DoE ships the shim (`coordinator/hooks/scripts/day-branch-assert.py`,
 chunk C4a) which imports and calls `assert_day_branch` here. Hosting and the
 firing set are DoE-plane doctrine; the git logic is engine-plane and lives here.

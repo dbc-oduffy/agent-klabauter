@@ -323,7 +323,7 @@ def _ensure_session_record_sync(
     it is the first thing a reader re-deriving this will want. Latency, for
     completeness: 0.39ms per resolving ``init`` (k=40), the pre-resolved call
     below under this box's 15.625ms tick at k=30 (independently re-measured by
-    claude-klabauter-c2); through ``_handler``, 5.73ms first fire against 2.60ms
+    agent-klabauter-c2); through ``_handler``, 5.73ms first fire against 2.60ms
     steady state (k=30). Paid once per session lifetime.
 
     The ~36ms figure this hook's own closing note and C1 both argued from
@@ -436,7 +436,7 @@ async def _handler(params: dict, repo_root=None) -> dict:
     PostToolUse mtime scan (cannot tell "my Bash did it" from "a peer wrote it during my
     Bash call" — an attribution race that falsely claims a peer's path), and a pre/post
     ``git status`` delta (same race, plus two git spawns on a hot path). Widening this
-    matcher is a doctrine reversal in a repo claude-klabauter does not own; it needs a decision
+    matcher is a doctrine reversal in a repo agent-klabauter does not own; it needs a decision
     record and a memo to coordinator-content-repo BEFORE any code, never after.
 
     All disk I/O is dispatched via asyncio.to_thread(). Per-file asyncio.Lock (D6)

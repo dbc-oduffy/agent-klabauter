@@ -234,6 +234,58 @@ def test_peer_fast_forward_touching_no_tested_path_is_benign(root_conftest, ff_r
     assert msg is not None and "fast-forwarded" in msg
 
 
+def _stage_peer_entry(repo, rel="peer_wip/notes.md"):
+    target = repo / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("wip\n", encoding="utf-8")
+    _git(repo, "add", rel)
+    return _git(repo, "write-tree")
+
+
+def test_double_peer_fast_forward_with_a_peer_staged_entry_is_benign(root_conftest, ff_repo):
+    repo, start, session = ff_repo
+    _commit_file(repo, "docs/one.md", "1\n")
+    head, _ = _commit_file(repo, "docs/two.md", "2\n")
+    after = (head, _stage_peer_entry(repo))
+    assert after[1] != _git(repo, "rev-parse", "HEAD^{tree}")
+    msg = root_conftest._peer_fast_forward(session, repo, start, after)
+    assert msg is not None and "fast-forwarded" in msg
+
+
+def test_peer_staged_entry_on_a_tested_path_still_reports(root_conftest, ff_repo):
+    repo, start, session = ff_repo
+    head, _ = _commit_file(repo, "docs/peer.md", "p\n")
+    after = (head, _stage_peer_entry(repo, "tests/test_a.py"))
+    assert root_conftest._peer_fast_forward(session, repo, start, after) is None
+
+
+def _import_repo(repo, session):
+    start = _commit_file(repo, "tests/test_b.py", "from pkg import helper\nimport pkg.sub.deep\n")
+    session.config.args = [str(repo / "tests" / "test_b.py")]
+    return start
+
+
+def test_fast_forward_touching_a_module_a_tested_file_imports_still_reports(root_conftest, ff_repo):
+    repo, _, session = ff_repo
+    start = _import_repo(repo, session)
+    after = _commit_file(repo, "pkg/helper.py", "x = 1\n")
+    assert root_conftest._peer_fast_forward(session, repo, start, after) is None
+
+
+def test_fast_forward_touching_a_dotted_import_still_reports(root_conftest, ff_repo):
+    repo, _, session = ff_repo
+    start = _import_repo(repo, session)
+    after = _commit_file(repo, "pkg/sub/deep.py", "x = 1\n")
+    assert root_conftest._peer_fast_forward(session, repo, start, after) is None
+
+
+def test_fast_forward_touching_an_unimported_module_is_benign(root_conftest, ff_repo):
+    repo, _, session = ff_repo
+    start = _import_repo(repo, session)
+    after = _commit_file(repo, "pkg/unrelated.py", "x = 1\n")
+    assert root_conftest._peer_fast_forward(session, repo, start, after) is not None
+
+
 def test_fast_forward_touching_a_tested_path_still_reports(root_conftest, ff_repo):
     repo, start, session = ff_repo
     after = _commit_file(repo, "tests/test_a.py", "changed\n")

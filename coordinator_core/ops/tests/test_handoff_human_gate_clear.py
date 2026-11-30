@@ -87,7 +87,7 @@ def repo(tmp_path) -> _Repo:
     root.mkdir()
     r = _Repo(root)
     r.git("init", "-b", "main")
-    r.git("config", "user.email", "human-gate-clear@claude-claude-klabauter.test")
+    r.git("config", "user.email", "human-gate-clear@claude-agent-klabauter.test")
     r.git("config", "user.name", "Human Gate Clear Test")
     r.git("config", "commit.gpgsign", "false")
     (root / "state" / "handoffs").mkdir(parents=True)

@@ -3,7 +3,7 @@ state-serialization bookkeeping op.
 
 Port of: context-pressure-precompact.sh (DoE d39ab164, 2026-07-16) (W4b, recipe § 2.6).
 
-Landing convention confirmed by `08-claude-klabauter-landing-contract.md § 1`: one file
+Landing convention confirmed by `08-agent-klabauter-landing-contract.md § 1`: one file
 per hook op under `coordinator_core/hooks/`, `snake_case.py` named after the
 op (not the bash script), registered via `@register_op("hooks.<name>")` at
 import time, using `_envelope.py`'s shape builders. This module follows the

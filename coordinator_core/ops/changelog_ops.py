@@ -2,10 +2,10 @@
 coordinator_core.ops.changelog_ops — Family-A changelog write ops (strang-10 C1).
 
 Purpose: Port of two coordinator-claude ceremony-cadence writer scripts into
-Claude-klabauter-native ops. All are MUTATING (DR-208) and write coordinator substrate directly.
+Agent-klabauter-native ops. All are MUTATING (DR-208) and write coordinator substrate directly.
 DR-216 is the reserved-noun-write carve-out authority for this op family.
 
-Three ops registered here, byte-parity ports of claude-klabauter-owned CLI writers:
+Three ops registered here, byte-parity ports of agent-klabauter-owned CLI writers:
     changelog.append_day     ← Port of: workday-complete-step9-append-changelog.sh (DoE 6fb5fb37, 2026-07-22)
     changelog.backfill_gaps  ← Port of: backfill-week-changelog-gaps.sh (DoE b5a4192c, 2026-07-20)
     changelog.inject_anchor  ← Port of (injection path only): coordinator/bin/

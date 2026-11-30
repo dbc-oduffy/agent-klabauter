@@ -160,8 +160,8 @@ class World:
 
         from percolate import publish_sync as real_publish_sync
 
-        monkeypatch.setattr(publish, "_import_claude_klabauter_percolate", lambda: _Engine())
-        monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_claude_klabauter, path: {})
+        monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _Engine())
+        monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
         monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp / "store.yaml")
         monkeypatch.setattr(publish, "resolve_percolate_identity_path", lambda setup_dir: tmp / "id")
         monkeypatch.setattr(publish, "check_identity_file_present", lambda path, setup_dir: tmp / "id")

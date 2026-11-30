@@ -13,9 +13,9 @@ packageability manifest's ``programmatic_entry_point`` hardcode
 no plugin-registration dependency of its own, exports them into
 ``os.environ`` (mirroring the bash oracle's own ``export
 CLAUDE_PLUGIN_ROOT``/``export REPO_DOE_CLAUDE``) — but THIS module (the
-orchestration body it imports) is claude-klabauter-resident post-port (DR-047), so
-the real precondition to reach ``main()`` here is: claude-klabauter cloned AND
-``repos.claude_klabauter`` registered via machine-local, OR ``CLAUDE_KLABAUTER_ROOT``
+orchestration body it imports) is agent-klabauter-resident post-port (DR-047), so
+the real precondition to reach ``main()`` here is: agent-klabauter cloned AND
+``repos.agent_klabauter`` registered via machine-local, OR ``AGENT_KLABAUTER_ROOT``
 exported manually. Pre-port (all-bash), this script was genuinely
 self-contained and runnable as the very first command on a bare machine;
 post-port that property no longer holds — the trampoline must resolve
@@ -48,11 +48,11 @@ Documented divergence from the bash oracle (structural, not a scope-drop):
     per DR-148 (its re-exec line is a bare string under sh).
   - Phase 3 Step 1 (install-substrate) is called via a **direct in-process
     import** (``coordinator_core.install.substrate.main``) rather than the
-    oracle's ``env PYTHONPATH=<claude_klabauter_root> python3 -m
+    oracle's ``env PYTHONPATH=<agent_klabauter_root> python3 -m
     coordinator_core.install.substrate`` subprocess dance — this module
     already lives inside ``coordinator_core`` in the same process, so the
-    oracle's ``machine-local get repos.claude_klabauter`` resolution (whose
-    entire purpose was locating a *separate* claude-klabauter checkout to construct
+    oracle's ``machine-local get repos.agent_klabauter`` resolution (whose
+    entire purpose was locating a *separate* agent-klabauter checkout to construct
     the subprocess's PYTHONPATH) is moot here and is not reproduced.
   - 2026-07-21 (retire-all-bash C13): the remaining ten ``["bash", ...]``
     per-phase subprocess spawns (detect-existing-claude-home,
@@ -248,7 +248,7 @@ def _resolve_effective_claude_home(env: Dict[str, str]) -> Optional[str]:
     `require_home()`'s return value. Whenever `CLAUDE_HOME` is set and
     differs from `HOME` (routine on a sandboxed/cloud box), the two
     resolvers disagree and the guard-reused check below misses the exact
-    target it exists to refuse (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-
+    target it exists to refuse (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-
     fixes-doe-thread.md chunk C2, item 27 -- this is the residual gap left
     after state/bug-backlog/2026-08-28-step-7-scaffolds-claude-home-
     around-a-guard-that-would-refuse-it.yaml). Mirrors
@@ -391,7 +391,7 @@ def _registry_get_for_check(key: str) -> Optional[str]:
     ``coordinator_core.machine_resolver.registry_get`` reader -- NOT the
     ``machine-local`` CLI -- deliberately: the real (non-check-only) seed
     blocks this mirrors are pinned by
-    ``test_seed_claude_klabauter_check_only_does_not_invoke_machine_local`` to
+    ``test_seed_agent_klabauter_check_only_does_not_invoke_machine_local`` to
     never shell out to ``machine-local`` during ``--check-only`` (side-effect
     and reset-order risk on a code path with no other reason to spawn a
     subprocess). The tomllib reader is process-local and read-only, so it
@@ -703,7 +703,7 @@ def _claude_home_cli_argv(*args: str) -> List[str]:
     state/audits/2026-07-25-claude-bin-mirror-read-rungs.md § 2, this
     function's row). Probe settings-home by explicit path first, then PATH,
     and the retired mirror only after both; the bareword is the final rung.
-    This ladder differs from ``bin/claude-klabauter-doctor-probe.py::_resolve_machine_local``
+    This ladder differs from ``bin/agent-klabauter-doctor-probe.py::_resolve_machine_local``
     (the in-family model), which is PATH-first, then settings-home, then the
     mirror — the opposite order for the first two rungs. Both orders satisfy
     "mirror last," which is the invariant DR-210 cares about, but the two
@@ -773,7 +773,7 @@ def _claude_home_cli_argv(*args: str) -> List[str]:
 def _resolve_coordinator_live_path() -> str:
     """DoE-local "coordinator live path" fact -- the one piece of genuinely
     DoE-owned resolution logic register-coordinator-mirror.sh's trampoline
-    used to perform before handing off to the (already claude-klabauter-native)
+    used to perform before handing off to the (already agent-klabauter-native)
     ``coordinator_core.ops.register_coordinator_mirror`` engine module via
     ``--live-path``. Reproduced here (not duplicated engine-side) now that
     this phase calls that engine module in-process instead of spawning the
@@ -1384,7 +1384,7 @@ def _install_claude_author_wrapper(
     claude_home_dir: str,
     check_only: bool,
     orch: _Orchestrator,
-    claude_klabauter_root: str,
+    agent_klabauter_root: str,
     settings_bin: str,
 ) -> None:
     """Step 3.5b -- make the claude-author wrapper reachable at ``~/.local/bin/claude-author``.
@@ -1392,13 +1392,13 @@ def _install_claude_author_wrapper(
 
     ``wrapper_src`` is deliberately NOT derived from ``coord_root`` (the
     resolved DoE-clone ``coordinator/`` dir) -- the executable ``bin/``
-    surface migrated wholesale to claude-klabauter in commit ``b644d5a9``
+    surface migrated wholesale to agent-klabauter in commit ``b644d5a9``
     (2026-07-22), so ``claude-author`` now lives at
-    ``<claude_klabauter_root>/coordinator/bin/claude-author.py``, not under the DoE clone.
+    ``<agent_klabauter_root>/coordinator/bin/claude-author.py``, not under the DoE clone.
     ``coord_root`` still correctly houses ``templates/`` (DoE doctrine
     content, untouched by that migration) for the sibling shim/launcher
     generators, so this split is DR-047's contract/engine boundary, not an
-    inconsistency. ``claude_klabauter_root`` is an explicit param (not a
+    inconsistency. ``agent_klabauter_root`` is an explicit param (not a
     ``Path(__file__)``-derived constant) so tests can redirect it to an
     isolated fixture tree instead of this module's real on-disk location.
 
@@ -1460,7 +1460,7 @@ def _install_claude_author_wrapper(
     drift from the F2 PATH prepend.
     """
     orch.phase_header("claude-author wrapper install (Step 3.5b -- ~/.local/bin/claude-author)")
-    wrapper_src = str(claude_author_wrapper_source(Path(claude_klabauter_root)))
+    wrapper_src = str(claude_author_wrapper_source(Path(agent_klabauter_root)))
     wrapper_dst = os.path.join(claude_home_dir, ".local", "bin", "claude-author")
     local_bin = os.path.dirname(wrapper_dst)
 
@@ -1591,7 +1591,7 @@ def run(
     non_interactive: bool,
     coord_root: str,
     doe_clone: str,
-    claude_klabauter_root: str,
+    agent_klabauter_root: str,
     claude_home_dir: Optional[str] = None,
 ) -> int:
     """Core orchestration entry -- callable directly (e.g. from tests) without
@@ -1614,13 +1614,13 @@ def run(
     the phases' view of PATH intact (they still see it) while bounding the write
     to the run, and covers any phase that writes env without this fix noticing.
 
-    ``claude_klabauter_root`` is REQUIRED (not defaulted here) -- the phases it feeds
+    ``agent_klabauter_root`` is REQUIRED (not defaulted here) -- the phases it feeds
     (``claude-author`` wrapper install) resolve
     real subprocess/file-copy targets, so silently defaulting to
     ``Path(__file__).resolve().parents[2]`` inside this function would make
     every direct-call test (this module's own coverage in
     ``test_maximalist.py``) transparently fall through to the REAL machine's
-    claude-klabauter checkout and machine-local registry the moment a test omitted the
+    agent-klabauter checkout and machine-local registry the moment a test omitted the
     kwarg -- a live-state-mutation hazard in test runs, not just a stale
     default. ``main()`` (the CLI entry point) is the one caller that computes
     the real-install default and passes it in explicitly; tests pass their
@@ -1629,7 +1629,7 @@ def run(
     with _env_overlay({}):
         try:
             return _run_body(
-                check_only, non_interactive, coord_root, doe_clone, claude_home_dir, claude_klabauter_root,
+                check_only, non_interactive, coord_root, doe_clone, claude_home_dir, agent_klabauter_root,
             )
         except SystemExit as exc:
             return int(exc.code) if isinstance(exc.code, int) else 1
@@ -1641,7 +1641,7 @@ def _run_body(
     coord_root: str,
     doe_clone: str,
     claude_home_dir: Optional[str],
-    claude_klabauter_root: str,
+    agent_klabauter_root: str,
 ) -> int:
     # Root of the home-resolution seam: three downstream consumers derive real
     # filesystem targets from this one value (the settings-home/PATH prepend,
@@ -1835,41 +1835,41 @@ def _run_body(
                 file=sys.stderr,
             )
 
-    # -- Phase 3 Step 3 (partial) -- best-effort seed repos.claude_klabauter --
-    # Breaks the claude-klabauter<->coordinator install-order circularity (cross-repo ask
-    # 2026-07-22, claude-central-em "Ask 1"): claude-klabauter-first installs advisory-skip
-    # this key in scripts/setup.py::register_claude_klabauter_root() because machine-local
+    # -- Phase 3 Step 3 (partial) -- best-effort seed repos.agent_klabauter --
+    # Breaks the agent-klabauter<->coordinator install-order circularity (cross-repo ask
+    # 2026-07-22, claude-central-em "Ask 1"): agent-klabauter-first installs advisory-skip
+    # this key in scripts/setup.py::register_agent_klabauter_root() because machine-local
     # isn't yet on PATH at that point in ITS OWN chain, and a coordinator-first
     # install never chains back to seed it either -- so the key has only ever
     # existed on this machine because it was hand-set once (2026-07-03). Seeding
-    # it here, from the claude-klabauter clone that is running THIS install, closes the
-    # loop from the claude-klabauter side without waiting on a coordinator-side fix.
+    # it here, from the agent-klabauter clone that is running THIS install, closes the
+    # loop from the agent-klabauter side without waiting on a coordinator-side fix.
     #
     # Path derivation is deliberately NOT coordinator_core.engine_root.
     # coordinator_engine_root() -- that resolver reads the very registry key
     # this block seeds, so calling it here would just re-enact the circularity.
-    # This code runs FROM the claude-klabauter clone (coordinator_core/install/maximalist.py),
+    # This code runs FROM the agent-klabauter clone (coordinator_core/install/maximalist.py),
     # so the clone root is derived from this file's own location instead.
-    claude_klabauter_clone = Path(__file__).resolve().parents[2]
+    agent_klabauter_clone = Path(__file__).resolve().parents[2]
     if check_only:
-        current = _registry_get_for_check("repos.claude_klabauter")
-        if current == str(claude_klabauter_clone):
-            orch.skip_note("repos.claude_klabauter registry key", f"already seeded and verified ({claude_klabauter_clone})", mandatory=False)
+        current = _registry_get_for_check("repos.agent_klabauter")
+        if current == str(agent_klabauter_clone):
+            orch.skip_note("repos.agent_klabauter registry key", f"already seeded and verified ({agent_klabauter_clone})", mandatory=False)
         else:
-            orch.skip_note("Seed repos.claude_klabauter registry key", f"check-only (would seed: {claude_klabauter_clone})", mandatory=False)
-    elif not (claude_klabauter_clone / "coordinator_core").is_dir():
+            orch.skip_note("Seed repos.agent_klabauter registry key", f"check-only (would seed: {agent_klabauter_clone})", mandatory=False)
+    elif not (agent_klabauter_clone / "coordinator_core").is_dir():
         # A bare directory-existence check on the wrong marker cannot distinguish
-        # "the claude-klabauter clone" from "some directory" (an unrelated 18-entry
+        # "the agent-klabauter clone" from "some directory" (an unrelated 18-entry
         # bin/ sits at this repo's root alongside coordinator/bin's real 563
         # -- see the 2026-07-22 cross-repo ask this block implements). The
         # coordinator_core package dir is a distinctive marker instead.
         print(
-            f"WARN: derived claude-klabauter clone root {claude_klabauter_clone} has no coordinator_core/ subdir -- "
-            "skipping repos.claude_klabauter seed (best-effort, not fatal)",
+            f"WARN: derived agent-klabauter clone root {agent_klabauter_clone} has no coordinator_core/ subdir -- "
+            "skipping repos.agent_klabauter seed (best-effort, not fatal)",
             file=sys.stderr,
         )
     else:
-        orch.phase_header("Seed repos.claude_klabauter registry key (best-effort)")
+        orch.phase_header("Seed repos.agent_klabauter registry key (best-effort)")
         from coordinator_core.install._shared import resolve_machine_local_cli
 
         ml_argv = resolve_machine_local_cli(coord_root)
@@ -1877,24 +1877,24 @@ def _run_body(
             found = shutil.which("machine-local")
             ml_argv = [found] if found else None
         if ml_argv:
-            rc = _run([*ml_argv, "set", "repos.claude_klabauter", str(claude_klabauter_clone)], env=env)
+            rc = _run([*ml_argv, "set", "repos.agent_klabauter", str(agent_klabauter_clone)], env=env)
             if rc == 0:
-                _verify_registry_seed("repos.claude_klabauter", str(claude_klabauter_clone))
+                _verify_registry_seed("repos.agent_klabauter", str(agent_klabauter_clone))
             else:
                 print(
-                    "WARN: machine-local set repos.claude_klabauter failed",
+                    "WARN: machine-local set repos.agent_klabauter failed",
                     file=sys.stderr,
                 )
         else:
             print(
-                "NOTE: machine-local not yet on PATH in this shell -- repos.claude_klabauter not seeded; "
+                "NOTE: machine-local not yet on PATH in this shell -- repos.agent_klabauter not seeded; "
                 "open a new shell and re-run to persist the registry key.",
                 file=sys.stderr,
             )
 
     # -- Phase 3 Step 1b -- install-health-run --
     # Runs AFTER both registry seeds above, never before: its trusted-root
-    # guard anchors on `repos.content_root` / `repos.claude_klabauter`, so on a
+    # guard anchors on `repos.content_root` / `repos.agent_klabauter`, so on a
     # fresh home an earlier slot refuses the coordinator clone as untrusted
     # and aborts the whole chain before gen-settings-hooks (claude-klabauter#15).
     # Retired the ["bash", install-health-run.sh] spawn (C13): that DoE-side
@@ -1920,9 +1920,9 @@ def _run_body(
     # `~/.gitconfig` stanza -- see git_perf_config's own module docstring),
     # and since the session-init hook was removed 2026-07-15 nothing
     # re-applies git config to an already-registered repo either. Placed
-    # immediately after the `repos.claude_klabauter` seed above: that is the
+    # immediately after the `repos.agent_klabauter` seed above: that is the
     # last point in this chain where the registry is guaranteed to carry at
-    # least `repos.content_root` and `repos.claude_klabauter`, which the sweep
+    # least `repos.content_root` and `repos.agent_klabauter`, which the sweep
     # below enumerates via `_registry_repo_roots` (same source
     # `ensure_hooks_fleet` reads for hooks). WARN-only, never blocks the
     # install, matching scripts/setup.py::apply_git_perf_config's own
@@ -1967,7 +1967,7 @@ def _run_body(
         # verified byte-for-byte by `--check`; the forwarder loop never
         # overwrites a present byte-copied name, so converge it here.
         if os.name != "nt":
-            wrapper_src_path = str(claude_author_wrapper_source(Path(claude_klabauter_root)))
+            wrapper_src_path = str(claude_author_wrapper_source(Path(agent_klabauter_root)))
             if os.path.isfile(wrapper_src_path) and (
                 check_only
                 or not _substrate_plane_check_module._refuse_machine_mutation(
@@ -1982,7 +1982,7 @@ def _run_body(
                 )
     else:
         # -- Step 3.5b -- claude-author wrapper install --
-        _install_claude_author_wrapper(coord_root, claude_home_dir, check_only, orch, claude_klabauter_root, settings_bin)
+        _install_claude_author_wrapper(coord_root, claude_home_dir, check_only, orch, agent_klabauter_root, settings_bin)
 
         # -- Step 3.5b.2 -- gen-claude-author-launcher --
         # Retired the ["bash", gen-claude-author-launcher.sh] spawn (C13): that
@@ -2037,8 +2037,8 @@ def _run_body(
     # DR-059 bash kill: this step used to `bash <coord_root>/bin/gen-settings-hooks.sh`.
     # That .sh is itself only an sh/python polyglot trampoline whose entire body
     # re-execs python and imports THIS repo's
-    # coordinator_core.install.gen_settings_hooks -- i.e. Claude-klabauter was spawning a
-    # cold bash.exe to PATH-probe python to import back into claude-klabauter. Called
+    # coordinator_core.install.gen_settings_hooks -- i.e. Agent-klabauter was spawning a
+    # cold bash.exe to PATH-probe python to import back into agent-klabauter. Called
     # in-process now, matching the Phase 3 Step 1 / Step 6 / Step 7 in-package
     # idiom (local import + direct call + explicit fail-loud), which also keeps
     # the operator kill-switch marker (~/.claude/.coordinator-hooks-disabled)
@@ -2296,7 +2296,7 @@ def _run_body(
     # a journal-read, receipt-build, or persist failure is logged loudly
     # and swallowed here, matching the run-start setup's same contract.
     try:
-        _build_and_persist_receipt(Path(claude_klabauter_root))
+        _build_and_persist_receipt(Path(agent_klabauter_root))
     except Exception as exc:  # noqa: BLE001 -- recording leg must never break the install
         print(f"WARN: install-receipt build/persist failed (non-fatal): {exc}", file=sys.stderr)
 
@@ -2353,7 +2353,7 @@ def _run_body(
                     phases_ran=tuple(orch.ran),
                     phases_skipped=tuple((p, r) for p, r, _m in orch.skip_records),
                     coordinator_version=_plugin_version(coord_root),
-                    engine_ref=git_state.head_sha(claude_klabauter_root),
+                    engine_ref=git_state.head_sha(agent_klabauter_root),
                 ),
                 env,
             )
@@ -2396,12 +2396,12 @@ def main(argv: List[str]) -> int:
         )
         return 1
 
-    # `coordinator_core` only ever runs from inside the real claude-klabauter clone --
-    # this module lives at `<claude_klabauter_root>/coordinator_core/install/maximalist.py`,
+    # `coordinator_core` only ever runs from inside the real agent-klabauter clone --
+    # this module lives at `<agent_klabauter_root>/coordinator_core/install/maximalist.py`,
     # two levels below the clone root. See `run()`'s docstring for why this
     # default is computed HERE (the real-install entry point) rather than
     # inside `run()` itself.
-    claude_klabauter_root = str(Path(__file__).resolve().parents[2])
+    agent_klabauter_root = str(Path(__file__).resolve().parents[2])
 
     try:
         return run(
@@ -2409,7 +2409,7 @@ def main(argv: List[str]) -> int:
             non_interactive=parsed["non_interactive"],
             coord_root=coord_root,
             doe_clone=doe_clone,
-            claude_klabauter_root=claude_klabauter_root,
+            agent_klabauter_root=agent_klabauter_root,
         )
     except SystemExit as exc:
         # run_required phases sys.exit() directly (matches the bash oracle's
@@ -2426,7 +2426,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
         # a declaring writer module. POSIX: `os.symlink` + atomic
         # `os.replace` onto `~/.local/bin/claude-author`, pointed at
         # `<settings-home>/bin/claude-author`. Windows: `shutil.copy2` of the
-        # wrapper binary from `<claude-klabauter-live-root>/coordinator/bin/claude-author.py`
+        # wrapper binary from `<agent-klabauter-live-root>/coordinator/bin/claude-author.py`
         # to a same-directory temp path, `os.chmod` on that temp path, then
         # atomic `os.replace` onto the same destination (no native symlink
         # story assumed — see the function's own docstring). One entry
@@ -2443,7 +2443,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                         "<settings-home>/bin/claude-author (atomic "
                         "os.replace of a temp symlink); Windows instead "
                         "shutil.copy2's the wrapper binary from "
-                        "<claude-klabauter-live-root>/coordinator/bin/claude-author.py to a "
+                        "<agent-klabauter-live-root>/coordinator/bin/claude-author.py to a "
                         "same-directory temp path, chmods +x, then "
                         "publishes with an atomic os.replace onto this "
                         "path. Written in-line by this orchestrator, not "
@@ -2503,7 +2503,7 @@ module, rather than through a declaring delegate — so it is this writer's
 own surface to declare, not double-counted with anyone else's.
 
 Not declared here (deliberately, not an oversight):
-  - The best-effort `repos.content_root` / `repos.claude_klabauter`
+  - The best-effort `repos.content_root` / `repos.agent_klabauter`
     machine-local seed blocks (`_run([*ml_argv, "set", ...])`) shell out to
     the external `machine-local` CLI, a SEPARATE top-level package
     (`coordinator_core.machine_resolver`/its CLI entry point) outside

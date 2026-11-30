@@ -1,7 +1,7 @@
 """`commit.refresh_stat_in_process` -- clears the stat-only ` M` a content-
 identical rewrite leaves behind, and never touches a real change.
 
-The measured shape (claude-klabauter, 2026-09-11): a checkout under
+The measured shape (agent-klabauter, 2026-09-11): a checkout under
 `core.autocrlf=true` records the CRLF file's size in the index; a percolate
 round then writes the LF payload over it. Same blob, different size, so git's
 stat check reports ` M` without hashing while `git diff` shows nothing, and

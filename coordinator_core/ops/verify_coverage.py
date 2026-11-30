@@ -554,7 +554,7 @@ REF_ALLOWLIST: Set[str] = {
     "coordinator:session-end",
     "coordinator:bootstrap-repos",
     "feature-dev",
-    # FORWARD-reference: DoE is authoring this M-tier reviewer (DR-133); claude-klabauter
+    # FORWARD-reference: DoE is authoring this M-tier reviewer (DR-133); agent-klabauter
     # pre-registered its lens in _PLAN_DERIVABLE_LENS so the sidecar files to
     # state/plan-sidecars/ the day it ships. Landing the entry BEFORE the agent
     # exists is the point -- see cross-repo/archive/2026-08-05-coordinator-content-repo-em-plan-
@@ -641,7 +641,7 @@ def main(argv: List[str]) -> int:
     # it to name a live agent would make the record false. Same for a completed
     # dispatch's sidecar and for tasks/ ephemera. Scoping archive/ alone fixed one
     # directory rather than the class, so the gate HALTed /update-docs on 19
-    # period-correct references (claude-klabauter, 2026-08-06).
+    # period-correct references (agent-klabauter, 2026-08-06).
     #
     # recovered/ is the same class a third time, asked for BY NAME rather than
     # found by a halt: example-retrieval-repo-em (cross-repo/archive/2026-08-16-example-retrieval-repo-
@@ -668,12 +668,12 @@ def main(argv: List[str]) -> int:
     # today.
     #
     # inbox/, sent/ and dispatch-briefs/ are the same class again, found the same
-    # way (the gate HALTed /update-docs on 11 of them, claude-klabauter 2026-08-27).
+    # way (the gate HALTed /update-docs on 11 of them, agent-klabauter 2026-08-27).
     # A DELIVERED memo -- inbound under cross-repo/inbox/ or outbound under
     # sent/ -- and a dispatch brief record what was true when they were sent.
     #
     # handoffs/, plan-blitz/ and mise-inventory/ are dated session records, the
-    # same class a fifth time (HALT on 21 refs, claude-klabauter 2026-10-12).
+    # same class a fifth time (HALT on 21 refs, agent-klabauter 2026-10-12).
     # scratch/ is never a live surface -- it held three stale tree copies that
     # contributed 63 of the 84 orphans in that halt. recovery/, research-corpus/,
     # reviews/ and .coordinator-local/ (plan-sidecars) are the same day's DoE and

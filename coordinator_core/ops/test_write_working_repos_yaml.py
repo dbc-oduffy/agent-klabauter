@@ -1,4 +1,4 @@
-"""claude-klabauter owns the working-repos.yaml writer: append-only, idempotent, gated by the kill switch."""
+"""agent-klabauter owns the working-repos.yaml writer: append-only, idempotent, gated by the kill switch."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import pytest
 def test_creates_a_loadable_file_with_one_entry_per_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
     target = tmp_path / ".claude" / "working-repos.yaml"
-    added = dwr.write_working_repos_yaml(["C:/coordinator-content-repo", "/home/u/claude-klabauter"], target)
-    assert added == ["C:/coordinator-content-repo", "/home/u/claude-klabauter"]
+    added = dwr.write_working_repos_yaml(["C:/coordinator-content-repo", "/home/u/agent-klabauter"], target)
+    assert added == ["C:/coordinator-content-repo", "/home/u/agent-klabauter"]
     loaded = yaml.safe_load(target.read_text(encoding="utf-8"))
     assert [r["path"] for r in loaded["repos"]] == added
 

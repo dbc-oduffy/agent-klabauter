@@ -15,7 +15,7 @@ prose to these invocation shapes):
 
 Deliberately self-contained — no coordinator_core / engine-root resolution.
 Both ported concerns are pure stdlib logic (filesystem probes, `git diff`,
-set difference) with no dependency on the claude-klabauter engine.
+set difference) with no dependency on the agent-klabauter engine.
 
 Self-resolving: every path this script touches is either an explicit CLI
 argument or derived from Path(__file__); it never depends on cwd.
@@ -27,7 +27,7 @@ Port backlink: docs/plans/2026-07-16-bash-clean-slate-residual-migration.md
   (chunk C-BUGSWEEP)
 
 NEGATIVE SPEC
-  - Does NOT port the resolve-claude-klabauter-bin / _cc_trusted / _cc_root / _cc_claude_klabauter
+  - Does NOT port the resolve-agent-klabauter-bin / _cc_trusted / _cc_root / _cc_agent_klabauter
     resolution ladder (SKILL.md lines ~44-67) — that's guard-preamble
     boilerplate, out of scope per the D-wave split (D1/D2's concern).
   - Does NOT compute the `DOCS_VERIFY` flag — SKILL.md frames that as a

@@ -43,7 +43,7 @@ pytestmark = [
 ]
 
 
-def _claude_klabauter_root() -> Path:
+def _agent_klabauter_root() -> Path:
     return Path(__file__).resolve().parents[4]
 
 
@@ -65,7 +65,7 @@ def _invoke_setup_error_op(tmp_path: Path) -> subprocess.CompletedProcess:
     params = {"to": "no-such-receiver-em", "dry_run": False}
     env = {
         "PATH": "/usr/bin:/bin",
-        "PYTHONPATH": str(_claude_klabauter_root()),
+        "PYTHONPATH": str(_agent_klabauter_root()),
         "COORDINATOR_SETTINGS_HOME": str(claude_home),
         "CLAUDE_HOME": str(claude_home),
         "SYSTEMROOT": "C:\\Windows",

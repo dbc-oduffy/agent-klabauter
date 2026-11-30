@@ -30,7 +30,7 @@ different transport, reached a different way, and neither substitutes for
 the other. Leg 1 below exercises the first; leg 2 exercises the second.
 
 THE ENGINE-SURFACE TRAP. ``coordinator-invoke`` and the converted hook
-script both resolve the machine's PUBLISHED engine (a ``claude-klabauter``
+script both resolve the machine's PUBLISHED engine (a ``agent-klabauter``
 mirror), not this working tree — a run against a mirror that predates C4
 tests the OLD engine and can pass or fail for reasons that have nothing to
 do with this plan. ``engine_check`` below compares live vs mirror

@@ -1322,7 +1322,7 @@ def _today() -> str:
 
 
 #: Where an archived baton can be. Two shapes, because the archive move is done by
-#: whoever finishes the work and the repos do not agree: claude-klabauter's own convention is
+#: whoever finishes the work and the repos do not agree: agent-klabauter's own convention is
 #: a dated `archive/handoffs/<YYYY-MM>/`, while example-game-workbench-repo archives in
 #: place under `state/handoffs/archive/`. Only the first was searched, so a
 #: example-game-repo XS baton whose own remit WAS the archive move came back from the landing
@@ -1350,7 +1350,7 @@ def _archived_records_this_wave_names(
     themselves and both refused at the landing, in a report whose other entries
     landed fine, so the refusal looked like data loss rather than success.
 
-    Lazy for the reason ``plan_gate.scan_batons`` is: claude-klabauter's archive holds ~3x
+    Lazy for the reason ``plan_gate.scan_batons`` is: agent-klabauter's archive holds ~3x
     the live tree and parsing all of it costs more than the rest of the landing,
     for an answer that is normally "nothing was missing". Nothing is read unless
     this wave names an id the live scan could not resolve, and then only the
@@ -2006,7 +2006,7 @@ def _plan_path_from_trail(entry: Dict[str, Any], wave_result: Dict[str, Any]) ->
     """The plan this baton's own planning report names, or None.
 
     A wave whose readiness gate returns verdict rows WITHOUT `planPath` is
-    unlandable in every lane at once — measured 2026-09-11 on claude-klabauter fire 0-1:
+    unlandable in every lane at once — measured 2026-09-11 on agent-klabauter fire 0-1:
     four verdicts, 31 agents and 2.6M tokens, all refused on the missing field,
     with the plans themselves authored and reviewed on disk. The pass that wrote
     each plan also wrote `<trailSlotDir>/<batonId>.planning-report.md` carrying

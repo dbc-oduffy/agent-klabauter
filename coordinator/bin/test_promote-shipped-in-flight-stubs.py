@@ -17,7 +17,7 @@ _ABSENT = object()
 
 def _install_fakes(op_main_fn):
     fake_cc_invoke = types.ModuleType("cc_invoke")
-    fake_cc_invoke.require_dispatch_engine_on_path = lambda: "/nonexistent/fake-claude-klabauter-live-root"
+    fake_cc_invoke.require_dispatch_engine_on_path = lambda: "/nonexistent/fake-agent-klabauter-live-root"
     prior_cc_invoke = sys.modules.get("cc_invoke", _ABSENT)
     sys.modules["cc_invoke"] = fake_cc_invoke
 

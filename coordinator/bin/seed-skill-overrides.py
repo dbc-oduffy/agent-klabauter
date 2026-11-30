@@ -22,7 +22,7 @@ import sys
 import tempfile
 
 
-GENERATES = []  # writes CLAUDE_HOME/.claude/settings.json (the operator's Claude settings file) — outside claude-klabauter's own tree
+GENERATES = []  # writes CLAUDE_HOME/.claude/settings.json (the operator's Claude settings file) — outside agent-klabauter's own tree
 
 _CORE_OVERRIDES = ["review", "security-review", "simplify", "init"]
 

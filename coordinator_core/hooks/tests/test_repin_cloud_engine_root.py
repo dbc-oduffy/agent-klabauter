@@ -44,7 +44,7 @@ def test_inert_when_remote_env_unset(tmp_path):
     parent = tmp_path / "home_user"
     parent.mkdir()
     _write_stamp(frozen)
-    checkout = parent / "claude-klabauter"
+    checkout = parent / "agent-klabauter"
     _write_stamp(checkout)
 
     verdict = mod.repin_cloud_engine_root(
@@ -73,7 +73,7 @@ def test_repoints_when_checkout_is_fresher(tmp_path):
     parent.mkdir()
     now = _T0 + timedelta(seconds=100)
     _write_stamp(frozen, published_at=now - timedelta(seconds=100))
-    checkout = parent / "claude-klabauter"
+    checkout = parent / "agent-klabauter"
     _write_stamp(checkout, published_at=now)
 
     verdict = mod.repin_cloud_engine_root(
@@ -94,7 +94,7 @@ def test_case_insensitive_checkout_match(tmp_path):
     parent.mkdir()
     now = _T0 + timedelta(seconds=100)
     _write_stamp(frozen, published_at=now - timedelta(seconds=100))
-    checkout = parent / "Claude-Klabauter"
+    checkout = parent / "Agent-Klabauter"
     _write_stamp(checkout, published_at=now)
 
     verdict = mod.repin_cloud_engine_root(
@@ -113,7 +113,7 @@ def test_does_not_repoint_to_older_checkout(tmp_path):
     parent.mkdir()
     now = _T0 + timedelta(seconds=100)
     _write_stamp(frozen, published_at=now)
-    checkout = parent / "claude-klabauter"
+    checkout = parent / "agent-klabauter"
     _write_stamp(checkout, published_at=now - timedelta(seconds=100))
 
     verdict = mod.repin_cloud_engine_root(
@@ -132,7 +132,7 @@ def test_does_not_repoint_to_unstamped_checkout(tmp_path):
     parent = tmp_path / "home_user"
     parent.mkdir()
     _write_stamp(frozen)
-    checkout = parent / "claude-klabauter"
+    checkout = parent / "agent-klabauter"
     checkout.mkdir(parents=True)
 
     verdict = mod.repin_cloud_engine_root(
@@ -157,7 +157,7 @@ def test_atomic_replace_leaves_valid_link(tmp_path):
     parent.mkdir()
     now = _T0 + timedelta(seconds=100)
     _write_stamp(frozen, published_at=now - timedelta(seconds=100))
-    checkout = parent / "claude-klabauter"
+    checkout = parent / "agent-klabauter"
     _write_stamp(checkout, published_at=now)
 
     old_target = tmp_path / "old-target"
@@ -182,7 +182,7 @@ def test_no_frozen_stamp_leaves_link_untouched(tmp_path):
     frozen = tmp_path / "klabauter"
     parent = tmp_path / "home_user"
     parent.mkdir()
-    checkout = parent / "claude-klabauter"
+    checkout = parent / "agent-klabauter"
     _write_stamp(checkout)
 
     verdict = mod.repin_cloud_engine_root(
@@ -203,7 +203,7 @@ def _setup(tmp_path, *, frozen_at, checkout_at):
     parent = tmp_path / "home_user"
     parent.mkdir()
     _write_stamp(frozen, published_at=frozen_at)
-    checkout = parent / "claude-klabauter"
+    checkout = parent / "agent-klabauter"
     _write_stamp(checkout, published_at=checkout_at)
     return tmp_path / "engine-current", frozen, parent
 
@@ -214,7 +214,7 @@ def test_mtime_does_not_order_builds(tmp_path):
         tmp_path, frozen_at=_T0, checkout_at=_T0 - timedelta(days=3)
     )
     now = _T0.timestamp() + 10_000
-    os.utime(parent / "claude-klabauter" / "coordinator_core" / "_engine_stamp", (now, now))
+    os.utime(parent / "agent-klabauter" / "coordinator_core" / "_engine_stamp", (now, now))
     os.utime(frozen / "coordinator_core" / "_engine_stamp", (now - 9_000, now - 9_000))
 
     verdict = mod.repin_cloud_engine_root(

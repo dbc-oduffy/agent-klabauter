@@ -168,10 +168,10 @@ def test_agent_row_this_box_flag_both_sides() -> None:
 
 
 def test_self_row_matches_session_id_exactly_never_prefix() -> None:
-    entries = [{"name": "claude-klabauter-a1", "sessionId": "8776ca63-188a", pc.BOX_FIELD: "machine-a"},
+    entries = [{"name": "agent-klabauter-a1", "sessionId": "8776ca63-188a", pc.BOX_FIELD: "machine-a"},
                {"name": "other", "sessionId": "zzz"}]
     row = pc.self_row(entries, "8776ca63-188a", "machine-a")
-    assert row["name"] == "claude-klabauter-a1" and row["box"] == "machine-a" and row["this_box"] is True
+    assert row["name"] == "agent-klabauter-a1" and row["box"] == "machine-a" and row["this_box"] is True
     assert pc.self_row(entries, "8776ca63", "machine-a") is None
     assert pc.self_row(entries, "", "machine-a") is None
     assert pc.self_row([], "zzz", "machine-a") is None

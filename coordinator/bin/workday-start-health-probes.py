@@ -10,7 +10,7 @@ ShellCheck, the test registry, and the coverage-of-the-coverage gate (see
 Coordinator-content-repo `CLAUDE.local.md` § "A skill must LINK to an entrypoint"). This
 CLI is the naked-Python home for that residual logic; the DoE-side fence
 shrinks to a single call to this file plus the shared `_cc_trusted`/
-`_cc_claude_klabauter` resolution preamble (unchanged — that preamble is D1/D2's
+`_cc_agent_klabauter` resolution preamble (unchanged — that preamble is D1/D2's
 concern, not this chunk's).
 
 Because this file lives co-located with its sibling probes under
@@ -22,7 +22,7 @@ Subcommands (argv[1] selects):
   observer-sidecar-scan [--dir <path>]
       Ported from workday-start.md Step 1.10.64. Sweeps <path> (default
       "archive/daily-summaries", cwd-relative — the ceremony's own repo, not
-      claude-klabauter's) for orphaned `*.observer.md` sidecars via the sibling
+      agent-klabauter's) for orphaned `*.observer.md` sidecars via the sibling
       stitch-observer-sidecar.py --scan, then (on its rc=1 "orphans found"
       contract) extracts the YYYY-MM-DD dates from its output and renders one
       collapsed WARN line naming every affected date. Silent (exit 0, no
@@ -32,7 +32,7 @@ Subcommands (argv[1] selects):
       Exit: 0 clean/skip, 1 orphans found (WARN emitted to stderr), 2 passthrough
       usage error from the underlying scan.
 
-  claude-klabauter-bin-sentinel
+  agent-klabauter-bin-sentinel
       Ported from workday-start.md Step 1.10.9. Confirms this script's own
       `coordinator/bin` directory exists (near-tautological when this CLI is
       running at all, but preserved for parity with a degenerate
@@ -65,14 +65,14 @@ Subcommands (argv[1] selects):
       (`klabauter-release-channels` AC11's residual) and a box INSTALLED onto
       the wrong channel (the AC8 gap, drift included).
 
-      Only fires when `resolve_claude_klabauter_root_with_class()` answers
+      Only fires when `resolve_agent_klabauter_root_with_class()` answers
       `RESOLUTION_RESOLVED_ENGINE` — a live working tree isn't running a
       published channel at all, so it is out of scope by construction.
       "Actually on" is read zero-spawn, mirroring coordinator-content-repo's
       `_read_current_branch_boot()` technique (`project-orientation.py`) — a
       direct `.git/HEAD` text read, never a `git` subprocess. "Should be on"
       is the box's own declaration, `engine.target`
-      (`_resolve_claude_klabauter.resolve_engine_target`) — its two values, `main` and
+      (`_resolve_agent_klabauter.resolve_engine_target`) — its two values, `main` and
       `candidate`, ARE the branch names C8 established as the channel-
       selecting fact, so no further translation is needed.
 
@@ -97,35 +97,35 @@ Subcommands (argv[1] selects):
       remediation included verbatim).
 
   working-repo-registration [--fix]
-      Confirms `engine.working_repos.claude_klabauter` (the machine-local
+      Confirms `engine.working_repos.agent_klabauter` (the machine-local
       registry key) is registered and matches this repo's own root.
-      Written only at install time by `scripts/setup.py::register_claude_klabauter_root()`.
+      Written only at install time by `scripts/setup.py::register_agent_klabauter_root()`.
 
-      2026-08-18 (C4): this key is a PURE LOCATOR on claude-klabauter's own plane —
-      claude-klabauter's own resolver (`coordinator/lib/resolve-claude-klabauter/
-      _resolve_claude_klabauter.py::resolve_claude_klabauter_root_with_class`) no longer
+      2026-08-18 (C4): this key is a PURE LOCATOR on agent-klabauter's own plane —
+      agent-klabauter's own resolver (`coordinator/lib/resolve-agent-klabauter/
+      _resolve_agent_klabauter.py::resolve_agent_klabauter_root_with_class`) no longer
       consults `engine.working_repos.*` at all; its live-tree-vs-published
       discriminant is now structural (is the session's own root the
-      resolved `repos.claude_klabauter` value?), not a lookup against this
+      resolved `repos.agent_klabauter` value?), not a lookup against this
       key. This probe still matters because OTHER consumers of this
       namespace remain (coordinator-content-repo's own resolver, per DR-132; other
-      cross-repo locator callers that resolve "where is claude-klabauter
+      cross-repo locator callers that resolve "where is agent-klabauter
       checked out" via this key, e.g. `coordinator_core/ops/
       setup_chain_walker.py`'s content_root analogue) — a wiped or
-      hand-corrupted entry still breaks THOSE reads, just not claude-klabauter's own
+      hand-corrupted entry still breaks THOSE reads, just not agent-klabauter's own
       session resolution any more. Governing record: DR-132 (coordinator-content-repo
       `docs/decisions/DR-132-engine-working-repos-is-its-own-
-      namespace-not-a-repos-star-inference.md`). Currently inert on claude-klabauter's
+      namespace-not-a-repos-star-inference.md`). Currently inert on agent-klabauter's
       own gate — `_resolve_published_engine()` returns None while
-      `repos.claude_klabauter` is unregistered on this machine — and ARMS
+      `repos.agent_klabauter` is unregistered on this machine — and ARMS
       as soon as the OSS-release workstream registers klabauter; this probe
       lands detection ahead of that.
 
       Identity-gated (both the bare detector and `--fix`): reuses
       `scripts/setup.py::resolve_repo_identity()` rather than reimplementing
       its marker check. This CLI's own `coordinator/bin/` tree ships
-      identically in a claude-klabauter clone (a published engine MIRROR,
-      never a working repo — see `scripts/setup.py::register_claude_klabauter_root`'s
+      identically in a agent-klabauter clone (a published engine MIRROR,
+      never a working repo — see `scripts/setup.py::register_agent_klabauter_root`'s
       docstring for why writing this key from that clone would invert the
       working-repo discriminant), so running this subcommand from such a
       clone must never report the key "missing" and instruct the operator
@@ -153,7 +153,7 @@ Subcommands (argv[1] selects):
       `--fix` is the apply half (discharge test: a probe that only hands
       the operator a command to retype has relocated the transcription,
       not discharged it). Spawns the SANCTIONED registry writer,
-      `machine-local set engine.working_repos.claude_klabauter <root>` —
+      `machine-local set engine.working_repos.agent_klabauter <root>` —
       never hand-edits the registry TOML (a concurrent session may be
       writing it). This is the ONE place in this subcommand a subprocess is
       spawned; the bare detector (and the orientation reader that calls it)
@@ -210,7 +210,7 @@ Subcommands (argv[1] selects):
       sweep could not run at all, or produced at least one `FAILED` line.
 
 Spec backlink: coordinator-content-repo `coordinator/commands/workday-start.md` §§
-  Step 1.10.64 (Orphaned Observer Sidecar Sweep), Step 1.10.9 (Claude-Klabauter-Bin
+  Step 1.10.64 (Orphaned Observer Sidecar Sweep), Step 1.10.9 (Agent-Klabauter-Bin
   Sentinel Probe), Step 5.6 (Project Post-Ceremony Command Hook).
 Port backlink: M3 chunk WDS-5 (bash-kill campaign, structural-bash-to-
   naked-Python residual port).
@@ -244,42 +244,42 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # resolvable only from the repo root, which is not on sys.path when this
 # file is run directly (only its own dir is).
 _REPO_ROOT = os.path.dirname(os.path.dirname(_SCRIPT_DIR))
-_RESOLVE_CLAUDE_KLABAUTER_DIR = os.path.join(_REPO_ROOT, "coordinator", "lib", "resolve-claude-klabauter")
+_RESOLVE_AGENT_KLABAUTER_DIR = os.path.join(_REPO_ROOT, "coordinator", "lib", "resolve-agent-klabauter")
 
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 _BOOTSTRAP_DONE = False
 
-_BOOTSTRAPPED_NAMES = ("_resolve_claude_klabauter",)
+_BOOTSTRAPPED_NAMES = ("_resolve_agent_klabauter",)
 
 
 def _ensure_repo_root_on_path() -> None:
     """Per-call sys.path setup for this file's own coordinator_core /
-    _resolve_claude_klabauter / cli_shared imports -- called from each function that
+    _resolve_agent_klabauter / cli_shared imports -- called from each function that
     needs one of them, never at module scope (a per-call insert still
     mutates the sys.path ~50 concurrent sessions share, only later than a
-    module-scope insert would). Also binds `_resolve_claude_klabauter` as a module
+    module-scope insert would). Also binds `_resolve_agent_klabauter` as a module
     global -- `cmd_mis_channelled_box` reads it as a bare global (its own
-    `import _resolve_claude_klabauter` used to make it function-local only), and
-    `test_mis_channelled_box_probe.py` monkeypatches `_mod._resolve_claude_klabauter`
+    `import _resolve_agent_klabauter` used to make it function-local only), and
+    `test_mis_channelled_box_probe.py` monkeypatches `_mod._resolve_agent_klabauter`
     before calling the subcommand."""
     global _BOOTSTRAP_DONE
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     if _REPO_ROOT not in sys.path:
         sys.path.insert(0, _REPO_ROOT)
-    if _RESOLVE_CLAUDE_KLABAUTER_DIR not in sys.path:
-        sys.path.insert(0, _RESOLVE_CLAUDE_KLABAUTER_DIR)
+    if _RESOLVE_AGENT_KLABAUTER_DIR not in sys.path:
+        sys.path.insert(0, _RESOLVE_AGENT_KLABAUTER_DIR)
     if _BOOTSTRAP_DONE:
         return
-    global _resolve_claude_klabauter
-    import _resolve_claude_klabauter
+    global _resolve_agent_klabauter
+    import _resolve_agent_klabauter
     _BOOTSTRAP_DONE = True
 
 
 def __getattr__(name: str):
-    """PEP 562 hook so a caller reaching for `_resolve_claude_klabauter` before any
-    subcommand has run -- a test monkeypatching `_mod._resolve_claude_klabauter` --
+    """PEP 562 hook so a caller reaching for `_resolve_agent_klabauter` before any
+    subcommand has run -- a test monkeypatching `_mod._resolve_agent_klabauter` --
     triggers `_ensure_repo_root_on_path()` lazily instead of finding the
     name absent.
 
@@ -306,7 +306,7 @@ def __getattr__(name: str):
             ) from None
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-_WORKING_REPO_REGISTRY_KEY = "engine.working_repos.claude_klabauter"
+_WORKING_REPO_REGISTRY_KEY = "engine.working_repos.agent_klabauter"
 _SETUP_PY_PATH = os.path.join(_REPO_ROOT, "scripts", "setup.py")
 
 
@@ -314,7 +314,7 @@ def _usage(prog: str) -> int:
     print(
         f"usage: {prog} <subcommand> <args...>\n"
         "subcommands: observer-sidecar-scan [--dir <path>] | "
-        "claude-klabauter-bin-sentinel | ceremony-hook <ceremony-name> | "
+        "agent-klabauter-bin-sentinel | ceremony-hook <ceremony-name> | "
         "mis-channelled-box | working-repo-registration [--fix] | hook-currency [--check-only] | "
         "git-perf-currency [--fix] | rag-registration",
         file=sys.stderr,
@@ -332,7 +332,7 @@ def _resolve_repo_identity() -> str | None:
     failure, same "never raise" contract as the rest of this subcommand."""
     try:
         spec = importlib.util.spec_from_file_location(
-            "_claude_klabauter_setup_for_identity", _SETUP_PY_PATH
+            "_agent_klabauter_setup_for_identity", _SETUP_PY_PATH
         )
         if spec is None or spec.loader is None:
             return None
@@ -429,7 +429,7 @@ def _is_readable_script(path: str) -> bool:
     return True
 
 
-def cmd_claude_klabauter_bin_sentinel(argv: list[str]) -> int:
+def cmd_agent_klabauter_bin_sentinel(argv: list[str]) -> int:
     """Is the engine repo's `coordinator/bin/` a populated, usable checkout?
 
     The sentinel is READ, never exec'd, and that is what this probe tests.
@@ -455,14 +455,14 @@ def cmd_claude_klabauter_bin_sentinel(argv: list[str]) -> int:
     sentinel = os.path.join(mkb_bin, "archive-stamp-cli.py")
     if not os.path.isdir(mkb_bin):
         print(
-            f"CLAUDE-KLABAUTER-BIN PROBE: '{mkb_bin}' missing — wrong checkout or stale clone; "
-            "confirm repos.claude_klabauter points at the repo root",
+            f"AGENT-KLABAUTER-BIN PROBE: '{mkb_bin}' missing — wrong checkout or stale clone; "
+            "confirm repos.agent_klabauter points at the repo root",
             file=sys.stderr,
         )
         return 1
     if not _is_readable_script(sentinel):
         print(
-            f"CLAUDE-KLABAUTER-BIN PROBE: sentinel '{sentinel}' missing or unreadable — "
+            f"AGENT-KLABAUTER-BIN PROBE: sentinel '{sentinel}' missing or unreadable — "
             f"stale/partial engine-repo migration; restore this one file, e.g. "
             f"`git checkout -- {sentinel}`",
             file=sys.stderr,
@@ -534,16 +534,16 @@ def cmd_mis_channelled_box(argv: list[str]) -> int:
     from cli_shared import resolve_python
 
     try:
-        root, resolution_class = _resolve_claude_klabauter.resolve_claude_klabauter_root_with_class()
+        root, resolution_class = _resolve_agent_klabauter.resolve_agent_klabauter_root_with_class()
     except Exception:  # noqa: BLE001 — a health probe must never itself raise/block the boot path
         return 0
 
-    if resolution_class != _resolve_claude_klabauter.RESOLUTION_RESOLVED_ENGINE:
+    if resolution_class != _resolve_agent_klabauter.RESOLUTION_RESOLVED_ENGINE:
         # A live working tree isn't running a published channel at all.
         return 0
 
     try:
-        declared = _resolve_claude_klabauter.resolve_engine_target()
+        declared = _resolve_agent_klabauter.resolve_engine_target()
     except Exception:  # noqa: BLE001
         return 0
 
@@ -573,7 +573,7 @@ def cmd_mis_channelled_box(argv: list[str]) -> int:
 
 
 def cmd_working_repo_registration(argv: list[str]) -> int:
-    """Confirm `engine.working_repos.claude_klabauter` is registered and
+    """Confirm `engine.working_repos.agent_klabauter` is registered and
     points at THIS repo's own root (`_REPO_ROOT`, derived from `__file__` —
     never re-derived via a resolver lookup, never cwd; see module docstring
     "working-repo-registration" entry for why re-deriving would re-enact the
@@ -583,7 +583,7 @@ def cmd_working_repo_registration(argv: list[str]) -> int:
     Identity-gated first (`_resolve_repo_identity`): when this root does not
     resolve as the engine repo (e.g. a downstream clone, which ships
     this same `coordinator/bin/` tree but must NEVER register this key —
-    see `scripts/setup.py::register_claude_klabauter_root`'s docstring), this
+    see `scripts/setup.py::register_agent_klabauter_root`'s docstring), this
     subcommand is a no-op. Bare form: silent pass (0), same as any other
     not-applicable-here health probe. `--fix` form: refuses to write
     (fails closed) and reports the skip on stdout rather than acting.
@@ -633,7 +633,7 @@ def cmd_working_repo_registration(argv: list[str]) -> int:
         if fix:
             print(
                 "working-repo-registration --fix: SKIP — this repo's identity resolved as "
-                f"{identity!r}, not the engine's own; engine.working_repos.claude_klabauter is "
+                f"{identity!r}, not the engine's own; engine.working_repos.agent_klabauter is "
                 "not this checkout's key to write (writing it here would register a non-"
                 "working-repo clone as a working repo)."
             )
@@ -649,22 +649,22 @@ def cmd_working_repo_registration(argv: list[str]) -> int:
     if not fix:
         if not registered:
             print(
-                "WORKING-REPO PROBE: engine.working_repos.claude_klabauter is not registered — "
+                "WORKING-REPO PROBE: engine.working_repos.agent_klabauter is not registered — "
                 "this repo will resolve the PUBLISHED engine, not its own live tree, once a "
                 "published engine is registered. Fix: workday-start-health-probes.py "
                 "working-repo-registration --fix  (or: machine-local set "
-                f"engine.working_repos.claude_klabauter {expected}  or re-run: python3 scripts/setup.py)",
+                f"engine.working_repos.agent_klabauter {expected}  or re-run: python3 scripts/setup.py)",
                 file=sys.stderr,
             )
             return 1
         if not matches:
             print(
-                "WORKING-REPO PROBE: engine.working_repos.claude_klabauter is registered as "
+                "WORKING-REPO PROBE: engine.working_repos.agent_klabauter is registered as "
                 f"{registered!r} but this repo's root is {expected!r} — this repo will resolve "
                 "the PUBLISHED engine, not its own live tree, once a published engine is "
                 "registered. Fix: workday-start-health-probes.py working-repo-registration "
                 "--fix  (or: machine-local set "
-                f"engine.working_repos.claude_klabauter {expected}  or re-run: python3 scripts/setup.py)",
+                f"engine.working_repos.agent_klabauter {expected}  or re-run: python3 scripts/setup.py)",
                 file=sys.stderr,
             )
             return 1
@@ -680,7 +680,7 @@ def cmd_working_repo_registration(argv: list[str]) -> int:
     if matches:
         print(
             "working-repo-registration --fix: already correct — "
-            f"engine.working_repos.claude_klabauter={registered!r} — nothing to write."
+            f"engine.working_repos.agent_klabauter={registered!r} — nothing to write."
         )
         return 0
 
@@ -708,7 +708,7 @@ def cmd_working_repo_registration(argv: list[str]) -> int:
         return 1
 
     print(
-        "working-repo-registration --fix: wrote engine.working_repos.claude_klabauter — "
+        "working-repo-registration --fix: wrote engine.working_repos.agent_klabauter — "
         f"old={old_value!r} new={expected!r}"
     )
     return 0
@@ -1035,7 +1035,7 @@ def cmd_rag_registration(argv: list[str]) -> int:
 _SUBCOMMANDS = {
     "rag-registration": cmd_rag_registration,
     "observer-sidecar-scan": cmd_observer_sidecar_scan,
-    "claude-klabauter-bin-sentinel": cmd_claude_klabauter_bin_sentinel,
+    "agent-klabauter-bin-sentinel": cmd_agent_klabauter_bin_sentinel,
     "ceremony-hook": cmd_ceremony_hook,
     "mis-channelled-box": cmd_mis_channelled_box,
     "working-repo-registration": cmd_working_repo_registration,

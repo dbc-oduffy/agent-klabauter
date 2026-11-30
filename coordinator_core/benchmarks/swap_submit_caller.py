@@ -67,7 +67,7 @@ class HookTimeoutUnreadable(RuntimeError):
 
 def hook_timeout_s() -> float:
     """Seconds the harness gives the submit hook before killing it: the env override when it parses
-    to a positive number, else the claude-klabauter-side twin of the DoE `_CHILD_BUDGET_S`."""
+    to a positive number, else the agent-klabauter-side twin of the DoE `_CHILD_BUDGET_S`."""
     try:
         override = float(os.environ.get(HOOK_TIMEOUT_ENV, ""))
     except ValueError:
@@ -317,7 +317,7 @@ def link_hook_entrypoint(source_root: Path, root: Path) -> None:
     bin_dst.mkdir(parents=True, exist_ok=True)
     boot._link_or_copy(str(bin_src / f"{ENTRYPOINT}.py"), str(bin_dst / f"{ENTRYPOINT}.py"))
     skip = shutil.ignore_patterns("__pycache__", "tests")
-    for rel in (Path("lib"), Path("..") / "lib" / "resolve-claude-klabauter"):
+    for rel in (Path("lib"), Path("..") / "lib" / "resolve-agent-klabauter"):
         src = (bin_src / rel).resolve()
         if src.is_dir():
             shutil.copytree(src, (bin_dst / rel).resolve(), ignore=skip, copy_function=boot._link_or_copy, dirs_exist_ok=True)

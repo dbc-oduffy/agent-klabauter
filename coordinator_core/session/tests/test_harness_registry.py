@@ -492,7 +492,7 @@ class TestNameAndSocketFields:
             "sessionId": "sess-named",
             "pid": 1,
             "procStart": ticks,
-            "name": "claude-klabauter-57",
+            "name": "agent-klabauter-57",
             "messagingSocketPath": "/tmp/cc-socks/57557.sock",
         }
         (sessions_dir / "1.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -500,7 +500,7 @@ class TestNameAndSocketFields:
 
         record = hr.lookup("sess-named")
         assert record is not None
-        assert record.name == "claude-klabauter-57"
+        assert record.name == "agent-klabauter-57"
         assert record.messaging_socket_path == "/tmp/cc-socks/57557.sock"
 
     def test_name_and_socket_absent_default_none(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -13,7 +13,7 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX settings-home bod
 
 _FOREIGN_BODY = (
     "#!/usr/bin/env python3\n"
-    "from _resolve_claude_klabauter import exec_cli\n"
+    "from _resolve_agent_klabauter import exec_cli\n"
     'exec_cli("claude-author")\n'
 )
 
@@ -30,14 +30,14 @@ def _run(stub_env, doe_clone: str, *, check_only: bool) -> int:  # noqa: F811
         check_only=check_only,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=doe_clone,
         claude_home_dir=str(stub_env["claude_home"]),
     )
 
 
 def test_default_setup_on_standalone_plugin_clone_rewrites_foreign_body(stub_env) -> None:  # noqa: F811
-    wrapper_src = stub_env["claude_klabauter_root"] / "coordinator" / "bin" / "claude-author.py"
+    wrapper_src = stub_env["agent_klabauter_root"] / "coordinator" / "bin" / "claude-author.py"
     body = stub_env["settings_bin"] / "claude-author"
     body.parent.mkdir(parents=True, exist_ok=True)
     body.write_text(_FOREIGN_BODY)
@@ -58,7 +58,7 @@ def test_check_only_leaves_foreign_body_untouched(stub_env) -> None:  # noqa: F8
 
 
 def test_default_setup_on_working_repo_clone_rewrites_foreign_body(stub_env) -> None:  # noqa: F811
-    wrapper_src = stub_env["claude_klabauter_root"] / "coordinator" / "bin" / "claude-author.py"
+    wrapper_src = stub_env["agent_klabauter_root"] / "coordinator" / "bin" / "claude-author.py"
     body = stub_env["settings_bin"] / "claude-author"
 
     assert _run(stub_env, str(stub_env["doe_clone"]), check_only=False) == 0

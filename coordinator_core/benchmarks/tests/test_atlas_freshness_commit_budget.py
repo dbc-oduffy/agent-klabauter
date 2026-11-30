@@ -42,7 +42,7 @@ macOS Darwin, k=8, three runs: 1.0 procs each, 50.3-55.8ms process time."""
 SPAWN_COUNT_HEADROOM = 0.5
 """Spawn counts are near-deterministic; headroom covers one retry-shaped variance, never a spawn."""
 
-_CLAUDE_KLABAUTER_ROOT = str(Path(__file__).resolve().parents[2].parent)
+_AGENT_KLABAUTER_ROOT = str(Path(__file__).resolve().parents[2].parent)
 _NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 _FILE_INDEX = """\
@@ -113,7 +113,7 @@ def _write_driver(driver: Path, repo: Path, counter: Path, do_commit: bool) -> N
 import sys
 from pathlib import Path
 
-sys.path.insert(0, r"{_CLAUDE_KLABAUTER_ROOT}")
+sys.path.insert(0, r"{_AGENT_KLABAUTER_ROOT}")
 from coordinator_core.ops.ceremony.git_native import commit_scoped
 
 repo = Path(r"{repo}")
@@ -131,7 +131,7 @@ msg.write_text(f"add new file {{n}}\\n", encoding="utf-8")
 
 def _env() -> dict:
     env = dict(os.environ)
-    env.setdefault("COORDINATOR_ENGINE_ROOT", _CLAUDE_KLABAUTER_ROOT)
+    env.setdefault("COORDINATOR_ENGINE_ROOT", _AGENT_KLABAUTER_ROOT)
     return env
 
 

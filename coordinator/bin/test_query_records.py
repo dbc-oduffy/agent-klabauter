@@ -102,7 +102,7 @@ class WhereOperatorGrammarParityTests(unittest.TestCase):
 
         Pinned because the module docstring named `--limit` in its UNSUPPORTED
         list from 2026-08-14 (when the parser gained it, 632ce6533) to
-        2026-08-20, and a claude-klabauter-em session read the docstring instead of
+        2026-08-20, and a agent-klabauter-em session read the docstring instead of
         measuring — then told example-cockpit-repo-em the flag "is not exposed on
         our trampoline" and "caps at the op's default 50", filed it, and
         offered to build what already existed. Cockpit's own measurement
@@ -201,7 +201,7 @@ class ListSchemasTests(unittest.TestCase):
         import types
 
         fake_cc_invoke = types.ModuleType("cc_invoke")
-        fake_cc_invoke.require_dispatch_engine_on_path = lambda: "/fake/claude-klabauter/root"
+        fake_cc_invoke.require_dispatch_engine_on_path = lambda: "/fake/agent-klabauter/root"
 
         fake_records_query_ops = types.ModuleType(
             "coordinator_core.ops.records_query"
@@ -237,13 +237,13 @@ class ListSchemasTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(out, "audit\ndebt\nhandoff\n")
 
-    def test_list_schemas_claude_klabauter_root_resolution_failure_exits_3(self) -> None:
+    def test_list_schemas_agent_klabauter_root_resolution_failure_exits_3(self) -> None:
         import types
 
         fake_cc_invoke = types.ModuleType("cc_invoke")
 
         def _raise():
-            raise RuntimeError("CLAUDE_KLABAUTER_ROOT not set")
+            raise RuntimeError("AGENT_KLABAUTER_ROOT not set")
 
         fake_cc_invoke.require_dispatch_engine_on_path = _raise
 
@@ -257,13 +257,13 @@ class ListSchemasTests(unittest.TestCase):
             else:
                 sys.modules["cc_invoke"] = orig
         self.assertEqual(rc, 3)
-        self.assertIn("CLAUDE_KLABAUTER_ROOT resolution failed", err)
+        self.assertIn("AGENT_KLABAUTER_ROOT resolution failed", err)
 
     def test_list_schemas_engine_import_failure_exits_3(self) -> None:
         import types
 
         fake_cc_invoke = types.ModuleType("cc_invoke")
-        fake_cc_invoke.require_dispatch_engine_on_path = lambda: "/fake/claude-klabauter/root"
+        fake_cc_invoke.require_dispatch_engine_on_path = lambda: "/fake/agent-klabauter/root"
 
         orig_cc_invoke = sys.modules.get("cc_invoke")
         orig_ops_records_query = sys.modules.get("coordinator_core.ops.records_query")
@@ -295,34 +295,34 @@ class UnportedFlagFailLoudTests(unittest.TestCase):
     def test_validate_all_fails_loud_not_silent(self) -> None:
         code, stderr = self._run_capture_stderr(["--type", "debt", "--validate-all"])
         self.assertNotEqual(code, 0)
-        self.assertIn("--validate-all: not ported — claude-klabauter BIG_PORT", stderr)
+        self.assertIn("--validate-all: not ported — agent-klabauter BIG_PORT", stderr)
 
     def test_fleet_fails_loud(self) -> None:
         code, stderr = self._run_capture_stderr(["--type", "debt", "--fleet"])
         self.assertNotEqual(code, 0)
-        self.assertIn("--fleet: not ported — claude-klabauter BIG_PORT", stderr)
+        self.assertIn("--fleet: not ported — agent-klabauter BIG_PORT", stderr)
 
     def test_key_fails_loud(self) -> None:
         code, stderr = self._run_capture_stderr(["--type", "debt", "--key", "x"])
         self.assertNotEqual(code, 0)
-        self.assertIn("--key: not ported — claude-klabauter BIG_PORT", stderr)
+        self.assertIn("--key: not ported — agent-klabauter BIG_PORT", stderr)
 
     def test_include_unparseable_fails_loud(self) -> None:
         code, stderr = self._run_capture_stderr(["--type", "debt", "--include-unparseable"])
         self.assertNotEqual(code, 0)
-        self.assertIn("--include-unparseable: not ported — claude-klabauter BIG_PORT", stderr)
+        self.assertIn("--include-unparseable: not ported — agent-klabauter BIG_PORT", stderr)
 
     def test_show_toplevel_fails_loud(self) -> None:
         code, stderr = self._run_capture_stderr(["--type", "debt", "--show-toplevel"])
         self.assertNotEqual(code, 0)
-        self.assertIn("--show-toplevel: not ported — claude-klabauter BIG_PORT", stderr)
+        self.assertIn("--show-toplevel: not ported — agent-klabauter BIG_PORT", stderr)
 
     def test_fleet_equals_form_fails_loud(self) -> None:
         code, stderr = self._run_capture_stderr(["--type", "debt", "--fleet=1"])
         self.assertNotEqual(code, 0)
-        self.assertIn("--fleet: not ported — claude-klabauter BIG_PORT", stderr)
+        self.assertIn("--fleet: not ported — agent-klabauter BIG_PORT", stderr)
 
     def test_unported_flag_wins_even_before_missing_type_error(self) -> None:
         code, stderr = self._run_capture_stderr(["--validate-all"])
         self.assertNotEqual(code, 0)
-        self.assertIn("--validate-all: not ported — claude-klabauter BIG_PORT", stderr)
+        self.assertIn("--validate-all: not ported — agent-klabauter BIG_PORT", stderr)

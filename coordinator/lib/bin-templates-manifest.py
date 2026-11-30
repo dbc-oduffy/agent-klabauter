@@ -1,6 +1,6 @@
 """
 bin-templates-manifest.py — single source of truth for which of DoE's
-`coordinator/templates/bin/` artifacts claude-klabauter's installer classifies as
+`coordinator/templates/bin/` artifacts agent-klabauter's installer classifies as
 `code` vs `operator-config`, and how it installs each one.
 
 Imported (never executed) by:
@@ -11,10 +11,10 @@ Imported (never executed) by:
 
 `ml_bin` (`coordinator_core/install/substrate.py`'s `plugin_root / "templates"
 / "bin"`) resolves to DoE's tree — every artifact this manifest names is
-authored and owned by DoE; claude-klabauter only classifies and copies it. That
+authored and owned by DoE; agent-klabauter only classifies and copies it. That
 classification used to live in four hand-maintained tuples
 (`_ML_FAMILY_FILES` / `_CH_FAMILY_FILES` / `_ML_EXPLICIT_FILES` /
-`_PLATFORM_LOCALIZE_FILES`) hardcoded against a directory claude-klabauter does not
+`_PLATFORM_LOCALIZE_FILES`) hardcoded against a directory agent-klabauter does not
 own, which is exactly how `coordinator-settings-home` (stale since Jul 6)
 and `claude-machine-local.ps1` (stale since Jul 22) drifted silently. This
 manifest is the fix: ONE declared, tested table, edited HERE and nowhere
@@ -37,11 +37,11 @@ destination (NOT a code/config classifier — see substrate.py's own
 
 Negative spec: do NOT add `_CH_FAMILY_FILES`'s three names here
 (`claude-home`, `_claude_home.py`, `claude-home.cmd`). Their source is
-`coordinator/lib/claude-home/` — CLAUDE-KLABAUTER'S OWN tree, not DoE's
+`coordinator/lib/claude-home/` — AGENT-KLABAUTER'S OWN tree, not DoE's
 `templates/bin/` — so they are out of this manifest's scope by
 construction; `_CH_FAMILY_FILES` stays a separate, hand-maintained tuple in
-substrate.py. Likewise `_RM_FAMILY_FILES` (`_resolve_claude_klabauter.py`, sourced
-from `coordinator/lib/resolve-claude-klabauter/`) is out of scope for the same
+substrate.py. Likewise `_RM_FAMILY_FILES` (`_resolve_agent_klabauter.py`, sourced
+from `coordinator/lib/resolve-agent-klabauter/`) is out of scope for the same
 reason. Folding either in would make this manifest's own parity test lie —
 it walks DoE's `templates/bin/` directory, and neither family's source
 lives there.

@@ -1,22 +1,22 @@
 """
-coordinator_core.engine_root — ported from coordinator/lib/coordinator-claude-klabauter-root.sh
+coordinator_core.engine_root — ported from coordinator/lib/coordinator-agent-klabauter-root.sh
 (DoE clean-slate migration, sourced-lib variant — DoE .sh is left untouched; its ~60
-`source coordinator-claude-klabauter-root.sh` callers switch to `import coordinator_core.engine_root`
+`source coordinator-agent-klabauter-root.sh` callers switch to `import coordinator_core.engine_root`
 in a later gated wave, per port-template variant "SOURCED LIB").
 
-Purpose: resolves the claude-klabauter sibling-repo root, analogous to how CLAUDE_HOME->~/.claude
+Purpose: resolves the agent-klabauter sibling-repo root, analogous to how CLAUDE_HOME->~/.claude
 works for the coordinator meta-repo. Mirror-image of the content-root pointer generator
 (which resolves the content root from inside a clone-relative context) — this module resolves
-CLAUDE_KLABAUTER_ROOT for callers already running inside the claude-klabauter engine.
+AGENT_KLABAUTER_ROOT for callers already running inside the agent-klabauter engine.
 
-Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § C1 / AC1
-Windows portability rung: docs/plans/2026-07-14-claude-klabauter-windows-portability.md § C1
+Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § C1 / AC1
+Windows portability rung: docs/plans/2026-07-14-agent-klabauter-windows-portability.md § C1
 
 Resolution chain (rung 1 renamed by C14; the rest unchanged from the bash oracle):
   1. COORDINATOR_ENGINE_ROOT env var — if already set, return it unchanged. The
-     retired CLAUDE_KLABAUTER_ROOT is read at this rung only to report itself as retired
+     retired AGENT_KLABAUTER_ROOT is read at this rung only to report itself as retired
      (see `coordinator_engine_root_env`); it never supplies a value.
-  2. `machine-local get repos.claude_klabauter` (CLI, PATH-resolved) — delegates to the
+  2. `machine-local get repos.agent_klabauter` (CLI, PATH-resolved) — delegates to the
      §4c four-rung discovery ladder (explicit env override -> OS-keyed search-root
      marker autodiscovery -> path-exceptions -> registry.local.toml fallback). Does NOT
      reimplement those rungs here — shells out exactly like the bash oracle's Rung 2, so
@@ -28,15 +28,15 @@ Public API:
     def coordinator_engine_root() -> str   — mirrors the shell function of the same name.
         Returns the resolved absolute path. Raises RuntimeError (message = the bash
         oracle's stderr remediation text) on failure. Unlike the shell function this
-        does NOT export CLAUDE_KLABAUTER_ROOT into os.environ on success as a side effect free
+        does NOT export AGENT_KLABAUTER_ROOT into os.environ on success as a side effect free
         of caller intent — callers that want the §4b idempotency-gate behavior set
-        os.environ["CLAUDE_KLABAUTER_ROOT"] themselves after a successful call.
+        os.environ["AGENT_KLABAUTER_ROOT"] themselves after a successful call.
 
 Negative-spec:
     - Does NOT reimplement the machine-local registry.toml/registry.local.toml parser —
       shells out to the `machine-local` CLI (PATH-resolved), exactly like the bash
       oracle's Rung 2 and the pointer generator's Tier 2.
-    - Does NOT export CLAUDE_KLABAUTER_ROOT to os.environ as a side effect (the bash oracle does,
+    - Does NOT export AGENT_KLABAUTER_ROOT to os.environ as a side effect (the bash oracle does,
       per its own §4b idempotency-gate docstring) — a pure resolver is safer to import
       from a long-lived process (e.g. a future op) where implicit env mutation on
       import-time-adjacent calls would be a surprising side effect. Callers that need
@@ -70,10 +70,10 @@ _RUNG2_TIMEOUT_SECS = 2.0
 _REGISTRY_READ_TIMEOUT_TOKEN = "machine-local registry read timed out"
 
 _REMEDIATION = (
-    "coordinator_engine_root: cannot resolve CLAUDE_KLABAUTER_ROOT — repos.claude_klabauter is not set.\n"
-    "  The machine-local registry has no 'repos.claude_klabauter' entry on this machine.\n"
+    "coordinator_engine_root: cannot resolve AGENT_KLABAUTER_ROOT — repos.agent_klabauter is not set.\n"
+    "  The machine-local registry has no 'repos.agent_klabauter' entry on this machine.\n"
     "  Remediate (choose one):\n"
-    "    machine-local set repos.claude_klabauter /path/to/claude-klabauter\n"
+    "    machine-local set repos.agent_klabauter /path/to/agent-klabauter\n"
     "    Re-run /coordinator:install to populate the repos.* registry entries.\n"
     "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c"
 )
@@ -84,9 +84,9 @@ _REMEDIATION = (
 #: key does nothing for a read that didn't get far enough to see it. Carries
 #: `_REGISTRY_READ_TIMEOUT_TOKEN` (AC3b).
 _TIMEOUT_REMEDIATION = (
-    "coordinator_engine_root: cannot resolve CLAUDE_KLABAUTER_ROOT — "
+    "coordinator_engine_root: cannot resolve AGENT_KLABAUTER_ROOT — "
     f"{_REGISTRY_READ_TIMEOUT_TOKEN}.\n"
-    "  The `machine-local get repos.claude_klabauter` subprocess did not return within "
+    "  The `machine-local get repos.agent_klabauter` subprocess did not return within "
     f"{_RUNG2_TIMEOUT_SECS}s.\n"
     "  This is a hung/slow read, not a missing registry entry — re-run once the machine's "
     "load has settled.\n"
@@ -134,7 +134,7 @@ def _self_located_root() -> Optional[str]:
 
 
 def coordinator_engine_root() -> str:
-    """Resolve the claude-klabauter sibling-repo root via the documented chain.
+    """Resolve the agent-klabauter sibling-repo root via the documented chain.
 
     Returns the resolved absolute path (as read — no realpath/normalization beyond
     the source's own whitespace-strip, mirroring the bash oracle's behavior).
@@ -150,15 +150,15 @@ def coordinator_engine_root() -> str:
     # entire point of the idempotency gate.
     #
     # READ THROUGH THE C10 ACCESSOR, NEVER THE RAW NAME. A literal
-    # "CLAUDE_KLABAUTER_ROOT" here is rewritten by the publish transform, which splits
+    # "AGENT_KLABAUTER_ROOT" here is rewritten by the publish transform, which splits
     # env-var names as readily as module names — so the mirror's copy of this
-    # rung looks for CLAUDE_KLABAUTER_ROOT and can never see the CLAUDE_KLABAUTER_ROOT a
+    # rung looks for AGENT_KLABAUTER_ROOT and can never see the AGENT_KLABAUTER_ROOT a
     # live-tree caller actually exported. That made Rung 1 inert across the
     # tree boundary, which is precisely the DR-326 case it exists to serve,
     # and the warm server exporting the mirror's root fleet-wide makes the
     # crossing the common path on this box rather than the edge one.
     # COORDINATOR_ENGINE_ROOT is transform-stable, so the accessor crosses
-    # intact where the raw name cannot. Surfaced by claude-klabauter-ff,
+    # intact where the raw name cannot. Surfaced by agent-klabauter-ff,
     # 2026-08-20, reproduced under a synthetic HOME.
     existing = coordinator_engine_root_env("engine_root.coordinator_engine_root") or ""
     if existing:
@@ -176,7 +176,7 @@ def coordinator_engine_root() -> str:
             from coordinator_core.win_portability import no_console_creationflags
 
             result = subprocess.run(
-                [ml_bin, "get", "repos.claude_klabauter"],
+                [ml_bin, "get", "repos.agent_klabauter"],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -204,11 +204,11 @@ def coordinator_engine_root() -> str:
     raise RuntimeError(_REMEDIATION)
 
 
-#: `coordinator_core/engine_root.py`'s parent-of-parent is the claude-klabauter repo
+#: `coordinator_core/engine_root.py`'s parent-of-parent is the agent-klabauter repo
 #: root — no chicken-and-egg with resolving the very root this module exists
 #: to resolve, since the shim's path is fixed relative to this file, not to
-#: any already-resolved CLAUDE_KLABAUTER_ROOT value.
-_SHIM_PATH = Path(__file__).resolve().parent.parent / "coordinator" / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py"
+#: any already-resolved AGENT_KLABAUTER_ROOT value.
+_SHIM_PATH = Path(__file__).resolve().parent.parent / "coordinator" / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py"
 
 #: Review: code-reviewer — the free-rung early returns below (Rung 1, Rung
 #: 1.5) hardcode this literal rather than importing the shim's
@@ -226,7 +226,7 @@ _RESOLUTION_RESOLVED_ENGINE_LITERAL = "resolved-engine"
 #: Sanctioned path-load consumer surface: `coordinator_core` (this module only)
 #: reaches the shim's underscore-prefixed `_ml_dir`, `_registry_value`,
 #: `_resolve_published_engine` and `_is_stamped_engine_root`, plus
-#: `resolve_claude_klabauter_root_with_class` and the `RESOLUTION_*` constants (matching
+#: `resolve_agent_klabauter_root_with_class` and the `RESOLUTION_*` constants (matching
 #: declaration in the shim's module docstring). Changing the shim's rung-0 or
 #: published-engine predicate obliges updating this wrapper's rung-0 check in the
 #: same change; `test_engine_root_two_tier.py`'s agreement tests are the backstop.
@@ -241,20 +241,20 @@ def _load_shim() -> types.ModuleType:
     if not _SHIM_PATH.is_file():
         raise RuntimeError(
             f"coordinator_engine_root_with_class: shim not found at '{_SHIM_PATH}' — "
-            "broken or partial claude-klabauter checkout."
+            "broken or partial agent-klabauter checkout."
         )
-    spec = importlib.util.spec_from_file_location("_claude_klabauter_root_gate_shim", _SHIM_PATH)
+    spec = importlib.util.spec_from_file_location("_agent_klabauter_root_gate_shim", _SHIM_PATH)
     if spec is None or spec.loader is None:
         # A bare `assert` here is stripped under
         # `python -O`/PYTHONOPTIMIZE, degrading this fail-loud check to an
         # unguarded AttributeError two lines below; an explicit raise
         # survives an optimized run.
         # foreign-identity: SUBJECT — root-resolution failure, broadly reachable;
-        # remedy names the checkout (claude-klabauter) that must exist (audit row 4,
+        # remedy names the checkout (agent-klabauter) that must exist (audit row 4,
         # engine_root.py:362, shim-path leg)
         raise RuntimeError(
             f"coordinator_engine_root_with_class: could not build an import spec "
-            f"for shim at '{_SHIM_PATH}' — broken or partial claude-klabauter checkout."
+            f"for shim at '{_SHIM_PATH}' — broken or partial agent-klabauter checkout."
         )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -368,18 +368,18 @@ def is_published_engine_mirror(root: str) -> bool:
 def coordinator_engine_root_with_class() -> Tuple[Optional[str], str]:
     """Resolve the engine root AND the DR-132 resolution class alongside it.
 
-    Wraps the shim's `resolve_claude_klabauter_root_with_class()` and never reimplements
-    its ladder. No rung returns a claude-klabauter tree (PM ruling 2026-11-05):
+    Wraps the shim's `resolve_agent_klabauter_root_with_class()` and never reimplements
+    its ladder. No rung returns a agent-klabauter tree (PM ruling 2026-11-05):
       1. `COORDINATOR_ENGINE_ROOT` answers only when it is an existing dir
          carrying an engine stamp (the shim's `_is_stamped_engine_root`, the same
-         predicate as `warm.engine_root.is_engine_root`); a claude-klabauter tree
-         carries no stamp, so the stamp is the never-claude-klabauter test. Class
+         predicate as `warm.engine_root.is_engine_root`); a agent-klabauter tree
+         carries no stamp, so the stamp is the never-agent-klabauter test. Class
          `_RESOLUTION_RESOLVED_ENGINE_LITERAL`, matching the shim.
       2. Otherwise the shim's published engine, memoized module-scope on the
          registry mtime pair (see `_reset_gate_memo()`).
     With no stamped published engine the shim returns `(None, 'unresolved')`
     and this function passes it through, never raising; callers print
-    `shim.unresolved_engine_message()` (how to fetch claude-klabauter).
+    `shim.unresolved_engine_message()` (how to fetch agent-klabauter).
     """
     shim = _load_shim()
 
@@ -398,7 +398,7 @@ def coordinator_engine_root_with_class() -> Tuple[Optional[str], str]:
     if cached is not None:
         return cached
 
-    result = shim.resolve_claude_klabauter_root_with_class()
+    result = shim.resolve_agent_klabauter_root_with_class()
     # An unresolved answer is not memoized: provisioning a stamp into an already
     # registered engine path leaves the registry mtime pair unchanged.
     if result[0]:
@@ -420,7 +420,7 @@ def coordinator_engine_root_with_class() -> Tuple[Optional[str], str]:
 # second 256-site sweep.
 #
 # NEGATIVE SPEC — the dual-read fallback is a TIME-BOXED WINDOW, NOT A SHIM:
-#   - The old name (`CLAUDE_KLABAUTER_ROOT`) is never republished as new API — it is
+#   - The old name (`AGENT_KLABAUTER_ROOT`) is never republished as new API — it is
 #     only ever READ here, never the spelling anything is told to write.
 #   - The window closes in C14, once a publish round converges the live tree
 #     and the published mirror on the new name. A reader that treats this
@@ -430,7 +430,7 @@ def coordinator_engine_root_with_class() -> Tuple[Optional[str], str]:
 #     C14's exit condition is evidence ("no reading site has hit the fallback
 #     in N days"), not an unverifiable claim.
 _ENGINE_ROOT_NEW_VAR = "COORDINATOR_ENGINE_ROOT"
-_ENGINE_ROOT_OLD_VAR = "CLAUDE_KLABAUTER_ROOT"
+_ENGINE_ROOT_OLD_VAR = "AGENT_KLABAUTER_ROOT"
 
 _ENGINE_ROOT_FALLBACK_EMITTED: "set[str]" = set()
 
@@ -446,7 +446,7 @@ def _reset_engine_root_env_advisories() -> None:
 def coordinator_engine_root_env(site: str) -> Optional[str]:
     """Read accessor for the engine-root env var. The dual-read window is CLOSED.
 
-    Answers from `COORDINATOR_ENGINE_ROOT` only. `CLAUDE_KLABAUTER_ROOT` is still READ
+    Answers from `COORDINATOR_ENGINE_ROOT` only. `AGENT_KLABAUTER_ROOT` is still READ
     but never RETURNED: a set-but-retired old name produces the retired
     advisory and a census row, then `None`. Returns `None` if neither is set —
     this accessor does not invent a value the caller didn't have before.
@@ -456,14 +456,14 @@ def coordinator_engine_root_env(site: str) -> Optional[str]:
     per-invocation value.
 
     PRECEDENCE IS LOAD-BEARING WHILE BOTH ARE SET: the new name wins, and the
-    disagreement advisory fires. A stale `CLAUDE_KLABAUTER_ROOT` inherited from an
+    disagreement advisory fires. A stale `AGENT_KLABAUTER_ROOT` inherited from an
     ancestor process must never override a fresh `COORDINATOR_ENGINE_ROOT` set
     by the immediate parent.
 
     NEGATIVE SPEC — WHAT THIS SEAM DOES NOT COVER. Closing the window here did
     NOT retire the old name across the engine, and reading this docstring as if
     it did is the error a review caught on 2026-08-20. Eight `ops/` modules
-    still read `CLAUDE_KLABAUTER_ROOT` directly through a module-local `_CLAUDE_KLABAUTER_ROOT_ENV`
+    still read `AGENT_KLABAUTER_ROOT` directly through a module-local `_AGENT_KLABAUTER_ROOT_ENV`
     and never reach this function, and three sites still export it to children.
     Until those are routed or carved out, "the old name no longer answers"
     is true of THIS SEAM and false of the engine.
@@ -490,7 +490,7 @@ def _maybe_emit_engine_root_retired(site: str, root_value: str = "") -> None:
     process) and append the same observation to the durable census.
 
     C14 CHANGED WHAT THIS MEANS, and the change is the point. Before C14 this
-    fired when `CLAUDE_KLABAUTER_ROOT` ANSWERED, and the census existed to evidence that
+    fired when `AGENT_KLABAUTER_ROOT` ANSWERED, and the census existed to evidence that
     nothing was reading it any more so the window could close. C14 closed the
     window on the other three precondition items instead — the mirror ships the
     new name, the deployed settings-home copies were re-provisioned and
@@ -531,7 +531,7 @@ def _maybe_emit_engine_root_retired(site: str, root_value: str = "") -> None:
 
 def _maybe_emit_engine_root_conflict(new_val: str, old_val: str) -> None:
     """Emit the both-set-and-disagree advisory (stderr, once per process) —
-    fires whenever `COORDINATOR_ENGINE_ROOT` and `CLAUDE_KLABAUTER_ROOT` are both set
+    fires whenever `COORDINATOR_ENGINE_ROOT` and `AGENT_KLABAUTER_ROOT` are both set
     to different values, naming both and which won."""
     global _ENGINE_ROOT_CONFLICT_EMITTED
     if _ENGINE_ROOT_CONFLICT_EMITTED:
@@ -539,7 +539,7 @@ def _maybe_emit_engine_root_conflict(new_val: str, old_val: str) -> None:
     _ENGINE_ROOT_CONFLICT_EMITTED = True
     print(
         f"coordinator_engine_root_env: COORDINATOR_ENGINE_ROOT={new_val!r} "
-        f"CLAUDE_KLABAUTER_ROOT={old_val!r} disagree — COORDINATOR_ENGINE_ROOT wins.",
+        f"AGENT_KLABAUTER_ROOT={old_val!r} disagree — COORDINATOR_ENGINE_ROOT wins.",
         file=sys.stderr,
     )
 
@@ -559,7 +559,7 @@ def coordinator_engine_root_env_exports(value: str) -> dict:
 
     Closed on the other three precondition items rather than on a soak: the
     published mirror ships the new name (its own fallback is the transformed
-    `CLAUDE_KLABAUTER_ROOT`, never `CLAUDE_KLABAUTER_ROOT`), the deployed settings-home
+    `AGENT_KLABAUTER_ROOT`, never `AGENT_KLABAUTER_ROOT`), the deployed settings-home
     copies were re-provisioned and validated by live execution under the new
     name alone, and the sibling consumers acknowledged — DoE's PM ruled the old
     name goes rather than being tolerated to the end of the window.
@@ -588,7 +588,7 @@ def coordinator_engine_root_env_exports(value: str) -> dict:
 # dies on the DISPATCH axis.
 #
 # ON THE OLD NAME'S FATE, corrected 2026-08-20: that refinement also said
-# CLAUDE_KLABAUTER_ROOT SURVIVES on the locator axis. It does not. DR-326's 2026-08-20
+# AGENT_KLABAUTER_ROOT SURVIVES on the locator axis. It does not. DR-326's 2026-08-20
 # amendment supersedes that clause on PM ruling -- the name is eliminated
 # outright and no axis inherits it, so the locator axis gets its own token-free
 # spelling (COORDINATOR_ENGINE_SOURCE_ROOT) rather than the legacy one. The
@@ -622,7 +622,7 @@ def coordinator_engine_root_env_exports(value: str) -> dict:
 #   Rejected: `COORDINATOR_SOURCE_ROOT` (ambiguous with the CONSUMING project's
 #   source, which is what most callers mean by "source root");
 #   `COORDINATOR_CHECKOUT_ROOT` (same ambiguity, and "checkout" names a git
-#   operation rather than the thing); `CLAUDE_KLABAUTER_ROOT` retained as the locator name
+#   operation rather than the thing); `AGENT_KLABAUTER_ROOT` retained as the locator name
 #   (carries the repo token the PM ruling removes, and the transform rewrites it).
 _ENGINE_SOURCE_ROOT_VAR = "COORDINATOR_ENGINE_SOURCE_ROOT"
 

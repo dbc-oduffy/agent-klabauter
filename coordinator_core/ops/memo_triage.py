@@ -161,7 +161,7 @@ _GENERIC_BOUNDARY_VOCAB = {
     "contract",
     "contracts",
     "scope",
-    "claude-klabauter",
+    "agent-klabauter",
     "doe",
     "coordinator",
     "central",
@@ -637,7 +637,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             ``memo_corpus_root(<worktree_root>)/archive``.
         project_slug (str, optional): the auto-memory project-slug directory
             name under ``~/.claude/projects/`` — e.g.
-            ``-Users-example-operator-X-claude-klabauter``. Absent → auto-memory corpus is
+            ``-Users-example-operator-X-agent-klabauter``. Absent → auto-memory corpus is
             empty (graceful-absent; cross-check still runs against
             docs/decisions + CLAUDE.md).
 

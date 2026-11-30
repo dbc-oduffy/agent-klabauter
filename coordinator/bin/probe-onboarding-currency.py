@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-probe-onboarding-currency.py — CLI trampoline over claude-klabauter
+probe-onboarding-currency.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.probe_onboarding_currency.
 
 P-13 drift probe: compares a repo's onboarded COORDINATOR_SCHEMA_VERSION stamp
@@ -17,12 +17,12 @@ see _resolve_plugin_root() below for why it is no longer the plugin-root
 default too), and forward argv/exit code.
 
 Plugin-root resolution note (b644d5a9 migration): this executable moved from
-Coordinator-content-repo into claude-klabauter while coordinator-schema-version stayed behind
+Coordinator-content-repo into agent-klabauter while coordinator-schema-version stayed behind
 in coordinator-content-repo's coordinator/ tree. The engine module's OWN dirname(SCRIPT_DIR)
 default (coordinator_core/ops/probe_onboarding_currency.py main(), used only
 when a caller sets SCRIPT_DIR but not PLUGIN_ROOT) assumed the script and the
 plugin payload were co-located — true in coordinator-content-repo, false here: it now lands
-on <claude-klabauter>/coordinator, which has no coordinator-schema-version at all. This
+on <agent-klabauter>/coordinator, which has no coordinator-schema-version at all. This
 trampoline no longer relies on that fallback: it always resolves
 COORDINATOR_CURRENCY_PLUGIN_ROOT explicitly via _resolve_plugin_root() below
 (env override wins verbatim, else content_root() + "/coordinator") before
@@ -43,7 +43,7 @@ Exit codes (never-block probe, per the ported module's own docstring): 0 in the
 overwhelming common case (probe ran, printed one of
 current|drift(...)|unstamped(legacy)|inconclusive(...)|source_is_live to stdout);
 1 ONLY on the F14 fatal guard (CLAUDE_HOME already ends in /.claude). On a
-Claude-klabauter-link failure (the engine root unresolvable / module not importable), this
+Agent-klabauter-link failure (the engine root unresolvable / module not importable), this
 trampoline mirrors the probe's own "never silently fail a caller" ethos: it
 prints an inconclusive(...) status line to stdout (so callers parsing the
 status string via a case statement degrade to their `inconclusive*` branch,
@@ -104,7 +104,7 @@ def _resolve_plugin_root() -> str | None:
 def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.probe_onboarding_currency import main as _op_main
     return _op_main
 
@@ -129,10 +129,10 @@ def main(argv: "list[str] | None" = None) -> int:
         op_main = _import_main()
     except RuntimeError as exc:
         print(
-            f"probe-onboarding-currency: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"probe-onboarding-currency: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
-        print(f"inconclusive(probe-infra: CLAUDE_KLABAUTER_ROOT resolution failed: {exc})")
+        print(f"inconclusive(probe-infra: AGENT_KLABAUTER_ROOT resolution failed: {exc})")
         return 0
     except ImportError as exc:
         print(

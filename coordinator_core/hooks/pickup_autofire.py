@@ -29,7 +29,7 @@ REDUCTIONS, never a behaviour change:
   (a) stdin/stdout JSON I/O becomes the `params`-dict-in / envelope-dict-out
       contract; `compute_context` takes the already-parsed payload dict
       directly.
-  (b) `_capture_producer`'s cross-plane `_engine_root.resolve_claude_klabauter_root()`
+  (b) `_capture_producer`'s cross-plane `_engine_root.resolve_agent_klabauter_root()`
       + `sys.path` insertion (reached from OUTSIDE this repo) collapses to
       a plain same-repo import of `coordinator_core.session.shape` —
       already this tree, no plane boundary to cross, no "engine

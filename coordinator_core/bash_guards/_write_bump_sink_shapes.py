@@ -547,7 +547,7 @@ def resolve_relative(base: str, target: str) -> Optional[str]:
     guard family's FAIL OPEN posture (see `translate_msys_path`).
 
     THE FIX this function exists for: on Windows, handing a POSIX-absolute
-    string like `/x/claude-klabauter/scratch/t.txt` to bare `os.path` anchors
+    string like `/x/agent-klabauter/scratch/t.txt` to bare `os.path` anchors
     it onto the process's current drive (`os.path.isabs` True on Python
     3.11/3.12 -> returned verbatim -> `os.path.realpath` anchors it later;
     `os.path.isabs` False on 3.13+ -> `os.path.join(base, expanded)`
@@ -570,7 +570,7 @@ def resolve_relative(base: str, target: str) -> Optional[str]:
 
     `base` is translated too, deliberately: `base` is the effective cwd
     threaded from the payload, and on Windows the Bash tool hands us
-    `/x/claude-klabauter` there just as readily as in `target` -- joining a
+    `/x/agent-klabauter` there just as readily as in `target` -- joining a
     relative target onto an untranslated POSIX `base` would reproduce the
     identical defect one level up.
     """

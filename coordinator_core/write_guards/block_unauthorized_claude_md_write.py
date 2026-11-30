@@ -93,8 +93,8 @@ Negative-spec — do NOT read this guard as reopening DR-058 generally:
     subagent writes (source, plans, handoffs, non-always-on docs) remains
     governed by DR-058 as written — EM intent still overrides there, and
     ``git diff`` review remains the accepted mitigation.
-  - DR-047 (DoE/claude-klabauter boundary redraw, contract-vs-engine split) is why
-    this guard is ENGINE-resident (``claude-klabauter
+  - DR-047 (DoE/agent-klabauter boundary redraw, contract-vs-engine split) is why
+    this guard is ENGINE-resident (``agent-klabauter
     coordinator_core/write_guards/``) rather than a DoE-side hook: the
     guard is a control-plane enforcement point, not doctrine prose, and
     DR-047's split places enforcement at the engine layer.

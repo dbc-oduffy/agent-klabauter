@@ -32,17 +32,17 @@ def test_import_leaves_sys_path_unchanged_and_binds_no_engine_name():
 
 AGENTS = [
     {"sessionId": "sid-me", "name": "coordinator-content-repo-9", "cwd": "/fake/coordinator-content-repo"},
-    {"sessionId": "sid-a", "name": "claude-klabauter-e3", "cwd": "/fake/claude-klabauter"},
+    {"sessionId": "sid-a", "name": "agent-klabauter-e3", "cwd": "/fake/agent-klabauter"},
     {"sessionId": "sid-b", "name": "example-cockpit-repo-67", "cwd": "/fake/example-cockpit-repo"},
     {"sessionId": "sid-bg", "cwd": "/fake/example-store-repo", "kind": "background"},
-    {"sessionId": "sid-a", "name": "claude-klabauter-e3", "cwd": "/fake/claude-klabauter"},
+    {"sessionId": "sid-a", "name": "agent-klabauter-e3", "cwd": "/fake/agent-klabauter"},
 ]
 
 
 def test_recipients_are_every_named_session_in_any_repo_minus_self_and_dupes():
     got = gbn.box_recipients(AGENTS, "sid-me")
 
-    assert [r["name"] for r in got] == ["claude-klabauter-e3", "example-cockpit-repo-67"]
+    assert [r["name"] for r in got] == ["agent-klabauter-e3", "example-cockpit-repo-67"]
 
 
 def test_a_skipped_session_is_not_a_recipient():

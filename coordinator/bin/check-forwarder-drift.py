@@ -8,7 +8,7 @@ the DERIVED forwarder set (a live scan of the engine repo's own `coordinator/bin
 against the INSTALLED forwarders in the settings-home `bin/` and the
 `~/.claude/bin` compat mirror, in both directions. Surfaces daily via
 /workday-start Step 1.10 Addon Health, alongside its sibling
-`check-plugin-drift.py` (git/venv/SHA drift) and `check-claude-klabauter-doctor-
+`check-plugin-drift.py` (git/venv/SHA drift) and `check-agent-klabauter-doctor-
 sentinel.py` (the engine's own doctor sentinel) — this probe closes the adjacent
 gap those two don't cover: a CLI landing in (or removed from) `coordinator/
 bin/` with no forwarder regenerated since, because no install has run.
@@ -23,14 +23,14 @@ prompt surface instructing an EM to invoke something that cannot resolve —
 and is not expected transient lag, so it gates.
 
 CONTENT axis (added 2026-08-12, docs/plans/2026-08-12-auto-arm-the-dual-boot-
-for-claude-klabauter-instal.md § C2): the NAME axis above answers only "does an
+for-agent-klabauter-instal.md § C2): the NAME axis above answers only "does an
 installed file with this name exist" — it never opens the file. The
 2026-08-12 incident (this plan's Problem section) was exactly that gap: this
 probe reported `364 derived == 364 installed` while the installed
-`_resolve_claude_klabauter.py` — the shim every forwarder execs,
+`_resolve_agent_klabauter.py` — the shim every forwarder execs,
 NOT itself one of the counted forwarders — was 486 lines behind its source
 and missing the entire two-tier engine gate. `_check_content_axis` below
-compares installed bytes for that lib (and any sibling `resolve-claude-klabauter`-
+compares installed bytes for that lib (and any sibling `resolve-agent-klabauter`-
 family lib substrate installs) against the source-of-truth copy under the
 resolved engine root. Same CITED-VS-UNCITED posture as the name axis'
 UNCITED leg: this axis is ALWAYS advisory (never affects the exit code, see
@@ -54,7 +54,7 @@ Exit codes:
       "could not determine" (AC6) — only on a positively-computed non-empty
       set. The CONTENT axis never contributes to this exit code (AC7).
 
-Spec backlink: cross-repo/inbox/2026-07-23-claude-central-em-claude-klabauter-pickup-assemble-heads-up.md
+Spec backlink: cross-repo/inbox/2026-07-23-claude-central-em-agent-klabauter-pickup-assemble-heads-up.md
 Spec backlink: pln-auto-arm-the-dual-boot-for-mak-a41c72 § C2
 Port of: coordinator/bin/check-plugin-drift.py (trampoline pattern)
 """
@@ -72,17 +72,17 @@ def _import_module():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.plugin_health import forwarder_drift as _op_module
 
-    return claude_klabauter_root, _op_module
+    return agent_klabauter_root, _op_module
 
 
 # Path-loaded libs substrate installs into settings-home/bin alongside every
 # generated forwarder (see module docstring's CONTENT axis section). Derived
 # from substrate's own install surface rather than hardcoded here (plan
 # C2 body) — `_RM_FAMILY_FILES` is substrate.py's own hand-maintained tuple
-# naming the resolve-claude-klabauter family (the same tuple `_install_bin_resolvers`'
+# naming the resolve-agent-klabauter family (the same tuple `_install_bin_resolvers`'
 # `rm_family` writer reads), so this stays in sync with whatever substrate
 # actually installs into that family without re-deriving substrate's own
 # install policy here.
@@ -92,13 +92,13 @@ def _content_axis_lib_names() -> tuple:
 
         return tuple(_RM_FAMILY_FILES)
     except ImportError:
-        return ("_resolve_claude_klabauter.py",)
+        return ("_resolve_agent_klabauter.py",)
 
 
 def _content_axis_source_dir(dispatch_root: str) -> Path:
-    """Source-of-truth dir for the resolve-claude-klabauter lib family — the same
-    `<root>/coordinator/lib/resolve-claude-klabauter` join `_install_bin_
-    resolvers`'s `resolve_claude_klabauter_lib` local computes (coordinator_core/
+    """Source-of-truth dir for the resolve-agent-klabauter lib family — the same
+    `<root>/coordinator/lib/resolve-agent-klabauter` join `_install_bin_
+    resolvers`'s `resolve_agent_klabauter_lib` local computes (coordinator_core/
     install/substrate.py); not itself exposed as a callable there, so
     re-derived here from the structural layout fact, not substrate's
     install policy.
@@ -138,7 +138,7 @@ def _content_axis_source_dir(dispatch_root: str) -> Path:
     if source_root is None:
         source_root = dispatch_root
         _warn_content_axis_fell_back(dispatch_root)
-    return Path(source_root) / "coordinator" / "lib" / "resolve-claude-klabauter"
+    return Path(source_root) / "coordinator" / "lib" / "resolve-agent-klabauter"
 
 
 _CONTENT_AXIS_FALLBACK_EMITTED = False
@@ -158,10 +158,10 @@ def _warn_content_axis_fell_back(dispatch_root: str) -> None:
     )
 
 
-def _check_content_axis(fd_module, claude_klabauter_root: str) -> "tuple[list, bool]":
+def _check_content_axis(fd_module, agent_klabauter_root: str) -> "tuple[list, bool]":
     """CONTENT axis (AC5): compares installed bytes for each name in
     `_content_axis_lib_names()` against its source-of-truth copy under
-    `_content_axis_source_dir(claude_klabauter_root)`. Returns (stdout_lines,
+    `_content_axis_source_dir(agent_klabauter_root)`. Returns (stdout_lines,
     any_drift); `any_drift` is informational only — `main()` never lets it
     change the CLI's exit code (AC7 — see module docstring's CONTENT axis
     section: a stale path-loaded lib between a source edit and the next
@@ -186,7 +186,7 @@ def _check_content_axis(fd_module, claude_klabauter_root: str) -> "tuple[list, b
             False,
         )
 
-    source_dir = _content_axis_source_dir(claude_klabauter_root)
+    source_dir = _content_axis_source_dir(agent_klabauter_root)
     checked = 0
     unresolved = 0
     drifted: "list[str]" = []
@@ -234,9 +234,9 @@ def _check_content_axis(fd_module, claude_klabauter_root: str) -> "tuple[list, b
 
 def main(argv: "list[str] | None" = None) -> int:
     try:
-        claude_klabauter_root, op_module = _import_module()
+        agent_klabauter_root, op_module = _import_module()
     except RuntimeError as exc:
-        print(f"check-forwarder-drift.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"check-forwarder-drift.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 0
     except ImportError as exc:
         print(
@@ -248,7 +248,7 @@ def main(argv: "list[str] | None" = None) -> int:
 
     rc = op_module.main((sys.argv[1:] if argv is None else argv))
 
-    for line in _check_content_axis(op_module, claude_klabauter_root)[0]:
+    for line in _check_content_axis(op_module, agent_klabauter_root)[0]:
         print(line)
 
     return rc

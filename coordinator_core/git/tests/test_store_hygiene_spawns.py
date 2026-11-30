@@ -220,7 +220,7 @@ _STALE_NAMES = [
 _YOUNG_S = 20 * 60
 _AGED_S = sh.ORPHAN_PACK_AGE_S + 600
 _TRIPLET = ["pack-aaa.pack", "pack-aaa.idx", "pack-aaa.rev"]
-_UNKNOWN = ["claude-klabauter-tail", "claude-klabauter-tail", ".keepme", "pack-aaa.keep", "multi-pack-index.tmp"]
+_UNKNOWN = ["agent-klabauter-tail", "agent-klabauter-tail", ".keepme", "pack-aaa.keep", "multi-pack-index.tmp"]
 
 
 @pytest.mark.spawns_process

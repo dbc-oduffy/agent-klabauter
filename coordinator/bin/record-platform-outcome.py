@@ -139,7 +139,7 @@ _PLATFORM_MAP = {
 }
 
 
-GENERATES = []  # writes state/platform-outcomes/<platform>/<machine>/<surface>.yaml under _surface_root() == coordinator_registry.content_root() (the coordinator content repo), never claude-klabauter's own tree — see module docstring "WRITE-TARGET RESOLUTION"
+GENERATES = []  # writes state/platform-outcomes/<platform>/<machine>/<surface>.yaml under _surface_root() == coordinator_registry.content_root() (the coordinator content repo), never agent-klabauter's own tree — see module docstring "WRITE-TARGET RESOLUTION"
 
 
 class RecordPlatformOutcomeError(RuntimeError):

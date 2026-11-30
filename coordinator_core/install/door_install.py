@@ -1842,8 +1842,8 @@ def engine_carries_entrypoint_script(engine_root: Path, name: str) -> bool:
         it.
       - RENAME. `setup/percolate-hooks/percolate-store.yaml`'s `substitute`
         section rewrites repo-identifying names at publish time, so
-        `check-claude-klabauter-doctor-sentinel.sh` lands as
-        `check-claude-klabauter-doctor-sentinel.py`. The script IS published;
+        `check-agent-klabauter-doctor-sentinel.sh` lands as
+        `check-agent-klabauter-doctor-sentinel.py`. The script IS published;
         the NAME the door would ask for is not.
 
     Measured 2026-08-29: 14 of 365 door-eligible names had no script under
@@ -1857,7 +1857,7 @@ def engine_carries_entrypoint_script(engine_root: Path, name: str) -> bool:
     fall_through` spawns `<engine_root>\\coordinator\\bin\\<name>.py` -- the
     same absent path. And on Windows the `.exe` outranks the `.cmd` in
     PATHEXT, so the broken image SHADOWS the `publish.cmd` forwarder that
-    does work (it resolves claude-klabauter's own tree via `_resolve_claude_klabauter.py`). The
+    does work (it resolves agent-klabauter's own tree via `_resolve_agent_klabauter.py`). The
     net effect is a name that worked before it was cut over and fails after.
 
     Checked at INSTALL time, against the root actually being installed from,
@@ -1989,7 +1989,7 @@ def launcher_is_installable(engine_root: Path, name: str) -> bool:
       1. THE EXCLUDED AND THE RENAMED. `coordinator/bin/<name>.py` exists HERE
          and not in the engine -- the publisher chain that produces the mirror
          (`publish`, `percolate-push`, `percolate-round`,
-         `coordinator-publish`), claude-klabauter's own migrations and probes, and the
+         `coordinator-publish`), agent-klabauter's own migrations and probes, and the
          names `percolate-store.yaml`'s `substitute` section rewrites. These
          get no launcher: they are repo-side tools, run from their own
          checkout, and PM-ruled 2026-08-29 ("we shouldn't need a publish.exe

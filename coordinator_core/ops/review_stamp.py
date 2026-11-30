@@ -134,7 +134,7 @@ _MULTI_SEP = "\x1e"
 _HEADER_SENTINEL = "\x02"
 
 
-#: The ISO instant this op is published to claude-klabauter. A plan is
+#: The ISO instant this op is published to agent-klabauter. A plan is
 #: "subject" (must carry a valid review_stamp to reach `implemented`) only
 #: when authorized/created strictly after this instant — see
 #: `is_subject_plan`. DELETE-WHEN: never (this is a permanent historical
@@ -143,8 +143,8 @@ _REVIEW_STAMP_CUTOFF = "2026-09-28T00:00:00Z"
 
 #: The slate's own delivery is exempt — its plans predate the stamp op by
 #: construction and cannot have minted one. DELETE-WHEN: this deliverable
-#: closes (dlv-coordinator-claude-klabauter-restructure-to-beat-v-9a5ca9).
-_SLATE_EXEMPT_DELIVERABLE = "dlv-coordinator-claude-klabauter-restructure-to-beat-v-9a5ca9"
+#: closes (dlv-coordinator-agent-klabauter-restructure-to-beat-v-9a5ca9).
+_SLATE_EXEMPT_DELIVERABLE = "dlv-coordinator-agent-klabauter-restructure-to-beat-v-9a5ca9"
 
 
 def is_subject_plan(fm_data: Dict[str, Any]) -> bool:

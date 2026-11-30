@@ -1,12 +1,12 @@
 # coordinator → deliverable-rollup producer contract (FROZEN)
 
 > **What this is.** The FROZEN producer-side contract of the structured payload that the
-> coordinator control-plane engine (**claude-klabauter**) derives and returns via the `deliverable.rollup` op.
+> coordinator control-plane engine (**agent-klabauter**) derives and returns via the `deliverable.rollup` op.
 > It defines the return-field schema, per-field grain/cardinality/precision, and the resolution
 > semantics (DIRECT — slice-1 only), so that **DoE** can build its completion-entry fold render
 > (C5 of `coordinator-content-repo:docs/plans/2026-07-06-mechanize-execution-record-fold.md`) against a stable
-> schema — without further co-design on the claude-klabauter side.
-> claude-klabauter *derives and resolves*; DoE *composes the prose* and owns the completion entry.
+> schema — without further co-design on the agent-klabauter side.
+> agent-klabauter *derives and resolves*; DoE *composes the prose* and owns the completion entry.
 >
 > **Who consumes this.** A context-less DoE EM building the `/workstream-complete` completion-entry
 > fold render (their C5). Everything needed to wire the call and render the field values is in this
@@ -21,7 +21,7 @@
 > does not cover rag ingest or cockpit display of the rollup payload — those are out of scope for
 > slice-1 (see § "Out of scope"). See § "Out of scope" for the full exclusion list.
 >
-> **Status: FROZEN — v1.0, frozen 2026-07-06.** Freeze gate cleared on the claude-klabauter side: the
+> **Status: FROZEN — v1.0, frozen 2026-07-06.** Freeze gate cleared on the agent-klabauter side: the
 > `deliverable.rollup` op shipped, all AC7 tests pass, and the command-type dispatch smoke is green
 > (a JSON-RPC `dispatch_message` invocation resolves a known deliverable end-to-end — the DR-215
 > command-type equivalent of the retired resident-daemon live-socket check; there is no resident
@@ -37,7 +37,7 @@
 >   `archive/handoffs`, `archive/specs`. The gate below assumed the reader
 >   (`coordinator_render_rollup.py`) was DoE-side and would need a reader-widen-before-writer-flips
 >   round trip per § 5.2. That assumption was wrong: since the finish-strangler port,
->   `coordinator_render_rollup.py` is **claude-klabauter-resident**, and it is **count-agnostic** over
+>   `coordinator_render_rollup.py` is **agent-klabauter-resident**, and it is **count-agnostic** over
 >   `artifacts_matched` (`grep -c artifacts_matched coordinator_core/ops/coordinator_render_rollup.py`
 >   returns 0 — the field appears nowhere in that reader's production path). Ruled in
 >   `cross-repo/inbox/2026-08-13-coordinator-content-repo-em-spec-backlink-id-form-ruled-and-rollup-cleared.md`:
@@ -57,13 +57,13 @@
 >   in `deliverable_rollup.py`) had NOT been flipped at the time of this entry. Also corrects a
 >   pre-existing, unrelated staleness in the `scan_incomplete` row and § 1.3: `archive/specs` was
 >   already a live scan root in the scanner but was missing from both tables before this edit.
->   **Superseded same-day**: the "claude-klabauter notifies DoE, DoE widens, DoE acks" framing this entry
+>   **Superseded same-day**: the "agent-klabauter notifies DoE, DoE widens, DoE acks" framing this entry
 >   assumed was itself mistaken — see the entry above for the correction and the reply that
 >   cleared the gate.
 > - **2026-07-26 (additive widen, post-freeze v1.0):** `scan_incomplete` (bool) added to the
 >   emitted payload. Followed the § 5.2 reader-widen-before-writer-flips protocol: DoE widened
 >   their `coordinator_render_rollup` reader first (`be8b5d88`, additive/absent-safe), replied
->   confirming readiness, and claude-klabauter flipped the writer to emit the field on every response
+>   confirming readiness, and agent-klabauter flipped the writer to emit the field on every response
 >   (including the safe-empty shapes). No breaking change; no version bump.
 > - **2026-07-25 (citation re-point):** Tri-plane boundary spec-backlink re-pointed to
 >   `docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md`, the ratified successor
@@ -71,7 +71,7 @@
 >   citation is retained alongside as the historical source. Prose/citation-only; no field, grain,
 >   cardinality, or resolution semantics changed, so this is outside the § 5 bump protocol and does
 >   not reopen the FROZEN v1.0 gate.
-> - **2026-07-06 (op-gap amend, post-freeze v1.0):** initiative-entity resolution root relocated from the scanned-worktree `state/initiatives/` to the claude-klabauter central-state root (worktree-local fail-open fallback); section-3 negative-spec amended for the env-miss-only non-git machine-local registry subprocess. Schema/wire shape UNCHANGED — op-gap, no version bump, no re-vendor required.
+> - **2026-07-06 (op-gap amend, post-freeze v1.0):** initiative-entity resolution root relocated from the scanned-worktree `state/initiatives/` to the agent-klabauter central-state root (worktree-local fail-open fallback); section-3 negative-spec amended for the env-miss-only non-git machine-local registry subprocess. Schema/wire shape UNCHANGED — op-gap, no version bump, no re-vendor required.
 > - **2026-07-06 (FROZEN, v1.0):** freeze gate cleared — op shipped (`deliverable.rollup`,
 >   COMPUTE_ONLY, common_dir-keyed), AC7 suite green, command-type dispatch smoke green. DoE builds
 >   its C5 render against this frozen schema.
@@ -80,8 +80,8 @@
 >   field schema derived from C0 findings doc; recall envelope recorded verbatim.
 >
 > **Spec backlinks.**
-> - Plan (source of truth): `docs/plans/2026-07-06-claude-klabauter-deliverable-spine-factsupply-op.md`
-> - C0 findings: `docs/plans/2026-07-06-claude-klabauter-deliverable-spine-factsupply-op.c0-findings.md`
+> - Plan (source of truth): `docs/plans/2026-07-06-agent-klabauter-deliverable-spine-factsupply-op.md`
+> - C0 findings: `docs/plans/2026-07-06-agent-klabauter-deliverable-spine-factsupply-op.c0-findings.md`
 > - Demand memo: `cross-repo/inbox/2026-07-06-2026-07-06-completion-fold-factsupply-unlock.md`
 > - Boundary adjudication: `cross-repo/inbox/2026-07-06-completion-fold-boundary-reply.md` (Option B)
 > - Deliverable spine: `docs/decisions/DR-207-deliverable-spine-initiative-entity.md`
@@ -94,7 +94,7 @@
 
 ## 0. Contract summary (read this first)
 
-Claude-klabauter's `deliverable.rollup` op (`COMPUTE_ONLY` — DR-208 five-question classification in
+Agent-klabauter's `deliverable.rollup` op (`COMPUTE_ONLY` — DR-208 five-question classification in
 `coordinator_core/authz/classification.py`) resolves initiative forward-edges from the live
 deliverable-spine read-model given a `deliverable_id` wire parameter, and returns them as
 structured fields. No prose is composed; no state is written.
@@ -105,7 +105,7 @@ result is one factual sentence in the entry: *"advances initiative R"* (direct F
 see § 3 for semantic-honesty note).
 
 **Three planes, three roles:**
-- **claude-klabauter** — derives initiative forward-edges from its deliverable-spine read-model; owns this
+- **agent-klabauter** — derives initiative forward-edges from its deliverable-spine read-model; owns this
   contract; returns structured fields only.
 - **DoE (coordinator-claude)** — consumes the structured fields via `cc_invoke`; composes the
   completion-entry prose and the `/workstream-complete` entry fold; owns the call site, the
@@ -116,7 +116,7 @@ see § 3 for semantic-honesty note).
   that is a separate contract (see § "Out of scope").
 
 **Producer precision guarantee.** A *present* `advances_initiatives` entry is a high-confidence
-edge; claude-klabauter includes only what it can resolve to a real `state/initiatives/<id>.yaml` file.
+edge; agent-klabauter includes only what it can resolve to a real `state/initiatives/<id>.yaml` file.
 An *empty* list is a safe null, never a guess. A wrong initiative entry is worse than none —
 DoE renders it as a confident false fact.
 
@@ -179,7 +179,7 @@ The op scans:
   frontmatter fence), read via a dedicated YAML reader rather than the markdown-frontmatter
   parser. Folded into `RESOLVABLE_ARTIFACT_ROOTS` alongside the four roots above once the reply
   in `cross-repo/inbox/2026-08-13-coordinator-content-repo-em-spec-backlink-id-form-ruled-and-rollup-cleared.md`
-  established the reader is count-agnostic and claude-klabauter-resident (see Changelog).
+  established the reader is count-agnostic and agent-klabauter-resident (see Changelog).
 
 A handoff-only scan under-counts direct recall because the `initiative` FK co-occurs with
 `deliverable_id` predominantly in plan frontmatter, not handoff frontmatter.
@@ -189,7 +189,7 @@ A handoff-only scan under-counts direct recall because the `initiative` FK co-oc
 ## 2. Recall envelope (verbatim from C0 findings)
 
 > As of 2026-07-06, of 46 fleet `deliverable_id`s, **2 resolve a non-empty rollup** (both →
-> the single `claude-klabauter-strangler` initiative); transitive resolution is **0**. The op returns an
+> the single `agent-klabauter-strangler` initiative); transitive resolution is **0**. The op returns an
 > empty `advances_initiatives` for ~96% of deliverables today. This is a substrate-population
 > state, not an op defect: recall appreciates automatically as the `initiative` FK is populated
 > across plans/stubs. **Leverage-unlock: populating the `initiative` FK across the deliverable
@@ -207,7 +207,7 @@ decision. The freeze brief names the measured recall numbers; it is NOT sufficie
 **A present `advances_initiatives` entry is a high-confidence edge. An empty list is a safe null,
 never a guess.**
 
-Claude-klabauter's `deliverable.rollup` op resolves only what it can pin unambiguously:
+Agent-klabauter's `deliverable.rollup` op resolves only what it can pin unambiguously:
 
 - **`advances_initiatives`** — an entry is included only when: (i) the artifact's `initiative`
   frontmatter FK is non-null, AND (ii) a real `state/initiatives/<id>.yaml` file exists for
@@ -237,19 +237,19 @@ Malformed or injected values (e.g. `../`, absolute paths, embedded nulls) return
 an error, because the token simply does not match any artifact's frontmatter value.
 
 **Resolution-semantics note.** Initiative entity files (`state/initiatives/<id>.yaml`) are
-resolved from the **claude-klabauter central-state root** (`coordinator_state_root --central`, confirmed
-Claude-klabauter-resident under DR-209 tri-plane state-placement law), with a **worktree-local fail-open
-fallback** when the claude-klabauter root is unresolvable (`CLAUDE_KLABAUTER_ROOT` env-miss AND `machine-local get
-Repos.claude_klabauter` returns nothing). For claude-klabauter's own worktree the central directory and the
-worktree-local directory coincide (`coordinator_claude_klabauter_root` IS claude-klabauter's repo root), so
-Claude-klabauter-own rollups resolve correctly via either branch.
+resolved from the **agent-klabauter central-state root** (`coordinator_state_root --central`, confirmed
+Agent-klabauter-resident under DR-209 tri-plane state-placement law), with a **worktree-local fail-open
+fallback** when the agent-klabauter root is unresolvable (`AGENT_KLABAUTER_ROOT` env-miss AND `machine-local get
+Repos.agent_klabauter` returns nothing). For agent-klabauter's own worktree the central directory and the
+worktree-local directory coincide (`coordinator_agent_klabauter_root` IS agent-klabauter's repo root), so
+Agent-klabauter-own rollups resolve correctly via either branch.
 
 **No git subprocess — hard invariant.** This op reads on-disk frontmatter and YAML only. It MUST
 NOT spawn any git subprocess. It has no staged-index reads to perform; the `commit.anchors`
 git-subprocess carve-out does NOT apply here and does NOT transfer. **Single non-git subprocess
-carve-out (env-miss only, memoized once per process):** on `CLAUDE_KLABAUTER_ROOT` env-miss, the op may
-invoke `machine-local get repos.claude_klabauter` (a non-git, read-only registry lookup) at most
-once per process lifetime to resolve the claude-klabauter central-state root; the result is memoized at
+carve-out (env-miss only, memoized once per process):** on `AGENT_KLABAUTER_ROOT` env-miss, the op may
+invoke `machine-local get repos.agent_klabauter` (a non-git, read-only registry lookup) at most
+once per process lifetime to resolve the agent-klabauter central-state root; the result is memoized at
 module scope (`_RESOLVED_CENTRAL_ROOT` sentinel) so all subsequent calls return the cached value
 without spawning a process. This carve-out preserves the `COMPUTE_ONLY` classification — the
 subprocess is non-git, non-state-mutating, and read-only; none of the five DR-208 answers flip.
@@ -316,10 +316,10 @@ widen.
 
 All post-freeze changes follow **reader-widen-before-writer-flips**:
 
-1. Claude-klabauter notifies DoE via cross-repo memo, naming the added/changed field and the effective date.
+1. Agent-klabauter notifies DoE via cross-repo memo, naming the added/changed field and the effective date.
 2. DoE widens its render (accepts the new value; old behaviour unchanged for existing values)
    and replies confirming readiness.
-3. Claude-klabauter begins emitting the new field/value only after DoE confirms.
+3. Agent-klabauter begins emitting the new field/value only after DoE confirms.
 
 **Additive changes** (new optional field, new `resolution_mode` enum value, relaxed cardinality,
 new sub-field in `advances_initiatives`): follow the widen-before-flip protocol; no schema version
@@ -332,7 +332,7 @@ expected to be extremely rare; the design intent is additive-only evolution.
 
 **Example additive non-breaking widen — transitive resolution mode.** A future slice may add
 `resolution_mode: "transitive"` to the payload (when DAG edges and downstream initiative FKs are
-populated). This is a `resolution_mode` enum widen — DoE widens its render before claude-klabauter emits
+populated). This is a `resolution_mode` enum widen — DoE widens its render before agent-klabauter emits
 the new value. The schema shape is unchanged; only the enum vocabulary expands. DoE would
 then render *"unblocks initiative R"* when `resolution_mode` is `"transitive"`.
 
@@ -346,7 +346,7 @@ this contract**:
 - **DoE's completion-entry prose fold (C1–C4)** — the entry title, body, `## Execution
   Observations` fold, and all prose outside the rollup sentence. DoE's own design surface.
 - **`cc_invoke` shim / DoE-side fail-open wiring** — the call site, error handling, and
-  TWO-SIGNAL rc interpretation live in DoE's code. Claude-klabauter authors the contract and the op;
+  TWO-SIGNAL rc interpretation live in DoE's code. Agent-klabauter authors the contract and the op;
   DoE authors the call site.
 - **Historical backfill** of rollups onto past completion entries — going-forward only. Past
   entries are not amended; slice-1 is populate-going-forward only.
@@ -358,5 +358,5 @@ this contract**:
 
 ---
 
-<!-- producer-contract: claude-klabauter deliverable.rollup op — coordinator→DoE structured fields.
+<!-- producer-contract: agent-klabauter deliverable.rollup op — coordinator→DoE structured fields.
      FROZEN v1.0 (2026-07-06) — op shipped + AC7 green + command-type dispatch smoke green. -->

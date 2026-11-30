@@ -38,7 +38,7 @@ WHAT THIS MODULE OWNS, per the Director of Engineering's enumeration (C11's chun
       an unreachable http endpoint fails open at the HARNESS layer
       (`docs/research/warm-engine-premise/c10-http-probe.md`, Q3); this
       module is what makes "unreachable" an ACTIONABLE, checked state on
-      the claude-klabauter side rather than an assumption.
+      the agent-klabauter side rather than an assumption.
     - skew self-eviction -- C9 (AC18/AC19): `main()`'s skew-only watchdog
       thread (`_ServerContext._skew_watchdog_loop`) retires a listener
       whose `engine_token` a publish has rotated past, without waiting for
@@ -646,7 +646,7 @@ def record_is_skewed(record: dict, root: Path) -> bool:
     not just a verdict" doctrine never engages, because the backend DID answer
     -- with a non-verdict, relayed verbatim, allow included.
 
-    Publishing the predicate is claude-klabauter's half of the fix: a direct reader can
+    Publishing the predicate is agent-klabauter's half of the fix: a direct reader can
     now ask the question without duplicating skew logic and without depending
     on `ensure_listener`'s side effects. The other half is the caller's, and it
     is a permission decision on their surface, not ours: a `-32002` answer must

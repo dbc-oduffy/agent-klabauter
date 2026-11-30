@@ -42,7 +42,7 @@ from coordinator_core.ops.check_arch_audit_staleness import main as _arch_stalen
 from coordinator_core.ops.check_weekly_staleness import (
     _claude_home as _cws_claude_home,
     _git_root as _cws_git_root,
-    _claude_klabauter_root as _cws_claude_klabauter_root,
+    _agent_klabauter_root as _cws_agent_klabauter_root,
     _same_path as _cws_same_path,
     main as _weekly_staleness_main,
 )
@@ -87,7 +87,7 @@ def _resolve_coordinator_state_root(coordinator_root: Path) -> Optional[str]:
     bridge used to mutate (AC-5 no-implicit-cwd).
 
     Both staleness modules carry duplicate copies of ``_git_root``/``_same_path``/
-    ``_claude_home``/``_claude_klabauter_root``; this reuses ``check_weekly_staleness``'s copies
+    ``_claude_home``/``_agent_klabauter_root``; this reuses ``check_weekly_staleness``'s copies
     (the two modules' copies are identical) rather than adding a third duplicate here.
     Returns None if the coordinator root isn't a git repo, or (meta-repo case) if
     the engine root can't be resolved — the caller degrades to "unknown" on None.
@@ -96,10 +96,10 @@ def _resolve_coordinator_state_root(coordinator_root: Path) -> Optional[str]:
     if git_root is None:
         return None
     if _cws_same_path(git_root, _cws_claude_home()):
-        claude_klabauter_root = _cws_claude_klabauter_root()
-        if claude_klabauter_root is None:
+        agent_klabauter_root = _cws_agent_klabauter_root()
+        if agent_klabauter_root is None:
             return None
-        return str(Path(claude_klabauter_root) / "state")
+        return str(Path(agent_klabauter_root) / "state")
     return str(Path(git_root) / "state")
 
 

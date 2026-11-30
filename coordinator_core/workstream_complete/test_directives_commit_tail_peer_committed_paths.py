@@ -396,8 +396,8 @@ def hooks_live_repo(tmp_path, monkeypatch):
     hook actually installed in `src`'s `.git/hooks/` (this fixture copies
     whatever is there, skipping any hook that isn't installed -- see the loop
     below; historically that meant the now-deleted `detect-staged-rollback`
-    gate, claude-klabauter ends with no pre-commit hook as of 2026-08-25) resolves the
-    claude-klabauter engine root via `coordinator/bin/lib/cc_invoke.py`'s registry
+    gate, agent-klabauter ends with no pre-commit hook as of 2026-08-25) resolves the
+    agent-klabauter engine root via `coordinator/bin/lib/cc_invoke.py`'s registry
     ladder, which has nothing to resolve a freshly-cloned, unregistered
     `dest` against and fails closed (`engine-root resolution failed`)
     without an explicit rung-1 override. `dest` runs the identical

@@ -37,7 +37,7 @@ Worktree resolution mirrors ``handoff_children.py`` and ``initiatives_serve.py``
     warning rather than raising — empty is safe for a nudge.
 
 Spec backlink: coordinator-content-repo:pln-per-repo-okr-goal-setting-syst-80bced § C3
-Refactor: docs/plans/2026-07-07-claude-klabauter-fork-provenance-creation-path-tooling.md § C1
+Refactor: docs/plans/2026-07-07-agent-klabauter-fork-provenance-creation-path-tooling.md § C1
 Parity/sibling: coordinator_core/ops/initiatives_serve.py, coordinator_core/ops/match_core.py
 """
 
@@ -183,7 +183,7 @@ def _handler(
                     If absent or empty, returns ``{"candidates": []}``.
         repo (str): Accepted and logged; path resolution uses ``repo_root``
                     (the router-supplied git common dir) NOT ``repo``.
-                    Negative-spec: claude-klabauter ops resolve paths from the router-supplied
+                    Negative-spec: agent-klabauter ops resolve paths from the router-supplied
                     repo_root — there is no cross-repo path registry in this op.
 
     Returns:

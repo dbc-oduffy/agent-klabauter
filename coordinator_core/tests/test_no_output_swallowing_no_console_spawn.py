@@ -86,7 +86,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: sites in the landing survey were operator-facing CLIs under
 #: `coordinator/bin/`, where a swallowed child is MOST visible to a human.
 #: `scripts/` and `coordinator/scripts/` were added 2026-08-25 after a census found
-#: FOUR live violations in `scripts/setup.py` alone -- `register_claude_klabauter_root`,
+#: FOUR live violations in `scripts/setup.py` alone -- `register_agent_klabauter_root`,
 #: `offer_warm_opt_in`, `install_machine_identity`,
 #: `_seed_fleet_env_root_from_klabauter`, every one a `machine-local set` spawn
 #: discarding the child's own reason for failing. `find_output_swallowing_spawns(

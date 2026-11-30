@@ -39,7 +39,7 @@ def _in_commit(receiver: Path, sha: str, rel: str) -> bool:
 
 
 def _memo_rel(topic: str) -> str:
-    return f"{_INBOX}/{_memo_filename(_dt.date.today().isoformat(), 'claude-klabauter-engine', topic)}"
+    return f"{_INBOX}/{_memo_filename(_dt.date.today().isoformat(), 'agent-klabauter-engine', topic)}"
 
 
 @pytest.fixture

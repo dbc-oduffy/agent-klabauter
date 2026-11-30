@@ -18,7 +18,7 @@ Coverage:
   (e) no repo_root             — well-formed empty payload, no raise (mirrors
                                   records.query's own contract)
 
-Spec backlink: docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md (C21)
+Spec backlink: docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md (C21)
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ def _make_git_repo(root: Path) -> Path:
         **no_console_creationflags(),
     )
     subprocess.run(
-        ["git", "config", "user.email", "campaign-enumerate-test@claude-klabauter.test"],
+        ["git", "config", "user.email", "campaign-enumerate-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True,

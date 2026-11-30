@@ -3,7 +3,7 @@
 
 Filed as a cross-repo ask by coordinator-content-repo-em
 (`cross-repo/inbox/2026-08-30-coordinator-content-repo-em-interpreter-write-sink-misses-the-
-bound-receiver.md`) after a claude-klabauter session wrote three files into
+bound-receiver.md`) after a agent-klabauter session wrote three files into
 Coordinator-content-repo's working tree through a `python - <<PY` heredoc and no foreign-repo
 bump fired, while the `git checkout` to revert them WAS correctly refused — the
 boundary held against the cleanup and not against the write.

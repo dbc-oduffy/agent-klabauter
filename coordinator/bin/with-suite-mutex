@@ -174,7 +174,7 @@ if _LIB_DIR not in sys.path:
 from cc_invoke import require_colocated_engine_on_path  # noqa: E402
 
 # The engine root must be on sys.path before the coordinator_core import
-# below: this file is also published into the claude-klabauter mirror, where
+# below: this file is also published into the agent-klabauter mirror, where
 # coordinator_core is NOT pip-installed and the interpreter's sys.path[0] is
 # this bin/ directory, not the checkout root (and this CLI is deliberately
 # repo-agnostic — resolved off this file's own location, never off cwd or

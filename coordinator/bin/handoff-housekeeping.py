@@ -38,7 +38,7 @@ three structural conditions, all of which this file must keep satisfying:
   2. `main` is callable as `main(argv) -> int`. **Arity is checked
      independently** — a zero-arity `def main():` passes a naive has-a-main
      check and then raises TypeError the first time the warm door calls it with
-     one argument. ~160 claude-klabauter names were once miscounted as warm-serving on
+     one argument. ~160 agent-klabauter names were once miscounted as warm-serving on
      exactly that basis.
   3. The module body is INERT — no work at import time.
 
@@ -72,8 +72,8 @@ from pathlib import Path
 _DEFAULT_CAP = 150
 
 
-def _ensure_claude_klabauter_on_path() -> str:
-    """Put the claude-klabauter root on `sys.path` and return it.
+def _ensure_agent_klabauter_on_path() -> str:
+    """Put the agent-klabauter root on `sys.path` and return it.
 
     Resolved from this file's own location (`<root>/coordinator/bin/<name>.py`),
     never from cwd — this door is invoked from arbitrary worktrees.
@@ -142,7 +142,7 @@ def _report_heal_inbox(result: dict) -> None:
         if failed:
             print(
                 f"handoff-housekeeping: heal: {len(failed)} memo(s) failed to heal — "
-                f"check claude-klabauter logs",
+                f"check agent-klabauter logs",
                 file=sys.stderr,
             )
     except Exception as exc:  # noqa: BLE001 -- reporting a heal must never crash the cycle
@@ -223,7 +223,7 @@ def main(argv: "list[str] | None" = None) -> int:
         )
         return 2
 
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
 
     from coordinator_core.lifecycle import git_common_dir
     from coordinator_core.ops.fleet._common import main_worktree_root
@@ -295,14 +295,14 @@ def main(argv: "list[str] | None" = None) -> int:
         )
     if failed:
         print(
-            f"handoff-housekeeping: WARN: {len(failed)} move(s) failed — check claude-klabauter logs",
+            f"handoff-housekeeping: WARN: {len(failed)} move(s) failed — check agent-klabauter logs",
             file=sys.stderr,
         )
     return 1 if (failed or result.get("close_error") or heal_failed) else 0
 
 
 if __name__ == "__main__":
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
     from coordinator_core.cli_entry import recording_declared_writes
 
     with recording_declared_writes():

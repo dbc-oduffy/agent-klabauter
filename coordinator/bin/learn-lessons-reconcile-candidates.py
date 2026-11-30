@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# learn-lessons-reconcile-candidates — CLI trampoline over claude-klabauter
+# learn-lessons-reconcile-candidates — CLI trampoline over agent-klabauter
 # coordinator_core.learn_lessons_assemble (the candidate-restatement
 # generator for a doctrine-wiki edit: surfaces places in a target wiki file
 # that already say something adjacent to the text a dispatch is about to
@@ -49,7 +49,7 @@ def _import_module():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     import coordinator_core.learn_lessons_assemble as _mod
 
     return _mod
@@ -80,7 +80,7 @@ def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
     except RuntimeError as exc:
-        print(f"learn-lessons-reconcile-candidates: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"learn-lessons-reconcile-candidates: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(

@@ -22,7 +22,7 @@ run.
 Each module is loaded by file path (hyphenated, not import-able as a normal
 module) and its `cc_invoke.route` / `route_mutation` / `_resolve_repo_root` /
 `_stamp_archive_sweeps_liveness` seams are monkeypatched so this suite never
-needs a real claude-klabauter checkout or engine call -- it asserts only the
+needs a real agent-klabauter checkout or engine call -- it asserts only the
 exit_code -> refusal-shape translation.
 
 Spec backlink: state/dispatch-briefs/2026-08-20-a-refusal-cannot-exit-zero/C11.md

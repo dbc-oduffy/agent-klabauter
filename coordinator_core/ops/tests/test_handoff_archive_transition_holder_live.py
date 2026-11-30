@@ -167,7 +167,7 @@ def repo(tmp_path) -> _Repo:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "archive-transition-holder-live-test@claude-klabauter.test")
+    _git("config", "user.email", "archive-transition-holder-live-test@agent-klabauter.test")
     _git("config", "user.name", "archive-transition-holder-live Test")
     _git("config", "commit.gpgsign", "false")
     (root / "state" / "handoffs").mkdir(parents=True)

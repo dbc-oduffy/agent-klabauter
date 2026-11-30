@@ -9,7 +9,7 @@ loaded policy dict (C9's policy_loader) as input rather than encoding thresholds
 themselves — a policy-YAML data edit, not a code change, is how DoE amends the
 bar.
 
-Spec backlink: pln-claude-klabauter-auto-reconcile-pass-off-425848 § C2/C3
+Spec backlink: pln-agent-klabauter-auto-reconcile-pass-off-425848 § C2/C3
 """
 
 from __future__ import annotations

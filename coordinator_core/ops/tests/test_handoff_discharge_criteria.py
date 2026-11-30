@@ -75,7 +75,7 @@ def _run(coro):
 
 _WRAPPED_ACC_BODY = (
     "\n## Acceptance criteria\n\n"
-    "- [ ] Klabauter rows are re-published, and claude-klabauter's own destination-native\n"
+    "- [ ] Klabauter rows are re-published, and agent-klabauter's own destination-native\n"
     "      check (AC4 / C14 shape) returns zero residue.\n"
     "- [ ] The DOE-PORT adjacent class is explicitly ruled in or out of the\n"
     "      checker's scope.\n"

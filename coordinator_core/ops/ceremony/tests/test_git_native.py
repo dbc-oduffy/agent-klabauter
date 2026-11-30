@@ -2290,7 +2290,7 @@ def test_rewrite_head_spine_prunes_emptied_dirs_like_git(
     entry for the canonical empty tree. Before the prune, the rewrite wrote one
     anyway, so the root sha diverged from git's and the commit landed at rc=0
     carrying a tree git would never have produced -- no ladder, no refusal.
-    Reported by claude-klabauter-15 against three live callers; the triggering
+    Reported by agent-klabauter-15 against three live callers; the triggering
     shape is a rename that empties its source directory, i.e. an archival batch.
 
     Negative-spec: do NOT relax this to "the tree contains the right files".

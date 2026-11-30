@@ -113,14 +113,15 @@ def _split_ask(repo: Path, with_status: bool) -> None:
         path.write_text(json.dumps(data) + "\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize("run_id", ["pipeline-research-1", _ASK])
 @pytest.mark.parametrize("with_status", [False, True])
-def test_pipeline_run_close_releases_the_split_ask_and_build(repo, tmp_path, with_status):
+def test_close_releases_the_split_ask_and_build(repo, tmp_path, with_status, run_id):
     _split_ask(repo, with_status)
-    out = _close(repo, tmp_path, run_id="pipeline-research-1")
+    out = _close(repo, tmp_path, run_id=run_id)
     assert out["exit_code"] == 0 and out["research_block_dropped"] is True, out
     assert out["released_runs"] == [_BUILD]
     status = json.loads((repo / contract.status_rel(_ASK)).read_text())
-    assert status["status"] == contract.STATUS_HALTED and status[contract.CLOSED_BY_KEY] == _trail_rel("topic-pipeline-research-1")
+    assert status["status"] == contract.STATUS_HALTED and status[contract.CLOSED_BY_KEY] == _trail_rel(f"topic-{run_id}")
 
 
 def test_pipeline_run_with_no_matching_split_releases_nothing(repo, tmp_path):

@@ -89,7 +89,7 @@ def _install_stubs(
     monkeypatch.setattr(_mod.subprocess, "run", spy)
     monkeypatch.setattr(_mod.cli_shared, "machine_local_get", lambda key: registry.get(key))
     monkeypatch.setattr(_mod, "registry_get", lambda key: registry.get(key))
-    monkeypatch.setattr(_mod._resolve_claude_klabauter, "resolve_engine_target", lambda *a, **k: declared_target)
+    monkeypatch.setattr(_mod._resolve_agent_klabauter, "resolve_engine_target", lambda *a, **k: declared_target)
     monkeypatch.setattr(_mod, "same_path", lambda a, b: same_path_result)
     monkeypatch.setattr(_mod.Path, "is_dir", lambda self: is_dir)
     return spy

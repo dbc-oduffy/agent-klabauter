@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""scripts/setup.py — claude-klabauter standalone setup script (cross-platform).
+"""scripts/setup.py — agent-klabauter standalone setup script (cross-platform).
 
 AUTHORITATIVE REGISTRATION SURFACE for the agent-install contract of BOTH
-Claude-klabauter AND claude-klabauter — docs/install/agent-install-manifest.json
+Agent-klabauter AND agent-klabauter — docs/install/agent-install-manifest.json
 (this repo) and docs/install/klabauter-agent-install-manifest.json (the
 published mirror's INSTALL.md instructs the same invocation) both point
 ``standalone_setup_script.posix``/``.windows`` at this one file (see § C6
@@ -13,16 +13,16 @@ actually running it.
 
 Responsibilities:
   1. Step Zero system prerequisite checks (Python 3.11+, behavior-verified).
-  2. coordinator-claude sibling-dep check (hard — PM ruling 2026-08-03: "klabauter-claude-klabauter
+  2. coordinator-claude sibling-dep check (hard — PM ruling 2026-08-03: "klabauter-agent-klabauter
      is useless without DoE/coordinator-claude to wire into, it's a 100% hard dep for
      us"). Fails loud (exit 90) when missing/broken, unless the
      --skip-dep-check + --accept-missing-deps-risk override pair is supplied.
   3. AUTHORITATIVE idempotent registration, branched on `resolve_repo_identity`:
-     running from claude-klabauter, machine-local set repos.claude_klabauter AND
-     machine-local set engine.working_repos.claude_klabauter (same resolved value,
-     unchanged from before the branch existed); running from claude-klabauter,
-     machine-local set repos.claude_klabauter ONLY (neither claude_klabauter key is
-     written — see `register_claude_klabauter_root`'s docstring for why). Neither identity
+     running from agent-klabauter, machine-local set repos.agent_klabauter AND
+     machine-local set engine.working_repos.agent_klabauter (same resolved value,
+     unchanged from before the branch existed); running from agent-klabauter,
+     machine-local set repos.agent_klabauter ONLY (neither agent_klabauter key is
+     written — see `register_agent_klabauter_root`'s docstring for why). Neither identity
      resolvable: fail loud (exit 95), never guessed. Guard (both identities): if
      machine-local is absent (coordinator-claude hard-dep not installed) AND
      the override pair was NOT supplied, fail loud (exit 90) — the same contract as
@@ -32,13 +32,13 @@ Responsibilities:
      registration degrades gracefully (advisory, exit 0) — the operator already
      accepted the risk. Fail loud ONLY when machine-local IS present but the set
      fails, or when the override pair was not supplied.
-  4. Verification: `import coordinator_core` from CLAUDE_KLABAUTER_ROOT.
+  4. Verification: `import coordinator_core` from AGENT_KLABAUTER_ROOT.
   4b. Verification: PowerShell dialect guard ARMED state (`check_dialect_guard_armed`) —
       makes a disarmed `_dialect.py` (ImportError -> SILENT) loud at install time,
       naming the interpreter(s) probed. A disarmed guard exits 98 after the remaining
       steps; this check does not arm the guard (see C2 of
       docs/plans/2026-08-17-machine-first-install-surface.md).
-  5. Post-install health probe (bin/claude-klabauter-doctor-probe.py --step-zero --required-only)
+  5. Post-install health probe (bin/agent-klabauter-doctor-probe.py --step-zero --required-only)
      as best-effort; runs only the 4 required probes, not all 26.
   (There is no `coordinator_whoami` provisioning step. The package is RETIRED —
      this chain used to pip-install it editable under the operator's
@@ -46,20 +46,20 @@ Responsibilities:
      lost. Restoring it would reinstall a package the fleet removed on purpose,
      which is precisely the silent self-revert its retirement had to disarm.)
 
-Spec backlink: pln-claude-klabauter-install-doctor-system-f-537d61 § C2
-Spec backlink: pln-claude-klabauter-pure-python-shop-retire-0f8aee § C6
+Spec backlink: pln-agent-klabauter-install-doctor-system-f-537d61 § C2
+Spec backlink: pln-agent-klabauter-pure-python-shop-retire-0f8aee § C6
   (this file replaces scripts/setup.sh + scripts/setup.ps1 — one cross-platform
   naked-Python installer instead of a bash/PowerShell twin pair, per the
   project's pure-Python-shop mandate; DR-047/DR-059).
 Spec backlink: ~/.claude/plugins/coordinator-claude/coordinator/docs/wiki/agent-install-contract.md
-Resolver reference: this file's own `resolve_claude_klabauter_root` (CLAUDE_KLABAUTER_ROOT ladder)
+Resolver reference: this file's own `resolve_agent_klabauter_root` (AGENT_KLABAUTER_ROOT ladder)
   and `_resolve_coordinator_claude_root` (coordinator-claude sibling ladder) —
-  the bash `coordinator-claude-klabauter-root.sh` reference this docstring previously
+  the bash `coordinator-agent-klabauter-root.sh` reference this docstring previously
   named is retired (pure-Python-shop mandate, DR-047/DR-059; § C6 above).
 
 Usage:
   python3 scripts/setup.py [--i-am-agent] [--skip-dep-check --accept-missing-deps-risk]
-                            [--claude-klabauter-live-root <path>] [--coordinator-root <path>]
+                            [--agent-klabauter-live-root <path>] [--coordinator-root <path>]
                             [--with-test-deps]
                             [--register-only] [--deps-only] [--check] [--host codex,agy,grok]
                             [--warm on|off] [--repair forwarders] [--help]
@@ -74,7 +74,7 @@ Negative-spec:
   installer enumerates the PREDICTABLE set of interpreters declared
   consumers actually resolve to (at minimum its own resolved interpreter and
   bare `python3` on PATH — see `enumerate_provisioning_candidates`) and
-  plain `pip install`s the declared deps AND the claude-klabauter package itself
+  plain `pip install`s the declared deps AND the agent-klabauter package itself
   (`-e .`, so `[project.scripts]` console entrypoints materialise) into
   EACH, with NO override flag ever passed. A candidate found PEP-668
   externally-managed is a DESIGNED REFUSAL (exit 96,
@@ -106,7 +106,7 @@ Negative-spec:
   Does NOT seed harness plugin-enablement state into settings.local.json — that seed
   step was removed; ~/.claude / coordinator surfaces remain out of scope for this
   script.
-  Does NOT hardcode CLAUDE_KLABAUTER_ROOT — resolves via flag -> env -> repo-root ladder.
+  Does NOT hardcode AGENT_KLABAUTER_ROOT — resolves via flag -> env -> repo-root ladder.
   Does NOT hardcode the coordinator-claude sibling-dir — resolves via
   --coordinator-root flag -> COORDINATOR_CLAUDE_ROOT env -> the content root
   (`read_content_root()`) -> sibling-dir default, so a packaging installer (e.g.
@@ -150,9 +150,9 @@ EXIT_FLAG_PAIR_VIOLATION = 93
 # entrypoints by exit code sees one contract, not two.
 EXIT_HARD_DEP_MISSING = 90
 
-# Exit-code 94: a `severity: "hard"` post-install health probe (bin/claude-klabauter-
+# Exit-code 94: a `severity: "hard"` post-install health probe (bin/agent-klabauter-
 # doctor-probe.py --step-zero) reported a non-"pass" status -- e.g.
-# `claude-klabauter.root.resolve` genuinely failing to resolve CLAUDE_KLABAUTER_ROOT after
+# `agent-klabauter.root.resolve` genuinely failing to resolve AGENT_KLABAUTER_ROOT after
 # registration. Distinct from EXIT_HARD_DEP_MISSING (90, a missing
 # DEPENDENCY caught before installation proceeds) -- this fires AFTER
 # registration/import have already succeeded, when the post-install
@@ -167,7 +167,7 @@ EXIT_HEALTH_PROBE_HARD_FAILURE = 94
 # interpreter or bare `python3`; the FAIL line names each interpreter.
 EXIT_DIALECT_GUARD_DISARMED = 98
 
-# Exit-code 95: this script is BOTH claude-klabauter's AND claude-klabauter's
+# Exit-code 95: this script is BOTH agent-klabauter's AND agent-klabauter's
 # standalone installer (docs/plans/2026-07-31-claude-klabauter-oss-release.md
 # §150/§626; docs/install/klabauter-agent-install-manifest.json's
 # standalone_setup_script), but the two trees need different registrations --
@@ -209,8 +209,8 @@ EXIT_REPO_IDENTITY_UNRESOLVED = 95
 EXIT_INTERPRETER_UNSUPPORTED = 96
 
 # A shared interpreter's global `coordinator_core` is editable-installed from a
-# claude-klabauter dev tree. PM ruling, repeatedly restated: the box-wide engine
-# is the published claude-klabauter one, never the dev tree. A claude-klabauter run never
+# agent-klabauter dev tree. PM ruling, repeatedly restated: the box-wide engine
+# is the published agent-klabauter one, never the dev tree. A agent-klabauter run never
 # editable-installs itself (`provision_deps` `installs_engine`), so finding
 # this state means some earlier writer put it there; refused, not repaired,
 # because the correct target is a checkout this run does not own.
@@ -323,11 +323,11 @@ from coordinator_core.install.timeouts import (  # noqa: E402
     PLATFORM_UNINSTALL_SECS,
 )
 from coordinator_core.engine_root import (  # noqa: E402
-    _maybe_emit_engine_root_retired as _emit_claude_klabauter_root_retired,
+    _maybe_emit_engine_root_retired as _emit_agent_klabauter_root_retired,
 )
 
 HELP_TEXT = """\
-Claude-klabauter installer — sets up the coordinator control-plane engine.
+Agent-klabauter installer — sets up the coordinator control-plane engine.
 
 Checks prerequisites (Python 3.11+), installs coordinator_core's declared
 dependencies, registers this repo in the machine-local registry, verifies the
@@ -339,7 +339,7 @@ Options:
   --i-am-agent                       Suppress interactive prompts (non-interactive agent dispatch)
   --skip-dep-check                   Skip dependency checking (pair with --accept-missing-deps-risk)
   --accept-missing-deps-risk         Accept hallucination risk from missing deps (pair with --skip-dep-check)
-  --claude-klabauter-live-root <path>               Explicit CLAUDE_KLABAUTER_ROOT override (default: CLAUDE_KLABAUTER_ROOT env -> repo-root)
+  --agent-klabauter-live-root <path>               Explicit AGENT_KLABAUTER_ROOT override (default: AGENT_KLABAUTER_ROOT env -> repo-root)
   --coordinator-root <path>          Explicit coordinator-claude root override (default: COORDINATOR_CLAUDE_ROOT env -> sibling-dir)
   --with-test-deps                   Also install the declared test extra (pytest + plugins). Off by
                                       default: the installer provisions the engine, not the dev loop
@@ -494,7 +494,7 @@ class Args:
         self.enroll_runtime = False
         self.warm: str = ""  # "" | "on" | "off"
         self.repair: str = ""  # "" | "forwarders"
-        self.claude_klabauter_root: str = ""
+        self.agent_klabauter_root: str = ""
         self.coordinator_root: str = ""
 
 
@@ -560,12 +560,12 @@ def parse_args(argv: list[str]) -> Args:
             if got not in REPAIR_CHOICES:
                 raise ArgError(f"ERROR: --repair requires one of: {', '.join(REPAIR_CHOICES)} (got: '{got}')")
             args.repair = got
-        elif tok == "--claude-klabauter-live-root":
+        elif tok == "--agent-klabauter-live-root":
             i += 1
             if i >= n or argv[i].startswith("--"):
                 got = argv[i] if i < n else ""
-                raise ArgError(f"ERROR: --claude-klabauter-live-root requires a path argument (got: '{got}')")
-            args.claude_klabauter_root = argv[i]
+                raise ArgError(f"ERROR: --agent-klabauter-live-root requires a path argument (got: '{got}')")
+            args.agent_klabauter_root = argv[i]
         elif tok == "--coordinator-root":
             i += 1
             if i >= n or argv[i].startswith("--"):
@@ -633,7 +633,7 @@ def _git_version_tuple(timeout: float = 10.0) -> tuple[int, ...] | None:
         return None
 
 
-def apply_git_perf_config(claude_klabauter_root: Path) -> None:
+def apply_git_perf_config(agent_klabauter_root: Path) -> None:
     """WARN-only, non-blocking: applies the measured git performance settings so a
     fresh clone is born with them instead of acquiring them when someone notices.
 
@@ -643,29 +643,29 @@ def apply_git_perf_config(claude_klabauter_root: Path) -> None:
     `state/audits/2026-08-29-git-config-warm-measurements.md`.
     """
     try:
-        if str(claude_klabauter_root) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root))
+        if str(agent_klabauter_root) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root))
         from coordinator_core.install.git_perf_config import apply as apply_perf
 
-        for line in apply_perf(claude_klabauter_root):
+        for line in apply_perf(agent_klabauter_root):
             print(f"     git-perf: {line}")
     except Exception as exc:  # noqa: BLE001 — advisory step, never fails the install
         print(f"[ADVISORY] git performance config not applied: {exc}", file=sys.stderr)
 
 
-def apply_merge_driver_config(claude_klabauter_root: Path) -> None:
+def apply_merge_driver_config(agent_klabauter_root: Path) -> None:
     """WARN-only, non-blocking: sets the DoE rule-class-register merge driver in
     each registered repo that is a DoE clone (the registry walk `git_perf_config`
     uses for its fleet sweep). Non-DoE repos are skipped silently; a differing
     value is reported and left alone.
     """
     try:
-        if str(claude_klabauter_root) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root))
+        if str(agent_klabauter_root) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root))
         from coordinator_core.install.git_perf_config import iter_fleet_worktrees
         from coordinator_core.install.merge_driver_config import apply as apply_driver, is_doe_clone
 
-        walk = iter_fleet_worktrees(claude_klabauter_root / "coordinator" / "bin")
+        walk = iter_fleet_worktrees(agent_klabauter_root / "coordinator" / "bin")
         if not walk.ok:
             print(f"     merge-driver: no registered repos to sweep ({walk.reason})")
             return
@@ -1127,10 +1127,10 @@ def _engine_installed(interpreter: str, import_names: list[str], engine_root: Pa
     under `interpreter`.
 
     Keyed on the recorded root, not on the distribution existing: a box whose
-    global engine was editable-installed from a claude-klabauter dev tree has
+    global engine was editable-installed from a agent-klabauter dev tree has
     `coordinator_core` "installed", and a presence check would no-op past it
     and leave the dev tree serving every bare `import coordinator_core`.
-    Mismatch reads as not-installed, so the claude-klabauter run reinstalls
+    Mismatch reads as not-installed, so the agent-klabauter run reinstalls
     over it — the repair, not a skip.
 
     Supersedes a bare `deps_importable` fast path: "deps importable, package
@@ -1215,9 +1215,9 @@ def convert_editable_finder_to_plain_path(
     module) under `interpreter`'s site-packages into a PLAIN absolute-path
     `.pth` line instead.
 
-    CLAUDE-KLABAUTER-ONLY, PLAN C8 SCOPE. The finder module's entire mapping is one
+    AGENT-KLABAUTER-ONLY, PLAN C8 SCOPE. The finder module's entire mapping is one
     static absolute path — `package_root` itself, since `coordinator_core`
-    is a top-level package at the claude-klabauter checkout root — for which a bare
+    is a top-level package at the agent-klabauter checkout root — for which a bare
     `.pth` line (interpreted directly by `site.py`, no `pathlib`/`glob`
     machinery) is an exact substitute. This function does NOT touch the
     other five fleet finders named in the plan's site-time tax (example-retrieval-repo,
@@ -1321,7 +1321,7 @@ def convert_editable_finder_to_plain_path(
 
 
 def provision_deps(
-    claude_klabauter_root: Path,
+    agent_klabauter_root: Path,
     py: str,
     *,
     container_optin: bool = False,
@@ -1352,15 +1352,15 @@ def provision_deps(
     (`enumerate_provisioning_candidates`) -> verify NONE is PEP-668
     externally-managed (`_is_externally_managed`, checked BEFORE any
     install attempt) -> plain `pip install` of the declared deps AND the
-    claude-klabauter package itself (`-e <claude_klabauter_root>`, so `[project.scripts]`
+    agent-klabauter package itself (`-e <agent_klabauter_root>`, so `[project.scripts]`
     console entrypoints materialise — C3's dependency) into EACH candidate
     -> verify (`_engine_installed`). No override flag is ever passed.
 
-    NEGATIVE SPEC — `installs_engine` is False for a claude-klabauter dev tree:
+    NEGATIVE SPEC — `installs_engine` is False for a agent-klabauter dev tree:
     deps only, never `-e`. These candidates are the box's shared interpreters,
     and an editable install there makes the dev tree the engine for every
     bare `import coordinator_core` on the machine — a PM-rejected state,
-    regressed more than once. Only the published claude-klabauter checkout
+    regressed more than once. Only the published agent-klabauter checkout
     installs itself. A dev-tree run that finds the engine already pointed at
     itself exits `EXIT_ENGINE_AT_DEV_TREE` rather than passing over it.
 
@@ -1383,8 +1383,8 @@ def provision_deps(
     alone — see that function's docstring for why a bare import check would
     silently skip the `pip install -e .` this chunk exists to run.
 
-    `claude_klabauter_root` is the FLAG -> ENV -> repo-root resolved CLAUDE_KLABAUTER_ROOT (see
-    `resolve_claude_klabauter_root`), not necessarily the script's own on-disk
+    `agent_klabauter_root` is the FLAG -> ENV -> repo-root resolved AGENT_KLABAUTER_ROOT (see
+    `resolve_agent_klabauter_root`), not necessarily the script's own on-disk
     location — Review: code-reviewer 2026-07-21 Finding 7 (P2).
 
     Negative-spec: every machine-level attempt below is a PLAIN `pip
@@ -1402,7 +1402,7 @@ def provision_deps(
     print()
     print("--- Dependency provisioning (machine-first, derived from pyproject.toml) ---")
 
-    pyproject = claude_klabauter_root / "pyproject.toml"
+    pyproject = agent_klabauter_root / "pyproject.toml"
     if not pyproject.is_file():
         print(f"FAIL [deps] pyproject.toml not found at {pyproject} — cannot derive dependency list.", file=sys.stderr)
         _exit_flushed(1)
@@ -1411,8 +1411,8 @@ def provision_deps(
     print(f"Derived dependency specs:  {' '.join(dep_specs)}")
     print(f"Derived import-probe list: {' '.join(import_names)}")
 
-    if str(claude_klabauter_root) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root))
+    if str(agent_klabauter_root) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root))
     from coordinator_core._settings_home import settings_home
 
     # `Path.home()` raises RuntimeError when neither HOME nor USERPROFILE resolves.
@@ -1447,7 +1447,7 @@ def provision_deps(
 
     def _satisfied(interpreter: str) -> bool:
         if installs_engine:
-            return _engine_installed(interpreter, import_names, claude_klabauter_root)
+            return _engine_installed(interpreter, import_names, agent_klabauter_root)
         return deps_importable(interpreter, import_names)
 
     # A guarded candidate that already satisfies its imports needs no pip
@@ -1527,7 +1527,7 @@ def provision_deps(
         else:
             pip_argv = [candidate.path, "-m", "pip", "install", *dep_specs]
             if installs_engine:
-                pip_argv += ["-e", str(claude_klabauter_root)]
+                pip_argv += ["-e", str(agent_klabauter_root)]
             if container_optin_honoured:
                 # DR-411's sole mechanism. Appended to the pip ARGV only — never
                 # via env (`_run_pip`'s `env = dict(os.environ)` would inherit a
@@ -1583,18 +1583,18 @@ def provision_deps(
             # Plan C8: the engine's editable-install finder -> plain-path
             # .pth conversion.
             conv_result = convert_editable_finder_to_plain_path(
-                candidate.path, claude_klabauter_root, engine_link=os.environ.get("COORDINATOR_ENGINE_ROOT")
+                candidate.path, agent_klabauter_root, engine_link=os.environ.get("COORDINATOR_ENGINE_ROOT")
             )
             print(f"  [editable-finder] {conv_result}")
-        elif not installs_engine and _installed_engine_root(candidate.path) == claude_klabauter_root.resolve():
+        elif not installs_engine and _installed_engine_root(candidate.path) == agent_klabauter_root.resolve():
             print(
                 f"FAIL [deps] {candidate.label} ({candidate.path}) imports coordinator_core from "
-                f"this dev tree ({claude_klabauter_root}) — the global engine must be the published one.",
+                f"this dev tree ({agent_klabauter_root}) — the global engine must be the published one.",
                 file=sys.stderr,
             )
             print(
-                "  Remediation: python3 <claude-klabauter checkout>/scripts/setup.py, or "
-                f"{candidate.path} -m pip install --no-deps -e <claude-klabauter checkout>.",
+                "  Remediation: python3 <agent-klabauter checkout>/scripts/setup.py, or "
+                f"{candidate.path} -m pip install --no-deps -e <agent-klabauter checkout>.",
                 file=sys.stderr,
             )
             _exit_flushed(EXIT_ENGINE_AT_DEV_TREE)
@@ -1740,7 +1740,7 @@ def _install_test_deps(engine_py: str, specs: list[str]) -> None:
         _exit_flushed(1)
 
 
-def handle_test_tooling(claude_klabauter_root: Path, engine_py: str, args: Args) -> None:
+def handle_test_tooling(agent_klabauter_root: Path, engine_py: str, args: Args) -> None:
     """Check (always) and optionally install (--with-test-deps) the declared
     test extra, derived from pyproject.toml — never a second hardcoded list.
 
@@ -1751,7 +1751,7 @@ def handle_test_tooling(claude_klabauter_root: Path, engine_py: str, args: Args)
     print()
     print(f"--- Test tooling ([project.optional-dependencies].{TEST_EXTRA}) ---")
 
-    pyproject = claude_klabauter_root / "pyproject.toml"
+    pyproject = agent_klabauter_root / "pyproject.toml"
     specs, _ = derive_deps(pyproject, extra=TEST_EXTRA)
     if not specs:
         print(f"[ADVISORY] no [project.optional-dependencies].{TEST_EXTRA} declared — nothing to check.")
@@ -1809,7 +1809,7 @@ def handle_test_tooling(claude_klabauter_root: Path, engine_py: str, args: Args)
     print(f"  Or just the missing ones:  {engine_py} -m pip install {quote_specs(unmet)}")
 
 
-def print_symbols_extra_hint(claude_klabauter_root: Path) -> None:
+def print_symbols_extra_hint(agent_klabauter_root: Path) -> None:
     """Print ONE advisory line pointing at the optional `symbols` extra
     (non-Python symbol extraction, coordinator_core/ops/foreign_symbols.py).
 
@@ -1829,7 +1829,7 @@ def print_symbols_extra_hint(claude_klabauter_root: Path) -> None:
     pyproject.toml rather than hardcoding it twice, same discipline as
     TEST_EXTRA above; silently no-ops if the extra is absent (nothing to hint
     at)."""
-    pyproject = claude_klabauter_root / "pyproject.toml"
+    pyproject = agent_klabauter_root / "pyproject.toml"
     specs, _ = derive_deps(pyproject, extra=SYMBOLS_EXTRA)
     if not specs:
         return
@@ -1903,9 +1903,9 @@ _DEV_CLONE_GENERIC_MARKERS = (
 _DEV_CLONE_GENERIC_MIN_COUNT = 2
 
 
-def _install_module_script(claude_klabauter_root_resolved: Path) -> Path:
+def _install_module_script(agent_klabauter_root_resolved: Path) -> Path:
     """The one authoritative coordinator_install.py: the engine tree's, never a plugin copy."""
-    return Path(claude_klabauter_root_resolved) / "coordinator" / "lib" / "install" / "coordinator_install.py"
+    return Path(agent_klabauter_root_resolved) / "coordinator" / "lib" / "install" / "coordinator_install.py"
 
 
 def _install_module() -> "types.ModuleType":
@@ -1939,9 +1939,9 @@ def _doe_tree_from_evidence() -> Path | None:
 def _authoring_tree_on_box(coord_path: Path) -> str | None:
     """Name the authoring tree that makes this box a makers' box, or None.
 
-    PM ruling 2026-09-23: an engine install on a box where the claude-klabauter source
+    PM ruling 2026-09-23: an engine install on a box where the agent-klabauter source
     tree or the DoE source tree is present runs the `candidate` channel;
-    without either, it runs `main`. Claude-Klabauter is found through
+    without either, it runs `main`. Agent-Klabauter is found through
     `engine_source_root()`, whose registry key survives the publish rename
     (a literal repo-named key in this file does not); DoE through
     `_is_doe_tree(coord_path)` or, when the resolved root is not itself DoE
@@ -2133,10 +2133,10 @@ def _resolve_coordinator_claude_root(repo_root: Path, args: Args) -> tuple[Path,
     used: --coordinator-root flag -> COORDINATOR_CLAUDE_ROOT env ->
     `read_content_root()` -> sibling-dir default
     (now honesty-gated, see below). Shared by `check_coordinator_claude_dep`
-    and `register_claude_klabauter_root` so both resolve the SAME candidate root
+    and `register_agent_klabauter_root` so both resolve the SAME candidate root
     regardless of whether the (hard) dep-check ran (e.g. --skip-dep-check) —
     code-reviewer 2026-07-21 Finding 3 (P1), extracted so
-    `register_claude_klabauter_root` can resolve a plugin_root for
+    `register_agent_klabauter_root` can resolve a plugin_root for
     `resolve_machine_local_cli` without duplicating this ladder.
 
     Returns `(candidate_path, CoordSourceResolution)` — see that dataclass's
@@ -2235,24 +2235,24 @@ def _resolve_plugin_root_for_machine_local(coord_path: Path) -> Path | None:
     return _impl(coord_path)
 
 
-#: repo_root/AGENTS.md's first line in a claude-klabauter clone -- the
+#: repo_root/AGENTS.md's first line in a agent-klabauter clone -- the
 #: klabauter payload's own entry-point file, staged today at
 #: dist/klabauter-toplevel/AGENTS.md and flat-mirrored to the published repo
-#: root (setup/publish-targets.portable row `claude-klabauter-publish-repo-
+#: root (setup/publish-targets.portable row `agent-klabauter-publish-repo-
 #: toplevel`; dist/klabauter-toplevel/.percolate-ignore explicitly documents
-#: AGENTS.md as shipped, never destination-native). Claude-klabauter's own repo
+#: AGENTS.md as shipped, never destination-native). Agent-klabauter's own repo
 #: root carries no AGENTS.md at all (verified).
-_KLABAUTER_AGENTS_MD_MARKER = "# claude-klabauter"
+_KLABAUTER_AGENTS_MD_MARKER = "# agent-klabauter"
 
 #: docs/install/agent-install-manifest.json's `repo_id` value in a
-#: claude-klabauter working tree -- an authored contract field (agent-install-
-#: contract.md), read here as claude-klabauter's own positive identity assertion. The
+#: agent-klabauter working tree -- an authored contract field (agent-install-
+#: contract.md), read here as agent-klabauter's own positive identity assertion. The
 #: klabauter counterpart (docs/install/klabauter-agent-install-manifest.json)
 #: is NOT YET staged into dist/klabauter-toplevel (no publish-targets.portable
-#: row admits it), so a real claude-klabauter clone carries no
+#: row admits it), so a real agent-klabauter clone carries no
 #: docs/install/agent-install-manifest.json today -- this repo_id check must
-#: stay claude-klabauter-only until that gap closes.
-_CLAUDE_KLABAUTER_MANIFEST_REPO_ID = "claude-klabauter"
+#: stay agent-klabauter-only until that gap closes.
+_AGENT_KLABAUTER_MANIFEST_REPO_ID = "agent-klabauter"
 
 #: `resolve_repo_identity`'s return vocabulary. Trap: never spell these with a
 #: repo name -- the publish rewrite maps the private name onto the public one,
@@ -2263,22 +2263,22 @@ IDENTITY_MIRROR = "engine-mirror"
 
 
 def resolve_repo_identity(repo_root: Path) -> str | None:
-    """Determine whether `repo_root` is a claude-klabauter working tree or a
-    published claude-klabauter clone -- this script is the standalone
+    """Determine whether `repo_root` is a agent-klabauter working tree or a
+    published agent-klabauter clone -- this script is the standalone
     installer for BOTH repos (see module docstring), and the two need
-    DIFFERENT machine-local registrations (see `register_claude_klabauter_root`).
+    DIFFERENT machine-local registrations (see `register_agent_klabauter_root`).
 
     Returns IDENTITY_AUTHORING, IDENTITY_MIRROR, or None when neither
     tree's positive marker is present.
 
     Deliberately asserts identity from a marker each payload SHIPS, never
     from the other payload's absence -- klabauter is a content mirror of
-    claude-klabauter, so anything identical in both trees (e.g. `[project] name =
+    agent-klabauter, so anything identical in both trees (e.g. `[project] name =
     "coordinator_core"` in pyproject.toml, verified identical) is useless as
-    a signal, and "claude-klabauter's file is missing" is equally true on a
+    a signal, and "agent-klabauter's file is missing" is equally true on a
     partial/corrupt checkout of either repo. Checked in this order because
-    only the klabauter marker is unambiguous on its own tree; the claude-klabauter
-    manifest check runs second and is scoped by `_CLAUDE_KLABAUTER_MANIFEST_REPO_ID`
+    only the klabauter marker is unambiguous on its own tree; the agent-klabauter
+    manifest check runs second and is scoped by `_AGENT_KLABAUTER_MANIFEST_REPO_ID`
     rather than mere file presence for the same reason.
 
     Spec backlink: cross-repo/inbox/2026-08-05-coordinator-content-repo-em-klabauter-
@@ -2299,7 +2299,7 @@ def resolve_repo_identity(repo_root: Path) -> str | None:
             data = json.loads(manifest.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             data = {}
-        if data.get("repo_id") == _CLAUDE_KLABAUTER_MANIFEST_REPO_ID:
+        if data.get("repo_id") == _AGENT_KLABAUTER_MANIFEST_REPO_ID:
             return IDENTITY_AUTHORING
 
     return None
@@ -2315,7 +2315,7 @@ def check_governed_authoring_surfaces_manifest(repo_root: Path, args: Args) -> N
     write` to a silent DECLINE. That is still worth flagging at install time
     — but two independently-versioned repos plus a hard gate on the other's
     artifact means every coordinator-claude engine release can brick installs
-    of a current-but-older claude-klabauter checkout on the manifest's mere presence or
+    of a current-but-older agent-klabauter checkout on the manifest's mere presence or
     shape, and DoE confirmed on 2026-09-01 that this manifest has never once
     reached a published mirror: the hard gate was failing on an artifact that
     does not exist on the release path it was meant to protect. Do not
@@ -2430,7 +2430,7 @@ def check_coordinator_claude_dep(repo_root: Path, args: Args) -> None:
         return
 
     print(f"ERROR [hard] coordinator-claude — not found at {coord_path} (exit {EXIT_HARD_DEP_MISSING})", file=sys.stderr)
-    print("  coordinator-claude is a HARD dep (PM ruling 2026-08-03): claude-klabauter is not usable", file=sys.stderr)
+    print("  coordinator-claude is a HARD dep (PM ruling 2026-08-03): agent-klabauter is not usable", file=sys.stderr)
     print("  without it to wire into.", file=sys.stderr)
     print(file=sys.stderr)
     # Defect class fix 2026-08-08 (state/debt-backlog/2026-08-08-a-decorated-
@@ -2451,33 +2451,33 @@ def check_coordinator_claude_dep(repo_root: Path, args: Args) -> None:
     _exit_flushed(EXIT_HARD_DEP_MISSING)
 
 
-def resolve_claude_klabauter_root(repo_root: Path, args: Args) -> tuple[Path, str]:
-    """Resolve CLAUDE_KLABAUTER_ROOT and describe the source used: --claude-klabauter-live-root flag
-    -> COORDINATOR_ENGINE_ROOT env -> CLAUDE_KLABAUTER_ROOT env (retired, advisory)
+def resolve_agent_klabauter_root(repo_root: Path, args: Args) -> tuple[Path, str]:
+    """Resolve AGENT_KLABAUTER_ROOT and describe the source used: --agent-klabauter-live-root flag
+    -> COORDINATOR_ENGINE_ROOT env -> AGENT_KLABAUTER_ROOT env (retired, advisory)
     -> repo-root auto-discovery. Review: code-reviewer — docstring drifted
     from the four-rung ladder the code already implements. This resolution feeds
     BOTH dependency provisioning (which pyproject.toml / sys.path tree to
     read) and registration/verification — Review: code-reviewer 2026-07-21
-    Finding 7 (P2): --claude-klabauter-live-root previously redirected registration/
+    Finding 7 (P2): --agent-klabauter-live-root previously redirected registration/
     verification but was silently ignored by dependency provisioning, which
     always derived from the script's own on-disk location."""
-    if os.environ.get("CLAUDE_KLABAUTER_ROOT"):
+    if os.environ.get("AGENT_KLABAUTER_ROOT"):
         # Advisory only: the retired name answers nothing.
-        _emit_claude_klabauter_root_retired("scripts.setup", os.environ["CLAUDE_KLABAUTER_ROOT"])
-    if args.claude_klabauter_root:
-        flagged = Path(args.claude_klabauter_root)
-        # A claude-klabauter tree carries no engine stamp; the flag never names one.
+        _emit_agent_klabauter_root_retired("scripts.setup", os.environ["AGENT_KLABAUTER_ROOT"])
+    if args.agent_klabauter_root:
+        flagged = Path(args.agent_klabauter_root)
+        # A agent-klabauter tree carries no engine stamp; the flag never names one.
         if not _engine_root_module()._load_shim()._is_stamped_engine_root(flagged):
             print(
-                f"ERROR: --claude-klabauter-live-root {flagged} is not a stamped engine; "
-                "claude-klabauter is never an engine.\n"
+                f"ERROR: --agent-klabauter-live-root {flagged} is not a stamped engine; "
+                "agent-klabauter is never an engine.\n"
                 + _engine_root_module()._load_shim().unresolved_engine_message(),
                 file=sys.stderr,
             )
             raise SystemExit(1)
-        return flagged, "--claude-klabauter-live-root flag"
+        return flagged, "--agent-klabauter-live-root flag"
     # `coordinator_engine_root_with_class` ignores an unstamped
-    # COORDINATOR_ENGINE_ROOT and falls to repos.claude_klabauter.
+    # COORDINATOR_ENGINE_ROOT and falls to repos.agent_klabauter.
     engine, resolution = _engine_root_module().coordinator_engine_root_with_class()
     if engine is None:
         print(
@@ -2492,7 +2492,7 @@ def resolve_claude_klabauter_root(repo_root: Path, args: Args) -> tuple[Path, st
 def _check_durable_install_root(root: Path, args: Args) -> bool:
     """A dispatch override cannot select a new durable install target."""
     override = os.environ.get("COORDINATOR_ENGINE_ROOT")
-    if args.claude_klabauter_root or not override or Path(override).resolve() != root.resolve():
+    if args.agent_klabauter_root or not override or Path(override).resolve() != root.resolve():
         return True
     published = _engine_root_module().published_engine_mirror_path()
     if published and Path(published).resolve() == root.resolve():
@@ -2500,7 +2500,7 @@ def _check_durable_install_root(root: Path, args: Args) -> bool:
     print(
         "ERROR: COORDINATOR_ENGINE_ROOT is process-local and cannot register a new engine "
         "or change the installed door or shared editable package. Unset it and re-run from the registered engine, "
-        "or pass --claude-klabauter-live-root explicitly to select a durable engine.",
+        "or pass --agent-klabauter-live-root explicitly to select a durable engine.",
         file=sys.stderr,
     )
     return False
@@ -2535,13 +2535,13 @@ def _git_current_branch(tree: Path) -> str | None:
 
 
 def _discover_klabauter_root(repo_root: Path, plugin_root: str | None) -> str | None:
-    """Discover an existing klabauter checkout so a `claude-klabauter` install
+    """Discover an existing klabauter checkout so a `agent-klabauter` install
     can auto-arm DR-132's published-mirror key (AC1) — NEVER guess one
     (AC2). Each candidate must exist on disk AND contain `coordinator_core/`
     — the same usability predicate `_resolve_published_engine` applies.
     Checked in this order, first hit wins:
 
-      1. an existing `repos.claude_klabauter` registry value, PROVIDED it
+      1. an existing `repos.agent_klabauter` registry value, PROVIDED it
          still passes the same validity check below (dir exists AND
          contains `coordinator_core/`) — the common case, and why seeding
          is idempotent (AC4): if this hits, the value written back is the
@@ -2555,21 +2555,21 @@ def _discover_klabauter_root(repo_root: Path, plugin_root: str | None) -> str | 
          code-reviewer 2026-08-12 (P2): AC4's wording and this docstring
          previously did not distinguish "any existing value" from "valid
          existing value".
-      2. an existing `publish.mirrors.claude_klabauter.path` registry
+      2. an existing `publish.mirrors.agent_klabauter.path` registry
          value — a real and likely signal (observed live 2026-08-12: this
          box had it set while the resolution key was absent).
-      3. the conventional sibling layout beside the claude-klabauter checkout
-         (`../claude-klabauter`).
+      3. the conventional sibling layout beside the agent-klabauter checkout
+         (`../agent-klabauter`).
 
-    No hit -> None, and the caller writes nothing (AC2) — a claude-klabauter
+    No hit -> None, and the caller writes nothing (AC2) — a agent-klabauter
     developer with no klabauter clone is a legitimate configuration.
     """
     from coordinator_core.install._shared import ml_get
 
     candidates = [
-        ml_get("repos.claude_klabauter", plugin_root=plugin_root),
-        ml_get("publish.mirrors.claude_klabauter.path", plugin_root=plugin_root),
-        str(repo_root.parent / "claude-klabauter"),
+        ml_get("repos.agent_klabauter", plugin_root=plugin_root),
+        ml_get("publish.mirrors.agent_klabauter.path", plugin_root=plugin_root),
+        str(repo_root.parent / "agent-klabauter"),
     ]
     for candidate in candidates:
         if not candidate:
@@ -2580,13 +2580,13 @@ def _discover_klabauter_root(repo_root: Path, plugin_root: str | None) -> str | 
     return None
 
 
-def _discover_claude_klabauter_checkout(repo_root: Path) -> str | None:
-    """Find a real claude-klabauter checkout beside a klabauter install, or
+def _discover_agent_klabauter_checkout(repo_root: Path) -> str | None:
+    """Find a real agent-klabauter checkout beside a klabauter install, or
     None. Candidates (first verified hit wins): the conventional sibling
-    `../claude-klabauter`, then `engine_source_root()`. Each must pass
+    `../agent-klabauter`, then `engine_source_root()`. Each must pass
     `resolve_repo_identity == IDENTITY_AUTHORING` -- never a guess, and a
     klabauter mirror never qualifies."""
-    candidates = [str(repo_root.parent / "claude-klabauter")]
+    candidates = [str(repo_root.parent / "agent-klabauter")]
     try:
         from coordinator_core.engine_root import engine_source_root
 
@@ -2622,7 +2622,7 @@ def _unset_content_root_registration(
     corrupt empty content root, blaming operator config for a value this
     installer was holding (docs/reference/linux-cloud-dogfood-friction.md F1).
 
-    Returns `{key: value}` for `register_claude_klabauter_root` to append LAST to its
+    Returns `{key: value}` for `register_agent_klabauter_root` to append LAST to its
     ordered write loop, so the insertion-order contract for the identity keys
     is untouched; `{}` when nothing should be written.
 
@@ -2634,7 +2634,7 @@ def _unset_content_root_registration(
         An unreadable registry counts as set — this never writes on a value it
         could not see.
       - Never writes `engine.working_repos.*`: that namespace is DoE's own
-        identity assertion, which claude-klabauter only reads.
+        identity assertion, which agent-klabauter only reads.
       - Never writes a CONTENT_ROOT-rung candidate: that rung already resolved
         from a recorded value, and may return the DERIVED plugin root
         (`<clone>/coordinator` on a dev clone), not the clone root the anchor
@@ -2679,78 +2679,78 @@ def _unset_content_root_registration(
     return {_CONTENT_ROOT_ANCHOR_KEY: str(physical_root)}
 
 
-def register_claude_klabauter_root(
-    claude_klabauter_root_resolved: Path, claude_klabauter_root_source: str, repo_root: Path, args: Args
+def register_agent_klabauter_root(
+    agent_klabauter_root_resolved: Path, agent_klabauter_root_source: str, repo_root: Path, args: Args
 ) -> Path:
     """AUTHORITATIVE idempotent registration, branched on WHICH repo this
     script is installing (`resolve_repo_identity` — this file is both
-    claude-klabauter's and claude-klabauter's standalone installer, see module
+    agent-klabauter's and agent-klabauter's standalone installer, see module
     docstring):
 
-      - claude-klabauter: machine-local set repos.claude_klabauter AND
-        machine-local set engine.working_repos.claude_klabauter, both to the
+      - agent-klabauter: machine-local set repos.agent_klabauter AND
+        machine-local set engine.working_repos.agent_klabauter, both to the
         same resolved value — unchanged from before this branch existed.
         ALSO auto-arms DR-132's two-tier gate: when a klabauter checkout is
         discoverable (`_discover_klabauter_root`; never guessed), a THIRD
-        write seeds machine-local set repos.claude_klabauter to the
+        write seeds machine-local set repos.agent_klabauter to the
         discovered path (AC1). No discoverable checkout -> that key is left
-        untouched, not an error (AC2). PM ruling 2026-08-12: a claude-klabauter
+        untouched, not an error (AC2). PM ruling 2026-08-12: a agent-klabauter
         developer's machine is auto-armed for the dual-boot; a klabauter
         install user must never encounter the concept (see the branch
         below). C8: when the klabauter checkout is discovered, a FURTHER
         write lands in the same pass — `engine.target = "candidate"` (PM
-        ruling 2026-08-16: a claude-klabauter developer's box defaults to the nightly
-        channel). `publish.mirrors.claude_klabauter.track_ref =
+        ruling 2026-08-16: a agent-klabauter developer's box defaults to the nightly
+        channel). `publish.mirrors.agent_klabauter.track_ref =
         "origin/candidate"` (the fact that actually selects which channel
         the mirror tracks — `engine.target` alone is inert on DoE's
         resolver, see C8's plan chunk) is declared ONLY when the discovered
         checkout is ALSO this box's already-registered publish mirror
-        (`publish.mirrors.claude_klabauter.path`, `same_path`-equal) —
+        (`publish.mirrors.agent_klabauter.path`, `same_path`-equal) —
         the installer never inspects or moves a git tree it merely
         discovered, so it never declares a track_ref it cannot vouch for
         (staff-eng C8 review, Finding 2). When the write lands and the
         mirror's actual checked-out branch disagrees, an advisory line
         names the exact runnable reconciliation
         (`klabauter-channel.py --set candidate`) — never a failure, never a
-        move performed here. A claude-klabauter box with no discoverable klabauter
+        move performed here. A agent-klabauter box with no discoverable klabauter
         checkout, or one that is not this box's registered mirror,
         acquires no track_ref.
-      - claude-klabauter: machine-local set repos.claude_klabauter AND
-        `engine.target` — `candidate` on a makers' box (the claude-klabauter or DoE
+      - agent-klabauter: machine-local set repos.agent_klabauter AND
+        `engine.target` — `candidate` on a makers' box (the agent-klabauter or DoE
         source tree present, `_authoring_tree_on_box`), `main` otherwise
         (PM ruling 2026-09-23, superseding 2026-08-16's unconditional
-        `main`). `track_ref` and `engine.working_repos.claude_klabauter` are
+        `main`). `track_ref` and `engine.working_repos.agent_klabauter` are
         never written; a consumer never publishes, so `track_ref` stays
-        publish-side only. `repos.claude_klabauter` is written only for a
-        verified claude-klabauter checkout beside the clone (`_discover_claude_klabauter_checkout`).
+        publish-side only. `repos.agent_klabauter` is written only for a
+        verified agent-klabauter checkout beside the clone (`_discover_agent_klabauter_checkout`).
         The installer never moves the checkout: when its branch disagrees
         with the declared channel, an advisory names the `git switch`.
         Per the agreed cross-repo contract
         (cross-repo/inbox/2026-08-05-coordinator-content-repo-em-klabauter-location-
         belongs-in-the-registry-not-a-pointer-file.md), the registry
         carries the published engine's location and an absent key makes a
-        consumer fall open to the live-tree rung — writing a claude_klabauter
+        consumer fall open to the live-tree rung — writing a agent_klabauter
         key from a klabauter clone would classify the *published* engine as
         a *working repo*, inverting that model.
       - neither identity resolvable: fail loud (exit 95,
         EXIT_REPO_IDENTITY_UNRESOLVED) — a wrong guess here poisons the
         working-repo discriminant, which is worse than not registering.
 
-    `claude_klabauter_root_resolved`/`claude_klabauter_root_source` come from `resolve_claude_klabauter_root`
+    `agent_klabauter_root_resolved`/`agent_klabauter_root_source` come from `resolve_agent_klabauter_root`
     (flag -> env -> repo-root ladder), resolved once in `main` and shared with
     dependency provisioning. `repo_root` (the script's own on-disk location)
     is used for the coordinator-claude sibling-dir default probe AND as the
-    identity-resolution root — a `--claude-klabauter-live-root` override may point somewhere
+    identity-resolution root — a `--agent-klabauter-live-root` override may point somewhere
     with no sibling layout (or AGENTS.md/manifest) at all, but the actual
     on-disk checkout running this script still does.
 
     `coord_path`/`plugin_root` below are resolved ONCE, before the identity
     branch, and shared by both `_discover_klabauter_root` (its registry
     reads) and the later `resolve_machine_local_cli` call — not independent
-    resolutions, even though unused on the `claude-klabauter` branch until
+    resolutions, even though unused on the `agent-klabauter` branch until
     that later call (no observable effect there — Review: code-reviewer
     2026-08-12 nit; confirmed by
-    `test_register_claude_klabauter_root_klabauter_identity_never_calls_discover`).
+    `test_register_agent_klabauter_root_klabauter_identity_never_calls_discover`).
 
     Guard (both identities): if machine-local is absent (coordinator-claude
     hard-dep not installed), fail loud (exit 90) UNLESS the --skip-dep-check +
@@ -2761,8 +2761,8 @@ def register_claude_klabauter_root(
     registered). Fail loud ONLY when machine-local IS present but
     registration fails, or when the override pair is absent — that contract
     covers every key for the resolved identity identically: neither
-    `engine.working_repos.claude_klabauter` nor the auto-armed
-    `repos.claude_klabauter` is a separate registration with its own
+    `engine.working_repos.agent_klabauter` nor the auto-armed
+    `repos.agent_klabauter` is a separate registration with its own
     fallback path.
 
     NOT atomic (staff-eng C8 review, Finding 5): the writes are a
@@ -2770,11 +2770,11 @@ def register_claude_klabauter_root(
     the first failure — ordered fail-loud with a safe partial state, not an
     all-or-nothing transaction. `key_values`' insertion order is chosen so
     a partial failure always leaves the safer residue: `engine.target` (and
-    `track_ref`, when declared) are written BEFORE `repos.claude_klabauter`
+    `track_ref`, when declared) are written BEFORE `repos.agent_klabauter`
     on both identity branches, so a mid-loop failure leaves target-without-
     mirror (inert) rather than mirror-without-target (a false positive on
     the DR-132 gate). The probe added alongside this chunk
-    (`bin/claude-klabauter-doctor-probe.py`) is the backstop for that residue, not a
+    (`bin/agent-klabauter-doctor-probe.py`) is the backstop for that residue, not a
     substitute for the ordering. `repos.content_root`, when
     `_unset_content_root_registration` yields it, is appended after every
     identity key, so it never moves where a partial failure lands.
@@ -2783,7 +2783,7 @@ def register_claude_klabauter_root(
     plane, `machine-local-registry.md` §324); our half is this install-time
     write of our own key, nothing else. See
     state/memo-outbox/sent/working-repos-adopted-count-confirmed-12-not-13.md
-    for why `repos.claude_klabauter` alone is not the working-repo signal.
+    for why `repos.agent_klabauter` alone is not the working-repo signal.
     """
     # Resolved via the
     # canonical, Windows-hardened `resolve_machine_local_cli` (which knows to
@@ -2807,8 +2807,8 @@ def register_claude_klabauter_root(
 
     # Bound unconditionally ahead of the identity chain, not just in the arm
     # that computes it. NEGATIVE SPEC: never move this into a branch. The
-    # published claude-klabauter mirror rewrites the private identity token
-    # to the public one (percolate-store.yaml, `claude-klabauter-scripts`),
+    # published agent-klabauter mirror rewrites the private identity token
+    # to the public one (percolate-store.yaml, `agent-klabauter-scripts`),
     # which COLLAPSES the two arms below onto one literal: the first arm
     # then wins, the second never runs, and the read at the tail of this
     # function (`provision_stamped_engine`) raises UnboundLocalError on the
@@ -2819,11 +2819,11 @@ def register_claude_klabauter_root(
     # test_published_setup_identity_dispatch.py.
     #
     # Say it plainly for whoever debugs a published install: the whole
-    # `elif` arm below is DEAD in every claude-klabauter payload -- its
+    # `elif` arm below is DEAD in every agent-klabauter payload -- its
     # klabauter-root discovery, its `engine.target: "candidate"`, and its
     # publish-mirror track_ref advisory never fire there. That is correct,
     # not a degradation: a published klabauter tree can never identify as
-    # claude-klabauter, so the arm has no legitimate case to serve on the
+    # agent-klabauter, so the arm has no legitimate case to serve on the
     # mirror. Do not go looking for why discovery "isn't working" in a DoE
     # install; the first arm is the one that runs, and it is the right one.
     discovered_klabauter: str | None = None
@@ -2843,40 +2843,40 @@ def register_claude_klabauter_root(
         channel = "candidate" if authoring_tree else "main"
         print(
             f"engine channel: {channel} ("
-            + (f"makers' box: {authoring_tree}" if authoring_tree else "no claude-klabauter or DoE source tree on this box")
+            + (f"makers' box: {authoring_tree}" if authoring_tree else "no agent-klabauter or DoE source tree on this box")
             + ")"
         )
         key_values = {
             "engine.target": channel,
-            "repos.claude_klabauter": str(claude_klabauter_root_resolved),
+            "repos.agent_klabauter": str(agent_klabauter_root_resolved),
         }
         # A makers' box that installs from the klabauter clone still has a
-        # real claude-klabauter checkout; register THAT path (never the klabauter
-        # clone's) so repos.claude_klabauter is not left to a hand-set.
+        # real agent-klabauter checkout; register THAT path (never the klabauter
+        # clone's) so repos.agent_klabauter is not left to a hand-set.
         # Absent a verified checkout nothing is written (pure consumer).
-        claude_klabauter_checkout = _discover_claude_klabauter_checkout(repo_root)
-        if claude_klabauter_checkout:
-            key_values["repos.claude_klabauter"] = claude_klabauter_checkout
+        agent_klabauter_checkout = _discover_agent_klabauter_checkout(repo_root)
+        if agent_klabauter_checkout:
+            key_values["repos.agent_klabauter"] = agent_klabauter_checkout
 
         def _klabauter_identity_advisory() -> None:
-            actual_branch = _git_current_branch(claude_klabauter_root_resolved)
+            actual_branch = _git_current_branch(agent_klabauter_root_resolved)
             if actual_branch is not None and actual_branch != channel:
                 print()
                 print(
                     f"[ADVISORY] engine.target declares {channel!r}, but this klabauter "
                     f"checkout is on {actual_branch!r}. Switch it with:"
                 )
-                print(f"    git -C {claude_klabauter_root_resolved} switch {channel}")
+                print(f"    git -C {agent_klabauter_root_resolved} switch {channel}")
 
         pending_advisories.append(_klabauter_identity_advisory)
     elif identity == IDENTITY_AUTHORING:
-        # The authoring checkout, never the engine root: claude-klabauter is never an engine, so
-        # claude_klabauter_root_resolved is the klabauter clone here, and the publisher CLIs
+        # The authoring checkout, never the engine root: agent-klabauter is never an engine, so
+        # agent_klabauter_root_resolved is the klabauter clone here, and the publisher CLIs
         # (percolate-round, coordinator-publish) resolve via this key and live only here.
         authoring_checkout = str(repo_root.resolve())
         key_values = {
-            "repos.claude_klabauter": authoring_checkout,
-            "engine.working_repos.claude_klabauter": authoring_checkout,
+            "repos.agent_klabauter": authoring_checkout,
+            "engine.working_repos.agent_klabauter": authoring_checkout,
         }
         discovered_klabauter = _discover_klabauter_root(repo_root, plugin_root_str)
         if discovered_klabauter:
@@ -2890,7 +2890,7 @@ def register_claude_klabauter_root(
             from coordinator_core.machine_resolver import registry_get
             from coordinator_core.win_portability import same_path
 
-            mirror_path = registry_get("publish.mirrors.claude_klabauter.path")
+            mirror_path = registry_get("publish.mirrors.agent_klabauter.path")
             if mirror_path and not same_path(discovered_klabauter, mirror_path):
 
                 def _mirror_differs_advisory(
@@ -2898,21 +2898,21 @@ def register_claude_klabauter_root(
                 ) -> None:
                     print()
                     print(
-                        f"[ADVISORY] publish.mirrors.claude_klabauter.path is {mirror_path}, "
+                        f"[ADVISORY] publish.mirrors.agent_klabauter.path is {mirror_path}, "
                         f"not the discovered clone {discovered_klabauter}; left unchanged. "
                         "To publish from the discovered clone: "
-                        f"machine-local set publish.mirrors.claude_klabauter.path {discovered_klabauter}"
+                        f"machine-local set publish.mirrors.agent_klabauter.path {discovered_klabauter}"
                     )
 
                 pending_advisories.append(_mirror_differs_advisory)
             else:
-                key_values["publish.mirrors.claude_klabauter.track_ref"] = "origin/candidate"
+                key_values["publish.mirrors.agent_klabauter.track_ref"] = "origin/candidate"
                 if not mirror_path:
-                    key_values["publish.mirrors.claude_klabauter.path"] = discovered_klabauter
-                if not registry_get("publish.mirrors.claude_klabauter.owner"):
-                    key_values["publish.mirrors.claude_klabauter.owner"] = "claude-klabauter-em"
-            key_values["repos.claude_klabauter"] = discovered_klabauter
-            if "publish.mirrors.claude_klabauter.track_ref" not in key_values:
+                    key_values["publish.mirrors.agent_klabauter.path"] = discovered_klabauter
+                if not registry_get("publish.mirrors.agent_klabauter.owner"):
+                    key_values["publish.mirrors.agent_klabauter.owner"] = "agent-klabauter-em"
+            key_values["repos.agent_klabauter"] = discovered_klabauter
+            if "publish.mirrors.agent_klabauter.track_ref" not in key_values:
 
                 def _engine_target_advisory(discovered_klabauter=discovered_klabauter) -> None:
                     current_branch = _git_current_branch(Path(discovered_klabauter))
@@ -2925,14 +2925,14 @@ def register_claude_klabauter_root(
                         print("    python coordinator/bin/klabauter-channel.py --set candidate")
 
                 pending_advisories.append(_engine_target_advisory)
-            if "publish.mirrors.claude_klabauter.track_ref" in key_values:
+            if "publish.mirrors.agent_klabauter.track_ref" in key_values:
 
                 def _track_ref_advisory(discovered_klabauter=discovered_klabauter) -> None:
                     current_branch = _git_current_branch(Path(discovered_klabauter))
                     if current_branch is not None and current_branch != "candidate":
                         print()
                         print(
-                            "[ADVISORY] publish.mirrors.claude_klabauter.track_ref now "
+                            "[ADVISORY] publish.mirrors.agent_klabauter.track_ref now "
                             f"declares 'origin/candidate', but {discovered_klabauter} is "
                             f"checked out on {current_branch!r}. Reconcile with:"
                         )
@@ -2947,7 +2947,7 @@ def register_claude_klabauter_root(
             file=sys.stderr,
         )
         print(
-            "  This script installs BOTH claude-klabauter and claude-klabauter, and each",
+            "  This script installs BOTH agent-klabauter and agent-klabauter, and each",
             file=sys.stderr,
         )
         print(
@@ -2955,8 +2955,8 @@ def register_claude_klabauter_root(
             file=sys.stderr,
         )
         print(
-            "  positive marker (repo_root/AGENTS.md for claude-klabauter, "
-            "docs/install/agent-install-manifest.json's repo_id for claude-klabauter) was found.",
+            "  positive marker (repo_root/AGENTS.md for agent-klabauter, "
+            "docs/install/agent-install-manifest.json's repo_id for agent-klabauter) was found.",
             file=sys.stderr,
         )
         print("  Guessing here would write a wrong key into the working-repo discriminant, so", file=sys.stderr)
@@ -2970,8 +2970,8 @@ def register_claude_klabauter_root(
     keys_desc = " + ".join(keys)
     print()
     print(f"--- Registration ({identity}): {keys_desc} ---")
-    print(f"CLAUDE_KLABAUTER_ROOT source: {claude_klabauter_root_source}")
-    print(f"CLAUDE_KLABAUTER_ROOT resolved: {claude_klabauter_root_resolved}")
+    print(f"AGENT_KLABAUTER_ROOT source: {agent_klabauter_root_source}")
+    print(f"AGENT_KLABAUTER_ROOT resolved: {agent_klabauter_root_resolved}")
 
     machine_local_argv = resolve_machine_local_cli(plugin_root_str)
     if machine_local_argv is None:
@@ -2990,10 +2990,10 @@ def register_claude_klabauter_root(
         print("  When coordinator-claude is installed, register with:")
         for key in keys:
             print(f"    machine-local set {key} {key_values[key]}")
-        return claude_klabauter_root_resolved
+        return agent_klabauter_root_resolved
 
     # machine-local IS present -> coordinator-claude is installed; the DoE command
-    # veneers resolve CLAUDE_KLABAUTER_ROOT through this key to locate coordinator_core. Fail
+    # veneers resolve AGENT_KLABAUTER_ROOT through this key to locate coordinator_core. Fail
     # loud so a missing key surfaces at install time rather than breaking the
     # veneers later. Every key in `keys` sits inside the same guard — a failure
     # to write any one of them is a registration failure under this contract.
@@ -3015,8 +3015,8 @@ def register_claude_klabauter_root(
             _exit_flushed(1)
         print(f"PASS [registration] {key} = {value}")
         _note_change("registry", f"machine-local set {key} = {value}")
-    if "repos.claude_klabauter" in key_values:
-        write_klabauter_root_pointer(key_values["repos.claude_klabauter"])
+    if "repos.agent_klabauter" in key_values:
+        write_klabauter_root_pointer(key_values["repos.agent_klabauter"])
     for advisory in pending_advisories:
         advisory()
 
@@ -3026,25 +3026,25 @@ def register_claude_klabauter_root(
     # mirror and no way to get one once C4 lands. This is the AUTHORITATIVE
     # call site (this script, not first_run.py's best-effort re-run path —
     # see `provision_stamped_engine`'s own docstring) because this is where
-    # `claude_klabauter_root_resolved` is reliably known. Best-effort/advisory only:
+    # `agent_klabauter_root_resolved` is reliably known. Best-effort/advisory only:
     # a failure here prints a WARNING and does not fail the install (Hard
     # constraint 1/2 — no new escape hatch, deliberate invocation stays
     # working; this is neither).
     if identity == IDENTITY_AUTHORING and not discovered_klabauter:
-        if str(claude_klabauter_root_resolved) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root_resolved))
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
         from coordinator_core.install.first_run import provision_stamped_engine
 
-        provision_stamped_engine(claude_klabauter_root_resolved)
+        provision_stamped_engine(agent_klabauter_root_resolved)
 
-    return claude_klabauter_root_resolved
+    return agent_klabauter_root_resolved
 
 
 def write_klabauter_root_pointer(root: str, machine_local: Path | None = None) -> Path | None:
-    """Write `<settings-home>/machine-local/.claude-klabauter-root` naming the engine just registered.
+    """Write `<settings-home>/machine-local/.agent-klabauter-root` naming the engine just registered.
 
-    DoE resolvers read this pointer before any registry rung; without it they fall to the claude-klabauter
-    clone and import the engine from there. Written in the pass that sets `repos.claude_klabauter`
+    DoE resolvers read this pointer before any registry rung; without it they fall to the agent-klabauter
+    clone and import the engine from there. Written in the pass that sets `repos.agent_klabauter`
     so the two channels cannot start out apart; a stale pointer is replaced. ADVISORY: a failure
     prints WARN and returns None.
     """
@@ -3053,7 +3053,7 @@ def write_klabauter_root_pointer(root: str, machine_local: Path | None = None) -
             from coordinator_core._settings_home import machine_local_dir
 
             machine_local = machine_local_dir()
-        pointer = Path(machine_local) / ".claude-klabauter-root"
+        pointer = Path(machine_local) / ".agent-klabauter-root"
         line = f"{root}\n"
         try:
             if pointer.read_text(encoding="utf-8") == line:
@@ -3063,10 +3063,10 @@ def write_klabauter_root_pointer(root: str, machine_local: Path | None = None) -
         pointer.parent.mkdir(parents=True, exist_ok=True)
         pointer.write_text(line, encoding="utf-8", newline="\n")
     except Exception as exc:  # advisory: the registry key is already written
-        print(f"WARN [registration] .claude-klabauter-root pointer not written ({type(exc).__name__}: {exc})")
+        print(f"WARN [registration] .agent-klabauter-root pointer not written ({type(exc).__name__}: {exc})")
         return None
-    print(f"PASS [registration] .claude-klabauter-root = {root}")
-    _note_change("registry", f".claude-klabauter-root pointer = {root}")
+    print(f"PASS [registration] .agent-klabauter-root = {root}")
+    _note_change("registry", f".agent-klabauter-root pointer = {root}")
     return pointer
 
 
@@ -3203,7 +3203,7 @@ def register_fleet_with_example_retrieval_repo(repo_root: Path) -> None:
 
 def offer_warm_opt_in(repo_root: Path, args: Args) -> None:
     """Install-time warm-engine opt-in, written to `engine.warm.enabled` in
-    the machine-local TOML registry — the same registry `register_claude_klabauter_root`
+    the machine-local TOML registry — the same registry `register_agent_klabauter_root`
     writes `engine.working_repos.*`/`repos.*` into, under a namespace
     `coordinator_core.warm.settings.is_warm_enabled` (this chunk's other
     file) resolves at read time.
@@ -3225,7 +3225,7 @@ def offer_warm_opt_in(repo_root: Path, args: Args) -> None:
     over this registry key at read time (`is_warm_enabled`'s own
     precedence). Those three are the safety argument.
 
-    Registry write is best-effort, mirroring `register_claude_klabauter_root`'s
+    Registry write is best-effort, mirroring `register_agent_klabauter_root`'s
     graceful-degrade shape: machine-local absent means coordinator-claude
     is not installed, which is `check_coordinator_claude_dep`'s failure to
     surface, not this optional feature's — an advisory is printed and the
@@ -3312,7 +3312,7 @@ def _verification_child_program() -> str:
     WHY A CHILD PROCESS AT ALL (eng-director F1, PROBE-CONFIRMED): the
     installer's OWN interpreter has already imported `coordinator_core` from
     the unstamped live checkout by the time this function runs (this module
-    itself is `<claude-klabauter checkout>/scripts/setup.py`), so
+    itself is `<agent-klabauter checkout>/scripts/setup.py`), so
     `warm.client.engine_token()` in THIS process always resolves
     `"unversioned"` / `_live_tree_cold` regardless of which root the server
     was spawned against — the verification poll would deterministically
@@ -3380,7 +3380,7 @@ def start_warm_engine(repo_root: Path) -> None:
     success on a served response whose resolved `coordinator_core.__file__`
     is confirmed under that root.
 
-    `repo_root` (the claude-klabauter checkout) is used ONLY to resolve
+    `repo_root` (the agent-klabauter checkout) is used ONLY to resolve
     `coordinator_core.install.engine_root_for_install` for the very first
     import below — `scripts/setup.py` is not itself pip-installed at
     install time, so this module must be reached via `repo_root` on
@@ -3485,12 +3485,12 @@ def start_warm_engine(repo_root: Path) -> None:
     print(f"PASS [warm engine] resident server served a ping; coordinator_core resolved to {resolved_file} (under {engine_root})")
 
 
-def verify_coordinator_core_importable(claude_klabauter_root_resolved: Path, engine_py: str, import_names: list[str]) -> None:
-    """Verification — coordinator_core importable from CLAUDE_KLABAUTER_ROOT.
+def verify_coordinator_core_importable(agent_klabauter_root_resolved: Path, engine_py: str, import_names: list[str]) -> None:
+    """Verification — coordinator_core importable from AGENT_KLABAUTER_ROOT.
 
     Uses engine_py (the interpreter dependency provisioning resolved above —
     the machine interpreter of a successful machine-level install). If this import fails, the repo
-    checkout is incomplete, CLAUDE_KLABAUTER_ROOT is wrong, or a declared dependency is
+    checkout is incomplete, AGENT_KLABAUTER_ROOT is wrong, or a declared dependency is
     missing under engine_py.
     """
     print()
@@ -3498,28 +3498,28 @@ def verify_coordinator_core_importable(claude_klabauter_root_resolved: Path, eng
 
     proc = subprocess.run(
         [engine_py, "-c", "import coordinator_core"],
-        cwd=str(claude_klabauter_root_resolved),
+        cwd=str(agent_klabauter_root_resolved),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         **_NO_CONSOLE,
     )
     if proc.returncode != 0:
         print(file=sys.stderr)
-        print("FAIL: coordinator_core is not importable from CLAUDE_KLABAUTER_ROOT.", file=sys.stderr)
-        print(f"  CLAUDE_KLABAUTER_ROOT: {claude_klabauter_root_resolved}", file=sys.stderr)
+        print("FAIL: coordinator_core is not importable from AGENT_KLABAUTER_ROOT.", file=sys.stderr)
+        print(f"  AGENT_KLABAUTER_ROOT: {agent_klabauter_root_resolved}", file=sys.stderr)
         print(f"  Interpreter: {engine_py}", file=sys.stderr)
-        print("  Remediation: python3 scripts/setup.py --claude-klabauter-live-root /path/to/claude-klabauter", file=sys.stderr)
-        print("    1. Ensure claude-klabauter is fully cloned — coordinator_core/ must exist at:", file=sys.stderr)
-        print(f"       {claude_klabauter_root_resolved}/coordinator_core/__init__.py", file=sys.stderr)
-        print("    2. If CLAUDE_KLABAUTER_ROOT is wrong, re-run with the correct root:", file=sys.stderr)
-        print("       python3 scripts/setup.py --claude-klabauter-live-root /path/to/claude-klabauter", file=sys.stderr)
+        print("  Remediation: python3 scripts/setup.py --agent-klabauter-live-root /path/to/agent-klabauter", file=sys.stderr)
+        print("    1. Ensure agent-klabauter is fully cloned — coordinator_core/ must exist at:", file=sys.stderr)
+        print(f"       {agent_klabauter_root_resolved}/coordinator_core/__init__.py", file=sys.stderr)
+        print("    2. If AGENT_KLABAUTER_ROOT is wrong, re-run with the correct root:", file=sys.stderr)
+        print("       python3 scripts/setup.py --agent-klabauter-live-root /path/to/agent-klabauter", file=sys.stderr)
         print(f"    3. If {' '.join(import_names)} are missing under {engine_py}, re-run this script —", file=sys.stderr)
         print("       dependency provisioning above should have installed them.", file=sys.stderr)
         _exit_flushed(1)
-    print(f"PASS [verification] coordinator_core importable from {claude_klabauter_root_resolved} ({engine_py})")
+    print(f"PASS [verification] coordinator_core importable from {agent_klabauter_root_resolved} ({engine_py})")
 
 
-_PIN_RELAUNCH_ENV = "CLAUDE_KLABAUTER_SETUP_UNDER_PIN"
+_PIN_RELAUNCH_ENV = "AGENT_KLABAUTER_SETUP_UNDER_PIN"
 
 
 def _relaunch_under_provisioned_pin(argv: list[str]) -> int | None:
@@ -3550,7 +3550,7 @@ def _relaunch_under_provisioned_pin(argv: list[str]) -> int | None:
     ).returncode
 
 
-def check_dialect_guard_armed(claude_klabauter_root_resolved: Path, engine_py: str) -> list[str]:
+def check_dialect_guard_armed(agent_klabauter_root_resolved: Path, engine_py: str) -> list[str]:
     """Install-time ARMED check for the PowerShell dialect guard
     (`coordinator_core/bash_guards/_dialect.py`) — makes a disarmed guard
     LOUD at install time instead of leaving it silently degraded.
@@ -3592,8 +3592,8 @@ def check_dialect_guard_armed(claude_klabauter_root_resolved: Path, engine_py: s
     print()
     print("--- Verification: PowerShell dialect guard ARMED state ---")
 
-    if str(claude_klabauter_root_resolved) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root_resolved))
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
     from coordinator_core.bash_guards._dialect import (
         dialect_parser_unavailable_log_path,
         probe_armed,
@@ -3601,7 +3601,7 @@ def check_dialect_guard_armed(claude_klabauter_root_resolved: Path, engine_py: s
 
     # Grouped by RESOLVED interpreter path, not label: bare `python3` and
     # `engine_py` are the same file on a box where they coincide, and probing that path twice wastes a real child
-    # spawn for a foregone result. Dedup shape mirrors `bin/claude-klabauter-doctor-
+    # spawn for a foregone result. Dedup shape mirrors `bin/agent-klabauter-doctor-
     # probe.py::_run_probe_dialect_guard_armed`'s `bare_python3 !=
     # sys.executable` guard (reviewer finding) -- but unlike that probe's
     # two-entry dict, BOTH consumer labels must still reach the printed
@@ -3647,7 +3647,7 @@ def check_dialect_guard_armed(claude_klabauter_root_resolved: Path, engine_py: s
     any_missing_package = False
     for interpreter, labels in interpreter_labels.items():
         label = " / ".join(labels)
-        armed, detail = probe_armed(interpreter, claude_klabauter_root_resolved)
+        armed, detail = probe_armed(interpreter, agent_klabauter_root_resolved)
         if armed:
             print(f"PASS [dialect-guard]  {label} ({interpreter}): {detail}")
         else:
@@ -3669,7 +3669,7 @@ def check_dialect_guard_armed(claude_klabauter_root_resolved: Path, engine_py: s
         # overengineering-reviewer) -- it printed `degrade_path()`
         # unconditionally, whether or not `record_degrade` had actually
         # written a row, which carries no degrade signal beyond the path
-        # already named above. `bin/claude-klabauter-doctor-probe.py`'s
+        # already named above. `bin/agent-klabauter-doctor-probe.py`'s
         # `durable_degrade_record_exists` field is the surface that reports
         # presence; this installer step does not duplicate it.
         if any_missing_package:
@@ -3694,15 +3694,15 @@ def check_dialect_guard_armed(claude_klabauter_root_resolved: Path, engine_py: s
     return disarmed
 
 
-def run_health_probe(claude_klabauter_root_resolved: Path, engine_py: str, agent_mode: bool) -> bool:
-    """Verification — post-install health probe (bin/claude-klabauter-doctor-probe.py).
+def run_health_probe(agent_klabauter_root_resolved: Path, engine_py: str, agent_mode: bool) -> bool:
+    """Verification — post-install health probe (bin/agent-klabauter-doctor-probe.py).
 
     Runs the out-of-band post-install health probe in --step-zero mode.
     Non-fatal for `severity: "advisory"` probes: the probe's own output
     carries per-probe remediation guidance and a failure there is a nudge,
-    not a break. A `severity: "hard"` probe failing (e.g. `claude-klabauter.root.
+    not a break. A `severity: "hard"` probe failing (e.g. `agent-klabauter.root.
     resolve`) is different in kind — it means the thing this installer
-    exists to set up (a resolvable CLAUDE_KLABAUTER_ROOT the rest of the tool chain
+    exists to set up (a resolvable AGENT_KLABAUTER_ROOT the rest of the tool chain
     can use) did not actually happen, so THIS is the check that must be
     able to fail. Returns True iff at least one hard-severity probe
     reported status "fail"; the caller decides what a hard failure
@@ -3712,7 +3712,7 @@ def run_health_probe(claude_klabauter_root_resolved: Path, engine_py: str, agent
     severity used to be treated before this fix.
 
     "fail", not "not pass". A hard probe that reports `inconclusive` did not
-    find a broken install -- it could not measure. `claude-klabauter.warm.residency` is
+    find a broken install -- it could not measure. `agent-klabauter.warm.residency` is
     the standing case: its reachability primitive is Windows-only, so on every
     POSIX box running a warm server that probe is inconclusive by construction,
     with remediation "—". Gating the installer's exit code on it made a correct
@@ -3726,21 +3726,21 @@ def run_health_probe(claude_klabauter_root_resolved: Path, engine_py: str, agent
     print("--- Verification: post-install health probe ---")
 
     # The engine root is the klabauter clone, where percolate ships the probe under the
-    # mirror's name; the claude-klabauter name serves an authoring tree.
+    # mirror's name; the agent-klabauter name serves an authoring tree.
     probe = next(
         (
-            claude_klabauter_root_resolved / "bin" / name
-            for name in ("claude-klabauter-doctor-probe.py", "claude-klabauter-doctor-probe.py")
-            if (claude_klabauter_root_resolved / "bin" / name).is_file()
+            agent_klabauter_root_resolved / "bin" / name
+            for name in ("agent-klabauter-doctor-probe.py", "agent-klabauter-doctor-probe.py")
+            if (agent_klabauter_root_resolved / "bin" / name).is_file()
         ),
-        claude_klabauter_root_resolved / "bin" / "claude-klabauter-doctor-probe.py",
+        agent_klabauter_root_resolved / "bin" / "agent-klabauter-doctor-probe.py",
     )
     if not probe.is_file():
-        print("[ADVISORY] bin/claude-klabauter-doctor-probe not found at expected path — skipping post-install health check.")
-        print("  Run 'python bin/claude-klabauter-doctor-probe.py --triage' after setup completes.")
+        print("[ADVISORY] bin/agent-klabauter-doctor-probe not found at expected path — skipping post-install health check.")
+        print("  Run 'python bin/agent-klabauter-doctor-probe.py --triage' after setup completes.")
         return False
 
-    # Invoked directly via engine_py rather than the bin/claude-klabauter-doctor-probe
+    # Invoked directly via engine_py rather than the bin/agent-klabauter-doctor-probe
     # wrapper (retired in C7) — this honors the dependency
     # provisioning resolved above.
     proc = subprocess.run(
@@ -3823,7 +3823,7 @@ def run_health_probe(claude_klabauter_root_resolved: Path, engine_py: str, agent
             )
         else:
             print("WARN: post-install health probe reported failures — see output above for remediation.", file=sys.stderr)
-        print("  Run 'python bin/claude-klabauter-doctor-probe.py --triage' for guided remediation.", file=sys.stderr)
+        print("  Run 'python bin/agent-klabauter-doctor-probe.py --triage' for guided remediation.", file=sys.stderr)
         # Advisory-only failures remain non-fatal here (coordinator_core is
         # importable; the hard gate above already passed) -- a hard-severity
         # failure's fatality is the CALLER's decision (see EXIT_HEALTH_PROBE_
@@ -3833,7 +3833,7 @@ def run_health_probe(claude_klabauter_root_resolved: Path, engine_py: str, agent
     return hard_failure
 
 
-def register_live_plugin_root(repo_root: Path, claude_klabauter_root_resolved: Path, args: Args) -> None:
+def register_live_plugin_root(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args) -> None:
     """Report the coordinator plugin record; never write it.
 
     Plain `claude` is vanilla on a dev box (a `.coordinator-dev-repo` sentinel box): no
@@ -3850,8 +3850,8 @@ def register_live_plugin_root(repo_root: Path, claude_klabauter_root_resolved: P
         print("SKIP [plugin] no live plugin root resolved — nothing to report")
         return
 
-    if str(claude_klabauter_root_resolved) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root_resolved))
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
     try:
         from coordinator_core.install.live_plugin_registration import (
             assert_live_plugin_registration,
@@ -4032,7 +4032,7 @@ def migrate_group_em_inbox(repo_root: Path, args: Args) -> None:
         print(f"OK   [group-em] inbox migration: moved={moved} collisions={collisions}")
 
 
-def repair_status_lines(claude_klabauter_root_resolved: Path) -> None:
+def repair_status_lines(agent_klabauter_root_resolved: Path) -> None:
     """Re-point an already-wired coordinator status line at the live plugin on every re-run.
 
     Wiring is install-chain step 5's decision (`coordinator_install.step_status_lines`); a re-run
@@ -4041,7 +4041,7 @@ def repair_status_lines(claude_klabauter_root_resolved: Path) -> None:
     (declined, or the operator's own command) is left untouched. Runs step 5's own step so the
     two can never disagree on the wanted shape. ADVISORY like its siblings.
     """
-    script = _install_module_script(claude_klabauter_root_resolved)
+    script = _install_module_script(agent_klabauter_root_resolved)
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location("_setup_coordinator_install", script)
@@ -4062,7 +4062,7 @@ def repair_status_lines(claude_klabauter_root_resolved: Path) -> None:
         print(f"OK   [statusline] {result.detail} -> live plugin (next session)")
 
 
-def apply_settings_manifest_env(repo_root: Path, claude_klabauter_root_resolved: Path, args: Args) -> bool:
+def apply_settings_manifest_env(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args) -> bool:
     """Write the settings manifest's all-machines env values into
     `settings.json` via `<plugin-root>/bin/check-settings-env.py --apply`.
     Idempotent, so a re-run repairs drift. Returns False (fatal to the caller)
@@ -4074,8 +4074,8 @@ def apply_settings_manifest_env(repo_root: Path, claude_klabauter_root_resolved:
     if plugin_root is None:
         print(f"FAIL [settings-env] no plugin root resolved under {coord_path}", file=sys.stderr)
         return False
-    if str(claude_klabauter_root_resolved) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root_resolved))
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
     from coordinator_core._settings_home import claude_config_dir
     from coordinator_core.install.settings_env import SettingsEnvError, apply_settings_env
 
@@ -4095,7 +4095,7 @@ def apply_settings_manifest_env(repo_root: Path, claude_klabauter_root_resolved:
 _RETENTION_DAYS = 2
 
 
-def apply_transcript_retention_default(claude_klabauter_root_resolved: Path, args: Args) -> None:
+def apply_transcript_retention_default(agent_klabauter_root_resolved: Path, args: Args) -> None:
     """Set `cleanupPeriodDays: 2` in `settings.json` only when the key is absent.
 
     ADVISORY, non-fatal. An existing value is never changed (lowering deletes
@@ -4108,8 +4108,8 @@ def apply_transcript_retention_default(claude_klabauter_root_resolved: Path, arg
         print("SKIP [retention] COORDINATOR_DISABLE_MACHINE_MUTATION set")
         return
     try:
-        if str(claude_klabauter_root_resolved) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root_resolved))
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
         from coordinator_core._settings_home import claude_config_dir
 
         settings_path = claude_config_dir() / "settings.json"
@@ -4142,7 +4142,7 @@ def apply_transcript_retention_default(claude_klabauter_root_resolved: Path, arg
         print(f"WARN [retention] skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
 
 
-def apply_cross_session_inbound_default(claude_klabauter_root_resolved: Path, args: "Args | None") -> None:
+def apply_cross_session_inbound_default(agent_klabauter_root_resolved: Path, args: "Args | None") -> None:
     """Seed `crossSessionInbound: accept` in the Claude user `settings.json` only when the key is absent.
 
     ADVISORY, non-fatal. Reuses `coordinator/bin/seed-cross-session-inbound.py` in-process; an
@@ -4154,11 +4154,11 @@ def apply_cross_session_inbound_default(claude_klabauter_root_resolved: Path, ar
         print("SKIP [cross-session-inbound] COORDINATOR_DISABLE_MACHINE_MUTATION set")
         return
     try:
-        if str(claude_klabauter_root_resolved) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root_resolved))
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
         from coordinator_core._settings_home import claude_config_dir
 
-        script = Path(claude_klabauter_root_resolved) / "coordinator" / "bin" / "seed-cross-session-inbound.py"
+        script = Path(agent_klabauter_root_resolved) / "coordinator" / "bin" / "seed-cross-session-inbound.py"
         spec = importlib.util.spec_from_file_location("_setup_seed_cross_session_inbound", script)
         seeder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(seeder)
@@ -4310,7 +4310,7 @@ def install_global_git_config(args: Args) -> list[tuple[str, str]]:
     return written
 
 
-def install_warm_door(repo_root: Path, claude_klabauter_root_resolved: Path, args: Args) -> None:
+def install_warm_door(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args) -> None:
     """Best-effort install-chain step: VERIFIES the native warm-engine door
     (`coordinator-invoke`) at `settings_home() / "bin"` — the same
     destination spelling `install_bin_forwarders` already uses — through
@@ -4357,7 +4357,7 @@ def install_warm_door(repo_root: Path, claude_klabauter_root_resolved: Path, arg
     caller in `main()` already gates on that flag).
 
     ENGINE ROOT is `coordinator_core.install.engine_root_for_install`'s
-    resolved answer (C1) — never `claude_klabauter_root_resolved`/`repo_root`, which
+    resolved answer (C1) — never `agent_klabauter_root_resolved`/`repo_root`, which
     DR-315 §2 forbids hosting a warm server or a door build against (the
     live checkout is unstamped).
 
@@ -4383,7 +4383,7 @@ def install_warm_door(repo_root: Path, claude_klabauter_root_resolved: Path, arg
     `unresolved`/non-`warm_server` result, this step runs `run_cold_
     control_invocation` — a known-cold invocation bypassing the door and
     the warm server entirely — anchored explicitly to THIS parameter's
-    `repo_root` (the claude-klabauter checkout) rather than the executing process's
+    `repo_root` (the agent-klabauter checkout) rather than the executing process's
     ambient `Path.cwd()` (eng-director F5, the C6 half): `Path.cwd()` in
     the install context may not be the repo whose sink `door_route_signal`
     reads, so `repo_root` is threaded through explicitly to both the
@@ -4504,7 +4504,7 @@ def install_warm_door(repo_root: Path, claude_klabauter_root_resolved: Path, arg
         return
 
     op = "ping"
-    # `repo_root` here (the claude-klabauter checkout), NOT `engine_root` (the
+    # `repo_root` here (the agent-klabauter checkout), NOT `engine_root` (the
     # published mirror): the door's telemetry row is envelope-anchored to
     # the CALLER's git common dir (`op_latency._write_entry` resolves
     # `repo_key` from the dispatch envelope's origin worktree), never to
@@ -4520,7 +4520,7 @@ def install_warm_door(repo_root: Path, claude_klabauter_root_resolved: Path, arg
 
     # Not a genuine PASS. Before reporting a fall-through, rule out a
     # silently inert discriminator via a known-cold control invocation —
-    # anchored to `repo_root` (the claude-klabauter checkout) explicitly, never
+    # anchored to `repo_root` (the agent-klabauter checkout) explicitly, never
     # ambient `Path.cwd()` (eng-director F5, C6 half).
     control = run_cold_control_invocation(op, repo_root=repo_root)
     if control.route == UNRESOLVED:
@@ -4546,7 +4546,7 @@ def install_warm_door(repo_root: Path, claude_klabauter_root_resolved: Path, arg
     )
 
 
-def install_bin_forwarders(repo_root: Path, engine_py: str, claude_klabauter_root_resolved: Path, args: Args) -> bool:
+def install_bin_forwarders(repo_root: Path, engine_py: str, agent_klabauter_root_resolved: Path, args: Args) -> bool:
     """Best-effort install-chain step: lands the `<settings-home>/bin`
     agent-helper forwarders (`coordinator_core.install.substrate`'s
     `_install_bin_resolvers` leg) via that module's own `--setup-only` CLI
@@ -4555,7 +4555,7 @@ def install_bin_forwarders(repo_root: Path, engine_py: str, claude_klabauter_roo
     Root-cause fix, 2026-08-07 (`check-auto-memory-drained` un-runnable at
     its documented settings-home invocation): this script's Responsibilities
     1-6 never included the bin-forwarder install at all -- Responsibility 5
-    (health probe) reads `bin/claude-klabauter-doctor-probe.py` but never WRITES the
+    (health probe) reads `bin/agent-klabauter-doctor-probe.py` but never WRITES the
     forwarder set, and `_install_bin_resolvers` (substrate.py) was reached
     ONLY by the separate `install-maximalist` chain (`/coordinator:setup`).
     A box whose only "reinstall" has ever been `scripts/setup.py` therefore
@@ -4564,7 +4564,7 @@ def install_bin_forwarders(repo_root: Path, engine_py: str, claude_klabauter_roo
     live: `check-auto-memory-drained.py` (added 2026-07-31, `4123af7d4`) was
     absent from settings-home/bin despite `python3 scripts/setup.py
     --i-am-agent` having been run same-day per
-    `state/audits/2026-08-07-claude-klabauter-install-dogfood-friction.md` line 14; the
+    `state/audits/2026-08-07-agent-klabauter-install-dogfood-friction.md` line 14; the
     two forwarders that WERE present (`lessons-outbox-drain`,
     `probe-memory-headroom`) both predate that gap (added 2026-07-22 bulk
     adoption, `8a28a6cac`) and are residue of an earlier `install-maximalist`
@@ -4613,11 +4613,11 @@ def install_bin_forwarders(repo_root: Path, engine_py: str, claude_klabauter_roo
     # only the retired name hands every child an environment where the variable
     # IS set and the new readers have stopped reading it -- a resolution failure
     # several rungs downstream rather than at the pin. Requested by coordinator-content-repo-em
-    # 2026-08-20: their PM ruled that DoE drops its CLAUDE_KLABAUTER_ROOT fallback, and
+    # 2026-08-20: their PM ruled that DoE drops its AGENT_KLABAUTER_ROOT fallback, and
     # this dual export is what makes that removal safe rather than breaking
     # every DoE process launched through this forwarder.
-    env["CLAUDE_KLABAUTER_ROOT"] = str(claude_klabauter_root_resolved)
-    env["COORDINATOR_ENGINE_ROOT"] = str(claude_klabauter_root_resolved)
+    env["AGENT_KLABAUTER_ROOT"] = str(agent_klabauter_root_resolved)
+    env["COORDINATOR_ENGINE_ROOT"] = str(agent_klabauter_root_resolved)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
 
@@ -4631,7 +4631,7 @@ def install_bin_forwarders(repo_root: Path, engine_py: str, claude_klabauter_roo
         substrate_argv = [engine_py, "-m", "coordinator_core.install.substrate", "--setup-only"]
         proc = subprocess.run(
             substrate_argv,
-            cwd=str(claude_klabauter_root_resolved),
+            cwd=str(agent_klabauter_root_resolved),
             env=env,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             **_NO_CONSOLE,
@@ -4761,7 +4761,7 @@ def _percolate_identity_template(hints: dict[str, str]) -> str:
     depersonalization, so committing a populated copy would publish exactly
     the strings it exists to scrub.
 
-    Spec backlink: pln-claude-klabauter-oss-release-e-50bd5d § C12
+    Spec backlink: pln-agent-klabauter-oss-release-e-50bd5d § C12
     """
     return (
         "#!/bin/bash\n"
@@ -4812,7 +4812,7 @@ def ensure_percolate_identity(settings_home_path: Path, repo_root: Path) -> tupl
     return target, "created"
 
 
-def install_precompiled_bytecode(claude_klabauter_root_resolved: Path, args: Args) -> None:
+def install_precompiled_bytecode(agent_klabauter_root_resolved: Path, args: Args) -> None:
     """Best-effort install-chain step: byte-compiles `coordinator_core` so the
     first invocation after install does not pay compilation cost cold.
 
@@ -4841,8 +4841,8 @@ def install_precompiled_bytecode(claude_klabauter_root_resolved: Path, args: Arg
     print()
     print("--- Install: precompile coordinator_core bytecode ---")
 
-    if str(claude_klabauter_root_resolved) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root_resolved))
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
     try:
         from coordinator_core.install.maximalist import (
             _compileall_interpreters,
@@ -4852,7 +4852,7 @@ def install_precompiled_bytecode(claude_klabauter_root_resolved: Path, args: Arg
         print(f"[ADVISORY] cannot import the compileall leg — skipping precompile: {exc}", file=sys.stderr)
         return
 
-    pkg_root = claude_klabauter_root_resolved / "coordinator_core"
+    pkg_root = agent_klabauter_root_resolved / "coordinator_core"
     if not pkg_root.is_dir():
         print(f"[ADVISORY] {pkg_root} not found — skipping precompile.", file=sys.stderr)
         return
@@ -4882,7 +4882,7 @@ def install_precompiled_bytecode(claude_klabauter_root_resolved: Path, args: Arg
         print(f"PASS [precompile] {pkg_root} byte-compiled under {interp}.")
 
 
-def install_percolate_identity(repo_root: Path, claude_klabauter_root_resolved: Path) -> None:
+def install_percolate_identity(repo_root: Path, agent_klabauter_root_resolved: Path) -> None:
     """Best-effort install-chain step: generates the settings-home
     `.percolate-identity` publish-audit config on a fresh machine, where it
     would otherwise be absent entirely (DR-046) — a clean install cannot run
@@ -4892,8 +4892,8 @@ def install_percolate_identity(repo_root: Path, claude_klabauter_root_resolved: 
     print()
     print("--- Install: .percolate-identity (publish audit config) ---")
 
-    if str(claude_klabauter_root_resolved) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root_resolved))
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
     from coordinator_core._settings_home import settings_home
     from coordinator_core import machine_profile as _mp
 
@@ -4920,7 +4920,7 @@ def install_percolate_identity(repo_root: Path, claude_klabauter_root_resolved: 
         print(f"PASS [percolate-identity] already exists at {path} — left untouched.")
 
 
-def install_global_doctrine_files(repo_root: Path, claude_klabauter_root_resolved: Path, args: Args) -> None:
+def install_global_doctrine_files(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args) -> None:
     """Best-effort install-chain step: copy the coordinator-claude sibling's
     `templates/global-doctrine/CLAUDE.md` and `templates/global-doctrine/
     rules/*.md` into `~/.claude/CLAUDE.md` and `~/.claude/rules/`, copying IN
@@ -4943,8 +4943,8 @@ def install_global_doctrine_files(repo_root: Path, claude_klabauter_root_resolve
     print()
     print("--- Install: ~/.claude/CLAUDE.md + rules/*.md (global doctrine, copy-if-absent; retired rules pruned) ---")
 
-    if str(claude_klabauter_root_resolved) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root_resolved))
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
     try:
         from coordinator_core.install.maximalist import install_global_doctrine
         from coordinator_core.install._shared import RequireHomeError, require_home
@@ -4996,7 +4996,7 @@ def install_global_doctrine_files(repo_root: Path, claude_klabauter_root_resolve
         print("PASS [global-doctrine] no new rules/*.md to add.")
 
 
-def install_machine_identity(repo_root: Path, claude_klabauter_root_resolved: Path, args: Args) -> None:
+def install_machine_identity(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args) -> None:
     """Best-effort install-chain step: resolve `coordinator.machine_slug` /
     `coordinator.contributor_slug` ONCE at install time and write them to the
     machine-local registry — "pay the find-out-where-we-are tax once" (PM
@@ -5020,8 +5020,8 @@ def install_machine_identity(repo_root: Path, claude_klabauter_root_resolved: Pa
     print()
     print("--- Install: coordinator.machine_slug / coordinator.contributor_slug (identity registry) ---")
 
-    if str(claude_klabauter_root_resolved) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root_resolved))
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
     from coordinator_core import machine_resolver
     from coordinator_core.install._shared import resolve_machine_local_cli
 
@@ -5091,7 +5091,7 @@ def _announce_background_jobs() -> None:
     print("  Remove the pruner: python3 scripts/setup.py --uninstall-pruner")
 
 
-def install_host_sampler_task(repo_root: Path, claude_klabauter_root_resolved: Path) -> None:
+def install_host_sampler_task(repo_root: Path, agent_klabauter_root_resolved: Path) -> None:
     """Install-chain step: register the Windows Task Scheduler entry that
     fires ``coordinator_core.telemetry.host_sampler`` on a fixed cadence.
 
@@ -5108,8 +5108,8 @@ def install_host_sampler_task(repo_root: Path, claude_klabauter_root_resolved: P
     which overwrites an existing task of the same name in place rather than
     duplicating it.
     """
-    if str(claude_klabauter_root_resolved) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root_resolved))
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
     from coordinator_core.install.host_sampler_scheduler import (
         register_host_sampler_task,
     )
@@ -5131,12 +5131,12 @@ def install_host_sampler_task(repo_root: Path, claude_klabauter_root_resolved: P
         _note_change("host-sampler", "host-resource sampler scheduled job registered or refreshed")
 
 
-def install_pruner_task(repo_root: Path, claude_klabauter_root_resolved: Path) -> None:
+def install_pruner_task(repo_root: Path, agent_klabauter_root_resolved: Path) -> None:
     """Install-chain step: register the periodic scratch-hygiene and emitted-output
     pruner job (launchd / schtasks / systemd-user). ADVISORY, non-fatal, idempotent;
     skips under a redirected install or an unregistered clone, as the sampler does."""
-    if str(claude_klabauter_root_resolved) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root_resolved))
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
     from coordinator_core.install.install_root_scope import (
         redirected_install_reason,
         unregistered_clone_reason,
@@ -5170,7 +5170,7 @@ def uninstall_pruner_task(repo_root: Path) -> int:
     return 1
 
 
-def install_verify_settings_home(claude_klabauter_root_resolved: Path, *, forwarders_failed: bool = False) -> None:
+def install_verify_settings_home(agent_klabauter_root_resolved: Path, *, forwarders_failed: bool = False) -> None:
     """Install-chain step: report whether `<settings-home>` is actually
     complete, not merely whether each of its individual population steps
     (bin-forwarder install, `.percolate-identity`, machine identity
@@ -5181,7 +5181,7 @@ def install_verify_settings_home(claude_klabauter_root_resolved: Path, *, forwar
     was previously emergent — each contributor lands its own piece with no
     single verified statement that the whole is complete. This step is that
     statement, using `coordinator_core.install.settings_home_report` (shared
-    with `bin/claude-klabauter-doctor-probe.py`'s `claude-klabauter.settings_home.complete`
+    with `bin/agent-klabauter-doctor-probe.py`'s `agent-klabauter.settings_home.complete`
     probe, so a cold re-check after this process exits uses the same
     oracle, not a second one that can drift).
 
@@ -5199,8 +5199,8 @@ def install_verify_settings_home(claude_klabauter_root_resolved: Path, *, forwar
     print()
     print("--- Install: settings-home completeness ---")
 
-    if str(claude_klabauter_root_resolved) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root_resolved))
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
     from coordinator_core._settings_home import settings_home
     from coordinator_core.install.settings_home_report import (
         check_settings_home,
@@ -5213,7 +5213,7 @@ def install_verify_settings_home(claude_klabauter_root_resolved: Path, *, forwar
         print(f"[ADVISORY] cannot resolve settings-home — skipping completeness check: {exc}", file=sys.stderr)
         return
 
-    report = check_settings_home(settings_home_path, claude_klabauter_root_resolved)
+    report = check_settings_home(settings_home_path, agent_klabauter_root_resolved)
     for line in format_report_lines(report):
         print(line)
     if forwarders_failed:
@@ -5256,7 +5256,7 @@ def write_rule_surface(claude_home: Path, basename: str, body: str | None) -> bo
     return True
 
 
-def install_write_hook_plane_verdict(repo_root: Path, claude_klabauter_root_resolved: Path, args: Args) -> None:
+def install_write_hook_plane_verdict(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args) -> None:
     """Install-chain step: land `<settings-home>/machine-local/workstation-install-verdict.md`,
     whose first line is `HOOK PLANE: ARMED|UNARMED (delivery: <surface>)`.
 
@@ -5271,8 +5271,8 @@ def install_write_hook_plane_verdict(repo_root: Path, claude_klabauter_root_reso
         print("SKIP [hook-plane] cloud_setup.py owns the container verdict")
         return
     try:
-        if str(claude_klabauter_root_resolved) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root_resolved))
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
         from coordinator_core._settings_home import settings_home
         from coordinator_core.install import hook_plane_verdict as hpv
 
@@ -5375,7 +5375,7 @@ def check_installed_exec_bit_parity(repo_root: Path, settings_home_path: Path):
 
 def statusline_absence_is_not_a_fail(items: list) -> list:
     """A settings.json with no `statusLine.command` is a box coordinator-claude's install step 5 has
-    not wired (or the operator declined): not a claude-klabauter install defect. A wired-but-stale or
+    not wired (or the operator declined): not a agent-klabauter install defect. A wired-but-stale or
     unresolvable command stays a FAIL."""
     from coordinator_core.install.setup_check import CheckItem
 
@@ -5387,7 +5387,7 @@ def statusline_absence_is_not_a_fail(items: list) -> list:
     ]
 
 
-def fleet_test_env_lines(claude_klabauter_root: Path, engine_py: str, *, install: bool) -> "list[CheckItem]":
+def fleet_test_env_lines(agent_klabauter_root: Path, engine_py: str, *, install: bool) -> "list[CheckItem]":
     """Author-box fleet test-env CheckItems; empty on a consumer box."""
     from coordinator_core import machine_profile as _mp
 
@@ -5396,80 +5396,80 @@ def fleet_test_env_lines(claude_klabauter_root: Path, engine_py: str, *, install
     from coordinator_core.install import fleet_test_env
 
     return fleet_test_env.fleet_test_env_items(
-        claude_klabauter_root / "coordinator" / "bin", engine_py, install=install
+        agent_klabauter_root / "coordinator" / "bin", engine_py, install=install
     )
 
 
-def run_check(claude_klabauter_root: Path) -> int:
+def run_check(agent_klabauter_root: Path) -> int:
     """`--check`: verify the install and print one PASS/FAIL line per item; exit 1 on any FAIL."""
-    if str(claude_klabauter_root) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root))
+    if str(agent_klabauter_root) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root))
     from coordinator_core._settings_home import claude_config_dir, settings_home
     from coordinator_core.install import setup_check
     from coordinator_core.machine_resolver import registry_get
 
-    identity = resolve_repo_identity(claude_klabauter_root)
+    identity = resolve_repo_identity(agent_klabauter_root)
     if identity == IDENTITY_AUTHORING:
-        keys = ["repos.claude_klabauter", "engine.working_repos.claude_klabauter"]
+        keys = ["repos.agent_klabauter", "engine.working_repos.agent_klabauter"]
     else:
-        keys = ["repos.claude_klabauter"]
+        keys = ["repos.agent_klabauter"]
     print("=== setup.py --check ===")
-    print(check_target_label(identity, claude_klabauter_root))
+    print(check_target_label(identity, agent_klabauter_root))
     items = statusline_absence_is_not_a_fail(
-        setup_check.run_checks(claude_klabauter_root, settings_home(), claude_config_dir(), keys, registry_get)
+        setup_check.run_checks(agent_klabauter_root, settings_home(), claude_config_dir(), keys, registry_get)
     )
     items.append(check_installed_exec_bit_parity(Path(__file__).resolve().parent.parent, settings_home()))
-    items.extend(fleet_test_env_lines(claude_klabauter_root, sys.executable, install=False))
+    items.extend(fleet_test_env_lines(agent_klabauter_root, sys.executable, install=False))
     for item in items:
         print(item.line())
     code = setup_check.exit_code(items)
     if code == 0:
         print("check: all items verified")
     else:
-        print(f"check: FAILED -- {check_failure_remediation(identity, claude_klabauter_root, registry_get)}")
+        print(f"check: FAILED -- {check_failure_remediation(identity, agent_klabauter_root, registry_get)}")
     return code
 
 
-def check_target_label(identity: str | None, claude_klabauter_root: Path) -> str:
+def check_target_label(identity: str | None, agent_klabauter_root: Path) -> str:
     """The `--check` line naming which install this run verified."""
     if identity == IDENTITY_AUTHORING:
-        return f"target: authoring checkout {claude_klabauter_root}"
-    return f"target: published engine root {claude_klabauter_root}"
+        return f"target: authoring checkout {agent_klabauter_root}"
+    return f"target: published engine root {agent_klabauter_root}"
 
 
-def check_failure_remediation(identity: str | None, claude_klabauter_root: Path, registry_get) -> str:
+def check_failure_remediation(identity: str | None, agent_klabauter_root: Path, registry_get) -> str:
     """`--check` FAILED remediation: always names a published install's own setup.py, never a bare rerun."""
     if identity != IDENTITY_AUTHORING:
-        return f"re-run {claude_klabauter_root / 'scripts' / 'setup.py'} (this published engine root's own installer)"
-    published = registry_get("repos.claude_klabauter")
+        return f"re-run {agent_klabauter_root / 'scripts' / 'setup.py'} (this published engine root's own installer)"
+    published = registry_get("repos.agent_klabauter")
     if published:
         return (
             f"verify the published engine root with `{Path(published) / 'scripts' / 'setup.py'} --check`; "
             "authoring-checkout failures clear at publication"
         )
     return (
-        "no published engine root registered (repos.claude_klabauter unset); install from the published "
-        "claude-klabauter clone's scripts/setup.py; authoring-checkout failures clear at publication"
+        "no published engine root registered (repos.agent_klabauter unset); install from the published "
+        "agent-klabauter clone's scripts/setup.py; authoring-checkout failures clear at publication"
     )
 
 
-def _register_only_forwarder_item(claude_klabauter_root: Path):
+def _register_only_forwarder_item(agent_klabauter_root: Path):
     """`--register-only` completeness verdict: the `--check` forwarders item, evaluated now."""
-    if str(claude_klabauter_root) not in sys.path:
-        sys.path.insert(0, str(claude_klabauter_root))
+    if str(agent_klabauter_root) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root))
     from coordinator_core._settings_home import settings_home
     from coordinator_core.install import setup_check
 
-    return setup_check.check_forwarders(settings_home(), claude_klabauter_root)
+    return setup_check.check_forwarders(settings_home(), agent_klabauter_root)
 
 
-def run_repair_forwarders(repo_root: Path, claude_klabauter_root: Path, args: Args) -> int:
+def run_repair_forwarders(repo_root: Path, agent_klabauter_root: Path, args: Args) -> int:
     """`--repair forwarders`: reinstall the bin-forwarder members, re-verify, and touch nothing else."""
     _reset_resolution_journal()
-    failed = install_bin_forwarders(repo_root, resolve_python(), claude_klabauter_root, args)
+    failed = install_bin_forwarders(repo_root, resolve_python(), agent_klabauter_root, args)
     if not any(component == "forwarders" for component, _ in _CHANGES):
         _note_change("forwarders", "repair attempted; writer failed, state unverified" if failed else "repair ran; no member change recorded")
-    item = _register_only_forwarder_item(claude_klabauter_root)
+    item = _register_only_forwarder_item(agent_klabauter_root)
     print(item.line())
     _print_change_summary()
     return 1 if (failed or not item.ok) else 0
@@ -5540,7 +5540,7 @@ def write_environment_import(root: Path, variant: str) -> None:
     print(f"PASS [environment] wrote {dest} ({variant} variant)")
 
 
-def install_record_receipt(claude_klabauter_root_resolved: Path) -> None:
+def install_record_receipt(agent_klabauter_root_resolved: Path) -> None:
     """Rebuild `<settings-home>/install-receipt.json` from this run's resolution journal.
 
     Recording leg: a failure here is reported and never fails the install.
@@ -5551,7 +5551,7 @@ def install_record_receipt(claude_klabauter_root_resolved: Path) -> None:
     try:
         from coordinator_core.install.maximalist import _build_and_persist_receipt
 
-        _build_and_persist_receipt(claude_klabauter_root_resolved)
+        _build_and_persist_receipt(agent_klabauter_root_resolved)
     except Exception as exc:  # noqa: BLE001 -- recording leg must never break the install
         print(f"[ADVISORY] install-receipt not rewritten: {exc}", file=sys.stderr)
         return
@@ -5568,7 +5568,7 @@ def _reset_resolution_journal() -> None:
         print(f"[ADVISORY] resolution journal not reset: {exc}", file=sys.stderr)
 
 
-_CLAUDE_KLABAUTER_SOURCE_PATH_KEY = "plugin.mirrors.project-makima.source_path"
+_AGENT_KLABAUTER_SOURCE_PATH_KEY = "plugin.mirrors.project-makima.source_path"
 
 
 def is_mid_clone(clone: Path) -> bool:
@@ -5596,7 +5596,7 @@ def is_mid_clone(clone: Path) -> bool:
     return not (git_dir / "index").is_file()
 
 
-def install_repo_discovery(repo_root: Path, claude_klabauter_root_resolved: Path, args: Args, *, write=None) -> None:
+def install_repo_discovery(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args, *, write=None) -> None:
     """Install-chain step: pin unset `repos.*` keys (and the general-work root) to clones found by origin remote.
 
     Runs in agent and interactive mode alike; never fatal. A set key is never overwritten:
@@ -5605,8 +5605,8 @@ def install_repo_discovery(repo_root: Path, claude_klabauter_root_resolved: Path
     print()
     print("--- Install: repo discovery ---")
     try:
-        if str(claude_klabauter_root_resolved) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root_resolved))
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
         from coordinator_core import machine_resolver
         from coordinator_core.install import repo_discovery
 
@@ -5617,7 +5617,7 @@ def install_repo_discovery(repo_root: Path, claude_klabauter_root_resolved: Path
             return bool(str(merged.get(key) or "").strip())
 
         declared = repo_discovery.declared_repo_keys()
-        roots: list[Path] = [claude_klabauter_root_resolved.parent]
+        roots: list[Path] = [agent_klabauter_root_resolved.parent]
         for key in declared:
             if is_set(key):
                 roots.append(Path(str(merged[key])).parent)
@@ -5635,9 +5635,9 @@ def install_repo_discovery(repo_root: Path, claude_klabauter_root_resolved: Path
             print(f"[OK] {key} -> {clone}")
         for key in ambiguous:
             print(f"[ADVISORY] {key}: several clones match by remote; set it by hand.", file=sys.stderr)
-        if resolve_repo_identity(repo_root) == IDENTITY_AUTHORING and not is_set(_CLAUDE_KLABAUTER_SOURCE_PATH_KEY):
-            write(_CLAUDE_KLABAUTER_SOURCE_PATH_KEY, str(claude_klabauter_root_resolved))
-            print(f"[OK] {_CLAUDE_KLABAUTER_SOURCE_PATH_KEY} -> {claude_klabauter_root_resolved}")
+        if resolve_repo_identity(repo_root) == IDENTITY_AUTHORING and not is_set(_AGENT_KLABAUTER_SOURCE_PATH_KEY):
+            write(_AGENT_KLABAUTER_SOURCE_PATH_KEY, str(agent_klabauter_root_resolved))
+            print(f"[OK] {_AGENT_KLABAUTER_SOURCE_PATH_KEY} -> {agent_klabauter_root_resolved}")
     except Exception as exc:  # noqa: BLE001 -- discovery must never break the install
         print(f"[ADVISORY] repo discovery skipped ({exc}); re-run scripts/setup.py.", file=sys.stderr)
 
@@ -5691,8 +5691,8 @@ def _offer_general_work_clone(args: Args, *, registry_get=None, clone=None, ask=
     _note_change("general-work", f"cloned {remote} into {root}")
 
 
-def install_general_work_ensure(repo_root: Path, claude_klabauter_root_resolved: Path, args: Args, *, ensure=None) -> None:
-    """Install-chain step: run claude-klabauter's own `general-work-root ensure` once; never fatal.
+def install_general_work_ensure(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args, *, ensure=None) -> None:
+    """Install-chain step: run agent-klabauter's own `general-work-root ensure` once; never fatal.
 
     A refused root or a missing script is an [ADVISORY], not an install failure. A registered
     general-work remote whose root is absent is offered as a clone first.
@@ -5700,15 +5700,15 @@ def install_general_work_ensure(repo_root: Path, claude_klabauter_root_resolved:
     print()
     print("--- Install: general-work root ---")
     try:
-        if str(claude_klabauter_root_resolved) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root_resolved))
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
         _offer_general_work_clone(args)
     except Exception as exc:  # noqa: BLE001 -- the offer is advisory
         print(f"[ADVISORY] general-work clone offer skipped ({exc})", file=sys.stderr)
     try:
         if ensure is None:
             from coordinator_core.install.general_work_ensure import ensure_general_work_root as ensure
-        outcome = ensure(claude_klabauter_root_resolved)
+        outcome = ensure(agent_klabauter_root_resolved)
     except Exception as exc:
         print(f"[ADVISORY] general-work root ensure skipped ({exc}); re-run scripts/setup.py.", file=sys.stderr)
         return
@@ -5718,11 +5718,11 @@ def install_general_work_ensure(repo_root: Path, claude_klabauter_root_resolved:
         print(f"[ADVISORY] general-work root {outcome.status}: {outcome.detail}", file=sys.stderr)
 
 
-def install_box_capability(claude_klabauter_root_resolved: Path) -> None:
+def install_box_capability(agent_klabauter_root_resolved: Path) -> None:
     """Install-chain step: stamp this box's identity and capability into box.json; never fatal."""
     try:
-        if str(claude_klabauter_root_resolved) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root_resolved))
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
         from coordinator_core.group_em.box_probe import write_capability
 
         write_capability()
@@ -5730,11 +5730,11 @@ def install_box_capability(claude_klabauter_root_resolved: Path) -> None:
         print(f"[ADVISORY] box capability not recorded ({exc}); re-run scripts/setup.py.", file=sys.stderr)
 
 
-def install_box_identity(claude_klabauter_root_resolved: Path) -> None:
+def install_box_identity(agent_klabauter_root_resolved: Path) -> None:
     """Install-chain step: mint box.json's `box-<uuid8>` once; never rewrites, never fatal."""
     try:
-        if str(claude_klabauter_root_resolved) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root_resolved))
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
         from coordinator_core.group_em.box_registry import ensure_identity
 
         box_id = ensure_identity()
@@ -5747,11 +5747,11 @@ def install_box_identity(claude_klabauter_root_resolved: Path) -> None:
     print(f"[OK] box identity {box_id}")
 
 
-def _print_spotlight_advice(repo_root: Path, claude_klabauter_root_resolved: Path) -> None:
+def _print_spotlight_advice(repo_root: Path, agent_klabauter_root_resolved: Path) -> None:
     """Advisory on darwin when Spotlight still indexes the repos root; never fatal."""
     try:
-        if str(claude_klabauter_root_resolved) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root_resolved))
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
         from coordinator_core.ops.doctor import spotlight_advice
 
         advice = spotlight_advice(repo_root.parent)  # doctor derives the same root: engine root's parent
@@ -5764,7 +5764,7 @@ def _print_spotlight_advice(repo_root: Path, claude_klabauter_root_resolved: Pat
 
 
 def install_foreign_hosts(
-    claude_klabauter_root_resolved: Path, args: Args, check: bool = False, hosts: Optional[Sequence[str]] = None
+    agent_klabauter_root_resolved: Path, args: Args, check: bool = False, hosts: Optional[Sequence[str]] = None
 ) -> int:
     """Stage example-retrieval-repo wiring onto the foreign hosts: `--host` ids, or `hosts` (the default run's
     every-registered-host pre-stage).
@@ -5783,21 +5783,21 @@ def install_foreign_hosts(
             return 1
         import importlib.util
         spec = importlib.util.spec_from_file_location(
-            "_setup_codex_runtime", claude_klabauter_root_resolved / "coordinator" / "bin" / "unimatrix-install.py")
+            "_setup_codex_runtime", agent_klabauter_root_resolved / "coordinator" / "bin" / "unimatrix-install.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         rc = 0
         for host in args.hosts:
             if host == "codex":
-                rc = rc or module.enroll_codex_runtime(claude_klabauter_root_resolved, consent=True, check=check)
+                rc = rc or module.enroll_codex_runtime(agent_klabauter_root_resolved, consent=True, check=check)
             elif host == "agy":
-                rc = rc or module.enroll_agy_runtime(claude_klabauter_root_resolved, consent=True, check=check)
+                rc = rc or module.enroll_agy_runtime(agent_klabauter_root_resolved, consent=True, check=check)
         return rc
     print()
     print("--- Install: foreign hosts ---")
     try:
-        if str(claude_klabauter_root_resolved) not in sys.path:
-            sys.path.insert(0, str(claude_klabauter_root_resolved))
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
         from coordinator_core.install import host_install_agy, host_install_codex, host_install_grok, host_install_mistral
         from coordinator_core.install.host_targets import plan
     except Exception as exc:  # noqa: BLE001 - advisory step never fails the install
@@ -5867,15 +5867,15 @@ def run_deps_only(args: Args) -> int:
     the interpreter the caller's engine-backed scripts run under. Exit 1 when deps landed
     in a different interpreter (a fallback venv those scripts will not use)."""
     repo_root = Path(__file__).resolve().parent.parent
-    claude_klabauter_root, _ = resolve_claude_klabauter_root(repo_root, args)
-    if not _check_durable_install_root(claude_klabauter_root, args):
+    agent_klabauter_root, _ = resolve_agent_klabauter_root(repo_root, args)
+    if not _check_durable_install_root(agent_klabauter_root, args):
         return 1
     py = resolve_python()
     engine_py, _ = provision_deps(
-        claude_klabauter_root,
+        agent_klabauter_root,
         py,
         container_optin=args.container_optin,
-        installs_engine=resolve_repo_identity(claude_klabauter_root) == IDENTITY_MIRROR,
+        installs_engine=resolve_repo_identity(agent_klabauter_root) == IDENTITY_MIRROR,
     )
     if os.path.realpath(engine_py) != os.path.realpath(py):
         print(
@@ -5931,20 +5931,20 @@ def main(argv: list[str]) -> int:
 
     script_path = Path(__file__).resolve()
     repo_root = script_path.parent.parent
-    claude_klabauter_root_resolved, claude_klabauter_root_source = resolve_claude_klabauter_root(repo_root, args)
+    agent_klabauter_root_resolved, agent_klabauter_root_source = resolve_agent_klabauter_root(repo_root, args)
     if args.check:
-        check_rc = run_check(claude_klabauter_root_resolved)
-        host_rc = install_foreign_hosts(claude_klabauter_root_resolved, args, check=True)
+        check_rc = run_check(agent_klabauter_root_resolved)
+        host_rc = install_foreign_hosts(agent_klabauter_root_resolved, args, check=True)
         return check_rc or host_rc or 0
 
-    if not (args.hosts and args.repair != "forwarders") and not _check_durable_install_root(claude_klabauter_root_resolved, args):
+    if not (args.hosts and args.repair != "forwarders") and not _check_durable_install_root(agent_klabauter_root_resolved, args):
         return 1
 
     if args.repair == "forwarders":
-        return run_repair_forwarders(repo_root, claude_klabauter_root_resolved, args)
+        return run_repair_forwarders(repo_root, agent_klabauter_root_resolved, args)
 
     if args.hosts:
-        host_rc = install_foreign_hosts(claude_klabauter_root_resolved, args)
+        host_rc = install_foreign_hosts(agent_klabauter_root_resolved, args)
         # Strict enrollment reports each host operation, including writes before a failure.
         if not args.enroll_runtime:
             _print_change_summary()
@@ -5953,7 +5953,7 @@ def main(argv: list[str]) -> int:
     migrate_legacy_content_root()
 
     if not args.register_only:
-        print("=== claude-klabauter setup (standalone) ===")
+        print("=== agent-klabauter setup (standalone) ===")
         print(f"Repo root: {repo_root}")
         print(f"Script:    {script_path}")
         print()
@@ -5971,20 +5971,20 @@ def main(argv: list[str]) -> int:
         if alias_line:
             print(f"WARN [python] {alias_line.strip()}", file=sys.stderr)
         check_git_version()
-        apply_git_perf_config(claude_klabauter_root_resolved)
-        apply_merge_driver_config(claude_klabauter_root_resolved)
+        apply_git_perf_config(agent_klabauter_root_resolved)
+        apply_merge_driver_config(agent_klabauter_root_resolved)
 
     if args.register_only:
         # `--register-only` is "registration + verification only", and PROVISIONING is
         # neither. Running it here defeated the flag's whole case: the box you reach for
         # it on is the one where an install cannot complete — no network, no write
         # permission, a guarded interpreter — and a failed install exits before
-        # `register_claude_klabauter_root` is ever called, so the registration the operator asked
+        # `register_agent_klabauter_root` is ever called, so the registration the operator asked
         # for does not happen. Derive the probe list instead (pure, reads pyproject) and
         # let `verify_coordinator_core_importable` below report an engine that genuinely
         # is not installed. That verification IS the flag's second half; it is not a
         # weaker substitute for the install, and it names its own remediation.
-        _pyproject = claude_klabauter_root_resolved / "pyproject.toml"
+        _pyproject = agent_klabauter_root_resolved / "pyproject.toml"
         if not _pyproject.is_file():
             print(
                 f"FAIL [deps] pyproject.toml not found at {_pyproject} — cannot derive "
@@ -5997,21 +5997,21 @@ def main(argv: list[str]) -> int:
         print("[SKIP] dependency provisioning bypassed (--register-only).")
     else:
         engine_py, import_names = provision_deps(
-            claude_klabauter_root_resolved,
+            agent_klabauter_root_resolved,
             py,
             container_optin=args.container_optin,
-            installs_engine=resolve_repo_identity(claude_klabauter_root_resolved) == IDENTITY_MIRROR,
+            installs_engine=resolve_repo_identity(agent_klabauter_root_resolved) == IDENTITY_MIRROR,
             agent_mode=args.agent_mode,
         )
 
     fleet_failed = False
     if not args.register_only:
-        handle_test_tooling(claude_klabauter_root_resolved, engine_py, args)
-        _fleet_items = fleet_test_env_lines(claude_klabauter_root_resolved, engine_py, install=True)
+        handle_test_tooling(agent_klabauter_root_resolved, engine_py, args)
+        _fleet_items = fleet_test_env_lines(agent_klabauter_root_resolved, engine_py, install=True)
         for _fleet_item in _fleet_items:
             print(_fleet_item.line())
         fleet_failed = any(not _i.ok for _i in _fleet_items)
-        print_symbols_extra_hint(claude_klabauter_root_resolved)
+        print_symbols_extra_hint(agent_klabauter_root_resolved)
 
         if args.skip_dep_check:
             print()
@@ -6020,20 +6020,20 @@ def main(argv: list[str]) -> int:
             check_coordinator_claude_dep(repo_root, args)
             check_governed_authoring_surfaces_manifest(repo_root, args)
 
-    claude_klabauter_root_resolved = register_claude_klabauter_root(claude_klabauter_root_resolved, claude_klabauter_root_source, repo_root, args)
+    agent_klabauter_root_resolved = register_agent_klabauter_root(agent_klabauter_root_resolved, agent_klabauter_root_source, repo_root, args)
     if not args.register_only:
         write_environment_import(repo_root, "local")
     if not args.register_only:
-        install_repo_discovery(repo_root, claude_klabauter_root_resolved, args)
+        install_repo_discovery(repo_root, agent_klabauter_root_resolved, args)
     offer_warm_opt_in(repo_root, args)
     ensure_rag_state_dir_pointer()
     if not args.register_only:
         register_fleet_with_example_retrieval_repo(repo_root)
     seed_heavy_admission_defaults()
     seed_gem_cross_repo_commit_default()
-    verify_coordinator_core_importable(claude_klabauter_root_resolved, engine_py, import_names)
-    dialect_disarmed = check_dialect_guard_armed(claude_klabauter_root_resolved, engine_py)
-    probe_hard_failure = run_health_probe(claude_klabauter_root_resolved, engine_py, args.agent_mode)
+    verify_coordinator_core_importable(agent_klabauter_root_resolved, engine_py, import_names)
+    dialect_disarmed = check_dialect_guard_armed(agent_klabauter_root_resolved, engine_py)
+    probe_hard_failure = run_health_probe(agent_klabauter_root_resolved, engine_py, args.agent_mode)
 
     if not args.register_only:
         # ORDER IS LOAD-BEARING AND SILENTLY SO -- forwarders FIRST, door SECOND.
@@ -6048,58 +6048,58 @@ def main(argv: list[str]) -> int:
         # no signal -- just a slower path nobody is looking at. Pinned by
         # coordinator_core/install/tests/test_door_bare_name_ordering.py.
         _reset_resolution_journal()
-        forwarders_failed = install_bin_forwarders(repo_root, engine_py, claude_klabauter_root_resolved, args)
-        install_warm_door(repo_root, claude_klabauter_root_resolved, args)
-        register_live_plugin_root(repo_root, claude_klabauter_root_resolved, args)
-        repair_status_lines(claude_klabauter_root_resolved)
+        forwarders_failed = install_bin_forwarders(repo_root, engine_py, agent_klabauter_root_resolved, args)
+        install_warm_door(repo_root, agent_klabauter_root_resolved, args)
+        register_live_plugin_root(repo_root, agent_klabauter_root_resolved, args)
+        repair_status_lines(agent_klabauter_root_resolved)
         adopt_and_link_homes(repo_root, args)
         refresh_group_em_home(repo_root, args)
         apply_runtime_gitignore(repo_root, args)
         migrate_group_em_inbox(repo_root, args)
-        if not apply_settings_manifest_env(repo_root, claude_klabauter_root_resolved, args):
+        if not apply_settings_manifest_env(repo_root, agent_klabauter_root_resolved, args):
             _print_change_summary()
             return 1
-        apply_transcript_retention_default(claude_klabauter_root_resolved, args)
-        apply_cross_session_inbound_default(claude_klabauter_root_resolved, args)
+        apply_transcript_retention_default(agent_klabauter_root_resolved, args)
+        apply_cross_session_inbound_default(agent_klabauter_root_resolved, args)
         install_global_git_config(args)
         ensure_settings_home_bin_on_user_path(args)
-        install_percolate_identity(repo_root, claude_klabauter_root_resolved)
-        install_global_doctrine_files(repo_root, claude_klabauter_root_resolved, args)
-        install_precompiled_bytecode(claude_klabauter_root_resolved, args)
-        install_machine_identity(repo_root, claude_klabauter_root_resolved, args)
-        install_general_work_ensure(repo_root, claude_klabauter_root_resolved, args)
-        install_box_identity(claude_klabauter_root_resolved)
-        install_box_capability(claude_klabauter_root_resolved)
+        install_percolate_identity(repo_root, agent_klabauter_root_resolved)
+        install_global_doctrine_files(repo_root, agent_klabauter_root_resolved, args)
+        install_precompiled_bytecode(agent_klabauter_root_resolved, args)
+        install_machine_identity(repo_root, agent_klabauter_root_resolved, args)
+        install_general_work_ensure(repo_root, agent_klabauter_root_resolved, args)
+        install_box_identity(agent_klabauter_root_resolved)
+        install_box_capability(agent_klabauter_root_resolved)
         _announce_background_jobs()
-        install_host_sampler_task(repo_root, claude_klabauter_root_resolved)
-        install_pruner_task(repo_root, claude_klabauter_root_resolved)
-        install_verify_settings_home(claude_klabauter_root_resolved, forwarders_failed=forwarders_failed)
-        install_record_receipt(claude_klabauter_root_resolved)
-        install_write_hook_plane_verdict(repo_root, claude_klabauter_root_resolved, args)
-        install_foreign_hosts(claude_klabauter_root_resolved, args, hosts=FOREIGN_HOSTS)
+        install_host_sampler_task(repo_root, agent_klabauter_root_resolved)
+        install_pruner_task(repo_root, agent_klabauter_root_resolved)
+        install_verify_settings_home(agent_klabauter_root_resolved, forwarders_failed=forwarders_failed)
+        install_record_receipt(agent_klabauter_root_resolved)
+        install_write_hook_plane_verdict(repo_root, agent_klabauter_root_resolved, args)
+        install_foreign_hosts(agent_klabauter_root_resolved, args, hosts=FOREIGN_HOSTS)
 
     if not args.register_only:
-        _print_spotlight_advice(repo_root, claude_klabauter_root_resolved)
+        _print_spotlight_advice(repo_root, agent_klabauter_root_resolved)
 
     print()
     _print_change_summary()
     if args.register_only:
-        fwd = _register_only_forwarder_item(claude_klabauter_root_resolved)
+        fwd = _register_only_forwarder_item(agent_klabauter_root_resolved)
         if not fwd.ok:
             print(fwd.line(), file=sys.stderr)
             print(
-                "=== claude-klabauter setup: registration only -- NOT a full install ===\n"
+                "=== agent-klabauter setup: registration only -- NOT a full install ===\n"
                 "  skipped: dependency provisioning, bin forwarders, warm door, settings, identity, receipt.\n"
                 "  restore the forwarder members without a full install: python3 scripts/setup.py --repair forwarders"
             )
             return 1
     if probe_hard_failure:
-        print("=== claude-klabauter setup: complete, but a HARD-severity health probe failed ===")
+        print("=== agent-klabauter setup: complete, but a HARD-severity health probe failed ===")
     else:
-        print("=== claude-klabauter setup: complete ===")
+        print("=== agent-klabauter setup: complete ===")
     if not args.register_only:
-        print(_absolute_closing_line(CLOSING_CHAIN_WALK_LINE, claude_klabauter_root_resolved))
-        print(_absolute_closing_line(CLOSING_UNIMATRIX_LINE, claude_klabauter_root_resolved))
+        print(_absolute_closing_line(CLOSING_CHAIN_WALK_LINE, agent_klabauter_root_resolved))
+        print(_absolute_closing_line(CLOSING_UNIMATRIX_LINE, agent_klabauter_root_resolved))
     if probe_hard_failure:
         return EXIT_HEALTH_PROBE_HARD_FAILURE
     if dialect_disarmed:
@@ -6120,7 +6120,7 @@ CLOSING_UNIMATRIX_LINE = (
 )
 
 
-def _absolute_closing_line(line: str, claude_klabauter_root_resolved: Path) -> str:
+def _absolute_closing_line(line: str, agent_klabauter_root_resolved: Path) -> str:
     """The closing line with its repo-relative `coordinator/...` script path made absolute.
 
     The relative form is only runnable from a dev clone's cwd; a consumer box runs this
@@ -6128,7 +6128,7 @@ def _absolute_closing_line(line: str, claude_klabauter_root_resolved: Path) -> s
     """
     return re.sub(
         r"(?<=\s)(coordinator(?:_core)?/\S+)",
-        lambda m: str(Path(claude_klabauter_root_resolved) / m.group(1)),
+        lambda m: str(Path(agent_klabauter_root_resolved) / m.group(1)),
         line,
     )
 

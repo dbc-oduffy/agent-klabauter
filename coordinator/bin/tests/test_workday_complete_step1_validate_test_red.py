@@ -6,7 +6,7 @@ fast-test gate's OWN captured (rc, combined output) writes
 `state/test-red/<machine>.yaml` without a second pytest invocation.
 
 Spec backlink: coordinator_core/ops/test_red_record.py module docstring
-(cross-repo commitment 2026-07-25-claude-klabauter-to-answer-the-test-red-record-con).
+(cross-repo commitment 2026-07-25-agent-klabauter-to-answer-the-test-red-record-con).
 
 Test coverage:
   T1  a green (rc=0) run writes tier "fast" with outcome=green

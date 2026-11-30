@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-# gen-claude-author-shim.py — CLI trampoline over claude-klabauter
+# gen-claude-author-shim.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.gen_claude_author_shim.
 #
 # Finish-strangler port (BIG_PORT): the bash implementation (renders the claude()
 # shim from the coordinator template, wires exactly one sentinel-guarded source
 # block into the operator's interactive rc, legacy-stopgap detection) has been
 # fully ported to coordinator_core/ops/gen_claude_author_shim.py per DR-047 (DoE owns
-# contract/generator, claude-klabauter owns engine). This file is now a thin trampoline
-# over that claude-klabauter (engine) module — it lives in claude-klabauter post the
+# contract/generator, agent-klabauter owns engine). This file is now a thin trampoline
+# over that agent-klabauter (engine) module — it lives in agent-klabauter post the
 # 2026-07-22 executable-surface migration, resolving its DoE-owned template
 # via coordinator_data_root.data_file(), not a co-located script path. See the
-# claude-klabauter module's own docstring for the full design rationale (idempotency,
+# agent-klabauter module's own docstring for the full design rationale (idempotency,
 # dry-run safety, Windows temp-file portability, faithful-oracle negative-spec).
 #
 # Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
@@ -38,7 +38,7 @@
 # uncreatable); 2 on a engine-root-resolution or import (transport) failure --
 # a dedicated code, never a reused business rc, so install-maximalist.py's
 # `run_required` wrapper (and any other caller) can distinguish "the install
-# step itself failed" from "the claude-klabauter engine link is broken" -- this is an
+# step itself failed" from "the agent-klabauter engine link is broken" -- this is an
 # install-step gate, so failures must block the install rather than being
 # swallowed, unlike the never-block auto-push shape. See
 # coordinator_core.ops.gen_claude_author_shim's own docstring § Transport-failure
@@ -74,7 +74,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

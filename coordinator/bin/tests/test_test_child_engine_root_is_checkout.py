@@ -1,6 +1,6 @@
 """Ratchet: a coordinator/bin wrapper a test spawns with `sys.executable` and no engine-root pin
 of its own loads `coordinator_core` from the checkout under test, never the published engine
-root (the `.claude-klabauter-root` pointer target), so a test child cannot silently run stale code.
+root (the `.agent-klabauter-root` pointer target), so a test child cannot silently run stale code.
 """
 
 from __future__ import annotations

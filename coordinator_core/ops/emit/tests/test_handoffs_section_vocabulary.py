@@ -3,7 +3,7 @@
 
 The P1/P3 old->new coerce shim, briefly retired at C7 (``5372260e``) on the
 premise that every live/archived record was already migrated, is RESTORED-
-AS-TRANSITIONAL (2026-07-23): that premise held only for claude-klabauter's own corpus,
+AS-TRANSITIONAL (2026-07-23): that premise held only for agent-klabauter's own corpus,
 not for the consumer repos (example-retrieval-repo, example-cockpit-repo, ...) this section
 also ingests from. Old-vocabulary input (``status: active``/``consumed``,
 ``deployment_state: abandoned``, ``consumed_at``/``consumed_by``) is coerced

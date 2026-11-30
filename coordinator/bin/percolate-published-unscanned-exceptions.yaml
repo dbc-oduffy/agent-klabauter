@@ -53,7 +53,7 @@ exceptions:
       downstream: the mirror is consumed by sessions with no toolchain, and the
       file's identity is carried by the sibling door.exe.provenance.json rather
       than by in-band tokens, so nothing in it needs substituting. Reviewed and
-      admitted by claude-klabauter-em during the 2026-08-21 scaffold-resolution
+      admitted by agent-klabauter-em during the 2026-08-21 scaffold-resolution
       close, when this check fail-closed every publish round fleet-wide; the
       decision to ship a binary at all is its author's, unchanged by this entry.
   - path: "coordinator/bin/published-name-map.json"
@@ -80,7 +80,7 @@ exceptions:
       structurally unable to have visited cannot be held against it for not
       having been visited.
 
-      ADMITTED at EM level by claude-klabauter-em, 2026-09-02, under this
+      ADMITTED at EM level by agent-klabauter-em, 2026-09-02, under this
       file's structural bar: the map is a GENERATED artifact that cannot
       exist until after the sweep that produces the rename manifest it is
       built from, so "never visited by this run's sweep" is the only outcome

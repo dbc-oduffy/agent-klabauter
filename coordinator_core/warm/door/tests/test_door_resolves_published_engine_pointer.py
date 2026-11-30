@@ -1,7 +1,7 @@
 """The door resolves this machine's published-engine pointer at run time; nothing is baked in.
 
 Ladder under test: override, `door.engine-root.txt` sidecar, then
-`<settings-home>/machine-local/.claude-klabauter-root`, then a refusal naming
+`<settings-home>/machine-local/.agent-klabauter-root`, then a refusal naming
 each rung. Each leg runs the real image with
 `COORDINATOR_WARM=0`, so the cold fall-through's stub entrypoint prints
 `FALLBACK_MARKER` only when the door resolved the stub root.
@@ -30,7 +30,7 @@ from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.warm_tier]
 
-_POINTER_REL = Path("machine-local") / ".claude-klabauter-root"
+_POINTER_REL = Path("machine-local") / ".agent-klabauter-root"
 
 
 def _env(settings_home: Path) -> dict[str, str]:

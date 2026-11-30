@@ -330,12 +330,12 @@ def test_two_memo_drafts_for_two_receivers_split_into_rows_each_with_memo_to(tmp
 
     root = _repo(tmp_path)
     (root / ".git").mkdir()
-    _drafts(root, a="claude-klabauter", b="rag")
+    _drafts(root, a="agent-klabauter", b="rag")
     rem = _rem(f"send {_OUTBOX}/a.md and {_OUTBOX}/b.md", "fix pkg/mod.py")
     rows, underivable = derive_ledger_rows(rem, [], ["R1"], {}, [], root)
     assert underivable == []
     memo = {r["memo_to"]: r["writes"] for r in rows if "memo_to" in r}
-    assert memo == {"claude-klabauter": [f"{_OUTBOX}/a.md"], "rag": [f"{_OUTBOX}/b.md"]}
+    assert memo == {"agent-klabauter": [f"{_OUTBOX}/a.md"], "rag": [f"{_OUTBOX}/b.md"]}
     assert [r["writes"] for r in rows if "memo_to" not in r] == [["pkg/mod.py"]]
     assert len({r["id"] for r in rows}) == 3
     plan = root / "p.md"
@@ -350,10 +350,10 @@ def test_single_memo_draft_row_keeps_plain_title_and_carries_memo_to(tmp_path: P
     from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import derive_ledger_rows
 
     root = _repo(tmp_path)
-    _drafts(root, a="claude-klabauter")
+    _drafts(root, a="agent-klabauter")
     rows, _ = derive_ledger_rows(_rem(f"send {_OUTBOX}/a.md"), [], ["R1"], {}, [], root)
     assert len(rows) == 1
-    assert rows[0]["memo_to"] == "claude-klabauter"
+    assert rows[0]["memo_to"] == "agent-klabauter"
     assert "(memo to" not in rows[0]["title"]
 
 
@@ -361,7 +361,7 @@ def test_memo_draft_without_resolvable_receiver_is_underivable_not_an_unstageabl
     from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import derive_ledger_rows
 
     root = _repo(tmp_path)
-    _drafts(root, a="claude-klabauter", b=None)
+    _drafts(root, a="agent-klabauter", b=None)
     rows, underivable = derive_ledger_rows(
         _rem(f"send {_OUTBOX}/a.md and {_OUTBOX}/b.md"), [], ["R1"], {}, [], root
     )

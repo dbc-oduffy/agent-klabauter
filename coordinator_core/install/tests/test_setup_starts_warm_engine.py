@@ -42,7 +42,7 @@ _SETUP_PY = _REPO_ROOT / "scripts" / "setup.py"
 
 
 def _load_setup():
-    spec = importlib.util.spec_from_file_location("_claude_klabauter_setup_under_test", _SETUP_PY)
+    spec = importlib.util.spec_from_file_location("_agent_klabauter_setup_under_test", _SETUP_PY)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -101,7 +101,7 @@ def test_pass_only_when_a_server_actually_served(monkeypatch, capsys, setup_modu
         spawned=spawned,
     )
 
-    setup.start_warm_engine(tmp_path / "claude-klabauter-checkout")
+    setup.start_warm_engine(tmp_path / "agent-klabauter-checkout")
 
     out = capsys.readouterr()
     assert "PASS [warm engine]" in out.out
@@ -118,7 +118,7 @@ def test_unserved_ping_is_an_advisory_not_a_pass(monkeypatch, capsys, setup_modu
         run_result=_run_result(json.dumps({"served": False, "coordinator_core_file": None}) + "\n"),
     )
 
-    setup.start_warm_engine(tmp_path / "claude-klabauter-checkout")
+    setup.start_warm_engine(tmp_path / "agent-klabauter-checkout")
 
     out = capsys.readouterr()
     assert "PASS [warm engine]" not in out.out
@@ -136,7 +136,7 @@ def test_a_failing_spawn_never_fails_the_install(monkeypatch, capsys, setup_modu
         spawn_exc=OSError("no such interpreter"),
     )
 
-    setup.start_warm_engine(tmp_path / "claude-klabauter-checkout")
+    setup.start_warm_engine(tmp_path / "agent-klabauter-checkout")
 
     out = capsys.readouterr()
     assert "[ADVISORY]" in out.err

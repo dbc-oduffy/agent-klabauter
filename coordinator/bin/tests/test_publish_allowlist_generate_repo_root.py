@@ -11,10 +11,10 @@ _SCRIPT = Path(__file__).resolve().parents[1] / "publish-allowlist-generate.py"
 
 _ENGINE_DIRS = ("hooks", "ops", "write_guards", "bash_guards", "frontmatter", "session", "contract", "extra")
 _PORTABLE = (
-    "claude-klabauter|m|d|coordinator_core|x|n|\n"
-    "claude-klabauter-coordinator-bin|m|d|coordinator/bin|x|n|\n"
+    "agent-klabauter|m|d|coordinator_core|x|n|\n"
+    "agent-klabauter-coordinator-bin|m|d|coordinator/bin|x|n|\n"
 )
-_DECLARATIONS = "rows:\n  claude-klabauter:\n    deny: []\n  claude-klabauter-coordinator-bin:\n    deny: []\n"
+_DECLARATIONS = "rows:\n  agent-klabauter:\n    deny: []\n  agent-klabauter-coordinator-bin:\n    deny: []\n"
 
 
 def _live_repo(root: Path) -> None:

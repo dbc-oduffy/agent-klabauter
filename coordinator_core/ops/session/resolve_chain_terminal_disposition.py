@@ -85,7 +85,7 @@ the wire param as the direct-override tier):
 Scope keying: _OP_KEY_SCOPE = "common_dir" (B4 settlement, ratified —
 `handoff.match_candidates` / `session.boot_sweep` precedent): reads
 state/handoffs/ + archive/handoffs/ + git-provenance under the CALLER's repo
-git_common_dir; a missing entry would classify claude-klabauter's own handoffs instead
+git_common_dir; a missing entry would classify agent-klabauter's own handoffs instead
 of the caller's when invoked cross-repo from a DoE fence.
 
 Idempotency (DEC-7 note, AC7): INHERENT — pure classification/read op; writes

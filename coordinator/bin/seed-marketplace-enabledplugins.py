@@ -107,7 +107,7 @@ from datetime import datetime, timezone
 # Marketplace name never seeded as an enabledPlugins key — the inline install
 # loads coordinator live via --plugin-dir, so it has no marketplace entry to
 # enable. See module docstring "No coordinator self-entry" above.
-GENERATES = []  # writes settings.local.json and known_marketplaces.json under the resolved Claude home/settings-home (module docstring: "Only settings.local.json (gitignored, per-machine)") — outside claude-klabauter's own tracked tree
+GENERATES = []  # writes settings.local.json and known_marketplaces.json under the resolved Claude home/settings-home (module docstring: "Only settings.local.json (gitignored, per-machine)") — outside agent-klabauter's own tracked tree
 
 _COORDINATOR_MARKETPLACE_NAME = "coordinator-claude"
 
@@ -136,7 +136,7 @@ alone is the whole mechanism."""
 _BOOTSTRAPPED_NAMES = (
     "tomllib",
     "require_colocated_engine_on_path",
-    "_CLAUDE_KLABAUTER_ROOT",
+    "_AGENT_KLABAUTER_ROOT",
     "ShapedClause",
     "WriteSurfaceDeclaration",
     "WriteSurfaceEntry",
@@ -164,7 +164,7 @@ def _bootstrap_engine() -> None:
     global _BOOTSTRAP_DONE
     if _BOOTSTRAP_DONE:
         return
-    global tomllib, require_colocated_engine_on_path, _CLAUDE_KLABAUTER_ROOT
+    global tomllib, require_colocated_engine_on_path, _AGENT_KLABAUTER_ROOT
     global ShapedClause, WriteSurfaceDeclaration, WriteSurfaceEntry, WRITE_SURFACE
     try:
         if sys.version_info < (3, 11):
@@ -187,7 +187,7 @@ def _bootstrap_engine() -> None:
         import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
         import cc_invoke as _cc_invoke
 
-        _claude_klabauter_root = _cc_invoke.require_colocated_engine_on_path(__file__)
+        _agent_klabauter_root = _cc_invoke.require_colocated_engine_on_path(__file__)
         from coordinator_core.install.write_surface import (
             ShapedClause as _ShapedClause,
             WriteSurfaceDeclaration as _WriteSurfaceDeclaration,
@@ -255,7 +255,7 @@ def _bootstrap_engine() -> None:
 
         tomllib = _tomllib
         require_colocated_engine_on_path = _cc_invoke.require_colocated_engine_on_path
-        _CLAUDE_KLABAUTER_ROOT = _claude_klabauter_root
+        _AGENT_KLABAUTER_ROOT = _agent_klabauter_root
         ShapedClause = _ShapedClause
         WriteSurfaceDeclaration = _WriteSurfaceDeclaration
         WriteSurfaceEntry = _WriteSurfaceEntry

@@ -1,7 +1,7 @@
 """
 coordinator_core.distill.log_append — canonical distillation-log WRITER.
 
-Purpose: claude-klabauter owns the canonical-log writer so a hand-rolled append can never drift the
+Purpose: agent-klabauter owns the canonical-log writer so a hand-rolled append can never drift the
 format `_common.parse_distillation_log` consumes. Given (path, disposition, fate, run_id),
 this module renders EXACTLY ONE canonical row —
 

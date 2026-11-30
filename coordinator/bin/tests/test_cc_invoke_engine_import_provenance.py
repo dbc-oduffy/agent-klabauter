@@ -227,14 +227,14 @@ def test_provenance_against_body_has_no_raise_exit_or_assert():
 
 _AMBIENT_RESOLVER_NAMES = {
     "resolve_engine_root",
-    "resolve_colocated_claude_klabauter_root",
-    "_resolve_claude_klabauter_root",
+    "resolve_colocated_agent_klabauter_root",
+    "_resolve_agent_klabauter_root",
 }
 # Built from parts, not written verbatim: a verbatim literal here would make
 # this guard's own source contain the string it scans for, self-tripping the
 # very assertion below.
 _AMBIENT_REPO_LITERALS = (
-    "-".join(["project", "claude-klabauter"]),
+    "-".join(["project", "agent-klabauter"]),
     "-".join(["claude", "klabauter"]),
 )
 

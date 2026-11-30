@@ -565,7 +565,7 @@ def test_baton_repo_root_optional_arg_forwarded(stub_import_module):
     assert seen["args"] == ("memo", "foo", "/some/baton/root")
 
 
-def test_runtime_error_from_claude_klabauter_root_resolution_exits_3(stub_import_module):
+def test_runtime_error_from_agent_klabauter_root_resolution_exits_3(stub_import_module):
     def _raise_runtime_error():
         raise RuntimeError("engine root unresolvable in test")
 
@@ -1245,7 +1245,7 @@ def test_who_claims_path_rung1_recorded_name_wins_over_live_registry(
             lookup=lambda paths, cwd=None: _LookupResultStub(
                 {p: ["sess-a"] for p in paths},
                 None,
-                recorded_name={"some/path.txt": {"sess-a": "claude-klabauter-57"}},
+                recorded_name={"some/path.txt": {"sess-a": "agent-klabauter-57"}},
                 edit_ts={"some/path.txt": {"sess-a": ts}},
             )
         )
@@ -1261,7 +1261,7 @@ def test_who_claims_path_rung1_recorded_name_wins_over_live_registry(
     rc = _cli.main(["who-claims-path", "some/path.txt"])
     assert rc == 0
     out = capsys.readouterr().out
-    assert out.startswith("sess-a\tlive\tproject-claude-klabauter-57 (recorded name")
+    assert out.startswith("sess-a\tlive\tproject-agent-klabauter-57 (recorded name")
     assert "held 2.0h" in out
 
 
@@ -1317,7 +1317,7 @@ def test_who_claims_path_rung1_absent_falls_to_rung2_live_registry(
     stub_import_liveness_module(_StubLiveness(session_live=lambda sid, cwd=None: True))
     stub_import_harness_registry_module(
         _StubHarnessRegistry(
-            lookup=lambda sid: _StubRegistryRecord("claude-klabauter-99")
+            lookup=lambda sid: _StubRegistryRecord("agent-klabauter-99")
             if sid == "sess-b"
             else None
         )
@@ -1326,7 +1326,7 @@ def test_who_claims_path_rung1_absent_falls_to_rung2_live_registry(
     assert rc == 0
     out = capsys.readouterr().out
     assert out == (
-        "sess-b\tlive\tproject-claude-klabauter-99 (live harness registry lookup)\t"
+        "sess-b\tlive\tproject-agent-klabauter-99 (live harness registry lookup)\t"
         f"{_cli._UNKNOWN_KIND_MARKER}\tyes\n"
     )
 
@@ -1400,7 +1400,7 @@ def test_who_claims_path_rung1_name_never_asserts_present_tense_reachability(
             lookup=lambda paths, cwd=None: _LookupResultStub(
                 {p: ["sess-e"] for p in paths},
                 None,
-                recorded_name={"some/path.txt": {"sess-e": "claude-klabauter-12"}},
+                recorded_name={"some/path.txt": {"sess-e": "agent-klabauter-12"}},
             )
         )
     )
@@ -1655,7 +1655,7 @@ def test_is_session_live_stale_mirror_reports_diagnosis_not_bare_import_error(
     err = capsys.readouterr().err
     assert "coordinator_core.session.liveness" in err
     assert "publish" in err.lower()
-    assert "CLAUDE_KLABAUTER_ROOT resolution failed" not in err
+    assert "AGENT_KLABAUTER_ROOT resolution failed" not in err
 
 
 def test_list_stale_claim_handoffs_stale_mirror_reports_diagnosis(
@@ -1669,7 +1669,7 @@ def test_list_stale_claim_handoffs_stale_mirror_reports_diagnosis(
     err = capsys.readouterr().err
     assert "coordinator_core.session.stale_claims" in err
     assert "publish" in err.lower()
-    assert "CLAUDE_KLABAUTER_ROOT resolution failed" not in err
+    assert "AGENT_KLABAUTER_ROOT resolution failed" not in err
 
 
 def test_who_claims_path_claim_index_stale_mirror_reports_diagnosis(
@@ -1683,7 +1683,7 @@ def test_who_claims_path_claim_index_stale_mirror_reports_diagnosis(
     err = capsys.readouterr().err
     assert "coordinator_core.session.claim_index" in err
     assert "publish" in err.lower()
-    assert "CLAUDE_KLABAUTER_ROOT resolution failed" not in err
+    assert "AGENT_KLABAUTER_ROOT resolution failed" not in err
 
 
 def test_who_claims_path_name_ladder_stale_mirror_reports_diagnosis_via_backstop(

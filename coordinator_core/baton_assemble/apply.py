@@ -251,8 +251,8 @@ def _dispatch_coordinator_doc_new(args: list[str], repo_root: Path) -> dict[str,
 def _dispatch_lint_frontmatter(args: list[str], repo_root: Path) -> dict[str, Any]:
     from coordinator_core.resolution.facade import resolve_operator_config
 
-    claude_klabauter_bin = resolve_operator_config()["claude_klabauter_bin"]
-    cli = str(Path(claude_klabauter_bin) / "lint-frontmatter.py")
+    agent_klabauter_bin = resolve_operator_config()["agent_klabauter_bin"]
+    cli = str(Path(agent_klabauter_bin) / "lint-frontmatter.py")
     proc = subprocess.run(
         [sys.executable, cli, *args], cwd=repo_root, capture_output=True, text=True, **_NO_CONSOLE
     )
@@ -264,8 +264,8 @@ def _dispatch_lint_frontmatter(args: list[str], repo_root: Path) -> dict[str, An
 def _dispatch_session_claim_cli(args: list[str], repo_root: Path) -> dict[str, Any]:
     from coordinator_core.resolution.facade import resolve_operator_config
 
-    claude_klabauter_bin = resolve_operator_config()["claude_klabauter_bin"]
-    cli = str(Path(claude_klabauter_bin) / "session-claim-cli.py")
+    agent_klabauter_bin = resolve_operator_config()["agent_klabauter_bin"]
+    cli = str(Path(agent_klabauter_bin) / "session-claim-cli.py")
     proc = subprocess.run(
         [sys.executable, cli, *args], cwd=repo_root, capture_output=True, text=True, **_NO_CONSOLE
     )
@@ -665,7 +665,7 @@ def _reconcile_claim_from_ledger(
     deliberate: the caller's `is not None` test must still route to the
     validation-rejected path, not fold this case into the never-claimed one.
 
-    THE DEFECT THIS CLOSES (live repro, claude-klabauter 2026-08-07). The claim
+    THE DEFECT THIS CLOSES (live repro, agent-klabauter 2026-08-07). The claim
     ledger lives under `.git/` -- branch-independent and shared by every
     worktree -- while its frontmatter mirror (`status: claimed` / `claimed_by` /
     `claimed_at`) is a TRACKED FILE, and therefore branch-dependent. A session
@@ -796,7 +796,7 @@ def _continued_into_target_is_an_unresolved_fan_in_placeholder(
     that rejects its own recorded args, a `created:` date rolled past UTC
     midnight) would each silently write the corrupt `continued_into` this
     exists to prevent. A refusal gate wants a cheap total check; a deletion
-    gate wants the expensive exact one. Reconciled with `claude-klabauter-67`,
+    gate wants the expensive exact one. Reconciled with `agent-klabauter-67`,
     whose plan carries the opposite rule correctly for its own gate:
     `state/lessons/2026-08-31-a-fail-safe-direction-is-only-safe-for-o.yaml`.
     """
@@ -887,7 +887,7 @@ def _dispatch_handoff_supersede_predecessor(args: list[str], repo_root: Path) ->
     which stamps `predecessor: none` on a fork's origin (see
     ops/handoff_author_fork.py:~212) -- this handler is a SIBLING to that
     one, gated on the opposite predicate (continuation, not fork), and
-    asserts no supersession of it. The C0 claude-klabauter-em seam decision
+    asserts no supersession of it. The C0 agent-klabauter-em seam decision
     (dispatch/supersede/coexist between baton_assemble and author_fork) is
     still open and out of scope for this directive.
 
@@ -918,7 +918,7 @@ def _dispatch_handoff_supersede_predecessor(args: list[str], repo_root: Path) ->
     refuse -- so it answers the same question the choke point does, and the
     only open question was what to do with the answer.
 
-    Live repro (claude-klabauter, 2026-08-03, `/handoff` over a `status: open`
+    Live repro (agent-klabauter, 2026-08-03, `/handoff` over a `status: open`
     predecessor): the gate raised, `_cleanup_successor` deleted the successor
     d1 had just minted, `_D1_COMPENSATORS` then ran, and the operator's report
     said `status: partial` with `compensation: [d5, d1] succeeded: true` -- a
@@ -962,7 +962,7 @@ def _dispatch_handoff_supersede_predecessor(args: list[str], repo_root: Path) ->
         # kind=spinoff -- see resolve_lineage's own "kind=spinoff has no
         # predecessor and therefore never resumes" comment), so there is no
         # other doc_type this call could ever see. If d6 is ever generalized
-        # to a non-handoff kind (the open C0 claude-klabauter-em seam decision noted
+        # to a non-handoff kind (the open C0 agent-klabauter-em seam decision noted
         # above), this hardcode must be routed through the same `--type`-flag
         # lookup `_compensate_d1_scaffold` already uses, or it will silently
         # diverge between the two compensator call sites for what should be
@@ -1699,8 +1699,8 @@ _SCAFFOLD_NULL_SENTINELS = frozenset({"null", "~", ""})
 _DOC_NEW_MODULE: dict[str, Any] = {}
 
 
-def _resolve_claude_klabauter_bin() -> Path:
-    """`claude_klabauter_bin` for the generator-load seam below -- the SAME
+def _resolve_agent_klabauter_bin() -> Path:
+    """`agent_klabauter_bin` for the generator-load seam below -- the SAME
     `resolve_operator_config()` key `_dispatch_coordinator_doc_new` spawns
     `coordinator-doc-new` out of, so the module the pristine-scaffold predicate
     re-renders through and the CLI d1 actually ran are the same file by
@@ -1715,7 +1715,7 @@ def _resolve_claude_klabauter_bin() -> Path:
     """
     from coordinator_core.resolution.facade import resolve_operator_config
 
-    return Path(resolve_operator_config()["claude_klabauter_bin"])
+    return Path(resolve_operator_config()["agent_klabauter_bin"])
 
 
 _BY_PATH_LOAD_LOCK = threading.Lock()
@@ -1763,7 +1763,7 @@ def _load_doc_new_module() -> Any:
     """Loads `coordinator-doc-new` as a module (cached for this process) so its
     scaffolder functions can be CALLED rather than re-implemented.
 
-    Resolved through `resolve_operator_config()["claude_klabauter_bin"]` -- the SAME
+    Resolved through `resolve_operator_config()["agent_klabauter_bin"]` -- the SAME
     resolution `_dispatch_coordinator_doc_new` above uses to spawn it, so the
     module this compensator reasons about and the CLI d1 actually ran can never
     be two different files. `SourceFileLoader` is passed explicitly because the
@@ -1773,10 +1773,10 @@ def _load_doc_new_module() -> Any:
     registered in `sys.modules` before `exec_module` for the same
     dataclass-forward-ref reason documented there).
 
-    Preceded by `ensure_bin_lib_bound(script_path.parent)`: when `claude_klabauter_bin`
+    Preceded by `ensure_bin_lib_bound(script_path.parent)`: when `agent_klabauter_bin`
     names this engine's own bin, that call durably binds it and this
     function's own transient insert below is a no-op redundancy; when
-    `claude_klabauter_bin` names another clone, the durable bind is a no-op and this
+    `agent_klabauter_bin` names another clone, the durable bind is a no-op and this
     function's transient insert is that clone's own path -- both cases are
     covered, never just one.
 
@@ -1797,7 +1797,7 @@ def _load_doc_new_module() -> Any:
     import importlib.machinery
     import importlib.util
 
-    script_path = _resolve_claude_klabauter_bin() / "coordinator-doc-new.py"
+    script_path = _resolve_agent_klabauter_bin() / "coordinator-doc-new.py"
     module_name = "_baton_assemble_coordinator_doc_new"
     with held_during_load(module_name):
         cached = _DOC_NEW_MODULE.get("module")

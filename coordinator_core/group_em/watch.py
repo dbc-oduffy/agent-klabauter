@@ -51,8 +51,8 @@ exit emitted nothing here, deferred to `baseline.diff_and_persist`'s
 only: the once-per-`/group-em` entry op, never the standing watch's tick
 path. So on the surface that ticks, a session's disappearance was detected
 by exactly one mechanism: failing to send to it. Measured twice on
-2026-09-01 in this repo -- `claude-klabauter-c7` was listed by `ListAgents`
-and refused a `SendMessage` seconds later, and `claude-klabauter-3e` vanished
+2026-09-01 in this repo -- `agent-klabauter-c7` was listed by `ListAgents`
+and refused a `SendMessage` seconds later, and `agent-klabauter-3e` vanished
 mid-workstream with nothing announced -- both costing a peer a lost message
 rather than a roster row. A crown's roster silently retains peers that no
 longer exist, and the honest failure only arrives for whoever happens to be
@@ -1039,7 +1039,7 @@ def _parked_line(
     resolving as the name is to be stale. `verify before sending` is the
     honest qualifier; `re-resolve from this id` is not
     (`coordinator-content-repo docs/wiki/session-facade.md`, amended 2b6df17e6c, via
-    claude-klabauter-a9).
+    agent-klabauter-a9).
     """
     reason = verdict.get("reason")
     if remote:

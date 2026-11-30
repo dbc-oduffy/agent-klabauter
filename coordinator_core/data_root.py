@@ -3,7 +3,7 @@ coordinator/bin/lib/coordinator_data_root.py's `data_root()` resolver.
 
 Purpose: coordinator_core (the engine plane) has callers that need a coordinator
 DATA dir (schemas/, templates/, snippets/, docs/) that stayed content-resident under
-DR-047 (contract/data lives with DoE, engine with claude-klabauter) after the 2026-07-22
+DR-047 (contract/data lives with DoE, engine with agent-klabauter) after the 2026-07-22
 executable-surface migration. `coordinator/bin/lib/coordinator_data_root.py`
 already solves this for bin/ CLIs, but coordinator_core cannot import that module
 — `coordinator/bin/lib/` is not on coordinator_core's import path, and bolting a
@@ -18,7 +18,7 @@ Two live layouts (mirrors coordinator_data_root.py's docstring):
                      beside coordinator_core's own repo root (the pre-
                      migration DoE layout, and any OSS install that ships
                      both halves together). Free, no registration.
-  2. Split-repo    — coordinator_core lives in claude-klabauter while the data
+  2. Split-repo    — coordinator_core lives in agent-klabauter while the data
                      dir stayed in the content repo. Resolve the content root via
                      `coordinator_core.content_root.read_content_root()`.
 
@@ -83,7 +83,7 @@ def _resolve_content_root() -> str:
 def _colocated_root() -> Path:
     """The coordinator root this module's rung-1 base resolves to.
 
-    coordinator_core/data_root.py -> parent.parent == the claude-klabauter repo root
+    coordinator_core/data_root.py -> parent.parent == the agent-klabauter repo root
     (file -> coordinator_core/ -> repo root), then `/ "coordinator"` to land
     on the SAME `<coordinator-root>/<dir_name>` namespace
     coordinator_data_root.py's `_colocated_root()` resolves (that module walks
@@ -92,11 +92,11 @@ def _colocated_root() -> Path:
     but both MUST land on the same `coordinator/` directory).
 
     Negative-spec (bug this fixes, 2026-07-22): this previously returned the
-    claude-klabauter REPO root bare (`parent.parent`, no `/ "coordinator"` suffix), so
+    agent-klabauter REPO root bare (`parent.parent`, no `/ "coordinator"` suffix), so
     rung 1 probed `<repo>/<dir_name>` instead of `<repo>/coordinator/<dir_name>`
     — a DIFFERENT namespace than the bin/lib twin, which resolves
     `<repo>/coordinator/<dir_name>`. For `dir_name="docs"` that silently
-    returned claude-klabauter's OWN `docs/` tree (which exists) instead of ever
+    returned agent-klabauter's OWN `docs/` tree (which exists) instead of ever
     consulting coordinator-content-repo's `coordinator/docs/` — no error, just the wrong
     answer. See `coordinator_core/test_data_root.py`'s parity test.
     """

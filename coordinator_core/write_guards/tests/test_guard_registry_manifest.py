@@ -9,7 +9,7 @@ manifest, so a syntax error or broken sibling import in ANY guard module
 fails a test instead of silently degrading a PM-approval boundary to absent.
 
 What this does NOT cover: an environment-dependent import failure (an
-unresolvable claude-klabauter root, a missing third-party dependency, a Windows-only
+unresolvable agent-klabauter root, a missing third-party dependency, a Windows-only
 import quirk present on one operator's machine but not in CI). CI runs on one
 environment and cannot see a failure that only reproduces on another. That
 gap is why `engine.discover_guard_names()` also exists as a runtime-visible

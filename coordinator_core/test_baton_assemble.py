@@ -60,7 +60,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _FAKE_OPERATOR_CONFIG = {
     "settings_home": "/fake/settings-home",
-    "claude_klabauter_bin": "/fake/settings-home/bin",
+    "agent_klabauter_bin": "/fake/settings-home/bin",
     "content_root": "/fake/content-root",
 }
 
@@ -69,7 +69,7 @@ _FAKE_OPERATOR_CONFIG = {
 #: `coordinator_core` -- resolved off the test file's own location, never off a
 #: settings-home lookup, because this suite runs under a HOME quarantine that
 #: makes `resolve_operator_config()` fail loud by design.
-_REPO_CLAUDE_KLABAUTER_BIN = Path(__file__).resolve().parents[1] / "coordinator" / "bin"
+_REPO_AGENT_KLABAUTER_BIN = Path(__file__).resolve().parents[1] / "coordinator" / "bin"
 
 
 @pytest.fixture(autouse=True)
@@ -79,7 +79,7 @@ def _stub_operator_config(monkeypatch):
     resolve_operator_config() must never depend on THIS dev machine's real
     settings-home layout.
 
-    `_resolve_claude_klabauter_bin` is pinned to the REAL in-repo `coordinator/bin`
+    `_resolve_agent_klabauter_bin` is pinned to the REAL in-repo `coordinator/bin`
     rather than the fake, and that difference is load-bearing:
     `_is_pristine_generator_scaffold` decides whether to DELETE a file by
     re-rendering `coordinator-doc-new`'s own template, so pointing it at a
@@ -87,7 +87,7 @@ def _stub_operator_config(monkeypatch):
     (generator unavailable) and quietly assert nothing. Machine-independent
     either way -- the path is derived from this file's location, not HOME."""
     monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
-    monkeypatch.setattr(ba_apply, "_resolve_claude_klabauter_bin", lambda: _REPO_CLAUDE_KLABAUTER_BIN)
+    monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)
 
 
 def _write_artifact(path: Path, fm_lines: list[str]) -> Path:
@@ -2064,13 +2064,13 @@ class TestSuccessorDerivationSurvivesPredecessorArchival:
         env.pop("COORDINATOR_SESSION_ID", None)
         env.pop("CLAUDE_SESSION_ID", None)
         env["CLAUDE_CODE_SESSION_ID"] = "test-session-successor-derivation"
-        # Rung-1-pin CLAUDE_KLABAUTER_ROOT (cc_invoke._resolve_claude_klabauter_root's cheapest,
+        # Rung-1-pin AGENT_KLABAUTER_ROOT (cc_invoke._resolve_agent_klabauter_root's cheapest,
         # highest-precedence rung): this module's own autouse
         # `_quarantine_real_home` fixture (conftest.py) redirects HOME to a
         # per-test throwaway dir for every test here, so the CLI subprocess's
         # own machine-local/settings-home ladder can never resolve
-        # repos.claude_klabauter on its own -- it would otherwise fail loud
-        # with "repos.claude_klabauter is not set" regardless of the real
+        # repos.agent_klabauter on its own -- it would otherwise fail loud
+        # with "repos.agent_klabauter is not set" regardless of the real
         # machine's actual registration.
         env["COORDINATOR_ENGINE_ROOT"] = str(repo_root_here)
         no_console = {"creationflags": getattr(sp, "CREATE_NO_WINDOW", 0)}
@@ -2521,7 +2521,7 @@ class TestCliSmoke:
         # brief's positional call surface indirectly by cwd'ing is overkill
         # here -- call brief() directly for the CLI's own arg-parse/dispatch
         # smoke via the module-level main() entrypoint, exercised against a
-        # real git worktree root (this claude-klabauter checkout itself is one)
+        # real git worktree root (this agent-klabauter checkout itself is one)
         # so resolve_repo_root() succeeds without extra fixture machinery.
         import os
 
@@ -2958,7 +2958,7 @@ class TestValidateDecisionsShapeIsPickupsOwnCopy:
 
 # ---------------------------------------------------------------------------
 # (e) resolve_operator_config spy -- brief() calls the shared B0 resolver,
-# never re-derives its own settings_home/claude_klabauter_root/content_root.
+# never re-derives its own settings_home/agent_klabauter_root/content_root.
 # ---------------------------------------------------------------------------
 
 
@@ -4853,7 +4853,7 @@ class TestCompensateD1Scaffold:
         assert target.exists()
 
     def test_an_unavailable_generator_declines_to_delete(self, tmp_path, monkeypatch):
-        """AC-2: the other uncertainty axis -- `claude_klabauter_bin` unresolvable (a
+        """AC-2: the other uncertainty axis -- `agent_klabauter_bin` unresolvable (a
         corrupt settings-home fails `resolve_operator_config()` loud). Without
         the generator there is no re-render to compare against, so there is no
         proof the file is disposable."""
@@ -4863,7 +4863,7 @@ class TestCompensateD1Scaffold:
         # the duration of this test or the resolution below is never consulted.
         monkeypatch.setattr(ba_apply, "_DOC_NEW_MODULE", {})
         monkeypatch.setattr(
-            ba_apply, "_resolve_claude_klabauter_bin", lambda: tmp_path / "does-not-exist"
+            ba_apply, "_resolve_agent_klabauter_bin", lambda: tmp_path / "does-not-exist"
         )
 
         ba_apply._compensate_d1_scaffold(self._d1_directive(rel), tmp_path, None)

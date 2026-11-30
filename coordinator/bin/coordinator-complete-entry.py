@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""coordinator-complete-entry.py — CLI trampoline over the claude-klabauter workstream
+"""coordinator-complete-entry.py — CLI trampoline over the agent-klabauter workstream
 completion-entry scaffolder.
 
 Scaffolds a pre-filled workstream completion entry — the mechanical spine of
@@ -9,7 +9,7 @@ for the caller to fill (<!-- NATURE-INFER --> when --nature is omitted, and a
 filename; never seeds the commits: field (owned by
 reconcile-completion-commits.py --append).
 """
-# coordinator-complete-entry.py — CLI trampoline over claude-klabauter
+# coordinator-complete-entry.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.coordinator_complete_entry.
 #
 # Scaffolds a pre-filled workstream completion entry — the mechanical spine of
@@ -42,14 +42,14 @@ reconcile-completion-commits.py --append).
 #   0  — entry written, OR idempotent no-op (entry already exists for this chain slug)
 #   1  — argument error (missing required flag, invalid --nature enum value, etc.)
 #   2  — environment error (not inside a git repository)
-#   3  — CLAUDE-KLABAUTER transport failure (engine-root resolution or module import failed).
+#   3  — AGENT-KLABAUTER transport failure (engine-root resolution or module import failed).
 #        DEDICATED code, distinct from the 0/1/2 business states above (this is a
 #        fail-loud ceremony tool — an outage here must not misclassify as a
 #        legitimate business outcome; see porter-brief addendum rule 3b).
 #
 # Spec backlink: docs/plans/2026-07-06-cockpit-contract-v27 (§ coordinator-complete-entry)
 # Port of: coordinator/bin/coordinator-complete-entry.py (this file — logic moved to
-#          claude-klabauter coordinator_core.ops.coordinator_complete_entry)
+#          agent-klabauter coordinator_core.ops.coordinator_complete_entry)
 # Port backlink: docs/plans/2026-07-15-bash-to-naked-python-engine-migration.md (BIG_PORT Wave B)
 #
 # Negative-spec — commits: field:
@@ -66,7 +66,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -76,7 +76,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"coordinator-complete-entry.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"coordinator-complete-entry.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 3
     except ImportError as exc:
         print(

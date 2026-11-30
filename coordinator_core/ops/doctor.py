@@ -25,7 +25,7 @@ AUDIENCE
 
 LAYERS CHECKED (each is one `Layer` in `run_doctor()`'s return list; the last, install drift, imports
     the content root's coordinator_install.py and reports manifest/step disagreement without a spawn)
-    1. Sibling resolution     — can this machine resolve claude-klabauter's own
+    1. Sibling resolution     — can this machine resolve agent-klabauter's own
        root and coordinator-content-repo's root via the settings-home ladder? (the same
        resolution every coordinator bin/ trampoline depends on.)
     2. Hook registration      — every `coordinator/hooks/hooks.json` command
@@ -48,10 +48,10 @@ LAYERS CHECKED (each is one `Layer` in `run_doctor()`'s return list; the last, i
        an open design fork over what this marker should mean going forward
        ("DO NOT RESOLVE THE FORK BY ASSUMPTION") and the marker's own file is
        gitignored per-machine state, not this doctor's to toggle on a guess.
-    5. Resolve-claude-klabauter shim freshness — does the INSTALLED
-       `_resolve_claude_klabauter.py` (settings-home `bin/`, and the `~/.claude/bin`
+    5. Resolve-agent-klabauter shim freshness — does the INSTALLED
+       `_resolve_agent_klabauter.py` (settings-home `bin/`, and the `~/.claude/bin`
        compat mirror if present) content-match the source copy at
-       `<claude-klabauter-live-root>/coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py`?
+       `<agent-klabauter-live-root>/coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py`?
        Detect-only (P105-C5): a content-stale shim is reported, never
        silently overwritten — see `_check_shim_freshness`'s own docstring.
     7. Hook-command interpreter resolvability — for each DISTINCT interpreter
@@ -123,7 +123,7 @@ _KNOWN_NON_COMMAND_HOOK_TYPES = {"http"}
 
 # Generator-provenance: the only auto-repair write (--fix, layer 2) targets
 # coordinator-content-repo's coordinator/hooks/hooks.json -- a sibling repo's tree, never
-# claude-klabauter's own.
+# agent-klabauter's own.
 GENERATES = []
 
 
@@ -341,23 +341,23 @@ def _check_sibling_resolution() -> Layer:
     from coordinator_core.engine_root import coordinator_engine_root
 
     try:
-        claude_klabauter_root = coordinator_engine_root()
+        agent_klabauter_root = coordinator_engine_root()
     except RuntimeError as exc:
         status = "broken"
         # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a example-retrieval-repo EM (audit row 1)
         from coordinator_core._settings_home import settings_home
         repair = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "machine-local.py"
         registry = Path(os.environ.get("MACHINE_LOCAL_REGISTRY_DIR") or settings_home() / "machine-local") / "registry.local.toml"
-        findings.append(Finding("broken", f'engine root did not resolve: {exc}; repair: "{sys.executable}" "{repair}" set repos.claude_klabauter "<stamped-engine-checkout>" (registry: {registry})'))
-        claude_klabauter_root = None
+        findings.append(Finding("broken", f'engine root did not resolve: {exc}; repair: "{sys.executable}" "{repair}" set repos.agent_klabauter "<stamped-engine-checkout>" (registry: {registry})'))
+        agent_klabauter_root = None
     else:
-        if not os.path.isdir(os.path.join(claude_klabauter_root, "coordinator_core")):
+        if not os.path.isdir(os.path.join(agent_klabauter_root, "coordinator_core")):
             status = "broken"
             # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a example-retrieval-repo EM (audit row 2)
             findings.append(
                 Finding(
                     "broken",
-                    f"resolved engine root '{claude_klabauter_root}' has no "
+                    f"resolved engine root '{agent_klabauter_root}' has no "
                     "coordinator_core/ — wrong path or partial checkout.",
                 )
             )
@@ -941,12 +941,12 @@ def _blob_sha(path: Path) -> str:
 
 
 def _check_shim_freshness() -> Layer:
-    """Layer 6 — is the INSTALLED resolve-claude-klabauter shim content-current with
+    """Layer 6 — is the INSTALLED resolve-agent-klabauter shim content-current with
     the source copy it was installed from? (P105-C5)
 
-    Compares `<settings-home>/bin/_resolve_claude_klabauter.py` (and the `~/.claude/bin`
-    compat mirror, if present) against `<claude-klabauter-live-root>/coordinator/lib/
-    resolve-claude-klabauter/_resolve_claude_klabauter.py`, comparing git blob SHAs computed in-process
+    Compares `<settings-home>/bin/_resolve_agent_klabauter.py` (and the `~/.claude/bin`
+    compat mirror, if present) against `<agent-klabauter-live-root>/coordinator/lib/
+    resolve-agent-klabauter/_resolve_agent_klabauter.py`, comparing git blob SHAs computed in-process
     (`_blob_sha`); no process is spawned.
 
     Absence of a check is not a pass (this module's own stated rule): no
@@ -960,12 +960,12 @@ def _check_shim_freshness() -> Layer:
     sight-unseen — a blast radius the installer, not the doctor, owns. The
     doctor's job is to say the box is wrong, not to silently rewrite it.
     """
-    name = "Resolve-claude-klabauter shim freshness"
+    name = "Resolve-agent-klabauter shim freshness"
 
     from coordinator_core.engine_root import coordinator_engine_root
 
     try:
-        claude_klabauter_root = coordinator_engine_root()
+        agent_klabauter_root = coordinator_engine_root()
     except RuntimeError as exc:
         return Layer(
             name,
@@ -973,7 +973,7 @@ def _check_shim_freshness() -> Layer:
             [Finding("info", f"source engine root did not resolve — nothing to compare: {exc}")],
         )
 
-    source_path = Path(claude_klabauter_root) / "coordinator" / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py"
+    source_path = Path(agent_klabauter_root) / "coordinator" / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py"
     if not source_path.is_file():
         return Layer(
             name,
@@ -983,8 +983,8 @@ def _check_shim_freshness() -> Layer:
 
     from coordinator_core._settings_home import settings_home
 
-    candidates = [settings_home() / "bin" / "_resolve_claude_klabauter.py"]
-    compat_mirror = Path(os.path.expanduser("~")) / ".claude" / "bin" / "_resolve_claude_klabauter.py"
+    candidates = [settings_home() / "bin" / "_resolve_agent_klabauter.py"]
+    compat_mirror = Path(os.path.expanduser("~")) / ".claude" / "bin" / "_resolve_agent_klabauter.py"
     if compat_mirror not in candidates:
         candidates.append(compat_mirror)
 
@@ -995,7 +995,7 @@ def _check_shim_freshness() -> Layer:
             "unknown",
             [Finding(
                 "info",
-                "no installed _resolve_claude_klabauter.py shim found under settings-home "
+                "no installed _resolve_agent_klabauter.py shim found under settings-home "
                 "bin/ or the ~/.claude/bin compat mirror — nothing to compare",
             )],
         )
@@ -1019,7 +1019,7 @@ def _check_shim_freshness() -> Layer:
                 Finding(
                     "broken",
                     f"installed shim '{shim_path}' content-differs from source "
-                    f"'{source_path}' — run python3 {claude_klabauter_root}/scripts/setup.py to refresh it",
+                    f"'{source_path}' — run python3 {agent_klabauter_root}/scripts/setup.py to refresh it",
                 )
             )
     return Layer(name, status, findings)
@@ -1157,7 +1157,7 @@ def _check_engine_site_currency() -> Layer:
             [Finding(
                 "info",
                 f"cannot read the python minor of '{interpreter}' from its realpath basename — "
-                f"engine-site currency not checked; if it is externally managed, run {result.remedy} from the claude-klabauter checkout root.",
+                f"engine-site currency not checked; if it is externally managed, run {result.remedy} from the agent-klabauter checkout root.",
             )],
         )
 
@@ -1171,7 +1171,7 @@ def _check_engine_site_currency() -> Layer:
             "broken",
             f"engine-site is {result.status} for externally-managed '{interpreter}' "
             f"(interpreter {fmt(result.interp_minor)}, engine-site stamp {fmt(result.stamp_minor)}) — "
-            f"hooks importing yaml fail open; run {result.remedy} from the claude-klabauter checkout root.",
+            f"hooks importing yaml fail open; run {result.remedy} from the agent-klabauter checkout root.",
         )],
     )
 

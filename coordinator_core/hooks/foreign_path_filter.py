@@ -9,8 +9,8 @@ from coordinator_core.win_portability import same_path
 
 _PLANE_REGISTRY_KEYS = (
     "repos.content_root",
-    "repos.claude_klabauter",
-    "repos.claude_klabauter",
+    "repos.agent_klabauter",
+    "repos.agent_klabauter",
 )
 
 

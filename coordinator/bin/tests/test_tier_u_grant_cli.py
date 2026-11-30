@@ -327,7 +327,7 @@ def test_read_extra_args_exits_2(stub_import_module):
     assert rc == 2
 
 
-def test_runtime_error_from_claude_klabauter_root_resolution_exits_3(stub_import_module):
+def test_runtime_error_from_agent_klabauter_root_resolution_exits_3(stub_import_module):
     def _raise_runtime_error():
         raise RuntimeError("engine root unresolvable in test")
 

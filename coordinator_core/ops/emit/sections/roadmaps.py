@@ -69,7 +69,7 @@ def _query_roadmap_records(ctx: EmitContext) -> list[dict]:
     parity is preserved exactly: ``worktree_root=ctx.central_state_root.parent`` is the
     SAME root the retired spawn's ``cwd=`` resolved to (the ``state/roadmap/*/OVERVIEW.md``
     source lives under ``coordinator_state_root --central``'s parent post-relocation), so
-    the record ``path`` values returned are still repo-relative to the claude-klabauter working
+    the record ``path`` values returned are still repo-relative to the agent-klabauter working
     tree. Any failure degrades to an empty list — same fail-open contract as the retired
     bash ``|| echo "[]"`` — never aborts emit.
     """

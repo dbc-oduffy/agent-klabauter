@@ -84,7 +84,7 @@ def plan_repair(
     missing the path). A path in neither set is a modification.
 
     Returns `([], [])` when the atlas is unreadable or its rule-10 package table is absent: the
-    path-to-system rules are claude-klabauter's own layout, so a repo they do not describe is never judged.
+    path-to-system rules are agent-klabauter's own layout, so a repo they do not describe is never judged.
     An added covered path is `+1` on its page, a deleted one `-1`; a covered modification is a
     `content_drift` fact; an added or modified source candidate no rule maps is `uncovered`.
     """

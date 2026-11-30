@@ -8,7 +8,7 @@ brightline.md, chunk C4.
 
 Scope: the ROUTING code this chunk owns, isolated from the real warm
 transport (`cc_invoke.route` is monkeypatched per-scenario) and from the
-real CLAUDE_KLABAUTER_ROOT registry (`entry_point_shim._import_engine_module` is
+real AGENT_KLABAUTER_ROOT registry (`entry_point_shim._import_engine_module` is
 monkeypatched to a bare `importlib.import_module` against this repo's own
 tree), same isolation convention as
 `test_entry_point_shim_warm_route.py`.

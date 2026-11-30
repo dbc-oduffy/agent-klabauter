@@ -21,7 +21,7 @@ Coverage:
       (pure read + compute + return).
 
 Spec backlink: coordinator_core/ops/crossrepo_closure_status.py
-Plan: docs/plans/2026-07-23-claude-klabauter-driven-ceremony-redesign.md § C15 / AC7
+Plan: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C15 / AC7
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def _memo(worktree_root: Path, rel_dir: str, memo_id: str) -> None:
     d = worktree_root / rel_dir
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{memo_id}.md").write_text(
-        f"---\ntitle: \"{memo_id}\"\nfrom: \"sibling-em\"\nto: \"claude-klabauter-em\"\n"
+        f"---\ntitle: \"{memo_id}\"\nfrom: \"sibling-em\"\nto: \"agent-klabauter-em\"\n"
         f"status: actioned\n---\n\n## {memo_id}\n\nBody.\n",
         encoding="utf-8",
     )

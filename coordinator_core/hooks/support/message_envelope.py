@@ -217,7 +217,7 @@ def compose(
 # tree, three levels under the doctrine root that actually holds
 # `docs/wiki/`. This module now lives inside the ENGINE
 # (`coordinator_core/hooks/support/`), whose own `__file__`-relative
-# ancestor is this claude-klabauter checkout's root, not the doctrine-plane root that
+# ancestor is this agent-klabauter checkout's root, not the doctrine-plane root that
 # holds `docs/wiki/` -- porting the old computation verbatim would silently
 # resolve every citation into the WRONG repo's tree.
 #
@@ -227,7 +227,7 @@ def compose(
 # unresolved `coordinator/docs/wiki/<page>.md` string rather than attempting
 # runtime absolute-path resolution, consistent with
 # `docs/reference/boundary-and-data-planes.md`'s planes split (doctrine
-# content is coordinator-claude's, not claude-klabauter's, to resolve). This module
+# content is coordinator-claude's, not agent-klabauter's, to resolve). This module
 # follows that established convention: `resolve_wiki_citation` rewrites a
 # citation to an absolute path ONLY when `CLAUDE_PLUGIN_ROOT` names a real
 # doctrine root at call time (the one reliable, harness-supplied anchor for

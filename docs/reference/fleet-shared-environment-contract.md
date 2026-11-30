@@ -4,7 +4,7 @@
 consumer read as a constant, not a proposal to re-derive.
 
 **Audience:** a sibling-repo maintainer binding their repo to the fleet environment. This doc does
-not assume familiarity with claude-klabauter's internals.
+not assume familiarity with agent-klabauter's internals.
 
 ## Overview
 
@@ -82,14 +82,14 @@ darwin or silently pulls the cu130 wheel where no darwin wheel exists.
 
 1. Read `docs/plans/2026-08-16-one-engine-for-the-whole-box.md` at HEAD. Its Tasks block mints
    exactly two keys, both under `engine.*`: `engine.target` (box-wide, two values `main`/`candidate`,
-   registry-resident, default per install class — claude-klabauter `candidate`, klabauter `main`) and
+   registry-resident, default per install class — agent-klabauter `candidate`, klabauter `main`) and
    `engine.working_repos` (retained as a pure locator; its exemption semantics are the subject of
    the item-2 exchange below, not a key-namespace question).
 2. Read `cross-repo/inbox/2026-08-16-coordinator-content-repo-em-engine-targeting-contract-reply.md` and
    `2026-08-16-coordinator-content-repo-em-engine-targeting-item-2-we-were-wrong.md` for state only — both belong
    to the peer (one-engine) workstream and are not actioned, replied to, or edited here. Net state:
    DoE agreed item 1 (`engine.target`, no objection to primitive/name/location) outright, then
-   reversed item 2 to accepted the same day (their PM ruled claude-klabauter also runs the published
+   reversed item 2 to accepted the same day (their PM ruled agent-klabauter also runs the published
    candidate). Both memos confirm the peer's minted namespace is `engine.*` and nothing else — no
    memo proposes or reserves any namespace this plan might want.
 3. **Namespace disjointness confirmed.** `engine.*` is fully accounted for by `engine.target` and
@@ -122,7 +122,7 @@ presence, or its absence per AC5), so the value itself is machine-specific, not 
 
 **Do NOT copy the peer's registry-residency constraint by analogy — verified, not assumed.** The
 peer's own reply corrects this explicitly: *"you presented registry-residency as a constraint
-neither plane can design around, because `coordinator_core/claude_klabauter_root.py` memoizes on
+neither plane can design around, because `coordinator_core/agent_klabauter_root.py` memoizes on
 `_registry_mtime_pair`. That binds your plane only… There is no memo here for a non-resident fact to
 fail to invalidate."* Reading `coordinator/bin/lib/machine_local_resolve.py` and
 `coordinator/bin/lib/machine_local_impl_resolve.py` confirms neither module caches anything —
@@ -137,7 +137,7 @@ reasoning must be re-checked against that addition specifically.
 above (per-machine, no live source) holds regardless of *who* writes the value — it was written
 against an initial design where only an operator ever set this key by hand. C4
 (`scripts/setup.py::_seed_fleet_env_root_from_klabauter`) changed that: on every install run, once
-`register_claude_klabauter_root` has registered `repos.claude_klabauter` in the same pass, the installer
+`register_agent_klabauter_root` has registered `repos.agent_klabauter` in the same pass, the installer
 seeds `fleet_env.root = <klabauter-root>/.fleet-env` if the key currently reads absent. An operator
 retains full control — a key that already carries a value (operator-set, or seeded by a prior run)
 is never overwritten — but a fresh install with a discoverable klabauter checkout no longer requires
@@ -150,8 +150,8 @@ resolver contracts exist in this repo and C1 must pick deliberately:
 - `cc_invoke.py::_machine_local_get(key)` — the **read-a-key** contract. Performs the registry read
   itself (`sys.executable` subprocess against `bin/_machine_local.py get <key>`) and returns the
   resolved string value, or `None` on a clean miss. An existing precedent already returns a
-  filesystem path through this exact contract: `_machine_local_get("repos.claude_klabauter")`
-  (`cc_invoke.py`, `_resolve_claude_klabauter_root`'s rung 2).
+  filesystem path through this exact contract: `_machine_local_get("repos.agent_klabauter")`
+  (`cc_invoke.py`, `_resolve_agent_klabauter_root`'s rung 2).
 - `coordinator/bin/lib/machine_local_resolve.py::resolve_machine_local_bin(script_dir)` — a
   **different** contract: it resolves the `machine-local` CLI **executable's own location** (for a
   caller who needs an invokable binary path to `subprocess.run` directly), and does not read any
@@ -163,7 +163,7 @@ resolver contracts exist in this repo and C1 must pick deliberately:
 PATH, which is the `machine_local_resolve` contract, not the read-a-key contract." On inspection
 this is backwards. `machine_local_resolve.py` resolves the `machine-local` binary's path, which is
 unrelated to what data type any given key's value holds — it has no read-a-key capability at all.
-Because `fleet_env.root`'s value is itself a path, and an established precedent (`repos.claude_klabauter`)
+Because `fleet_env.root`'s value is itself a path, and an established precedent (`repos.agent_klabauter`)
 already carries a path through the read-a-key contract, C1 should reuse
 `cc_invoke.py`-style **read-a-key** reading (or the underlying `machine-local get fleet_env.root`
 CLI call it wraps), not `machine_local_resolve.py`. This is not a blocking finding for C0 — C0 writes
@@ -208,7 +208,7 @@ default, and 'unknown' is not encoded as a third stored value"*), not an oversig
 
 **How an operator tells the two apart:** by an inventory check outside the registry itself — e.g. a
 doctor/probe pass that enumerates which fleet machines have `fleet_env.root` set versus which have
-`repos.claude_klabauter` (or the equivalent Klabauter-presence marker) registered without it. The
+`repos.agent_klabauter` (or the equivalent Klabauter-presence marker) registered without it. The
 registry alone cannot answer this; the distinguishing signal lives in whatever rollout tracking
 (doctor probe, an operator checklist, or a future audit script) cross-references key-presence
 against machine inventory. This document does not mandate which mechanism performs that
@@ -282,9 +282,9 @@ property (AC5b), above.
 **Setting the key on a machine — installer-seeded by default, operator-overridable.** As of C4,
 `scripts/setup.py`'s install chain seeds this key itself
 (`_seed_fleet_env_root_from_klabauter`, called from `install_fleet_shared_environment`,
-immediately before `ensure_fleet_env()` runs and after `register_claude_klabauter_root` has registered
-`repos.claude_klabauter` in the same pass): if `fleet_env.root` reads absent AND
-`repos.claude_klabauter` is registered, the installer writes
+immediately before `ensure_fleet_env()` runs and after `register_agent_klabauter_root` has registered
+`repos.agent_klabauter` in the same pass): if `fleet_env.root` reads absent AND
+`repos.agent_klabauter` is registered, the installer writes
 `fleet_env.root = <klabauter-root>/.fleet-env` and never touches the key again on a machine where
 it already carries a value. This is `fleet-env.py`'s own CLI reading a key it did not write — the
 CLI itself remains read-only (`get` only, see above); the write comes from the install chain, not
@@ -296,7 +296,7 @@ value:
 machine-local set fleet_env.root <absolute-path-to-.fleet-env>
 ```
 
-A machine with no discoverable klabauter checkout (`repos.claude_klabauter` unregistered) gets no
+A machine with no discoverable klabauter checkout (`repos.agent_klabauter` unregistered) gets no
 seed and falls through to `fleet-env.py`'s absent-key behaviour above, same as before C4.
 `fleet-env.py` does not implement a fallback location for the absent case — that is
 `coordinator_core/install/fleet_env_resolve.py`'s ladder (C5), a distinct module from this one and
@@ -391,7 +391,7 @@ problem.
 
 **The one documented call, and how a sibling actually reaches it.** In-process, it is
 `coordinator_core.install.fleet_env.register_sibling_binding(repo, sibling, sibling_root)`.
-**A sibling repo does not call that directly** — it cannot: the engine is claude-klabauter's plane
+**A sibling repo does not call that directly** — it cannot: the engine is agent-klabauter's plane
 (`docs/reference/boundary-and-data-planes.md`), and a consumer that imports `coordinator_core` has
 taken an engine dependency it does not declare and cannot resolve. For a year this section told
 sibling maintainers to make a call none of them had a way to make; example-market-data-repo-em found it

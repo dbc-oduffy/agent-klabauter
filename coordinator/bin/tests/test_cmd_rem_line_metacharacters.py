@@ -20,7 +20,7 @@ on -- corrupting it into spraying garbage instead of returning a value,
 which in turn made every caller read empty output as "registry key unset"
 and blocked percolation entirely on that machine. That launcher's template
 lives in coordinator-content-repo (`templates/bin/machine-local.cmd`), not here; this port
-exists because claude-klabauter independently tracks 353 generated `.cmd` launchers of
+exists because agent-klabauter independently tracks 353 generated `.cmd` launchers of
 its own (see `coordinator/bin/gen-launcher-shim.py`) with no equivalent gate
 prior to this file. See coordinator-content-repo's `coordinator/docs/wiki/windows-cmd-
 shims.md` for the full incident writeup.

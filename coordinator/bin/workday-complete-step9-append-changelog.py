@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Spec backlink: coordinator-content-repo:pln-wire-claude-klabauter-fleet-archive-prun-8fd552 § strang-10
+# Spec backlink: coordinator-content-repo:pln-wire-agent-klabauter-fleet-archive-prun-8fd552 § strang-10
 """
 workday-complete-step9-append-changelog.py -- Step 9 of /workday-complete: append the
 daily block to the week-changelog.
@@ -17,7 +17,7 @@ and `.append_day` are called DIRECTLY, in-process -- matching the direct-import
 trampoline pattern already established for this exact op family's sibling
 (backfill-week-changelog-gaps.py -> changelog.backfill_gaps). Zone A (git-log field
 computation) and Zone B (HEADER staleness decision, block compose) are now pure-Python
-call sites into claude-klabauter; Zone C (git add/commit/push) remains this script's own
+call sites into agent-klabauter; Zone C (git add/commit/push) remains this script's own
 responsibility, unchanged (DR-216 D2(v): the op never commits).
 
 Day-anchor note (retargets the RETAIN blocker in the prior bash header): the bash
@@ -88,7 +88,7 @@ Stderr: human-readable detail.
 
 Exit codes:
   0 -- block appended and committed (or dry-run succeeded, or idempotent no-op).
-  1 -- CLI argument validation error, CLAUDE_KLABAUTER_ROOT/coordinator_core dependency-resolution
+  1 -- CLI argument validation error, AGENT_KLABAUTER_ROOT/coordinator_core dependency-resolution
       error, or git commit error.
   2 -- native dispatch failure (Call 1 or Call 2: op-level exception -- neither call has
       a bash fallback), OR push rejected.
@@ -460,13 +460,13 @@ def _get_branch(coordinator_root):
     `git branch --show-current`), both scoped to -C coordinator_root."""
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     import cc_invoke
-    from cc_invoke import _resolve_claude_klabauter_root, child_env
+    from cc_invoke import _resolve_agent_klabauter_root, child_env
 
     branch_helper = os.path.join(_SCRIPT_DIR, "coordinator-current-branch.py")
     try:
         r = subprocess.run(
             [sys.executable, branch_helper], cwd=coordinator_root, capture_output=True, text=True, timeout=15,
-            env=child_env(), **cc_invoke._no_console_kw(_resolve_claude_klabauter_root()),
+            env=child_env(), **cc_invoke._no_console_kw(_resolve_agent_klabauter_root()),
         )
         if r.returncode == 0:
             out = r.stdout.strip()
@@ -476,10 +476,10 @@ def _get_branch(coordinator_root):
         # subprocess.run(timeout=...) raises
         # TimeoutExpired (a SubprocessError, not an OSError); the bare
         # OSError clause left a hang uncaught and crashed the ceremony.
-        # RuntimeError added (P3) — _resolve_claude_klabauter_root() inside the
+        # RuntimeError added (P3) — _resolve_agent_klabauter_root() inside the
         # _no_console_kw() call can raise RuntimeError, uncovered by the
         # prior tuple; low risk in practice since main() already resolves
-        # and exits(2) on CLAUDE_KLABAUTER_ROOT failure before _get_branch is reached,
+        # and exits(2) on AGENT_KLABAUTER_ROOT failure before _get_branch is reached,
         # but this is the same unguarded-re-resolution shape worth covering.
         pass
     try:
@@ -560,28 +560,28 @@ def main(argv):
     pre_staged_paths = _get_staged_paths(coordinator_root)
 
     # ---------------------------------------------------------------------
-    # Dependency resolution: CLAUDE_KLABAUTER_ROOT + coordinator_core (Call 1/Call 2's
+    # Dependency resolution: AGENT_KLABAUTER_ROOT + coordinator_core (Call 1/Call 2's
     # engine home). Exit 1 mirrors the bash oracle's lib-sourcing/`_cc_resolve_deps`
     # failure class (dependency resolution), distinct from an op-level failure (exit 2).
     # ---------------------------------------------------------------------
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-    from cc_invoke import _resolve_claude_klabauter_root
+    from cc_invoke import _resolve_agent_klabauter_root
 
     try:
-        claude_klabauter_root = _resolve_claude_klabauter_root()
-        if not os.path.isdir(os.path.join(claude_klabauter_root, "coordinator_core")):
+        agent_klabauter_root = _resolve_agent_klabauter_root()
+        if not os.path.isdir(os.path.join(agent_klabauter_root, "coordinator_core")):
             raise RuntimeError(
-                f"coordinator_core not found under resolved CLAUDE_KLABAUTER_ROOT={claude_klabauter_root!r}"
+                f"coordinator_core not found under resolved AGENT_KLABAUTER_ROOT={agent_klabauter_root!r}"
             )
-        if claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        if agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core.state_root import coordinator_state_root
         from coordinator_core.machine_resolver import compute_machine
         from coordinator_core.daily_day import local_day as coordinator_local_day
         from coordinator_core.ops import changelog_ops
         from coordinator_core.cli_entry import recording_declared_writes
     except RuntimeError as exc:
-        print(f"ERROR: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"ERROR: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(f"ERROR: coordinator_core dependency not importable: {exc}", file=sys.stderr)

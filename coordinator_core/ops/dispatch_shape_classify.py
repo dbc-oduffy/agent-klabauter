@@ -111,7 +111,7 @@ def _resolve_plan_file(plan_slug: str, script_dir: Optional[str]) -> Optional[st
     """Resolve a plan slug to a docs/plans/ file.
 
     Search order mirrors the bash oracle: $(pwd)/docs/plans, then (when script_dir
-    is known — the DoE-side trampoline's own directory, NOT this claude-klabauter module's
+    is known — the DoE-side trampoline's own directory, NOT this agent-klabauter module's
     directory) REPO_ROOT/../../docs/plans and REPO_ROOT/../docs/plans, where
     REPO_ROOT = dirname(script_dir). First hit wins: exact `<slug>.md`, else a
     `*<slug>*.md` prefix match (see negative-spec re: ordering).

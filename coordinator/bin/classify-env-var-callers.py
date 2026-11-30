@@ -9,7 +9,7 @@ files and answer different questions; neither replaces the other.
 
 WHY A SCRIPT AND NOT A GREP. A raw grep for the variable returns hundreds of hits
 across hundreds of files. C11's question is per-site three-way — (a) reads the
-engine root, (b) exports it to children, (c) genuinely wants the claude-klabauter SOURCE
+engine root, (b) exports it to children, (c) genuinely wants the agent-klabauter SOURCE
 CHECKOUT — and a blanket answer is the exact defect the workstream exists to fix:
 routing a (c) site to the engine accessor silently repoints it, and nothing fails
 loudly when it happens.
@@ -78,7 +78,7 @@ _EXCLUDE_PREFIXES = (
     ".coordinator-local/", "scratch/",
 )
 
-_VAR_NAMES = ("CLAUDE_KLABAUTER_ROOT", "COORDINATOR_ENGINE_ROOT", "COORDINATOR_ENGINE_SOURCE_ROOT")
+_VAR_NAMES = ("AGENT_KLABAUTER_ROOT", "COORDINATOR_ENGINE_ROOT", "COORDINATOR_ENGINE_SOURCE_ROOT")
 _VAR_ALT = "|".join(_VAR_NAMES)
 
 # A site that puts the variable into a mapping handed onward is a WRITER.
@@ -96,12 +96,12 @@ _READ_PATTERNS = [
 ]
 
 # Both spellings of a dispatch-axis resolve. `require_dispatch_engine_on_path`
-# is C16's seam and wraps `_resolve_claude_klabauter_root`; a file that adopted the seam is
+# is C16's seam and wraps `_resolve_agent_klabauter_root`; a file that adopted the seam is
 # the SAME call site it was before the collapse, so it must stay in the census.
 # Counting only the bare symbol would have made ~190 sites vanish from the table
 # the moment C16 landed, which reads as "already routed" and is not.
-_RESOLVER_CALL = re.compile(r"\b(?:_resolve_claude_klabauter_root|require_dispatch_engine_on_path)\s*\(")
-_RESOLVER_BINDERS = {"_resolve_claude_klabauter_root", "require_dispatch_engine_on_path"}
+_RESOLVER_CALL = re.compile(r"\b(?:_resolve_agent_klabauter_root|require_dispatch_engine_on_path)\s*\(")
+_RESOLVER_BINDERS = {"_resolve_agent_klabauter_root", "require_dispatch_engine_on_path"}
 _SEAM_CALL = re.compile(r"\brequire_dispatch_engine_on_path\s*\(")
 
 # Use sites that consume the ENGINE (dispatch axis).
@@ -132,7 +132,7 @@ _SCAN_EXTENSIONS = {".py"}
 #   surface (the name as data), never C11's (the name as a read).
 _REVIEWED_DISPOSITIONS: dict[str, tuple[str, str]] = {
     "coordinator_core/plugin_health/oracle_surface.py": (
-        "locator", "_resolve_claude_klabauter_root falls back to the engine root only as the place whose "
+        "locator", "_resolve_agent_klabauter_root falls back to the engine root only as the place whose "
                    "coordinator/bin/ oracle files are listed for the fleet-demand diff; it never "
                    "invokes the engine there"),
     "coordinator/bin/assert-no-terminal-plans-in-live.py": (
@@ -173,21 +173,21 @@ _REVIEWED_DISPOSITIONS: dict[str, tuple[str, str]] = {
 
     "coordinator/bin/check-forwarder-drift.py": (
         "locator", "compares INSTALLED bytes against the source-of-truth copies under "
-                   "<root>/coordinator/lib/resolve-claude-klabauter — reads repo content, not the engine "
+                   "<root>/coordinator/lib/resolve-agent-klabauter — reads repo content, not the engine "
                    "package. Routing this to the engine accessor would compare the mirror "
                    "against itself and the drift check would pass vacuously."),
     "coordinator/bin/percolate-preflight-scratch-publish.py": (
         "locator", "returns <root>/coordinator as the plugin root; its own error text asks for "
-                   "'the engine checkout root' and names repos.claude_klabauter as the lever. "
+                   "'the engine checkout root' and names repos.agent_klabauter as the lever. "
                    "Wants the checkout, not the engine package."),
     "coordinator/tests/test_workday_evening_tz_coherence.py": (
         "locator", "joins the root to coordinator_core/ops/workday_complete_backfill_scan.py and "
-                   "reads it as a read-only structural tripwire against claude-klabauter SOURCE (own comment: "
-                   "'read-only against claude-klabauter source'); a second, dispatch-shaped use in the same "
-                   "file (env['PYTHONPATH'] = claude_klabauter_root + ...) also resolves the same root, but "
+                   "reads it as a read-only structural tripwire against agent-klabauter SOURCE (own comment: "
+                   "'read-only against agent-klabauter source'); a second, dispatch-shaped use in the same "
+                   "file (env['PYTHONPATH'] = agent_klabauter_root + ...) also resolves the same root, but "
                    "the locator use is the one that must NOT be routed to the engine accessor."),
 
-    "coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py": (
+    "coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py": (
         "ladder", "the resolution ladder itself — validates a CANDIDATE root's shape "
                   "(<root>/coordinator/bin) before returning it"),
     "coordinator_core/engine_root.py": (
@@ -201,17 +201,17 @@ _REVIEWED_DISPOSITIONS: dict[str, tuple[str, str]] = {
     "coordinator/bin/tests/test_handoff_loe_summary.py": (
         "fixture", "passes a tmp_path root to a formatter under test"),
     "coordinator/bin/tests/test_cc_invoke_foreign_identity.py": (
-        "fixture", "monkeypatches `_resolve_claude_klabauter_root` to a synthetic literal root that is "
+        "fixture", "monkeypatches `_resolve_agent_klabauter_root` to a synthetic literal root that is "
                    "never touched on disk, to assert that `require_dispatch_engine_on_path` "
                    "skips the announce call when ungated; the root is a sentinel, not a path "
                    "anything is reached through"),
     "coordinator_core/install/tests/test_substrate_engine_root_flag.py": (
         "fixture", "asserts ON the resolver: deletes both env vars, drives the installer's "
                    "--engine-root flag, then sets COORDINATOR_ENGINE_ROOT per the refusal "
-                   "message's own remedy text and re-calls `shim._resolve_claude_klabauter_root` against "
+                   "message's own remedy text and re-calls `shim._resolve_agent_klabauter_root` against "
                    "a tmp_path engine dir to confirm the remedy works. The var is the subject "
                    "under test, never a route to an engine"),
-    "coordinator_core/tests/test_engine_root_two_tier_claude_klabauter_corpus.py": (
+    "coordinator_core/tests/test_engine_root_two_tier_agent_klabauter_corpus.py": (
         "fixture", "source-side two-tier registry-layout tests: asserts ON the resolver's returned "
                    "root and class against synthetic live/published roots, never uses the root "
                    "to reach an engine or read repo content"),
@@ -233,7 +233,7 @@ _REVIEWED_DISPOSITIONS: dict[str, tuple[str, str]] = {
                     "docstring refuses to import coordinator_core to ask, because that would "
                     "bind whichever tree pytest put on sys.path first. Routing it to the engine "
                     "accessor is correct, not the silent failure this bucket guards against. "
-                    "NOTE: it reaches cc_invoke._resolve_claude_klabauter_root, a PRIVATE name across a "
+                    "NOTE: it reaches cc_invoke._resolve_agent_klabauter_root, a PRIVATE name across a "
                     "module boundary -- recorded here so a future cc_invoke refactor has a "
                     "known consumer instead of breaking this probe silently."),
 }

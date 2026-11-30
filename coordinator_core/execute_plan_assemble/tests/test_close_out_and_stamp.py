@@ -2459,7 +2459,7 @@ class TestDispositionRefEvidenceInDetermineShipped:
         _init_repo(root)
         (root / "widget.py").write_text("v1")
         _run_git(["add", "widget.py"], root)
-        _run_git(["commit", "-q", "-m", "AC6 MET: a claude-klabauter-driven publish is byte-identical"], root)
+        _run_git(["commit", "-q", "-m", "AC6 MET: a agent-klabauter-driven publish is byte-identical"], root)
         landing_sha = _head_sha(root)
 
         rows_yaml = (
@@ -2677,7 +2677,7 @@ class TestCloseOutAndStampDispositionRefRejections:
         _init_repo(root)
         (root / "widget.py").write_text("v1")
         _run_git(["add", "widget.py"], root)
-        _run_git(["commit", "-q", "-m", "AC6 MET: a claude-klabauter-driven publish is byte-identical"], root)
+        _run_git(["commit", "-q", "-m", "AC6 MET: a agent-klabauter-driven publish is byte-identical"], root)
         landing_sha = _head_sha(root)
 
         rows_yaml = (
@@ -3200,7 +3200,7 @@ class TestDispatchLedgerFallback:
     def test_suffixed_dispatch_ledger_heading_is_found_not_bypassed(
         self, tmp_path, monkeypatch
     ):
-        """False-positive-stamp incident fix: `## Dispatch Ledger — claude-klabauter
+        """False-positive-stamp incident fix: `## Dispatch Ledger — agent-klabauter
         [M] slice` (a real corpus heading with a trailing suffix) must be
         located by `_DISPATCH_LEDGER_HEADING_RE`, not silently bypassed
         into the no-evidence-source branch despite having a full,
@@ -3213,7 +3213,7 @@ class TestDispatchLedgerFallback:
         )
         text = plan_file.read_text(encoding="utf-8")
         text = text.replace(
-            "## Dispatch Ledger\n", "## Dispatch Ledger — claude-klabauter [M] slice\n"
+            "## Dispatch Ledger\n", "## Dispatch Ledger — agent-klabauter [M] slice\n"
         )
         plan_file.write_text(text, encoding="utf-8")
         _run_git(["add", "plan.md"], root)

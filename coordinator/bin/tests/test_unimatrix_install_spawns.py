@@ -69,7 +69,7 @@ def _shared_item_box(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _doctrine_beside_plugin(monkeypatch, tmp_path):
-    # claude-klabauter carries no global-doctrine/ tree: a minimal one beside a stand-in plugin root keeps installs complete.
+    # agent-klabauter carries no global-doctrine/ tree: a minimal one beside a stand-in plugin root keeps installs complete.
     doc = tmp_path / "std-doctrine" / "global-doctrine"
     (doc / "rules").mkdir(parents=True)
     (doc / "CLAUDE.md").write_text("# doctrine\n", encoding="utf-8")
@@ -182,7 +182,7 @@ def _home(monkeypatch, tmp_path):
 
 # Split so the publish rename (authoring key -> published key) cannot collapse the two
 # registry keys into one: a repeated keyword is a SyntaxError in the published mirror.
-_AUTHORING_KEY = "project_" + "claude-klabauter"
+_AUTHORING_KEY = "project_" + "agent-klabauter"
 
 
 class _FakeKey:

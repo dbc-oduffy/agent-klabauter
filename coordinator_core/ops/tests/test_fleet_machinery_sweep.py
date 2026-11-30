@@ -71,22 +71,22 @@ def test_selector_matches_bucket_root_itself() -> None:
 
 
 def test_publish_repo_excluded_by_basename(tmp_path: Path) -> None:
-    pub = tmp_path / "claude-klabauter"
+    pub = tmp_path / "agent-klabauter"
     pub.mkdir()
     assert _is_publish_repo(str(pub)) is True
 
 
 def test_repo_with_publish_substring_not_excluded(tmp_path: Path) -> None:
-    decoy = tmp_path / "claude-klabauter-notes"
+    decoy = tmp_path / "agent-klabauter-notes"
     decoy.mkdir()
     assert _is_publish_repo(str(decoy)) is False
-    assert "claude-klabauter-notes" not in _PUBLISH_REPO_NAMES
+    assert "agent-klabauter-notes" not in _PUBLISH_REPO_NAMES
 
 
 def test_discover_sibling_repos_excludes_self_and_publish(tmp_path: Path) -> None:
-    self_root = tmp_path / "claude-klabauter"
+    self_root = tmp_path / "agent-klabauter"
     sib = tmp_path / "sibling-repo"
-    pub = tmp_path / "claude-klabauter"
+    pub = tmp_path / "agent-klabauter"
     non_git = tmp_path / "not-a-repo"
     for d in (self_root, sib, pub, non_git):
         d.mkdir()

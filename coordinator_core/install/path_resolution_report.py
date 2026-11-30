@@ -16,12 +16,12 @@ chain actually worked, consumed by both entry points the plan names:
   - "the standalone script" — this module's own CLI (`python3 -m
     coordinator_core.install.path_resolution_report`, or a caller importing
     `check_entrypoint_path_resolution` directly).
-  - "the chain-walk" — the `claude-klabauter.entrypoints.path_resolved` doctor probe
-    (`bin/claude-klabauter-doctor-probe.py`, registered in `bin/doctor-probes.toml`),
+  - "the chain-walk" — the `agent-klabauter.entrypoints.path_resolved` doctor probe
+    (`bin/agent-klabauter-doctor-probe.py`, registered in `bin/doctor-probes.toml`),
     which `/coordinator:setup`'s agentic install chain dispatches. Named
     explicitly in the plan's Out-of-scope section as working AROUND the
-    chain-walker's no-recursion gap (`claude_klabauter_seam_resolvable` self-confirms
-    and never recurses into claude-klabauter's own manifest) rather than closing it —
+    chain-walker's no-recursion gap (`agent_klabauter_seam_resolvable` self-confirms
+    and never recurses into agent-klabauter's own manifest) rather than closing it —
     this probe is that workaround's landing spot.
 
 FRESH-PROCESS REQUIREMENT (both platforms, different mechanisms): a

@@ -274,7 +274,7 @@ _FOLD_MAX_BYTES = 4 * 1024 * 1024
 #: Names the pack this engine last minted (line 1, the tail a flush folds into), then packs a fold
 #: could not delete (a Windows lock), retried on the next flush. Not `.idx`/`.pack`, so git and
 #: `_pack_listing` ignore it.
-_TAIL_MARKER = "claude-klabauter-tail"
+_TAIL_MARKER = "agent-klabauter-tail"
 _PACK_NAME_RE = re.compile(r"[0-9a-f]{40}")
 _REMOVE_RETRY_DELAYS_S = (0.01, 0.03, 0.1)
 

@@ -12,7 +12,7 @@ import coordinator_core.baton_assemble as ba
 from coordinator_core.lifecycle_constants import HANDOFF_TERMINAL_DEPLOYMENT
 from coordinator_core.test_baton_assemble import (
     _FAKE_OPERATOR_CONFIG,
-    _REPO_CLAUDE_KLABAUTER_BIN,
+    _REPO_AGENT_KLABAUTER_BIN,
     _write_artifact,
 )
 import coordinator_core.baton_assemble.apply as ba_apply
@@ -26,7 +26,7 @@ pytestmark = [
 @pytest.fixture(autouse=True)
 def _stub_operator_config(monkeypatch):
     monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
-    monkeypatch.setattr(ba_apply, "_resolve_claude_klabauter_bin", lambda: _REPO_CLAUDE_KLABAUTER_BIN)
+    monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)
 
 
 def _write_deliverable_carrier(root: Path, deliverable_id: str) -> Path:
@@ -172,13 +172,13 @@ class TestResolvedAddressWiringAC6:
             reach,
             "resolve_address",
             lambda owner_id: reach.ResolveResult(
-                outcome="reachable", session_id=owner_id, address="claude-klabauter-57 [b2afcd]"
+                outcome="reachable", session_id=owner_id, address="agent-klabauter-57 [b2afcd]"
             ),
         )
         capsys.readouterr()
         ba.resolve_lineage("handoff", str(predecessor), tmp_path)
         captured = capsys.readouterr()
-        assert "claude-klabauter-57 [b2afcd]" in captured.err
+        assert "agent-klabauter-57 [b2afcd]" in captured.err
         assert "the-claim-holder" in captured.err
 
     def test_a_not_reachable_claimed_by_renders_no_address(self, tmp_path, capsys, monkeypatch):
@@ -226,15 +226,15 @@ class TestResolvedAddressWiringAC6:
                 candidates=[
                     reach.Candidate(
                         session_id="session-aaaaaa",
-                        name="claude-klabauter-11",
+                        name="agent-klabauter-11",
                         ref="aaaaaa",
-                        address="claude-klabauter-11 [aaaaaa]",
+                        address="agent-klabauter-11 [aaaaaa]",
                     ),
                     reach.Candidate(
                         session_id="session-bbbbbb",
-                        name="claude-klabauter-11",
+                        name="agent-klabauter-11",
                         ref="bbbbbb",
-                        address="claude-klabauter-11 [bbbbbb]",
+                        address="agent-klabauter-11 [bbbbbb]",
                     ),
                 ],
             ),
@@ -245,8 +245,8 @@ class TestResolvedAddressWiringAC6:
         assert "the-claim-holder" in captured.err
         assert "already held by a live baton" in captured.err
         assert "send-message-address" not in captured.err
-        assert "claude-klabauter-11 [aaaaaa]" not in captured.err
-        assert "claude-klabauter-11 [bbbbbb]" not in captured.err
+        assert "agent-klabauter-11 [aaaaaa]" not in captured.err
+        assert "agent-klabauter-11 [bbbbbb]" not in captured.err
 
     def test_own_session_claimed_by_renders_the_own_session_marker(self, tmp_path, capsys, monkeypatch):
         import coordinator_core.session.reachability as reach

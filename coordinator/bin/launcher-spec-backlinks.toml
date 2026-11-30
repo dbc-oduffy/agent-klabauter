@@ -6,7 +6,7 @@
 #     This repo's CLAUDE.md makes spec backlinks a REQUIRED exception to the
 
 
-#     ENFORCES that destruction. `bin/claude-klabauter-doctor-probe.cmd` lost exactly
+#     ENFORCES that destruction. `bin/agent-klabauter-doctor-probe.cmd` lost exactly
 
 
 # WHY A REGISTRY AND NOT THE ENTRYPOINT'S OWN DOCSTRING
@@ -24,4 +24,4 @@
 [backlinks]
 
 
-"bin/claude-klabauter-doctor-probe.py" = "archive/specs/2026-07/2026-07-21-claude-klabauter-pure-python-shop-retire-all-bash.md § C7"
+"bin/agent-klabauter-doctor-probe.py" = "archive/specs/2026-07/2026-07-21-agent-klabauter-pure-python-shop-retire-all-bash.md § C7"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""review-stamp.py — CLI trampoline over claude-klabauter's coordinator_core.ops.review_stamp.
+"""review-stamp.py — CLI trampoline over agent-klabauter's coordinator_core.ops.review_stamp.
 
 Coordinator-content-repo docs/plans/2026-09-27-review-inside-execute-plan.md, row MK1. Binds a
 plan to the terminal commit its execute-review wave verified, and refuses to
@@ -41,7 +41,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"review-stamp.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"review-stamp.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return EXIT_TRANSPORT_FAILURE
     except ImportError as exc:
         print(

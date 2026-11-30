@@ -67,11 +67,11 @@ def test_fires_when_the_deletion_rides_along_with_insertions():
         [
             "M\tstate/week-changelog/2026-08-18.md",
             "A\tstate/week-changelog/2026-08-19.md",
-            "D\tbin/tests/test_claude_klabauter_doctor_eol_rider_host_suspension.py",
+            "D\tbin/tests/test_agent_klabauter_doctor_eol_rider_host_suspension.py",
         ],
     )
     assert detail is not None
-    assert "test_claude_klabauter_doctor_eol_rider_host_suspension.py" in detail
+    assert "test_agent_klabauter_doctor_eol_rider_host_suspension.py" in detail
 
 
 def test_counts_and_truncates_a_large_deletion_set():

@@ -115,11 +115,11 @@ require_dispatch_engine_on_path()` call resolves `coordinator_core.
 __file__` correctly — verified directly, from inside the spawned child,
 with the warm server absent and from a neutral cwd — regardless of the
 ambient editable-install pin, because it resolves self-location-first
-(`resolve_colocated_claude_klabauter_root`'s own documented contract) rather than
+(`resolve_colocated_agent_klabauter_root`'s own documented contract) rather than
 trusting whatever `sys.meta_path` hands it. See "Verification" below for
 the exact proof.
 
-`PYTHONPATH`/`CLAUDE_KLABAUTER_ROOT` env-var overrides do **not** fix a bare `-m`
+`PYTHONPATH`/`AGENT_KLABAUTER_ROOT` env-var overrides do **not** fix a bare `-m`
 invocation: the editable-install finder's `sys.meta_path` entry is
 consulted before `sys.path` is, so it outranks both. Do not "fix" a
 future fallback-path change by reaching for either.
@@ -127,13 +127,13 @@ future fallback-path change by reaching for either.
 ### PM ruling: published engine or nothing
 
 The bar is stronger than "resolve the correct engine when possible" — a
-live op must **never** silently execute claude-klabauter (the live tree), full
+live op must **never** silently execute agent-klabauter (the live tree), full
 stop; the published engine, or a loud failure, are the only two
 acceptable outcomes. Quoting the ruling directly: *"I'd rather have a
-fail than a silent slow ... having a fallback to a 'claude-klabauter' system will
+fail than a silent slow ... having a fallback to a 'agent-klabauter' system will
 confuse as well as fail, and keeping this loophole makes us blind to the
-true state of the engine."* Customers never have a claude-klabauter install at
-all, so a degrade-to-claude-klabauter fallback is not a safety net in the field —
+true state of the engine."* Customers never have a agent-klabauter install at
+all, so a degrade-to-agent-klabauter fallback is not a safety net in the field —
 it is a local illusion this repo's own dev boxes are uniquely positioned
 to produce.
 
@@ -148,7 +148,7 @@ the door **refuses outright: no process is spawned at all**, a custom
   that turns out not to exist and let Python's own generic file-not-found
   error be the failure" — that would still be a nonzero exit, but it
   names no remediation and reads as a confusing error about a
-  `claude-klabauter`-shaped path nobody asked for.
+  `agent-klabauter`-shaped path nobody asked for.
 
 Verified directly (see "Verification" below): with no sidecar, no env
 override, and no settings-home pointer, the door prints its own clear refusal and exits 1 — no python
@@ -274,7 +274,7 @@ python coordinator_core/warm/door/build.py <engine_root> [--python <interpreter>
 
 `<engine_root>` must be a **published** engine tree — one carrying
 `coordinator_core/_engine_stamp` (see `warm.engine_root.is_engine_root`).
-The live working tree (`C:\claude-klabauter`) is never a warm-server host
+The live working tree (`C:\agent-klabauter`) is never a warm-server host
 (DR-315 §2) and `build.py` refuses to build against it.
 
 This does two separate things that happen to share one command:
@@ -373,20 +373,20 @@ root, so the same source and compiler give the same bytes whatever
   `door.exe.provenance.json`'s recorded version.
 
 **Running `--verify` from a PUBLISHED MIRROR clone (e.g.
-`C:\claude-klabauter`) is safe, but a manual `sha256sum door.c` there is
+`C:\agent-klabauter`) is safe, but a manual `sha256sum door.c` there is
 NOT — these are two different checks with two different answers, and
 conflating them reads as tampering that isn't there.** Percolate's
-publish content transform rewrites every `claude-klabauter`-shaped identifier
+publish content transform rewrites every `agent-klabauter`-shaped identifier
 (function names, env-var names) when this repo's files are synced to a
 mirror — confirmed directly (2026-08-21) against the mirror's own
-`cc_invoke.py`: the live tree's `resolve_colocated_claude_klabauter_root` ships
-there as `resolve_colocated_claude_klabauter_root`. `door.c` mentions
-`claude-klabauter`/`CLAUDE_KLABAUTER_ROOT` six times, but ONLY in comments — grepped and
+`cc_invoke.py`: the live tree's `resolve_colocated_agent_klabauter_root` ships
+there as `resolve_colocated_agent_klabauter_root`. `door.c` mentions
+`agent-klabauter`/`AGENT_KLABAUTER_ROOT` six times, but ONLY in comments — grepped and
 confirmed, none of the six touch an actual C identifier, macro, or
 string literal the compiler reads. Proved this doesn't matter to
 `--verify` empirically, not by assumption: built a copy of `door.c` with
-the same token rewrite pattern applied (`claude-klabauter` → `claude_klabauter`,
-`CLAUDE_KLABAUTER_ROOT` → `CLAUDE_KLABAUTER_ROOT`) and compiled it — the resulting
+the same token rewrite pattern applied (`agent-klabauter` → `agent_klabauter`,
+`AGENT_KLABAUTER_ROOT` → `AGENT_KLABAUTER_ROOT`) and compiled it — the resulting
 binary was **byte-identical** to the committed `door.exe`, because
 `/Brepro` aside, comments never reach codegen. So a mirror-side
 `build.py --verify` (which rebuilds and hash-compares the COMPILED
@@ -397,7 +397,7 @@ tree's SOURCE TEXT including those six comment lines; a mirror-side
 `door.c` will legitimately hash differently there, and that is expected,
 not a sign anything is wrong. Trust `--verify`'s own compiled-byte comparison over a manual
 source hash on a mirror clone. This is current-state, not a guarantee:
-if a future edit ever puts a `claude-klabauter`-shaped token into actual code
+if a future edit ever puts a `agent-klabauter`-shaped token into actual code
 (rather than a comment), this safety would need re-proving, not assumed
 to still hold.
 
@@ -465,7 +465,7 @@ one process (`door.exe` itself) runs when the fast path succeeds.
 
 ## Verification (2026-08-21, session 1c9c881e)
 
-Built against `C:\claude-klabauter` (the published mirror — the only warm
+Built against `C:\agent-klabauter` (the published mirror — the only warm
 host, per DR-315 §2). Derived pipe name compared directly against Python's
 own computation on that clone, both before and after the runtime-sidecar
 revision — byte-identical in every run, engine token differing only when
@@ -513,7 +513,7 @@ above): proven with a temporary, opt-in debug print of the constructed
 fallback command line (added, exercised, then removed — never shipped),
 combined with a one-line, throwaway-only patch to an ISOLATED copy of
 `coordinator-invoke.py` (a hardlinked/copied clone beside
-`C:\claude-klabauter`, never the real published mirror or the live tree)
+`C:\agent-klabauter`, never the real published mirror or the live tree)
 printing `coordinator_core.__file__` from inside the spawned child. Run
 from a neutral cwd, with no warm server started for that isolated clone
 at all (forcing the fallback deterministically, without touching the real
@@ -521,7 +521,7 @@ fleet server):
 
 ```
 DOOR_DEBUG_CMDLINE (temporary): <python.exe> <isolated-root>\coordinator\bin\coordinator-invoke.py ping
-PROBE coordinator_core.__file__: C:\claude-klabauter\coordinator_core\__init__.py
+PROBE coordinator_core.__file__: C:\agent-klabauter\coordinator_core\__init__.py
 ```
 
 The probe resolved to the REAL published mirror, not the isolated clone

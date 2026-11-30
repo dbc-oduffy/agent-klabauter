@@ -8,7 +8,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 LIB_DIR = REPO / "coordinator" / "lib"
-LIB_ROWS = ("claude-klabauter-lib", "claude-klabauter-coordinator-lib")
+LIB_ROWS = ("agent-klabauter-lib", "agent-klabauter-coordinator-lib")
 
 sys.path.insert(0, str(LIB_DIR))
 from percolate.targets import parse_portable_rows  # noqa: E402

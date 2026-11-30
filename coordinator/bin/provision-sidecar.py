@@ -35,7 +35,7 @@ eligibility checking) is not re-implemented here — it is imported and called
 exactly once, via `provision_report._provision`, the same entrypoint
 `coordinator/bin/fan-out-dispatch.py`'s `_provision_sidecars()` already uses.
 The small pieces of resolution logic this CLI ALSO needs
-(`_resolve_plugin_root`, `_resolve_claude_klabauter_root_silent`, the DEC-6
+(`_resolve_plugin_root`, `_resolve_agent_klabauter_root_silent`, the DEC-6
 `plan_slug.chunk_id` provision-key convention) are imported from
 `fan-out-dispatch.py` rather than copy-pasted — see `_load_fan_out_dispatch`
 below. `fan-out-dispatch.py`'s own plan-slug derivation was factored into a
@@ -67,7 +67,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 def _load_fan_out_dispatch() -> Any:
     """Load fan-out-dispatch.py (a dashed filename, not importable as a
     normal module) via `importlib.util`, so this CLI can reuse its
-    `_resolve_plugin_root` / `_resolve_claude_klabauter_root_silent` / `PLUGIN_ROOT` /
+    `_resolve_plugin_root` / `_resolve_agent_klabauter_root_silent` / `PLUGIN_ROOT` /
     `_derive_plan_slug` helpers exactly once rather than duplicating them —
     the named shape this module's docstring calls out to avoid."""
     path = os.path.join(SCRIPT_DIR, "fan-out-dispatch.py")
@@ -176,15 +176,15 @@ def main(argv: list) -> int:
         _err(f"provision-sidecar.py: ERROR — could not load fan-out-dispatch.py helpers: {exc}")
         return 2
 
-    claude_klabauter_root = fod._resolve_claude_klabauter_root_silent()
-    if not claude_klabauter_root or not os.path.isdir(claude_klabauter_root):
+    agent_klabauter_root = fod._resolve_agent_klabauter_root_silent()
+    if not agent_klabauter_root or not os.path.isdir(agent_klabauter_root):
         _err(
-            "provision-sidecar.py: ERROR — could not resolve the claude-klabauter root "
+            "provision-sidecar.py: ERROR — could not resolve the agent-klabauter root "
             "(coordinator_core is unresolvable from this environment)."
         )
         return 2
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
+    if agent_klabauter_root not in sys.path:
+        sys.path.insert(0, agent_klabauter_root)
 
     try:
         from coordinator_core.subagent_sandbox import provision_report

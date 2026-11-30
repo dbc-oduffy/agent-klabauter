@@ -1,7 +1,7 @@
 """Regression tests for `sync_mirror`/`sync_flat_mirror`'s Phase-2 orphan sweep
 exempting `inject`-copied paths and `basename_rename` destinations.
 
-DoE-thread item 26 (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md
+DoE-thread item 26 (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md
 `C19`): an `inject` entry (coordinator_core/percolate/inject.py `run_inject`)
 copies content into the destination with no source-dir analog by construction --
 Phase 2 has no other way to tell "injected" apart from "genuinely stray", both

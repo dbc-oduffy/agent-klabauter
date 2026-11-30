@@ -1,6 +1,6 @@
 {
   "agent_install_contract_version": 3,
-  "repo_id": "claude-klabauter",
+  "repo_id": "agent-klabauter",
   "standalone_setup_script": {
     "posix": "scripts/setup.py",
     "windows": "scripts/setup.py",

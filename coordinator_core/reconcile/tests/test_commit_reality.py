@@ -13,7 +13,7 @@ deleted from `commit_reality.py`; `ops/completion_ops.py` now spawns git through
 `coordinator_core.git.run.run_git` directly, pinned by `coordinator_core/tests/
 test_shared_git_runner.py`, not here. The `_git` fixtures below are removed with it.
 
-Spec backlink: pln-claude-klabauter-auto-reconcile-pass-off-425848 § C2 (DEC-1) — historical.
+Spec backlink: pln-agent-klabauter-auto-reconcile-pass-off-425848 § C2 (DEC-1) — historical.
 """
 
 from __future__ import annotations

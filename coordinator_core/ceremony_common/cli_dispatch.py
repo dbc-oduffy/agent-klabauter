@@ -25,7 +25,7 @@ noted in the Contested Behaviours section below.
 
 ENGINE root, not the target repo root and not process cwd. The scripts
 this module loads are ENGINE-PROVISIONED: `coordinator/bin/` ships with
-the claude-klabauter install this module is part of, and by construction does not
+the agent-klabauter install this module is part of, and by construction does not
 exist in a consumer repo. `resolve_cli_script_root` therefore computes
 `Path(__file__).resolve().parents[2] / "coordinator" / "bin"` from this
 module's own location — the same depth every trio `apply.py` uses, and

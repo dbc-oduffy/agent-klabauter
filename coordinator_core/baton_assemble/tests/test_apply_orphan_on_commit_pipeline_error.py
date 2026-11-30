@@ -38,7 +38,7 @@ _NO_CONSOLE = no_console_creationflags()
 from coordinator_core.test_baton_assemble import (  # noqa: E402
     _FAKE_OPERATOR_CONFIG,
     _PRED_REL,
-    _REPO_CLAUDE_KLABAUTER_BIN,
+    _REPO_AGENT_KLABAUTER_BIN,
     _ReplayHarness,
 )
 
@@ -56,7 +56,7 @@ def _stub_operator_config(monkeypatch: pytest.MonkeyPatch) -> None:
     """Restated per-module, same values -- see the sibling test file's own
     fixture of this name for why an autouse fixture cannot cross modules."""
     monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
-    monkeypatch.setattr(ba_apply, "_resolve_claude_klabauter_bin", lambda: _REPO_CLAUDE_KLABAUTER_BIN)
+    monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)
 
 
 class TestOrphanCleanupOnCommitPipelineError:

@@ -149,7 +149,7 @@ def test_no_advisory_without_marker_or_for_claude(tmp_path, monkeypatch, capfd):
     assert "closed to non-Claude agents" not in capfd.readouterr().err
 
 
-def test_claude_klabauter_marker_is_closed():
+def test_agent_klabauter_marker_is_closed():
     import json
 
     root = Path(__file__).resolve().parents[4]

@@ -36,12 +36,12 @@ def _resolve_root() -> str:
     raise).
 
     THIS DOES NOT DERIVE FROM __file__. b644d5a9 migrated this executable
-    from coordinator-content-repo into claude-klabauter's `coordinator/bin/`, while
+    from coordinator-content-repo into agent-klabauter's `coordinator/bin/`, while
     `archive/completed` and `docs/wiki` (the corpus this script counts)
-    stayed in coordinator-content-repo. Claude-klabauter ALSO has its own `archive/completed`
+    stayed in coordinator-content-repo. Agent-klabauter ALSO has its own `archive/completed`
     — a distinct, unrelated completion log — so the retired hop-count
     resolution below (bin/ -> up N levels) would silently land on and count
-    claude-klabauter's OWN backlog instead of coordinator-content-repo's: wrong answer, zero
+    agent-klabauter's OWN backlog instead of coordinator-content-repo's: wrong answer, zero
     errors, the nastiest failure shape. A future reader must not restore
     script-location inference to "fix" this — self-location is no longer a
     valid proxy for the DoE root once this script lives outside it, and

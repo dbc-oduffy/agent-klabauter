@@ -851,7 +851,7 @@
       "coordinator_root_path": ".",
       "title": "Fixture Cross-Repo Memo 001 — deterministic parity test anchor",
       "from": "project-rag",
-      "to": "claude-klabauter",
+      "to": "agent-klabauter",
       "status": "open",
       "created": "2026-07-01",
       "kind": "fyi",
@@ -966,13 +966,13 @@
     {
       "repo": "fixture-owner/fixture-repo",
       "coordinator_root_path": ".",
-      "path": "state/roadmap/claude-klabauter-strangler-2026-07-04/OVERVIEW.md",
-      "title": "claude-klabauter-native authoritative-mutation strangler roadmap (DR-210 shape)",
+      "path": "state/roadmap/agent-klabauter-strangler-2026-07-04/OVERVIEW.md",
+      "title": "agent-klabauter-native authoritative-mutation strangler roadmap (DR-210 shape)",
       "created": "2026-07-04",
       "status": "active",
       "owner": null,
       "horizon": null,
-      "roadmap_id": "claude-klabauter-strangler-2026-07-04",
+      "roadmap_id": "agent-klabauter-strangler-2026-07-04",
       "stub_id": null,
       "items": null,
       "blocks": null,
@@ -996,7 +996,7 @@
         "source_kind": "local_fs",
         "repo": "fixture-owner/fixture-repo",
         "ref": null,
-        "path": "state/roadmap/claude-klabauter-strangler-2026-07-04/OVERVIEW.md",
+        "path": "state/roadmap/agent-klabauter-strangler-2026-07-04/OVERVIEW.md",
         "observed_at": "2026-07-06T15:54:47Z",
         "derivation": "parsed",
         "entity_anchor": null
@@ -1004,7 +1004,7 @@
       "content_hash": {
         "algo": "sha256",
         "hex": "9fdfa404d2e1dabeb7aa82d4e2864ba6056f4d3469f24eca49333c281aa5dfce",
-        "source_path": "state/roadmap/claude-klabauter-strangler-2026-07-04/OVERVIEW.md"
+        "source_path": "state/roadmap/agent-klabauter-strangler-2026-07-04/OVERVIEW.md"
       }
     },
     {

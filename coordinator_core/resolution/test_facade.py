@@ -47,8 +47,8 @@ def test_resolve_operator_config_never_invokes_trust_guard(tmp_path: Path, monke
 
     settings_home = tmp_path / "settings-home"
     settings_home.mkdir()
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
     content_root = tmp_path / "content-clone"
     content_root.mkdir()
 
@@ -58,7 +58,7 @@ def test_resolve_operator_config_never_invokes_trust_guard(tmp_path: Path, monke
     }
     (settings_home / "machine-local").mkdir(parents=True, exist_ok=True)
     (settings_home / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{claude_klabauter_root}'\n"
+        f"\"repos.agent_klabauter\" = '{agent_klabauter_root}'\n"
     )
     (settings_home / "machine-local" / ".coordinator-content-root").write_text(str(content_root) + "\n")
 
@@ -67,8 +67,8 @@ def test_resolve_operator_config_never_invokes_trust_guard(tmp_path: Path, monke
     assert calls == []
     assert result == {
         "settings_home": str(settings_home),
-        "claude_klabauter_bin": str(claude_klabauter_root / "coordinator" / "bin"),
-        "claude_klabauter_root": str(claude_klabauter_root),
+        "agent_klabauter_bin": str(agent_klabauter_root / "coordinator" / "bin"),
+        "agent_klabauter_root": str(agent_klabauter_root),
         "content_root": str(content_root),
     }
 
@@ -172,16 +172,16 @@ def test_guard_plugin_root_registry_content_root_anchor_parity(tmp_path: Path) -
     assert expected is True
 
 
-def test_guard_plugin_root_registry_claude_klabauter_anchor_parity(tmp_path: Path) -> None:
+def test_guard_plugin_root_registry_agent_klabauter_anchor_parity(tmp_path: Path) -> None:
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
+    agent_klabauter_root = tmp_path / "agent-klabauter"
     (settings_home_dir / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{claude_klabauter_root}'\n"
+        f"\"repos.agent_klabauter\" = '{agent_klabauter_root}'\n"
     )
     home = tmp_path / "home"
     env = {"HOME": str(home), "COORDINATOR_SETTINGS_HOME": str(settings_home_dir)}
-    root = str(claude_klabauter_root / "coordinator")
+    root = str(agent_klabauter_root / "coordinator")
 
     expected = coordinator_trusted_root_guard(mode="fail-open", root=root, env=env)
     assert guard_plugin_root(root, mode="fail-open", env=env) == expected
@@ -215,13 +215,13 @@ def test_guard_plugin_root_windows_backslash_traversal_rejected_parity(tmp_path:
 def _happy_env(tmp_path):
     settings_home = tmp_path / "settings-home"
     (settings_home / "machine-local").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
     content_root = tmp_path / "content-clone"
     content_root.mkdir()
 
     (settings_home / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{claude_klabauter_root}'\n"
+        f"\"repos.agent_klabauter\" = '{agent_klabauter_root}'\n"
     )
     (settings_home / "machine-local" / ".coordinator-content-root").write_text(str(content_root) + "\n")
 
@@ -229,26 +229,26 @@ def _happy_env(tmp_path):
         "COORDINATOR_SETTINGS_HOME": str(settings_home),
         "HOME": str(tmp_path / "home"),
     }
-    return env, settings_home, claude_klabauter_root, content_root
+    return env, settings_home, agent_klabauter_root, content_root
 
 
 def test_resolve_operator_config_happy_path(tmp_path: Path) -> None:
-    env, settings_home, claude_klabauter_root, content_root = _happy_env(tmp_path)
+    env, settings_home, agent_klabauter_root, content_root = _happy_env(tmp_path)
 
     result = resolve_operator_config(env=env)
 
     assert result == {
         "settings_home": str(settings_home),
-        "claude_klabauter_bin": str(claude_klabauter_root / "coordinator" / "bin"),
-        "claude_klabauter_root": str(claude_klabauter_root),
+        "agent_klabauter_bin": str(agent_klabauter_root / "coordinator" / "bin"),
+        "agent_klabauter_root": str(agent_klabauter_root),
         "content_root": str(content_root),
     }
 
 
-def test_resolve_operator_config_missing_claude_klabauter_root_registry_key_is_corrupt(
+def test_resolve_operator_config_missing_agent_klabauter_root_registry_key_is_corrupt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env, settings_home, _claude_klabauter_root, _content_root_dir = _happy_env(tmp_path)
+    env, settings_home, _agent_klabauter_root, _content_root_dir = _happy_env(tmp_path)
     (settings_home / "machine-local" / "registry.local.toml").unlink()
 
     # Self-location (the last-resort __file__-based rung, added for the
@@ -261,12 +261,12 @@ def test_resolve_operator_config_missing_claude_klabauter_root_registry_key_is_c
         trusted_root_guard_module, "_self_located_engine_root", lambda: ""
     )
 
-    with pytest.raises(OperatorConfigError, match="claude_klabauter_root"):
+    with pytest.raises(OperatorConfigError, match="agent_klabauter_root"):
         resolve_operator_config(env=env)
 
 
 def test_resolve_operator_config_whitespace_only_sentinel_is_corrupt(tmp_path: Path) -> None:
-    env, settings_home, _claude_klabauter_root, _content_root_dir = _happy_env(tmp_path)
+    env, settings_home, _agent_klabauter_root, _content_root_dir = _happy_env(tmp_path)
     (settings_home / "machine-local" / ".coordinator-content-root").write_text("   \n")
 
     with pytest.raises(OperatorConfigError, match="content_root"):
@@ -274,7 +274,7 @@ def test_resolve_operator_config_whitespace_only_sentinel_is_corrupt(tmp_path: P
 
 
 def test_resolve_operator_config_traversal_segment_is_corrupt(tmp_path: Path) -> None:
-    env, settings_home, _claude_klabauter_root, _content_root_dir = _happy_env(tmp_path)
+    env, settings_home, _agent_klabauter_root, _content_root_dir = _happy_env(tmp_path)
     (settings_home / "machine-local" / ".coordinator-content-root").write_text(
         str(tmp_path / "content-clone" / ".." / "evil") + "\n"
     )
@@ -284,22 +284,22 @@ def test_resolve_operator_config_traversal_segment_is_corrupt(tmp_path: Path) ->
 
 
 def test_resolve_operator_config_not_a_directory_is_corrupt(tmp_path: Path) -> None:
-    env, settings_home, claude_klabauter_root, _content_root_dir = _happy_env(tmp_path)
+    env, settings_home, agent_klabauter_root, _content_root_dir = _happy_env(tmp_path)
     not_a_dir = tmp_path / "not-a-real-directory"
     (settings_home / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{not_a_dir}'\n"
+        f"\"repos.agent_klabauter\" = '{not_a_dir}'\n"
     )
 
-    with pytest.raises(OperatorConfigError, match="claude_klabauter_root"):
+    with pytest.raises(OperatorConfigError, match="agent_klabauter_root"):
         resolve_operator_config(env=env)
 
 
 def test_resolve_operator_config_embedded_newline_from_list_registry_value_is_corrupt(
     tmp_path: Path,
 ) -> None:
-    env, settings_home, claude_klabauter_root, _content_root_dir = _happy_env(tmp_path)
+    env, settings_home, agent_klabauter_root, _content_root_dir = _happy_env(tmp_path)
     (settings_home / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{claude_klabauter_root}'\n"
+        f"\"repos.agent_klabauter\" = '{agent_klabauter_root}'\n"
         '"repos.content_root" = ["line-one", "line-two"]\n'
     )
 
@@ -308,7 +308,7 @@ def test_resolve_operator_config_embedded_newline_from_list_registry_value_is_co
 
 
 def test_resolve_operator_config_empty_content_root_with_legacy_pointer_resolves(tmp_path: Path) -> None:
-    env, settings_home, _claude_klabauter_root, content_root = _happy_env(tmp_path)
+    env, settings_home, _agent_klabauter_root, content_root = _happy_env(tmp_path)
     ml = settings_home / "machine-local"
     (ml / ".coordinator-content-root").unlink()
     (ml / ".coordinator-content-root").write_text(str(content_root) + "\n")  # private-name-ok: compat-fallback
@@ -321,7 +321,7 @@ def test_resolve_operator_config_empty_content_root_with_legacy_pointer_resolves
 
 
 def test_resolve_operator_config_unset_content_root_does_not_raise(tmp_path: Path) -> None:
-    env, settings_home, _claude_klabauter_root, _content_root_dir = _happy_env(tmp_path)
+    env, settings_home, _agent_klabauter_root, _content_root_dir = _happy_env(tmp_path)
     (settings_home / "machine-local" / ".coordinator-content-root").unlink()
 
     result = resolve_operator_config(env=env)
@@ -329,17 +329,17 @@ def test_resolve_operator_config_unset_content_root_does_not_raise(tmp_path: Pat
     assert result["content_root"] == ""
 
 
-def test_resolve_operator_config_claude_klabauter_bin_missing_subdir_is_corrupt(tmp_path: Path) -> None:
-    env, settings_home, claude_klabauter_root, _content_root_dir = _happy_env(tmp_path)
-    shutil.rmtree(claude_klabauter_root / "coordinator" / "bin")
+def test_resolve_operator_config_agent_klabauter_bin_missing_subdir_is_corrupt(tmp_path: Path) -> None:
+    env, settings_home, agent_klabauter_root, _content_root_dir = _happy_env(tmp_path)
+    shutil.rmtree(agent_klabauter_root / "coordinator" / "bin")
 
-    with pytest.raises(OperatorConfigError, match="claude_klabauter_bin"):
+    with pytest.raises(OperatorConfigError, match="agent_klabauter_bin"):
         resolve_operator_config(env=env)
 
 
 def test_resolve_operator_config_settings_home_whitespace_only_is_corrupt(tmp_path: Path) -> None:
     # `COORDINATOR_SETTINGS_HOME` pointed
-    env, _settings_home, _claude_klabauter_root, _content_root_dir = _happy_env(tmp_path)
+    env, _settings_home, _agent_klabauter_root, _content_root_dir = _happy_env(tmp_path)
     env["COORDINATOR_SETTINGS_HOME"] = "   "
 
     with pytest.raises(OperatorConfigError, match="settings_home"):
@@ -348,7 +348,7 @@ def test_resolve_operator_config_settings_home_whitespace_only_is_corrupt(tmp_pa
 
 def test_resolve_operator_config_settings_home_nonexistent_is_corrupt(tmp_path: Path) -> None:
     # `COORDINATOR_SETTINGS_HOME` pointed
-    env, _settings_home, _claude_klabauter_root, _content_root_dir = _happy_env(tmp_path)
+    env, _settings_home, _agent_klabauter_root, _content_root_dir = _happy_env(tmp_path)
     env["COORDINATOR_SETTINGS_HOME"] = str(tmp_path / "no-such-settings-home")
 
     with pytest.raises(OperatorConfigError, match="settings_home"):
@@ -358,18 +358,18 @@ def test_resolve_operator_config_settings_home_nonexistent_is_corrupt(tmp_path: 
 def test_probe_engine_reachability_reachable_via_registry_reports_its_rung(tmp_path: Path) -> None:
     settings_home = tmp_path / "settings-home"
     (settings_home / "machine-local").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     (settings_home / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{claude_klabauter_root}'\n"
+        f"\"repos.agent_klabauter\" = '{agent_klabauter_root}'\n"
     )
     env = {"COORDINATOR_SETTINGS_HOME": str(settings_home), "HOME": str(tmp_path / "home")}
 
     verdict = probe_engine_reachability(env=env)
 
     assert verdict.reachable is True
-    assert verdict.rung == "registry repos.claude_klabauter"
-    assert verdict.root == str(claude_klabauter_root)
+    assert verdict.rung == "registry repos.agent_klabauter"
+    assert verdict.root == str(agent_klabauter_root)
     assert verdict.remediation is None
 
 
@@ -395,7 +395,7 @@ def test_probe_engine_reachability_stale_registry_value_to_missing_dir_is_unreac
     (settings_home / "machine-local").mkdir(parents=True)
     stale_root = tmp_path / "no-longer-on-disk"
     (settings_home / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{stale_root}'\n"
+        f"\"repos.agent_klabauter\" = '{stale_root}'\n"
     )
     env = {"COORDINATOR_SETTINGS_HOME": str(settings_home), "HOME": str(tmp_path / "home")}
 
@@ -412,12 +412,12 @@ def test_probe_engine_reachability_never_calls_trust_guard(tmp_path: Path, monke
         "coordinator_trusted_root_guard",
         lambda **kwargs: calls.append(kwargs) or True,
     )
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     settings_home = tmp_path / "settings-home"
     (settings_home / "machine-local").mkdir(parents=True)
     (settings_home / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{claude_klabauter_root}'\n"
+        f"\"repos.agent_klabauter\" = '{agent_klabauter_root}'\n"
     )
     env = {"COORDINATOR_SETTINGS_HOME": str(settings_home), "HOME": str(tmp_path / "home")}
 

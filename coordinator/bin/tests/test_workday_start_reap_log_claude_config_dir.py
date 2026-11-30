@@ -4,7 +4,7 @@ coordinator-reap.log append through
 coordinator_core._settings_home.claude_config_dir() instead of a hand-rolled
 `Path.home() / ".claude"`.
 
-Spec backlink: cross-repo/inbox/2026-08-14-example-retrieval-repo-em-claude-home-routing-gap-c6-claude-klabauter-sites.md
+Spec backlink: cross-repo/inbox/2026-08-14-example-retrieval-repo-em-claude-home-routing-gap-c6-agent-klabauter-sites.md
 """
 from __future__ import annotations
 

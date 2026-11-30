@@ -292,7 +292,7 @@ def _protected_entries(repo_root: "str | None") -> "list[tuple[str, str | None]]
     and `coordinator/snippets/em-operating-doctrine.md` exist ONLY in
     coordinator-content-repo, so composing them against the session's own repo root resolves
     to nonexistent paths while the real DoE files sit outside the protected set
-    (measured 2026-09-17 from a claude-klabauter session).
+    (measured 2026-09-17 from a agent-klabauter session).
 
       - DoE-ONLY surfaces anchor on `_content_root()`, never on the session's
         repo. One clone of coordinator-content-repo serves the whole box.

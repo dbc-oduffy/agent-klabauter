@@ -37,13 +37,13 @@ def test_addressed_daemon_send_requires_exact_attended_root(tmp_path, monkeypatc
     router = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(router)
     target = "01234567-89ab-4def-8123-456789abcdef"
-    name = "claude-klabauter-codex-test-126"
+    name = "agent-klabauter-codex-test-126"
     peer = {"name": name, "target": target, "vendor": "codex", "provider": "codex",
             "schema_version": 1, "address_version": 1, "session_id": target, "box": "test",
             "codexPid": 10, "codexProcStart": "daemon start", "aliases": ["legacy"]}
     binding = {**peer, "role": "em", "pid": 10}
     if case == "wrong-binding":
-        binding["name"] = "claude-klabauter-codex-test-127"
+        binding["name"] = "agent-klabauter-codex-test-127"
     if case == "ended":
         binding["ended_at"] = 1
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
@@ -147,7 +147,7 @@ def test_terminal_listener_checks_exact_title_foreground_and_owned_port(monkeypa
         from _unimatrix import proc, terminal_tabs
     finally:
         sys.path.pop(0)
-    name = "claude-klabauter-codex-test-126"
+    name = "agent-klabauter-codex-test-126"
     tabs = [("/dev/ttys001", name + " · model")]
     monkeypatch.setattr(terminal_tabs, "terminal_tab_snapshot", lambda: tabs)
     monkeypatch.setattr(proc, "os", types.SimpleNamespace(stat=lambda _: types.SimpleNamespace(st_rdev=5)))

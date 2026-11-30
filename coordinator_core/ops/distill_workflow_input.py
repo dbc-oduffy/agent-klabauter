@@ -43,7 +43,7 @@ that assertion is DoE's distill-harvest.workflow.js's own change to make
 against this op's batch_count/total_file_count fields; this op only makes the
 declared counts available to be checked against.
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C10
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C10
 Fold-in ask: cross-repo/inbox/2026-08-06-example-retrieval-repo-em-distill-workflow-
 inputfile-silent-truncation.md
 """

@@ -153,7 +153,7 @@ def _run_oracle_append_session(
 
     env = os.environ.copy()
     env["CLAUDE_CODE_SESSION_ID"] = session_id
-    env.pop("CLAUDE_KLABAUTER_ROOT", None)
+    env.pop("AGENT_KLABAUTER_ROOT", None)
 
     result = subprocess.run(
         [sys.executable, str(_ORACLE_APPEND_SESSION), str(plan_file)],
@@ -246,10 +246,10 @@ def _byte_diff(oracle_bytes: bytes, native_bytes: bytes) -> str:
 
 
 @_requires_oracle_append_session
-@pytest.mark.real_home  # live-tree parity oracle: resolves the real CLAUDE_KLABAUTER_ROOT via the
-# settings-home pointer file / machine-local registry (cc_invoke._resolve_claude_klabauter_root),
+@pytest.mark.real_home  # live-tree parity oracle: resolves the real AGENT_KLABAUTER_ROOT via the
+# settings-home pointer file / machine-local registry (cc_invoke._resolve_agent_klabauter_root),
 # same rationale as TestReconcileCommitsByteParity above — quarantining HOME turns this
-# into a spurious "CLAUDE_KLABAUTER_ROOT could not be resolved" transport failure rather than a
+# into a spurious "AGENT_KLABAUTER_ROOT could not be resolved" transport failure rather than a
 # meaningful byte-parity comparison.
 class TestAppendSessionByteParity:
     """Byte-identical parity: native append_plan_session == oracle append-plan-session.py."""
@@ -480,7 +480,7 @@ def _make_repo_with_plan(tmp_path: Path, plan_name: str, plan_content: str) -> t
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "completion-guard-test@claude-klabauter.test")
+    _git("config", "user.email", "completion-guard-test@agent-klabauter.test")
     _git("config", "user.name", "Completion Guard Test")
     _git("config", "commit.gpgsign", "false")
 

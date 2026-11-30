@@ -79,7 +79,7 @@ def fixture_tree(tmp_path):
 
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
-    (ml_dir / "registry.toml").write_text("[repos]\nclaude_klabauter = '/x'\n")
+    (ml_dir / "registry.toml").write_text("[repos]\nagent_klabauter = '/x'\n")
 
     return engine_root, ml_dir
 

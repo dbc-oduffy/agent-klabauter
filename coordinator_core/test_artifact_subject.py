@@ -11,8 +11,8 @@ from coordinator_core.artifact_subject import (
 )
 
 
-def test_claude_klabauter_install_script_is_engine():
-    assert classify("claude-klabauter/install.sh") == Subject.ENGINE
+def test_agent_klabauter_install_script_is_engine():
+    assert classify("agent-klabauter/install.sh") == Subject.ENGINE
 
 
 def test_coordinator_commands_install_is_doctrine():
@@ -22,9 +22,9 @@ def test_coordinator_commands_install_is_doctrine():
     )
 
 
-def test_to_claude_klabauter_memo_is_engine():
+def test_to_agent_klabauter_memo_is_engine():
     assert (
-        classify("state/memos/to-claude-klabauter-pcore-roadmap-q3.md")
+        classify("state/memos/to-agent-klabauter-pcore-roadmap-q3.md")
         == Subject.ENGINE
     )
 
@@ -110,9 +110,9 @@ def test_skills_repo_setup_is_doctrine():
     )
 
 
-def test_claude_klabauter_install_slug_is_engine():
+def test_agent_klabauter_install_slug_is_engine():
     assert (
-        classify("docs/plans/2026-07-04-claude-klabauter-install-chain-rewire.md")
+        classify("docs/plans/2026-07-04-agent-klabauter-install-chain-rewire.md")
         == Subject.ENGINE
     )
 

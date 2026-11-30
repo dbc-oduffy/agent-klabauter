@@ -2443,7 +2443,7 @@ def _write_successor(repo, basename, predecessor_basename, field="predecessor"):
 class TestReconcileDeadHandoffClaimFrontmatter:
     """The succeeded-baton carve-out (2026-07-30 break-class fix).
 
-    Three claude-klabauter chains were resurrected by the crash-orphan reaper: it unclaimed
+    Three agent-klabauter chains were resurrected by the crash-orphan reaper: it unclaimed
     a predecessor whose successor had already shipped and archived, restoring
     ``status: open`` + ``pickup_ready: true`` AND destroying the predecessor-side
     ``claimed`` evidence DR-242's gate needs, which left the baton permanently

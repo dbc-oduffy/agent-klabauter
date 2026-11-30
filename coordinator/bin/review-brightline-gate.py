@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """review-brightline-gate.py — mechanical partition-vs-single-reviewer gate.
 
-CLI trampoline over claude-klabauter coordinator_core.ops.review_brightline_gate, used
+CLI trampoline over agent-klabauter coordinator_core.ops.review_brightline_gate, used
 at /workstream-complete Step 2.9 to decide whether a diff must be reviewed
 as a partitioned multi-chunk slice or a single reviewer suffices. Computes
 loc/commits/surfaces over a git range and prints a
@@ -9,7 +9,7 @@ VERDICT={PARTITION-MANDATORY|single-reviewer-ok} line; any one threshold
 (loc>=500, commits>=5, surfaces>=4) trips PARTITION-MANDATORY.
 """
 from __future__ import annotations
-# review-brightline-gate.py — CLI trampoline over claude-klabauter coordinator_core.ops.review_brightline_gate.
+# review-brightline-gate.py — CLI trampoline over agent-klabauter coordinator_core.ops.review_brightline_gate.
 #
 # Mechanical partition-vs-single gate for /workstream-complete Step 2.9. Prints
 # `range=… loc=… commits=… surfaces=… files=… [filtered_to=…] VERDICT={PARTITION-MANDATORY|single-reviewer-ok}`.
@@ -33,7 +33,7 @@ from __future__ import annotations
 # deletions), commits>=5, surfaces>=4.
 #
 # Exit codes: 0 — verdict printed (incl. vacuous --session-id zero-match).
-# 1 — usage error OR die-silent gate (see claude-klabauter module's negative-spec
+# 1 — usage error OR die-silent gate (see agent-klabauter module's negative-spec
 # docstring for the pre-existing bash-oracle quirk this reproduces).
 #
 # Spec backlink: docs/plans/2026-06-15-brightline-session-scope-fix.md § C3
@@ -46,7 +46,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.review_brightline_gate import main as _op_main
 
     return _op_main
@@ -56,7 +56,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"review-brightline-gate.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"review-brightline-gate.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(

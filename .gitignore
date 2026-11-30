@@ -1,10 +1,10 @@
-# .gitignore for the claude-klabauter published repo root.
+# .gitignore for the agent-klabauter published repo root.
 #
-# Shipped FROM `dist/klabauter-toplevel/` via the `claude-klabauter-publish-repo-toplevel`
+# Shipped FROM `dist/klabauter-toplevel/` via the `agent-klabauter-publish-repo-toplevel`
 # flat-mirror row (publish-targets.portable) -- see the sibling `.percolate-ignore` in this
 # directory for why it moved here instead of staying an (never-authored) destination-native
 # file. Fixes the unscanned-published-check noise measured live (499 findings, all
-# `__pycache__/*.pyc`, on one real `claude-klabauter-publish-repo-toplevel` run): anything
+# `__pycache__/*.pyc`, on one real `agent-klabauter-publish-repo-toplevel` run): anything
 # that runs Python inside a fresh clone of the published repo (pytest, a stray `python -m`)
 # accumulates untracked bytecode-cache noise otherwise.
 
@@ -34,7 +34,7 @@ state/
 # session that runs with cwd inside the mirror -- routine maintenance, a
 # stray test run -- leaves state behind, and no ignore rule prevents that.
 # Ignoring is the whole remedy available here; the tree is swept when it
-# grows (2026-09-02: 19 files removed, archived to claude-klabauter
+# grows (2026-09-02: 19 files removed, archived to agent-klabauter
 # `state/audits/2026-09-02-claude-klabauter-mirror-state-residue/`).
 # Eliminating it means changing where those writers root, across several
 # writers -- a design change, not an ignore entry.
@@ -118,7 +118,7 @@ Saved/
 # never be tracked is ignored, not repeatedly deleted -- do not lean on the
 # removal rule to clear it. Untracked-but-unignored is the state this closes:
 # it was one `git add -A` away from being committed on coordinator-claude, and
-# was already tracked at HEAD on claude-klabauter.
+# was already tracked at HEAD on agent-klabauter.
 /.percolate/
 
 # The engine's machine-local machinery root, written by the coordinator runtime

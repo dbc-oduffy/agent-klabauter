@@ -7,7 +7,7 @@ Defect closed (2026-10-02): the published plugin's `/coordinator:install` doc po
 coordinator tree while the file lived only in the DoE tree, so the published plugin shipped a doc
 naming a file it did not carry. Nothing compared the two.
 
-The plugin docs may live in a different tree than the payload (DoE vs. Claude-klabauter), so the docs root
+The plugin docs may live in a different tree than the payload (DoE vs. Agent-klabauter), so the docs root
 is a parameter. `payload_root` is the directory holding `bin/` and `lib/` (the resolved payload).
 
 Second check: `find_unresolved_imports` -- every top-level `import X` / `from X import ...` in a
@@ -74,8 +74,8 @@ def _doc_files(docs_root: Path) -> list[Path]:
     return [f for f in files if f.is_file()]
 
 
-#: Ref prefixes the claude-klabauter engine mirror carries, not the plugin payload: the installer
-#: moved to claude-klabauter's `coordinator/lib/install`, which row `claude-klabauter-lib` publishes as `lib/`.
+#: Ref prefixes the agent-klabauter engine mirror carries, not the plugin payload: the installer
+#: moved to agent-klabauter's `coordinator/lib/install`, which row `agent-klabauter-lib` publishes as `lib/`.
 ENGINE_HOSTED_PREFIXES = ("lib/install/",)
 
 

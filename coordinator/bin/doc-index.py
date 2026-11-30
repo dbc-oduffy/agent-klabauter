@@ -6,7 +6,7 @@ coordinator/bin/doc-index.py — operator CLI seam for "docindex.emit"
 Purpose: a naked-Python operator command over the "docindex.emit" op — reports
 by default and writes only when asked (AC9). Unlike coordinator/bin/cartography.py's
 cc_invoke_bare-over-subprocess trampoline (a cross-process transport built for a
-DoE-side caller reaching into claude-klabauter), this file is IN-PROCESS: claude-klabauter owns both
+DoE-side caller reaching into agent-klabauter), this file is IN-PROCESS: agent-klabauter owns both
 the op and this operator surface, so it imports and calls
 coordinator_core.ops.docindex_emit's registered handler directly — no subprocess,
 no second interpreter spawn, matching AC15's "no per-item process spawn" budget
@@ -41,7 +41,7 @@ Exit codes:
         exception message is printed to stderr.
 
 Spec backlink:
-  claude-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
+  agent-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
                   plan-spine id C3
 
 Negative-spec: no shell trampoline (F16) — a Python entry point with the

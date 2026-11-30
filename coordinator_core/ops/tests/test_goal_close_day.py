@@ -19,7 +19,7 @@ TODAY = "2026-07-25"
 YESTERDAY = "2026-07-24"
 TOMORROW = "2026-07-26"
 
-REPO = "dbc-oduffy/claude-klabauter"
+REPO = "dbc-oduffy/agent-klabauter"
 OTHER_REPO = "dbc-oduffy/.example-doctrine-mirror-repo"
 
 

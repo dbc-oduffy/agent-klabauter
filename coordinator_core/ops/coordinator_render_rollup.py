@@ -4,7 +4,7 @@ coordinator/bin/coordinator-render-rollup.sh (DoE sh/python polyglot trampoline)
 
 Purpose: ports the CLI orchestration logic of the DoE bash render helper (arg
 parsing, transport-seam invocation, TWO-SIGNAL-style fail-open, omit-on-empty
-render) into claude-klabauter as a plain callable module. ``main(argv)`` is called by the
+render) into agent-klabauter as a plain callable module. ``main(argv)`` is called by the
 DoE trampoline exactly once per invocation and calls the ALREADY-REGISTERED
 "deliverable.rollup" op handler (coordinator_core.ops.deliverable_rollup._handler)
 directly, in-process — no subprocess re-spawn of coordinator_core.invoke, no

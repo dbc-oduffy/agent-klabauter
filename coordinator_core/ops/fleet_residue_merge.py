@@ -1,7 +1,7 @@
 """Merge machinery residue at the OLD `state/` paths into `.coordinator-local/`.
 
 WHY THE DIRECTION IS OLD -> NEW, AND WHY THAT IS THE OPPOSITE OF AN HOUR AGO.
-Before the republish, the served engine (claude-klabauter) had no
+Before the republish, the served engine (agent-klabauter) had no
 `session/machinery_paths.py` and built `state/subagent-share/<sid>` by hand, so
 the data had crossed the publish boundary and the code had not. Rolling the data
 back was then the coherent fix. The engine republished at 4fd50d7d and now

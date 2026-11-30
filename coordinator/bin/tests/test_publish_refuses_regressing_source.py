@@ -98,7 +98,7 @@ def _publish(world, *args: str):
     env = {
         **os.environ,
         "PYTHONPATH": str(_REPO_ROOT),
-        "MACHINE_LOCAL_REPOS_CLAUDE_KLABAUTER": str(world["mirror"]),
+        "MACHINE_LOCAL_REPOS_AGENT_KLABAUTER": str(world["mirror"]),
         "COORDINATOR_SETTINGS_HOME": str(world["settings"]),
         # The commit-clone cache lives under TMP; keep it inside this test's tree.
         "TMP": str(world["settings"]), "TEMP": str(world["settings"]), "TMPDIR": str(world["settings"]),
@@ -175,7 +175,7 @@ def test_provenance_record_stands_in_when_the_mirror_has_no_trailer(world) -> No
         json.dumps(
             {
                 "rows": {
-                    "claude-klabauter": {
+                    "agent-klabauter": {
                         "published": True,
                         "published_at": "2026-11-14T00:00:00+00:00",
                         "toplevels": {str(world["source"]): world["live"]},

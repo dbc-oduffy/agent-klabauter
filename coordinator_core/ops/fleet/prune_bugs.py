@@ -32,7 +32,7 @@ Spec backlinks:
                              §2.1, §2.2 op-specific terminality, §3, §5
   - DR-211:       docs/decisions/DR-211-fleet-op-substrate-write-boundary.md (D1-D4, five bounds)
   - DR-208:       docs/decisions/DR-208-invoke-op-authz-model.md (MUTATING classification)
-  - DR-344:       docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md (500ms bar)
+  - DR-344:       docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md (500ms bar)
   - Kill ledger:  .coordinator-local/kill-ledger.md ## K-021, K-105 table row
 
 Negative-spec:

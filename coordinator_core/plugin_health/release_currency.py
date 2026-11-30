@@ -15,7 +15,7 @@ ProbeNote) — see plan AC C3 (the Staff Engineer F6).
 Port source: coordinator-content-repo coordinator/lib/release-currency.sh (`release_currency_probe`)
 at HEAD 0d9f70a4 — the `bash -c "source ..."` per-invocation subprocess this module
 retires. sentinel.py's `probe_p19` now calls this in-process.
-Spec backlink: pln-retire-claude-klabauter-s-doe-bash-bridg-5ab742 § Port C.
+Spec backlink: pln-retire-agent-klabauter-s-doe-bash-bridg-5ab742 § Port C.
 
 Negative-spec:
   - Highest-tag selection is a numeric-major.minor.patch **zero-padded** compare, NOT
@@ -30,7 +30,7 @@ Negative-spec:
     never lives inside a coordinator-plugin install_root) and is deliberately dropped.
     See plan AC C2 (the Staff Engineer F1) for the full rationale; the remaining three triggers
     (env override, contributor-clone-registry `live_path` match, no-version.txt-and-
-    not-a-worktree fallback) subsume it for claude-klabauter's install topology.
+    not-a-worktree fallback) subsume it for agent-klabauter's install topology.
   - Do NOT reintroduce a `bash -c "source ..."` shim here — the whole point of this
     port is that the probe logic runs in-process. `git` subprocess calls with timeouts
     are fine (git, not bash).

@@ -140,7 +140,7 @@ def test_persisted_wsc_receipts_resolve_through_canonicalize():
 # resolve_env_override / normalize_override_handoff -- escalate-only WSC_
 # DISPOSITION / WSC_CONSUMED_HANDOFF env override, shared by branch_resolution.py.
 #
-# Spec backlink: claude-klabauter commit 1b07cded (coordinator/bin/
+# Spec backlink: agent-klabauter commit 1b07cded (coordinator/bin/
 # wsc-session-disposition.py's resolve_disposition) established this contract;
 # this module centralises it for every OTHER resolver that needs it.
 # ---------------------------------------------------------------------------

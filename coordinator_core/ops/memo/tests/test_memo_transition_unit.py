@@ -337,7 +337,7 @@ class TestContainmentGate:
     def test_sibling_git_repo_cross_repo_is_accepted(self, tmp_path):
         """A memo under a SECOND (sibling) git repo's cross-repo/ must also be accepted.
 
-        Guards against a false-reject that only allows the 'main' claude-klabauter repo — the
+        Guards against a false-reject that only allows the 'main' agent-klabauter repo — the
         _containment_check is consumer-agnostic (show_top scope).
         """
         sibling = tmp_path / "sibling_repo"
@@ -1220,7 +1220,7 @@ created: 2026-06-01
 ---
 title: "Addendum to the open thread: a third required property"
 from: "example-cockpit-repo-em"
-to: "claude-klabauter-em"
+to: "agent-klabauter-em"
 created: 2026-07-28
 status: actioned
 decision: accepted
@@ -1231,7 +1231,7 @@ picked_up_by: session-test
 delivery_mode: receiver-repo
 summary: "Third required property for Ask 2, plus one boundary line."
 kind: "ask"
-in_reply_to: "2026-07-28-claude-klabauter-em-sat-01-store-home-answer.md"
+in_reply_to: "2026-07-28-agent-klabauter-em-sat-01-store-home-answer.md"
 ---
 """
 

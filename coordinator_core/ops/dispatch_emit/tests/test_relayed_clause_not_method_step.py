@@ -14,7 +14,7 @@ R2 = (
     "engine_ask.submit, workflow.fire_status and the ceremony ops reachable through the external "
     "coordinator-invoke route. Add a per-stage family: dispatch field, default-off.\n"
     "PM turn verbatim: 'fix it all.  Unimatrix bug should be fixed.' The PM P0, relayed by the "
-    "G-EM: 'claude-klabauter and DoE build the infra to support Grok, Agy, and Codex integration for us, "
+    "G-EM: 'agent-klabauter and DoE build the infra to support Grok, Agy, and Codex integration for us, "
     "such that (a) they can if in their own EM session fire workflows just like we do natively, "
     "(b) we can use their agents as part of our workflows should we so choose'."
 )

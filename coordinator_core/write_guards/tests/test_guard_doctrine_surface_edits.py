@@ -173,7 +173,7 @@ def test_advisory_log_never_creates_a_session_dir(tmp_path: Path, monkeypatch: p
 
 # ---------------------------------------------------------------------------
 # Cross-repo anchoring: the two DoE-only surfaces follow the DoE root, not the
-# session's cwd (measured 2026-09-17 from a claude-klabauter session).
+# session's cwd (measured 2026-09-17 from a agent-klabauter session).
 # ---------------------------------------------------------------------------
 
 _DOE_ONLY_RELATIVES = [

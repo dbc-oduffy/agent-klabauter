@@ -11,7 +11,7 @@ coordinator_core/ops/cartography_file_index.py's registration pattern
 (same op_scopes.py "none" row class, same docstring discipline).
 
 Spec backlink:
-  claude-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
+  agent-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
                   plan-spine id C3
 
 Wire params ("docindex.emit"):

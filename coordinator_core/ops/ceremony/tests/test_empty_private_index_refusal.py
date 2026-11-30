@@ -12,7 +12,7 @@ files on an already-pushed shared branch.
 That guard did NOT cover this module. `git_native.py`'s two
 `commit-tree` seams -- `_commit_scoped_private_index` and
 `commit_authored_content` -- are the path every `pickup-assemble apply` on
-the box runs through, and claude-klabauter-7a reported the collapse
+the box runs through, and agent-klabauter-7a reported the collapse
 reproducing there, not only through fleet. Same shape, same blast radius,
 different caller.
 
@@ -41,7 +41,7 @@ def test_empty_tree_sha_is_gits_canonical_value():
 
 def test_empty_tree_is_refused_with_a_failed_result():
     refusal = _empty_private_index_refusal(
-        EMPTY_TREE_SHA, root="C:/claude-klabauter", caller="_commit_scoped_private_index"
+        EMPTY_TREE_SHA, root="C:/agent-klabauter", caller="_commit_scoped_private_index"
     )
     assert refusal is not None
     assert not refusal.ok
@@ -55,7 +55,7 @@ def test_a_real_tree_sha_passes_through():
     assert (
         _empty_private_index_refusal(
             "6be1de8a7a3b7396b84d857ca61adb932be6264d",
-            root="C:/claude-klabauter",
+            root="C:/agent-klabauter",
             caller="commit_authored_content",
         )
         is None

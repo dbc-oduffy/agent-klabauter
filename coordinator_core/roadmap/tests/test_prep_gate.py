@@ -900,9 +900,9 @@ def test_the_repo_s_own_name_is_never_a_sibling(tmp_path):
     """An intra-repo blocker is a `depends_on` edge, never a gate. A list that
     kept the running repo's own name would fire the DR-127 leg on every plan that
     cites its own tree by name."""
-    own = tmp_path / "claude-klabauter"
+    own = tmp_path / "agent-klabauter"
     own.mkdir()
-    assert "claude-klabauter" not in pg.fleet_siblings(own)
+    assert "agent-klabauter" not in pg.fleet_siblings(own)
     assert "coordinator-content-repo" in pg.fleet_siblings(own)
 
 
@@ -928,7 +928,7 @@ def test_the_fleet_list_carries_every_name_including_the_doctrine_repo(tmp_path)
     doctrine = tmp_path / "coordinator-content-repo"
     doctrine.mkdir()
     assert "coordinator-content-repo" not in pg.fleet_siblings(doctrine)
-    assert "claude-klabauter" in pg.fleet_siblings(doctrine)
+    assert "agent-klabauter" in pg.fleet_siblings(doctrine)
 
 
 def test_the_repo_s_own_name_is_subtracted_case_insensitively(tmp_path):
@@ -964,11 +964,11 @@ def test_a_sibling_named_in_a_different_case_is_still_caught(tmp_path):
 
 def test_case_folding_does_not_weaken_the_separator_rule(tmp_path):
     """Defect 2's boundary. Folding case widens which spellings are SEEN; it must
-    not widen what counts as a separator, or `claude_klabauter2/` — a different
+    not widen what counts as a separator, or `agent_klabauter2/` — a different
     name — starts reading as a match."""
     spine = (
         "- id: C1\n  title: t\n  change_kind: code-edit\n"
-        "  surface: claude_klabauter2/coordinator_core/x.py\n"
+        "  surface: agent_klabauter2/coordinator_core/x.py\n"
         "  writes: [coordinator_core/x.py]\n"
         "  queue_scope: project\n  disposition: open\n"
     )
@@ -1307,7 +1307,7 @@ def test_a_date_typed_created_is_not_a_schema_defect(tmp_path):
 
     `created: 2026-08-20` unquoted parses as a `datetime.date` while the schema
     says `type: string`. `validate_frontmatter` coerces it — that leniency is
-    CONTRACT (claude-klabauter CLAUDE.md § Architecture: ~1350 records rely on
+    CONTRACT (agent-klabauter CLAUDE.md § Architecture: ~1350 records rely on
     it), and `blitz_land` writes `execution_authorized_at` the same way, so a
     gate rejecting these would reject the engine's own writer's output.
 

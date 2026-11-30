@@ -2,7 +2,7 @@
 op: arm a cloud session's focus repo.
 
 Port of: coordinator-content-repo `coordinator/hooks/scripts/session-start-cloud-focus.py`
-(PM order: warm-hook migration, claude-klabauter slice). Same cloud-only gating,
+(PM order: warm-hook migration, agent-klabauter slice). Same cloud-only gating,
 same silent-everywhere-else contract.
 
 Cloud-only, by the engine's own detector (`coordinator_core.env_locality

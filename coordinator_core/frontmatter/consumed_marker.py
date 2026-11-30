@@ -9,9 +9,9 @@ itself citing docs/plans/2026-05-14-normalize-consumed-frontmatter.md.
 TERMINAL_STATUS and TERMINAL_DEPLOYMENT's single source of truth moved to
 coordinator_core.lifecycle_constants (DR-084 C3); this module re-exports
 them under their original names for backward compatibility. This module
-remains the home of CONSUMED_MARKER_RE, so the write-time path (the claude-klabauter
+remains the home of CONSUMED_MARKER_RE, so the write-time path (the agent-klabauter
 port of normalize-consumed-frontmatter.js) and the read-time path (the
-Claude-klabauter port of query-records.js) are greppably aligned, mirroring the JS
+Agent-klabauter port of query-records.js) are greppably aligned, mirroring the JS
 original's own stated purpose.
 
 Negative-spec: this module does no I/O and holds no state -- pure constants

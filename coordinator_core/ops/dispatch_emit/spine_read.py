@@ -1412,8 +1412,8 @@ def em_owned_rows(exclusions: Optional[list]) -> list[str]:
 
 def _drop_mirror_only_gates(raw: dict) -> dict:
     """`raw` with each publish-target `external_gate` entry dropped, and its writes rewritten to the
-    claude-klabauter source path, when every declared write lies under a publish-row destination of that
-    owner (the files are claude-klabauter's published mirror). Any other write keeps the gate."""
+    agent-klabauter source path, when every declared write lies under a publish-row destination of that
+    owner (the files are agent-klabauter's published mirror). Any other write keeps the gate."""
     gates = raw.get("external_gate")
     writes = raw.get("writes")
     under = raw.get("writes_under")

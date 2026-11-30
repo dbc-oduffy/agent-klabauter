@@ -47,7 +47,7 @@ Behavior-preservation notes (read alongside the bash source):
     Python, so a shell-only gate refused all of them and left the unsafe
     direct edit as the only route.
   - For a shell hook, the gate is `sh -n` (plan
-    `2026-07-21-claude-klabauter-pure-python-shop-retire-all-bash.md`, chunk C5b, PM
+    `2026-07-21-agent-klabauter-pure-python-shop-retire-all-bash.md`, chunk C5b, PM
     ruling moved it from `bash -n`). This module validates a git-hook artifact before an atomic live
     swap — any machine that runs git hooks at all already has the `sh` git
     itself execs hooks through, so `sh -n` adds ZERO new dependency beyond

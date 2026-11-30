@@ -26,7 +26,7 @@ from coordinator_core.benchmarks.process_time import (
     batched_process_time_ms,
 )
 from coordinator_core.benchmarks.tests.test_atlas_freshness_commit_budget import (
-    _CLAUDE_KLABAUTER_ROOT,
+    _AGENT_KLABAUTER_ROOT,
     _NO_WINDOW,
     _build_fixture_repo,
     _env,
@@ -94,7 +94,7 @@ def _write_driver(driver: Path, repo: Path, counter: Path, moved: bool, do_catch
 import sys
 from pathlib import Path
 
-sys.path.insert(0, r"{_CLAUDE_KLABAUTER_ROOT}")
+sys.path.insert(0, r"{_AGENT_KLABAUTER_ROOT}")
 from coordinator_core.cartography.atlas_catchup import catch_up
 
 repo = Path(r"{repo}")

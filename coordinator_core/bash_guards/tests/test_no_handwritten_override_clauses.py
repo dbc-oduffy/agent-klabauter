@@ -146,7 +146,7 @@ deferral elsewhere in this package, so a future reader inherits a
 bounded claim rather than an implied-total one.
 
 Spec backlink: coordinator_core/bash_guards/_helpers.py (`operator_override_note`)
-Prior (false) closure claims: claude-klabauter `fa34b13c` ("retire the LAST
+Prior (false) closure claims: agent-klabauter `fa34b13c` ("retire the LAST
 hand-written 'To bypass: export' clauses") -- title and package-wide
 closure claim both incorrect; ~10 sites across 5 files survived it.
 """

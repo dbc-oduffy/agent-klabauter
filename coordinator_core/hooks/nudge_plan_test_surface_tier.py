@@ -10,7 +10,7 @@ change:
   (a) stdin/stdout JSON I/O becomes the `params`-dict-in / envelope-dict-out
       contract every op in this package shares.
   (b) The source's own cross-plane `_classify()` seam (`_engine_root.
-      resolve_claude_klabauter_root()` + `place_engine_root_on_path` to reach
+      resolve_agent_klabauter_root()` + `place_engine_root_on_path` to reach
       `coordinator_core.bash_guards.check_test_suite_invocation.
       classify_text` from OUTSIDE this repo) collapses to a plain same-repo
       import -- `classify_text` already lives in this tree, no plane

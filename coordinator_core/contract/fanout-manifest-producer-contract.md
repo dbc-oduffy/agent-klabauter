@@ -26,7 +26,7 @@
 
 ## 2. Standard child roster
 
-`STANDARD_CHILD_ROSTER = (example-retrieval-repo, coordinator-claude, claude-klabauter)`. A worker's
+`STANDARD_CHILD_ROSTER = (example-retrieval-repo, coordinator-claude, agent-klabauter)`. A worker's
 effective roster is that tuple, then `manifest.repos`, then `worker.repos`, order-stable and
 deduplicated. No field removes a member.
 

@@ -68,7 +68,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True, **no_console_creationflags())
     subprocess.run(
-        ["git", "config", "user.email", "roadmap-schema-glob-test@claude-klabauter.test"],
+        ["git", "config", "user.email", "roadmap-schema-glob-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True,
@@ -101,7 +101,7 @@ def test_sprint_path_overview_matches_roadmap_schema_via_match_schema():
     schemas = load_schemas(_SCHEMAS_DIR)
     fm = parse_frontmatter(_SPRINT_OVERVIEW)["frontmatter"]
     resolved = match_schema(
-        "state/roadmap/claude-klabauter-strangler/sprint-1/OVERVIEW.md", fm, schemas
+        "state/roadmap/agent-klabauter-strangler/sprint-1/OVERVIEW.md", fm, schemas
     )
     assert resolved is not None
     assert resolved.get("schemaName") == "roadmap"
@@ -110,7 +110,7 @@ def test_sprint_path_overview_matches_roadmap_schema_via_match_schema():
 def test_sprint_path_overview_is_returned_by_a_real_query_records_call(tmp_path: Path):
     worktree = tmp_path / "repo"
     git_dir = _make_git_repo(worktree)
-    overview_dir = worktree / "state" / "roadmap" / "claude-klabauter-strangler" / "sprint-1"
+    overview_dir = worktree / "state" / "roadmap" / "agent-klabauter-strangler" / "sprint-1"
     overview_dir.mkdir(parents=True)
     (overview_dir / "OVERVIEW.md").write_text(_SPRINT_OVERVIEW, encoding="utf-8")
 
@@ -120,7 +120,7 @@ def test_sprint_path_overview_is_returned_by_a_real_query_records_call(tmp_path:
 
     paths = [p for p in result["records"].split("\n") if p]
     assert any(
-        Path(p).as_posix().endswith("claude-klabauter-strangler/sprint-1/OVERVIEW.md")
+        Path(p).as_posix().endswith("agent-klabauter-strangler/sprint-1/OVERVIEW.md")
         for p in paths
     )
 

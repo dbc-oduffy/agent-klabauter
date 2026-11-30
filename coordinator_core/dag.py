@@ -24,7 +24,7 @@ Dual-homed EDGE_KIND_META SSOT:
     walk_forward edge set (``{'predecessor'}``) and the default referenced_by set
     (``{'predecessor', 'additional_predecessors', 'forked_from'}``). Walkable ONLY via
     explicit ``edge_kinds={'origin_handoff'}`` — callers must opt in deliberately.
-    Ratification memo: cross-repo/inbox/2026-07-07-spinoff-provenance-claude-klabauter-ratified.md
+    Ratification memo: cross-repo/inbox/2026-07-07-spinoff-provenance-agent-klabauter-ratified.md
 
 Cycle-vs-convergence semantics (verbatim from JS, walk-handoff-dag.js:9-31):
   - gray-set re-encounter → genuine back-edge (authoring error) → terminatedEarly='lineage-cycle'
@@ -238,7 +238,7 @@ _FRONTMATTER_CACHE: Dict[Tuple[str, str], dict] = {}
 # over N live batons touches N x M paths in sequential order. Once M exceeds the
 # cap, oldest-half eviction drops each entry before the next pass revisits it —
 # a ~100% miss rate that silently turns O(N + M) parses into O(N x M).
-# Measured on the 2026-08-18 corpora (coordinator-content-repo M=676/N=231, claude-klabauter M=567/N=147):
+# Measured on the 2026-08-18 corpora (coordinator-content-repo M=676/N=231, agent-klabauter M=567/N=147):
 # at cap 512 the differential-oracle sweeps cost ~110s each and stalled the fast
 # tier at 98-99%; sizing the cap above M cut ~64% of that. Raise this, never
 # lower it, when a corpus grows — and do not tune it down for memory without
@@ -760,8 +760,8 @@ def _git_path_ever_tracked(repo_rel_path: str, repo_root: str) -> bool:
 #     one-off spawns.)
 #   - This widening (isolated before/after trees, only dag.py differing,
 #     PYTHONHASHSEED pinned) measured fallback spawns 313 -> 308 (-5) on
-#     coordinator-content-repo and 39 -> 38 (-1) on claude-klabauter's own corpus. CORRECTION
-#     (measured against claude-klabauter's own corpus only — the coordinator-content-repo
+#     coordinator-content-repo and 39 -> 38 (-1) on agent-klabauter's own corpus. CORRECTION
+#     (measured against agent-klabauter's own corpus only — the coordinator-content-repo
 #     figures above are left as historical record, not re-verified here):
 #     the prior text characterized the residual spawns on THIS corpus as
 #     "orphaned / malformed predecessor references" hitting a correct
@@ -978,7 +978,7 @@ def _git_out(repo_root: str, argv: List[str], timeout_s: float) -> Optional[str]
 
 
 def build_persisted_git_history_cache(repo_root: str, timeout_s: float = 15.0) -> Optional[GitHistoryCache]:
-    """`build_git_history_cache`, kept across runs in `.git/claude-klabauter-history-paths.json`.
+    """`build_git_history_cache`, kept across runs in `.git/agent-klabauter-history-paths.json`.
 
     Keyed on the set of ref tips: an unchanged repo reads the file; a moved tip
     adds only the commits not reachable from the old tips. The old tips must all
@@ -990,7 +990,7 @@ def build_persisted_git_history_cache(repo_root: str, timeout_s: float = 15.0) -
     git_dir = os.path.join(repo_root, '.git') if repo_root else ''
     if not git_dir or not os.path.isdir(git_dir):
         return build_git_history_cache(repo_root, timeout_s)
-    cache_file = os.path.join(git_dir, 'claude-klabauter-history-paths.json')
+    cache_file = os.path.join(git_dir, 'agent-klabauter-history-paths.json')
     tips_out = _git_out(repo_root, ['rev-parse', 'HEAD', '--all'], timeout_s)
     if tips_out is None:
         return build_git_history_cache(repo_root, timeout_s)
@@ -1825,11 +1825,11 @@ def referenced_by(
 # Waived pre-reclaim-boundary dangling predecessors (C6 GAP2, 2026-07-08).
 #
 # All five entries below were introduced to this repo by a SINGLE commit,
-# `50e2847 reclaim(archive): DoE pre-July archive history from claude-klabauter`, which
+# `50e2847 reclaim(archive): DoE pre-July archive history from agent-klabauter`, which
 # squash-reclaimed inert pre-July archive records that had been stranded in
-# claude-klabauter by the 2026-07-03 relocation. That reclaim brought in each SUCCESSOR
+# agent-klabauter by the 2026-07-03 relocation. That reclaim brought in each SUCCESSOR
 # handoff (the record listed as a key below) but NOT its own predecessor,
-# which lived and died entirely inside claude-klabauter's original (pre-split) repo
+# which lived and died entirely inside agent-klabauter's original (pre-split) repo
 # history — never independently reclaimed because it was already
 # consumed/superseded before the reclaim boundary. This is mechanically
 # distinct from a git-history-tier-resolvable archive-relocation-stranded

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-check-wsc-inline-budget.sh — CLI trampoline over claude-klabauter
+check-wsc-inline-budget.sh — CLI trampoline over agent-klabauter
 coordinator_core.ops.check_wsc_inline_budget.
 
 Gate on inline bash-block count in workstream-complete/SKILL.md. Counts
@@ -44,7 +44,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -59,7 +59,7 @@ def _default_skill_path() -> str:
     plugins, hooks) belong in coordinator-claude, not here") — the prior
     `<this file's dir>/../skills/...` derivation assumed skills/ was co-located
     with this CLI's own bin/ dir, which is only ever true if someone materializes
-    a skills/ tree inside claude-klabauter (an inversion of the tri-plane boundary; do not
+    a skills/ tree inside agent-klabauter (an inversion of the tri-plane boundary; do not
     do that — see the dispatch note this fix responds to). `data_root("skills")`
     is the shared resolver every other cross-plane data lookup in this repo
     already uses (see check-multi-event-hook-hardcoded-event.py's
@@ -103,7 +103,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
-        print(f"check-wsc-inline-budget.sh: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"check-wsc-inline-budget.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 2
     except ImportError as exc:
         print(

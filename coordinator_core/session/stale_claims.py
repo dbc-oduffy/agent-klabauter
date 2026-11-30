@@ -5,9 +5,9 @@ Purpose: enumerate live ``state/handoffs/*.md`` entries whose recorded claimer
 session is NOT live, per ``coordinator_core.session.liveness.session_live`` (the
 single shared liveness key — see that module's docstring). This exists to give
 DoE's ``workstream-complete`` Step 0 crash-recovery detector a FACTS answer it
-can key its own chain-terminal decision on, without duplicating claude-klabauter's
+can key its own chain-terminal decision on, without duplicating agent-klabauter's
 liveness logic into a bash re-implementation (see
-``cross-repo/inbox/2026-07-23-claude-klabauter-em-wsc-step0-fails-open-crash-recovery.md``).
+``cross-repo/inbox/2026-07-23-agent-klabauter-em-wsc-step0-fails-open-crash-recovery.md``).
 
 This is a PURE IN-PROCESS LIBRARY, not an IPC op — mirrors
 ``coordinator_core.session.claims`` / ``coordinator_core.session.liveness``'s
@@ -20,7 +20,7 @@ existing ``claim-artifact`` family.
 BOUNDARY — load-bearing, read before touching this file: this module reports
 FACTS ONLY and makes NO disposition decision. It does not decide chain-terminal,
 does not rank candidates, does not guess which baton a session is "continuing",
-and MUST NEVER mutate a handoff or any other artifact. Claude-klabauter owns the liveness
+and MUST NEVER mutate a handoff or any other artifact. Agent-klabauter owns the liveness
 MECHANISM; DoE owns the POLICY that consumes it (their Step 0 detector). Do NOT
 add a "resolve my baton" / "pick the winner" convenience here — that is the
 exact boundary violation this module exists to prevent. A future caller that
@@ -40,7 +40,7 @@ on the mirror side (``claimed_by`` canonical, ``consumed_by`` legacy fallback,
 Mirror claimers are read through ``handoff_claim_index`` (signature-revalidated); only
 ledger-named handoffs go through ``resolve_claim_state`` on every call.
 
-Spec backlink: cross-repo/inbox/2026-07-23-claude-klabauter-em-wsc-step0-fails-open-crash-recovery.md
+Spec backlink: cross-repo/inbox/2026-07-23-agent-klabauter-em-wsc-step0-fails-open-crash-recovery.md
 Spec backlink: pln-claim-state-make-the-ledger-th-6641e3
 """
 from __future__ import annotations

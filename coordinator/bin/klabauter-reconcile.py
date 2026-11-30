@@ -297,7 +297,7 @@ def _reconcile(
         print(
             "klabauter-reconcile: refusing — pass --take-candidate to resolve every\n"
             "  conflict above toward the channel side (the percolate-generated\n"
-            "  output, regenerated from claude-klabauter source next round).",
+            "  output, regenerated from agent-klabauter source next round).",
             file=sys.stderr,
         )
         return _EXIT_USAGE, False

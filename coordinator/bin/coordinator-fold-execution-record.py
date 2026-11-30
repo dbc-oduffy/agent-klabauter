@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-coordinator-fold-execution-record — CLI trampoline over claude-klabauter
+coordinator-fold-execution-record — CLI trampoline over agent-klabauter
 coordinator_core.ops.fold_execution_record.
 
 Composes the execution-record fold from a plan + run-report sidecars: given a
@@ -24,11 +24,11 @@ fill in the AC annotation.
 Finish-strangler port: the bash implementation (374 lines — argument parsing,
 plan-slug derivation, chunk-to-AC map extraction, sidecar frontmatter/body
 parsing, SKIP-sentinel emission) has been fully ported to
-coordinator_core/ops/fold_execution_record.py (claude-klabauter), with independent
+coordinator_core/ops/fold_execution_record.py (agent-klabauter), with independent
 coverage in the co-located pytest
 (coordinator_core/ops/test_fold_execution_record.py). This file is now a thin
-DoE-side trampoline over that claude-klabauter (engine) module, per DR-047 (DoE owns
-contract/generator, claude-klabauter owns engine) and the bash-kill campaign
+DoE-side trampoline over that agent-klabauter (engine) module, per DR-047 (DoE owns
+contract/generator, agent-klabauter owns engine) and the bash-kill campaign
 (coordinator.local.md).
 
 plan_slug derivation contract (CRITICAL SEMANTIC COUPLING): the ported module
@@ -85,7 +85,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.fold_execution_record import main as _op_main
 
     return _op_main

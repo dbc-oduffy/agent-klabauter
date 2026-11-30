@@ -30,18 +30,18 @@ def test_rebound_env_names_are_the_live_contract_names():
 def test_parent_stamped_slot_token_reaches_the_runner(tmp_path):
     parent, me = os.getppid(), os.getpid()
     base = {
-        PUBLISH_SLOT_INHERITED_ENV: f"{parent}=claude-klabauter=host/1/s/n",
+        PUBLISH_SLOT_INHERITED_ENV: f"{parent}=agent-klabauter=host/1/s/n",
         INHERITED_LOCK_ROOTS_ENV: f"{parent}=/dest",
     }
     env = baseline_export.export_env(tmp_path / "x", base)
     assert decode_inherited(env[PUBLISH_SLOT_INHERITED_ENV], me) == {
-        "claude-klabauter": "host/1/s/n"
+        "agent-klabauter": "host/1/s/n"
     }
     assert env[INHERITED_LOCK_ROOTS_ENV] == f"{me}=/dest"
 
 
 def test_entries_stamped_by_anyone_else_are_dropped(tmp_path):
-    base = {PUBLISH_SLOT_INHERITED_ENV: "1=claude-klabauter=host/1/s/n", INHERITED_LOCK_ROOTS_ENV: "junk"}
+    base = {PUBLISH_SLOT_INHERITED_ENV: "1=agent-klabauter=host/1/s/n", INHERITED_LOCK_ROOTS_ENV: "junk"}
     env = baseline_export.export_env(tmp_path / "x", base)
     assert PUBLISH_SLOT_INHERITED_ENV not in env
     assert INHERITED_LOCK_ROOTS_ENV not in env

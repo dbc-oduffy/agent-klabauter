@@ -24,7 +24,7 @@ Real-op seam plumbing (2026-07-21 trampoline flip, harness repair): draft/list
 dispatch through cc_invoke.route_mutation onto the engine repo's memo.draft/
 memo.list_outbox ops — there is no local direct-write fallback. Tests
 exercising these verbs need a fixture-resolvable engine root (via
-`_resolve_test_claude_klabauter_root`, the same cc_invoke four-rung ladder
+`_resolve_test_agent_klabauter_root`, the same cc_invoke four-rung ladder
 test_cross_repo_memo.py's helper of the same name uses) and, for draft (whose
 engine op classifies/resolves the `to` receiver directly against
 `<COORDINATOR_SETTINGS_HOME>/machine-local/registry.toml` via stdlib tomllib
@@ -79,17 +79,17 @@ def _sibling_content_root_probe() -> str:
     Returns "" if no candidate carries the manifest.
     """
     here = os.path.dirname(os.path.abspath(__file__))
-    claude_klabauter_root = here
+    agent_klabauter_root = here
     for _ in range(8):
-        if os.path.isdir(os.path.join(claude_klabauter_root, ".git")):
+        if os.path.isdir(os.path.join(agent_klabauter_root, ".git")):
             break
-        parent = os.path.dirname(claude_klabauter_root)
-        if parent == claude_klabauter_root:
+        parent = os.path.dirname(agent_klabauter_root)
+        if parent == agent_klabauter_root:
             return ""
-        claude_klabauter_root = parent
+        agent_klabauter_root = parent
     else:
         return ""
-    candidate = os.path.join(os.path.dirname(claude_klabauter_root), "coordinator-content-repo")
+    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "coordinator-content-repo")
     manifest = os.path.join(
         candidate, "coordinator", "schemas", "coordinator-registry.manifest.json"
     )
@@ -228,20 +228,20 @@ def skip_test(name: str, reason: str) -> None:
     print(msg)
 
 
-def _resolve_test_claude_klabauter_root() -> str | None:
+def _resolve_test_agent_klabauter_root() -> str | None:
     lib_dir = os.path.join(os.path.dirname(_script_path()), "lib")
     if lib_dir not in sys.path:
         sys.path.insert(0, lib_dir)
     import cc_invoke  # noqa: E402 (late import after sys.path manipulation)
     try:
-        return cc_invoke._resolve_claude_klabauter_root()
+        return cc_invoke._resolve_agent_klabauter_root()
     except RuntimeError:
         return None
 
 
 def _write_registry_toml(settings_home: str, entries: dict[str, str]) -> None:
     """Write an ISOLATED machine-local registry.toml under settings_home mapping
-    each repos.<key> -> path — the exact surface claude-klabauter's memo.draft/memo.send
+    each repos.<key> -> path — the exact surface agent-klabauter's memo.draft/memo.send
     ops read directly via stdlib tomllib (COORDINATOR_SETTINGS_HOME/machine-local/
     registry.toml). Distinct from MACHINE_LOCAL_IMPL, which only affects this
     CLI's OWN (DoE-side) machine-local lookups (sender-identity WARNING,
@@ -323,8 +323,8 @@ def _run_dispatcher_in_repo(
 def test_draft_creates_outbox_file() -> None:
     name = "test_draft_creates_outbox_file"
 
-    claude_klabauter_root = _resolve_test_claude_klabauter_root()
-    if claude_klabauter_root is None:
+    agent_klabauter_root = _resolve_test_agent_klabauter_root()
+    if agent_klabauter_root is None:
         skip_test(name, "the engine root is unresolvable on this machine — cannot exercise the real memo.draft op")
         return
 
@@ -340,7 +340,7 @@ def test_draft_creates_outbox_file() -> None:
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
             "COORDINATOR_SETTINGS_HOME": claude_home,
-            "COORDINATOR_ENGINE_ROOT": claude_klabauter_root,
+            "COORDINATOR_ENGINE_ROOT": agent_klabauter_root,
         }
 
         result = _run_dispatcher_in_repo(
@@ -379,7 +379,7 @@ def test_draft_creates_outbox_file() -> None:
         if not fm.get("summary"):
             raise AssertionError(f"{name}: " + (f"'summary' field missing. fields: {fm}"))
 
-        # Assert body placeholder present. Wording now comes from claude-klabauter's
+        # Assert body placeholder present. Wording now comes from agent-klabauter's
         # memo_draft.py _BODY_PLACEHOLDER (engine now owns draft composition,
         # 2026-07-21 A8 cutover) — "deliver it via memo.send" replaces the old
         # CLI-local "cross-repo-memo send" literal; check for the durable
@@ -398,8 +398,8 @@ def test_draft_creates_outbox_file() -> None:
 def test_draft_collision_exits_2() -> None:
     name = "test_draft_collision_exits_2"
 
-    claude_klabauter_root = _resolve_test_claude_klabauter_root()
-    if claude_klabauter_root is None:
+    agent_klabauter_root = _resolve_test_agent_klabauter_root()
+    if agent_klabauter_root is None:
         skip_test(name, "the engine root is unresolvable on this machine — cannot exercise the real memo.draft op")
         return
 
@@ -414,7 +414,7 @@ def test_draft_collision_exits_2() -> None:
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
             "COORDINATOR_SETTINGS_HOME": claude_home,
-            "COORDINATOR_ENGINE_ROOT": claude_klabauter_root,
+            "COORDINATOR_ENGINE_ROOT": agent_klabauter_root,
         }
 
         result1 = _run_dispatcher_in_repo(
@@ -500,7 +500,7 @@ def _make_mock_machine_local_keys_and_get(tmpdir: str, key_paths: dict) -> str:
 # key -> WARNING, draft still created" fallthrough. That function was DELETED
 # 2026-07-21 (see coordinator/bin/cross-repo-memo.py:966 "_classify_receiver
 # (draft-time receiver classification) DELETED"); its sole caller now passes
-# classify_receiver:True to claude-klabauter's memo.draft, whose engine-side
+# classify_receiver:True to agent-klabauter's memo.draft, whose engine-side
 # _classify_receiver_for_draft has NO analogous "warn but proceed" branch — a
 # `to` that fails resolve_receiver_inbox (present-with-empty-value or fully
 # absent registry key; read_registry_repos() treats both identically per its
@@ -513,8 +513,8 @@ def _make_mock_machine_local_keys_and_get(tmpdir: str, key_paths: dict) -> str:
 def test_draft_resolved_sibling_receiver_ok() -> None:
     name = "test_draft_resolved_sibling_receiver_ok"
 
-    claude_klabauter_root = _resolve_test_claude_klabauter_root()
-    if claude_klabauter_root is None:
+    agent_klabauter_root = _resolve_test_agent_klabauter_root()
+    if agent_klabauter_root is None:
         skip_test(name, "the engine root is unresolvable on this machine — cannot exercise the real memo.draft op")
         return
 
@@ -533,7 +533,7 @@ def test_draft_resolved_sibling_receiver_ok() -> None:
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
             "COORDINATOR_SETTINGS_HOME": claude_home,
-            "COORDINATOR_ENGINE_ROOT": claude_klabauter_root,
+            "COORDINATOR_ENGINE_ROOT": agent_klabauter_root,
         }
 
         result = _run_dispatcher_in_repo(
@@ -570,8 +570,8 @@ def test_draft_premise_check_advisory_fires_and_does_not_crash() -> None:
     """
     name = "test_draft_premise_check_advisory_fires_and_does_not_crash"
 
-    claude_klabauter_root = _resolve_test_claude_klabauter_root()
-    if claude_klabauter_root is None:
+    agent_klabauter_root = _resolve_test_agent_klabauter_root()
+    if agent_klabauter_root is None:
         skip_test(name, "the engine root is unresolvable on this machine — cannot exercise the real memo.draft op")
         return
 
@@ -590,7 +590,7 @@ def test_draft_premise_check_advisory_fires_and_does_not_crash() -> None:
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
             "COORDINATOR_SETTINGS_HOME": claude_home,
-            "COORDINATOR_ENGINE_ROOT": claude_klabauter_root,
+            "COORDINATOR_ENGINE_ROOT": agent_klabauter_root,
         }
 
         result = _run_dispatcher_in_repo(
@@ -635,8 +635,8 @@ def _backdate_file(path: str, seconds_ago: float) -> None:
 def test_list_enumerates_with_age() -> None:
     name = "test_list_enumerates_with_age"
 
-    claude_klabauter_root = _resolve_test_claude_klabauter_root()
-    if claude_klabauter_root is None:
+    agent_klabauter_root = _resolve_test_agent_klabauter_root()
+    if agent_klabauter_root is None:
         skip_test(name, "the engine root is unresolvable on this machine — cannot exercise the real memo.list_outbox op")
         return
 
@@ -649,7 +649,7 @@ def test_list_enumerates_with_age() -> None:
         env = {
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
-            "COORDINATOR_ENGINE_ROOT": claude_klabauter_root,
+            "COORDINATOR_ENGINE_ROOT": agent_klabauter_root,
         }
 
         today = datetime.date.today().isoformat()
@@ -721,8 +721,8 @@ def test_list_enumerates_with_age() -> None:
 def test_list_empty_prints_no_drafts() -> None:
     name = "test_list_empty_prints_no_drafts"
 
-    claude_klabauter_root = _resolve_test_claude_klabauter_root()
-    if claude_klabauter_root is None:
+    agent_klabauter_root = _resolve_test_agent_klabauter_root()
+    if agent_klabauter_root is None:
         skip_test(name, "the engine root is unresolvable on this machine — cannot exercise the real memo.list_outbox op")
         return
 
@@ -735,7 +735,7 @@ def test_list_empty_prints_no_drafts() -> None:
         env = {
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
-            "COORDINATOR_ENGINE_ROOT": claude_klabauter_root,
+            "COORDINATOR_ENGINE_ROOT": agent_klabauter_root,
         }
 
 
@@ -1023,8 +1023,8 @@ def test_topic_is_folded_to_lowercase_when_that_makes_a_valid_slug() -> None:
 
 def test_draft_body_file_composes_a_sendable_body() -> None:
     name = "test_draft_body_file_composes_a_sendable_body"
-    claude_klabauter_root = _resolve_test_claude_klabauter_root()
-    if claude_klabauter_root is None:
+    agent_klabauter_root = _resolve_test_agent_klabauter_root()
+    if agent_klabauter_root is None:
         skip_test(name, "the engine root is unresolvable on this machine")
         return
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -1037,7 +1037,7 @@ def test_draft_body_file_composes_a_sendable_body() -> None:
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
             "COORDINATOR_SETTINGS_HOME": claude_home,
-            "COORDINATOR_ENGINE_ROOT": claude_klabauter_root,
+            "COORDINATOR_ENGINE_ROOT": agent_klabauter_root,
         }
         body_path = os.path.join(tmpdir, "body.md")
         with open(body_path, "w", encoding="utf-8") as f:

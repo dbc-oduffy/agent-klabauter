@@ -2,9 +2,9 @@
 seam requested by DoE's validate-frontmatter-schema.js node-hook port (cross-repo
 memo 2026-07-22, claude-central-em). Distinct from test_schema_validate.py's
 coverage of validate()/validate_frontmatter(), which are name-keyed against
-Claude-klabauter's own vendored _SCHEMAS_DIR — these tests construct schema objects
+Agent-klabauter's own vendored _SCHEMAS_DIR — these tests construct schema objects
 inline (never touching disk) to prove the function validates a foreign
-caller-supplied schema corpus without shadowing through claude-klabauter's vendored set,
+caller-supplied schema corpus without shadowing through agent-klabauter's vendored set,
 and that it never raises regardless of malformed input.
 """
 
@@ -215,7 +215,7 @@ class TestValidateFrontmatterObjNeverRaises:
 
 
 class TestValidateFrontmatterObjNoDiskAccess:
-    def test_never_touches_claude_klabauter_vendored_schemas_dir(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_never_touches_agent_klabauter_vendored_schemas_dir(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """schema_obj is caller-owned — validate_frontmatter_obj must never call
         load_schemas() or resolve _SCHEMAS_DIR itself. Patch load_schemas to
         raise if invoked; a passing call proves no schema-directory read

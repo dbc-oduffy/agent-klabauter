@@ -6,8 +6,8 @@ from coordinator_core.ops.dispatch_emit.ask_compose import NO_MANIFEST_PREFIX
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_DEPENDENTS_UNSTARTED
 from coordinator_core.ops.dispatch_emit.halt_remedy_class import HALT_REMEDY, MECHANICAL
 
-_PARK = "claude-klabauter:land-refusal-dependents-unstarted"
-_MANIFEST = "claude-klabauter:land-refusal-no-folded-stage-manifest"
+_PARK = "agent-klabauter:land-refusal-dependents-unstarted"
+_MANIFEST = "agent-klabauter:land-refusal-no-folded-stage-manifest"
 
 
 def test_dependents_unstarted_is_a_registered_park_engine_bug_with_a_queue_row_owner():

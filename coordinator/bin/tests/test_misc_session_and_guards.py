@@ -257,13 +257,13 @@ class AutonomousSentinelTests(unittest.TestCase):
 
     def test_import_failure_exits_transport_fail(self):
         with mock.patch.object(
-            _cli, "_import_resolve_session_id", side_effect=RuntimeError("no claude-klabauter root")
+            _cli, "_import_resolve_session_id", side_effect=RuntimeError("no agent-klabauter root")
         ):
             stderr = io.StringIO()
             with redirect_stderr(stderr):
                 rc = _cli._cmd_autonomous_sentinel(["enable", "--mode", "autonomous"])
         self.assertEqual(rc, _cli._TRANSPORT_FAIL)
-        self.assertIn("CLAUDE_KLABAUTER_ROOT resolution failed", stderr.getvalue())
+        self.assertIn("AGENT_KLABAUTER_ROOT resolution failed", stderr.getvalue())
 
 
 class MainDispatchTests(unittest.TestCase):

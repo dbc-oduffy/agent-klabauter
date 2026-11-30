@@ -12,7 +12,7 @@ repo, without linking against `coordinator_core`.
 `completion_receipts.collect` is an emit *section*, a plain in-process
 function with NO registered op behind it, so this file does not use
 `op_trampoline.run()`; it reuses `resolve_repo_root_or_exit()` and
-`resolve_claude_klabauter_root_or_exit()` and hand-implements the exit-1 diagnostic
+`resolve_agent_klabauter_root_or_exit()` and hand-implements the exit-1 diagnostic
 convention around its own `collect(ctx)` call.
 
 Every receipt is emitted, superseded ones included (`superseded` is derived
@@ -41,7 +41,7 @@ from pathlib import Path
 _BIN_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
-_BOOTSTRAPPED_NAMES = ("resolve_claude_klabauter_root_or_exit", "resolve_repo_root_or_exit")
+_BOOTSTRAPPED_NAMES = ("resolve_agent_klabauter_root_or_exit", "resolve_repo_root_or_exit")
 
 
 def _bootstrap_op_trampoline() -> None:
@@ -50,12 +50,12 @@ def _bootstrap_op_trampoline() -> None:
 
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from op_trampoline import (
-        resolve_claude_klabauter_root_or_exit as _resolve_claude_klabauter_root_or_exit,
+        resolve_agent_klabauter_root_or_exit as _resolve_agent_klabauter_root_or_exit,
         resolve_repo_root_or_exit as _resolve_repo_root_or_exit,
     )
 
     for _name, _value in (
-        ("resolve_claude_klabauter_root_or_exit", _resolve_claude_klabauter_root_or_exit),
+        ("resolve_agent_klabauter_root_or_exit", _resolve_agent_klabauter_root_or_exit),
         ("resolve_repo_root_or_exit", _resolve_repo_root_or_exit),
     ):
         globals().setdefault(_name, _value)
@@ -89,7 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     if any(n not in globals() for n in _BOOTSTRAPPED_NAMES):
         _bootstrap_op_trampoline()
-    resolve_claude_klabauter_root_or_exit = globals()["resolve_claude_klabauter_root_or_exit"]
+    resolve_agent_klabauter_root_or_exit = globals()["resolve_agent_klabauter_root_or_exit"]
     resolve_repo_root_or_exit = globals()["resolve_repo_root_or_exit"]
 
     argv = sys.argv[1:] if argv is None else argv
@@ -100,9 +100,9 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(repo_root, int):
         return repo_root
 
-    claude_klabauter_root = resolve_claude_klabauter_root_or_exit("query-completion-receipts")
-    if isinstance(claude_klabauter_root, int):
-        return claude_klabauter_root
+    agent_klabauter_root = resolve_agent_klabauter_root_or_exit("query-completion-receipts")
+    if isinstance(agent_klabauter_root, int):
+        return agent_klabauter_root
 
     try:
         from coordinator_core.ops.emit.resolvers import resolve_context

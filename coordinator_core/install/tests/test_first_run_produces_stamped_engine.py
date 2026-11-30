@@ -36,22 +36,22 @@ def _fake_registry_set(monkeypatch, request):
 
 
 def test_provisions_without_any_machine_local_cli(monkeypatch, tmp_path, request):
-    build_dest = tmp_path / "settings-home" / "engine-build" / "claude-klabauter"
+    build_dest = tmp_path / "settings-home" / "engine-build" / "agent-klabauter"
     monkeypatch.setattr("coordinator_core.machine_resolver.registry_get", lambda key: None)
     monkeypatch.setattr(
         "coordinator_core._settings_home.settings_home", lambda: tmp_path / "settings-home"
     )
 
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    (claude_klabauter_root / "coordinator" / "bin" / "publish.py").write_text("# fake\n", encoding="utf-8")
-    assert not (claude_klabauter_root / "coordinator" / "bin" / "machine-local").exists()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    (agent_klabauter_root / "coordinator" / "bin" / "publish.py").write_text("# fake\n", encoding="utf-8")
+    assert not (agent_klabauter_root / "coordinator" / "bin" / "machine-local").exists()
 
     stamp_path = build_dest / "coordinator_core" / "_engine_stamp"
     recorder = []
     monkeypatch.setattr(first_run, "_run", _fake_run_factory(recorder, stamp_path=stamp_path))
 
-    assert first_run.provision_stamped_engine(claude_klabauter_root) is True
+    assert first_run.provision_stamped_engine(agent_klabauter_root) is True
     assert (first_run._KLABAUTER_MIRROR_REGISTRY_KEY, str(build_dest)) in request.node.registry_writes
     assert not any("machine-local" in str(part) for argv in recorder for part in argv)
 
@@ -78,16 +78,16 @@ def test_already_stamped_is_idempotent_noop(monkeypatch, tmp_path, request):
 
 
 def test_fresh_box_git_inits_registers_and_runs_publish(monkeypatch, tmp_path, request):
-    build_dest = tmp_path / "settings-home" / "engine-build" / "claude-klabauter"
+    build_dest = tmp_path / "settings-home" / "engine-build" / "agent-klabauter"
 
     monkeypatch.setattr("coordinator_core.machine_resolver.registry_get", lambda key: None)
     monkeypatch.setattr(
         "coordinator_core._settings_home.settings_home", lambda: tmp_path / "settings-home"
     )
 
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    (claude_klabauter_root / "coordinator" / "bin" / "publish.py").write_text("# fake\n", encoding="utf-8")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    (agent_klabauter_root / "coordinator" / "bin" / "publish.py").write_text("# fake\n", encoding="utf-8")
 
     stamp_path = build_dest / "coordinator_core" / "_engine_stamp"
     recorder = []
@@ -97,7 +97,7 @@ def test_fresh_box_git_inits_registers_and_runs_publish(monkeypatch, tmp_path, r
         _fake_run_factory(recorder, publish_rc=0, stamp_path=stamp_path),
     )
 
-    result = first_run.provision_stamped_engine(claude_klabauter_root)
+    result = first_run.provision_stamped_engine(agent_klabauter_root)
 
     assert result is True
     assert build_dest.is_dir()
@@ -106,22 +106,22 @@ def test_fresh_box_git_inits_registers_and_runs_publish(monkeypatch, tmp_path, r
     argvs = recorder
     assert any(a[:2] == ["git", "init"] for a in argvs)
     assert any(a[:1] == ["git"] and "commit" in a for a in argvs)
-    assert any(str(claude_klabauter_root / "coordinator" / "bin" / "publish.py") in a for a in argvs)
+    assert any(str(agent_klabauter_root / "coordinator" / "bin" / "publish.py") in a for a in argvs)
     assert request.node.registry_writes == [
         (first_run._KLABAUTER_MIRROR_REGISTRY_KEY, str(build_dest)),
     ]
 
 
 def test_publish_round_failure_warns_and_returns_false(monkeypatch, tmp_path, capsys, request):
-    build_dest = tmp_path / "settings-home" / "engine-build" / "claude-klabauter"
+    build_dest = tmp_path / "settings-home" / "engine-build" / "agent-klabauter"
     monkeypatch.setattr("coordinator_core.machine_resolver.registry_get", lambda key: None)
     monkeypatch.setattr(
         "coordinator_core._settings_home.settings_home", lambda: tmp_path / "settings-home"
     )
 
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    (claude_klabauter_root / "coordinator" / "bin" / "publish.py").write_text("# fake\n", encoding="utf-8")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    (agent_klabauter_root / "coordinator" / "bin" / "publish.py").write_text("# fake\n", encoding="utf-8")
 
     recorder = []
     monkeypatch.setattr(
@@ -130,7 +130,7 @@ def test_publish_round_failure_warns_and_returns_false(monkeypatch, tmp_path, ca
         _fake_run_factory(recorder, publish_rc=1, stamp_path=build_dest / "coordinator_core" / "_engine_stamp"),
     )
 
-    result = first_run.provision_stamped_engine(claude_klabauter_root)
+    result = first_run.provision_stamped_engine(agent_klabauter_root)
 
     assert result is False
     err = capsys.readouterr().err
@@ -146,12 +146,12 @@ def test_git_init_failure_warns_and_returns_false(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(
         "coordinator_core._settings_home.settings_home", lambda: tmp_path / "settings-home"
     )
-    claude_klabauter_root = tmp_path / "claude-klabauter"
+    agent_klabauter_root = tmp_path / "agent-klabauter"
 
     recorder = []
     monkeypatch.setattr(first_run, "_run", _fake_run_factory(recorder, git_ok=False))
 
-    result = first_run.provision_stamped_engine(claude_klabauter_root)
+    result = first_run.provision_stamped_engine(agent_klabauter_root)
 
     assert result is False
     assert "git init" in capsys.readouterr().err
@@ -168,14 +168,14 @@ def test_registry_write_failure_warns_and_returns_false(monkeypatch, tmp_path, c
 
     monkeypatch.setattr(first_run, "registry_set", _raising_set)
 
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    (claude_klabauter_root / "coordinator" / "bin" / "publish.py").write_text("# fake\n", encoding="utf-8")
-    stamp_path = tmp_path / "settings-home" / "engine-build" / "claude-klabauter" / "coordinator_core" / "_engine_stamp"
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    (agent_klabauter_root / "coordinator" / "bin" / "publish.py").write_text("# fake\n", encoding="utf-8")
+    stamp_path = tmp_path / "settings-home" / "engine-build" / "agent-klabauter" / "coordinator_core" / "_engine_stamp"
     recorder = []
     monkeypatch.setattr(first_run, "_run", _fake_run_factory(recorder, stamp_path=stamp_path))
 
-    assert first_run.provision_stamped_engine(claude_klabauter_root) is False
+    assert first_run.provision_stamped_engine(agent_klabauter_root) is False
     err = capsys.readouterr().err
     assert first_run._KLABAUTER_MIRROR_REGISTRY_KEY in err
     assert "read-only" in err

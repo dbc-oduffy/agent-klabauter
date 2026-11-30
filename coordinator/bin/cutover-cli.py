@@ -86,7 +86,7 @@ def _repo_root_for(record_path: str) -> str:
     """Resolve the git repo root the record lives under.
 
     Records live DoE-side (`state/roadmap/lifecycle-vocab/cutovers/`, per plan
-    § D2/D5), never under this claude-klabauter checkout — the engine call itself
+    § D2/D5), never under this agent-klabauter checkout — the engine call itself
     crosses that boundary (C4c's `resolve_doe_repo_path()`), so this forwarder
     resolves relative to the record's OWN containing repo, not `_SCRIPT_DIR`.
     """
@@ -94,11 +94,11 @@ def _repo_root_for(record_path: str) -> str:
     start_dir = os.path.dirname(abs_record) if os.path.isfile(abs_record) else abs_record
     try:
         import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-        from cc_invoke import _resolve_claude_klabauter_root
+        from cc_invoke import _resolve_agent_klabauter_root
 
-        claude_klabauter_root = _resolve_claude_klabauter_root()
-        if claude_klabauter_root and claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        agent_klabauter_root = _resolve_agent_klabauter_root()
+        if agent_klabauter_root and agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core.git.repo_root import show_toplevel
 
         return show_toplevel(start_dir) or os.getcwd()
@@ -231,7 +231,7 @@ def _cmd_confirm_consumer(rest: list[str]) -> int:
         import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
         from cc_invoke import require_dispatch_engine_on_path
 
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
         print(f"cutover-cli: confirm-consumer: engine-root resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL

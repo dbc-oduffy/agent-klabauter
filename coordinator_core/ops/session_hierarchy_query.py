@@ -10,12 +10,12 @@ workstream slug, returns the ``session_id``s that belong to it. Given a
 ``session_type``. Operates over the UNION of all per-machine shards — a
 query answers across every machine's derived projection, not just one.
 
-Shard default location: this op resolves claude-klabauter's OWN worktree root the same
+Shard default location: this op resolves agent-klabauter's OWN worktree root the same
 way ``session_hierarchy_derive._engine_worktree_root`` does (``Path(__file__)``
 + ``git rev-parse``), and defaults the shard directory to
 ``<engine-worktree>/state`` — NOT the caller's ``repo_root``. This mirrors
 derive's "engine-self-checkout op" posture (module docstring there): post
-T3a-g3c cutover, shards are written into claude-klabauter's own checkout regardless of
+T3a-g3c cutover, shards are written into agent-klabauter's own checkout regardless of
 which repo dispatches the query, so the query default must look there too.
 The bash oracle's default (``${REPO_ROOT}/state`` relative to the SCRIPT's
 OWN location) predates that cutover and would silently find zero shards when

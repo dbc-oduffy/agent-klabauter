@@ -9,7 +9,7 @@ Spec backlink:
   coordinator/bin/lib/schema.js — validateRecord, validateJsonSchemaNode,
     CROSS_FIELD_RULES['handoff'], applyCrossFieldRules.
   HISTORICAL: that file no longer exists in any repo. It moved coordinator-content-repo ->
-  claude-klabauter 2026-07-22 (b644d5a9b / 5ffc537876) and was deleted here 2026-07-24
+  agent-klabauter 2026-07-22 (b644d5a9b / 5ffc537876) and was deleted here 2026-07-24
   (480ad8f867 / 90de9c3083, the de-node cutover). Every "Port of schema.js:NNNN"
   citation below is provenance for a completed port, not a live oracle to
   reconcile against — this module is the oracle. Read a body via
@@ -222,7 +222,7 @@ with _PLAN_TASKS_SCHEMA.open("r", encoding="utf-8") as _plan_tasks_schema_f:
 
 
 def _plan_tasks_schema_without_pm_approved_required(schema: dict | None = None) -> dict:
-    """`schema` (default `_PLAN_TASKS_SCHEMA_DICT`, claude-klabauter's own vendored copy)
+    """`schema` (default `_PLAN_TASKS_SCHEMA_DICT`, agent-klabauter's own vendored copy)
     minus the allOf branches that make `pm_approved` a REQUIRED key.
 
     Used for rows on a GOVERNED plan, where authorization is carried by the
@@ -244,7 +244,7 @@ def _plan_tasks_schema_without_pm_approved_required(schema: dict | None = None) 
 
     Lives HERE (frontmatter layer), not in `ops/plan_tasks_mutate.py` where
     it originated — `write_guards/` must not import from `ops/` (that
-    inverts the claude-klabauter layering), and the mutate op and both write guards
+    inverts the agent-klabauter layering), and the mutate op and both write guards
     (deny + advisory) all need the identical filtering LOGIC. One home in
     the layer both sides can already import from.
 
@@ -252,13 +252,13 @@ def _plan_tasks_schema_without_pm_approved_required(schema: dict | None = None) 
     `_PLAN_TASKS_SCHEMA_DICT`) because the two write guards resolve their
     OWN `plan-tasks` schema object from DoE's vendored corpus
     (`coordinator/schemas/plan-tasks.schema.json`, a copy that is known to
-    have drifted from claude-klabauter's own — see the "config-edit re-vendor gap"
+    have drifted from agent-klabauter's own — see the "config-edit re-vendor gap"
     noted in cross-repo/inbox/2026-07-29-coordinator-content-repo-em-grouping-
     discriminator-correction.md — and is tracked separately by
     `check_schema_drift`). The `allOf`-branch shape this function strips is
     identical in both copies, so the SAME transform applies regardless of
     which physical schema object a caller holds; a write guard passes its
-    own resolved schema in rather than silently substituting claude-klabauter's
+    own resolved schema in rather than silently substituting agent-klabauter's
     vendored copy (which would also change unrelated behaviour, e.g. the
     `change_kind` enum's `config-edit` value).
     """
@@ -293,7 +293,7 @@ def _coerce_dates_to_strings(obj: Any) -> Any:
     BY FILE PATH and calls `validate_frontmatter_obj`; their whole artifact
     corpus runs through it (`coordinator/tests/test_artifact_corpus_validates_
     against_schema.py` on their side), so a date rejected here fails records
-    that are correct on disk. Standing ruling, DoE PM + claude-klabauter PM, cross-repo
+    that are correct on disk. Standing ruling, DoE PM + agent-klabauter PM, cross-repo
     memo 2026-08-06. Pinned by `tests/test_validate_frontmatter_obj.py ::
     TestValidateFrontmatterObjTypeStringDateAcceptanceRegression`.
 
@@ -569,7 +569,7 @@ def _validate_json_schema_node(
     false and schema-valued — a schema-valued additionalProperties recurses
     into every key not declared in this node's `properties`, same as
     `properties`/`propertyNames` do), items,
-    if/then/else (object-level conditional; claude-klabauter-local addition —
+    if/then/else (object-level conditional; agent-klabauter-local addition —
     see handoff.schema.json's deployment_state==ready_to_fire ->
     gate_dependency-forbidden rule, added for C1's schema-hardening
     sub-step). const (used only inside an if-branch's properties, e.g.
@@ -2837,7 +2837,7 @@ def _cf_gate_evidence_legs_shape(fm: dict) -> ErrorDict | None:
                 'error': 'required field missing',
                 'hint': (
                     f'kind: {kind} requires repo — a registry key (e.g. Content_root, '
-                    'claude_klabauter), never inferred from context (ruling 6).'
+                    'agent_klabauter), never inferred from context (ruling 6).'
                 ),
             }
 
@@ -2993,7 +2993,7 @@ _PLAN_TASKS_PM_APPROVAL_GATED_DISPOSITIONS = frozenset({'backlogged', 'wont_do'}
 
 # The GOVERNED leg's own set, widened for `spun_off` on 2026-08-30 when
 # plan.schema.json 2.13.0 was vendored and brought `grouping_approvals.
-# spun_off` with it (DR-183's claude-klabauter half, unblocked by that key arriving).
+# spun_off` with it (DR-183's agent-klabauter half, unblocked by that key arriving).
 # Deliberately a SECOND set rather than one widened in place: the legacy
 # per-row `pm_approved` leg above stays `{'backlogged', 'wont_do'}`, because
 # widening it retroactively invalidates 16 `spun_off` rows across 10 legacy
@@ -3276,14 +3276,14 @@ def _cf_queue_disposition_shape(
     here, per the primitive's own negative-spec against per-token vocabulary
     creeping into the shared function.
 
-    SCOPED TO CLAUDE-KLABAUTER'S OWN CORPUS, and inert by default — `local_queue_corpus`
+    SCOPED TO AGENT-KLABAUTER'S OWN CORPUS, and inert by default — `local_queue_corpus`
     must be passed true or this rule does nothing. Coordinator-content-repo imports THIS FILE
-    by path (`Path(claude_klabauter_root) / "coordinator_core" / "frontmatter" /
+    by path (`Path(agent_klabauter_root) / "coordinator_core" / "frontmatter" /
     "schema_validate.py"`, e.g. their `test_artifact_corpus_validates_against_
     schema.py`) with no re-vendor and no version gate, so an unscoped rule here
     changes enforcement on their corpus the instant it lands on our disk. That
     is the seam the version gate exists to prevent, and it is why DoE asked for
-    this rule to stay claude-klabauter-scoped and opt in on their own schedule
+    this rule to stay agent-klabauter-scoped and opt in on their own schedule
     (`cross-repo/inbox/2026-08-28-coordinator-content-repo-em-doe-schema-branch-already-
     landed-and-scoping-answers.md`; adopted as this plan's C6 decision).
 
@@ -3299,9 +3299,9 @@ def _cf_queue_disposition_shape(
     The discriminator is the SCHEMA'S provenance, because it is the only one
     this layer has: a record path never reaches a pure (schema, content)
     validator. `validate_frontmatter` passes true only when resolving against
-    claude-klabauter's own vendored `_SCHEMAS_DIR`; a caller-supplied foreign schema
+    agent-klabauter's own vendored `_SCHEMAS_DIR`; a caller-supplied foreign schema
     object (`validate_frontmatter_obj`, the seam DoE's port was given) never
-    does. Default false is the fail-safe direction: a claude-klabauter path that forgets
+    does. Default false is the fail-safe direction: a agent-klabauter path that forgets
     to opt in loses enforcement here and still has C4's write-guard deny above
     it, whereas a default of true silently re-breaks a sibling repo.
     """
@@ -3382,7 +3382,7 @@ def _cf_queue_disposition_shape(
 
 
 # `writes` landed as an optional field on plan-tasks.schema.json 1.7.0
-# (2026-07-19-pcli-phase2-stubs-claude-klabauter-contracts.md C2). Enforcement below is
+# (2026-07-19-pcli-phase2-stubs-agent-klabauter-contracts.md C2). Enforcement below is
 # going-forward only, gated on THIS date — the date `_cf_plan_tasks_writes_declared`
 # itself was wired in, not the field's own schema-bump date. A plan created
 # before this cutoff was authored under a regime where declaring `writes` was
@@ -3710,7 +3710,7 @@ def check_plan_tasks_ordering(source: str) -> ErrorDict | None:
 # Contract: cross-repo/archive/2026-07-29-coordinator-content-repo-em-grouping-approval-contract.md
 # (actioned; moved from inbox/ to archive/ — see line ~2411 below), as amended
 # by our reply (coordinator-content-repo
-# cross-repo/inbox/2026-07-29-claude-klabauter-em-grouping-approval-contract-confirmed.md).
+# cross-repo/inbox/2026-07-29-agent-klabauter-em-grouping-approval-contract-confirmed.md).
 #
 # WHY THIS IS NOT A PER-ROW CROSS-FIELD RULE. DoE's memo asked us to extend
 # `_cf_plan_tasks_disposition_shape` above. We could not, and said so. That
@@ -3999,7 +3999,7 @@ def check_plan_tasks_grouping_approval(source: str) -> ErrorDict | None:
     authoring the block itself a schema violation. The key could not originate
     here either: plan.schema.json is vendored byte-for-byte and
     `check_schema_drift` enforces that parity with no pin or tolerance escape,
-    so coordinator-content-repo authored and bumped it and claude-klabauter re-vendored.
+    so coordinator-content-repo authored and bumped it and agent-klabauter re-vendored.
 
     The widen is GOVERNED-only: `spun_off` joins the set this check scans
     (`_PLAN_TASKS_GOVERNED_PM_APPROVAL_GATED_DISPOSITIONS`), while
@@ -4348,7 +4348,7 @@ def plan_tasks_row_errors(
     `schema` is the CALLER-RESOLVED schema — already stripped of the
     `pm_approved`-required branches (`_plan_tasks_schema_without_pm_approved_required`)
     when `governed` is True. Callers differ in which physical schema object
-    they hold (claude-klabauter's vendored copy vs a write guard's DoE-resolved copy)
+    they hold (agent-klabauter's vendored copy vs a write guard's DoE-resolved copy)
     and derive the governed variant once per call, not once per row.
 
     Shared by `plan_tasks_spine_errors`' `per_row` leg (check_plan_tasks_source
@@ -4792,7 +4792,7 @@ def _memo_cf_disposition_superseded_requires_companions(fm: dict) -> ErrorDict |
     """disposition_superseded=true requires superseding_note, superseding_realized_by,
     superseded_at, AND status in (actioned, superseded).
 
-    Native-only rule, no JS oracle (post-DR-210 claude-klabauter owns cross-repo-memo tooling
+    Native-only rule, no JS oracle (post-DR-210 agent-klabauter owns cross-repo-memo tooling
     outright) — the append-only supersede-disposition mechanism
     (coordinator_core.ops.memo_transition._handle_supersede /
     _apply_supersede_fields) records that a reversed verdict now governs an
@@ -4885,10 +4885,10 @@ def _memo_cf_distill_fate(fm: dict) -> ErrorDict | None:
     (docs/plans/*.md) — or the coordinator/docs/... source-repo equivalents. A
     ~/.claude-rooted path (absolute or the literal '~/.claude' prefix) MUST fail —
     detect-then-fail-loud, not detect-then-silently-pick. distill_fate itself is
-    optional/back-compat (absent is valid on legacy memos, backfilled by the claude-klabauter
+    optional/back-compat (absent is valid on legacy memos, backfilled by the agent-klabauter
     memo.triage op); ephemeral and commitment fates impose no in_repo_capture
     requirement here.
-    Spec backlink: docs/plans/2026-07-12-distill-rebuild-claude-klabauter-reliant.md § C2
+    Spec backlink: docs/plans/2026-07-12-distill-rebuild-agent-klabauter-reliant.md § C2
     """
     distill_fate = fm.get('distill_fate')
     if distill_fate is None:
@@ -4900,7 +4900,7 @@ def _memo_cf_distill_fate(fm: dict) -> ErrorDict | None:
             'error': f'invalid enum value "{distill_fate}" for distill_fate',
             'hint': (
                 f'distill_fate must be one of: {", ".join(valid_fates)}. '
-                'Absent is also valid (legacy memos backfilled by the claude-klabauter memo.triage op).'
+                'Absent is also valid (legacy memos backfilled by the agent-klabauter memo.triage op).'
             ),
         }
     if distill_fate != 'ratification':
@@ -5369,8 +5369,8 @@ def validate_frontmatter(fm_dict: dict, schema_path: str | Path) -> list[ErrorDi
     # cross-repo breakage that made the scoping load-bearing). Forwarded via the
     # opt-in keyword mechanism `_apply_cross_field_rules` already documents, so
     # no other rule set sees it. True only when the schema being validated
-    # against is claude-klabauter's OWN vendored copy — a caller validating against a
-    # schema from another tree is not validating claude-klabauter's corpus.
+    # against is agent-klabauter's OWN vendored copy — a caller validating against a
+    # schema from another tree is not validating agent-klabauter's corpus.
     cross_errors = (
         _apply_cross_field_rules(
             fm_dict,
@@ -5396,16 +5396,16 @@ def _load_schema_cached(schema_path: Path) -> tuple[dict, bool]:
     hit = _SCHEMA_CACHE.get(key)
     if hit is None:
         with schema_path.open('r', encoding='utf-8') as f:
-            hit = (json.load(f), _is_claude_klabauter_vendored_schema(schema_path))
+            hit = (json.load(f), _is_agent_klabauter_vendored_schema(schema_path))
         _SCHEMA_CACHE[key] = hit
     return hit
 
 
-def _is_claude_klabauter_vendored_schema(schema_path: str | Path) -> bool:
-    """True when `schema_path` is claude-klabauter's own vendored schema copy.
+def _is_agent_klabauter_vendored_schema(schema_path: str | Path) -> bool:
+    """True when `schema_path` is agent-klabauter's own vendored schema copy.
 
     The provenance discriminator behind `_cf_queue_disposition_shape`'s
-    claude-klabauter-scoping. Resolved rather than string-compared so a relative path, a
+    agent-klabauter-scoping. Resolved rather than string-compared so a relative path, a
     `..`-laden one, or a differently-cased Windows drive letter all answer
     correctly; any resolution failure answers False, which is the inert
     direction for every rule keyed on it.
@@ -5438,17 +5438,17 @@ def validate_memo_cross_fields(fm_dict: dict) -> list[ErrorDict]:
     return _apply_cross_field_rules(fm, 'cross-repo-memo')
 
 
-# DR-210 §2(a) (docs/decisions/DR-210-claude-klabauter-native-tooling-ownership-strangler.md:89)
+# DR-210 §2(a) (docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md:89)
 # assumed a single HEAD-compare fixture: "pulled from DoE-HEAD at check-time, NOT
 # co-vendored with the pinned emitter". This plan REFINES that into two structurally
 # separate checks: check_schema_drift below is a GATING pinned-SHA tamper-check (does
-# the vendored copy still equal what claude-klabauter PINNED at ref?), and
+# the vendored copy still equal what agent-klabauter PINNED at ref?), and
 # check_schema_drift_advisory is a NON-GATING HEAD-vs-pin signal (has DoE moved since?).
 # Refinement, not an override — DR-210's HEAD-compare intent survives in the advisory.
 def check_schema_drift(
     schema_path: str | Path, doe_repo_path: str | Path, ref: str = "HEAD"
 ) -> None:
-    """Tamper-check: prove the vendored schema still equals what claude-klabauter PINNED at ref.
+    """Tamper-check: prove the vendored schema still equals what agent-klabauter PINNED at ref.
 
     Reads the vendored schema at schema_path and compares it byte-for-byte against
     the corresponding file in the DoE repo at the given ref (default HEAD):
@@ -5490,7 +5490,7 @@ def check_schema_drift_batch(
     """The tamper-check over N `(schema_path, ref)` pairs, in TWO spawns whatever N is.
 
     The batched primary; `check_schema_drift` is its one-element call, so the gate
-    and a batched caller (`bin/claude-klabauter-revendor-schema.py::_verify`) run the same
+    and a batched caller (`bin/agent-klabauter-revendor-schema.py::_verify`) run the same
     comparison and a green result from either is the gate's own verdict. The
     per-schema form spawned a `foreign_repo_unusable_reason` probe whose answer does
     not vary with the schema and a `git show` per schema; the probe is hoisted and
@@ -5581,7 +5581,7 @@ def _manifest_blob_field(schema_path: Path, key: str, manifest: object) -> str |
 def _recorded_base_blob(schema_path: Path, manifest: object = None) -> str | None:
     """The DoE blob sha `schema_path` was vendored from, per the manifest beside it.
 
-    The manifest (`vendored-from.json`, written by `bin/claude-klabauter-revendor-schema.py`)
+    The manifest (`vendored-from.json`, written by `bin/agent-klabauter-revendor-schema.py`)
     keeps the base out of the schema bytes, which stay identical to DoE's. None
     when the manifest, or this schema's entry, is absent or malformed.
     """
@@ -5660,7 +5660,7 @@ def _drift_verdict(
         # who did what the message said, turning the gate green as a regression;
         # (b) state/lessons/0000-00-00-sibling-schema-files-opposite-vendor-
         # contracts.yaml -- the same `cp` applied to a co-located SIBLING
-        # clobbered ~31 lines of claude-klabauter-owned validator rules, because
+        # clobbered ~31 lines of agent-klabauter-owned validator rules, because
         # mirror-vs-fork is a per-file property and co-location in schemas/ is
         # not evidence of a shared contract. Both contents are in hand at this
         # raise, so direction is stated, never guessed by the reader.
@@ -5671,7 +5671,7 @@ def _drift_verdict(
             ),
             DIRECTION_WE_BEHIND: (
                 'DoE moved past the recorded base; the vendored copy is unedited. '
-                f'Re-vendor: python3 bin/claude-klabauter-revendor-schema.py {schema_path.name}. '
+                f'Re-vendor: python3 bin/agent-klabauter-revendor-schema.py {schema_path.name}. '
                 'Not a bare cp.'
             ),
             DIRECTION_BOTH: (
@@ -5680,7 +5680,7 @@ def _drift_verdict(
             ),
             None: (
                 f'Direction unknown: no readable base in {VENDORED_FROM_MANIFEST}. '
-                'If DoE moved, re-vendor via bin/claude-klabauter-revendor-schema.py; if the '
+                'If DoE moved, re-vendor via bin/agent-klabauter-revendor-schema.py; if the '
                 'vendored copy was edited, memo DoE. Not a bare cp.'
             ),
         }[direction]
@@ -5721,7 +5721,7 @@ def _parse_semver_tuple(version: str) -> tuple[int, ...] | None:
 
 
 # Leaf paths (as produced by _flatten_json) that check_schema_ahead_of_doe's
-# leaf-retention check is told NOT to require claude-klabauter's copy to retain
+# leaf-retention check is told NOT to require agent-klabauter's copy to retain
 # byte-for-byte -- UNIVERSAL entries only, i.e. ones that apply to every
 # schema in the registry, not to one consumer's content. A consumer-specific
 # exemption (e.g. a single schema's deliberately-rewritten description)
@@ -5739,7 +5739,7 @@ def _parse_semver_tuple(version: str) -> tuple[int, ...] | None:
 #     ("nested-field-additive" is not a substring of "major"), and carries
 #     no schema semantics of its own.
 #   - x-bump-note is NOT listed here: an ahead-bump APPENDS to the note, so
-#     DoE's text is expected to stay a literal substring of claude-klabauter's -- the
+#     DoE's text is expected to stay a literal substring of agent-klabauter's -- the
 #     same append-extend shape prose leaves like `description` have. It is
 #     covered by `_PROSE_ANNOTATION_LEAF_KEYS` below instead (Review:
 #     code-reviewer P1 -- the prior version of this comment claimed
@@ -5756,7 +5756,7 @@ _AHEAD_RETENTION_EXEMPT_PATHS: frozenset[tuple] = frozenset(
 
 # Leaf key names (the LAST segment of a flattened path) whose values are
 # free-form prose annotations that legitimately grow over an ahead-bump --
-# DoE's value being a substring of claude-klabauter's is an honest append, not a
+# DoE's value being a substring of agent-klabauter's is an honest append, not a
 # rewrite, for exactly these keys and no others. A NAMED set, not a suffix
 # match or "x-" prefix glob: a glob would silently absorb any future
 # code-consumed `x-*` key that is NOT prose (see coordinator-content-repo's equivalent
@@ -5794,7 +5794,7 @@ def check_schema_ahead_of_doe(
     exempt_paths: frozenset = frozenset(),
     local_shape_hash: str | None = None,
 ) -> None:
-    """Gating check for a pin declared "claude-klabauter leads DoE, awaiting upward vendor".
+    """Gating check for a pin declared "agent-klabauter leads DoE, awaiting upward vendor".
 
     `exempt_paths` is caller-trusted, same trust level as the module-level
     `_AHEAD_RETENTION_EXEMPT_PATHS` constant it replaced the hardcoded form
@@ -5817,23 +5817,23 @@ def check_schema_ahead_of_doe(
          superseded. A dirty worktree on that path is refused rather than
          silently read past ("cannot check" is the honest answer, not
          "unmoved").
-      2. Claude-klabauter's vendored copy RETAINS every leaf DoE's copy (at `doe_ref`)
+      2. Agent-klabauter's vendored copy RETAINS every leaf DoE's copy (at `doe_ref`)
          declares: exact equality, except (a) the named universal exemptions
          in `_AHEAD_RETENTION_EXEMPT_PATHS`, (b) any path in the caller-supplied
          `exempt_paths` (per-pin, consumer-specific exemptions belong here —
          see `_AHEAD_RETENTION_EXEMPT_PATHS`'s docstring comment), and (c) a
          shared leaf whose path ends in a key named in
          `_PROSE_ANNOTATION_LEAF_KEYS` (`description`, `x-bump-note`), where
-         DoE's value being a substring of claude-klabauter's is treated as an honest
+         DoE's value being a substring of agent-klabauter's is treated as an honest
          append-extend rather than a rewrite. This is deliberately narrower than a general
          substring rule: retention is a DoE-leaf-presence check, not a claim
-         that claude-klabauter's schema *validates* a superset of what DoE's does (leaf
+         that agent-klabauter's schema *validates* a superset of what DoE's does (leaf
          addition can be a narrowing — `additionalProperties: false`, a new
          `required` entry — which this check cannot and does not detect;
          name it "retention", not "superset" or "containment").
-      3. Claude-klabauter's top-level `x-schema-version` parses as strictly greater
+      3. Agent-klabauter's top-level `x-schema-version` parses as strictly greater
          than DoE's `x-schema-version` at `doe_ref`.
-      4. If `local_shape_hash` is supplied, claude-klabauter's CURRENT vendored bytes
+      4. If `local_shape_hash` is supplied, agent-klabauter's CURRENT vendored bytes
          hash to it (`_canonical_schema_text` + sha256) — the ahead-state's
          own local-tamper pin, since `check_schema_drift`'s ordinary byte-pin
          does not run while a schema is ahead-pinned (see
@@ -5858,7 +5858,7 @@ def check_schema_ahead_of_doe(
     check this function CANNOT decide (a dirty DoE worktree, an unparseable
     version) fails closed rather than passing.
 
-    When DoE later vendors claude-klabauter's version (or later), remove this schema's
+    When DoE later vendors agent-klabauter's version (or later), remove this schema's
     entry from the ahead-pin registry and restore an ordinary
     `check_schema_drift` byte-pin call at the new shared SHA — that is the
     designed exit path, not a permanent parking spot.
@@ -5948,7 +5948,7 @@ def check_schema_ahead_of_doe(
             f'"{doe_schema_ref}" since the recorded ref {doe_ref} (it no '
             'longer matches the most recent commit touching that path across '
             'all local refs in the DoE clone). Re-derive the ahead-pin against '
-            'the new DoE state, or -- if DoE has vendored claude-klabauter\'s version -- '
+            'the new DoE state, or -- if DoE has vendored agent-klabauter\'s version -- '
             'remove this ahead-pin entirely and restore an ordinary '
             'check_schema_drift byte-pin at the new shared SHA.\n'
             f'Recorded reason: {reason}\nRecorded provenance: {provenance}'
@@ -6007,7 +6007,7 @@ def check_schema_ahead_of_doe(
     if not_retained:
         raise SchemaDriftError(
             f'Ahead-pin for "{schema_filename}" failed the DoE-leaf-retention '
-            f'check -- claude-klabauter\'s copy no longer retains DoE\'s ref {doe_ref} '
+            f'check -- agent-klabauter\'s copy no longer retains DoE\'s ref {doe_ref} '
             f'content at: {"; ".join(not_retained)}.\n'
             f'Recorded reason: {reason}\nRecorded provenance: {provenance}'
         )
@@ -6024,7 +6024,7 @@ def check_schema_ahead_of_doe(
         )
     if not (local_semver > doe_semver):
         raise SchemaDriftError(
-            f'Ahead-pin for "{schema_filename}" requires claude-klabauter\'s '
+            f'Ahead-pin for "{schema_filename}" requires agent-klabauter\'s '
             f'x-schema-version ({local_version}) to be strictly greater than '
             f'DoE\'s at ref {doe_ref} ({doe_version}), but it is not.\n'
             f'Recorded reason: {reason}\nRecorded provenance: {provenance}'
@@ -6305,7 +6305,7 @@ def check_bump_adds_self_consistency(schema: dict) -> list[ErrorDict]:
 
     Three-way key state, load-bearing (do not collapse to a boolean):
       - key ABSENT: the schema hasn't adopted the convention. Inert — `[]`
-        errors, same as every claude-klabauter schema today. This is deliberate, not
+        errors, same as every agent-klabauter schema today. This is deliberate, not
         a stopgap: about a third of live bump notes describe removals or
         narrowings with nothing to add, and adoption is opt-in per schema.
       - `x-bump-adds: []`: an explicit, affirmative claim that this bump
@@ -6476,7 +6476,7 @@ def check_schema_drift_advisory(schema_path: str | Path, doe_repo_path: str | Pa
     of divergence, and must never be reported as drift.
 
     Cadence consumer: coordinator_core.frontmatter.schema_drift_watch aggregates the
-    whole vendored set for the claude-klabauter.schema.vendor_drift doctor probe — through
+    whole vendored set for the agent-klabauter.schema.vendor_drift doctor probe — through
     `check_schema_drift_advisory_batch`, not through this one-element seam. A caller
     holding a SET must use the batch form: this one costs two processes per schema by
     construction, which is the amplification the batch exists to close.
@@ -6723,7 +6723,7 @@ def _advisory_compare(
             kind_prose = (
                 'prose-only — validation shape is identical, the delta is confined to '
                 'description/$comment/x-bump-note text. A blind re-vendor still drops '
-                'claude-klabauter\'s prose (regressed once, commit 1825e7771) — reconcile by hand'
+                'agent-klabauter\'s prose (regressed once, commit 1825e7771) — reconcile by hand'
             )
         else:
             kind_prose = direction_prose
@@ -8097,7 +8097,7 @@ def _validate_legacy_yaml_frontmatter(frontmatter: dict | None, schema: dict) ->
     # applyCrossFieldRules keys off schema.schema, not the caller's registry
     # lookup key (schema.js:2398). _CROSS_FIELD_RULES_BY_SCHEMA today only
     # registers "handoff"/"handoff-archived"/"cross-repo-memo" (all
-    # JSON-Schema-backed in claude-klabauter's vendored set); a YAML-dialect schema name
+    # JSON-Schema-backed in agent-klabauter's vendored set); a YAML-dialect schema name
     # looks up to [] (no rules) — parity with schema.js's own CROSS_FIELD_RULES,
     # which likewise has no entries for any currently-vendored YAML-dialect
     # (queue) schema.
@@ -8112,10 +8112,10 @@ def _validate_legacy_yaml_frontmatter(frontmatter: dict | None, schema: dict) ->
 # describe() — port of schema-cli.js --describe (describeYamlSchema +
 # describeJsonSchema, lines 97-151).
 #
-# Reads from claude-klabauter's vendored schemas directory (coordinator_core/frontmatter/
+# Reads from agent-klabauter's vendored schemas directory (coordinator_core/frontmatter/
 # schemas/) rather than an arbitrary schemas dict, mirroring schema-cli.js's own
 # fixed COORDINATOR_SCHEMAS_DIR resolution model (env-override not needed here —
-# claude-klabauter vendors a single fixed schema set, no consumer-test fixture redirection).
+# agent-klabauter vendors a single fixed schema set, no consumer-test fixture redirection).
 # ---------------------------------------------------------------------------
 
 _SCHEMAS_DIR: Path = Path(__file__).parent / "schemas"
@@ -8196,7 +8196,7 @@ def _describe_json_schema(schema: dict) -> dict:
 def describe(schema_name: str) -> dict:
     """Describe a vendored schema — port of schema-cli.js --describe mode (lines 191-197).
 
-    Loads claude-klabauter's vendored schema set (coordinator_core/frontmatter/schemas/)
+    Loads agent-klabauter's vendored schema set (coordinator_core/frontmatter/schemas/)
     via load_schemas() and returns:
       {"required": [...], "optional": [...], "enums": {...}, "applies_to": str | None}
 
@@ -8399,14 +8399,14 @@ def validate_frontmatter_obj(fm_dict: dict, schema_obj: dict) -> dict:
     (cross-repo memo 2026-07-22, claude-central-em): the caller (a
     validate-frontmatter-schema.py port of that hook) already resolved the
     schema object itself — via its own load_schemas()/match_schema() over
-    DoE's ~40-schema corpus, NOT claude-klabauter's ~10-schema vendored copy — and
+    DoE's ~40-schema corpus, NOT agent-klabauter's ~10-schema vendored copy — and
     passes it straight in. Unlike validate() and validate_frontmatter(), this
     function:
 
     1. Takes schema_obj as a fully-formed dict. It never resolves a schema
        name, never reads _SCHEMAS_DIR, and never touches disk — schema
        provenance is entirely the caller's, by design, so a foreign schema
-       corpus can be validated without claude-klabauter's vendored set shadowing it.
+       corpus can be validated without agent-klabauter's vendored set shadowing it.
     2. Dispatches exactly like validate() — see _dispatch_validate() — on the
        `_isJsonSchema` stamp when present, else on the schema object's own
        structural shape (_classify_schema_dialect): JSON-Schema-backed shape
@@ -8484,7 +8484,7 @@ def validate_frontmatter_obj(fm_dict: dict, schema_obj: dict) -> dict:
 
 # =============================================================================
 # CLI trampoline body — port of coordinator-content-repo coordinator/bin/lint-frontmatter.js
-# (deleted at claude-klabauter commit c79e66cd; retrieved for this port via
+# (deleted at agent-klabauter commit c79e66cd; retrieved for this port via
 # `git show c79e66cd~1:coordinator/bin/lint-frontmatter.js`).
 #
 # Scoped port: services --root/--file/--json/--strict-refs, the three flag
@@ -8516,7 +8516,7 @@ def validate_frontmatter_obj(fm_dict: dict, schema_obj: dict) -> dict:
 #     1. coordinator_core.dag.check_lineage_reachability — PATH-field
 #        reachability (predecessor / forked_from / additional_predecessors[] /
 #        origin_handoff) via live ∪ archive-on-disk ∪ git-history resolution.
-#        This is a claude-klabauter-local addition beyond the oracle's original scope
+#        This is a agent-klabauter-local addition beyond the oracle's original scope
 #        (the oracle's lint-frontmatter.js never checked path fields at all —
 #        confirmed by grep of the retrieved pre-deletion source, which has no
 #        resolveTarget/dag-walk call in checkReferentialIntegrity). Kept
@@ -8588,7 +8588,7 @@ def _build_handoff_id_index(repo_root: str) -> dict[str, str]:
     """Build a handoff_id -> logical repo-relative path index.
 
     Byte-faithful port of buildHandoffIdIndex (coordinator-content-repo
-    coordinator/bin/lint-frontmatter.js, deleted at claude-klabauter commit c79e66cd;
+    coordinator/bin/lint-frontmatter.js, deleted at agent-klabauter commit c79e66cd;
     retrieved via `git show c79e66cd~1:coordinator/bin/lint-frontmatter.js`).
 
     Scope: LOCAL handoff-DAG ID refs only. Scans state/handoffs/*.md (flat,
@@ -8619,7 +8619,7 @@ def _build_handoff_id_index(repo_root: str) -> dict[str, str]:
     aliases first seen wins, silently).
 
     Does NOT existence-check deliverable_id/initiative — those resolve on the
-    central/claude-klabauter state plane; a local scan would false-positive every ref
+    central/agent-klabauter state plane; a local scan would false-positive every ref
     forever (mirrors the oracle's own scope note).
 
     Built ONCE per run (whole-tree mode) or once per --file invocation; never
@@ -8733,7 +8733,7 @@ def _check_referential_integrity_id_refs(
     local handoff-DAG ID refs (predecessor_id, origin_handoff_id).
 
     Byte-faithful port of checkReferentialIntegrity (coordinator-content-repo
-    coordinator/bin/lib/schema.js, deleted at claude-klabauter commit c79e66cd;
+    coordinator/bin/lib/schema.js, deleted at agent-klabauter commit c79e66cd;
     retrieved via `git show c79e66cd~1:coordinator/bin/lib/schema.js`), with
     the JS resolver-callback seam collapsed into a direct dict lookup against
     handoff_id_index (this port's callers always build a full in-memory index
@@ -8758,7 +8758,7 @@ def _check_referential_integrity_id_refs(
         reachability strict/non-strict split in _check_handoff_refs).
 
     Negative-spec: does NOT existence-check deliverable_id/initiative
-    (central/claude-klabauter state plane, out of scope — mirrors the oracle). Does NOT
+    (central/agent-klabauter state plane, out of scope — mirrors the oracle). Does NOT
     do its own filesystem I/O — handoff_id_index must be pre-built by the
     caller (mirrors the oracle's resolver-seam design, which the oracle's own
     docstring notes was deliberately kept OUT of CROSS_FIELD_RULES because
@@ -8792,7 +8792,7 @@ def _check_referential_integrity_id_refs(
         # forward-slash-only compare (the original port, byte-faithful to the
         # since-deleted JS oracle's normPath) flags that legitimate pairing as a
         # never-silently-disagree divergence — a false positive discovered
-        # 2026-07-29 auditing claude-klabauter's own corpus (3 of 5 flagged pairs were this
+        # 2026-07-29 auditing agent-klabauter's own corpus (3 of 5 flagged pairs were this
         # exact shape, all naming the correct artifact under the tolerant
         # convention). Comparing basenames matches what resolve_target already
         # treats as "the same artifact" and still catches a genuine mismatch
@@ -8855,7 +8855,7 @@ def _check_handoff_refs(
     docstring above for the full reconciliation rationale:
       1. PATH-field reachability (predecessor / forked_from /
          additional_predecessors[] / origin_handoff) via
-         coordinator_core.dag.check_lineage_reachability — a claude-klabauter-local
+         coordinator_core.dag.check_lineage_reachability — a agent-klabauter-local
          addition beyond the deleted oracle's original scope.
       2. ID-field existence + never-silently-disagree (predecessor_id /
          origin_handoff_id) via _check_referential_integrity_id_refs — restores
@@ -8958,7 +8958,7 @@ def _lint_parse_args(argv: list[str]) -> dict | None:
             i += 1
         elif tok in ('--schema', '--list-schemas', '--lint-existing'):
             print(
-                f'lint-frontmatter: {tok}: not ported — claude-klabauter BIG_PORT. '
+                f'lint-frontmatter: {tok}: not ported — agent-klabauter BIG_PORT. '
                 'Open a port request if you need this flag.',
                 file=sys.stderr,
             )

@@ -17,7 +17,7 @@ happened to be standing. In the measured incident that was a sibling checkout,
 and the run went on to MINT a repo-shaped directory there: the heartbeat writer
 created `<mangled>/state/group-em-watch.json` inside a publish mirror, where the
 stray tree failed a publish row's content check and blocked the round for the
-whole fleet (claude-klabauter-c0, 2026-09-01).
+whole fleet (agent-klabauter-c0, 2026-09-01).
 
 So the check is two separate refusals, not one:
   - NOT ABSOLUTE -- catches the mangled form even when the directory it would

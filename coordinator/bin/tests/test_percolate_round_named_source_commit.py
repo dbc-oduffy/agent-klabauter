@@ -72,7 +72,7 @@ def test_default_head_ships_committed_content_not_the_dirty_tree(publish_mod, re
 
 def test_named_ref_ships_that_commit_and_the_stamp_names_it(publish_mod, round_mod, repo, monkeypatch):
     root, first = repo
-    # --commit names claude-klabauter's own commit, so it pins only rows sourced from the engine's toplevel
+    # --commit names agent-klabauter's own commit, so it pins only rows sourced from the engine's toplevel
     # (3c9871f946); the fixture repo stands in for that toplevel here.
     monkeypatch.setattr(
         publish_mod, "_engine_toplevel_key", lambda: str(Path(_git(root, "rev-parse", "--show-toplevel")))
@@ -209,7 +209,7 @@ def test_field7_preflight_pins_a_resolved_sha_of_the_checked_repo_never_the_raw_
     assert publish.override_seen == engine_head
 
 
-def test_a_claude_klabauter_only_ref_refuses_for_a_non_claude_klabauter_target(publish_mod, two_repos):
+def test_a_agent_klabauter_only_ref_refuses_for_a_non_agent_klabauter_target(publish_mod, two_repos):
     engine, target, _first = two_repos
     engine_only = _git(engine, "rev-parse", "HEAD")
     with pytest.raises(RuntimeError, match="not a commit in the target source repo"):
@@ -250,7 +250,7 @@ def test_main_refuses_a_ref_no_target_source_repo_holds_before_any_publish_work(
     assert "not a commit in the target source repo" in capsys.readouterr().err
 
 
-def test_main_refuses_a_claude_klabauter_only_ref_for_a_non_claude_klabauter_target(publish_mod, main_world, capsys):
+def test_main_refuses_a_agent_klabauter_only_ref_for_a_non_agent_klabauter_target(publish_mod, main_world, capsys):
     engine, _target, _first = main_world
     assert publish_mod._main(["--dry-run", "--source-ref", _git(engine, "rev-parse", "HEAD")]) == 1
     assert "not a commit in the target source repo" in capsys.readouterr().err

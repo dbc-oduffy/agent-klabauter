@@ -62,7 +62,7 @@ mechanism in one line (dead hook command -> PreToolUse fails closed -> total
 tool lockout), and offers the real fix: hook commands must be
 machine-portable -- `${CLAUDE_PLUGIN_ROOT}` in this plugin's own
 `coordinator/hooks/hooks.json`, or the settings-home self-resolving form
-(`coordinator_core.install._shared.PORTABLE_HOOK_ROOT_EXPR`, claude-klabauter)
+(`coordinator_core.install._shared.PORTABLE_HOOK_ROOT_EXPR`, agent-klabauter)
 for generated `settings.json` entries.
 
 REMOVED (2026-08-13, C4a; plan

@@ -2,7 +2,7 @@
 checkout (which the publisher bound `coordinator_core` from) as a foreign engine.
 
 Observed: inside a round, `check-version-consistency` ran from the published mirror and died with
-"coordinator_core already bound from <claude-klabauter>, diverges from dispatch root <mirror>".
+"coordinator_core already bound from <agent-klabauter>, diverges from dispatch root <mirror>".
 """
 from __future__ import annotations
 

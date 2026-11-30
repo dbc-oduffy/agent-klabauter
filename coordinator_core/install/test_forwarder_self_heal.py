@@ -33,7 +33,7 @@ def _write_cli(agent_bin: Path, name: str) -> None:
     (agent_bin / name).write_text("#!/usr/bin/env python3\nprint('hi')\n", encoding="utf-8")
 
 
-def _patch_env(monkeypatch, *, claude_klabauter_root: Path, settings_home: Path, lock_root: Path) -> None:
+def _patch_env(monkeypatch, *, agent_klabauter_root: Path, settings_home: Path, lock_root: Path) -> None:
     # `forwarder_self_heal` imports these lazily inside
     # `_self_heal_forwarders_inner` (deliberately, to avoid import cost on
     # the common no-op path) -- there is no module-level attribute to
@@ -41,7 +41,7 @@ def _patch_env(monkeypatch, *, claude_klabauter_root: Path, settings_home: Path,
     # instead, exactly as any other lazy-import caller would observe.
     monkeypatch.setattr(
         "coordinator_core.engine_root.coordinator_engine_root_with_class",
-        lambda: (str(claude_klabauter_root), "live-working-tree"),
+        lambda: (str(agent_klabauter_root), "live-working-tree"),
     )
     monkeypatch.setattr(
         "coordinator_core._settings_home.settings_home",
@@ -52,8 +52,8 @@ def _patch_env(monkeypatch, *, claude_klabauter_root: Path, settings_home: Path,
 
 class TestMissingForwarderGetsWritten:
     def test_missing_forwarder_is_written(self, tmp_path, monkeypatch):
-        claude_klabauter_root = tmp_path / "claude-klabauter"
-        agent_bin = claude_klabauter_root / "coordinator" / "bin"
+        agent_klabauter_root = tmp_path / "agent-klabauter"
+        agent_bin = agent_klabauter_root / "coordinator" / "bin"
         _write_cli(agent_bin, "percolate-push.py")
 
         bin_dst = tmp_path / "settings-home" / "bin"
@@ -61,7 +61,7 @@ class TestMissingForwarderGetsWritten:
 
         _patch_env(
             monkeypatch,
-            claude_klabauter_root=claude_klabauter_root,
+            agent_klabauter_root=agent_klabauter_root,
             settings_home=bin_dst.parent,
             lock_root=tmp_path / "locks",
         )
@@ -75,12 +75,12 @@ class TestMissingForwarderGetsWritten:
 
 class TestStaleForwarderIsRewritten:
     def _setup(self, tmp_path, monkeypatch):
-        claude_klabauter_root = tmp_path / "claude-klabauter"
-        _write_cli(claude_klabauter_root / "coordinator" / "bin", "percolate-push.py")
+        agent_klabauter_root = tmp_path / "agent-klabauter"
+        _write_cli(agent_klabauter_root / "coordinator" / "bin", "percolate-push.py")
         bin_dst = tmp_path / "settings-home" / "bin"
         bin_dst.mkdir(parents=True)
         _patch_env(
-            monkeypatch, claude_klabauter_root=claude_klabauter_root, settings_home=bin_dst.parent, lock_root=tmp_path / "locks",
+            monkeypatch, agent_klabauter_root=agent_klabauter_root, settings_home=bin_dst.parent, lock_root=tmp_path / "locks",
         )
         return bin_dst
 
@@ -206,8 +206,8 @@ class TestForwarderShebangPin:
 
 class TestCleanStateWritesNothing:
     def test_clean_tree_is_a_true_noop(self, tmp_path, monkeypatch):
-        claude_klabauter_root = tmp_path / "claude-klabauter"
-        agent_bin = claude_klabauter_root / "coordinator" / "bin"
+        agent_klabauter_root = tmp_path / "agent-klabauter"
+        agent_bin = agent_klabauter_root / "coordinator" / "bin"
         _write_cli(agent_bin, "percolate-push.py")
 
         bin_dst = tmp_path / "settings-home" / "bin"
@@ -215,7 +215,7 @@ class TestCleanStateWritesNothing:
 
         _patch_env(
             monkeypatch,
-            claude_klabauter_root=claude_klabauter_root,
+            agent_klabauter_root=agent_klabauter_root,
             settings_home=bin_dst.parent,
             lock_root=tmp_path / "locks",
         )
@@ -253,9 +253,9 @@ class TestCleanStateWritesNothing:
 
 
 class TestFailureDegradesSilently:
-    def test_unresolvable_claude_klabauter_root_is_silent_noop(self, tmp_path, monkeypatch, capsys):
+    def test_unresolvable_agent_klabauter_root_is_silent_noop(self, tmp_path, monkeypatch, capsys):
         def _raise():
-            raise RuntimeError("no claude-klabauter root")
+            raise RuntimeError("no agent-klabauter root")
 
         monkeypatch.setattr(
             "coordinator_core.engine_root.coordinator_engine_root_with_class", _raise,
@@ -273,14 +273,14 @@ class TestFailureDegradesSilently:
         assert captured.err == ""
 
     def test_missing_settings_home_bin_is_silent_noop(self, tmp_path, monkeypatch, capsys):
-        claude_klabauter_root = tmp_path / "claude-klabauter"
-        agent_bin = claude_klabauter_root / "coordinator" / "bin"
+        agent_klabauter_root = tmp_path / "agent-klabauter"
+        agent_bin = agent_klabauter_root / "coordinator" / "bin"
         _write_cli(agent_bin, "percolate-push.py")
 
         # settings-home/bin deliberately never created.
         _patch_env(
             monkeypatch,
-            claude_klabauter_root=claude_klabauter_root,
+            agent_klabauter_root=agent_klabauter_root,
             settings_home=tmp_path / "settings-home-never-created",
             lock_root=tmp_path / "locks",
         )
@@ -299,8 +299,8 @@ class TestExtractionPreservesInstallBehaviour:
         `_install_bin_resolvers`'s Step 3b body -- calling it directly must
         write byte-identical forwarder bodies to calling the inline loop it
         replaced, for the same inputs."""
-        claude_klabauter_root = tmp_path / "claude-klabauter"
-        agent_bin = claude_klabauter_root / "coordinator" / "bin"
+        agent_klabauter_root = tmp_path / "agent-klabauter"
+        agent_bin = agent_klabauter_root / "coordinator" / "bin"
         _write_cli(agent_bin, "percolate-push.py")
         _write_cli(agent_bin, "other-cli.py")
 

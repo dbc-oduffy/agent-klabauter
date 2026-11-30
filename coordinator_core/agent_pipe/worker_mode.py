@@ -132,7 +132,7 @@ _ENGINE_MARKER = ("coordinator_core", "agent_pipe", "worker_mode.py")
 
 
 def is_engine_repo(start_dir) -> bool:
-    """True when `start_dir` is inside the claude-klabauter engine checkout (an ancestor carries this module's own path)."""
+    """True when `start_dir` is inside the agent-klabauter engine checkout (an ancestor carries this module's own path)."""
     here = Path(start_dir).resolve()
     return any(Path(d, *_ENGINE_MARKER).is_file() for d in (here, *here.parents))
 
@@ -155,7 +155,7 @@ def preflight(
     if agent not in WORKER_ARGV:
         return Preflight(False, f"unknown worker agent: {agent!r}")
     if start_dir is not None and is_engine_repo(start_dir):
-        return Preflight(False, "worker target is the claude-klabauter engine repo: workers do not land engine changes")
+        return Preflight(False, "worker target is the agent-klabauter engine repo: workers do not land engine changes")
     try:
         model_for_role(agent, "executor")
     except ModelSlotBlocked as exc:

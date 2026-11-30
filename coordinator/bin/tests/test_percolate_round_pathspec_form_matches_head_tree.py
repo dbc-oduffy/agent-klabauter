@@ -12,7 +12,7 @@ Measured witness (coordinator-claude, 2026-08-31): eight `bin/` deletions
 declined across three consecutive rounds. The first version of the fix resolved
 each pathspec entry with `Path(p).resolve()` before comparing -- and
 `_filter_commit_pathspec` returns DEST-RELATIVE paths, so `resolve()` resolved
-them against the process CWD (claude-klabauter's own repo, never the dest). Every entry
+them against the process CWD (agent-klabauter's own repo, never the dest). Every entry
 then fell outside `repo_root`, `relative_to` raised, and the classification
 defaulted to "not tracked". A total miss reads exactly like a working filter.
 

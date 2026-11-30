@@ -106,7 +106,7 @@ def sidecar_path(session_id: str) -> Path:
     exchange settled it as theirs to hold stable and ours to read.
 
     Negative-spec: this is NOT a tempdir path. It was one, resolved via
-    ``tempfile.gettempdir()``, matched to a claude-klabauter-side producer that was
+    ``tempfile.gettempdir()``, matched to a agent-klabauter-side producer that was
     withdrawn before it ever shipped — leaving this reader pointed at a file
     nothing writes, and the context-pressure advisory reporting UNKNOWN in
     every interactive session on the machine. Do not "restore" the tempdir
@@ -132,7 +132,7 @@ def write_usage(session_id: str, context_window_block: dict[str, Any], *, now: f
     stamp of ``now`` to the sidecar for ``session_id``, atomically.
 
     The live producer is coordinator-content-repo's statusline, not this function; this
-    writer exists so tests and any future claude-klabauter-side producer emit the exact
+    writer exists so tests and any future agent-klabauter-side producer emit the exact
     record shape `read_usage` consumes, rather than a second convention.
 
     Writes a temp file in the same directory as the target, then

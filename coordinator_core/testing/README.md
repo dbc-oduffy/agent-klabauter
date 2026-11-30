@@ -1,6 +1,6 @@
 # coordinator_core/testing — repo-wide full-test runner
 
-> Spec backlink: `pln-claude-klabauter-python-full-test-runner-f8ca5a`
+> Spec backlink: `pln-agent-klabauter-python-full-test-runner-f8ca5a`
 > Source memo: `cross-repo/inbox/2026-07-19-claude-central-em-doe-full-test-runner-request.md`
 
 ## Purpose
@@ -11,10 +11,10 @@ rest never run at any gate, and `cs_resolve_full_test_cmd` has nothing to
 resolve to because `full_test_cmd:` is unset.
 
 Per DR-059 (engine-tier test-harness authoring on migration-bound `.sh`
-routes to claude-klabauter as Python, not a DoE bash patch), this package is that
+routes to agent-klabauter as Python, not a DoE bash patch), this package is that
 runner: a pure-Python, repo-generic aggregator that DoE's `full_test_cmd:`
 invokes directly. It is repo-generic by design (`--repo <path>`, not
-DoE-hardcoded) — it doubles as claude-klabauter's own aggregate runner and any
+DoE-hardcoded) — it doubles as agent-klabauter's own aggregate runner and any
 sibling's.
 
 ## The 4 test families
@@ -79,59 +79,59 @@ must be.
 
 **Precondition — this value is only correct once `coordinator_core` is
 installed into the interpreter that runs it.** `full_test_cmd:` executes
-from the consumer's own repo root, not claude-klabauter's, so `--repo .` must resolve
+from the consumer's own repo root, not agent-klabauter's, so `--repo .` must resolve
 to the *consumer's* tree — that only works once the package itself is
 importable from wherever the command runs. `coordinator_core` is not
 published to PyPI, so this is necessarily a **path install**:
 
 ```
-pip install -e /path/to/claude-klabauter
+pip install -e /path/to/agent-klabauter
 ```
 
-**Running claude-klabauter's own `scripts/setup.py` is NOT sufficient for this.**
-`scripts/setup.py` provisions claude-klabauter's *declared dependencies* (pydantic,
+**Running agent-klabauter's own `scripts/setup.py` is NOT sufficient for this.**
+`scripts/setup.py` provisions agent-klabauter's *declared dependencies* (pydantic,
 psutil, jsonschema — read from `[project].dependencies` in
 `pyproject.toml`) into the target interpreter; it does not `pip install`
-the `coordinator_core` package itself. A consumer that runs claude-klabauter's
+the `coordinator_core` package itself. A consumer that runs agent-klabauter's
 installer and stops there will still hit `ModuleNotFoundError: No module
 named 'coordinator_core'` on the DEC-11 value — the installer and the
 package install are two separate steps, and only the latter makes DEC-11's
 value correct.
 
 **Prefer editable (`-e`) over a non-editable install.** A non-editable
-install snapshots claude-klabauter's source at install time; the consumer's
+install snapshots agent-klabauter's source at install time; the consumer's
 full-test gate would then silently run a frozen copy of the runner as
-Claude-klabauter's source evolves, rather than tracking it. Editable keeps the
-installed package pointed at claude-klabauter's live source tree.
+Agent-klabauter's source evolves, rather than tracking it. Editable keeps the
+installed package pointed at agent-klabauter's live source tree.
 
 Once installed, DoE invokes it with **that environment's own
-interpreter** — there is no `CLAUDE_KLABAUTER_ROOT`/`PYTHONPATH` reach-in and no
-dependency on claude-klabauter's `.venv` being present, on that machine's disk
+interpreter** — there is no `AGENT_KLABAUTER_ROOT`/`PYTHONPATH` reach-in and no
+dependency on agent-klabauter's `.venv` being present, on that machine's disk
 layout, or on any particular path at all. This is the same interpreter
 model `cc_invoke.py`'s `[sys.executable, "-m", "coordinator_core.invoke",
 ...]` already uses at 13+ DoE call sites — `full_test_cmd:` follows the
 established fleet standard rather than inventing a second one.
 
-A `PYTHONPATH=<claude-klabauter-live-root>` source trampoline (running the module
-straight out of claude-klabauter's working tree, unpackaged) also works and is
-permitted under the tri-plane boundary — it reaches claude-klabauter's *source*,
+A `PYTHONPATH=<agent-klabauter-live-root>` source trampoline (running the module
+straight out of agent-klabauter's working tree, unpackaged) also works and is
+permitted under the tri-plane boundary — it reaches agent-klabauter's *source*,
 never its *environment*. It is not, however, the shape DEC-11 specifies,
-and it hardcodes claude-klabauter's disk layout into the consumer's config — exactly
+and it hardcodes agent-klabauter's disk layout into the consumer's config — exactly
 the machine-dependence the `pip install` shape exists to remove.
 
 Why this shape:
 
-- **claude-klabauter's own `.venv` is claude-klabauter's engine runtime, not a fleet platform.**
+- **agent-klabauter's own `.venv` is agent-klabauter's engine runtime, not a fleet platform.**
   It exists so `coordinator_core` can develop/test itself; it was never
   meant to be a consumption channel other repos reach into. The prior
-  `"$CLAUDE_KLABAUTER_ROOT/.venv/bin/python"` invocation reached for claude-klabauter's venv
+  `"$AGENT_KLABAUTER_ROOT/.venv/bin/python"` invocation reached for agent-klabauter's venv
   because, before `coordinator_core` was pip-installable, the only way DoE
-  could import it at all was a `sys.path.insert(CLAUDE_KLABAUTER_ROOT)` trampoline —
+  could import it at all was a `sys.path.insert(AGENT_KLABAUTER_ROOT)` trampoline —
   and that trampoline only works while the imported code is dep-free.
   `coordinator_core` needs `pydantic`; `sys.path.insert` doesn't install
   third-party packages into the caller's environment, so the workaround was
   to run under the one interpreter that already had `pydantic` on its
-  `sys.path` — claude-klabauter's own venv. Pip-installability dissolves that
+  `sys.path` — agent-klabauter's own venv. Pip-installability dissolves that
   coupling: `pip install` pulls `pydantic` in as a normal transitive
   dependency of whatever environment DoE installs into, so DoE's own
   interpreter is sufficient and the reach-in is no longer needed.
@@ -140,7 +140,7 @@ Why this shape:
   (unlike `cc_invoke`, proven empirically) — this is exactly what DEC-1's
   exit-semantics contract requires from the `full_test_cmd:` consumer.
 - **`--expect all`** — DoE genuinely expects all 4 families to be non-empty
-  in its own tree (unlike claude-klabauter's self-run, see § `--expect` semantics
+  in its own tree (unlike agent-klabauter's self-run, see § `--expect` semantics
   below), so a zero-file glob for any family should fail loud, not warn-only.
 
 ## DEC-2 — venv-exclusion guarantee
@@ -176,8 +176,8 @@ python3 -m coordinator_core.testing.full_runner \
   `<=1` short-circuits to serial execution.
 - `--expect <families|all>` — DEC-10 fail-loud-on-empty-family semantics.
   With no `--expect`, a zero-file glob for a family is a **warn, not fail**
-  (this is what claude-klabauter's own self-run uses — 3 of 4 families are
-  legitimately empty in claude-klabauter's tree and the run still passes). With
+  (this is what agent-klabauter's own self-run uses — 3 of 4 families are
+  legitimately empty in agent-klabauter's tree and the run still passes). With
   `--expect all` (or a named family list), a zero-file glob for a
   named/expected family is a **loud warning + non-zero exit** — no silent
   green. DoE's invocation (DEC-11 above) passes `--expect all`.

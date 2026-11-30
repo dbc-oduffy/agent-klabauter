@@ -42,8 +42,8 @@ class Runner:
 
 def test_parse_accepts_launch_and_wake():
     c = load()
-    assert c.parse_mode("launch claude_klabauter") == ("launch", "claude_klabauter")
-    assert c.parse_mode("wake claude_klabauter-a1b2c3") == ("wake", "claude_klabauter-a1b2c3")
+    assert c.parse_mode("launch agent_klabauter") == ("launch", "agent_klabauter")
+    assert c.parse_mode("wake agent_klabauter-a1b2c3") == ("wake", "agent_klabauter-a1b2c3")
 
 
 @pytest.mark.parametrize("cmd", [
@@ -57,8 +57,8 @@ def test_parse_refuses_other_shapes(cmd):
 
 def test_launch_runs_claude_launcher_in_repo_and_returns_printed_id(tmp_path):
     c, run = load(), Runner()
-    reply = c.launch("claude_klabauter", resolve=lambda key: str(tmp_path), runner=run)
-    assert re.fullmatch(r"claude_klabauter-[0-9a-f]{6}", reply["session_name"])
+    reply = c.launch("agent_klabauter", resolve=lambda key: str(tmp_path), runner=run)
+    assert re.fullmatch(r"agent_klabauter-[0-9a-f]{6}", reply["session_name"])
     assert reply == {"ok": True, "session_name": reply["session_name"], "session_id": "sid-1", "pid": None,
                      "family": "claude"}
     cmd, kw = run.calls[0]

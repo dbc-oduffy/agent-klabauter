@@ -2,7 +2,7 @@
 Tests for Item 28: derive_competitor_deltas builds a time axis from observed_window.
 
 Fixture shape follows the wire contract in
-state/cross-repo/archive/2026-09-24-example-market-data-repo-em-x-observed-window-reply-klabauter-claude-klabauter.md:
+state/cross-repo/archive/2026-09-24-example-market-data-repo-em-x-observed-window-reply-klabauter-agent-klabauter.md:
 a competitor entry may carry `observed_window: {"from": ISO-8601, "to": ISO-8601}` plus a
 sibling `observed_window_basis` (accepted but not read for ordering).
 """

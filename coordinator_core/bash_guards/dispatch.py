@@ -776,7 +776,7 @@ def _crash_deny(guard_name: str, exc: BaseException, resolution_class: Optional[
 
     ``resolution_class`` (cross-plane signal, 2026-08-05): the opaque engine-
     resolution class DoE's ``preuse-bash-dispatch.py`` computes via its own
-    ``_engine_root.resolve_claude_klabauter_root_with_class()`` and feature-detects onto
+    ``_engine_root.resolve_agent_klabauter_root_with_class()`` and feature-detects onto
     ``evaluate_payload_json`` -- see that function's own parameter. Threaded
     here so the deny envelope can name WHICH ENGINE crashed, which matters
     because the single most common crash cause is a sibling repo executing
@@ -837,7 +837,7 @@ def _crash_deny(guard_name: str, exc: BaseException, resolution_class: Optional[
                 "message fired.\n\n"
                 "This does NOT require the Bash tool to diagnose: file-"
                 "reading tools reach the guard source directly, without "
-                "Bash. Open claude-klabauter's "
+                "Bash. Open agent-klabauter's "
                 "`coordinator_core/bash_guards/` (the guard named above, or "
                 "its dispatcher wiring in `dispatch.py`) to find and fix "
                 "the crash. Escalating to a human or PM with their own "
@@ -1746,7 +1746,7 @@ def _evaluate_payload_json_budgeted(
 
     ``resolution_class`` (cross-plane signal, 2026-08-05): opaque engine-
     resolution class computed by DoE's ``coordinator/hooks/scripts/preuse-
-    bash-dispatch.py`` (its own ``_engine_root.resolve_claude_klabauter_root_with_
+    bash-dispatch.py`` (its own ``_engine_root.resolve_agent_klabauter_root_with_
     class()``) and feature-detected onto this function via ``inspect.
     signature(evaluate_payload_json).parameters`` -- that caller passes it
     ONLY if this parameter is present in the signature, so its mere

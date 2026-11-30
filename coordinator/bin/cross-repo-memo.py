@@ -121,7 +121,7 @@ import textwrap
 import time as _time
 from pathlib import Path
 
-GENERATES = []  # writes ONE dirty memo into the RECEIVER's (sibling) repo tree at <receiver-repo>/state/cross-repo/inbox/ (per-receiver-resolved, see _receiver_inbox_root) — never into claude-klabauter's own tree
+GENERATES = []  # writes ONE dirty memo into the RECEIVER's (sibling) repo tree at <receiver-repo>/state/cross-repo/inbox/ (per-receiver-resolved, see _receiver_inbox_root) — never into agent-klabauter's own tree
 
 # ---------------------------------------------------------------------------
 # Shared memo composer — extracted to bin/lib/memo_compose.py (example-initiative tc-0 C4)
@@ -360,7 +360,7 @@ def _is_central_receiver(receiver_em_id: str) -> bool:
     return receiver_em_id.strip().lower() in _CENTRAL_RECEIVER_IDS
 
 
-# Publish mirrors and redirect aliases are rerouted to their owner by claude-klabauter's
+# Publish mirrors and redirect aliases are rerouted to their owner by agent-klabauter's
 # `_memo_resolver.resolve_receiver_inbox` (`reroute_owner`), so draft, send, cc
 # and list agree; this CLI no longer classifies them itself.
 
@@ -370,7 +370,7 @@ def _is_central_receiver(receiver_em_id: str) -> bool:
 # to schemas/coordinator-registry.manifest.json § identity.redirectAliases 2026-07-21)
 #
 # Spec backlink: cross-repo/inbox/2026-07-14-claude-em-claude-home-redirects-to-doe-in-all-cases.md
-# Spec backlink: cross-repo/inbox/2026-07-21-claude-klabauter-em-check-addressee-op-facade-repoint.md
+# Spec backlink: cross-repo/inbox/2026-07-21-agent-klabauter-em-check-addressee-op-facade-repoint.md
 #   § "Defect 1 (redirect-alias MATCH)"
 #
 # On a coordinator-content-repo system, ~/.claude and coordinator-claude are the SAME central
@@ -396,7 +396,7 @@ def _is_central_receiver(receiver_em_id: str) -> bool:
 # original literal ONLY as a `.get(..., <fallback>)` default for the (should-never-
 # happen) case of a manifest predating this promotion or missing the key — see
 # that module for the fallback comment. This manifest field is a cross-repo
-# contract surface: claude-klabauter's coordinator_core/ops/fleet/_memo_resolver.py
+# contract surface: agent-klabauter's coordinator_core/ops/fleet/_memo_resolver.py
 # `read_redirect_aliases()` reads it declaratively as the receiving half of this
 # same promotion (their negative-spec forbids hardcoding the literal on their
 # side) — a future editor should not treat this as DoE-private.
@@ -898,7 +898,7 @@ def _checked_out_unaddressable_repos(receivers: list, mirrors: list) -> list[str
     itself is out of scope here): `--list-receivers` previously rendered
     only the registered `repos.*`/`publish.mirrors.*` entries, which reads as
     the complete fleet even when a checked-out repo has no key at all
-    (claude-klabauter, example-cockpit-repo in the reported case) — the gap was
+    (agent-klabauter, example-cockpit-repo in the reported case) — the gap was
     invisible unless the reader already knew what was missing. This adds the
     third state a reader can act on: present-on-disk, no key.
 
@@ -962,7 +962,7 @@ def _render_receiver_listing(candidates: list) -> str:
     --list-receivers trampoline above). This is an intended A8 contract
     change (map §2), not an omission.
 
-    Spec backlink: pln-memo-tool-rebuild-claude-klabauter-owns--bd5745 § C2, AC2.
+    Spec backlink: pln-memo-tool-rebuild-agent-klabauter-owns--bd5745 § C2, AC2.
     """
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from coordinator_registry import _central_canonical_id, repo_key_to_em_id
@@ -1179,7 +1179,7 @@ def _resolve_receiver_path(receiver_em_id: str) -> tuple[str | None, bool]:
 
 # _classify_receiver (draft-time receiver classification) DELETED 2026-07-21
 # (A8 strangler cutover, verb #5 `draft`) — its sole caller, `_cmd_draft`, now
-# passes `classify_receiver: True` to claude-klabauter's `memo.draft` op, which reuses
+# passes `classify_receiver: True` to agent-klabauter's `memo.draft` op, which reuses
 # memo.send's own resolution authority (`_classify_receiver_for_draft`
 # engine-side) instead of this CLI-local classifier. Confirmed zero remaining
 # callers via `grep -n "_classify_receiver("` before deletion — the send/
@@ -1212,7 +1212,7 @@ def _current_repo_root() -> str | None:
 # `_resolve_receiver_path`, which run this scan strictly after those checks).
 #
 # Operators keep active repos co-located (e.g. `/Users/example-operator/X/` holds
-# coordinator-content-repo, example-retrieval-repo, claude-klabauter, example-cockpit-repo,
+# coordinator-content-repo, example-retrieval-repo, agent-klabauter, example-cockpit-repo,
 # example-market-data-repo as sibling git repos) — when the registry itself is
 # unreadable, a same-named sibling directory next to the sender's own repo
 # root is a reasonable fallback guess, PROVIDED it is exact (never
@@ -2179,7 +2179,7 @@ _VALID_KINDS = ("ask", "consult", "fyi", "proposal", "bug", "notice", "friction"
 # (scoped_to_artifact / scoped_to_version / scoped_to_sha / scoped_to_seam) —
 # `_parse_outbox_file` accepts BOTH the flat `scoped_to_artifact: "..."`
 # top-level-key shape (hand-edited drafts, this CLI's own pre-2026-07-21
-# emission) AND claude-klabauter's `memo.draft` op's nested `scoped_to:` mapping shape
+# emission) AND agent-klabauter's `memo.draft` op's nested `scoped_to:` mapping shape
 # (the `memo.draft` nested shape), normalizing either into these same flat keys on read —
 # see `_parse_outbox_file`'s docstring for the round-trip fix (2026-07-21).
 # The --scoped-to-* CLI flags emit/consume this flattened shape too.
@@ -2205,11 +2205,11 @@ def _scoped_to_errors(kind: str | None, scoped_to: dict[str, str | None] | None)
     omits scoped_to and passes. If ANY sub-key is supplied, the COMPLETE
     triple is required regardless of kind: 'artifact' (non-empty str),
     exactly one of 'version' (non-empty str) or 'sha' (7-40 hex str), and
-    'seam' (non-empty str) — else fail loud. This mirrors claude-klabauter's
+    'seam' (non-empty str) — else fail loud. This mirrors agent-klabauter's
     memo_send.py exactly; do not reintroduce a
     kind-based gate here — the old "required when kind=ask/proposal" rule
     was the actual source of sender friction being fixed (see
-    cross-repo/inbox/2026-07-21-claude-klabauter-em-scoped-to-engine-fixed-gate-is-yours.md).
+    cross-repo/inbox/2026-07-21-agent-klabauter-em-scoped-to-engine-fixed-gate-is-yours.md).
 
     The `kind` parameter is retained (unused) only to avoid a call-site
     churn across every invocation site in this file; the presence-triggered
@@ -2259,16 +2259,16 @@ def _build_scoped_to(
     sha: str | None,
     seam: str | None,
 ) -> dict[str, str] | None:
-    """Assemble the nested scoped_to dict claude-klabauter's memo.send op expects.
+    """Assemble the nested scoped_to dict agent-klabauter's memo.send op expects.
 
     Spec backlink: docs/plans/2026-07-21-cross-repo-decision-scoping-and-peer-read-reconciliation.md § C3b
 
     Takes the CLI's flat scoped_to_artifact/scoped_to_version/scoped_to_sha/
     scoped_to_seam values (whether sourced from outbox frontmatter or
     --scoped-to-* flags) and produces the nested {artifact, version|sha, seam}
-    shape _scoped_to_errors validates and claude-klabauter's memo.send op composes into
-    receiver-side frontmatter (claude-klabauter bcc7cdbe). Sub-keys absent/blank
-    are OMITTED, never included as None — claude-klabauter fails loud on unknown
+    shape _scoped_to_errors validates and agent-klabauter's memo.send op composes into
+    receiver-side frontmatter (agent-klabauter bcc7cdbe). Sub-keys absent/blank
+    are OMITTED, never included as None — agent-klabauter fails loud on unknown
     scoped_to sub-keys, so a present-but-empty key would misrepresent intent.
     Returns None when no scoped_to fields are set at all.
     """
@@ -2556,7 +2556,7 @@ def _fold_topic(topic: str | None) -> str | None:
 def _cmd_draft(args: argparse.Namespace) -> int:
     """Handle: cross-repo-memo draft <topic> --to <em> --title <line> --kind <k> [--summary] [--in-reply-to]
 
-    A8 strangler cutover: thin invoke-and-render trampoline onto claude-klabauter's
+    A8 strangler cutover: thin invoke-and-render trampoline onto agent-klabauter's
     `memo.draft` op (dry_run:false, classify_receiver:true) — the engine owns
     receiver classification (reusing memo.send's resolver authority) AND the
     O_EXCL draft-file creation; the CLI only validates the topic slug,
@@ -2565,7 +2565,7 @@ def _cmd_draft(args: argparse.Namespace) -> int:
     Spec backlink: docs/plans/2026-06-15-cross-repo-memo-draft-lifecycle.md § C1
                    /private/tmp/.../scratchpad/six-verb-cutover-map.md § #5 draft
 
-    Exit-code split restored on the wire (claude-klabauter commit a5003f50): the op's
+    Exit-code split restored on the wire (agent-klabauter commit a5003f50): the op's
     classification-rejection envelope carries a `rejection_class` field that
     the handler below maps to a discriminated exit code —
     publish_target_rejected->1, unknown_receiver->2, registry_error->3,
@@ -2678,7 +2678,7 @@ def _cmd_draft(args: argparse.Namespace) -> int:
         # Root-cause fix (2026-07-21, state/bug-backlog/2026-07-21-cross-repo-memo-
         # draft-stamps-wrong-sende-d8f5a7c8d003.yaml): without an explicit
         # from_id, memo_draft.py's op falls back to its own internal
-        # _ENGINE_ACTOR_ID ("claude-klabauter-engine") — the same divergence
+        # _ENGINE_ACTOR_ID ("agent-klabauter-engine") — the same divergence
         # `_send_via_engine` already avoids by passing `"from_id": sender`
         # (built from `_sender_em_id()`, the SAME self-resolution
         # `--check-addressee` uses). Mirror that here so draft and send (and
@@ -2704,15 +2704,15 @@ def _cmd_draft(args: argparse.Namespace) -> int:
         """Fail-loud legacy stub — mirrors _send_via_engine.legacy_send.
 
         A working direct-compute fallback here would silently defeat the
-        claude-klabauter-engine integrity cut; this stub only ever raises, so
+        agent-klabauter-engine integrity cut; this stub only ever raises, so
         State-1 (seam absent), State-2 transport failure, and State-2
         op-refusal all converge on the same `except RuntimeError` handler
         below.
         """
         raise RuntimeError(
-            "claude-klabauter engine seam not found (the engine root unresolvable or "
+            "agent-klabauter engine seam not found (the engine root unresolvable or "
             "coordinator_core.invoke not importable) — the direct-write "
-            "fallback has been retired. Install/configure the claude-klabauter "
+            "fallback has been retired. Install/configure the agent-klabauter "
             "engine to draft cross-repo memos."
         )
 
@@ -2751,7 +2751,7 @@ def _cmd_draft(args: argparse.Namespace) -> int:
         # rejection land here. Collision keeps DoE's historical exit 2
         # (checked first, unaffected by rejection_class). For every other
         # rejection, the op's classification-rejection envelope carries a
-        # `rejection_class` field (claude-klabauter commit a5003f50) that we map to a
+        # `rejection_class` field (agent-klabauter commit a5003f50) that we map to a
         # distinct exit code so the caller can discriminate failure modes:
         #   publish_target_rejected -> 1
         #   unknown_receiver        -> 2
@@ -2793,7 +2793,7 @@ def _cmd_draft(args: argparse.Namespace) -> int:
     acted = result.get("acted") if isinstance(result, dict) else None
     if not (isinstance(result, dict) and result.get("exit_code") == 0 and acted):
         print(
-            "cross-repo-memo draft: claude-klabauter reported success but returned no "
+            "cross-repo-memo draft: agent-klabauter reported success but returned no "
             "written draft (empty 'acted') — aborting.",
             file=sys.stderr,
         )
@@ -2802,15 +2802,15 @@ def _cmd_draft(args: argparse.Namespace) -> int:
     draft_path = acted[0].get("id") if isinstance(acted[0], dict) else None
     if not draft_path:
         print(
-            "cross-repo-memo draft: claude-klabauter reported success but the written "
+            "cross-repo-memo draft: agent-klabauter reported success but the written "
             "entry is malformed (missing 'id') — aborting.",
             file=sys.stderr,
         )
         return 1
 
     # 2026-07-24 papercut fix: memo.draft's classify_receiver:true path
-    # auto-accepts an UNAMBIGUOUS "did you mean?" match (e.g. 'claude-klabauter-em' ->
-    # 'claude-klabauter-em') rather than hard-failing — see memo_draft.py's
+    # auto-accepts an UNAMBIGUOUS "did you mean?" match (e.g. 'agent-klabauter-em' ->
+    # 'agent-klabauter-em') rather than hard-failing — see memo_draft.py's
     # _classify_receiver_for_draft. The acted envelope's `to` then carries
     # the RESOLVED id, which may differ from the literal `--to` this CLI
     # sent; surface that substitution to the operator on stderr so it is
@@ -2929,7 +2929,7 @@ def _parse_outbox_file(path: str) -> tuple[dict[str, str], str]:
          hand-edited-draft shape and this CLI's own pre-2026-07-21 emission.
       2. A nested `scoped_to:` mapping (`scoped_to:` with no inline value,
          followed by indented `artifact:`/`version:`/`sha:`/`seam:` lines) —
-         the shape claude-klabauter's memo.draft op now composes
+         the shape agent-klabauter's memo.draft op now composes
          (coordinator_core.ops.fleet.memo_draft.compose_draft_frontmatter,
          via `_render_extra_field`). Prior to this fix, this parser handled
          ONLY the flat shape, so a nested scoped_to silently vanished on
@@ -3131,7 +3131,7 @@ def _cmd_inbox(args: argparse.Namespace) -> int:
 def _cmd_list(args: argparse.Namespace) -> int:
     """Handle: cross-repo-memo list
 
-    A8 strangler cutover: thin invoke-and-render trampoline onto claude-klabauter's
+    A8 strangler cutover: thin invoke-and-render trampoline onto agent-klabauter's
     `memo.list_outbox` op — the engine owns the enumeration + frontmatter
     parse; the CLI performs a MINIMAL stat pass over the returned candidates'
     `path`s to reproduce the mtime-based age/stale/sort presentation the op
@@ -3164,15 +3164,15 @@ def _cmd_list(args: argparse.Namespace) -> int:
         """Fail-loud legacy stub — mirrors _send_via_engine.legacy_send.
 
         A working direct-compute fallback here would silently defeat the
-        claude-klabauter-engine integrity cut; this stub only ever raises, so
+        agent-klabauter-engine integrity cut; this stub only ever raises, so
         State-1 (seam absent), State-2 transport failure, and State-2
         op-refusal all converge on the same `except RuntimeError` handler
         below.
         """
         raise RuntimeError(
-            "claude-klabauter engine seam not found (the engine root unresolvable or "
+            "agent-klabauter engine seam not found (the engine root unresolvable or "
             "coordinator_core.invoke not importable) — the direct-compute "
-            "fallback has been retired. Install/configure the claude-klabauter "
+            "fallback has been retired. Install/configure the agent-klabauter "
             "engine to list outbox drafts."
         )
 
@@ -3194,7 +3194,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     candidates = result.get("candidates") if isinstance(result, dict) else None
     if not isinstance(candidates, list):
         print(
-            "cross-repo-memo list: claude-klabauter reported success but returned no "
+            "cross-repo-memo list: agent-klabauter reported success but returned no "
             "candidate list — aborting.",
             file=sys.stderr,
         )
@@ -3250,7 +3250,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
 def _cmd_reconcile(args: argparse.Namespace) -> int:
     """Handle: cross-repo-memo reconcile [--apply]
 
-    Thin invoke-and-render trampoline onto claude-klabauter's `memo.reconcile_outbox`
+    Thin invoke-and-render trampoline onto agent-klabauter's `memo.reconcile_outbox`
     op. Default is a preview; `--apply` performs the moves.
 
     WHY THIS VERB EXISTS. `send` moves its own draft to `sent/`, so the outbox
@@ -3281,9 +3281,9 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     def legacy_reconcile() -> None:
         """Fail-loud legacy stub — mirrors _cmd_list.legacy_list_outbox."""
         raise RuntimeError(
-            "claude-klabauter engine seam not found (the engine root unresolvable or "
+            "agent-klabauter engine seam not found (the engine root unresolvable or "
             "coordinator_core.invoke not importable) — there is no direct-write "
-            "fallback. Install/configure the claude-klabauter engine to reconcile the outbox."
+            "fallback. Install/configure the agent-klabauter engine to reconcile the outbox."
         )
 
     try:
@@ -3300,7 +3300,7 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
 
     if not isinstance(result, dict):
         print(
-            "cross-repo-memo reconcile: claude-klabauter reported success but returned no "
+            "cross-repo-memo reconcile: agent-klabauter reported success but returned no "
             "envelope — aborting.",
             file=sys.stderr,
         )
@@ -3428,7 +3428,7 @@ def _print_citation_warning(acted_item: dict) -> None:
 def _cmd_send(args: argparse.Namespace) -> int:
     """Handle: cross-repo-memo send <topic>
 
-    Bare forwarder onto claude-klabauter's `memo.send` op (rebuilt 2026-08-25) —
+    Bare forwarder onto agent-klabauter's `memo.send` op (rebuilt 2026-08-25) —
     everything the delivery needs (`to`, `title`, `body`, `kind`, etc.) is
     read by the op itself off the already-staged
     resolved `<topic>.md` outbox draft; this handler validates the topic
@@ -3436,7 +3436,7 @@ def _cmd_send(args: argparse.Namespace) -> int:
     is NO legacy one-shot flag form here (--to/--title/--body-file/etc.) —
     draft-then-send is the only workflow (DR-210).
 
-    DR-210 is unconditional: if the claude-klabauter engine seam is unreachable, this
+    DR-210 is unconditional: if the agent-klabauter engine seam is unreachable, this
     REFUSES via `legacy_send`'s fail-loud stub — it never falls back to
     writing into the receiver's tree itself.
 
@@ -3476,15 +3476,15 @@ def _cmd_send(args: argparse.Namespace) -> int:
         """Fail-loud legacy stub — DR-210: NOT a direct-write fallback.
 
         A working direct-compute fallback here would silently defeat the
-        claude-klabauter-engine integrity cut; this stub only ever raises, so
+        agent-klabauter-engine integrity cut; this stub only ever raises, so
         State-1 (seam absent), State-2 transport failure, and State-2
         op-refusal all converge on the same `except RuntimeError` handler
         below.
         """
         raise RuntimeError(
-            "claude-klabauter engine seam not found (the engine root unresolvable or "
+            "agent-klabauter engine seam not found (the engine root unresolvable or "
             "coordinator_core.invoke not importable) — there is no direct-write "
-            "fallback (DR-210). Install/configure the claude-klabauter engine to send "
+            "fallback (DR-210). Install/configure the agent-klabauter engine to send "
             "cross-repo memos."
         )
 
@@ -3529,7 +3529,7 @@ def _cmd_send(args: argparse.Namespace) -> int:
     acted = result.get("acted") if isinstance(result, dict) else None
     if not (isinstance(result, dict) and result.get("exit_code") == 0 and acted):
         print(
-            "cross-repo-memo send: claude-klabauter reported success but returned no "
+            "cross-repo-memo send: agent-klabauter reported success but returned no "
             "delivered memo (empty 'acted') — aborting.",
             file=sys.stderr,
         )
@@ -3665,7 +3665,7 @@ def _cmd_redeliver(args: argparse.Namespace) -> int:
 
     def legacy_redeliver() -> None:
         raise RuntimeError(
-            "claude-klabauter engine seam not found (the engine root unresolvable or "
+            "agent-klabauter engine seam not found (the engine root unresolvable or "
             "coordinator_core.invoke not importable) — there is no direct-write fallback (DR-210)."
         )
 
@@ -3687,7 +3687,7 @@ def _cmd_redeliver(args: argparse.Namespace) -> int:
 
     acted = result.get("acted") if isinstance(result, dict) else None
     if not (isinstance(result, dict) and result.get("exit_code") == 0 and acted):
-        print("cross-repo-memo redeliver: claude-klabauter reported success but delivered nothing — aborting.", file=sys.stderr)
+        print("cross-repo-memo redeliver: agent-klabauter reported success but delivered nothing — aborting.", file=sys.stderr)
         return 1
     acted_item = acted[0] if isinstance(acted[0], dict) else {}
     abs_receiver_path = os.path.abspath(acted_item.get("id", ""))
@@ -3740,7 +3740,7 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
 
     def legacy_sweep() -> None:
         raise RuntimeError(
-            "claude-klabauter engine seam not found (the engine root unresolvable or "
+            "agent-klabauter engine seam not found (the engine root unresolvable or "
             "coordinator_core.invoke not importable) — there is no direct-write fallback (DR-210)."
         )
 
@@ -3811,7 +3811,7 @@ def _cmd_compose(args: argparse.Namespace) -> int:
 
     With --open AND $EDITOR set: launch the editor on the outbox file (human
     opt-in only; never fires unconditionally), BLOCK until it exits, then hand
-    the edited body to claude-klabauter's `memo.compose` op for the headless frontmatter
+    the edited body to agent-klabauter's `memo.compose` op for the headless frontmatter
     rewrite + prose-first summary re-derivation (footgun #4). A8 strangler
     cutover: this is a genuine behavior UPGRADE — the prior CLI never itself
     wrote frontmatter/summary (that fill-in only ever happened inside the
@@ -3897,7 +3897,7 @@ def _cmd_compose(args: argparse.Namespace) -> int:
             # can run against the human's finished edit.
             subprocess.call([editor, abs_path])  # popup-intentional-last-resort — $EDITOR owns the operator's console
 
-            # Read the edited body back and hand it to claude-klabauter's `memo.compose`
+            # Read the edited body back and hand it to agent-klabauter's `memo.compose`
             # op for the frontmatter rewrite + prose-first summary
             # re-derivation (footgun #4) — a genuine UPGRADE over the prior
             # CLI, which never itself wrote frontmatter/summary; that fill-in
@@ -3923,15 +3923,15 @@ def _cmd_compose(args: argparse.Namespace) -> int:
                 """Fail-loud legacy stub — mirrors _send_via_engine.legacy_send.
 
                 A working direct-compute fallback here would silently defeat
-                the claude-klabauter-engine integrity cut; this stub only ever raises,
+                the agent-klabauter-engine integrity cut; this stub only ever raises,
                 so State-1 (seam absent), State-2 transport failure, and
                 State-2 op-refusal all converge on the same `except
                 RuntimeError` handler below.
                 """
                 raise RuntimeError(
-                    "claude-klabauter engine seam not found (the engine root unresolvable or "
+                    "agent-klabauter engine seam not found (the engine root unresolvable or "
                     "coordinator_core.invoke not importable) — the direct-write "
-                    "fallback has been retired. Install/configure the claude-klabauter "
+                    "fallback has been retired. Install/configure the agent-klabauter "
                     "engine to compose cross-repo memos."
                 )
 
@@ -3953,7 +3953,7 @@ def _cmd_compose(args: argparse.Namespace) -> int:
             acted = result.get("acted") if isinstance(result, dict) else None
             if not (isinstance(result, dict) and result.get("exit_code") == 0 and acted):
                 print(
-                    "cross-repo-memo compose: claude-klabauter reported success but "
+                    "cross-repo-memo compose: agent-klabauter reported success but "
                     "returned no rewritten draft (empty 'acted') — the edited "
                     "body was saved but frontmatter/summary were NOT updated.",
                     file=sys.stderr,
@@ -4085,7 +4085,7 @@ def _build_combined_parser(for_help: bool = False) -> argparse.ArgumentParser:
                      sent/, so `list`'s depth counts work rather than files.
           3. send    <topic>
                      Deliver the staged draft to its `to:` receiver and land
-                     the sender-side receipt. If the claude-klabauter engine is
+                     the sender-side receipt. If the agent-klabauter engine is
                      unreachable this REFUSES — there is no direct-write
                      fallback (DR-210).
 
@@ -4274,7 +4274,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def _cmd_version() -> int:
     """Print this running script's identity and flag drift from the canonical DoE source.
 
-    Spec backlink: cross-repo/inbox/2026-07-20-claude-klabauter-em-stale-cross-repo-memo-shim-on-path.md
+    Spec backlink: cross-repo/inbox/2026-07-20-agent-klabauter-em-stale-cross-repo-memo-shim-on-path.md
     § Ask 2 ("Consider a version/self-check"). A stale copy on PATH (e.g. a
     machine-local `~/bin/cross-repo-memo` shim) silently implements retired
     routing while looking like a normal invocation — `command -v` resolves to
@@ -4509,15 +4509,15 @@ def main(argv: list[str] | None = None) -> int:
             """Fail-loud legacy stub — mirrors _send_via_engine.legacy_send.
 
             A working direct-compute fallback here would silently defeat the
-            claude-klabauter-engine integrity cut; this stub only ever raises, so
+            agent-klabauter-engine integrity cut; this stub only ever raises, so
             State-1 (seam absent), State-2 transport failure, and State-2
             op-refusal all converge on the same `except RuntimeError` handler
             below.
             """
             raise RuntimeError(
-                "claude-klabauter engine seam not found (the engine root unresolvable or "
+                "agent-klabauter engine seam not found (the engine root unresolvable or "
                 "coordinator_core.invoke not importable) — the direct-compute "
-                "fallback has been retired. Install/configure the claude-klabauter "
+                "fallback has been retired. Install/configure the agent-klabauter "
                 "engine to check memo addressees."
             )
 
@@ -4542,7 +4542,7 @@ def main(argv: list[str] | None = None) -> int:
         candidate = candidates[0] if isinstance(candidates, list) and candidates else None
         if not isinstance(candidate, dict):
             print(
-                "cross-repo-memo check-addressee: claude-klabauter reported success but "
+                "cross-repo-memo check-addressee: agent-klabauter reported success but "
                 "returned no verdict candidate — aborting.",
                 file=sys.stderr,
             )
@@ -4576,7 +4576,7 @@ def main(argv: list[str] | None = None) -> int:
     # (central first, then registered siblings) and exit before any send-path
     # argument validation. This is the canonical answer to "who can I send to?"
     # — the one enumerator that includes the central receiver. A8 strangler
-    # cutover: this is now a thin invoke-and-render trampoline onto claude-klabauter's
+    # cutover: this is now a thin invoke-and-render trampoline onto agent-klabauter's
     # `memo.list` op (enumeration mode, `to` absent) — the engine owns the
     # registry read; the CLI only renders the returned candidates.
     if args.list_receivers:
@@ -4584,7 +4584,7 @@ def main(argv: list[str] | None = None) -> int:
         if self_root is None:
             print(
                 "cross-repo-memo --list-receivers: current directory is not "
-                "inside a git repo — cannot resolve the claude-klabauter engine seam",
+                "inside a git repo — cannot resolve the agent-klabauter engine seam",
                 file=sys.stderr,
             )
             return 1
@@ -4593,15 +4593,15 @@ def main(argv: list[str] | None = None) -> int:
             """Fail-loud legacy stub — mirrors _send_via_engine.legacy_send.
 
             A working direct-compute fallback here would silently defeat the
-            claude-klabauter-engine integrity cut; this stub only ever raises, so
+            agent-klabauter-engine integrity cut; this stub only ever raises, so
             State-1 (seam absent), State-2 transport failure, and State-2
             op-refusal all converge on the same `except RuntimeError` handler
             below.
             """
             raise RuntimeError(
-                "claude-klabauter engine seam not found (the engine root unresolvable or "
+                "agent-klabauter engine seam not found (the engine root unresolvable or "
                 "coordinator_core.invoke not importable) — the direct-compute "
-                "fallback has been retired. Install/configure the claude-klabauter "
+                "fallback has been retired. Install/configure the agent-klabauter "
                 "engine to list memo receivers."
             )
 
@@ -4630,7 +4630,7 @@ def main(argv: list[str] | None = None) -> int:
         candidates = result.get("candidates") if isinstance(result, dict) else None
         if not isinstance(candidates, list):
             print(
-                "cross-repo-memo --list-receivers: claude-klabauter reported success "
+                "cross-repo-memo --list-receivers: agent-klabauter reported success "
                 "but returned no candidate list — aborting.",
                 file=sys.stderr,
             )

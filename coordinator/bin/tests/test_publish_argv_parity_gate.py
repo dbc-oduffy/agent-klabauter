@@ -63,7 +63,7 @@ def _init_committed_git_repo(root: Path) -> None:
         )
 
     _git("init", "-q", "-b", "main")
-    _git("config", "user.email", "publish-argv-parity-gate-test@claude-klabauter.test")
+    _git("config", "user.email", "publish-argv-parity-gate-test@agent-klabauter.test")
     _git("config", "user.name", "Publish Argv Parity Gate Test")
     _git("config", "commit.gpgsign", "false")
     _git("add", "-A")
@@ -362,7 +362,7 @@ def build_directive(sid, subject):
         assert "origin" in captured.err or "unknown-origin" in captured.err
 
 
-class _StubClaudeKlabauter:
+class _StubAgentKlabauter:
 
     def resolve_target(self, store, name):
         return {
@@ -459,8 +459,8 @@ def _wire_main_preconditions(monkeypatch, *, setup_dir: Path, rows: list) -> Non
         publish, "load_targets", lambda setup_dir, target_filter="", **kwargs: rows
     )
     monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: setup_dir / "store.yaml")
-    monkeypatch.setattr(publish, "_import_claude_klabauter_percolate", lambda: _StubClaudeKlabauter())
-    monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda claude_klabauter_root, store_path: {"targets": {}})
+    monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _StubAgentKlabauter())
+    monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda agent_klabauter_root, store_path: {"targets": {}})
     monkeypatch.setattr(publish, "check_identity_file_present", lambda *a, **k: None)
     monkeypatch.setattr(publish, "check_identity_file_safe", lambda *a, **k: None)
     monkeypatch.setattr(

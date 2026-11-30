@@ -85,26 +85,26 @@ def test_write_failure_reports_error_and_nonzero(tmp_path: Path, monkeypatch: py
     assert rc == 1
 
 
-def test_resolve_state_root_meta_repo_routes_to_claude_klabauter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_state_root_meta_repo_routes_to_agent_klabauter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops import setup_seed_health_ledger as mod
 
     fake_home = tmp_path / "dotclaude"
     fake_home.mkdir()
-    fake_claude_klabauter = tmp_path / "claude-klabauter"
-    fake_claude_klabauter.mkdir()
+    fake_agent_klabauter = tmp_path / "agent-klabauter"
+    fake_agent_klabauter.mkdir()
 
     monkeypatch.setenv("CLAUDE_HOME", str(fake_home))
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(fake_claude_klabauter))
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(fake_agent_klabauter))
 
     resolved = mod._resolve_state_root(str(fake_home))
-    assert os.path.realpath(resolved) == os.path.realpath(str(fake_claude_klabauter / "state"))
+    assert os.path.realpath(resolved) == os.path.realpath(str(fake_agent_klabauter / "state"))
 
 
 def test_resolve_state_root_non_meta_repo_stays_local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops import setup_seed_health_ledger as mod
 
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "dotclaude"))
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
     other_repo = tmp_path / "some-project"
     other_repo.mkdir()
@@ -112,14 +112,14 @@ def test_resolve_state_root_non_meta_repo_stays_local(tmp_path: Path, monkeypatc
     assert os.path.realpath(resolved) == os.path.realpath(str(other_repo / "state"))
 
 
-def test_resolve_state_root_meta_repo_falls_back_when_claude_klabauter_unresolvable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_state_root_meta_repo_falls_back_when_agent_klabauter_unresolvable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops import setup_seed_health_ledger as mod
 
     fake_home = tmp_path / "dotclaude"
     fake_home.mkdir()
 
     monkeypatch.setenv("CLAUDE_HOME", str(fake_home))
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
     monkeypatch.setattr(mod, "_machine_local_get", lambda key: None)
 

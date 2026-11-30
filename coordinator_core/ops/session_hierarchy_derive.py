@@ -2,16 +2,16 @@
 coordinator_core.ops.session_hierarchy_derive — JSON-RPC "session_hierarchy.derive"
 operation.
 
-Purpose: query all handoffs (active + archived) in claude-klabauter's OWN checkout, derive
+Purpose: query all handoffs (active + archived) in agent-klabauter's OWN checkout, derive
 the session/workstream hierarchy projection (``coordinator_core.session_hierarchy.
 derive.derive`` — the ported jq transform), and write a full-rebuild, atomic,
 per-machine shard to ``state/session-hierarchy.<machine-slug>.json``.
 
 Engine-self-checkout op (mirrors ``engine_drift.py``'s "inspects the engine's OWN
 checkout" posture, but MUTATING rather than read-only): this op always targets
-Claude-klabauter's own worktree, resolved via ``Path(__file__)`` + ``git rev-parse``, NOT any
-caller-supplied ``repo_root`` — post-migration, handoffs live in claude-klabauter
-(``coordinator_claude_klabauter_root``/state/handoffs, archive/handoffs) regardless of which
+Agent-klabauter's own worktree, resolved via ``Path(__file__)`` + ``git rev-parse``, NOT any
+caller-supplied ``repo_root`` — post-migration, handoffs live in agent-klabauter
+(``coordinator_agent_klabauter_root``/state/handoffs, archive/handoffs) regardless of which
 repo dispatches the call. ``repo_root`` is therefore accepted (handler signature
 parity with every other op) and ignored. ``_OP_KEY_SCOPE`` classifies this op
 ``"none"`` for the same reason ``percolate.run``/``cartography.*``/``engine.drift``
@@ -154,7 +154,7 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "session_hierarchy.derive" handler.
 
     Params: none consumed. ``repo_root`` is accepted for handler-signature
-    parity but IGNORED — this op always targets claude-klabauter's own checkout (see
+    parity but IGNORED — this op always targets agent-klabauter's own checkout (see
     module docstring "Engine-self-checkout op").
 
     Returns the stats dict (``total``/``session``/``blitz``/``workstream``/

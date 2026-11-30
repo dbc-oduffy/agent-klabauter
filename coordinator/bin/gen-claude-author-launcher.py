@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-gen-claude-author-launcher.py — CLI trampoline over claude-klabauter
+gen-claude-author-launcher.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.gen_claude_author_launcher.
 
 Renders the Windows-native claude-author launcher(s) (claude-author.cmd, claude-author.ps1)
 from the coordinator templates into ${CLAUDE_HOME:-$HOME}/.local/bin/. Windows-only:
-a clean no-op (exit 0) on macOS/Linux. See the claude-klabauter module's own docstring for the
+a clean no-op (exit 0) on macOS/Linux. See the agent-klabauter module's own docstring for the
 full design rationale (Git-for-Windows PATH gap, dynamic-root-discovery templates,
 idempotent atomic writes, --check-only dry-run safety).
 
@@ -54,7 +54,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

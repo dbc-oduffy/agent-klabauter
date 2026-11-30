@@ -85,7 +85,7 @@ def test_ac1_ac2_powershell_find_root_denies_via_runaway_find():
 
     - `destructive-rm` is DISQUALIFIED: already registered at
       `matchers=COMMAND_TOOL_NAMES` (dual) as of a concurrent peer plan
-      (`claude-klabauter-ec`'s dialect-aware widening) -- it denies under
+      (`agent-klabauter-ec`'s dialect-aware widening) -- it denies under
       `tool_name="PowerShell"` with or without this chunk's normalization,
       so it cannot demonstrate anything this chunk changed.
     - `validate-commit` is DISQUALIFIED for the identical reason: also
@@ -224,7 +224,7 @@ def test_ac11_advisory_envelope_still_collapses_to_no_objection_on_the_http_leg(
     chunk is responsible for), still collapses to `{}` (`NO_OBJECTION`) once
     it reaches `warm_guard.evaluate`'s own narrowing
     (`_verdict_from_envelope`) -- so AC3's advisory oracle firing must never
-    be misread as delivered coverage on claude-klabauter's http leg. Confirms this
+    be misread as delivered coverage on agent-klabauter's http leg. Confirms this
     for both `tool_name="Bash"` (pre-existing) and `tool_name="PowerShell"`
     (the case this chunk newly arms at the dispatcher's own matcher-gate
     layer, which is a strictly EARLIER stage than `_verdict_from_envelope`)."""

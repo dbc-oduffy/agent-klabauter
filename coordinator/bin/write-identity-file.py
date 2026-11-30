@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-write-identity-file.py — CLI trampoline over claude-klabauter's registered
+write-identity-file.py — CLI trampoline over agent-klabauter's registered
 "install.write_identity_file" op, via coordinator/bin/lib/cc_invoke.py.
 
 Purpose: fold the two hand-rolled `mktemp ~/.claude/coordinator-identity.yaml.XXXXXX`
@@ -30,7 +30,7 @@ Exit codes:
         fleet's dedicated-transport-exit-code convention (see
         backfill-initiative-fk.py's header for the precedent).
 
-Spec backlink: scratchpad/scout-D-claude-klabauter-sizing.md § Item 5 (install.md
+Spec backlink: scratchpad/scout-D-agent-klabauter-sizing.md § Item 5 (install.md
 operator-identity heredoc writes, install.md:653-661, 819-828).
 Port target: coordinator_core.ops.write_identity_file (already built, eager-
 registered — see coordinator_core/ops/__init__.py).
@@ -59,7 +59,7 @@ _EXIT_TRANSPORT_FAILURE = 2
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="write-identity-file",
-        description="Write/merge fields into ~/.claude/coordinator-identity.yaml via claude-klabauter.",
+        description="Write/merge fields into ~/.claude/coordinator-identity.yaml via agent-klabauter.",
     )
     parser.add_argument("--claude-home", required=True, metavar="PATH")
     parser.add_argument("--operator-name", default=None, metavar="NAME")
@@ -84,7 +84,7 @@ def main(argv: list[str]) -> int:
     from cc_invoke import cc_invoke, require_dispatch_engine_on_path  # noqa: E402
 
     try:
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
         print(f"write-identity-file: engine-root resolution failed: {exc}", file=sys.stderr)
         return _EXIT_TRANSPORT_FAILURE
@@ -92,7 +92,7 @@ def main(argv: list[str]) -> int:
     params = {"claude_home": args.claude_home, "fields": fields}
 
     try:
-        result = cc_invoke("install.write_identity_file", params, claude_klabauter_root)
+        result = cc_invoke("install.write_identity_file", params, agent_klabauter_root)
     except RuntimeError as exc:
         print(f"write-identity-file: transport failure: {exc}", file=sys.stderr)
         return _EXIT_TRANSPORT_FAILURE

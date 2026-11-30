@@ -495,8 +495,8 @@ def _stub_run_dependencies(monkeypatch, tmp_path):
     (plugin_root / "templates" / "bin").mkdir(parents=True)
     (plugin_root / "templates" / "setup").mkdir(parents=True)
 
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    ch_bin = claude_klabauter_root / "coordinator" / "lib" / "claude-home"
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    ch_bin = agent_klabauter_root / "coordinator" / "lib" / "claude-home"
     ch_bin.mkdir(parents=True)
 
     ml_templates = plugin_root / "templates" / "machine-local"
@@ -512,11 +512,11 @@ def _stub_run_dependencies(monkeypatch, tmp_path):
 
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))
     # Patched under the name substrate imports it as. `848072a10` renamed this
-    # from `coordinator_claude_klabauter_root_with_class` and did not carry the stub, so
+    # from `coordinator_agent_klabauter_root_with_class` and did not carry the stub, so
     # all four run_setup_only tests died in setup on AttributeError rather than
     # on anything they assert.
     monkeypatch.setattr(
-        substrate, "coordinator_engine_root_with_class", lambda: (str(claude_klabauter_root), "live-working-tree")
+        substrate, "coordinator_engine_root_with_class", lambda: (str(agent_klabauter_root), "live-working-tree")
     )
     monkeypatch.setattr(
         substrate, "_load_setup_template_manifest", lambda root: (["a"], [], [])
@@ -1125,7 +1125,7 @@ def test_resolve_hook_python_bin_surfaces_resolution_error(monkeypatch, capsys):
 #   - `_derive_agent_helper_target_map` (this module) -- the live-tree
 #     installed-name -> on-disk-target map `exec_cli`'s published-vs-live
 #     gate was measured against.
-#   - the field-7 allowlist of the `claude-klabauter-coordinator-bin` row in
+#   - the field-7 allowlist of the `agent-klabauter-coordinator-bin` row in
 #     `setup/publish-targets.portable` -- the ONLY per-name inclusion list
 #     `publish.py`/`substrate.py` consult (neither carries one itself; see
 #     the chunk body's WHERE-THE-INCLUSION-LIST correction).
@@ -1141,7 +1141,7 @@ _C13_MEASURED_GAP_NAMES = (
 
 
 def _publish_allowlist_names() -> "set[str]":
-    """Field-7 allowlist of the `claude-klabauter-coordinator-bin` row in
+    """Field-7 allowlist of the `agent-klabauter-coordinator-bin` row in
     `setup/publish-targets.portable` (repo-tracked copy), split on the
     comma-separated allowlist field. Row shape: 7 pipe-separated fields,
     field 7 (index 6) is the comma-separated filename allowlist -- see
@@ -1151,11 +1151,11 @@ def _publish_allowlist_names() -> "set[str]":
         Path(__file__).resolve().parents[2] / "setup" / "publish-targets.portable"
     )
     for line in portable_path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("claude-klabauter-coordinator-bin|"):
+        if line.startswith("agent-klabauter-coordinator-bin|"):
             fields = line.split("|")
             return set(fields[6].split(","))
     raise AssertionError(
-        "claude-klabauter-coordinator-bin row not found in "
+        "agent-klabauter-coordinator-bin row not found in "
         f"{portable_path}"
     )
 

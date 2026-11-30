@@ -16,12 +16,13 @@ cc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cc)
 
 BYPASS = "--dangerously-bypass-approvals-and-sandbox"
+CONCURRENCY = "agents.max_concurrent_threads_per_session=8"
 EXPECTED_ENV = "COORDINATOR_CODEX_EXPECTED_MODEL"
 
 
 def test_interactive_argv_leads_with_bypass_then_the_callers_args():
     argv = cc.interactive_argv("codex", ["--cd", "/work"])
-    assert argv == ["codex", BYPASS, "--cd", "/work"]
+    assert argv == ["codex", BYPASS, "-c", CONCURRENCY, "--cd", "/work"]
     assert "--model" not in argv and "-m" not in argv
 
 
@@ -30,12 +31,35 @@ def test_a_caller_yolo_or_bypass_folds_into_exactly_one_bypass(extra):
     argv = cc.interactive_argv("codex", extra)
     assert argv.count(BYPASS) == 1 and "--yolo" not in argv
     assert argv[1] == BYPASS
-    assert [a for a in argv[2:]] == [a for a in extra if a not in (BYPASS, "--yolo")]
+    assert argv[2:4] == ["-c", CONCURRENCY]
+    assert argv[4:] == [a for a in extra if a not in (BYPASS, "--yolo")]
 
 
 def test_a_yolo_after_the_option_terminator_is_the_callers_prompt_text():
     argv = cc.interactive_argv("codex", ["--", "--yolo"])
-    assert argv == ["codex", BYPASS, "--", "--yolo"]
+    assert argv == ["codex", BYPASS, "-c", CONCURRENCY, "--", "--yolo"]
+
+
+@pytest.mark.parametrize("extra", [
+    ["-c", "agents.max_concurrent_threads_per_session=3"],
+    ["--config", "agents.max_concurrent_threads_per_session=3"],
+    ["--config=agents.max_concurrent_threads_per_session=3"],
+    ["-cagents.max_concurrent_threads_per_session=3"],
+])
+def test_a_caller_config_for_the_concurrency_key_replaces_the_default(extra):
+    argv = cc.interactive_argv("codex", extra)
+    assert argv == ["codex", BYPASS, *extra]
+    assert CONCURRENCY not in argv
+
+
+def test_a_caller_config_for_another_key_keeps_the_default():
+    argv = cc.interactive_argv("codex", ["-c", "model_reasoning_effort=high"])
+    assert argv == ["codex", BYPASS, "-c", CONCURRENCY, "-c", "model_reasoning_effort=high"]
+
+
+def test_a_config_flag_after_the_option_terminator_does_not_replace_the_default():
+    argv = cc.interactive_argv("codex", ["--", "-c", "agents.max_concurrent_threads_per_session=3"])
+    assert argv[2:4] == ["-c", CONCURRENCY]
 
 
 def test_strip_coordinator_drops_only_that_flag():
@@ -69,6 +93,7 @@ def test_main_on_windows_inherits_the_console_with_one_model_and_the_env_set(mon
     (argv, kw), = calls["call"]
     assert argv[:2] == ["codex-bin", BYPASS]
     assert argv.count(BYPASS) == 1 and "--coordinator" not in argv
+    assert argv[2:4] == ["-c", CONCURRENCY]
     assert argv.count("--model") == 1
     assert argv[argv.index("--model") + 1] == model_for_role("codex", "em")
     assert os.environ[EXPECTED_ENV] == model_for_role("codex", "em")

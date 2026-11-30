@@ -11,7 +11,7 @@ required field, or with status/health outside their enum, quarantine to
 Source: reads the central-state ``state/health`` tree via
 ``coordinator_core.ops.ceremony.records_query.query_records(record_type="health-status", ...)``
 — the query-records root is the central-state git root (``central_state_root.parent``) —
-central state is claude-klabauter-resident post stop-the-rot, so health rows live there, not under the
+central state is agent-klabauter-resident post stop-the-rot, so health rows live there, not under the
 meta-repo. Emit-DERIVED fields do not apply to this entity; collect() returns final records.
 
 Port of: emit-cockpit-snapshot.sh (DoE 07eedcfb, 2026-07-19) — § SECTION 8.10,

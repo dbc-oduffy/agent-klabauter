@@ -22,8 +22,8 @@ from pathlib import PurePosixPath
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 _ROWS: Tuple[Tuple[str, str], ...] = (
-    ("claude-klabauter", "coordinator_core"),
-    ("claude-klabauter-coordinator-bin", "coordinator/bin"),
+    ("agent-klabauter", "coordinator_core"),
+    ("agent-klabauter-coordinator-bin", "coordinator/bin"),
 )
 
 #: Field index of the allowlist CSV in a `publish-targets.portable` row --
@@ -53,7 +53,7 @@ def touched_published_names(paths: Sequence[str]) -> Dict[str, FrozenSet[str]]:
 
 
 def mirror_source_path(path: str, owner_repo: str) -> Optional[str]:
-    """The claude-klabauter repo-relative source of `path` when it names a file under a publish-row
+    """The agent-klabauter repo-relative source of `path` when it names a file under a publish-row
     destination of `owner_repo`'s checkout, else None.
 
     `path` is repo-relative, or absolute / `..`-relative with a component equal to `owner_repo`

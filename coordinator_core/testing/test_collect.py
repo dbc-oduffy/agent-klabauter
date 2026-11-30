@@ -8,7 +8,7 @@ discovery, valid family, correct runner_kind) against the real sibling tree —
 not that tree's content mix, which this repo does not own.
 
 Port source: none — net-new (DR-059 harness authoring).
-Spec backlink: pln-claude-klabauter-python-full-test-runner-f8ca5a § C1 (AC1, AC9-partial)
+Spec backlink: pln-agent-klabauter-python-full-test-runner-f8ca5a § C1 (AC1, AC9-partial)
 
 Negative-spec: the committed `test_*.py` modules under `coordinator_core/testing/`
 are the allow-listed set in `_REAL_TEST_MODULES` below (this module plus the runner

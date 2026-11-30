@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# session-claim-cli — CLI trampoline over claude-klabauter
+# session-claim-cli — CLI trampoline over agent-klabauter
 # coordinator_core.session.claims (the claim-lock primitives: claim_artifact /
 # release_artifact / clear_claim_if_dead / claim_plan). Direct-import variant,
 # mirroring coordinator/bin/archive-stamp-cli.py's resolve/import/dispatch/exit
@@ -27,7 +27,7 @@
 # on path-touch claims today, and no live successor symbol names this CLI as
 # its inspection instrument. grep does not support any automated in-repo
 # stdout consumer of this CLI as of 2026-08-10 (Review: staff-eng slice-A).
-# claude-klabauter owns liveness FACTS only; it does NOT decide chain-terminal
+# agent-klabauter owns liveness FACTS only; it does NOT decide chain-terminal
 # disposition (see coordinator_core/session/stale_claims.py's module
 # docstring BOUNDARY note).
 #
@@ -99,7 +99,7 @@
 #                 OR liveness.session_live_with_basis itself raised unexpectedly
 #                 (or the mirrored liveness module predates it) — reused
 #                 rather than a new code (Review: staff-eng-review A): 3
-#                 already means "the claude-klabauter engine could not be reached,
+#                 already means "the agent-klabauter engine could not be reached,
 #                 never silently degraded", and an uncaught raise here is
 #                 exactly that, not a determinate dead verdict. Line 1 prints
 #                 "indeterminate" on this path.
@@ -185,7 +185,7 @@
 # return ints passed through verbatim) — this CLI maps bool->exit: True->0,
 # False->1. A missing/unresolvable engine root or an ImportError (this
 # trampoline's own transport failure) exits 3 (_TRANSPORT_FAIL, same
-# dedicated code archive-stamp-cli uses — "the claude-klabauter engine could not be
+# dedicated code archive-stamp-cli uses — "the agent-klabauter engine could not be
 # reached," never silently degraded to 0). A usage error (missing/unknown
 # subcommand, wrong arity) exits 2. claim-artifact / release-artifact /
 # clear-claim-if-dead additionally route through ``_call_claim_bool``, which
@@ -315,7 +315,7 @@ def _import_harness_registry_module():
     rung-2 name resolution (``harness_registry.lookup(sid)``) can be stubbed
     independently of the live/dead verdict in tests, mirroring the
     per-functional-area seam split above."""
-    claude_klabauter_root = _bootstrap_engine()
+    agent_klabauter_root = _bootstrap_engine()
     import coordinator_core.session.harness_registry as _mod
 
     return _mod
@@ -746,7 +746,7 @@ def _dispatch(argv: list[str]) -> int:
             print(f"session-claim-cli: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except RuntimeError as exc:
-            print(f"session-claim-cli: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+            print(f"session-claim-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except ImportError as exc:
             print(f"session-claim-cli: coordinator_core.session.claims not importable: {exc}", file=sys.stderr)
@@ -906,7 +906,7 @@ def _dispatch(argv: list[str]) -> int:
             print(f"session-claim-cli: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except RuntimeError as exc:
-            print(f"session-claim-cli: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+            print(f"session-claim-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except ImportError as exc:
             print(f"session-claim-cli: coordinator_core.session.claims not importable: {exc}", file=sys.stderr)
@@ -954,7 +954,7 @@ def _dispatch(argv: list[str]) -> int:
             print(f"session-claim-cli: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except RuntimeError as exc:
-            print(f"session-claim-cli: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+            print(f"session-claim-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except ImportError as exc:
             print(
@@ -993,7 +993,7 @@ def _dispatch(argv: list[str]) -> int:
             print(f"session-claim-cli: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except RuntimeError as exc:
-            print(f"session-claim-cli: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+            print(f"session-claim-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except ImportError as exc:
             print(
@@ -1007,7 +1007,7 @@ def _dispatch(argv: list[str]) -> int:
             print(f"session-claim-cli: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except RuntimeError as exc:
-            print(f"session-claim-cli: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+            print(f"session-claim-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except ImportError as exc:
             print(
@@ -1121,7 +1121,7 @@ def _dispatch(argv: list[str]) -> int:
             print(f"session-claim-cli: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except RuntimeError as exc:
-            print(f"session-claim-cli: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+            print(f"session-claim-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except ImportError as exc:
             print(

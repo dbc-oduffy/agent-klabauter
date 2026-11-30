@@ -67,7 +67,7 @@ def test_no_resolvable_override_would_refuse_a_round():
         if (reasons := _would_refuse(path))
     }
     assert not refusing, (
-        "percolate root(s) carry a publish_sync.py override that claude-klabauter's own "
+        "percolate root(s) carry a publish_sync.py override that agent-klabauter's own "
         f"dispatch contract WOULD REFUSE: {refusing}. The seam changed here and "
         "these copies did not follow. Port the BODIES, not just the parameters — "
         "a signature-only patch satisfies this check while silently not doing "

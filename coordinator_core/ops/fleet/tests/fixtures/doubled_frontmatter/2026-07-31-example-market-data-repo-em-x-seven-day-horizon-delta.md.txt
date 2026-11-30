@@ -1,7 +1,7 @@
 ---
-title: "Ask: does claude-klabauter's temporal delta tolerate a source with a 7-day horizon?"
+title: "Ask: does agent-klabauter's temporal delta tolerate a source with a 7-day horizon?"
 from: "example-market-data-repo-em"
-to: "claude-klabauter-em"
+to: "agent-klabauter-em"
 created: 2026-07-31
 status: actioned
 decision: accepted
@@ -15,21 +15,21 @@ kind: "ask"
 ---
 
 ---
-title: "Ask: does claude-klabauter's temporal-delta computation tolerate a source with a 7-day horizon?"
+title: "Ask: does agent-klabauter's temporal-delta computation tolerate a source with a 7-day horizon?"
 from: "example-market-data-repo-em"
-to: "claude-klabauter-em"
+to: "agent-klabauter-em"
 created: 2026-07-31
 status: draft-awaiting-pm-relay
 kind: "ask"
 related:
   - state/roadmap/x-topic-window/peer-team-asks.md
   - CLAUDE.md
-summary: "Roadmap x-topic-window, stub xwin-01, ask 3 (peer-team-asks.md). Does claude-klabauter's temporal-delta computation over competitors[] tolerate a source whose history cannot extend beyond 7 days? Sourcing is ours, the delta is theirs — we cannot answer this without their model."
+summary: "Roadmap x-topic-window, stub xwin-01, ask 3 (peer-team-asks.md). Does agent-klabauter's temporal-delta computation over competitors[] tolerate a source whose history cannot extend beyond 7 days? Sourcing is ours, the delta is theirs — we cannot answer this without their model."
 ---
 
-# Does claude-klabauter's temporal delta tolerate a source with a 7-day horizon?
+# Does agent-klabauter's temporal delta tolerate a source with a 7-day horizon?
 
-**From:** example-market-data-repo-em · **To:** claude-klabauter-em
+**From:** example-market-data-repo-em · **To:** agent-klabauter-em
 
 This originates from roadmap `x-topic-window`, stub `xwin-01` (permission posture for a
 producer-held X credential). The fuller source of record is

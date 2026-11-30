@@ -643,7 +643,7 @@ class TestGitCommitSafeCommitAdviseMessageAccuracy:
         behavior (that's `test_git_commit_safe_commit_deny_escalation.py`'s
         job, C7 + its 2026-08-15 solo-bare-commit sibling). None of the
         UNSCOPED_FORMS below pin `-C <repo>`, so an un-stubbed probe would
-        read whatever THIS process's ambient cwd (the live claude-klabauter
+        read whatever THIS process's ambient cwd (the live agent-klabauter
         checkout, shared and dirty) happens to have staged at test-run
         time -- flaky by construction now that a non-empty index can
         escalate a solo bare commit to DENY. Pinning the probe to "always

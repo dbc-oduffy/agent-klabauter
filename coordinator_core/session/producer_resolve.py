@@ -1,6 +1,6 @@
 """
 coordinator_core.session.producer_resolve — resolve the ``producer`` record
-for a handoff/baton record being CREATED (the claude-klabauter engine half of the
+for a handoff/baton record being CREATED (the agent-klabauter engine half of the
 producer axis).
 
 Placement rationale: this sits under ``coordinator_core/session/`` rather
@@ -32,7 +32,7 @@ Contract (settled cross-repo, see backlinks below):
     third enum member to carry that finer split is the mistake this
     validation guards against.
 
-Spec backlink: state/sizings/2026-08-12-producer-axis-claude-klabauter-engine-half.yaml
+Spec backlink: state/sizings/2026-08-12-producer-axis-agent-klabauter-engine-half.yaml
 Spec backlink (cross-repo contract): coordinator-content-repo
     docs/plans/2026-08-12-producer-axis-on-the-baton-contract.md
 Spec backlink (op_identity is ours to resolve, not read back): cross-repo/inbox/

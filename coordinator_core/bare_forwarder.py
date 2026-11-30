@@ -28,7 +28,7 @@ def forward(name: str, argv: list[str] | None = None) -> None:
     because this rung's result is ``execv``'d directly and must be
     executable, while pyresolve's is invoked via ``subprocess.run([sys.executable,
     ...])`` and only needs to exist.
-    2026-07-24-codereview-sliceowns-zero-claude-klabauter
+    2026-07-24-codereview-sliceowns-zero-agent-klabauter
     sidecar (docstring overstated "precedence" match; tightened to "ordering"
     plus the predicate-divergence rationale).
 

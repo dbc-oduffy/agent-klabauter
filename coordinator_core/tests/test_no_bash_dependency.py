@@ -149,7 +149,7 @@ _SANCTIONED_BASH_CARVEOUT_SITES: frozenset[tuple[str, str, str]] = frozenset(
         # `_bash_n`, was deleted with the four-script leg it parse-checked.
         # No entry remains for this class.
         # carve-out (e) — live-shell-environment artifact under test (a
-        # claude-klabauter-generated shell shim sourced solely to assert its runtime
+        # agent-klabauter-generated shell shim sourced solely to assert its runtime
         # effect on a live shell, inside install-verification harness code).
         (
             "coordinator_core/install/sandbox_check.py",

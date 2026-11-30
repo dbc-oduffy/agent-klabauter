@@ -1,4 +1,4 @@
-"""A percolate round run from a claude-klabauter-publish-chain export grades the payload and the provenance
+"""A percolate round run from a agent-klabauter-publish-chain export grades the payload and the provenance
 pin against the export's SOURCE repo, not the export directory.
 
 The export is a directory whose `.git` FILE reads `gitdir: <repo>/.git`
@@ -28,7 +28,7 @@ if str(_REPO_ROOT) not in sys.path:
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 TRIPWIRE = "A-PUBLISH-IS-REPRODUCIBLE-ONLY-FROM-PUSHED-SOURCE"
-MIRROR_KEY = "claude_klabauter"
+MIRROR_KEY = "agent_klabauter"
 TRACK_REF = "origin/candidate"
 _PYPROJECT = '[project]\nname = "engine"\nversion = "0"\ndependencies = ["PyYAML>=6"]\n'
 _PLAN_OK = "import json\nprint(json.dumps({'schema': 'x'}))\n"
@@ -88,7 +88,7 @@ def _commit(root: Path, message: str) -> str:
 
 def _make_export(tmp_path: Path, source: Path) -> Path:
     """A chain export of `source`: `.git` file naming `<source>/.git`, an engine tree, no pyproject."""
-    export = tmp_path / "claude-klabauter-publish-chain" / "78eda8a5"
+    export = tmp_path / "agent-klabauter-publish-chain" / "78eda8a5"
     (export / "coordinator").mkdir(parents=True)
     (export / ".git").write_text(f"gitdir: {source / '.git'}\n", encoding="utf-8")
     return export
@@ -302,10 +302,10 @@ def _engine_ignore(root: Path):
 
 
 def test_seed_cross_session_inbound_clears_every_filter_on_the_coordinator_claude_route():
-    # coordinator-claude's `plugin-source:claude-klabauter/coordinator=bin,lib` reads the published
+    # coordinator-claude's `plugin-source:agent-klabauter/coordinator=bin,lib` reads the published
     # klabauter engine tree: the klabauter allowlist row admits it, and neither contributing
     # root's .percolate-ignore drops it.
-    assert _SEED_INBOUND in _portable_row_allowlist("claude-klabauter-coordinator-bin")
+    assert _SEED_INBOUND in _portable_row_allowlist("agent-klabauter-coordinator-bin")
     assert (_REPO_ROOT / "coordinator" / "bin" / _SEED_INBOUND).is_file()
     for root, rel in (
         (_REPO_ROOT / "coordinator", f"bin/{_SEED_INBOUND}"),
@@ -316,7 +316,7 @@ def test_seed_cross_session_inbound_clears_every_filter_on_the_coordinator_claud
 
 
 def test_a_real_sibling_bin_script_off_the_klabauter_allowlist_is_still_refused():
-    allowlist = _portable_row_allowlist("claude-klabauter-coordinator-bin")
+    allowlist = _portable_row_allowlist("agent-klabauter-coordinator-bin")
     sibling = "publish.py"
     assert (_REPO_ROOT / "coordinator" / "bin" / sibling).is_file()
     assert _SEED_INBOUND in allowlist

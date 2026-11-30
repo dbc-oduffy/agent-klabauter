@@ -1,6 +1,6 @@
 """test_merge_gate_and_pr — pytest tests for merge-gate-and-pr.py.
 
-Spec backlink: docs/plans/2026-07-21-doe-skill-bash-to-claude-klabauter-python-port.md [DEAD-CITATION: plan file never committed to this repo]
+Spec backlink: docs/plans/2026-07-21-doe-skill-bash-to-agent-klabauter-python-port.md [DEAD-CITATION: plan file never committed to this repo]
   (M3 chunk MTM-2). Source: coordinator-content-repo
   coordinator/skills/merging-to-main/SKILL.md §§ Step 1.5, Step 1.65, Step 4.
 
@@ -325,7 +325,7 @@ def test_coverage_gate_uncovered_refuses(monkeypatch, capsys):
     # ruleset was withdrawn the same day. The note tracks what is actually
     # enforced on the remote, so it is only true while a ruleset exists -- do
     # not re-word it to the server-side claim without checking
-    # `GET /repos/dbc-example-operator/claude-klabauter/rulesets` is non-empty first.
+    # `GET /repos/dbc-example-operator/agent-klabauter/rulesets` is non-empty first.
     assert "not enforced at the git-push layer" in err
     assert "review coverage is checked at merge, not at session close" in err
 

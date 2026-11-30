@@ -24,6 +24,7 @@ _FILE_EXTS = frozenset({
 _DOTTED_OP = re.compile(r"(?<![\w./\-])([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+)(?![\w/\-])")
 # A CLI script under a bin/ or scripts/ directory.
 _CLI_PATH = re.compile(r"(?<![\w.\-])(?:[\w.\-]+/)*(?:bin|scripts)/[\w.\-]+\.(?:py|sh)\b")
+_NATIVE_CLI_PATH = re.compile(r"`(?:[A-Z]:)?(?:[\\/])?(?:[\w. -]+[\\/])+[\w. -]+\.exe`", re.IGNORECASE)
 # An interpreter running a script at any repo path (`python Tools/verify_prebuild.py`) is both.
 _SCRIPT_RUN = re.compile(
     r"\b(?:python3?|py|node|pwsh|powershell|bash|sh)(?:\s+-[\w\-]+)*\s+[\w.\-/\\]+\.(?:py|mjs|js|ps1|sh)\b",
@@ -46,6 +47,8 @@ _TEMPLATE = (
 
 
 def _entry_point(text: str) -> bool:
+    if _NATIVE_CLI_PATH.search(text):
+        return True
     if _INVOKE.search(text) or _CLI_PATH.search(text) or _SCRIPT_RUN.search(text) or _MCP_NAME.search(text):
         return True
     return any(m.group(1).rsplit(".", 1)[-1] not in _FILE_EXTS for m in _DOTTED_OP.finditer(text))
@@ -55,6 +58,7 @@ def named_wiring(text: str) -> tuple[list[str], list[str]]:
     """Entry-point clauses and pytest-check clauses for the names found in `text`; empty lists when it names none."""
     text = " ".join(str(text or "").split())
     entries = [f"{m.group(0)} is the entry point" for m in _CLI_PATH.finditer(text)]
+    entries.extend(f"{m.group(0)} is the entry point" for m in _NATIVE_CLI_PATH.finditer(text))
     for m in _DOTTED_OP.finditer(text):
         if m.group(1).rsplit(".", 1)[-1] not in _FILE_EXTS:
             entries.append(f"`coordinator-invoke {m.group(1)}` is the entry point")
@@ -66,6 +70,7 @@ def named_wiring(text: str) -> tuple[list[str], list[str]]:
 
 
 def _runnable_check(text: str) -> bool:
+    text = _NATIVE_CLI_PATH.sub("", text)
     if _PYTEST.search(text) or _TEST_PATH.search(text) or _SCRIPT_RUN.search(text):
         return True
     return any(len(m.group(1).split()) > 1 for m in _BACKTICKED.finditer(text))

@@ -210,7 +210,7 @@ def run(cwd: str, plugin_root: str) -> DistrustResult:
       cwd: the working directory to search (bash oracle used "$(pwd)").
       plugin_root: the DoE coordinator plugin root (bash oracle derived this
         from "${BASH_SOURCE[0]}/../.."; the DoE stub passes it explicitly --
-        it owns bin/claude-ue-bootstrap.py, not claude-klabauter).
+        it owns bin/claude-ue-bootstrap.py, not agent-klabauter).
     """
     stderr_lines: list[str] = []
 

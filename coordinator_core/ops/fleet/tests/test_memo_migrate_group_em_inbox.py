@@ -266,8 +266,8 @@ def test_tracked_home_copy_removal_is_committed(env):
     home, _receiver = env
     (home / "CLAUDE.md").write_text("home\n", encoding="utf-8")
     _git(home, "init", "-b", "main")
-    _git(home, "config", "user.email", "test@claude-klabauter.test")
-    _git(home, "config", "user.name", "ClaudeKlabauterTest")
+    _git(home, "config", "user.email", "test@agent-klabauter.test")
+    _git(home, "config", "user.name", "AgentKlabauterTest")
     _git(home, "config", "commit.gpgsign", "false")
     _git(home, "add", "-A")
     _git(home, "commit", "-m", "seed")

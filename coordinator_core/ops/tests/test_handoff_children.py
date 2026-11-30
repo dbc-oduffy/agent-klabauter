@@ -69,7 +69,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "children-test@claude-klabauter.test")
+    _git("config", "user.email", "children-test@agent-klabauter.test")
     _git("config", "user.name", "Children Test")
     _git("config", "commit.gpgsign", "false")
     return repo

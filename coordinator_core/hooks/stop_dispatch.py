@@ -79,7 +79,7 @@ per leg:
      composes into the fold below.
 
   12. `guard_drive_root_new_dir` — PORTED from DoE's `guard-drive-root-new-dir.py`
-     (no claude-klabauter body existed): a new top-level directory on a drive root since
+     (no agent-klabauter body existed): a new top-level directory on a drive root since
      the baseline blocks the Stop. Composed after `guard_terminal_review`.
 
   11. `workflow_stall_resume` — COMPOSED, a foldable Stop leg
@@ -187,7 +187,7 @@ def _wrap_flat_op(op_fn) -> dict:
 
 # These three keys had no
 # registration, dispatch site, or cross-module caller (grepped across
-# claude-klabauter and coordinator-content-repo); DoE's own hook shims import
+# agent-klabauter and coordinator-content-repo); DoE's own hook shims import
 # `coordinator_core.hooks.<module>.op` directly and never go through
 # `_REGISTRY`. @register_op removed from all three; the plain functions
 # the fan-in below actually calls are unchanged.

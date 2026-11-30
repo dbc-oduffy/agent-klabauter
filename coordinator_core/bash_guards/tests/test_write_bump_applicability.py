@@ -431,14 +431,14 @@ def test_ac11_unregistered_target_is_not_registered(tmp_path, monkeypatch):
 
 def test_ac11_enumerates_all_repos_star_entries_not_just_two_named_keys(tmp_path, monkeypatch):
     """Widened per the plan's the Director of Engineering finding 12 -- ANY `repos.*` key counts,
-    not only `repos.content_root` / `repos.claude_klabauter`."""
+    not only `repos.content_root` / `repos.agent_klabauter`."""
     reg_dir = tmp_path / "registry"
     third_party_root = tmp_path / "some-other-registered-repo"
     third_party_root.mkdir()
     _write_registry(
         reg_dir,
         content_root=str(tmp_path / "coordinator-content-repo-placeholder"),
-        claude_klabauter=str(tmp_path / "claude-klabauter-placeholder"),
+        agent_klabauter=str(tmp_path / "agent-klabauter-placeholder"),
         some_third_repo=str(third_party_root),
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
@@ -714,20 +714,20 @@ def test_ac1_target_is_publish_destination_false_for_every_repos_value(tmp_path,
     _bump_applies_precondition(tmp_path, "sess-c1-publish-false")
 
     reg_dir = tmp_path / "registry"
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     other_repo_root = tmp_path / "some-registered-repo"
     other_repo_root.mkdir()
     mirror_root = _open_round_mirror(tmp_path, monkeypatch, "coordinator_claude")
 
     _write_registry(
         reg_dir,
-        claude_klabauter=str(claude_klabauter_root),
+        agent_klabauter=str(agent_klabauter_root),
         some_repo=str(other_repo_root),
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
 
-    assert applicability.target_is_publish_destination(str(claude_klabauter_root)) is False
+    assert applicability.target_is_publish_destination(str(agent_klabauter_root)) is False
     assert applicability.target_is_publish_destination(str(other_repo_root)) is False
     assert applicability.target_is_publish_destination(str(mirror_root)) is True
 
@@ -744,7 +744,7 @@ def test_d4_publish_destination_owner_reads_the_merged_view_across_both_files(
 
     reg_dir = tmp_path / "registry"
     cc_root = _open_round_mirror(tmp_path, monkeypatch, "coordinator_claude")
-    klabauter_root = _open_round_mirror(tmp_path, monkeypatch, "claude_klabauter")
+    klabauter_root = _open_round_mirror(tmp_path, monkeypatch, "agent_klabauter")
 
     _write_toml(
         reg_dir / "registry.toml",
@@ -752,14 +752,14 @@ def test_d4_publish_destination_owner_reads_the_merged_view_across_both_files(
     )
     _write_toml(
         reg_dir / "registry.local.toml",
-        {"publish": {"mirrors": {"claude_klabauter": {"owner": "claude-klabauter-em"}}}},
+        {"publish": {"mirrors": {"agent_klabauter": {"owner": "agent-klabauter-em"}}}},
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
 
     assert applicability.target_is_publish_destination(str(cc_root)) is True
     assert applicability.publish_destination_owner(str(cc_root)) == "claude-central-em"
     assert applicability.target_is_publish_destination(str(klabauter_root)) is True
-    assert applicability.publish_destination_owner(str(klabauter_root)) == "claude-klabauter-em"
+    assert applicability.publish_destination_owner(str(klabauter_root)) == "agent-klabauter-em"
 
 
 def test_d5_no_open_round_is_no_destination_and_never_the_filesystem_root(
@@ -836,7 +836,7 @@ def test_ac11_extended_length_prefix_normalizes_same_as_the_bare_path(tmp_path, 
     os.name == "nt",
     reason=(
         "AC11 desync-repro: undemonstrable on native Windows, not merely "
-        "un-run there. Owner: claude-klabauter-em (chunk C9a, "
+        "un-run there. Owner: agent-klabauter-em (chunk C9a, "
         "docs/plans/2026-08-07-guard-suite-back-to-a-gate.md). The mechanism "
         "this repro exploits is `os.path.realpath` failing to recognize a "
         "backslash-prefixed Windows string as absolute, so it joins the raw "

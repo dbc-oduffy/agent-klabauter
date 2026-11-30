@@ -17,7 +17,7 @@ import re
 from typing import Callable, Iterator
 
 REDIRECTS_NAME = "REDIRECTS.md"
-ROOT_EXEMPT_NAMES = (REDIRECTS_NAME, "INDEX.md", ".gitkeep")
+ROOT_EXEMPT_NAMES = (REDIRECTS_NAME, "INDEX.md", "OPEN-BATONS.md", ".gitkeep")
 ROOT_EXEMPT_PREFIXES = ("README",)
 
 _LEADING_DATE = re.compile(r"^(\d{4})-(\d{2})-\d{2}(?!\d)")
@@ -45,10 +45,10 @@ def _delivery_month(name: str) -> str | None:
 
 
 LAYOUT: tuple[tuple[str, str, str], ...] = (
-    ("docs/plans/**", "month", "claude-klabauter"),
-    ("state/sizings/**", "month", "claude-klabauter"),
-    ("state/handoffs/**", "month", "claude-klabauter"),
-    ("docs/delivery/**", "month", "claude-klabauter"),
+    ("docs/plans/**", "month", "agent-klabauter"),
+    ("state/sizings/**", "month", "agent-klabauter"),
+    ("state/handoffs/**", "month", "agent-klabauter"),
+    ("docs/delivery/**", "month", "agent-klabauter"),
 )
 
 _EXTRACTORS: dict[str, Callable[[str], str | None]] = {

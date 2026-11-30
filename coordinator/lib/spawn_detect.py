@@ -787,7 +787,7 @@ DEFAULT_EXCLUDE: tuple[str, ...] = (
 )
 """Directory names never walked by default.
 
-Two distinct reasons, both meaning "not claude-klabauter's source":
+Two distinct reasons, both meaning "not agent-klabauter's source":
 
 - `scratch`/`scratchpad` hold committed snapshot copies of engine files, which
   carry their own spawn sites and would be double-counted against the originals.
@@ -797,7 +797,7 @@ Two distinct reasons, both meaning "not claude-klabauter's source":
 - `.coordinator-local` is machine-local state; its percolate memo blobs are
   transformed (sometimes truncated) copies of shebang scripts and fail to parse.
 
-`dist` is deliberately NOT in this list. In this repo `dist/` holds claude-klabauter's
+`dist` is deliberately NOT in this list. In this repo `dist/` holds agent-klabauter's
 own git-tracked percolate publish-mirror output (`dist/mirror-native/...`) —
 real, committed production source, not a vendored/generated third-party tree.
 A bare-directory-name exclude cannot distinguish "vendored" from "our own

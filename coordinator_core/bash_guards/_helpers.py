@@ -308,7 +308,7 @@ COMMAND_LINE_LABEL = "Command:"
 #: LEAF directly without pulling in this module's much wider import graph
 #: (``subagent_sandbox.engine``, ``session.identity``, etc.). That caller is
 #: gone (deleted 2026-08-25, "the staged rollback gate dies without blocking
-#: a commit" -- claude-klabauter ends with no pre-commit hook), but the leaf split
+#: a commit" -- agent-klabauter ends with no pre-commit hook), but the leaf split
 #: still stands: every existing importer of
 #: ``_helpers.OVERRIDE_KEYS_DOC``/``_helpers.OVERRIDE_KEYS_DOC_DISPLAY``
 #: keeps working unmodified via this re-export. See ``_override_doc.py``'s
@@ -355,7 +355,7 @@ def _override_keys_doc_reachable() -> bool:
     Measured in an Anthropic-hosted cloud container: the settings-home wiki
     copy this pointer names is an
     install-time artifact (``install/substrate.py::_install_seed_wikis``'s
-    claude-klabauter-sourced leg) -- absent on any host where that install leg never
+    agent-klabauter-sourced leg) -- absent on any host where that install leg never
     ran (container, CI runner, a fresh OSS checkout pre-install). A pointer
     into nothing costs the reader a lookup and returns nothing, which is
     worse than no line at all.

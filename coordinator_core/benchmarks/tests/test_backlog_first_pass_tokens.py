@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from coordinator_core._claude_klabauter_root import clear_machine_local_cache
+from coordinator_core._agent_klabauter_root import clear_machine_local_cache
 from coordinator_core.benchmarks import backlog_first_pass_tokens as bench
 
 
@@ -17,7 +17,7 @@ def _clear_cache(monkeypatch):
 
 
 def test_missing_key_is_a_typed_refusal_naming_the_key(monkeypatch, capsys):
-    monkeypatch.setattr("coordinator_core._claude_klabauter_root._machine_local_get", lambda key: None)
+    monkeypatch.setattr("coordinator_core._agent_klabauter_root._machine_local_get", lambda key: None)
     with pytest.raises(bench.MissingRepoKey) as exc:
         bench.resolve_doe_repo()
     assert exc.value.key == "repos.doe_claude"
@@ -28,13 +28,13 @@ def test_missing_key_is_a_typed_refusal_naming_the_key(monkeypatch, capsys):
 
 
 def test_key_naming_no_directory_is_refused(monkeypatch, tmp_path):
-    monkeypatch.setattr("coordinator_core._claude_klabauter_root._machine_local_get", lambda key: str(tmp_path / "absent"))
+    monkeypatch.setattr("coordinator_core._agent_klabauter_root._machine_local_get", lambda key: str(tmp_path / "absent"))
     with pytest.raises(bench.MissingRepoKey):
         bench.resolve_doe_repo()
 
 
 def test_key_resolves_to_directory(monkeypatch, tmp_path):
-    monkeypatch.setattr("coordinator_core._claude_klabauter_root._machine_local_get", lambda key: str(tmp_path))
+    monkeypatch.setattr("coordinator_core._agent_klabauter_root._machine_local_get", lambda key: str(tmp_path))
     assert bench.resolve_doe_repo() == tmp_path
 
 

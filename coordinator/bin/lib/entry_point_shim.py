@@ -10,7 +10,7 @@
 # its own `main(argv)` — no child process, no second interpreter — was
 # measured at -0.0963 (inside the 46% A/A noise floor, i.e. free). This
 # module is the in-process shape, applied to the 14 `-assemble` entry
-# points; `coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py :: exec_cli`
+# points; `coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py :: exec_cli`
 # already ships the same choice (`runpy.run_path` in-process on Windows,
 # `os.execv` process-replacement on POSIX) for the general forwarder case —
 # that module's docstring documents choosing this over "spawning a second
@@ -231,13 +231,13 @@ def _record_invocation(name: str) -> None:
         # first and never hit it.
         #
         # So resolve the root BEFORE importing anything under
-        # `coordinator_core.ops`. Cheap: `_cc_invoke_resolve_claude_klabauter_root`
+        # `coordinator_core.ops`. Cheap: `_cc_invoke_resolve_agent_klabauter_root`
         # is the same resolver `_import_engine_module` uses moments later,
         # and the import itself is already paid for by the engine module
         # every converted target imports anyway.
-        resolve_claude_klabauter_root = _cc_invoke_resolve_claude_klabauter_root()
-        claude_klabauter_root = resolve_claude_klabauter_root()
-        _place_engine_root(claude_klabauter_root)
+        resolve_agent_klabauter_root = _cc_invoke_resolve_agent_klabauter_root()
+        agent_klabauter_root = resolve_agent_klabauter_root()
+        _place_engine_root(agent_klabauter_root)
 
         from coordinator_core.ops.shim_usage_census import record_invocation
 
@@ -252,7 +252,7 @@ def _target_path(name: str) -> Path:
     return BIN_DIR / f"{name}.py"
 
 
-def _cc_invoke_resolve_claude_klabauter_root():
+def _cc_invoke_resolve_agent_klabauter_root():
     lib_dir = str(BIN_DIR / "lib")
     if lib_dir not in sys.path:
         sys.path.insert(0, lib_dir)
@@ -261,21 +261,21 @@ def _cc_invoke_resolve_claude_klabauter_root():
     return _resolve_engine_root
 
 
-# Published-mirror spelling: the publish scrub renames `claude-klabauter` to `claude_klabauter`.
-_cc_invoke_resolve_claude_klabauter_root = _cc_invoke_resolve_claude_klabauter_root
+# Published-mirror spelling: the publish scrub renames `agent-klabauter` to `agent_klabauter`.
+_cc_invoke_resolve_agent_klabauter_root = _cc_invoke_resolve_agent_klabauter_root
 
 
 def _place_engine_root(root: str) -> None:
-    """Pin the engine root at `sys.path[0]`; call after `_cc_invoke_resolve_claude_klabauter_root`."""
+    """Pin the engine root at `sys.path[0]`; call after `_cc_invoke_resolve_agent_klabauter_root`."""
     from cc_invoke import place_engine_root_on_path
 
     place_engine_root_on_path(root)
 
 
 def _import_engine_module(dotted: str):
-    resolve_claude_klabauter_root = _cc_invoke_resolve_claude_klabauter_root()
-    claude_klabauter_root = resolve_claude_klabauter_root()
-    _place_engine_root(claude_klabauter_root)
+    resolve_agent_klabauter_root = _cc_invoke_resolve_agent_klabauter_root()
+    agent_klabauter_root = resolve_agent_klabauter_root()
+    _place_engine_root(agent_klabauter_root)
     return importlib.import_module(dotted)
 
 
@@ -285,7 +285,7 @@ def _simple_entry(name: str, dotted: str) -> Callable[[List[str]], int]:
         try:
             mod = _import_engine_module(dotted)
         except RuntimeError as exc:
-            print(f"{name}: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+            print(f"{name}: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except ImportError as exc:
             print(f"{name}: {dotted} not importable: {exc}", file=sys.stderr)
@@ -363,9 +363,9 @@ def _merge_assemble_cold_call(op: str, params: dict) -> dict:
 
 
 def _merge_assemble_dispatch(op: str, params: dict, print_fn, result_key: str, *, is_apply: bool) -> int:
-    resolve_claude_klabauter_root = _cc_invoke_resolve_claude_klabauter_root()
-    claude_klabauter_root = resolve_claude_klabauter_root()
-    _place_engine_root(claude_klabauter_root)
+    resolve_agent_klabauter_root = _cc_invoke_resolve_agent_klabauter_root()
+    agent_klabauter_root = resolve_agent_klabauter_root()
+    _place_engine_root(agent_klabauter_root)
     lib_dir = str(BIN_DIR / "lib")
     if lib_dir not in sys.path:
         sys.path.insert(0, lib_dir)
@@ -568,7 +568,7 @@ def _merge_assemble_entry(argv: List[str]) -> int:
     try:
         cli_mod = _import_engine_module("coordinator_core.merge_assemble.cli")
     except (RuntimeError, ImportError):
-        # Seam-absent, PRE-DISPATCH: either CLAUDE_KLABAUTER_ROOT itself would not
+        # Seam-absent, PRE-DISPATCH: either AGENT_KLABAUTER_ROOT itself would not
         # resolve, or it resolved to a root that has not yet been published
         # with C1's `coordinator_core.merge_assemble.cli` split (observed:
         # the resolved root can legitimately be a sibling publish tree that
@@ -610,14 +610,14 @@ def _backlog_grind_assemble_entry(argv: List[str]) -> int:
         return _usage()
 
     try:
-        resolve_claude_klabauter_root = _cc_invoke_resolve_claude_klabauter_root()
-        claude_klabauter_root = resolve_claude_klabauter_root()
-        _place_engine_root(claude_klabauter_root)
+        resolve_agent_klabauter_root = _cc_invoke_resolve_agent_klabauter_root()
+        agent_klabauter_root = resolve_agent_klabauter_root()
+        _place_engine_root(agent_klabauter_root)
         import coordinator_core.backlog_grind_assemble as brief_mod
         import coordinator_core.backlog_grind_assemble.apply as apply_mod
         import coordinator_core.backlog_grind_assemble.grind_rows as grind_rows_mod
     except RuntimeError as exc:
-        print(f"backlog-grind-assemble: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"backlog-grind-assemble: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(
@@ -646,7 +646,7 @@ def _workday_complete_assemble_entry(argv: List[str]) -> int:
     Resolution ladder: the original file used `cc_invoke.
     require_colocated_engine_on_path(__file__)` — SELF-LOCATION-FIRST
     (`Path(__file__).parents[2]`), a different rung order from
-    `_resolve_claude_klabauter_root`'s env-first ladder used by the other 11 targets.
+    `_resolve_agent_klabauter_root`'s env-first ladder used by the other 11 targets.
     Reproduced here with `__file__` standing in for the ORIGINAL
     `coordinator/bin/workday-complete-assemble.py` path (`BIN_DIR /
     "workday-complete-assemble.py"`), not this module's own `__file__` — the
@@ -668,7 +668,7 @@ def _workday_complete_assemble_entry(argv: List[str]) -> int:
 
         require_colocated_engine_on_path(str(BIN_DIR / "workday-complete-assemble.py"))
     except RuntimeError as exc:
-        print(f"{prog}: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"{prog}: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
 
     try:
@@ -768,7 +768,7 @@ GATE_TARGETS = (
     "check-install-doc-payload",
     "check-machine-local-regeneratability",
     "check-machine-path-leak",
-    "check-claude-klabauter-doctor-sentinel",
+    "check-agent-klabauter-doctor-sentinel",
     "check-mcp-versions",
     "check-multi-event-hook-hardcoded-event",
     "check-no-illegal-paths",
@@ -842,12 +842,12 @@ def _run_op_main_entry(name: str, dotted: str, fail_exit: int = 1) -> Callable[[
 
     def _entry(argv: List[str]) -> int:
         try:
-            resolve_claude_klabauter_root = _cc_invoke_resolve_claude_klabauter_root()
-            claude_klabauter_root = resolve_claude_klabauter_root()
-            _place_engine_root(claude_klabauter_root)
+            resolve_agent_klabauter_root = _cc_invoke_resolve_agent_klabauter_root()
+            agent_klabauter_root = resolve_agent_klabauter_root()
+            _place_engine_root(agent_klabauter_root)
             from coordinator_core.cli_entry import run_op_main
         except RuntimeError as exc:
-            print(f"{name}.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+            print(f"{name}.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return fail_exit
         except ImportError as exc:
             print(f"{name}.py: coordinator_core.cli_entry not importable: {exc}", file=sys.stderr)
@@ -877,12 +877,12 @@ def _check_pcli_drift_gate_entry(argv: List[str]) -> int:
         return _EXIT_ERROR
 
     try:
-        resolve_claude_klabauter_root = _cc_invoke_resolve_claude_klabauter_root()
-        claude_klabauter_root = resolve_claude_klabauter_root()
-        _place_engine_root(claude_klabauter_root)
+        resolve_agent_klabauter_root = _cc_invoke_resolve_agent_klabauter_root()
+        agent_klabauter_root = resolve_agent_klabauter_root()
+        _place_engine_root(agent_klabauter_root)
         from coordinator_core.cli_entry import run_op_main
     except RuntimeError as exc:
-        print(f"check-pcli-drift-gate.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"check-pcli-drift-gate.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _EXIT_ERROR
     except ImportError as exc:
         print(f"check-pcli-drift-gate.py: coordinator_core.cli_entry not importable: {exc}", file=sys.stderr)

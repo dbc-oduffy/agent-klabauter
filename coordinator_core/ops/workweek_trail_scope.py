@@ -46,7 +46,7 @@ equivalent to `--segments-json --on-unresolvable-ref skip`). Originally this
 shelled out to the still-bash DoE-owned `coordinator/lib/
 review-coverage-core.sh` oracle via subprocess (that file is now itself a
 polyglot trampoline over this same coordinator_core.ops.review_coverage_core
-module) — once BOTH sides of that call lived in claude-klabauter, the subprocess hop
+module) — once BOTH sides of that call lived in agent-klabauter, the subprocess hop
 was a needless extra process per /workweek-complete Step 7 invocation, so
 this port finishes the strangler: same-process call, zero subprocess, zero
 cross-repo dependency for this piece. Seam detection (pairwise file-set

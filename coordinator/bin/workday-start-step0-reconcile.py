@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-workday-start-step0-reconcile.py — CLI trampoline over claude-klabauter
+workday-start-step0-reconcile.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.workday_start_step0_reconcile.
 
 Finish-strangler port (DR-059): the bash implementation (Step 0.4.5 —
@@ -8,8 +8,8 @@ Reconcile with origin/main, called by workday-start-step0.py after the
 precedence switch resolves on a non-main active branch) has been fully
 ported to coordinator_core/ops/workday_start_step0_reconcile.py, co-located
 test coordinator_core/ops/test_workday_start_step0_reconcile.py. This file
-is now a thin DoE-side (contract) trampoline over that claude-klabauter (engine)
-module, per DR-047 (DoE owns contract/generator, claude-klabauter owns engine).
+is now a thin DoE-side (contract) trampoline over that agent-klabauter (engine)
+module, per DR-047 (DoE owns contract/generator, agent-klabauter owns engine).
 
 Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
 owned by `gen-launcher-shim.py --ensure-unix`, and correct for this shape. On
@@ -62,7 +62,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

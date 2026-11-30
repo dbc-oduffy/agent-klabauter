@@ -1389,7 +1389,7 @@ def _all_reports() -> list[FileSpawnReport]:
 #
 # Why blanket rather than a heaviness threshold: the per-commit tier does not
 # run the test suite. At authorship this repo's pre-commit hook ran one gate
-# (detect-staged-rollback, since deleted 2026-08-25 -- claude-klabauter ends with no
+# (detect-staged-rollback, since deleted 2026-08-25 -- agent-klabauter ends with no
 # pre-commit hook) and no pytest at all, so moving a test onto the
 # cadence suite reschedules it -- it does not stop it running and costs no
 # coverage. There was no tradeoff to tune, and so no threshold to pick.

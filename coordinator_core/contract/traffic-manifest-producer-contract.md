@@ -1,7 +1,7 @@
 # coordinator → invocation-traffic manifest contract (DRAFT)
 
 > **What this is.** The shape and counting rules of `traffic-manifest.json`, the per-machine
-> rollup that makes KR4 of `goal-claude-klabauter-engine-of-record` computable: `Σ(traffic of ops served by
+> rollup that makes KR4 of `goal-agent-klabauter-engine-of-record` computable: `Σ(traffic of ops served by
 > coordinator_core) / Σ(traffic of all ~/.claude-resident entry-points)`. The manifest carries
 > two legs so both slot into one shape. Machine-checkable shape:
 > `coordinator_core/contract/traffic-manifest.schema.json`.

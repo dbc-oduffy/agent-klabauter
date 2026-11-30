@@ -162,10 +162,10 @@ the sessions that block people (memo 13354c9a9a).
 
 Where the registry has no entry, the only fallback is a self-identification some
 peer wrote into this peer's own transcript tail --
-`claude-klabauter-a9 [3d18b2c0]` -- read off the tail this module already holds,
+`agent-klabauter-a9 [3d18b2c0]` -- read off the tail this module already holds,
 never a scan across the transcript corpus. A name is NEVER inferred from the
 session-id prefix: that mapping is coincidence and is falsified on this very box
-(`claude-klabauter-ad` runs on session `2374d3d0`). No name means
+(`agent-klabauter-ad` runs on session `2374d3d0`). No name means
 `UNADDRESSABLE`, and on an escalation that forces `nudge-shape: hold` plus
 `report-to-group-em: true` -- the Group-EM reaches the peer, the watcher does not go
 hunting for the name.
@@ -201,7 +201,7 @@ _TIMESTAMP = re.compile(r'(?<!\\)"timestamp"\s*:\s*"([^"\\]+)"')
 
 _ASSISTANT_SCAN_LINES = 400
 
-_SELF_ID = re.compile(r"(claude-klabauter-[0-9a-z]{2})\s*\[([0-9a-f]{6,8})\]", re.IGNORECASE)
+_SELF_ID = re.compile(r"(agent-klabauter-[0-9a-z]{2})\s*\[([0-9a-f]{6,8})\]", re.IGNORECASE)
 
 _NEXT_MOVE = re.compile(
     r"(next (?:is|step|up|I)|I'?ll (?:now|next|run|dispatch|start)|about to|"

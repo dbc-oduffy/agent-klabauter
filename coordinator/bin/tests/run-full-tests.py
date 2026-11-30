@@ -97,7 +97,7 @@ SHELL_SUITES = [
     # and being outside the test tree was ALSO what made it trip
     # `test_no_unsanctioned_shell_spawn` — one rename cleared both. The probe it
     # drives (invoking-shell-bash4-probe.sh) stays shell, untouched: DR-079/
-    # 2026-07-22 claude-klabauter memo, genuine keep, no Python substitute.
+    # 2026-07-22 agent-klabauter memo, genuine keep, no Python substitute.
     # coordinator/tests/cs-session-shape.bats — EXCLUDED, see module docstring.
     # test-snippet-registry.bats — SUPERSEDED, see module docstring.
     # verify-no-console-flash-file-allow.bats — SUPERSEDED, see module docstring.

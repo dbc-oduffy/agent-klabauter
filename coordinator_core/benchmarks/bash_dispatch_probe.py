@@ -43,7 +43,7 @@ raises nor skips on Darwin, and Windows behaviour is untouched. DR-344's
 ruling text directly, `process_time.py` module docstring), so
 `DISPATCH_PROCESS_TIME_CEILING_MS` in the paired test file is the SAME
 500ms constant on both platforms -- what is per-platform is the MEASURED
-evidence that the claude-klabauter-owned dispatch entrypoint clears it, not the bar
+evidence that the agent-klabauter-owned dispatch entrypoint clears it, not the bar
 itself. Measured this session (2026-08-22, this box, Darwin,
 `batched_process_time_quantiles(k=20, n=15)` per corpus row): `bash_echo_
 hello` p50=60.1ms/p90=62.1ms, `bash_cat_pyproject_head` p50=64.5ms/

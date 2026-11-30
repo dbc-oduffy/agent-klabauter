@@ -96,7 +96,7 @@ a repo-wide bare-name search): same-module direct calls; `from X import func` re
 exact `X` (`_import_function_aliases`); and a bare `module.attr(...)` attribute call through a
 tracked `import X` / `from pkg import X` / `from . import X` module alias (`_import_module_aliases`),
 plus the one further hop the C-08 audit's own trace hit by hand (op 5, hop 4:
-`_claude_klabauter_root = cli_shared.claude_klabauter_root` -- a module-level local name bound to an imported module's
+`_agent_klabauter_root = cli_shared.agent_klabauter_root` -- a module-level local name bound to an imported module's
 attribute, then called bare -- `_local_module_attr_aliases`). Deeper relative-import levels
 (`from ...pkg import X`, level >= 2) and any alias chain longer than the hops above are accepted
 false-negative gaps, not traced.
@@ -2463,7 +2463,7 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
     ),
     (
         "bin.workday_complete_backfill_scan.scan",
-        "coordinator_core/_claude_klabauter_root.py",
+        "coordinator_core/_agent_klabauter_root.py",
         "_machine_local_get",
         "<dynamic>",
         0,
@@ -4211,7 +4211,7 @@ def _local_module_attr_aliases(
     func_defs: typing.Mapping[tuple[str, str], object],
 ) -> dict[str, tuple[str, str]]:
     """Module-level `name = alias.attr` bindings (C-08 audit op 5, hop 4:
-    `_claude_klabauter_root = cli_shared.claude_klabauter_root`), where `alias` resolves to an in-scope module and
+    `_agent_klabauter_root = cli_shared.agent_klabauter_root`), where `alias` resolves to an in-scope module and
     `attr` is one of that module's own top-level functions. One further hop past
     `_import_module_aliases` alone, matching what the audit's own hand trace needed."""
     out: dict[str, tuple[str, str]] = {}
@@ -7762,7 +7762,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # `_is_tracked`, `_is_tracked_batch`, `_list_candidate_files`,
     # `_machine_local_get`, `rm_and_commit` x3, `run_git`.
     #
-    # WHAT THIS NUMBER IS NOT (corrected 2026-09-03, claude-klabauter-6c): ten is
+    # WHAT THIS NUMBER IS NOT (corrected 2026-09-03, agent-klabauter-6c): ten is
     # IMPORT-GRAPH REACHABILITY -- what the call graph can reach -- not process
     # starts per invocation. An earlier version of this comment multiplied it by
     # DR-344's 25ms-per-git-process and asserted ~250ms against the 500ms
@@ -8123,7 +8123,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "hooks.sessionstart_ensure_http_forwarder": 1,
     "hooks.subagent_zero_tool_use_detect": 1,
     # 10 -> 7, 2026-10-12: sweep_boot reaches build_cache; the same three sites left its reach.
-    # 7 -> 8, 2026-11-21: the door build's runtime-sidecar engine-root read reaches `_claude_klabauter_root._machine_local_get`.
+    # 7 -> 8, 2026-11-21: the door build's runtime-sidecar engine-root read reaches `_agent_klabauter_root._machine_local_get`.
     "hooks.sweep_boot": 8,
     # Raised 2->4 2026-11-13 (f1d3c8): the post_run.finish tail adds ceremony.commit_v2's run_git
     # and detached halt-resume spawn, one scoped commit per lessons run in place of the hand

@@ -6,7 +6,7 @@ Purpose: closes a scope-drop found while porting coordinator-content-repo coordi
 (coordinator_core/ops/memo_transition.py, landed under
 docs/plans/2026-07-06-memo-transition-native-python-port.md) predates the JS oracle's
 distill_fate/in_repo_capture stamp-at-source fields (Finding #11, C3,
-docs/plans/2026-07-12-distill-rebuild-claude-klabauter-reliant.md § C3) — the native op silently
+docs/plans/2026-07-12-distill-rebuild-agent-klabauter-reliant.md § C3) — the native op silently
 dropped those two fields even though the DoE-side strangler facade
 (coordinator/lib/memo-transition-facade.sh) already forwarded them in its params JSON.
 This file independently re-derives parity against the JS oracle's exact field-write and
@@ -15,7 +15,7 @@ coordinator/bin/lib/schema.js:2236-2280 cross-field rule) rather than re-asserti
 session's own transcription.
 
 Parity oracle: coordinator-content-repo coordinator/bin/memo-transition.js + coordinator/bin/lib/schema.js
-Spec backlink: docs/plans/2026-07-12-distill-rebuild-claude-klabauter-reliant.md § C3
+Spec backlink: docs/plans/2026-07-12-distill-rebuild-agent-klabauter-reliant.md § C3
 """
 
 from __future__ import annotations

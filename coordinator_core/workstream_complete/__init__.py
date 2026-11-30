@@ -648,44 +648,44 @@ def build_decisions_template(
 _BIN_MODULE_CACHE: dict[str, ModuleType] = {}
 
 
-def _load_bin_module(claude_klabauter_bin: str, filename: str, module_name: str) -> ModuleType:
+def _load_bin_module(agent_klabauter_bin: str, filename: str, module_name: str) -> ModuleType:
     """Load a hyphenated `coordinator/bin/*.py` script as an importable
     module by file path — these scripts are not packages (hyphen in the
     filename bars a plain `import`), so `importlib.util` is the correct
     seam, not a `sys.path` insertion + `import` on a renamed copy.
-    Cached per `(claude_klabauter_bin, filename)` — this module's `brief()` may be
+    Cached per `(agent_klabauter_bin, filename)` — this module's `brief()` may be
     called repeatedly in one process (e.g. the conformance test), and
     re-executing the script module on every call would be wasteful and
     would break identity checks on any module-level singleton it defines.
     """
-    cache_key = f"{claude_klabauter_bin}:{filename}"
+    cache_key = f"{agent_klabauter_bin}:{filename}"
     cached = _BIN_MODULE_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    script_path = Path(claude_klabauter_bin) / filename
+    script_path = Path(agent_klabauter_bin) / filename
     spec = importlib.util.spec_from_file_location(module_name, script_path)
     if spec is None or spec.loader is None:
         raise TransportFailure(f"could not build an import spec for {script_path}")
     module = importlib.util.module_from_spec(spec)
     try:
-        exec_module_bin_bound(spec.loader, module, claude_klabauter_bin)
+        exec_module_bin_bound(spec.loader, module, agent_klabauter_bin)
     except FileNotFoundError as exc:
         raise TransportFailure(f"{script_path} not found: {exc}") from exc
     _BIN_MODULE_CACHE[cache_key] = module
     return module
 
 
-def _resolve_claude_klabauter_bin() -> str:
+def _resolve_agent_klabauter_bin() -> str:
     try:
         config = resolve_operator_config()
     except Exception as exc:  # noqa: BLE001 - any operator-config corruption is a transport failure here
         raise TransportFailure(f"could not resolve operator config: {exc}") from exc
-    return config["claude_klabauter_bin"]
+    return config["agent_klabauter_bin"]
 
 
 def _load_session_disposition_module() -> ModuleType:
-    claude_klabauter_bin = _resolve_claude_klabauter_bin()
-    return _load_bin_module(claude_klabauter_bin, "wsc-session-disposition.py", "wsc_session_disposition")
+    agent_klabauter_bin = _resolve_agent_klabauter_bin()
+    return _load_bin_module(agent_klabauter_bin, "wsc-session-disposition.py", "wsc_session_disposition")
 
 
 # ---------------------------------------------------------------------------
@@ -878,7 +878,7 @@ def _resolve_session_identity(mod: ModuleType, repo_root: Path) -> tuple[str, Op
     walk is keyed on the sid; the gate calls it again for the provenance record it emits.
     """
     # The mirror of the bin script's own engine-copy degrade: that module is
-    # loaded BY PATH from whichever tree `claude_klabauter_bin` resolves to, so it can
+    # loaded BY PATH from whichever tree `agent_klabauter_bin` resolves to, so it can
     # be OLDER than this engine just as easily as newer. `getattr` in both
     # directions, matching how `detection` is read below.
     with_source = getattr(mod, "resolve_session_id_with_source", None)
@@ -1389,7 +1389,7 @@ def _lesson_capture_route_payload() -> dict[str, Any]:
     lesson-add` mandate this module used to carry. When the producer is
     reachable this is a thin "use the directive" pointer; when it is not,
     `fallback.schema` is `schema_validate.describe("lesson-entry")`'s OWN
-    return value -- a pure in-process read of claude-klabauter's vendored schema
+    return value -- a pure in-process read of agent-klabauter's vendored schema
     set, never a dispatched op, so DR-315's stamp gate never applies to
     computing it (unlike calling the CLI itself). This is the fix for the
     documented incident this chunk closes: two prior sessions hand-wrote
@@ -3231,7 +3231,7 @@ def _resolve_session_handoff_plan_by_deliverable_id(root: Path, deliverable_id: 
 def _evaluate_session_handoff_leg_a(root: Path, frontmatter: dict[str, Any]) -> dict[str, Any]:
     """Leg A for `kind: session-handoff` batons only — that kind is not
     built to carry its own `## Acceptance criteria` (0/34 in coordinator-content-repo's
-    corpus, 0/22 in claude-klabauter's; cross-repo/inbox/2026-08-03-coordinator-content-repo-em-
+    corpus, 0/22 in agent-klabauter's; cross-repo/inbox/2026-08-03-coordinator-content-repo-em-
     wsc-leg-a-session-handoff-kind-blind.md): its acceptance criteria live
     in the PLAN it was executing. Joins on the handoff's own
     `deliverable_id` frontmatter to that plan's `deliverable_id`

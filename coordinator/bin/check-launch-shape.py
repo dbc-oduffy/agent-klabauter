@@ -18,10 +18,10 @@ correctly-present artifacts resolve against each other on PATH. Those are
 different questions, and folding this into the prerequisite list would answer
 neither well.
 
-SCOPE — the claude-klabauter/DoE dogfood shape only. The ``--content-root`` seam exists only
-where a coordinator-content-repo clone and a claude-klabauter clone are both present and the
+SCOPE — the agent-klabauter/DoE dogfood shape only. The ``--content-root`` seam exists only
+where a coordinator-content-repo clone and a agent-klabauter clone are both present and the
 `claude` shim passes the pointer on every launch. OSS coordinator-claude and
-Claude-klabauter installs never take that path, so this SKIPs rather than FAILs
+Agent-klabauter installs never take that path, so this SKIPs rather than FAILs
 when the rendered launcher pair is absent.
 
 Naked Python, single process, no subprocess fan-out: this runs on a machine that
@@ -30,7 +30,7 @@ pays a severe per-spawn tax and is shared with many concurrent sessions.
 No DoE-relative paths: every path this probe touches (the launcher pair, the
 shim) is resolved from PATH or `$CLAUDE_HOME`/home at runtime, on the machine
 being probed — never from this file's own on-disk location — so no adaptation
-was needed for its move from coordinator-content-repo into claude-klabauter
+was needed for its move from coordinator-content-repo into agent-klabauter
 (docs/plans/2026-09-18-doe-holds-no-scripts.md § Path resolution, "session
 repo"/"doctrine asset" classes do not apply here).
 
@@ -198,7 +198,7 @@ def main(argv: "list[str]") -> int:
     if launcher_dir is None and not failures:
         print(
             "[check-launch-shape] SKIP: no rendered claude-author launcher pair on PATH — "
-            "not the claude-klabauter/DoE dogfood shape"
+            "not the agent-klabauter/DoE dogfood shape"
         )
         return 0
 

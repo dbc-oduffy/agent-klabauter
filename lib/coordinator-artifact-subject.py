@@ -33,15 +33,15 @@ def _is_engine(path: str) -> bool:
         [
             "*coordinator_core*",
             "*pcore*",
-            "*claude-klabauter*install*",
-            "*claude-klabauter-install*",
+            "*agent-klabauter*install*",
+            "*agent-klabauter-install*",
             "*resident-service*",
             "*docs/research*mcp-server*",
             "*docs/research*mcp_server*",
             "*docs/plans*mcp-server*",
             "*docs/plans*mcp_server*",
-            "*to-claude-klabauter*",
-            "*to-claude-klabauter*",
+            "*to-agent-klabauter*",
+            "*to-agent-klabauter*",
         ],
     )
 

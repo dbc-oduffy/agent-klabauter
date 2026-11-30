@@ -296,7 +296,7 @@ EXPECTED_LIVE_FLOORS: Dict[str, int] = {
 
 
 #: Guards whose alternatives name a binary only an installed door provides, so their grading
-#: depends on the box rather than the package; `..._claude_klabauter_corpus.py` runs them.
+#: depends on the box rather than the package; `..._agent_klabauter_corpus.py` runs them.
 _INSTALLED_BINARY_GUARDS = frozenset({"check_raw_pid_liveness"})
 
 

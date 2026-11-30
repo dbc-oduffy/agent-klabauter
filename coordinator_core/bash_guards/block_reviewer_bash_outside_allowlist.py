@@ -54,7 +54,7 @@ scaffolder command, it could not run ``git show``/``git diff``/``git log``
 and had to infer the change from current file state alone, silently losing
 visibility into what a commit *removed* and any adjacent-behavior
 regression a fix introduced. Source: example-cockpit-repo-em cross-repo memo
-``cross-repo/inbox/2026-07-25-example-cockpit-repo-em-claude-klabauter-reviewer-readonly-git.md``.
+``cross-repo/inbox/2026-07-25-example-cockpit-repo-em-agent-klabauter-reviewer-readonly-git.md``.
 The no-write guarantee this guard exists to enforce is UNCHANGED: every
 newly-allowed command is read-only by construction (git subcommands are
 matched via a strict per-subcommand allowlist, never a bare ``git *``
@@ -167,7 +167,7 @@ unreadable/malformed" silently degrades to "everything this subagent type
 runs is now unconfined", which is a silent total loss of the one structural
 barrier a findings-agent has against arbitrary Bash after DR-058 removed
 the Edit/Write write-sandbox (precedent:
-cross-repo/archive/2026-07-25-claude-klabauter-em-code-reviewer-sidecar-provisioning-fails-most-spawns.md,
+cross-repo/archive/2026-07-25-agent-klabauter-em-code-reviewer-sidecar-provisioning-fails-most-spawns.md,
 same "every miss fail-opens silently" failure shape, in production, 4 of 5
 spawns). So EVERY leg of the policy resolution -- an absent/unreadable/
 unparseable ``bash_policy:`` file, a missing key for this ``effective_
@@ -266,7 +266,7 @@ from that point on (unreachable by ``_default_ruleset``, which is consulted
 only for a confined type), and their own tests passed vacuously. Reported by
 Coordinator-content-repo-em (cross-repo/inbox/2026-09-06-coordinator-content-repo-em-executor-is-not-
 confined-so-its-ruleset-override-is-dead.md) after the surviving prose here
-misled claude-klabauter's own EM into asserting the opposite to two sibling repos.
+misled agent-klabauter's own EM into asserting the opposite to two sibling repos.
 
 **State (binding, current): ``coordinator:executor`` is unconfined outright
 and carries no Bash ruleset of its own.** All three legs of
@@ -2483,7 +2483,7 @@ def _first_token_is_allowlisted_binary(cmd: str, ruleset: Dict[str, Any]) -> boo
     ``test_confined_*_allows`` cases all used the same ``.py``-suffixed
     absolute path and all failed for this one reason, not six unrelated
     bugs -- see ``test_block_reviewer_bash_outside_allowlist.py``'s own
-    ``_CLAUDE_KLABAUTER_ABS_PATH`` constant.
+    ``_AGENT_KLABAUTER_ABS_PATH`` constant.
     """
     first_token = _extract_first_token(cmd)
     binary = ruleset["scaffolder_binary"]
@@ -2739,7 +2739,7 @@ _DEFAULT_SCAFFOLDER_STANZA = (
 )
 
 _DEFAULT_ACCEPTED_FORMS_STANZA = (
-    "  python3 <claude-klabauter-live-root>/coordinator/bin/coordinator-doc-new.py --type review-findings ...",
+    "  python3 <agent-klabauter-live-root>/coordinator/bin/coordinator-doc-new.py --type review-findings ...",
 )
 
 _DEFAULT_CLOSING_STANZA: tuple = ()

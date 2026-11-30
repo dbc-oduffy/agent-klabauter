@@ -72,7 +72,7 @@ REGENERABLE_CLAUDE_HOME = ("shell-snapshots", "debug", "todos", "paste-cache", "
 # here: it is example-retrieval-repo's own per-repo index home.
 SETTINGS_HOME_WRITERS: Dict[str, "tuple[str, bool]"] = {
     "project-rag": ("example-retrieval-repo per-repo index/cache home (example-retrieval-repo repo)", False),
-    "state": ("claude-klabauter engine state (handoffs, queues, audits)", False),
+    "state": ("agent-klabauter engine state (handoffs, queues, audits)", False),
     "machine-local": ("machine-local registry and per-box config", False),
     "group-em": ("group-em session records (coordinator_core.group_em)", False),
     "cache": ("coordinator caches (derived, rebuilt on demand)", True),
@@ -81,7 +81,7 @@ SETTINGS_HOME_WRITERS: Dict[str, "tuple[str, bool]"] = {
     "install": ("scripts/setup.py install receipts and rendezvous", False),
     "secrets": ("door-key and credentials", False),
     "bin": ("installed shims (scripts/setup.py)", False),
-    "claude-klabauter": ("klabauter publish twin clone", False),
+    "agent-klabauter": ("klabauter publish twin clone", False),
     "coordinator-claude": ("coordinator-claude settings clone", False),
     "heavy-admission": ("heavy-process admission tickets", True),
     "tier-t-slots": ("test-slot leases", True),

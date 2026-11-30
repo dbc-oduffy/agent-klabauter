@@ -8,7 +8,7 @@ Motivating incident (spec backlink): state/lessons/2026-08-19-a-guard-on-
 a-deleted-binary-fails-silently-forever.md.
 ``coordinator_core/install/first_run.py::_seed_machine_local_registry``
 guarded ``is_executable(machine_local_bin)`` where ``machine_local_bin`` was
-``<claude_klabauter_root>/coordinator/bin/machine-local``. That file (and its
+``<agent_klabauter_root>/coordinator/bin/machine-local``. That file (and its
 ``.cmd``/``.ps1`` Windows twins) was deleted 2026-08-14 in ``3bd2738f4`` --
 "delete the three dead bareword forwarders" -- a change that swept import
 graph and call-site reachability and found none, because the only remaining
@@ -29,13 +29,13 @@ WHAT THIS GATE RESOLVES (the only shapes it claims to catch):
      ``os.path.join(root, "a", "b", ...)`` call, where every segment after
      the root is a string-literal constant.
   2. ``root`` is a bare ``ast.Name`` whose identifier is one of this repo's
-     own naming-convention tokens for "the claude-klabauter repo root":
-     ``_REPO_ROOT``, ``_CLAUDE_KLABAUTER_ROOT``, ``claude_klabauter_root``, ``repo_root``
+     own naming-convention tokens for "the agent-klabauter repo root":
+     ``_REPO_ROOT``, ``_AGENT_KLABAUTER_ROOT``, ``agent_klabauter_root``, ``repo_root``
      (exact match; see ``_REPO_ROOT_CONVENTION_NAMES``). This is a stated,
      checked convention, not a guess: a `git grep` at authoring time found
-     every module-level ``_REPO_ROOT``/``_CLAUDE_KLABAUTER_ROOT`` constant in this
+     every module-level ``_REPO_ROOT``/``_AGENT_KLABAUTER_ROOT`` constant in this
      tree computed via a ``Path(__file__).resolve().parents[N]`` climb, and
-     every ``claude_klabauter_root``/``repo_root`` parameter fed by a real repo-root
+     every ``agent_klabauter_root``/``repo_root`` parameter fed by a real repo-root
      resolver at its call sites -- this gate trusts that naming discipline
      rather than re-deriving each site's own climb arithmetic (see "WHAT
      THIS GATE DECLINES" below for why re-deriving it is out of scope).
@@ -100,7 +100,7 @@ is worse than none per the dispatch brief):
     to one of the recognised convention names first. The convention-name
     rule above already covers the common case (every real production site
     found at authoring time binds the climb to ``_REPO_ROOT``/
-    ``_CLAUDE_KLABAUTER_ROOT`` before joining "coordinator"/"bin"); requiring the
+    ``_AGENT_KLABAUTER_ROOT`` before joining "coordinator"/"bin"); requiring the
     bound name means this gate never has to re-verify a climb depth's own
     correctness, which is a materially different (and already differently
     tested) concern.
@@ -137,7 +137,7 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCAN_ROOT = _REPO_ROOT / "coordinator_core"
 
-_REPO_ROOT_CONVENTION_NAMES = {"_REPO_ROOT", "_CLAUDE_KLABAUTER_ROOT", "claude_klabauter_root", "repo_root"}
+_REPO_ROOT_CONVENTION_NAMES = {"_REPO_ROOT", "_AGENT_KLABAUTER_ROOT", "agent_klabauter_root", "repo_root"}
 
 _BINISH_SEGMENTS = {"bin", "scripts"}
 
@@ -316,7 +316,7 @@ def find_dead_bin_references(
 
     ``repo_root`` (default ``_REPO_ROOT``) anchors reported relpaths.
     ``resolve_root`` (default same as ``repo_root``) is the filesystem root
-    a recognised ``_REPO_ROOT``/``claude_klabauter_root``-convention Name is presumed
+    a recognised ``_REPO_ROOT``/``agent_klabauter_root``-convention Name is presumed
     to denote -- overridable so the plant-a-violation fixture tests can
     resolve against an isolated ``tmp_path`` tree instead of this real
     checkout.
@@ -349,15 +349,15 @@ def find_dead_bin_references(
 def test_gate_detects_the_reconstructed_machine_local_incident(tmp_path):
     """Acceptance criterion: reconstruct the EXACT pre-fix condition this
     gate exists to catch -- ``first_run.py``'s
-    ``machine_local_bin = claude_klabauter_root / "coordinator" / "bin" /
+    ``machine_local_bin = agent_klabauter_root / "coordinator" / "bin" /
     "machine-local"`` with no such file (nor its .cmd/.ps1/.py twins) on
     disk -- and assert the gate flags it."""
     fixture = tmp_path / "fixture_machine_local.py"
     fixture.write_text(
         "from pathlib import Path\n"
         "\n"
-        "def _resolve_machine_local_argv(claude_klabauter_root):\n"
-        '    machine_local_bin = claude_klabauter_root / "coordinator" / "bin" / "machine-local"\n'
+        "def _resolve_machine_local_argv(agent_klabauter_root):\n"
+        '    machine_local_bin = agent_klabauter_root / "coordinator" / "bin" / "machine-local"\n'
         "    return machine_local_bin\n",
         encoding="utf-8",
     )
@@ -379,8 +379,8 @@ def test_gate_does_not_flag_when_the_binary_exists(tmp_path):
     shape, but with the target actually present, must not be flagged."""
     fixture = tmp_path / "fixture_machine_local_present.py"
     fixture.write_text(
-        "def resolve(claude_klabauter_root):\n"
-        '    return claude_klabauter_root / "coordinator" / "bin" / "machine-local"\n',
+        "def resolve(agent_klabauter_root):\n"
+        '    return agent_klabauter_root / "coordinator" / "bin" / "machine-local"\n',
         encoding="utf-8",
     )
     bin_dir = tmp_path / "coordinator" / "bin"
@@ -432,8 +432,8 @@ def test_gate_accepts_a_py_sibling_for_an_extensionless_reference(tmp_path):
     though the bare file and its ``.cmd``/``.ps1`` twins are absent."""
     fixture = tmp_path / "fixture_py_sibling.py"
     fixture.write_text(
-        "def resolve(claude_klabauter_root):\n"
-        '    return claude_klabauter_root / "coordinator" / "bin" / "some-tool"\n',
+        "def resolve(agent_klabauter_root):\n"
+        '    return agent_klabauter_root / "coordinator" / "bin" / "some-tool"\n',
         encoding="utf-8",
     )
     bin_dir = tmp_path / "coordinator" / "bin"

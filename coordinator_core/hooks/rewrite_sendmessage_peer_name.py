@@ -3,7 +3,7 @@ advisory rewrite of a near-miss peer name to the one live session it means.
 
 The harness refuses a `to` that is not an exact live session name. When `to` names no
 live session but exactly one live session matches it by an added repo prefix
-(`claude-klabauter-c8` -> `claude-klabauter-c8`), a dropped prefix, or a dash-bounded suffix, `to` is
+(`agent-klabauter-c8` -> `agent-klabauter-c8`), a dropped prefix, or a dash-bounded suffix, `to` is
 rewritten via `updatedInput` (every other input field kept) with one advisory line.
 Zero or several matches, an exact live name, or any unreadable input pass through
 untouched. This hook never denies.

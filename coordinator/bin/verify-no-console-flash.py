@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""verify-no-console-flash.py — CLI trampoline over claude-klabauter coordinator_core.ops.verify_no_console_flash.
+"""verify-no-console-flash.py — CLI trampoline over agent-klabauter coordinator_core.ops.verify_no_console_flash.
 
 Guards against console-window flashes on Windows: spawning any native
 console-subsystem .exe (python.exe, node.exe, powershell.exe) without an
@@ -9,7 +9,7 @@ bare-literal, array-form, and unsuppressed powershell/pwsh spawn shapes
 across *.sh, *.json, and coordinator-auto-push under the coordinator-claude
 tree.
 """
-# verify-no-console-flash.py — CLI trampoline over claude-klabauter
+# verify-no-console-flash.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.verify_no_console_flash.
 #
 # Purpose: guard against console-window flashes on Windows. On Windows
@@ -57,7 +57,7 @@ tree.
 #   2 — TRANSPORT failure: engine-root resolution failed or the ported op module
 #       was not importable. Dedicated code, collides with neither business
 #       verdict above — this guard is a fail-loud merge-gate check
-#       (/workweek-complete), so a claude-klabauter-link outage must not be misread as
+#       (/workweek-complete), so a agent-klabauter-link outage must not be misread as
 #       "clean" (0) nor as "violations found" (1). Matches the sibling
 #       verify-no-powershell-flash.py shim's own transport-failure convention.
 #
@@ -67,16 +67,16 @@ from __future__ import annotations
 import os
 import sys
 
-def _prepare_claude_klabauter_root() -> None:
+def _prepare_agent_klabauter_root() -> None:
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
 
 
 def main(argv: "list[str] | None" = None) -> int:
     try:
-        _prepare_claude_klabauter_root()
+        _prepare_agent_klabauter_root()
     except RuntimeError as exc:
         print(f"verify-no-console-flash.py: engine-root resolution failed: {exc}", file=sys.stderr)
         return 2

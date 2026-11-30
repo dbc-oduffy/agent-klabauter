@@ -151,7 +151,7 @@ def test_commit_archive_returns_1_and_prints_refusal_on_commit_failed(
 ) -> None:
     from types import SimpleNamespace
 
-    _mod._ensure_claude_klabauter_root_on_path()
+    _mod._ensure_agent_klabauter_root_on_path()
     from coordinator_core.git import git_state
     from coordinator_core.workstream_complete import directives_commit_tail
 
@@ -178,7 +178,7 @@ def test_commit_archive_returns_1_and_prints_refusal_on_commit_failed(
 def test_commit_archive_declares_tracked_absent_path_as_deletion(tmp_path: Path, monkeypatch) -> None:
     from types import SimpleNamespace
 
-    _mod._ensure_claude_klabauter_root_on_path()
+    _mod._ensure_agent_klabauter_root_on_path()
     from coordinator_core.git import git_state
     from coordinator_core.workstream_complete import directives_commit_tail
 
@@ -204,7 +204,7 @@ def _forbid_spawn(*_a, **_kw):
 def test_push_current_branch_detached_head_returns_1_without_spawning(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    _mod._ensure_claude_klabauter_root_on_path()
+    _mod._ensure_agent_klabauter_root_on_path()
     from coordinator_core.git import git_state
 
     monkeypatch.setattr(git_state, "head_branch", lambda root: "HEAD")
@@ -219,7 +219,7 @@ def test_push_current_branch_nonzero_push_returns_rc_without_raising(
 ) -> None:
     from types import SimpleNamespace
 
-    _mod._ensure_claude_klabauter_root_on_path()
+    _mod._ensure_agent_klabauter_root_on_path()
     from coordinator_core.git import git_state
 
     monkeypatch.setattr(git_state, "head_branch", lambda root: "main")

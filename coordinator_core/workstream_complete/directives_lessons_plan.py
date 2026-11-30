@@ -6,7 +6,7 @@ directive submodule.
 One of the seven submodules `workstream_complete`'s directive spine splits
 into (D-4, `docs/plans/2026-07-26-workstream-complete-computed-frontage.md`
 § Key decisions D-4). **This plan is the first multi-module directive
-assembler in the claude-klabauter tree** — `pickup_assemble` is one large module;
+assembler in the agent-klabauter tree** — `pickup_assemble` is one large module;
 every sibling submodule in this split (`directives_completion.py`,
 `directives_memo_lifecycle.py`, `directives_session_hygiene.py`,
 `directives_review.py`, `directives_commit_tail.py`, `judgments.py`)

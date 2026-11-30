@@ -504,7 +504,7 @@ def test_file_lock_eviction_is_held_aware(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Site 9: coordinator_core/engine_root.py -- CLAUDE_KLABAUTER_ROOT process-memoization
+# Site 9: coordinator_core/engine_root.py -- AGENT_KLABAUTER_ROOT process-memoization
 # (staff-eng review finding 8; state/lessons/2026-07-06-tri-plane-read-ops-
 # must-process-memoize.yaml)
 # ---------------------------------------------------------------------------
@@ -522,7 +522,7 @@ def test_engine_root_gate_memo_is_session_independent(
     previously-seen root hits its own still-valid entry instead of re-
     running the full gate."""
     engine_root._reset_gate_memo()
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
 
     calls = {"n": 0}
@@ -540,7 +540,7 @@ def test_engine_root_gate_memo_is_session_independent(
         def _session_repo_root(self):
             return current_session_root["root"]
 
-        def resolve_claude_klabauter_root_with_class(self):
+        def resolve_agent_klabauter_root_with_class(self):
             calls["n"] += 1
             return (current_session_root["root"], self.RESOLUTION_LIVE_WORKING_TREE)
 

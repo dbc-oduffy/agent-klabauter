@@ -173,7 +173,7 @@ def _require_dispatch_engine() -> str:
 
     Re-resolved on every call, never cached at import time -- see module
     docstring's own resolution notes; the same discipline the DoE original's
-    `_resolve_claude_klabauter_root` carried, now via the shared `cc_invoke` seam
+    `_resolve_agent_klabauter_root` carried, now via the shared `cc_invoke` seam
     (docs/plans/2026-09-18-doe-holds-no-scripts.md, this repo's own
     collapse target for the ~200-CLI inline bootstrap preamble).
     """
@@ -483,7 +483,7 @@ def _provision_key(run_id: str, slice_id: str, role: str) -> str:
 
 def _provision_phase(
     *,
-    claude_klabauter_root: str,
+    agent_klabauter_root: str,
     policy_file: Path,
     agent_type: str,
     session_id: str,
@@ -498,7 +498,7 @@ def _provision_phase(
     `python -m coordinator_core.subagent_sandbox.provision_report` CLI this
     replaced called as its own last step. No cold interpreter, no
     `PYTHONPATH` env splice: `_require_dispatch_engine()` has already put
-    `claude_klabauter_root` on this process's own `sys.path` (via `_resolve_engine_root`,
+    `agent_klabauter_root` on this process's own `sys.path` (via `_resolve_engine_root`,
     called once in `compose()` before this per-slice/per-role loop), and is
     re-called here (idempotent -- a no-op once already inserted) so this
     function is safe to call standalone. `main()`'s own `--type` default
@@ -786,7 +786,7 @@ def compose(
     run_id: str,
     session_id: str,
     policy_file: Optional[Path] = None,
-    claude_klabauter_root_override: Optional[str] = None,
+    agent_klabauter_root_override: Optional[str] = None,
 ) -> dict:
     """Compose the args object. Raises ComposeError on any missing
     precondition -- see module docstring. `policy_file=None` resolves the
@@ -794,7 +794,7 @@ def compose(
     `_default_policy_path`), never a `Path(__file__)`-relative default."""
     policy = _load_policy(policy_file)
     role_append = _load_role_append()
-    claude_klabauter_root = _resolve_engine_root(claude_klabauter_root_override)
+    agent_klabauter_root = _resolve_engine_root(agent_klabauter_root_override)
 
     slices_in = manifest.get("slices")
     if not isinstance(slices_in, list) or not slices_in:
@@ -922,7 +922,7 @@ def compose(
             report_type = _resolve_report_type(policy, agent_type)
             provision_key = _provision_key(run_id, slice_id, role)
             sidecar_path, injected_blocks = _provision_phase(
-                claude_klabauter_root=claude_klabauter_root,
+                agent_klabauter_root=agent_klabauter_root,
                 policy_file=policy_file or _default_policy_path(),
                 agent_type=agent_type,
                 session_id=session_id,
@@ -1015,7 +1015,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             run_id=args.run_id,
             session_id=args.session_id,
             policy_file=args.policy,
-            claude_klabauter_root_override=args.engine_root_override,
+            agent_klabauter_root_override=args.engine_root_override,
         )
     except ComposeError as exc:
         print(f"compose-review-wave: {exc}", file=sys.stderr)

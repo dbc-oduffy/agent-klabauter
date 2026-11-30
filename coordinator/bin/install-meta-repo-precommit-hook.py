@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-install-meta-repo-precommit-hook — CLI trampoline over claude-klabauter
+install-meta-repo-precommit-hook — CLI trampoline over agent-klabauter
 coordinator_core.ops.install_meta_repo_precommit_hook.
 
 Finish-strangler port: the bash implementation (meta-repo pre-commit exec-bit +
@@ -8,8 +8,8 @@ illegal-path gate installer — identity-gated to $HOME/.claude, idempotent,
 append-not-clobber on an existing custom hook) has been fully ported to
 coordinator_core/ops/install_meta_repo_precommit_hook.py, with characterization
 tests in the co-located test_install_meta_repo_precommit_hook.py. This file is
-now a thin DoE-side (contract) trampoline over that claude-klabauter (engine) module, per
-DR-047 (DoE owns contract/generator, claude-klabauter owns engine).
+now a thin DoE-side (contract) trampoline over that agent-klabauter (engine) module, per
+DR-047 (DoE owns contract/generator, agent-klabauter owns engine).
 
 2026-07-29: this trampoline calls `main_install_all`, not `main` — it drives
 BOTH the sending-side `pre-commit` gate (`main`/`_GATE_REGISTRY`) and the
@@ -32,7 +32,7 @@ Carve-out (cross-repo — this wiki lives in the coordinator-content-repo repo, 
 here).
 
 Exit convention: this is a config-writer/gate-installer, not a never-block hook
-(unlike coordinator-auto-push). A claude-klabauter-link failure means the installer
+(unlike coordinator-auto-push). A agent-klabauter-link failure means the installer
 literally could not run — silently exiting 0 would read as "hook installed"
 to callers (`/coordinator:install`, `/repo-setup`) when it was not, so this
 trampoline exits 1 (fail-loud) on engine-root resolution or import failure.
@@ -54,7 +54,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
     return run_op_main
 
@@ -64,7 +64,7 @@ def main(argv: "list[str] | None" = None) -> int:
         run_op_main = _import_runner()
     except RuntimeError as exc:
         print(
-            f"install-meta-repo-precommit-hook: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"install-meta-repo-precommit-hook: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 1

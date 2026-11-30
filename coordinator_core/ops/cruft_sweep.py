@@ -1,7 +1,7 @@
 """
 coordinator_core.ops.cruft_sweep — Layer 1 cruft-pruner engine (T3a-g1a port).
 
-Purpose: claude-klabauter-native port of the four sweep phases in the DoE-owned
+Purpose: agent-klabauter-native port of the four sweep phases in the DoE-owned
 `coordinator/bin/cruft-sweep.sh` trampoline (DR-047 contract-vs-engine split).
 This module owns the pure, fully-resolved-config sweep logic; the DoE
 trampoline owns CLI parsing, machine-local/registry resolution, and the

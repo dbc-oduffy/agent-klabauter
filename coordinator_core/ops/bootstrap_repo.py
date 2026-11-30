@@ -35,13 +35,13 @@ Exit codes (must match `main()`'s actual returns byte-for-byte — do not drift)
      not importable — the caller's own `except RuntimeError`/`except
      ImportError` branches exit 5 before `main()` is ever called, distinct
      from all four business codes above. A caller checking rc==1 for "usage
-     error / git not available" must not conflate that with "the claude-klabauter link
+     error / git not available" must not conflate that with "the agent-klabauter link
      is down and nothing ran at all." Matches the dedicated-transport-code
      convention already used by sibling ports.
      Reusing rc=1 for transport failure violated
      the porter addendum's A3/A3b exit-code-collision rule.
 
-Sibling-script resolution: this op is claude-klabauter-resident but depends on one
+Sibling-script resolution: this op is agent-klabauter-resident but depends on one
 DoE-resident sibling (`coordinator/bin/check-install-divergence.py`) that is
 NOT part of this port. The caller computes its own coordinator root and sets
 `COORDINATOR_ROOT` in the environment before invoking this module's
@@ -249,9 +249,9 @@ def _resolve_scaffold_manifest_root(claude_home: str, coordinator_root: str) -> 
     The two used to be the same directory by construction: both were
     DoE-resident, reached through the identical rung-1 `COORDINATOR_ROOT`
     override. DoE `b644d5a9b` ("migrate the executable surface + its tests
-    to claude-klabauter") moved `check-install-divergence.py` here for good,
+    to agent-klabauter") moved `check-install-divergence.py` here for good,
     and the trampoline (`coordinator/lib/bootstrap-repo.py`) now
-    unconditionally points `COORDINATOR_ROOT` at claude-klabauter's OWN `coordinator/`
+    unconditionally points `COORDINATOR_ROOT` at agent-klabauter's OWN `coordinator/`
     tree so that move resolves -- but `canonical-structure.yaml` stays
     DoE-owned and deliberately unvendored (`scaffold_structure.py` AC D5),
     so that same override now points the manifest lookup at a directory that

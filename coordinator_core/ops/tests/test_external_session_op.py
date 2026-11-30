@@ -145,7 +145,7 @@ def test_recurring_lifecycle_recovers_only_the_live_local_em(tmp_path, monkeypat
     monkeypatch.setattr(session_context, "load_adapter", lambda _: SimpleNamespace(event_advisory=lambda *_: ""))
     monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: pytest.fail("recovery spawned a child"))
     pid = os.getppid()
-    name = "claude-klabauter-codex-local-126"
+    name = "agent-klabauter-codex-local-126"
     identity = {"schema_version": 1, "address_version": 1, "provider": "codex", "session_id": SID,
                 "box": socket.gethostname(), "name": name, "role": "em", "pid": pid,
                 "start_epoch": psutil.Process(pid).create_time(), "cwd": str(tmp_path), **change}

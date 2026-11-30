@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage
+from coordinator_core.ops.dispatch_emit.ask_contract import adopt_run_stage_at, record_dir, write_run_stage, write_run_stage_at
 from coordinator_core.ops.workflow_fire import fire
-from coordinator_core.ops.workflow_fire.session_runs import open_runs_for_session
+from coordinator_core.ops.workflow_fire.session_runs import SessionRun, open_runs_for_session, session_run_status
 
 SESSION = "sess-mine"
 
@@ -90,3 +90,81 @@ def test_empty_session_id_matches_nothing(tmp_path, registry):
 def test_missing_registry_is_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(fire, "_registry_dir", lambda *a: tmp_path / "absent")
     assert open_runs_for_session(tmp_path, SESSION) == []
+
+
+def test_scoped_status_prefers_current_fire_and_retains_failed_exit(tmp_path, registry):
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+    from coordinator_core.ops.workflow_fire.op import _workflow_fire_status
+
+    run = record_dir(tmp_path, "run-a")
+    write_run_stage_at(run, "halted", session_id=SESSION)
+    journal = registry / "headless" / "current" / "journal.jsonl"
+    journal.parent.mkdir(parents=True)
+    journal.write_text(json.dumps({"type": "agent", "label": "review:coordinator:op-relay"}) + "\n")
+    scope = {"executor": "headless", "run_id": "run-a", "registration_generation": "current"}
+    put(registry, "old", **scope, started_at=1, state="exited", outcome="failed", exit_code=1)
+    put(registry, "other-owner", **scope, started_at=4, caller_session_id="other")
+    put(registry, "retired", **{**scope, "registration_generation": "retired"}, started_at=5)
+    put(registry, "current", **scope, started_at=2)
+
+    assert scoped_session_run_status(tmp_path, SESSION, "current", None) == SessionRun(
+        "run-a", "review", fire_id="current"
+    )
+    assert scoped_session_run_status(tmp_path, "unrelated", "current", None) is None
+    assert session_run_status(tmp_path, SESSION, "run-a", generation="current") == SessionRun(
+        "run-a", "review", fire_id="current"
+    )
+    put(registry, "current", **scope, started_at=2, state="exited", outcome="failed", exit_code=1)
+    exited = _workflow_fire_status({"fire_id": "current"}, tmp_path)
+    assert scoped_session_run_status(tmp_path, SESSION, "current", None) == SessionRun(
+        "run-a", exited["state"], exited["outcome"], exited["fire_id"], exited["exit_code"]
+    )
+
+
+def test_legacy_recovery_requires_original_ownership_after_registration(tmp_path, registry):
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+
+    run = record_dir(tmp_path, "run-a")
+    write_run_stage_at(run, "halted", session_id=SESSION, now="1970-01-01T00:00:02Z")
+    put(registry, "current", executor="headless", run_id="run-a", started_at=5)
+    assert scoped_session_run_status(tmp_path, SESSION, "current", 1.5) == SessionRun(
+        "run-a", "running", fire_id="current"
+    )
+    assert scoped_session_run_status(tmp_path, SESSION, "rebound", 2.5) is None
+
+
+def test_active_canonical_binding_reads_the_keyed_fire(tmp_path, registry, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+
+    run = record_dir(tmp_path, "run-a")
+    write_run_stage_at(run, "staged", session_id=SESSION)
+    path = run / RUN_STAGE_FILE
+    stage = json.loads(path.read_text())
+    stage.update(fire_id="current", registration_generation="current", phase="review")
+    path.write_text(json.dumps(stage))
+    put(registry, "current", executor="headless", run_id="run-a")
+
+    def fail_scan(*args):
+        pytest.fail("an active canonical binding must not enumerate fire history")
+
+    monkeypatch.setattr(type(registry), "glob", fail_scan)
+    assert scoped_session_run_status(tmp_path, SESSION, "current", None, bound_run_id="run-a") == SessionRun(
+        "run-a", "review", fire_id="current"
+    )
+
+
+@pytest.mark.parametrize(("stage", "outcome"), [("staged", None), ("landed", "landed"), ("halted", "halted")])
+def test_session_run_status_reads_exact_owner_and_keeps_terminals(tmp_path, monkeypatch, stage, outcome):
+    def fail_scan(*args):
+        pytest.fail("an exact run lookup must not enumerate fire history")
+
+    monkeypatch.setattr(fire, "_list_records", fail_scan)
+    write_run_stage_at(record_dir(tmp_path, "run-a"), "minted", session_id=SESSION)
+    write_run_stage_at(record_dir(tmp_path, "run-a"), stage, session_id="later-worker")
+    adopt_run_stage_at(record_dir(tmp_path, "run-a"), "replacement-driver")
+    assert session_run_status(tmp_path, SESSION, "run-a") == SessionRun("run-a", stage, outcome)
+    assert session_run_status(tmp_path, "later-worker", "run-a") is None
+    assert session_run_status(tmp_path, "replacement-driver", "run-a") is None
+    assert session_run_status(tmp_path, SESSION, "missing") is None
+    assert session_run_status(tmp_path, "", "run-a") is None

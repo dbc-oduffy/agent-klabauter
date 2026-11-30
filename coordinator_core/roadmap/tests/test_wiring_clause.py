@@ -22,12 +22,27 @@ PM_EXIT = (
         PM_EXIT,
         "`coordinator-invoke sizing.accept_exit_criterion` refuses it; `python -m pytest a/test_x.py` passes",
         "sizing.accept_exit_criterion refuses it, verified by python -m pytest coordinator_core/ops/tests",
-        "`python bin/claude-klabauter-doctor-probe.py --json` exits 0 and `grep -c wired x.py` prints 1",
+        "`python bin/agent-klabauter-doctor-probe.py --json` exits 0 and `grep -c wired x.py` prints 1",
         "coordinator/bin/publish.py runs and coordinator_core/tests/test_publish.py passes",
     ],
 )
 def test_entry_point_and_check_pass(text):
     assert wiring_clause_refusal(text) is None
+
+
+@pytest.mark.parametrize("path", [
+    "Engine/Binaries/Win64/UnrealEditor-Cmd.exe",
+    r"Program Files\Engine\Binaries\Win64\UnrealEditor-Cmd.EXE",
+])
+def test_native_cli_path_and_independent_check(path):
+    from coordinator_core.roadmap.wiring_clause import named_wiring
+
+    entry = f"`{path}` runs the ExampleGameRepoBatch commandlet"
+    assert named_wiring(entry)[0] == [f"`{path}` is the entry point"]
+    assert "runnable check" in wiring_clause_refusal(entry)
+    check = " and `python -m pytest tools/likeness-prototype/tests` passes"
+    assert wiring_clause_refusal(entry + check) is None
+    assert "wiring path" in wiring_clause_refusal(entry.replace(path, path + ".bak") + check)
 
 
 @pytest.mark.parametrize(

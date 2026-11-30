@@ -67,7 +67,7 @@ CHAIN: tuple[str, ...] = ("workday-start-run", "launch")
 TEMPLATE_RELPATH = "workflows/workday-start.mjs"
 
 _BRIEF_DIRECTIVE_IDS: frozenset[str] = frozenset({
-    "d-branch-span-mismatch", "d-claude-klabauter-bin-sentinel", "d-working-repo-registration", "d-hook-currency",
+    "d-branch-span-mismatch", "d-agent-klabauter-bin-sentinel", "d-working-repo-registration", "d-hook-currency",
     "d-git-perf-currency", "d-ceremony-hook-output", "d-workday-marker-write", "d-plugin-drift",
     "d-goal-coverage", "d-workweek-trail-scope", "d-handoff-triage-ready", "d-handoff-triage-awaiting-gate",
     "d-plan-orphan-tiers", "d-rag-staleness-regen",

@@ -688,12 +688,12 @@ def test_bucket2_gate_is_registered(gate_id) -> None:
 
 
 # ---------------------------------------------------------------------------
-# directory-md-staleness takes its index path from the repo, not from claude-klabauter.
+# directory-md-staleness takes its index path from the repo, not from agent-klabauter.
 #
 # The gate hardcoded `coordinator_core/DIRECTORY.md`, so it read UNAVAILABLE
-# forever on every consumer of this ceremony except claude-klabauter — including
+# forever on every consumer of this ceremony except agent-klabauter — including
 # coordinator-content-repo, whose index is `./DIRECTORY.md`. Reported by coordinator-content-repo-3f,
-# state/bug-backlog/2026-09-02-directory-md-staleness-hardcodes-claude_klabauters-index-path.yaml.
+# state/bug-backlog/2026-09-02-directory-md-staleness-hardcodes-agent_klabauters-index-path.yaml.
 # ---------------------------------------------------------------------------
 
 _INDEX_BODY = "# DIRECTORY\n\nLast refreshed: 2026-09-02\n"
@@ -714,7 +714,7 @@ def test_directory_md_gate_finds_a_root_level_index(tmp_path: Path) -> None:
 
 
 def test_directory_md_gate_finds_a_package_level_index(tmp_path: Path) -> None:
-    """claude-klabauter's shape: the index is under a top-level package dir."""
+    """agent-klabauter's shape: the index is under a top-level package dir."""
     pkg = tmp_path / "coordinator_core"
     pkg.mkdir()
     (pkg / "DIRECTORY.md").write_text(_INDEX_BODY, encoding="utf-8")

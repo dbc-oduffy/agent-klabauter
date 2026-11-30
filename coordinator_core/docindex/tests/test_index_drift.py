@@ -3,7 +3,7 @@ HEAD-truth whole-repo drift leg (C4b, AC6/AC7/AC10/AC15) for
 coordinator_core.docindex — "the check nobody has to remember to run".
 
 Spec backlink:
-  claude-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
+  agent-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
                   plan-spine id C4b
 
 TIER (E1, resolved as cadence): `spawns_process` + `cadence`, module-level —

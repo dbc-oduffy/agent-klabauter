@@ -6,7 +6,7 @@ Arrival note (W4-C10, docs/plans/2026-09-18-doe-holds-no-scripts.md): ported
 from coordinator-content-repo `coordinator/hooks/scripts/guard-hook-generation-self-probe.py`
 — a DR-047 PLUMBING stub over
 `coordinator_core.ops.session.guard_hook_generation_self_probe.run_self_probe`,
-which already lives in THIS repo. DoE's own version resolved a sibling claude-klabauter
+which already lives in THIS repo. DoE's own version resolved a sibling agent-klabauter
 checkout, placed it on `sys.path`, and called the function across that
 boundary; that whole cross-repo resolution step is dropped here — this op is
 a same-repo sibling import, matching `preuse_write_dispatch.py`'s own W4-C7

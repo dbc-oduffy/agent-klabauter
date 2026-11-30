@@ -157,14 +157,14 @@ def test_keep_paths_resolve_engine_mirrors_and_publish_clone(monkeypatch, tmp_pa
     repo.mkdir(parents=True)
     _patch_keep_inputs(monkeypatch, tmp_path, {"repos.proj": str(repo), "publish.mirrors.proj.path": str(clone)})
     paths = owner_mark.keep_paths()
-    assert paths[owner_mark.KEEP_PUBLISH_ENGINE] == [tmp_path / "_fleet" / "claude-klabauter-publish-engine"]
+    assert paths[owner_mark.KEEP_PUBLISH_ENGINE] == [tmp_path / "_fleet" / "agent-klabauter-publish-engine"]
     assert paths[owner_mark.KEEP_PUBLISH_CLONE] == [clone]
     assert len(paths[owner_mark.KEEP_CLEAN_MIRROR]) == 1
     assert paths[owner_mark.KEEP_CLEAN_MIRROR][0].parent.name == "clean-mirror"
 
 
 def test_is_kept_member_inside_ancestor_and_unrelated(tmp_path):
-    engine = tmp_path / "_fleet" / "claude-klabauter-publish-engine"
+    engine = tmp_path / "_fleet" / "agent-klabauter-publish-engine"
     keep = {"publish-engine": [engine], "publish-clone": [tmp_path / "clone"]}
     assert owner_mark.is_kept(engine, keep)
     assert owner_mark.is_kept(engine / "abc123", keep)

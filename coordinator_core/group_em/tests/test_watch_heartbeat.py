@@ -254,7 +254,7 @@ def test_every_successful_write_populates_writer_session_id(tmp_path: Path) -> N
 def _armed(tmp_path, now, subscribed_peers: int = 1, declinations=None):
     watch_heartbeat.stamp(
         str(tmp_path), holder_session_id="group-em-1", declinations=list(declinations or []),
-        interval_seconds=30.0, holder_name="claude-klabauter-ad", now_epoch=now,
+        interval_seconds=30.0, holder_name="agent-klabauter-ad", now_epoch=now,
         writer_session_id="w1", subscribed_peers=subscribed_peers,
     )
     return watch_heartbeat.read_liveness(str(tmp_path), now_epoch=now + 3.0)
@@ -263,7 +263,7 @@ def _armed(tmp_path, now, subscribed_peers: int = 1, declinations=None):
 def test_a_quiet_live_watch_reads_alive_not_idle(tmp_path: Path) -> None:
     text = watch_heartbeat.human_verdict(_armed(tmp_path, time.time()))
     assert text.startswith("ALIVE")
-    assert "claude-klabauter-ad" in text
+    assert "agent-klabauter-ad" in text
     assert "Quiet is the normal state" in text
 
 
@@ -605,12 +605,12 @@ def test_process_confirmed_alive_none_with_a_pid_but_no_birth_epoch() -> None:
 def test_human_verdict_names_both_the_holder_and_its_session_id(tmp_path: Path) -> None:
     watch_heartbeat.stamp(
         str(tmp_path), holder_session_id="session-a", declinations=[],
-        interval_seconds=30.0, holder_name="claude-klabauter-em",
+        interval_seconds=30.0, holder_name="agent-klabauter-em",
         writer_session_id="w1",
     )
     liveness = watch_heartbeat.read_liveness(str(tmp_path))
     text = watch_heartbeat.human_verdict(liveness)
-    assert "claude-klabauter-em" in text
+    assert "agent-klabauter-em" in text
     assert "session-a" in text
 
 
@@ -628,12 +628,12 @@ def test_human_verdict_disambiguates_two_holders_sharing_one_name(tmp_path: Path
 
     watch_heartbeat.stamp(
         str(repo_a), holder_session_id="session-a", declinations=[],
-        interval_seconds=30.0, holder_name="claude-klabauter-em",
+        interval_seconds=30.0, holder_name="agent-klabauter-em",
         writer_session_id="w1",
     )
     watch_heartbeat.stamp(
         str(repo_b), holder_session_id="session-b", declinations=[],
-        interval_seconds=30.0, holder_name="claude-klabauter-em",
+        interval_seconds=30.0, holder_name="agent-klabauter-em",
         writer_session_id="w2",
     )
 

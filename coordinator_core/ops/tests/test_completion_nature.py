@@ -143,7 +143,7 @@ def test_infra_scripts_path():
 
 
 def test_infra_bin_path():
-    paths = ["bin/claude-klabauter-doctor-probe.py"]
+    paths = ["bin/agent-klabauter-doctor-probe.py"]
     assert _run(paths, []) == "infra"
 
 

@@ -3,7 +3,8 @@
 
 `coordinator-codex` and `codex-coordinator` drop `--coordinator`, put
 `--dangerously-bypass-approvals-and-sandbox` first (a caller `--yolo` folds into it, never
-stacks), and hand the rest to `unimatrix-codex-launch.main`. That launcher owns the EM model
+stacks), default `-c agents.max_concurrent_threads_per_session=8` unless the caller sets
+that key, and hand the rest to `unimatrix-codex-launch.main`. That launcher owns the EM model
 (`select_model` also sets COORDINATOR_CODEX_EXPECTED_MODEL), the daemon, and the exec: on
 Windows a console-inheriting `subprocess.call` with no timeout, on POSIX the daemon then
 `execv`. This file adds no `--model`, holds no inbox, and maps no session id: mail arrives
@@ -19,6 +20,8 @@ from types import ModuleType
 
 BYPASS = "--dangerously-bypass-approvals-and-sandbox"
 _BYPASS_SPELLINGS = frozenset({BYPASS, "--yolo"})
+CONCURRENCY_KEY = "agents.max_concurrent_threads_per_session"
+CONCURRENCY_DEFAULT = f"{CONCURRENCY_KEY}=8"
 
 
 def strip_coordinator(argv: list[str]) -> list[str]:
@@ -26,11 +29,28 @@ def strip_coordinator(argv: list[str]) -> list[str]:
     return [arg for arg in argv if arg != "--coordinator"]
 
 
+def _sets_concurrency(options: list[str]) -> bool:
+    """True when the caller's `-c`/`--config` options set the thread-concurrency key."""
+    for i, arg in enumerate(options):
+        if arg in ("-c", "--config"):
+            value = options[i + 1] if i + 1 < len(options) else ""
+        elif arg.startswith("--config="):
+            value = arg[len("--config="):]
+        elif arg.startswith("-c") and not arg.startswith("--"):
+            value = arg[2:].lstrip("=")
+        else:
+            continue
+        if value.split("=", 1)[0].strip() == CONCURRENCY_KEY:
+            return True
+    return False
+
+
 def interactive_argv(binary: str, extra: list[str]) -> list[str]:
-    """TUI launch: one bypass flag first, then the caller's args. Never a --model."""
+    """TUI launch: bypass first, a default thread-concurrency override, then the caller's args."""
     option_end = extra.index("--") if "--" in extra else len(extra)
     kept = [a for i, a in enumerate(extra) if i >= option_end or a not in _BYPASS_SPELLINGS]
-    return [binary, BYPASS, *kept]
+    default = [] if _sets_concurrency(kept[:option_end]) else ["-c", CONCURRENCY_DEFAULT]
+    return [binary, BYPASS, *default, *kept]
 
 
 def load_launcher() -> ModuleType:

@@ -4,10 +4,10 @@
 Enumerates user-owned work/* and feature/* branches in the current repo and
 classifies each as CRITICAL (commits post-dating a merged PR), WARNING (open,
 no PR, aged past threshold), or OK. Emits JSON lines (or text) to stdout;
-never mutates branches, refs, or PRs. Sweep logic lives claude-klabauter-side in
+never mutates branches, refs, or PRs. Sweep logic lives agent-klabauter-side in
 coordinator_core.ops.orphan_branch_sweep; this file is a thin trampoline.
 """
-# orphan-branch-sweep.py — CLI trampoline over claude-klabauter
+# orphan-branch-sweep.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.orphan_branch_sweep.
 #
 # Enumerates user-owned work/* and feature/* branches in the current repo. For
@@ -61,7 +61,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.orphan_branch_sweep import main as _op_main
 
     return _op_main
@@ -69,14 +69,14 @@ def _import_main():
 
 def main(argv: "list[str] | None" = None) -> int:
     # This tool is best-effort/advisory (feeds /workday-start and
-    # merging-to-main's pre-merge scan; never a hard gate) — a claude-klabauter-link
+    # merging-to-main's pre-merge scan; never a hard gate) — a agent-klabauter-link
     # (transport) failure degrades to exit 0 loud-on-stderr, matching the
     # ORIGINAL script's own "Exits 0 always" posture, rather than mapping to a
     # caller-facing error code. See porter-brief addendum § 3b.
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"orphan-branch-sweep.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"orphan-branch-sweep.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 0
     except ImportError as exc:
         print(

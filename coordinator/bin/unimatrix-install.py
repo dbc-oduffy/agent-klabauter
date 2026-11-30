@@ -1614,7 +1614,11 @@ def seed_muse_hooks(path, dest, *, uninstall=False):
     if not isinstance(hooks, dict):
         raise ValueError(f"{path} has a non-object hooks value")
     if not uninstall:
-        command = _hook_command(dest, MUSE_DRAIN, "--settings-home", settings_home().resolve())
+        if sys.platform == "win32":
+            command = subprocess.list2cmdline([str(_console_python()), str(dest / MUSE_DRAIN),
+                                               "--settings-home", str(settings_home().resolve())])
+        else:
+            command = _hook_command(dest, MUSE_DRAIN, "--settings-home", settings_home().resolve())
         wanted = {"matcher": "", "hooks": [{"type": "command", "command": command}]}
     for event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
         groups = hooks.get(event, [])
@@ -3356,7 +3360,7 @@ def resolve_engine_root():
     """Return (engine_root or None, provenance); never raises.
 
     COORDINATOR_ENGINE_ROOT (an existing directory) is the explicit operator override; otherwise the
-    published klabauter root named by the settings-home registry key repos.claude_klabauter, stamped.
+    published klabauter root named by the settings-home registry key repos.agent_klabauter, stamped.
     Never self-locates and never reads the authoring-checkout registry key. A miss returns None with a
     provenance naming the key, or the resolver's first failure line.
     """
@@ -3364,11 +3368,11 @@ def resolve_engine_root():
     if override and Path(override).is_dir():
         return override, "COORDINATOR_ENGINE_ROOT override"
     try:
-        shim_path = next((p for p in (PLUGIN_ROOT / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py",
-                                      _BIN_DIR.parent / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py") if p.is_file()), None)
+        shim_path = next((p for p in (PLUGIN_ROOT / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py",
+                                      _BIN_DIR.parent / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py") if p.is_file()), None)
         if shim_path is None:
-            raise RuntimeError("lib/resolve-claude-klabauter/_resolve_claude_klabauter.py not found")
-        spec = importlib.util.spec_from_file_location("_resolve_claude_klabauter_for_install", shim_path)
+            raise RuntimeError("lib/resolve-agent-klabauter/_resolve_agent_klabauter.py not found")
+        spec = importlib.util.spec_from_file_location("_resolve_agent_klabauter_for_install", shim_path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         root = mod._resolve_published_engine(mod._ml_dir())
@@ -3376,9 +3380,9 @@ def resolve_engine_root():
         lines = str(exc).strip().splitlines()
         return None, f"resolver failed: {lines[0] if lines else type(exc).__name__}"
     if root and Path(root).is_dir():
-        return str(Path(root)), "published klabauter (repos.claude_klabauter)"
-    return None, ("repos.claude_klabauter unset or not a stamped engine build; "
-                  "run: machine-local set repos.claude_klabauter <published klabauter root>")
+        return str(Path(root)), "published klabauter (repos.agent_klabauter)"
+    return None, ("repos.agent_klabauter unset or not a stamped engine build; "
+                  "run: machine-local set repos.agent_klabauter <published klabauter root>")
 
 
 def trust_codex_hook(hooks_path, timeout=30, *, dest_dir=None) -> tuple[bool, str]:

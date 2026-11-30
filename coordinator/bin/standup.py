@@ -7,7 +7,7 @@ import sys
 from datetime import date, datetime, time
 
 
-def _resolve_claude_klabauter_root_silent() -> str | None:
+def _resolve_agent_klabauter_root_silent() -> str | None:
     try:
         lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
         if lib_dir not in sys.path:
@@ -26,23 +26,23 @@ def _no_console_window() -> dict:
             sys.path.insert(0, lib_dir)
         import cc_invoke  # noqa: E402  (path injected above)
 
-        claude_klabauter_root = cc_invoke.resolve_engine_root(__file__)
-        return cc_invoke._no_console_kw(claude_klabauter_root)
+        agent_klabauter_root = cc_invoke.resolve_engine_root(__file__)
+        return cc_invoke._no_console_kw(agent_klabauter_root)
     except Exception:
         return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _resolve_state_root(*args: str) -> str:
-    claude_klabauter_root = _resolve_claude_klabauter_root_silent()
-    if not claude_klabauter_root:
+    agent_klabauter_root = _resolve_agent_klabauter_root_silent()
+    if not agent_klabauter_root:
         sys.stderr.write(
-            "coordinator_state_root: cannot resolve CLAUDE_KLABAUTER_ROOT "
+            "coordinator_state_root: cannot resolve AGENT_KLABAUTER_ROOT "
             "(see docs/wiki/machine-local-registry.md)\n"
         )
         sys.exit(2)
     env = dict(os.environ)
     existing_pp = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{claude_klabauter_root}{os.pathsep}{existing_pp}" if existing_pp else claude_klabauter_root
+    env["PYTHONPATH"] = f"{agent_klabauter_root}{os.pathsep}{existing_pp}" if existing_pp else agent_klabauter_root
     result = subprocess.run(
         [sys.executable, "-m", "coordinator_core.state_root", *args],
         capture_output=True,

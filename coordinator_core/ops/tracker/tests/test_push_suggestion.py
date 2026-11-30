@@ -77,7 +77,7 @@ def _make_git_repo(root: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "push-suggestion-test@claude-klabauter.test")
+    _git("config", "user.email", "push-suggestion-test@agent-klabauter.test")
     _git("config", "user.name", "Push Suggestion Test")
     _git("config", "commit.gpgsign", "false")
     (root / ".gitkeep").write_text("", encoding="utf-8")
@@ -227,7 +227,7 @@ def test_handler_peer_target_delivers_committed_envelope(monkeypatch, tmp_path):
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: tmp_path / "claude-klabauter"
+        tracker_holder, "_agent_klabauter_source_tree", lambda: tmp_path / "agent-klabauter"
     )
     result = _run(_handler({"event": _event()}, repo_root=repo))
 
@@ -266,7 +266,7 @@ def test_handler_peer_delivery_collision_refuses(monkeypatch, tmp_path):
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: tmp_path / "claude-klabauter"
+        tracker_holder, "_agent_klabauter_source_tree", lambda: tmp_path / "agent-klabauter"
     )
     params = {"event": _event(item_id="collide-me"), "idempotency_key": "collide-key"}
     _run(_handler(dict(params), repo_root=repo))
@@ -331,7 +331,7 @@ def test_malformed_non_int_contract_version_is_distinguishable_class(tmp_path):
 
 
 def test_malformed_caller_supplied_event_id_is_refused_loud(tmp_path):
-    """claude-klabauter mints the event id (RULING 2026-08-20, C4) — a request that
+    """agent-klabauter mints the event id (RULING 2026-08-20, C4) — a request that
     ARRIVES CARRYING an `id` is refused loud, never silently overwritten,
     which would leave the caller believing its id is the stored key."""
     repo = _make_git_repo(tmp_path / "repo")
@@ -491,7 +491,7 @@ def test_refusal_class_present_for_d2_4_duplicate_delivery_refusal(
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: tmp_path / "claude-klabauter"
+        tracker_holder, "_agent_klabauter_source_tree", lambda: tmp_path / "agent-klabauter"
     )
     params = {
         "event": _event(item_id="classified-collide"),
@@ -760,7 +760,7 @@ def test_handler_peer_delivery_passes_through_sensitivity_tier(monkeypatch, tmp_
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: tmp_path / "claude-klabauter"
+        tracker_holder, "_agent_klabauter_source_tree", lambda: tmp_path / "agent-klabauter"
     )
     result = _run(
         _handler(
@@ -837,7 +837,7 @@ def test_peer_arm_idempotency_key_retry_survives_date_boundary(monkeypatch, tmp_
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: tmp_path / "claude-klabauter"
+        tracker_holder, "_agent_klabauter_source_tree", lambda: tmp_path / "agent-klabauter"
     )
 
     real_datetime = push_suggestion.datetime.datetime
@@ -893,7 +893,7 @@ def test_traversal_in_item_id_cannot_escape_receiver_inbox(monkeypatch, tmp_path
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: tmp_path / "claude-klabauter"
+        tracker_holder, "_agent_klabauter_source_tree", lambda: tmp_path / "agent-klabauter"
     )
 
     def _tracked_files() -> set:
@@ -950,7 +950,7 @@ def test_callers_own_id_never_reaches_store_or_envelope_and_dict_is_not_mutated(
     """The caller's own dict is copied, never mutated, and a caller-supplied
     `id` (refused before this point) can never leak — the local arm's
     stored record and the peer arm's delivered envelope both carry only the
-    claude-klabauter-minted id."""
+    agent-klabauter-minted id."""
     repo = _make_git_repo(tmp_path / "repo")
     monkeypatch.setattr(
         tracker_holder,
@@ -1299,7 +1299,7 @@ def test_handler_peer_delivery_lands_under_migrated_state_cross_repo_inbox(
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: tmp_path / "claude-klabauter"
+        tracker_holder, "_agent_klabauter_source_tree", lambda: tmp_path / "agent-klabauter"
     )
 
     result = _run(_handler({"event": _event(item_id="migrated-item")}, repo_root=repo))

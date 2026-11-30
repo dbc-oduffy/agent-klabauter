@@ -11,7 +11,7 @@ argv per op, without any consumer re-deriving the bare/worktree split by hand.
 FIXTURE STRATEGY (EM-decided, pinned in the plan): the 14 worktree-scoped ops are
 benchmarked against a PINNED SYNTHETIC fixture repo checked into
 ``coordinator_core/benchmarks/fixtures/repo/`` — reproducible across machines, not
-Claude-klabauter's live drifting ``state/`` tree. The checked-in tree holds only *content*
+Agent-klabauter's live drifting ``state/`` tree. The checked-in tree holds only *content*
 (state/handoffs, state/goals, state/initiatives, docs/plans); it deliberately does
 NOT check in a literal ``.git`` directory, because a nested ``.git`` under a tracked
 worktree is invisible to plain ``git add`` (git treats it as an embedded repo boundary
@@ -78,7 +78,7 @@ def materialize_fixture_repo(dest: Optional[Path] = None) -> Path:
     writes back into the checked-in tree.
     """
     if dest is None:
-        dest = make_managed_temp_dir(prefix="claude-klabauter-bench-fixture-")
+        dest = make_managed_temp_dir(prefix="agent-klabauter-bench-fixture-")
     dest = Path(dest)
     if dest.exists():
         shutil.rmtree(dest)

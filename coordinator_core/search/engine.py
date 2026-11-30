@@ -85,7 +85,7 @@ from coordinator_core.warm.polite_io import ReadRateLimiter, open_bulk
 #: attach to.
 #:
 #: 500ms is DR-344's brightline (`docs/decisions/DR-344-the-brightline-process-budget-
-#: for-claude-klabauter.md` -- "process its entire job in 500ms end-to-end, including under an
+#: for-agent-klabauter.md` -- "process its entire job in 500ms end-to-end, including under an
 #: [everyday] load"), not a preserved fraction of the old 2.5s wall-clock number.
 MAX_PROCESS_SECONDS = 0.5
 MAX_FILES_SCANNED = 20000

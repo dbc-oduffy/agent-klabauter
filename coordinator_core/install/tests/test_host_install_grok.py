@@ -172,7 +172,7 @@ def test_mutation_switch_refuses_the_write(tmp_path: Path, monkeypatch: pytest.M
     assert not (tmp_path / ".grok" / hig.LOCK_FILE).exists()
 
 
-def test_default_checkouts_include_the_claude_klabauter_root(tmp_path: Path) -> None:
-    root = tmp_path / "claude-klabauter"
+def test_default_checkouts_include_the_agent_klabauter_root(tmp_path: Path) -> None:
+    root = tmp_path / "agent-klabauter"
     root.mkdir()
     assert root in hig.default_checkouts(root)

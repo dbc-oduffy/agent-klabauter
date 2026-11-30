@@ -71,7 +71,7 @@ def _row_text(**fields) -> str:
         body=RULE,
         status="open",
         scope="project",
-        from_repo="claude-klabauter",
+        from_repo="agent-klabauter",
     )
     base.update(fields)
     return "\n".join(f"{k}: {json.dumps(v)}" for k, v in base.items()) + "\n"

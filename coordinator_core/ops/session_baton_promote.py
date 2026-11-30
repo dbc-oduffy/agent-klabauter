@@ -131,8 +131,8 @@ def _scaffold_via_doc_new(
 ) -> str:
     from coordinator_core.resolution.facade import resolve_operator_config
 
-    claude_klabauter_bin = resolve_operator_config()["claude_klabauter_bin"]
-    cli = str(Path(claude_klabauter_bin) / "coordinator-doc-new.py")
+    agent_klabauter_bin = resolve_operator_config()["agent_klabauter_bin"]
+    cli = str(Path(agent_klabauter_bin) / "coordinator-doc-new.py")
     args = ["--type", "handoff", "--title", title]
     if branch:
         args += ["--branch", branch]

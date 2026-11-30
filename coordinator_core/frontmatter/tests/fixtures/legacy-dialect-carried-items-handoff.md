@@ -35,7 +35,7 @@ carried_items:
     at bump-class major.
   carry_count: 3
   disposition: carried
-  disposition_detail: 'Untouched this session — the publish did not depend on it. Re-vendor via bin/claude-klabauter-revendor-schema.py,
+  disposition_detail: 'Untouched this session — the publish did not depend on it. Re-vendor via bin/agent-klabauter-revendor-schema.py,
     never by hand: the probe compares against DoE HEAD while the gating tamper-check compares against
     a pinned SHA, so a hand copy turns the probe green while breaking check_schema_drift.'
 - carry_id: cf-handoff-id-missing-blocks-successor-6a013d

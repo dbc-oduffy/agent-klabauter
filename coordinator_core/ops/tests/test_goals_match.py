@@ -75,7 +75,7 @@ def _make_git_repo(root: Path) -> Path:
         creationflags=_NO_WIN,
     )
     subprocess.run(
-        ["git", "config", "user.email", "goals-test@claude-klabauter.test"],
+        ["git", "config", "user.email", "goals-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True,

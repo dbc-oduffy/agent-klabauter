@@ -108,7 +108,7 @@ and no round will ever refresh or remove it. Withdrawing a top-level file
 from a mirror row therefore owes a one-time reconciliation commit in the
 destination repo; the publish round cannot do it for you. Observed the
 expensive way: the 2026-08-20 bin-row deny left eight base CLIs frozen in
-`claude-klabauter/coordinator/bin/` for a day, one of them a publish driver
+`agent-klabauter/coordinator/bin/` for a day, one of them a publish driver
 that answered with superseded remediation text.
 
 
@@ -570,7 +570,7 @@ def _compose_percolate_ignore(
         which normalize to the bare entry name with no path content past
         it). Kept only if that entry is S's own (`entry in e_s`); dropped
         otherwise. This is the actual footgun: a stray `skills/` rule in
-        claude-klabauter's file, where claude-klabauter contributes no `skills/` entry, would
+        agent-klabauter's file, where agent-klabauter contributes no `skills/` entry, would
         suppress DoE's entire `skills/` publish outright.
       - **`"ancestor"`** — the pattern is a strict ANCESTOR of one or more
         entries (e.g. pattern `docs/` against entry `docs/wiki`, where

@@ -3462,7 +3462,7 @@
         },
         "from_repo": {
           "type": "string",
-          "description": "Coordinator queue-scope origin label — the YAML-authored from_repo: authoring-EM identity (e.g. 'claude-central-em', 'example-cockpit-repo-em'). This is NOT a repository identity. Free-text and unvalidated; known to drift (e.g. '.claude', bare 'claude-klabauter', underscore variants). Do NOT use it as a join key, BucketId, or ACL anchor — use `repo` (owner-qualified '<owner>/<repo>') for the canonical cross-entity join."
+          "description": "Coordinator queue-scope origin label — the YAML-authored from_repo: authoring-EM identity (e.g. 'claude-central-em', 'example-cockpit-repo-em'). This is NOT a repository identity. Free-text and unvalidated; known to drift (e.g. '.claude', bare 'agent-klabauter', underscore variants). Do NOT use it as a join key, BucketId, or ACL anchor — use `repo` (owner-qualified '<owner>/<repo>') for the canonical cross-entity join."
         },
         "coordinator_root_path": {
           "type": "string"
@@ -15084,7 +15084,7 @@
                   },
                   "from_repo": {
                     "type": "string",
-                    "description": "Coordinator queue-scope origin label — the YAML-authored from_repo: authoring-EM identity (e.g. 'claude-central-em', 'example-cockpit-repo-em'). This is NOT a repository identity. Free-text and unvalidated; known to drift (e.g. '.claude', bare 'claude-klabauter', underscore variants). Do NOT use it as a join key, BucketId, or ACL anchor — use `repo` (owner-qualified '<owner>/<repo>') for the canonical cross-entity join."
+                    "description": "Coordinator queue-scope origin label — the YAML-authored from_repo: authoring-EM identity (e.g. 'claude-central-em', 'example-cockpit-repo-em'). This is NOT a repository identity. Free-text and unvalidated; known to drift (e.g. '.claude', bare 'agent-klabauter', underscore variants). Do NOT use it as a join key, BucketId, or ACL anchor — use `repo` (owner-qualified '<owner>/<repo>') for the canonical cross-entity join."
                   },
                   "coordinator_root_path": {
                     "type": "string"
@@ -15434,7 +15434,7 @@
                   },
                   "from_repo": {
                     "type": "string",
-                    "description": "Coordinator queue-scope origin label — the YAML-authored from_repo: authoring-EM identity (e.g. 'claude-central-em', 'example-cockpit-repo-em'). This is NOT a repository identity. Free-text and unvalidated; known to drift (e.g. '.claude', bare 'claude-klabauter', underscore variants). Do NOT use it as a join key, BucketId, or ACL anchor — use `repo` (owner-qualified '<owner>/<repo>') for the canonical cross-entity join."
+                    "description": "Coordinator queue-scope origin label — the YAML-authored from_repo: authoring-EM identity (e.g. 'claude-central-em', 'example-cockpit-repo-em'). This is NOT a repository identity. Free-text and unvalidated; known to drift (e.g. '.claude', bare 'agent-klabauter', underscore variants). Do NOT use it as a join key, BucketId, or ACL anchor — use `repo` (owner-qualified '<owner>/<repo>') for the canonical cross-entity join."
                   },
                   "coordinator_root_path": {
                     "type": "string"
@@ -15784,7 +15784,7 @@
                   },
                   "from_repo": {
                     "type": "string",
-                    "description": "Coordinator queue-scope origin label — the YAML-authored from_repo: authoring-EM identity (e.g. 'claude-central-em', 'example-cockpit-repo-em'). This is NOT a repository identity. Free-text and unvalidated; known to drift (e.g. '.claude', bare 'claude-klabauter', underscore variants). Do NOT use it as a join key, BucketId, or ACL anchor — use `repo` (owner-qualified '<owner>/<repo>') for the canonical cross-entity join."
+                    "description": "Coordinator queue-scope origin label — the YAML-authored from_repo: authoring-EM identity (e.g. 'claude-central-em', 'example-cockpit-repo-em'). This is NOT a repository identity. Free-text and unvalidated; known to drift (e.g. '.claude', bare 'agent-klabauter', underscore variants). Do NOT use it as a join key, BucketId, or ACL anchor — use `repo` (owner-qualified '<owner>/<repo>') for the canonical cross-entity join."
                   },
                   "coordinator_root_path": {
                     "type": "string"

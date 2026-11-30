@@ -100,7 +100,7 @@ auto-mutation — see its own docstring for the full derivation, the
 prose-gate-dominance precedence rule, the `gate_evidence` AND-reduce
 projection (below), and the empty-`blocked_by`-is-vacuously-freed case.
 
-C4 RECONCILIATION (`_is_structured_gate`, docs/plans/2026-07-13-claude-klabauter-auto-
+C4 RECONCILIATION (`_is_structured_gate`, docs/plans/2026-07-13-agent-klabauter-auto-
 reconcile-open-handoffs.md § C4): before C4, `evaluate_gate` (mutating) and
 `evaluate_gate_triage` (reporting) each decided structured-vs-prose
 eligibility independently — `evaluate_gate` gated on `kind ==
@@ -406,7 +406,7 @@ satisfied is the gate `freed`. An empty `legs` list is a malformed
 `indeterminate`, never vacuously freed — vacuous-freed is reserved for the
 genuinely-ungated `blocked_by: []`-and-no-gate_evidence case below.
 
-Spec backlink: pln-claude-klabauter-auto-reconcile-pass-off-425848 § C3,
+Spec backlink: pln-agent-klabauter-auto-reconcile-pass-off-425848 § C3,
 docs/plans/2026-07-26-structured-sibling-evidence-gates.md § C3
 
 LINEAGE IS NOT GATING (PM ruling 2026-07-26, settled — the resolver's input set
@@ -530,7 +530,7 @@ Negative-spec:
     dead/disposed member yields no addendum at all (see "C3 STALENESS
     EVIDENCE ON DOMINANCE" above).
 
-C7 AC8 — `resolved_without_baton` DISPOSITION (docs/plans/2026-07-13-claude-klabauter-
+C7 AC8 — `resolved_without_baton` DISPOSITION (docs/plans/2026-07-13-agent-klabauter-
 auto-reconcile-open-handoffs.md § C7; live-corpus re-census 2026-07-27 pinned
 this to 4 unique dangling ids across 742 files, all four verified — via git
 history, not this module — as shipped-then-pruned by the keep-10 archive
@@ -1990,7 +1990,7 @@ def _resolve_blocker_via_completion_log(
     "pending-release" reads, on its face, as "not yet shipped" — but
     `coordinator_core.lifecycle_constants`'s own ratified precedent
     (`HANDOFF_TERMINAL_DEPLOYMENT` module docstring) already establishes that
-    claude-klabauter's "shipped" bar is "terminal-with-resolvable-commit-evidence
+    agent-klabauter's "shipped" bar is "terminal-with-resolvable-commit-evidence
     (shipped_in required), NOT 'released to users'" — a PM ruling
     (2026-07-25, cited there) against a proposal to require literal release.
     A `chain_terminal: true` completion entry backed by a non-empty `commits`
@@ -2313,7 +2313,7 @@ def evaluate_gate_triage(
     when every structured `blocked_by` member is shipped. Getting this
     backwards (letting structured satisfaction alone produce `freed`) would
     auto-declare-freed a handoff whose REAL precondition is the untested
-    prose clause — e.g. `strang-03`'s `gate_dependency` names "claude-klabauter action
+    prose clause — e.g. `strang-03`'s `gate_dependency` names "agent-klabauter action
     layer live" / "DoE-maximalist cutover W4.2 landed" as the actual gate,
     with `blocked_by` merely tracking the pattern-proof siblings; shipping
     those siblings says nothing about the cutover. A prose gate never
@@ -2855,7 +2855,7 @@ def derive_readiness_batch(
     """Batched `derive_readiness` — builds the resolution index ONCE and
     projects it over `handoffs`, rather than a corpus-keyed caller rebuilding
     it N times by calling `derive_readiness` per record in a loop (C1
-    dispatch brief, "TWO CORRECTIONS FROM claude-klabauter-d3": their readout
+    dispatch brief, "TWO CORRECTIONS FROM agent-klabauter-d3": their readout
     is ~148 live handoffs per repo and fleet-wide across siblings).
 
     `evaluate_gate_triage` itself takes the prewalked `all_handoffs` sequence

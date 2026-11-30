@@ -34,7 +34,7 @@ _HAZARDOUS_PAYLOAD = {
     "worktree_root": "/Users/x/X/coordinator-content-repo",
     "paths": ["docs/plans/p.md"],
     "message": (
-        "reconcile: C1's claude-klabauter half landed\n\n"
+        "reconcile: C1's agent-klabauter half landed\n\n"
         "Recorded C10 and C13 as confirmed-absent (build, not harden).\n"
     ),
 }

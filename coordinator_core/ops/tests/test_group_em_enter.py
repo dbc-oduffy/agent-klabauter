@@ -514,7 +514,7 @@ def test_auto_replace_group_em_is_not_a_refusal_and_runs_roster(tmp_path, monkey
     assert result["baseline"]["first_tick"] is True
 
 
-def test_baseline_leg_writes_under_the_acted_on_repo_root_not_claude_klabauter(tmp_path, monkeypatch):
+def test_baseline_leg_writes_under_the_acted_on_repo_root_not_agent_klabauter(tmp_path, monkeypatch):
     monkeypatch.setattr(gee.group_em_read_pass, "caller_session_id", lambda: "caller-sid-6")
     monkeypatch.setattr(gee.group_em_read_pass, "fetch_live_agents", lambda *a, **k: [])
     monkeypatch.setattr(gee.group_em_read_pass, "build_roster", lambda *a, **k: [])
@@ -529,13 +529,13 @@ def test_baseline_leg_writes_under_the_acted_on_repo_root_not_claude_klabauter(t
         lambda *a, **k: {"claimed": True, "holder": "caller-sid-6", "superseded_incumbent": None},
     )
 
-    claude_klabauter_root = Path(__file__).resolve().parents[3]
-    claude_klabauter_store_glob = list(
-        (Path(machinery_paths.share_dir(str(claude_klabauter_root), "caller-sid-6"))).glob(
+    agent_klabauter_root = Path(__file__).resolve().parents[3]
+    agent_klabauter_store_glob = list(
+        (Path(machinery_paths.share_dir(str(agent_klabauter_root), "caller-sid-6"))).glob(
             "group-em-baseline-*.json"
         )
     )
-    assert not claude_klabauter_store_glob, "pre-existing stray fixture would corrupt this assertion"
+    assert not agent_klabauter_store_glob, "pre-existing stray fixture would corrupt this assertion"
 
     result = gee._group_em_enter({"repo_root": str(tmp_path)})
 
@@ -547,12 +547,12 @@ def test_baseline_leg_writes_under_the_acted_on_repo_root_not_claude_klabauter(t
     written = list(target_dir.glob("group-em-baseline-*.json"))
     assert len(written) == 1, "baseline snapshot must land under the acted-on repo_root"
 
-    claude_klabauter_store_after = list(
-        (Path(machinery_paths.share_dir(str(claude_klabauter_root), "caller-sid-6"))).glob(
+    agent_klabauter_store_after = list(
+        (Path(machinery_paths.share_dir(str(agent_klabauter_root), "caller-sid-6"))).glob(
             "group-em-baseline-*.json"
         )
     )
-    assert not claude_klabauter_store_after, "baseline snapshot must NOT land under the claude-klabauter checkout"
+    assert not agent_klabauter_store_after, "baseline snapshot must NOT land under the agent-klabauter checkout"
 
 
 def _group_em_with_teammates(tmp_path, monkeypatch, metas, session_id):

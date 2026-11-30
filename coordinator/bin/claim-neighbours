@@ -13,7 +13,7 @@ path set."
 
 Direct-import variant (same template C1's own module-vs-op split follows,
 and the coordinator/bin/claims-emit.py precedent this file mirrors): a
-plain in-process function call after resolving CLAUDE_KLABAUTER_ROOT, no
+plain in-process function call after resolving AGENT_KLABAUTER_ROOT, no
 cc_invoke/IPC hop — there is no registered op for this question, and none
 is warranted (this is a read-only local-filesystem join, not a mutation).
 
@@ -43,7 +43,7 @@ Exit codes:
       determine" entries alongside any live neighbours (see above — none
       of those outcomes is a CLI failure).
   2 — usage error (no paths given, or an unrecognized flag).
-  3 — transport failure (CLAUDE_KLABAUTER_ROOT unresolvable, or coordinator_core not
+  3 — transport failure (AGENT_KLABAUTER_ROOT unresolvable, or coordinator_core not
       importable).
 """
 from __future__ import annotations
@@ -90,11 +90,11 @@ def _import_modules():
     # not reach it (the publish entrypoint gate judges that depth).
     if _LIB_DIR not in sys.path:
         sys.path.insert(0, _LIB_DIR)
-    from cc_invoke import _resolve_claude_klabauter_root
+    from cc_invoke import _resolve_agent_klabauter_root
 
-    claude_klabauter_root = _resolve_claude_klabauter_root()
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
+    agent_klabauter_root = _resolve_agent_klabauter_root()
+    if agent_klabauter_root not in sys.path:
+        sys.path.insert(0, agent_klabauter_root)
     from coordinator_core.session import claim_neighbours as _claim_neighbours
     from coordinator_core.session import core as _core
     from coordinator_core.session.path_dialect import (
@@ -188,7 +188,7 @@ def main(argv: list) -> int:
             canonicalize_relative_path,
         ) = _import_modules()
     except RuntimeError as exc:
-        print("claim-neighbours: CLAUDE_KLABAUTER_ROOT resolution failed: %s" % exc, file=sys.stderr)
+        print("claim-neighbours: AGENT_KLABAUTER_ROOT resolution failed: %s" % exc, file=sys.stderr)
         return _EXIT_TRANSPORT_FAIL
     except ImportError as exc:
         print("claim-neighbours: coordinator_core not importable: %s" % exc, file=sys.stderr)

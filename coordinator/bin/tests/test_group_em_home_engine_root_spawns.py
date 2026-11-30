@@ -88,11 +88,11 @@ _PROVENANCE_SEAM = '''\
 import sys
 
 
-def resolve_claude_klabauter_root():
+def resolve_agent_klabauter_root():
     raise AssertionError("the plain resolver must not answer when provenance is published")
 
 
-def resolve_claude_klabauter_root_with_provenance():
+def resolve_agent_klabauter_root_with_provenance():
     return ("PROV_ROOT", "published", "published-target")
 
 

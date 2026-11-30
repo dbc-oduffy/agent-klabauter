@@ -414,7 +414,7 @@ def _real_engine_root():
     try:
         sys.path.insert(0, str(BIN.parent / "hooks" / "scripts"))
         import _engine_root
-        root, _kind, _prov = _engine_root.resolve_claude_klabauter_root_with_provenance()
+        root, _kind, _prov = _engine_root.resolve_agent_klabauter_root_with_provenance()
         root = Path(root)
         return str(root) if (root / "coordinator_core" / "host_hooks" / "codex_adapter.py").is_file() else None
     except Exception:
@@ -424,7 +424,7 @@ def _real_engine_root():
 def test_real_codex_adapter_renders_nested_deny():
     root = _real_engine_root()
     if root is None:
-        pytest.skip("engine root unresolvable: published claude-klabauter not found")
+        pytest.skip("engine root unresolvable: published agent-klabauter not found")
     payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s",
                           "cwd": root, "tool_input": {"command": "p4 submit -d x"}})
     answer, state = hg.guard("codex", payload, root, budget_secs=5.0)

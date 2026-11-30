@@ -64,7 +64,7 @@ dual-read/coerce shims that tolerate the old tokens live at the emitter
 this module's scope.
 
 **Legacy/external tolerance — coerce-at-ingest:** readers tolerate a legacy or
-external handoff carrying `status: superseded`. The cockpit emitter (claude-klabauter's
+external handoff carrying `status: superseded`. The cockpit emitter (agent-klabauter's
 Python `artifact.emit`, the sole production emitter as of DR-208/DR-210)
 coerces `superseded` → `claimed` at ingest, before the strict pydantic
 validator sees the record. `schemas/handoff-archived.yaml` also stays
@@ -329,7 +329,7 @@ class HandoffSummary(BaseModel):
     content_hash: ContentHash | None = None
     """
     R5 content-hash change-signal (optional; sibling of provenance). Omitted by
-    claude-klabauter for records with no resolvable single source file (rolled-up aggregates,
+    agent-klabauter for records with no resolvable single source file (rolled-up aggregates,
     empty-path computed records). Version-neutral optional — absent on all existing
     records. Spec: producer-contract § 3.3.
     """
@@ -544,7 +544,7 @@ class BacklogItemSummary(BaseModel):
             "from_repo: authoring-EM identity (e.g. 'claude-central-em', "
             "'example-cockpit-repo-em'). This is NOT a repository identity. "
             "Free-text and unvalidated; known to drift (e.g. '.claude', "
-            "bare 'claude-klabauter', underscore variants). Do NOT use it as "
+            "bare 'agent-klabauter', underscore variants). Do NOT use it as "
             "a join key, BucketId, or ACL anchor — use `repo` "
             "(owner-qualified '<owner>/<repo>') for the canonical "
             "cross-entity join."
@@ -570,7 +570,7 @@ class BacklogItemSummary(BaseModel):
     content_hash: ContentHash | None = None
     """
     R5 content-hash change-signal (optional; sibling of provenance). Omitted by
-    claude-klabauter for records with no resolvable single source file (rolled-up aggregates,
+    agent-klabauter for records with no resolvable single source file (rolled-up aggregates,
     empty-path computed records). Version-neutral optional — absent on all existing
     records. Spec: producer-contract § 3.3.
     """
@@ -619,7 +619,7 @@ class ReviewTrail(BaseModel):
     content_hash: ContentHash | None = None
     """
     R5 content-hash change-signal (optional; sibling of provenance). Omitted by
-    claude-klabauter for records with no resolvable single source file (rolled-up aggregates,
+    agent-klabauter for records with no resolvable single source file (rolled-up aggregates,
     empty-path computed records). Version-neutral optional — absent on all existing
     records. Spec: producer-contract § 3.3.
     """

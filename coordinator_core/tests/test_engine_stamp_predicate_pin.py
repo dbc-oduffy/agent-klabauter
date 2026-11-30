@@ -8,14 +8,14 @@ from that copy's install-time/standalone context) --
 
   1. coordinator_core.warm.engine_root.is_engine_root -- the original,
      shared definition (built on coordinator_core.warm.skew.ENGINE_STAMP_FILENAME).
-  2. coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py::_is_stamped_engine_root
+  2. coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py::_is_stamped_engine_root
      -- standalone, installed bare into <settings-home>/bin/; cannot import
      coordinator_core at all.
   3. coordinator_core.ipc._is_dispatch_engine_stamped -- inline in the
      dispatch chokepoint (state/handoffs/2026-08-21_103635_reaching-the-
      warm-engine.md; import cost measured at +21ms, see that function's own
      docstring).
-  4. bin/claude-klabauter-doctor-probe.py::_engine_root_is_stamped -- stdlib-only at
+  4. bin/agent-klabauter-doctor-probe.py::_engine_root_is_stamped -- stdlib-only at
      module scope by design, grading a tree it may not be able to import.
   5. coordinator/bin/gen-launcher-shim.py::_engine_stamp_bytes -- hyphenated
      filename with no ordinary `import` form; read side of the C15 dispatch-
@@ -62,7 +62,7 @@ from coordinator_core.engine_root import _load_shim
 from coordinator_core.warm.engine_root import is_engine_root
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_DOCTOR_PROBE_PATH = _REPO_ROOT / "bin" / "claude-klabauter-doctor-probe.py"
+_DOCTOR_PROBE_PATH = _REPO_ROOT / "bin" / "agent-klabauter-doctor-probe.py"
 _GEN_LAUNCHER_SHIM_PATH = _REPO_ROOT / "coordinator" / "bin" / "gen-launcher-shim.py"
 
 _doctor_probe_module: ModuleType | None = None
@@ -74,7 +74,7 @@ def _load_doctor_probe() -> ModuleType:
     if _doctor_probe_module is not None:
         return _doctor_probe_module
     spec = importlib.util.spec_from_file_location(
-        "_claude_klabauter_doctor_probe_stamp_pin", _DOCTOR_PROBE_PATH
+        "_agent_klabauter_doctor_probe_stamp_pin", _DOCTOR_PROBE_PATH
     )
     if spec is None or spec.loader is None:
         pytest.skip(f"could not load {_DOCTOR_PROBE_PATH}")
@@ -105,13 +105,13 @@ def _all_six_verdicts(monkeypatch, root: Path) -> tuple:
     monkeypatch.setattr(ipc, "_DISPATCH_ENGINE_ROOT", root)
     ipc._reset_engine_stamped_verdict_for_test()
 
-    resolve_claude_klabauter = _load_shim()
+    resolve_agent_klabauter = _load_shim()
     doctor_probe = _load_doctor_probe()
     gen_launcher_shim = _load_gen_launcher_shim()
 
     return (
         is_engine_root(root),
-        resolve_claude_klabauter._is_stamped_engine_root(root),
+        resolve_agent_klabauter._is_stamped_engine_root(root),
         ipc._is_dispatch_engine_stamped(),
         doctor_probe._engine_root_is_stamped(root),
         len(gen_launcher_shim._engine_stamp_bytes(root)) > 0,
@@ -123,16 +123,16 @@ def _all_six_verdicts(monkeypatch, root: Path) -> tuple:
 #: `docs/plans/2026-08-26-every-register-either-derives-or-fails-on-its-dead-rows.md`):
 #: every row of `_VERDICT_LABELS` names a symbol living inside a parent module, not a
 #: whole module -- most rows as a dotted path (e.g. `warm.engine_root.is_engine_root`),
-#: two (`claude-klabauter-doctor-probe.*`, `gen-launcher-shim.*`) as a hyphenated script filename
+#: two (`agent-klabauter-doctor-probe.*`, `gen-launcher-shim.*`) as a hyphenated script filename
 #: loaded via a bespoke loader rather than `import`. Both shapes still resolve because
 #: resolution is suffix-path string matching, not import-legality validation.
 _VERDICT_LABELS__SUBJECT_CLASS = "symbol"
 
 _VERDICT_LABELS = (
     "warm.engine_root.is_engine_root",
-    "_resolve_claude_klabauter._is_stamped_engine_root",
+    "_resolve_agent_klabauter._is_stamped_engine_root",
     "ipc._is_dispatch_engine_stamped",
-    "claude-klabauter-doctor-probe._engine_root_is_stamped",
+    "agent-klabauter-doctor-probe._engine_root_is_stamped",
     "gen-launcher-shim._engine_stamp_bytes",
     "substrate._dispatch_engine_stamp_bytes",
 )

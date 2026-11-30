@@ -55,12 +55,12 @@ def test_armed_line_names_the_watched_repo_not_a_literal(tmp_path: Path) -> None
     """The ARMED label tracks --repo-root, and a hardcoded repo name is the defect.
 
     Regression for a live miss measured against the PUBLISHED engine 2026-08-31 by
-    coordinator-content-repo-80: the line read `claude-klabauter peers` for every --repo-root,
-    because the source carried the literal `claude-klabauter` and the publish transform
+    coordinator-content-repo-80: the line read `agent-klabauter peers` for every --repo-root,
+    because the source carried the literal `agent-klabauter` and the publish transform
     rewrites that token on the way into the mirror. So the label was wrong in BOTH
     trees at once and wrong differently in each.
 
-    The counts were correct throughout -- 3 for coordinator-content-repo, 14 for claude-klabauter --
+    The counts were correct throughout -- 3 for coordinator-content-repo, 14 for agent-klabauter --
     which is what makes it worth a pin rather than a cosmetic edit. A Group EM arming
     for one repo reads a plausible count beside a FOREIGN repo name, and the honest
     reading is that the watch is pointed at the wrong tree: the failure lands as an
@@ -96,7 +96,7 @@ def test_armed_line_names_the_watched_repo_not_a_literal(tmp_path: Path) -> None
 
         assert lines[0].startswith(f"ARMED peer_count=7 {name} peers at "), lines[0]
         label = lines[0].split(" peers at ")[0]
-        assert "claude-klabauter" not in label
+        assert "agent-klabauter" not in label
         assert "klabauter" not in label
 
 
@@ -674,7 +674,7 @@ def test_main_tears_down_and_stops_when_a_successor_takes_the_record(tmp_path: P
             holder_session_id="successor-em",
             writer_session_id="successor-w",
             tick_source="entry",
-            holder_name="claude-klabauter-successor",
+            holder_name="agent-klabauter-successor",
         ),
     )
 
@@ -713,7 +713,7 @@ def test_main_teardown_line_names_the_successor(tmp_path: Path) -> None:
             holder_session_id="successor-em",
             writer_session_id="successor-w",
             tick_source="entry",
-            holder_name="claude-klabauter-successor",
+            holder_name="agent-klabauter-successor",
         ),
     )
 
@@ -735,7 +735,7 @@ def test_main_teardown_line_names_the_successor(tmp_path: Path) -> None:
     lines = stream.getvalue().splitlines()
     displaced = [line for line in lines if line.startswith("DISPLACED")]
     assert len(displaced) == 1
-    assert "claude-klabauter-successor" in displaced[0]
+    assert "agent-klabauter-successor" in displaced[0]
     assert "successor-em" in displaced[0]
 
 
@@ -1153,9 +1153,9 @@ def test_load_prev_parked_answers_empty_for_absent_and_malformed_state(tmp_path:
 # the surface that ticks: the `exited` list exists, but only inside
 # `baseline.diff_and_persist`, reached from the once-per-`/group-em` entry op.
 # So the only working detector of a departed peer was failing to send to it,
-# measured twice in this repo on 2026-09-01 -- `claude-klabauter-c7` listed by
+# measured twice in this repo on 2026-09-01 -- `agent-klabauter-c7` listed by
 # `ListAgents` and refusing a `SendMessage` seconds later, and
-# `claude-klabauter-3e` vanishing mid-workstream with nothing announced.
+# `agent-klabauter-3e` vanishing mid-workstream with nothing announced.
 # ---------------------------------------------------------------------------
 
 
@@ -1182,15 +1182,15 @@ def test_gone_line_carries_the_name_and_the_gap() -> None:
     now = datetime(2026, 9, 1, 12, 5, 0, tzinfo=timezone.utc)
     line = watch._gone_line(
         "sid-c7",
-        "claude-klabauter",
+        "agent-klabauter",
         now,
-        name="claude-klabauter-c7",
+        name="agent-klabauter-c7",
         last_seen_epoch=datetime(2026, 9, 1, 12, 0, 0, tzinfo=timezone.utc).timestamp(),
     )
-    assert line.startswith("GONE session=claude-klabauter-c7 [sid-c7]")
+    assert line.startswith("GONE session=agent-klabauter-c7 [sid-c7]")
     assert "last_seen=2026-09-01T12:00:00Z" in line
     assert "gap=300s" in line
-    assert "claude-klabauter's roster" in line
+    assert "agent-klabauter's roster" in line
     assert "do not send" in line
 
 
@@ -1234,10 +1234,10 @@ def test_poll_once_reports_a_departed_peer_by_name() -> None:
     (_parked, _decl, notes, _inbox_open), emitted = _gone_poll(
         prev_parked={"peer-1": False, "peer-gone": False},
         agents=[_agent("peer-1")],
-        prev_names={"peer-gone": {"name": "claude-klabauter-3e", "last_seen": last_seen, "absent_ticks": 1}},
+        prev_names={"peer-gone": {"name": "agent-klabauter-3e", "last_seen": last_seen, "absent_ticks": 1}},
     )
     assert len(emitted) == 1
-    assert emitted[0].startswith("GONE session=claude-klabauter-3e [peer-gone]")
+    assert emitted[0].startswith("GONE session=agent-klabauter-3e [peer-gone]")
     assert "gap=300s" in emitted[0]
     # The surviving peer's note is carried forward for the NEXT tick to name.
     assert set(notes) == {"peer-1", "peer-gone"}
@@ -1312,11 +1312,11 @@ def test_one_tick_absence_emits_no_gone_and_carries_the_session() -> None:
     (parked, _d, notes, _io), emitted = _gone_poll(
         prev_parked={"peer-1": False, "peer-x": False},
         agents=[_agent("peer-1")],
-        prev_names={"peer-x": {"name": "claude-klabauter-x", "last_seen": 1.0}},
+        prev_names={"peer-x": {"name": "agent-klabauter-x", "last_seen": 1.0}},
     )
     assert emitted == []
     assert parked["peer-x"] is False
-    assert notes["peer-x"]["absent_ticks"] == 1 and notes["peer-x"]["name"] == "claude-klabauter-x"
+    assert notes["peer-x"]["absent_ticks"] == 1 and notes["peer-x"]["name"] == "agent-klabauter-x"
 
 
 def test_a_session_back_after_one_absent_tick_resets_and_a_later_blip_is_silent_again() -> None:
@@ -1381,7 +1381,7 @@ def test_registry_minted_worker_address_is_transient(provider, tmp_path) -> None
 
 @pytest.mark.parametrize(
     "key",
-    ["3e0f6c1a-1111-4222-8333-444455556666", "claude-klabauter-em", "codex-lead", "coordinator-content-repo-codex-machine-a", "my-codex-box-x", "my-codex-box-0"],
+    ["3e0f6c1a-1111-4222-8333-444455556666", "agent-klabauter-em", "codex-lead", "coordinator-content-repo-codex-machine-a", "my-codex-box-x", "my-codex-box-0"],
 )
 def test_named_em_departure_still_emits_gone(key) -> None:
     (_p, _d, _n, _io), emitted = _gone_poll(
@@ -1396,7 +1396,7 @@ def test_named_session_departure_still_emits_gone_beside_a_transient_codex_peer(
     (_p, _d, _n, _io), emitted = _gone_poll(
         prev_parked={"peer-codex-codex-x-1": False, "peer-gone": False},
         agents=[],
-        prev_names={"peer-gone": {"name": "claude-klabauter-3e", "last_seen": 1.0, "absent_ticks": 1}},
+        prev_names={"peer-gone": {"name": "agent-klabauter-3e", "last_seen": 1.0, "absent_ticks": 1}},
     )
     assert len(emitted) == 1 and "[peer-gone]" in emitted[0]
 
@@ -1504,7 +1504,7 @@ def test_a_blind_tick_stamps_no_heartbeat_and_keeps_the_last_good_prior(tmp_path
     watch.save_prev_parked(
         str(tmp_path),
         {"peer-1": False, "peer-2": False},
-        peers={"peer-1": {"name": "claude-klabauter-01", "last_seen": now.timestamp()}},
+        peers={"peer-1": {"name": "agent-klabauter-01", "last_seen": now.timestamp()}},
     )
     stream = io.StringIO()
     with mock.patch.object(
@@ -1555,10 +1555,10 @@ def test_the_carried_state_round_trips_names(tmp_path: Path) -> None:
     watch.save_prev_parked(
         str(tmp_path),
         {"peer-1": True},
-        peers={"peer-1": {"name": "claude-klabauter-01", "last_seen": 1000.0}},
+        peers={"peer-1": {"name": "agent-klabauter-01", "last_seen": 1000.0}},
     )
     assert watch.load_prev_parked(str(tmp_path)) == {"peer-1": True}
-    assert watch.load_prev_peers(str(tmp_path))["peer-1"]["name"] == "claude-klabauter-01"
+    assert watch.load_prev_peers(str(tmp_path))["peer-1"]["name"] == "agent-klabauter-01"
 
 
 def test_a_pre_2026_09_01_record_degrades_to_no_names_not_to_no_gone(tmp_path: Path) -> None:
@@ -1608,7 +1608,7 @@ def test_two_stateless_wakes_report_a_departure_by_the_name_the_first_one_saw() 
     with tempfile.TemporaryDirectory() as root:
         emitted: list[str] = []
         t0 = datetime(2026, 9, 1, 12, 0, 0, tzinfo=timezone.utc)
-        assert _gone_tick(root, [_agent("sid-3e", name="claude-klabauter-3e")], emitted, t0) == 0
+        assert _gone_tick(root, [_agent("sid-3e", name="agent-klabauter-3e")], emitted, t0) == 0
         assert emitted == []
 
         assert _gone_tick(root, [], emitted, t0 + timedelta(minutes=5)) == 0
@@ -1616,7 +1616,7 @@ def test_two_stateless_wakes_report_a_departure_by_the_name_the_first_one_saw() 
 
         assert _gone_tick(root, [], emitted, t0 + timedelta(minutes=10)) == 0
         assert len(emitted) == 1
-        assert emitted[0].startswith("GONE session=claude-klabauter-3e [sid-3e]")
+        assert emitted[0].startswith("GONE session=agent-klabauter-3e [sid-3e]")
         assert "last_seen=2026-09-01T12:00:00Z" in emitted[0]
         assert "gap=600s" in emitted[0]
 
@@ -1742,7 +1742,7 @@ def test_the_record_names_the_holder_and_the_coverage_it_actually_had(tmp_path: 
     2026-09-01, and a watch covering one peer looked identical to a healthy
     one on every artifact on disk.
     """
-    agents = [{"sessionId": "group-em-1", "name": "claude-klabauter-65"}]
+    agents = [{"sessionId": "group-em-1", "name": "agent-klabauter-65"}]
     with mock.patch.object(
         watch, "_measure_snapshot_ms", return_value=(2.0, agents)
     ), mock.patch.object(
@@ -1759,7 +1759,7 @@ def test_the_record_names_the_holder_and_the_coverage_it_actually_had(tmp_path: 
 
     with open(watch.watch_heartbeat.watch_path(str(tmp_path)), encoding="utf-8") as fh:
         record = json.load(fh)
-    assert record["holder_name"] == "claude-klabauter-65"
+    assert record["holder_name"] == "agent-klabauter-65"
     assert record["subscribed_peers"] == 3
 
 
@@ -1767,7 +1767,7 @@ def test_the_holder_name_is_resolved_once_at_arm_not_per_tick(tmp_path: Path) ->
     """A name on a heartbeat is self-description, not an address. Paying a
     registry read every tick to keep a string fresh puts the load norm's cost
     on the cheapest thing the watch does."""
-    agents = [{"sessionId": "group-em-1", "name": "claude-klabauter-65"}]
+    agents = [{"sessionId": "group-em-1", "name": "agent-klabauter-65"}]
     with mock.patch.object(
         watch, "_measure_snapshot_ms", return_value=(2.0, agents)
     ) as measured, mock.patch.object(watch, "poll_once", return_value=({}, [], {}, 0)):
@@ -1791,7 +1791,7 @@ def test_a_nameless_wake_carries_the_armed_pollers_name_rather_than_blanking_it(
         holder_session_id="group-em-1",
         declinations=[],
         interval_seconds=5.0,
-        holder_name="claude-klabauter-65",
+        holder_name="agent-klabauter-65",
         writer_session_id="w",
         tick_source="cron",
     )
@@ -1801,7 +1801,7 @@ def test_a_nameless_wake_carries_the_armed_pollers_name_rather_than_blanking_it(
         )
     with open(watch.watch_heartbeat.watch_path(str(tmp_path)), encoding="utf-8") as fh:
         record = json.load(fh)
-    assert record["holder_name"] == "claude-klabauter-65"
+    assert record["holder_name"] == "agent-klabauter-65"
     assert record["tick_source"] == "cron"
 
 
@@ -1813,7 +1813,7 @@ def test_a_new_holders_stamp_does_not_inherit_the_old_holders_name(tmp_path: Pat
         holder_session_id="group-em-1",
         declinations=[],
         interval_seconds=5.0,
-        holder_name="claude-klabauter-65",
+        holder_name="agent-klabauter-65",
         writer_session_id="w1",
         now_epoch=1_000_000.0,
     )
@@ -1836,7 +1836,7 @@ def test_the_parked_line_names_the_peer_and_frames_the_name_as_provenance() -> N
     exactly the one that no longer resolves."""
     now = datetime(2026, 9, 1, 12, 0, 0, tzinfo=timezone.utc)
     emitted = []
-    agent = dict(_agent(), name="claude-klabauter-65")
+    agent = dict(_agent(), name="agent-klabauter-65")
 
     with mock.patch.object(
         watch.read_pass, "fetch_live_agents", return_value=[agent]
@@ -1860,7 +1860,7 @@ def test_the_parked_line_names_the_peer_and_frames_the_name_as_provenance() -> N
         )
 
     line = emitted[0]
-    assert "session=claude-klabauter-65 [peer-1]" in line
+    assert "session=agent-klabauter-65 [peer-1]" in line
     assert "verify before sending" in line
     assert "re-resolve" not in line
 
@@ -1973,7 +1973,7 @@ def test_cli_status_answers_alive_for_a_fresh_record_and_exits_zero(tmp_path: Pa
 
     watch_heartbeat.stamp(
         str(tmp_path), holder_session_id="group-em-1", declinations=[],
-        interval_seconds=30.0, holder_name="claude-klabauter-ad", writer_session_id="w1",
+        interval_seconds=30.0, holder_name="agent-klabauter-ad", writer_session_id="w1",
         subscribed_peers=3,
     )
     rc = watch._cli(["--repo-root", str(tmp_path), "--status"])
@@ -2019,7 +2019,7 @@ def test_cli_status_exits_two_when_the_process_cannot_be_confirmed_running(tmp_p
 
     watch_heartbeat.stamp(
         str(tmp_path), holder_session_id="group-em-1", declinations=[],
-        interval_seconds=30.0, holder_name="claude-klabauter-ad", writer_session_id="w1",
+        interval_seconds=30.0, holder_name="agent-klabauter-ad", writer_session_id="w1",
         subscribed_peers=3,
     )
     with mock.patch.object(
@@ -2041,7 +2041,7 @@ def test_cli_status_exits_two_when_the_process_cannot_be_confirmed_either_way(tm
 
     watch_heartbeat.stamp(
         str(tmp_path), holder_session_id="group-em-1", declinations=[],
-        interval_seconds=30.0, holder_name="claude-klabauter-ad", writer_session_id="w1",
+        interval_seconds=30.0, holder_name="agent-klabauter-ad", writer_session_id="w1",
         subscribed_peers=3,
     )
     with mock.patch.object(
@@ -2170,7 +2170,7 @@ def test_arming_names_the_holders_display_name_when_carried(tmp_path: Path) -> N
         declinations=[],
         interval_seconds=30.0,
         writer_session_id="foreign-writer",
-        holder_name="claude-klabauter-65",
+        holder_name="agent-klabauter-65",
         now_epoch=now,
     )
 
@@ -2187,7 +2187,7 @@ def test_arming_names_the_holders_display_name_when_carried(tmp_path: Path) -> N
                 max_iterations=1,
                 now_epoch=now + 5.0,
             )
-    assert "claude-klabauter-65" in str(excinfo.value)
+    assert "agent-klabauter-65" in str(excinfo.value)
 
 
 def test_arming_proceeds_against_a_stale_foreign_holder(tmp_path: Path) -> None:

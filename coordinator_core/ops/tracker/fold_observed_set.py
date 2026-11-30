@@ -4,7 +4,7 @@ coordinator_core.ops.tracker.fold_observed_set — tracker.fold_observed_set op.
 Purpose: command-type entrypoint that actuates `coordinator_core.tracker_store.
 fold_observed_set` (sat-01b C1) from `session.boot_sweep` (sat-01b C5), so a
 machine's own sovereign tracker shard records what it has observed of its
-peers on a cadence claude-klabauter already owns — no git hook, per the plan's "Why not
+peers on a cadence agent-klabauter already owns — no git hook, per the plan's "Why not
 a git hook" section (hooks are not cloned with a repository at all, so a
 hook-based actuator is silently absent on exactly the fresh machine that most
 needs it).
@@ -59,7 +59,7 @@ Negative-spec — a future editor must NOT:
     a D3 consistency check only, per this repo's contract §3.3 doctrine (see
     `coordinator_core/ops/session/boot_sweep.py`'s own handler docstring, the
     reference this module follows).
-  - Reach across repos, or fall back to a claude-klabauter-tree default path. Writes
+  - Reach across repos, or fall back to a agent-klabauter-tree default path. Writes
     land in the CONSUMING repo's own `EVENTS_DIR_RELPATH` directory only.
   - Add a peer-shard read to `append_event`, or hand-build a quoted store
     path string literal instead of importing `tracker_store.

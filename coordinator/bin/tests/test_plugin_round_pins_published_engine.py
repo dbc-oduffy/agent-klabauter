@@ -26,7 +26,7 @@ if str(_REPO_ROOT) not in sys.path:
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 TRIPWIRE = "A-PUBLISH-IS-REPRODUCIBLE-ONLY-FROM-PUSHED-SOURCE"
-MIRROR_KEY = "claude_klabauter"
+MIRROR_KEY = "agent_klabauter"
 TRACK_REF = "origin/candidate"
 
 
@@ -138,7 +138,7 @@ class _World:
 
     def klabauter_row(self):
         return publish.ResolvedTarget(
-            name="claude-klabauter",
+            name="agent-klabauter",
             mode="mirror",
             source_dir=self.engine_coord,
             dest_dir=self.mirror,

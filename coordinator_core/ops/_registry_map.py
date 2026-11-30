@@ -17,7 +17,7 @@ incomplete map degrades to today's correctness, never to a broken dispatch. Keep
 this in sync with coordinator_core/ops/__init__.py's import list on a best-effort
 basis; the fallback is the enforcement mechanism, not a hand-audit.
 
-Spec backlink: pln-claude-klabauter-windows-portability-a48fac § C4
+Spec backlink: pln-agent-klabauter-windows-portability-a48fac § C4
 """
 
 from __future__ import annotations

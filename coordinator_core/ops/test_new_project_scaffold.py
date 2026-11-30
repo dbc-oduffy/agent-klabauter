@@ -99,7 +99,7 @@ def _isolated_env(monkeypatch):
 def _stub_repo_registration(monkeypatch):
     """Stub out `_register_repo` for every test in this module by default.
 
-    The repo-self-registration step (§ scratchpad/scout-D-claude-klabauter-sizing.md
+    The repo-self-registration step (§ scratchpad/scout-D-agent-klabauter-sizing.md
     Item 3) shells out to a real `machine-local` binary, which is not
     guaranteed to be on PATH in a test sandbox. Tests that specifically
     exercise the registration behavior (see "Repo self-registration corpus"

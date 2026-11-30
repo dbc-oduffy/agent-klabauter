@@ -57,7 +57,7 @@ no ``edge_type`` filter, so it walks every edge sharing a ``roadmap_id``, and di
 id namespaces are the only thing stopping a chain hopping sprint -> stub -> sprint.
 ``assert_sprint_descriptor_stub_disjoint`` below is that invariant's fail-loud
 primitive. DoE mints sprint descriptor ids (coordinator_core does not, and no
-caller in claude-klabauter's current scope emits sprint-descriptor records yet -- that lands
+caller in agent-klabauter's current scope emits sprint-descriptor records yet -- that lands
 with C3's spine.schema.json vendoring and C5b's descriptor-altitude edge emission,
 both blocked/gated independently of this chunk); this chunk ships the shared
 assertion primitive and its collision test now, per the plan body's "Assert it
@@ -94,8 +94,8 @@ Negative-spec / documented scope adaptations from the oracle:
     -relative fallback heuristic (``path.resolve(__dirname, '../../../../')``) --
     that heuristic assumed a fixed directory depth between the script and the DoE
     plugin's ``bin/`` folder, a relationship that has no analog once the CLI is a
-    claude-klabauter-resident Python module (``__file__`` lives under
-    ``claude-klabauter/coordinator_core/roadmap/``, unrelated to any consumer repo's
+    agent-klabauter-resident Python module (``__file__`` lives under
+    ``agent-klabauter/coordinator_core/roadmap/``, unrelated to any consumer repo's
     layout). The fallback branch only ever fired in a detached/non-git invocation
     context, which is not the documented invocation shape (the roadmap-planning
     skill always runs from a git-tracked repo) -- this port fails loud instead of
@@ -175,7 +175,7 @@ def assert_sprint_descriptor_stub_disjoint(
     sits at either end, so a sprint descriptor id and a stub_id sharing the
     same string is enough to let a traversal hop sprint -> stub -> sprint
     across what should have been two disjoint id namespaces. DoE mints sprint
-    descriptor ids; claude-klabauter mints/emits stub_ids; both halves must agree the
+    descriptor ids; agent-klabauter mints/emits stub_ids; both halves must agree the
     two namespaces never intersect. This is the shared, already-proven
     assertion primitive for that agreement — see the module docstring's
     "Sprint-descriptor/stub_id disjointness" section for why no production

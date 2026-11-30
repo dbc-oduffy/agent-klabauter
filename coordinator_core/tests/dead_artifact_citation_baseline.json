@@ -61,7 +61,7 @@
  ],
  [
   "coordinator_core/message_register/_codename_classes.py",
-  "migrate-state-to-claude-klabauter.sh"
+  "migrate-state-to-agent-klabauter.sh"
  ],
  [
   "coordinator_core/ops/backfill_deliverable_spine.py",
@@ -89,7 +89,7 @@
  ],
  [
   "coordinator_core/percolate/codename_provenance_seed.py",
-  "migrate-state-to-claude-klabauter.sh"
+  "migrate-state-to-agent-klabauter.sh"
  ],
  [
   "coordinator_core/workday_complete/apply.py",

@@ -4,7 +4,7 @@ revoke, and the fail-closed reader the suite gate consults.
 
 Record: ``<settings-home>/state/group-em/suite-grants/<issuer_sid>/<grantee_sid>.json`` -- under the
 ISSUER's key, beside the nomination records, never in a grantee's ``.coordinator-local/coordinator-sessions/``
-dir (grant.py's "a writer writes only its own session" invariant holds). Claude-Klabauter-owned; DoE's
+dir (grant.py's "a writer writes only its own session" invariant holds). Agent-Klabauter-owned; DoE's
 ``tier-u-grant.schema.json`` and ``grant.py``'s ``_VALID_GRANTED_BY`` are untouched.
 
 A grant relayed from another box lands at ``suite-grants/relayed/<grantee_sid>.json`` only through

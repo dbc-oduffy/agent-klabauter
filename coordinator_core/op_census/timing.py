@@ -51,7 +51,7 @@ Negative-spec:
       first — and the pattern is that the negative spec written to prevent
       the class asserted a falsehood of the same class, two lines below the
       note. A reader checking this axis reads that line and stops; one did.
-      Found by a peer audit (`claude-klabauter-05`) during the C-review of the
+      Found by a peer audit (`agent-klabauter-05`) during the C-review of the
       workstream that shipped it, not by this module's own tests.
     - CONSEQUENCE, unresolved: under § Load norm an `over_bar` on this axis
       can reflect peer load rather than the op's own cost, and the census
@@ -152,7 +152,7 @@ Negative-spec:
 Spec backlink: state/dispatch-briefs/2026-08-21-the-census-that-cannot-miss-an-op/C4.md
                docs/plans/2026-08-21-the-census-that-cannot-miss-an-op.md
                docs/decisions/DR-332-the-directive-cost-unit-half-is-deferred-and-the-warmth-gate-is-refused.md
-               docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md
+               docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md
 """
 
 from __future__ import annotations

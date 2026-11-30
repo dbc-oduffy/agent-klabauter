@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-probe-cwd-example-retrieval-repo-relevance.py — CLI trampoline over claude-klabauter
+probe-cwd-example-retrieval-repo-relevance.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.probe_cwd_example_retrieval_repo_relevance.
 
 Port of: probe-cwd-example-retrieval-repo-relevance.sh (DoE b5a4192c, 2026-07-20). The bash implementation (workstream-start
 gift-shape signal for example-retrieval-repo visibility — AC-9 visibility matrix,
 settings-home-seam registry lookup, whoami UE-detection subprocess probe,
 MCP-health + engine-corpus sentinel reads) has been fully ported to
-coordinator_core/ops/probe_cwd_example_retrieval_repo_relevance.py (claude-klabauter), with a
+coordinator_core/ops/probe_cwd_example_retrieval_repo_relevance.py (agent-klabauter), with a
 co-located pytest (test_probe_cwd_example_retrieval_repo_relevance.py). This file is now
-a thin DoE-side (contract) trampoline over that claude-klabauter (engine) module, per
-DR-047 (DoE owns contract, claude-klabauter owns engine).
+a thin DoE-side (contract) trampoline over that agent-klabauter (engine) module, per
+DR-047 (DoE owns contract, agent-klabauter owns engine).
 
-Variant #1 port — PRISTINE, no claude-klabauter shim borrows this module; nothing else
+Variant #1 port — PRISTINE, no agent-klabauter shim borrows this module; nothing else
 imports coordinator_core.ops.probe_cwd_example_retrieval_repo_relevance.
 
 Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
@@ -43,7 +43,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.probe_cwd_example_retrieval_repo_relevance import main as _op_main
 
     return _op_main
@@ -54,7 +54,7 @@ def main(argv: "list[str] | None" = None) -> int:
         op_main = _import_main()
     except RuntimeError as exc:
         print(
-            f"probe-cwd-example-retrieval-repo-relevance.sh: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"probe-cwd-example-retrieval-repo-relevance.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 0

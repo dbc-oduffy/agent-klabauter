@@ -27,7 +27,7 @@ a red test rather than something an operator has to remember.
 
 Negative-spec: does not exercise the `coordinator-doc-new --type plan` CLI
 subprocess path, and asserts nothing about `met` ever being flipped -- the
-close-out gate that reads these rows is DoE-side, and no claude-klabauter consumer reads
+close-out gate that reads these rows is DoE-side, and no agent-klabauter consumer reads
 `gated_exit_criteria` today (that absence is itself why the missing rows were
 invisible here).
 

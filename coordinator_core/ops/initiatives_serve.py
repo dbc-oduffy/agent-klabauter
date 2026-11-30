@@ -7,7 +7,7 @@ under the main worktree.  The ``shape`` field is derived: ``ongoing`` iff
 ``target_date`` is null, otherwise ``completion``.
 
 This is the surface the ``resolve-initiative.sh`` client (``~/.claude``) consults
-to populate the assignment dropdown — claude-klabauter serves the set; it does NOT wire
+to populate the assignment dropdown — agent-klabauter serves the set; it does NOT wire
 the authoring skills (out of scope, memo carve-out).
 
 Self-registration: importing this module calls
@@ -27,7 +27,7 @@ Worktree resolution mirrors ``handoff_children.py``:
   - If ``repo_root`` is absent the op returns an empty list with a logged warning
     rather than raising — empty is safe for a dropdown.
 
-Spec backlink: pln-claude-klabauter-served-initiative-roadm-8e0492 § C2
+Spec backlink: pln-agent-klabauter-served-initiative-roadm-8e0492 § C2
 """
 
 from __future__ import annotations

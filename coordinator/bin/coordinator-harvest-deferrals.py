@@ -116,7 +116,7 @@ kind of provenance pointer; adding a new field to either schema was rejected as
 unnecessary schema churn for a value that already fits the existing contract).
 Before writing a new entry, this script greps the plan's own harvest routing
 target (project-scope: <repo-or-QUEUE_APPEND_OUTPUT_ROOT>/state/improvement-queue/*.yaml;
-central-scope: <claude-klabauter-live-root-or-QUEUE_APPEND_OUTPUT_ROOT>/state/improvement-queue/*.yaml; lessons:
+central-scope: <agent-klabauter-live-root-or-QUEUE_APPEND_OUTPUT_ROOT>/state/improvement-queue/*.yaml; lessons:
 <content-root-or-LESSON_PROMOTE_OUTBOX_ROOT>/state/lessons-outbox/*.yaml) for that exact
 harvest-key string in the `evidence:` field of already-written entries. A match means
 "already harvested from this plan" — skip, do not double-write. This is a best-effort
@@ -126,7 +126,7 @@ _candidate_search_dirs) mirrors coordinator-queue-append's and coordinator-lesso
 promote's own root resolution COMPLETELY, not just their env-override leg: env
 overrides (QUEUE_APPEND_OUTPUT_ROOT / LESSON_PROMOTE_OUTBOX_ROOT) win first exactly
 as the write seams check them first, and when unset the central-scope
-improvement-queue leg calls cli_shared.claude_klabauter_root() (repos.claude_klabauter) while
+improvement-queue leg calls cli_shared.agent_klabauter_root() (repos.agent_klabauter) while
 the lessons-outbox leg calls coordinator_registry.content_root() (repos.content_root) —
 the identical functions coordinator-queue-append's central branch and
 coordinator-lesson-promote's _outbox_root() respectively call — so scan-root cannot
@@ -138,7 +138,7 @@ the implementation only reproduced the env-override leg of content_root()'s
 three-step resolution for BOTH legs, silently dropping the machine-local-registry
 leg; a later fix closed that gap but scanned content_root() for the central-scope
 improvement-queue leg too, missing commit 5b908173's repoint of that leg's
-write-seam to cli_shared.claude_klabauter_root() — this revision fixes both legs'
+write-seam to cli_shared.agent_klabauter_root() — this revision fixes both legs'
 implementation and this claim.)
 
 --dry-run: prints what WOULD be queued/promoted (title, change_kind, target,
@@ -175,12 +175,12 @@ _LIB_DIR = os.path.join(_BIN_DIR, "lib")
 _CLI_CMD_CACHE: dict[tuple[str, bool], list[str] | None] = {}
 
 _BOOTSTRAPPED_NAMES = (
-    "_resolve_claude_klabauter_root",
+    "_resolve_agent_klabauter_root",
     "require_dispatch_engine_on_path",
     "content_root",
     "_DoeUnresolvable",
     "cli_shared",
-    "_claude_klabauter_root",
+    "_agent_klabauter_root",
     "find_cli_cmd",
     "compute_grouping_digest",
     "is_governed_plan",
@@ -218,7 +218,7 @@ def _bootstrap_engine() -> None:
         # `sys.path` insert can rebind it. Must run before `import cli_shared` /
         # `from coordinator_registry import ...` below.
         import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-        from cc_invoke import _resolve_claude_klabauter_root, require_dispatch_engine_on_path  # noqa: F401
+        from cc_invoke import _resolve_agent_klabauter_root, require_dispatch_engine_on_path  # noqa: F401
         
         require_dispatch_engine_on_path()
         # LOAD-BEARING, NOT DEAD. Do not delete on an unused-import sweep: this line is
@@ -235,10 +235,10 @@ def _bootstrap_engine() -> None:
         
         from coordinator_registry import content_root, _DoeUnresolvable
         
-        # cli_shared.claude_klabauter_root() resolves repos.claude_klabauter (CLAUDE_KLABAUTER_ROOT env ->
+        # cli_shared.agent_klabauter_root() resolves repos.agent_klabauter (AGENT_KLABAUTER_ROOT env ->
         # machine-local registry) — the SAME function coordinator-queue-append's
         # _output_path() central branch calls for improvement-queue since commit
-        # 5b908173 ("central scope routes to claude-klabauter, not DoE — reconcile the two
+        # 5b908173 ("central scope routes to agent-klabauter, not DoE — reconcile the two
         # implementations", 2026-07-23). Content_root() resolves the DIFFERENT
         # repos.content_root key and is the correct root ONLY for lessons-outbox
         # (coordinator-lesson-promote's _outbox_root() was not touched by that
@@ -262,7 +262,7 @@ def _bootstrap_engine() -> None:
             parse_frontmatter,
         )
 
-        _claude_klabauter_root = cli_shared.claude_klabauter_root
+        _agent_klabauter_root = cli_shared.agent_klabauter_root
 
         try:
             import yaml  # type: ignore  # noqa: F401
@@ -695,14 +695,14 @@ def _harvest_key(plan_id: str, row_id: str) -> str:
     return f"harvest-key: {plan_id}:{row_id}"
 
 
-# Memoization for _repo_root() / _resolved_content_root() / _resolved_claude_klabauter_root():
+# Memoization for _repo_root() / _resolved_content_root() / _resolved_agent_klabauter_root():
 # each is a pure read whose answer cannot change within one process's harvest
 # run, but _candidate_search_dirs() previously called all three (git
 # subprocess + registry-ladder resolution, each potentially its own
 # subprocess) once PER CANDIDATE ROW inside _harvest()'s loop — N redundant
 # spawns for an answer computed once. This mirrors the existing
 # _CLI_CMD_CACHE pattern above (also a per-process, first-call memo). Never
-# invalidated mid-process: repo root / doe root / claude-klabauter root are read-only
+# invalidated mid-process: repo root / doe root / agent-klabauter root are read-only
 # machine/worktree facts for the lifetime of a single CLI invocation. Does
 # NOT touch the actual per-row write dispatch (_run_queue_append /
 # _run_lesson_promote) — each row's mutating write stays one-spawn-per-row so
@@ -714,7 +714,7 @@ def _harvest_key(plan_id: str, row_id: str) -> str:
 # shape" in `_harvest()` that does not exist).
 _repo_root_cache: dict[str, str | None] = {}
 _resolved_content_root_cache: dict[str, str | None] = {}
-_resolved_claude_klabauter_root_cache: dict[str, str | None] = {}
+_resolved_agent_klabauter_root_cache: dict[str, str | None] = {}
 _UNSET = "<unset>"
 
 
@@ -758,12 +758,12 @@ def _collect_evidence_lines(search_dirs: list[str]) -> list[str]:
     Hoisted out of the per-row loop (2026-08-15 staff review, Defect 2):
     `search_dirs` is invariant across a whole `_harvest()` run — it depends
     only on env overrides and the process-memoized root resolvers (see the
-    `_repo_root_cache` / `_resolved_content_root_cache` / `_resolved_claude_klabauter_root_cache`
+    `_repo_root_cache` / `_resolved_content_root_cache` / `_resolved_agent_klabauter_root_cache`
     block above), never on any individual row — yet `_already_harvested` was
     previously called once PER CANDIDATE ROW and re-globbed + re-read EVERY
     `*.yaml` file in up to four directories on each call. This module's own
     `_derive_proposed_action` docstring measures those corpora at 605
-    (coordinator-content-repo) and 493 (claude-klabauter) entries: O(rows x ~1100 full file reads)
+    (coordinator-content-repo) and 493 (agent-klabauter) entries: O(rows x ~1100 full file reads)
     for a key set invariant across the loop. Call this once before the loop
     in `_harvest()`; `_already_harvested` below then does an O(1)-per-row
     membership check against the returned list instead of re-scanning disk.
@@ -795,7 +795,7 @@ def _resolved_content_root() -> str | None:
     hard requirement).
 
     content_root() (repos.content_root) is the correct root for lessons-outbox ONLY
-    — see _resolved_claude_klabauter_root() below for the central-scope improvement-queue
+    — see _resolved_agent_klabauter_root() below for the central-scope improvement-queue
     leg, which resolves a DIFFERENT registry key as of commit 5b908173.
 
     Memoized (see _repo_root_cache block above): content_root()'s own resolution
@@ -813,11 +813,11 @@ def _resolved_content_root() -> str | None:
     return _resolved_content_root_cache[_UNSET]
 
 
-def _resolved_claude_klabauter_root() -> str | None:
+def _resolved_agent_klabauter_root() -> str | None:
     _bootstrap_engine()
-    if _UNSET not in _resolved_claude_klabauter_root_cache:
-        _resolved_claude_klabauter_root_cache[_UNSET] = cli_shared.claude_klabauter_data_home()
-    return _resolved_claude_klabauter_root_cache[_UNSET]
+    if _UNSET not in _resolved_agent_klabauter_root_cache:
+        _resolved_agent_klabauter_root_cache[_UNSET] = cli_shared.agent_klabauter_data_home()
+    return _resolved_agent_klabauter_root_cache[_UNSET]
 
 
 def _candidate_search_dirs(row: dict) -> list[str]:
@@ -836,7 +836,7 @@ def _candidate_search_dirs(row: dict) -> list[str]:
     LESSON_PROMOTE_OUTBOX_ROOT respectively) FIRST, then fall back to a
     machine-local-registry-resolved root — but NOT the SAME root: lessons-outbox
     falls back to coordinator_registry.content_root() (repos.content_root); central-scope
-    improvement-queue falls back to cli_shared.claude_klabauter_root() (repos.claude_klabauter,
+    improvement-queue falls back to cli_shared.agent_klabauter_root() (repos.agent_klabauter,
     since commit 5b908173). An earlier version of this function only reproduced
     the env-override leg of content_root()'s chain for BOTH legs (missing the
     machine-local-registry leg, the expected steady state on any installed
@@ -855,7 +855,7 @@ def _candidate_search_dirs(row: dict) -> list[str]:
         coordinator-lesson-promote's _outbox_root()), else content_root() (the
         exact function _outbox_root() itself calls).
       - central-scope improvement-queue: QUEUE_APPEND_OUTPUT_ROOT env override
-        first, else cli_shared.claude_klabauter_root() (the exact function
+        first, else cli_shared.agent_klabauter_root() (the exact function
         _output_path()'s central branch itself calls, post-5b908173).
 
     Best-effort throughout: missing/unresolvable roots are silently skipped by
@@ -884,9 +884,9 @@ def _candidate_search_dirs(row: dict) -> list[str]:
         dirs.append(lessons_override)
 
     if not queue_override:
-        resolved_claude_klabauter_root = _resolved_claude_klabauter_root()
-        if resolved_claude_klabauter_root:
-            dirs.append(os.path.join(resolved_claude_klabauter_root, "state", "improvement-queue"))
+        resolved_agent_klabauter_root = _resolved_agent_klabauter_root()
+        if resolved_agent_klabauter_root:
+            dirs.append(os.path.join(resolved_agent_klabauter_root, "state", "improvement-queue"))
 
     if not lessons_override:
         resolved_content_root = _resolved_content_root()

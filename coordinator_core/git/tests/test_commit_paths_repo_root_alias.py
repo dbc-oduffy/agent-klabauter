@@ -1,7 +1,7 @@
 """The dispatched committer's documented call shape reaches `commit_paths`.
 
 `agents/git-commit-agent.md`'s VERBATIM block and
-`snippets/scoped-commit-route.md`'s parameter list -- both in a tree claude-klabauter
+`snippets/scoped-commit-route.md`'s parameter list -- both in a tree agent-klabauter
 does not own -- name the repo argument `repo_root`, and `emit.py` uses that
 name for the same value throughout. A `TypeError` on that keyword is not read
 by the dispatched committer as a wrong keyword; it is read as leg 1 being

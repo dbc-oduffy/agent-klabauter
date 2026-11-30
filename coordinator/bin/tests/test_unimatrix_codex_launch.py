@@ -359,7 +359,7 @@ def test_thread_without_binding_registers_no_codex_repo_name(tmp_path):
 
 def test_legacy_unsuffixed_row_for_the_thread_is_replaced(tmp_path):
     pf = tmp_path / "peers.json"
-    pf.write_text(json.dumps({"peers": [{"name": "codex-claude-klabauter", "vendor": "codex", "target": T1}]}))
+    pf.write_text(json.dumps({"peers": [{"name": "codex-agent-klabauter", "vendor": "codex", "target": T1}]}))
     reg = _bind(tmp_path, T1, "claude-unreal-holo-codex-box-7")
     hook.run({"session_id": T1, "cwd": _checkout(tmp_path, "example-game-workbench-repo")},
              peers_file=pf, registry_dir=reg)
@@ -377,15 +377,15 @@ def test_same_binding_is_idempotent_and_other_rows_survive(tmp_path):
 
 
 def test_inherited_launcher_peer_name_never_names_the_session(tmp_path, monkeypatch):
-    # machine-b shape: Codex launched from a claude-klabauter shell, working in example-game-workbench-repo
-    monkeypatch.setenv("UNIMATRIX_PEER_NAME", "codex-claude-klabauter")
-    monkeypatch.chdir(_checkout(tmp_path, "claude-klabauter"))
+    # machine-b shape: Codex launched from a agent-klabauter shell, working in example-game-workbench-repo
+    monkeypatch.setenv("UNIMATRIX_PEER_NAME", "codex-agent-klabauter")
+    monkeypatch.chdir(_checkout(tmp_path, "agent-klabauter"))
     pf = tmp_path / "peers.json"
     reg = _bind(tmp_path, T1, "claude-unreal-holo-codex-box-3")
     out = hook.run({"session_id": T1, "cwd": _checkout(tmp_path, "example-game-workbench-repo")},
                    peers_file=pf, registry_dir=reg)
     assert _names(pf) == {T1: "claude-unreal-holo-codex-box-3"}
-    assert "claude-klabauter" not in out["systemMessage"]
+    assert "agent-klabauter" not in out["systemMessage"]
 
 
 def test_name_is_the_checkout_not_a_subdirectory_of_it(tmp_path):
@@ -395,11 +395,11 @@ def test_name_is_the_checkout_not_a_subdirectory_of_it(tmp_path):
 
 def test_resume_from_another_checkout_keeps_the_engine_name(tmp_path):
     pf = tmp_path / "peers.json"
-    reg = _bind(tmp_path, T1, "claude-klabauter-codex-box-4")
-    hook.run({"session_id": T1, "cwd": _checkout(tmp_path, "claude-klabauter")}, peers_file=pf, registry_dir=reg)
+    reg = _bind(tmp_path, T1, "agent-klabauter-codex-box-4")
+    hook.run({"session_id": T1, "cwd": _checkout(tmp_path, "agent-klabauter")}, peers_file=pf, registry_dir=reg)
     hook.run({"session_id": T1, "cwd": _checkout(tmp_path, "example-game-workbench-repo")},
              peers_file=pf, registry_dir=reg)
-    assert _names(pf) == {T1: "claude-klabauter-codex-box-4"}
+    assert _names(pf) == {T1: "agent-klabauter-codex-box-4"}
 
 
 def test_unparseable_peers_file_is_left_untouched(tmp_path):

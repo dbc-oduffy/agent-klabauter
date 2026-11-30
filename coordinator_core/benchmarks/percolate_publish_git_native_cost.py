@@ -235,7 +235,7 @@ def run_round_child(workdir: Path, name: str, sha: str, plugins: int) -> int:
     setup_dir = workdir / "setup"
     setup_dir.mkdir(exist_ok=True)
     pinned = {str(src.resolve()): sha}
-    ctx = publish.PercolateEngineContext(engine_claude_klabauter=object(), store={})
+    ctx = publish.PercolateEngineContext(engine_agent_klabauter=object(), store={})
     cpu_before = time.process_time()
     counters.active = True
     try:

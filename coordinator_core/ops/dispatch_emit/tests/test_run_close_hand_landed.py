@@ -47,9 +47,21 @@ def _head(repo: Path) -> str:
     return out.stdout.strip()
 
 
-def _baton(repo: Path, name: str) -> str:
+PLAN_REL = "docs/plans/p.md"
+RUN_DLV = "dlv-run-aaaaaa"
+FOREIGN_DLV = "dlv-foreign-bbbbbb"
+
+
+@pytest.fixture(autouse=True)
+def _plan(repo: Path) -> None:
+    (repo / PLAN_REL).parent.mkdir(parents=True, exist_ok=True)
+    (repo / PLAN_REL).write_text(f"---\ntitle: p\ndeliverable_id: {RUN_DLV}\n---\n\n# p\n", encoding="utf-8")
+
+
+def _baton(repo: Path, name: str, deliverable: str | None = RUN_DLV) -> str:
     extra = (
-        "deployment_state: in_flight\n"
+        (f"deliverable_id: {deliverable}\n" if deliverable else "")
+        + "deployment_state: in_flight\n"
         f"claimed_by: {_AUTHOR_SESSION}\n"
         "created: 2026-07-05\n"
         "branch: main\n"
@@ -63,7 +75,8 @@ def _baton(repo: Path, name: str) -> str:
 
 def _close_record(repo: Path, batons: list) -> Path:
     rel = run_close.write_close_job(
-        repo, RUN, ["baton-ship"], datetime.now().astimezone() + timedelta(minutes=10), claimed_batons=batons
+        repo, RUN, ["baton-ship"], datetime.now().astimezone() + timedelta(minutes=10),
+        plan_rel=PLAN_REL, claimed_batons=batons,
     )
     return repo / rel
 
@@ -122,6 +135,32 @@ def test_run_with_no_close_record_ships_its_own_baton(repo: Path) -> None:
     assert reply["ok"] is True and reply["status"] == "ran" and reply["batons"] == [rel], reply
     assert reply["recorded"] is False
     assert "deployment_state: shipped" in (repo / rel).read_text(encoding="utf-8")
+
+
+def test_a_claimed_baton_of_another_deliverable_or_none_keeps_its_bytes(repo: Path) -> None:
+    mine = _baton(repo, "mine.md")
+    foreign = _baton(repo, "foreign.md", FOREIGN_DLV)
+    bare = _baton(repo, "bare.md", None)
+    _close_record(repo, [foreign, mine, bare])
+    before = {rel: (repo / rel).read_bytes() for rel in (foreign, bare)}
+
+    reply = _call(repo, {"run_id": RUN, "sha": _head(repo)})
+
+    assert reply["ok"] is True and reply["status"] == "ran" and reply["batons"] == [mine], reply
+    assert "left unshipped" in reply["detail"] and foreign in reply["detail"] and bare in reply["detail"]
+    assert "deployment_state: shipped" in (repo / mine).read_text(encoding="utf-8")
+    assert {rel: (repo / rel).read_bytes() for rel in (foreign, bare)} == before
+
+
+def test_a_run_delivering_none_of_its_claims_is_not_applicable_and_writes_nothing(repo: Path) -> None:
+    foreign = _baton(repo, "foreign.md", FOREIGN_DLV)
+    _close_record(repo, [foreign])
+    before = (repo / foreign).read_bytes()
+
+    reply = _call(repo, {"run_id": RUN, "sha": _head(repo)})
+
+    assert reply["ok"] is True and reply["status"] == "not-applicable" and reply["batons"] == [], reply
+    assert (repo / foreign).read_bytes() == before
 
 
 def test_run_claiming_no_baton_is_not_applicable(repo: Path) -> None:

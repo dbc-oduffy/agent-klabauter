@@ -66,16 +66,16 @@ outcome: no advisory rather than a wrong one).
 
 In-process schema/manifest/DAG resolution
 -------------------------------------------
-The reference hook lives in coordinator-content-repo and must resolve INTO claude-klabauter
-for schema validation, DAG lineage-walk, and the two claude-klabauter-generated memo
-schemas — hence its ``_claude_klabauter_root``/``sys.path`` seam (D1a). This module
-lives IN claude-klabauter already, so those three imports
+The reference hook lives in coordinator-content-repo and must resolve INTO agent-klabauter
+for schema validation, DAG lineage-walk, and the two agent-klabauter-generated memo
+schemas — hence its ``_agent_klabauter_root``/``sys.path`` seam (D1a). This module
+lives IN agent-klabauter already, so those three imports
 (``coordinator_core.frontmatter.schema_validate``, ``coordinator_core.dag``,
 ``coordinator_core.contract``) are direct, in-tree imports — no seam, no
 ``sys.path`` manipulation needed. The DIRECTION this module still needs to
 resolve is the reverse one: the coordinator-content-repo sibling checkout, for
 ``coordinator/schemas/`` (the schema corpus, contract-owned by DoE, not
-Claude-klabauter) and ``coordinator/schemas/coordinator-registry.manifest.json`` (the
+Agent-klabauter) and ``coordinator/schemas/coordinator-registry.manifest.json`` (the
 registry manifest). That resolution goes through
 ``coordinator_core.content_root.read_content_root()`` — the
 Content-root ladder, called natively in-process
@@ -154,7 +154,7 @@ _CONTENT_ROOT_REGISTRY_KEY = "repos.content_root"
 # against — see module docstring § In-process schema/manifest/DAG
 # resolution and docs/plans/2026-08-06-repoint-write-enforcement-at-vendored-
 # corpus.md. Resolved relative to this file's own on-disk location (this
-# module runs INSIDE claude-klabauter already), never from coordinator-content-repo's live working
+# module runs INSIDE agent-klabauter already), never from coordinator-content-repo's live working
 # tree. The registry MANIFEST (`_load_doe_registry`) stays on DoE's tree —
 # it is routing/scaffold logic, not a schema, and is out of scope for this
 # repoint (plan AC4 + Out of scope).
@@ -489,7 +489,7 @@ def _load_doe_registry() -> dict:
     any more — that was exactly the fail-open-on-missing-sibling hole AC2
     closes (see docs/plans/2026-08-06-repoint-write-enforcement-at-vendored-
     corpus.md): the schema corpus this module validates against is now
-    claude-klabauter's own vendored copy, independent of this manifest read entirely,
+    agent-klabauter's own vendored copy, independent of this manifest read entirely,
     so an unresolvable/absent DoE root or a malformed manifest must not
     black out schema-shape advisories too. Only the manifest-DERIVED fields
     (memo routing / scaffold-offer maps, central-EM identity) degrade to
@@ -570,8 +570,8 @@ def _content_root_realpath(content_root: Optional[str]) -> Optional[str]:
 
 
 def _merge_memo_schemas(schemas: dict) -> dict:
-    """Overlay the two memo schema entries onto `schemas` with claude-klabauter's OWN
-    generated versions (this module lives in claude-klabauter already — no seam, no
+    """Overlay the two memo schema entries onto `schemas` with agent-klabauter's OWN
+    generated versions (this module lives in agent-klabauter already — no seam, no
     subprocess). Fail-open on any load error, mirrors the reference hook.
     """
     memo_schemas_dir = Path(__file__).resolve().parents[1] / "contract"
@@ -891,7 +891,7 @@ def _plan_tasks_spine_errors(
     """Validate every row of a plan's `## Tasks` task-spine YAML block against
     schemas["plan-tasks"] — the write-time enforcement plan-tasks.schema.json's
     closed enums (change_kind/disposition/queue_scope) never previously got;
-    the only prior consumer was claude-klabauter's own mutation verb, which sees only
+    the only prior consumer was agent-klabauter's own mutation verb, which sees only
     rows a mutation touches, so a hand-authored row bypassed it entirely.
 
     Row-level, not field-specific: the whole row validates against the
@@ -1688,7 +1688,7 @@ def check(payload: dict) -> Optional[dict]:
     # honest, and both siblings firing on one payload would red it.
     #
     # Deliberately schema-name-agnostic, unlike the fourth deny's handoff-kind
-    # check below (which gates on `schema_name == "handoff"`): claude-klabauter has no
+    # check below (which gates on `schema_name == "handoff"`): agent-klabauter has no
     # `plan.schema.json` in `coordinator_core/frontmatter/schemas/`, so a
     # `schema_name == "plan"` gate here would match nothing for
     # `docs/plans/*.md` writes and would silently disable this stand-down —

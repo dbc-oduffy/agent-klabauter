@@ -11,7 +11,7 @@ as a day-scoped, read-only diagnostic: for a given calendar day, how many of
 that day's commits are claimed by an existing archive/completed/**/*.md
 ``commits:`` list, and for the unclaimed remainder, which are
 FOREIGN-AUTHORED (a sibling repo's engine committed it here while delivering
-a cross-repo memo — no claude-klabauter session behind it, so no entry is ever
+a cross-repo memo — no agent-klabauter session behind it, so no entry is ever
 expected), RECOVERABLE (a known entry's authored_by/chain matches the
 commit's Session-Id trailer), IN-FLIGHT (an open handoff's
 claimed_by/consumed_by matches instead), SIBLING-HOMED (the trailer's session
@@ -87,7 +87,7 @@ def _bootstrap_engine():
 def _import_day_coverage_sweep():
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.completion_ops import day_coverage_sweep as _sweep
     return _sweep
 

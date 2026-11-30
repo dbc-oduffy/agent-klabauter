@@ -112,7 +112,7 @@ onto the dispatched JSON-RPC response at a fixed path
   - `PushSuggestionMalformedError` — the request or event fails shape/schema
     validation (missing/wrong-typed `event`, `event.scope == "fleet-authored"`
     missing `authority.emitter_repo`, a D3 `repo_root` mismatch, a non-int
-    `contract_version`, or a caller-supplied `event.id` — claude-klabauter mints the
+    `contract_version`, or a caller-supplied `event.id` — agent-klabauter mints the
     event id itself, RULING 2026-08-20 C4; see `_mint_event_id`). Multiply
     inherits `ValueError` (existing handler-level callers already assert
     `ValueError`) AND `PushSuggestionRefused` (existing
@@ -147,7 +147,7 @@ a different logical payload — see that class's own docstring and
 `tracker_store.TrackerStoreKeyMisuseError`.
 
 Spec backlink: docs/plans/2026-08-18-sat-06-cockpit-consumption-seam.md
-  § Tasks C4, C12, § CORRECTION ("cockpit cannot reach a claude-klabauter op" conflates
+  § Tasks C4, C12, § CORRECTION ("cockpit cannot reach a agent-klabauter op" conflates
   two transports), § Acceptance Criteria AC2/AC5/AC10/AC17.
 Spec backlink: docs/decisions/DR-338-tracker-event-delivery-cross-tree-write.md
   § D1/D2/D2a/D4 — the delivery carve-out this op's peer arm discharges.
@@ -617,7 +617,7 @@ def _write_local(
 
 
 def _mint_event_id(event: dict, idempotency_key: Optional[str] = None) -> str:
-    """Mint this event's `id` — claude-klabauter mints, the caller never supplies one
+    """Mint this event's `id` — agent-klabauter mints, the caller never supplies one
     (RULING 2026-08-20, C4). DR-241 bound (i) requires the event id be
     content-derived AND carry a global-uniqueness guarantee; an id minted by
     a foreign, cross-language process is not something this op can affirm
@@ -806,7 +806,7 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if "id" in event:
         raise PushSuggestionMalformedError(
             "tracker.push_suggestion: event must not carry a caller-"
-            "supplied 'id' — claude-klabauter mints the event id itself (DR-241 "
+            "supplied 'id' — agent-klabauter mints the event id itself (DR-241 "
             "bound (i)); refusing rather than silently overwriting it"
         )
 

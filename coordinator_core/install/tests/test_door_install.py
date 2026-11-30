@@ -232,6 +232,31 @@ def test_install_still_accepts_a_non_scratch_engine_root(tmp_path: Path) -> None
     assert (bin_dst / door_build.SIDECAR_FILENAME).exists()
 
 
+def test_install_door_heals_a_box_sidecar_naming_a_nonexistent_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not door_install._PREBUILT_DOOR_EXE.exists():
+        pytest.skip("no committed prebuilt door for this platform in this checkout")
+    from coordinator_core._settings_home import settings_home
+
+    monkeypatch.delenv("COORDINATOR_ALLOW_BOX_SIDECAR_RETARGET", raising=False)
+    home = settings_home()
+    gone = tmp_path / "deleted-engine"
+    (home / "machine-local").mkdir(parents=True, exist_ok=True)
+    (home / "machine-local" / "registry.local.toml").write_text(
+        f"schema = 1\n[repos]\nagent_klabauter = '{gone.as_posix()}'\n", encoding="utf-8"
+    )
+    box_bin = home / "bin"
+    box_bin.mkdir(parents=True, exist_ok=True)
+    (box_bin / door_build.SIDECAR_FILENAME).write_text(str(gone), encoding="utf-8")
+    engine_root = tmp_path / "engine"
+    _stamp_engine_root(engine_root)
+
+    door_install.install_door(box_bin, engine_root)
+
+    assert (box_bin / door_build.SIDECAR_FILENAME).read_text().strip() == str(engine_root.resolve())
+
+
 def test_install_removes_shadowing_ps1_sibling(tmp_path: Path) -> None:
     if not door_install._PREBUILT_DOOR_EXE.exists():
         pytest.skip("no committed prebuilt door for this platform in this checkout")

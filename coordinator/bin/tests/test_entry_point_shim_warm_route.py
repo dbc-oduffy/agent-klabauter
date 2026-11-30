@@ -8,7 +8,7 @@ the-warm-engine.md, chunk C2.
 
 Scope: the ROUTING code this chunk owns, isolated from the real warm
 transport (`cc_invoke.route` is monkeypatched per-scenario) and from the
-real CLAUDE_KLABAUTER_ROOT registry (`entry_point_shim._import_engine_module` is
+real AGENT_KLABAUTER_ROOT registry (`entry_point_shim._import_engine_module` is
 monkeypatched to a bare `importlib.import_module` against this repo's own
 tree, so a test's outcome does not depend on which root this box's
 machine-local registry happens to resolve today -- see

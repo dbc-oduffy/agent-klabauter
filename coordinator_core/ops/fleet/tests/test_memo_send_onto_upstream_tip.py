@@ -62,7 +62,7 @@ def _checkout_state(root: Path) -> tuple:
 def _upstream_moves_on(tmp_path: Path, bare: Path, day: str, name: str) -> str:
     peer = tmp_path / f"peer-{name}"
     _git(tmp_path, "clone", "-q", "-b", day, str(bare), str(peer))
-    _git(peer, "config", "user.email", "peer@claude-klabauter.test")
+    _git(peer, "config", "user.email", "peer@agent-klabauter.test")
     _git(peer, "config", "user.name", "Peer")
     (peer / f"{name}.txt").write_text("upstream\n", encoding="utf-8")
     _git(peer, "add", "-A")

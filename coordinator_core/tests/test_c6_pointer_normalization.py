@@ -14,8 +14,8 @@ Coverage:
   (c) Differential-oracle agreement: coordinator_core.dag's pointer resolution (engine)
       vs. _baton_dag_oracle's independent from-scratch normalization (oracle) agree on
       "who points at this baton" for every live baton in the coordinator-content-repo corpus (~255
-      files); the claude-klabauter-corpus counterpart lives in
-      test_c6_pointer_normalization_claude_klabauter_corpus.py. Checked separately for the
+      files); the agent-klabauter-corpus counterpart lives in
+      test_c6_pointer_normalization_agent_klabauter_corpus.py. Checked separately for the
       predecessor-family ({'predecessor', 'predecessor_id'}) and origin_handoff-family
       ({'origin_handoff', 'origin_handoff_id'}) pointer sets. Comparison is on POINTER
       RESOLUTION ONLY — no edge-kind-set is added, removed, or unified by this test;

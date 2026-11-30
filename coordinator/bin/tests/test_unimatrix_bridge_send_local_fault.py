@@ -76,6 +76,7 @@ def test_an_in_process_exception_is_a_local_send_leg_fault_not_ssh_255(unset_hom
     assert r.returncode == bridge.LOCAL_FAULT_EXIT != 255
     assert r.stderr.decode().startswith(f"{bridge.LOCAL_FAULT}: RuntimeError: broker spawn exploded")
     assert r.transport == "none"
+    assert r.stderr.decode().endswith("[transport tried: ssh]")
 
 
 def test_a_local_fault_row_names_the_fault_and_never_claims_ssh_exit_255(unset_home, monkeypatch: pytest.MonkeyPatch) -> None:

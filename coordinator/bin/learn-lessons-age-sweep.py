@@ -32,7 +32,7 @@ Spec backlink: coordinator/skills/learn-lessons/SKILL.md (coordinator doctrine r
 Self-resolving: paths are explicit arguments (relative ones resolve against
 `--repo`, default cwd), no coordinator_core import — this port is pure
 stdlib + PyYAML logic lifted verbatim from the skill's inline-Python fences, not a
-call into the claude-klabauter engine.
+call into the agent-klabauter engine.
 """
 from __future__ import annotations
 

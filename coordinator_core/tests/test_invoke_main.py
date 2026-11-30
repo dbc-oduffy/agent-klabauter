@@ -14,7 +14,7 @@ Branches covered:
   2. Invalid JSON   — ping 'not json' → _fatal_stderr → exit 1, error JSON on
                       STDERR, stdout empty.  (Also covers branch 7 — stream check.)
   3. _origin_worktree injection — worktree-scoped op (a test-owned probe) run
-                      inside the claude-klabauter repo succeeds in dispatching (proves injection fires).
+                      inside the agent-klabauter repo succeeds in dispatching (proves injection fires).
   4. C2 regression  — none-scoped op (ping) run from a non-git temp dir exits 0,
                       proving _resolve_repo_root is NOT called for none-scoped ops.
   5. --repo honored — the same worktree-scoped probe with --repo <root> resolves the
@@ -155,7 +155,7 @@ def _invoke(*args: str, cwd: str | Path | None = None, env: dict | None = None,
 
     Args:
         *args:   Arguments after ``python -m coordinator_core.invoke``.
-        cwd:     Working directory for the subprocess (default: claude-klabauter repo root).
+        cwd:     Working directory for the subprocess (default: agent-klabauter repo root).
         env:     Environment dict (default: _make_env()).
         timeout: subprocess.run timeout in seconds (default: 30).
     """

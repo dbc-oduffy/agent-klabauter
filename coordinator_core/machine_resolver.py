@@ -16,7 +16,7 @@ carved-out half:
     cs_compute_contributor    -> compute_contributor
     cs_compute_contributor_live -> compute_contributor_live
 
-Reuses existing claude-klabauter bindings rather than re-deriving them:
+Reuses existing agent-klabauter bindings rather than re-deriving them:
     coordinator_core._settings_home.machine_local_dir() — registry directory root
     socket.gethostname()                                — hostname primitive
     subprocess ['git', 'config', 'user.email']           — contributor-slug seed
@@ -898,7 +898,7 @@ def canonical_repo_key_for_root(root, repo_key_paths: dict) -> Optional[str]:
 
     Several registry keys legitimately point at one repo: a repo carries its
     canonical key plus any receive-only alias under which siblings may address
-    it (`repos.claude_klabauter` alongside `repos.example_orchestration_hub_repo`,
+    it (`repos.agent_klabauter` alongside `repos.example_orchestration_hub_repo`,
     `repos.dronesim` alongside `repos.dronesim_md`). Every caller that turns a
     path back into an identity — a memo's `from:` line above all — must pick the
     same key for the same repo, on every machine, whatever order the registry

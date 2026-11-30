@@ -12,14 +12,14 @@ Requested by coordinator-content-repo-em, who had first rejected the idea on spr
 then reversed: sprawl defeats BROWSING, and a grep's result set is unaffected by
 807 non-matching entries. One entry changes that grep's answer.
 (``cross-repo/inbox/2026-08-17-coordinator-content-repo-em-install-entrypoint-what-we-need-from-you.md``
-§ 4a.) claude-klabauter owns it because claude-klabauter populates that directory — an entry we
+§ 4a.) agent-klabauter owns it because agent-klabauter populates that directory — an entry we
 generate is not a DoE-side entrypoint, which is what kept the ownership ruling
 intact. No file in DoE's tree is involved: the settings-home forwarder is derived
-dynamically from claude-klabauter's own ``coordinator/bin/`` listing
+dynamically from agent-klabauter's own ``coordinator/bin/`` listing
 (``substrate._derive_agent_helper_target_map``), so adding the CLI there is the
 whole mechanism.
 
-WHAT IT DISPATCHES: claude-klabauter's OWN declared installer, resolved from claude-klabauter's own
+WHAT IT DISPATCHES: agent-klabauter's OWN declared installer, resolved from agent-klabauter's own
 manifest — never a hardcoded path.
 
 Never a hardcoded path, because hardcoding is the defect the whole 4-series
@@ -29,13 +29,13 @@ generated today against a literal path is the next instance. Reading the manifes
 means this survives the next move for free. That half of coordinator-content-repo-em's ruling
 stands unconditionally and is implemented here.
 
-WHY CLAUDE-KLABAUTER'S INSTALLER AND NOT COORDINATOR-CLAUDE'S, which reverses the first
+WHY AGENT-KLABAUTER'S INSTALLER AND NOT COORDINATOR-CLAUDE'S, which reverses the first
 answer we were given: coordinator-content-repo-em initially ruled the target should be
 coordinator-claude's ``programmatic_entry_point``, on the reasoning that
-coordinator-claude depends on claude-klabauter and so a walk rooted at claude-klabauter's installer
+coordinator-claude depends on agent-klabauter and so a walk rooted at agent-klabauter's installer
 would exit 0 having installed nothing useful. They then retracted that reasoning
 in full (``cross-repo/inbox/2026-08-17-coordinator-content-repo-em-retracting-my-dependency-
-direction-claim.md``) — claude-klabauter's manifest declares ``coordinator-claude`` a HARD
+direction-claim.md``) — agent-klabauter's manifest declares ``coordinator-claude`` a HARD
 ``direct_deps`` entry, and ``scripts/setup.py``'s Responsibility 2 exits 90 when
 it is missing, so the silent-success failure they invoked does not exist. They
 explicitly deferred the final call to us, asking one decidable question: does
@@ -156,11 +156,11 @@ def _enrollment_roots(script: Path, base_args: list[str]) -> tuple[Path, Path]:
     return source.resolve(), plugin.resolve()
 
 
-def _declared_installer(claude_klabauter_root: Path) -> "tuple[Path, dict]":
-    """Read claude-klabauter's OWN declared installer from its own manifest.
+def _declared_installer(agent_klabauter_root: Path) -> "tuple[Path, dict]":
+    """Read agent-klabauter's OWN declared installer from its own manifest.
 
     Returns the resolved script path plus its ``entry_point_contract`` so the
-    caller passes the DECLARED flag spellings rather than assuming any — claude-klabauter
+    caller passes the DECLARED flag spellings rather than assuming any — agent-klabauter
     declares ``--check`` where coordinator-claude declares ``--check-only``, and
     guessing across that difference is how a probe silently becomes a mutation.
     """
@@ -169,7 +169,7 @@ def _declared_installer(claude_klabauter_root: Path) -> "tuple[Path, dict]":
         resolve_manifest_path,
     )
 
-    manifest_path = resolve_manifest_path(claude_klabauter_root)
+    manifest_path = resolve_manifest_path(agent_klabauter_root)
     manifest = _load_manifest(manifest_path)
 
     block = manifest.get("standalone_setup_script")
@@ -255,11 +255,11 @@ def main(argv: "Optional[list[str]]" = None) -> int:
     from coordinator_core.engine_root import _load_shim, coordinator_engine_root_with_class
 
     try:
-        claude_klabauter_root_str, _cls = coordinator_engine_root_with_class()
-        if not claude_klabauter_root_str:
+        agent_klabauter_root_str, _cls = coordinator_engine_root_with_class()
+        if not agent_klabauter_root_str:
             print(_load_shim().unresolved_engine_message(), end="", file=sys.stderr)
             return 1
-        script, contract = _declared_installer(Path(claude_klabauter_root_str))
+        script, contract = _declared_installer(Path(agent_klabauter_root_str))
     except InstallEntryError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -269,11 +269,17 @@ def main(argv: "Optional[list[str]]" = None) -> int:
 
     cmd = [sys.executable, str(script)]
     if plan_only:
-        planner = _planner(Path(claude_klabauter_root_str))
+        planner = _planner(Path(agent_klabauter_root_str))
         if planner is None:
             print("coordinator-install: runtime planner missing from selected engine", file=sys.stderr)
             return 1
-        return planner.main(["--plan"])
+        from coordinator_core.install.host_registry import plugin_host_ids
+
+        plan_argv = ["--plan"]
+        for host in host_args[1].split(",") if host_args else []:
+            if host.strip() in plugin_host_ids():
+                plan_argv.extend(["--host", host.strip()])
+        return planner.main(plan_argv)
     if check_only:
         flag = contract.get("check_only_flag")
         if not isinstance(flag, str) or not flag:
@@ -296,7 +302,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
     from coordinator_core.win_portability import no_console_passthrough_kwargs
 
     try:
-        enroll = False if check_only else _runtime_selection(Path(claude_klabauter_root_str), answers_spec)
+        enroll = False if check_only else _runtime_selection(Path(agent_klabauter_root_str), answers_spec)
         if enroll:
             source, plugin = _enrollment_roots(script, cmd[2:])
             if "--coordinator-root" not in passthrough:

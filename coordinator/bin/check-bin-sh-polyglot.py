@@ -34,7 +34,7 @@ Spec backlink: docs/plans/2026-06-18-bin-cli-sh-shebang-polyglot.md
 Doctrine: coordinator content repo, coordinator/docs/wiki/portability/cross-platform-shell-portability.md § sh/python trampoline
 Port backlink: docs/plans/2026-07-19-debash-coordinator-windows.md § E3-b
 
-NOT A SECOND ENFORCEMENT SITE past claude-klabauter: claude-klabauter's
+NOT A SECOND ENFORCEMENT SITE past agent-klabauter: agent-klabauter's
 coordinator_core.bash_guards.commit_tripwires.check_bin_sh_polyglot is an
 INDEPENDENT native re-implementation of this same invariant used at commit
 time — it does not invoke this script. This script remains the manual/

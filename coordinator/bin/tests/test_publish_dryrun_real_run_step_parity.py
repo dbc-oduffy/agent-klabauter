@@ -137,7 +137,7 @@ def _run_process_target(tmp_path, monkeypatch, *, row_name: str, dry_run: bool) 
 
     totals = publish.RunTotals()
     out = io.StringIO()
-    engine_ctx = publish.PercolateEngineContext(engine_claude_klabauter=object(), store={})
+    engine_ctx = publish.PercolateEngineContext(engine_agent_klabauter=object(), store={})
     timing_sink: "list[tuple]" = []
 
     publish.process_target(

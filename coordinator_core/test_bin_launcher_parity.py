@@ -15,7 +15,7 @@ or letting it drift would have failed nothing.
 SCOPE WIDENED 2026-08-03. Until now this guard scanned `coordinator/bin/`
 ONLY, while the `.cmd` convention was demonstrably repo-wide (twins already
 existed under `coordinator/lib/`, `coordinator/scripts/`, and a lone
-`bin/claude-klabauter-commit-anchors`-era `bin/claude-klabauter-doctor-probe.cmd`). Outside the
+`bin/agent-klabauter-commit-anchors`-era `bin/agent-klabauter-doctor-probe.cmd`). Outside the
 old scan root sat 21 launcher-less entrypoints -- `bin/` was the sharpest
 case, holding exactly ONE `.cmd` against 13 sibling CLIs with none, a
 convention started and abandoned. PM ruling: those directories ARE Windows-
@@ -650,7 +650,7 @@ LAUNCHER_PARITY_EXEMPTIONS: dict[str, str] = {
     # PATH-injected -- only coordinator-content-repo's own coordinator/bin is (a distinct
     # directory the harness injects for its own plugin). The forwarders'
     # docstrings described the general pattern correct for coordinator-content-repo's copy
-    # but never held for claude-klabauter's. Settled on disk, not by convenience: see
+    # but never held for agent-klabauter's. Settled on disk, not by convenience: see
     # docs/plans/2026-08-14-windows-first-class-gate-and-exemptions.md:116
     # ("coordinator/bin is the SOURCE side, not the executed side") and
     # docs/research/2026-08-14-posix-exec-final-36-bin-name-dispositions.md's
@@ -1134,7 +1134,7 @@ def test_declared_spec_backlink_is_part_of_the_byte_contract(tmp_path, monkeypat
 
     Without this, the mechanism would be half-wired: the generator would emit
     the line and this guard would immediately report the launcher as drifted,
-    which is the failure mode that made `bin/claude-klabauter-doctor-probe.cmd`'s
+    which is the failure mode that made `bin/agent-klabauter-doctor-probe.cmd`'s
     hand-added backlink unshippable in the first place (the 2026-08-03 fleet
     sweep destroyed it, and byte parity then enforced the destruction).
 

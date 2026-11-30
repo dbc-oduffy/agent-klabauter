@@ -15,7 +15,7 @@ reader's `stale`/`absent` signal; a correct arm must not produce it.
 THE RECORD SHAPE IS A CROSS-PLANE CONTRACT, not this module's preference. The
 seven keys below are exactly what the DoE reader reads, in the timestamp
 format it parses (`%Y-%m-%dT%H:%M:%SZ`, `calendar.timegm` -- naive UTC). We
-write it rather than import it: the reader lives in a repo claude-klabauter does not
+write it rather than import it: the reader lives in a repo agent-klabauter does not
 own, and file-path importing a sibling's skill module on the watch's poll
 path is the coupling this boundary exists to refuse. `tests/test_watch_heartbeat.py`
 pins the key set, and names the reader it is pinned against.

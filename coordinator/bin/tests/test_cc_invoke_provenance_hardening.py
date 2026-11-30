@@ -62,7 +62,7 @@ def _fake_provenance(verdict, imported_file="/some/other/tree/coordinator_core/_
 def test_require_dispatch_engine_on_path_raises_on_divergent(monkeypatch, tmp_path, clean_sys_path):
     root = tmp_path / "dispatch-root-divergent"
     root.mkdir()
-    monkeypatch.setattr(_mod, "_resolve_claude_klabauter_root", lambda: str(root))
+    monkeypatch.setattr(_mod, "_resolve_agent_klabauter_root", lambda: str(root))
     monkeypatch.setattr(
         _mod,
         "provenance_against",
@@ -81,7 +81,7 @@ def test_require_dispatch_engine_on_path_raise_names_both_paths(monkeypatch, tmp
     root = tmp_path / "dispatch-root-divergent-2"
     root.mkdir()
     imported = str(tmp_path / "other-tree" / "coordinator_core" / "__init__.py")
-    monkeypatch.setattr(_mod, "_resolve_claude_klabauter_root", lambda: str(root))
+    monkeypatch.setattr(_mod, "_resolve_agent_klabauter_root", lambda: str(root))
     monkeypatch.setattr(
         _mod,
         "provenance_against",
@@ -107,7 +107,7 @@ def test_require_dispatch_engine_on_path_does_not_raise_on_non_divergent_verdict
     }[verdict]
     root = tmp_path / f"dispatch-root-{verdict}"
     root.mkdir()
-    monkeypatch.setattr(_mod, "_resolve_claude_klabauter_root", lambda: str(root))
+    monkeypatch.setattr(_mod, "_resolve_agent_klabauter_root", lambda: str(root))
     monkeypatch.setattr(_mod, "provenance_against", _fake_provenance(verdict_const, engine_root=str(root)))
 
     returned = _mod.require_dispatch_engine_on_path()
@@ -118,7 +118,7 @@ def test_require_dispatch_engine_on_path_does_not_raise_on_non_divergent_verdict
 def test_require_dispatch_engine_on_path_still_returns_root_on_match(monkeypatch, tmp_path, clean_sys_path):
     root = tmp_path / "dispatch-root-match"
     root.mkdir()
-    monkeypatch.setattr(_mod, "_resolve_claude_klabauter_root", lambda: str(root))
+    monkeypatch.setattr(_mod, "_resolve_agent_klabauter_root", lambda: str(root))
     monkeypatch.setattr(
         _mod, "provenance_against", _fake_provenance(_mod.PROVENANCE_MATCH, imported_file=str(root), engine_root=str(root))
     )
@@ -149,7 +149,7 @@ def test_ensure_engine_on_path_does_not_raise_on_divergent(monkeypatch, tmp_path
         ("require_engine_on_path", "resolve_engine_root", {"script_file": "x.py"}),
         (
             "require_colocated_engine_on_path",
-            "resolve_colocated_claude_klabauter_root",
+            "resolve_colocated_agent_klabauter_root",
             {"script_file": "x.py"},
         ),
     ],

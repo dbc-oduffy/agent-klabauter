@@ -2,14 +2,14 @@
 coordinator_core.ops.audit_two_repo_rate — JSON-RPC "goal.kr2_two_repo_rate"
 operation (docs/plans/2026-07-20-kr-baselining-package.md, C1).
 
-Purpose: measure the claude-klabauter side of KR2 (`kr-2` of goal
-`goal-claude-klabauter-engine-of-record`): how many engine-tool commits landed in a
+Purpose: measure the agent-klabauter side of KR2 (`kr-2` of goal
+`goal-agent-klabauter-engine-of-record`): how many engine-tool commits landed in a
 window. An engine-tool commit is a non-merge commit touching at least one path
 under `ENGINE_PATH_PREFIXES`. Read-only: the op never writes a file; the caller
 appends the returned `record` to `state/audits/kr2-two-repo-rate.jsonl`.
 
 NEGATIVE-SPEC (read before touching this module):
-  - The pairing leg is NOT measured. No source in this repo links a claude-klabauter
+  - The pairing leg is NOT measured. No source in this repo links a agent-klabauter
     commit to the coordinator-content-repo commit it needed, so `pairing.status` is
     "unmeasured", `evidence_source` is null, and `paired_commits` and
     `single_repo_rate` are null — never 0, never 1.0. No heuristic (commit
@@ -31,13 +31,13 @@ from coordinator_core.ipc import register_op
 from coordinator_core.ops._git_root_util import git_root
 
 SCHEMA = "kr2-two-repo-rate/v1"
-GOAL_ID = "goal-claude-klabauter-engine-of-record"
+GOAL_ID = "goal-agent-klabauter-engine-of-record"
 KR = "kr-2"
 ENGINE_PATH_PREFIXES = ("coordinator_core/", "bin/")
 DEFAULT_WINDOW_DAYS = 28
 _SENTINEL = "\x01"
 _PAIRING_REASON = (
-    "no evidence source links a claude-klabauter commit to a paired coordinator-content-repo commit "
+    "no evidence source links a agent-klabauter commit to a paired coordinator-content-repo commit "
     "(docs/plans/2026-07-20-kr-baselining-package.md § Pairing evidence)"
 )
 
@@ -82,7 +82,7 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
 def _run(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "goal.kr2_two_repo_rate" handler — KR2 of
-    `goal-claude-klabauter-engine-of-record`; read-only, two git spawns.
+    `goal-agent-klabauter-engine-of-record`; read-only, two git spawns.
 
     Optional params: `repo_root` (default: git root of cwd), `until` (ISO date,
     default today UTC), `since` (ISO date, default `until` minus 28 days); both
@@ -96,7 +96,7 @@ def _run(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     Refusals: `{"exit_code": 2, "error": "not-a-git-repo" | "shallow-history"}`
     (a shallow clone truncates the window). `exit_code: 1` on a malformed date.
-    The pairing leg is unmeasured: no source links a claude-klabauter commit to its
+    The pairing leg is unmeasured: no source links a agent-klabauter commit to its
     paired coordinator-content-repo commit.
     """
     try:

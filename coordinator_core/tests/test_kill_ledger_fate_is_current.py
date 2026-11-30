@@ -36,7 +36,7 @@ from coordinator_core.session.machinery_paths import kill_ledger_path
 
 LEDGER = Path(kill_ledger_path(str(Path(__file__).resolve().parents[2])))
 
-# The published mirror ships `coordinator_core/` without claude-klabauter's `state/`
+# The published mirror ships `coordinator_core/` without agent-klabauter's `state/`
 # corpus — working data is deliberately excluded from every publish set — so
 # the ledger is absent there. The `parametrize` below reads it at COLLECTION
 # time, which turns that absence into a collection ERROR for the whole tree

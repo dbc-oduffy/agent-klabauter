@@ -4,7 +4,7 @@ verdict, and who holds the Uhura comms channel, as one `additionalContext`
 line-set.
 
 Port of: coordinator-content-repo `coordinator/hooks/scripts/session-start-watch-presence.py`
-(PM order: warm-hook migration, claude-klabauter slice). Same three facts, same
+(PM order: warm-hook migration, agent-klabauter slice). Same three facts, same
 never-a-solicitation posture, same silent-on-nothing-to-say contract.
 
 Shape change from the DoE source: the DoE script shells a subprocess-free

@@ -7,7 +7,7 @@ WHY THIS EXISTS (the hole it plugs). Its sibling
 `test_zero_test_module_ratchet.py` asserts that every test module *under*
 `testpaths` contributes at least one collected node, and its NEGATIVE SPEC
 names its own limit honestly: a module parked OUTSIDE `testpaths` is
-invisible to pytest and therefore invisible to that oracle. Both claude-klabauter
+invisible to pytest and therefore invisible to that oracle. Both agent-klabauter
 tiers are pure pytest over this config —
 
     fast_test_cmd: python3 -m pytest -m 'not cadence and not complete and not pending_fix and not designed_red' -n auto
@@ -20,8 +20,8 @@ The 2026-07-28 full-tree sweep
 (`docs/research/2026-07-28-test-modules-outside-testpaths.md`) found two
 populations sitting in exactly that blind spot, both live and both green:
 
-  * `bin/tests/` — 9 modules, 166 passing tests over `claude-klabauter-doctor-probe.py`,
-    `claude-klabauter-revendor-cockpit-contract.py`, `shell-init-guard.py` and friends.
+  * `bin/tests/` — 9 modules, 166 passing tests over `agent-klabauter-doctor-probe.py`,
+    `agent-klabauter-revendor-cockpit-contract.py`, `shell-init-guard.py` and friends.
     Admitting it was not a one-line widening: `bin/tests/__init__.py` and
     `coordinator/bin/tests/__init__.py` both claimed the top-level package
     name `tests`, so the widening needed `bin/__init__.py` first.

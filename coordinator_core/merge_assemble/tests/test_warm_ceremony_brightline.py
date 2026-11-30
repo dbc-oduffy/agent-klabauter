@@ -784,13 +784,13 @@ class TestLikeForLikeWarmVsColdComparison:
         this box's real engine state is.
 
         `@pytest.mark.real_home`: `entry_point_shim`'s own eager
-        `resolve_claude_klabauter_root()` call (sys.path setup, ahead of and
+        `resolve_agent_klabauter_root()` call (sys.path setup, ahead of and
         independent of `route()`'s State-1/State-2 seam gate) needs the
         real machine-local registry to succeed at all — under this suite's
         default HOME-quarantine it raises before `route()` is ever reached,
         which is a fixture-environment artifact, not the seam-absent
         condition this test forces (verified by hand: the quarantined run
-        fails with "CLAUDE_KLABAUTER_ROOT resolution failed", not a path=cold line)."""
+        fails with "AGENT_KLABAUTER_ROOT resolution failed", not a path=cold line)."""
         _require_windows_or_darwin()
         env = _spawn_env()
         repo = tmp_path / "correctness-forced-cold"

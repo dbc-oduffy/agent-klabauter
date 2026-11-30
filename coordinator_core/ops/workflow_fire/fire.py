@@ -12,7 +12,7 @@ callers receive IS this registry record, not an in-memory pid a later,
 cold-spawned invocation of this engine could never see again.
 
 Every flag choice here is a measured fact, not a preference — see
-docs/research/spike-verdicts/2026-08-18-claude-klabauter-fires-an-emitted-workflow.md:
+docs/research/spike-verdicts/2026-08-18-agent-klabauter-fires-an-emitted-workflow.md:
   - probe 4: ``--bg`` is refused alongside ``-p`` by design (``--bg`` starts
     an attachable interactive session; an engine must never do that). Fire
     via ordinary detached ``Popen``, never ``--bg``.
@@ -64,7 +64,7 @@ docs/research/2026-08-19-what-a-fired-runs-driver-summary-cannot-tell-you.md
 for the measurements and for why the engine records the pointer rather
 than reading that store itself).
 
-Spec backlink: docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md
+Spec backlink: docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md
 § C4
 
 Negative-spec:
@@ -140,9 +140,7 @@ DEFAULT_MAX_TURNS = 4
 #: failing loud.
 _TURNS_PER_PHASE = 1
 
-#: EM-set default, not a measured value (see this chunk's brief) -- trivial
-#: to move, deliberately a named constant rather than inlined at call sites.
-DEFAULT_CONCURRENCY_CAP = 3
+DEFAULT_CONCURRENCY_CAP = None
 
 #: Session-wide grant for the fired child -- the OUTER gate only. Every
 #: agent the fired workflow spawns inherits this, so it must be wide
@@ -1147,7 +1145,7 @@ def reserve_fire(
     script_sha256: str,
     *,
     expected: Optional[str] = None,
-    concurrency_cap: int = DEFAULT_CONCURRENCY_CAP,
+    concurrency_cap: Optional[int] = DEFAULT_CONCURRENCY_CAP,
     notify_to: Optional[str] = None,
     refire: bool = False,
 ) -> tuple[Path, str, Path, dict]:
@@ -1179,11 +1177,12 @@ def reserve_fire(
                         continue
                     hint = {"refire_hint": REFIRE_HINT} if terminal else {}
                     return registry_dir, previous["fire_id"], previous_path, {**refreshed, "already_fired": True, **hint}
-        live = count_live_fires(resolved_cwd, notify=False)
-        if live >= concurrency_cap:
-            raise ConcurrencyCapExceededError(
-                f"workflow.fire: {live} fire(s) already in flight, at or above cap {concurrency_cap}"
-            )
+        if concurrency_cap is not None:
+            live = count_live_fires(resolved_cwd, notify=False)
+            if live >= concurrency_cap:
+                raise ConcurrencyCapExceededError(
+                    f"workflow.fire: {live} fire(s) already in flight, at or above cap {concurrency_cap}"
+                )
         saved = _write_record(record_path, {
             "fire_id": fire_id,
             "state": "pending",
@@ -1204,7 +1203,7 @@ def fire_workflow(
     claude_bin: str = "claude",
     model: str = DEFAULT_MODEL,
     max_turns: Optional[int] = None,
-    concurrency_cap: int = DEFAULT_CONCURRENCY_CAP,
+    concurrency_cap: Optional[int] = DEFAULT_CONCURRENCY_CAP,
     *,
     prompt: Optional[str] = None,
     session_id: Optional[str] = None,

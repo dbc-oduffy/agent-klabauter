@@ -1,4 +1,4 @@
-"""Audit: every commit leg any composed claude-klabauter workflow emits runs on haiku."""
+"""Audit: every commit leg any composed agent-klabauter workflow emits runs on haiku."""
 
 from __future__ import annotations
 

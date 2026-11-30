@@ -22,7 +22,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
 
 _READER_REL = Path("project_rag_scripts") / "lib" / "read_claude_pin.py"
 _INSTALLER_REL = Path("project_rag_scripts") / "install_example_retrieval_repo_plugin.py"
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,7 @@ def _read_pin_in_process(reader: Path) -> tuple[int, str, str]:
     module = importlib.util.module_from_spec(spec)
     err = io.StringIO()
     # The reader prepends example-retrieval-repo's root to sys.path and imports example_retrieval_repo_* packages; the engine
-    # is long-lived, so both are rolled back rather than left to shadow claude-klabauter's own modules.
+    # is long-lived, so both are rolled back rather than left to shadow agent-klabauter's own modules.
     saved_path = list(sys.path)
     saved_modules = set(sys.modules)
     try:
@@ -84,7 +84,7 @@ def _read_pin_in_process(reader: Path) -> tuple[int, str, str]:
             try:
                 spec.loader.exec_module(module)
                 # Contract (example-retrieval-repo interpreter-pin.md § Consumer contract): the argument is the CONSUMER's root.
-                pin = module.read_pin(str(_CLAUDE_KLABAUTER_ROOT))
+                pin = module.read_pin(str(_AGENT_KLABAUTER_ROOT))
             except SystemExit as exc:
                 return (exc.code if isinstance(exc.code, int) else 1), "", err.getvalue()
     finally:

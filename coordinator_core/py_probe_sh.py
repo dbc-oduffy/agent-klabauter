@@ -6,7 +6,7 @@ python / py from inside a `#!/bin/sh` body.
 Purpose (ORIGIN, three sites): three independent call sites each hand-rolled
 the same `command -v python3 || command -v python || command -v py` probe into
 an EMITTED shell hook body (`coordinator_core.ops.install_meta_repo_precommit_hook`,
-`coordinator_core.ops.install_claude_klabauter_precommit_hook`,
+`coordinator_core.ops.install_agent_klabauter_precommit_hook`,
 `coordinator.bin.lib.git_hook_install`). On Windows, PATH commonly resolves
 those names first to Microsoft Store App Execution Alias stubs --
 non-functional launchers -- so every one of those three probes would invoke
@@ -21,7 +21,7 @@ INDEPENDENT call sites" the origin paragraph above names, and not the FOUR
 this docstring itself asserted between 2026-08-2x and the C17 row of
 `docs/plans/2026-08-21-the-cli-bootstrap-tax-dies-at-the-interpreter-floor.md`.
 That earlier "four" count is now stale too: `coordinator_core.ops.
-install_claude_klabauter_precommit_hook` converted off this primitive at C17 -- git's
+install_agent_klabauter_precommit_hook` converted off this primitive at C17 -- git's
 own hook-exec contract still forces a shell for its emitted trampoline, but
 that trampoline now bakes `sys.executable` at install time (a real
 filesystem path the running installer already resolved) instead of walking
@@ -62,7 +62,7 @@ Not shared: the surrounding gate-execution / shim-body assembly machinery in
 each of the three call sites. Each site's contract around WHAT runs after
 python is resolved differs (gate registries with clamped exit codes vs. a
 single target script with a self-heal fallback chain) -- see
-`install_claude_klabauter_precommit_hook`'s own module docstring, "Kept as an
+`install_agent_klabauter_precommit_hook`'s own module docstring, "Kept as an
 independent module", for why that surrounding machinery stays independently
 duplicated even though this one probe snippet does not. Sharing only the
 probe (not the whole gate-block shape) does not reintroduce the coupling
@@ -91,7 +91,7 @@ def _sh_double_quote_escape(value: str) -> str:
 
 
 def baked_python_lines(var: str = "_py") -> str:
-    # foreign-identity: OUT-OF-CLASS — the "claude-klabauter-59" citation at
+    # foreign-identity: OUT-OF-CLASS — the "agent-klabauter-59" citation at
     # line 143 below is prose inside this function's docstring, not
     # agent-facing rendered runtime text (per C6 brief note on this site)
     """Return POSIX-sh source assigning a BAKED interpreter path to `<var>`,
@@ -108,7 +108,7 @@ def baked_python_lines(var: str = "_py") -> str:
     no WindowsApps stub-vs-real collision to disambiguate, because a
     Microsoft Store App Execution Alias stub cannot be the process that is
     resolving this line. This is C17's shape
-    (`install_claude_klabauter_precommit_hook._py_resolve_line`, 2026-08-21), lifted
+    (`install_agent_klabauter_precommit_hook._py_resolve_line`, 2026-08-21), lifted
     here so it outlives that module's deletion and so the hooks
     `coordinator.bin.lib.git_hook_install` emits can reach it.
 
@@ -130,7 +130,7 @@ def baked_python_lines(var: str = "_py") -> str:
     an interpreter, paying its subshell ONLY when the bake is dead.
 
     Why that fallback is not optional here, stated because the obvious
-    simplification is to drop it: `install_claude_klabauter_precommit_hook`'s C17 bake
+    simplification is to drop it: `install_agent_klabauter_precommit_hook`'s C17 bake
     (this function's ancestor) lands on `pre-commit`, which fails CLOSED — a
     bad bake stops commits and forces a human to act, loudly. The hooks
     `git_hook_install` emits fail OPEN: an unresolved interpreter warns to
@@ -139,7 +139,7 @@ def baked_python_lines(var: str = "_py") -> str:
     mode that presents exactly like "the engine already did this work" — and
     nothing goes red. C17's shape is therefore not portable to a fail-open
     hook without keeping a recovery rung; "C17 did it" does not survive the
-    fail-open/fail-closed difference. (Finding raised by claude-klabauter-59's
+    fail-open/fail-closed difference. (Finding raised by agent-klabauter-59's
     staff-eng review, 2026-08-25; the first revision of this function dropped
     the walk outright and would have shipped that fleet-wide.)
 

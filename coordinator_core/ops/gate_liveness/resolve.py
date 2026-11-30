@@ -148,7 +148,7 @@ def _closure_key_ids_match(kind: str, a: str, b: str) -> bool:
 def _repo_shortname_from_em_id(em_id: str) -> str:
     """Bare hyphenated shortname for a sender `from:` em-id.
 
-    `'claude-klabauter-em' -> 'claude-klabauter'` — mirrors the stripping half
+    `'agent-klabauter-em' -> 'agent-klabauter'` — mirrors the stripping half
     of `_memo_resolver.convention_repo_key` without importing that module
     (this is a routing SANITY check, not a receiver-registry resolution;
     it never reads the machine-local registry).

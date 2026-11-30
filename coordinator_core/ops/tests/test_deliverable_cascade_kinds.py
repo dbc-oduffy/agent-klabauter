@@ -583,12 +583,12 @@ _VENDORED_SCHEMA_VERSION_PINS = (
     # and each bump's own rationale is carried in the vendored file's
     # `x-bump-note` chain.
     # Re-pinned 1.21.0 -> 1.23.0: DoE 1.22.0 `autonomous_discharge` folded in
-    # verbatim, then the claude-klabauter-ahead 1.23.0 `exit_criterion`/`interaction_mode`
+    # verbatim, then the agent-klabauter-ahead 1.23.0 `exit_criterion`/`interaction_mode`
     # (re-vendored at e7fbebdd09; upstream now reads 1.23.0 as well).
     # Re-pinned 1.23.0 -> 1.25.0: engine-ahead 1.24.0 `baton` (7294c51d76) and
     # 1.25.0 `exit_criterion.amendments` (158f9b08a5), both additive and
     # recorded in the x-bump-note chain; upstream reads 1.25.0 as well.
-    # Re-pinned 1.25.0 -> 1.31.0: claude-klabauter-ahead 1.26.0-1.31.0, all additive and recorded in the
+    # Re-pinned 1.25.0 -> 1.31.0: agent-klabauter-ahead 1.26.0-1.31.0, all additive and recorded in the
     # x-bump-note chain; 1.31.0 is the `engine-size-rule` acceptance arm (DoE copies after).
     # Re-pinned 1.31.0 -> 1.32.0: DoE 1a6f2d9820 adds `requirement_register` and reconciles it
     # with the engine-size-rule arm; vendored byte-for-byte.
@@ -602,14 +602,14 @@ _VENDORED_SCHEMA_VERSION_PINS = (
     # Re-pinned 1.40.0 -> 1.41.0: DoE a09fbe88d6, `research.question_mode` and `research.question_targets` (additive).
     # Re-pinned 1.41.0 -> 1.42.0: DoE 38c370f1a5, `research.seeds` (additive).
     # Re-pinned 1.42.0 -> 1.43.0: DoE e6fe40b3cc reconciles the two 1.42.0 lines (seeds; initiatives, bundle).
-    # Re-pinned 1.43.0 -> 1.44.0: DoE 91f02d8ae1, optional top-level `design_route` (additive; vendored claude-klabauter-first, DoE landed the same bytes).
-    # Re-pinned 1.44.0 -> 1.45.0: `xxl_infra_check_owed` detent (enum-value-additive; claude-klabauter-first, DoE copy pending).
-    # Re-pinned 1.45.0 -> 1.46.0: optional top-level `tie_break` (7fb517dc90; additive; claude-klabauter-first, DoE copy pending).
-    # Re-pinned 1.46.0 -> 1.47.0: `fan_out` xl_exit enum value (additive; claude-klabauter-first, DoE copy pending).
-    # Re-pinned 1.47.0 -> 1.48.0: optional top-level `provenance` (additive; claude-klabauter-first, DoE copy pending).
-    # Re-pinned 1.48.0 -> 1.49.0: shipped-sizing row clause admits an anchored open/partial row (nested-field-additive; claude-klabauter-first).
-    # Re-pinned 1.49.0 -> 1.51.0: 1.50.0 (nested-field-additive) and 1.51.0 `research` route value (343c6ca3f5; enum-value-additive, claude-klabauter-first).
-    ("sizing-object.schema.json", "1.51.0", "claude-klabauter-first; DoE copy pending (1.45.0 at 8807597379)"),
+    # Re-pinned 1.43.0 -> 1.44.0: DoE 91f02d8ae1, optional top-level `design_route` (additive; vendored agent-klabauter-first, DoE landed the same bytes).
+    # Re-pinned 1.44.0 -> 1.45.0: `xxl_infra_check_owed` detent (enum-value-additive; agent-klabauter-first, DoE copy pending).
+    # Re-pinned 1.45.0 -> 1.46.0: optional top-level `tie_break` (7fb517dc90; additive; agent-klabauter-first, DoE copy pending).
+    # Re-pinned 1.46.0 -> 1.47.0: `fan_out` xl_exit enum value (additive; agent-klabauter-first, DoE copy pending).
+    # Re-pinned 1.47.0 -> 1.48.0: optional top-level `provenance` (additive; agent-klabauter-first, DoE copy pending).
+    # Re-pinned 1.48.0 -> 1.49.0: shipped-sizing row clause admits an anchored open/partial row (nested-field-additive; agent-klabauter-first).
+    # Re-pinned 1.49.0 -> 1.51.0: 1.50.0 (nested-field-additive) and 1.51.0 `research` route value (343c6ca3f5; enum-value-additive, agent-klabauter-first).
+    ("sizing-object.schema.json", "1.51.0", "agent-klabauter-first; DoE copy pending (1.45.0 at 8807597379)"),
     # Re-pinned 1.3.0 -> 1.4.0 on DoE widening `applies_to` to
     # `state/roadmap/**/OVERVIEW.md` (MINOR, on the peer-set-entry 1.0.0 -> 1.1.0
     # precedent), vendored byte-for-byte here at c3bbedf36 with the drift watch

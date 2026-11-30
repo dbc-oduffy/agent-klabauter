@@ -31,7 +31,7 @@ HALT_UE_RETRIEVAL_CHECK_FAILED = "ue_retrieval_check_failed"
 HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED = "example_retrieval_repo_outage_reported"
 HALT_UE_PHASE_RETRIEVAL_MISSING = "ue_phase_retrieval_missing"
 TIER_NONE, TIER_RAG, TIER_UE = "none", "rag", "ue"
-GATED_ROLES_RELPATH = "coordinator/contract/example-retrieval-repo-gated-roles.json"
+GATED_ROLES_RELPATH = "coordinator/contract/project-rag-gated-roles.json"
 DEFAULT_TOOL_PREFIX = "mcp__project-rag__"
 DEGRADED = "degraded"
 SEARCH_DEGRADED_KEY = "search_degraded"
@@ -268,7 +268,7 @@ def _pattern_list(value: Any) -> list[str]:
 def load_gated_roles(plugin_root: str | Path | None = None) -> dict:
     """Gated-role config `{gated, exempt, ue_cadence, tool_prefix, source[, reason]}`.
 
-    Reads `coordinator/contract/example-retrieval-repo-gated-roles.json` under `plugin_root` (else the first
+    Reads `coordinator/contract/project-rag-gated-roles.json` under `plugin_root` (else the first
     installed plugin root carrying it). A missing, unreadable or malformed file yields the built-in
     fallback with `source: "fallback"` and a `reason`, so the hard rule never lapses silently.
     Role entries are fnmatch patterns over the agent type (plugin prefix optional).

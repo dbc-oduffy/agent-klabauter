@@ -81,11 +81,11 @@ unattended child file-write and Bash authority is a trust-surface decision
 for the PM, not an executor's or this test's to take. This test does not
 special-case, retry around, or soften the outcome in any way.
 
-Spec backlink: docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md
+Spec backlink: docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md
 § C6, AC9.
 
 Negative-spec:
-  - Does NOT touch claude-klabauter's own tree with any fired commit -- every
+  - Does NOT touch agent-klabauter's own tree with any fired commit -- every
     write, both emitted-script writes: paths and the live commit target,
     resolve under a per-test ``tmp_path`` scratch repo.
   - Does NOT monkeypatch ``subprocess.Popen`` or the plugin-dir resolution

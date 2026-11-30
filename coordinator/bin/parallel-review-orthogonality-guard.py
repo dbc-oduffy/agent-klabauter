@@ -53,7 +53,7 @@ Exit codes:
 
 Negative-spec: does NOT resolve the engine root, does NOT source the
 _cc_trusted/_cc_root plugin-root-trust preamble, and does NOT walk the
-resolve-claude-klabauter-bin settings-home ladder — none of that applies here. This
+resolve-agent-klabauter-bin settings-home ladder — none of that applies here. This
 CLI and the two sibling CLIs it wraps (verify-parallel-review-lens-
 orthogonality.py, freeze-review-diff.py) already live side by side in THIS
 repo's coordinator/bin/, so there is no cross-repo root to resolve; the

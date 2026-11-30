@@ -39,7 +39,7 @@ op-key ci.run_pip_audit):
 Keying scope: none — ``lockfile_path`` is an explicit caller-supplied param.
 The oracle row's scope-verdict note is that pip-audit "audits the caller's
 own lock file, which is worktree-specific (differs by branch/checkout); must
-not default to claude-klabauter's own clone" — this op never resolves a lockfile path
+not default to agent-klabauter's own clone" — this op never resolves a lockfile path
 on the caller's behalf, so there is no worktree-injection surface to get
 wrong.
 

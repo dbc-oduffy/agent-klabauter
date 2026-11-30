@@ -89,7 +89,7 @@ report names which and why), 2 on a set-level refusal that stopped the run or a 
 error. One plan's `plan.mise_prep_probe` error is that row's PROBE-FAILED outcome (exit 1): the plan
 is never stamped, never residue, and stays in the seam set.
 
-Landed here (`coordinator/bin/mise-prep-run.py`, claude-klabauter) from coordinator-content-repo
+Landed here (`coordinator/bin/mise-prep-run.py`, agent-klabauter) from coordinator-content-repo
 `coordinator/bin/mise-prep-run.py`, docs/plans/2026-09-18-doe-holds-no-scripts.md chunk W2-C9.
 `_invoke` never spawns `sys.executable coordinator-invoke.py` per op. It reaches the warm engine
 through `cc_invoke.cc_invoke`, the library form of the client transport, so the driver itself spawns

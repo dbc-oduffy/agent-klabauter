@@ -56,7 +56,7 @@ def git_made_store(common: Path) -> tuple[Path, list[Path]]:
             f = pack_dir / f"pack-{name}{suffix}"
             f.write_bytes(b"git-made " + suffix.encode())
             files.append(f)
-    (pack_dir / "claude-klabauter-tail").write_text(f"{_GIT_MADE}\n{_STALE}\n", encoding="ascii")
+    (pack_dir / "agent-klabauter-tail").write_text(f"{_GIT_MADE}\n{_STALE}\n", encoding="ascii")
     return pack_dir, files
 
 
@@ -67,11 +67,11 @@ def test_shipped_default_is_paused() -> None:
 
 def test_flush_leaves_a_git_made_pack_and_its_rev_intact(common, git_made_store) -> None:
     pack_dir, files = git_made_store
-    marker_before = (pack_dir / "claude-klabauter-tail").read_bytes()
+    marker_before = (pack_dir / "agent-klabauter-tail").read_bytes()
     go._flush_pack(common, _pending(3, b"paused"))
     for f in files:
         assert f.exists(), f"{f.name} was deleted while paused"
-    assert (pack_dir / "claude-klabauter-tail").read_bytes() == marker_before
+    assert (pack_dir / "agent-klabauter-tail").read_bytes() == marker_before
     new_idx = [p for p in pack_dir.glob("pack-*.idx") if _GIT_MADE not in p.name and _STALE not in p.name]
     assert len(new_idx) == 1, "pending must become its own pack"
 

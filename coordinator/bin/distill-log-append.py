@@ -3,7 +3,7 @@
 coordinator/bin/distill-log-append.py — thin CLI wrapper over
 coordinator_core.distill.log_append.
 
-Purpose: the claude-klabauter-owned canonical-log WRITER. Every distill-run append to
+Purpose: the agent-klabauter-owned canonical-log WRITER. Every distill-run append to
 `state/distillation-log.md` (or any canonical-format log file) should go THROUGH this
 tool — never a hand-rolled string append — so the on-disk format can never drift from
 what `coordinator_core.distill._common.parse_distillation_log` consumes.
@@ -34,18 +34,18 @@ Negative-spec: does not rewrite existing rows, does not reorder `## Run` blocks,
 never writes a partial batch — a batch reaches disk whole or not at all.
 
 Relocated from bin/distill-log-append.py (DEC-3, 2026-07-23
-Claude-klabauter-driven-ceremony-redesign) to coordinator/bin/ conventions — discoverability
-(fleet `resolve-claude-klabauter-bin` machinery points at coordinator/bin, not top-level bin/)
+Agent-klabauter-driven-ceremony-redesign) to coordinator/bin/ conventions — discoverability
+(fleet `resolve-agent-klabauter-bin` machinery points at coordinator/bin, not top-level bin/)
 plus Windows `.cmd` twin coverage. The old bin/ path is now a thin deprecation
 forwarder; see that file. The engine root is resolved via cc_invoke's
-resolve_colocated_claude_klabauter_root ladder: this file's own coordinator/bin/ parent-of-
+resolve_colocated_agent_klabauter_root ladder: this file's own coordinator/bin/ parent-of-
 parent location is tried FIRST (self-location, zero external dependency, cannot be
-unset) and accepted once it probes as a real claude-klabauter checkout; the machine-local
+unset) and accepted once it probes as a real agent-klabauter checkout; the machine-local
 registry lookup is a fallback reached only if that probe misses (this file has been
-published/vendored to a location outside the claude-klabauter checkout).
+published/vendored to a location outside the agent-klabauter checkout).
 
 Spec backlink: pln-distill-ceremony-mechanical-su-1bcb38 § C7
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C6
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C6
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         description=(
-            "Append canonical row(s) to a distillation log via the claude-klabauter writer. "
+            "Append canonical row(s) to a distillation log via the agent-klabauter writer. "
             "For multiple rows, ALWAYS use --batch (JSON Lines file, or '-' for stdin) — "
             "one invocation, validated all-or-nothing — never a loop of single-row calls "
             "and NEVER a hand-rolled string append."

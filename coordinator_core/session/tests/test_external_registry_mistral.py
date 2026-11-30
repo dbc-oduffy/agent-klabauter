@@ -102,7 +102,7 @@ def test_mistral_register_lookup_snapshot_and_unregister(tmp_path: Path, monkeyp
     monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
     monkeypatch.setattr(harness_registry, "registry_dir", lambda: None)
 
-    cwd = tmp_path / "claude-klabauter"
+    cwd = tmp_path / "agent-klabauter"
     cwd.mkdir()
 
     parents = [_proc("zsh", pid=500),
@@ -112,7 +112,7 @@ def test_mistral_register_lookup_snapshot_and_unregister(tmp_path: Path, monkeyp
         create_time=lambda: 1700000000.0,
         is_running=lambda: True,
     ))
-    vibe_name = "mistral-claude-klabauter-02a205b1-on-mac-mini"
+    vibe_name = "mistral-agent-klabauter-02a205b1-on-mac-mini"
     rec = registry.register_current({
         "session_id": SID_VIBE,
         "cwd": str(cwd),

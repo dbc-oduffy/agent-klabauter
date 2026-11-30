@@ -7,8 +7,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from _unimatrix import paths, proc
@@ -20,9 +22,25 @@ def _legs():
     return paths.state_dir() / "muse-legs"
 
 
+def _windows_folder(folder_id):
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, folder_id, None, 0, buf):
+        raise OSError("Windows user folder unavailable")
+    return Path(buf.value)
+
+
+def _data_home():
+    configured = os.environ.get("XDG_DATA_HOME")
+    if configured:
+        return Path(configured)
+    home = _windows_folder(40) if sys.platform == "win32" else Path.home()
+    return home / ".local" / "share"
+
+
 def _native_record(sid):
-    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-    return data / "muse" / "runtime" / "muse" / "sessions" / f"{sid}.json"
+    return _data_home() / "muse" / "runtime" / "muse" / "sessions" / f"{sid}.json"
 
 
 def _read(path):
@@ -43,15 +61,59 @@ def _registered_pid(record, sid):
     return int(match[1]) if match and int(match[1]) < 2**31 else None
 
 
+def _windows_session_dir(sid):
+    ident = uuid.UUID(sid)
+    if ident.version != 7:
+        return None
+    day = datetime.fromtimestamp((ident.int >> 80) / 1000, timezone.utc)
+    return _data_home() / "muse" / "sessions" / day.strftime("%Y/%m/%d") / sid
+
+
+def _windows_tui_owner(sid):
+    try:
+        directory = _windows_session_dir(sid)
+        if directory is None:
+            return None
+        holders = proc._win_lock_holder_pids(directory / ".session.lock")
+        if not holders or len(holders) != 1:
+            return None
+        pid = holders[0]
+        argv = proc._process_argv(pid)
+        launcher = shutil.which("muse") or _windows_folder(28) / "Programs" / "muse" / "muse.cmd"
+        if not argv or not Path(launcher).is_file():
+            return None
+        image = Path(argv[0]).resolve()
+        if (image.parent != Path(launcher).resolve().parent or
+                not re.fullmatch(r"muse-bin-[\w.-]+\.exe", image.name, re.I)):
+            return None
+        if proc._win_lock_holder_pids(directory / "session.jsonl") != holders:
+            return None
+        birth = int(proc.proc_start(pid))
+        for log in directory.glob("cli-*.log"):
+            created = log.stat().st_ctime_ns // 100 + 116444736000000000
+            if created < birth:
+                continue
+            with log.open("rb") as stream:
+                if b'event="session.bind" host="cli" mode="tui"' in stream.read(16384):
+                    return pid
+    except (OSError, ValueError, OverflowError):
+        return None
+    return None
+
+
 def _owner(sid):
     row = _read(_legs() / f"{sid}.json")
     if row.get("session_id") != sid or type(row.get("pid")) is not int:
         return None
-    record = row.get("native_record")
-    if not isinstance(record, str) or Path(record).name != f"{sid}.json":
-        return None
-    if _registered_pid(Path(record), sid) != row["pid"]:
-        return None
+    if sys.platform == "win32" and row.get("owner_source") == "muse-tui-lock":
+        if _windows_tui_owner(sid) != row["pid"]:
+            return None
+    else:
+        record = row.get("native_record")
+        if not isinstance(record, str) or Path(record).name != f"{sid}.json":
+            return None
+        if _registered_pid(Path(record), sid) != row["pid"]:
+            return None
     try:
         if row.get("proc_start") and proc.proc_start(row["pid"]) == row["proc_start"]:
             return row
@@ -196,11 +258,16 @@ def handle_hook(payload, emit):
         return
     sid = payload.get("session_id")
     event = payload.get("hook_event_name")
-    if (not canonical_session_uuid(sid) or sid != _session_hint(os.environ)
+    hint = _session_hint(os.environ)
+    if (not canonical_session_uuid(sid) or (sid != hint and
+            (sys.platform != "win32" or "MUSE_SESSION_ID" in os.environ or "MUSE_THREAD_ID" in os.environ))
             or event not in ("SessionStart", "SessionEnd", "UserPromptSubmit")):
         return
     record = _native_record(sid)
     pid = _registered_pid(record, sid)
+    windows_tui = pid is None and sys.platform == "win32"
+    if windows_tui:
+        pid = _windows_tui_owner(sid)
     if not pid or not _ancestor(pid):
         return
     birth = proc.proc_start(pid)
@@ -219,11 +286,14 @@ def handle_hook(payload, emit):
                 _retire(path)
             return
         if not owner:
-            if not _verified_root(sid, pid) or proc.proc_start(pid) != birth:
+            if (not windows_tui and not _verified_root(sid, pid)) or proc.proc_start(pid) != birth:
                 return
             if queue.exists():
                 _preserve(queue, "retired")
             row = {"session_id": sid, "pid": pid, "proc_start": birth, "native_record": str(record)}
+            if windows_tui:
+                row.pop("native_record")
+                row["owner_source"] = "muse-tui-lock"
             _replace_bytes(path, json.dumps(row).encode())
         if event != "UserPromptSubmit" or not queue.is_file():
             return

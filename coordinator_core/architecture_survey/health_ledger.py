@@ -10,7 +10,7 @@ from coordinator_core.architecture_survey.contract import Decision
 from coordinator_core.ops.check_arch_audit_staleness import (
     _STATE_ROOT_OVERRIDE_ENV,
     _claude_home,
-    _claude_klabauter_root,
+    _agent_klabauter_root,
     _same_path,
 )
 
@@ -27,7 +27,7 @@ def _ledger_path(repo_root: Path) -> Path:
     if override:
         return Path(override) / LEDGER_NAME
     if _same_path(str(repo_root), _claude_home()):
-        engine_tree = _claude_klabauter_root()
+        engine_tree = _agent_klabauter_root()
         if engine_tree is not None:
             return Path(engine_tree) / "state" / LEDGER_NAME
     return repo_root / "state" / LEDGER_NAME

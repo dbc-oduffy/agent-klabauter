@@ -224,7 +224,7 @@ def _resolve_handoff_dirs(worktree_root: Path) -> Tuple[List[Path], Optional[str
 
     Returns ``(dirs, warning)`` — ``warning`` is a diagnostic string, non-None only
     when ``worktree_root`` genuinely IS the meta-repo (``is_meta_repo`` truthy) but
-    resolving the central claude-klabauter root then raised, so the caller falls back to the
+    resolving the central agent-klabauter root then raised, so the caller falls back to the
     per-repo ``state/handoffs`` dir instead of the real central location — meaning
     ``claimed_by:`` (or legacy ``consumed_by:``) handoffs living there are invisible to
     Axis-1 widening. Surfaced
@@ -661,11 +661,11 @@ _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 #: ``f"cross-repo: deliver {title} memo from {sender}"`` in
 #: ``coordinator_core.ops.fleet.memo_send._commit_delivered_memo``. A commit
 #: carrying this subject IN THIS TREE was produced by a SIBLING repo's engine
-#: committing across the tree boundary: claude-klabauter's own sends land in the
+#: committing across the tree boundary: agent-klabauter's own sends land in the
 #: receiver's tree, never here, so the sender slug is by construction foreign
 #: (empirically: claude-central-em, coordinator-content-repo-em, example-cockpit-repo-em,
 #: example-retrieval-repo-em, example-market-data-repo-em, example-retrieval-repo-ue-addon-em,
-#: example-game-repo-em, example-store-repo-em — never a claude-klabauter slug across all 602
+#: example-game-repo-em, example-store-repo-em — never a agent-klabauter slug across all 602
 #: delivery commits in history).
 _FOREIGN_DELIVERY_SUBJECT_RE = re.compile(r"^cross-repo: deliver .+ memo from \S+$")
 
@@ -733,12 +733,12 @@ def _sibling_homed_session_ids(
     ``state/subagent-share/<session-id>/`` directory, a
     ``state/ceremony/<kind>/<session-id-prefix>-<stamp>.json`` record — in the
     repo it is homed in, i.e. the tree it was launched against. A session homed
-    in coordinator-content-repo that commits into claude-klabauter's tree therefore leaves those
+    in coordinator-content-repo that commits into agent-klabauter's tree therefore leaves those
     artifacts in DoE's tree, not here. Since completion entries are single-repo
     by construction (``completion.reconcile_commits`` enumerates a session's
     commits via ``git log --grep`` against ``main_worktree_root(repo_root)``
     only, and an entry is written at the session's own workstream-complete in
-    its own home repo), claude-klabauter owes no completion entry for such a session and
+    its own home repo), agent-klabauter owes no completion entry for such a session and
     none will ever exist.
 
     PREDICATE — positive evidence in a sibling tree, and nothing else:
@@ -746,12 +746,12 @@ def _sibling_homed_session_ids(
     OTHER than this one carries one of the two session-scoped artifacts above
     for that exact id. Presence of the same session's artifacts in THIS tree is
     deliberately NOT disqualifying: a sibling-homed session that dispatches a
-    subagent while working in claude-klabauter's tree provisions a share directory here
+    subagent while working in agent-klabauter's tree provisions a share directory here
     too (4 of 95 sibling-homed ids over 2026-07-26..29 did exactly that), so
     treating a local footprint as proof of local homing would misclassify them.
 
     Why NOT the inverse test, "absent from this repo's own ``state/`` tree":
-    it is the tempting cheap predicate and it fails OPEN. 36 of 85 claude-klabauter-homed
+    it is the tempting cheap predicate and it fails OPEN. 36 of 85 agent-klabauter-homed
     orphan session ids over 2026-07-26..29 left no ``state/`` footprint at all
     (a session that dispatches no subagent and runs no ceremony leaves none),
     so absence-of-local-footprint would relabel 36 genuine orphans as somebody
@@ -761,7 +761,7 @@ def _sibling_homed_session_ids(
     Why NOT the commit trailers: they carry no home-repo marker. Across the
     same window the trailer key sets of the two populations differ only in
     incidental content (``Deliverable-Id`` appears on 75 of 94 sibling-homed
-    orphan commits and 6 of 87 claude-klabauter-homed ones — a baton marker, not a home
+    orphan commits and 6 of 87 agent-klabauter-homed ones — a baton marker, not a home
     marker). Nothing in the trailer block names the authoring session's tree.
     Making this classifiable from the commit alone needs a new trailer, which
     is a fleet-wide contract change, not a local one.
@@ -927,7 +927,7 @@ def _foreign_delivery_commits(
     """Identify the commits on ``day`` a sibling repo's engine authored.
 
     PREDICATE — conjunction of two facts, both required:
-      1. the subject is the delivery subject claude-klabauter's own memo-send engine
+      1. the subject is the delivery subject agent-klabauter's own memo-send engine
          generates (``_FOREIGN_DELIVERY_SUBJECT_RE``), and
       2. every path the commit touches is under ``cross-repo/inbox/``
          (``_FOREIGN_DELIVERY_PATH_PREFIX``) — the pathspec
@@ -936,7 +936,7 @@ def _foreign_delivery_commits(
     Why NOT "has no ``Session-Id:`` trailer", the tempting structural fact:
     it is a strictly WIDER set and using it would hide real orphans. Over
     2026-07-26..29, 208 commits carry no trailer, but only 171 are
-    deliveries; the other 37 are claude-klabauter's own commits that simply lost the
+    deliveries; the other 37 are agent-klabauter's own commits that simply lost the
     trailer (subjects like ``install:``, ``dogfood:``, ``fleet:``, ``F7b:``).
     Those 37 are exactly the genuine orphans the sweep exists to surface, so
     absence-of-trailer is corroborating evidence, never the test.
@@ -952,7 +952,7 @@ def _foreign_delivery_commits(
     ``prepare-commit-msg`` hook injected a FALSE ``Session-Id`` onto foreign
     deliveries (see ``memo_send``'s module docstring); 172 historical
     delivery commits carry one. Those commits are still foreign-authored and
-    still have no claude-klabauter session behind them.
+    still have no agent-klabauter session behind them.
 
     Merge commits are excluded by construction — ``--name-only`` emits no
     paths for them, and an empty path set is never treated as satisfying
@@ -1025,7 +1025,7 @@ def day_coverage_sweep(worktree_root: Path, day: str) -> dict:
     Unclaimed commits are partitioned four ways:
       - FOREIGN-AUTHORED: a sibling repo's engine committed the commit
         directly into this tree while delivering a cross-repo memo. No
-        claude-klabauter session authored it, so no completion entry can ever claim
+        agent-klabauter session authored it, so no completion entry can ever claim
         it and none is expected — see ``_foreign_delivery_commits`` for the
         predicate and why absence of a ``Session-Id:`` trailer is NOT it.
         Tested BEFORE the trailer-driven buckets below, because the
@@ -1049,7 +1049,7 @@ def day_coverage_sweep(worktree_root: Path, day: str) -> dict:
         evidence of local ownership and outranks sibling-tree evidence, so this
         partition only ever reclassifies what would otherwise be orphaned.
       - GENUINELY ORPHANED: none of the above — no trailer, or a trailer
-        matching nothing known, on a commit some claude-klabauter session did author.
+        matching nothing known, on a commit some agent-klabauter session did author.
 
     READ-ONLY: performs zero writes. Does not fold anything into any
     entry's ``commits:`` list, mutate any handoff, or run any mutating git

@@ -136,7 +136,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "plan-tasks-test@claude-klabauter.test")
+    _git("config", "user.email", "plan-tasks-test@agent-klabauter.test")
     _git("config", "user.name", "Plan Tasks Test")
     _git("config", "commit.gpgsign", "false")
 
@@ -1783,7 +1783,7 @@ def test_stamp_refuses_disposition_ref_field_alone(tmp_path: Path) -> None:
 #
 # These tests fully fake the loaded coordinator-harvest-deferrals module (via
 # monkeypatching plan_tasks_mutate._load_harvest_module) rather than exercise
-# the real CLI subprocess/CLAUDE_KLABAUTER_ROOT resolution — that CLI has its own test
+# the real CLI subprocess/AGENT_KLABAUTER_ROOT resolution — that CLI has its own test
 # suite (coordinator/bin/tests/test_plan_tasks_spine_and_harvest.py et al.).
 # What's under test HERE is plan_tasks_mutate.py's OWN delegation logic:
 # the pm_approved-gate-before-dispatch ordering, the idempotency-key reuse,

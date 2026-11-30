@@ -19,7 +19,7 @@ Two-call-BATCH shape (2026-08-06, F9 fix — replaces a prior two-call-PER-
 CANDIDATE shape that committed once per entry: a 36-entry sweep was 36 commits
 racing anything else touching HEAD on this shared worktree, and lost one to
 `cannot lock ref 'HEAD': is at ... but expected ...` — see
-state/handoffs/2026-08-06-claude-klabauter-dogfood-engine-fixes.md § D):
+state/handoffs/2026-08-06-agent-klabauter-dogfood-engine-fixes.md § D):
     Call 1 (whole set): dry_run:true, entry_paths=<every candidate> — preview
         (dest computed per item, no mutation). An item whose preview carries
         an error (path-traversal escape) is dropped with a WARN, never
@@ -236,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if failures:
         print(
-            f"prune-closed-improvements.py: WARN: {len(failures)} entr(ies) failed to archive -- check claude-klabauter logs",
+            f"prune-closed-improvements.py: WARN: {len(failures)} entr(ies) failed to archive -- check agent-klabauter logs",
             file=sys.stderr,
         )
         for path, reason in failures:

@@ -34,7 +34,7 @@ def _row(name: str, dest_sigil: str, source: str = "dist/klabauter-toplevel") ->
 
 
 def _setup(monkeypatch, tmp_path, repos, *, rows, mirror_root=None, portable: bool = True) -> None:  # noqa: F811
-    """Anchor repo carries the portable rows; the registry maps `claude_klabauter` to `mirror_root`."""
+    """Anchor repo carries the portable rows; the registry maps `agent_klabauter` to `mirror_root`."""
     _set_anchor(monkeypatch, repos, SID)
     monkeypatch.setenv(FLAG_ENV, "on")
     machine_profile.reset_cache()
@@ -46,7 +46,7 @@ def _setup(monkeypatch, tmp_path, repos, *, rows, mirror_root=None, portable: bo
     reg_dir.mkdir()
     target = mirror_root if mirror_root is not None else repos["foreign"]
     (reg_dir / "registry.local.toml").write_text(
-        "[publish.mirrors.claude_klabauter]\npath = '%s'\n" % _posix(target), encoding="utf-8"
+        "[publish.mirrors.agent_klabauter]\npath = '%s'\n" % _posix(target), encoding="utf-8"
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
 
@@ -60,7 +60,7 @@ def _reason(result) -> str:
     return result["hookSpecificOutput"]["additionalContext"]
 
 
-OWN_ROW = [_row("klabauter-top", "publish-mirror:claude_klabauter")]
+OWN_ROW = [_row("klabauter-top", "publish-mirror:agent_klabauter")]
 
 
 def test_git_apply_into_own_row_tree_is_allowed(repos, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:  # noqa: F811
@@ -127,7 +127,7 @@ def test_tree_that_is_no_rows_destination_is_denied(repos, monkeypatch: pytest.M
 
 
 def test_row_whose_source_is_another_repo_is_denied(repos, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:  # noqa: F811
-    rows = [_row("klabauter-top", "publish-mirror:claude_klabauter", source="plugin-source:other/bin")]
+    rows = [_row("klabauter-top", "publish-mirror:agent_klabauter", source="plugin-source:other/bin")]
     _setup(monkeypatch, tmp_path, repos, rows=rows)
 
     result = _run(repos, f"git -C {_posix(repos['foreign'])} apply patch.diff")

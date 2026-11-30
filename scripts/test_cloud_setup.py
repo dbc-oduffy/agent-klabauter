@@ -19,7 +19,7 @@ reads `sys.stdin` -- so it no longer simulates a closed stdin (Finding 3,
 `code-reviewer` 2026-09-06: the prior `_ClosedStdin` patch was provably vacuous,
 since deleting it changed no assertion's outcome). The real closed-stdin contract on
 the one subprocess this module hands a live stdin to is pinned directly instead, by
-`test_run_claude_klabauter_setup_argv_names_coordinator_root`'s assertion that
+`test_run_agent_klabauter_setup_argv_names_coordinator_root`'s assertion that
 `stdin=subprocess.DEVNULL` is present in the real `subprocess.run` kwargs.
 
 Run: python3 -m pytest scripts/test_cloud_setup.py -q
@@ -76,9 +76,9 @@ def _restore_process_env():
     script exports the values itself). Under pytest that write outlives the test.
 
     Measured 2026-09-06: without this,
-    `test_setup.py::test_resolve_claude_klabauter_root_repo_root_default` fails roughly one
+    `test_setup.py::test_resolve_agent_klabauter_root_repo_root_default` fails roughly one
     run in three, resolving the engine root to THIS file's tmp_path — because
-    `resolve_claude_klabauter_root` reads `COORDINATOR_ENGINE_ROOT` and a cloud arm had left
+    `resolve_agent_klabauter_root` reads `COORDINATOR_ENGINE_ROOT` and a cloud arm had left
     one behind. It only fails when random ordering happens to run that test after
     this module, which is what made it look like a flake in a file this module does
     not touch. A cross-file leak from an autouse-free fixture, not flakiness.
@@ -165,11 +165,11 @@ def _patch_network_steps_ok(monkeypatch, cloud_mod):
     """Stub every network/subprocess-touching step to a hermetic no-op success."""
     monkeypatch.setattr(cloud_mod, "clone_repo", lambda name: None)
 
-    def _fake_run_claude_klabauter_setup(report):
+    def _fake_run_agent_klabauter_setup(report):
         report.container_optin_requested = True
         report.setup_exit_code = 0
 
-    monkeypatch.setattr(cloud_mod, "run_claude_klabauter_setup", _fake_run_claude_klabauter_setup)
+    monkeypatch.setattr(cloud_mod, "run_agent_klabauter_setup", _fake_run_agent_klabauter_setup)
     monkeypatch.setattr(cloud_mod, "apply_settings_manifest_env", lambda report: None)
 
 
@@ -181,7 +181,7 @@ def _patch_network_steps_all_raise(monkeypatch, cloud_mod):
         raise RuntimeError("stubbed network failure: run scripts/setup.py")
 
     monkeypatch.setattr(cloud_mod, "clone_repo", _raise_clone)
-    monkeypatch.setattr(cloud_mod, "run_claude_klabauter_setup", _raise_setup)
+    monkeypatch.setattr(cloud_mod, "run_agent_klabauter_setup", _raise_setup)
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +253,7 @@ def test_every_network_step_failing_is_named_not_silent(monkeypatch, tmp_path, c
 # ---------------------------------------------------------------------------
 
 
-def test_run_claude_klabauter_setup_argv_names_coordinator_root(monkeypatch, tmp_path, cloud_mod):
+def test_run_agent_klabauter_setup_argv_names_coordinator_root(monkeypatch, tmp_path, cloud_mod):
     scratch_clones = _make_scratch_clones(cloud_mod, tmp_path)
     monkeypatch.setattr(cloud_mod, "CLONES", scratch_clones)
 
@@ -273,7 +273,7 @@ def test_run_claude_klabauter_setup_argv_names_coordinator_root(monkeypatch, tmp
     monkeypatch.setattr(cloud_mod.subprocess, "run", _fake_run)
 
     report = cloud_mod.Report()
-    cloud_mod.run_claude_klabauter_setup(report)
+    cloud_mod.run_agent_klabauter_setup(report)
 
     argv = captured_argv["argv"]
     assert "--coordinator-root" in argv
@@ -290,7 +290,7 @@ def test_run_claude_klabauter_setup_argv_names_coordinator_root(monkeypatch, tmp
     assert captured_kwargs.get("stdin") is cloud_mod.subprocess.DEVNULL
 
 
-def test_run_claude_klabauter_setup_records_nonzero_exit_code(monkeypatch, tmp_path, cloud_mod):
+def test_run_agent_klabauter_setup_records_nonzero_exit_code(monkeypatch, tmp_path, cloud_mod):
     """DR-411's audit case: a PEP-668 refusal (exit 96) must be recoverable from
     the report, not just the raised exception's message."""
     scratch_clones = _make_scratch_clones(cloud_mod, tmp_path)
@@ -308,7 +308,7 @@ def test_run_claude_klabauter_setup_records_nonzero_exit_code(monkeypatch, tmp_p
 
     report = cloud_mod.Report()
     with pytest.raises(RuntimeError):
-        cloud_mod.run_claude_klabauter_setup(report)
+        cloud_mod.run_agent_klabauter_setup(report)
 
     assert report.container_optin_requested is True
     assert report.setup_exit_code == 96
@@ -348,7 +348,7 @@ def test_host_precondition_refuses_on_non_linux_and_records_nothing_executed(
         raise AssertionError("no step may run when the host precondition fails")
 
     monkeypatch.setattr(cloud_mod, "clone_repo", _fail_if_called)
-    monkeypatch.setattr(cloud_mod, "run_claude_klabauter_setup", _fail_if_called)
+    monkeypatch.setattr(cloud_mod, "run_agent_klabauter_setup", _fail_if_called)
 
     rc = cloud_mod.main()
 
@@ -429,7 +429,7 @@ def test_non_ascii_step_detail_under_ascii_stdout_still_exits_zero(
     def _raise_with_non_ascii_detail(report):
         raise RuntimeError("clone failed: dépôt introuvable")
 
-    monkeypatch.setattr(cloud_mod, "run_claude_klabauter_setup", _raise_with_non_ascii_detail)
+    monkeypatch.setattr(cloud_mod, "run_agent_klabauter_setup", _raise_with_non_ascii_detail)
 
     fake_stdout = _AsciiOnlyStdout()
     monkeypatch.setattr(sys, "stdout", fake_stdout)
@@ -456,7 +456,7 @@ class _Ok:
 def _publish_mirror_env(cloud_mod, monkeypatch, tmp_path, *, engine, mirror):
     """Pin the two things this step reads: where the engine clone is, and which
     roots a mirror checkout is searched under."""
-    monkeypatch.setitem(cloud_mod.CLONES, "claude-klabauter", {"url": "u", "dest": str(engine)})
+    monkeypatch.setitem(cloud_mod.CLONES, "agent-klabauter", {"url": "u", "dest": str(engine)})
     monkeypatch.setattr(cloud_mod, "retrieval_search_roots", lambda: [tmp_path])
     monkeypatch.setattr(cloud_mod, "_machine_local_argv", lambda: ["machine-local"])
     calls: list = []
@@ -472,30 +472,30 @@ def _publish_mirror_env(cloud_mod, monkeypatch, tmp_path, *, engine, mirror):
 def test_a_separate_mirror_checkout_is_registered(cloud_mod, monkeypatch, tmp_path):
     engine = tmp_path / "engine-clone"
     (engine / ".git").mkdir(parents=True)
-    mirror = tmp_path / "claude-klabauter"
+    mirror = tmp_path / "agent-klabauter"
     (mirror / ".git").mkdir(parents=True)
     calls = _publish_mirror_env(cloud_mod, monkeypatch, tmp_path, engine=engine, mirror=mirror)
 
     report = cloud_mod.Report()
     cloud_mod.register_publish_mirror_keys(report)
 
-    assert report.machine_local_keys["publish.mirrors.claude_klabauter.path"] == str(mirror)
+    assert report.machine_local_keys["publish.mirrors.agent_klabauter.path"] == str(mirror)
     assert calls == [
-        ["machine-local", "set", "publish.mirrors.claude_klabauter.path", str(mirror)]
+        ["machine-local", "set", "publish.mirrors.agent_klabauter.path", str(mirror)]
     ]
 
 
 def test_the_engine_clone_is_never_written_into_the_publish_key(
     cloud_mod, monkeypatch, tmp_path
 ):
-    """The live trap, refused at the seeding layer: `repos.claude_klabauter` is
+    """The live trap, refused at the seeding layer: `repos.agent_klabauter` is
     the DEPLOYED ENGINE -- a real clone on `main` with a live push remote -- and
     a publish target resolving there pushes onto the published mirror's default
     branch with nothing warning. The two keys are different keys for exactly
     this reason, so the engine clone is rejected rather than registered even
     though it is a valid checkout of the right repository.
     """
-    engine = tmp_path / "claude-klabauter"
+    engine = tmp_path / "agent-klabauter"
     (engine / ".git").mkdir(parents=True)
     calls = _publish_mirror_env(cloud_mod, monkeypatch, tmp_path, engine=engine, mirror=None)
 
@@ -503,7 +503,7 @@ def test_the_engine_clone_is_never_written_into_the_publish_key(
     cloud_mod.register_publish_mirror_keys(report)
 
     assert calls == []
-    verdict = report.machine_local_keys["publish.mirrors.claude_klabauter.path"]
+    verdict = report.machine_local_keys["publish.mirrors.agent_klabauter.path"]
     assert verdict.startswith("skipped:")
     assert str(engine) in verdict
 
@@ -521,7 +521,7 @@ def test_a_container_with_no_mirror_checkout_records_why_and_does_not_fail(
     report = cloud_mod.Report()
     cloud_mod.register_publish_mirror_keys(report)
 
-    assert "skipped" in report.machine_local_keys["publish.mirrors.claude_klabauter.path"]
+    assert "skipped" in report.machine_local_keys["publish.mirrors.agent_klabauter.path"]
 
 
 # --- IBMFR item 29 re-confirm regressions: node22 PATH pin, LSP-plugin record

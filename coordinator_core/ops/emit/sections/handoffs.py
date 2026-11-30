@@ -13,7 +13,7 @@ emits/validates NEW vocabulary only (``HandoffStatus = Literal["open", "claimed"
 (d652253c) is unchanged and this shim never widens it: coercion happens strictly
 BEFORE the pydantic model, never after. What's restored is the P1/P3 old->new coerce shim at
 ingest, because the "corpus migration already re-expressed every live/archived record" premise
-that justified retiring it (commit 5372260e) held only for claude-klabauter's OWN corpus — this section
+that justified retiring it (commit 5372260e) held only for agent-klabauter's OWN corpus — this section
 also runs against consumer repos' `state/handoffs/` + `archive/handoffs/` trees (example-retrieval-repo,
 Example-cockpit-repo, etc.), which were verified un-migrated on 2026-07-23 (example-retrieval-repo: 100% old
 vocabulary; example-cockpit-repo: majority old vocabulary, including ``deployment_state: abandoned``
@@ -60,7 +60,7 @@ Exit condition (named, not open-ended): this tolerance retires again once every 
 on-disk handoff corpus is migrated to the new vocabulary (``active``→``open``,
 ``consumed``→``claimed``, ``consumed_at``→``claimed_at``, ``consumed_by``→``claimed_by``,
 ``abandoned``→``continued``/``closed``) AND a pre-flight consumer-corpus scan confirms zero
-surviving old tokens — not on a timer, not on claude-klabauter's own corpus alone.
+surviving old tokens — not on a timer, not on agent-klabauter's own corpus alone.
 Spec backlink: pln-handoff-lifecycle-vocabulary-o-22ada6 § C7.
 
 ``deployment_state: abandoned`` splits into two new terminals that don't map 1:1
@@ -268,7 +268,7 @@ def _derive_handoff_id(repo: str, path: Optional[str]) -> tuple[str, str]:
     handoff eventually makes), which would silently re-point this key mid-life — a join key
     that mutates out from under its consumers on a routine housekeeping move is worse than no
     key. The basename survives that move untouched. ``repo`` qualifies the pair because the
-    cockpit corpus aggregates records across repos (claude-klabauter, coordinator-content-repo, example-retrieval-repo,
+    cockpit corpus aggregates records across repos (agent-klabauter, coordinator-content-repo, example-retrieval-repo,
     example-cockpit-repo, …) and a timestamp-prefixed basename (``2026-07-19-foo.md``) is exactly the
     shape that can collide between two repos emitting on the same day.
 

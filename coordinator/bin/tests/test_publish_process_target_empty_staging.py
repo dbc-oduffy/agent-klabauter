@@ -130,7 +130,7 @@ def _run_row(tmp_path, monkeypatch, *, only_paths, shadow_files, rename_pairs=()
         identity_file_exists=True,
         identity=None,
         dry_run=False,
-        engine_ctx=publish.PercolateEngineContext(engine_claude_klabauter=object(), store={}),
+        engine_ctx=publish.PercolateEngineContext(engine_agent_klabauter=object(), store={}),
         percolate_store_path=tmp_path / "store.yaml",
         publish_sync_module=publish._import_publish_sync(tmp_path),
         published_files_sink=set(),
@@ -214,7 +214,7 @@ def test_sync_module_lacking_only_paths_is_reported_before_any_row_work(tmp_path
             identity_file_exists=True,
             identity=None,
             dry_run=False,
-            engine_ctx=publish.PercolateEngineContext(engine_claude_klabauter=object(), store={}),
+            engine_ctx=publish.PercolateEngineContext(engine_agent_klabauter=object(), store={}),
             publish_sync_module=_Lagging,
             source_shadow=tmp_path / "shadow",
             only_paths=frozenset({"a.txt"}),
@@ -240,7 +240,7 @@ def test_only_paths_without_a_source_shadow_is_refused(tmp_path):
             identity_file_exists=True,
             identity=None,
             dry_run=False,
-            engine_ctx=publish.PercolateEngineContext(engine_claude_klabauter=object(), store={}),
+            engine_ctx=publish.PercolateEngineContext(engine_agent_klabauter=object(), store={}),
             only_paths=frozenset({"a.txt"}),
         )
 

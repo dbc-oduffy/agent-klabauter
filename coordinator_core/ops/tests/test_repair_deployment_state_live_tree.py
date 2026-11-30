@@ -70,7 +70,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "repair-live-test@claude-klabauter.test")
+    _git("config", "user.email", "repair-live-test@agent-klabauter.test")
     _git("config", "user.name", "Repair Live Test")
     _git("config", "commit.gpgsign", "false")
 

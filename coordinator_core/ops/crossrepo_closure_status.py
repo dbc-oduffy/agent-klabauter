@@ -59,7 +59,7 @@ Negative-spec:
     in the module docstring, not silently patched over.
   - Does NOT write any file, shard, or artifact — pure read + compute + return.
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C15 / AC7
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C15 / AC7
 """
 
 from __future__ import annotations

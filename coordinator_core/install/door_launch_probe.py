@@ -73,15 +73,25 @@ def classify_launch_failure(
 
 
 def _default_runner(argv: list, timeout: float) -> Tuple[int, str]:
-    proc = subprocess.run(
+    # trap: a grandchild that inherits the pipe holds it open, so run()'s
+    # post-kill communicate() waits on that grandchild past the timeout. On
+    # timeout, kill the child and raise without draining; the daemon reader
+    # threads end when the grandchild does.
+    proc = subprocess.Popen(
         argv,
-        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
         errors="replace",
-        timeout=timeout,
         **no_console_creationflags(),
     )
-    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise
+    return proc.returncode, out or ""
 
 
 def probe_launch(image: Path, *, runner: Optional[Runner] = None) -> Tuple[bool, str]:

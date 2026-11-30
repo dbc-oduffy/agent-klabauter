@@ -162,7 +162,7 @@ _PRIMITIVE_MODULE = "coordinator_core/git/run.py"
 #: away; a row here says "migrating would BREAK this module", so it is not
 #: debt and must not be counted as any.
 #:
-#: `remove-claude-klabauter-precommit-hook.py` removes an installed `.git/hooks/
+#: `remove-agent-klabauter-precommit-hook.py` removes an installed `.git/hooks/
 #: pre-commit` gate chain, and its ratified negative spec is that it never
 #: imports `coordinator_core` at all -- it has to keep running after the
 #: installer op module and its CLI trampoline are deleted, which is the
@@ -189,7 +189,7 @@ _CONTRACT_EXEMPT_MODULES: frozenset[str] = frozenset(
         "coordinator/bin/frontmatter-parse-check.py",
         "coordinator/bin/klabauter-reconcile.py",
         "coordinator/bin/pre_commit_corpus_artifact_guard.py",
-        "coordinator/bin/remove-claude-klabauter-precommit-hook.py",
+        "coordinator/bin/remove-agent-klabauter-precommit-hook.py",
         "coordinator/bin/tier-last-run.py",
         "coordinator/lib/generate-doctrine-surface-split.py",
         "coordinator/lib/install/coordinator_install.py",

@@ -16,7 +16,7 @@ Repo-root discovery: `REPO_ROOT` is the parent of the directory containing
 the trampoline's `.sh` (i.e. `dirname(script)/..`) — mirrors the bash
 oracle's `$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)`. Because this
 module is a separate importable file (its own `__file__` lives in the
-Claude-klabauter tree, not the trampoline's), the trampoline resolves its OWN
+Agent-klabauter tree, not the trampoline's), the trampoline resolves its OWN
 `REPO_ROOT` before importing and forwards it via the `DEV_SYNC_REPO_ROOT`
 env var; this module falls back to `Path.cwd()` when the env var is absent
 (direct/test invocation, matching the bash oracle's own `cd`-relative
@@ -68,7 +68,7 @@ from coordinator_core.install.plugin_cache_sessions import (
 MARKETPLACE = "coordinator-claude"
 
 # Generator-provenance: writes only into ~/.claude/plugins/cache/<marketplace>/
-# <plugin>/<version>/ under Path.home() -- outside claude-klabauter's own tracked tree.
+# <plugin>/<version>/ under Path.home() -- outside agent-klabauter's own tracked tree.
 GENERATES = []
 
 

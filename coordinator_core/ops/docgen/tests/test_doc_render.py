@@ -28,7 +28,7 @@ FULL_VALUES: dict = {
     "roadmap_id": "rmp-example-abcdef",
     "stub_id": "stb-example-abcdef",
     "authoring_session_path": "state/handoffs/example.md",
-    "from_id": "claude-klabauter-em",
+    "from_id": "agent-klabauter-em",
     "to": "claude-central-em",
     "explicit_summary": "Example memo summary",
     "topic": "example-topic",

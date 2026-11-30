@@ -37,7 +37,7 @@ def _fm(receipt_id: str = "rcp-demo-a1b2c3", **over) -> dict:
         "baton_id": "bat-demo-111111",
         "deliverable_id": "dlv-demo-222222",
         "workstream_id": None,
-        "repo": "claude-klabauter",
+        "repo": "agent-klabauter",
         "plan_path": "docs/plans/x.md",
         "branch": "main",
         "run": {"kind": "execute-plan", "id": "x.workflow"},

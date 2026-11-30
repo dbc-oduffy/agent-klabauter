@@ -12,7 +12,7 @@ This is what stops a future tightening pass (a blanket suppression, a lint auto-
 find-and-replace) from quietly eating a message that has to carry a foreign-repo name to remain
 actionable — the audit's own sample makes the point: `queue_promote.py`'s
 `"machine-local set repos.content_root /path/to/content-repo"` and `state_root.py`'s `"engine.source_root
-<path-to-live-claude-klabauter>"` are the remedy, not noise beside it. Re-run after the disposition
+<path-to-live-agent-klabauter>"` are the remedy, not noise beside it. Re-run after the disposition
 half (C6) to prove no subject-class site regressed.
 
 NEGATIVE SPEC: this suite does not assert that a NOT-REACHABLE or OUT-OF-CLASS site's foreign
@@ -79,19 +79,19 @@ def _read(rel_path: str) -> str:
 # ---------------------------------------------------------------------------
 
 _SUBJECT_SITES = [
-    ("coordinator_core/engine_root.py", "broken or partial claude-klabauter checkout"),
-    ("coordinator_core/ops/check_rag_state.py", "python3 <claude-klabauter>/scripts/setup.py"),
-    ("coordinator_core/ops/generate_repomap.py", "python3 <claude-klabauter>/scripts/setup.py"),
+    ("coordinator_core/engine_root.py", "broken or partial agent-klabauter checkout"),
+    ("coordinator_core/ops/check_rag_state.py", "python3 <agent-klabauter>/scripts/setup.py"),
+    ("coordinator_core/ops/generate_repomap.py", "python3 <agent-klabauter>/scripts/setup.py"),
     ("coordinator_core/ops/generate_repomap.py", "Install the coordinator-claude plugin"),
-    ("coordinator_core/state_root.py", "engine.source_root <path-to-live-claude-klabauter>"),
-    ("coordinator_core/tracker_holder.py", "/path/to/claude-klabauter"),
-    ("coordinator_core/trusted_root_guard.py", "python3 <claude-klabauter>/scripts/setup.py"),
+    ("coordinator_core/state_root.py", "engine.source_root <path-to-live-agent-klabauter>"),
+    ("coordinator_core/tracker_holder.py", "/path/to/agent-klabauter"),
+    ("coordinator_core/trusted_root_guard.py", "python3 <agent-klabauter>/scripts/setup.py"),
     ("coordinator_core/resolve_coordinator_clone.py", 'os.path.join(claude_home, "plugins", "coordinator-claude")'),
     ("coordinator_core/resolve_coordinator_clone.py", "plugin.mirrors.coordinator-claude.live_path"),
     # abs-path-ok: literal marker copied from the cited source file's own message text, not a
     # path this test resolves or joins.
     ("coordinator_core/resolve_coordinator_clone.py", "flat ~/.claude/plugins/coordinator-claude"),
-    ("coordinator_core/write_guards/nudge_session_display_name_as_identifier.py", '"claude-klabauter"'),
+    ("coordinator_core/write_guards/nudge_session_display_name_as_identifier.py", '"agent-klabauter"'),
     ("coordinator_core/ops/check_generator_output_staleness.py", 'f"coordinator-content-repo@{sha}"'),
     ("coordinator_core/ops/check_generator_output_staleness.py", 'f"coordinator-content-repo:{pair.artifact}"'),
 ]
@@ -117,10 +117,10 @@ def test_probe_document_exists_and_records_the_split():
 def test_row_14_ruling_is_recorded_and_left_alone():
     # Row 14 (docs/plans/.../C6.md): _KNOWN_SLUGS is a symmetric 8-repo constant, not a
     # directed foreign-identity emission -- out of scope, KEEP, ruled by the EM against the
-    # probe's own reading. Confirm it still contains claude-klabauter (untouched) and is not a
+    # probe's own reading. Confirm it still contains agent-klabauter (untouched) and is not a
     # single-repo-only tuple (which would mean someone narrowed it under this plan's cover).
     text = _read("coordinator_core/write_guards/nudge_session_display_name_as_identifier.py")
-    assert '"claude-klabauter"' in text
+    assert '"agent-klabauter"' in text
     assert '"coordinator-content-repo"' in text
 
 

@@ -35,15 +35,15 @@ def resolve_repo_root_or_exit() -> str | int:
     return repo_root
 
 
-def resolve_claude_klabauter_root_or_exit(cli_name: str) -> str | int:
-    from cc_invoke import _resolve_claude_klabauter_root, require_dispatch_engine_on_path
+def resolve_agent_klabauter_root_or_exit(cli_name: str) -> str | int:
+    from cc_invoke import _resolve_agent_klabauter_root, require_dispatch_engine_on_path
 
     try:
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"{cli_name}: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"{cli_name}: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
-    return claude_klabauter_root
+    return agent_klabauter_root
 
 
 def run(
@@ -99,10 +99,10 @@ def run(
 # Dual-read window for the engine-root rename (docs/plans/2026-08-20-an-engine-
 # root-is-not-named-for-the-repo.md), same class as cc_invoke's alias and found
 # by the same mechanism. The PUBLISHED engine and its CLIs are transformed on the
-# way out -- every `claude-klabauter` identifier becomes `claude_klabauter` -- but a
+# way out -- every `agent-klabauter` identifier becomes `agent_klabauter` -- but a
 # published CLI still imports THIS module from the live tree, which is not
-# transformed. So it asks for `resolve_claude_klabauter_root_or_exit` and finds only `resolve_claude_klabauter_root_or_exit`, and dies on
+# transformed. So it asks for `resolve_agent_klabauter_root_or_exit` and finds only `resolve_agent_klabauter_root_or_exit`, and dies on
 # ImportError in whatever ceremony happens to call it rather than in any test.
 # In the mirror this line transforms into a self-assignment: a harmless no-op.
 # Remove it only once no published CLI references the old spelling.
-resolve_claude_klabauter_root_or_exit = resolve_claude_klabauter_root_or_exit
+resolve_agent_klabauter_root_or_exit = resolve_agent_klabauter_root_or_exit

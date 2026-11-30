@@ -28,7 +28,7 @@ Coverage:
       have zero influence on last_run_id/last_run_age_seconds; only the canonical
       log is consulted
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C11
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C11
 """
 
 from __future__ import annotations

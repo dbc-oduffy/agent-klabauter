@@ -72,7 +72,7 @@ generations of defect found in the same session:
   1. The ORIGINAL bash-ported version baked a literal
      `$HOME/.claude/plugins/coordinator-claude/coordinator/bin/...` path into
      every emitted hook. Commit b644d5a9 migrated the whole executable
-     surface into this repo (`claude-klabauter/coordinator/bin/`); that literal
+     surface into this repo (`agent-klabauter/coordinator/bin/`); that literal
      directory has not existed since. Every gate was guarded by a plain
      `[ -f ]` / `[ -x ]` test, so a missing script made the gate a silent
      no-op and the hook still exited 0 — proven empirically: a `settings.json`
@@ -141,7 +141,7 @@ per start on this hardware. A hook is a hot path; an installer is not.
   bypasses "the gate could not run at all," never a genuine finding.
 
   Exit-code clamping (2026-07-29, adopted from
-  `install_claude_klabauter_precommit_hook.py`'s `_gate_block`): a gate's own exit code
+  `install_agent_klabauter_precommit_hook.py`'s `_gate_block`): a gate's own exit code
   used to propagate straight out of this hook via a bare `|| exit $?`. That
   was safe only because every gate registered here happened to exit 0 or 1 —
   a property of the four gate scripts, not of this installer. A pre-commit
@@ -689,7 +689,7 @@ def _gate_block(gate: _Gate, bin_dir: Path) -> List[str]:
     lines += _cannot_run_branch(
         "missing script $_gate_script",
         "run coordinator/bin/install-meta-repo-precommit-hook.py to restore it, "
-        "or coordinator/bin/remove-claude-klabauter-precommit-hook.py if this gate was retired",
+        "or coordinator/bin/remove-agent-klabauter-precommit-hook.py if this gate was retired",
     )
 
     if gate.kind == "python":
@@ -810,7 +810,7 @@ def _refuse_if_not_engine_root() -> Optional[str]:
     cut of this guard compared `coordinator_engine_root()` against this
     module's own root and was very nearly a no-op: called from a live working
     tree, that resolver ANSWERS with that tree
-    (`('/…/claude-klabauter', 'live-working-tree')` measured here), so the two
+    (`('/…/agent-klabauter', 'live-working-tree')` measured here), so the two
     paths agree precisely in the case worth refusing. What distinguishes the
     hazard is the class the resolver already reports beside the path —
     `live-working-tree` means the gate paths about to be frozen into the hook

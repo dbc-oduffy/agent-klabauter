@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# new-project-scaffold.py — CLI trampoline over claude-klabauter
+# new-project-scaffold.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.new_project_scaffold.
 #
 # Port (DOE-PORT R1/BIG_PORT, template-variant #1 — direct-import, no registered
@@ -9,8 +9,8 @@
 # optional pnpm smoke pass) has been ported to
 # coordinator_core/ops/new_project_scaffold.py, co-located test
 # test_new_project_scaffold.py. This file is now a thin DoE-side (contract)
-# trampoline over that claude-klabauter (engine) module, per DR-047 (DoE owns
-# contract/generator, claude-klabauter owns engine).
+# trampoline over that agent-klabauter (engine) module, per DR-047 (DoE owns
+# contract/generator, agent-klabauter owns engine).
 #
 # Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
 # owned by `gen-launcher-shim.py --ensure-unix`, and correct for this shape. On
@@ -25,7 +25,7 @@
 #
 # Fail-loud convention (unchanged from the bash oracle): pre-flight failures
 # (bad args, occupied target dir), a missing/unresolvable DoE-side template
-# sibling, or a pnpm smoke-step failure all exit 1. A claude-klabauter-link failure
+# sibling, or a pnpm smoke-step failure all exit 1. A agent-klabauter-link failure
 # (the engine root unresolvable, or the op module not importable) is treated the
 # same way — sys.exit(1) — because callers (coordinator:new-project skill)
 # depend on this script's exit code to gate scaffold success, and there is no
@@ -52,7 +52,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
     return run_op_main
 
@@ -61,7 +61,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
-        print(f"new-project-scaffold.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"new-project-scaffold.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(

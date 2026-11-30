@@ -23,7 +23,7 @@ port for; a future caller that needs sourced-mode semantics ports that branch
 separately rather than overloading this module's contract.
 
 Port of: resolve-coordinator-clone.sh (DoE 290997c7, 2026-07-22), 804 lines.
-This is the Python-native mirror for claude-klabauter-resident callers, exactly as
+This is the Python-native mirror for agent-klabauter-resident callers, exactly as
 ``coordinator_core.state_root`` and ``coordinator_core.content_root``
 are for their oracles.
 
@@ -101,7 +101,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from coordinator_core._content_root_primitive import content_root_for as _content_root_for
-from coordinator_core._claude_klabauter_root import _machine_local_get
+from coordinator_core._agent_klabauter_root import _machine_local_get
 from coordinator_core.content_root import read_content_root as _read_content_root
 from coordinator_core.machine_resolver import registry_get
 

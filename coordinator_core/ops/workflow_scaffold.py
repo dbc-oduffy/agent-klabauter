@@ -6,7 +6,7 @@ Workflow `.mjs` skeleton from a caller-supplied name/description/phases, plus
 one of the four named house patterns (coordinator_core.ops._workflow_patterns,
 the C3 template SSOT), embedded as a commented fill-in block. Returns the
 composed script TEXT — it does not write to disk; the caller (a DoE bash
-veneer, the claude-klabauter op-invoke CLI via stdout redirect, or an EM) places the
+veneer, the agent-klabauter op-invoke CLI via stdout redirect, or an EM) places the
 file. Scope "none" / COMPUTE_ONLY, mirrors ops/cartography_symbols.py's
 registration pattern.
 

@@ -200,7 +200,7 @@ def test_is_token_skewed_reads_axis1_only_and_ignores_a_stale_source(monkeypatch
 
 
 def test_axis_attribution_records_both_axes_when_both_hold(monkeypatch, tmp_path):
-    """THE ATTRIBUTION TRAP (claude-klabauter-22, 2026-08-26). `is_skewed` used
+    """THE ATTRIBUTION TRAP (agent-klabauter-22, 2026-08-26). `is_skewed` used
     to test axis 2 first and return early, so a count built on the deciding
     axis could never see axis 1 when both held -- under-reporting it BY
     CONSTRUCTION, in the exact case where a publish AND a local source edit

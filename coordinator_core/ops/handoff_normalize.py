@@ -562,7 +562,7 @@ def _normalize_one_text(
 
     `producer` (optional) is the ALREADY-RESOLVED result of
     `coordinator_core.session.producer_resolve.resolve_producer_for_creation`
-    (producer-axis-claude-klabauter-engine-half) — same caller-supplied-parameter
+    (producer-axis-agent-klabauter-engine-half) — same caller-supplied-parameter
     discipline as `carried_deliverable_id`/`minted_by`: only the two creation
     doors resolve and pass it; the batch sweep passes nothing, and this
     function never backfills an absent `producer` onto an existing record.
@@ -745,7 +745,7 @@ def _normalize_one_text(
     # If present: carry unchanged — not a drift condition; no changes entry.
 
     # ── 8. producer: stamp the CALLER-SUPPLIED creation-seam record ──────────
-    # producer-axis-claude-klabauter-engine-half: {typed_command, op_identity} resolved
+    # producer-axis-agent-klabauter-engine-half: {typed_command, op_identity} resolved
     # ONCE per creation call via `coordinator_core.session.producer_resolve
     # .resolve_producer_for_creation` and handed in here — same caller-supplied
     # discipline as `minted_by` / `carried_deliverable_id` above, and for the

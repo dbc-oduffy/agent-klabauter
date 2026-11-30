@@ -91,7 +91,7 @@ def _only(probe, cadence: str, root: Path, flat=None):
 # ---------------------------------------------------------------------------
 
 def test_req_h1_sentinel_present_is_silent(box):
-    assert _only(_health._claude_klabauter_bin_sentinel, "session", box.root).directives == []
+    assert _only(_health._agent_klabauter_bin_sentinel, "session", box.root).directives == []
 
 
 def test_req_h1_empty_bin_dir_emits_directive_with_probe_message(box, monkeypatch):
@@ -99,11 +99,11 @@ def test_req_h1_empty_bin_dir_emits_directive_with_probe_message(box, monkeypatc
     empty = box.tmp / "emptybin"
     empty.mkdir()
     monkeypatch.setattr(probes, "_SCRIPT_DIR", str(empty))
-    (d,) = _only(_health._claude_klabauter_bin_sentinel, "session", box.root).directives
+    (d,) = _only(_health._agent_klabauter_bin_sentinel, "session", box.root).directives
     assert (d["id"], d["cli"], d["args"]) == (
-        "d-claude-klabauter-bin-sentinel", "workday-start-health-probes", ["claude-klabauter-bin-sentinel"]
+        "d-agent-klabauter-bin-sentinel", "workday-start-health-probes", ["agent-klabauter-bin-sentinel"]
     )
-    assert "CLAUDE-KLABAUTER-BIN PROBE" in d["detail"]
+    assert "AGENT-KLABAUTER-BIN PROBE" in d["detail"]
 
 
 @pytest.mark.parametrize(
@@ -140,7 +140,7 @@ def _worktree_repo(box, name: str) -> Path:
 
 
 def _fleet_registry(box, *repos: Path) -> dict[str, str]:
-    entries = {"repos.claude_klabauter": str(_health._ENGINE_ROOT)}
+    entries = {"repos.agent_klabauter": str(_health._ENGINE_ROOT)}
     for repo in repos:
         entries[f"repos.{repo.name}"] = str(repo)
     box.write_registry(entries)
@@ -225,7 +225,7 @@ def test_hook_heal_path_still_resolves_through_ml_get_without_a_registry(box, mo
     monkeypatch.setattr(ghi, "_ml_get", _ml)
     with _health._bin_on_path():
         ghi.ensure_hooks_fleet(str(_health._BIN), check_only=False)
-    assert "repos.claude_klabauter" in asked
+    assert "repos.agent_klabauter" in asked
 
 
 def test_hook_registry_seam_is_refused_on_the_heal_path(box):
@@ -247,7 +247,7 @@ def _hermetic_fleet_registry(box, *repos: Path) -> None:
     `.git/config` (a scratch clone or worker checkout may lack `core.untrackedCache`)."""
     engine = _worktree_repo(box, "engine-standin")
     _git_config(engine, "[core]\n\tuntrackedcache = true\n")
-    entries = {"repos.claude_klabauter": str(engine)}
+    entries = {"repos.agent_klabauter": str(engine)}
     for repo in repos:
         entries[f"repos.{repo.name}"] = str(repo)
     box.write_registry(entries)

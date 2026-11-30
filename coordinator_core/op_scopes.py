@@ -235,7 +235,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # own dispatching tree). No repo-specific state is accessed via repo_root/
     # _origin_worktree — every handler ignores the repo_root argument entirely and
     # resolves solely from the caller-supplied target_root param (path-guarded).
-    # Spec: docs/plans/2026-07-12-claude-klabauter-cartography-substrate-strand-a.md § C2/C3/C4.
+    # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C2/C3/C4.
     "cartography.tree":                      "none",
     "cartography.file_index":                "none",
     "cartography.symbols":                   "none",
@@ -255,7 +255,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # handler ignores the repo_root argument entirely and resolves solely
     # from the caller-supplied script_path (+ optional target_root),
     # path-guarded. Spec: docs/plans/2026-07-12-workflow-skeleton-stamper-
-    # claude-klabauter-engine.md § C2.
+    # agent-klabauter-engine.md § C2.
     "workflow.validate":                     "none",
     "workflow.bind_args":                    "none",
     "distill.curate_clusters":               "none",
@@ -267,7 +267,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # from caller-supplied name/description/phases/pattern params, no repo
     # state accessed at all (not even a path read) — the handler ignores
     # repo_root/_origin_worktree entirely. Spec: docs/plans/2026-07-12-
-    # workflow-skeleton-stamper-claude-klabauter-engine.md § C3.
+    # workflow-skeleton-stamper-agent-klabauter-engine.md § C3.
     "workflow.scaffold":                     "none",
     # compute_layer.scaffold — fleet-generic, COMPUTE_ONLY op with two modes,
     # neither of which touches repo state through repo_root/_origin_worktree:
@@ -295,7 +295,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # param, any repo, NOT the caller's own dispatching tree. No repo-specific
     # state is accessed via repo_root/_origin_worktree — the handler ignores
     # the repo_root argument entirely and resolves solely from the caller-
-    # supplied target_root, path-guarded. Spec: docs/plans/2026-07-11-claude-klabauter-
+    # supplied target_root, path-guarded. Spec: docs/plans/2026-07-11-agent-klabauter-
     # strategic-self-description-generation-leg.md § C1.
     "strategic.generate":                    "none",
     # strategic.emit — fleet-generic, MUTATING op (mirrors strategic.generate's target-
@@ -461,7 +461,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # scope class as memo.triage. Without this entry dispatch resolves repo_root=None
     # and the op raises rather than silently no-op'ing (this op is MUTATING, not
     # COMPUTE_ONLY — a resolved write target is mandatory).
-    # Spec: docs/plans/2026-07-23-claude-klabauter-driven-ceremony-redesign.md § C16
+    # Spec: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C16
     "memo.fate_partition":                    "common_dir",
     # memo.fate_backfill (2026-08-06, cross-repo ask item 1(a)) — keyed on
     # git_common_dir: handler resolves the caller's worktree via

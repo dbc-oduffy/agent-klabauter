@@ -398,7 +398,7 @@ def test_cache_path_lives_under_the_engine_data_root(repo: Path, tmp_path: Path)
     lma_cache.resolve_last_modified_at(repo, wanted)
     lma_cache.resolve_last_modified_at(repo, wanted)
     assert path.is_file()
-    assert not (tmp_path / "settings-home" / "claude-klabauter").exists()
+    assert not (tmp_path / "settings-home" / "agent-klabauter").exists()
 
 
 def test_unresolved_data_root_returns_the_oracle_and_writes_no_cache(

@@ -88,7 +88,7 @@ Coordinator-content-repo, not here"):
 
     JSON-RPC: {"method": "plan.suggest_completion_steps", "params": {}}
     scope: common_dir (the CALLER's own docs/plans/ + state/review-trail/ +
-        archive/review-trail/, never claude-klabauter's own — see op_scopes.py entry)
+        archive/review-trail/, never agent-klabauter's own — see op_scopes.py entry)
     reply: {"plans": [
         {
             "path": "docs/plans/2026-08-13-foo.md",

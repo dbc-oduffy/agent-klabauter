@@ -28,7 +28,7 @@ def _settings_home_bin(name: str) -> str | None:
 def _engine_env_prefix(engine_root: Path) -> str:
     """`COORDINATOR_ENGINE_ROOT=<engine> `, or empty. Part of the injected literal.
 
-    `review-findings-ledger` resolves CLAUDE_KLABAUTER_ROOT before it does anything, and on a
+    `review-findings-ledger` resolves AGENT_KLABAUTER_ROOT before it does anything, and on a
     box with no machine-local registry that resolution fails outright. The integrator
     then reports the op refused and declines to hand-author around it, so the wave runs
     every review and records no disposition. Silent by construction: the refusal loses

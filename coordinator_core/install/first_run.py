@@ -60,7 +60,7 @@ calls `coordinator_core.hooks.platform_localize.main()` directly in-process,
 which sidesteps both the wrong-path bug and the stale bash spawn.
 
 Spec backlink: coordinator-content-repo:pln-bash-to-naked-python-engine-mi-c09292
-Spec backlink: pln-claude-klabauter-pure-python-shop-retire-0f8aee § C12
+Spec backlink: pln-agent-klabauter-pure-python-shop-retire-0f8aee § C12
 """
 
 from __future__ import annotations
@@ -101,7 +101,7 @@ from coordinator_core.win_portability import is_executable, no_console_creationf
 #        dedicated-code convention and never distinguished failure classes;
 #        faithfully reproduced, not "improved" mid-port.
 #   3 -- DEDICATED transport-failure code for the TRAMPOLINE layer only (the
-#        claude-klabauter link/import failed before this module's own main() could
+#        agent-klabauter link/import failed before this module's own main() could
 #        run at all) -- never returned by this module itself, only by the
 #        DoE polyglot trampoline that imports it. Documented here so the two
 #        files' contracts are readable together.
@@ -450,7 +450,7 @@ def _derive_repo_key(repo_base: str) -> str:
 
 def _engine_root_or_raise() -> "tuple[str, str]":
     """`coordinator_engine_root_with_class()` with an `(None, 'unresolved')` answer raised as
-    `RuntimeError` carrying the fetch-claude-klabauter message."""
+    `RuntimeError` carrying the fetch-agent-klabauter message."""
     root, resolution_class = coordinator_engine_root_with_class()
     if not root:
         raise RuntimeError(_load_shim().unresolved_engine_message().rstrip("\n"))
@@ -461,10 +461,10 @@ def _seed_machine_local_registry(confirm: bool, non_interactive: bool) -> None:
     print("[post-toolchain] Seeding machine-local registry...")
 
     try:
-        claude_klabauter_root_str, _resolution_class = _engine_root_or_raise()
-        claude_klabauter_root = Path(claude_klabauter_root_str)
+        agent_klabauter_root_str, _resolution_class = _engine_root_or_raise()
+        agent_klabauter_root = Path(agent_klabauter_root_str)
     except RuntimeError as exc:
-        print(f"[post-toolchain] WARNING: cannot resolve CLAUDE_KLABAUTER_ROOT to locate machine-local: {exc}", file=sys.stderr)
+        print(f"[post-toolchain] WARNING: cannot resolve AGENT_KLABAUTER_ROOT to locate machine-local: {exc}", file=sys.stderr)
         print("  Register repos manually later: machine-local set repos.<name> <path>")
         _record_resolution(_REPOS_REGISTRY_CLAUSE_INDEX, ())
         return
@@ -527,11 +527,11 @@ def _seed_machine_local_registry(confirm: bool, non_interactive: bool) -> None:
 # DIRECTORY, never the live working tree (`write_engine_stamp`'s own
 # docstring forbids that: "never a development convenience", because it
 # pins the generation while the code moves underneath it). (b) is admissible
-# ONLY if it runs the SAME `_resolve_claude_klabauter_root` -> `_resolve_claude_klabauter_root`
+# ONLY if it runs the SAME `_resolve_agent_klabauter_root` -> `_resolve_agent_klabauter_root`
 # identifier transform a human publish round runs (see C11) -- this
 # provisioning step satisfies that by invoking the REAL `coordinator/bin/
 # publish.py` machinery (never reimplemented -- Hard constraint 6), targeting
-# the `publish-mirror:claude_klabauter` row set, exactly as a human publish
+# the `publish-mirror:agent_klabauter` row set, exactly as a human publish
 # round does. Because the destination is a freshly `git init`'d local
 # directory rather than a network clone of the published repo, (b) needs NO
 # NETWORK AT ALL: a fresh clone with no connectivity still reaches a
@@ -545,7 +545,7 @@ def _seed_machine_local_registry(confirm: bool, non_interactive: bool) -> None:
 # brick the rest of first-run/setup.py.
 # NOT a member of the `install` timeout family, and it must never be moved
 # there. `install/timeouts.py` admits only work we do not own; what this
-# bounds is `coordinator/bin/publish.py` — claude-klabauter's own compute — so it is
+# bounds is `coordinator/bin/publish.py` — agent-klabauter's own compute — so it is
 # governed by DR-344's budget like any other op of ours, and the hitlist
 # (docs/problems/2026-08-21-the-over-budget-timeout-hitlist.md § G11,
 # Exception 1) names it as the campaign's thesis in one line: an author
@@ -553,7 +553,7 @@ def _seed_machine_local_registry(confirm: bool, non_interactive: bool) -> None:
 # the excuse next to it ("a real percolate round over ~40 rows is not fast").
 #
 # MEASUREMENT that retires the excuse (2026-08-21, normal tier, warm):
-# `publish.py claude-klabauter-bin --dry-run` — the preview leg, which copies
+# `publish.py agent-klabauter-bin --dry-run` — the preview leg, which copies
 # nothing and skips every engine phase — cost **80.8s of process time** in the
 # parent alone, children uncounted. The real round is strictly more. So the
 # 900 was never buying a slow network; it was absorbing eighty-plus seconds of
@@ -569,9 +569,9 @@ def _seed_machine_local_registry(confirm: bool, non_interactive: bool) -> None:
 # running it. Raising this number does not fix anything — it re-buries the
 # 80.8s. The fix is in `publish.py`.
 _PUBLISH_ROUND_ADVISORY_BUDGET_SECS = 30
-_ENGINE_BUILD_SUBDIR = ("engine-build", "claude-klabauter")
-_KLABAUTER_MIRROR_REGISTRY_KEY = "repos.claude_klabauter"
-_KLABAUTER_MIRROR_ROW_NAME = "claude-klabauter-bin"
+_ENGINE_BUILD_SUBDIR = ("engine-build", "agent-klabauter")
+_KLABAUTER_MIRROR_REGISTRY_KEY = "repos.agent_klabauter"
+_KLABAUTER_MIRROR_ROW_NAME = "agent-klabauter-bin"
 
 
 def _register_engine_key(key: str, value: str) -> bool:
@@ -584,7 +584,7 @@ def _register_engine_key(key: str, value: str) -> bool:
 
 
 def provision_stamped_engine(
-    claude_klabauter_root: Path, timeout: int = _PUBLISH_ROUND_ADVISORY_BUDGET_SECS
+    agent_klabauter_root: Path, timeout: int = _PUBLISH_ROUND_ADVISORY_BUDGET_SECS
 ) -> bool:
     """Ensure a registered, STAMPED engine root exists. Returns True iff one
     exists (already did, or was provisioned this call) — False is always
@@ -593,10 +593,10 @@ def provision_stamped_engine(
     Idempotent: a already-stamped destination is a no-op past the registry
     write. Safe to call from both `first_run.py`'s own post-toolchain
     sequence (the coordinator-claude bootstrap, which may run before
-    claude-klabauter is even cloned -- see the engine-root resolution guard
-    below) and `scripts/setup.py`'s `register_claude_klabauter_root` (claude-klabauter's
+    agent-klabauter is even cloned -- see the engine-root resolution guard
+    below) and `scripts/setup.py`'s `register_agent_klabauter_root` (agent-klabauter's
     own AUTHORITATIVE registration surface, which is where this reliably has
-    a resolved `claude_klabauter_root` to work with).
+    a resolved `agent_klabauter_root` to work with).
 
     The publish round is bounded by `_PUBLISH_ROUND_ADVISORY_BUDGET_SECS`, a
     budget on how long an ADVISORY install step may block — deliberately not
@@ -640,7 +640,7 @@ def provision_stamped_engine(
             print(f"[first-run] WARNING: git init of engine-build directory failed: {exc}", file=sys.stderr)
             return False
 
-    publish_script = claude_klabauter_root / "coordinator" / "bin" / "publish.py"
+    publish_script = agent_klabauter_root / "coordinator" / "bin" / "publish.py"
     if not publish_script.is_file():
         print(f"[first-run] WARNING: {publish_script} not found — cannot run a publish round.", file=sys.stderr)
         return False
@@ -729,26 +729,26 @@ def _run_post_toolchain_steps(plugin_root: Path, args: _Args) -> int:
     # reimplemented native, not merely de-bashed). The trampoline's SOURCE
     # FILE has since moved: the b644d5a9 executable-surface relocation moved
     # coordinator/scripts/ (and coordinator/lib/, coordinator/bin/) out of the
-    # coordinator-content-repo CLAUDE_PLUGIN_ROOT entirely and into claude-klabauter's OWN checkout
+    # coordinator-content-repo CLAUDE_PLUGIN_ROOT entirely and into agent-klabauter's OWN checkout
     # (this repo's `coordinator/` tree) -- so the walker's repo_root/lib_dir
     # env vars (mirroring the trampoline's own `main()`: repo_root =
     # <coordinator-tree-root>, lib_dir = <coordinator-tree-root>/scripts/lib,
     # SCRIPT_DIR-relative not repo_root-relative -- see that file's header)
-    # must resolve off coordinator_claude_klabauter_root(), never plugin_root. Unlike
+    # must resolve off coordinator_agent_klabauter_root(), never plugin_root. Unlike
     # site 3 below, an unresolvable engine root here is fail-loud: this is
-    # install-path code and a broken/absent claude-klabauter checkout at this point
+    # install-path code and a broken/absent agent-klabauter checkout at this point
     # means the rest of Steps 4a-4c (which import coordinator_core modules
     # that live in THIS SAME checkout) cannot possibly succeed either --
     # silently skipping the preflight and stumbling into those steps would
     # produce a much more confusing failure downstream.
     try:
-        claude_klabauter_root_for_preflight_str, _resolution_class = _engine_root_or_raise()
-        claude_klabauter_root_for_preflight = Path(claude_klabauter_root_for_preflight_str)
+        agent_klabauter_root_for_preflight_str, _resolution_class = _engine_root_or_raise()
+        agent_klabauter_root_for_preflight = Path(agent_klabauter_root_for_preflight_str)
     except RuntimeError as exc:
         print(f"[post-toolchain] ERROR: cannot resolve the engine root for setup preflight: {exc}", file=sys.stderr)
         return EXIT_FAIL
 
-    coordinator_tree_root = claude_klabauter_root_for_preflight / "coordinator"
+    coordinator_tree_root = agent_klabauter_root_for_preflight / "coordinator"
     if coordinator_tree_root.is_dir():
         print("[post-toolchain] Running setup preflight (toolchain status, non-fatal)...")
         try:
@@ -765,7 +765,7 @@ def _run_post_toolchain_steps(plugin_root: Path, args: _Args) -> int:
     else:
         print(
             f"[post-toolchain] setup preflight skipped: {coordinator_tree_root} not found "
-            f"(resolved engine root={claude_klabauter_root_for_preflight}).",
+            f"(resolved engine root={agent_klabauter_root_for_preflight}).",
             file=sys.stderr,
         )
 
@@ -773,19 +773,19 @@ def _run_post_toolchain_steps(plugin_root: Path, args: _Args) -> int:
 
     # Step 3b: provision a stamped engine root (docs/plans/2026-08-19-an-
     # engine-root-is-a-stamped-build.md C1), best-effort. On a genuinely
-    # fresh box this usually no-ops here (claude-klabauter is not yet cloned,
+    # fresh box this usually no-ops here (agent-klabauter is not yet cloned,
     # so the engine root is unresolvable) -- `scripts/setup.py`'s own
-    # `register_claude_klabauter_root` is the AUTHORITATIVE call site for that case
-    # and calls the same function once claude-klabauter's own installer runs.
+    # `register_agent_klabauter_root` is the AUTHORITATIVE call site for that case
+    # and calls the same function once agent-klabauter's own installer runs.
     # This call site exists for the re-run/already-registered case.
     try:
-        claude_klabauter_root_for_engine_str, _resolution_class = _engine_root_or_raise()
-        provision_stamped_engine(Path(claude_klabauter_root_for_engine_str))
+        agent_klabauter_root_for_engine_str, _resolution_class = _engine_root_or_raise()
+        provision_stamped_engine(Path(agent_klabauter_root_for_engine_str))
     except RuntimeError:
         print(
             "[post-toolchain] Skipping stamped-engine provisioning: the engine root not yet "
-            "resolvable (claude-klabauter not cloned yet). scripts/setup.py provisions it "
-            "once claude-klabauter is installed.",
+            "resolvable (agent-klabauter not cloned yet). scripts/setup.py provisions it "
+            "once agent-klabauter is installed.",
         )
 
     print("[post-toolchain] Step 4a: install-substrate...")

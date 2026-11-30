@@ -158,7 +158,7 @@ class Side:
         _git(self.src, "update-index", "--chmod=+x", "--", "coordinator_core/pkg/tool.sh")
         _git(self.src, "commit", "-q", "-m", "src: tool exec")
         self.head = _git(self.src, "rev-parse", "HEAD").strip()
-        self.real_claude_klabauter = publish._import_claude_klabauter_percolate()
+        self.real_agent_klabauter = publish._import_agent_klabauter_percolate()
         self.real_process_target = publish.process_target
         self.row_out = io.StringIO()
 
@@ -190,14 +190,14 @@ class Side:
         mp.setattr(engine, "_transform_memo_dir", lambda: side.memo_dir)
         mp.setattr(percolate_run, "load_store", lambda path: {})
         mp.setattr(percolate_run, "resolve_target", lambda store, name: side.section)
-        engine_claude_klabauter = dataclasses.replace(self.real_claude_klabauter, resolve_target=lambda store, name: side.section)
-        mp.setattr(publish, "_import_claude_klabauter_percolate", lambda: engine_claude_klabauter)
+        engine_agent_klabauter = dataclasses.replace(self.real_agent_klabauter, resolve_target=lambda store, name: side.section)
+        mp.setattr(publish, "_import_agent_klabauter_percolate", lambda: engine_agent_klabauter)
         mp.setattr(publish, "_import_percolate_store_resolve_target", lambda: (lambda store, name: side.section))
         rewrite_basename = publish._import_percolate_rewrite_basename_module()
         mp.setattr(rewrite_basename, "rename_ledger_path", lambda *_a, **_k: tmp / "ledger.json")
         real_emit = rewrite_basename.emit_published_at
         mp.setattr(rewrite_basename, "emit_published_at", lambda root, **kw: real_emit(root, when=_EPOCH))
-        mp.setattr(publish, "assert_percolate_store_ready", lambda engine_claude_klabauter, path: {})
+        mp.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
         mp.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp / "store.yaml")
         mp.setattr(publish, "resolve_percolate_identity_path", lambda setup_dir: tmp / "id")
         mp.setattr(publish, "check_identity_file_present", lambda path, setup_dir: tmp / "id")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-plan-tasks-resolve — CLI trampoline over claude-klabauter's plan.tasks.mutate 'resolve'
+plan-tasks-resolve — CLI trampoline over agent-klabauter's plan.tasks.mutate 'resolve'
 verb, exposing the five-exit disposition model on PATH for the first time.
 
 Purpose: plan.tasks.mutate's resolve verb (coordinator_core/ops/
@@ -124,7 +124,7 @@ import cc_invoke  # noqa: E402
 # The engine root must be on sys.path before `_resolve_repo_root` and
 # `_read_source_row` import `coordinator_core` (win_portability,
 # frontmatter.body_blocks): this file is also published into the
-# claude-klabauter mirror, where coordinator_core is NOT pip-installed and
+# agent-klabauter mirror, where coordinator_core is NOT pip-installed and
 # the interpreter's sys.path[0] is this bin/ directory, not the checkout
 # root. Same bootstrap as coordinator/bin/coordinator-lesson-add (9b979ee5f).
 #
@@ -246,7 +246,7 @@ def _resolve_repo_root() -> str:
     prune-closed-bugs.py, sweep-boot.py, emit-cockpit-snapshot.py): `git
     rev-parse --show-toplevel` from cwd, falling back to os.getcwd() on any
     git failure. This is the CALLER's own repo (route_mutation's third
-    positional), never claude-klabauter's own checkout.
+    positional), never agent-klabauter's own checkout.
     """
     try:
         from coordinator_core.git.repo_root import show_toplevel
@@ -260,12 +260,12 @@ def _resolve_repo_root() -> str:
 
 
 def _no_legacy() -> None:
-    """State-1 (seam-absent) handler — claude-klabauter is a mandatory
+    """State-1 (seam-absent) handler — agent-klabauter is a mandatory
     coordinator dependency; there is no legacy body to fall back to."""
     raise RuntimeError(
         "plan-tasks-resolve: coordinator_core.invoke seam absent — no legacy "
         "path exists for plan.tasks.mutate. Verify COORDINATOR_ENGINE_ROOT "
-        "and the claude-klabauter coordinator_core install."
+        "and the agent-klabauter coordinator_core install."
     )
 
 

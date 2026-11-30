@@ -22,7 +22,7 @@ def test_untagged_python_comment_is_added():
         "# pylint: disable=foo",
         "# SPDX-License-Identifier: MIT",
         "# A-HARDCODED-DATA-ROOT-IS-NOT-EXEMPT",
-        "# engine-gap: producer=claude_klabauter:x.y",
+        "# engine-gap: producer=agent_klabauter:x.y",
     ],
 )
 def test_allowed_python_comments_raise_nothing(line, eol):

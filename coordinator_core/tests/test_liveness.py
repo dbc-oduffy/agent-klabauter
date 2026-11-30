@@ -5,9 +5,9 @@ engine-root-anchored resolution of the coordinator-session.sh successor.
 2026-07-22 rewrite: coordinator-session.sh (and the __file__-walk +
 resolve-coordinator-clone subprocess ladder that used to hunt it) is retired
 repo-wide. _lib_path() now resolves a single candidate,
-<claude_klabauter_root>/coordinator/lib/coordinator_session.py, via
+<agent_klabauter_root>/coordinator/lib/coordinator_session.py, via
 coordinator_core.engine_root.coordinator_engine_root() — pinned
-deterministically in tests via CLAUDE_KLABAUTER_ROOT env, never the real machine
+deterministically in tests via AGENT_KLABAUTER_ROOT env, never the real machine
 registry or DoE checkout. Superseded coverage (the old 3-rung ladder's
 success/nonzero-rc/timeout/OSError branches) is gone with the ladder itself.
 
@@ -45,18 +45,18 @@ def test_lib_path_resolves_via_engine_root_when_file_present(tmp_path: Path, mon
     closed the engine-root dual-read window: `_lib_path()` resolves through
     `coordinator_core.engine_root.coordinator_engine_root()`, whose Rung 1
     reads via `coordinator_engine_root_env()` — that accessor no longer
-    answers with `CLAUDE_KLABAUTER_ROOT` at all (it only reads it to advise the name is
-    retired). Exporting `CLAUDE_KLABAUTER_ROOT` here therefore no longer resolves the
+    answers with `AGENT_KLABAUTER_ROOT` at all (it only reads it to advise the name is
+    retired). Exporting `AGENT_KLABAUTER_ROOT` here therefore no longer resolves the
     engine root; the test must export the surviving name,
     `COORDINATOR_ENGINE_ROOT`, to prove the same contract this test always
     asserted (an engine-root-anchored successor path)."""
     _reset_cache(monkeypatch)
 
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    script = claude_klabauter_root / "coordinator" / "lib" / "coordinator_session.py"
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    script = agent_klabauter_root / "coordinator" / "lib" / "coordinator_session.py"
     script.parent.mkdir(parents=True)
     script.touch()
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     result = _liveness._lib_path()
 
@@ -64,13 +64,13 @@ def test_lib_path_resolves_via_engine_root_when_file_present(tmp_path: Path, mon
 
 
 def test_lib_path_missing_successor_file_returns_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """CLAUDE_KLABAUTER_ROOT resolvable but the successor file doesn't exist under it ->
+    """AGENT_KLABAUTER_ROOT resolvable but the successor file doesn't exist under it ->
     None (no invented fallback)."""
     _reset_cache(monkeypatch)
 
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     result = _liveness._lib_path()
 
@@ -78,15 +78,15 @@ def test_lib_path_missing_successor_file_returns_none(tmp_path: Path, monkeypatc
 
 
 def test_lib_path_unresolvable_engine_root_degrades_to_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    """coordinator_engine_root() raising RuntimeError (no CLAUDE_KLABAUTER_ROOT env, no
+    """coordinator_engine_root() raising RuntimeError (no AGENT_KLABAUTER_ROOT env, no
     settings-home pointer, no machine-local registry entry) must degrade to
     None rather than raise — matching _lib_path()'s "or None if not found"
     contract, never a __file__-walk or subprocess fallback."""
     _reset_cache(monkeypatch)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
     def _raise():
-        raise RuntimeError("coordinator_engine_root: cannot resolve CLAUDE_KLABAUTER_ROOT")
+        raise RuntimeError("coordinator_engine_root: cannot resolve AGENT_KLABAUTER_ROOT")
 
     monkeypatch.setattr(_liveness, "coordinator_engine_root", _raise)
 

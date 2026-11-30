@@ -37,11 +37,11 @@ from pathlib import Path
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
 
-_WARP_LEAK = "the repo lives at /Users/realperson/X/claude-klabauter\n"
+_WARP_LEAK = "the repo lives at /Users/realperson/X/agent-klabauter\n"
 
 
 _SIZING = "state/sizings/2026-x-s.yaml"
-_LEAK = "/Users/realperson/X/claude-klabauter"
+_LEAK = "/Users/realperson/X/agent-klabauter"
 
 
 _DRIVE_LINE = "see " + "C" + ":\\Users\\a\\b for the repo"

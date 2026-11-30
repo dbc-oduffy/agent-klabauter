@@ -131,7 +131,7 @@ does.
 
 Foreign-repo handling (Review: the Director of Engineering-cutover-review F5): this module receives
 ``repo_roots`` — the set of repos the CALLER can actually resolve a local
-path for (DoE + claude-klabauter ``coordinator/bin/``, per D2). For every repo named in
+path for (DoE + agent-klabauter ``coordinator/bin/``, per D2). For every repo named in
 ``gate_source.repos[]`` this module returns an ANNOTATED copy recording
 whether it was actually scanned (``scanned: bool``) alongside the record's own
 declared ``foreign`` flag — but it does NOT decide PASS/REFUSE on an
@@ -236,7 +236,7 @@ from coordinator_core.ops.fleet._common import main_worktree_root
 
 #: Repo-relative path (coordinator-content-repo-relative) of the vendored cutover schema —
 #: mirrors D2 ("schema lives DoE-side"). Read via `git show <ref>:<this>`,
-#: never vendored into claude-klabauter (unlike the frontmatter schemas
+#: never vendored into agent-klabauter (unlike the frontmatter schemas
 #: `schema_drift_watch.py` watches — this schema is read live, not copied).
 _CUTOVER_SCHEMA_REPO_RELATIVE_PATH = "coordinator/schemas/cutover.schema.json"
 
@@ -939,7 +939,7 @@ def derive(gate_source: Mapping[str, object], repo_roots: Mapping[str, Path]) ->
             enum), ``pattern`` (regex string), ``paths`` (list of repo-relative
             path strings), ``repos`` (list of ``{repo, foreign}`` objects).
         repo_roots: map of repo-name -> local filesystem root for every repo
-            this process can actually resolve (DoE + claude-klabauter
+            this process can actually resolve (DoE + agent-klabauter
             ``coordinator/bin/``, per D2) — a repo absent from this map is
             treated as unscanned regardless of its declared ``foreign`` flag.
 
@@ -1069,13 +1069,13 @@ def resolve_cutover_schema(
 #: Repo-name aliases this handler recognizes when building the repo_roots map
 #: `derive()` needs. A cutover record's `gate_source.repos[].repo` string is
 #: authored per-record (C3/C11-C17); several plausible spellings for the same
-#: two repos ("coordinator-content-repo" vs "coordinator-content-repo", "claude-klabauter" vs "claude-klabauter") are
+#: two repos ("coordinator-content-repo" vs "coordinator-content-repo", "agent-klabauter" vs "agent-klabauter") are
 #: all pointed at the same resolved root so a record author's casing choice
 #: doesn't silently fail to match. Extra unused aliases are harmless — derive()
 #: (C4a::_scan_repos) only consults the aliases a record's gate_source.repos[]
 #: actually names.
 _DOCTRINE_ROOT_ALIASES: tuple[str, ...] = ("coordinator-content-repo", "coordinator-content-repo", "content_root")
-_CLAUDE_KLABAUTER_ROOT_ALIASES: tuple[str, ...] = ("claude-klabauter", "claude_klabauter", "claude-klabauter")
+_AGENT_KLABAUTER_ROOT_ALIASES: tuple[str, ...] = ("agent-klabauter", "agent_klabauter", "agent-klabauter")
 
 
 def _doctrine_root_aliases() -> tuple[str, ...]:
@@ -1094,19 +1094,19 @@ def _build_repo_roots(doctrine_root: Path) -> dict[str, Path]:
 
     `doctrine_root` is the caller-resolved coordinator-content-repo worktree (this handler's own
     `repo_root`/`main_worktree_root()` — cutover records live DoE-side, D2).
-    The claude-klabauter root is THIS repo's own root, derived via an in-repo
+    The agent-klabauter root is THIS repo's own root, derived via an in-repo
     `Path(__file__)` climb — safe under `test_no_hardcoded_paths.py`'s Tooth 2
     ("in-repo climbing alone, with no sibling-repo token anywhere in the
     construction, is explicitly fine"): no sibling-repo name string appears in
     this expression, unlike `schema_drift_watch.py`'s retired DoE-guessing
     climb this repo's own hardcoded-paths gate was written against.
     """
-    claude_klabauter_root = Path(__file__).resolve().parents[2]
+    agent_klabauter_root = Path(__file__).resolve().parents[2]
     roots: dict[str, Path] = {}
     for alias in _doctrine_root_aliases():
         roots[alias] = doctrine_root
-    for alias in _CLAUDE_KLABAUTER_ROOT_ALIASES:
-        roots[alias] = claude_klabauter_root
+    for alias in _AGENT_KLABAUTER_ROOT_ALIASES:
+        roots[alias] = agent_klabauter_root
     return roots
 
 
@@ -1451,7 +1451,7 @@ def _reverify_commit_sha(ref: str, repo_roots: Mapping[str, Path]) -> tuple[bool
 #: Filename shape a `sibling-commitment-ref` ref must match — mirrors the
 #: real `state/cross-repo-commitments/*.yaml` naming convention on disk
 #: (dated-slug-hash `.yaml`; see e.g.
-#: `state/cross-repo-commitments/2026-07-21-claude-klabauter-to-land-c9-a11-scoped-to-
+#: `state/cross-repo-commitments/2026-07-21-agent-klabauter-to-land-c9-a11-scoped-to-
 #: survives-7428f9933120.yaml`) and the schema's own allOf-enforced ref
 #: pattern (`coordinator/schemas/cutover.schema.json`) — kept in lockstep
 #: with `_CUTOVER_SIBLING_COMMITMENT_REF_RE` in

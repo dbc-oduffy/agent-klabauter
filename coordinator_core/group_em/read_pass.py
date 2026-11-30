@@ -1,7 +1,7 @@
 """Enumerate and classify this repo's live peer sessions for the Group EM read pass.
 
 PURPOSE. This is the in-plane port of the Group EM read pass: it lists the
-other sessions running against this repo, classifies each with claude-klabauter's own
+other sessions running against this repo, classifies each with agent-klabauter's own
 `coordinator_core.session.receiver_state.read_receiver_state` reader where a
 stored record exists, falls back to the live in-engine peer roster's status
 plus a bounded transcript-tail read otherwise, and returns a bounded
@@ -13,7 +13,7 @@ C1, layered over the already-live `session.peer_roster` read (chunk C6) in
 place of a second `claude agents --json` enumeration. The one required
 behaviour change from the source: the reader leg no longer imports
 `coordinator.lib.receiver_state_reader` (a cross-plane import into
-Coordinator-content-repo) — it calls claude-klabauter's own `read_receiver_state(sid, cwd)` instead.
+Coordinator-content-repo) — it calls agent-klabauter's own `read_receiver_state(sid, cwd)` instead.
 
 ENUMERATION SOURCE (chunk C6). `fetch_live_agents` used to spawn `claude
 agents --json` as a child process on every call — measured 856-1536ms wall,
@@ -38,14 +38,14 @@ registry-read failure would restore the exact cost this chunk removes.
 READER SHAPE DIFFERENCE (the substance of this port). The source's reader
 returns a dict with an explicit `verdict` of `"UNAVAILABLE"` when it has no
 record for a peer, distinguishing "checked, nothing there" from "checked,
-found PAUSED/PRODUCING/UNKNOWN". Claude-Klabauter's `read_receiver_state` instead
+found PAUSED/PRODUCING/UNKNOWN". Agent-Klabauter's `read_receiver_state` instead
 returns `None` for that same "nothing there" case (absent, unreadable, or
 malformed record) and a raw stored record — `{"verdict": ..., "reason": ...,
 ...}`, with `verdict` always a bare `"PAUSED"` / `"PRODUCING"` / `"UNKNOWN"`
 tag (never a compound "PAUSED:turn-ended" spelling) — otherwise. This module
 maps `None` to the fallback leg identically to how the source mapped
 `UNAVAILABLE` to it: the two are the same outcome under different spellings,
-not a behaviour change. Claude-Klabauter's reader also takes no `now` parameter;
+not a behaviour change. Agent-Klabauter's reader also takes no `now` parameter;
 nothing in the classification ladder read that value.
 
 NEGATIVE SPEC -- what this module deliberately does NOT do:
@@ -167,7 +167,7 @@ STATE_PRODUCING = "PRODUCING"
 #: sampling that surface cannot see the arm is missing.
 #:
 #: Measured 2026-09-02 on this box: 5 of 28 live sessions sat in `shell`,
-#: including two of three claude-klabauter peers, and every one of them fell
+#: including two of three agent-klabauter peers, and every one of them fell
 #: through to `unrecognized-status:shell` -> `STATE_UNKNOWN`. Plain UNKNOWN
 #: rows are invisible to the parked derivation, so ~18% of the fleet was in a
 #: status the ladder had no rung for -- not misclassified, unclassifiable.

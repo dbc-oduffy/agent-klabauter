@@ -3205,7 +3205,7 @@ class TestAttributionWriterName:
             agent_id=None,
             verb=touch_record.VERB_TOUCH,
             path="shared.py",
-            name="claude-klabauter-a9",
+            name="agent-klabauter-a9",
         )
 
         monkeypatch.setattr(
@@ -3216,7 +3216,7 @@ class TestAttributionWriterName:
         result = scope.compute_scope("mine", cwd=str(repo))
 
         assert result.attribution["shared.py"] == scope.OwnerFact(
-            "live-peer", "live", "session", "claude-klabauter-a9"
+            "live-peer", "live", "session", "agent-klabauter-a9"
         )
 
     def test_session_claim_with_no_stamped_name_carries_none(
@@ -3276,7 +3276,7 @@ class TestAttributionWriterName:
             agent_id="agent-xyz",
             verb=touch_record.VERB_TOUCH,
             path="coordinator/agent_owned.py",
-            name="claude-klabauter-c1",
+            name="agent-klabauter-c1",
         )
         (repo / "coordinator").mkdir()
         (repo / "coordinator" / "agent_owned.py").write_text("z")
@@ -3289,7 +3289,7 @@ class TestAttributionWriterName:
         result = scope.compute_scope("bystander", cwd=str(repo))
 
         assert result.attribution["coordinator/agent_owned.py"] == scope.OwnerFact(
-            "em-owner", "live", "agent", "claude-klabauter-c1"
+            "em-owner", "live", "agent", "agent-klabauter-c1"
         )
 
     def test_touch_record_writer_names_keyed_by_canonical_path(self, tmp_path):
@@ -3302,7 +3302,7 @@ class TestAttributionWriterName:
             agent_id=None,
             verb=touch_record.VERB_TOUCH,
             path="a.py",
-            name="claude-klabauter-a9",
+            name="agent-klabauter-a9",
         )
         touch_record.append_event(
             sink,
@@ -3318,7 +3318,7 @@ class TestAttributionWriterName:
             agent_id=None,
             verb=touch_record.VERB_TOUCH,
             path="c.py",
-            name="claude-klabauter-c1",
+            name="agent-klabauter-c1",
         )
         touch_record.append_event(
             sink,
@@ -3336,7 +3336,7 @@ class TestAttributionWriterName:
         _lines, _degraded, names = (
             scope._read_touch_record_as_legacy_lines_with_writer_names(sink)
         )
-        assert names["a.py"] == "claude-klabauter-a9"
+        assert names["a.py"] == "agent-klabauter-a9"
         assert names["b.py"] is None
 
         # Re-pointed at the folded agent-dir reader, which is what
@@ -3346,7 +3346,7 @@ class TestAttributionWriterName:
         _agent_lines, _agent_degraded, agent_names = (
             scope._read_agent_touch_record_as_legacy_lines_with_writer_names(sink)
         )
-        assert agent_names["a.py"] == "claude-klabauter-a9"
+        assert agent_names["a.py"] == "agent-klabauter-a9"
         # c.py's last event is a RELEASE -- excluded from the agent-dir
         # bare-path dialect (no TOUCH survivor to render), mirroring
         # `_read_agent_touch_record_as_legacy_lines`'s own TOUCH-only
@@ -3364,7 +3364,7 @@ class TestAttributionWriterName:
             agent_id=None,
             verb=touch_record.VERB_TOUCH,
             path="a.py",
-            name="claude-klabauter-a9",
+            name="agent-klabauter-a9",
         )
         touch_record.append_event(
             sink,
@@ -3392,7 +3392,7 @@ class TestAttributionWriterName:
 
         assert lines == expected_lines
         assert degraded == expected_degraded
-        assert names == {"a.py": "claude-klabauter-a9", "b.py": None}
+        assert names == {"a.py": "agent-klabauter-a9", "b.py": None}
 
     def test_compute_scope_step3_reads_each_live_peers_touch_record_once(
         self, tmp_path, monkeypatch
@@ -3422,7 +3422,7 @@ class TestAttributionWriterName:
             agent_id=None,
             verb=touch_record.VERB_TOUCH,
             path="shared.py",
-            name="claude-klabauter-a9",
+            name="agent-klabauter-a9",
         )
 
         monkeypatch.setattr(
@@ -3449,7 +3449,7 @@ class TestAttributionWriterName:
             f"{peer_sink}: {peer_calls}"
         )
         assert result.attribution["shared.py"] == scope.OwnerFact(
-            "live-peer", "live", "session", "claude-klabauter-a9"
+            "live-peer", "live", "session", "agent-klabauter-a9"
         )
 
     def test_compute_scope_step3b_reads_each_agent_dir_touch_record_once(
@@ -3494,7 +3494,7 @@ class TestAttributionWriterName:
             agent_id="agent-xyz",
             verb=touch_record.VERB_TOUCH,
             path="coordinator/agent_owned.py",
-            name="claude-klabauter-c1",
+            name="agent-klabauter-c1",
         )
         (repo / "coordinator").mkdir()
         (repo / "coordinator" / "agent_owned.py").write_text("z")
@@ -3525,7 +3525,7 @@ class TestAttributionWriterName:
             f"saw {len(agent_calls)} calls for {sink}: {agent_calls}"
         )
         assert result.attribution["coordinator/agent_owned.py"] == scope.OwnerFact(
-            "em-owner", "live", "agent", "claude-klabauter-c1"
+            "em-owner", "live", "agent", "agent-klabauter-c1"
         )
 
 

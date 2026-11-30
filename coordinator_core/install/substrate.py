@@ -22,16 +22,16 @@ downstream skills).
 
 Dual-anchor resolution (b644d5a9's executable-surface relocation moved
 ``coordinator/lib/`` and ``coordinator/bin/`` out of coordinator-content-repo and into
-Claude-klabauter's own tree): DoE-side surfaces (``templates/``, ``whoami/``,
-``schemas/``) still resolve off ``CLAUDE_PLUGIN_ROOT``; claude-klabauter-side surfaces
-(``coordinator/lib/``, ``coordinator/bin/``) resolve off the claude-klabauter root via
+Agent-klabauter's own tree): DoE-side surfaces (``templates/``, ``whoami/``,
+``schemas/``) still resolve off ``CLAUDE_PLUGIN_ROOT``; agent-klabauter-side surfaces
+(``coordinator/lib/``, ``coordinator/bin/``) resolve off the agent-klabauter root via
 ``coordinator_core.engine_root.coordinator_engine_root()`` — never by
 ``__file__``-walking or a hardcoded sibling-repo name.
 
 Env:
     CLAUDE_PLUGIN_ROOT — required; the coordinator plugin install root
         (DoE-side surfaces only — see dual-anchor note above).
-    CLAUDE_KLABAUTER_ROOT        — optional; short-circuits engine-root resolution
+    AGENT_KLABAUTER_ROOT        — optional; short-circuits engine-root resolution
         (see ``coordinator_core.engine_root`` for the full resolution chain).
     CLAUDE_HOME        — optional; $HOME substitute.
     COORDINATOR_NON_INTERACTIVE — optional; "1" suppresses the AppX stub
@@ -61,7 +61,7 @@ Spec backlink: coordinator/commands/install.md § Phase 3.
 Documented divergence from bash: the bash original derives CLAUDE_PLUGIN_ROOT
 from its OWN on-disk location (BASH_SOURCE-relative) when the env var is
 unset, because it lives co-located inside the coordinator plugin tree. This
-module lives in a different repo (claude-klabauter) and has no such co-location — the
+module lives in a different repo (agent-klabauter) and has no such co-location — the
 self-derivation branch is dropped; CLAUDE_PLUGIN_ROOT is a hard-required env
 var here (fail loud if unset, matching the bash "Validate the resolved root"
 guard's spirit, not its BASH_SOURCE mechanism).
@@ -123,7 +123,7 @@ from coordinator_core.install.setup_template_manifest import (
 
 def _engine_root_or_raise() -> "tuple[str, str]":
     """`coordinator_engine_root_with_class()` with an `(None, 'unresolved')` answer raised as
-    `RuntimeError` carrying the fetch-claude-klabauter message."""
+    `RuntimeError` carrying the fetch-agent-klabauter message."""
     root, resolution_class = coordinator_engine_root_with_class()
     if not root:
         raise RuntimeError(_load_shim().unresolved_engine_message().rstrip("\n"))
@@ -133,7 +133,7 @@ def _engine_root_or_raise() -> "tuple[str, str]":
 # (dst.write_text, _write_bin_manifest, the policy-gate report) targets
 # <settings-home>/machine-local/ and its bin/ directory per this module's own
 # docstring ("Lays down <settings-home>/machine-local/ substrate") --
-# settings-home is outside the claude-klabauter repo tree.
+# settings-home is outside the agent-klabauter repo tree.
 GENERATES = []
 
 _NO_CONSOLE = no_console_creationflags()
@@ -294,7 +294,7 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
     ),
     "forwarder_door_census.py": (
         CARVE_OUT_INSTALL_PLANE,
-        "regenerates claude-klabauter's own warm_entrypoint_allowlist.json inside its own tree",
+        "regenerates agent-klabauter's own warm_entrypoint_allowlist.json inside its own tree",
     ),
     "settings_env.py": (
         CARVE_OUT_INSTALL_PLANE,
@@ -314,7 +314,7 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
     ),
     "coordinator_install_entry.py": (
         CARVE_OUT_NOT_A_WRITE,
-        "dispatches claude-klabauter's declared installer by subprocess; the installer gates its own writes",
+        "dispatches agent-klabauter's declared installer by subprocess; the installer gates its own writes",
     ),
     "door_route_signal.py": (CARVE_OUT_NOT_A_WRITE, "read-only door invocation; reads the telemetry stamp back"),
     "door_launch_probe.py": (
@@ -512,10 +512,10 @@ def _orphan_appx_stub(path: str) -> bool:
 
 
 def _resolve_bin_templates_manifest_root() -> Path:
-    """Resolve the claude-klabauter root `_load_bin_templates_manifest` reads from,
+    """Resolve the agent-klabauter root `_load_bin_templates_manifest` reads from,
     when a caller does not already have one on hand.
 
-    Rung 1: co-located — `bin-templates-manifest.py` lives in claude-klabauter's OWN
+    Rung 1: co-located — `bin-templates-manifest.py` lives in agent-klabauter's OWN
     `coordinator/lib/`, the SAME repo as this file (unlike DoE's
     `templates/bin/`, which genuinely is cross-repo and needs the parity
     test's registry-backed resolution). This rung is zero-subprocess,
@@ -524,15 +524,15 @@ def _resolve_bin_templates_manifest_root() -> Path:
     `_static_bin_family_names()` can stay a practically zero-dependency
     call for its existing bare-arg callers.
 
-    Rung 2: `coordinator_claude_klabauter_root()`'s registry chain, for the
+    Rung 2: `coordinator_agent_klabauter_root()`'s registry chain, for the
     hypothetical split-install case where `coordinator_core` is resolved
     from somewhere other than beside its own `coordinator/lib/` sibling.
     Mirrors `coordinator_data_root.data_root()`'s two-rung shape."""
     colocated = Path(__file__).resolve().parents[2]
     if (colocated / "coordinator" / "lib" / "bin-templates-manifest.py").is_file():
         return colocated
-    _claude_klabauter_root_str, _resolution_class = _engine_root_or_raise()
-    return Path(_claude_klabauter_root_str)
+    _agent_klabauter_root_str, _resolution_class = _engine_root_or_raise()
+    return Path(_agent_klabauter_root_str)
 
 
 class _BinTemplatesManifest:
@@ -573,8 +573,8 @@ these attrs in `discovered_by` by reading this constant rather than
 restating the strings — a rename here alone keeps both in sync."""
 
 
-def _load_bin_templates_manifest(claude_klabauter_root: Path) -> "_BinTemplatesManifest":
-    """Load ``<claude_klabauter_root>/coordinator/lib/bin-templates-manifest.py``'s
+def _load_bin_templates_manifest(agent_klabauter_root: Path) -> "_BinTemplatesManifest":
+    """Load ``<agent_klabauter_root>/coordinator/lib/bin-templates-manifest.py``'s
     named `BinTemplateEntry` groups — single source of truth for DoE's
     ``templates/bin/`` classification (its own header: "edited HERE and
     nowhere else"). See that module's docstring for the full contract; see
@@ -583,7 +583,7 @@ def _load_bin_templates_manifest(claude_klabauter_root: Path) -> "_BinTemplatesM
     hyphenated filename precludes one)."""
     import importlib.util
 
-    manifest = claude_klabauter_root / "coordinator" / "lib" / "bin-templates-manifest.py"
+    manifest = agent_klabauter_root / "coordinator" / "lib" / "bin-templates-manifest.py"
     if not manifest.is_file():
         raise SubstrateFatalError(
             f"install-substrate: bin-templates-manifest.py not found at {manifest}"
@@ -1145,14 +1145,14 @@ def _agent_cmd_dest_name(name: str) -> str:
 # name; see `_AGENT_FORWARDER_MARKER_RE` below). It is the DEFAULT, not the
 # only value: a dual-tree box installs a second forwarder cohort bound to the
 # LIVE SOURCE tree's resolver -- see `_install_live_source_tree_forwarders`.
-_AGENT_RESOLVER_MODULE = "_resolve_claude_klabauter"
+_AGENT_RESOLVER_MODULE = "_resolve_agent_klabauter"
 _AGENT_FORWARDER_MARKER = f"from {_AGENT_RESOLVER_MODULE} import exec_cli"
 
 # SWEEP-SIDE identification of the extensionless Python forwarder family is
 # resolver-name-AGNOSTIC, and deliberately NOT `_AGENT_FORWARDER_MARKER`
 # containment. The resolver module's basename carries this repo's name, and
-# `percolate`'s rename map rewrites it on publish (`resolve-claude-klabauter/
-# _resolve_claude_klabauter.py` -> `resolve-claude-klabauter/_resolve_claude_
+# `percolate`'s rename map rewrites it on publish (`resolve-agent-klabauter/
+# _resolve_agent_klabauter.py` -> `resolve-agent-klabauter/_resolve_agent_
 # klabauter.py`, `coordinator_core/percolate/rewrite_basename.py`), so the
 # constant above is one string in the authoring tree and a DIFFERENT string
 # in the published image that actually runs installs. An exact-substring
@@ -1226,7 +1226,7 @@ _PRE_MARKER_LEGACY_ORPHAN_NAMES = frozenset({"mint-deliverable-id.sh.cmd"})
 # `remove_stale_named_forwarder` never iterated it, and the three forwarder
 # images already on disk (extensionless + `.cmd` + `.ps1` — one stem, so one
 # entry retires all three) outlived their target. What they became is worse
-# than inert: `_resolve_claude_klabauter.exec_cli` exits 127 with "coordinator helper
+# than inert: `_resolve_agent_klabauter.exec_cli` exits 127 with "coordinator helper
 # ... is missing under the resolved live-working-tree root — run python3
 # <engine-clone>/scripts/setup.py to repair the plugin tree", advice that
 # cannot work because nothing is missing to repair. Reported from
@@ -1448,22 +1448,22 @@ _NO_LAUNCHER_FOR_THIS_NAME = _NoLauncherForThisName()
 def _door_engine_root() -> Optional[Path]:
     """The engine root the native door leg installs FROM -- resolved through
     `engine_root_for_install.resolve_engine_root_for_install()`, never from
-    the live claude-klabauter checkout this installer is running out of.
+    the live agent-klabauter checkout this installer is running out of.
 
     THE LIVE CHECKOUT IS NEVER AN ENGINE ROOT, AND FEEDING IT HERE KILLED
     THE WHOLE LEG SILENTLY. `_install_bin_resolvers` previously passed
-    `claude_klabauter_root_resolved` straight through to
+    `agent_klabauter_root_resolved` straight through to
     `_write_agent_helper_forwarders`. That path is correct for deriving
     WHICH names exist (`_derive_agent_helper_target_map` reads the live
     tree's `coordinator/bin/`), and wrong for deciding WHERE the door comes
-    from: claude-klabauter's working tree carries no `coordinator_core/_engine_stamp`
+    from: agent-klabauter's working tree carries no `coordinator_core/_engine_stamp`
     and never will -- `engine_root_for_install`'s own negative spec says so
-    in as many words ("Never returns the live claude-klabauter checkout as an engine
+    in as many words ("Never returns the live agent-klabauter checkout as an engine
     root answer"). So `_write_native_door_forwarder`'s `is_engine_root()`
     guard rejected it for EVERY name, returned `None` for every name, and
     the loop fell through to the bare Python forwarder 382 times -- on
     Windows a file PATHEXT cannot even resolve by bare name. No `.exe` was
-    written or refreshed on any claude-klabauter-driven install run.
+    written or refreshed on any agent-klabauter-driven install run.
 
     That is why a door fix that shipped and an install that ran to exit 0
     left 373 of 374 installed images on the pre-fix `d1e570dc1e` build,
@@ -1652,7 +1652,7 @@ def _write_native_door_forwarder(
     #
     # These are the repo-side tools -- the publisher chain that produces the
     # mirror (`publish`, `percolate-push`, `percolate-round`,
-    # `coordinator-publish`), claude-klabauter's own migrations and probes, and the
+    # `coordinator-publish`), agent-klabauter's own migrations and probes, and the
     # names the publish-time substitution renames. They are deliberately not
     # carried into the published engine, so `_resolve_entrypoint_script` has
     # nothing to resolve for them and neither leg of the door works: warm
@@ -2018,10 +2018,10 @@ def _forwarder_shebang() -> str:
 def _agent_forwarder_content(name: str, target: str, resolver_module: str = _AGENT_RESOLVER_MODULE) -> str:
     """The exact bytes `_write_agent_forwarder` installs for `name`."""
     return f"""{_forwarder_shebang()}
-# coordinator-claude bin forwarder for {name} — resolves claude-klabauter's
+# coordinator-claude bin forwarder for {name} — resolves agent-klabauter's
 # `coordinator/bin/` directory via the co-located `{resolver_module}.py`
-# shim (the ratified resolve-claude-klabauter-bin contract, coordinator-content-repo
-# coordinator/snippets/resolve-claude-klabauter-bin.md) and execs `{target}` there.
+# shim (the ratified resolve-agent-klabauter-bin contract, coordinator-content-repo
+# coordinator/snippets/resolve-agent-klabauter-bin.md) and execs `{target}` there.
 # Regenerated verbatim on every install run — do not hand-edit.
 # Spec backlink: cross-repo/inbox/2026-07-22-claude-central-em-forwarder-template-still-execs-dead-doe-bin.md
 import sys
@@ -2045,10 +2045,10 @@ def _write_agent_forwarder(
     target: str,
     resolver_module: str = _AGENT_RESOLVER_MODULE,
 ) -> None:
-    """Naked-Python forwarder that resolves and execs the claude-klabauter-resident
-    CLI at ``<claude-klabauter-live-root>/coordinator/bin/<target>``, per the ratified
-    resolve-claude-klabauter-bin contract (coordinator-content-repo
-    ``coordinator/snippets/resolve-claude-klabauter-bin.md``, DoE commit ``ad7fb0d1``).
+    """Naked-Python forwarder that resolves and execs the agent-klabauter-resident
+    CLI at ``<agent-klabauter-live-root>/coordinator/bin/<target>``, per the ratified
+    resolve-agent-klabauter-bin contract (coordinator-content-repo
+    ``coordinator/snippets/resolve-agent-klabauter-bin.md``, DoE commit ``ad7fb0d1``).
 
     ``target`` — the real on-disk filename inside ``coordinator/bin/`` this
     forwarder execs — is REQUIRED and keyword-only, sourced from
@@ -2064,7 +2064,7 @@ def _write_agent_forwarder(
     ceremony spine (``wsc-session-disposition.py``,
     ``review-brightline-gate.py``, etc.) rc=127'd on a fresh install because
     of exactly this. See
-    cross-repo/inbox/2026-07-23-claude-central-em-claude-klabauter-pickup-assemble-heads-up.md
+    cross-repo/inbox/2026-07-23-claude-central-em-agent-klabauter-pickup-assemble-heads-up.md
     § 0.
 
     The full resolution ladder used to be inlined verbatim into THIS body
@@ -2075,7 +2075,7 @@ def _write_agent_forwarder(
     ``_derive_agent_helper_target_map``'s live ``coordinator/bin/`` scan —
     call it for the current count rather than trusting a frozen figure here.
     The ladder
-    is extracted ONCE into ``_resolve_claude_klabauter.py`` (installed alongside every
+    is extracted ONCE into ``_resolve_agent_klabauter.py`` (installed alongside every
     forwarder in the same shim dir — see ``rm_family`` in
     ``_install_bin_resolvers``); this body is now the ~6-line import/call
     shim the extraction leaves behind, matching the ``claude-home``/
@@ -2083,13 +2083,13 @@ def _write_agent_forwarder(
     this install chain.
 
     ``b644d5a9`` (DoE, 2026-07-22) relocated coordinator-content-repo's entire executable
-    surface into claude-klabauter's own ``coordinator/bin/`` — the forwarder
+    surface into agent-klabauter's own ``coordinator/bin/`` — the forwarder
     this replaces still exec'd the now-empty DoE-side ``coordinator/bin/``
     and every one of the 7 agent-helper CLIs was rc=126 in the field
     (claude-central-em memo,
     cross-repo/inbox/2026-07-22-claude-central-em-forwarder-template-still-execs-dead-doe-bin.md).
 
-    See ``_resolve_claude_klabauter.py``'s own module docstring for the full ladder
+    See ``_resolve_agent_klabauter.py``'s own module docstring for the full ladder
     contract (registry-key-then-sentinel resolution rungs, `coordinator/bin`
     composition, `..`-traversal guard, on-disk existence checks, executable
     sentinel probe, distinct fail-loud messages) and for why the old
@@ -2194,11 +2194,11 @@ def _write_agent_forwarder(
 
 # Names already installed by ml_family/ch_family/the coordinator-settings-home
 # and platform-localize install lines (all sourced from coordinator-content-repo's
-# templates/bin or claude-klabauter's coordinator/lib/claude-home, NOT from
+# templates/bin or agent-klabauter's coordinator/lib/claude-home, NOT from
 # coordinator/bin/) — these run BEFORE the derived agent-helper forwarder
 # loop in _install_bin_resolvers, so a same-named entry surviving into the
 # derived set would silently overwrite the real, already-correct install
-# with a resolve-claude-klabauter-bin forwarder stub. Some of these names ALSO exist
+# with a resolve-agent-klabauter-bin forwarder stub. Some of these names ALSO exist
 # as unrelated files inside coordinator/bin/ (e.g. a `claude-home` and a
 # `machine-local` entry both live there) — exclude them unconditionally
 # rather than relying on the directory scan to never collide.
@@ -2245,7 +2245,7 @@ _AGENT_HELPER_RESERVED_NAMES = frozenset(
     | {"claude-home"}
 )
 
-# BYTE-COPIED BIN MEMBERS -- installed name -> claude-klabauter-live-root-relative source
+# BYTE-COPIED BIN MEMBERS -- installed name -> agent-klabauter-live-root-relative source
 # path components, for the entries whose installed body is the SOURCE FILE'S
 # OWN BYTES rather than a body `_write_agent_forwarder` generates.
 #
@@ -2320,7 +2320,7 @@ _DELIBERATE_EXTENSIONLESS_TWINS = frozenset({"coordinator-prepare-commit-msg"})
 
 def _derive_agent_helper_target_map(agent_bin: Path) -> "dict[str, str]":
     """Derive the installed-forwarder name -> on-disk-target-filename map
-    from claude-klabauter's own ``coordinator/bin/`` directory listing. This is the
+    from agent-klabauter's own ``coordinator/bin/`` directory listing. This is the
     single source of truth both ``_derive_agent_helper_names`` (installed
     NAME set, for uninstall bookkeeping) and ``_install_bin_resolvers``
     (forwarder generation, which needs the real on-disk filename to exec)
@@ -2606,7 +2606,7 @@ def _sweep_orphaned_agent_helpers(
     strips the marker text is, by construction, no longer recognizable as
     ours and is correctly left alone — it has opted out of being
     regenerated/managed here at all. `_`-prefixed and dotfile entries
-    (covers ``_machine_local.py``/``_claude_home.py``/``_resolve_claude_klabauter.py``)
+    (covers ``_machine_local.py``/``_claude_home.py``/``_resolve_agent_klabauter.py``)
     are excluded outright, mirroring ``_derive_agent_helper_target_map``'s
     own leading-``_`` exclusion.
 
@@ -2657,7 +2657,7 @@ def _sweep_orphaned_agent_helpers(
     # raised `UnicodeDecodeError`, and was skipped. Every renamed-away native
     # image on a Windows box was unsweepable by construction: measured
     # 2026-09-01, four OSS-renamed launchers surviving indefinitely
-    # (`check-claude-klabauter-doctor-sentinel.exe` and siblings, each with a
+    # (`check-agent-klabauter-doctor-sentinel.exe` and siblings, each with a
     # live source-named counterpart). Condition 0b escaped this because it
     # already compared `Path(name).stem`.
     # Projected through `named_forwarder_path` rather than by appending a
@@ -3211,7 +3211,7 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
 
     # DoE-side precondition only — templates/ is the last surface coordinator-content-repo's
     # CLAUDE_PLUGIN_ROOT still owns (b644d5a9 relocated lib/ and bin/ into
-    # claude-klabauter's own coordinator/ tree; requiring lib/ here as well would be a
+    # agent-klabauter's own coordinator/ tree; requiring lib/ here as well would be a
     # vestigial check that always passes on a post-relocation DoE checkout and
     # never catches anything real).
     if not (plugin_root / "templates").is_dir():
@@ -3223,28 +3223,28 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
         print(f"  Resolved root: {plugin_root}", file=sys.stderr)
         return 1
 
-    # claude-klabauter-side precondition — coordinator/lib/ and coordinator/bin/ now live
-    # in the claude-klabauter checkout, resolved via the canonical resolver, never by
+    # agent-klabauter-side precondition — coordinator/lib/ and coordinator/bin/ now live
+    # in the agent-klabauter checkout, resolved via the canonical resolver, never by
     # __file__-walking or a hardcoded sibling name.
     try:
-        _claude_klabauter_root_str, _resolution_class = _engine_root_or_raise()
-        claude_klabauter_root = Path(_claude_klabauter_root_str)
+        _agent_klabauter_root_str, _resolution_class = _engine_root_or_raise()
+        agent_klabauter_root = Path(_agent_klabauter_root_str)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
-    _write_dispatch_root_bake(claude_klabauter_root, _claude_klabauter_root_str, _resolution_class)
+    _write_dispatch_root_bake(agent_klabauter_root, _agent_klabauter_root_str, _resolution_class)
 
-    claude_klabauter_lib = claude_klabauter_root / "coordinator" / "lib"
-    if not claude_klabauter_lib.is_dir():
+    agent_klabauter_lib = agent_klabauter_root / "coordinator" / "lib"
+    if not agent_klabauter_lib.is_dir():
         print(
-            f"install-substrate: claude-klabauter-side {claude_klabauter_lib} not found "
-            f"(resolved engine root={claude_klabauter_root}).\n"
-            "The claude-klabauter checkout is broken/incomplete, or repos.claude_klabauter "
+            f"install-substrate: agent-klabauter-side {agent_klabauter_lib} not found "
+            f"(resolved engine root={agent_klabauter_root}).\n"
+            "The agent-klabauter checkout is broken/incomplete, or repos.agent_klabauter "
             "resolves to the wrong tree. Remediation:\n"
-            "  (a) confirm 'machine-local get repos.claude_klabauter' points at a real "
-            "claude-klabauter checkout,\n"
-            "  (b) git fetch/pull the existing claude-klabauter checkout to restore "
+            "  (a) confirm 'machine-local get repos.agent_klabauter' points at a real "
+            "agent-klabauter checkout,\n"
+            "  (b) git fetch/pull the existing agent-klabauter checkout to restore "
             "coordinator/lib/ — do not re-clone a shared working tree.",
             file=sys.stderr,
         )
@@ -3252,7 +3252,7 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
 
     ml_templates = plugin_root / "templates" / "machine-local"
     ml_bin = plugin_root / "templates" / "bin"
-    ch_bin = claude_klabauter_lib / "claude-home"
+    ch_bin = agent_klabauter_lib / "claude-home"
     setup_src = plugin_root / "templates" / "setup"
 
     for required in (ml_templates, ml_bin, ch_bin, setup_src):
@@ -3261,19 +3261,19 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
                 f"Phase 3 FATAL: required directory not found at {required}.\n"
                 "Cannot lay down machine-local substrate or percolation mechanism, "
                 "and downstream skills depend on it.\n"
-                "The coordinator plugin install (or the claude-klabauter checkout) is "
+                "The coordinator plugin install (or the agent-klabauter checkout) is "
                 "broken or incomplete. Remediation:\n"
                 "  (a) reinstall the coordinator plugin via the marketplace,\n"
                 "  (b) verify CLAUDE_PLUGIN_ROOT resolves correctly (echo $CLAUDE_PLUGIN_ROOT),\n"
-                "  (c) verify COORDINATOR_ENGINE_ROOT / repos.claude_klabauter resolves to a complete "
-                "claude-klabauter checkout,\n"
+                "  (c) verify COORDINATOR_ENGINE_ROOT / repos.agent_klabauter resolves to a complete "
+                "agent-klabauter checkout,\n"
                 "  (d) if this is a meta-repo dev checkout, confirm the missing dir is present.",
                 file=sys.stderr,
             )
             return 1
 
     try:
-        setup_files, setup_exec_files, setup_hook_files = _load_setup_template_manifest(claude_klabauter_root)
+        setup_files, setup_exec_files, setup_hook_files = _load_setup_template_manifest(agent_klabauter_root)
     except SubstrateFatalError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -3415,9 +3415,9 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
         # --- Step C10b: settings-home seed-wiki population ---
         _install_seed_wikis(plugin_root, settings_home_path, check_only)
 
-        # --- Step C10b-ii: claude-klabauter-sourced seed-wiki sibling leg (DR-290 form 2) ---
-        _install_claude_klabauter_seed_wiki_page(claude_klabauter_root, settings_home_path, check_only)
-        _install_claude_klabauter_guard_routes_folder(claude_klabauter_root, settings_home_path, check_only)
+        # --- Step C10b-ii: agent-klabauter-sourced seed-wiki sibling leg (DR-290 form 2) ---
+        _install_agent_klabauter_seed_wiki_page(agent_klabauter_root, settings_home_path, check_only)
+        _install_agent_klabauter_guard_routes_folder(agent_klabauter_root, settings_home_path, check_only)
 
         if setup_only:
             seeded_verb = "would be seeded" if check_only else "seeded"
@@ -3515,8 +3515,8 @@ def _resolve_agent_cmd_dest_collisions(agent_helper_target_map: "dict[str, str]"
     return resolved
 
 
-# `_CH_FAMILY_FILES` and `_RM_FAMILY_FILES` are sourced from CLAUDE-KLABAUTER'S OWN
-# tree (`coordinator/lib/claude-home/` and `coordinator/lib/resolve-claude-klabauter/`
+# `_CH_FAMILY_FILES` and `_RM_FAMILY_FILES` are sourced from AGENT-KLABAUTER'S OWN
+# tree (`coordinator/lib/claude-home/` and `coordinator/lib/resolve-agent-klabauter/`
 # respectively) — NOT DoE's `templates/bin/` — so they are out of scope for
 # `coordinator/lib/bin-templates-manifest.py` (C12) by construction and stay
 # hand-maintained here. See that manifest's own negative-spec for why. The
@@ -3537,7 +3537,7 @@ _CH_FAMILY_FILES = (
 # uniformity with the constant above (it's also independently excluded
 # from the sweep by its leading underscore, same as the derivation scan's
 # own exclusion — see `_derive_agent_helper_target_map`).
-_RM_FAMILY_FILES = ("_resolve_claude_klabauter.py",)
+_RM_FAMILY_FILES = ("_resolve_agent_klabauter.py",)
 
 
 def rm_family_names(engine_root: "Path") -> "tuple[str, ...]":
@@ -3559,7 +3559,7 @@ def rm_family_not_found_message(engine_root: "Path") -> str:
     )
 
 
-def _static_bin_family_names(claude_klabauter_root: "Optional[Path]" = None) -> "frozenset[str]":
+def _static_bin_family_names(agent_klabauter_root: "Optional[Path]" = None) -> "frozenset[str]":
     """Complete set of filenames `_install_bin_resolvers` installs into
     `bin_dst` this run from a STATIC source —
     i.e. every family except the dynamically-derived agent-helper
@@ -3571,11 +3571,11 @@ def _static_bin_family_names(claude_klabauter_root: "Optional[Path]" = None) -> 
     `_CH_FAMILY_FILES`/`_RM_FAMILY_FILES` constants above, so it cannot
     drift out of sync with what a given run actually writes.
 
-    `claude_klabauter_root`: resolved via `_resolve_bin_templates_manifest_root()`
+    `agent_klabauter_root`: resolved via `_resolve_bin_templates_manifest_root()`
     (co-located rung first, zero subprocess/env dependency on this repo's
     own checkout) when the caller doesn't already have one on hand — see
     that resolver's docstring. `_install_bin_resolvers` passes its own
-    already-resolved `claude_klabauter_root_resolved` explicitly instead of paying
+    already-resolved `agent_klabauter_root_resolved` explicitly instead of paying
     for a second resolution.
 
     This is the completeness half of `_sweep_orphaned_agent_helpers`'s
@@ -3589,7 +3589,7 @@ def _static_bin_family_names(claude_klabauter_root: "Optional[Path]" = None) -> 
     consults the agent-helper maps, and gets deleted — exactly the
     far-worse-bug shape the sweep exists to avoid.
     """
-    root = claude_klabauter_root if claude_klabauter_root is not None else _resolve_bin_templates_manifest_root()
+    root = agent_klabauter_root if agent_klabauter_root is not None else _resolve_bin_templates_manifest_root()
     manifest = _load_bin_templates_manifest(root)
     names: "set[str]" = set()
     names.update(e.name for e in manifest.install_bin_resolvers_entries())
@@ -4165,13 +4165,13 @@ def _is_publisher_only_name(
 
 
 def _door_leg_target_map(
-    agent_helper_target_map: "dict[str, str]", claude_klabauter_root_resolved: Path,
+    agent_helper_target_map: "dict[str, str]", agent_klabauter_root_resolved: Path,
 ) -> "dict[str, str]":
     """``agent_helper_target_map`` minus the publisher-only names, on a dual-tree
     box. A door image is cut against the running (mirror) engine root, which can
     never serve those names, so they belong to the live-source-tree leg."""
     live_source_root = engine_source_root()
-    if not live_source_root or Path(live_source_root) == claude_klabauter_root_resolved:
+    if not live_source_root or Path(live_source_root) == agent_klabauter_root_resolved:
         return agent_helper_target_map
     publisher_only = _publisher_only_names(Path(live_source_root))
     return {
@@ -4316,7 +4316,7 @@ def live_source_tree_forwarder_names(running_engine_root: Path) -> "frozenset[st
 
 def _install_live_source_tree_forwarders(
     bin_dst: Path,
-    claude_klabauter_root_resolved: Path,
+    agent_klabauter_root_resolved: Path,
     agent_helper_target_map: "dict[str, str]",
     check_only: bool,
 ) -> "frozenset[str]":
@@ -4324,7 +4324,7 @@ def _install_live_source_tree_forwarders(
     only that tree can serve, and return the names to protect from the sweep.
 
     Only ever does anything on a DUAL-TREE box -- an authoring machine where
-    the engine being run (``claude_klabauter_root_resolved``) is the published mirror
+    the engine being run (``agent_klabauter_root_resolved``) is the published mirror
     while a separate live source checkout also exists. ``engine_source_root()``
     returns ``None`` on an ordinary consumer install, where there is one tree,
     the mirror's ``coordinator/bin/`` is not a subset of anything, and this
@@ -4346,7 +4346,7 @@ def _install_live_source_tree_forwarders(
     forwarder would hand it to the sweep.
     """
     live_source_root = engine_source_root()
-    if not live_source_root or Path(live_source_root) == claude_klabauter_root_resolved:
+    if not live_source_root or Path(live_source_root) == agent_klabauter_root_resolved:
         return frozenset()
     live_root = Path(live_source_root)
     live_bin = live_root / "coordinator" / "bin"
@@ -4389,7 +4389,7 @@ def _install_live_source_tree_forwarders(
         only_live, bin_dst, check_only,
         engine_root=None,
         resolver_module=resolver_src.stem,
-        static_family_names=_static_bin_family_names(claude_klabauter_root_resolved),
+        static_family_names=_static_bin_family_names(agent_klabauter_root_resolved),
     )
     print(
         f"[install-substrate] live-source-tree forwarders: {len(only_live)} name(s) "
@@ -4405,18 +4405,18 @@ def _install_bin_resolvers(
     python3_cmd_bake_reason: Optional[_BakedPythonBinReason] = None,
 ) -> None:
     # Resolved FIRST (hoisted ahead of the former Step 3b position) because
-    # the bin-templates manifest (C12) — claude-klabauter's own coordinator/lib/,
-    # loaded below via `claude_klabauter_root_resolved` — must be available before
+    # the bin-templates manifest (C12) — agent-klabauter's own coordinator/lib/,
+    # loaded below via `agent_klabauter_root_resolved` — must be available before
     # Step 3's write loops, not just before Step 3b's agent-helper
     # derivation that already needed this same value. Purely a reordering:
     # same resolution, same failure mode, just paid once, earlier.
     try:
-        _claude_klabauter_root_resolved_str, _resolution_class = _engine_root_or_raise()
-        claude_klabauter_root_resolved = Path(_claude_klabauter_root_resolved_str)
+        _agent_klabauter_root_resolved_str, _resolution_class = _engine_root_or_raise()
+        agent_klabauter_root_resolved = Path(_agent_klabauter_root_resolved_str)
     except RuntimeError as exc:
         raise SubstrateFatalError(f"install-substrate: {exc}") from exc
 
-    bin_manifest = _load_bin_templates_manifest(claude_klabauter_root_resolved)
+    bin_manifest = _load_bin_templates_manifest(agent_klabauter_root_resolved)
 
     # --- C2 (AC6/AC8): static-family interpreter substitution ---
     # The static bin-resolver families (ml_family, ml_explicit, ch_family,
@@ -4503,11 +4503,11 @@ def _install_bin_resolvers(
     def rm_family(dst_dir: Path, prefix: str) -> str:
         # The resolver is installed ONCE per bin dir, alongside every emitted
         # forwarder; its stem is what those forwarders import.
-        resolver_src = _live_source_tree_resolver(claude_klabauter_root_resolved)
+        resolver_src = _live_source_tree_resolver(agent_klabauter_root_resolved)
         if resolver_src is None:
             raise SubstrateFatalError(
                 f"install-substrate: no single _resolve_*.py under "
-                f"{claude_klabauter_root_resolved / 'coordinator' / 'lib'}; forwarders "
+                f"{agent_klabauter_root_resolved / 'coordinator' / 'lib'}; forwarders "
                 f"would import a resolver that is not installed"
             )
         _install_one(resolver_src, dst_dir / resolver_src.name, False, prefix, check_only)
@@ -4554,26 +4554,26 @@ def _install_bin_resolvers(
         resolution_journal.record_resolution(_WRITER_ID, _CLAUSE_ML_EXPLICIT, ml_explicit_resolved)
 
     # --- Step 3b: agent/skill bare-name helper forwarders ---
-    # `.cmd` twins are sourced from claude-klabauter's OWN coordinator/bin/, resolved
+    # `.cmd` twins are sourced from agent-klabauter's OWN coordinator/bin/, resolved
     # here (in-process, importable) rather than in the emitted forwarder body
     # (which must stay self-contained path arithmetic — see
     # _write_agent_forwarder's docstring). `plugin_root / "bin"` (coordinator-content-repo's
     # tree) is the now-empty, dead source this repoint replaces.
-    agent_bin = claude_klabauter_root_resolved / "coordinator" / "bin"
+    agent_bin = agent_klabauter_root_resolved / "coordinator" / "bin"
 
     agent_helper_target_map = _derive_agent_helper_target_map(agent_bin)
     agent_cmd_dest_map = _resolve_agent_cmd_dest_collisions(agent_helper_target_map)
 
-    resolver_module = rm_family(bin_dst, "resolve-claude-klabauter")
-    door_leg_target_map = _door_leg_target_map(agent_helper_target_map, claude_klabauter_root_resolved)
+    resolver_module = rm_family(bin_dst, "resolve-agent-klabauter")
+    door_leg_target_map = _door_leg_target_map(agent_helper_target_map, agent_klabauter_root_resolved)
     engine_root = _door_engine_root()
-    static_family_names = _static_bin_family_names(claude_klabauter_root_resolved)
+    static_family_names = _static_bin_family_names(agent_klabauter_root_resolved)
     agent_helper_resolved = _write_agent_helper_forwarders(
         door_leg_target_map, bin_dst, check_only,
         withheld_names=frozenset(agent_helper_target_map) - frozenset(door_leg_target_map),
-        publisher_only_names=_publisher_only_names(claude_klabauter_root_resolved),
+        publisher_only_names=_publisher_only_names(agent_klabauter_root_resolved),
         publisher_only_launchable=_publisher_only_names(
-            claude_klabauter_root_resolved, "PUBLISHER_ONLY_LAUNCHABLE"
+            agent_klabauter_root_resolved, "PUBLISHER_ONLY_LAUNCHABLE"
         ),
         engine_root=engine_root,
         resolver_module=resolver_module,
@@ -4597,13 +4597,13 @@ def _install_bin_resolvers(
     written_filenames = frozenset(Path(e.path).name for e in agent_helper_resolved)
 
     # LIVE-SOURCE-TREE PROTECTION. `agent_helper_target_map` above is derived
-    # from `claude_klabauter_root_resolved`, which on a published-engine install run is
+    # from `agent_klabauter_root_resolved`, which on a published-engine install run is
     # the MIRROR -- and the mirror's `coordinator/bin/` is a strict SUBSET of
-    # the live source tree's. Publisher-only CLIs (`_resolve_claude_klabauter ::
+    # the live source tree's. Publisher-only CLIs (`_resolve_agent_klabauter ::
     # PUBLISHER_ONLY_TARGETS` -- percolate-push/round/gate, publish,
     # coordinator-publish, ...) and other deliberately-unpublished names have
     # no target there by design. Their installed forwarders are NOT orphans:
-    # `_resolve_claude_klabauter` resolves each against the live working tree at call
+    # `_resolve_agent_klabauter` resolves each against the live working tree at call
     # time, which is the whole point of the publisher-only rung. But they are
     # absent from THIS run's write set, so condition 2 hands them straight to
     # the sweep -- and on 2026-08-30 a published-engine install run deleted 16
@@ -4618,8 +4618,8 @@ def _install_bin_resolvers(
     # is not enough on its own. Protection keeps an existing forwarder alive;
     # it cannot install one, and it cannot keep the live tree's resolver module
     # alive either (`rm_family` installs only the resolver belonging to
-    # `claude_klabauter_root_resolved`, so a mirror run installs `_resolve_claude_
-    # klabauter.py` and the manifest prune reaps `_resolve_claude_klabauter.py` as a name
+    # `agent_klabauter_root_resolved`, so a mirror run installs `_resolve_agent_
+    # klabauter.py` and the manifest prune reaps `_resolve_agent_klabauter.py` as a name
     # no longer in `current_names`). Both are required, because the mirror's
     # resolver CANNOT stand in: the rename map rewrites its registry key along
     # with its basename, so its live-working-tree rung resolves to the MIRROR,
@@ -4631,7 +4631,7 @@ def _install_bin_resolvers(
     # `engine_source_root()` returns None on an ordinary consumer install --
     # one tree, so the subset cannot differ and this whole block is skipped.
     live_tree_protected = _install_live_source_tree_forwarders(
-        bin_dst, claude_klabauter_root_resolved, door_leg_target_map, check_only,
+        bin_dst, agent_klabauter_root_resolved, door_leg_target_map, check_only,
     )
 
     _sweep_orphaned_agent_helpers(
@@ -4670,7 +4670,7 @@ def _install_bin_resolvers(
     # `hook-sitepackages.txt` is absent from this union, so a box whose prior
     # bin manifest recorded it prunes the stale pointer.
     all_current_names = (
-        _static_bin_family_names(claude_klabauter_root_resolved)
+        _static_bin_family_names(agent_klabauter_root_resolved)
         | set(agent_helper_target_map) | set(agent_cmd_dest_map.values())
         | written_filenames
         | door_only_filenames
@@ -4932,7 +4932,7 @@ def _c10a_steps(
 ) -> int:
     # Steps C10a-1 (coordinator-whoami/ relocation copy + legacy compat
     # pointer) and C10a-2 (`coordinator.whoami_src` registry key) are
-    # RETIRED (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md
+    # RETIRED (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md
     # chunk C2, item 1). `coordinator_whoami` ships no package source on any
     # current box (state/cross-repo/archive/2026-09-12-coordinator-content-repo-em-
     # installer-still-registers-retired-whoami-src.md), so both steps only
@@ -5041,7 +5041,7 @@ def _install_seed_wikis(plugin_root: Path, settings_home_path: Path, check_only:
         )
 
 
-#: The single claude-klabauter-sourced page installed by ``_install_claude_klabauter_seed_wiki_page``
+#: The single agent-klabauter-sourced page installed by ``_install_agent_klabauter_seed_wiki_page``
 #: below, repo-root-relative -- the same page
 #: ``coordinator_core.bash_guards._override_doc.OVERRIDE_KEYS_DOC`` names as
 #: its RESOLUTION form. Declared here (rather than only in code) so
@@ -5049,21 +5049,21 @@ def _install_seed_wikis(plugin_root: Path, settings_home_path: Path, check_only:
 #: source stay one visible pair; see that manifest's
 #: ``installed_wiki_pages`` entry, which names the destination this
 #: function writes to.
-_CLAUDE_KLABAUTER_SEED_WIKI_PAGE_SRC_RELATIVE = "docs/reference/guard-override-keys.md"
+_AGENT_KLABAUTER_SEED_WIKI_PAGE_SRC_RELATIVE = "docs/reference/guard-override-keys.md"
 
 
-def _install_claude_klabauter_seed_wiki_page(claude_klabauter_root: Path, settings_home_path: Path, check_only: bool) -> None:
-    """Copy ``<claude_klabauter_root>/docs/reference/guard-override-keys.md`` into
+def _install_agent_klabauter_seed_wiki_page(agent_klabauter_root: Path, settings_home_path: Path, check_only: bool) -> None:
+    """Copy ``<agent_klabauter_root>/docs/reference/guard-override-keys.md`` into
     ``<settings_home>/coordinator-claude/docs/wiki/guard-override-keys.md`` --
-    the second, claude-klabauter-sourced leg on the same seam ``_install_seed_wikis``
+    the second, agent-klabauter-sourced leg on the same seam ``_install_seed_wikis``
     already installs DoE's pages through, not a new install mechanism.
 
-    Why this destination and not ``<settings-home>/claude-klabauter/``: DR-290
+    Why this destination and not ``<settings-home>/agent-klabauter/``: DR-290
     form 2 (``OVERRIDE_KEYS_DOC_DISPLAY``, `coordinator_core/bash_guards/
     _override_doc.py`) is a literal settings-root pointer that must resolve
     for a reader in ANY repo, and it must not itself name a repo --
-    ``<settings-home>/claude-klabauter/...`` would make the pointer read
-    ``~/.coordinator-claude-settings/claude-klabauter/docs/reference/
+    ``<settings-home>/agent-klabauter/...`` would make the pointer read
+    ``~/.coordinator-claude-settings/agent-klabauter/docs/reference/
     guard-override-keys.md``, self-defeating the whole change. Landing the
     page under ``coordinator-claude/docs/wiki/`` -- the same directory
     ``_install_seed_wikis`` populates from DoE's own manifest -- is a
@@ -5077,19 +5077,19 @@ def _install_claude_klabauter_seed_wiki_page(claude_klabauter_root: Path, settin
     # outstanding.
 
     Single named file, not manifest-driven, unlike ``_install_seed_wikis``:
-    there is exactly one claude-klabauter-sourced page today and no analogue to
+    there is exactly one agent-klabauter-sourced page today and no analogue to
     ``seed-wikis.json`` on this side of the seam. Overwritten
     unconditionally on every re-run (same derived-cache reasoning as
     ``_install_seed_wikis``'s docstring: this settings-home copy doesn't
     author the content, so a stale destination must not be preserved as if
     it were operator customization).
     """
-    src = claude_klabauter_root / _CLAUDE_KLABAUTER_SEED_WIKI_PAGE_SRC_RELATIVE
+    src = agent_klabauter_root / _AGENT_KLABAUTER_SEED_WIKI_PAGE_SRC_RELATIVE
     dst = settings_home_path / "coordinator-claude" / "docs" / "wiki" / "guard-override-keys.md"
 
     if not src.is_file():
         print(
-            f"[install-substrate] WARNING: claude-klabauter seed wiki page missing at {src} "
+            f"[install-substrate] WARNING: agent-klabauter seed wiki page missing at {src} "
             "-- skipping (DR-290 form-2 pointer will not resolve until this file "
             "is restored)",
             file=sys.stderr,
@@ -5100,7 +5100,7 @@ def _install_claude_klabauter_seed_wiki_page(claude_klabauter_root: Path, settin
         if dst.is_file() and filecmp.cmp(src, dst, shallow=False):
             print(f"[install-substrate] check: guard-override-keys.md up to date -> {dst} (no-op)")
         else:
-            print(f"[install-substrate] would: copy claude-klabauter seed wiki guard-override-keys.md -> {dst}")
+            print(f"[install-substrate] would: copy agent-klabauter seed wiki guard-override-keys.md -> {dst}")
         return
 
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -5108,25 +5108,25 @@ def _install_claude_klabauter_seed_wiki_page(claude_klabauter_root: Path, settin
 
 
 #: Repo-root-relative source folder of the generated guard-routes wiki; mirrored
-#: by ``_install_claude_klabauter_guard_routes_folder`` to
+#: by ``_install_agent_klabauter_guard_routes_folder`` to
 #: ``<settings_home>/coordinator-claude/docs/wiki/guard-routes/``.
-_CLAUDE_KLABAUTER_GUARD_ROUTES_SRC_RELATIVE = "docs/reference/guard-routes"
+_AGENT_KLABAUTER_GUARD_ROUTES_SRC_RELATIVE = "docs/reference/guard-routes"
 
 
-def _install_claude_klabauter_guard_routes_folder(claude_klabauter_root: Path, settings_home_path: Path, check_only: bool) -> None:
-    """Mirror ``<claude_klabauter_root>/docs/reference/guard-routes/*.md`` into
+def _install_agent_klabauter_guard_routes_folder(agent_klabauter_root: Path, settings_home_path: Path, check_only: bool) -> None:
+    """Mirror ``<agent_klabauter_root>/docs/reference/guard-routes/*.md`` into
     ``<settings_home>/coordinator-claude/docs/wiki/guard-routes/``.
 
     A mirror, not an overlay: destination ``*.md`` files the source lacks are
     removed, because a section left behind for a retired guard key is a wrong
     route. Non-``.md`` files in the destination are never touched.
     """
-    src_dir = claude_klabauter_root / _CLAUDE_KLABAUTER_GUARD_ROUTES_SRC_RELATIVE
+    src_dir = agent_klabauter_root / _AGENT_KLABAUTER_GUARD_ROUTES_SRC_RELATIVE
     dst_dir = settings_home_path / "coordinator-claude" / "docs" / "wiki" / "guard-routes"
 
     if not src_dir.is_dir():
         print(
-            f"[install-substrate] WARNING: claude-klabauter guard-routes folder missing at {src_dir} "
+            f"[install-substrate] WARNING: agent-klabauter guard-routes folder missing at {src_dir} "
             "-- skipping (EM guard-denial route keys will not resolve until it is restored)",
             file=sys.stderr,
         )
@@ -5515,7 +5515,7 @@ def _windows_health_steps(bin_dst: Path, check_only: bool) -> None:
                 # It does not — a live AppX App Execution Alias intercepts
                 # python3/python regardless of PATH order (arm B; C1 spike
                 # recorded UNRUN: docs/research/2026-09-11-appx-alias-vs-
-                # path-precedence.md, claude-klabauter). No default changes
+                # path-precedence.md, agent-klabauter). No default changes
                 # here — whether an unattended install should delete the
                 # orphan stub is direction-class and stays undecided.
                 print(
@@ -5740,7 +5740,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
         ),
         # Clause 10 — the claude-home family: a STATIC, hand-maintained
         # 3-entry tuple (`_CH_FAMILY_FILES` — `.cmd` retention is an EM call,
-        # DR-365's 2026-08-30 note), sourced from claude-klabauter's own
+        # DR-365's 2026-08-30 note), sourced from agent-klabauter's own
         # `coordinator/lib/claude-home/` (NOT DoE's `templates/bin/`, so
         # deliberately out of `bin-templates-manifest.py`/clauses 7-9 by
         # construction — see `_CH_FAMILY_FILES`'s own comment). Genuinely
@@ -5937,7 +5937,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                 ),
             ),
         ),
-        # Clause 22 — RETIRED (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-
+        # Clause 22 — RETIRED (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-
         # fixes-doe-thread.md chunk C2, item 1). Formerly `_c10a_steps` Step
         # C10a-1's `coordinator-whoami/` tree copy from either the legacy
         # install-base location or the plugin's `whoami/` source into
@@ -6125,7 +6125,7 @@ templates, unreal.toml, registry.toml, hardware.toml), `settings-manifest.md`
 (clause 20), the `concerns[]` structured-key merge (clause 21), the
 `_c10a_steps` whoami/venv group (clauses 22-26: tree copy, legacy-dir
 delete, compat-pointer creation, `coordinator.whoami_src` key — clauses
-22-25 RETIRED 2026-09-26 (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-
+22-25 RETIRED 2026-09-26 (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-
 doe-thread.md chunk C2, item 1), kept declared/unwritten per the clause
 28/29 precedent — and legacy-venv delete (clause 26, RETIRED with Step
 C10a-3)), clause 27 (`_fnm_step`'s brew/curl third-party `fnm`
@@ -6154,7 +6154,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--engine-root", default=None, metavar="PATH",
         help=(
-            "Explicit claude-klabauter engine root, for a cold install with no "
+            "Explicit agent-klabauter engine root, for a cold install with no "
             "machine-local registry yet. Outranks every discovered rung "
             "(sets COORDINATOR_ENGINE_ROOT, which coordinator_engine_root's "
             "Rung 1 already reads ahead of the machine-local registry) — see coordinator_core/engine_root.py."

@@ -67,7 +67,7 @@ def test_holder_repo_root_not_cloned_raises_distinct_message(monkeypatch, tmp_pa
     assert "clone" not in not_configured_msg
 
 
-def test_holder_repo_root_raises_if_resolved_root_is_claude_klabauter_own_root(
+def test_holder_repo_root_raises_if_resolved_root_is_agent_klabauter_own_root(
     monkeypatch, tmp_path
 ):
     monkeypatch.setattr(
@@ -75,17 +75,17 @@ def test_holder_repo_root_raises_if_resolved_root_is_claude_klabauter_own_root(
         "registry_get",
         _fake_registry(
             {
-                "tracker.holder_repo": "claude_klabauter_itself",
-                "repos.claude_klabauter_itself": str(tmp_path),
+                "tracker.holder_repo": "agent_klabauter_itself",
+                "repos.agent_klabauter_itself": str(tmp_path),
             }
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: Path(tmp_path)
+        tracker_holder, "_agent_klabauter_source_tree", lambda: Path(tmp_path)
     )
     with pytest.raises(RuntimeError) as exc:
         holder_repo_root()
-    assert "claude-klabauter" in str(exc.value)
+    assert "agent-klabauter" in str(exc.value)
 
 
 def test_write_root_for_none_returns_holder_root(monkeypatch, tmp_path):
@@ -104,7 +104,7 @@ def test_write_root_for_none_returns_holder_root(monkeypatch, tmp_path):
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: Path(tmp_path / "claude-klabauter")
+        tracker_holder, "_agent_klabauter_source_tree", lambda: Path(tmp_path / "agent-klabauter")
     )
     result = write_root_for(owning_repo=None, repo_root=caller_dir)
     assert result.resolve() == holder_dir.resolve()
@@ -229,7 +229,7 @@ def test_person_write_with_no_owning_repo_lands_in_holder_as_ordinary_none_case(
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: Path(tmp_path / "claude-klabauter")
+        tracker_holder, "_agent_klabauter_source_tree", lambda: Path(tmp_path / "agent-klabauter")
     )
     result = write_root_for(owning_repo=None, repo_root=caller_dir)
     assert result.resolve() == holder_dir.resolve()
@@ -366,7 +366,7 @@ def test_write_root_for_none_arm_raises_if_holder_root_equals_caller_repo_root(
         ),
     )
     monkeypatch.setattr(
-        tracker_holder, "_claude_klabauter_source_tree", lambda: Path(tmp_path / "claude-klabauter")
+        tracker_holder, "_agent_klabauter_source_tree", lambda: Path(tmp_path / "agent-klabauter")
     )
     with pytest.raises(RuntimeError) as exc:
         write_root_for(owning_repo=None, repo_root=same_dir)

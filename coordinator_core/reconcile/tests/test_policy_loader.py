@@ -1,7 +1,7 @@
 """
 coordinator_core.reconcile.tests.test_policy_loader -- C9 fail-closed loader fixtures.
 
-Spec backlink: pln-claude-klabauter-auto-reconcile-pass-off-425848 § C9
+Spec backlink: pln-agent-klabauter-auto-reconcile-pass-off-425848 § C9
 
 Covers the plan's required scenario matrix:
   - valid fixture policy -> loaded verbatim, no warning
@@ -214,7 +214,7 @@ def test_policy_report_fields_absent_with_no_resolvable_candidate_is_none_path(
 # NEVER write `auto-reconcile-policy.local.yaml` under the real repo root --
 # every fixture below lives under `tmp_path`, with `monkeypatch.chdir` used
 # to establish repo identity via a fixture `.git` directory. A stray overlay
-# at claude-klabauter's own root would arm this repo's auto-reconcile the moment the
+# at agent-klabauter's own root would arm this repo's auto-reconcile the moment the
 # route resolves it.
 # ---------------------------------------------------------------------------
 
@@ -620,7 +620,7 @@ def test_overlay_with_malformed_floor_not_treated_as_absent_even_unset(
 # `2026-08-15-arm-per-repo-auto-reconcile-so-finished.md` § C2, AC3-AC5).
 #
 # The tests that resolve against the REAL overlay file shipped at the repo
-# root live in `test_policy_loader_claude_klabauter_corpus.py`; the one below pins that
+# root live in `test_policy_loader_agent_klabauter_corpus.py`; the one below pins that
 # a sibling repo cannot inherit it.
 # ---------------------------------------------------------------------------
 

@@ -30,7 +30,7 @@ def _stub_lint_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     import coordinator_core.resolution.facade as facade
 
-    monkeypatch.setattr(facade, "resolve_operator_config", lambda: {"claude_klabauter_bin": "unused"})
+    monkeypatch.setattr(facade, "resolve_operator_config", lambda: {"agent_klabauter_bin": "unused"})
 
 
 def _write(tmp_path, rel: str, body: str) -> str:

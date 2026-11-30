@@ -229,7 +229,7 @@ corpus's own convention in this same package."""
 
 
 @pytest.mark.skipif(
-    os.environ.get("CLAUDE_KLABAUTER_SKIP_TIMING_TESTS") == "1",
+    os.environ.get("AGENT_KLABAUTER_SKIP_TIMING_TESTS") == "1",
     reason="timing budgets are unreliable on a loaded shared box",
 )
 def test_read_live_corpus_leg_budget(tmp_path):

@@ -23,7 +23,7 @@ by basename covers both the old flat layout and the current nested layout.
 Negative-spec / known, accepted limitation (ported verbatim from the bash
 original, NOT fixed here): two archived plans in different YYYY-MM/ subdirs
 sharing an identical basename cannot be disambiguated by this basename-only
-match. Claude-klabauter's deterministic engine (coordinator_core.distill.harvest_debt)
+match. Agent-klabauter's deterministic engine (coordinator_core.distill.harvest_debt)
 is collision-safe (specs_dir-relative keying); this probe accepts the
 narrower basename limitation as a tradeoff for flat/nested layout
 compatibility, exactly as the bash original did.

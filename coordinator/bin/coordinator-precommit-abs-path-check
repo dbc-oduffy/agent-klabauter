@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 
 _BIN_DIR = os.path.dirname(os.path.abspath(__file__))
-_CLAUDE_KLABAUTER_ROOT = os.path.abspath(os.path.join(_BIN_DIR, "..", ".."))
+_AGENT_KLABAUTER_ROOT = os.path.abspath(os.path.join(_BIN_DIR, "..", ".."))
 _MAX_BLOB_BYTES = 2 * 1024 * 1024
 _CHEAP_MARKERS = ("/Users/", "/home/", ":\\", ":/", "\\\\", "claude/machine-local", "claude/plugins")
 
@@ -114,8 +114,8 @@ def main() -> int:
     if not paths:
         return 0
 
-    if _CLAUDE_KLABAUTER_ROOT not in sys.path:
-        sys.path.insert(0, _CLAUDE_KLABAUTER_ROOT)
+    if _AGENT_KLABAUTER_ROOT not in sys.path:
+        sys.path.insert(0, _AGENT_KLABAUTER_ROOT)
     try:
         from coordinator_core.ops.session.abs_path_carve_outs import (
             CARVE_OUTS_FILENAME,

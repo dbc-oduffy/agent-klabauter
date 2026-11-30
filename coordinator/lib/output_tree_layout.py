@@ -16,7 +16,7 @@ FLAT_THRESHOLD = 50
 SHARD_MONTH = "month"
 REDIRECTS_NAME = "REDIRECTS.md"
 # Names that legitimately sit at a tree root next to the shards.
-ROOT_EXEMPT_NAMES = (REDIRECTS_NAME, "INDEX.md", ".gitkeep")
+ROOT_EXEMPT_NAMES = (REDIRECTS_NAME, "INDEX.md", "OPEN-BATONS.md", ".gitkeep")
 ROOT_EXEMPT_PREFIXES = ("README",)
 
 # Immutable membership boundary; advancing it would silently admit new flat leaves.
@@ -42,10 +42,10 @@ def _delivery_month(name: str) -> str | None:
 
 # (tree_glob, shard_rule, writer_owner); each tree_glob is a RECORD glob in state_layout.CONTRACT.
 LAYOUT: tuple[tuple[str, str, str], ...] = (
-    ("docs/plans/**", SHARD_MONTH, "claude-klabauter"),
-    ("state/sizings/**", SHARD_MONTH, "claude-klabauter"),
-    ("state/handoffs/**", SHARD_MONTH, "claude-klabauter"),
-    ("docs/delivery/**", SHARD_MONTH, "claude-klabauter"),
+    ("docs/plans/**", SHARD_MONTH, "agent-klabauter"),
+    ("state/sizings/**", SHARD_MONTH, "agent-klabauter"),
+    ("state/handoffs/**", SHARD_MONTH, "agent-klabauter"),
+    ("docs/delivery/**", SHARD_MONTH, "agent-klabauter"),
 )
 
 _EXTRACTORS: dict[str, Callable[[str], str | None]] = {

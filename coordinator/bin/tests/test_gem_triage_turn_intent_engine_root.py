@@ -21,7 +21,7 @@ import os
 PLACED = []
 
 
-def resolve_claude_klabauter_root():
+def resolve_agent_klabauter_root():
     return os.environ["GTTI_TEST_ENGINE"]
 
 
@@ -97,17 +97,17 @@ def test_doe_shaped_tree_with_unresolved_engine_exits_2(tmp_path, monkeypatch, c
 
 
 def _publish_rewritten(text):
-    """The publish stem rewrite (claude-klabauter -> claude_klabauter): exact-substitute, then glued-stem pass."""
+    """The publish stem rewrite (agent-klabauter -> agent_klabauter): exact-substitute, then glued-stem pass."""
     from coordinator_core.percolate.rewrite_stem import rewrite_stems
 
-    text = re.sub(r"\bclaude-klabauter\b", "claude_klabauter", text)
-    return rewrite_stems(text, {"claude-klabauter": "claude_klabauter"})
+    text = re.sub(r"\bagent-klabauter\b", "agent_klabauter", text)
+    return rewrite_stems(text, {"agent-klabauter": "agent_klabauter"})
 
 
 def test_stem_rewritten_script_still_resolves_against_the_doe_seam(tmp_path, monkeypatch):
     bin_dir = _doe_shaped_mirror(tmp_path)
     rewritten = _publish_rewritten(_SCRIPT.read_text(encoding="utf-8"))
-    assert "engine_root.resolve_claude_klabauter_root" not in rewritten
+    assert "engine_root.resolve_agent_klabauter_root" not in rewritten
     (bin_dir / "gem-triage-turn-intent.py").write_text(rewritten, encoding="utf-8")
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setenv("GTTI_TEST_ENGINE", str(_ENGINE))
@@ -118,7 +118,7 @@ def test_stem_rewritten_script_still_resolves_against_the_doe_seam(tmp_path, mon
 def test_a_seam_without_the_resolver_fails_loudly(tmp_path, monkeypatch):
     bin_dir = _doe_shaped_mirror(tmp_path)
     seam = tmp_path / "coordinator" / "hooks" / "scripts" / "_engine_root.py"
-    seam.write_text(_SEAM_STUB.replace("resolve_claude_klabauter_root", "resolve_other_root"), encoding="utf-8")
+    seam.write_text(_SEAM_STUB.replace("resolve_agent_klabauter_root", "resolve_other_root"), encoding="utf-8")
     monkeypatch.setattr(sys, "path", list(sys.path))
     mod = _load(bin_dir / "gem-triage-turn-intent.py", "gtti_doe_no_resolver")
     with pytest.raises(AttributeError):

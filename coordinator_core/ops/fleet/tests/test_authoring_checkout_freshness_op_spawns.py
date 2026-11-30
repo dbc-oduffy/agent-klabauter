@@ -63,9 +63,9 @@ def world(tmp_path, monkeypatch):
     (dirty / "README.md").write_text("local edit\n", encoding="utf-8")
 
     registry = {
-        "repos.claude-klabauter": str(behind),
+        "repos.agent-klabauter": str(behind),
         "repos.doe": str(dirty),
-        "repos.claude_klabauter": str(mirror),
+        "repos.agent_klabauter": str(mirror),
     }
     monkeypatch.setattr(_memo_resolver, "read_registry_repos", lambda: registry)
     monkeypatch.setattr(apply, "_live_run_ids", lambda key, root: ())
@@ -75,9 +75,9 @@ def world(tmp_path, monkeypatch):
 def test_default_call_reports_rows_ff_s_clean_and_names_dirty_overlap(world):
     out = op._handler({})
     rows = {r["key"]: r for r in out["rows"]}
-    assert set(rows) == {"repos.claude-klabauter", "repos.doe"}
+    assert set(rows) == {"repos.agent-klabauter", "repos.doe"}
 
-    clean = rows["repos.claude-klabauter"]
+    clean = rows["repos.agent-klabauter"]
     assert clean["action"] == "fast_forward" and clean["moved"] is True
     assert clean["branch"] == "work/day" and clean["behind"] == 1 and clean["ahead"] == 0
     assert _g(world["behind"], "rev-parse", "HEAD") == _g(world["behind"], "rev-parse", "origin/main")
@@ -86,7 +86,7 @@ def test_default_call_reports_rows_ff_s_clean_and_names_dirty_overlap(world):
     assert blocked["action"] == "blocked_dirty_overlap" and blocked["moved"] is False
     assert _g(world["dirty"], "rev-parse", "HEAD") != _g(world["dirty"], "rev-parse", "origin/main")
     assert any("README.md" in line for line in out["advisories"])
-    assert not any("repos.claude-klabauter" in line for line in out["advisories"])
+    assert not any("repos.agent-klabauter" in line for line in out["advisories"])
 
 
 def test_klabauter_mirror_is_never_probed(world, monkeypatch):
@@ -94,4 +94,4 @@ def test_klabauter_mirror_is_never_probed(world, monkeypatch):
     real = apply.apply_checkout
     monkeypatch.setattr(apply, "apply_checkout", lambda key, root, **kw: probed.append(key) or real(key, root, **kw))
     op._handler({})
-    assert "repos.claude_klabauter" not in probed
+    assert "repos.agent_klabauter" not in probed

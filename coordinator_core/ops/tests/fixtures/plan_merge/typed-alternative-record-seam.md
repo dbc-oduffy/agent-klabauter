@@ -10,7 +10,7 @@ initiative: null  # FK to state/initiatives/<id>.yaml; null when no named initia
 scope_mode: architecture
 problem_set: inline
 scope:
-  - coordinator_core/bash_guards/ (claude-klabauter)
+  - coordinator_core/bash_guards/ (agent-klabauter)
   - coordinator/subagent-sandbox-policy.yaml
   - coordinator/docs/wiki/bash-guard-threat-model.md
 execution_authorized_by: PM
@@ -158,7 +158,7 @@ author's memory. After this plan, it is the type.
 <!-- Review: coordinator:plan-coverage-checker — T5 covered-by-design (no explicit slate citation): TA1's "no bare-string refusal envelope" and TA5's "never empty — carries an escalation route" jointly discharge the rung-D failure mode this row names. -->
 | T6 | Gate population is guards (~25 triggers, 33 alternatives); ladder population is 94 messages. A per-guard grade samples ~1/4 of the population and is silent on the rest | the Staff Engineer review F7 |
 | T7 | Prose extraction produced a false-DEAD class once already (backticked shape names, Python API references read as executables) | the Director of Engineering review F4 |
-| T8 | A false harness-capability claim shipped live in `guard_grep_via_bash` while the gate reported green over it | the Staff Engineer review F3; fixed in claude-klabauter `6f3ae246` |
+| T8 | A false harness-capability claim shipped live in `guard_grep_via_bash` while the gate reported green over it | the Staff Engineer review F3; fixed in agent-klabauter `6f3ae246` |
 | T9 | `env` and `export` are both absent from `coordinator:code-reviewer`'s allowlist; the confining guard ships no hatch — no override in the package is typeable by that class | the Staff Engineer review F12, verified against `coordinator/subagent-sandbox-policy.yaml` |
 | T10 | `probe_override` sets the variable in the gate's own process, so it certifies readability and never reachability | verified at `_alternative_liveness.py` `probe_override` |
 | T11 | Rung is a property of a (message, caller class) pair, not of a message | the Staff Engineer review F13 |
@@ -173,7 +173,7 @@ author's memory. After this plan, it is the type.
 | TA1 | A guard cannot emit a caller-facing refusal except by constructing an alternative record; free-string emission is removed from the guard-facing API, not merely discouraged | no guard module constructs a refusal envelope from a bare string; asserted by introspection over the package | mechanical | pending realization |
 <!-- prior-art-check (2026-07-29): TA1/TA8's completeness argument — whole-package introspection proving no unconverted site remains, not a per-site review — is backed by `state/lessons/2026-07-29-closing-one-shape-of-a-bypass-is-not-closing-the-class.yaml` (universal scope): "Closing one shape of a bypass reads as closing the class — enumerate the class, then attack every member... unless N was enumerated." -->
 <!-- Review: the Director of Engineering (eng-director) — F4 (major, cited again at TA8 below): the same lesson class applies to the named-exception-set problem — an uncapped exception list is the allowlist-degeneration shape that lesson family names. -->
-<!-- Review: the Director of Engineering (eng-director) — F1 (critical): the guard-facing `check()` contract returns the harness's own nested envelope (`{"hookSpecificOutput": {...}}`), with the caller text a free string. So long as `check()` returns a dict, a guard can hand-build the envelope directly and bypass the record; "asserted by introspection over the package" is a heuristic over our own Python, the same class of artifact as the prose extractor TA3 deletes. Verified 2026-07-29 at claude-klabauter `coordinator_core/bash_guards/block_worktree_creation.py:437-443` (envelope literal unchanged at that line range) and `coordinator_core/write_guards/INTERFACE.md:34` (fidelity rule 2, "Preserve every permissionDecisionReason / advisory string BYTE-FOR-BYTE" — still present, still unamended, and it directly contradicts TA1's premise unless narrowed in the same change). -->
+<!-- Review: the Director of Engineering (eng-director) — F1 (critical): the guard-facing `check()` contract returns the harness's own nested envelope (`{"hookSpecificOutput": {...}}`), with the caller text a free string. So long as `check()` returns a dict, a guard can hand-build the envelope directly and bypass the record; "asserted by introspection over the package" is a heuristic over our own Python, the same class of artifact as the prose extractor TA3 deletes. Verified 2026-07-29 at agent-klabauter `coordinator_core/bash_guards/block_worktree_creation.py:437-443` (envelope literal unchanged at that line range) and `coordinator_core/write_guards/INTERFACE.md:34` (fidelity rule 2, "Preserve every permissionDecisionReason / advisory string BYTE-FOR-BYTE" — still present, still unamended, and it directly contradicts TA1's premise unless narrowed in the same change). -->
 <!-- Review: the Director of Engineering (eng-director) — F3 (major): "type-level" overclaims — Python's type system cannot express this invariant, it is a runtime check on the construction path. Restated as a construction-time invariant, with an explicit statement of what it does and does not catch (bare override vs. degenerate companion). See also S1's body for the corresponding "load-bearing row" correction. -->
 | TA2 | The record has no field in which a bare override can be the sole actionable content — an override is a distinct, optional, EM-audience field that cannot stand as the primary alternative | construction-time invariant, not type-level: nothing in Python's type system expresses "this field may not be the only one populated"; a frozen dataclass raises in `__post_init__` when `override` is populated and no other actionable member is, on every construction unconditionally, with a test asserting the failure. This catches the BARE-override shape; it does not catch a degenerate companion (e.g. boilerplate stuffed into `escalation` alongside the override) — that shape is caught by TA9's differential render, not by this invariant. | mechanical | pending realization |
 | TA3 | Rung is computed from the record, never parsed from rendered text; the prose extractor is deleted, not retained as a fallback | no extraction path remains in the rung computation; asserted by absence plus a test that a record with adversarial prose in its free-text fields still grades on structure | mechanical | pending realization |
@@ -182,7 +182,7 @@ author's memory. After this plan, it is the type.
 | TA6 | An alternative is graded reachable only if expressible under the receiving caller class's `bash_policy` entry; `coordinator:code-reviewer` receiving an `env`-prefixed alternative fails | reachability probe resolving the policy table against the OR-resolved effective caller class (T13), with the verified `env`/`export` absence as a fixture | mechanical | pending realization |
 | TA7 | A capability claim in a record is a reference to a capability oracle, not a sentence — a claim naming a capability that the oracle does not report fails at construction | test planting the exact `guard_grep_via_bash` false-capability defect and asserting it cannot be constructed | mechanical | pending realization |
 <!-- Review: the Director of Engineering (eng-director) — F6 (major): TA7 as written depends on a capability oracle that
-did not exist at review time -- `probe_harness_capability` (claude-klabauter
+did not exist at review time -- `probe_harness_capability` (agent-klabauter
 _alternative_liveness.py:979) returns UNVERIFIABLE unconditionally by deliberate design, and the
 structured oracle TA7 needs was filed as an ask in
 state/audits/2026-07-29-rewrite-path-api-asks.md rather than built. The Director of Engineering's recommendation was to
@@ -276,7 +276,7 @@ aspirational. -->
     guard_grep_via_bash falsely denied, per T8/state/audits/2026-07-29-
     search-capability-roster-truth.md).
 
-    `probe_harness_capability` (claude-klabauter
+    `probe_harness_capability` (agent-klabauter
     coordinator_core/bash_guards/_alternative_liveness.py:979) currently
     returns UNVERIFIABLE unconditionally, by deliberate design (its own
     docstring: a prior revision keyed a substring match against a prose
@@ -444,7 +444,7 @@ aspirational. -->
     envelope directly and bypass the record entirely -- TA1's "asserted by
     introspection over the package" is then a grep over our own Python, the
     same class of artifact as the prose extractor TA3 deletes. Verified
-    2026-07-29 at claude-klabauter
+    2026-07-29 at agent-klabauter
     coordinator_core/bash_guards/block_worktree_creation.py:437-443 (one of
     18 envelope-construction sites in the package).
     Narrow the guard-facing return type to AlternativeRecord | None. The
@@ -574,7 +574,7 @@ aspirational. -->
     the differential-render obligation (TA9-shape) those conversions
     inherit, so the confinement-band session can accept, decline, or
     counter-propose in one round-trip. Coordinator-content-repo's standing direct-commit
-    grant into claude-klabauter would technically permit converting the
+    grant into agent-klabauter would technically permit converting the
     confinement band's guards unilaterally; do NOT use it that way here --
     the by-guard cut is PM-ratified and end-to-end ownership includes the
     message, so unilateral conversion would be the split-a-guard-down-the-
@@ -784,7 +784,7 @@ aspirational. -->
     one argument.
     Follow-on check (the Director of Engineering/eng-director review, F8, major): record whether the
     DoE-side hook scripts (coordinator/hooks/scripts/) can import from
-    claude-klabauter at hook runtime. If they can, they are a named follow-on
+    agent-klabauter at hook runtime. If they can, they are a named follow-on
     population for the record type; if they cannot, that is a fleet-shaped
     gap worth stating in this same wiki edit rather than discovering later.
     Percolation check before writing: this wiki page must stand alone for a

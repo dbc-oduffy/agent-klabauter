@@ -2,15 +2,15 @@
 coordinator_core.reconcile.policy_loader -- DoE-owned auto-reconcile policy reader.
 
 Purpose: reads the DoE-owned `coordinator/auto-reconcile-policy.yaml` (DoE
-authors it; claude-klabauter NEVER writes it) and validates it against claude-klabauter's grammar
+authors it; agent-klabauter NEVER writes it) and validates it against agent-klabauter's grammar
 pin (`coordinator_core/contract/auto-reconcile-policy.grammar.md`) before
 handing it to C2's commit_reality matcher / C3's gate_eval evaluator. Mirrors
 the `subagent-sandbox-policy.yaml` <- `coordinator_core/subagent_sandbox`
 read pattern (DR-047 contract-vs-engine split): DoE owns the policy DATA,
-Claude-klabauter owns the reading/validating MACHINE and the grammar it validates
+Agent-klabauter owns the reading/validating MACHINE and the grammar it validates
 against.
 
-Spec backlink: pln-claude-klabauter-auto-reconcile-pass-off-425848 § C9
+Spec backlink: pln-agent-klabauter-auto-reconcile-pass-off-425848 § C9
 Grammar pin: coordinator_core/contract/auto-reconcile-policy.grammar.md
 Consumers: coordinator_core/reconcile/commit_reality.py (C2, reads
   three_signal / mechanical_commit_denylist / cross_handoff_attribution),
@@ -69,7 +69,7 @@ Negative-spec:
     return `dry_run: True` / `auto_ship_enabled: False`; only the warning
     differs between the two branches.
   - Does NOT write the policy file -- DoE is the sole author. This includes
-    the repo-resident overlay: claude-klabauter discovers and reads it, never authors
+    the repo-resident overlay: agent-klabauter discovers and reads it, never authors
     or scaffolds it.
   - Does NOT deep-merge the overlay over the floor -- the merge is a
     top-level `dict.update`; `three_signal`'s sub-keys are one key's value,

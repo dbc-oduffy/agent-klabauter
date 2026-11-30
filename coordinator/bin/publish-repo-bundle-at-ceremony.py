@@ -43,7 +43,7 @@ from pathlib import Path
 
 _THIS = Path(__file__).resolve()
 _ENGINE_READY = False
-# bin/ and lib/ are siblings in both the claude-klabauter tree (coordinator/) and the OSS mirror (root).
+# bin/ and lib/ are siblings in both the agent-klabauter tree (coordinator/) and the OSS mirror (root).
 _LIB_DIR = _THIS.parent.parent / "lib"
 
 

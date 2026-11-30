@@ -19,11 +19,11 @@ _GUARD_REL = "coordinator/bin/pre_commit_corpus_artifact_guard.py"
 
 def is_forwarder_stub(text: str) -> bool:
     """True for a copied `coordinator/bin` forwarder stub (same test as publish.py::_is_engine_forward_stub)."""
-    return "_engine_forward" in text and "Edit in claude-klabauter" in text
+    return "_engine_forward" in text and "Edit in agent-klabauter" in text
 
 
 def candidate_engine_roots() -> list[str]:
-    """Existing engine roots to bake: registry `repos.claude_klabauter`, then the published mirror.
+    """Existing engine roots to bake: registry `repos.agent_klabauter`, then the published mirror.
 
     Forward slashes, de-duplicated, existing directories only.
     """
@@ -31,7 +31,7 @@ def candidate_engine_roots() -> list[str]:
     try:
         from coordinator_core.machine_resolver import merged_flat_registry
 
-        raw.append(str(merged_flat_registry().get("repos.claude_klabauter") or "").strip() or None)
+        raw.append(str(merged_flat_registry().get("repos.agent_klabauter") or "").strip() or None)
     except Exception:
         raw.append(None)
     try:

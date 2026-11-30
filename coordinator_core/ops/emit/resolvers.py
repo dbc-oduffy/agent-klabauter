@@ -107,7 +107,7 @@ from coordinator_core.ops.emit.context import EmitContext
 
 
 # competitor_summaries / intelligence_signals (cockpit-contract v2.16.0 market-intel widen):
-# EMPTY-BY-DESIGN, PERMANENTLY. Claude-klabauter is NOT the data path for example-market-data-repo — that
+# EMPTY-BY-DESIGN, PERMANENTLY. Agent-klabauter is NOT the data path for example-market-data-repo — that
 # data routes example-market-data-repo -> cockpit's `ingestEmission` plane DIRECTLY, never through
 # artifact.emit. Do NOT add a section `collect()`, do NOT read any market-intel source, do NOT
 # register these two arrays in _PLACEMENT. Wiring them present-but-empty (skeleton keys below
@@ -115,7 +115,7 @@ from coordinator_core.ops.emit.context import EmitContext
 # awaiting a future porter.
 #
 # Authority: seam-confirm consult actioned by claude-central-em 2026-07-14
-# (cross-repo/inbox/2026-07-14-claude-klabauter-em-cockpit-v2160-source-seam.md, ## EM Response).
+# (cross-repo/inbox/2026-07-14-agent-klabauter-em-cockpit-v2160-source-seam.md, ## EM Response).
 #
 # malformed_records key order (bash:2907-2923). Every key present, empty by default.
 _MALFORMED_KEYS = (
@@ -532,7 +532,7 @@ def _resolve_central_state_root(coordinator_root: Path, cwd: Path) -> Path:
     Oracle: ``lib/coordinator-state-root.sh`` (DoE 6fb5fb37, 2026-07-22)'s
     ``coordinator_state_root --central`` with
     no ``--subject``/``--artifact`` — Rule 4 (backward-compat default): resolves to
-    ``$(_csr_claude_klabauter_root)/state``. The bash lib's own ``_csr_claude_klabauter_root`` is itself
+    ``$(_csr_agent_klabauter_root)/state``. The bash lib's own ``_csr_agent_klabauter_root`` is itself
     documented as a native bridge onto ``coordinator_core.engine_root.coordinator_engine_root``
     (see that lib's "Native bridge" comment) — this calls the SAME native resolver directly,
     in-process, retiring the ``bash -c "source ... && coordinator_state_root --central"``
@@ -541,7 +541,7 @@ def _resolve_central_state_root(coordinator_root: Path, cwd: Path) -> Path:
 
     ``coordinator_root`` and ``cwd`` are accepted for signature/call-site compatibility
     (the oracle's seam took both) but are not consulted: Rule 4's resolution depends only
-    on the claude-klabauter-live-root resolver, never on the coordinator/cwd it's invoked from.
+    on the agent-klabauter-live-root resolver, never on the coordinator/cwd it's invoked from.
 
     The except-clause is ``Exception`` (not the narrower
     ``(RuntimeError, ImportError)``) so it actually matches this docstring's "falls back
@@ -550,25 +550,25 @@ def _resolve_central_state_root(coordinator_root: Path, cwd: Path) -> Path:
     ``UnicodeDecodeError`` — a ``ValueError`` subclass the narrower clause missed and would
     have let crash ``emit()`` instead of degrading). The fallback also now ``warnings.warn``s
     — this project has already had one break-class incident from a *silent* legacy-path
-    fallback on a durable-settings-home-only machine (unset ``repos.claude_klabauter``); a
+    fallback on a durable-settings-home-only machine (unset ``repos.agent_klabauter``); a
     resolver failure here must be observable, not swallowed, matching the sibling pattern in
     ``resolve_coordinator_root``'s own env-override fallback warning below.
     """
     try:
         from coordinator_core.engine_root import coordinator_engine_root
 
-        claude_klabauter_root = coordinator_engine_root()
-        if claude_klabauter_root:
-            return Path(claude_klabauter_root) / "state"
+        agent_klabauter_root = coordinator_engine_root()
+        if agent_klabauter_root:
+            return Path(agent_klabauter_root) / "state"
     except Exception as exc:  # noqa: BLE001 — any resolver failure degrades, per docstring
         import warnings
 
         warnings.warn(
             f"coordinator_engine_root() failed ({type(exc).__name__}: {exc}); falling back "
             "to the pre-migration CLAUDE_HOME/.claude/state path. This usually means "
-            "repos.claude_klabauter is unset in the machine-local registry, or a "
+            "repos.agent_klabauter is unset in the machine-local registry, or a "
             "partially-installed/durable-settings-home-only machine — verify "
-            "`machine-local get repos.claude_klabauter` resolves before trusting emitted state.",
+            "`machine-local get repos.agent_klabauter` resolves before trusting emitted state.",
             stacklevel=2,
         )
     # pre-W4.2 assumption: coordinator_root was always 4 levels below ~/.claude; post-W4.2
@@ -666,11 +666,11 @@ def resolve_coordinator_root() -> Path:
     porters that read from it find the real records reader.  The W4.2 cutover relocated the
     coordinator SOURCE out of ``~/.claude/plugins/coordinator-claude/coordinator/`` into the
     DoE clone at ``<content-root>/coordinator``; the legacy plugin dir is now stale/empty.  The
-    2026-07-22 de-node cutover then retired ``bin/query-records.js`` fleet-wide (claude-klabauter's own
+    2026-07-22 de-node cutover then retired ``bin/query-records.js`` fleet-wide (agent-klabauter's own
     production dependency on it dropped to zero -- see
-    ``cross-repo/archive/2026-07-22-claude-klabauter-em-query-records-positive-clearance-de-node-cutover-landed.md``
+    ``cross-repo/archive/2026-07-22-agent-klabauter-em-query-records-positive-clearance-de-node-cutover-landed.md``
     -- and coordinator-content-repo/coordinator/bin now carries neither the ``.js`` oracle nor a ``.py``
-    port), so ``bin/query-records.py`` (claude-klabauter's own native, de-node-durable reader) is now
+    port), so ``bin/query-records.py`` (agent-klabauter's own native, de-node-durable reader) is now
     the sentinel, not the deleted ``.js`` file.  Section porters that read from
     ``ctx.coordinator_root / "bin" / "query-records.py"`` would silently fall back to ``[]``
     (hollow emission) without this resolver.  Mirrors the bash oracle
@@ -680,7 +680,7 @@ def resolve_coordinator_root() -> Path:
     Resolution order (rungs 1-4 are direct file reads only — never CLI, per Design pin 4
     doctrine; rung 5 is the sole CLI-shellout exception, see below):
       1. ENV ``COORDINATOR_ROOT`` — set in CI or by the coordinator plugin loader.
-      2. Co-located ``<claude-klabauter-repo-root>/coordinator`` (2026-07-22 executable-surface
+      2. Co-located ``<agent-klabauter-repo-root>/coordinator`` (2026-07-22 executable-surface
          migration, commits b644d5a9/8a28a6ca): the coordinator bin/lib/scripts tree now
          lives INSIDE this repo, not the coordinator-content-repo clone — coordinator-content-repo/coordinator/bin is
          empty post-migration (PM ruling: coordinator scripts must not execute out of
@@ -780,7 +780,7 @@ def resolve_coordinator_root() -> Path:
         )
     raise RuntimeError(
         "coordinator root not found: checked COORDINATOR_ROOT env, the co-located "
-        "<claude-klabauter-repo-root>/coordinator tree, machine-local registry, and "
+        "<agent-klabauter-repo-root>/coordinator tree, machine-local registry, and "
         "resolve-coordinator-clone --for-content; "
         "set COORDINATOR_ROOT to the coordinator plugin root"
     )

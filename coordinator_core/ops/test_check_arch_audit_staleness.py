@@ -85,21 +85,21 @@ def test_resolve_state_root_sibling_repo_uses_git_root_state(monkeypatch, tmp_pa
     assert caas._resolve_state_root() == str(tmp_path / "state")
 
 
-def test_resolve_state_root_meta_repo_routes_to_claude_klabauter(monkeypatch, tmp_path):
+def test_resolve_state_root_meta_repo_routes_to_agent_klabauter(monkeypatch, tmp_path):
     monkeypatch.delenv("CAAS_TEST_STATE_ROOT", raising=False)
     monkeypatch.setattr(caas, "_git_root", lambda: str(tmp_path))
     monkeypatch.setattr(caas, "_claude_home", lambda: str(tmp_path))
-    monkeypatch.setattr(caas, "_claude_klabauter_root", lambda: "/claude-klabauter/root")
-    assert caas._resolve_state_root() == str(Path("/claude-klabauter/root") / "state")
+    monkeypatch.setattr(caas, "_agent_klabauter_root", lambda: "/agent-klabauter/root")
+    assert caas._resolve_state_root() == str(Path("/agent-klabauter/root") / "state")
 
 
-def test_resolve_state_root_meta_repo_unresolvable_claude_klabauter_returns_none(
+def test_resolve_state_root_meta_repo_unresolvable_agent_klabauter_returns_none(
     monkeypatch, tmp_path
 ):
     monkeypatch.delenv("CAAS_TEST_STATE_ROOT", raising=False)
     monkeypatch.setattr(caas, "_git_root", lambda: str(tmp_path))
     monkeypatch.setattr(caas, "_claude_home", lambda: str(tmp_path))
-    monkeypatch.setattr(caas, "_claude_klabauter_root", lambda: None)
+    monkeypatch.setattr(caas, "_agent_klabauter_root", lambda: None)
     assert caas._resolve_state_root() is None
 
 

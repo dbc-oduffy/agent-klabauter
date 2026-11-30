@@ -33,7 +33,7 @@ def _write_memo(inbox_dir: Path, basename: str, *, kind="ask", status="open",
         "---\n"
         f'title: "{title}"\n'
         f'from: "{frm}"\n'
-        f"to: claude-klabauter-em\n"
+        f"to: agent-klabauter-em\n"
         f"created: {created}\n"
         f"status: {status}\n"
         f'kind: "{kind}"\n'
@@ -63,8 +63,8 @@ def _write_plan(plans_dir: Path, name: str, *, source_memo=None, body_ref=None) 
 class TestTopicSlug:
     def test_strips_date_prefix_and_extension(self):
         assert (
-            _topic_slug("2026-07-17-claude-central-em-claude-klabauter-owns-cross-repo-memo-tool.md")
-            == "claude-central-em-claude-klabauter-owns-cross-repo-memo-tool"
+            _topic_slug("2026-07-17-claude-central-em-agent-klabauter-owns-cross-repo-memo-tool.md")
+            == "claude-central-em-agent-klabauter-owns-cross-repo-memo-tool"
         )
 
     def test_falls_back_when_no_date_prefix(self):
@@ -87,7 +87,7 @@ class TestClassifyOrphanMemosCore:
         assert "kind:proposal" in result["offer"]
 
     def test_owned_by_basename_reference_not_flagged(self):
-        basename = "2026-07-17-claude-central-em-claude-klabauter-owns-cross-repo-memo-tool.md"
+        basename = "2026-07-17-claude-central-em-agent-klabauter-owns-cross-repo-memo-tool.md"
         memos = [_memo(basename, kind="proposal")]
         owning_text = f"source_memo: {basename}\n"
         result = classify_orphan_memos(memos, owning_text=owning_text, today=TODAY)
@@ -324,7 +324,7 @@ class TestHandlerWiring:
         assert result["findings"][0]["basename"] == "2026-07-17-orphan.md"
 
     def test_owned_memo_reads_clean_via_handler(self, tmp_path):
-        basename = "2026-07-17-claude-central-em-claude-klabauter-owns-cross-repo-memo-tool.md"
+        basename = "2026-07-17-claude-central-em-agent-klabauter-owns-cross-repo-memo-tool.md"
         inbox = tmp_path / "cross-repo" / "inbox"
         _write_memo(inbox, basename, kind="proposal", status="open", created="2026-07-17")
         _write_plan(tmp_path / "docs" / "plans",

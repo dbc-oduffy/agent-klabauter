@@ -4,7 +4,7 @@ coordinator_core.ops.normalize_claimed_frontmatter
 Purpose: native Python port of coordinator-content-repo
 coordinator/bin/normalize-consumed-frontmatter.js -- flips frontmatter to
 match `<!-- consumed: YYYY-MM-DD [notes] -->` body markers. Belt-and-suspenders
-companion to the claude-klabauter port of query-records.js: query-records normalizes
+companion to the agent-klabauter port of query-records.js: query-records normalizes
 marker-bearing records at read time, but the on-disk frontmatter is what an
 EM sees first. Drift between marker and frontmatter is a confusion source --
 this module eliminates it.

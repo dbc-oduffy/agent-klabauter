@@ -1,6 +1,6 @@
 """The hand-run `disk-budget-sweep.py` CLI: dry-run default, unbounded apply, optional wall cap.
 
-The CLI lives in DoE (`coordinator/bin`), not in claude-klabauter; the module skips where it is absent.
+The CLI lives in DoE (`coordinator/bin`), not in agent-klabauter; the module skips where it is absent.
 The end-to-end tests that load the real session-start hook stay in DoE beside that hook.
 """
 from __future__ import annotations

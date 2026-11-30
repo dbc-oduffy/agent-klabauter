@@ -7,7 +7,7 @@ pure) over `coordinator_core.distill.curation_status.compute_curation_status`. A
 AC4's three questions from disk truth — unharvested-RIPE count, last-run id + age,
 prunable set with reasons — and, when `params["emit"]` is truthy, additionally writes
 the schema_version-pinned `state/ceremony/curation-status.json` fleet-visibility
-artifact (DEC-1: cockpit/rag/siblings MAY consume it; claude-klabauter never depends on their
+artifact (DEC-1: cockpit/rag/siblings MAY consume it; agent-klabauter never depends on their
 consumption).
 
 `last_run_id`/`last_run_age_seconds` mean "the last DISTILL run recorded in the
@@ -32,7 +32,7 @@ Self-registration: importing this module calls register_op("distill.curation_sta
 as a side-effect (same pattern as ops/artifact_emit.py). coordinator_core.ops.__init__
 imports it so the registration fires at start_server() time (AC14).
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C11 (DEC-1)
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C11 (DEC-1)
 Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.md § D6
 """
 

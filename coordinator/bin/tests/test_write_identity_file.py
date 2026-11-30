@@ -26,7 +26,7 @@ def _load_module() -> ModuleType:
 _mod = _load_module()
 
 
-def _install_fake_cc_invoke(monkeypatch, *, resolve_root=lambda: "/fake/claude-klabauter/root", invoke=None) -> None:
+def _install_fake_cc_invoke(monkeypatch, *, resolve_root=lambda: "/fake/agent-klabauter/root", invoke=None) -> None:
     fake = types.ModuleType("cc_invoke")
     fake.require_dispatch_engine_on_path = resolve_root  # type: ignore[attr-defined]
     fake.cc_invoke = invoke or (lambda op, params, root: {"exit_code": 0, "message": "ok"})  # type: ignore[attr-defined]
@@ -69,7 +69,7 @@ def test_op_error_exits_one_and_prints_error(monkeypatch: pytest.MonkeyPatch, ca
     assert "boom" in captured.err
 
 
-def test_claude_klabauter_root_unresolvable_exits_two(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_agent_klabauter_root_unresolvable_exits_two(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     def _raise_resolve():
         raise RuntimeError("no engine root")
 

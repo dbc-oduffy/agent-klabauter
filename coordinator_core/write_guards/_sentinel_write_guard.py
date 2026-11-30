@@ -87,7 +87,7 @@ def reconstruct_after(tool_name: str, tool_input: dict, before: str) -> "str | N
     `guard-doctrine-changelog-prose.py`, `guard-test-tree-git-fixture-
     spawn.py`, `nudge-plan-test-surface-tier.py`,
     `guard-python-syntax-on-write.py`) each hand-copied a local
-    `_reconstruct_after` for, per DR-047 (claude-klabauter owns guard logic, DoE owns
+    `_reconstruct_after` for, per DR-047 (agent-klabauter owns guard logic, DoE owns
     plumbing). Diffed byte-for-byte against all six before writing this: they
     are semantically identical today -- differing only in docstrings, a
     stale review comment on two of them (`guard-prompt-surface-citations.py`

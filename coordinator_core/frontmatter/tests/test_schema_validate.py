@@ -56,7 +56,7 @@ from coordinator_core.frontmatter.schema_validate import (
     _PLAN_TASKS_SCHEMA,
     _PLAN_TASKS_SCHEMA_DICT,
     _PLAN_TASKS_SCHEMA_GOVERNED_DICT,
-    _SCHEMAS_DIR as _CLAUDE_KLABAUTER_SCHEMAS_DIR,
+    _SCHEMAS_DIR as _AGENT_KLABAUTER_SCHEMAS_DIR,
     _validate_json_schema_node,
     _validate_legacy_field,
     _validate_legacy_yaml_frontmatter,
@@ -77,7 +77,7 @@ from coordinator_core.frontmatter.schema_validate import (
     validate_frontmatter,
     validate_frontmatter_obj,
     _cf_queue_disposition_shape,
-    _is_claude_klabauter_vendored_schema,
+    _is_agent_klabauter_vendored_schema,
     validate_memo_cross_fields,
     check_schema_drift_advisory,
     _parse_semver_tuple,
@@ -90,7 +90,7 @@ from coordinator_core.win_portability import no_console_creationflags
 
 # The former node-oracle differential/parity suites (schema.js / schema-cli.js
 # byte-parity, de-node Gate A straggler conversion) were retired 2026-07-24 (D1 of
-# docs/plans/2026-07-24-python-ize-claude-klabauter-bin-oracles-doe-forwards-to.md) alongside
+# docs/plans/2026-07-24-python-ize-agent-klabauter-bin-oracles-doe-forwards-to.md) alongside
 # the oracles themselves — coordinator/bin/lib/schema.js and coordinator/bin/schema-cli.js
 # no longer exist anywhere in this repo or coordinator-content-repo, so there is nothing left to diff
 # against, frozen golden or otherwise. schema_validate.py's/schema_cli.py's remaining
@@ -328,7 +328,7 @@ class TestPatternKeyword:
             'legs': [{
                 'leg_id': 'leg-1',
                 'kind': 'commit-sha',
-                'repo': 'claude-klabauter',
+                'repo': 'agent-klabauter',
                 'ref': 'a' * 40,
             }],
         })
@@ -341,7 +341,7 @@ class TestPatternKeyword:
             'legs': [{
                 'leg_id': 'leg-1',
                 'kind': 'commit-sha',
-                'repo': 'claude-klabauter',
+                'repo': 'agent-klabauter',
                 'ref': 'not-hex!',
             }],
         })
@@ -1002,8 +1002,8 @@ class TestReadyToFireIfThenSchemaLevel:
     invoked in this test class.
 
     History: C1's schema-hardening sub-step
-    (docs/plans/2026-07-13-claude-klabauter-auto-reconcile-open-handoffs.md § C1) originally added
-    this if/then construct as a claude-klabauter-local addition, later dropped and re-added
+    (docs/plans/2026-07-13-agent-klabauter-auto-reconcile-open-handoffs.md § C1) originally added
+    this if/then construct as a agent-klabauter-local addition, later dropped and re-added
     upstream by DoE at bfbaac70 as a top-level `if`/`then` pair. DR-084's P4 narrow
     (d652253c) restructured it into one of four conditionals nested under a new
     top-level `allOf` array (alongside closed=>closed_reason, continued=>continued_into,
@@ -1071,18 +1071,18 @@ class TestReadyToFireIfThenSchemaLevel:
 
 class TestLastGateRecheckSchemaDeclaration:
     """last_gate_recheck IS declared as a schema property again, upstream-owned by
-    DoE rather than claude-klabauter-local.
+    DoE rather than agent-klabauter-local.
 
     History: C1's schema-hardening sub-step
-    (docs/plans/2026-07-13-claude-klabauter-auto-reconcile-open-handoffs.md § C1) originally added
-    a JSON-Schema-level (type: string, format: date) declaration as a claude-klabauter-local
+    (docs/plans/2026-07-13-agent-klabauter-auto-reconcile-open-handoffs.md § C1) originally added
+    a JSON-Schema-level (type: string, format: date) declaration as a agent-klabauter-local
     addition. The DR-084 P0 dual-vocabulary re-vendor (03b8a127, from DoE HEAD
     6082a287) replaced the vendored file wholesale and dropped it — a straight
-    re-vendor, not a merge. Claude-klabauter memo'd DoE asking for the property to be re-added
+    re-vendor, not a merge. Agent-klabauter memo'd DoE asking for the property to be re-added
     upstream; DoE landed it at bfbaac70 ("schema: re-add last_gate_recheck property +
-    ready_to_fire if/then dropped by DR-084 P0 widen (claude-klabauter memo)"). This re-vendor
+    ready_to_fire if/then dropped by DR-084 P0 widen (agent-klabauter memo)"). This re-vendor
     (pulling in bfbaac70) restores the declaration, now as an upstream-owned DoE
-    property rather than claude-klabauter-local drift. last_gate_recheck remains a real,
+    property rather than agent-klabauter-local drift. last_gate_recheck remains a real,
     actively-written field (see coordinator_core/ops/handoff_transition.py,
     coordinator_core/ops/handoff_gate_aging.py) and is once again schema-validated
     for date-format shape. This test guards against a future re-vendor silently
@@ -2154,7 +2154,7 @@ class TestDeliverableSpineFields:
 # ---------------------------------------------------------------------------
 # plan_ids / deliverable_ids / baton_role — the 8.1.0 -> 8.2.0 nested-field-
 # additive bump (DoE commit 3fb4a1053, re-vendored via
-# bin/claude-klabauter-revendor-handoff-schema.py). plan_ids/deliverable_ids are the
+# bin/agent-klabauter-revendor-handoff-schema.py). plan_ids/deliverable_ids are the
 # plural fan-in siblings of origin_plan_id/deliverable_id -- additive,
 # singular forms unchanged in meaning and still the single-plan/single-
 # deliverable case's field. baton_role is the inheritability axis
@@ -2742,11 +2742,11 @@ class TestPlanTasksDispositionShape:
 
     def test_coded_repo_key_qualified_sha_ok(self) -> None:
         """plan-tasks 3.4.0: `<repo_key>:<sha>` names another repo's commit."""
-        row = _valid_plan_task_row(disposition='coded', disposition_ref='claude_klabauter:7730d18f1b')
+        row = _valid_plan_task_row(disposition='coded', disposition_ref='agent_klabauter:7730d18f1b')
         errors = validate_frontmatter(row, _PLAN_TASKS_SCHEMA)
         assert not any(e['field'] == 'disposition_ref' for e in errors), errors
 
-    @pytest.mark.parametrize('ref', ['c:7730d18f1b', 'Claude-Klabauter:7730d18f1b', 'a:b:7730d18f1b', 'claude_klabauter:'])
+    @pytest.mark.parametrize('ref', ['c:7730d18f1b', 'Agent-Klabauter:7730d18f1b', 'a:b:7730d18f1b', 'agent_klabauter:'])
     def test_coded_malformed_repo_key_rejected(self, ref) -> None:
         """A one-character key (a drive letter), uppercase, a double prefix, or a bare key all refuse."""
         row = _valid_plan_task_row(disposition='coded', disposition_ref=ref)
@@ -3506,7 +3506,7 @@ class TestArchivePathPrecedence:
     negative-spec."""
 
     def test_archived_path_with_handoff_kind_resolves_to_handoff_archived(self) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         fm = {'kind': 'session-handoff'}
         resolved = match_schema('archive/handoffs/2026-07-05-foo.md', fm, schemas)
         assert resolved is not None
@@ -3516,7 +3516,7 @@ class TestArchivePathPrecedence:
         """Same kind, live (non-archive) path — resolves to the CURRENT
         vocabulary schema, not handoff-archived. Pins the archive-path
         check as path-scoped, not a blanket kind-first inversion."""
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         fm = {'kind': 'session-handoff'}
         resolved = match_schema('state/handoffs/2026-07-05-foo.md', fm, schemas)
         assert resolved is not None
@@ -3546,7 +3546,7 @@ class TestArchivePathPrecedence:
         """No declared kind at all — path-only fallback still routes to
         handoff-archived (kind-gate only excludes a kind that resolves
         elsewhere, it does not require a kind to be present)."""
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         resolved = match_schema('archive/handoffs/2026-07-05-foo.md', None, schemas)
         assert resolved is not None
         assert resolved['schemaName'] == 'handoff-archived'
@@ -3566,7 +3566,7 @@ class TestArchivePathPrecedence:
         live handoff schema — this is the actual retired-vocabulary case
         that exercises the divergence today.
         """
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         fm = _valid_archived_handoff(kind='session-handoff', status='superseded')
 
         archived_resolved = match_schema('archive/handoffs/2026-07-05-foo.md', fm, schemas)
@@ -3586,12 +3586,12 @@ class TestUnregisteredKindSkipsGlobFallback:
     _VERDICT_PATH = 'docs/research/spikes/x/verdict.md'
 
     def test_unregistered_kind_on_verdict_path_resolves_to_none(self) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         fm = {'title': 't', 'kind': 'spike-inconclusive'}
         assert match_schema(self._VERDICT_PATH, fm, schemas) is None
 
     def test_no_kind_on_verdict_path_still_resolves_and_fails_verdict_fields(self) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         fm = {'title': 't'}
         resolved = match_schema(self._VERDICT_PATH, fm, schemas)
         assert resolved is not None
@@ -3600,7 +3600,7 @@ class TestUnregisteredKindSkipsGlobFallback:
         assert {'verdict', 'mechanism'} <= missing
 
     def test_registered_kind_still_resolves_by_kind(self) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         resolved = match_schema(self._VERDICT_PATH, {'kind': 'session-handoff'}, schemas)
         assert resolved is not None
         assert resolved['schemaName'] == 'handoff'
@@ -3635,24 +3635,24 @@ class TestPlansIndexRoutingExclusion:
     second-amendment docstring."""
 
     def test_index_md_no_frontmatter_resolves_to_none(self) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         resolved = match_schema('docs/plans/INDEX.md', None, schemas)
         assert resolved is None
 
     def test_readme_md_no_frontmatter_resolves_to_none(self) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         resolved = match_schema('docs/plans/README.md', None, schemas)
         assert resolved is None
 
     def test_real_plan_still_resolves_to_plan_schema(self) -> None:
         """Regression guard: an ordinary plan file is unaffected."""
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         resolved = match_schema('docs/plans/2026-01-01-a-real-plan.md', None, schemas)
         assert resolved is not None
         assert resolved['schemaName'] == 'plan'
 
     def test_plan_adjacent_evidence_yaml_resolves_to_none(self) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         for path in (
             'docs/plans/2026-11/2026-11-05-x-8a0ad1.evidence.yaml',
             'docs/plans/2026-11-05-x.evidence.yaml',
@@ -3661,7 +3661,7 @@ class TestPlansIndexRoutingExclusion:
             assert match_schema(path, {'title': 'x'}, schemas) is None
 
     def test_plan_md_beside_evidence_yaml_still_resolves_to_plan(self) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         resolved = match_schema('docs/plans/2026-11/2026-11-05-x-8a0ad1.md', None, schemas)
         assert resolved is not None
         assert resolved['schemaName'] == 'plan'
@@ -3678,7 +3678,7 @@ class TestPlansIndexRoutingExclusion:
         """`_RECORD_DIR_INDEX_PREFIXES` also covers `docs/problems/` — an
         INDEX.md there with no declared `kind:` is routing-excluded the same
         way as docs/plans/ and docs/decisions/."""
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         resolved = match_schema('docs/problems/INDEX.md', None, schemas)
         assert resolved is None
 
@@ -3820,7 +3820,7 @@ class TestDriftCheck:
         GONE, and the two halves it was gated on both cleared upstream in a single
         DoE commit (`3e6da5ce4e40`), re-vendored here at `8.0.0`:
 
-        1. `properties.additional_predecessors.description` — claude-klabauter's local
+        1. `properties.additional_predecessors.description` — agent-klabauter's local
            "ENGINE-DERIVED, not PM-directed" correction (roadmap stub sedge-02) is
            adopted VERBATIM upstream, so it is now an upstream-owned construct and a
            direct-copy re-vendor carries it rather than reverting it. The reason it
@@ -3831,7 +3831,7 @@ class TestDriftCheck:
         2. `x-schema-version` `7.1.0 -> 8.0.0`, `x-bump-class` `major` — DoE's
            `711ea128f` had removed `hand-authored` from
            `x-producer-typed-command.mapping` (a validation-SHAPE change) under an
-           UNMOVED `7.1.0` that claude-klabauter had already vendored, deadlocking both trees:
+           UNMOVED `7.1.0` that agent-klabauter had already vendored, deadlocking both trees:
            `test_vendored_schema_shape_bump_parity` here refuses a shape move at an
            unmoved version, and DoE's `test_vendored_schema_matches_doe_source`
            asserts version equality hard, so neither side could clear it alone. The
@@ -3846,22 +3846,22 @@ class TestDriftCheck:
         not a mark.
 
         Formerly `test_handoff_schema_diverges_from_doe_head_intentionally`: C1's
-        schema-hardening sub-step (docs/plans/2026-07-13-claude-klabauter-auto-reconcile-open-handoffs.md
+        schema-hardening sub-step (docs/plans/2026-07-13-agent-klabauter-auto-reconcile-open-handoffs.md
         § C1) had added last_gate_recheck (property declaration) and a JSON-Schema-level
         if/then belt-and-suspenders mirror of the ready_to_fire->gate_dependency-forbidden
-        Python cross-field rule as claude-klabauter-local hardening on top of the vendored file,
+        Python cross-field rule as agent-klabauter-local hardening on top of the vendored file,
         intentionally diverging from DoE HEAD.
 
         The DR-084 P0 dual-vocabulary re-vendor (03b8a127, status enum += open/claimed,
         deployment_state enum += continued/closed, new nullable claimed_at/claimed_by/
         continued_into/closed_reason fields) replaced the vendored file wholesale from
         DoE HEAD 6082a287, which did not carry the C1 local hardening forward — a
-        straight re-vendor, not a merge, so both constructs were dropped. Claude-klabauter
+        straight re-vendor, not a merge, so both constructs were dropped. Agent-klabauter
         memo'd DoE asking for them to be re-added upstream; DoE landed the re-add at
         bfbaac70 ("schema: re-add last_gate_recheck property + ready_to_fire if/then
-        dropped by DR-084 P0 widen (claude-klabauter memo)"). This re-vendor pulls in bfbaac70,
+        dropped by DR-084 P0 widen (agent-klabauter memo)"). This re-vendor pulls in bfbaac70,
         so both constructs are back — now as upstream-owned DoE constructs, not
-        claude-klabauter-local drift.
+        agent-klabauter-local drift.
 
         This asserts the current invariant: check_schema_drift must NOT raise for
         handoff.schema.json (matching the sibling handoff-archived assertion below),
@@ -3947,9 +3947,9 @@ class TestDriftCheck:
 
         SUPERSEDES `test_plan_tasks_schema_matches_doe_head_net_of_ratified_split`,
         which stripped `grouping_approvals` (+ its `$defs` block) before comparing
-        because claude-klabauter declared that contract here while DoE declared it on
+        because agent-klabauter declared that contract here while DoE declared it on
         plan.schema.json. That divergence is GONE as of the 2026-08-06 re-vendor:
-        claude-klabauter now vendors plan.schema.json too (see the sibling test below), and
+        agent-klabauter now vendors plan.schema.json too (see the sibling test below), and
         plan-tasks.schema.json is a clean copy of DoE HEAD.
 
         The strip-then-compare shape encoded DoE's **2026-07-29** ruling ("I am not
@@ -3981,7 +3981,7 @@ class TestDriftCheck:
             'grouping_approvals is back on plan-tasks.schema.json -- the 2026-07-31 '
             'relocation to plan.schema.json has been undone, most likely by a '
             'hand-edit of a vendored artifact (the exact failure mode DoE raised). '
-            'Re-vendor via bin/claude-klabauter-revendor-schema.py plan-tasks.'
+            'Re-vendor via bin/agent-klabauter-revendor-schema.py plan-tasks.'
         )
         assert 'grouping_approval_block' not in vendored.get('$defs', {}), (
             '$defs.grouping_approval_block is back on plan-tasks.schema.json -- see '
@@ -4001,10 +4001,10 @@ class TestDriftCheck:
         of the grouping-approval contract.
 
         REPLACES `test_plan_tasks_schema_grouping_approvals_shape_parity`, which
-        compared claude-klabauter's plan-tasks-declared block against DoE's
+        compared agent-klabauter's plan-tasks-declared block against DoE's
         plan.schema.json-declared one with prose stripped. That cross-file,
         shape-only comparison existed precisely BECAUSE the two sides declared the
-        contract in different files; now that claude-klabauter vendors plan.schema.json
+        contract in different files; now that agent-klabauter vendors plan.schema.json
         byte-for-byte, whole-file drift subsumes shape parity entirely and the
         stripped comparison would be a strictly weaker duplicate of this check.
 
@@ -4070,7 +4070,7 @@ _C1_LANDING_SHA = "758de78b11d70b4914cb5592f96648172037332c"
 # review-findings' pin, 3203e9c1b9e7b8549ab419b731151fe30ec2e3ab, re-vendors
 # the v2.0.0 frontmatter-required shape (drops match_mode:no-frontmatter,
 # required:["status"], mirrors run-report.schema.json) since coordinator-
-# doc-new's self-scaffold fallback (claude-klabauter commit b0a336c4, then
+# doc-new's self-scaffold fallback (agent-klabauter commit b0a336c4, then
 # frontmatter-unification follow-up) now emits the same frontmatter shape
 # as provision_report.py's provisioned path. Same not-yet-merged-branch
 # precedent as improvement-queue's pin above: this SHA currently lives only
@@ -4083,41 +4083,41 @@ _C1_LANDING_SHA = "758de78b11d70b4914cb5592f96648172037332c"
 # two pins above: this SHA currently lives only on DoE's
 # work/machine-b/2026-07-21to26 (fetch-reachable, not yet merged to origin/main).
 # Note the class: an optional top-level *object*, so it is NOT the
-# top-level-array-additive class claude-klabauter's structural-tolerance ratification
+# top-level-array-additive class agent-klabauter's structural-tolerance ratification
 # covers — this pin moved by re-vendor, not by a tolerance carve-out.
 _QUEUE_SCHEMA_PINS = {
     # Pin moved 2026-08-14 to 13f3307000d4685243d60220145fc494383a0839 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   C7 (4b8e485c6) rewrote cross-repo citations to repo-qualified ids
     #   across 458 files and swept 16 vendored schemas as collateral, breaking
     #   the byte-identity the vendored contract rests on. Restoring mirror
     #   parity: the id-form convention is DoE-ratified (they committed it at
     #   fa72d1642) but belongs applied upstream in their tree, not patched
-    #   into claude-klabauter's mirrors. Also takes DoE's additive predecessor_handoff
+    #   into agent-klabauter's mirrors. Also takes DoE's additive predecessor_handoff
     #   nullable widening in plan.schema.json.
     # Pin moved 2026-08-14 to 0f97800e53a0d0b8b5352b384c13974edd24de76 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   C7 (4b8e485c6) swept these vendored mirrors as collateral in a
     #   458-file citation rewrite, breaking byte-identity. Restoring mirror
     #   parity; the id-form is DoE-ratified (fa72d1642) and belongs applied
     #   upstream in their tree. Also closes the pin/bytes split that 8e86e361c
     #   opened by committing the pin moves without these bytes.
     # Pin moved 2026-08-17 to 2d81501bfaed77ed433a2a160e69f4e51684d992 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   DoE landed the stable-id spec-backlink sweep (coordinator-content-repo@3f9df69d9 +
     #   34e6ddef3); re-vendoring the nine held-back schemas plus the rest of
     #   the sweep. Discharges the hold recorded in cross-repo memo
-    #   2026-08-17-claude-klabauter-em-adopt-stable-id-spec-backlinks-or-tell-
+    #   2026-08-17-agent-klabauter-em-adopt-stable-id-spec-backlinks-or-tell-
     #   us-to-stop.md
     # Pin moved 2026-08-27 to 86f2c47f88880b08d383da467e1a193a1da55f42 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   DoE 3b4860e36 adds four optional deferral-grant fields (pm_approved,
     #   deferred_by, deferred_until, why_blocked) so a parked backlog record
     #   carries its own expiry; purely field-additive, no required/enum
     #   change, corpus validation identical before and after (41 pre-existing
     #   failures, 0 introduced)
     # Pin moved 2026-08-27 to d4dff494b6d639a9c6fa6fd9d9a876c91c102d11 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   DoE d4dff494b corrects pm_approved's description: the park is /debt-
     #   triage Step 6b class 4, not Step 5, and no ceremony parks bug rows
     #   today (/bug-blitz has no park step), so a deferred bug row is hand-
@@ -4126,75 +4126,75 @@ _QUEUE_SCHEMA_PINS = {
     #   because our copy otherwise carries a delegation statement both planes
     #   have now measured to be false.
     # Pin moved 2026-08-29 to 8b5ab1769b2c82b090782e182b54a3bec6ef002b (DoE
-    # 8b5ab1769) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # 8b5ab1769) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   C2: consume DoE's status:deferred grant conditional (plan
     #   2026-08-27-a-queue-deferral-is-a-grant-the-pm-issues)
     # Pin moved 2026-08-30 to 4bf3ddd88d262ce473be21108462aba32a692ada (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   re-vendor prose-only delta: DoE corrected x-bump-class nested-field-
     #   additive -> major with the reviewed rationale (improvement-queue also
     #   gains the case_against deferred-branch sentence). No shape change;
-    #   claude-klabauter's copy carried no unique prose (DoE note strictly supersedes
+    #   agent-klabauter's copy carried no unique prose (DoE note strictly supersedes
     #   ours, verified).
     # Pin moved 2026-10-02 to ad6d2f178ac499f573cd11f00bc33c10bfc9cb7a (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   re-vendor all drifted schemas to DoE HEAD ad6d2f178 (closes DoE
     #   improvement-queue 2026-09-06-vendored-schemas-drift-from-doe-head-
     #   blocking-releases)
     # Pin moved 2026-10-02 to fd4a6410358cb567b8af5693a92246a8ef4aecd0 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   after merging keen-mayer: realign pinned schemas to DoE HEAD
     # Pin moved 2026-10-06 to 3cdbd7b52750e004d949cbeb56c3ea0b4fd1e322 (DoE
-    # origin/main) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # origin/main) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   add 'resolved' to status enum (DoE PR #146, 3cdbd7b52)
     # Pin moved 2026-10-06 to 30608be2ab718471cb6ccb4ba4b856c246078684 (DoE
-    # 30608be2ab718471cb6ccb4ba4b856c246078684) by bin/claude-klabauter-revendor-
+    # 30608be2ab718471cb6ccb4ba4b856c246078684) by bin/agent-klabauter-revendor-
     # schema.py bug-backlog.
     #   DoE main: bug-backlog 1.2.0 -> 1.3.0 records the status enum gaining
     #   resolved (shape already vendored at 3cdbd7b52)
     # Pin moved 2026-10-23 to 2bd852644dd2aa268052046fcbdd56cb8e40beb2 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py bug-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py bug-backlog.
     #   DoE HEAD 2bd852644d: workstream/workstream-event bumps
     'bug-backlog': "2bd852644dd2aa268052046fcbdd56cb8e40beb2",
     # Pin moved 2026-08-17 to cd70f651f95503ac2d8979b6900ba905c910a75a (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py cross-repo-commitment.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py cross-repo-commitment.
     #   scheduled re-vendor pass: sync non-major drifted schemas from DoE HEAD
     # Pin moved 2026-10-02 to fd4a6410358cb567b8af5693a92246a8ef4aecd0 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py cross-repo-commitment.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py cross-repo-commitment.
     #   after merging keen-mayer: realign pinned schemas to DoE HEAD
     'cross-repo-commitment': "fd4a6410358cb567b8af5693a92246a8ef4aecd0",
     # Pin moved 2026-08-14 to 13f3307000d4685243d60220145fc494383a0839 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py debt-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py debt-backlog.
     #   C7 (4b8e485c6) rewrote cross-repo citations to repo-qualified ids
     #   across 458 files and swept 16 vendored schemas as collateral, breaking
     #   the byte-identity the vendored contract rests on. Restoring mirror
     #   parity: the id-form convention is DoE-ratified (they committed it at
     #   fa72d1642) but belongs applied upstream in their tree, not patched
-    #   into claude-klabauter's mirrors. Also takes DoE's additive predecessor_handoff
+    #   into agent-klabauter's mirrors. Also takes DoE's additive predecessor_handoff
     #   nullable widening in plan.schema.json.
     # Pin moved 2026-08-14 to 0f97800e53a0d0b8b5352b384c13974edd24de76 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py debt-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py debt-backlog.
     #   C7 (4b8e485c6) swept these vendored mirrors as collateral in a
     #   458-file citation rewrite, breaking byte-identity. Restoring mirror
     #   parity; the id-form is DoE-ratified (fa72d1642) and belongs applied
     #   upstream in their tree. Also closes the pin/bytes split that 8e86e361c
     #   opened by committing the pin moves without these bytes.
     # Pin moved 2026-08-17 to 2d81501bfaed77ed433a2a160e69f4e51684d992 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py debt-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py debt-backlog.
     #   DoE landed the stable-id spec-backlink sweep (coordinator-content-repo@3f9df69d9 +
     #   34e6ddef3); re-vendoring the nine held-back schemas plus the rest of
     #   the sweep. Discharges the hold recorded in cross-repo memo
-    #   2026-08-17-claude-klabauter-em-adopt-stable-id-spec-backlinks-or-tell-
+    #   2026-08-17-agent-klabauter-em-adopt-stable-id-spec-backlinks-or-tell-
     #   us-to-stop.md
     # Pin moved 2026-08-27 to 86f2c47f88880b08d383da467e1a193a1da55f42 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py debt-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py debt-backlog.
     #   DoE 3b4860e36 adds four optional deferral-grant fields (pm_approved,
     #   deferred_by, deferred_until, why_blocked) so a parked backlog record
     #   carries its own expiry; purely field-additive, no required/enum
     #   change, corpus validation identical before and after (41 pre-existing
     #   failures, 0 introduced)
     # Pin moved 2026-08-27 to d4dff494b6d639a9c6fa6fd9d9a876c91c102d11 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py debt-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py debt-backlog.
     #   DoE d4dff494b corrects pm_approved's description: the park is /debt-
     #   triage Step 6b class 4, not Step 5, and no ceremony parks bug rows
     #   today (/bug-blitz has no park step), so a deferred bug row is hand-
@@ -4203,56 +4203,56 @@ _QUEUE_SCHEMA_PINS = {
     #   because our copy otherwise carries a delegation statement both planes
     #   have now measured to be false.
     # Pin moved 2026-08-29 to 8b5ab1769b2c82b090782e182b54a3bec6ef002b (DoE
-    # 8b5ab1769) by bin/claude-klabauter-revendor-schema.py debt-backlog.
+    # 8b5ab1769) by bin/agent-klabauter-revendor-schema.py debt-backlog.
     #   C2: consume DoE's status:deferred grant conditional (plan
     #   2026-08-27-a-queue-deferral-is-a-grant-the-pm-issues)
     # Pin moved 2026-08-30 to 37de8d415a7fb11c9189a330320c8f74a3260a44 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py debt-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py debt-backlog.
     #   re-vendor prose-only delta: DoE corrected x-bump-class nested-field-
     #   additive -> major with the reviewed rationale (improvement-queue also
     #   gains the case_against deferred-branch sentence). No shape change;
-    #   claude-klabauter's copy carried no unique prose (DoE note strictly supersedes
+    #   agent-klabauter's copy carried no unique prose (DoE note strictly supersedes
     #   ours, verified).
     # Pin moved 2026-10-02 to ad6d2f178ac499f573cd11f00bc33c10bfc9cb7a (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py debt-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py debt-backlog.
     #   re-vendor all drifted schemas to DoE HEAD ad6d2f178 (closes DoE
     #   improvement-queue 2026-09-06-vendored-schemas-drift-from-doe-head-
     #   blocking-releases)
     # Pin moved 2026-10-02 to 631cf1e34f48c81384e7aa035ebc8b2d8435fa5d (DoE
-    # 631cf1e34f48c81384e7aa035ebc8b2d8435fa5d) by bin/claude-klabauter-revendor-
+    # 631cf1e34f48c81384e7aa035ebc8b2d8435fa5d) by bin/agent-klabauter-revendor-
     # schema.py debt-backlog.
     #   DoE 1.3.0: optional apm_recommendation for autonomous debt-triage;
     #   requested and reviewed bilaterally 2026-10-02
     # Pin moved 2026-10-02 to 7524b888db715e7ea5ce40df3d12c48be51ab74f (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py debt-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py debt-backlog.
     #   DoE 7524b888db: plan-tasks 3.6.0 status alternative, plan 2.28.0 plan-
     #   level depends_on_plan
     # Pin moved 2026-10-02 to 03e24d12e57e871b5040394774c4a684a7920dc6 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py debt-backlog.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py debt-backlog.
     #   merge origin/main: restore debt-backlog 1.3.0 (acked bilaterally
     #   2026-10-02) and handoff at DoE HEAD
     'debt-backlog': "03e24d12e57e871b5040394774c4a684a7920dc6",
     # Pin moved 2026-07-29 to 9f6ee8540e7b09da9ce6b81509402a4f118aefd8 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   DoE 1239761c1 added the 'verification' member; b142e8dc re-vendored
     #   plan-tasks and admitted it to the harvest routing set but left the
     #   improvement-queue write target rejecting it
     # Pin moved 2026-07-29 to a7723f2c26d855000db36e0c77cbf75ce7b8b01b (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
-    #   config-edit was authorable in DoE's enum but absent from claude-klabauter's
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
+    #   config-edit was authorable in DoE's enum but absent from agent-klabauter's
     #   vendored copy, so plan.tasks.mutate refused every row on any plan
     #   using it, blocking delivery recording for a fully-executed plan. PM-
     #   authorized 2026-07-29. plan-tasks re-vendored in the same pass to
     #   replace a hand-edit with byte-identical content.
     # Pin moved 2026-08-06 to 8a1f74c52a1c90faa744269bbde300bf1edd36e4 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   DoE 1.0.0 -> 1.1.0 change_kind enum widen (verification, config-edit);
-    #   claude-klabauter's copy already carried both members, so this takes the version
+    #   agent-klabauter's copy already carried both members, so this takes the version
     #   string and bump metadata only. Verified version-string-only by diff
     #   before running. DoE held merge-to-main on this confirmation (handoff
     #   2026-08-03-vendored-schema-re-vendor-round item 3).
     # Pin moved 2026-08-06 to 942745f317a5194e2b349166046c5dec1392f37e (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   DoE 3cfaef61e: case_against on the task row (required on
     #   backlogged/wont_do) and optional on the improvement-queue entry —
     #   plan-tasks 1.5.0->1.6.0, improvement-queue 1.1.0->1.2.0, both nested-
@@ -4260,9 +4260,9 @@ _QUEUE_SCHEMA_PINS = {
     #   repo/inbox/2026-08-06-coordinator-content-repo-em-deferrals-both-sides-landed-
     #   revendor-and-a-resolve-ergonomics-bug.md
     # Pin moved 2026-08-06 to 9b5a08fd2e0cebe22a8133a630304b1c253deabe (DoE
-    # 9b5a08fd2) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # 9b5a08fd2) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   Equal-version (1.2.0) content drift on case_against.description:
-    #   claude-klabauter carried the pre-697b7d451 'not yet populated by the harvest
+    #   agent-klabauter carried the pre-697b7d451 'not yet populated by the harvest
     #   CLI' prose, DoE 9b5a08fd2 carries the post-carry-through reading
     #   (omit-vs-empty-string rationale). Semantics unchanged — optional
     #   either way. Re-vendor per coordinator-content-repo-em memo 2026-08-06-coordinator-content-repo-em-
@@ -4270,37 +4270,37 @@ _QUEUE_SCHEMA_PINS = {
     #   catches equal-version content drift, which is the residual worth
     #   noting.
     # Pin moved 2026-08-14 to 13f3307000d4685243d60220145fc494383a0839 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   C7 (4b8e485c6) rewrote cross-repo citations to repo-qualified ids
     #   across 458 files and swept 16 vendored schemas as collateral, breaking
     #   the byte-identity the vendored contract rests on. Restoring mirror
     #   parity: the id-form convention is DoE-ratified (they committed it at
     #   fa72d1642) but belongs applied upstream in their tree, not patched
-    #   into claude-klabauter's mirrors. Also takes DoE's additive predecessor_handoff
+    #   into agent-klabauter's mirrors. Also takes DoE's additive predecessor_handoff
     #   nullable widening in plan.schema.json.
     # Pin moved 2026-08-14 to 0f97800e53a0d0b8b5352b384c13974edd24de76 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   C7 (4b8e485c6) swept these vendored mirrors as collateral in a
     #   458-file citation rewrite, breaking byte-identity. Restoring mirror
     #   parity; the id-form is DoE-ratified (fa72d1642) and belongs applied
     #   upstream in their tree. Also closes the pin/bytes split that 8e86e361c
     #   opened by committing the pin moves without these bytes.
     # Pin moved 2026-08-17 to 2d81501bfaed77ed433a2a160e69f4e51684d992 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   DoE landed the stable-id spec-backlink sweep (coordinator-content-repo@3f9df69d9 +
     #   34e6ddef3); re-vendoring the nine held-back schemas plus the rest of
     #   the sweep. Discharges the hold recorded in cross-repo memo
-    #   2026-08-17-claude-klabauter-em-adopt-stable-id-spec-backlinks-or-tell-
+    #   2026-08-17-agent-klabauter-em-adopt-stable-id-spec-backlinks-or-tell-
     #   us-to-stop.md
     # Pin moved 2026-08-27 to 86f2c47f88880b08d383da467e1a193a1da55f42 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   DoE 3b4860e36 adds four optional deferral-grant fields (pm_approved,
     #   deferred_by, deferred_until, why_blocked) so a parked backlog record
     #   carries its own expiry; purely field-additive, no required/enum
     #   change, corpus validation identical before and after (41 pre-existing
     #   failures, 0 introduced)
     # Pin moved 2026-08-27 to d4dff494b6d639a9c6fa6fd9d9a876c91c102d11 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   DoE d4dff494b corrects pm_approved's description: the park is /debt-
     #   triage Step 6b class 4, not Step 5, and no ceremony parks bug rows
     #   today (/bug-blitz has no park step), so a deferred bug row is hand-
@@ -4309,60 +4309,60 @@ _QUEUE_SCHEMA_PINS = {
     #   because our copy otherwise carries a delegation statement both planes
     #   have now measured to be false.
     # Pin moved 2026-08-29 to 8b5ab1769b2c82b090782e182b54a3bec6ef002b (DoE
-    # 8b5ab1769) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # 8b5ab1769) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   C2: consume DoE's status:deferred grant conditional (plan
     #   2026-08-27-a-queue-deferral-is-a-grant-the-pm-issues)
     # Pin moved 2026-08-30 to 37de8d415a7fb11c9189a330320c8f74a3260a44 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   re-vendor prose-only delta: DoE corrected x-bump-class nested-field-
     #   additive -> major with the reviewed rationale (improvement-queue also
     #   gains the case_against deferred-branch sentence). No shape change;
-    #   claude-klabauter's copy carried no unique prose (DoE note strictly supersedes
+    #   agent-klabauter's copy carried no unique prose (DoE note strictly supersedes
     #   ours, verified).
     # Pin moved 2026-10-02 to ad6d2f178ac499f573cd11f00bc33c10bfc9cb7a (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   re-vendor all drifted schemas to DoE HEAD ad6d2f178 (closes DoE
     #   improvement-queue 2026-09-06-vendored-schemas-drift-from-doe-head-
     #   blocking-releases)
     # Pin moved 2026-10-02 to fd4a6410358cb567b8af5693a92246a8ef4aecd0 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py improvement-queue.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py improvement-queue.
     #   after merging keen-mayer: realign pinned schemas to DoE HEAD
     'improvement-queue': "fd4a6410358cb567b8af5693a92246a8ef4aecd0",
     # Pin moved 2026-08-17 to cd70f651f95503ac2d8979b6900ba905c910a75a (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py lesson-entry.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py lesson-entry.
     #   scheduled re-vendor pass: sync non-major drifted schemas from DoE HEAD
     # Pin moved 2026-08-17 to 2d81501bfaed77ed433a2a160e69f4e51684d992 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py lesson-entry.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py lesson-entry.
     #   DoE landed the stable-id spec-backlink sweep (coordinator-content-repo@3f9df69d9 +
     #   34e6ddef3); re-vendoring the nine held-back schemas plus the rest of
     #   the sweep. Discharges the hold recorded in cross-repo memo
-    #   2026-08-17-claude-klabauter-em-adopt-stable-id-spec-backlinks-or-tell-
+    #   2026-08-17-agent-klabauter-em-adopt-stable-id-spec-backlinks-or-tell-
     #   us-to-stop.md
     # Pin moved 2026-10-01 to 78e0fb1a511bdf2b453412656cded0fafbda2128 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py lesson-entry.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py lesson-entry.
     #   DoE 10.9.0: cloud-channel and cloud-spawn producers (coordinator-content-repo-81
     #   release suite)
     # Pin moved 2026-10-02 to fd4a6410358cb567b8af5693a92246a8ef4aecd0 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py lesson-entry.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py lesson-entry.
     #   after merging keen-mayer: realign pinned schemas to DoE HEAD
     'lesson-entry': "fd4a6410358cb567b8af5693a92246a8ef4aecd0",
     # Pin moved 2026-10-01 to 78e0fb1a511bdf2b453412656cded0fafbda2128 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py lessons-outbox.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py lessons-outbox.
     #   DoE 10.9.0: cloud-channel and cloud-spawn producers (coordinator-content-repo-81
     #   release suite)
     # Pin moved 2026-10-02 to fd4a6410358cb567b8af5693a92246a8ef4aecd0 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py lessons-outbox.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py lessons-outbox.
     #   after merging keen-mayer: realign pinned schemas to DoE HEAD
     'lessons-outbox': "fd4a6410358cb567b8af5693a92246a8ef4aecd0",
     # Pin moved 2026-08-13 to a88486a268af18ebc2b751339ec6f56d1ce1cb88 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   re-vendor: DoE bumped x-schema-version and changed shape
     #   (2.0.0->2.1.0, 1.0.0->1.1.0), adding optional reviewed_range array;
     #   confirmed divergence_kind=shape via schema_drift_watch
     # Pin moved 2026-08-14 to fdaf4274ccff291b7223686975a52c8462b06e37 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   DoE 993891f5c widened reviewed_range items to admit ~<N> alongside ^
-    #   on the left endpoint, actioning claude-klabauter's 2026-08-14 reviewed-range-
+    #   on the left endpoint, actioning agent-klabauter's 2026-08-14 reviewed-range-
     #   pattern-and-direction-blind-parity-gate memo; and DR-161 adopted
     #   reconcile_disposition / reconcile_disposition_reason upstream into the
     #   handoff pair rather than declaring a fork. Corpus swept against the
@@ -4373,8 +4373,8 @@ _QUEUE_SCHEMA_PINS = {
     #   state/audits/2026-08-14-reviewed-range-pattern-corpus-sweep.md. Major
     #   acked on that evidence, not on version arithmetic.
     # Pin moved 2026-08-14 to f08e2984e0434eb3a0b79e895541b82a89dd138c (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
-    #   DoE 359e41da5 shipped reviewed_targets, the class-2 answer to claude-klabauter's
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
+    #   DoE 359e41da5 shipped reviewed_targets, the class-2 answer to agent-klabauter's
     #   2026-08-14 reviewed-range-cannot-express-review-of-uncommitted-work
     #   ask: an optional top-level array with a closed prefix set
     #   (uncommitted:/untracked:/working-tree:/diff-artifact:), NOT a union
@@ -4382,58 +4382,58 @@ _QUEUE_SCHEMA_PINS = {
     #   3.1.0->3.2.0, top-level-array-additive. Vendored AHEAD of any local
     #   reviewer emitting the field, per DoE's bilateral-sequencing ask: the
     #   additive carve-out is non-holding absent a DECLARED consumer
-    #   structural tolerance, and none was on record for claude-klabauter.
+    #   structural tolerance, and none was on record for agent-klabauter.
     #   reviewed_range is byte-unchanged in this bump and independently re-
     #   verified so: the six honest attestations, the ..HEAD hybrid and the --
     #   placeholder all still reject against it.
     # Pin moved 2026-08-17 to cd70f651f95503ac2d8979b6900ba905c910a75a (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   scheduled re-vendor pass: sync non-major drifted schemas from DoE HEAD
     # Pin moved 2026-08-30 to 8c36240dad2b6dc4f1c88b7c54103d3c64f0018c (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   re-vendor to DoE 3.3.0: five optional top-level keys for the
     #   Kira/review-integrator terminal-stamp contract (integrated_from,
     #   rebuild_recommended, rebuild_rationale, rebuild_scope,
     #   findings_count). nested-field-additive, no required change.
     # Pin moved 2026-09-06 to 469897344d1927702184d9cb1b7eff26c9e16ea8 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   workweek close W34-W36: reconcile the nine non-major drifts the
     #   corrected drift gate now reports. The gate was previously reading the
     #   published mirror's transformed copies (31 phantom drifts); fixed at
     #   72e3baac33, so these ten are the first honest reading. handoff is held
     #   back -- major advance, separate act.
     # Pin moved 2026-09-27 to 96bcb8fdeda580ca5657571852bafe01034c8eb4 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   retire-review-integrator plan: sync vendored review-findings schema to
     #   DoE HEAD 96bcb8fde
     # Pin moved 2026-10-01 to 9a2573ca4a089e789f712a555fcd486f6cbb7e63 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   DoE wiki reorg moved cited wiki paths into subdirectories; review-
     #   findings 3.5.1 note reworded upstream (x-bump-class dropped locally,
     #   upward ask filed in report)
     # Pin moved 2026-10-02 to fd4a6410358cb567b8af5693a92246a8ef4aecd0 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   after merging keen-mayer: realign pinned schemas to DoE HEAD
     # Pin moved 2026-10-02 to 7524b888db715e7ea5ce40df3d12c48be51ab74f (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   DoE 7524b888db: plan-tasks 3.6.0 status alternative, plan 2.28.0 plan-
     #   level depends_on_plan
     # Pin moved 2026-10-24 to f5f013a6788421bd9c7e2fcaf76aa333fc81da78 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   DoE moved review-findings past the recorded pin; vendored copy was
     #   unedited, so re-vendor to restore mirror parity (export-portability
     #   f41934 X1)
     # Pin moved 2026-10-27 to ef75e5f766a9ab02d3487f74788d54ed8f1a5abd (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   routine pin move to DoE HEAD ef75e5f; local bytes already equal HEAD
     #   (C1 verdict GO)
     # Pin moved 2026-11-05 to 56ea0390e26cececdfacbdf89865370f66dc4315 (DoE
-    # 56ea0390e26cececdfacbdf89865370f66dc4315) by bin/claude-klabauter-revendor-
+    # 56ea0390e26cececdfacbdf89865370f66dc4315) by bin/agent-klabauter-revendor-
     # schema.py review-findings.
     #   add handed-to-em row status + handed_to_em stamp count for ruling-only
-    #   reviewers (claude-klabauter run ask-20261105T214502-ba98e0)
+    #   reviewers (agent-klabauter run ask-20261105T214502-ba98e0)
     # Pin moved 2026-11-15 to 8a85937400c250b9cfc4df7473b765884ccecba9 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-findings.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-findings.
     #   DoE 4b420cb7a9 touched review-findings; re-pin
     'review-findings': "8a85937400c250b9cfc4df7473b765884ccecba9",
     # Moved off _C1_LANDING_SHA 2026-07-27: DoE landed the optional
@@ -4442,36 +4442,36 @@ _QUEUE_SCHEMA_PINS = {
     # this pin is a byte-identity pin on DoE's file, distinct from DoE's own
     # canonical-shape content hash in schema-version-pins.json.
     # Pin moved 2026-08-10 to 840491558109540f7416e6f09c78148f336873ec (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-trail.
-    #   DoE vendored claude-klabauter's 1.2.0 scope_kind enum at 6baac04a3; the ahead-
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-trail.
+    #   DoE vendored agent-klabauter's 1.2.0 scope_kind enum at 6baac04a3; the ahead-
     #   pin's own remedy path says remove it and restore an ordinary byte-pin
     #   at the new shared SHA
     # Pin moved 2026-08-13 to 6466d871410baa349c1836286d5a8a1f1b5b5bcb (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-trail.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-trail.
     #   DoE 1.3.0 adds optional execution_basis; parity gate red per memo
     #   2026-08-13-coordinator-content-repo-em-bump-class-deliberately-absent.md
     # Pin moved 2026-08-17 to eebef71dc77e7ea6e4e462892625b276a015639c (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-trail.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-trail.
     #   PM-authorised major re-vendor: sha_range closed to hex-range grammar
     #   (1.3.0 -> 2.0.0), per DoE memo 2026-08-15-coordinator-content-repo-em-review-trail-
     #   schema-2-0-0-revendor.md
     # Pin moved 2026-08-18 to 9e9854fc9af259112bdb2da6412b39eeb86b8633 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-trail.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-trail.
     #   DoE ruled reviewer_attestation verbatim at 2.1.0 (56cc5fba2); C0 leg
     #   of pln-a-chain-review-records-and-cre-0c3d9e
     # Pin moved 2026-09-06 to 469897344d1927702184d9cb1b7eff26c9e16ea8 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-trail.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-trail.
     #   workweek close W34-W36: reconcile the nine non-major drifts the
     #   corrected drift gate now reports. The gate was previously reading the
     #   published mirror's transformed copies (31 phantom drifts); fixed at
     #   72e3baac33, so these ten are the first honest reading. handoff is held
     #   back -- major advance, separate act.
     # Pin moved 2026-10-02 to fd4a6410358cb567b8af5693a92246a8ef4aecd0 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py review-trail.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py review-trail.
     #   after merging keen-mayer: realign pinned schemas to DoE HEAD
     'review-trail': "fd4a6410358cb567b8af5693a92246a8ef4aecd0",
     # Vendored 2026-08-06 (initial vendoring, by hand — see
-    # bin/claude-klabauter-revendor-schema.py's own docstring for why the FIRST
+    # bin/agent-klabauter-revendor-schema.py's own docstring for why the FIRST
     # vendoring of a not-yet-tracked name is done by hand, not by the
     # script): priority-ledger.schema.json is the SOLE path-traversal
     # defense on the priority.set write path (target_id -> filename), and
@@ -4481,12 +4481,12 @@ _QUEUE_SCHEMA_PINS = {
     # and present in coordinator-content-repo at vendor-time.
     # docs/plans/2026-08-06-vendor-priority-ledger-and-priority-inte.md § C1
     # Pin moved 2026-10-02 to ad6d2f178ac499f573cd11f00bc33c10bfc9cb7a (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py priority-ledger.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py priority-ledger.
     #   re-vendor all drifted schemas to DoE HEAD ad6d2f178 (closes DoE
     #   improvement-queue 2026-09-06-vendored-schemas-drift-from-doe-head-
     #   blocking-releases)
     # Pin moved 2026-10-02 to fd4a6410358cb567b8af5693a92246a8ef4aecd0 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py priority-ledger.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py priority-ledger.
     #   after merging keen-mayer: realign pinned schemas to DoE HEAD
     'priority-ledger': "fd4a6410358cb567b8af5693a92246a8ef4aecd0",
     # Vendored 2026-08-06, same wave as priority-ledger above — see that
@@ -4497,17 +4497,17 @@ _QUEUE_SCHEMA_PINS = {
     # 1.1.0), same ref as priority-ledger.
     # docs/plans/2026-08-06-vendor-priority-ledger-and-priority-inte.md § C1
     # Pin moved 2026-10-02 to ad6d2f178ac499f573cd11f00bc33c10bfc9cb7a (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py priority-intent.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py priority-intent.
     #   re-vendor all drifted schemas to DoE HEAD ad6d2f178 (closes DoE
     #   improvement-queue 2026-09-06-vendored-schemas-drift-from-doe-head-
     #   blocking-releases)
     # Pin moved 2026-10-02 to fd4a6410358cb567b8af5693a92246a8ef4aecd0 (DoE
-    # HEAD) by bin/claude-klabauter-revendor-schema.py priority-intent.
+    # HEAD) by bin/agent-klabauter-revendor-schema.py priority-intent.
     #   after merging keen-mayer: realign to DoE HEAD
     'priority-intent': "fd4a6410358cb567b8af5693a92246a8ef4aecd0",
 }
 
-# Ahead-pin registry: entries here declare "claude-klabauter's vendored copy is
+# Ahead-pin registry: entries here declare "agent-klabauter's vendored copy is
 # intentionally ahead of DoE's, awaiting DoE's own upward vendor" — the
 # check_schema_ahead_of_doe counterpart to _QUEUE_SCHEMA_PINS's byte-identity
 # tamper-pin (check_schema_drift). A name present here is checked via
@@ -4517,7 +4517,7 @@ _QUEUE_SCHEMA_PINS = {
 #
 # Each entry's VALUE is a dict of check_schema_ahead_of_doe's keyword args:
 #   doe_ref (str, required)     — the DoE SHA this ahead-pin was derived against.
-#   reason (str, required)      — why claude-klabauter is allowed to lead DoE here.
+#   reason (str, required)      — why agent-klabauter is allowed to lead DoE here.
 #   provenance (str, required)  — commit/memo/plan that authorized it.
 #   exempt_paths (frozenset, optional) — per-schema leaf-retention exemptions
 #     (consumer-specific paths — see _AHEAD_RETENTION_EXEMPT_PATHS's docstring
@@ -4533,12 +4533,12 @@ _QUEUE_SCHEMA_PINS = {
 # schema file existing / without the check passing, which is exactly the "the
 # registry does nothing" rot P1-3 identified. Review: eng-director P1-3.
 #
-# review-trail: claude-klabauter bumped to 1.2.0 (closing scope_kind from an
+# review-trail: agent-klabauter bumped to 1.2.0 (closing scope_kind from an
 # unconstrained string to the enum ["diff","plan","integration"]) to fix a
 # live crash — an out-of-set scope_kind value was taking down the whole
 # coverage gate with an AssertionError. DoE is still at 1.1.0 and has not
 # moved "coordinator/schemas/review-trail.schema.json" since the pinned SHA
-# below (git diff <doe_ref> -- that path in coordinator-content-repo is empty). Claude-klabauter's
+# below (git diff <doe_ref> -- that path in coordinator-content-repo is empty). Agent-klabauter's
 # 1.2.0 is a structural superset of DoE's 1.1.0 except for scope_kind's
 # description, deliberately rewritten because the 1.1.0 prose named "chunk"
 # as a valid example, which the 1.2.0 enum excludes.
@@ -4548,30 +4548,30 @@ _QUEUE_SCHEMA_PINS = {
 # test_review_trail_matches_pinned_sha goes back to a plain check_schema_drift
 # byte-pin call below — that is the designed exit path, not a place to leave
 # this parked indefinitely.
-# Schemas where claude-klabauter deliberately leads DoE, awaiting their upward vendor.
+# Schemas where agent-klabauter deliberately leads DoE, awaiting their upward vendor.
 # AN ENTRY IS A TEMPORARY DIVERGENCE with a named reason, not a resting place
 # (empty is the healthy state), and `check_schema_ahead_of_doe` fails the
 # moment DoE moves so the entry cannot quietly outlive its justification.
 #
 # review-trail occupied this for a few hours on 2026-08-10 and is the worked
-# example: claude-klabauter closed `scope_kind` to an enum ahead of DoE to fix a live
+# example: agent-klabauter closed `scope_kind` to an enum ahead of DoE to fix a live
 # coverage-gate crash (55cbf4ede), the ahead-pin held the gate honest rather
 # than muting it, DoE vendored the same change themselves at their 6baac04a3,
 # the stale-ahead branch caught that unprompted, and the pair converged back to
-# an ordinary byte-pin through bin/claude-klabauter-revendor-schema.py. That is the whole
+# an ordinary byte-pin through bin/agent-klabauter-revendor-schema.py. That is the whole
 # intended lifecycle: declare, gate, converge, remove.
 #
 # sizing-object occupied this until DoE adopted 1.55.0 (`family`) at 3abb06109a;
 # the entry is gone and sizing-object is an ordinary HEAD byte-pin again, which
-# stays red until bin/claude-klabauter-revendor-schema.py re-vendors DoE's 1.55.0 bytes.
+# stays red until bin/agent-klabauter-revendor-schema.py re-vendors DoE's 1.55.0 bytes.
 _QUEUE_SCHEMA_AHEAD_PINS: dict = {}
 
-# A claude-klabauter-first widening held under a version DoE has RESERVED and not yet
+# A agent-klabauter-first widening held under a version DoE has RESERVED and not yet
 # landed. The schema is byte-pinned to DoE HEAD while that holds; a worktree
 # carrying the widening is admitted only with the reserved marker present and a
 # version no lower than DoE's. Once DoE's version reaches `reserved_version`
 # the check fails: re-vendor, then delete the entry.
-_RESERVED_CLAUDE_KLABAUTER_FIRST_PINS: dict = {}
+_RESERVED_AGENT_KLABAUTER_FIRST_PINS: dict = {}
 
 
 def _schema_version_tuple(schema: dict) -> tuple:
@@ -4593,7 +4593,7 @@ def _check_reserved_pin(name: str, schema_path: Path, entry: dict) -> None:
     doe_schema = json.loads(doe.stdout)
     assert _schema_version_tuple(doe_schema) < _parse_semver_tuple(entry['reserved_version']), (
         f'DoE {name} reached the reserved {entry["reserved_version"]}: re-vendor it and '
-        f'delete the _RESERVED_CLAUDE_KLABAUTER_FIRST_PINS entry. Reason: {entry["reason"]}'
+        f'delete the _RESERVED_AGENT_KLABAUTER_FIRST_PINS entry. Reason: {entry["reason"]}'
     )
     try:
         check_schema_drift(schema_path, _DOE_REPO)
@@ -4617,7 +4617,7 @@ def _check_reserved_pin(name: str, schema_path: Path, entry: dict) -> None:
 
 def _check_vendored_against_doe(name: str, schema_path: Path) -> None:
     """Reserved widenings take the reservation check, ahead-pinned schemas the ahead check; every other one is byte-pinned to DoE HEAD."""
-    reserved = _RESERVED_CLAUDE_KLABAUTER_FIRST_PINS.get(name)
+    reserved = _RESERVED_AGENT_KLABAUTER_FIRST_PINS.get(name)
     if reserved is not None:
         _check_reserved_pin(name, schema_path, reserved)
         return
@@ -5324,7 +5324,7 @@ class TestDivergenceKind:
     ) -> None:
         """The prose-only `detail` string states the kind explicitly, says no
         validation behaviour differs, and STILL warns that a blind re-vendor
-        drops claude-klabauter's prose — the risk is real (regressed once, commit
+        drops agent-klabauter's prose — the risk is real (regressed once, commit
         1825e7771) and the new axis must not read as a downgrade."""
         edited = dict(_CANONICAL_WIDGET)
         edited["description"] = "a longer, more detailed description of widget"
@@ -5436,13 +5436,13 @@ class TestPinnedQueueSchemaDrift:
         )
 
     def test_review_trail_matches_pinned_sha(self) -> None:
-        # Was an ahead-pin for a few hours on 2026-08-10 while claude-klabauter led DoE
+        # Was an ahead-pin for a few hours on 2026-08-10 while agent-klabauter led DoE
         # on the scope_kind enum close. DoE vendored it themselves at their
         # 6baac04a3 ("review-trail: adopt the scope_kind enum from the
         # vendored side"), which is exactly the condition
         # check_schema_ahead_of_doe's stale-ahead branch exists to detect --
         # and it did detect it, unprompted, within hours of landing. The
-        # convergence was then taken through bin/claude-klabauter-revendor-schema.py,
+        # convergence was then taken through bin/agent-klabauter-revendor-schema.py,
         # so this is an ordinary byte-pin again and the ahead-pin entry is
         # gone. Nothing about that is a special case worth preserving here.
         if _DOE_REPO is None or not _DOE_REPO.exists():
@@ -5482,7 +5482,7 @@ class TestHeadTrackedQueueSchemaDrift:
     One test method per schema (not parametrized/aggregate) — a single schema's
     drift must not be maskable by the other six passing, mirroring
     `TestPinnedQueueSchemaDrift`. `check_schema_drift` defaults `ref` to
-    `"HEAD"`, matching the governance class `bin/claude-klabauter-revendor-schema.py
+    `"HEAD"`, matching the governance class `bin/agent-klabauter-revendor-schema.py
     --list` already declares for these schemas -- there is no pin to name.
     """
 
@@ -5551,7 +5551,7 @@ class TestAheadPinRegistryRouting:
     def test_every_ahead_pin_entry_is_routed_and_passes(self) -> None:
         if _DOE_REPO is None or not _DOE_REPO.exists():
             pytest.skip(f'DoE repo not found at {_DOE_REPO}')
-        names = [*_QUEUE_SCHEMA_AHEAD_PINS, *_RESERVED_CLAUDE_KLABAUTER_FIRST_PINS]
+        names = [*_QUEUE_SCHEMA_AHEAD_PINS, *_RESERVED_AGENT_KLABAUTER_FIRST_PINS]
         if not names:
             pytest.skip('ahead-pin registry is empty — the healthy resting state')
         for name in names:
@@ -6685,7 +6685,7 @@ def _valid_improvement_queue_fields(**overrides) -> dict:
         'status': 'open',
         'surface': 'coordinator_core',
         'proposed_action': 'Do the thing.',
-        'from_repo': 'claude-klabauter',
+        'from_repo': 'agent-klabauter',
         'change_kind': 'doc-edit',
     }
     base.update(overrides)
@@ -7364,7 +7364,7 @@ class TestGateEvidenceLegsShape:
         fm = _valid_handoff(gate_evidence={
             'covers_prose': True,
             'legs': [{
-                'leg_id': 'l1', 'kind': 'frontmatter-field', 'repo': 'claude_klabauter',
+                'leg_id': 'l1', 'kind': 'frontmatter-field', 'repo': 'agent_klabauter',
                 'ref': 'cross-repo/archive/memo.md#status', 'expected': 'actioned',
             }],
         })
@@ -7424,7 +7424,7 @@ class TestGateEvidenceLegsShape:
         fm = _valid_handoff(gate_evidence={
             'covers_prose': True,
             'legs': [{
-                'leg_id': 'l1', 'kind': 'test-node-id', 'repo': 'claude_klabauter',
+                'leg_id': 'l1', 'kind': 'test-node-id', 'repo': 'agent_klabauter',
                 'ref': 'coordinator_core/tests/test_x.py::test_y',
             }],
         })
@@ -7484,7 +7484,7 @@ class TestGateEvidenceLegsShape:
         fm = _valid_handoff(gate_evidence={
             'covers_prose': True,
             'legs': [{
-                'leg_id': 'l1', 'kind': 'frontmatter-field', 'repo': 'claude_klabauter',
+                'leg_id': 'l1', 'kind': 'frontmatter-field', 'repo': 'agent_klabauter',
                 'ref': 'cross-repo/archive/memo.md#status', 'expected': None,
             }],
         })
@@ -7789,7 +7789,7 @@ class TestQueueDeferralGrantConditional:
         'improvement-queue': {
             'surface': 'coordinator_core/frontmatter/',
             'proposed_action': 'Do the thing the entry describes.',
-            'from_repo': 'claude-klabauter-em',
+            'from_repo': 'agent-klabauter-em',
             'change_kind': 'script-edit',
         },
         'debt-backlog': {
@@ -8051,10 +8051,10 @@ class TestQueueDeferralHollowGrantRejection:
         )
 
 
-class TestQueueRuleIsClaudeKlabauterScoped:
+class TestQueueRuleIsAgentKlabauterScoped:
     """`_cf_queue_disposition_shape` must not change enforcement in DoE's tree.
 
-    coordinator-content-repo imports THIS MODULE by file path — `Path(claude_klabauter_root) /
+    coordinator-content-repo imports THIS MODULE by file path — `Path(agent_klabauter_root) /
     "coordinator_core" / "frontmatter" / "schema_validate.py"`, in live tests
     including `coordinator/tests/test_artifact_corpus_validates_against_schema.py`
     — with no re-vendor and no version gate between our edit and their next
@@ -8067,7 +8067,7 @@ class TestQueueRuleIsClaudeKlabauterScoped:
     and NOT `case_against`) through DoE's own `validate_frontmatter_obj` seam.
     That is Queue Terminus outcome class 4 breaking in a sibling repo.
 
-    DoE asked for the rule to stay claude-klabauter-scoped and opt in on their own schedule
+    DoE asked for the rule to stay agent-klabauter-scoped and opt in on their own schedule
     (`cross-repo/inbox/2026-08-28-coordinator-content-repo-em-doe-schema-branch-already-landed-
     and-scoping-answers.md`), and this plan adopted that as C6's decision. These
     tests are that decision's mechanical half — delete them and the seam silently
@@ -8091,7 +8091,7 @@ class TestQueueRuleIsClaudeKlabauterScoped:
 
     def test_rule_is_inert_without_the_opt_in(self) -> None:
         """Default false is the fail-safe direction — a caller that does not
-        declare it is treated as a foreign corpus, never as claude-klabauter's."""
+        declare it is treated as a foreign corpus, never as agent-klabauter's."""
         assert _cf_queue_disposition_shape(dict(self._CEREMONY_PARK)) is None
 
     def test_rule_fires_when_opted_in(self) -> None:
@@ -8117,18 +8117,18 @@ class TestQueueRuleIsClaudeKlabauterScoped:
             f'the queue cross-field rule fired through the foreign-schema seam: {ours!r}'
         )
 
-    def test_claude_klabauter_vendored_path_still_enforces(self) -> None:
+    def test_agent_klabauter_vendored_path_still_enforces(self) -> None:
         """The other half of the scoping: narrowing it must not have made the
-        rule inert on claude-klabauter's own corpus, which is the whole point of C3."""
+        rule inert on agent-klabauter's own corpus, which is the whole point of C3."""
         hollow = dict(self._CEREMONY_PARK, case_against='   ')
         errors = validate_frontmatter(hollow, _SCHEMAS_DIR / 'debt-backlog.schema.json')
         assert any('case_against' == e.get('field') for e in errors), (
-            f'a hollow grant passed claude-klabauter\'s own validation path; got {errors!r}'
+            f'a hollow grant passed agent-klabauter\'s own validation path; got {errors!r}'
         )
 
     def test_provenance_predicate_rejects_a_foreign_path(self) -> None:
-        assert _is_claude_klabauter_vendored_schema(_SCHEMAS_DIR / 'debt-backlog.schema.json') is True
-        assert _is_claude_klabauter_vendored_schema('/nowhere/debt-backlog.schema.json') is False
+        assert _is_agent_klabauter_vendored_schema(_SCHEMAS_DIR / 'debt-backlog.schema.json') is True
+        assert _is_agent_klabauter_vendored_schema('/nowhere/debt-backlog.schema.json') is False
 
 
 @pytest.mark.skipif(

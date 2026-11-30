@@ -141,3 +141,17 @@ def test_ask_zero_file_reply_keeps_its_no_op_and_verify_only_outcomes(monkeypatc
     """The clean zero-file reply keeps its no-op over docs-only paths and verify-only over a declared product write."""
     assert _run_ask_guard(monkeypatch, _ZERO_FILE_REPLY, _DOCS_ONLY_PATHS)["halted"] == "no-op"
     assert _run_ask_guard(monkeypatch, _ZERO_FILE_REPLY, _PRODUCT_PATHS) == {"halted": None, "verifyOnly": True}
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")
+@pytest.mark.parametrize("error", [
+    "Internal error: TypeError: sequence item 0: expected str instance, NoneType found",
+    {"code": -32603, "message": "Unicode decode failed"},
+])
+def test_review_prep_rpc_failure_survives_empty_slices(monkeypatch, error):
+    reply = {"jsonrpc": "2.0", "id": 17, "error": error, "slices": []}
+    result = _run_ask_guard(monkeypatch, [reply], _PRODUCT_PATHS)
+    diagnostic = error if isinstance(error, str) else json.dumps(error, separators=(",", ":"))
+    assert result["halted"] == "review.prep RPC error (id 17): " + diagnostic

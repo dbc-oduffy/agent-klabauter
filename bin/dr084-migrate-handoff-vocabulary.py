@@ -9,7 +9,7 @@ Usage: dr084-migrate-handoff-vocabulary.py [-h] [--dry-run] [repo_root]
               report, but write nothing to disk.
 
 Portable across repos: takes the repo root as an argument rather than a hardcoded path,
-so a sibling repo can run it against its own corpus. Proven on 74 claude-klabauter records
+so a sibling repo can run it against its own corpus. Proven on 74 agent-klabauter records
 (41 live + 31 archived + 2 in a hidden .archive subdir) at C5/C8 commit e2cf1a08.
 
 

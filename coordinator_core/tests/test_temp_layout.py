@@ -194,8 +194,8 @@ _GLOB_EXAMPLES = {
     "land_pull_test_*": "land_pull_test_ab12cd34",
     "c[0-9]-census-fixture-*": "c1-census-fixture-ab12cd34",
     "hook-census-fixture-*": "hook-census-fixture-ab12cd34",
-    "claude-klabauter-throwaway-tree-*": "claude-klabauter-throwaway-tree-ab12cd34",
-    "claude-klabauter-publish-materialize-*": "claude-klabauter-publish-materialize-ab12cd34",
+    "agent-klabauter-throwaway-tree-*": "agent-klabauter-throwaway-tree-ab12cd34",
+    "agent-klabauter-publish-materialize-*": "agent-klabauter-publish-materialize-ab12cd34",
 }
 
 
@@ -702,7 +702,7 @@ def test_old_root_bug_blitz_cache_ages_out_at_seven_days(tmp_path, monkeypatch) 
 
 def test_old_root_reap_skips_a_leased_commit_clone_and_prunes_the_rest(tmp_path, monkeypatch) -> None:
     *_, disk = _legacy_tree(tmp_path, monkeypatch)
-    clones = tmp_path / "oldtmp" / "coordinator" / "_fleet" / "claude-klabauter-commit-clone"
+    clones = tmp_path / "oldtmp" / "coordinator" / "_fleet" / "agent-klabauter-commit-clone"
     leased, dead_lease, bare = clones / "leased", clones / "deadlease", clones / "bare"
     (leased / ".git" / "in-use").mkdir(parents=True)
     (leased / ".git" / "in-use" / "999992").write_text("")
@@ -811,19 +811,19 @@ def test_root_writers_name_every_child_shape_with_owner_and_bound() -> None:
     writers = {w.name: w for w in temp_layout.COORDINATOR_ROOT_WRITERS}
     assert len(writers) == len(temp_layout.COORDINATOR_ROOT_WRITERS)
     assert {"pytest", "run-temp", "clean-mirror"} <= {w.name for w in writers.values() if w.scope == "repo"}
-    assert {"fleet-session-files", "fleet-caches", "claude-klabauter-commit-clone", "claude-klabauter-publish-engine"} <= {
+    assert {"fleet-session-files", "fleet-caches", "agent-klabauter-commit-clone", "agent-klabauter-publish-engine"} <= {
         w.name for w in writers.values() if w.scope == "fleet"
     }
     for w in writers.values():
         assert w.owner in {"pid", "lease", "none"}
         assert w.max_age_s >= 0
-    assert writers["claude-klabauter-commit-clone"].owner == "lease"
+    assert writers["agent-klabauter-commit-clone"].owner == "lease"
     assert writers["pytest"].owner == "pid"
 
 
 def test_unowned_outputs_keep_latest_two() -> None:
     for w in temp_layout.COORDINATOR_ROOT_WRITERS:
-        if w.name in {"clean-mirror", "fleet-caches", "claude-klabauter-commit-clone", "claude-klabauter-publish-engine"}:
+        if w.name in {"clean-mirror", "fleet-caches", "agent-klabauter-commit-clone", "agent-klabauter-publish-engine"}:
             assert w.keep_latest == 2
 
 
@@ -835,3 +835,19 @@ def test_root_writer_matching_is_pinned_to_the_producer_shape() -> None:
     assert writers["fleet-caches"].matches("mk-git-seed-1")
     assert not writers["fleet-caches"].matches("tmpshort")
     assert writers["pytest"].matches("123-abcdef")
+
+
+def test_publisher_paths_follow_box_configuration(tmp_path, monkeypatch):
+    from coordinator_core import temp_layout
+
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", str(tmp_path / "scratch"))
+    monkeypatch.setenv("MACHINE_LOCAL_PATHS_BUILD_ROOT", str(tmp_path / "build"))
+    assert temp_layout.publish_engine_export_base() == tmp_path / "scratch" / "agent-klabauter-publish-engine"
+    assert temp_layout.legacy_publish_engine_export_base() == temp_layout.fleet_temp_root() / "agent-klabauter-publish-engine"
+    assert temp_layout.publish_gate_state_base() == tmp_path / "build" / "agent-klabauter-publish-gate"
+    monkeypatch.delenv("MACHINE_LOCAL_PATHS_BUILD_ROOT")
+    assert temp_layout.publish_gate_state_base() is None
+    monkeypatch.delenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT")
+    assert temp_layout.publish_engine_export_base() == temp_layout.legacy_publish_engine_export_base()

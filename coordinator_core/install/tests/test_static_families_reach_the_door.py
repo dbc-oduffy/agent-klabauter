@@ -2,7 +2,7 @@
 
 Spec backlink: docs/plans/2026-08-30-twenty-one-bin-names-reach-the-door-or-are-thoroughly-dead.md, chunk C5
 
-`claude-home` is the ONE name of C5's static-family six that claude-klabauter owns
+`claude-home` is the ONE name of C5's static-family six that agent-klabauter owns
 outright (`coordinator/lib/claude-home/`). The other five are owned by
 coordinator-claude and the example-game-repo plugin and are routed to those owners by
 memo -- see the plan body's ownership table. They are not exercised here.

@@ -137,7 +137,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "correct-body-test@claude-klabauter.test")
+    _git("config", "user.email", "correct-body-test@agent-klabauter.test")
     _git("config", "user.name", "Correct Body Test")
     _git("config", "commit.gpgsign", "false")
 
@@ -429,7 +429,7 @@ def test_roadmap_workflow_shaped_authoring_session_is_authorized(tmp_path, monke
     hpath = _seed_claimed_handoff(
         repo,
         "2026-08-05-roadmap-baton.md",
-        authoring_session="state/roadmap/claude-klabauter-strangler-2026-07-04/",
+        authoring_session="state/roadmap/agent-klabauter-strangler-2026-07-04/",
     )
     original = hpath.read_text(encoding="utf-8")
     fm_before = original.split("---", 2)[1]
@@ -525,7 +525,7 @@ def test_sentinel_or_malformed_authoring_session_still_refused_after_amendment(
         "state/roadmap/ /x",
         # Well-formed id segment, but an embedded-traversal tail — must
         # still be refused, not just a bad `<id>` (Finding 2).
-        "state/roadmap/claude-klabauter-strangler-2026-07-04/../../x",
+        "state/roadmap/agent-klabauter-strangler-2026-07-04/../../x",
     ],
 )
 def test_roadmap_shaped_traversal_authoring_session_still_refused(
@@ -572,7 +572,7 @@ def test_newline_terminated_roadmap_id_is_not_workflow_shaped(bad_value):
 def test_genuine_roadmap_authoring_session_is_workflow_shaped():
     assert (
         _is_roadmap_workflow_authoring_session(
-            "state/roadmap/claude-klabauter-strangler-2026-07-04/"
+            "state/roadmap/agent-klabauter-strangler-2026-07-04/"
         )
         is True
     )
@@ -2178,7 +2178,7 @@ def test_roadmap_authoring_session_with_other_sessions_claimed_by_is_author_basi
     hpath = _seed_claimed_handoff(
         repo,
         "2026-08-06-roadmap-other-claimer.md",
-        authoring_session="state/roadmap/claude-klabauter-strangler-2026-07-04/",
+        authoring_session="state/roadmap/agent-klabauter-strangler-2026-07-04/",
         claimed_by=_HOLDER_SESSION,
     )
     _set_calling_session(monkeypatch, _OTHER_SESSION)

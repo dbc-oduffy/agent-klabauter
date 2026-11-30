@@ -22,7 +22,7 @@ PAGES = ["docs/architecture/a.md", "docs/architecture/b.md"]
 GRAPH = {"data": {"systems": [{"name": "coordinator_core"}, {"name": "docs"}],
                   "edges": [{"from_system": "docs", "to_system": "coordinator_core", "weight": 3}],
                   "limits": {"excludes": "dynamic imports"}},
-         "provenance": {"source_name": "claude-klabauter"}}
+         "provenance": {"source_name": "agent-klabauter"}}
 
 
 def _costs(batched: bool = True, edges: bool = True) -> dict:

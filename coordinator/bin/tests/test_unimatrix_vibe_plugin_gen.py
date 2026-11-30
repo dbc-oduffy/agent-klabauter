@@ -216,7 +216,7 @@ def test_shim_guard_answer_short_circuits_the_door(plugin, tmp_path, monkeypatch
     assert rc == 0 and json.loads(cap.out) == {"decision": "deny", "reason": "guarded"}
 
 
-def test_vibe_row_is_in_claude_klabauters_table() -> None:
+def test_vibe_row_is_in_agent_klabauters_table() -> None:
     row = gen.load_table()["vibe"]
     assert row["hooks_format"] == "toml" and row["hooks_path"] == "ai.mistral.vibe/hooks.toml"
     assert row["hook_strict_required"] is True and row["hook_fail_default"] == "open"

@@ -41,7 +41,7 @@ test_tracker_ops_are_classified_mutating_not_compute_only` asserts every
 `OP_CLASSIFICATION` key beginning `tracker.` is `OpClass.MUTATING` by
 construction, and the DR-241 Amendment (2026-08-20) rules that carve-out
 conservative-by-construction, not descriptive — a `COMPUTE_ONLY` exception
-needs a named live claude-klabauter-internal consumer plus a fresh amendment, and this
+needs a named live agent-klabauter-internal consumer plus a fresh amendment, and this
 op (a brand-new external-consumer-facing surface) has none at registration
 time. See `coordinator_core/ops/tracker/render_status.py`'s own module
 docstring for the full ruling text and `coordinator_core/authz/
@@ -59,7 +59,7 @@ Spec backlink: docs/decisions/DR-241-sovereign-tracker-substrate-write-carveout.
 
 Negative-spec — a future editor must NOT:
   - Reclassify this op to `OpClass.COMPUTE_ONLY` without a fresh DR-241
-    amendment naming a live claude-klabauter-internal consumer.
+    amendment naming a live agent-klabauter-internal consumer.
   - Widen `tracker_entities.ALIAS_NAMESPACES` to add a slug-shaped namespace
     of its own — `github_id` is the existing member this fold resolves
     through; `contributor_slug` is a DERIVED value, never a stored alias.

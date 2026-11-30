@@ -90,10 +90,10 @@ def test_stale_defaults_to_24_hours_when_field_absent():
 def test_no_live_owner_needs_every_owner_dead():
     board = _seed()
     board["goals"][1]["owners"] = ["steady-owner"]
-    live = {"coordinator-content-repo-50": False, "claude-klabauter-c6": True}
+    live = {"coordinator-content-repo-50": False, "agent-klabauter-c6": True}
     flags = goal_board.compute_flags(board, NOW, lambda sid: live.get(sid, True))
     assert flags == []
-    live["claude-klabauter-c6"] = False
+    live["agent-klabauter-c6"] = False
     flags = goal_board.compute_flags(board, NOW, lambda sid: live.get(sid, True))
     assert flags == [{"flag": "no-live-owner", "id": "1a"}]
 
@@ -131,7 +131,7 @@ def test_default_liveness_reads_the_session_registry_once_per_board(monkeypatch)
 
     def fake_rows(directory=None):
         reads.append(directory)
-        return [session_registry.RegistryRow("claude-klabauter-c6", "", 4242, "", "")]
+        return [session_registry.RegistryRow("agent-klabauter-c6", "", 4242, "", "")]
 
     monkeypatch.setattr(session_registry, "read_rows", fake_rows)
     monkeypatch.setattr(session_registry, "pid_alive", lambda pid: pid == 4242)

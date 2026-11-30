@@ -49,7 +49,7 @@ BASELINE = frozenset(
         "coordinator/bin/test_check_doctrine_citations.py::does-not-exist-anywhere.md",
         "coordinator/bin/test_check_doctrine_citations.py::foo.md",
         "coordinator/bin/test_check_doctrine_citations.py::only-in-coordinator.md",
-        "coordinator/bin/test_check_doctrine_citations.py::only-in-claude-klabauter.md",
+        "coordinator/bin/test_check_doctrine_citations.py::only-in-agent-klabauter.md",
         "coordinator/bin/test_check_doctrine_citations.py::x.md",
         "coordinator/bin/test_coordinator_lesson_promote.py::brand-new-wiki.md",
         "coordinator/bin/test_coordinator_lesson_promote.py::concurrent-em-hazards.md",

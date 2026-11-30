@@ -240,11 +240,11 @@ def test_coordinator_lesson_add_refuses_newline_body(capsys: pytest.CaptureFixtu
 def test_coordinator_lesson_promote_refuses_newline_body(
     capsys: pytest.CaptureFixture[str], bin_cli_loader, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # This CLI's lazy bootstrap resolves the claude-klabauter root before argparse ever
+    # This CLI's lazy bootstrap resolves the agent-klabauter root before argparse ever
     # runs, and the suite-root home quarantine leaves the machine-local
     # registry empty by design -- so the refusal under test is unreachable
     # without naming a root. `COORDINATOR_ENGINE_ROOT` is the documented rung-1
-    # override (`coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py`), pointed at
+    # override (`coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py`), pointed at
     # THIS checkout: an explicit, machine-independent answer rather than
     # `@pytest.mark.real_home`, which is scoped to live-parity oracles and this
     # is not one -- it asserts a pure argv refusal.

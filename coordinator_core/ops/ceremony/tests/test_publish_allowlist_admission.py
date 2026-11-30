@@ -17,10 +17,10 @@ from .fixtures.real_git import real_git_repo
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _PORTABLE = (
-    "claude-klabauter|a|b|c|d|e|existing\n"
-    "claude-klabauter-coordinator-bin|a|b|c|d|e|old.py\n"
+    "agent-klabauter|a|b|c|d|e|existing\n"
+    "agent-klabauter-coordinator-bin|a|b|c|d|e|old.py\n"
 )
-_DECLARATIONS = "rows:\n  claude-klabauter:\n    deny:\n      - name: denied_pkg\n"
+_DECLARATIONS = "rows:\n  agent-klabauter:\n    deny:\n      - name: denied_pkg\n"
 
 
 def _repo(tmp_path: Path) -> Path:

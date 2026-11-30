@@ -101,7 +101,7 @@ A catch-all bucket is identified STRUCTURALLY, by what a tag's normalized slug
 FAILS TO CONTAIN — a compound domain-qualifier shape — not by matching its
 name against a guessed word list. This corpus's tag vocabulary is, by
 convention, two-part: a DOMAIN token (the subject — "git", "review-trail",
-"performance", "claude-klabauter.ops.fleet-archival") plus a QUALIFIER token (the aspect
+"performance", "agent-klabauter.ops.fleet-archival") plus a QUALIFIER token (the aspect
 of that subject — "safety", "scope", "optimization"). A tag whose normalized
 slug is a single bare token (no hyphen-separated qualifier, e.g. "meta",
 "coordination", "governance", or an invented one like "stewardship") never

@@ -127,7 +127,7 @@ coordinator_core.subagent_sandbox.detect_unfilled_sidecar):
                                        no durable write of its own
 
 Spec backlinks:
-    docs/plans/2026-07-04-pcore-04-advisory-hook-ops-claude-klabauter-engine.md
+    docs/plans/2026-07-04-pcore-04-advisory-hook-ops-agent-klabauter-engine.md
     docs/plans/2026-07-04-pcore-08-async-bookkeeping-hooks-engine-vs-mcp.md
     cross-repo/inbox/2026-07-25-coordinator-content-repo-em-zero-tool-use-detection-engine-op-contract.md
     cross-repo/inbox/2026-07-25-coordinator-content-repo-em-zero-tool-use-detection-verdict-viable.md

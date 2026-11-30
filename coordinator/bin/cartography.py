@@ -30,7 +30,7 @@ block) and is entirely targeted via its own `target_root` wire param, NOT via
 docs/decisions/DR-279-repo-on-a-none-scoped-op-fails-loud.md): for a
 scope="none" op, `cc_invoke_bare`'s own `_should_pass_repo` gate never
 forwards `--repo` to the spawned `coordinator_core.invoke` argv, and the
-spawn itself always runs `cwd=claude_klabauter_root` — a caller-computed root is
+spawn itself always runs `cwd=agent_klabauter_root` — a caller-computed root is
 discarded before transmission regardless of how it was obtained, so this
 file used to spend a git spawn (and `sys.exit(2)` outside a git tree)
 resolving a value nothing downstream ever reads. `--target-root` is the

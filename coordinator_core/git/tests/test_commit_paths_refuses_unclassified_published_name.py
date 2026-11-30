@@ -17,18 +17,18 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 _NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 _PORTABLE = (
-    "claude-klabauter|mirror|publish-mirror:claude_klabauter|coordinator_core|"
+    "agent-klabauter|mirror|publish-mirror:agent_klabauter|coordinator_core|"
     "coordinator_core||ops,DIRECTORY.md\n"
-    "claude-klabauter-coordinator-bin|mirror|publish-mirror:x|coordinator/bin|"
+    "agent-klabauter-coordinator-bin|mirror|publish-mirror:x|coordinator/bin|"
     "coordinator/bin||existing_cli.py\n"
 )
 
 _DECLARATIONS = (
     "rows:\n"
-    "  claude-klabauter:\n"
+    "  agent-klabauter:\n"
     "    deny:\n"
     "      - denied_name.py\n"
-    "  claude-klabauter-coordinator-bin:\n"
+    "  agent-klabauter-coordinator-bin:\n"
     "    deny: []\n"
 )
 

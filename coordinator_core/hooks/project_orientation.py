@@ -35,7 +35,7 @@ gates first-token-to-context on every SessionStart). Where the source
 already had a zero-spawn boot variant (`resolve_repo_root_boot`,
 `handle_cache_present_boot`, `_read_current_branch_boot`,
 `_read_current_full_sha_boot`), this module either ports that variant or —
-where claude-klabauter already carries the identical zero-spawn primitive — calls
+where agent-klabauter already carries the identical zero-spawn primitive — calls
 the existing one instead of re-deriving it:
     - `resolve_repo_root_boot()` -> `coordinator_core.git.repo_root.
       show_toplevel` (memoized, non-spawning parent walk) fed
@@ -52,7 +52,7 @@ the existing one instead of re-deriving it:
       _settings_home.home_dir()` / `settings_home()` (the canonical
       resolver this row's body names — "Import the support layer, never a
       DoE path").
-    - `_resolve_claude_klabauter_root_native()` (the fuller, still-zero-spawn-on-rungs
+    - `_resolve_agent_klabauter_root_native()` (the fuller, still-zero-spawn-on-rungs
       1/1.5 ladder; rung 2 shells `machine-local` and is never reached on
       this boot leg — see below) -> `coordinator_core.engine_root.
       coordinator_engine_root_with_class()`, wrapped fail-open (raises on a
@@ -61,11 +61,11 @@ the existing one instead of re-deriving it:
       resolvable" on any exception, never raising into the boot path).
 
 `engine_resolution_banner()` — REDUCED SCOPE, not a straight port. The
-source's version answers "which sibling claude-klabauter checkout will THIS session's
+source's version answers "which sibling agent-klabauter checkout will THIS session's
 hooks execute", including a publish-mirror roster (`resolve_publish_mirror_
 roster`), a provenance suffix (env-override / published-fallback /
 published-legacy-gate; the live-tree provenances are dropped because a
-Claude-klabauter tree is never the engine), and a
+Agent-klabauter tree is never the engine), and a
 `CLAUDE_PLUGIN_ROOT`-divergence line (`_w_live_plugin_root_line`) — all of
 it DoE-side machinery for a script running OUTSIDE the engine, reasoning
 about which sibling checkout answers it. Hosted here, INSIDE the engine's
@@ -80,9 +80,9 @@ tree) plus the branch suffix (`coordinator_core.git.git_state.head_branch`,
 zero-spawn). NOT ported: `resolve_publish_mirror_roster`,
 `resolve_own_publish_target_keys`, the provenance suffix, and
 `_w_live_plugin_root_line`/`_paths_differ` (no other caller — dropped with
-this banner's roster leg). No provenance is kept: a claude-klabauter tree is
+this banner's roster leg). No provenance is kept: a agent-klabauter tree is
 never the engine, so a live-working-tree class or an unresolvable engine reads
-"Engine: none - fetch claude-klabauter" (no extra resolver call).
+"Engine: none - fetch agent-klabauter" (no extra resolver call).
 
 `foreign_path_filter.session_repo_is_plane` (this row's other write) is
 consumed by nothing on the ported surface once the mirror-roster leg above
@@ -163,7 +163,7 @@ def _resolve_repo_root(env: Mapping[str, Any], cwd: str) -> Optional[str]:
     return None
 
 
-def _resolve_claude_klabauter_root_fast() -> Optional[str]:
+def _resolve_agent_klabauter_root_fast() -> Optional[str]:
     try:
         root, _klass = coordinator_engine_root_with_class()
     except Exception:
@@ -184,9 +184,9 @@ def _resolve_state_root(repo_root: Optional[str]) -> str:
     if not is_meta:
         return str(Path(repo_root) / "state")
 
-    claude_klabauter_root = _resolve_claude_klabauter_root_fast()
-    if claude_klabauter_root:
-        return str(Path(claude_klabauter_root) / "state")
+    agent_klabauter_root = _resolve_agent_klabauter_root_fast()
+    if agent_klabauter_root:
+        return str(Path(agent_klabauter_root) / "state")
     return str(Path(repo_root) / "state")
 
 
@@ -722,13 +722,13 @@ def _resolve_engine_root_with_class() -> tuple:
 
 
 _NO_ENGINE_BANNER = (
-    "── Engine: none - fetch claude-klabauter "
-    "(github.com/dbc-oduffy/claude-klabauter) ──\n"
+    "── Engine: none - fetch agent-klabauter "
+    "(github.com/dbc-oduffy/agent-klabauter) ──\n"
 )
 
 
 def _engine_resolution_banner(out: List[str]) -> None:
-    """Names the published engine, or says to fetch it; a claude-klabauter tree is never reported as the engine."""
+    """Names the published engine, or says to fetch it; a agent-klabauter tree is never reported as the engine."""
     root, klass = _resolve_engine_root_with_class()
     if not root or klass != RESOLUTION_RESOLVED_ENGINE:
         out.append(_NO_ENGINE_BANNER)

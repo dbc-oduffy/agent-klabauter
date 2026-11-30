@@ -1,5 +1,5 @@
 """
-test_memo_never_inbox_mirror — coordinator-claude / claude-klabauter never
+test_memo_never_inbox_mirror — coordinator-claude / agent-klabauter never
 get a cross-repo inbox, on any machine, regardless of registry state (PM
 ruling 2026-09-23).
 
@@ -48,8 +48,8 @@ def _make_sender_git_repo(tmp_path: Path) -> Path:
     root = tmp_path / "sender-repo"
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     (root / ".gitkeep").write_text("", encoding="utf-8")
     _git(root, "add", ".gitkeep")
@@ -64,8 +64,8 @@ def _make_mirror_git_repo(tmp_path: Path, name: str) -> Path:
     root = tmp_path / name
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     inbox = root / "cross-repo" / "inbox"
     inbox.mkdir(parents=True)
@@ -126,8 +126,8 @@ def _write_draft(
     "receiver_key, receiver_dir, to_id",
     [
         ("coordinator_claude", "coordinator-claude", "coordinator-claude-em"),
-        ("claude_klabauter", "claude-klabauter", "claude-klabauter-em"),
-        ("claude_klabauter", "klabauter", "claude-klabauter-em"),
+        ("agent_klabauter", "agent-klabauter", "agent-klabauter-em"),
+        ("agent_klabauter", "klabauter", "agent-klabauter-em"),
     ],
 )
 def test_to_leg_refuses_mirror_regardless_of_registry_state(
@@ -160,7 +160,7 @@ def test_to_leg_refuses_mirror_regardless_of_registry_state(
     "receiver_key, receiver_dir, cc_id",
     [
         ("coordinator_claude", "coordinator-claude", "coordinator-claude-em"),
-        ("claude_klabauter", "claude-klabauter", "claude-klabauter-em"),
+        ("agent_klabauter", "agent-klabauter", "agent-klabauter-em"),
     ],
 )
 def test_cc_leg_refuses_mirror_regardless_of_registry_state(

@@ -4,9 +4,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
-if str(_CLAUDE_KLABAUTER_ROOT) not in sys.path:
-    sys.path.insert(0, str(_CLAUDE_KLABAUTER_ROOT))
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
+if str(_AGENT_KLABAUTER_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AGENT_KLABAUTER_ROOT))
 
 from coordinator_core.frontmatter.schema_validate import describe, load_schemas, validate
 
@@ -159,7 +159,7 @@ def test_ac2_validate_without_system_block() -> None:
         )
 
 
-_SCHEMAS_DIR = _CLAUDE_KLABAUTER_ROOT / "coordinator_core" / "frontmatter" / "schemas"
+_SCHEMAS_DIR = _AGENT_KLABAUTER_ROOT / "coordinator_core" / "frontmatter" / "schemas"
 
 
 def _py_load_system_blocks() -> dict[str, object]:

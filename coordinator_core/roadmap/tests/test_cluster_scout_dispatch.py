@@ -31,9 +31,9 @@ from coordinator_core.roadmap.cluster_scout import (
 )
 from coordinator_core.testing.content_root import resolve_content_root
 
-CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
 VENDORED_FRAGMENT = (
-    CLAUDE_KLABAUTER_ROOT / "coordinator_core" / "roadmap" / "fragments" / "cluster-scout-brief-fragment.json"
+    AGENT_KLABAUTER_ROOT / "coordinator_core" / "roadmap" / "fragments" / "cluster-scout-brief-fragment.json"
 )
 _DOE_FRAGMENT_RELPATH = "coordinator/contract/cluster-scout-brief-fragment.json"
 

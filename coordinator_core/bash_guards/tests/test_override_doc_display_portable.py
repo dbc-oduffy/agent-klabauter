@@ -5,7 +5,7 @@ guard message (`operator_override_note`, via
 
 2026-08-05 (PM-raised, break-class): this pointer used to PREFER an
 in-process-resolved absolute path (env var, else a direct read of the
-`.claude-klabauter-live-root` pointer file), falling back to the repo-qualified hint
+`.agent-klabauter-live-root` pointer file), falling back to the repo-qualified hint
 (`OVERRIDE_KEYS_DOC_DISPLAY`) only when that resolution failed. On a host
 where it resolved, the rendered guard message carried the operator's home
 directory and repo checkout name -- a machine-path leak reaching every
@@ -28,7 +28,7 @@ sensitive" -- fixing it is a portability fix, not a redaction exercise.
 
 The fix collapsed the resolver to an unconditional return of the
 repo-qualified, PORTABLE hint (`OVERRIDE_KEYS_DOC_DISPLAY`, e.g.
-"claude-klabauter docs/reference/guard-override-keys.md"). This module pins
+"agent-klabauter docs/reference/guard-override-keys.md"). This module pins
 the invariant that fix establishes -- NOT "the string does not contain this operator's
 home directory" (a symptom check that would pass on a host still fully
 carrying the bug, e.g. under a different username or on a Windows-rooted
@@ -70,7 +70,7 @@ class TestOverrideKeysDocDisplayIsPortable:
     def test_constant_is_the_settings_root_pointer_form(self) -> None:
         """RETARGETED 2026-08-30, DR-290 form 1 -> form 2 (`the engine stops
         naming its own repo` plan, C2). This asserted the repo-qualified
-        relative form (`claude-klabauter docs/reference/...`), which was itself
+        relative form (`agent-klabauter docs/reference/...`), which was itself
         the foreign-repo-identity leak that plan closed: it named this repo
         unconditionally to a reader sitting in some other tree. The constant
         now carries the settings-root pointer, which resolves for every
@@ -80,7 +80,7 @@ class TestOverrideKeysDocDisplayIsPortable:
         root."""
         assert h.OVERRIDE_KEYS_DOC_DISPLAY.startswith("~/.coordinator-claude-settings/")
         assert h.OVERRIDE_KEYS_DOC_DISPLAY.endswith("/guard-override-keys.md")
-        assert "claude-klabauter" not in h.OVERRIDE_KEYS_DOC_DISPLAY
+        assert "agent-klabauter" not in h.OVERRIDE_KEYS_DOC_DISPLAY
         assert not os.path.isabs(h.OVERRIDE_KEYS_DOC)
 
     def test_resolver_returns_the_portable_constant_unconditionally(self) -> None:
@@ -88,30 +88,30 @@ class TestOverrideKeysDocDisplayIsPortable:
         assert h.resolve_override_keys_doc_display() == h.OVERRIDE_KEYS_DOC_DISPLAY
 
     @pytest.mark.parametrize(
-        "claude_klabauter_root_env",
+        "agent_klabauter_root_env",
         [
-            "/Users/someoperator/claude-klabauter",
-            r"C:\Users\someoperator\claude-klabauter",
-            "/home/ci-runner/checkouts/claude-klabauter",
+            "/Users/someoperator/agent-klabauter",
+            r"C:\Users\someoperator\agent-klabauter",
+            "/home/ci-runner/checkouts/agent-klabauter",
         ],
     )
     def test_resolver_ignores_machine_root_state(
-        self, monkeypatch: pytest.MonkeyPatch, claude_klabauter_root_env: str
+        self, monkeypatch: pytest.MonkeyPatch, agent_klabauter_root_env: str
     ) -> None:
         """The pre-fix resolver's whole defect was PREFERRING exactly this
         kind of machine-local state. Proving the render is now identical
-        regardless of what `CLAUDE_KLABAUTER_ROOT` names is the direct regression test
+        regardless of what `AGENT_KLABAUTER_ROOT` names is the direct regression test
         for "does not resolve only in the process that rendered it" -- an
         env var that changes the render is the same bug whether or not this
         particular assertion happens to run on a host where it currently
         does."""
-        monkeypatch.setenv("CLAUDE_KLABAUTER_ROOT", claude_klabauter_root_env)
+        monkeypatch.setenv("AGENT_KLABAUTER_ROOT", agent_klabauter_root_env)
         assert h._resolve_override_keys_doc_display() == h.OVERRIDE_KEYS_DOC_DISPLAY
 
     def test_resolver_ignores_absence_of_machine_root_state(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
         assert h._resolve_override_keys_doc_display() == h.OVERRIDE_KEYS_DOC_DISPLAY
 
 
@@ -129,7 +129,7 @@ class TestOperatorOverrideNoteIsPortable:
         baseline = h.operator_override_note(
             "COORDINATOR_OVERRIDE_EXAMPLE", payload={"session_id": "sess-c1d-em"}
         )
-        monkeypatch.setenv("CLAUDE_KLABAUTER_ROOT", "/Users/someoperator/claude-klabauter")
+        monkeypatch.setenv("AGENT_KLABAUTER_ROOT", "/Users/someoperator/agent-klabauter")
         assert (
             h.operator_override_note(
                 "COORDINATOR_OVERRIDE_EXAMPLE",

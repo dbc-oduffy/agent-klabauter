@@ -18,16 +18,16 @@ is a direct port of `find_entrypoint_inertness_violations` from
 `C:/coordinator-content-repo/coordinator/tests/test_bin_entrypoint_inertness.py`  # abs-path-ok: cites the DoE checkout lifted from; the plugin-installed coordinator tree carries no tests/, so no repo-relative form resolves
 (711 lines, checkout as of 2026-08-27) — the origin plan directs lifting this rather than
 re-deriving a second inertness checker (Anti-scope: "Do not build a second
-inertness predicate"). Claude-klabauter is DoE's HARD prereq, so this module owns the
+inertness predicate"). Agent-klabauter is DoE's HARD prereq, so this module owns the
 canonical copy going forward; the dependency direction means DoE can import
-FROM claude-klabauter once this lands, never the reverse. A cross-repo memo offering
+FROM agent-klabauter once this lands, never the reverse. A cross-repo memo offering
 DoE that consolidation is this plan's job to name, not to land (C1 body).
 
 Three deltas over the lifted predicate:
 
 1. **Arity.** DoE's `_is_main_def` proves a `main` def exists; it says
    nothing about whether it is callable as `main(argv) -> int`. `def
-   main():` — zero-arity — passed DoE's predicate and ~160 claude-klabauter names
+   main():` — zero-arity — passed DoE's predicate and ~160 agent-klabauter names
    were counted as warm-serving on that basis alone; every one of them
    raises `TypeError` the first time the door calls it with one argument.
    `classify_entrypoint` checks arity independently of module-body purity.
@@ -55,7 +55,7 @@ Three deltas over the lifted predicate:
    bootstraps `sys.path` for it first (see the origin plan's "Two load
    routes" table) — a bootstrap the forwarder does not share.
 
-`_PURE_CALL_TARGETS` below is DoE's whitelist SHAPE, reseeded from claude-klabauter's
+`_PURE_CALL_TARGETS` below is DoE's whitelist SHAPE, reseeded from agent-klabauter's
 own `coordinator/bin/*.py` corpus (419 files, not DoE's 17) — see the seeding
 survey docstring on the constant itself for the reviewed count and the
 targets deliberately left OUT (repo-local engine-bootstrap helpers, which
@@ -190,10 +190,10 @@ def _is_permitted_try(stmt: ast.stmt) -> bool:
 # expression applied to a module-scope def/class, is inert only if every
 # Call it contains targets one of these entries.
 #
-# RESEEDED for claude-klabauter's `coordinator/bin/*.py` corpus (419 files) at
+# RESEEDED for agent-klabauter's `coordinator/bin/*.py` corpus (419 files) at
 # gate-authoring time (2026-08-27) -- DoE's own whitelist was seeded from
 # their 17-file corpus and does not transfer; running it unmodified against
-# claude-klabauter's corpus reports a large false-violation set the origin plan's C1
+# agent-klabauter's corpus reports a large false-violation set the origin plan's C1
 # body warns against ("Budget the whitelist re-seed -- it is the expensive
 # part"). Surveyed via a one-off AST walk over every module-scope
 # Assign/AnnAssign RHS, decorator, function default, and class base/keyword
@@ -398,7 +398,7 @@ def _check_module_scope_import_purity(stmt: ast.Import | ast.ImportFrom, relpath
     the bootstrapped warm-door route (`bin_lib_binding.ensure_bin_lib_bound` puts
     `coordinator/bin` and its `lib/` on `sys.path` first) and raise
     `ModuleNotFoundError` on the un-bootstrapped settings-home forwarder
-    route (`_resolve_claude_klabauter.py :: _run_target_in_process` -> `runpy.run_path`,
+    route (`_resolve_agent_klabauter.py :: _run_target_in_process` -> `runpy.run_path`,
     no bootstrap). A relative import (`from . import x`, `level > 0`) is
     never stdlib and always flagged -- a bin CLI has no package to be
     relative to."""

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""handoff-stamp-phase.py — CLI trampoline over claude-klabauter's `handoff.stamp_phase`
+"""handoff-stamp-phase.py — CLI trampoline over agent-klabauter's `handoff.stamp_phase`
 op, the sibling landed entrypoint `handoff-archive-transition.py` did not yet
 cover.
 
@@ -117,7 +117,7 @@ def _no_fallback():
     raise RuntimeError(
         f"{PROG}: handoff.stamp_phase requires the native seam (no bash "
         "fallback -- big-bang cutover); re-run coordinator:install or verify "
-        "CLAUDE_KLABAUTER_ROOT"
+        "AGENT_KLABAUTER_ROOT"
     )
 
 

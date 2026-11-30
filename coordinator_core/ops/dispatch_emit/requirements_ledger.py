@@ -732,6 +732,10 @@ def _is_force_loaded(path: str) -> bool:
     return path.rpartition("/")[2].lower() in _FORCE_LOADED_NAMES or is_claude_md_class(path)
 
 
+# invariant: a clause is read only up to its first negation, so "do not edit X" or "X is not a write" never widens.
+_NEGATION = re.compile(r"\b(?:not|never|no|cannot|can't|doesn't|don't|isn't|neither|nor|without)\b", re.I)
+
+
 def _note_uncovered_paths(root: Path, dir_: Path, run: Mapping, note: str) -> list[str]:
     """Repo-relative paths a staged run's frozen footprint does not cover that `note` (a PM verbatim; a revise `note` never calls this) asks to change:
     existing repo files named in a clause an edit verb governs (`sizing_xs_mint._EDIT_VERB` over
@@ -742,7 +746,7 @@ def _note_uncovered_paths(root: Path, dir_: Path, run: Mapping, note: str) -> li
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.sizing_xs_mint import _CLAUSE_SPLIT, _EDIT_VERB
 
-    clauses = [c for c in _CLAUSE_SPLIT.split(note) if _EDIT_VERB.search(c)]
+    clauses = [kept for kept in (_NEGATION.split(c, 1)[0] for c in _CLAUSE_SPLIT.split(note)) if _EDIT_VERB.search(kept)]
     try:
         marker = halted_run.read_strict(dir_)
     except ValueError:

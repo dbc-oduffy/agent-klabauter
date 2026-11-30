@@ -967,7 +967,7 @@ _LIVE_DEPLOYMENT_STATE_POLICY = _DeploymentStateRepairPolicy(
     refuses_continued_target=True,
 )
 
-# Cross-repo continued_into reference shape (e.g. "claude-klabauter:docs/plans/x.md")
+# Cross-repo continued_into reference shape (e.g. "agent-klabauter:docs/plans/x.md")
 # — observed in the live corpus (coordinator-content-repo handoff 2026-07-24_112615_c0bd4682.md).
 # A colon-prefixed segment of 3+ word chars, not a URL scheme and not a
 # single-letter Windows drive ("C:\..."), signals a sibling-repo path this

@@ -1,6 +1,6 @@
 """
 coordinator_core.session.tests.test_cli_transport — transport-fidelity tests
-for coordinator_core.session.js_bridge_cli, spawned as claude-klabauter's OWN
+for coordinator_core.session.js_bridge_cli, spawned as agent-klabauter's OWN
 subprocess (``python3 -m coordinator_core.session.js_bridge_cli <verb> ...``).
 
 NEGATIVE-SPEC — READ BEFORE TOUCHING THIS FILE:

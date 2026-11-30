@@ -5,7 +5,7 @@ Python engine-ification of DoE's per-edit bash guard fan-out
 per the DR-047 contract-vs-engine split and the naked-Python hook migration.
 
 DoE owns the thin plumbing (a single python3 PreToolUse dispatcher that imports
-this package in-process); claude-klabauter owns these performant engines. One Python
+this package in-process); agent-klabauter owns these performant engines. One Python
 interpreter start collapses the former ~10 bash.exe cold-starts (200-500ms each
 on Windows) into in-process logic — zero bash, zero subprocess per edit.
 

@@ -145,7 +145,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 DR344_BRIGHTLINE_MS = 500.0
 """DR-344's own ratified 500ms process-time budget
-(docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md) --
+(docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md) --
 AC18 measures this instrument's own overhead against this same number,
 not a tighter, locally-invented one."""
 

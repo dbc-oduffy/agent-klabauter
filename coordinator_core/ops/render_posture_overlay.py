@@ -67,7 +67,7 @@ Exit codes (parity-critical — the DoE trampoline forwards this verbatim):
         (mirrors every `die()`/bad-usage exit in the bash oracle, which
         funnels ALL such failures to a single exit 1 — not split further,
         to stay byte-parity with the oracle's exit-code contract)
-    2 — RESERVED for the DoE trampoline's own claude-klabauter-link/import failure
+    2 — RESERVED for the DoE trampoline's own agent-klabauter-link/import failure
         (engine-root resolution / ImportError) — never returned by this
         module's own main(); documented here so the two layers' exit-code
         tables stay disjoint (rule: transport-failure code must not collide
@@ -349,7 +349,7 @@ def main(argv: List[str], coordinator_root: Optional[str] = None) -> int:
 
     `coordinator_root` is a required keyword for real invocation (the DoE
     trampoline resolves it from its own on-disk location, since the anchor
-    templates are DoE-resident, not claude-klabauter-resident) but defaults to None so
+    templates are DoE-resident, not agent-klabauter-resident) but defaults to None so
     a missing caller-supplied value surfaces as a normal usage-style error
     rather than an AttributeError/TypeError.
     """

@@ -20,7 +20,7 @@ op-classification.tsv row "archive-queue-entry"):
 
 Batch addition (2026-08-06, F9 fix — a sweep over N closed entries committing
 per-entry raced HEAD 36-for-36 and lost one to a `cannot lock ref 'HEAD'`
-collision; see state/handoffs/2026-08-06-claude-klabauter-dogfood-engine-fixes.md §D):
+collision; see state/handoffs/2026-08-06-agent-klabauter-dogfood-engine-fixes.md §D):
 `params.entry_paths` (list[str], repo-relative or absolute, non-empty) is an
 ADDITIVE, mutually-exclusive alternative to `entry_path` — the caller already
 names every entry to archive (still not a directory scan), but ALL of them
@@ -69,7 +69,7 @@ Scope: registered "common_dir" (per the manifest's scope-verdict column) —
 this op writes into the CALLER's own archive/improvement-queue/YYYY-MM/, so
 the worktree root MUST be derived from the engine-supplied common_dir
 (main_worktree_root), never from params.repo_root, or a cross-repo caller
-would silently archive against claude-klabauter's own clone instead of the caller's.
+would silently archive against agent-klabauter's own clone instead of the caller's.
 
 Idempotency (AC7): a repeat dry_run:false call for an entry_path whose
 source file no longer exists (already archived) or whose destination

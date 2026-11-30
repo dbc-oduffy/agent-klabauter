@@ -22,7 +22,7 @@ it is a HAZARD-DISCRIMINATED guard. It fires (a) inside the ~/.claude
 meta-repo (the origin incident's own repo -- unchanged from the original
 scope), and (b) inside any repo the machine-local fleet registry
 (``repos.*``, see ``coordinator_core.machine_resolver``) knows about
-(claude-klabauter, coordinator-content-repo, every other sibling repo this machine tracks
+(agent-klabauter, coordinator-content-repo, every other sibling repo this machine tracks
 -- the concurrent-multi-session cross-contamination hazard that motivated
 the guard in the first place). It stays INERT in a repo that is neither
 the meta-repo nor a registered fleet sibling -- the OSS-consumer-install
@@ -479,7 +479,7 @@ def test_hazard_registry_repo_roots_reads_repos_star_keys(monkeypatch: pytest.Mo
     reg_dir.mkdir()
     fake_sibling = tmp_path / "some-fleet-sibling-checkout"
     (reg_dir / "registry.toml").write_text(
-        "\"repos.claude_klabauter\" = '%s'\n"
+        "\"repos.agent_klabauter\" = '%s'\n"
         '"repos.dronesim" = ""\n'
         '"not_a_repo_key" = "/should/not/appear"\n' % str(fake_sibling)
     )

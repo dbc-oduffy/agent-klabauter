@@ -17,12 +17,12 @@ def test_live_oracle_names_unions_across_all_given_dirs(tmp_path: Path):
     coordinator_lib = tmp_path / "coordinator" / "lib"
 
     _write(agent_bin / "foo.py")
-    _write(repo_root_bin / "claude-klabauter-doctor-probe.py")
+    _write(repo_root_bin / "agent-klabauter-doctor-probe.py")
     _write(coordinator_lib / "some-lib-oracle.py")
 
     names = os_.live_oracle_names([agent_bin, repo_root_bin, coordinator_lib])
 
-    assert names == {"foo", "claude-klabauter-doctor-probe", "some-lib-oracle"}
+    assert names == {"foo", "agent-klabauter-doctor-probe", "some-lib-oracle"}
 
 
 def test_generated_windows_siblings_excluded_across_all_three_dirs(tmp_path: Path):
@@ -63,19 +63,19 @@ def test_reserved_name_restored_from_any_scanned_directory(tmp_path: Path):
 
 
 def test_resolve_extra_oracle_dirs_returns_repo_root_bin_and_coordinator_lib():
-    dirs = os_.resolve_extra_oracle_dirs(claude_klabauter_root=Path("/some/claude-klabauter/root"))
+    dirs = os_.resolve_extra_oracle_dirs(agent_klabauter_root=Path("/some/agent-klabauter/root"))
 
     assert dirs == [
-        Path("/some/claude-klabauter/root") / "bin",
-        Path("/some/claude-klabauter/root") / "coordinator" / "lib",
+        Path("/some/agent-klabauter/root") / "bin",
+        Path("/some/agent-klabauter/root") / "coordinator" / "lib",
     ]
 
 
 def test_resolve_agent_bin_none_when_directory_absent(tmp_path: Path):
-    assert os_.resolve_agent_bin(claude_klabauter_root=tmp_path) is None
+    assert os_.resolve_agent_bin(agent_klabauter_root=tmp_path) is None
 
 
 def test_resolve_agent_bin_present_when_directory_exists(tmp_path: Path):
     (tmp_path / "coordinator" / "bin").mkdir(parents=True)
 
-    assert os_.resolve_agent_bin(claude_klabauter_root=tmp_path) == tmp_path / "coordinator" / "bin"
+    assert os_.resolve_agent_bin(agent_klabauter_root=tmp_path) == tmp_path / "coordinator" / "bin"

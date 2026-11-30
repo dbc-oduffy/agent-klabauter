@@ -237,6 +237,8 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
     from types import SimpleNamespace
 
     from coordinator_core.hooks import submit_engine_ask
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt"}), encoding="utf-8")
     root, submission, emit_params = submitted
     run_id = submission["run_id"]
     root_script = root / "scratch" / "warp" / (run_id + ".workflow.mjs")
@@ -279,13 +281,14 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
     monkeypatch.setattr("coordinator_core.warm.skew.compute_client_token", lambda *a: "offline-source-stamp")
 
     def run(argv, **kwargs):
-        if argv[0] == "offline-claude":
-            assert argv[1:] == ["auth", "status", "--json"]
-            return SimpleNamespace(returncode=0, stdout=b'{"loggedIn":true}')
+        assert argv[0] != "offline-claude", "host gate invoked the Claude CLI"
         if "coordinator_core.ops.workflow_fire.cold_operation" not in argv:
             return original_run(argv, **kwargs)
         request_path, response_path = map(Path, argv[-2:])
         request = json.loads(request_path.read_text())
+        if request["op"] == "dispatch.stage_rag_gate":
+            response_path.write_text(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"halted_by": None}}))
+            return SimpleNamespace(returncode=0)
         assert request["op"] == "dispatch.ask_gate"
         requests.append(request)
         assert request["params"]["run_id"] == run_id
@@ -309,7 +312,7 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
         binding = {**current, **current.get("emitted_root", {})}
         receipt = headless._read_host_gate_receipt(receipt_path, binding, digest)
         assert receipt["artifacts"]["response"]["result"] == verdict
-        assert receipt["loggedIn"] is True
+        assert "loggedIn" not in receipt
         if verdict.get("resume_plan"):
             assert verdict["resume_plan"] in prompt and "SCOUT-DECOY" not in prompt
         else:

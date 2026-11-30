@@ -1,7 +1,7 @@
 """The `roadmap.plan_gate` sweep: report behaviour pinned and cost scaling with baton count falsified.
 
 Corpora come from `gate_v2_sweep_profile.build_corpus` (a fixed template into `tmp_path`), never the
-live tree, so nothing here drifts with claude-klabauter's handoffs. The digest test is the behaviour pin a
+live tree, so nothing here drifts with agent-klabauter's handoffs. The digest test is the behaviour pin a
 cost cut must leave unchanged; the scaling test holds the per-added-baton cost under its bar.
 """
 

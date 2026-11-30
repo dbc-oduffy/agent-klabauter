@@ -2,7 +2,7 @@
 coordinator_core.ops.fleet.memo_check_addressee — memo.check_addressee COMPUTE_ONLY UDS op handler.
 
 Purpose: answer "is a memo's `to:` value addressed to THIS (calling) repo?" —
-a **path-based** MATCH / MISMATCH / UNRESOLVED verdict, the claude-klabauter port of the
+a **path-based** MATCH / MISMATCH / UNRESOLVED verdict, the agent-klabauter port of the
 DoE CLI `cross-repo-memo --check-addressee` handler that `/pickup`'s M-addr
 guard consumes to decide whether a memo is this repo's to action. Verdict is
 computed by comparing resolved REPO PATHS, not receiver-id strings — the same
@@ -15,7 +15,7 @@ memo_list.py's own entries (this op additionally needs the caller's own repo
 to compute self_root, hence common_dir-scoping — unlike memo.list's "none").
 
 Spec backlink:
-    state/handoffs/2026-07-21_184526_claude_klabauter-check-addressee-verb.md
+    state/handoffs/2026-07-21_184526_agent_klabauter-check-addressee-verb.md
     (ratifying spinoff — carries DR-047 addressee-guard corrected behaviour).
     Parity source: DoE CLI `cross-repo-memo --check-addressee` handler
     (coordinator-content-repo/coordinator/bin/cross-repo-memo.py:3249-3289).

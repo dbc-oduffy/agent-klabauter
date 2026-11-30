@@ -44,10 +44,10 @@ Exit-code contract:
   3  content root unresolvable — the write (or the --target-wiki inventory check) was
      SKIPPED, not silently treated as success. Remediate per the stderr message
      (`machine-local set repos.content_root /path/to/coordinator-content-repo`).
-     Also used when the DISPATCH engine root (claude-klabauter) itself is
+     Also used when the DISPATCH engine root (agent-klabauter) itself is
      unresolvable, a fresh-machine case reachable before the content-root check
      ever runs — remediate per the stderr message ('machine-local set
-     repos.claude_klabauter /path/to/claude-klabauter').
+     repos.agent_klabauter /path/to/agent-klabauter').
 
 Negative-spec (A13): a skipped write due to an unresolvable content root is NEVER
 exit 0. A caller checking only `returncode == 0` must be able to trust that outcome —
@@ -134,7 +134,7 @@ _BOOTSTRAPPED_NAMES = (
     "_MACHINE_LOCAL_IMPL_ENV",
     "_CLAUDE_HOME_ENV",
     "_claude_home",
-    "_claude_klabauter_root",
+    "_agent_klabauter_root",
     "_machine_local_impl",
     "_resolve_python",
     "_machine_local_get",
@@ -195,7 +195,7 @@ def _bootstrap_engine() -> None:
         _CLAUDE_HOME_ENV = cli_shared.CLAUDE_HOME_ENV
 
         _claude_home = cli_shared.claude_home
-        _claude_klabauter_root = cli_shared.claude_klabauter_root
+        _agent_klabauter_root = cli_shared.agent_klabauter_root
         _machine_local_impl = cli_shared.machine_local_impl
         _resolve_python = cli_shared.resolve_python
         _machine_local_get = cli_shared.machine_local_get
@@ -238,8 +238,8 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _claude_klabauter_resolution_error_class() -> type[Exception] | None:
-    """Return the exact ``ClaudeKlabauterResolutionError`` class the DISPATCH-engine
+def _agent_klabauter_resolution_error_class() -> type[Exception] | None:
+    """Return the exact ``AgentKlabauterResolutionError`` class the DISPATCH-engine
     resolution ladder raises, or None if that ladder never got far enough to
     define it.
 
@@ -247,11 +247,11 @@ def _claude_klabauter_resolution_error_class() -> type[Exception] | None:
     -> `coordinator_core.engine_root.coordinator_engine_root_with_class()`
     (imported as a normal package import once a candidate `coordinator_core`
     is self-located) -> that module's own `_load_shim()`, which loads
-    `coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py` BY PATH under the
-    fixed synthetic name `_claude_klabauter_root_gate_shim` and memoizes the module
+    `coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py` BY PATH under the
+    fixed synthetic name `_agent_klabauter_root_gate_shim` and memoizes the module
     object on `coordinator_core.engine_root._shim_module`. The raised
     exception's class therefore lives on THAT cached module object, not on
-    any copy this CLI could import itself — `_resolve_claude_klabauter.py` is loaded
+    any copy this CLI could import itself — `_resolve_agent_klabauter.py` is loaded
     by path independently in at least two places in this tree (this shim
     loader and `percolate-liveops-preflight.py`'s own direct import), and
     `spec_from_file_location` gives each loader a distinct module/class
@@ -268,10 +268,10 @@ def _claude_klabauter_resolution_error_class() -> type[Exception] | None:
     """
     mod = sys.modules.get("coordinator_core.engine_root")
     shim = getattr(mod, "_shim_module", None) if mod is not None else None
-    return getattr(shim, "ClaudeKlabauterResolutionError", None) if shim is not None else None
+    return getattr(shim, "AgentKlabauterResolutionError", None) if shim is not None else None
 
 
-class _ClaudeKlabauterUnresolvable(RuntimeError):
+class _AgentKlabauterUnresolvable(RuntimeError):
     pass
 
 
@@ -325,7 +325,7 @@ def _outbox_root() -> str:
     to a SKIP with a non-zero exit (A13: never exit 0 — see legacy_fn's
     _DoeUnresolvable handler in main()).
 
-    Negative-spec: does NOT fall back to cwd-relative state/ or to claude-klabauter when
+    Negative-spec: does NOT fall back to cwd-relative state/ or to agent-klabauter when
     the content root is unresolvable — silent fallback is a write-plane landmine.
 
     Negative-spec (klabauter#39): does NOT write into an OSS publish-mirror install
@@ -709,22 +709,22 @@ def main(argv: list[str] | None = None) -> int:
     # published mirror (not pip-installed there) — the _LIB_DIR insert at the
     # top of this file only reaches coordinator/bin/lib, never the engine root.
     #
-    # A fresh machine with repos.claude_klabauter unregistered (no CLAUDE_KLABAUTER_ROOT
+    # A fresh machine with repos.agent_klabauter unregistered (no AGENT_KLABAUTER_ROOT
     # env override either) is the reachable, production case this guards:
     # `_resolve_engine_root()` walks all the way to
     # `coordinator_core.engine_root.coordinator_engine_root_with_class()`,
-    # whose own resolve-claude-klabauter shim fails loud with `ClaudeKlabauterResolutionError`
+    # whose own resolve-agent-klabauter shim fails loud with `AgentKlabauterResolutionError`
     # (its documented, correct contract — see that module's own docstring;
     # NOT touched here). Prior to this fix that propagated as an unhandled
     # traceback instead of the same graceful WARN+skip degrade this CLI
     # already gives an unresolvable coordinator-content-repo root. Caught narrowly (never
-    # a bare `except Exception`) via `_claude_klabauter_resolution_error_class()`,
+    # a bare `except Exception`) via `_agent_klabauter_resolution_error_class()`,
     # because the exception class this raises has no import-stable identity
     # this CLI can name ahead of time — see that helper's docstring.
     try:
         require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        _resolution_err_cls = _claude_klabauter_resolution_error_class()
+        _resolution_err_cls = _agent_klabauter_resolution_error_class()
         if _resolution_err_cls is None or not isinstance(exc, _resolution_err_cls):
             raise
         # Same remediation vocabulary the resolver itself already names —
@@ -742,7 +742,7 @@ def main(argv: list[str] | None = None) -> int:
         # exempts the `repos.<key>` form for exactly that reason).
         print(
             f"warn: coordinator-lesson-promote: engine root unresolvable "
-            f"(repos.claude_klabauter) — skipping central lessons-outbox "
+            f"(repos.agent_klabauter) — skipping central lessons-outbox "
             f"write: {exc}",
             file=sys.stderr,
         )

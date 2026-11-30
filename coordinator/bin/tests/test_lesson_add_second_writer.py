@@ -22,7 +22,7 @@ def _load_module(name: str) -> ModuleType:
     return mod
 
 
-def _run_central_scope_legacy(monkeypatch, tmp_path, claude_klabauter_root) -> tuple[int | None, str, str]:
+def _run_central_scope_legacy(monkeypatch, tmp_path, agent_klabauter_root) -> tuple[int | None, str, str]:
     mod = _load_module(f"coordinator_queue_append_{id(tmp_path)}")
 
     monkeypatch.setattr(
@@ -37,7 +37,7 @@ def _run_central_scope_legacy(monkeypatch, tmp_path, claude_klabauter_root) -> t
         raise AssertionError(f"unexpected op in State-1 simulation: {op_name}")
 
     monkeypatch.setattr(mod, "_cc_route", _fake_route)
-    monkeypatch.setattr(mod, "_claude_klabauter_root", lambda: claude_klabauter_root)
+    monkeypatch.setattr(mod, "_agent_klabauter_root", lambda: agent_klabauter_root)
 
     argv = [
         "--schema",
@@ -62,27 +62,27 @@ def _run_central_scope_legacy(monkeypatch, tmp_path, claude_klabauter_root) -> t
 
 
 def test_central_scope_refused_no_file_written_posix_shaped_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    claude_klabauter_root = str(tmp_path / "mirror-shaped-root")
-    os.makedirs(claude_klabauter_root, exist_ok=True)
+    agent_klabauter_root = str(tmp_path / "mirror-shaped-root")
+    os.makedirs(agent_klabauter_root, exist_ok=True)
 
-    rc, stdout, stderr = _run_central_scope_legacy(monkeypatch, tmp_path, claude_klabauter_root)
+    rc, stdout, stderr = _run_central_scope_legacy(monkeypatch, tmp_path, agent_klabauter_root)
 
     assert rc is None or rc == 0
     assert stdout == "", f"central-scope refusal must print no landing path, got: {stdout!r}"
     assert (
         "central-scope writes require the native queue.append op" in stderr
     ), f"expected the refusal diagnostic, got:\n{stderr}"
-    lessons_dir = os.path.join(claude_klabauter_root, "state", "lessons")
+    lessons_dir = os.path.join(agent_klabauter_root, "state", "lessons")
     assert not os.path.isdir(lessons_dir) or not os.listdir(lessons_dir), (
-        "legacy_fn must not land any file under the resolved claude-klabauter root's "
+        "legacy_fn must not land any file under the resolved agent-klabauter root's "
         "state/lessons/ for a central-scope write"
     )
 
 
 def test_central_scope_refused_no_file_written_windows_shaped_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    claude_klabauter_root = r"C:\Users\test\mirror-shaped-root"
+    agent_klabauter_root = r"C:\Users\test\mirror-shaped-root"
 
-    rc, stdout, stderr = _run_central_scope_legacy(monkeypatch, tmp_path, claude_klabauter_root)
+    rc, stdout, stderr = _run_central_scope_legacy(monkeypatch, tmp_path, agent_klabauter_root)
 
     assert rc is None or rc == 0
     assert stdout == "", f"central-scope refusal must print no landing path, got: {stdout!r}"

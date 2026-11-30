@@ -28,7 +28,7 @@ import pytest
 import coordinator_core.engine_root as engine_root
 
 _DISPATCH = "COORDINATOR_ENGINE_ROOT"
-_DISPATCH_OLD = "CLAUDE_KLABAUTER_ROOT"
+_DISPATCH_OLD = "AGENT_KLABAUTER_ROOT"
 _LOCATOR = "COORDINATOR_ENGINE_SOURCE_ROOT"
 
 _CC_INVOKE_LIB = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "lib"
@@ -66,8 +66,8 @@ def _force_the_registry_read_through_the_stubbed_path(monkeypatch):
 
     So the stub was reached only while the primary happened to miss. Alone,
     under the quarantined HOME, it does; in the tier, once any earlier test in
-    the worker warms that memo with this box's real `repos.claude_klabauter`, the
-    primary answers `C:/claude-klabauter` and the stub is never called at all --
+    the worker warms that memo with this box's real `repos.agent_klabauter`, the
+    primary answers `C:/agent-klabauter` and the stub is never called at all --
     which is exactly how these four failed: a `KeyError: 'key'` from a spy that
     never ran, a locator reading the real repo instead of `/src/checkout`, and
     the locator present in an env the test had arranged to be unresolvable.
@@ -94,7 +94,7 @@ def test_the_two_axes_use_distinct_variable_names():
 
 
 def test_locator_name_carries_no_repo_token():
-    assert "claude-klabauter" not in engine_root._ENGINE_SOURCE_ROOT_VAR.lower()
+    assert "agent-klabauter" not in engine_root._ENGINE_SOURCE_ROOT_VAR.lower()
     assert "klabauter" not in engine_root._ENGINE_SOURCE_ROOT_VAR.lower()
 
 
@@ -145,7 +145,7 @@ def test_subprocess_env_adds_the_locator_without_touching_dispatch(cc_invoke, mo
     C14 CHANGED WHICH KEY CARRIES THE DISPATCH VALUE, and the change is
     orthogonal to C18's split this file otherwise pins. Before C14
     `_build_subprocess_env` exported the dispatch value under BOTH
-    `COORDINATOR_ENGINE_ROOT` and `CLAUDE_KLABAUTER_ROOT`; C14 closed that dual-write, so
+    `COORDINATOR_ENGINE_ROOT` and `AGENT_KLABAUTER_ROOT`; C14 closed that dual-write, so
     the child now carries the value under the new name only (see
     `cc_invoke._build_subprocess_env`'s own C14 docstring paragraph). This test
     asserted the old key because it predates C14 — the invariant it exists to
@@ -187,7 +187,7 @@ def test_the_locator_resolves_off_the_registry_not_the_dispatch_ladder(cc_invoke
 
     monkeypatch.setattr(cc_invoke, "_machine_local_get", _spy)
     monkeypatch.setattr(
-        cc_invoke, "_resolve_claude_klabauter_root", lambda: pytest.fail("locator must not call the dispatch ladder")
+        cc_invoke, "_resolve_agent_klabauter_root", lambda: pytest.fail("locator must not call the dispatch ladder")
     )
     cc_invoke._build_subprocess_env("/engines/published")
-    assert seen["key"] == "repos.claude_klabauter"
+    assert seen["key"] == "repos.agent_klabauter"

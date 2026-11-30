@@ -26,7 +26,7 @@ def _write_manifest(tmp_path: Path, data: dict) -> Path:
 def _base_manifest(**overrides) -> dict:
     manifest = {
         "agent_install_contract_version": 3,
-        "repo_id": "claude-klabauter",
+        "repo_id": "agent-klabauter",
         "direct_deps": [],
     }
     manifest.update(overrides)
@@ -36,7 +36,7 @@ def _base_manifest(**overrides) -> dict:
 _PLATFORM_KEY = "windows" if os.name == "nt" else "posix"
 
 
-def _stub_claude_klabauter_root(monkeypatch, repo_root: Path) -> None:
+def _stub_agent_klabauter_root(monkeypatch, repo_root: Path) -> None:
     monkeypatch.setattr(
         "coordinator_core.engine_root.coordinator_engine_root_with_class",
         lambda: (str(repo_root), "stub"),
@@ -66,7 +66,7 @@ def test_help_after_double_dash_is_forwarded_not_intercepted(tmp_path, monkeypat
         repo_root,
         _base_manifest(standalone_setup_script={_PLATFORM_KEY: "scripts/setup.py"}),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
 
     captured_cmd = {}
 
@@ -154,7 +154,7 @@ def test_check_only_uses_declared_flag_spelling(tmp_path, monkeypatch):
             }
         ),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
 
     captured_cmd = {}
 
@@ -180,7 +180,7 @@ def test_check_only_refuses_to_guess_when_no_flag_declared(tmp_path, monkeypatch
         repo_root,
         _base_manifest(standalone_setup_script={_PLATFORM_KEY: "scripts/setup.py"}),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
 
     def _boom(cmd, **kwargs):
         raise AssertionError("subprocess.call must not be reached when the flag is undeclared")
@@ -204,7 +204,7 @@ def _host_fixture(tmp_path, monkeypatch):
         repo_root,
         _base_manifest(standalone_setup_script={_PLATFORM_KEY: "scripts/setup.py"}),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
     captured = {}
 
     def _fake_call(cmd, **kwargs):
@@ -275,7 +275,7 @@ def test_host_composes_with_check_only_and_double_dash(tmp_path, monkeypatch):
             }
         ),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
     captured = {}
     monkeypatch.setattr(
         cie.subprocess, "call", lambda cmd, **kw: captured.setdefault("cmd", cmd) and 0
@@ -473,6 +473,29 @@ def test_plan_never_dispatches_setup_or_collects_consent(tmp_path, monkeypatch):
     monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not spawn"))
     assert main(["--host", "codex", "--plan"]) == 0
     assert seen == [["--plan"]]
+    seen.clear()
+    assert main(["--plan"]) == 0
+    assert seen == [["--plan"]]
+    seen.clear()
+    assert main(["--plan", "--host", "grok, codex"]) == 0
+    assert seen == [["--plan", "--host", "grok"]]
+
+
+def test_grok_plan_carries_host_plugins_and_runs_no_setup(tmp_path, monkeypatch, capsys):
+    _host_fixture(tmp_path, monkeypatch)
+    planner = cie._planner(Path(__file__).resolve().parents[2])
+    monkeypatch.setattr(cie, "_planner", lambda root: planner)
+    monkeypatch.setattr(planner, "grok_plugin_registry", lambda: {"present": False, "detail": "stub"})
+    monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("--plan reached setup"))
+
+    assert main(["--host", "grok", "--plan"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["environment"]["host_plugins"]["grok"]["present"] is False
+    assert "grok_plugin_install" in plan["environment"]["track_steps"]
+
+    assert main(["--plan"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert "host_plugins" not in plan["environment"]
 
 
 def _byte_snapshot(root: Path) -> "dict[str, tuple]":
@@ -488,7 +511,7 @@ def test_public_plan_with_the_real_planner_changes_no_byte_under_the_home(tmp_pa
     settings = home / "settings-home"
     seeded = {
         settings / "machine-local" / "registry.toml": b"coordinator.guard_level = 'strict'\n",
-        settings / "machine-local" / "registry.local.toml": b"repos.claude_klabauter = 'x'\n",
+        settings / "machine-local" / "registry.local.toml": b"repos.agent_klabauter = 'x'\n",
         settings / "bin" / "coordinator-invoke.py": b"# forwarder\n",
         settings / "bin" / "machine-local.cmd": b"@rem forwarder\r\n",
         home / ".claude" / "settings.json": b'{"env": {}}',
@@ -528,7 +551,7 @@ def test_default_wrapper_plan_reports_enrollment_and_channel_without_writes(tmp_
     for root, value in [(registered, head), (selected, "a" * 40)]:
         (root / ".git").mkdir(parents=True)
         (root / ".git" / "HEAD").write_text(value + "\n")
-    monkeypatch.setattr(planner, "_registry_flat", lambda: {"repos.claude_klabauter": str(registered), "engine.target": "main"})
+    monkeypatch.setattr(planner, "_registry_flat", lambda: {"repos.agent_klabauter": str(registered), "engine.target": "main"})
     monkeypatch.setattr(planner, "_engine_root", lambda: (True, str(selected)))
     monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not install"))
     monkeypatch.setattr(cie.subprocess, "run", lambda *a, **kw: pytest.fail("must not spawn"))
@@ -646,7 +669,7 @@ def test_dispatched_exit_code_forwarded_verbatim(tmp_path, monkeypatch, exit_cod
         repo_root,
         _base_manifest(standalone_setup_script={_PLATFORM_KEY: "scripts/setup.py"}),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
     monkeypatch.setattr(cie.subprocess, "call", lambda cmd, **kwargs: exit_code)
 
     rc = main([])
@@ -675,7 +698,7 @@ def test_empty_option_value_stops_before_discovery(argv, monkeypatch):
 @pytest.mark.parametrize("choice", ["enrol"])
 def test_consented_wrapper_binds_strict_leg_to_base_root(tmp_path, monkeypatch, layout, hosts, choice):
     engine = Path(__file__).resolve().parents[2]
-    _stub_claude_klabauter_root(monkeypatch, engine)
+    _stub_agent_klabauter_root(monkeypatch, engine)
     source = tmp_path / "doctrine"
     plugin = source / "coordinator" if layout == "nested" else source
     marker = plugin / "templates/bin/_machine_local.py"
@@ -701,7 +724,7 @@ def test_consented_wrapper_binds_strict_leg_to_base_root(tmp_path, monkeypatch, 
 ])
 @pytest.mark.parametrize("choice", ["enrol"])
 def test_consented_enrollment_requires_full_base_before_setup(monkeypatch, capsys, setup_mode, choice):
-    _stub_claude_klabauter_root(monkeypatch, Path(__file__).resolve().parents[2])
+    _stub_agent_klabauter_root(monkeypatch, Path(__file__).resolve().parents[2])
     monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("unexpected setup call"))
     answers = json.dumps({"codex_runtime": choice, "consent": {"codex_runtime": True}})
     assert main(["--host", "codex", "--answers", answers, "--", *setup_mode]) == 2

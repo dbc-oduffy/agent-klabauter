@@ -40,7 +40,7 @@ shipped_native_op:
 ```
 block. `shipped_native_op` is optional per-verb — a declared verb absent from it is never
 counted "shipped" by this detector (no NLP fallback attempt at "otherwise resolvable"; see
-Negative-spec). Seeded into `docs/decisions/DR-210-claude-klabauter-native-tooling-ownership-strangler.md`
+Negative-spec). Seeded into `docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md`
 as the self-test fixture (see that DR's "Strangler endpoint manifest (machine-readable)"
 section).
 
@@ -146,9 +146,9 @@ def _derive_slug(path: str, strangler_id: Optional[str] = None) -> str:
     """Derive a human-readable slug from a strangler doc's basename.
 
     Strips the `.md` extension and, if the basename starts with "<strangler_id>-", strips
-    that prefix too (so "DR-210-claude-klabauter-native-tooling-ownership-strangler.md" with
-    strangler_id "DR-210" yields "claude-klabauter-native-tooling-ownership-strangler", not a
-    redundant "DR-210-claude-klabauter-native-...").
+    that prefix too (so "DR-210-agent-klabauter-native-tooling-ownership-strangler.md" with
+    strangler_id "DR-210" yields "agent-klabauter-native-tooling-ownership-strangler", not a
+    redundant "DR-210-agent-klabauter-native-...").
     """
     stem = Path(path).stem
     if strangler_id and stem.startswith(f"{strangler_id}-"):

@@ -58,9 +58,9 @@ def main(
     module's introduction — the DoE-side invoking-harness root the
     fail-loud trust-core validates). ``helper_root`` is the DIFFERENT root
     the `bin/seed-skill-overrides.py` helper is actually looked up under —
-    added so a caller resolving legs off claude-klabauter (`coordinator_claude_klabauter_root()`,
+    added so a caller resolving legs off agent-klabauter (`coordinator_agent_klabauter_root()`,
     per the dual-anchor split: DoE-side trust anchor stays plugin_root,
-    claude-klabauter-side content resolves off claude-klabauter root) can repoint the helper
+    agent-klabauter-side content resolves off agent-klabauter root) can repoint the helper
     lookup without touching trust semantics. Defaults to ``plugin_root``,
     preserving the original single-root behavior for any other caller.
 

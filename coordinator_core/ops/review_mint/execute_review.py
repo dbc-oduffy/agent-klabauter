@@ -601,6 +601,12 @@ def _prep_guards_js(expected_prefix: Optional[str] = None) -> str:
 
 
 _PREP_GUARDS_JS = (
+    "  if (_reviewPrep?.jsonrpc === '2.0' && _reviewPrep.error != null) { "
+    "const error = _reviewPrep.error; "
+    "return { halted: 'review.prep RPC error' + ' (id ' + String(_reviewPrep.id) + '): ' + "
+    "(typeof error === 'string' ? error : JSON.stringify(error)), "
+    "reason: 'Review preparation failed before producing a verdict.', "
+    "prep: _reviewPrep, wave: null, integration: null }; }\n"
     # A single-reviewer-ok verdict over product files is one slice of the
     # whole diff; prep that omitted it is synthesised here, never refused.
     "  if (_reviewPrep && _reviewPrep.verdict === 'single-reviewer-ok' && "
@@ -1095,7 +1101,7 @@ _REVERIFY_INDETERMINATE_CLAUSE = (
 )
 
 #: Test selection for the consumer repo's node tree (`*.test.js`, outside pytest); node is invoked
-#: only in the consumer repo by the reverify agent, never by claude-klabauter. One file per `node --test`
+#: only in the consumer repo by the reverify agent, never by agent-klabauter. One file per `node --test`
 #: call from the repo root is coordinator-content-repo's own convention (its distill-harvest test acceptance).
 #: Trap: `node --test` takes a file path from the repo root, never a directory.
 _REVERIFY_NODE_TESTS_CLAUSE = (

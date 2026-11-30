@@ -21,23 +21,23 @@ the one who can break them by editing in isolation):
       depend on the thing it is locating.
   (b) `_resolve_engine_root` and its nested `_delegate_to_gate` are ONE
       function object, defined here and re-exported from cc_invoke.py by a
-      PLAIN NAME ALIAS (`_resolve_claude_klabauter_root = _resolve_engine_root`), never
+      PLAIN NAME ALIAS (`_resolve_agent_klabauter_root = _resolve_engine_root`), never
       wrapped in another function — a wrapper would give the alias a
       DIFFERENT `__globals__`/identity than the real resolver, which is
       exactly the binding this split must not disturb.
   (c) every INTERNAL caller inside cc_invoke.py (route(), _should_pass_repo(),
       require_dispatch_engine_on_path(), resolve_engine_root(), etc.) keeps
-      spelling the call `_resolve_claude_klabauter_root()` — a bare name resolved
+      spelling the call `_resolve_agent_klabauter_root()` — a bare name resolved
       against cc_invoke's OWN globals at call time, populated by the `from
       engine_bootstrap import ...` line near the top of that file.
   (d) THE INTERNAL CALLERS STAY IN cc_invoke.py, not here. `require_dispatch_engine_on_path`
       (and every other `*_on_path` wrapper, and `route()`) is deliberately NOT
       moved alongside the resolver: moving it would rebind its bare-name
       lookups against THIS module's globals instead of cc_invoke's, turning
-      every `unittest.mock.patch.object(cc_invoke, "_resolve_claude_klabauter_root")` /
+      every `unittest.mock.patch.object(cc_invoke, "_resolve_agent_klabauter_root")` /
       `patch.object(cc_invoke, "_seam_present")` site into a silent no-op —
       no error, the real resolver runs against real machine state. `_seam_present`
-      is co-patched with `_resolve_claude_klabauter_root` at ~13 sites and is NOT moved
+      is co-patched with `_resolve_agent_klabauter_root` at ~13 sites and is NOT moved
       here for the same reason, even though it could stand alone.
 
 Negative-spec:
@@ -86,29 +86,29 @@ class _RegistryReadTimeout(RuntimeError):
     """
 
 
-_CLAUDE_KLABAUTER_ROOT_REMEDIATION = (
+_AGENT_KLABAUTER_ROOT_REMEDIATION = (
     "cc_invoke: cannot resolve the engine root — every rung missed.\n"
     "  Searched: COORDINATOR_ENGINE_ROOT (unset or not a directory), the "
-    "<settings-home>/machine-local pointer file (.claude-klabauter-root — "
+    "<settings-home>/machine-local pointer file (.agent-klabauter-root — "
     "absent or unreadable), the machine-local registry key "
-    "repos.claude_klabauter (unset), and self-location from this script's own "
+    "repos.agent_klabauter (unset), and self-location from this script's own "
     "checkout (no enclosing coordinator_core/ + pyproject.toml found).\n"
     "  Remediate (choose one):\n"
-    "    machine-local set repos.claude_klabauter /path/to/engine-checkout\n"
+    "    machine-local set repos.agent_klabauter /path/to/engine-checkout\n"
     "    python3 <engine-checkout>/scripts/setup.py   (installs and registers the engine)\n"
     "    On a cloud/container box with no prior install: "
     "python3 <engine-checkout>/scripts/cloud_setup.py\n"
     "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c"
 )
 
-# Back-compat alias, same shape as `cc_invoke._resolve_claude_klabauter_root`
+# Back-compat alias, same shape as `cc_invoke._resolve_agent_klabauter_root`
 # (C17, docs/plans/2026-08-20-an-engine-root-is-not-named-for-the-repo.md): a
 # published CLI puts this LIVE (untransformed) module on sys.path but imports
 # it under the TRANSFORMED name, since the published tree's own cc_invoke.py
-# re-exports `_CLAUDE_KLABAUTER_ROOT_REMEDIATION` as `_CLAUDE_KLABAUTER_ROOT_REMEDIATION`
+# re-exports `_AGENT_KLABAUTER_ROOT_REMEDIATION` as `_AGENT_KLABAUTER_ROOT_REMEDIATION`
 # post-transform. Exporting both spellings here closes that cross-tree seam
 # without touching the mirror.
-_CLAUDE_KLABAUTER_ROOT_REMEDIATION = _CLAUDE_KLABAUTER_ROOT_REMEDIATION
+_AGENT_KLABAUTER_ROOT_REMEDIATION = _AGENT_KLABAUTER_ROOT_REMEDIATION
 
 _GATE_ENTRY_POINT_PATTERN = r"^def (coordinator_\w+_root_with_class)\s*\("
 
@@ -317,28 +317,28 @@ def _load_foreign_gate_entry_point(candidate: str):
     return None
 
 
-def _claude_klabauter_root_gate_empty_remediation(candidate: str, *, source: str) -> str:
+def _agent_klabauter_root_gate_empty_remediation(candidate: str, *, source: str) -> str:
     """Remediation text for a candidate that imported ``coordinator_core.engine_root``
     but whose gated resolver still returned a falsy root.
 
     Review: engine-root-slice-2 finding 1 — the un-parameterized
-    ``_CLAUDE_KLABAUTER_ROOT_REMEDIATION`` told every rung (env, registry, self-location)
-    to run `machine-local set repos.claude_klabauter`, which is only the right
+    ``_AGENT_KLABAUTER_ROOT_REMEDIATION`` told every rung (env, registry, self-location)
+    to run `machine-local set repos.agent_klabauter`, which is only the right
     instruction for Rung 2 (the case that text was written for). A bogus
     `COORDINATOR_ENGINE_ROOT` (Rung 1) or an unimportable/unstamped self-located checkout
     (Rung 3) needs a remedy naming the candidate/source that actually failed,
     not a registry-set instruction unrelated to their problem.
     """
-    # foreign-identity: SUBJECT — claude-klabauter is never an engine; the fix is a stamped published
-    # claude-klabauter, not registering a claude-klabauter checkout.
+    # foreign-identity: SUBJECT — agent-klabauter is never an engine; the fix is a stamped published
+    # agent-klabauter, not registering a agent-klabauter checkout.
     return (
         f"cc_invoke: cannot resolve the engine root — candidate {candidate!r} (from {source}) "
         "imported coordinator_core.engine_root but the gated ladder returned no root "
         "('unresolved').\n"
-        "ERROR: no published claude-klabauter engine; claude-klabauter is never an engine.\n"
+        "ERROR: no published agent-klabauter engine; agent-klabauter is never an engine.\n"
         "  Fetch it (choose one):\n"
-        "    git clone https://github.com/dbc-oduffy/claude-klabauter and run its setup\n"
-        "    machine-local set repos.claude_klabauter /path/to/claude-klabauter\n"
+        "    git clone https://github.com/dbc-oduffy/agent-klabauter and run its setup\n"
+        "    machine-local set repos.agent_klabauter /path/to/agent-klabauter\n"
         "    set COORDINATOR_ENGINE_ROOT=<stamped engine path>"
     )
 
@@ -346,7 +346,7 @@ def _claude_klabauter_root_gate_empty_remediation(candidate: str, *, source: str
 def _walk_up_to_checkout(script_file: str) -> str | None:
     """Walk up from ``script_file`` to the nearest enclosing engine checkout.
 
-    Depth-agnostic sibling of ``cc_invoke.resolve_colocated_claude_klabauter_root``'s fixed
+    Depth-agnostic sibling of ``cc_invoke.resolve_colocated_agent_klabauter_root``'s fixed
     ``parents[2]`` probe, using the same two-marker test (``coordinator_core/``
     directory AND ``pyproject.toml`` file). The fixed-depth form is correct only
     for scripts at ``coordinator/bin/X.py``; a helper module one level deeper at
@@ -382,13 +382,13 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
     """Resolve the engine root natively — no bash subprocess anywhere in the ladder.
 
     Resolution order (mirrors coordinator_core.engine_root.coordinator_engine_root,
-    the native port of coordinator-claude-klabauter-root.sh):
+    the native port of coordinator-agent-klabauter-root.sh):
       Rung 1:   COORDINATOR_ENGINE_ROOT already set in environment → CANDIDATE, delegated
                 through the single gated ladder (see "DELEGATION" below) rather
                 than answered directly.
       Rung 1.5: machine-local pointer file → cheap direct file read, no
-                subprocess spawn (docs/plans/2026-07-14-claude-klabauter-windows-
-                portability.md § C1). `.claude-klabauter-root` (DR-326: all
+                subprocess spawn (docs/plans/2026-07-14-agent-klabauter-windows-
+                portability.md § C1). `.agent-klabauter-root` (DR-326: all
                 engine dispatch goes to the published build) is a DIRECT
                 return, not a delegation — see the "no longer gate-blind in
                 the direction that mattered" note below for why that is safe.
@@ -409,7 +409,7 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
 
       DISPATCH axis vs LOCATOR axis: this function answers the DISPATCH
       question ("which engine executes?"), consumed by `route()`/`cc_invoke()`.
-      `cc_invoke.resolve_colocated_claude_klabauter_root()` and `cc_invoke.resolve_engine_root()`
+      `cc_invoke.resolve_colocated_agent_klabauter_root()` and `cc_invoke.resolve_engine_root()`
       answer a DIFFERENT question — "where is THIS co-located script's own
       tree, for sys.path purposes?" — and deliberately keep their own,
       undelegated rung orderings (self-location-before-env, or
@@ -428,7 +428,7 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
       machine. That fix landed in the two-tier wrapper but did NOT reach this
       rung, so on a dual-boot box `cc_invoke` answered the live checkout's own drive-rooted path from
       every cwd, INCLUDING one where the gate itself would have said
-      `claude-klabauter` (measured 2026-08-19, all four caller locations). Every
+      `agent-klabauter` (measured 2026-08-19, all four caller locations). Every
       engine invocation on such a box therefore ran the live working tree, whose
       warm generation token rotates on any commit by any session — the moving
       target DR-326 exists to stop.
@@ -453,7 +453,7 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
                 at all; only the FINAL answer now comes from the gate.
                 LIMITATION, stated honestly: this answers with *cc_invoke.py's
                 own* tree, not necessarily the caller's — on a multi-checkout
-                box a bare ``_resolve_claude_klabauter_root()`` caller gets cc_invoke's
+                box a bare ``_resolve_agent_klabauter_root()`` caller gets cc_invoke's
                 tree, which is exactly why this is the TERMINAL rung (reached
                 only when the alternative is raising) rather than an earlier
                 one. A caller that wants per-caller self-location semantics
@@ -476,19 +476,19 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
     build.md § C7, docs/plans/2026-08-20-an-engine-root-is-not-named-for-the-
     repo.md § C17, docs/reference/engine-vs-locator-resolver-routing.md
     bucket 4-bare-class-blind): this is the class-blind ENGINE-axis resolver
-    every bare `_resolve_claude_klabauter_root()` caller reaches, and the PM's naming
-    ruling (`resolve_claude_klabauter` should read as "find the source repo", not
+    every bare `_resolve_agent_klabauter_root()` caller reaches, and the PM's naming
+    ruling (`resolve_agent_klabauter` should read as "find the source repo", not
     "find the engine") argued for renaming this symbol to say what it
     returns. C17 does the rename: this function's canonical name is now
-    `_resolve_engine_root`. `cc_invoke._resolve_claude_klabauter_root` is kept as a
-    PLAIN NAME ALIAS to the SAME function object (`_resolve_claude_klabauter_root =
+    `_resolve_engine_root`. `cc_invoke._resolve_agent_klabauter_root` is kept as a
+    PLAIN NAME ALIAS to the SAME function object (`_resolve_agent_klabauter_root =
     _resolve_engine_root` in cc_invoke.py), deliberately not a wrapper —
     `_delegate_to_gate`'s own comment above still applies verbatim:
-    `inspect.getsource(cc_invoke._resolve_claude_klabauter_root)`-based call-site
+    `inspect.getsource(cc_invoke._resolve_agent_klabauter_root)`-based call-site
     guards elsewhere in this tree, and unittest.mock.patch.object callers
-    that intercept `cc_invoke._resolve_claude_klabauter_root` by name, both keep
+    that intercept `cc_invoke._resolve_agent_klabauter_root` by name, both keep
     working because every bare call site in cc_invoke.py (route(), the other
-    rungs, etc.) still spells the call `_resolve_claude_klabauter_root()` — the literal
+    rungs, etc.) still spells the call `_resolve_agent_klabauter_root()` — the literal
     identifier a patch/getsource call targets, resolved at call time through
     the alias. Routing bucket-4's ~53 external callers, and cc_invoke's own
     internal call sites, onto the new name directly is left to a later
@@ -500,7 +500,7 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
 
         Nested (not module-level) so every DISPATCH-axis candidate rung below
         (env, registry, self-location) shares exactly ONE delegation body,
-        which `inspect.getsource(cc_invoke._resolve_claude_klabauter_root)`-based
+        which `inspect.getsource(cc_invoke._resolve_agent_klabauter_root)`-based
         call-site guards elsewhere in this tree see as part of this function's
         own source — each candidate rung now only supplies a path capable of
         importing `coordinator_core`; the actual DR-132/stamp-gated decision
@@ -546,7 +546,7 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
                 except ImportError as exc:
                     raise RuntimeError(
                         f"cc_invoke: engine-root candidate {candidate!r} (from {source}) is not "
-                        f"a valid claude-klabauter checkout — coordinator_core/engine_root.py under it does "
+                        f"a valid agent-klabauter checkout — coordinator_core/engine_root.py under it does "
                         f"not define coordinator_engine_root_with_class "
                         f"(import failed: {exc})"
                     ) from exc
@@ -558,12 +558,12 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
             if coordinator_engine_root_with_class is None:
                 raise RuntimeError(
                     f"cc_invoke: engine-root candidate {candidate!r} (from {source}) is not "
-                    f"a valid claude-klabauter checkout — no coordinator_core/*_root.py under it defines "
+                    f"a valid agent-klabauter checkout — no coordinator_core/*_root.py under it defines "
                     f"a coordinator_*_root_with_class entry point"
                 )
             resolved, _resolution_class = coordinator_engine_root_with_class()
         if not resolved:
-            raise RuntimeError(_claude_klabauter_root_gate_empty_remediation(candidate, source=source))
+            raise RuntimeError(_agent_klabauter_root_gate_empty_remediation(candidate, source=source))
         return resolved
 
     # Rung 1: already in environment — CANDIDATE only now, delegated through
@@ -587,7 +587,7 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
     # bash subprocess on the per-invoke resolution hot path (fleet-wide
     # hook-latency fix). Plain file read only — never spawns a subprocess.
     # Writer follows reader: the install surface is expected to write
-    # <settings-home>/machine-local/.claude-klabauter-live-root; absence here is a normal
+    # <settings-home>/machine-local/.agent-klabauter-live-root; absence here is a normal
     # fallback state, not an error — falls through to the bash resolver below.
     #
     # Settings-home precedence mirrors _machine_local.py::_settings_home()
@@ -598,7 +598,7 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
     #   COORDINATOR_SETTINGS_HOME (explicit override) →
     #   ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings
     #
-    # Spec backlink: pln-claude-klabauter-windows-portability-a48fac § C1
+    # Spec backlink: pln-agent-klabauter-windows-portability-a48fac § C1
     _settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
         os.environ.get("CLAUDE_HOME") or os.path.expanduser("~"),
         ".coordinator-claude-settings",
@@ -619,12 +619,12 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
 
     # DR-326: engine dispatch resolves to the PUBLISHED build, never to the live
     # working tree. The live tree is reachable here only via Rung 1's explicit
-    # COORDINATOR_ENGINE_ROOT, which is what "claude-klabauter holds live processes only for testing"
-    # means in practice. `.claude-klabauter-root` is written by the same install
+    # COORDINATOR_ENGINE_ROOT, which is what "agent-klabauter holds live processes only for testing"
+    # means in practice. `.agent-klabauter-root` is written by the same install
     # pass that registers the mirror, so its presence IS the dual-boot signal —
     # and reading it costs one more `open()`, honouring the no-subprocess bound
     # that made this rung gate-blind in the first place.
-    _published_pointer_val = _read_pointer(".claude-klabauter-root")
+    _published_pointer_val = _read_pointer(".agent-klabauter-root")
     if _published_pointer_val and os.path.isfile(
         os.path.join(_published_pointer_val, "coordinator_core", "_engine_stamp")
     ):
@@ -632,13 +632,13 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
 
     _registry_read_timed_out = False
     try:
-        _candidate = _machine_local_get("repos.claude_klabauter")
+        _candidate = _machine_local_get("repos.agent_klabauter")
     except _RegistryReadTimeout:
         _candidate = None
         _registry_read_timed_out = True
 
     if _candidate and os.path.isdir(_candidate):
-        return _delegate_to_gate(_candidate, source="machine-local repos.claude_klabauter")
+        return _delegate_to_gate(_candidate, source="machine-local repos.agent_klabauter")
 
     # Rung 3 (terminal): self-locate from cc_invoke's OWN __file__ before
     # raising. Reached only when env, pointer, and registry all missed — see
@@ -671,6 +671,6 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
     if _registry_read_timed_out:
         raise _RegistryReadTimeout(
             f"{_REGISTRY_READ_TIMEOUT_TOKEN} ({_MACHINE_LOCAL_READ_TIMEOUT_SECS}s bound) "
-            "resolving repos.claude_klabauter, and self-location also missed."
+            "resolving repos.agent_klabauter, and self-location also missed."
         )
-    raise RuntimeError(_CLAUDE_KLABAUTER_ROOT_REMEDIATION)
+    raise RuntimeError(_AGENT_KLABAUTER_ROOT_REMEDIATION)

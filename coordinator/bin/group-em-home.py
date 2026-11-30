@@ -5,7 +5,7 @@ Verbs: `path`, `ensure`, `holder`, `migrate`, `sync [--push]`, `prune`; `--json`
 refused home (prints the conflicting checkout), exit 4 when `migrate` cannot move the legacy home,
 exit 5 on `sync: conflict` (paths on stderr), exit 6 when the content-root and plugin templates have
 diverged (neither hash in the other's manifest; nothing written). No remote is exit 0 with a warning. Authored in
-Claude-klabauter; DoE consumes it.
+Agent-klabauter; DoE consumes it.
 """
 import argparse
 import json

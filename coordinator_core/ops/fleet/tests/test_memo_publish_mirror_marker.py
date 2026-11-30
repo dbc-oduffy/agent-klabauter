@@ -22,7 +22,7 @@ def test_marker_refuses_receiver_under_any_name(tmp_path):
 
 
 def test_basename_fallback_still_refuses(tmp_path):
-    root = tmp_path / "claude-klabauter"
+    root = tmp_path / "agent-klabauter"
     root.mkdir()
     assert never_inbox_mirror_refusal("x-em", root) is not None
 

@@ -692,7 +692,7 @@ class TestPlanTasksSpineWarn:
     """Write-time row validation of a plan's `## Tasks` task-spine fenced
     block against coordinator/schemas/plan-tasks.schema.json — closed enums
     (change_kind/disposition/queue_scope) were previously enforced only by
-    claude-klabauter's mutation verb, which sees only rows a mutation touches; a
+    agent-klabauter's mutation verb, which sees only rows a mutation touches; a
     hand-authored row bypassed it entirely (the incident this covers).
     """
 
@@ -789,7 +789,7 @@ class TestPlanTasksSpineWarn:
         `coordinator/agents/plan-coverage-checker.md` is an EM-dispatched
         review-time SUBAGENT with no Edit tool, so it cannot see a write, and a
         plan edited after its review — or never reviewed — was covered by
-        nothing. The corpus is the evidence: claude-klabauter
+        nothing. The corpus is the evidence: agent-klabauter
         docs/plans/2026-09-07-dispatch-emit-runtime-pathspec-and-test-locator.md
         landed a spine under a `## Spine` heading, with both guards live, and
         neither said a word.
@@ -868,7 +868,7 @@ class TestPlanTasksSpineWarn:
             # Required by plan-tasks 1.6.0's allOf conditional on the two scope-cut
             # dispositions. Present so the ONLY variable this test isolates stays the
             # pm_approved-required branch. NOTE: this fixture tracks DoE's LIVE tree,
-            # not claude-klabauter's vendored copy -- these guards resolve schemas_dir from
+            # not agent-klabauter's vendored copy -- these guards resolve schemas_dir from
             # read_content_root(), so a DoE-side bump reaches them with no re-vendor.
             "  case_against: Superseded by the C4 rewrite; carrying it forward would\n"
             "    duplicate that surface.\n"

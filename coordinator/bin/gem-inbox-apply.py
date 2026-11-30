@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# gem-inbox-apply — CLI trampoline over claude-klabauter coordinator_core.gem_inbox_apply.
+# gem-inbox-apply — CLI trampoline over agent-klabauter coordinator_core.gem_inbox_apply.
 #
 # Applies a fleet-inbox-blitz APPLY MANIFEST (JSON) to the repo it names: pending
 # ledger, writes, baton lint, guarded stamps, moves, memos_to_send, one scoped

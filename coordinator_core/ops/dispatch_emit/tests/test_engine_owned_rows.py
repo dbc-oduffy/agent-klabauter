@@ -33,16 +33,16 @@ def ids(rows):
 
 
 def test_owner_repo_signal_cleared_gate_still_engine(cwd, calls) -> None:
-    row = {"id": "A", "external_gate": [{"owner_repo": "Project-Claude-Klabauter", "cleared": True}]}
+    row = {"id": "A", "external_gate": [{"owner_repo": "Project-Agent-Klabauter", "cleared": True}]}
     rows = engine_owner_rows([row], [], "", cwd)
     assert rows == [
-        {"id": "A", "owner_repo": "claude-klabauter", "owner_root": ROOT,
+        {"id": "A", "owner_repo": "agent-klabauter", "owner_root": ROOT,
          "root_class": "resolved-engine", "engine": True}
     ]
 
 
 def test_reads_ungated_owner_repo_signal(cwd, calls) -> None:
-    row = {"id": "A", "external_reads_ungated": [{"owner_repo": "claude-klabauter"}]}
+    row = {"id": "A", "external_reads_ungated": [{"owner_repo": "agent-klabauter"}]}
     assert ids(engine_owner_rows([row], [], "", cwd)) == ["A"]
 
 
@@ -68,7 +68,7 @@ def test_unparseable_evidence_is_ignored(cwd, calls) -> None:
     assert engine_owner_rows([], [], "rows: [unclosed", cwd) == []
 
 
-@pytest.mark.parametrize("token", ["coordinator_core", "claude-klabauter", "klabauter"])
+@pytest.mark.parametrize("token", ["coordinator_core", "agent-klabauter", "klabauter"])
 def test_register_source_text_signal(cwd, calls, token) -> None:
     reg = [{"id": "R", "source_text": f"lives in {token.upper()}", "met_by": None}]
     assert ids(engine_owner_rows([], reg, "", cwd)) == ["R"]
@@ -92,7 +92,7 @@ def test_resolver_called_once_for_many_rows_and_ids_deduped(cwd, calls) -> None:
     assert len(calls) == 1
 
 
-def test_claude_klabauter_cwd_skips_classification(cwd, calls) -> None:
+def test_agent_klabauter_cwd_skips_classification(cwd, calls) -> None:
     (cwd / "coordinator_core").mkdir()
     (cwd / "pyproject.toml").write_text("[project]\n", encoding="utf-8", newline="\n")
     assert engine_owner_rows([{"id": "A", "writes": ["coordinator_core/a.py"]}], [], "", cwd) == []

@@ -178,7 +178,7 @@ def test_sidecar_rejects_non_matching_name() -> None:
 
 
 def test_sidecar_bare_dash_check_suffix_matches() -> None:
-    assert is_sidecar_filename("2026-07-10-percolation-engine-claude-klabauter.v3-divergence-check.md") is True
+    assert is_sidecar_filename("2026-07-10-percolation-engine-agent-klabauter.v3-divergence-check.md") is True
 
 
 def test_sidecar_bare_dash_review_suffix_matches() -> None:
@@ -190,7 +190,7 @@ def test_sidecar_bare_dash_review_suffix_matches() -> None:
     # review) rather than the generic dotted ".review.md" entry.
     assert is_sidecar_filename("2026-07-19-coverage-gate-single-graph-walk.patrik-review.md") is True
     assert is_sidecar_filename("2026-07-19-coverage-gate-single-graph-walk.sonnet-review.md") is True
-    assert is_sidecar_filename("2026-07-06-claude-klabauter-native-op-central-subject-delegation.eng-director-review.md") is True
+    assert is_sidecar_filename("2026-07-06-agent-klabauter-native-op-central-subject-delegation.eng-director-review.md") is True
     assert is_sidecar_filename("OVERVIEW.zoli-review.md") is True
 
 

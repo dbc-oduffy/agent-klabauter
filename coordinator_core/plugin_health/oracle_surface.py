@@ -1,12 +1,12 @@
 """
 coordinator_core.plugin_health.oracle_surface — the single definition of
-"claude-klabauter's fleet-invocable oracle surface": which on-disk directories are
+"agent-klabauter's fleet-invocable oracle surface": which on-disk directories are
 scanned to answer "which oracles currently exist", and how the live
 oracle-name set is derived from them.
 
 Both `fleet_reachability.py` (supply side of its delete-safety diff:
-DoE-cited demand minus live claude-klabauter oracles) and `bin_inventory_gate.py`
-(live side of its disappearance diff: tracked inventory minus live claude-klabauter
+DoE-cited demand minus live agent-klabauter oracles) and `bin_inventory_gate.py`
+(live side of its disappearance diff: tracked inventory minus live agent-klabauter
 oracles) ask the identical question -- "which oracle names currently exist
 on this checkout" -- over the identical fixed, finite three-directory
 surface. Before this module existed each gate answered it independently:
@@ -15,7 +15,7 @@ surface. Before this module existed each gate answered it independently:
 and `coordinator/lib/`, but `docs/install/bin-inventory.json` (seeded by
 `5580413e`, the same day) was never widened to match -- it stayed seeded
 from `coordinator/bin/` alone. That divergence is exactly how
-`claude-klabauter-doctor-probe.py` (a real, `.cmd`-twinned oracle living in
+`agent-klabauter-doctor-probe.py` (a real, `.cmd`-twinned oracle living in
 repo-root `bin/`) ended up invisible to BOTH gates at once: unqualified in
 DoE's own citation (blind to `fleet_reachability`) AND absent from an
 inventory that had never scanned the directory it lives in (blind to
@@ -28,7 +28,7 @@ The three directories, and why each qualifies (see `fleet_reachability`'s
 own module docstring for the full inclusion-rule writeup this restates):
   - `coordinator/bin/` -- the original, ~700-CLI supply side.
   - `<repo-root>/bin/` -- root-level oracles with the same `.cmd`-Windows
-    -launcher-twin shape (`claude-klabauter-doctor-probe.py`, `shell-init-guard.py`).
+    -launcher-twin shape (`agent-klabauter-doctor-probe.py`, `shell-init-guard.py`).
   - `coordinator/lib/` -- a MIXED library/CLI directory: it holds genuine
     fleet-invocable oracles (`resolve-coordinator-clone.py`, reserved for a
     different install family than the forwarder loop -- see
@@ -69,17 +69,17 @@ from coordinator_core.machine_resolver import registry_get
 _ORACLE_FILE_EXTENSIONS = ("", ".py", ".js", ".sh", ".cmd")
 
 
-def _resolve_claude_klabauter_root() -> Optional[Path]:
-    """The claude-klabauter tree whose oracle surface a delete-safety gate must read.
+def _resolve_agent_klabauter_root() -> Optional[Path]:
+    """The agent-klabauter tree whose oracle surface a delete-safety gate must read.
 
-    A delete lands in the authoring tree (`repos.claude_klabauter`), so that is
+    A delete lands in the authoring tree (`repos.agent_klabauter`), so that is
     the surface to diff against fleet demand. The resolved engine root is the
     published mirror on every box, and the mirror is a strict subset of the
     authoring `coordinator/bin/` (publisher-side oracles such as `publish` and
     `percolate-*` are never mirrored); diffing against it reports every
     unmirrored oracle as deleted. The engine root answers only when the
     registry names no authoring checkout."""
-    registered = registry_get("repos.claude_klabauter")
+    registered = registry_get("repos.agent_klabauter")
     if registered:
         candidate = Path(registered)
         if (candidate / "coordinator" / "bin").is_dir() and not is_published_engine_mirror(str(candidate)):
@@ -90,22 +90,22 @@ def _resolve_claude_klabauter_root() -> Optional[Path]:
         return None
 
 
-def resolve_agent_bin(claude_klabauter_root: Optional[Path] = None) -> Optional[Path]:
-    if claude_klabauter_root is None:
-        claude_klabauter_root = _resolve_claude_klabauter_root()
-        if claude_klabauter_root is None:
+def resolve_agent_bin(agent_klabauter_root: Optional[Path] = None) -> Optional[Path]:
+    if agent_klabauter_root is None:
+        agent_klabauter_root = _resolve_agent_klabauter_root()
+        if agent_klabauter_root is None:
             return None
-    candidate = Path(claude_klabauter_root) / "coordinator" / "bin"
+    candidate = Path(agent_klabauter_root) / "coordinator" / "bin"
     return candidate if candidate.is_dir() else None
 
 
-def resolve_extra_oracle_dirs(claude_klabauter_root: Optional[Path] = None) -> List[Path]:
-    if claude_klabauter_root is None:
-        claude_klabauter_root = _resolve_claude_klabauter_root()
-        if claude_klabauter_root is None:
+def resolve_extra_oracle_dirs(agent_klabauter_root: Optional[Path] = None) -> List[Path]:
+    if agent_klabauter_root is None:
+        agent_klabauter_root = _resolve_agent_klabauter_root()
+        if agent_klabauter_root is None:
             return []
-    claude_klabauter_root = Path(claude_klabauter_root)
-    return [claude_klabauter_root / "bin", claude_klabauter_root / "coordinator" / "lib"]
+    agent_klabauter_root = Path(agent_klabauter_root)
+    return [agent_klabauter_root / "bin", agent_klabauter_root / "coordinator" / "lib"]
 
 
 def live_oracle_names(oracle_dirs: List[Path]) -> Set[str]:

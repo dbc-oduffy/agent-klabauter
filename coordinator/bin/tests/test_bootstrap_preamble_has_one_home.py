@@ -2,9 +2,9 @@
 
 C16 collapsed ~190 verbatim copies of
 
-    claude_klabauter_root = _resolve_claude_klabauter_root()
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
+    agent_klabauter_root = _resolve_agent_klabauter_root()
+    if agent_klabauter_root not in sys.path:
+        sys.path.insert(0, agent_klabauter_root)
 
 onto `cc_invoke.require_dispatch_engine_on_path()`. Without a guard the idiom
 grows back one CLI at a time: it is three obvious lines, and every new
@@ -16,7 +16,7 @@ TWO SHAPES ARE CHECKED, because two were collapsed:
 2. The TRY-WRAPPED variant (AST) --
 
        try:
-           root = _resolve_claude_klabauter_root()
+           root = _resolve_agent_klabauter_root()
        except RuntimeError:
            ...never falls through...
        if root not in sys.path:
@@ -28,7 +28,7 @@ TWO SHAPES ARE CHECKED, because two were collapsed:
    insert with whatever it left in `root`, and the seam form does not.
 
 WHAT THIS DOES NOT ASSERT, so a green run is not read as more than it is. Not
-"the symbol `_resolve_claude_klabauter_root` is unused" -- it has legitimate remaining
+"the symbol `_resolve_agent_klabauter_root` is unused" -- it has legitimate remaining
 callers: the seam itself, the ladder, tests that mock it, and the files in
 `_KNOWN_DIVERGENT`. That map is the residual C16 did not collapse, each with the
 property that made it unsafe. It is a worklist, not an amnesty: a file leaves it
@@ -63,7 +63,7 @@ _EXCLUDE_PREFIXES = (
 
 # The canonical body, tolerant of the local name and indentation.
 _INLINE_PREAMBLE = re.compile(
-    r"(?P<indent>[ \t]*)(?P<var>\w+)\s*=\s*_resolve-claude-klabauter-root\(\)\n"
+    r"(?P<indent>[ \t]*)(?P<var>\w+)\s*=\s*_resolve-agent-klabauter-root\(\)\n"
     r"(?P=indent)if\s+(?P=var)\s+not\s+in\s+sys\.path:\n"
     r"(?P=indent)[ \t]+sys\.path\.insert\(0,\s*(?P=var)\)\n"
 )
@@ -77,11 +77,11 @@ _SEAM_MODULE = "coordinator/bin/lib/cc_invoke.py"
 # re-check the property rather than re-derive the whole judgement.
 _KNOWN_DIVERGENT: dict[str, str] = {
     "coordinator/bin/handoff-loe-summary.py":
-        "the except handler FALLS THROUGH (`claude_klabauter_root = None`) and the code after it "
+        "the except handler FALLS THROUGH (`agent_klabauter_root = None`) and the code after it "
         "depends on that; the seam form would raise instead of yielding None",
     "coordinator/bin/cutover-cli.py":
-        "second site guards with `if claude_klabauter_root and claude_klabauter_root not in sys.path` — the "
-        "truthiness leg is only dead code if _resolve_claude_klabauter_root never returns falsy, "
+        "second site guards with `if agent_klabauter_root and agent_klabauter_root not in sys.path` — the "
+        "truthiness leg is only dead code if _resolve_agent_klabauter_root never returns falsy, "
         "which holds today but is a cross-module invariant no test asserts",
     "coordinator/bin/reap-sessions.py":
         "same truthiness-guarded shape as cutover-cli's second site",
@@ -129,7 +129,7 @@ def _resolve_only_try(node: ast.Try) -> str | None:
     if not isinstance(stmt.targets[0], ast.Name) or not isinstance(stmt.value, ast.Call):
         return None
     fn = stmt.value.func
-    if (getattr(fn, "id", None) or getattr(fn, "attr", None)) != "_resolve_claude_klabauter_root":
+    if (getattr(fn, "id", None) or getattr(fn, "attr", None)) != "_resolve_agent_klabauter_root":
         return None
     if not node.handlers or not all(_never_falls_through(h) for h in node.handlers):
         return None
@@ -180,7 +180,7 @@ def try_variant_offenders():
         if rel in (_SEAM_MODULE, this_file) or rel in _KNOWN_DIVERGENT:
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
-        if "_resolve_claude_klabauter_root" not in text:
+        if "_resolve_agent_klabauter_root" not in text:
             continue
         if _has_collapsible_try_variant(text):
             found.append(rel)
@@ -207,7 +207,7 @@ def offenders():
         if rel in (_SEAM_MODULE, this_file) or rel in _KNOWN_DIVERGENT:
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
-        if "_resolve_claude_klabauter_root" not in text:
+        if "_resolve_agent_klabauter_root" not in text:
             continue
         if _INLINE_PREAMBLE.search(text):
             found.append(rel)

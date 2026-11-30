@@ -62,7 +62,7 @@ def _write_draft_with_cc(
     content = (
         "---\n"
         f'title: "{title}"\n'
-        'from: "claude-klabauter-engine"\n'
+        'from: "agent-klabauter-engine"\n'
         f'to: "{to}"\n'
         f"{cc_line}"
         "created: 2026-08-25\n"
@@ -243,7 +243,7 @@ class TestCcDeliveryFailureAfterToLandedIsPartialNotSilent:
         # receiver's own inbox, forcing the cc leg's own collision refusal —
         # independent of to:'s own no-clobber check.
         today = __import__("datetime").date.today().isoformat()
-        collide_name = f"{today}-claude-klabauter-engine-cc-collision-topic.md"
+        collide_name = f"{today}-agent-klabauter-engine-cc-collision-topic.md"
         (cc_repo / "cross-repo" / "inbox" / collide_name).write_text(
             "pre-existing\n", encoding="utf-8",
         )
@@ -298,12 +298,12 @@ class TestPublishMirrorAddressesRouteToTheOwner:
     next publish clobbers it. Both legs deliver to the mirror's owner instead."""
 
     def _home_with_mirror(self, tmp_path, monkeypatch, owner_repo, mirror_repo, extra=None):
-        repos = {"example_cockpit_repo": owner_repo, "claude_klabauter": mirror_repo, **(extra or {})}
+        repos = {"example_cockpit_repo": owner_repo, "agent_klabauter": mirror_repo, **(extra or {})}
         claude_home = _make_claude_home(tmp_path, repos)
         machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
         mirror_path = str(mirror_repo).replace("\\", "\\\\").replace('"', '\\"')
         (machine_local / "registry.toml").write_text(
-            "schema = 1\n\n[publish.mirrors.claude_klabauter]\n"
+            "schema = 1\n\n[publish.mirrors.agent_klabauter]\n"
             f'owner = "example-cockpit-repo-em"\npath = "{mirror_path}"\n',
             encoding="utf-8",
         )
@@ -314,7 +314,7 @@ class TestPublishMirrorAddressesRouteToTheOwner:
         owner_repo = _make_receiver_git_repo(tmp_path, name="owner-repo")
         mirror_repo = _make_receiver_git_repo(tmp_path, name="mirror-repo")
         self._home_with_mirror(tmp_path, monkeypatch, owner_repo, mirror_repo)
-        _write_draft_with_cc(sender_repo, "mirror-to", to="claude-klabauter-em")
+        _write_draft_with_cc(sender_repo, "mirror-to", to="agent-klabauter-em")
 
         result = _memo_send({"dry_run": False, "topic": "mirror-to"}, repo_root=sender_repo)
 
@@ -330,7 +330,7 @@ class TestPublishMirrorAddressesRouteToTheOwner:
         self._home_with_mirror(
             tmp_path, monkeypatch, owner_repo, mirror_repo, extra={"project_rag": to_repo},
         )
-        _write_draft_with_cc(sender_repo, "mirror-cc", to="example-retrieval-repo-em", cc="claude-klabauter-em")
+        _write_draft_with_cc(sender_repo, "mirror-cc", to="example-retrieval-repo-em", cc="agent-klabauter-em")
 
         result = _memo_send({"dry_run": False, "topic": "mirror-cc"}, repo_root=sender_repo)
 

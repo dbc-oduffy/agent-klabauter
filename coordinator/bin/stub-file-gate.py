@@ -20,7 +20,7 @@ Exit codes:
     1 — any path missing, unreadable, or has < N lines.
     2 — usage error.
 
-Spec backlink: scratchpad/scout-D-claude-klabauter-sizing.md § Item 7a (deep-research
+Spec backlink: scratchpad/scout-D-agent-klabauter-sizing.md § Item 7a (deep-research
 GATE_FAIL block, repo-driver.md:338).
 
 Negative-spec:

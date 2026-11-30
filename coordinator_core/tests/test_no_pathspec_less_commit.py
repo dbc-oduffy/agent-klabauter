@@ -4,7 +4,7 @@ pathspec-less commit.
 Spec backlink: `docs/plans/2026-08-27-no-commit-call-site-can-express-a-bare-c.md`,
 `## Tasks` chunk C1.
 
-THE DISCRIMINATOR, MEASURED NOT ASSUMED. `claude-klabauter-77`'s controlled negative at
+THE DISCRIMINATOR, MEASURED NOT ASSUMED. `agent-klabauter-77`'s controlled negative at
 `5824056bc` staged 12 foreign paths in the shared index, then committed one unrelated path
 per arm: `commit_paths`, `stage_in_process + commit_scoped`, `git commit -- <p>`,
 `git commit -F msg -- <p>`, and `git commit --amend -m msg -- <p>` each landed exactly 1

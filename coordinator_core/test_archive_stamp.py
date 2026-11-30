@@ -8,7 +8,7 @@ module wraps, so these tests assert the wrapper's orchestration (SHA resolution,
 session-id resolution, param building, exit-code propagation, ownership gating), not
 the frontmatter-mutation logic itself (that's covered by the ops' own test suites).
 
-Run: cd /Users/example-operator/X/claude-klabauter && python3 -m pytest coordinator_core/test_archive_stamp.py -q
+Run: cd /Users/example-operator/X/agent-klabauter && python3 -m pytest coordinator_core/test_archive_stamp.py -q
 """
 
 from __future__ import annotations

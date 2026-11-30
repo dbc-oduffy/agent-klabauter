@@ -2,7 +2,7 @@
 from the 2026-07-31 exec_cli POSIX-leg convergence plan
 (docs/plans/2026-07-31-exec-cli-posix-leg-convergence.md, AC9): a
 `coordinator/bin/` entrypoint's shebang may only be removed AFTER
-`coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py`'s POSIX leg has
+`coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py`'s POSIX leg has
 converged to interpreter-targeted exec (`os.execv(sys.executable,
 [sys.executable, target_path, *argv])`). While the resolver still carries
 the pre-convergence body (`os.execv(target_path, ...)` — exec'ing the
@@ -61,7 +61,7 @@ pytestmark = [
     pytest.mark.cadence,
 ]
 
-_RESOLVER_PATH = "coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py"
+_RESOLVER_PATH = "coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py"
 
 
 def _has_pre_convergence_body(resolver_text: str) -> bool:

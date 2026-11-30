@@ -14,10 +14,10 @@ def _payload(cmd, tool="Bash", **extra):
 
 
 @pytest.mark.parametrize("cmd", [
-    'python3 "$_mk/coordinator/bin/percolate-round.py" claude-klabauter --no-publish',
-    "python3 coordinator/bin/publish.py claude-klabauter --no-commit > out.txt 2>&1",
+    'python3 "$_mk/coordinator/bin/percolate-round.py" agent-klabauter --no-publish',
+    "python3 coordinator/bin/publish.py agent-klabauter --no-commit > out.txt 2>&1",
     '"$_py" "$_sh/bin/percolate-round" coordinator-claude',
-    "percolate-push claude-klabauter",
+    "percolate-push agent-klabauter",
     r'python "$mk\coordinator\bin\percolate-round.py" x',
     "cd /x && timeout 550 python3 coordinator/bin/publish.py t --no-commit",
     "S=/tmp/s\npython3 coordinator/bin/percolate-round.py t > $S/r.txt 2>&1",
@@ -40,7 +40,7 @@ def test_powershell_tool_is_covered():
 @pytest.mark.parametrize("cmd", [
     "grep -n publish coordinator/bin/publish.pyc",
     "python3 coordinator/bin/publish-allowlist-generate.py",
-    "python3 coordinator/bin/percolate-gate.py branch0-gate claude-klabauter",
+    "python3 coordinator/bin/percolate-gate.py branch0-gate agent-klabauter",
     "cat docs/percolate-round-notes.md",
     "git status",
     "grep -n gap coordinator/bin/percolate-round.py | head -3",

@@ -1399,18 +1399,18 @@ def test_recent_commits_section_is_trimmed_not_protected_under_budget():
 # Invokes coordinator/bin/regenerate-orientation-cache.py as a real subprocess
 # with COORDINATOR_ENGINE_ROOT pinned to this checkout so it resolves
 # coordinator_core without any machine-local registry dependency. The pin used
-# to name CLAUDE_KLABAUTER_ROOT, which C14 (`fb1421af2`) stopped the engine-root gate
+# to name AGENT_KLABAUTER_ROOT, which C14 (`fb1421af2`) stopped the engine-root gate
 # reading -- so it silently bought nothing and the child resolved ambiently,
 # which is the same pin-is-dead class as
-# state/bug-backlog/2026-08-25-fixture-env-dicts-still-pin-the-retired-claude-klabauter-live-root.
+# state/bug-backlog/2026-08-25-fixture-env-dicts-still-pin-the-retired-agent-klabauter-live-root.
 # ---------------------------------------------------------------------------
 
 _CLI_SCRIPT = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "regenerate-orientation-cache.py"
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _run_cli(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    env = dict(os.environ, COORDINATOR_ENGINE_ROOT=str(_CLAUDE_KLABAUTER_ROOT))
+    env = dict(os.environ, COORDINATOR_ENGINE_ROOT=str(_AGENT_KLABAUTER_ROOT))
     return subprocess.run(
         [sys.executable, str(_CLI_SCRIPT), *args],
         cwd=str(repo),

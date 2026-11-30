@@ -39,7 +39,7 @@ STYLES = {
              "far_gem": "/tmp/cc-test/fargem.sock", "decoy": "/tmp/cc-test/decoy.sock",
              "frame": "/tmp/cc-socks/1986.sock"},
 }
-GEM, TARGET, FAR_GEM, DECOY = "group-em-ad", "example-game-repo-19", "group-em-ad.mini", "claude-klabauter-c6"
+GEM, TARGET, FAR_GEM, DECOY = "group-em-ad", "example-game-repo-19", "group-em-ad.mini", "agent-klabauter-c6"
 REF = "[d92c0d]"
 MIRROR = {"unimatrixRemote": "mini", "macSocketPath": "/far/1.sock", "farPid": 7, "box": "mini",}
 
@@ -335,7 +335,7 @@ def test_push_receipts_cover_only_the_forwarded_message_and_exclude_auth(tmp_pat
 def test_dead_holder_codex_transport_reply_hint_at_far_native_ingress(tmp_path, monkeypatch, case):
     import socket
 
-    name, sid = "claude-klabauter-codex-machine-a-2738", "01234567-89ab-4def-8123-456789abcdef"
+    name, sid = "agent-klabauter-codex-machine-a-2738", "01234567-89ab-4def-8123-456789abcdef"
     target_sid = "01234567-89ab-4def-8123-456789abcdee"
     source = dict(name=name, vendor="codex", provider="codex", target=sid, session_id=sid,
                   schema_version=1, address_version=1, box=socket.gethostname())
@@ -343,7 +343,7 @@ def test_dead_holder_codex_transport_reply_hint_at_far_native_ingress(tmp_path, 
     if case == "ended":
         binding["ended_at"] = "now"
     if case == "wrong-name":
-        binding["name"] = "claude-klabauter-codex-machine-a-2739"
+        binding["name"] = "agent-klabauter-codex-machine-a-2739"
     if case == "worker":
         binding["role"] = "worker"
     home = tmp_path / "settings"

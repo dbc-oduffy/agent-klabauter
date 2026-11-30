@@ -2,7 +2,7 @@
 
 Calls `dispatch_end_of_run_repo_key_literal_gate`, `dispatch_end_of_run_live_identifier_gate`,
 `dispatch_end_of_run_function_gate` and `dispatch_end_of_run_argv_parity_gate` of `coordinator/bin/publish.py`
-in process, the way `main` calls them, over the real `claude-klabauter*` rows (source_dir and resolved
+in process, the way `main` calls them, over the real `agent-klabauter*` rows (source_dir and resolved
 percolate section) and a gate root standing in for the assembled destination tree. Process time is this
 process plus descendants (a job object on Windows, `RUSAGE_CHILDREN` elsewhere); wall clock is never recorded.
 
@@ -50,7 +50,7 @@ from coordinator_core.benchmarks import declare_benchmark_origin  # noqa: E402
 
 BAR_MS = 500.0
 REPEAT_CEILING_MS = 1000.0
-ROW_PREFIX = "claude-klabauter"
+ROW_PREFIX = "agent-klabauter"
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_SETUP = 2
@@ -160,7 +160,7 @@ def build_round(publish: Any, row_prefix: str = ROW_PREFIX) -> tuple[Any, list]:
     publish._bootstrap_engine()
     setup_dir = publish._resolve_percolate_root_and_rung(override=None)[0] / "setup"
     try:
-        engine = publish._import_claude_klabauter_percolate()
+        engine = publish._import_agent_klabauter_percolate()
         store = publish.assert_percolate_store_ready(engine, publish.locate_percolate_store(setup_dir))
     except Exception as exc:  # noqa: BLE001
         raise SetupError(f"percolate engine or store unavailable: {exc}") from exc
@@ -172,7 +172,7 @@ def build_round(publish: Any, row_prefix: str = ROW_PREFIX) -> tuple[Any, list]:
             sections.append((target, engine.resolve_target(store, target.name)))
     if not sections:
         raise SetupError(f"no {row_prefix}* row with an existing source_dir under {setup_dir}")
-    ctx = publish.PercolateEngineContext(engine_claude_klabauter=engine, store=store)
+    ctx = publish.PercolateEngineContext(engine_agent_klabauter=engine, store=store)
     return ctx, sections
 
 

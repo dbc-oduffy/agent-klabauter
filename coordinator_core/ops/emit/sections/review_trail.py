@@ -82,7 +82,7 @@ def _list_review_trail_paths(ctx: EmitContext) -> list[str]:
     rev-parse`` against THIS process's cwd, which has no relationship to the repo being
     emitted for and would leak a real tree's state into an isolated-context caller
     (e.g. a test constructing an ``EmitContext`` for a ``tmp_path`` repo while pytest's
-    own cwd is the live claude-klabauter checkout).
+    own cwd is the live agent-klabauter checkout).
     """
     override = str(ctx.subprocess_root if ctx.subprocess_root is not None else ctx.central_state_root)
     try:

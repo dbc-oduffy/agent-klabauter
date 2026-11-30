@@ -170,9 +170,9 @@ def _repo_root() -> str:
     This does NOT derive from this script's own __file__ location. That
     used to be correct when this executable lived in coordinator-content-repo
     (coordinator/bin/../.. IS the repo root there), but this file has
-    since migrated to claude-klabauter (commit b644d5a9 here, 8a28a6ca in
+    since migrated to agent-klabauter (commit b644d5a9 here, 8a28a6ca in
     coordinator-content-repo) while `global-doctrine/` stayed put in coordinator-content-repo at the
-    REPO root -- self-location now resolves to `<claude-klabauter>/`, which
+    REPO root -- self-location now resolves to `<agent-klabauter>/`, which
     has no `global-doctrine/` at all. Because the mirror-absent case is a
     silent skip (see module docstring's silent-skip contract), that break
     was invisible: it just made this probe permanently inert instead of

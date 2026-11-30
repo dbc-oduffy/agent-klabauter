@@ -309,7 +309,7 @@ def _neutral_scratch_parent() -> str:
        the two sites that mint their own `CLAUDE_CODE_SESSION_ID`, and, worse,
        silently under the REAL session's id for the ten that leave it ambient,
        where it suppresses the operator's footer paragraph for the rest of their
-       session with nothing to see. Measured 2026-08-26 (claude-klabauter-e6): eight
+       session with nothing to see. Measured 2026-08-26 (agent-klabauter-e6): eight
        phantom dirs, and `test_liveness.py::TestLiveSessionIdsCorpus` red for as
        long as they sit there. With the parent outside every repo the upward walk
        finds no root at all, so `_latch_path` returns None and the write never
@@ -3428,7 +3428,7 @@ def _wg_outbox_draft_frontmatter_shape_fire(
     content = (
         "---\n"
         "title: \"a memo\"\n"
-        "from: \"claude-klabauter-em\"\n"
+        "from: \"agent-klabauter-em\"\n"
         "to: \"some-em\"\n"
         "created: 2026-08-07\n"
         "status: open\n"
@@ -3569,13 +3569,13 @@ def _wg_session_display_name_as_identifier_fire(
 ) -> Dict[str, Any]:
     """Fires `nudge_session_display_name_as_identifier.check`: an
     attribution-verb construction ("ESTABLISHED AND FIXED BY
-    claude-klabauter-49", the live incident's own shape) inside a body
+    agent-klabauter-49", the live incident's own shape) inside a body
     write to an in-scope record class (`state/lessons/`)."""
     return {
         "tool_name": "Write",
         "tool_input": {
             "file_path": "state/lessons/2026-08-30-a-thing.md",
-            "content": "ESTABLISHED AND FIXED BY claude-klabauter-49.\n",
+            "content": "ESTABLISHED AND FIXED BY agent-klabauter-49.\n",
         },
     }
 
@@ -4340,7 +4340,7 @@ def _fire_rewrite_sendmessage_peer_name(to: str) -> Optional[Dict[str, Any]]:
 
     from coordinator_core.hooks import rewrite_sendmessage_peer_name as hook
 
-    peers = [SimpleNamespace(name="claude-klabauter-c8", address="claude-klabauter-c8@corpus")]
+    peers = [SimpleNamespace(name="agent-klabauter-c8", address="agent-klabauter-c8@corpus")]
     with unittest.mock.patch(
         "coordinator_core.session.harness_registry.snapshot", lambda: []
     ), unittest.mock.patch(
@@ -4352,11 +4352,11 @@ def _fire_rewrite_sendmessage_peer_name(to: str) -> Optional[Dict[str, Any]]:
 
 
 def _fire_rewrite_sendmessage_peer_name_near_miss() -> Optional[Dict[str, Any]]:
-    return _fire_rewrite_sendmessage_peer_name("claude-klabauter-c8")
+    return _fire_rewrite_sendmessage_peer_name("agent-klabauter-c8")
 
 
 def _fire_rewrite_sendmessage_peer_name_control() -> Optional[Dict[str, Any]]:
-    return _fire_rewrite_sendmessage_peer_name("claude-klabauter-c8")
+    return _fire_rewrite_sendmessage_peer_name("agent-klabauter-c8")
 
 
 # --- AC10 coverage-gap closers, 2026-08-31. Three hooks modules landed
@@ -6683,7 +6683,7 @@ def _fire_guard_config_change_hookstack_selfdefence_control() -> Optional[Dict[s
 def _fire_nudge_cross_repo_cwd_boundary() -> Optional[Dict[str, Any]]:
     with pytest.MonkeyPatch.context() as mp:
         with tempfile.TemporaryDirectory(prefix="guard-message-corpus-ncrcb-", dir=_neutral_scratch_parent()) as scratch:
-            sibling = Path(scratch) / "claude-klabauter"
+            sibling = Path(scratch) / "agent-klabauter"
             sibling.mkdir()
             # COORDINATOR_ENGINE_ROOT answers only for a stamped engine root
             # (engine_root.coordinator_engine_root_with_class); unstamped, the hook is a no-op.
@@ -7546,7 +7546,7 @@ def fire_hook_row(row: HookRow) -> HookCapture:
 # DoE's shim inventory lives in their tree (out of reach this session, per
 # the plan's own review sidecar: "could not verify DoE-side claims (the 19
 # shims...) -- cross-repo, out of tree"). This module's 21-module inventory
-# is therefore the claude-klabauter-side upper bound on the shim-relayed surface, not
+# is therefore the agent-klabauter-side upper bound on the shim-relayed surface, not
 # a claim of an exact 19-to-21 name-for-name mapping.
 # ---------------------------------------------------------------------------
 
@@ -7674,7 +7674,7 @@ def test_scratch_parent_is_outside_the_repo_and_is_exempt_here():
     and every drive-lettered Windows path unconditionally. On POSIX that
     leaves root-owned `/opt`-style roots, unwritable by default; on Windows
     every absolute path carries a drive letter, and `tempfile.gettempdir()`
-    itself sits under the user home. A checkout at `~/X/claude-klabauter` --
+    itself sits under the user home. A checkout at `~/X/agent-klabauter` --
     the fleet-normal shape -- fails the retired leg for a reason no code in
     this repo can fix. A pin whose only remedy is "move your checkout" pins
     the operator, not the constraint.

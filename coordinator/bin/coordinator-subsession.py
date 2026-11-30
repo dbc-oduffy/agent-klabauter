@@ -85,7 +85,7 @@ class _PreflightFailure(Exception):
 
 
 def _hooks_scripts_dir() -> Path:
-    # The hook plane (`_hook_plane_probe`) is DoE-owned; run from claude-klabauter or
+    # The hook plane (`_hook_plane_probe`) is DoE-owned; run from agent-klabauter or
     # klabauter it lives under the doctrine plugin root, not beside this script.
     local = _REPO_ROOT / "coordinator" / "hooks" / "scripts"
     if local.is_dir():
@@ -112,7 +112,7 @@ class _EngineRoot:
     no DoE-plane `_engine_root` import, so it works from the published mirror."""
 
     @staticmethod
-    def resolve_claude_klabauter_root():
+    def resolve_agent_klabauter_root():
         bin_dir = str(Path(__file__).resolve().parent)
         if bin_dir not in sys.path:
             sys.path.insert(0, bin_dir)
@@ -126,7 +126,7 @@ class _EngineRoot:
 
     @classmethod
     def resolve_engine_bin_script(cls, name: str):
-        root = cls.resolve_claude_klabauter_root()
+        root = cls.resolve_agent_klabauter_root()
         if not root:
             return None
         path = Path(root) / "coordinator" / "bin" / name
@@ -157,7 +157,7 @@ def _check_engine(env: dict) -> None:
     `coordinator_core`. Mirrors `arms.py::_require_engine`'s predicate without
     its `python3` subprocess -- an in-process import instead of a spawn."""
     engine_root_mod = _load_engine_root()
-    root = engine_root_mod.resolve_claude_klabauter_root()
+    root = engine_root_mod.resolve_agent_klabauter_root()
     if not root or not (Path(root) / "coordinator_core").is_dir():
         raise _PreflightFailure(
             "engine-unresolvable", f"engine root did not resolve to a coordinator_core checkout: {root!r}"
@@ -521,7 +521,7 @@ def main(argv: "list | None" = None) -> int:
     snapshot = None
     if fidelity_report_path is not None:
         try:
-            engine_root_val = _load_engine_root().resolve_claude_klabauter_root()
+            engine_root_val = _load_engine_root().resolve_agent_klabauter_root()
         except Exception:
             engine_root_val = None
         snapshot = _FidelitySnapshot(

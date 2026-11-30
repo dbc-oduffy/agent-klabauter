@@ -32,20 +32,20 @@ def _send_with_rows(tmp_path, monkeypatch, rows):
 
 
 def test_a_pushed_mirror_forward_counts_as_the_outcome(tmp_path, monkeypatch):
-    # Mac-mini 2026-11-23: a send to claude-klabauter-0e.machine-a landed but printed "no far ingest ack":
+    # Mac-mini 2026-11-23: a send to agent-klabauter-0e.machine-a landed but printed "no far ingest ack":
     # a relay-pushed mirror records `mirror-out` under its bare name, never a bridge `target` row.
     send = _send_with_rows(tmp_path, monkeypatch, [
-        {"msg_id": "m", "side": "mirror-out", "ok": True, "written": True, "reached": "claude-klabauter-0e", "at": 100}])
-    outcome = send.relay_outcome("claude-klabauter-0e.machine-a", 50, {"msg_id": "m"}, wait=0)
+        {"msg_id": "m", "side": "mirror-out", "ok": True, "written": True, "reached": "agent-klabauter-0e", "at": 100}])
+    outcome = send.relay_outcome("agent-klabauter-0e.machine-a", 50, {"msg_id": "m"}, wait=0)
     assert outcome and outcome["ok"] is True and outcome["transport"] == "push"
     assert outcome["side"] == "mirror-out"  # the marker main() reads to say "mirrored, not delivered"
 
 
 def test_a_stale_or_foreign_pushed_forward_is_not_the_outcome(tmp_path, monkeypatch):
     send = _send_with_rows(tmp_path, monkeypatch, [
-        {"msg_id": "m", "side": "mirror-out", "ok": True, "reached": "claude-klabauter-0e", "at": 10},
+        {"msg_id": "m", "side": "mirror-out", "ok": True, "reached": "agent-klabauter-0e", "at": 10},
         {"msg_id": "m", "side": "mirror-out", "ok": True, "reached": "other-session", "at": 100}])
-    assert send.relay_outcome("claude-klabauter-0e.machine-a", 50, {"msg_id": "m"}, wait=0) is None
+    assert send.relay_outcome("agent-klabauter-0e.machine-a", 50, {"msg_id": "m"}, wait=0) is None
 
 
 def test_a_failed_pushed_forward_wins(tmp_path, monkeypatch):

@@ -380,6 +380,26 @@ def transport_row(d):
     return isinstance(d, dict) and (d.get("vendor") == "transport" or bool(d.get("unimatrixTransport")))
 
 
+_FACE_FROM_NAME = re.compile(r'from-name="unimatrix-transport-[^"]*"')
+_VIA_TRANSPORT = re.compile(r"\[([^\]\s]+) via Unimatrix transport\]")
+
+
+def far_sender_name(frame) -> "str | None":
+    """The originating session of a frame whose `from-name` is a transport face, else None."""
+    msg = frame.get("message") if isinstance(frame, dict) else None
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(content, str) or not _FACE_FROM_NAME.search(content):
+        return None
+    prov = frame.get("provenance")
+    name = prov.get("target") if isinstance(prov, dict) and prov.get("vendor") == "transport" else None
+    if not isinstance(name, str) or not name:
+        found = _VIA_TRANSPORT.search(content)
+        name = found.group(1) if found else None
+    if not isinstance(name, str) or name in ("", "cli") or name.startswith("unimatrix-transport-"):
+        return None
+    return name
+
+
 def far_duplicate(d, rows):
     """True when a lower alias of this mirror's box lists the same far session among `rows`."""
     remote, sock = d.get("unimatrixRemote"), d.get(FAR_SOCKET_FIELD)
@@ -428,10 +448,9 @@ def listed_row(d, rows=()) -> bool:
             and not codex_superseded(d, rows))
 
 
-def agy_leg_listening(d) -> bool | None:
-    """False when a local agy router face's leg record shows no live leg process, True when one holds
-    it, None when the registration cannot be read (no verdict)."""
-    if not isinstance(d, dict) or d.get("vendor") != "agy" or not d.get("unimatrixRouterPid"):
+def _local_router_peer(d, vendor) -> "tuple[Path, dict, str] | None":
+    """(unimatrix state dir, peers.json row, target) of a local router face of `vendor`, else None."""
+    if not isinstance(d, dict) or d.get("vendor") != vendor or not d.get("unimatrixRouterPid"):
         return None
     if d.get(FAR_SOCKET_FIELD) or d.get("unimatrixMirror") or d.get("unimatrixRemote"):
         return None
@@ -446,6 +465,34 @@ def agy_leg_listening(d) -> bool | None:
     target = row.get("target") if row else None
     if not isinstance(target, str) or not target or "/" in target or "\\" in target:
         return None
+    return base, row, target
+
+
+def grok_listening(d) -> bool | None:
+    """False when a local grok face has no accepting agent-mail listener, True when it has, None for no verdict."""
+    found = _local_router_peer(d, "grok")
+    if found is None:
+        return None
+    _, row, target = found
+    grok = _core_module("adapters.grok")
+    root = grok.inbox_root(row.get("grok_home") or grok.grok_home(), target)
+    info = grok._listener_info(root) if root else None
+    if info is None:
+        return False
+    try:
+        socket.create_connection(("127.0.0.1", info["port"]), timeout=0.25).close()
+    except OSError:
+        return False
+    return True
+
+
+def agy_leg_listening(d) -> bool | None:
+    """False when a local agy router face's leg record shows no live leg process, True when one holds
+    it, None when the registration cannot be read (no verdict)."""
+    found = _local_router_peer(d, "agy")
+    if found is None:
+        return None
+    base, _, target = found
     try:
         rec = json.loads((base / "agy-legs" / f"{target}.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -470,6 +517,8 @@ def receive_state(d) -> tuple[bool, str | None]:
         return False, d["receiveReason"]
     if agy_leg_listening(d) is False:
         return False, "no_leg_listening"
+    if grok_listening(d) is False:
+        return False, "no_listener"
     return True, None
 
 
@@ -694,6 +743,10 @@ def ssh_endpoint(alias):
     return _ENDPOINTS[alias]
 
 
+def _far_dial(address, timeout=None) -> socket.socket:
+    return _box_mux()._far_addresses().dial(address, timeout)
+
+
 def _dial(alias, resolve, connect):
     """(ok, reason): one TCP connect to `alias`'s ssh endpoint; after a failure the endpoint is re-resolved
     once and dialled again only if it moved."""
@@ -706,7 +759,7 @@ def _dial(alias, resolve, connect):
             tried = ep
             connect(ep, timeout=PROBE_SECONDS).close()
             return True, ""
-        except (OSError, ValueError, subprocess.SubprocessError) as ex:
+        except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as ex:
             where = f" {tried[0]}:{tried[1]}" if tried else ""
             reason = f"{alias}{where}: {type(ex).__name__}: {ex}"
             _ENDPOINTS.pop(alias, None)
@@ -715,7 +768,7 @@ def _dial(alias, resolve, connect):
 
 def lan_reachable(alias, resolve=None, connect=None):
     """True when a TCP connection to the alias's ssh endpoint opens within PROBE_SECONDS."""
-    return _dial(alias, resolve or ssh_endpoint, connect or socket.create_connection)[0]
+    return _dial(alias, resolve or ssh_endpoint, connect or _far_dial)[0]
 
 
 def link_probe(remote, tunnel_remote=None, resolve=None, connect=None):
@@ -723,7 +776,7 @@ def link_probe(remote, tunnel_remote=None, resolve=None, connect=None):
     connect within PROBE_SECONDS. Spawns nothing while the cached endpoint answers; independent of the roster."""
     reasons = []
     for alias in dict.fromkeys(a for a in (remote, tunnel_remote) if a):
-        ok, why = _dial(alias, resolve or ssh_endpoint, connect or socket.create_connection)
+        ok, why = _dial(alias, resolve or ssh_endpoint, connect or _far_dial)
         if ok:
             return True, ""
         reasons.append(why)
@@ -795,8 +848,8 @@ def stable_remote(alias, reachable=None, fields=None, connect=None, read_key=Non
                 box, who, addresses[:FAR_ADDRESSES_TRIED], connect=within, verify=verify or bounded)
             if address:
                 return far.target_for(who, address)
-        (connect or socket.create_connection)((name, port), timeout=PROBE_SECONDS).close()
-    except (OSError, ValueError, subprocess.SubprocessError):
+        (connect or _far_dial)((name, port), timeout=PROBE_SECONDS).close()
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
         return None
     return f"{who}@{name}" if who else name
 

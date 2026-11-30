@@ -49,7 +49,7 @@ returning a `NormalizeResult` whose counts silently don't reconcile.
 `ACTION_DISPOSITION_MAP` token or an already-canonical disposition; Target becomes the fate.
 A 3-column row before any `## Run:` header is malformed.
 
-Run-id grouping choice (DR-047 HOW-is-non-binding — claude-klabauter's call, documented here):
+Run-id grouping choice (DR-047 HOW-is-non-binding — agent-klabauter's call, documented here):
     ONE RUN PER UNIQUE `date` VALUE, not a single synthetic run spanning the whole file.
     The legacy log's `date` column already partitions rows into meaningful batches (each
     date is one historical distill/archive pass); collapsing all rows under one synthetic

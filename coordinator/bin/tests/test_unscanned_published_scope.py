@@ -156,7 +156,7 @@ class TestDestAuthoredFilesAreNotPublished:
     root: `dest_dir.rglob("*")` is then the whole repo, so content the
     DESTINATION authored itself reads as published-by-this-run.
 
-    Witnessed live, not hypothesised: `percolate-round claude-klabauter` failed
+    Witnessed live, not hypothesised: `percolate-round agent-klabauter` failed
     its engine rows on klabauter's own `docs/plans/2026-09-05-linux-cloud-
     dogfood-install-and-exercise.md` -- authored in that repo by its own
     session (cfc55599), brought into the publish branch by their reconcile

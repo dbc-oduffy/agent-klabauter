@@ -64,9 +64,9 @@ import sys
 def _no_console_creationflags() -> dict:
     try:
         _bootstrap_imports()
-        claude_klabauter_root = _resolve_claude_klabauter_root()
-        if claude_klabauter_root and claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        agent_klabauter_root = _resolve_agent_klabauter_root()
+        if agent_klabauter_root and agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core.win_portability import no_console_creationflags
 
         return no_console_creationflags()
@@ -89,9 +89,9 @@ def _resolve_repo_root(argv: list[str]) -> str | None:
             return argv[0]
     try:
         _bootstrap_imports()
-        claude_klabauter_root = _resolve_claude_klabauter_root()
-        if claude_klabauter_root and claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        agent_klabauter_root = _resolve_agent_klabauter_root()
+        if agent_klabauter_root and agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core.git.repo_root import show_toplevel
 
         return show_toplevel()
@@ -99,12 +99,12 @@ def _resolve_repo_root(argv: list[str]) -> str | None:
         return None
 
 
-_BOOTSTRAP_NAMES = ("cc_invoke", "_resolve_claude_klabauter_root")
+_BOOTSTRAP_NAMES = ("cc_invoke", "_resolve_agent_klabauter_root")
 
 
 def __getattr__(name: str):
     """PEP 562 module `__getattr__` -- lets a caller that reaches for
-    `cc_invoke` / `_resolve_claude_klabauter_root` before `main()` has run (e.g. this
+    `cc_invoke` / `_resolve_agent_klabauter_root` before `main()` has run (e.g. this
     file's own test suite, which reads `mod.cc_invoke.route` ahead of calling
     `mod.main()`) trigger `_bootstrap_imports()` lazily on first access,
     instead of requiring the name to already be a module global at import
@@ -139,11 +139,11 @@ def _bootstrap_imports() -> None:
 
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     import cc_invoke as _cc_invoke
-    from cc_invoke import _resolve_claude_klabauter_root as _resolve_claude_klabauter_root_fn
+    from cc_invoke import _resolve_agent_klabauter_root as _resolve_agent_klabauter_root_fn
 
     for _name, _value in (
         ("cc_invoke", _cc_invoke),
-        ("_resolve_claude_klabauter_root", _resolve_claude_klabauter_root_fn),
+        ("_resolve_agent_klabauter_root", _resolve_agent_klabauter_root_fn),
     ):
         globals().setdefault(_name, _value)
 

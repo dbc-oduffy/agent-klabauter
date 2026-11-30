@@ -408,7 +408,7 @@ def main(argv: List[str]) -> int:
 
     Exit codes: 0/1 for the mapped bool-returning function (grant/check),
     2 on a usage/validation error, 3 reserved for import-shape failures
-    (unused today — this module has no cross-repo CLAUDE_KLABAUTER_ROOT indirection
+    (unused today — this module has no cross-repo AGENT_KLABAUTER_ROOT indirection
     to fail, unlike ``tier-u-grant-cli``'s trampoline leg — kept for
     parity with that CLI's documented exit-code contract).
     """

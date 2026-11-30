@@ -29,7 +29,7 @@ The three locked-in mitigations (mirrors architecture-survey.md:104-120):
       sweeps) does not inflate the emergent set or trigger false chunk-K
       passes.
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e
 § chunk C3 (cartography.churn — promote chunk-K inline bash to tested Python).
 
 Negative-spec:

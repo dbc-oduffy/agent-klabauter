@@ -7,11 +7,11 @@ Windows shells. Its source sits in this repo at `coordinator/bin/cross-repo-memo
 and klabauter carries the published twin downstream of it.
 
 Do not read that location as ownership. DR-210 assigns the CLI shell, the memo
-contract and the receiver-resolution loader to coordinator-content-repo, and gives claude-klabauter only
+contract and the receiver-resolution loader to coordinator-content-repo, and gives agent-klabauter only
 the authoritative work-state-mutation ops, which then strangle the verbs one at a
 time underneath a stable command name. `send` is the verb that has reached its
 native op; it REFUSES outright when the klabauter engine is unreachable, with no
-direct-write fallback. DR-210 names "claude-klabauter owns cross-repo-memo" as the premise it
+direct-write fallback. DR-210 names "agent-klabauter owns cross-repo-memo" as the premise it
 was written to retire, so do not cite it for the opposite.
 
 ## Draft, then send
@@ -73,7 +73,7 @@ reading the sender-side outbox.
      Stated as absence-means-sent until 2026-09-03, which was wrong in the other
      direction: `send` parks the stamped draft under sent/ rather than deleting it, so
      a reader looking for the promised absence finds a file and has no reading for it.
-     Reported by claude-klabauter-45. -->
+     Reported by agent-klabauter-45. -->
 
 ## Where a sent memo lands
 
@@ -81,7 +81,7 @@ The inbox root is resolved **per receiver**, not as a fixed subpath:
 `<receiver-repo>/state/cross-repo/inbox/` when that root exists on disk, else the
 legacy `<receiver-repo>/cross-repo/inbox/`. Repos are migrating to the `state/`
 root one at a time, so both answers are live and neither is the fleet-wide truth.
-This repo finished its move: claude-klabauter's own channel — inbox, outbox and archive —
+This repo finished its move: agent-klabauter's own channel — inbox, outbox and archive —
 is under `state/cross-repo/`, and the legacy root is retired rather than kept as a
 second home.
 
@@ -97,9 +97,9 @@ simply: delivery is committed, not left dirty.)
 
 ```sh
 cross-repo-memo --list-receivers          # resolve the current id; never type one from memory
-cross-repo-memo draft claude-klabauter-rag-boundary-note --to coordinator-content-repo-em --kind fyi --title "claude-klabauter/rag boundary: state/ reconciliation item"
+cross-repo-memo draft agent-klabauter-rag-boundary-note --to coordinator-content-repo-em --kind fyi --title "agent-klabauter/rag boundary: state/ reconciliation item"
 # write the body into the printed outbox path, then:
-cross-repo-memo send claude-klabauter-rag-boundary-note
+cross-repo-memo send agent-klabauter-rag-boundary-note
 ```
 
 Stale drafts (>24h) surface at `/workstream-start` and `/workday-start`.

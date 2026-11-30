@@ -59,7 +59,7 @@ def test_missing_shipped_copy_refuses_the_row(tmp_path):
         publish.assert_authored_parity(_target(doe, f"{engine}=bin,lib"))
 
 
-_STUB = (b"# engine-owned statusline. Edit in claude-klabauter.\n"
+_STUB = (b"# engine-owned statusline. Edit in agent-klabauter.\n"
          b"from coordinator_core import _engine_forward\n")
 
 

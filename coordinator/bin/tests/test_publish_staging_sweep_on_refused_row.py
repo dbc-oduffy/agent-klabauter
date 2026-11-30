@@ -93,7 +93,7 @@ def test_source_absent_refusal_still_sweeps_prior_run_orphan(tmp_path):
 
     totals = publish.RunTotals()
     out = io.StringIO()
-    engine_ctx = publish.PercolateEngineContext(engine_claude_klabauter=object(), store={})
+    engine_ctx = publish.PercolateEngineContext(engine_agent_klabauter=object(), store={})
 
     publish.process_target(
         target,
@@ -124,7 +124,7 @@ def test_dry_run_reports_but_does_not_remove_stale_orphan(tmp_path):
 
     totals = publish.RunTotals()
     out = io.StringIO()
-    engine_ctx = publish.PercolateEngineContext(engine_claude_klabauter=object(), store={})
+    engine_ctx = publish.PercolateEngineContext(engine_agent_klabauter=object(), store={})
 
     publish.process_target(
         target,
@@ -158,7 +158,7 @@ def test_gate_declined_refusal_still_sweeps_prior_run_orphan(tmp_path, monkeypat
 
     totals = publish.RunTotals()
     out = io.StringIO()
-    engine_ctx = publish.PercolateEngineContext(engine_claude_klabauter=object(), store={})
+    engine_ctx = publish.PercolateEngineContext(engine_agent_klabauter=object(), store={})
 
     publish.process_target(
         target,

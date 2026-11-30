@@ -4,7 +4,7 @@ frontmatter fields (Python side).
 DR-084 renames handoff lifecycle vocabulary: `consumed_by:` -> `claimed_by:`,
 `consumed_at:` -> `claimed_at:`, and the status axis `active | consumed` ->
 `open | claimed`. The write path has not cut over yet (phase P3, sibling repo
-Claude-klabauter) — the on-disk corpus is MIXED. Every Python reader of these
+Agent-klabauter) — the on-disk corpus is MIXED. Every Python reader of these
 fields must dual-read: prefer the new vocabulary, fall back to the old.
 
 THIS MODULE IS THE SINGLE EDIT SITE for that dual-read on the Python side —

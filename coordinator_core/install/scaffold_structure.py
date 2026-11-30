@@ -168,7 +168,7 @@ from coordinator_core.install.write_surface import (
 # Generator-provenance declaration (coordinator_core/ops/generator_census). Scaffolds
 # README/.gitkeep/eager template files under a caller-supplied target root
 # per canonical-structure.yaml (docstring: "scaffold...directory...under a
-# target root") -- the target repo is a parameter, not fixed to claude-klabauter.
+# target root") -- the target repo is a parameter, not fixed to agent-klabauter.
 GENERATES = []
 
 # `resolution_journal` is imported lazily (call-time, inside

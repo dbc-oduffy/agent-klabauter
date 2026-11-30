@@ -74,7 +74,7 @@ def test_plan_without_gates_has_no_owner_clause(tmp_path: Path, monkeypatch: pyt
 
 _ENGINE_ROOT = "/work/engine-root"
 _ENGINE_ROW = {
-    "id": "C2", "owner_repo": "claude-klabauter", "owner_root": _ENGINE_ROOT,
+    "id": "C2", "owner_repo": "agent-klabauter", "owner_root": _ENGINE_ROOT,
     "root_class": "resolved-engine", "engine": True,
 }
 _ENGINE_SPINE = """## Tasks

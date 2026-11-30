@@ -41,7 +41,7 @@ function chain. The only subprocess calls are to `git` itself, which has no
 Python-native substitute.
 
 Port of: check-windows-ssh-binary.sh (DoE 290997c7, 2026-07-22)
-Spec backlink: docs/decisions/ DR-079 (tool 8 assignment to claude-klabauter); source
+Spec backlink: docs/decisions/ DR-079 (tool 8 assignment to agent-klabauter); source
 memo cross-repo/inbox/2026-07-21-claude-central-em-dr079-doe-dispositions-and-install-health-defect.md
 
 Negative-spec:

@@ -11,9 +11,9 @@ SERVER = "coordinator_core/warm/server.py"
 
 
 def _registry(monkeypatch, publish, engine=None):
-    flat = {"publish.mirrors.claude_klabauter.path": str(publish)}
+    flat = {"publish.mirrors.agent_klabauter.path": str(publish)}
     if engine is not None:
-        flat["repos.claude_klabauter"] = str(engine)
+        flat["repos.agent_klabauter"] = str(engine)
     monkeypatch.setattr(machine_resolver, "merged_flat_registry", lambda: flat)
 
 
@@ -33,8 +33,8 @@ def test_publish_only_clone_is_refused_for_every_pair_script(monkeypatch, tmp_pa
     for script in (SERVER, "coordinator_core/warm/supervisor.py", "coordinator_core/warm/front_door.py"):
         refusal = client.publish_clone_refusal(str(pub), script)
         assert isinstance(refusal, client.PublishCloneRefusal)
-        assert refusal.mirror_key == "claude_klabauter"
-        assert "repos.claude_klabauter" in str(refusal)
+        assert refusal.mirror_key == "agent_klabauter"
+        assert "repos.agent_klabauter" in str(refusal)
 
 
 def test_spawn_detached_returns_false_and_never_spawns_for_publish_clone(monkeypatch, tmp_path, spawned, capsys):

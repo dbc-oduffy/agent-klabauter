@@ -353,7 +353,7 @@ def _read_registry_text(path):
 
 
 def engine_root():
-    """Published engine root: COORDINATOR_ENGINE_ROOT, else registry key repos.claude_klabauter; None on a miss."""
+    """Published engine root: COORDINATOR_ENGINE_ROOT, else registry key repos.agent_klabauter; None on a miss."""
     env = os.environ.get("COORDINATOR_ENGINE_ROOT")
     if env and Path(env).is_dir():
         return env
@@ -365,7 +365,7 @@ def engine_root():
         except (OSError, ValueError):
             continue
         repos = data.get("repos")
-        root = (repos.get("claude_klabauter") if isinstance(repos, dict) else None) or data.get("repos.claude_klabauter") or root
+        root = (repos.get("agent_klabauter") if isinstance(repos, dict) else None) or data.get("repos.agent_klabauter") or root
     return root if root and (Path(root) / "coordinator_core").is_dir() else None
 
 
@@ -539,7 +539,7 @@ def _read_registry_text(path):
 
 
 def engine_root():
-    """Published engine root: COORDINATOR_ENGINE_ROOT, else registry key repos.claude_klabauter; None on a miss."""
+    """Published engine root: COORDINATOR_ENGINE_ROOT, else registry key repos.agent_klabauter; None on a miss."""
     env = os.environ.get("COORDINATOR_ENGINE_ROOT")
     if env and Path(env).is_dir():
         return env
@@ -551,7 +551,7 @@ def engine_root():
         except (OSError, ValueError):
             continue
         repos = data.get("repos")
-        root = (repos.get("claude_klabauter") if isinstance(repos, dict) else None) or data.get("repos.claude_klabauter") or root
+        root = (repos.get("agent_klabauter") if isinstance(repos, dict) else None) or data.get("repos.agent_klabauter") or root
     return root if root and (Path(root) / "coordinator_core").is_dir() else None
 
 

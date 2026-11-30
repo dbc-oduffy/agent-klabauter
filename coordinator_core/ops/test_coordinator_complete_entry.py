@@ -1453,7 +1453,7 @@ class TestNativeSingleSessionLoe:
 
 # ---------------------------------------------------------------------------
 # Byte-parity against the DoE oracle trampoline (best-effort — skipped when
-# the oracle script isn't reachable from this checkout, e.g. a claude-klabauter-only CI
+# the oracle script isn't reachable from this checkout, e.g. a agent-klabauter-only CI
 # runner with no coordinator-content-repo sibling clone).
 #
 # 2026-07-22: repointed from coordinator-complete-entry.sh (retired by DoE's

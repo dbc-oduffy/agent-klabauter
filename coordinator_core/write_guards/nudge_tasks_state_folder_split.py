@@ -3,7 +3,7 @@
 Spec: coordinator-content-repo docs/plans/2026-07-27-claude-md-altitude-triage.md § C14
 Discharges (partly — see module tail): the "state/ vs tasks/" placement rule
 in coordinator-content-repo's always-on global-doctrine/CLAUDE.md, and the C3 ledger's own
-Row 7 ("central-state-in-claude-klabauter routing sentence" — ACCEPT-UNENFORCED,
+Row 7 ("central-state-in-agent-klabauter routing sentence" — ACCEPT-UNENFORCED,
 naming this guard as what was owed).
 
 Motivation: coordinator-content-repo's ``state/`` holds always-on session substrate

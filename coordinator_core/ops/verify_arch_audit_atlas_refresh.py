@@ -32,7 +32,7 @@ Behavior:
     - FAIL — neither branch satisfied; verbatim multi-line message emitted
 
 Exit code: always 0 (informational — caller decides whether to abort).
-This is a best-effort/never-block-shaped gate: a claude-klabauter-link resolution or
+This is a best-effort/never-block-shaped gate: a agent-klabauter-link resolution or
 import failure in the CLI trampoline degrades to a stdout `FAIL:` line
 (fail-safe — an operator sees a FAIL and re-attempts rather than a broken
 gate silently rubber-stamping a commit as PASS), never a distinct nonzero

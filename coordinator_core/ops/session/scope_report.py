@@ -936,7 +936,7 @@ def _classify_denied_path(
     engine), every peer session of the TARGET repo is structurally absent
     from the live set, so branch 2 fired on a demonstrably live peer:
     reproduced on 2026-08-07 as `session_live(sid, DoE) is True` while
-    `session_live(sid, None) is False` from a claude-klabauter cwd, for a session whose
+    `session_live(sid, None) is False` from a agent-klabauter cwd, for a session whose
     `last_activity` was 5 seconds old. Use the cwd-scoped
     `coordinator_core.session.liveness.live_session_ids(cwd)` — the same
     entry point `ops.ceremony.commit_pipeline._absorbed_peer_claims_trailer`

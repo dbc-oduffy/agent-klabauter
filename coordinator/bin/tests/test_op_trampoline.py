@@ -18,13 +18,13 @@ with exit_code absent/0) raises `RouteMutationError` inside `route_mutation`
 itself, which `run()` must catch and turn into exit code 1, never printing
 the refusal payload as if it were a success and returning 0.
 
-`resolve_claude_klabauter_root_or_exit(cli_name)` -- the third module-level helper,
+`resolve_agent_klabauter_root_or_exit(cli_name)` -- the third module-level helper,
 extracted from the retired `query-file-attribution.py` (deleted 2026-08-23) and
 `query-routine-signals.py`'s
-hand-copied CLAUDE_KLABAUTER_ROOT-resolution sub-recipe -- returns the resolved root
+hand-copied AGENT_KLABAUTER_ROOT-resolution sub-recipe -- returns the resolved root
 and puts it on `sys.path` on success; returns 1 and prints a diagnostic
 naming both `cli_name` and the underlying error on a `RuntimeError` from
-`cc_invoke._resolve_claude_klabauter_root`.
+`cc_invoke._resolve_agent_klabauter_root`.
 """
 from __future__ import annotations
 
@@ -97,9 +97,9 @@ class TestResolveRepoRootOrExit(unittest.TestCase):
         self.assertIn(os.getcwd(), stderr.getvalue())
 
 
-class TestResolveClaudeKlabauterRootOrExit(unittest.TestCase):
+class TestResolveAgentKlabauterRootOrExit(unittest.TestCase):
     def setUp(self):
-        # `resolve_claude_klabauter_root_or_exit` does `from cc_invoke import ...` at call
+        # `resolve_agent_klabauter_root_or_exit` does `from cc_invoke import ...` at call
         # time, which reads `sys.modules["cc_invoke"]`, while the patches below
         # target `op_trampoline.cc_invoke` (bound at import). A peer test that
         # pops `cc_invoke` and re-imports it leaves the two as different module
@@ -109,13 +109,13 @@ class TestResolveClaudeKlabauterRootOrExit(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_success_returns_root_and_updates_sys_path(self):
-        fake_root = os.path.join(os.getcwd(), "fake-claude-klabauter-live-root")
+        fake_root = os.path.join(os.getcwd(), "fake-agent-klabauter-live-root")
         original_path = list(sys.path)
         try:
             with mock.patch.object(
-                op_trampoline.cc_invoke, "_resolve_claude_klabauter_root", return_value=fake_root
+                op_trampoline.cc_invoke, "_resolve_agent_klabauter_root", return_value=fake_root
             ):
-                result = op_trampoline.resolve_claude_klabauter_root_or_exit("query-fake-cli")
+                result = op_trampoline.resolve_agent_klabauter_root_or_exit("query-fake-cli")
 
             self.assertEqual(result, fake_root)
             self.assertIn(fake_root, sys.path)
@@ -123,14 +123,14 @@ class TestResolveClaudeKlabauterRootOrExit(unittest.TestCase):
             sys.path[:] = original_path
 
     def test_success_does_not_duplicate_already_present_root(self):
-        fake_root = os.path.join(os.getcwd(), "fake-claude-klabauter-live-root-2")
+        fake_root = os.path.join(os.getcwd(), "fake-agent-klabauter-live-root-2")
         original_path = list(sys.path)
         sys.path.insert(0, fake_root)
         try:
             with mock.patch.object(
-                op_trampoline.cc_invoke, "_resolve_claude_klabauter_root", return_value=fake_root
+                op_trampoline.cc_invoke, "_resolve_agent_klabauter_root", return_value=fake_root
             ):
-                op_trampoline.resolve_claude_klabauter_root_or_exit("query-fake-cli")
+                op_trampoline.resolve_agent_klabauter_root_or_exit("query-fake-cli")
 
             self.assertEqual(sys.path.count(fake_root), 1)
         finally:
@@ -139,16 +139,16 @@ class TestResolveClaudeKlabauterRootOrExit(unittest.TestCase):
     def test_runtime_error_returns_1_with_diagnostic_naming_cli_and_error(self):
         with mock.patch.object(
             op_trampoline.cc_invoke,
-            "_resolve_claude_klabauter_root",
-            side_effect=RuntimeError("CLAUDE_KLABAUTER_ROOT unresolved"),
+            "_resolve_agent_klabauter_root",
+            side_effect=RuntimeError("AGENT_KLABAUTER_ROOT unresolved"),
         ):
             stderr = io.StringIO()
             with redirect_stderr(stderr):
-                result = op_trampoline.resolve_claude_klabauter_root_or_exit("query-fake-cli")
+                result = op_trampoline.resolve_agent_klabauter_root_or_exit("query-fake-cli")
 
         self.assertEqual(result, 1)
         self.assertIn("query-fake-cli", stderr.getvalue())
-        self.assertIn("CLAUDE_KLABAUTER_ROOT unresolved", stderr.getvalue())
+        self.assertIn("AGENT_KLABAUTER_ROOT unresolved", stderr.getvalue())
 
 
 class TestRun(unittest.TestCase):

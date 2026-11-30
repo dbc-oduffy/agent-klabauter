@@ -31,7 +31,7 @@ Negative-spec: anchors are bare line-start, NOT blockquoted ('> covered_tip_sha:
 
 Port of: workday-complete-backfill-inject-anchor.sh (DoE 091c0f3e, 2026-07-19).
 The one incidental `python3 -c` JSON-length parse (with grep fallback) is now native json.
-Coordinator_claude_klabauter_root's bash-lib bridge call (workday_ceremony_lib.lib_func) is RETIRED
+Coordinator_agent_klabauter_root's bash-lib bridge call (workday_ceremony_lib.lib_func) is RETIRED
 (de-bash campaign, docs/2026-07-29-debash-residual-sites-spec.md § Group C) — `_completion_count()`
 now resolves the engine root via `cc_invoke.ensure_engine_on_path()` (the same self-location-first
 resolver `_derive_machine()` below already uses) and queries the completion-log directly in-process
@@ -43,7 +43,7 @@ could only ever produce a false negative. This also fixes a genuine pre-existing
 bridge call carried (coordinator/tests/test_workday_complete_backfill_inject_anchor.py's
 `test_case4_content_gap_guard` xfail): the old call queried the engine root's own archive/completed/
 instead of the target repo's — the native call below queries `root` (this function's own
-parameter), not claude_klabauter_root. cs_compute_machine is natively imported from
+parameter), not agent_klabauter_root. cs_compute_machine is natively imported from
 coordinator_core.machine_resolver (de-bash campaign, unit "daily-branch" — Port of:
 coordinator-daily-branch.sh, DoE 2fbe0e77, 2026-07-19).
 """
@@ -80,7 +80,7 @@ def _err(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def _ensure_claude_klabauter_on_path() -> None:
+def _ensure_agent_klabauter_on_path() -> None:
     import cc_invoke
 
     cc_invoke.ensure_engine_on_path(__file__)
@@ -88,7 +88,7 @@ def _ensure_claude_klabauter_on_path() -> None:
 
 def _declare_write(target_file: str) -> None:
     try:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
         from coordinator_core.session.declared_writes import declare_write
 
         declare_write(target_file)
@@ -225,7 +225,7 @@ def _derive_machine(root: str, full_sha: str, machine_arg: str) -> str:
         return machine_arg
     owners = ["work"]
     try:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
         from coordinator_core.machine_resolver import compute_owner
         owners.append(compute_owner())
     except (RuntimeError, ImportError):
@@ -245,7 +245,7 @@ def _derive_machine(root: str, full_sha: str, machine_arg: str) -> str:
         if m:
             return m.group(1)
     try:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
         from coordinator_core.machine_resolver import compute_machine
         m = compute_machine()
         if m:
@@ -257,7 +257,7 @@ def _derive_machine(root: str, full_sha: str, machine_arg: str) -> str:
 
 def _completion_count(root: str, date: str) -> int:
     try:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
         from coordinator_core.ops.ceremony.records_query import query_records
         records = query_records("completion", Path(root), where=f"created={date}")
     except (RuntimeError, ImportError, SystemExit):
@@ -422,7 +422,7 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     try:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
         from coordinator_core.cli_entry import recording_declared_writes
     except (RuntimeError, ImportError):
         sys.exit(main(sys.argv[1:]))

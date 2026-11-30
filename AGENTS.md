@@ -1,4 +1,4 @@
-# claude-klabauter — Agent Entry Point
+# agent-klabauter — Agent Entry Point
 
 > **You are an AI agent reading this file.** Someone pointed you at this repository. This
 > page tells you what it is and how to install it correctly. Read it before you improvise.
@@ -53,7 +53,7 @@ control plane. Run the doctor probe first and read its exit code; it is the only
 these checks keyed on observable control-plane behaviour rather than package plumbing.
 
 ```
-python3 bin/claude-klabauter-doctor-probe.py --step-zero
+python3 bin/agent-klabauter-doctor-probe.py --step-zero
 python3 -c "import coordinator_core; print(coordinator_core.__name__)"
 python3 -m pip install '.[test]'
 python3 -m pytest coordinator_core

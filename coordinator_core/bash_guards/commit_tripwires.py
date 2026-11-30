@@ -604,7 +604,7 @@ def check_registration_quad_completeness(
 # hunk (`git apply --cached`, hand-staged subset) and then commits with a
 # trailing pathspec silently discards its own staging and absorbs whatever a
 # concurrent session left in the worktree at those paths. Empirically
-# confirmed in commit 506748a0 (claude-klabauter, 2026-07-27): an EM detected
+# confirmed in commit 506748a0 (agent-klabauter, 2026-07-27): an EM detected
 # the entanglement, unstaged the file, filtered the diff to its own hunk,
 # `git apply --cached`'d it so the index held exactly the right content --
 # then ran `git commit -m ... -- <paths>` and discarded all of it; two hunks

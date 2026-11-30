@@ -19,7 +19,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 THREAD = "2026-09-01-the-question"
 
 
-def _plan(receiver: Path, name: str, *, owner="claude-klabauter-engine", cleared=False,
+def _plan(receiver: Path, name: str, *, owner="agent-klabauter-engine", cleared=False,
           kind="memo-thread", thread=THREAD) -> None:
     plans = receiver / "docs" / "plans"
     plans.mkdir(parents=True, exist_ok=True)
@@ -48,7 +48,7 @@ def _draft(sender: Path, topic: str, *, discharges: bool = False) -> None:
     (outbox / f"{topic}.md").write_text(
         "---\n"
         'title: "A reply"\n'
-        'from: "claude-klabauter-engine"\n'
+        'from: "agent-klabauter-engine"\n'
         'to: "example-retrieval-repo-em"\n'
         "created: 2026-09-11\n"
         "status: draft\n"
@@ -140,7 +140,7 @@ def test_scan_over_568_plan_receiver_is_under_200ms(tmp_path):
         )
     _plan(receiver, "2026-09-02-p.md")
     start = time.process_time()
-    hit = _parked_thread_gate(receiver, THREAD, {"claude-klabauter-engine"})
+    hit = _parked_thread_gate(receiver, THREAD, {"agent-klabauter-engine"})
     elapsed_ms = (time.process_time() - start) * 1000
     assert hit == ("2026-09-02-p.md", "R1")
     assert elapsed_ms < 200, elapsed_ms

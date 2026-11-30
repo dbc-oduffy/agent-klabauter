@@ -38,17 +38,17 @@ def _make_sibling_repo(tmp_path: Path, name: str) -> Path:
 
 
 def test_no_repo_root_is_noop() -> None:
-    rows = [_row("M5a", ["claude-klabauter/coordinator_core/x.py"])]
+    rows = [_row("M5a", ["agent-klabauter/coordinator_core/x.py"])]
     check_cross_repo_writes(rows, None)  # does not raise
 
 
 def test_sibling_write_on_local_asks_pm(tmp_path: Path) -> None:
     repo_root = tmp_path / "coordinator-content-repo"
     repo_root.mkdir()
-    _make_sibling_repo(tmp_path, "claude-klabauter")
+    _make_sibling_repo(tmp_path, "agent-klabauter")
     rows = [
-        _row("M5a", ["claude-klabauter/coordinator_core/ops/foo.py"]),
-        _row("M5b", ["claude-klabauter/coordinator_core/ops/bar.py"]),
+        _row("M5a", ["agent-klabauter/coordinator_core/ops/foo.py"]),
+        _row("M5b", ["agent-klabauter/coordinator_core/ops/bar.py"]),
         _row("M6", ["docs/plans/x.md"]),
     ]
     with pytest.raises(CrossRepoApprovalNeeded) as excinfo:
@@ -57,7 +57,7 @@ def test_sibling_write_on_local_asks_pm(tmp_path: Path) -> None:
     assert "approve_cross_repo_write" in message
     assert "cross-repo-memo" in message and "G-EM" in message
     assert "--cross-repo-approved" in message and "Ask the PM" not in message
-    assert "claude-klabauter" in message
+    assert "agent-klabauter" in message
     assert "M5a" in message
     assert "M5b" in message
     assert "M6" not in message
@@ -105,7 +105,7 @@ def test_session_scratchpad_write_is_not_a_cross_repo_touch(tmp_path: Path, monk
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
     repo_root = tmp_path / "coordinator-content-repo"
     repo_root.mkdir()
-    _make_sibling_repo(tmp_path, "claude-klabauter")
+    _make_sibling_repo(tmp_path, "agent-klabauter")
     inside = (pad / "out.md").as_posix()
     other_temp = (temp / "elsewhere" / "x.md").as_posix()
     not_pad = (temp / "claude" / "E--proj" / "sess-1" / "other" / "x.md").as_posix()
@@ -120,7 +120,7 @@ def test_session_scratchpad_write_is_not_a_cross_repo_touch(tmp_path: Path, monk
         check_cross_repo_writes([_row("V", [escaping])], repo_root, env=LOCAL)
     with pytest.raises(CrossRepoApprovalNeeded):
         check_cross_repo_writes(
-            [_row("S", [inside]), _row("M", ["claude-klabauter/x.py"])], repo_root, env=LOCAL
+            [_row("S", [inside]), _row("M", ["agent-klabauter/x.py"])], repo_root, env=LOCAL
         )
 
 
@@ -154,17 +154,17 @@ def test_paths_outside_repo_root_preserves_input_order(tmp_path: Path) -> None:
 def test_no_sibling_dir_on_disk_is_fine(tmp_path: Path) -> None:
     repo_root = tmp_path / "coordinator-content-repo"
     repo_root.mkdir()
-    rows = [_row("M5a", ["claude-klabauter/coordinator_core/x.py"])]
+    rows = [_row("M5a", ["agent-klabauter/coordinator_core/x.py"])]
     check_cross_repo_writes(rows, repo_root)  # no such dir on disk -> no-op
 
 
 def test_sibling_write_proceeds_in_cloud_or_when_approved(tmp_path: Path) -> None:
     repo_root = tmp_path / "coordinator-content-repo"
     repo_root.mkdir()
-    _make_sibling_repo(tmp_path, "claude-klabauter")
-    rows = [_row("M5a", ["claude-klabauter/a.py", "../claude-klabauter/b.py"])]
-    assert check_cross_repo_writes(rows, repo_root, env=CLOUD) == ["claude-klabauter"]
-    assert check_cross_repo_writes(rows, repo_root, approved=True, env=LOCAL) == ["claude-klabauter"]
+    _make_sibling_repo(tmp_path, "agent-klabauter")
+    rows = [_row("M5a", ["agent-klabauter/a.py", "../agent-klabauter/b.py"])]
+    assert check_cross_repo_writes(rows, repo_root, env=CLOUD) == ["agent-klabauter"]
+    assert check_cross_repo_writes(rows, repo_root, approved=True, env=LOCAL) == ["agent-klabauter"]
 
 
 def test_unreachable_write_refused_even_in_cloud(tmp_path: Path) -> None:

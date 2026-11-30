@@ -1,10 +1,15 @@
+import hashlib
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from coordinator_core.ops.workflow_fire import headless
+from coordinator_core.hooks.tests.test_submit_engine_ask_real_emit import repo
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_raw_host_gate import emitted, submitted
 
 
 @pytest.mark.parametrize("verdict", [
@@ -15,14 +20,12 @@ def test_host_gate_receipt_rejects_missing_and_foreign_binding(tmp_path, monkeyp
     artifacts = tmp_path / "gate"
     record = {"run_id": "own-run", "fire_id": "own-fire", "repo_root": str(tmp_path),
               "script_path": str(tmp_path / "root.mjs"), "script_sha256": "a" * 64,
-              "caller_session_id": "own-caller"}
-    params = {"run_id": "own-run", "require_live_token": True, "sizing_path": "sizing.yaml"}
+              "caller_session_id": "own-caller", "backend": "claude"}
+    params = {"run_id": "own-run", "require_live_token": True, "sizing_path": "sizing.yaml",
+              "family": "codex"}
 
     def run(argv, **kwargs):
-        if argv[0] == "claude-fixture":
-            assert argv == ["claude-fixture", "auth", "status", "--json"]
-            assert kwargs["cwd"] == str(tmp_path)
-            return SimpleNamespace(returncode=0, stdout=b'{"loggedIn":true}')
+        assert argv[0] != "claude-fixture", "host gate invoked the Claude CLI"
         assert argv[1:4] == ["-P", "-m", "coordinator_core.ops.workflow_fire.cold_operation"]
         request, response = map(Path, argv[-2:])
         assert json.loads(request.read_text(encoding="utf-8")) == {
@@ -42,16 +45,19 @@ def test_host_gate_receipt_rejects_missing_and_foreign_binding(tmp_path, monkeyp
     evidence = headless._read_host_gate_receipt(receipt, record, digest)
     assert result == verdict and evidence["arm"] == verdict["arm"]
     assert evidence["stage"] == "gate"
+    assert evidence["provider"] == "claude"
     assert json.loads((artifacts / "response.json").read_text(encoding="utf-8"))["result"] == result
     assert evidence["artifacts"]["response"]["result"] == result
     assert evidence["artifacts"]["request"]["params"] == params
     assert evidence["artifacts"]["warm_route"]["route"] == "cold"
-    assert evidence["loggedIn"] is True and evidence["process_exit_code"] == 0
+    assert "loggedIn" not in evidence
+    assert evidence["process_exit_code"] == 0
     original = receipt.read_text(encoding="utf-8")
     for field, value in [("run_id", "other-run"), ("fire_id", "other-fire"),
                          ("script_path", "other.mjs"), ("script_sha256", "b" * 64),
                          ("caller_session_id", "other-caller"),
-                         ("stage", "review"), ("operation", "dispatch.emit")]:
+                         ("stage", "review"), ("operation", "dispatch.emit"),
+                         ("provider", "codex")]:
         foreign = {**json.loads(original), field: value}
         headless._save(receipt, foreign)
         with pytest.raises(ValueError, match="binding"):
@@ -59,6 +65,10 @@ def test_host_gate_receipt_rejects_missing_and_foreign_binding(tmp_path, monkeyp
     headless._save(receipt, {**json.loads(original), "arm": "xs"})
     with pytest.raises(ValueError, match="content mismatch"):
         headless._read_host_gate_receipt(receipt, record, digest)
+    headless._save(receipt, {**json.loads(original), "process_exit_code": 1})
+    changed_digest = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="successful observed exit"):
+        headless._read_host_gate_receipt(receipt, record, changed_digest)
     with pytest.raises(ValueError, match="binding"):
         headless._host_gate({**params, "run_id": "other-run"}, record, artifacts, 1)
     with pytest.raises(ValueError, match="binding"):
@@ -68,6 +78,157 @@ def test_host_gate_receipt_rejects_missing_and_foreign_binding(tmp_path, monkeyp
     (artifacts / "response.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="response artifact content mismatch"):
         headless._read_host_gate_receipt(receipt, record, digest)
+
+
+@pytest.mark.parametrize("outcome", ["admitted", "spent", "api key", "missing auth", "invalid auth", "failed exit"])
+def test_codex_fire_admission_and_receipt_without_claude(tmp_path, monkeypatch, outcome):
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.workflow_fire.tests.test_headless import record
+
+    path = record(tmp_path, (
+        "const gate = await engineOp('gate.host_run', {run_id:'ask-1', require_live_token:true, family:'claude'});"
+        "const receipt = await engineOp('gate.host_receipt', {});"
+        "return {arm:gate.arm, receipt};"
+    ))
+    owner = json.loads(path.read_bytes())
+    owner["run_id"] = "ask-1"
+    path.write_text(json.dumps(owner), encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.delenv("CODEX_RUNNER_ALLOW_API_KEY", raising=False)
+    mode = "apikey" if outcome == "api key" else "chatgpt"
+    if outcome != "missing auth":
+        (tmp_path / "auth.json").write_text(
+            "invalid json" if outcome == "invalid auth" else json.dumps({"auth_mode": mode}),
+            encoding="utf-8",
+        )
+    live_checks = []
+
+    def is_live(repo, run_id):
+        live_checks.append((repo, run_id))
+        return outcome != "spent"
+
+    monkeypatch.setattr(run_token, "is_live", is_live)
+    real_which = headless.shutil.which
+    claude_checks = []
+
+    def which(name, *args, **kwargs):
+        if name == "claude":
+            claude_checks.append(name)
+            return None
+        return real_which(name, *args, **kwargs)
+
+    monkeypatch.setattr(headless.shutil, "which", which)
+    calls = []
+
+    def run(argv, **kwargs):
+        assert argv[1:4] == ["-P", "-m", "coordinator_core.ops.workflow_fire.cold_operation"]
+        request, response = map(Path, argv[-2:])
+        calls.append(json.loads(request.read_text(encoding="utf-8")))
+        if outcome == "failed exit":
+            raise subprocess.CalledProcessError(7, argv)
+        response.write_text(json.dumps({"result": {"arm": "s", "halt": None}}), encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(headless.subprocess, "run", run)
+    fire = headless.execute(path)
+    assert claude_checks == []
+    receipts = list(Path(owner["artifact_dir"]).glob("operations/*/consumed.json"))
+    if outcome == "admitted":
+        assert fire["exit_code"] == 0, fire.get("error")
+        assert len(receipts) == 1
+        assert fire["result"]["arm"] == "s"
+        receipt = fire["result"]["receipt"]
+        assert receipt["provider"] == "codex"
+        assert receipt["script_sha256"] == owner["script_sha256"]
+        assert receipt["fire_id"] == owner["fire_id"]
+        assert "loggedIn" not in receipt
+        assert receipt["codex_auth_preflight"] == "passed"
+        assert receipt["process_exit_code"] == 0
+    else:
+        assert fire["exit_code"] == 1
+        assert not receipts
+        error = {"spent": "live run", "api key": "API key", "missing auth": "Codex auth",
+                 "invalid auth": "Codex auth", "failed exit": "exit status 7"}[outcome]
+        assert error in fire["error"]
+    if outcome in {"api key", "missing auth", "invalid auth"}:
+        assert not calls
+        assert not live_checks
+    else:
+        assert live_checks == [(tmp_path, "ask-1")]
+        assert calls == [{"op": "dispatch.ask_gate", "repo_root": str(tmp_path), "params": {
+            "run_id": "ask-1", "require_live_token": True, "family": "claude",
+        }}]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node unavailable")
+def test_emitted_codex_root_consumes_real_gate_without_claude(emitted, tmp_path, monkeypatch):
+    from coordinator_core.hooks.tests.test_submit_engine_ask_real_emit import REL, _put_sizing
+    from coordinator_core.ipc import PYTEST_UNSTAMPED_DISPATCH_ENV
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_raw_host_gate import assembled
+    from coordinator_core.ops.workflow_fire.tests.test_headless import record
+
+    script, args, root, actual = emitted
+    run_id = actual["run_id"]
+    _put_sizing(root)
+    assert run_token.is_live(root, run_id)
+    path = record(tmp_path, "")
+    owner = json.loads(path.read_bytes())
+    owner.update(run_id=run_id, repo_root=str(root), script_path=str(script), args=args,
+                 caller_session_id="11111111-2222-3333-4444-555555555555",
+                 script_sha256=hashlib.sha256(script.read_bytes()).hexdigest())
+    path.write_text(json.dumps(owner), encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv(PYTEST_UNSTAMPED_DISPATCH_ENV, "1")
+    (tmp_path / "auth.json").write_text('{"auth_mode":"chatgpt"}', encoding="utf-8")
+    original_which = shutil.which
+    claude_checks = []
+
+    def which(name, *args, **kwargs):
+        if name == "claude":
+            claude_checks.append(name)
+            return None
+        return original_which(name, *args, **kwargs)
+
+    monkeypatch.setattr(headless.shutil, "which", which)
+    original_run = subprocess.run
+    cold_module = "coordinator_core.ops.workflow_fire.cold_operation"
+
+    def run(argv, **kwargs):
+        if argv[1:4] == ["-P", "-m", cold_module]:
+            # Enable the source checkout in the child while running the real cold broker.
+            bootstrap = (
+                "import runpy; from coordinator_core.ipc import allow_unstamped_dispatch_under_pytest; "
+                "assert allow_unstamped_dispatch_under_pytest(); "
+                f"runpy.run_module({cold_module!r}, run_name='__main__', alter_sys=True)"
+            )
+            argv = [argv[0], "-P", "-c", bootstrap, *argv[4:]]
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(headless.subprocess, "run", run)
+
+    def worker(prompt, options, **kwargs):
+        if options["label"] == "size":
+            return assembled(sizing_path=REL)
+        raise RuntimeError("fixture stops after the emitted root consumes its gate")
+
+    fire = headless.execute(path, agent_runner=worker)
+    assert not claude_checks
+    receipts = list(Path(owner["artifact_dir"]).glob("operations/*/consumed.json"))
+    assert len(receipts) == 1, fire.get("error")
+    receipt_path, = receipts
+    digest = hashlib.sha256(receipt_path.read_bytes()).hexdigest()
+    evidence = headless._read_host_gate_receipt(receipt_path, owner, digest)
+    assert evidence["provider"] == "codex"
+    assert evidence["process_exit_code"] == 0
+    assert evidence["artifacts"]["request"]["params"]["sizing_path"] == REL
+    assert evidence["artifacts"]["response"]["result"]["arm"] == "xs"
+    events = [json.loads(line) for line in Path(owner["journal_path"]).read_text(encoding="utf-8").splitlines()]
+    receipt_call, = [event for event in events if event.get("type") == "invoke"
+                     and event.get("op") == "gate.host_receipt"]
+    receipt_reply, = [event for event in events if event.get("type") == "agent-response"
+                      and event.get("id") == receipt_call["id"]]
+    assert receipt_reply["result"]["result_sha256"] == evidence["result_sha256"]
 
 
 def test_native_nested_workflow_cannot_claim_host_gate(tmp_path):

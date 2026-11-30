@@ -37,7 +37,7 @@ Public surface (pinned contract — do not change without updating consumers):
 § C5) is the child-env propagation half of AC11: cockpit's finding is that a
 resolver ladder tries the `coordinator-settings-home` CLI before its disk
 fallback (~420ms once per process, upstream of every registry read). We may
-not reorder that ladder (cross-language contract, DoE's call) — what claude-klabauter
+not reorder that ladder (cross-language contract, DoE's call) — what agent-klabauter
 owns is its OWN subprocess environment. Whoever spawns a fan-out resolves
 settings-home once, cheaply, via this module's zero-external-call
 `settings_home()`, and passes it to children via `settings_home_child_env()`
@@ -72,7 +72,7 @@ Spec backlink: coordinator-content-repo:pln-relocate-durable-coordinator-s-d4841
 
 Port of: settings-home.sh (DoE b644d5a9, 2026-07-22) — `_coordinator_settings_home`,
 `_settings_home_realpath`, `_check_machine_local_divergence`. This module is the
-Python-native mirror for claude-klabauter-resident callers.
+Python-native mirror for agent-klabauter-resident callers.
 
 Negative-spec:
   - NEVER shell out to `coordinator-settings-home` — this is the bootstrap-safe

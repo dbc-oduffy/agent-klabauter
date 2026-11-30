@@ -24,8 +24,8 @@ title: "Gate Plan"
 status: draft
 external_gate:
   - id: g1
-    owner_repo: claude-klabauter
-    condition: claude-klabauter lands the flip
+    owner_repo: agent-klabauter
+    condition: agent-klabauter lands the flip
     blocks: execution
     cleared: false
 ---
@@ -54,18 +54,18 @@ title: "Gate Plan"
 status: draft
 external_gate:
   - id: g1
-    owner_repo: claude-klabauter
+    owner_repo: agent-klabauter
     condition: first flip
     blocks: execution
     cleared: false
   - id: g2
-    owner_repo: claude-klabauter
+    owner_repo: agent-klabauter
     condition: second flip
     blocks: execution
     cleared: false
   - id: g3
     row: C1
-    owner_repo: claude-klabauter
+    owner_repo: agent-klabauter
     condition: row bound
     blocks: execution
     cleared: false
@@ -92,7 +92,7 @@ external_gate:
 
 def _call(repo: Path, plan: Path, **extra) -> dict:
     params = {"verb": "clear-gate", "plan_path": str(plan),
-              "owner_repo": "claude-klabauter", "evidence": "claude-klabauter commit abc1234 landed"}
+              "owner_repo": "agent-klabauter", "evidence": "agent-klabauter commit abc1234 landed"}
     params.update(extra)
     return asyncio.run(_handler(params, repo_root=repo / ".git"))
 
@@ -108,7 +108,7 @@ def test_no_id_clears_row_less_plan_level_gate(tmp_path):
     text = plan.read_text(encoding="utf-8")
     assert "cleared: true" in text
     assert "cleared: false" not in text
-    assert "closure_evidence: claude-klabauter commit abc1234 landed" in text
+    assert "closure_evidence: agent-klabauter commit abc1234 landed" in text
 
 
 def test_empty_evidence_refuses_bytes_unchanged(tmp_path):
@@ -161,7 +161,7 @@ def test_several_entries_need_selection_and_row_bound_is_excluded(tmp_path):
     text = plan.read_text(encoding="utf-8")
     assert text.count("cleared: true") == 1
     assert text.count("cleared: false") == 2
-    assert "id: g2\n    owner_repo: claude-klabauter\n    condition: second flip\n    blocks: execution\n    cleared: true" in text
+    assert "id: g2\n    owner_repo: agent-klabauter\n    condition: second flip\n    blocks: execution\n    cleared: true" in text
 
     by_index = _call(repo, plan, gate_index=1)
     assert by_index["applied"] is True

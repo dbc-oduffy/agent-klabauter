@@ -23,9 +23,9 @@ would pass on a build that broke Hard constraint 2.
 
 DISPATCH vs LOCATOR, stated once so every test below does not re-litigate
 it: self-location via `Path(__file__)` is BANNED on the DISPATCH axis
-(`resolve_claude_klabauter_root_with_class`, cc_invoke's `_resolve_claude_klabauter_root`) and
+(`resolve_agent_klabauter_root_with_class`, cc_invoke's `_resolve_agent_klabauter_root`) and
 DELIBERATELY PRESERVED on the LOCATOR axis (`engine_root.current_engine_clone`,
-`resolve_engine_root`, `resolve_colocated_claude_klabauter_root` — C6's own body names
+`resolve_engine_root`, `resolve_colocated_agent_klabauter_root` — C6's own body names
 this distinction explicitly). This guard therefore asserts against the
 DISPATCH *symbol set* — the specific functions that answer "which engine
 executes" — never against the bare string `__file__` itself; a blanket AST
@@ -33,7 +33,7 @@ scan for `Path(__file__)` would red the entire self-location bucket C7
 deliberately keeps on the locator axis.
 
 Negative-spec: this file does not re-derive C5's stamp-gate fixtures
-(`coordinator/lib/resolve-claude-klabauter/tests/test_dispatch_prefers_stamped_engine.py`)
+(`coordinator/lib/resolve-agent-klabauter/tests/test_dispatch_prefers_stamped_engine.py`)
 or C6's delegation fixtures (`coordinator/bin/tests/test_cc_invoke_no_ambient_live_tree.py`)
 in full — it reuses their loading patterns to pin the union across all five
 rungs in one place, the shape those per-chunk tests were never asked to
@@ -51,7 +51,7 @@ from types import SimpleNamespace
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_RESOLVE_CLAUDE_KLABAUTER_PY = _REPO_ROOT / "coordinator" / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py"
+_RESOLVE_AGENT_KLABAUTER_PY = _REPO_ROOT / "coordinator" / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py"
 _CC_INVOKE_PY = _REPO_ROOT / "coordinator" / "bin" / "lib" / "cc_invoke.py"
 
 
@@ -65,7 +65,7 @@ def _load_by_path(name: str, path: Path) -> types.ModuleType:
 
 @pytest.fixture
 def shim():
-    return _load_by_path("_c8_guard_resolve_claude_klabauter_shim", _RESOLVE_CLAUDE_KLABAUTER_PY)
+    return _load_by_path("_c8_guard_resolve_agent_klabauter_shim", _RESOLVE_AGENT_KLABAUTER_PY)
 
 
 @pytest.fixture
@@ -87,7 +87,7 @@ def registry(tmp_path, monkeypatch):
 
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
     monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 
     return SimpleNamespace(ml_dir=ml_dir, settings_home=settings_home)
@@ -95,7 +95,7 @@ def registry(tmp_path, monkeypatch):
 
 def _register_published(ml_dir: Path, published_root: Path) -> None:
     (ml_dir / "registry.local.toml").write_text(
-        f'"repos.claude_klabauter" = \'{published_root.as_posix()}\'\n',
+        f'"repos.agent_klabauter" = \'{published_root.as_posix()}\'\n',
         encoding="utf-8",
     )
 
@@ -126,7 +126,7 @@ def test_registry_key_rung_allows_a_stamped_published_root(tmp_path, registry, s
 
 
 # ---------------------------------------------------------------------------
-# Rung: env var (`CLAUDE_KLABAUTER_ROOT`) — cc_invoke Rung 1 and the shared gate's own
+# Rung: env var (`AGENT_KLABAUTER_ROOT`) — cc_invoke Rung 1 and the shared gate's own
 # Rung 1. Ambient by construction: every fired session inherits its parent's
 # environment. C6 closed this by no longer letting cc_invoke answer the
 # candidate verbatim — every candidate is delegated through the single gate.
@@ -134,12 +134,12 @@ def test_registry_key_rung_allows_a_stamped_published_root(tmp_path, registry, s
 
 
 def test_env_var_rung_no_longer_returns_its_candidate_verbatim(cc_invoke_mod):
-    """Static guard mirroring C6's own pin: `_resolve_claude_klabauter_root()`'s Rung 1
+    """Static guard mirroring C6's own pin: `_resolve_agent_klabauter_root()`'s Rung 1
     must not fast-path `return existing` — it must delegate through
     `_delegate_to_gate()`, the single place the DISPATCH answer comes from."""
-    source = inspect.getsource(cc_invoke_mod._resolve_claude_klabauter_root)
+    source = inspect.getsource(cc_invoke_mod._resolve_agent_klabauter_root)
     assert "return existing\n" not in source, (
-        "Rung 1 (CLAUDE_KLABAUTER_ROOT env) regressed to an ambient verbatim return — "
+        "Rung 1 (AGENT_KLABAUTER_ROOT env) regressed to an ambient verbatim return — "
         "it must delegate through _delegate_to_gate()."
     )
     assert re.search(r"_delegate_to_gate\(\s*existing\b", source)
@@ -157,7 +157,7 @@ def test_self_location_rung_no_longer_returns_its_candidate_verbatim(cc_invoke_m
     """Mirrors C6's own pin for Rung 3: self-location still supplies a
     CANDIDATE (Hard constraint 2 is preserved) but must not itself decide
     the final answer — that is `_delegate_to_gate()`'s job."""
-    source = inspect.getsource(cc_invoke_mod._resolve_claude_klabauter_root)
+    source = inspect.getsource(cc_invoke_mod._resolve_agent_klabauter_root)
     assert "return _self_located\n" not in source, (
         "Rung 3 (self-location via __file__) regressed to answering the "
         "DISPATCH question directly — it must delegate through "
@@ -167,22 +167,22 @@ def test_self_location_rung_no_longer_returns_its_candidate_verbatim(cc_invoke_m
 
 
 def test_dispatch_symbol_set_never_touches_file_directly(cc_invoke_mod, shim):
-    """THE DISPATCH SYMBOL SET, precisely: `_resolve_claude_klabauter_root` (cc_invoke)
-    and `resolve_claude_klabauter_root_with_class` (the shared shim) are the two
+    """THE DISPATCH SYMBOL SET, precisely: `_resolve_agent_klabauter_root` (cc_invoke)
+    and `resolve_agent_klabauter_root_with_class` (the shared shim) are the two
     functions that answer "which engine executes". Neither reads `__file__`
-    directly to PRODUCE its answer — `_resolve_claude_klabauter_root` only reaches
+    directly to PRODUCE its answer — `_resolve_agent_klabauter_root` only reaches
     `__file__` to seed `_walk_up_to_checkout`, whose result is then
-    delegated (asserted above), and `resolve_claude_klabauter_root_with_class` does
+    delegated (asserted above), and `resolve_agent_klabauter_root_with_class` does
     not reference `__file__` at all. This is a targeted assertion against
     the DISPATCH symbol set, deliberately NOT a blanket "no Path(__file__)
     anywhere in this resolution surface" scan — that scan would also flag
     `engine_root.current_engine_clone` / `resolve_engine_root` /
-    `resolve_colocated_claude_klabauter_root`, which keep self-location on the
+    `resolve_colocated_agent_klabauter_root`, which keep self-location on the
     LOCATOR axis on purpose (see this module's own docstring)."""
-    dispatch_source = inspect.getsource(shim.resolve_claude_klabauter_root_with_class)
+    dispatch_source = inspect.getsource(shim.resolve_agent_klabauter_root_with_class)
     assert "__file__" not in dispatch_source
 
-    cc_invoke_source = inspect.getsource(cc_invoke_mod._resolve_claude_klabauter_root)
+    cc_invoke_source = inspect.getsource(cc_invoke_mod._resolve_agent_klabauter_root)
     assert "__file__" in cc_invoke_source, (
         "sanity: this function DOES consult __file__ (Rung 3) — the "
         "point is that it delegates, not that it never touches it"
@@ -201,39 +201,39 @@ def test_locator_axis_keeps_self_location_deliberately():
 
 
 # candidate for "which engine executes" -- it only feeds the STRUCTURAL
-# discriminant (`_is_claude_klabauter_source_tree`) that decides whether to prefer the
+# discriminant (`_is_agent_klabauter_source_tree`) that decides whether to prefer the
 # published engine, never returned as a resolved root in its own right.
 # ---------------------------------------------------------------------------
 
 
 def test_cwd_rung_never_feeds_the_dispatch_answer_directly(shim):
-    """`resolve_claude_klabauter_root_with_class()` (the DISPATCH ladder) must not call
+    """`resolve_agent_klabauter_root_with_class()` (the DISPATCH ladder) must not call
     `_session_repo_root()` itself -- cwd only reaches the ladder indirectly,
-    through `_is_claude_klabauter_source_tree`'s boolean gate, never as a path
+    through `_is_agent_klabauter_source_tree`'s boolean gate, never as a path
     returned to a caller."""
-    dispatch_source = inspect.getsource(shim.resolve_claude_klabauter_root_with_class)
+    dispatch_source = inspect.getsource(shim.resolve_agent_klabauter_root_with_class)
     assert "_session_repo_root(" not in dispatch_source
 
-    gate_source = inspect.getsource(shim._is_claude_klabauter_source_tree)
+    gate_source = inspect.getsource(shim._is_agent_klabauter_source_tree)
     assert "_session_repo_root(" in gate_source, (
         "sanity: _session_repo_root is still consulted somewhere -- just "
         "not as a direct dispatch answer"
     )
 
 
-def test_exec_cli_no_longer_falls_back_to_resolve_claude_klabauter_bin_dir(shim):
+def test_exec_cli_no_longer_falls_back_to_resolve_agent_klabauter_bin_dir(shim):
     """C13: a missing target under the resolved root fails loud (127) naming
-    the ONE root tried -- it must not call `resolve_claude_klabauter_bin_dir()` (the
+    the ONE root tried -- it must not call `resolve_agent_klabauter_bin_dir()` (the
     single-tier, live-tree-only locator) as a second-root fallback."""
     source = inspect.getsource(shim.exec_cli)
-    assert "= resolve_claude_klabauter_bin_dir(" not in source, (
+    assert "= resolve_agent_klabauter_bin_dir(" not in source, (
         "exec_cli's C4b live-tree fallback has regressed -- a missing "
         "target must fail loud against the one resolved root, not silently "
         "reach into a second (unstamped-capable) tree."
     )
-    assert "resolve_claude_klabauter_bin_dir()" not in source.split('"""', 2)[-1], (
+    assert "resolve_agent_klabauter_bin_dir()" not in source.split('"""', 2)[-1], (
         "exec_cli's own body (past its docstring) must not call "
-        "resolve_claude_klabauter_bin_dir() -- that would resurrect the C4b fallback."
+        "resolve_agent_klabauter_bin_dir() -- that would resurrect the C4b fallback."
     )
     assert "C13" in source
 

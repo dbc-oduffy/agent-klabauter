@@ -54,6 +54,7 @@ from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settin
 
 SESSION_ID = "11111111-2222-3333-4444-555555555555"
 PLAN_ID = "pln-x-123456"
+PLAN_DLV = "dlv-fixture-run-123456"
 PLAN_REL = "docs/plan.md"
 SCRIPT_REL = "run.mjs"
 
@@ -61,6 +62,7 @@ _PLAN = f"""---
 title: p
 status: executing
 plan_id: {PLAN_ID}
+trailer_deliverable_ids: [{PLAN_DLV}]
 prime_exit_criterion:
   text: a.py exists
 ---
@@ -116,6 +118,7 @@ title: "Fixture baton"
 status: claimed
 claimed_at: 2026-07-05T12:00:00Z
 authoring_session: {SESSION_ID}
+deliverable_id: {PLAN_DLV}
 deployment_state: in_flight
 claimed_by: {SESSION_ID}
 created: 2026-07-05
@@ -478,7 +481,13 @@ def _prepare_close(repo: Path) -> None:
         return spawn_detached(str(engine), str(noop), [key, "--root", str(root)], site_free=True)
 
     land_run._launch_close_job = launch_noop
-    claims.list_claims_by_session_checked = lambda sid, cwd=None: ([("handoff", "b.md")], [])
+    def fixture_claims(sid, cwd=None, *, classes=None):
+        matches = [("handoff", "b.md")] if sid == SESSION_ID and (
+            classes is None or "handoff-claims" in classes
+        ) else []
+        return matches, []
+
+    claims.list_claims_by_session_checked = fixture_claims
 
 
 def _mise_close_failure(out: dict) -> str:

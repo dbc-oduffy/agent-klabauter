@@ -42,7 +42,7 @@ _GRAVESTONED_NAMES = (
     "_remote_is_ancestor_no_spawn",
     "_detach_and_run",
     "spawn_detached_push",
-    "_claude_klabauter_package_root",
+    "_agent_klabauter_package_root",
     "_respawn_env",
     "_open_respawn_stderr_log",
     "_windows_detached_flags",

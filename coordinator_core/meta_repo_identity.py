@@ -26,7 +26,7 @@ Public API:
 
 Negative-spec:
   - Does NOT mutate any process/global state.
-  - Does NOT resolve the claude-klabauter root — purely about meta-repo identity.
+  - Does NOT resolve the agent-klabauter root — purely about meta-repo identity.
   - Does NOT shell out to `claude-home` — reimplements the same env-var
     precedence in-process (bootstrap-safe, no subprocess for the home lookup;
     `git rev-parse` is still shelled out to resolve an omitted git_root, same

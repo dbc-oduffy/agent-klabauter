@@ -47,7 +47,7 @@ Callers (two independent delivery legs, deliberately not one):
      wiki claims is solved by living outside settings.json, a claim that is
      STALE for this repo's actual settings.json-baked hook-delivery mechanism).
   2. `coordinator/bin/coordinator-precommit-foreign-platform-check`
-     (claude-klabauter) — a native git `pre-commit` hook, installed by
+     (agent-klabauter) — a native git `pre-commit` hook, installed by
      `install_meta_repo_precommit_hook.py`'s Gate 3. This leg is what would
      have stopped `ed0b972` from ever landing: it fires via git itself, not
      via any Claude Code hook, so it survives a session where every Claude

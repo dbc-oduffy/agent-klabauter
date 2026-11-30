@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""set-goal-kr-status.py — CLI trampoline over claude-klabauter's goal.set_kr_status op
+"""set-goal-kr-status.py — CLI trampoline over agent-klabauter's goal.set_kr_status op
 (coordinator_core/ops/goal_kr_status.py).
 
 Purpose: the missing `coordinator/bin/` door for `goal.set_kr_status` — every

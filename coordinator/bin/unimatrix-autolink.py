@@ -222,13 +222,13 @@ def installed_copy_drift(src_bin, dest):
 
 def _clone_bin(home):
     """`<clone>/coordinator/bin` of the box's klabauter clone, else None."""
-    ladder = Path(home) / "bin" / "_resolve_claude_klabauter.py"
+    ladder = Path(home) / "bin" / "_resolve_agent_klabauter.py"
     if not ladder.is_file():
         return None
     spec = importlib.util.spec_from_file_location("_al_resolve_klabauter", ladder)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    root, _cls = mod.resolve_claude_klabauter_root_with_class()
+    root, _cls = mod.resolve_agent_klabauter_root_with_class()
     src = Path(root) / "coordinator" / "bin" if root else None
     return src if src is not None and (src / "unimatrix-install.py").is_file() else None
 

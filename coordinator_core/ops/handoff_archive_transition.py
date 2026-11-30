@@ -230,7 +230,7 @@ and every OTHER mode's allowlist is completely unchanged (still
 
 Port of: coordinator-handoff-archive.sh (DoE c47b0268, 2026-07-19).
 Spec: cross-repo DoE 7-bug route item 4 (this op). DR-059 (engine-tier bash
-bugs route to claude-klabauter).
+bugs route to agent-klabauter).
 
 --- Position A: no branch-tip fallback, no Session-Id trailer-correction walk ---
 
@@ -244,7 +244,7 @@ status: closed-not-reproducible). The prior port then added a Session-Id
 trailer verify/correction walk purely to detect and fix that self-inflicted
 sibling-SHA hazard.
 
-Claude-klabauter's PM-ratified architecture (Position A, 2026-07-15) eliminates the
+Agent-klabauter's PM-ratified architecture (Position A, 2026-07-15) eliminates the
 hazard at the source instead of patching around it: this op NEVER falls back
 to a branch tip that could belong to a sibling session.
 stamp_shipped_in(allow_branch_tip_fallback=False) resolves shipped_in ONLY

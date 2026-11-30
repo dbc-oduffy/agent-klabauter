@@ -35,7 +35,7 @@ ALSO write to a path in the invoking EM session's own registered review-target
 set, so a reviewer can apply its findings in place in the reviewed artifact.
 The set is read from ``<git_root>/.coordinator-local/coordinator-sessions/<session_id>/
 review-targets.txt`` — one repo-relative forward-slash path per non-blank
-line, written by ``review-findings-ledger targets --add`` (claude-klabauter
+line, written by ``review-findings-ledger targets --add`` (agent-klabauter
 ``coordinator_core/ops/review_findings_ledger.py``). A candidate write is
 admitted when it equals a listed path exactly (after resolving both against
 ``git_root`` and casefolding), never by directory containment — a target is

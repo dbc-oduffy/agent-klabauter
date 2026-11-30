@@ -220,8 +220,8 @@ REQUIRES_VALUES = (REQUIRES_LANDED, REQUIRES_COMMIT)
 #: alone; a gate that takes a repo root and finds the doctrine repo a sibling
 #: must be able to name it.
 FLEET_REPOS = (
-    "claude-klabauter",
-    "claude-klabauter",
+    "agent-klabauter",
+    "agent-klabauter",
     "project-rag",
     "coordinator-claude",
     "example-game-workbench-repo",
@@ -1085,8 +1085,8 @@ def _path_leaves_repo(
     SIBLING-NAME (``writes:``, ``reads:``, ``surface:``) — the value begins with a
     fleet repo shortname. The match is on the name plus any non-alphanumeric
     separator rather than on one punctuation: an author writing
-    ``claude-klabauter@coordinator_core/...`` has said the same thing as one writing
-    ``claude-klabauter/coordinator_core/...``, and a leg that saw only one of them
+    ``agent-klabauter@coordinator_core/...`` has said the same thing as one writing
+    ``agent-klabauter/coordinator_core/...``, and a leg that saw only one of them
     would report the corpus as mostly clean. A repo shortname is a NAME, not a
     path shape, so this leg reads ``surface:`` safely.
 
@@ -1096,7 +1096,7 @@ def _path_leaves_repo(
     peers, in plan prose and in cross-repo archives — so a case-sensitive ``==``
     made a row declaring a genuine cross-repo surface in the corpus's OWN
     spelling invisible to this leg. Folding case widens which spellings are SEEN;
-    it does not widen what counts as a separator, so ``claude_klabauter2/x`` is
+    it does not widen what counts as a separator, so ``agent_klabauter2/x`` is
     still not a match.
 
     ROOT-EXISTENCE (``writes:``, ``reads:`` only) — the value is a MULTI-SEGMENT
@@ -1402,7 +1402,7 @@ def _gate_covers_reason(value: str, siblings: Sequence[str], gates: List[Dict[st
     """Does ANY of ``gates`` actually cover the sibling ``value`` names?
 
     Finding 1 (code-reviewer, 2026-09-08-hoexec-close/mise-prep-gate.md): a row
-    writing into ``claude-klabauter`` carrying an ``external_gate`` naming a
+    writing into ``agent-klabauter`` carrying an ``external_gate`` naming a
     DIFFERENT sibling (``example-retrieval-repo``) used to silence the undeclared-path
     defect on the strength of gate PRESENCE alone. Attaching an unrelated gate
     must be no better than attaching none. Correlated by ``owner_repo``,
@@ -3291,7 +3291,7 @@ def _upgrade_fix_line() -> str:
         )
     return (
         "  fix: the mise-prep converter is not present beside this engine — reinstall or "
-        "republish claude-klabauter, then rerun"
+        "republish agent-klabauter, then rerun"
     )
 
 

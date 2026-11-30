@@ -33,13 +33,13 @@ import coordinator_core.ops  # noqa: F401 — populates _REGISTRY (import guard,
 from coordinator_core.ops.queue_promote import _content_digest, promote_lesson
 import pytest
 
-_TEST_FROM_REPO = "claude-klabauter-em"
+_TEST_FROM_REPO = "agent-klabauter-em"
 _FIXED_TS = "2026-01-15T10:30:00+00:00"
 
 
 def _isolate_promote_env(monkeypatch, outbox_dir) -> None:
     monkeypatch.setenv("LESSON_PROMOTE_OUTBOX_ROOT", str(outbox_dir))
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
 
 class TestQueuePromoteConcurrencyCollisionGuard:

@@ -40,5 +40,15 @@ def test_non_ue_declaration_stays_false(tmp_path, body):
     assert urs.ue_signal_for_writes(["src/a.py"], tmp_path) is False
 
 
+@pytest.mark.parametrize(
+    "raw",
+    ["---\nproject_type: unreal\n---\n", "---\nproject_type: unreal-engine\n", "---\nproject_type: [unclosed\n---\n"],
+)
+def test_bare_unreal_type_or_unclosed_frontmatter_refused(tmp_path, raw):
+    (tmp_path / "coordinator.local.md").write_text(raw, encoding="utf-8")
+    assert urs.declares_unreal_engine(tmp_path) is False
+    assert urs.ue_signal_for_writes(["docs/readme.md"], tmp_path) is False
+
+
 def test_no_declaration_stays_false(tmp_path):
     assert urs.ue_signal_for_writes(["src/a.py"], tmp_path) is False

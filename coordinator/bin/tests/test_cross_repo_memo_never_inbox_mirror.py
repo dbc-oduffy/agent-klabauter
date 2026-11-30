@@ -37,8 +37,8 @@ def _make_sender_git_repo(tmp_path: pathlib.Path) -> pathlib.Path:
     root = tmp_path / "sender-repo"
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     (root / ".gitkeep").write_text("", encoding="utf-8")
     _git(root, "add", ".gitkeep")
@@ -50,8 +50,8 @@ def _make_mirror_git_repo(tmp_path: pathlib.Path, name: str) -> pathlib.Path:
     root = tmp_path / name
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     inbox = root / "cross-repo" / "inbox"
     inbox.mkdir(parents=True)
@@ -114,7 +114,7 @@ def _load_cli_module() -> ModuleType:
     "receiver_key, receiver_dir, to_id",
     [
         ("coordinator_claude", "coordinator-claude", "coordinator-claude-em"),
-        ("claude_klabauter", "claude-klabauter", "claude-klabauter-em"),
+        ("agent_klabauter", "agent-klabauter", "agent-klabauter-em"),
     ],
 )
 def test_cli_send_refuses_mirror_via_real_engine_op(

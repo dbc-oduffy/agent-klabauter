@@ -280,8 +280,8 @@ def test_interleaved_held_mail_replies_to_each_origin_after_reconnect(tmp_path, 
     monkeypatch.delenv("GROK_SESSION_ID", raising=False)
     monkeypatch.setattr(sender, "_session_entries", lambda: [])
     origins = {
-        "claude-klabauter-codex-test-1": "01a1c001-0000-7000-8000-000000000001",
-        "claude-klabauter-codex-test-2": "01a1c002-0000-7000-8000-000000000002",
+        "agent-klabauter-codex-test-1": "01a1c001-0000-7000-8000-000000000001",
+        "agent-klabauter-codex-test-2": "01a1c002-0000-7000-8000-000000000002",
     }
     monkeypatch.setattr(router, "codex_thread_metadata",
                         lambda home, targets=None: {target: {"source": "cli"} for target in origins.values()})
@@ -334,7 +334,7 @@ def test_interleaved_held_mail_replies_to_each_origin_after_reconnect(tmp_path, 
             lines = picked_up["reason"].splitlines()
             assert len(lines) == 2
             for line in lines:
-                match = re.search(r"challenge (claude-klabauter-codex-test-[12]).* --to (claude-klabauter-codex-test-[12]) ", line)
+                match = re.search(r"challenge (agent-klabauter-codex-test-[12]).* --to (agent-klabauter-codex-test-[12]) ", line)
                 assert match and match[1] == match[2], line
                 assert await send_as(endpoints / "b", {"GROK_SESSION_ID": SID}, match[2], f"reply {match[1]}") == 0
             assert stop.decide({"promptId": "next", "session_id": SID}, home=home) is None

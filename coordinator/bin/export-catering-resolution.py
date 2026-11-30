@@ -16,7 +16,7 @@ the doctrine tree once it lives in the engine repo.
 
 Purpose: the catering-resolution export is a resolve-and-serialize pass over
 `coordinator/subagent-sandbox-policy.yaml` and the `coordinator/snippets/` block
-files it names, plus `coordinator/snippets/agent-role-dispatched.md`. Claude-klabauter's
+files it names, plus `coordinator/snippets/agent-role-dispatched.md`. Agent-klabauter's
 Workflow-emit-path catering-payload emitter consumes that file as its SOLE input
 for per-agent() catering resolution — it never re-resolves the policy or the
 snippets itself — so a stale export is not a test-hygiene problem, it is a live
@@ -31,7 +31,7 @@ Hashes and prose are both taken over LF-NORMALIZED content, so this export is
 identical from any checkout. That is a deliberate break with what the artifact
 recorded through 2026-08-28: every hash up to then was raw working-tree bytes,
 which on a Windows checkout meant the policy file hashed LF and every snippet
-hashed CRLF. Claude-klabauter's `check_pcli_drift_gate.py :: compute_hash_drift` hashed
+hashed CRLF. Agent-klabauter's `check_pcli_drift_gate.py :: compute_hash_drift` hashed
 raw bytes to match, so the two sides agreed by construction on a same-EOL host —
 and a clean Linux clone would have read identical content as drift. Agreed with
 the engine repo's EM 2026-08-28 to normalize both sides.
@@ -50,7 +50,7 @@ file. The entry population is the UNION of `report_type_map:` and `contract_bloc
 both siblings; `coordinator:group-em-assistant` falsified that on 2026-08-30 by
 carrying a `contract_blocks:` list while the policy deliberately withholds it from
 `report_type_map:`/`report_sidecar:`. Populating from `report_type_map:` alone dropped
-its entry entirely, and claude-klabauter's emitter reads this file as its SOLE catering input --
+its entry entirely, and agent-klabauter's emitter reads this file as its SOLE catering input --
 so the declared block went uninjected on every Workflow-emit-path dispatch of that
 type. A type present only in `contract_blocks:` serializes `report_type: null` (it has
 no declared report type -- that absence is the policy's ruling, not a gap to fill).

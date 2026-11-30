@@ -12,7 +12,7 @@ kind=handoff: parent-discovery order is plan -> predecessor -> mint. Companion i
 kind=spinoff: parent-discovery order is stub -> plan -> mint. Companion ids:
     `origin_handoff_id` + `origin_session` / `origin_plan_id` / `origin_goal_id`
     (the ratified spinoff-provenance-ancestry shape,
-    cross-repo/inbox/2026-07-07-spinoff-provenance-claude-klabauter-ratified.md).
+    cross-repo/inbox/2026-07-07-spinoff-provenance-agent-klabauter-ratified.md).
 
 COMPOSES the Tier-B contract (DR-092) -- does NOT copy pickup_assemble's field
 shapes. The 8-key envelope and judgment-point constructors are imported from
@@ -55,7 +55,7 @@ registry was empty for it in a fresh process) surfaced as a hard abort
 2026-07-25 break-class fix: removed the directive; the op remains fully
 registered/dispatchable for its real caller (an execution-authorization
 workflow supplying `phase="execution"` + `governing_plan`, per
-docs/plans/2026-07-17-claude-klabauter-handoff-phase-execution-emit-leg.md), which
+docs/plans/2026-07-17-agent-klabauter-handoff-phase-execution-emit-leg.md), which
 is not this module.
 d1's `--out` (2026-07-27, bug backlog
 `2026-07-27-baton-assemble-handoff-brief-computes-a-fe36a5dea88e.yaml`): is a
@@ -138,9 +138,9 @@ from there), and `_assert_no_directive_writes_over_input` skips satisfied
 directives, which by definition write nothing.
 
 kind=spinoff's artifact-authoring directive DEFAULTS to DISPATCHING the existing
-live claude-klabauter op `handoff.author_fork` (coordinator_core/ops/handoff_author_fork.py,
+live agent-klabauter op `handoff.author_fork` (coordinator_core/ops/handoff_author_fork.py,
 registered op name "handoff.author_fork") rather than reimplementing spinoff
-authoring inline -- this is PENDING the claude-klabauter-em seam decision (dispatch /
+authoring inline -- this is PENDING the agent-klabauter-em seam decision (dispatch /
 supersede / coexist, C0); this module does NOT assert supersession of
 `author_fork`, it only names it as the directive's dispatch target.
 
@@ -152,7 +152,7 @@ C4/C5) -- this module surfaces each as a `judgment_points[]` entry built via
 that constructor -- structurally impossible to attach a verdict here).
 
 CONSUMES B0's shared resolver: `coordinator_core.resolution.facade.
-resolve_operator_config()` for settings_home/claude_klabauter_root/content_root -- this module
+resolve_operator_config()` for settings_home/agent_klabauter_root/content_root -- this module
 does NOT define its own local `_settings_home()`.
 
 Contract (frozen, reviewed): coordinator-content-repo coordinator/docs/wiki/computed-skills.md
@@ -175,7 +175,7 @@ Negative-spec:
       successor's own `predecessor:`/`origin_handoff:` field -- DR-242: a
       successor-named child is not evidence of succession.
     - Do NOT assert that `handoff.author_fork` is superseded by this module --
-      C0's claude-klabauter-em seam decision is still open; the spinoff directive merely
+      C0's agent-klabauter-em seam decision is still open; the spinoff directive merely
       names the op as its dispatch target.
     - FINDING, not a change (P024-C5, docs/plans/2026-09-06-three-assembler-
       briefs-under-the-brightline.md): this module's and `apply.py`'s git
@@ -5645,7 +5645,7 @@ def brief(
         )
 
     # Also asserts the shared operator-config resolution seam (B0) resolves
-    # cleanly -- a corrupt settings_home/claude_klabauter_root/content_root value fails
+    # cleanly -- a corrupt settings_home/agent_klabauter_root/content_root value fails
     # loud here rather than downstream in a directive dispatch.
     resolve_operator_config()
 

@@ -205,7 +205,7 @@ def _resolve_doctrine_content_root() -> Path:
     `REPO_ROOT = Path(__file__).resolve().parents[3]` walk anchored on this
     module's own on-disk position three directories under coordinator-content-repo's repo
     root (`coordinator/hooks/scripts/`) -- a walk that is meaningless now
-    that this module lives in claude-klabauter's own tree. `DOCTRINE_MD_DIRS`/
+    that this module lives in agent-klabauter's own tree. `DOCTRINE_MD_DIRS`/
     `DOCTRINE_SCHEMAS_DIR` name the coordinator-claude plugin's SHIPPED
     doctrine content, not a session's own repo, so per this row's own body
     ("resolve doctrine assets through the plugin root") this resolves via

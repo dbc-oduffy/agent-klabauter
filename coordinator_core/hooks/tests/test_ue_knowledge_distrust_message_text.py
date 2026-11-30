@@ -10,7 +10,7 @@ to go — the `example-game-repo` codename in particular, since the banner used 
 (`example-game-repo` immediately followed by `-docs`) was measured (see run-report
 sidecar) to rewrite to the mangled compound "example-game-repo-docs" under
 the real `setup/percolate-hooks/percolate-store.yaml` transform for target
-`claude-klabauter`. `_BOOTSTRAP_KEYS` plugin-key strings (e.g.
+`agent-klabauter`. `_BOOTSTRAP_KEYS` plugin-key strings (e.g.
 "example-game-repo-control@example-game-workbench-repo") are functional identifiers the
 reader writes into settings.json verbatim and are deliberately NOT covered by
 this banner-only check.

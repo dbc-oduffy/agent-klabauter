@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """workweek-trail-scope.py — Step 7 prelude for /workweek-complete.
 
-CLI trampoline over claude-klabauter coordinator_core.ops.workweek_trail_scope. Reads the
+CLI trampoline over agent-klabauter coordinator_core.ops.workweek_trail_scope. Reads the
 workstream-complete review-trail records for the current week and computes the
 narrowed scope for the Staff Engineer reviewer: unreviewed_week_SHAs union
 cross-segment-seam SHAs (file paths touched by >= 2 distinct trail segments). Writes a
@@ -10,7 +10,7 @@ so concurrent weekly gates never clobber each other's scope.
 """
 # workweek-trail-scope.py — Step 7 prelude for /workweek-complete.
 #
-# CLI trampoline over claude-klabauter coordinator_core.ops.workweek_trail_scope. Reads
+# CLI trampoline over agent-klabauter coordinator_core.ops.workweek_trail_scope. Reads
 # the workstream-complete review-trail records for the current week and
 # computes the narrowed scope for the Staff Engineer reviewer:
 #
@@ -39,7 +39,7 @@ so concurrent weekly gates never clobber each other's scope.
 #   0 - success
 #   1 - business failure (missing/unparseable HEADER_FILE, review-coverage-core.py
 #       business error propagated verbatim, git-log failure, unresolvable
-#       session id, scope-shard write failure) — see the claude-klabauter module's own
+#       session id, scope-shard write failure) — see the agent-klabauter module's own
 #       docstring for the full negative-spec.
 #   2 - transport failure: the engine root / coordinator_core.ops.workweek_trail_scope
 #       could not be resolved/imported. Kept distinct from exit 1 (this script's
@@ -60,7 +60,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
     return run_op_main
 

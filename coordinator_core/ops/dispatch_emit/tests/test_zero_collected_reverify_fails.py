@@ -52,9 +52,9 @@ TARGET = "tests/test_sees_engine_root.py::test_child_env_names_the_engine_root"
 
 @pytest.fixture
 def far_repo(tmp_path, monkeypatch):
-    """A non-claude-klabauter repo checkout with a covered test, the ambient engine root unset."""
+    """A non-agent-klabauter repo checkout with a covered test, the ambient engine root unset."""
     monkeypatch.delenv(tlr.ENGINE_ROOT_ENV, raising=False)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.setattr(engine_root, "ENGINE_CHECKOUT_ROOT", Path("no-such-checkout"))
     repo = tmp_path / "far-repo"
     (repo / ".git").mkdir(parents=True)
@@ -87,11 +87,11 @@ def test_unset_engine_root_on_a_far_repo_is_a_fail_naming_the_root_and_its_key(f
     assert verdict["tests_run"] == 0 and verdict["status_after"] == "fail"
     findings, check = ltt.failed_targeted_tests(verdict)
     assert check == "failed" and [f.reason for f in findings] == [ltt.TARGETED_TESTS_FAILED]
-    assert tlr.ENGINE_ROOT_ENV in findings[0].detail and "repos.claude_klabauter" in findings[0].detail
+    assert tlr.ENGINE_ROOT_ENV in findings[0].detail and "repos.agent_klabauter" in findings[0].detail
     record = {**verdict, "status_before": "indeterminate", "reverify_error": None}
     red = ltt.reverify_red_findings("/repo", {"inline_review": {"reverify": record}}, [])
     assert [f.reason for f in red] == [ltt.REVIEW_REVERIFY_FAILED]
-    assert "repos.claude_klabauter" in red[0].detail
+    assert "repos.agent_klabauter" in red[0].detail
 
 
 @pytest.mark.spawns_process
@@ -115,7 +115,7 @@ def test_flaky_rerun_with_no_engine_root_refuses_instead_of_vouching_nothing(tmp
     monkeypatch.delenv(tlr.ENGINE_ROOT_ENV, raising=False)
     monkeypatch.setattr(engine_root, "ENGINE_CHECKOUT_ROOT", Path("no-such-checkout"))
     monkeypatch.setattr(engine_root, "coordinator_engine_root_with_class", lambda: (None, "unresolved"))
-    with pytest.raises(tlr.EngineRootUnresolved, match="repos.claude_klabauter"):
+    with pytest.raises(tlr.EngineRootUnresolved, match="repos.agent_klabauter"):
         rr._rerun_alone(tmp_path, ["t.py::test_a"])
 
 

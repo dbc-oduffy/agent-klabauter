@@ -33,7 +33,7 @@ def _dispatch(fn):
 
 
 def test_legs_registry_names_every_phase():
-    assert len(review_prep_legs.LEGS) == len(set(review_prep_legs.LEGS)) == 13
+    assert len(review_prep_legs.LEGS) == len(set(review_prep_legs.LEGS)) == 14
     assert "freeze_whole" in review_prep_legs.LEGS
 
 

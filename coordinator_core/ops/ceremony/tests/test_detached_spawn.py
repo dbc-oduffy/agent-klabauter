@@ -339,11 +339,11 @@ def test_matching_or_unset_engine_root_is_left_alone(
         detached_spawn.os.environ, {"COORDINATOR_ENGINE_ROOT": detached_spawn._ENGINE_ROOT}, clear=False
     ), mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
         os_environ = detached_spawn.os.environ
-        os_environ.pop("CLAUDE_KLABAUTER_ROOT", None)
+        os_environ.pop("AGENT_KLABAUTER_ROOT", None)
         detached_spawn.spawn_detached(repo_root, existing_script)
     env = mock_popen.call_args.kwargs["env"]
     assert env["COORDINATOR_ENGINE_ROOT"] == detached_spawn._ENGINE_ROOT
-    assert "CLAUDE_KLABAUTER_ROOT" not in env
+    assert "AGENT_KLABAUTER_ROOT" not in env
 
 
 def test_missing_script_is_logged_and_never_spawned(repo_root: str) -> None:

@@ -40,7 +40,7 @@ Negative-spec:
     mcp_tool is spike-verified on harness 2.1.193 but NOT a documented contract in the
     Claude Code hooks reference. One op (#1 nudge_foreground_agent_dispatch) relies on
     this shape.
-    See docs/plans/2026-07-04-pcore-04-advisory-hook-ops-claude-klabauter-engine.md § Known-risk.
+    See docs/plans/2026-07-04-pcore-04-advisory-hook-ops-agent-klabauter-engine.md § Known-risk.
 
     hookEventName is REQUIRED in every non-empty shape — never omit it.
 
@@ -170,7 +170,7 @@ def deny(event_name: str, reason: str) -> dict:
 
     # UNDOCUMENTED-DENY: deny over mcp_tool is spike-verified on harness 2.1.193
     # but not a documented contract. Three ops use this shape (#1/#3/#4). See
-    # docs/plans/2026-07-04-pcore-04-advisory-hook-ops-claude-klabauter-engine.md § Known-risk.
+    # docs/plans/2026-07-04-pcore-04-advisory-hook-ops-agent-klabauter-engine.md § Known-risk.
 
     Args:
         event_name: value for hookEventName (e.g. "PreToolUse").

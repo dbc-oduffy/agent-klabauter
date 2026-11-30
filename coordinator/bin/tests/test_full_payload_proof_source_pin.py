@@ -59,7 +59,7 @@ proof = _load_proof_module()
 
 class TestParseProvenanceLines:
     def test_single_line_parsed(self):
-        stdout = "=== claude-klabauter-bin (mirror) ===\n  Provenance: /repo shipped from abc123\n"
+        stdout = "=== agent-klabauter-bin (mirror) ===\n  Provenance: /repo shipped from abc123\n"
         assert proof._parse_provenance_lines(stdout) == {"/repo": "abc123"}
 
     def test_multiple_roots_parsed(self):
@@ -73,7 +73,7 @@ class TestParseProvenanceLines:
         }
 
     def test_unrelated_lines_ignored(self):
-        stdout = "=== claude-klabauter-bin (mirror) ===\n  Synced: 3 file(s)\n"
+        stdout = "=== agent-klabauter-bin (mirror) ===\n  Synced: 3 file(s)\n"
         assert proof._parse_provenance_lines(stdout) == {}
 
     def test_no_provenance_lines_at_all_is_empty_dict(self):

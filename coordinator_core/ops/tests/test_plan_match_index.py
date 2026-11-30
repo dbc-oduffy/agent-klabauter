@@ -127,7 +127,7 @@ def test_a_corrupt_index_reads_as_empty(tmp_path):
     assert [i["title"] for i in plan_match._collect_plans(plans, str(cache))] == ["Alpha"]
 
 
-@pytest.mark.skipif(os.environ.get("CLAUDE_KLABAUTER_SKIP_TIMING") == "1", reason="timing pin disabled")
+@pytest.mark.skipif(os.environ.get("AGENT_KLABAUTER_SKIP_TIMING") == "1", reason="timing pin disabled")
 def test_cold_scan_of_a_large_corpus_is_inside_the_brightline(tmp_path):
     plans = tmp_path / "plans"
     plans.mkdir()

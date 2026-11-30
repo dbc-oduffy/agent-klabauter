@@ -205,7 +205,7 @@ def test_dirty_live_tree_publishes_from_a_commit_clone_and_never_refuses(tmp_pat
     out = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
     driver = Path(out["DRIVER"]).resolve()
     assert driver.parents[2].name == sha
-    assert driver.parents[3].name == "claude-klabauter-commit-clone"
+    assert driver.parents[3].name == "agent-klabauter-commit-clone"
     assert (driver.parents[2] / ".git").is_dir()
     assert _same(out["CORE"], driver.parents[2] / "coordinator_core" / "__init__.py")
     assert live_driver.read_text(encoding="utf-8").startswith("print('DIRTY-DRIVER-RAN')")

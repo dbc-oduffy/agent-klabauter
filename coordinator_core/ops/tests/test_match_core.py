@@ -20,7 +20,7 @@ Coverage:
       candidate that fails the floor still degrades (never auto-resolved
       just for being alone); empty items degrades with reason NO_CANDIDATES.
 
-Spec backlink: pln-claude-klabauter-fork-provenance-creatio-01c09f § C1
+Spec backlink: pln-agent-klabauter-fork-provenance-creatio-01c09f § C1
 """
 
 from __future__ import annotations

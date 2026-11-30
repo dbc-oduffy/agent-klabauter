@@ -16,7 +16,7 @@ GitRunner = Callable[[list[str], Path, Optional[bytes]], Optional[bytes]]
 
 _SESSION_ID_TRAILER_RE = re.compile(r"(?m)^Session-Id:[ \t]*(\S+)[ \t]*$")
 _CO_AUTHOR_RE = re.compile(r"(?mi)^Co-Authored-By:[^\n<]*<([^>\s]+)>[ \t]*$")
-_NON_SESSION_IDS = frozenset({"claude-klabauter-engine"})
+_NON_SESSION_IDS = frozenset({"agent-klabauter-engine"})
 _AGENT_ADDRESSES = frozenset(
     a[a.index("<") + 1 : a.rindex(">")].lower() for a in ATTRIBUTIONS.values()
 )

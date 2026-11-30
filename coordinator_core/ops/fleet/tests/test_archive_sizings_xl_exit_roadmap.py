@@ -1,7 +1,7 @@
 """
 coordinator_core.ops.fleet.tests.test_archive_sizings_xl_exit_roadmap
 
-Item 6 (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md, row R06):
+Item 6 (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md, row R06):
 a roadmap-exit sizing (`route: roadmap`, or `route: pm-decision` with
 `xl_exit: roadmap`) is terminal only once every stub/plan that cites it via
 `sizing_object:` is itself terminal — not the moment the first one ships.

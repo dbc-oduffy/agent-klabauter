@@ -97,14 +97,14 @@ def test_run_round_calls_the_gate_beside_the_provenance_gate_with_default_argume
 
 
 def test_the_gate_result_is_conjoined_into_gates_ok():
-    fn = _run_round_tree()
-    gates_ok = next(
-        n for n in ast.walk(fn)
-        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "gates_ok" for t in n.targets)
-        and isinstance(n.value, ast.BoolOp)
-    )
-    names = {v.id for v in gates_ok.value.values if isinstance(v, ast.Name)}
-    assert "unimatrix_inbound_ok" in names
+    conjoined = {
+        t.id: {v.id for v in n.value.values if isinstance(v, ast.Name)}
+        for n in ast.walk(_run_round_tree())
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.BoolOp) and isinstance(n.value.op, ast.And)
+        for t in n.targets if isinstance(t, ast.Name)
+    }
+    assert "other_gates_ok" in conjoined["gates_ok"]
+    assert "unimatrix_inbound_ok" in conjoined["other_gates_ok"]
 
 
 def test_the_off_switch_skips_the_gate_without_running_it(tmp_path, _unimatrix_on):

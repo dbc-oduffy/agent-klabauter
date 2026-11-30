@@ -64,10 +64,10 @@ def _resolves(head: str) -> bool:
     return Path(head).exists() or shutil.which(head) is not None
 
 
-def check_forwarders(settings_home_path: Path, claude_klabauter_root: Path) -> CheckItem:
+def check_forwarders(settings_home_path: Path, agent_klabauter_root: Path) -> CheckItem:
     from coordinator_core.install.settings_home_report import check_settings_home
 
-    report = check_settings_home(settings_home_path, claude_klabauter_root)
+    report = check_settings_home(settings_home_path, agent_klabauter_root)
     if report.forwarder_derivation_error is not None:
         return CheckItem("forwarders", False, f"cannot derive expected forwarders: {report.forwarder_derivation_error}")
     problems = []
@@ -151,8 +151,8 @@ def _hook_commands(settings: dict) -> "list[str]":
     return out
 
 
-def check_guards(claude_klabauter_root: Path, claude_dir: Path) -> CheckItem:
-    dispatch = claude_klabauter_root / "coordinator_core" / "bash_guards" / "dispatch.py"
+def check_guards(agent_klabauter_root: Path, claude_dir: Path) -> CheckItem:
+    dispatch = agent_klabauter_root / "coordinator_core" / "bash_guards" / "dispatch.py"
     if not dispatch.is_file():
         return CheckItem("guards", False, f"guard dispatcher missing: {dispatch}")
     settings, _ = _settings_json(claude_dir)
@@ -355,7 +355,7 @@ def check_python3(
 
 
 def run_checks(
-    claude_klabauter_root: Path,
+    agent_klabauter_root: Path,
     settings_home_path: Path,
     claude_dir: Path,
     required_repo_keys: "list[str]",
@@ -363,10 +363,10 @@ def run_checks(
     launch_probe: "Optional[Callable[[Path], tuple[bool, str]]]" = None,
 ) -> "list[CheckItem]":
     return [
-        check_forwarders(settings_home_path, claude_klabauter_root),
+        check_forwarders(settings_home_path, agent_klabauter_root),
         check_door(settings_home_path),
         check_forwarder_launch(settings_home_path, probe=launch_probe),
-        check_guards(claude_klabauter_root, claude_dir),
+        check_guards(agent_klabauter_root, claude_dir),
         *check_repo_pointers(required_repo_keys, registry_get),
         check_heavy_admission(registry_get),
         check_statusline(claude_dir),

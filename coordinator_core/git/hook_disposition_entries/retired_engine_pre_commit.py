@@ -1,6 +1,6 @@
-"""The retired claude-klabauter `pre-commit` gate chain: whole-file `remove` for a
+"""The retired agent-klabauter `pre-commit` gate chain: whole-file `remove` for a
 `pre-commit` carrying the registry banner the deleted
-`install_claude_klabauter_precommit_hook` stamped into every hook it wrote.
+`install_agent_klabauter_precommit_hook` stamped into every hook it wrote.
 
 Identification is the banner alone. Hooks written by the coordinator-content-repo and
 meta-repo installers carry their own installer's name in the same sentence and
@@ -13,10 +13,10 @@ from typing import Optional
 
 from coordinator_core.git.hook_dispositions import HookDisposition, Match
 
-ENTRY_ID = "retired-claude-klabauter-pre-commit"
+ENTRY_ID = "retired-agent-klabauter-pre-commit"
 
-# Must equal `_BANNER` in coordinator/bin/remove-claude-klabauter-precommit-hook.py.
-_BANNER = "Registry-driven (coordinator_core.ops.install_claude_klabauter_precommit_hook)"
+# Must equal `_BANNER` in coordinator/bin/remove-agent-klabauter-precommit-hook.py.
+_BANNER = "Registry-driven (coordinator_core.ops.install_agent_klabauter_precommit_hook)"
 
 
 def _identify(text: str) -> Optional[Match]:

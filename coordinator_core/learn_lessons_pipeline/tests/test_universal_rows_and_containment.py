@@ -9,7 +9,7 @@ re-confirmed sub-claims (R00's 2026-09-26 reconfirm audit, item 23a/b/c):
     23c: `coordinator-lesson-promote` prints a repo-relative outbox path,
          never an absolute host path.
 
-Spec backlink: docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md row R23.
+Spec backlink: docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md row R23.
 """
 
 from __future__ import annotations

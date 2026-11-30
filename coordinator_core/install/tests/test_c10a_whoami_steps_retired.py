@@ -1,7 +1,7 @@
 """
 coordinator_core.install.tests.test_c10a_whoami_steps_retired — C10a-1/2 retirement.
 
-Spec: docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md (IBMDT-C2, item 1)
+Spec: docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md (IBMDT-C2, item 1)
 
 `_c10a_steps` (coordinator_core/install/substrate.py) used to run three sub-steps:
 C10a-1 (relocate `coordinator-whoami/` from a legacy install-base dir or the plugin's

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """render-posture-overlay.py — merges a Posture overlay block into a target file.
 
-CLI trampoline over claude-klabauter coordinator_core.ops.render_posture_overlay, per
-DR-047 (DoE owns contract/generator, claude-klabauter owns engine). Performs an
+CLI trampoline over agent-klabauter coordinator_core.ops.render_posture_overlay, per
+DR-047 (DoE owns contract/generator, agent-klabauter owns engine). Performs an
 idempotent managed-section merge (marker-delimited insert/swap), detects
 collisions against markerless legacy '## Posture'/'## Working Style'
 headings, and creates the target when absent. The target is a consumer
@@ -23,7 +23,7 @@ coordinator_data_root.data_root() split-repo ladder — this file no longer
 walks its own on-disk location to find templates/, since templates/ moved
 to coordinator-content-repo in the 2026-07-22 executable-surface migration.
 """
-# render-posture-overlay.py — CLI trampoline over claude-klabauter
+# render-posture-overlay.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.render_posture_overlay.
 #
 # Finish-strangler port (DR-059 / bash-clean-slate residual migration): the
@@ -34,17 +34,17 @@ to coordinator-content-repo in the 2026-07-22 executable-surface migration.
 # HARD threshold) has been fully ported to
 # coordinator_core/ops/render_posture_overlay.py (see
 # test_render_posture_overlay.py). This file is now a thin DoE-side
-# (contract) trampoline over that claude-klabauter (engine) module, per DR-047 (DoE
-# owns contract/generator, claude-klabauter owns engine).
+# (contract) trampoline over that agent-klabauter (engine) module, per DR-047 (DoE
+# owns contract/generator, agent-klabauter owns engine).
 #
 # coordinator_root is resolved HERE (DoE-side) and passed into the op's
 # main() explicitly — the anchor templates (templates/postures/<anchor>.md)
-# are DoE-resident, not claude-klabauter-resident, so the op cannot re-derive this root
-# itself the way a claude-klabauter-native op would. The op no longer reads a
+# are DoE-resident, not agent-klabauter-resident, so the op cannot re-derive this root
+# itself the way a agent-klabauter-native op would. The op no longer reads a
 # size-guard SSOT at all; templates/ is now the only DoE-resident input.
 #
 # Post-2026-07-22 executable-surface migration, this file's own on-disk
-# location (coordinator/bin/ under claude-klabauter) is no longer a valid
+# location (coordinator/bin/ under agent-klabauter) is no longer a valid
 # anchor for templates/ or hooks/ (those stayed in coordinator-content-repo, per DR-047).
 # coordinator_root is now resolved via the shared
 # coordinator_data_root.data_root() split-repo ladder (co-located rung 1 ->
@@ -58,13 +58,13 @@ to coordinator-content-repo in the 2026-07-22 executable-surface migration.
 #   0 — success (insert/swap performed, or --check-only report printed)
 #   1 — usage error / validation failure / collision
 #   2 — engine-root resolution failure OR coordinator_core.ops.
-#       render_posture_overlay not importable (transport/claude-klabauter-link
+#       render_posture_overlay not importable (transport/agent-klabauter-link
 #       failure) — a DEDICATED code, distinct from both business codes
 #       above, per the porter-brief addendum §3b rule that a transport
 #       failure must never collide with a business exit code. This is a
 #       fail-loud validator/gate script (its rc is consumed by install
 #       flows to decide whether the merge happened), so — unlike
-#       coordinator-auto-push's never-block posture — a claude-klabauter-link failure
+#       coordinator-auto-push's never-block posture — a agent-klabauter-link failure
 #       here degrades to a loud, distinguishable exit 2, not a silent 0.
 #
 # Spec backlink: coordinator-content-repo:pln-bash-polyglot-clean-slate-full-5c71ee
@@ -116,7 +116,7 @@ def __getattr__(name: str):
 
 def _import_main():
     _bootstrap_engine()
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.render_posture_overlay import main as _op_main
 
     return _op_main
@@ -124,7 +124,7 @@ def _import_main():
 
 def _import_recorder():
     _bootstrap_engine()
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import recording_declared_writes
 
     return recording_declared_writes
@@ -155,7 +155,7 @@ def main(argv: "list[str] | None" = None) -> int:
         op_main = _import_main()
     except RuntimeError as exc:
         print(
-            f"render-posture-overlay.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"render-posture-overlay.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 2

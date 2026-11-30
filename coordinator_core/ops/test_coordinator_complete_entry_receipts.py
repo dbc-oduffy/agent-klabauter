@@ -37,7 +37,7 @@ def _receipt_fm(rid: str, actual, dlv: str = "dlv-demo-222222") -> dict:
         "baton_id": None,
         "deliverable_id": dlv,
         "workstream_id": None,
-        "repo": "claude-klabauter",
+        "repo": "agent-klabauter",
         "plan_path": f"docs/plans/{_SLUG}.md",
         "branch": "main",
         "run": {"kind": "execute-plan", "id": "x.workflow"},

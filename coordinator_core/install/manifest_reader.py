@@ -47,7 +47,7 @@ Python at all:
      derived from the SCRIPT'S OWN FILE PATH (``scripts/lib`` -> two levels
      up) when no repo_root is supplied — a fallback that only makes sense
      because manifest_reader.sh lives inside the coordinator-content-repo coordinator/
-     tree it is resolving paths within. This claude-klabauter module has no analogous
+     tree it is resolving paths within. This agent-klabauter module has no analogous
      co-located tree to derive from, so repo_root is REQUIRED here (via
      argument or $REPO_ROOT) — callers get a loud ValueError instead of a
      silently-wrong guess, which is the stricter (not weaker) failure mode.

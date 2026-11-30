@@ -21,7 +21,7 @@ _SHAPE = {
     "copy_posture": "copy-out",
     "maturity": "live",
     "provenance": "curated",
-    "source_repo": "claude-klabauter",
+    "source_repo": "agent-klabauter",
 }
 _CAP = {
     "capability_id": "c1",
@@ -30,10 +30,10 @@ _CAP = {
     "consume_seam": "ops.x",
     "maturity": "live",
     "provenance": "curated",
-    "host_repo": "claude-klabauter",
+    "host_repo": "agent-klabauter",
 }
 _MANIFEST_BASE = {
-    "host_repo": "claude-klabauter",
+    "host_repo": "agent-klabauter",
     "generated_at": "2026-10-22T00:00:00Z",
     "refresh_cadence": "P7D",
     "capabilities": [_CAP],

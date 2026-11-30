@@ -7,7 +7,7 @@ terminal — a doctor that reports OK on a broken layer is worse than no doctor,
 converts "something is wrong" into "something is wrong and the tool says it isn't".
 
 These drive the real CLI as a subprocess rather than calling the op directly. Invocation is
-part of what is under test: the trampoline resolves its own claude-klabauter root and the whole point is
+part of what is under test: the trampoline resolves its own agent-klabauter root and the whole point is
 that it runs with no Claude Code process involved.
 
 Fixtures point `MACHINE_LOCAL_REPOS_CONTENT_ROOT` at a throwaway tree. Never at the live one — a health check
@@ -32,8 +32,8 @@ pytestmark = [
     pytest.mark.cadence,
 ]
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
-_DOCTOR = _CLAUDE_KLABAUTER_ROOT / "coordinator" / "bin" / "doctor.py"
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+_DOCTOR = _AGENT_KLABAUTER_ROOT / "coordinator" / "bin" / "doctor.py"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -47,7 +47,7 @@ def test_default_doctor_names_runnable_registry_repair_for_missing_root(monkeypa
         if not pointer.is_file():
             raise RuntimeError("no engine pointer")
         import tomllib
-        return tomllib.loads(pointer.read_text())["repos.claude_klabauter"]
+        return tomllib.loads(pointer.read_text())["repos.agent_klabauter"]
 
     monkeypatch.setattr("coordinator_core.engine_root.coordinator_engine_root", engine)
     # Keep the production entry/report, isolating unrelated host probes.
@@ -55,10 +55,10 @@ def test_default_doctor_names_runnable_registry_repair_for_missing_root(monkeypa
         doctor.DoctorReport(layers=[doctor._check_sibling_resolution()]), []))
     assert doctor.main([]) == 1
     out = capsys.readouterr().out
-    repair = _CLAUDE_KLABAUTER_ROOT / "coordinator" / "bin" / "machine-local.py"
+    repair = _AGENT_KLABAUTER_ROOT / "coordinator" / "bin" / "machine-local.py"
     assert str(repair) in out and str(pointer) in out
     result = subprocess.run(
-        [sys.executable, str(repair), "set", "repos.claude_klabauter", str(_CLAUDE_KLABAUTER_ROOT)],
+        [sys.executable, str(repair), "set", "repos.agent_klabauter", str(_AGENT_KLABAUTER_ROOT)],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
         env=dict(os.environ, MACHINE_LOCAL_REGISTRY_DIR=str(pointer.parent)), creationflags=_NO_WINDOW)
     assert result.returncode == 0, result.stderr
@@ -111,13 +111,13 @@ def _write_hooks_exec_form(checkout: Path, script_token: str) -> None:
 
 
 def _isolated_settings_home(checkout: Path) -> Path:
-    """Throwaway settings-home carrying a current resolve-claude-klabauter shim, so the machine's
+    """Throwaway settings-home carrying a current resolve-agent-klabauter shim, so the machine's
     real installed shim and registered clones cannot decide the healthy verdict."""
     home = checkout.parent / "settings-home"
     (home / "bin").mkdir(parents=True, exist_ok=True)
     shutil.copy(
-        _CLAUDE_KLABAUTER_ROOT / "coordinator" / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py",
-        home / "bin" / "_resolve_claude_klabauter.py",
+        _AGENT_KLABAUTER_ROOT / "coordinator" / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py",
+        home / "bin" / "_resolve_agent_klabauter.py",
     )
     _seed_engine_site(home)
     from coordinator_core.group_em.box_registry import ensure_identity
@@ -174,19 +174,19 @@ def _run_doctor(checkout: Path, *args: str) -> subprocess.CompletedProcess:
         # BROKEN under pytest (the machine-local registry is not reachable there) and every
         # assertion about the hook layer ends up hostage to an unrelated one.
         #
-        # COORDINATOR_ENGINE_ROOT, not CLAUDE_KLABAUTER_ROOT. C14 (`fb1421af2`) stopped `engine_root`
+        # COORDINATOR_ENGINE_ROOT, not AGENT_KLABAUTER_ROOT. C14 (`fb1421af2`) stopped `engine_root`
         # honouring the old name -- it is read now only to emit the "no longer honoured"
         # advisory -- so the pin above silently stopped landing and the hostage situation
         # this comment describes came back, as four reds that read as unrelated. This file
         # is the same population as
-        # state/bug-backlog/2026-08-25-fixture-env-dicts-still-pin-the-retired-claude-klabauter-live-root,
+        # state/bug-backlog/2026-08-25-fixture-env-dicts-still-pin-the-retired-agent-klabauter-live-root,
         # missed by that sweep because a fixture WRITES the var and never reads it.
         env=dict(
             os.environ,
             MACHINE_LOCAL_REPOS_CONTENT_ROOT=str(checkout),
             CLAUDE_PLUGIN_ROOT=str(checkout / "coordinator"),
-            REPO_PROJECT_MAKIMA=str(_CLAUDE_KLABAUTER_ROOT),
-            COORDINATOR_ENGINE_ROOT=str(_CLAUDE_KLABAUTER_ROOT),
+            REPO_PROJECT_MAKIMA=str(_AGENT_KLABAUTER_ROOT),
+            COORDINATOR_ENGINE_ROOT=str(_AGENT_KLABAUTER_ROOT),
             # Empty machine-local registry: the git-hook currency layer otherwise
             # reads this machine's real registered clones.
             COORDINATOR_SETTINGS_HOME=str(settings_home),
@@ -698,7 +698,7 @@ def test_bare_directory_is_still_not_a_content_root(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# P105-C5 — resolve-claude-klabauter shim freshness (Layer 6)
+# P105-C5 — resolve-agent-klabauter shim freshness (Layer 6)
 #
 # Driven in-process (direct calls to `_check_shim_freshness`/`run_doctor`),
 # not through the CLI subprocess: the seam under test is a pure filesystem
@@ -709,18 +709,18 @@ def test_bare_directory_is_still_not_a_content_root(tmp_path: Path):
 
 
 def _fresh_source_tree(tmp_path: Path, body: str = "print('source')\n") -> Path:
-    root = tmp_path / "claude-klabauter-source"
+    root = tmp_path / "agent-klabauter-source"
     (root / "coordinator_core").mkdir(parents=True)
-    shim_dir = root / "coordinator" / "lib" / "resolve-claude-klabauter"
+    shim_dir = root / "coordinator" / "lib" / "resolve-agent-klabauter"
     shim_dir.mkdir(parents=True)
-    (shim_dir / "_resolve_claude_klabauter.py").write_text(body, encoding="utf-8")
+    (shim_dir / "_resolve_agent_klabauter.py").write_text(body, encoding="utf-8")
     return root
 
 
 def _install_shim(settings_home: Path, body: str) -> Path:
     bin_dir = settings_home / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    shim = bin_dir / "_resolve_claude_klabauter.py"
+    shim = bin_dir / "_resolve_agent_klabauter.py"
     shim.write_text(body, encoding="utf-8")
     return shim
 
@@ -791,7 +791,7 @@ def test_shim_freshness_unresolvable_source_is_unknown(tmp_path: Path, monkeypat
     import coordinator_core.engine_root as engine_root_mod
 
     def _raise():
-        raise RuntimeError("cannot resolve CLAUDE_KLABAUTER_ROOT")
+        raise RuntimeError("cannot resolve AGENT_KLABAUTER_ROOT")
 
     monkeypatch.setattr(engine_root_mod, "coordinator_engine_root", _raise)
 
@@ -819,10 +819,10 @@ def test_shim_freshness_fix_does_not_touch_the_shim(tmp_path: Path, monkeypatch)
 
     report, fix_report = doctor.run_doctor(fix=True)
 
-    shim_layer = next(l for l in report.layers if l.name == "Resolve-claude-klabauter shim freshness")
+    shim_layer = next(l for l in report.layers if l.name == "Resolve-agent-klabauter shim freshness")
     assert shim_layer.status == "broken"
     assert shim.read_text(encoding="utf-8") == stale_body
-    assert not any("_resolve_claude_klabauter" in line for line in fix_report)
+    assert not any("_resolve_agent_klabauter" in line for line in fix_report)
 
 
 def test_a_healthy_install_exits_zero_and_a_double_delivered_hook_exits_one(checkout: Path):
@@ -840,8 +840,8 @@ def test_a_healthy_install_exits_zero_and_a_double_delivered_hook_exits_one(chec
         env=dict(
             os.environ,
             MACHINE_LOCAL_REPOS_CONTENT_ROOT=str(checkout),
-            REPO_PROJECT_MAKIMA=str(_CLAUDE_KLABAUTER_ROOT),
-            COORDINATOR_ENGINE_ROOT=str(_CLAUDE_KLABAUTER_ROOT),
+            REPO_PROJECT_MAKIMA=str(_AGENT_KLABAUTER_ROOT),
+            COORDINATOR_ENGINE_ROOT=str(_AGENT_KLABAUTER_ROOT),
             COORDINATOR_SETTINGS_HOME=str(checkout.parent / "settings-home"),
             CLAUDE_PLUGIN_ROOT=str(checkout / "coordinator"),
             MACHINE_LOCAL_REGISTRY_DIR=str(checkout.parent / "settings-home" / "machine-local"),

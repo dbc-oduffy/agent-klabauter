@@ -104,7 +104,7 @@ def _ctx(body):
 
 
 def test_additional_context_is_nested_where_the_harness_reads_it():
-    """MEASURED against harness 2.1.245 (claude-klabauter-0e): the top-level key is IGNORED
+    """MEASURED against harness 2.1.245 (agent-klabauter-0e): the top-level key is IGNORED
     and the nested one is honoured, discriminated by sending each shape alone. A top-level
     copy is not a harmless duplicate -- it is the injection silently going nowhere."""
     frame = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"additionalContext": "sentinel"}}).encode("utf-8")

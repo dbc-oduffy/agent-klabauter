@@ -1,5 +1,5 @@
 """AST ratchet: no module under `coordinator_core/` or `coordinator/bin/`
-resolves the retired `CLAUDE_KLABAUTER_ROOT` engine-root env var directly -- it must
+resolves the retired `AGENT_KLABAUTER_ROOT` engine-root env var directly -- it must
 route through `coordinator_core.engine_root.coordinator_engine_root_env()`.
 
 Clone of `coordinator_core/ops/eol/tests/test_eol_root_env_reads.py`, whose
@@ -17,12 +17,12 @@ the artifact that survives that, and it costs no subprocess, staying on the
 fast tier.
 
 THREE LEGS. The laundering shapes seen across this repo:
-  Leg 1 -- a bare `os.environ.get/pop/[...]("CLAUDE_KLABAUTER_ROOT")` read.
-  Leg 2 -- a module constant (`_CLAUDE_KLABAUTER_ROOT_ENV = "CLAUDE_KLABAUTER_ROOT"`) plus a bare
-    `os.environ.get(_CLAUDE_KLABAUTER_ROOT_ENV, ...)` read elsewhere -- leg 1 alone
+  Leg 1 -- a bare `os.environ.get/pop/[...]("AGENT_KLABAUTER_ROOT")` read.
+  Leg 2 -- a module constant (`_AGENT_KLABAUTER_ROOT_ENV = "AGENT_KLABAUTER_ROOT"`) plus a bare
+    `os.environ.get(_AGENT_KLABAUTER_ROOT_ENV, ...)` read elsewhere -- leg 1 alone
     misses this because the literal never appears at the read site.
   Leg 3 -- the retired literal appearing ANYWHERE else in executable code
-    (e.g. `for _var in ("COORDINATOR_ENGINE_ROOT", "CLAUDE_KLABAUTER_ROOT"): ... =
+    (e.g. `for _var in ("COORDINATOR_ENGINE_ROOT", "AGENT_KLABAUTER_ROOT"): ... =
     os.environ.get(_var, "")` -- a tuple element read through a loop
     variable, so neither leg 1 (no literal at the read site) nor leg 2 (no
     assignment of the literal to a bare Name) sees it).
@@ -34,14 +34,14 @@ exactly what `EXCLUDED_PATHS` below records once, per file, so leg 3 does
 not have to re-litigate it on every run.
 
 WORD BOUNDARIES ARE EXACT-LITERAL, not substring, on ALL THREE legs: each
-leg matches a Python string/name constant EQUAL to `"CLAUDE_KLABAUTER_ROOT"`, never a
-substring search. `CLAUDE_KLABAUTER_ROOT_SKEW_QUIET`/`CLAUDE_KLABAUTER_ROOT_SKEW_VERBOSE`
-(advisory kill-switches in `coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py`)
+leg matches a Python string/name constant EQUAL to `"AGENT_KLABAUTER_ROOT"`, never a
+substring search. `AGENT_KLABAUTER_ROOT_SKEW_QUIET`/`AGENT_KLABAUTER_ROOT_SKEW_VERBOSE`
+(advisory kill-switches in `coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py`)
 are DIFFERENT string constants and never trip this test -- an earlier census
 wrongly condemned that whole file over exactly this conflation. The same
 exact-equality property is why prose sentences, docstrings, and error
 messages that merely MENTION the name (e.g. an f-string ending
-"...verify CLAUDE_KLABAUTER_ROOT") do not trip leg 3 either: implicit adjacent-string
+"...verify AGENT_KLABAUTER_ROOT") do not trip leg 3 either: implicit adjacent-string
 concatenation (including an f-string concatenated with plain string
 literals) folds into ONE ast.Constant holding the full joined text at parse
 time, which is never equal to the bare four-character-shorter literal —
@@ -75,7 +75,7 @@ import pytest
 #: The one retired root-resolution var name this ratchet governs.
 pytestmark = pytest.mark.complete
 
-ROOT_ENV_NAMES = frozenset({"CLAUDE_KLABAUTER_ROOT"})
+ROOT_ENV_NAMES = frozenset({"AGENT_KLABAUTER_ROOT"})
 
 #: Family prefixes this ratchet governs -- widened from `coordinator_core/ops/`
 #: (C23's first landing) to full engine + CLI scope in the same chunk, once
@@ -102,7 +102,7 @@ EXCLUDED_PATHS: dict[str, str] = {
         "consumed by the legacy State-1 CLIs (coordinator-queue-append, "
         "coordinator-lesson-promote, coordinator-harvest-deferrals, "
         "regen-cockpit-schema, klabauter-channel) that must keep working "
-        "before coordinator_core is importable; claude_klabauter_root() IS the "
+        "before coordinator_core is importable; agent_klabauter_root() IS the "
         "primitive those callers use to find where coordinator_core lives, "
         "so importing the accessor here is the same chicken-and-egg cc_invoke's "
         "own AC13 rung exists to avoid. Precedence duplicated by hand."
@@ -125,26 +125,26 @@ EXCLUDED_PATHS: dict[str, str] = {
         "KEY/VALUE (data), never a value-read."
     ),
     "coordinator/bin/regen-cockpit-schema.py": (
-        "deliberately EXPORTS both COORDINATOR_ENGINE_ROOT and CLAUDE_KLABAUTER_ROOT to "
+        "deliberately EXPORTS both COORDINATOR_ENGINE_ROOT and AGENT_KLABAUTER_ROOT to "
         "a child process's environment during the rename window (C11's "
         "dual-write shape) -- a write site, not a read site."
     ),
     "coordinator/bin/append-goal-event.py": (
-        "deliberately EXPORTS both COORDINATOR_ENGINE_ROOT and CLAUDE_KLABAUTER_ROOT to "
+        "deliberately EXPORTS both COORDINATOR_ENGINE_ROOT and AGENT_KLABAUTER_ROOT to "
         "a child process's environment during the rename window -- a write "
         "site, not a read site."
     ),
     "coordinator/bin/coordinator-compute-layer-scaffold.py": (
-        "error-string marker -- `\"CLAUDE_KLABAUTER_ROOT\" in msg` classifies a "
+        "error-string marker -- `\"AGENT_KLABAUTER_ROOT\" in msg` classifies a "
         "transport failure message a downstream engine might still emit; "
         "not a value-read of the caller's own environment."
     ),
     "coordinator/bin/coordinator-workflow-scaffold.py": (
-        "error-string marker -- `\"CLAUDE_KLABAUTER_ROOT\" in msg` classifies a "
+        "error-string marker -- `\"AGENT_KLABAUTER_ROOT\" in msg` classifies a "
         "transport failure message a downstream engine might still emit; "
         "not a value-read of the caller's own environment."
     ),
-    "bin/claude-klabauter-doctor-probe.py": (
+    "bin/agent-klabauter-doctor-probe.py": (
         "C23 second-rung carve-out. Rung 1 reads COORDINATOR_ENGINE_ROOT "
         "first; the retired name is kept as an explicitly-labelled second "
         "rung because this is a DIAGNOSTIC run against boxes in unknown "
@@ -155,7 +155,7 @@ EXCLUDED_PATHS: dict[str, str] = {
     ),
     "scripts/setup.py": (
         "C23 second-rung carve-out, plus two deliberate dual-EXPORT sites. "
-        "resolve_claude_klabauter_root() reads COORDINATOR_ENGINE_ROOT first and keeps "
+        "resolve_agent_klabauter_root() reads COORDINATOR_ENGINE_ROOT first and keeps "
         "the retired name as a labelled second rung because an INSTALLER runs "
         "against un-migrated boxes -- precisely the population still "
         "exporting the old spelling. install_bin_forwarders and "
@@ -240,7 +240,7 @@ def _env_reads(path: Path, names: frozenset[str]) -> list[tuple[int, str]]:
 def _env_name_constants(path: Path, names: frozenset[str]) -> list[tuple[int, str]]:
     """(lineno, env_name) for every assignment of a literal in `names` to a
     bare name, at any scope. Leg 2 -- the laundering shape: a module constant
-    like `_CLAUDE_KLABAUTER_ROOT_ENV = "CLAUDE_KLABAUTER_ROOT"` (or any local alias of the same
+    like `_AGENT_KLABAUTER_ROOT_ENV = "AGENT_KLABAUTER_ROOT"` (or any local alias of the same
     shape) that a later `os.environ.get(<the name>)` reads without the literal
     ever appearing at the read site, so leg 1 alone would miss it.
     """
@@ -294,10 +294,10 @@ def test_family_has_modules(prefixes: tuple[str, ...]) -> None:
 
 @pytest.mark.parametrize("prefixes", [FAMILY_PREFIXES], ids=["engine+bin"])
 def test_family_reads_no_root_env_directly(prefixes: tuple[str, ...]) -> None:
-    """No module in the family reads the retired `CLAUDE_KLABAUTER_ROOT` var via `os.environ`.
+    """No module in the family reads the retired `AGENT_KLABAUTER_ROOT` var via `os.environ`.
 
     A hit here means the retired name has crept back into a value-read path:
-    a caller is trusting `os.environ.get("CLAUDE_KLABAUTER_ROOT", ...)` for the answer
+    a caller is trusting `os.environ.get("AGENT_KLABAUTER_ROOT", ...)` for the answer
     instead of going through `coordinator_core.engine_root.coordinator_engine_root_env`,
     the one seam the C10/C14/C23 rename converged on. Fix it by routing the
     call site through that accessor (pass a short stable `site` tag, e.g. the
@@ -313,7 +313,7 @@ def test_family_reads_no_root_env_directly(prefixes: tuple[str, ...]) -> None:
                 f"{rel}: " + ", ".join(f"line {ln} ({name})" for ln, name in hits)
             )
     assert offenders == [], (
-        "module(s) read the retired CLAUDE_KLABAUTER_ROOT env var directly instead of "
+        "module(s) read the retired AGENT_KLABAUTER_ROOT env var directly instead of "
         "through coordinator_core.engine_root.coordinator_engine_root_env:\n"
         + "\n".join(offenders)
         + "\n\nRoute the read through the accessor -- it is the one seam every "
@@ -326,7 +326,7 @@ def test_family_declares_no_root_env_name_constant(prefixes: tuple[str, ...]) ->
     """No module in the family launders the retired root env-var name through
     a constant.
 
-    This is the shape that bites: `_CLAUDE_KLABAUTER_ROOT_ENV = "CLAUDE_KLABAUTER_ROOT"` plus a
+    This is the shape that bites: `_AGENT_KLABAUTER_ROOT_ENV = "AGENT_KLABAUTER_ROOT"` plus a
     bare read elsewhere passes leg 1 (no literal at the read site) but is
     caught here. A hit means the same thing as the leg-1 failure above --
     the retired name has crept back into a value-read path -- fix it the
@@ -342,7 +342,7 @@ def test_family_declares_no_root_env_name_constant(prefixes: tuple[str, ...]) ->
                 f"{rel}: " + ", ".join(f"line {ln} ({name})" for ln, name in hits)
             )
     assert offenders == [], (
-        "module(s) declare the retired CLAUDE_KLABAUTER_ROOT env-var name as a "
+        "module(s) declare the retired AGENT_KLABAUTER_ROOT env-var name as a "
         "local/module constant:\n"
         + "\n".join(offenders)
         + "\n\nthis is the laundering shape a bare os.environ scan misses -- "
@@ -353,12 +353,12 @@ def test_family_declares_no_root_env_name_constant(prefixes: tuple[str, ...]) ->
 
 @pytest.mark.parametrize("prefixes", [FAMILY_PREFIXES], ids=["engine+bin"])
 def test_family_contains_no_bare_root_env_literal(prefixes: tuple[str, ...]) -> None:
-    """No module in the family contains the retired CLAUDE_KLABAUTER_ROOT literal
+    """No module in the family contains the retired AGENT_KLABAUTER_ROOT literal
     anywhere in executable code, outside a named `EXCLUDED_PATHS` exception.
 
     Leg 3 -- subsumes legs 1 and 2 as a presence check; it exists for the
     laundering shape neither of them sees, e.g.
-    `for _var in ("COORDINATOR_ENGINE_ROOT", "CLAUDE_KLABAUTER_ROOT"): os.environ.get(_var)`
+    `for _var in ("COORDINATOR_ENGINE_ROOT", "AGENT_KLABAUTER_ROOT"): os.environ.get(_var)`
     (a tuple element read through a loop variable). A hit here means the
     retired name has crept back into this file in SOME form that reads as a
     value-read, a laundered constant, or an unclassified new shape -- the
@@ -378,7 +378,7 @@ def test_family_contains_no_bare_root_env_literal(prefixes: tuple[str, ...]) -> 
                 f"{rel}: " + ", ".join(f"line {ln} ({name})" for ln, name in hits)
             )
     assert offenders == [], (
-        "module(s) contain the retired CLAUDE_KLABAUTER_ROOT literal in executable code, "
+        "module(s) contain the retired AGENT_KLABAUTER_ROOT literal in executable code, "
         "outside a named EXCLUDED_PATHS exception:\n"
         + "\n".join(offenders)
         + "\n\nRoute the read through "
@@ -395,7 +395,7 @@ def test_leg3_catches_the_tuple_loop_laundering_shape_that_legs_1_and_2_miss(
 
     Plants the real defect this leg was added for --
     `coordinator/bin/reap-integrated-review-findings.py`'s
-    `for _var in ("COORDINATOR_ENGINE_ROOT", "CLAUDE_KLABAUTER_ROOT"): os.environ.get(_var, "")`
+    `for _var in ("COORDINATOR_ENGINE_ROOT", "AGENT_KLABAUTER_ROOT"): os.environ.get(_var, "")`
     -- into a synthetic file and asserts leg 3 reports a hit on it, while
     confirming legs 1 and 2 do NOT (that gap is exactly why leg 3 exists).
     """
@@ -404,7 +404,7 @@ def test_leg3_catches_the_tuple_loop_laundering_shape_that_legs_1_and_2_miss(
         "import os\n"
         "\n"
         "def _reap_seam_present():\n"
-        "    for _var in (\"COORDINATOR_ENGINE_ROOT\", \"CLAUDE_KLABAUTER_ROOT\"):\n"
+        "    for _var in (\"COORDINATOR_ENGINE_ROOT\", \"AGENT_KLABAUTER_ROOT\"):\n"
         "        _override = os.environ.get(_var, \"\")\n"
         "        if _override:\n"
         "            return _override\n"
@@ -432,4 +432,4 @@ def test_leg3_catches_the_tuple_loop_laundering_shape_that_legs_1_and_2_miss(
         "test existed; do not remove this test without another equally "
         "concrete live-shape check replacing it."
     )
-    assert leg3_hits[0][1] == "CLAUDE_KLABAUTER_ROOT"
+    assert leg3_hits[0][1] == "AGENT_KLABAUTER_ROOT"

@@ -54,7 +54,7 @@ all live in C0 and are shared with C6's vendored leg.
 ## C6 — the vendored leg (AC8/AC9)
 
 `compute_vendored_staleness` answers the same question for a peer
-(coordinator-content-repo)-owned generator emitting a peer-owned artifact that claude-klabauter only
+(coordinator-content-repo)-owned generator emitting a peer-owned artifact that agent-klabauter only
 CONSUMES — vendored copies read via a resolved peer clone, never written to.
 Its leg-specific work is stamp EXTRACTION ONLY (`_extract_vendored_stamp`
 reads the nested `x-effective-delivery`-shaped block); the comparison itself

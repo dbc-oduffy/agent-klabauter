@@ -29,7 +29,7 @@ OTHER_B, OTHER_E = "<!-- BEGIN other -->", "<!-- END other -->"
 
 
 def test_real_doctrine_fits_agy_cap(tmp_path: Path) -> None:
-    # claude-klabauter carries no global-doctrine/ tree: its own CLAUDE.md stands in as the real doctrine text.
+    # agent-klabauter carries no global-doctrine/ tree: its own CLAUDE.md stands in as the real doctrine text.
     (tmp_path / "global-doctrine" / "rules").mkdir(parents=True)
     (tmp_path / "global-doctrine" / "CLAUDE.md").write_text(
         (REPO / "CLAUDE.md").read_text(encoding="utf-8"), encoding="utf-8")

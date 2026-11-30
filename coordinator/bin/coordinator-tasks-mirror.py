@@ -58,7 +58,7 @@ the sibling the work targets. That is precisely why --repo-root has to be
 stated explicitly here: there is no correct root to infer from cwd.
 
 Windows de-bash campaign (Plan C, Wave E3-d, per-op port): replaces the bash helper
-bin/coordinator-tasks-mirror.sh, which sourced coordinator/lib/coordinator-claude-klabauter-root.sh
+bin/coordinator-tasks-mirror.sh, which sourced coordinator/lib/coordinator-agent-klabauter-root.sh
 + coordinator/lib/resolve-python.sh to build a local coordinator_trusted_root_guard
 shell shim (a `python -c` subprocess dispatching coordinator_core.trusted_root_guard),
 then sourced coordinator/lib/coordinator-session.sh itself just to reach

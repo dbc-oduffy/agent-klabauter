@@ -103,7 +103,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "propagate-test@claude-klabauter.test")
+    _git(repo, "config", "user.email", "propagate-test@agent-klabauter.test")
     _git(repo, "config", "user.name", "Propagate Test")
     _git(repo, "config", "commit.gpgsign", "false")
     # Every real checkout ignores the machine-local tree (`.gitignore`: `.coordinator-local/*`);
@@ -209,7 +209,7 @@ def _base_params(hpath: Path, **overrides) -> dict:
         "summary": "qsent-01 and its gate_dependency are both satisfied",
         "note": (
             "Verified against disk 2026-08-01: blocked_by qsent-01 resolved "
-            "at claude-klabauter/state/handoffs/2026-07-30-qsent-01.md:12, and "
+            "at agent-klabauter/state/handoffs/2026-07-30-qsent-01.md:12, and "
             "the identity carrier this baton left open was decided at "
             "docs/decisions/DR-247.md:3."
         ),

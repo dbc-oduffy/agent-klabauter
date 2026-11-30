@@ -4,7 +4,7 @@
 Ported from coordinator-content-repo `coordinator/bin/writes-ignored-check.py` (W3-C1,
 `docs/plans/2026-09-18-doe-holds-no-scripts.md`). One path-resolution seam changed (§ Path
 resolution): DoE's `_load_spine_reader` treated the engine as a sibling checkout it had to find
-by a fallback ladder (`$HOME/claude-klabauter`, a `parents[3]` guess), because in DoE the engine
+by a fallback ladder (`$HOME/agent-klabauter`, a `parents[3]` guess), because in DoE the engine
 lives in a different repo. That reasoning no longer applies here -- this script now lives INSIDE
 the engine it reads, so `spine_read` is an ordinary "engine" class import: this module's own
 `__file__` parent chain IS the engine root, the same resolution `coordinator/bin/goal-kr-

@@ -71,7 +71,7 @@ no reality-check-scout judgment, no contradiction adjudication, no PM disposal
 decision — this op stops at classification/partition/batch-table emission (plan
 § Negative spec, AC12).
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C10
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C10
 Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.md § D6
 """
 

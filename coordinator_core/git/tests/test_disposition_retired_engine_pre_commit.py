@@ -1,4 +1,4 @@
-"""Banner parity and exactness for the `retired-claude-klabauter-pre-commit` entry."""
+"""Banner parity and exactness for the `retired-agent-klabauter-pre-commit` entry."""
 
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ import pytest
 from coordinator_core.git import hook_dispositions as hd
 from coordinator_core.git.hook_disposition_entries import retired_engine_pre_commit as entry_mod
 
-REMOVER = Path(__file__).resolve().parents[3] / "coordinator/bin/remove-claude-klabauter-precommit-hook.py"
+REMOVER = Path(__file__).resolve().parents[3] / "coordinator/bin/remove-agent-klabauter-precommit-hook.py"
 RETIRED_BODY = (
     "#!/bin/sh\n"
-    "# Registry-driven (coordinator_core.ops.install_claude_klabauter_precommit_hook);\n"
+    "# Registry-driven (coordinator_core.ops.install_agent_klabauter_precommit_hook);\n"
     "# every gate below fails LOUD.\n"
     "exit 0\n"
 )
@@ -39,7 +39,7 @@ def test_banner_equals_standalone_remover_literal():
 
 
 def test_entry_shape():
-    assert entry_mod.ENTRY.id == "retired-claude-klabauter-pre-commit"
+    assert entry_mod.ENTRY.id == "retired-agent-klabauter-pre-commit"
     assert entry_mod.ENTRY.hook_name == "pre-commit"
     assert entry_mod.ENTRY.action == "remove"
 
@@ -48,7 +48,7 @@ def test_bannered_hook_is_removed_with_backup(clone, table):
     root, hooks = clone
     (hooks / "pre-commit").write_bytes(RETIRED_BODY.encode())
     assert hd.apply_repo(root, check_only=False) == [
-        ("retired-claude-klabauter-pre-commit", "pre-commit", "removed")
+        ("retired-agent-klabauter-pre-commit", "pre-commit", "removed")
     ]
     assert not (hooks / "pre-commit").exists()
     assert (hooks / "pre-commit.retired").read_bytes() == RETIRED_BODY.encode()

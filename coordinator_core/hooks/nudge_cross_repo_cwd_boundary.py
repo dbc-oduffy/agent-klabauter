@@ -2,13 +2,13 @@
 warm-engine op.
 
 Port of: coordinator-content-repo coordinator/hooks/scripts/nudge-cross-repo-cwd-boundary.py.
-Fires when a session's cwd crosses into or out of the claude-klabauter engine sibling
+Fires when a session's cwd crosses into or out of the agent-klabauter engine sibling
 repo, flagging that no standing cross-repo commit grant survives the
 crossing. Advisory only — never blocks/denies, always returns a computed
 `additionalContext` envelope or a no-op.
 
 UNRESOLVED SIBLING IS A NO-OP (negative spec, preserved from the DoE port):
-when the claude-klabauter root cannot be resolved, this emits nothing rather than
+when the agent-klabauter root cannot be resolved, this emits nothing rather than
 falling back to a substring match. No module-level mutable state; the root
 is re-resolved fresh on every call.
 """
@@ -24,7 +24,7 @@ from coordinator_core.hooks._payload import field
 from coordinator_core.ipc import register_op
 
 _REMEDIATION = (
-    "[cross-repo boundary] crossed the claude-klabauter repo line -- no commit permission "
+    "[cross-repo boundary] crossed the agent-klabauter repo line -- no commit permission "
     "survives it; a cross-repo commit is checked by ownership. Scoped commits only, never "
     "`-A`/`.`/`-a`."
 )

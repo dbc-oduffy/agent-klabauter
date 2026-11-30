@@ -42,7 +42,7 @@ def _make_git_repo(root: Path) -> Path:
         **no_console_creationflags(),
     )
     subprocess.run(
-        ["git", "config", "user.email", "handoff-columns-query-test@claude-klabauter.test"],
+        ["git", "config", "user.email", "handoff-columns-query-test@agent-klabauter.test"],
         cwd=str(root), capture_output=True, check=True,
         **no_console_creationflags(),
     )

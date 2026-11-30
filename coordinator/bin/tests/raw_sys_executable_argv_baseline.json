@@ -38,6 +38,6 @@
     "coordinator/bin/wsc-coverage-gate-runner.py": 1,
     "coordinator/bin/wsc-session-disposition.py": 1,
     "coordinator/lib/coordinator_session.py": 1,
-    "coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py": 1
+    "coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py": 1
   }
 }

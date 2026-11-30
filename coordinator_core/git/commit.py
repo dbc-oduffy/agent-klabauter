@@ -1581,7 +1581,7 @@ def commit_paths(
     "leg 1 is unavailable" -- it is NOT sanction to call this function
     in-process. The sanctioned routes are `ops/ceremony/commit_v2.py` and a
     scoped `git commit -- <paths>` with a trailer, per DoE's own
-    `agents/git-commit-agent.md`. A doc claude-klabauter does not own
+    `agents/git-commit-agent.md`. A doc agent-klabauter does not own
     (`agents/git-commit-agent.md`, `snippets/scoped-commit-route.md` -- both
     name the parameter `repo_root`) names `repo_root` for the same value
     `ops/dispatch_emit/emit.py` uses throughout, so a stray in-process caller
@@ -1845,7 +1845,7 @@ def commit_paths(
     # carrying stage != 0 entries -- then fails `splice_index`, surfacing as
     # `IndexStaleAfterCommit` AFTER the wrong commit is already unreachable-
     # by-nothing. Observed 2026-09-02: a percolate round pulled
-    # origin/candidate into `claude-klabauter`, conflicted on 31 generated
+    # origin/candidate into `agent-klabauter`, conflicted on 31 generated
     # paths, and committed over the top; the merge parent survived only
     # because the pending commit was still on the remote.
     #
@@ -2800,7 +2800,7 @@ def refresh_stat_in_process(repo: Union[str, Path], paths: Sequence[str]) -> Tup
     git's `ie_modified` treats a size change as modified WITHOUT hashing
     whenever the recorded size is non-zero, so `--refresh` leaves the entry
     stale and `git status` reports ` M` forever while `git diff` (which does
-    hash) shows nothing. Measured at `claude-klabauter`, 2026-09-11: 151 such
+    hash) shows nothing. Measured at `agent-klabauter`, 2026-09-11: 151 such
     paths, index size = CRLF length, worktree = LF length, same blob.
 
     A PURE REFRESH, NEVER A STAGE. An entry is rewritten only when the hash

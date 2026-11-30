@@ -154,7 +154,7 @@ def test_fold_defers_while_another_process_holds_the_fleet_lock(box, unpaused, t
     go._flush_pack(common, _blob_pending(b"first"))
     pack_dir = common / "objects" / "pack"
     before = _pack_files(pack_dir)
-    marker = (pack_dir / "claude-klabauter-tail").read_bytes()
+    marker = (pack_dir / "agent-klabauter-tail").read_bytes()
 
     holder = _spawn(_HOLDER_CHILD, str(tmp_path / "ready"), cwd=tmp_path, stdin=subprocess.PIPE)
     try:
@@ -164,7 +164,7 @@ def test_fold_defers_while_another_process_holds_the_fleet_lock(box, unpaused, t
         holder.stdin.close()
         holder.communicate(timeout=60)
     assert before <= _pack_files(pack_dir), "a pack was deleted while the fleet lock was held elsewhere"
-    assert (pack_dir / "claude-klabauter-tail").read_bytes() == marker
+    assert (pack_dir / "agent-klabauter-tail").read_bytes() == marker
     assert len(_pack_files(pack_dir) - before) == 2, "the deferred flush must still land its own pack"
 
     go._flush_pack(common, _blob_pending(b"third"))

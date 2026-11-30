@@ -304,7 +304,7 @@ def plan_dir(touched_path: Path, sessions_base: Path, worktree_root: Path) -> Di
     # function leaves behind: the sink is created before events are written,
     # so a run that creates the file and writes nothing marks the dir
     # `already_drained` on every subsequent run and can never repair itself.
-    # Eight dirs on claude-klabauter sat that way with 167 stranded claims.
+    # Eight dirs on agent-klabauter sat that way with 167 stranded claims.
     if touch_record.record_carries_content(record_path):
         return DirOutcome(
             touched_path=touched_path,

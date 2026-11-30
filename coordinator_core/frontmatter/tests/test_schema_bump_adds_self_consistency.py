@@ -15,7 +15,7 @@ real vendored schema reds 15-17 vendored pairs at once. See
 state/improvement-queue/2026-08-10-vendored-schemas-have-no-machine-checkab-405eb7f5c628.yaml.
 
 Coverage targets:
-  - key absent → inert (no errors) — every claude-klabauter schema's current state
+  - key absent → inert (no errors) — every agent-klabauter schema's current state
   - x-bump-adds: [] → valid, explicit "this bump adds nothing" claim
   - non-empty list, every entry resolves → valid
   - non-empty list, one entry does not resolve → one error, field-scoped

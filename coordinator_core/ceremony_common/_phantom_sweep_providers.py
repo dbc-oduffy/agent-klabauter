@@ -237,8 +237,8 @@ def sweep_backlog_grind_assemble(monkeypatch: Any) -> PhantomSweepResult:
         "resolve_operator_config",
         lambda: {
             "settings_home": "/fake/settings-home",
-            "claude_klabauter_bin": "/fake/settings-home/bin",
-            "claude_klabauter_root": "/fake/claude-klabauter-live-root",
+            "agent_klabauter_bin": "/fake/settings-home/bin",
+            "agent_klabauter_root": "/fake/agent-klabauter-live-root",
             "content_root": "/fake/content-root",
         },
     )

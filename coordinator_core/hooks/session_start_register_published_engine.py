@@ -1,5 +1,5 @@
 """coordinator_core.hooks.session_start_register_published_engine —
-SessionStart(*) op: self-heals `repos.claude_klabauter` in the machine-local
+SessionStart(*) op: self-heals `repos.agent_klabauter` in the machine-local
 registry so a box that never ran the installer still resolves a published
 engine.
 
@@ -9,26 +9,26 @@ from coordinator-content-repo
 gap: a cloud container clones every fleet repo but installs no machine-local
 registry, so `_engine_root`'s ladder falls past the published-engine rung to
 the sibling walk and resolves an UNSTAMPED live tree, which every op dispatch
-then refuses. The published mirror (`claude-klabauter`) may be sitting right
+then refuses. The published mirror (`agent-klabauter`) may be sitting right
 there as a sibling; this hook registers it.
 
-ADAPTATION (class 1): DoE's `resolve_claude_klabauter_root_with_provenance` (a shim
+ADAPTATION (class 1): DoE's `resolve_agent_klabauter_root_with_provenance` (a shim
 loaded from `_engine_root`) is replaced with this repo's own
 `coordinator_core.engine_root.coordinator_engine_root_with_class()`, which
 already does the identical env-rung/gate resolution IN-PROCESS (see that
-function's own docstring: "wraps ... `resolve_claude_klabauter_root_with_class()`").
+function's own docstring: "wraps ... `resolve_agent_klabauter_root_with_class()`").
 `_registry_value`/`_settings_home_registry_dir`/`machine_local_set` are
 replaced with `coordinator_core.machine_resolver.registry_get`/`registry_set`
 — the same in-process TOML reader/writer every sibling arrival in this row
 uses (DR-071).
 
 SECOND ADAPTATION — discovery. DoE's `discover_published_mirror()` scanned
-for a `claude-klabauter` directory beside `_find_plugin_root`'s own
+for a `agent-klabauter` directory beside `_find_plugin_root`'s own
 DoE-plugin-root candidate — a DoE-side "where is my OWN plugin root" question
-this op has no analogue for (claude-klabauter is not itself a Claude Code plugin). This
+this op has no analogue for (agent-klabauter is not itself a Claude Code plugin). This
 op instead asks the one question that IS answerable from inside the engine
 process: is the tree THIS module's own `__file__` resolves under itself a
-stamped, `claude-klabauter`-named root? If this op is running at all, its own
+stamped, `agent-klabauter`-named root? If this op is running at all, its own
 `coordinator_core` package is by definition on `sys.path` somewhere — when
 that somewhere is a published mirror the caller already resolved (e.g. via
 `hook-run`'s own resolution), self-identifying it is equivalent to (and
@@ -64,8 +64,8 @@ from coordinator_core.hooks._envelope import no_advisory
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_resolver import registry_get, registry_set
 
-_REGISTRY_KEY = "repos.claude_klabauter"
-_MIRROR_DIR_NAME = "claude-klabauter"
+_REGISTRY_KEY = "repos.agent_klabauter"
+_MIRROR_DIR_NAME = "agent-klabauter"
 
 
 def is_stamped_engine_root(candidate: Path) -> bool:

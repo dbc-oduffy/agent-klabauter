@@ -8,9 +8,9 @@ interception if the directory satisfies the gate in
 imports ``coordinator_core.engine_root`` from the candidate and calls
 ``coordinator_engine_root_with_class()``; a bare ``coordinator_core/__init__.py``
 plus the op module under test is not enough, and the candidate is rejected with
-"is not a valid claude-klabauter checkout" rather than being silently ignored.
+"is not a valid agent-klabauter checkout" rather than being silently ignored.
 
-Before C14 (`fb1421af2`) those fixtures pinned the now-retired ``CLAUDE_KLABAUTER_ROOT``,
+Before C14 (`fb1421af2`) those fixtures pinned the now-retired ``AGENT_KLABAUTER_ROOT``,
 which the gate no longer reads at all — so the stub was never consulted, the
 child resolved the real checkout instead, and the test asserted against the
 real op. Repointing such a fixture at the honoured variable is only half the

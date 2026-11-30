@@ -201,7 +201,7 @@ def test_locked_rmw_two_part_eligibility_gate():
     criterion "no-single-machine-assumptions"). Part 2 is a DOCTRINE
     reading, not a runtime check, and is recorded in the research doc:
     `CLAUDE.md`'s "What this repo is" states `state/` is authoritative
-    disk-truth for claude-klabauter's OWN corpus only -- writing a lock sidecar under
+    disk-truth for agent-klabauter's OWN corpus only -- writing a lock sidecar under
     a FOREIGN watched repo's `.git` common dir, at ~18s cadence, three
     writers, is a write into a tree this module does not own. That is a NO,
     disqualifying `held_lock`/`locked_rmw` at their DEFAULT anchor for this

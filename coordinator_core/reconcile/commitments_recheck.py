@@ -30,8 +30,8 @@ checked and it wasn't satisfied yet". The same holds for a record whose
 for a leg ``sibling_fact`` itself could not read (``read_ok: False`` — an
 absent clone, an unreachable git ref, and so on).
 
-Cadence seam: registered as the ``claude-klabauter.commitments.recheck`` doctor probe
-(``bin/doctor-probes.toml``, ``bin/claude-klabauter-doctor-probe.py``), triage=true,
+Cadence seam: registered as the ``agent-klabauter.commitments.recheck`` doctor probe
+(``bin/doctor-probes.toml``, ``bin/agent-klabauter-doctor-probe.py``), triage=true,
 following the exact precedent of
 ``coordinator_core.frontmatter.schema_drift_watch`` — a probe that runs on the
 daily ``--triage``/full doctor cadence so re-resolution happens ON ITS OWN,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""goal-close-day.py — CLI trampoline over claude-klabauter's goal.close_day_apply op
+"""goal-close-day.py — CLI trampoline over agent-klabauter's goal.close_day_apply op
 (coordinator_core/ops/goal_close_day.py).
 
 Purpose: the `coordinator/bin/` door the `/workday-complete` day-goal

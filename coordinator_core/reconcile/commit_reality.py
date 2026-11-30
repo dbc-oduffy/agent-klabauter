@@ -20,7 +20,7 @@ deleted (R3, `docs/plans/2026-09-22-spawn-budget-and-census.md`): `ops/completio
 spawns git through `coordinator_core.git.run.run_git` directly, and this module runs no git at
 all, matching its thesis.
 
-Spec backlink: pln-claude-klabauter-auto-reconcile-pass-off-425848 § C2 (DEC-1) — historical; the DEC-1
+Spec backlink: pln-agent-klabauter-auto-reconcile-pass-off-425848 § C2 (DEC-1) — historical; the DEC-1
 verdict this module implemented is deleted, not the plan's other chunks.
 
 Negative-spec:

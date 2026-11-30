@@ -9,7 +9,37 @@ import pytest
 
 import coordinator_core.git.run as git_run
 from coordinator_core.benchmarks import terminal_commit_full_path as drv
-from coordinator_core.benchmarks.isolated_clone import fresh_git_clone
+from coordinator_core.benchmarks.isolated_clone import clone_engine, fresh_git_clone
+
+
+@pytest.mark.parametrize("stamped", [False, True], ids=["unstamped", "stamped"])
+def test_engine_clone_has_independent_stamp(tmp_path: Path, stamped: bool) -> None:
+    source = tmp_path / "source"
+    stamp = source / "coordinator_core" / "_engine_stamp"
+    stamp.parent.mkdir(parents=True)
+    if stamped:
+        stamp.write_bytes(b"original\n")
+    linked_paths = (
+        "coordinator_core/worker.py",
+        "coordinator_core/nested/_engine_stamp",
+        "coordinator/bin/coordinator-invoke.py",
+        "coordinator/bin/lib/helper.py",
+    )
+    for path in linked_paths:
+        src_file = source / path
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.touch()
+    dest = tmp_path / "clone"
+    clone_engine(source, dest, entrypoint="coordinator-invoke")
+    dest_stamp = dest / "coordinator_core" / "_engine_stamp"
+    assert dest_stamp.read_text(encoding="utf-8").startswith("sha:isolated-clone-")
+    if stamped:
+        assert stamp.read_bytes() == b"original\n"
+        assert not dest_stamp.samefile(stamp)
+    else:
+        assert not stamp.exists()
+    for path in linked_paths:
+        assert (dest / path).samefile(source / path)
 
 
 class _Result:

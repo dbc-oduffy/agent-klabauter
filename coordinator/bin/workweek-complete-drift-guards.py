@@ -5,7 +5,7 @@ dispatch logic, ported out of coordinator-content-repo's coordinator/commands/wo
 
 Purpose: the DoE ceremony file previously carried the *imperative logic*
 (loops, conditionals, rc-branch ladders) around a handful of already-existing
-Claude-klabauter CLIs — this file is that logic's new home, callable as a single
+Agent-klabauter CLIs — this file is that logic's new home, callable as a single
 subcommand-shaped CLI so the ceremony file can shrink each step to a thin
 one-line invocation instead of a bespoke bash block.
 

@@ -105,7 +105,7 @@ def _init_risky_repo(root: Path, *, autocrlf: str) -> None:
     hazard identically on every platform this suite runs on."""
     root.mkdir(parents=True, exist_ok=True)
     _git("init", "-b", "main", cwd=root)
-    _git("config", "user.email", "publish-git-archive-eol-regimes-test@claude-klabauter.test", cwd=root)
+    _git("config", "user.email", "publish-git-archive-eol-regimes-test@agent-klabauter.test", cwd=root)
     _git("config", "user.name", "Publish Git Archive Eol Regimes Test", cwd=root)
     _git("config", "commit.gpgsign", "false", cwd=root)
     _git("config", "core.autocrlf", autocrlf, cwd=root)

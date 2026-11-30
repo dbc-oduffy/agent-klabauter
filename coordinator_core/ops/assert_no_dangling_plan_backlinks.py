@@ -213,7 +213,7 @@ _EXCLUDED_ROOT_PREFIXES = (
     # this repo has no authority to rewrite it.
     #
     # NEGATIVE-SPEC: this scopes the gate to text this repo authors; it does NOT
-    # relax the citation rule. A bare foreign id in claude-klabauter-authored prose (a
+    # relax the citation rule. A bare foreign id in agent-klabauter-authored prose (a
     # plan body, a wiki page, source) still fails, and must be repo-qualified
     # per `docs/wiki/spec-backlink-convention.md`.
     "cross-repo/",

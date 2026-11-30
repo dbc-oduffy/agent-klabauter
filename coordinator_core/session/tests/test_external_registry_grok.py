@@ -81,7 +81,7 @@ def test_grok_register_lookup_snapshot_and_unregister(tmp_path: Path, monkeypatc
     monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
     monkeypatch.setattr(harness_registry, "registry_dir", lambda: None)
 
-    cwd = tmp_path / "claude-klabauter"
+    cwd = tmp_path / "agent-klabauter"
     cwd.mkdir()
 
     grok_parents = [_proc("zsh", pid=400), _proc("grok", ["grok"], pid=401)]
@@ -90,7 +90,7 @@ def test_grok_register_lookup_snapshot_and_unregister(tmp_path: Path, monkeypatc
         create_time=lambda: 1700000000.0,
         is_running=lambda: True,
     ))
-    grok_name = "grok-claude-klabauter-01a205b1-on-mac-mini"
+    grok_name = "grok-agent-klabauter-01a205b1-on-mac-mini"
     rec = registry.register_current({
         "session_id": SID_GROK,
         "cwd": str(cwd),

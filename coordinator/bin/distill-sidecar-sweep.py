@@ -20,18 +20,18 @@ Usage:
 Read-only invariant: performs no writes / deletions. Emits JSON only.
 
 Relocated from bin/distill-sidecar-sweep.py (DEC-3, 2026-07-23
-Claude-klabauter-driven-ceremony-redesign) to coordinator/bin/ conventions — discoverability
-(fleet `resolve-claude-klabauter-bin` machinery points at coordinator/bin, not top-level bin/)
+Agent-klabauter-driven-ceremony-redesign) to coordinator/bin/ conventions — discoverability
+(fleet `resolve-agent-klabauter-bin` machinery points at coordinator/bin, not top-level bin/)
 plus Windows `.cmd` twin coverage. The old bin/ path is now a thin deprecation
 forwarder; see that file. The engine root is resolved via cc_invoke's
-resolve_colocated_claude_klabauter_root ladder: this file's own coordinator/bin/ parent-of-
+resolve_colocated_agent_klabauter_root ladder: this file's own coordinator/bin/ parent-of-
 parent location is tried FIRST (self-location, zero external dependency, cannot be
-unset) and accepted once it probes as a real claude-klabauter checkout; the machine-local
+unset) and accepted once it probes as a real agent-klabauter checkout; the machine-local
 registry lookup is a fallback reached only if that probe misses (this file has been
-published/vendored to a location outside the claude-klabauter checkout).
+published/vendored to a location outside the agent-klabauter checkout).
 
 Spec backlink: pln-distill-ceremony-mechanical-su-1bcb38 § C2
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C6
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C6
 """
 
 from __future__ import annotations

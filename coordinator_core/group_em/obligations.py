@@ -13,7 +13,7 @@ because nothing on this plane ever wrote to it.
 Coordinator-content-repo's, and it is read-modify-whole-file-rewrite (`_write_records` in
 `coordinator/hooks/scripts/_next_move_ledger.py`, resolved via
 the content root, never a hardcoded drive path) -- atomic for
-one writer, lossy for two. An earlier revision of this chunk had claude-klabauter
+one writer, lossy for two. An earlier revision of this chunk had agent-klabauter
 append to it directly, on the mistaken assurance that session directories
 are "disjoint by construction"; that assurance was about directories, not
 about two planes racing to rewrite the SAME peer's file on the SAME `Stop`

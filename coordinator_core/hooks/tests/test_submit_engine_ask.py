@@ -699,17 +699,17 @@ def test_a_bare_registered_repo_name_resolves_and_others_keep_their_behaviour(tm
     from coordinator_core import machine_resolver
 
     root = _repo(tmp_path)
-    reg = {"repos.claude_klabauter": str(root)}
+    reg = {"repos.agent_klabauter": str(root)}
     monkeypatch.setattr(machine_resolver, "registry_get", lambda key: reg.get(key))
-    assert mod._registry_repo("claude-klabauter") == (str(root), None)
-    assert mod._registry_repo("repos.claude_klabauter") == (str(root), None)
+    assert mod._registry_repo("agent-klabauter") == (str(root), None)
+    assert mod._registry_repo("repos.agent_klabauter") == (str(root), None)
     assert mod._registry_repo(str(root)) == (str(root), None)
     assert mod._registry_repo("unregistered-name") == ("unregistered-name", None)
     assert "no registry key" in mod._registry_repo("repos.nope")[1]
     emit = _Emit()
     outside = tmp_path / "outside"
     outside.mkdir()
-    mod.evaluate(_payload(root, {"ask": "a", "repo": "claude-klabauter"}, cwd=str(outside)), emit=emit)
+    mod.evaluate(_payload(root, {"ask": "a", "repo": "agent-klabauter"}, cwd=str(outside)), emit=emit)
     assert emit.calls[0][1] == root
 
 

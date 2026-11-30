@@ -44,5 +44,5 @@ def test_the_named_segment_is_the_git_command_not_the_whole_chain():
 
 def test_flags_taking_a_value_do_not_hide_the_subcommand():
     assert dispatch_checks._piped_exit_code_chain(
-        "git -C C:/claude-klabauter commit -F m.txt | tail -1"
+        "git -C C:/agent-klabauter commit -F m.txt | tail -1"
     ) is not None

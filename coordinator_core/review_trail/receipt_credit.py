@@ -95,7 +95,7 @@ the lookup rather than at module scope, so a caller whose commits are all
 already credited by the store pays none of it.
 
 THE UNIT IS WEAKER THAN THE CRITERION IT SERVES, and this is a chosen limit
-rather than an oversight. Ruled by claude-klabauter-ba 2026-08-28, who owns the
+rather than an oversight. Ruled by agent-klabauter-ba 2026-08-28, who owns the
 merge gate this feeds: land it, and write the gap down where the next reader
 will hit it.
 

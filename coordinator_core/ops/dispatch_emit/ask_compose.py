@@ -4709,6 +4709,8 @@ def _single_exit_review(blocks: list[str]) -> str:
     prep = prep.replace(_REVIEW_PREP_BIND, "  if (!_halted) _reviewPrep = (() => {\n", 1)
     prep = prep.replace(slice_id_exit, slice_id_exit.replace("return ", "_halted = ", 1))
     prep = prep.replace(out_of_group_guard, "  if (!_halted && _outOfGroupAt >= 0) {", 1)
+    rpc_exit = "return { halted: 'review.prep RPC error'"
+    prep = prep.replace(rpc_exit, rpc_exit.replace("return ", "_halted = ", 1), 1)
     prep = prep.replace(_REVIEW_NOOP_EXIT, "_halted = { halted: 'no-op',")
     prep = prep.replace(_REVIEW_SLICES_GUARD, "  if (!_halted && (!_reviewPrep || (!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && !_verifyOnly))) {", 1)
     prep = prep.replace(f"return {{ halted: '{NO_SLICES_HALT}'", f"_halted = {{ halted: '{NO_SLICES_HALT}'", 1)
@@ -4803,6 +4805,8 @@ _PLACED_LEG_SCHEMA = _obj(
     {
         "placed": {"type": "boolean"},
         "box_id": {"type": ["string", "null"]},
+        "leg": {"type": ["string", "null"]},
+        "out": {"type": ["string", "null"]},
         "reason": {"type": ["string", "null"]},
         "reply": {"type": ["string", "object", "null"]},
     },
@@ -4810,16 +4814,17 @@ _PLACED_LEG_SCHEMA = _obj(
 
 
 def _placed_leg_js(anchor: str, run_id: str, repo_root_abs: str, run_abs: str, exec_phase: str) -> str:
-    """JS for `_placeLeg(leg, extra, localCall)`, declared inside `_launchRow(r)`: a test-runner leg runs `agent_leg_remote`
+    """JS for `_placeLeg(leg, extra, localCall)`, declared inside `_launchRow(r)`: a placing leg (executor for `leg === 'executor'`, else test-runner) runs `agent_leg_remote`
     for row `r`, which picks the box at fire time; `placed: true` returns its reply, anything else runs `localCall()`.
 
     Trap: the label must not end in the row id (`test_late_revise_row_judged_e2e` counts executor legs by that suffix)."""
     quote = '"'
     head = _lit(f"python -m {AGENT_LEG_REMOTE_MODULE} --leg ")
-    mid = _lit(f" --run-id {run_id} --repo-root {quote}{repo_root_abs}{quote} --out {quote}{run_abs}/")
-    tail = _lit(f".result.json{quote} --prompt-file ")
+    mid = _lit(f" --run-id {run_id} --repo-root {quote}{repo_root_abs}{quote} --out {quote}")
+    tail = _lit(f"{quote} --prompt-file ")
+    out_path = f"{_lit(run_abs + '/')} + leg + '-' + r.id + '.result.json'"
     command = (
-        f"{head} + leg + {mid} + leg + '-' + r.id + {tail} + JSON.stringify(String(r.brief_path)) + "
+        f"{head} + leg + {mid} + _out + {tail} + JSON.stringify(String(r.brief_path)) + "
         "(r.model ? ' --model ' + JSON.stringify(String(r.model)) : '') + "
         "(leg === 'executor' ? ' --writes ' + (r.writes ?? []).map((w) => JSON.stringify(String(w))).join(' ') : '') + extra"
     )
@@ -4834,12 +4839,15 @@ def _placed_leg_js(anchor: str, run_id: str, repo_root_abs: str, run_abs: str, e
     return (
         f"    const _PLACED_SCHEMA = {json.dumps(_PLACED_LEG_SCHEMA, sort_keys=True)};\n"
         "    const _placeLeg = async (leg, extra, localCall) => {\n"
+        f"      const _out = {out_path};\n"
         "      let _pl = null;\n"
         f"      try {{ _pl = await agent({prompt}, {{ label: 'place-' + r.id + ':' + leg, phase: {exec_phase}, "
-        f"agentType: {_lit(_emit._TEST_AGENT_TYPE)}, {_emit._model_opt(_emit._TEST_AGENT_TYPE)}, "
+        f"agentType: (leg === 'executor' ? {_lit(_emit._EXECUTOR_AGENT_TYPE)} : {_lit(_emit._TEST_AGENT_TYPE)}), "
+        f"model: (leg === 'executor' ? {_lit(_emit.resolve_agent_model(_emit._EXECUTOR_AGENT_TYPE))} : "
+        f"{_lit(_emit.resolve_agent_model(_emit._TEST_AGENT_TYPE))}), "
         f"effort: {_lit(_MECHANICAL_EFFORT)}, schema: _PLACED_SCHEMA }}); }}\n"
         "      catch (e) { if (typeof _errLimitText === 'function' && _errLimitText(e) !== null) throw e; _pl = null; }\n"
-        "      if (_pl && _pl.placed === true && _pl.reply !== undefined && _pl.reply !== null) return _pl.reply;\n"
+        "      if (_pl && _pl.placed === true && _pl.leg === leg && _pl.out === _out && _pl.reply !== undefined && _pl.reply !== null) return _pl.reply;\n"
         "      return localCall();\n"
         "    };"
     )
@@ -8088,7 +8096,7 @@ def compose_ask_script(
         "'Host gate receipt: ' + JSON.stringify(_gateEvidence) + "
         "'\\nThe paired host artifacts record the current fire. Any C0 statement that the worker did not "
         "invoke the gate describes the worker only. Compare the request, response, consumed and routing "
-        "evidence for this fire. Treat loggedIn as the gate-time Claude status and process_exit_code "
+        "evidence for this fire. Read process_exit_code "
         f"as the coordinator child exit.\\n\\n' : '') + {_DESIGN_PREFIX_JS} + p, o);"
     )
     b.append(

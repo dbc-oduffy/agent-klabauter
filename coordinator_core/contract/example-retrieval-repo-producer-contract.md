@@ -12,20 +12,20 @@
 > `state/cockpit-emission.json`, `artifact.emit`, `emit.cadence` and `emission.publish` were deleted
 > (DR-351). Every clause below that names the emission as an authoritative surface, a schema_version
 > source, or an invocation target describes something that is gone. Nothing here has been rewritten:
-> this is a contract with a sibling repo and re-cutting it unilaterally is not claude-klabauter's call. Treat
+> this is a contract with a sibling repo and re-cutting it unilaterally is not agent-klabauter's call. Treat
 > the whole document as historical until both sides re-cut it against the `query-*` surface.
 > Producer-side detail: `docs/decisions/DR-351-the-emission-is-deleted-not-halted.md`.
 
 
 > **What this is.** The frozen producer-side contract that the coordinator control-plane
-> engine (**claude-klabauter**) exposes to the **example-retrieval-repo** data plane. It defines exactly what
-> claude-klabauter emits as authoritative disk-truth and which engine ops are observable, so that
+> engine (**agent-klabauter**) exposes to the **example-retrieval-repo** data plane. It defines exactly what
+> agent-klabauter emits as authoritative disk-truth and which engine ops are observable, so that
 > example-retrieval-repo can build its CQRS projection / typed query surface against a stable input
-> **without further co-design**. Claude-klabauter *emits*; example-retrieval-repo *ingests and projects*.
+> **without further co-design**. Agent-klabauter *emits*; example-retrieval-repo *ingests and projects*.
 >
 > **Who consumes this.** A context-less example-retrieval-repo EM building `workstate_store` — a
-> derived, rebuildable projection over claude-klabauter's disk-truth (capability-vs-custody: rag owns
-> the projection mechanism, claude-klabauter holds custody of the source bytes). Everything needed to
+> derived, rebuildable projection over agent-klabauter's disk-truth (capability-vs-custody: rag owns
+> the projection mechanism, agent-klabauter holds custody of the source bytes). Everything needed to
 > build the projection is
 > in this file: op wire-shapes, the emission-envelope schema pin, the ProvenanceEnvelope
 > vendor pin, and the R5 content-hash change-signal format.
@@ -47,17 +47,17 @@
 > **Changelog (post-freeze corrections):**
 > - **2026-07-25 (PM ruling — capability-vs-custody reframe, doc-only, no wire/version
 >   change):** § "Who consumes this", § 0 boundary invariant, and § 5 out-of-scope corrected
->   from the retired "rag is the fleet system-of-record / claude-klabauter is store-less" framing to
+>   from the retired "rag is the fleet system-of-record / agent-klabauter is store-less" framing to
 >   capability-vs-custody: rag's `workstate_store` is a derived, rebuildable projection over
->   claude-klabauter's disk-truth, not a system-of-record claude-klabauter is store-less against; claude-klabauter holds
+>   agent-klabauter's disk-truth, not a system-of-record agent-klabauter is store-less against; agent-klabauter holds
 >   custody of its own `state/` and does not write into rag's store (dual-write ban
 >   unaffected, strengthened). Spec backlink re-pointed from the superseded
 >   `docs/decisions/2026-07-03-tri-plane-ownership-boundary.md` to
 >   `docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md`. rag notification is
 >   CONTRACTUALLY REQUIRED here under this contract's own bump protocol (not a courtesy) and
 >   is discharged by two 2026-07-25 memos already in example-retrieval-repo's inbox —
->   `2026-07-25-claude-klabauter-em-pm-ruling-rag-is-capability-not-custody.md` and
->   `2026-07-25-claude-klabauter-em-workstate-store-is-projection-not-custody-correction.md` —
+>   `2026-07-25-agent-klabauter-em-pm-ruling-rag-is-capability-not-custody.md` and
+>   `2026-07-25-agent-klabauter-em-workstate-store-is-projection-not-custody-correction.md` —
 >   which must be read together: the second retracts the first's unqualified "rag holds no
 >   bytes" overclaim. No field, schema version, or emission-wire shape changed.
 > - **2026-07-24 (review-integration correction — vendored schema version reconciled to
@@ -74,7 +74,7 @@
 >   carry an optional, BOUNDED `body` string — the memo's full markdown content (frontmatter
 >   stripped), not just the capped `decision_note` excerpt C6 added — so the fleet can
 >   content-search memo prose, not just filter frontmatter. Widens the same bilateral seam
->   C6 opened: claude-klabauter owns this in-spine contract-text edit; **rag-EM is the accepting
+>   C6 opened: agent-klabauter owns this in-spine contract-text edit; **rag-EM is the accepting
 >   party** for the rag-side ingestion widening (§ 2.6 below), a SECOND acceptance on top of
 >   the C6 one (C6's `archived`/`decision_note` ingestion and this `body` ingestion are both
 >   asked in the same first-wave cross-repo ask — see plan § Cross-repo coordination ask #2,
@@ -87,7 +87,7 @@
 >   PENDING RAG ACCEPTANCE):** `cross_repo_memos` array entries now carry an additive
 >   `archived` bool (default `false`) and an optional, CAPPED `decision_note` string
 >   (key-absent when the source memo carries none). Bilateral bump — same shape as the
->   cockpit-contract D13/D21 gate: claude-klabauter owns this in-spine contract-text edit; **rag-EM is
+>   cockpit-contract D13/D21 gate: agent-klabauter owns this in-spine contract-text edit; **rag-EM is
 >   the accepting party** for the rag-side ingestion widening this depends on (§ 2.6 below).
 >   Until rag's ingestion lands, these fields are emitted but not yet projected by rag's
 >   query surface — see plan `docs/plans/2026-07-24-cross-repo-memo-ownership-and-redesign.md`
@@ -117,10 +117,10 @@
 
 ## 0. Contract summary (read this first)
 
-Example-retrieval-repo ingests from claude-klabauter across **two planes**, in priority order:
+Example-retrieval-repo ingests from agent-klabauter across **two planes**, in priority order:
 
 1. **The disk-truth emission artifact** — `cockpit-emission.json`, a single
-   schema-versioned envelope claude-klabauter writes to disk. This is the **authoritative,
+   schema-versioned envelope agent-klabauter writes to disk. This is the **authoritative,
    primary** surface example-retrieval-repo projects from. It contains every work-state section
    (handoffs, backlogs, review_trail, completion_rollups, plans, roadmaps, trackers,
    health, initiatives, exec_summaries, …) plus per-section provenance. See § 2.
@@ -128,15 +128,15 @@ Example-retrieval-repo ingests from claude-klabauter across **two planes**, in p
 2. **The observable op surface** — a small set of read-only JSON-RPC ops
    (`coverage.gate`, `handoff.has_live_children`). These are the *live verdict/lineage
    compute* surface. rag MAY call them for on-demand recomputation; it MUST NOT invoke
-   claude-klabauter's mutating ops. **[SUPERSEDED by DR-215 (2026-07-06)]** — the ops are still live
+   agent-klabauter's mutating ops. **[SUPERSEDED by DR-215 (2026-07-06)]** — the ops are still live
    logic, but the transport is no longer a Unix-domain socket; rag invokes them command-type
    via `python -m coordinator_core.invoke <op> '<params>'`. See § 1.1.
 
 Cache-invalidation across both planes uses the **R5 content-hash change-signal** (sha256 of
 source body, NOT mtime, NOT git-rev). See § 3 — this is a **HARD, non-optional** requirement.
 
-Boundary invariant (capability-vs-custody, DR-236): **claude-klabauter holds custody of its own
-disk-truth and does not write into rag's `workstate_store`.** claude-klabauter emits authoritative
+Boundary invariant (capability-vs-custody, DR-236): **agent-klabauter holds custody of its own
+disk-truth and does not write into rag's `workstate_store`.** agent-klabauter emits authoritative
 disk-truth; example-retrieval-repo owns the projection capability — `workstate_store` is a derived,
 rebuildable read-model over that disk-truth, plus the query surface built over it. Destroying
 `workstate_store` is a cache-loss event, not a data-loss event.
@@ -150,7 +150,7 @@ rebuildable read-model over that disk-truth, plus the query surface built over i
 > **[SUPERSEDED by DR-215 (2026-07-06)]** Everything in this subsection below the notice
 > block describes the **retired** resident-daemon UDS transport. DR-215
 > (`docs/decisions/DR-215-coordinator-core-command-type-execution-model.md`, ratified
-> 2026-07-05, landed 2026-07-06) retired claude-klabauter's resident daemon and its UDS/HTTP invoke
+> 2026-07-05, landed 2026-07-06) retired agent-klabauter's resident daemon and its UDS/HTTP invoke
 > surface wholesale in favor of **command-type spawn-per-call dispatch**. There is no socket
 > to connect to, no socket path to derive, and no resident process to ping — the daemon and
 > its liveness surface no longer exist. `coordinator_core/lifecycle.py`'s `uds_socket_path`
@@ -249,7 +249,7 @@ rag **observes**; it does not mutate. From `coordinator_core/ops/__init__.py`:
 <!-- 2026-07-10 amendment: `ping`/`health` rows marked [SUPERSEDED by DR-215] — both were resident-daemon liveness ops; DR-215 retired the daemon wholesale, so there is nothing left to ping/health-check. coverage.gate and handoff.has_live_children rows annotated to point at the command-type invocation in § 1.1 — the ops themselves survive, only the transport changed. -->
 
 **Invariant:** example-retrieval-repo never invokes `artifact.emit` or any `hooks.*`
-op. Claude-klabauter owns emission; rag consumes the emitted disk-truth. rag's only writes are to its
+op. Agent-klabauter owns emission; rag consumes the emitted disk-truth. rag's only writes are to its
 own store. (`backlog.record` has been removed entirely — it is no longer a registered op.)
 
 ### 1.3 `coverage.gate` — coverage-verdict source — **RETIRED, DOES NOT DISPATCH**
@@ -327,7 +327,7 @@ read-only query whose live-set computation is **version-stable**: a stale servic
 source resolve the same lineage answer for the same on-disk frontmatter. Consumers MAY degrade a
 client-side version-skew abort to a warn-and-proceed on this op (as DoE's `--read-only-skew-degrade`
 does for `--stamp-only`) without risking a wrong answer. This is a producer-side guarantee, not a
-consumer assumption: **claude-klabauter owns a change-detection obligation** — any future release that alters
+consumer assumption: **agent-klabauter owns a change-detection obligation** — any future release that alters
 the live-set logic (edge-kind set, reverse-membership hop count, index-membership definition) MUST
 be treated as a skew-relevant change and surfaced so consumers can re-tighten their skew guard.
 The guarantee is scoped to this read-only op; it does NOT extend to the MUTATING ops, whose R8
@@ -337,8 +337,8 @@ fail-closed-on-skew contract is unchanged.
 
 ## 2. The disk-truth emission artifact — `cockpit-emission.json`
 
-**This is the authoritative surface example-retrieval-repo projects from.** claude-klabauter's `artifact.emit`
-op (MUTATING, claude-klabauter-owned) assembles and writes a single schema-versioned envelope to the
+**This is the authoritative surface example-retrieval-repo projects from.** agent-klabauter's `artifact.emit`
+op (MUTATING, agent-klabauter-owned) assembles and writes a single schema-versioned envelope to the
 canonical path. rag reads that file; rag never invokes the emit op.
 
 Source of truth: `coordinator_core/ops/emit/envelope.py` — see `_empty_skeleton()` for the
@@ -469,7 +469,7 @@ conditional (not treat `ref` as freely optional or freely required).
 > coordinator_core Python emitter implements D9, `local_fs` records will carry `"ref": null`
 > as shown in Example B.
 
-Claude-klabauter already emits conformant provenance on git-backed sources; the D9 null-for-local_fs
+Agent-klabauter already emits conformant provenance on git-backed sources; the D9 null-for-local_fs
 correction lands with the coordinator_core Python emitter (see DR-207 Decision #7).
 
 ### 2.4 Schema-version pin (dependency)
@@ -486,7 +486,7 @@ which ProvenanceEnvelope vendor version it validates against.
 minor/additive `schema_version` bumps, forward-compatibility is example-retrieval-repo's job: rag
 tolerates a higher minor than the one it was built against and passthrough/drops unknown
 additive keys (the same posture cockpit's `checkSchemaVersion` takes, and rag's own
-quarantine-tolerant ingestion already assumes). Claude-klabauter does **not** hold emission open
+quarantine-tolerant ingestion already assumes). Agent-klabauter does **not** hold emission open
 waiting for rag to catch up on an additive bump — producers emit freely.
 
 A hard reader-first **hold** is reserved for a genuinely breaking (MAJOR / shape-changing)
@@ -494,12 +494,12 @@ delta. As of a 2026-07-25 PM ruling
 (`docs/decisions/DR-234-major-cockpit-bump-producer-side-hold-adopted.md`), that hold has two
 parts, in sequence, and rag should expect both:
 
-1. **Producer-side process hold (new, 2026-07-25).** claude-klabauter holds merge-to-main and production
+1. **Producer-side process hold (new, 2026-07-25).** agent-klabauter holds merge-to-main and production
    emit of the MAJOR bump until rag (and any other consumer) confirms it has widened to accept
    the new shape. This is a human/EM-owned process discipline exercised BEFORE the bump ships —
    never a runtime check inside `artifact.emit`, never an on-disk sentinel file, never an
    `EmitHeldError`. rag will not see a MAJOR emission land until it has confirmed re-vendor
-   readiness back to claude-klabauter via the usual PM/cross-repo coordination channel.
+   readiness back to agent-klabauter via the usual PM/cross-repo coordination channel.
 2. **Consumer-side re-vendor-time gate (unchanged since 2026-07-08).** Separately, rag's own
    re-vendor tooling requires an inline `--ack-major` acknowledgment before adopting the new
    shape. This gate is unaffected by (1) — both apply, neither substitutes for the other.
@@ -517,7 +517,7 @@ readiness within a bounded, per-bump, PM-set window, the PM may rule to proceed,
 resulting outage for rag deliberate and announced rather than incidental.
 
 This was previously documented (2026-07-08) as a co-ratified protocol with example-retrieval-repo where
-Claude-klabauter unwound the producer-side hold unilaterally as redundant with rag's quarantine-tolerant
+Agent-klabauter unwound the producer-side hold unilaterally as redundant with rag's quarantine-tolerant
 ingestion, notified via a `consult` cross-repo memo rather than this contract asserting rag's
 agreement — that MINOR/PATCH posture (producers emit freely, no hold) is UNCHANGED and still
 governs non-MAJOR bumps. For MAJOR bumps specifically, the 2026-07-25 ruling above supersedes
@@ -531,7 +531,7 @@ discipline rather than a runtime one. Authority: `docs/decisions/2026-07-08-prod
 **What it is.** One row per `(repo, item_id, sha)`: a commit whose `Closes:` git trailer
 referenced a work item, plus whether that commit is reachable on the repo's default branch.
 This is the deterministic "did a landed commit close this work item" fact cockpit's `recs-05`
-(B4) code-complete auto-assert consumes — claude-klabauter emits it via the `commit_closures` section
+(B4) code-complete auto-assert consumes — agent-klabauter emits it via the `commit_closures` section
 porter; cockpit reads it from `cockpit-emission.json` (this contract's canonical surface),
 never from git directly (store-less consumption).
 
@@ -560,14 +560,14 @@ A re-close, cherry-pick, or trailer copy-paste that lands the same `item_id` in 
 emits **two** distinct rows (one per distinct triple); there is no cross-commit dedup at write
 time (DECISION-4). Multi-commit resolution ("is item X actually closed") is cockpit's read-side
 query over these rows — e.g. "any row for `(repo, item_id)` with `reachable_on_default_branch
-== true`" — not a claude-klabauter write-time concern.
+== true`" — not a agent-klabauter write-time concern.
 
 **Scan scope and staleness bound.** The section's `collect(ctx)` scans commits reachable from
 `origin/main` plus the current branch's unmerged commits, bounded by a generous `--since`
 horizon (DECISION-3). A closure whose commit predates that horizon ages out of the emission by
 deliberate design — this is a bound on an unbounded-history scan, not a durable-store guarantee.
 
-**No cockpit-side or rag-side git access.** claude-klabauter performs the one bounded `git log` scan and
+**No cockpit-side or rag-side git access.** agent-klabauter performs the one bounded `git log` scan and
 the reachability check; rag/cockpit consume the emitted array only.
 
 ### 2.6 `cross_repo_memos` array — archived rows + `decision_note` + `body` (2026-07-24, C6/C8)
@@ -630,7 +630,7 @@ before that widening ships.
 Note on the DR wording: the tri-plane DR §1 phrases this as "content-hash/git-rev". The
 **shipped implementation chose content-hash**, deliberately, for the working-tree-correctness
 reason above. This contract specifies **content-hash**. Where the DR says "or git-rev", read
-"content-hash is the disambiguation claude-klabauter ships".
+"content-hash is the disambiguation agent-klabauter ships".
 
 ### 3.2 The hash convention
 
@@ -648,14 +648,14 @@ content_hash = sha256(<raw file body bytes>).hexdigest()   # 64-char lowercase h
   the identical convention so a hash computed on either side of the boundary agrees for the
   same bytes.
 
-### 3.3 Wire-emission of the change-signal (what claude-klabauter emits for rag to consume)
+### 3.3 Wire-emission of the change-signal (what agent-klabauter emits for rag to consume)
 
 **Critical distinction the consumer must understand:** `compute_stamp` in
 `coordinator_core/cache.py` is today an **INTERNAL cache primitive** — it re-keys the engine's
 own frontmatter/meta read cache. It is **NOT currently a wire-emitted field** on the
 `cockpit-emission.json` records (as of the live artifact, records carry `provenance` but no
 content-hash field). This contract **DEFINES** the wire-level change-signal that rag consumes,
-using that same sha256-content-hash convention. It is the frozen shape claude-klabauter's emitter will
+using that same sha256-content-hash convention. It is the frozen shape agent-klabauter's emitter will
 carry.
 
 **Contract:** every emitted work-state artifact/record carries a `content_hash` field so rag
@@ -684,11 +684,11 @@ A machine-readable JSON Schema for this signal ships alongside this document at
 `coordinator_core/contract/change-signal.schema.json`.
 
 > **Open design question flagged for the EM (§ 6, item 1):** the `content_hash` field is
-> *defined* here but is **not yet emitted** by `coordinator_core/ops/emit/`. Claude-klabauter must wire
+> *defined* here but is **not yet emitted** by `coordinator_core/ops/emit/`. Agent-klabauter must wire
 > `compute_stamp` (or an equivalent body-hash over `provenance.path`) into each section
 > porter's record shape and bump the envelope `schema_version` (additive minor) before rag can
 > consume it live. Until that lands, rag can compute the hash itself from
-> `provenance.path` + the on-disk body, but the contract's intent is that claude-klabauter emits it.
+> `provenance.path` + the on-disk body, but the contract's intent is that agent-klabauter emits it.
 
 ---
 
@@ -740,25 +740,25 @@ this contract** and are **example-retrieval-repo's own decisions**:
   pre-beachhead `2026-07-02-pcore-08-readmodel-ownership.md` memo) — rag's build.
 - **Channel A — example-cockpit-repo invoke-envelope** — a deferred-with-seam, NOT built now and
   NOT part of this contract. Cockpit is store-less and routes verbs to the authoritative
-  plane; claude-klabauter is one outward target, not an action bus. Do not couple rag's projection to
+  plane; agent-klabauter is one outward target, not an action bus. Do not couple rag's projection to
   Channel A.
-- **A claude-klabauter-side HTTP invoke surface / CQRS HTTP adapter** — pcore-10 (internal) /
+- **A agent-klabauter-side HTTP invoke surface / CQRS HTTP adapter** — pcore-10 (internal) /
   pcore-11 (cockpit-facing), both downstream; not this contract.
 - **The dual-write ban.** `workstate_store` is rag's projection, built and owned by rag's
-  capability code; claude-klabauter MUST NOT write into it. Claude-klabauter emits disk-truth and holds custody
-  of its own `state/`; claude-klabauter does NOT own the store or the cockpit-facing query surface
+  capability code; agent-klabauter MUST NOT write into it. Agent-klabauter emits disk-truth and holds custody
+  of its own `state/`; agent-klabauter does NOT own the store or the cockpit-facing query surface
   built over it (capability-vs-custody, `docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md`).
 
 ---
 
-## 6. Open design questions flagged for the claude-klabauter EM
+## 6. Open design questions flagged for the agent-klabauter EM
 
 1. **`content_hash` is defined but not yet emitted.** `compute_stamp` is an internal cache
    primitive (`cache.py`), not a wire field on `cockpit-emission.json` records. Wiring it into
-   each section porter + an additive `schema_version` bump is follow-on claude-klabauter engine work
+   each section porter + an additive `schema_version` bump is follow-on agent-klabauter engine work
    (a natural pcore-10/pcore-11-era task, or a small dedicated slice). Until then rag computes
    the hash itself from `provenance.path`. **This contract freezes the *shape*; the *emission*
-   is an open claude-klabauter task.** Recommend surfacing to the PM as a small follow-on.
+   is an open agent-klabauter task.** Recommend surfacing to the PM as a small follow-on.
 2. **DR §1 wording "content-hash/git-rev".** The DR leaves both open; the shipped choice is
    content-hash (cache.py D2). This contract commits to content-hash. If a future
    correctness-critical read needs a committed-SHA anchor, `provenance.ref.sha` already carries

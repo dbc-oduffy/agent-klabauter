@@ -73,7 +73,7 @@ against a five-figure synthesised index.
 A commit pass calls `build_commit_context` TWICE: generation A before
 `coordinator_core.ops.ceremony.git_native.add_paths` runs, generation B
 after it. `add_paths` is the ONLY `.git/index` mutation inside a commit
-pass -- verified by claude-klabauter-75 and carried here rather than
+pass -- verified by agent-klabauter-75 and carried here rather than
 re-derived:
 
 - the archive sweep's `apply_sweep` moves worktree-only files via

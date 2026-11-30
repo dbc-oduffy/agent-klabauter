@@ -166,7 +166,7 @@ schema = 1
 "repos.experiments"             = "idempotent-regeneratable"
 "repos.project_opticon"         = "idempotent-regeneratable"
 "repos.delphios"                = "idempotent-regeneratable"
-"repos.claude_klabauter"        = "idempotent-regeneratable"
+"repos.agent_klabauter"        = "idempotent-regeneratable"
 """
     )
 
@@ -379,7 +379,7 @@ schema = 1
 "repos.experiments"             = "idempotent-regeneratable"
 "repos.project_opticon"         = "idempotent-regeneratable"
 "repos.delphios"                = "idempotent-regeneratable"
-"repos.claude_klabauter"        = "idempotent-regeneratable"
+"repos.agent_klabauter"        = "idempotent-regeneratable"
 """
     )
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
@@ -402,9 +402,9 @@ def test_help_flag_prints_usage(capsys: pytest.CaptureFixture[str]) -> None:
 
 # ---------------------------------------------------------------------------
 # AC8 (docs/plans/2026-08-07-two-tier-engine-root-adopt-dr132.md, chunk C6b):
-# repos.claude_klabauter joins COORDINATOR_OWNED_KEYS + the family-prefix arm.
+# repos.agent_klabauter joins COORDINATOR_OWNED_KEYS + the family-prefix arm.
 # ---------------------------------------------------------------------------
-def test_claude_klabauter_classified_no_warning(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_agent_klabauter_classified_no_warning(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     claude_dir, ml_dir = _make_claude_dir(tmp_path)
     (ml_dir / "registry.toml").write_text(
         """
@@ -424,7 +424,7 @@ schema = 1
 "repos.experiments"             = "idempotent-regeneratable"
 "repos.project_opticon"         = "idempotent-regeneratable"
 "repos.delphios"                = "idempotent-regeneratable"
-"repos.claude_klabauter"        = "idempotent-regeneratable"
+"repos.agent_klabauter"        = "idempotent-regeneratable"
 """
     )
 
@@ -434,7 +434,7 @@ schema = 1
     assert "absent from [regeneratability]" not in err
 
 
-def test_claude_klabauter_unclassified_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_agent_klabauter_unclassified_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     claude_dir, ml_dir = _make_claude_dir(tmp_path)
     (ml_dir / "registry.toml").write_text(
         """
@@ -453,7 +453,7 @@ schema = 1
 "repos.experiments"        = ""
 "repos.project_opticon"    = ""
 "repos.delphios"           = ""
-"repos.claude_klabauter"   = ""
+"repos.agent_klabauter"   = ""
 
 [regeneratability]
 "coordinator.python"           = "idempotent-regeneratable"
@@ -469,7 +469,7 @@ schema = 1
 "repos.experiments"             = "idempotent-regeneratable"
 "repos.project_opticon"         = "idempotent-regeneratable"
 "repos.delphios"                = "idempotent-regeneratable"
-# repos.claude_klabauter intentionally omitted
+# repos.agent_klabauter intentionally omitted
 """
     )
 
@@ -477,7 +477,7 @@ schema = 1
 
     assert rc == 0
     assert "absent from [regeneratability]" in err
-    assert "repos.claude_klabauter" in err
+    assert "repos.agent_klabauter" in err
 
 
 def test_family_prefix_arm_resolves_dotted_key_against_bare_family_entry() -> None:

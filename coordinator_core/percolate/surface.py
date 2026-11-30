@@ -87,7 +87,7 @@ codenames, no DoE path prefixes, and no hardcoded consumer-home path (`~/.claude
 caller-supplied argument sourced from store data (§ Store schema); this module supplies
 only the generic walk/matching mechanism.
 
-Spec backlink: pln-percolation-engine-for-claude-klabauter--30c51f § Transform-kind
+Spec backlink: pln-percolation-engine-for-agent-klabauter--30c51f § Transform-kind
 taxonomy (`file-surface` row, A7/A8, gotchas 14/17).
 """
 
@@ -218,8 +218,8 @@ def _sniff_binary(path: Path) -> bool:
 #: `test-red/*.yaml`, `shim-usage-census.jsonl`, `raw-cmdline-transport-ledger.jsonl`,
 #: `review-trail/`, `improvement-queue/`, `initiatives/`. ANY session that runs with cwd
 #: inside a mirror leaves state behind, so the one-basename entry was the first member of a
-#: family, not a special case. Swept from `claude-klabauter` on 2026-09-02: 19 files across
-#: ~13 distinct writers, archived to claude-klabauter
+#: family, not a special case. Swept from `agent-klabauter` on 2026-09-02: 19 files across
+#: ~13 distinct writers, archived to agent-klabauter
 #: `state/audits/2026-09-02-claude-klabauter-mirror-state-residue/`.
 #: HISTORICAL NOTE (post-C7): several of the basenames named just above --
 #: `orientation_cache.md`, `shim-usage-census.jsonl`, `review-trail/` among them -- no

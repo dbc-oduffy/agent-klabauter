@@ -18,7 +18,7 @@ because a helper that lived beside its callers in a doctrine-plane
   1. A helper that reached across the doctrine/engine boundary via a
      `sys.path` insert plus an `_engine_root`-resolved import (to reach
      `coordinator_core.write_guards`, `coordinator_core.install`, or
-     `coordinator_core.install.door_install`) now imports that claude-klabauter-native
+     `coordinator_core.install.door_install`) now imports that agent-klabauter-native
      module directly — the boundary crossing this repo's own
      `docs/reference/boundary-and-data-planes.md` describes no longer
      exists once both sides are the same package. See `sentinel_write_guard`
@@ -31,7 +31,7 @@ because a helper that lived beside its callers in a doctrine-plane
      hyphenated filename (`guard_runner.REAL_GUARD_REGISTRY`,
      `stop_family_runner.REAL_STOP_FAMILY_REGISTRY`) lands with that
      registry EMPTY here: the bodies it would enrol are a later wave's
-     `writes:` (W4-C5 onward), under claude-klabauter's own underscore-named,
+     `writes:` (W4-C5 onward), under agent-klabauter's own underscore-named,
      dotted-importable convention, not DoE's hyphenated-filename
      `importlib.util.spec_from_file_location` shape — see each module's own
      docstring for the enrolment note.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-check-arch-audit-staleness.py — CLI trampoline over claude-klabauter
+check-arch-audit-staleness.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.check_arch_audit_staleness.
 
 Computes how stale the rotational architecture audit is, by reading the
@@ -31,7 +31,7 @@ Output: one line to stdout — STALE / FRESH / UNKNOWN.
 Exit code: always 0 (informational — callers decide whether to surface the
 signal), INCLUDING on an engine-root resolution or import failure — this
 mirrors the original bash oracle's own always-exit-0 contract (never-block
-shape, not a fail-loud gate/config-writer), so a claude-klabauter-link failure degrades
+shape, not a fail-loud gate/config-writer), so a agent-klabauter-link failure degrades
 to the same UNKNOWN verdict a caller already treats as "don't auto-fold",
 rather than introducing a new nonzero exit code callers never handled.
 
@@ -46,18 +46,18 @@ import os
 import sys
 
 
-def _prepare_claude_klabauter_root() -> None:
+def _prepare_agent_klabauter_root() -> None:
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
 
 
 def main(argv: "list[str] | None" = None) -> int:
     try:
-        _prepare_claude_klabauter_root()
+        _prepare_agent_klabauter_root()
     except RuntimeError as exc:
-        print(f"check-arch-audit-staleness.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"check-arch-audit-staleness.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         print("UNKNOWN")
         return 0
 

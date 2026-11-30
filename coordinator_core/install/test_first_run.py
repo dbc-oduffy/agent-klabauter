@@ -111,7 +111,7 @@ def _oracle_derive_key(repo_base: str) -> str:
 @pytest.mark.parametrize(
     "repo_base",
     [
-        "claude-klabauter",
+        "agent-klabauter",
         "coordinator-content-repo",
         "example_retrieval_repo-ue-addon",
         "My.Weird--Repo!!Name",
@@ -403,9 +403,9 @@ def test_run_post_toolchain_never_calls_ensure_venv(tmp_path, monkeypatch):
     plugin_root = tmp_path / "coordinator"
     (plugin_root / "bin").mkdir(parents=True)
     (plugin_root / "scripts").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
     monkeypatch.setattr(
         fr, "_seed_machine_local_registry", lambda *a, **k: None
     )
@@ -436,9 +436,9 @@ def test_run_post_toolchain_platform_localize_nonzero_fails(tmp_path, monkeypatc
     plugin_root = tmp_path / "coordinator"
     (plugin_root / "bin").mkdir(parents=True)
     (plugin_root / "scripts").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     monkeypatch.setattr(fr, "_seed_machine_local_registry", lambda *a, **k: None)
     fake_substrate = mock.MagicMock()
@@ -463,9 +463,9 @@ def test_run_post_toolchain_platform_localize_import_error_fails(tmp_path, monke
     plugin_root = tmp_path / "coordinator"
     (plugin_root / "bin").mkdir(parents=True)
     (plugin_root / "scripts").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     monkeypatch.setattr(fr, "_seed_machine_local_registry", lambda *a, **k: None)
     fake_substrate = mock.MagicMock()
@@ -497,9 +497,9 @@ def test_run_post_toolchain_install_substrate_import_error(tmp_path, monkeypatch
     plugin_root = tmp_path / "coordinator"
     (plugin_root / "bin").mkdir(parents=True)
     (plugin_root / "scripts").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
     monkeypatch.setattr(fr, "_seed_machine_local_registry", lambda *a, **k: None)
     monkeypatch.delitem(sys.modules, "coordinator_core.install.substrate", raising=False)
 
@@ -530,9 +530,9 @@ def test_run_post_toolchain_success_runs_all_steps_in_order(tmp_path, monkeypatc
     plugin_root = tmp_path / "coordinator"
     (plugin_root / "bin").mkdir(parents=True)
     (plugin_root / "scripts").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     monkeypatch.setattr(fr, "_seed_machine_local_registry", lambda *a, **k: None)
     fake_substrate = mock.MagicMock()
@@ -569,19 +569,19 @@ def test_run_post_toolchain_success_runs_all_steps_in_order(tmp_path, monkeypatc
 
 def test_run_post_toolchain_preflight_calls_setup_chain_walker_in_process(tmp_path, monkeypatch):
     """Step 2 (native in-process call, 2026-07-21 pure-Python-shop cutover):
-    when the claude-klabauter-side `coordinator/` tree is present (post b644d5a9
+    when the agent-klabauter-side `coordinator/` tree is present (post b644d5a9
     executable-surface relocation), run_post_toolchain must call
     coordinator_core.ops.setup_chain_walker.main(["--preflight"]) in-process
     with COORDINATOR_SETUP_REPO_ROOT/LIB_DIR resolved off
-    coordinator_claude_klabauter_root() -- never plugin_root -- and must NOT spawn
+    coordinator_agent_klabauter_root() -- never plugin_root -- and must NOT spawn
     bash. Formerly `bash <plugin_root>/scripts/setup.sh --preflight`."""
     plugin_root = tmp_path / "coordinator"
     (plugin_root / "bin").mkdir(parents=True)
     (plugin_root / "scripts").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    coordinator_tree_root = claude_klabauter_root / "coordinator"
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    coordinator_tree_root = agent_klabauter_root / "coordinator"
     coordinator_tree_root.mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     monkeypatch.setattr(fr, "_seed_machine_local_registry", lambda *a, **k: None)
     fake_substrate = mock.MagicMock()
@@ -622,9 +622,9 @@ def test_run_post_toolchain_preflight_failure_is_non_fatal(tmp_path, monkeypatch
     plugin_root = tmp_path / "coordinator"
     (plugin_root / "bin").mkdir(parents=True)
     (plugin_root / "scripts").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     monkeypatch.setattr(fr, "_seed_machine_local_registry", lambda *a, **k: None)
     fake_substrate = mock.MagicMock()
@@ -661,29 +661,29 @@ def test_run_post_toolchain_preflight_failure_is_non_fatal(tmp_path, monkeypatch
 # ---------------------------------------------------------------------------
 
 
-def test_seed_registry_missing_claude_klabauter_root_warns_and_returns(monkeypatch, capsys):
-    """CLAUDE_KLABAUTER_ROOT unresolvable -> WARNING + manual-registration hint
+def test_seed_registry_missing_agent_klabauter_root_warns_and_returns(monkeypatch, capsys):
+    """AGENT_KLABAUTER_ROOT unresolvable -> WARNING + manual-registration hint
     (never a raised exception -- Step 3 is a convenience, not load-bearing;
     see the function's own docstring)."""
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
     def _raise(*a, **k):
-        raise RuntimeError("simulated CLAUDE_KLABAUTER_ROOT resolution failure")
+        raise RuntimeError("simulated AGENT_KLABAUTER_ROOT resolution failure")
 
     monkeypatch.setattr(fr, "coordinator_engine_root_with_class", _raise)
 
     fr._seed_machine_local_registry(confirm=True, non_interactive=True)
 
     err = capsys.readouterr().err
-    assert "cannot resolve CLAUDE_KLABAUTER_ROOT to locate machine-local" in err
+    assert "cannot resolve AGENT_KLABAUTER_ROOT to locate machine-local" in err
 
 
 def test_seed_registry_confirm_gate_skip_declines(monkeypatch, tmp_path, capsys):
     """Interactive prompt, reply not in ('', 'y', 'yes') -> seeding skipped,
     discovery/registration never attempted."""
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _: "n")
@@ -711,15 +711,15 @@ def test_seed_registry_happy_path_writes_expected_entries(monkeypatch, tmp_path,
     `registry_set` in-process writer (not mocked) -- asserts the on-disk
     `registry.local.toml` actually gains the expected `repos.<key> = <path>`
     entries, byte-parity with `_derive_repo_key`."""
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     registry_dir = tmp_path / "registry"
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry_dir))
 
     def _fake_discover(argv):
-        print("/x/claude-klabauter")
+        print("/x/agent-klabauter")
         print("/x/other-repo")
         return 0
 
@@ -728,25 +728,25 @@ def test_seed_registry_happy_path_writes_expected_entries(monkeypatch, tmp_path,
     fr._seed_machine_local_registry(confirm=True, non_interactive=False)
 
     out = capsys.readouterr().out
-    assert "Registering repos.claude_klabauter = /x/claude-klabauter" in out
+    assert "Registering repos.agent_klabauter = /x/agent-klabauter" in out
     assert "Registering repos.other_repo = /x/other-repo" in out
 
     registry_file = registry_dir / "registry.local.toml"
     assert registry_file.is_file()
     content = registry_file.read_text(encoding="utf-8")
-    assert "\"repos.claude_klabauter\" = '/x/claude-klabauter'" in content
+    assert "\"repos.agent_klabauter\" = '/x/agent-klabauter'" in content
     assert "\"repos.other_repo\" = '/x/other-repo'" in content
 
     from coordinator_core.machine_resolver import registry_get
 
-    assert registry_get("repos.claude_klabauter") == "/x/claude-klabauter"
+    assert registry_get("repos.agent_klabauter") == "/x/agent-klabauter"
     assert registry_get("repos.other_repo") == "/x/other-repo"
 
 
 def test_seed_registry_no_repos_discovered_prints_manual_hint(monkeypatch, tmp_path, capsys):
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
 
     monkeypatch.setattr(fr, "_discover_working_repos_main", lambda argv: 0)
@@ -762,9 +762,9 @@ def test_seed_registry_discover_failure_warns(monkeypatch, tmp_path, capsys):
     WARNING, not a crash -- mirrors the never-block posture of
     discover_working_repos.main() itself and the prior subprocess-failure
     disposition this replaces."""
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
 
     def _raising_discover(argv):
@@ -783,13 +783,13 @@ def test_seed_registry_write_failure_warns_and_continues(monkeypatch, tmp_path, 
     """A registry_set failure (ValueError/OSError) on one repo warns and
     continues -- Step 3 stays warn-and-continue, never fail-closed on a
     registry write problem (module docstring's warn-and-continue posture)."""
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
 
     def _fake_discover(argv):
-        print("/x/claude-klabauter")
+        print("/x/agent-klabauter")
         return 0
 
     monkeypatch.setattr(fr, "_discover_working_repos_main", _fake_discover)
@@ -802,7 +802,7 @@ def test_seed_registry_write_failure_warns_and_continues(monkeypatch, tmp_path, 
     fr._seed_machine_local_registry(confirm=True, non_interactive=False)
 
     err = capsys.readouterr().err
-    assert "failed to register repos.claude_klabauter" in err
+    assert "failed to register repos.agent_klabauter" in err
 
 
 # ---------------------------------------------------------------------------
@@ -854,13 +854,13 @@ def _resolved(journal_mod):
 
 
 def test_journal_records_registered_repo_keys(monkeypatch, tmp_path, _journal_env):
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
 
     def _fake_discover(argv):
-        print("/x/claude-klabauter")
+        print("/x/agent-klabauter")
         print("/x/other-repo")
         return 0
 
@@ -871,20 +871,20 @@ def test_journal_records_registered_repo_keys(monkeypatch, tmp_path, _journal_en
     resolution = _resolved(_journal_env)
     assert resolution is not None
     keys = {e.key for e in resolution.entries}
-    assert keys == {"repos.claude_klabauter", "repos.other_repo"}
+    assert keys == {"repos.agent_klabauter", "repos.other_repo"}
     assert all(e.kind == "machine-local-key" for e in resolution.entries)
 
 
 def test_journal_omits_failed_registration_from_written_entries(monkeypatch, tmp_path, _journal_env):
     """A `registry_set` call that raises performed no write — only the
     genuinely-succeeded registration is journaled."""
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
 
     def _fake_discover(argv):
-        print("/x/claude-klabauter")
+        print("/x/agent-klabauter")
         print("/x/broken-repo")
         return 0
 
@@ -904,13 +904,13 @@ def test_journal_omits_failed_registration_from_written_entries(monkeypatch, tmp
     resolution = _resolved(_journal_env)
     assert resolution is not None
     keys = {e.key for e in resolution.entries}
-    assert keys == {"repos.claude_klabauter"}
+    assert keys == {"repos.agent_klabauter"}
 
 
 def test_journal_empty_entries_on_no_repos_discovered(monkeypatch, tmp_path, _journal_env):
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
 
     monkeypatch.setattr(fr, "_discover_working_repos_main", lambda argv: 0)
@@ -923,9 +923,9 @@ def test_journal_empty_entries_on_no_repos_discovered(monkeypatch, tmp_path, _jo
 
 
 def test_journal_empty_entries_on_declined_confirm(monkeypatch, tmp_path, _journal_env):
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
@@ -938,15 +938,15 @@ def test_journal_empty_entries_on_declined_confirm(monkeypatch, tmp_path, _journ
     assert resolution.entries == ()
 
 
-def test_journal_empty_entries_on_missing_claude_klabauter_root(monkeypatch, _journal_env, capsys):
-    """CLAUDE_KLABAUTER_ROOT unresolvable is a definitive 'resolved to nothing' for
+def test_journal_empty_entries_on_missing_agent_klabauter_root(monkeypatch, _journal_env, capsys):
+    """AGENT_KLABAUTER_ROOT unresolvable is a definitive 'resolved to nothing' for
     this run (the registry-seeding precondition failed, not merely
     unreached) — mirrors `_seed_machine_local_registry`'s own comment at
     that call site."""
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
     def _raise(*a, **k):
-        raise RuntimeError("simulated CLAUDE_KLABAUTER_ROOT resolution failure")
+        raise RuntimeError("simulated AGENT_KLABAUTER_ROOT resolution failure")
 
     monkeypatch.setattr(fr, "coordinator_engine_root_with_class", _raise)
 
@@ -963,13 +963,13 @@ def test_journal_omits_entry_when_mutation_disabled(monkeypatch, tmp_path, _jour
     via `resolution_journal.record_resolution`'s own guard. The
     `registry_set` calls still fire; only this clause's journal row is
     refused, leaving it UNREPORTED for this run."""
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
 
     def _fake_discover(argv):
-        print("/x/claude-klabauter")
+        print("/x/agent-klabauter")
         return 0
 
     monkeypatch.setattr(fr, "_discover_working_repos_main", _fake_discover)

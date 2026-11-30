@@ -19,7 +19,7 @@ unaffected.
 
 TWO-LAYER CLASSIFIER:
   Layer 1 -- dangerous-surface detection. v2 scope (this change, item 23 of
-    docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md, closing
+    docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md, closing
     deferred D2 from cross-repo/archive/2026-09-23-coordinator-content-repo-em-destructive-
     action-v2-gap-still-open.md): git + rm + chmod/chown -R (v1, unchanged)
     PLUS three named v2 surfaces -- docker, kill/pkill, and a fixed set of
@@ -390,7 +390,7 @@ survey-analyst-friction-digest.md, ranked #2 and #3):
 
 DESTRUCTIVE-ACTION GUARD v2 -- DOCKER/KILL/DB-CLIENT MATCHER CLASSES
 (2026-09-26, this change, item 23 of docs/plans/2026-09-26-inbox-blitz-
-Claude-klabauter-fixes-doe-thread.md, closing deferred D2 from
+Agent-klabauter-fixes-doe-thread.md, closing deferred D2 from
 cross-repo/archive/2026-09-23-coordinator-content-repo-em-destructive-action-v2-gap-still-
 open.md, originally the Staff Engineer Finding 5 of
 2026-07-13-subagent-destructive-action-em-lock): the module docstring's own

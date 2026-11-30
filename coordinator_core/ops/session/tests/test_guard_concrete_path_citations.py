@@ -57,7 +57,7 @@ def test_https_url_not_flagged_as_drive_letter() -> None:
 
 
 def test_posix_home_real_username_flagged() -> None:
-    hits = detect_in_text("/Users/realperson/X/claude-klabauter")
+    hits = detect_in_text("/Users/realperson/X/agent-klabauter")
     assert any(f.rule == "posix-home" for f in hits)
 
 
@@ -110,7 +110,7 @@ def test_posix_home_wsl_gitbash_placeholder_segment_still_exempt() -> None:
 
 
 def test_posix_home_user_segment_is_concrete_not_a_placeholder() -> None:
-    hits = detect_in_text("/Users/user/X/claude-klabauter")
+    hits = detect_in_text("/Users/user/X/agent-klabauter")
     assert any(f.rule == "posix-home" for f in hits)
 
 
@@ -397,31 +397,31 @@ def test_evidence_artifact_exemption_is_prefix_scoped_not_ambient() -> None:
 
 
 def test_capture_data_jsonl_under_audits_data_is_exempt() -> None:
-    text = '{"cwd": "/Users/realperson/X/claude-klabauter"}\n'
+    text = '{"cwd": "/Users/realperson/X/agent-klabauter"}\n'
     hits = detect_in_text(text, filename="state/audits/data/2026-08-13-capture.jsonl")
     assert not hits
 
 
 def test_capture_data_json_under_recovery_is_exempt() -> None:
-    text = '{"cwd": "/Users/realperson/X/claude-klabauter"}\n'
+    text = '{"cwd": "/Users/realperson/X/agent-klabauter"}\n'
     hits = detect_in_text(text, filename="state/recovery/2026-08-13-snapshot.json")
     assert not hits
 
 
 def test_capture_data_hand_authored_md_under_recovery_is_not_exempt() -> None:
-    text = "the repo lives at /Users/realperson/X/claude-klabauter\n"
+    text = "the repo lives at /Users/realperson/X/agent-klabauter\n"
     hits = detect_in_text(text, filename="state/recovery/2026-08-13-findings.md")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_capture_data_hand_authored_py_under_recovery_is_not_exempt() -> None:
-    text = "the repo lives at /Users/realperson/X/claude-klabauter\n"
+    text = "the repo lives at /Users/realperson/X/agent-klabauter\n"
     hits = detect_in_text(text, filename="state/recovery/probe.py")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_json_outside_prefix_is_exempt_on_format_alone() -> None:
-    text = '{"cwd": "/Users/realperson/X/claude-klabauter"}\n'
+    text = '{"cwd": "/Users/realperson/X/agent-klabauter"}\n'
     hits = detect_in_text(text, filename="state/handoffs/some-handoff.json")
     assert not hits
 
@@ -429,19 +429,19 @@ def test_json_outside_prefix_is_exempt_on_format_alone() -> None:
 def test_jsonl_outside_prefix_is_exempt_on_format_alone() -> None:
     """The sent-ledger case coordinator-content-repo named: `.jsonl` matching
     `_CAPTURE_DATA_EXTENSIONS` exactly but living outside every prefix."""
-    text = '{"delivery_commit_reason": "fatal: /Users/realperson/X/claude-klabauter/x"}\n'
+    text = '{"delivery_commit_reason": "fatal: /Users/realperson/X/agent-klabauter/x"}\n'
     hits = detect_in_text(text, filename="state/memo-outbox/sent-ledger.jsonl")
     assert not hits
 
 
 def test_patch_outside_prefix_is_not_exempt() -> None:
-    text = "+the repo lives at /Users/realperson/X/claude-klabauter\n"
+    text = "+the repo lives at /Users/realperson/X/agent-klabauter\n"
     hits = detect_in_text(text, filename="state/handoffs/some-change.patch")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_yaml_scalar_exempt_via_content_model_not_extension() -> None:
-    text = "decision_note: failed at /Users/realperson/X/claude-klabauter/x\n"
+    text = "decision_note: failed at /Users/realperson/X/agent-klabauter/x\n"
     hits = detect_in_text(text, filename="state/sizings/some-sizing.yaml")
     assert any(f.rule == "posix-home" for f in hits)
 
@@ -541,25 +541,25 @@ def test_dead_registry_rung_json_description_field_not_flagged() -> None:
 
 
 def test_yaml_plain_scalar_still_fires() -> None:
-    text = "note: the failure was at /Users/realperson/X/claude-klabauter/x\n"
+    text = "note: the failure was at /Users/realperson/X/agent-klabauter/x\n"
     hits = detect_in_text(text, filename="entry.yaml")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_yaml_single_quoted_scalar_still_fires() -> None:
-    text = "note: 'the failure was at /Users/realperson/X/claude-klabauter/x'\n"
+    text = "note: 'the failure was at /Users/realperson/X/agent-klabauter/x'\n"
     hits = detect_in_text(text, filename="entry.yaml")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_yaml_double_quoted_scalar_still_fires() -> None:
-    text = 'note: "the failure was at /Users/realperson/X/claude-klabauter/x"\n'
+    text = 'note: "the failure was at /Users/realperson/X/agent-klabauter/x"\n'
     hits = detect_in_text(text, filename="entry.yaml")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_yaml_path_shaped_mapping_key_still_fires() -> None:
-    text = "/Users/realperson/X/claude-klabauter: value\n"
+    text = "/Users/realperson/X/agent-klabauter: value\n"
     hits = detect_in_text(text, filename="entry.yaml")
     assert any(f.rule == "posix-home" for f in hits)
 
@@ -567,7 +567,7 @@ def test_yaml_path_shaped_mapping_key_still_fires() -> None:
 def test_yaml_folded_block_scalar_exempt() -> None:
     text = (
         "note: >-\n"
-        "  the failure was at /Users/realperson/X/claude-klabauter/x\n"
+        "  the failure was at /Users/realperson/X/agent-klabauter/x\n"
     )
     assert not detect_in_text(text, filename="entry.yaml")
 
@@ -575,13 +575,13 @@ def test_yaml_folded_block_scalar_exempt() -> None:
 def test_yaml_literal_block_scalar_exempt() -> None:
     text = (
         "note: |\n"
-        "  the failure was at /Users/realperson/X/claude-klabauter/x\n"
+        "  the failure was at /Users/realperson/X/agent-klabauter/x\n"
     )
     assert not detect_in_text(text, filename="entry.yaml")
 
 
 def test_yaml_comment_line_still_fires() -> None:
-    text = "# see /Users/realperson/X/claude-klabauter/x for the shape\n"
+    text = "# see /Users/realperson/X/agent-klabauter/x for the shape\n"
     hits = detect_in_text(text, filename="entry.yaml")
     assert any(f.rule == "posix-home" for f in hits)
 
@@ -589,7 +589,7 @@ def test_yaml_comment_line_still_fires() -> None:
 def test_md_frontmatter_value_still_fires() -> None:
     text = (
         "---\n"
-        "note: the failure was at /Users/realperson/X/claude-klabauter/x\n"
+        "note: the failure was at /Users/realperson/X/agent-klabauter/x\n"
         "---\n"
         "prose after frontmatter\n"
     )
@@ -602,7 +602,7 @@ def test_md_prose_after_frontmatter_still_fires() -> None:
         "---\n"
         "title: fine\n"
         "---\n"
-        "the repo lives at /Users/realperson/X/claude-klabauter\n"
+        "the repo lives at /Users/realperson/X/agent-klabauter\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
@@ -612,7 +612,7 @@ def test_md_fenced_backtick_block_exempt() -> None:
     text = (
         "prose before\n"
         "```\n"
-        "cd /Users/realperson/X/claude-klabauter\n"
+        "cd /Users/realperson/X/agent-klabauter\n"
         "```\n"
         "prose after\n"
     )
@@ -624,7 +624,7 @@ def test_md_fenced_tilde_block_exempt() -> None:
     text = (
         "prose before\n"
         "~~~\n"
-        "cd /Users/realperson/X/claude-klabauter\n"
+        "cd /Users/realperson/X/agent-klabauter\n"
         "~~~\n"
         "prose after\n"
     )
@@ -633,7 +633,7 @@ def test_md_fenced_tilde_block_exempt() -> None:
 
 
 def test_md_indented_code_block_exempt() -> None:
-    text = "prose\n\n    cd /Users/realperson/X/claude-klabauter\n"
+    text = "prose\n\n    cd /Users/realperson/X/agent-klabauter\n"
     hits = detect_in_text(text, filename="doc.md")
     assert not hits
 
@@ -641,7 +641,7 @@ def test_md_indented_code_block_exempt() -> None:
 def test_md_prose_between_two_fences_still_fires() -> None:
     text = (
         "```\ncode block one\n```\n"
-        "the repo lives at /Users/realperson/X/claude-klabauter\n"
+        "the repo lives at /Users/realperson/X/agent-klabauter\n"
         "```\ncode block two\n```\n"
     )
     hits = detect_in_text(text, filename="doc.md")
@@ -652,7 +652,7 @@ def test_md_unterminated_fence_does_not_swallow_rest_of_file() -> None:
     text = (
         "```\n"
         "unterminated code block\n"
-        "the repo lives at /Users/realperson/X/claude-klabauter\n"
+        "the repo lives at /Users/realperson/X/agent-klabauter\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
@@ -663,7 +663,7 @@ def test_md_horizontal_rule_dash_is_not_frontmatter() -> None:
         "# Title\n"
         "\n"
         "---\n"
-        "the repo lives at /Users/realperson/X/claude-klabauter\n"
+        "the repo lives at /Users/realperson/X/agent-klabauter\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
@@ -673,20 +673,20 @@ def test_md_unterminated_frontmatter_does_not_swallow_rest_of_file() -> None:
     text = (
         "---\n"
         "note: fine\n"
-        "the repo lives at /Users/realperson/X/claude-klabauter\n"
+        "the repo lives at /Users/realperson/X/agent-klabauter\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_py_string_literal_path_still_fires() -> None:
-    text = "path = '/Users/realperson/X/claude-klabauter'\n"
+    text = "path = '/Users/realperson/X/agent-klabauter'\n"
     hits = detect_in_text(text, filename="mod.py")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_class1_json_still_exempt_after_classes_2_3() -> None:
-    text = '{"cwd": "/Users/realperson/X/claude-klabauter"}\n'
+    text = '{"cwd": "/Users/realperson/X/agent-klabauter"}\n'
     hits = detect_in_text(text, filename="state/handoffs/some-handoff.json")
     assert not hits
 
@@ -694,7 +694,7 @@ def test_class1_json_still_exempt_after_classes_2_3() -> None:
 def test_yaml_folded_dash_chomping_block_scalar_exempt() -> None:
     text = (
         "note: >-\n"
-        "  the failure was at /Users/realperson/X/claude-klabauter/x\n"
+        "  the failure was at /Users/realperson/X/agent-klabauter/x\n"
     )
     assert not detect_in_text(text, filename="entry.yaml")
 
@@ -703,7 +703,7 @@ def test_md_fence_info_string_still_exempt() -> None:
     text = (
         "prose before\n"
         "```bash\n"
-        "cd /Users/realperson/X/claude-klabauter\n"
+        "cd /Users/realperson/X/agent-klabauter\n"
         "```\n"
     )
     hits = detect_in_text(text, filename="doc.md")
@@ -714,7 +714,7 @@ def test_md_longer_fence_not_closed_by_shorter_run() -> None:
     text = (
         "`````\n"
         "```\n"
-        "the repo lives at /Users/realperson/X/claude-klabauter\n"
+        "the repo lives at /Users/realperson/X/agent-klabauter\n"
         "`````\n"
     )
     hits = detect_in_text(text, filename="doc.md")
@@ -724,7 +724,7 @@ def test_md_longer_fence_not_closed_by_shorter_run() -> None:
 def test_md_mixed_char_fence_not_closed() -> None:
     text = (
         "~~~\n"
-        "cd /Users/realperson/X/claude-klabauter\n"
+        "cd /Users/realperson/X/agent-klabauter\n"
         "```\n"
         "~~~\n"
     )
@@ -735,7 +735,7 @@ def test_md_mixed_char_fence_not_closed() -> None:
 def test_md_html_comment_inside_fence_exempt() -> None:
     text = (
         "```\n"
-        "<!-- the repo lives at /Users/realperson/X/claude-klabauter -->\n"
+        "<!-- the repo lives at /Users/realperson/X/agent-klabauter -->\n"
         "```\n"
     )
     hits = detect_in_text(text, filename="doc.md")
@@ -745,14 +745,14 @@ def test_md_html_comment_inside_fence_exempt() -> None:
 def test_yaml_malformed_keeps_firing() -> None:
     text = (
         "note: [unclosed flow sequence\n"
-        "the repo lives at /Users/realperson/X/claude-klabauter\n"
+        "the repo lives at /Users/realperson/X/agent-klabauter\n"
     )
     hits = detect_in_text(text, filename="entry.yaml")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_yaml_tab_indented_keeps_firing() -> None:
-    text = "note:\n\t- the repo lives at /Users/realperson/X/claude-klabauter\n"
+    text = "note:\n\t- the repo lives at /Users/realperson/X/agent-klabauter\n"
     hits = detect_in_text(text, filename="entry.yaml")
     assert any(f.rule == "posix-home" for f in hits)
 
@@ -763,7 +763,7 @@ def test_md_four_space_lazy_list_continuation_still_fires() -> None:
     it must stay in scope, not be swallowed as a code block."""
     text = (
         "- item one starts here\n"
-        "    continues at /Users/realperson/X/claude-klabauter as a lazy line\n"
+        "    continues at /Users/realperson/X/agent-klabauter as a lazy line\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
@@ -773,7 +773,7 @@ def test_md_lazy_list_continuation_after_blank_line_still_fires() -> None:
     text = (
         "- item one starts here\n"
         "\n"
-        "    /Users/realperson/X/claude-klabauter is item text, not code\n"
+        "    /Users/realperson/X/agent-klabauter is item text, not code\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
@@ -783,7 +783,7 @@ def test_md_ordered_list_continuation_after_blank_line_still_fires() -> None:
     text = (
         "1. item one starts here\n"
         "\n"
-        "    /Users/realperson/X/claude-klabauter is item text, not code\n"
+        "    /Users/realperson/X/agent-klabauter is item text, not code\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
@@ -793,7 +793,7 @@ def test_md_genuine_indented_code_inside_list_item_is_exempt() -> None:
     text = (
         "- item one starts here\n"
         "\n"
-        "      /Users/realperson/X/claude-klabauter\n"
+        "      /Users/realperson/X/agent-klabauter\n"
     )
     assert not detect_in_text(text, filename="doc.md")
 
@@ -805,7 +805,7 @@ def test_md_deeply_nested_list_continuation_still_fires() -> None:
         "    - c\n"
         "      - d\n"
         "\n"
-        "        /Users/realperson/X/claude-klabauter is item text\n"
+        "        /Users/realperson/X/agent-klabauter is item text\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
@@ -818,7 +818,7 @@ def test_md_genuine_code_in_deeply_nested_item_is_exempt() -> None:
         "    - c\n"
         "      - d\n"
         "\n"
-        "            /Users/realperson/X/claude-klabauter\n"
+        "            /Users/realperson/X/agent-klabauter\n"
     )
     assert not detect_in_text(text, filename="doc.md")
 
@@ -827,7 +827,7 @@ def test_md_wide_ordered_marker_continuation_still_fires() -> None:
     text = (
         "10. item one starts here\n"
         "\n"
-        "    /Users/realperson/X/claude-klabauter is item text\n"
+        "    /Users/realperson/X/agent-klabauter is item text\n"
     )
     hits = detect_in_text(text, filename="posix.md")
     assert any(f.rule == "posix-home" for f in hits)
@@ -837,7 +837,7 @@ def test_md_blockquote_nested_list_falls_back_to_firing() -> None:
     text = (
         "> - item one\n"
         ">\n"
-        ">     /Users/realperson/X/claude-klabauter\n"
+        ">     /Users/realperson/X/agent-klabauter\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
@@ -849,7 +849,7 @@ def test_md_indented_code_after_list_closes_is_exempt() -> None:
         "\n"
         "prose at the margin closes the list\n"
         "\n"
-        "    /Users/realperson/X/claude-klabauter\n"
+        "    /Users/realperson/X/agent-klabauter\n"
     )
     assert not detect_in_text(text, filename="doc.md")
 
@@ -859,7 +859,7 @@ def test_md_thematic_break_not_mistaken_for_frontmatter() -> None:
         "prose\n"
         "\n"
         "---\n"
-        "the repo lives at /Users/realperson/X/claude-klabauter\n"
+        "the repo lives at /Users/realperson/X/agent-klabauter\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
@@ -869,32 +869,32 @@ def test_md_setext_heading_underline_not_mistaken_for_frontmatter() -> None:
     text = (
         "Heading Text\n"
         "---\n"
-        "the repo lives at /Users/realperson/X/claude-klabauter\n"
+        "the repo lives at /Users/realperson/X/agent-klabauter\n"
     )
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_md_inline_code_span_still_fires() -> None:
-    text = "see `/Users/realperson/X/claude-klabauter` for the shape\n"
+    text = "see `/Users/realperson/X/agent-klabauter` for the shape\n"
     hits = detect_in_text(text, filename="doc.md")
     assert any(f.rule == "posix-home" for f in hits)
 
 
 def test_terminal_plan_is_a_historical_record() -> None:
-    body = "the repo lives at /Users/realperson/X/claude-klabauter\n"
+    body = "the repo lives at /Users/realperson/X/agent-klabauter\n"
     for status in ("implemented", "closed_partial", "abandoned", "superseded"):
         text = f"---\nstatus: {status}\n---\n{body}"
         assert not detect_in_text(text, filename="docs/plans/2026-01-01-x.md")
 
 
 def test_live_plan_stays_gated() -> None:
-    text = "---\nstatus: executing\n---\nthe repo lives at /Users/realperson/X/claude-klabauter\n"
+    text = "---\nstatus: executing\n---\nthe repo lives at /Users/realperson/X/agent-klabauter\n"
     assert any(f.rule == "posix-home" for f in detect_in_text(text, filename="docs/plans/2026-01-01-x.md"))
 
 
 def test_terminal_status_outside_plans_stays_gated() -> None:
-    text = "---\nstatus: implemented\n---\nthe repo lives at /Users/realperson/X/claude-klabauter\n"
+    text = "---\nstatus: implemented\n---\nthe repo lives at /Users/realperson/X/agent-klabauter\n"
     assert any(f.rule == "posix-home" for f in detect_in_text(text, filename="docs/research/x.md"))
 
 
@@ -905,7 +905,7 @@ def test_emitted_plan_workflow_script_is_exempt() -> None:
     assert not _is_evidence_artifact("coordinator/bin/x.workflow.mjs")
 
 
-_WARP_LEAK = "the repo lives at /Users/realperson/X/claude-klabauter\n"
+_WARP_LEAK = "the repo lives at /Users/realperson/X/agent-klabauter\n"
 
 
 def test_warp_pm_verbatim_names_are_exempt() -> None:
@@ -941,7 +941,7 @@ def test_warp_verbatim_name_outside_run_dir_is_still_scanned() -> None:
 
 
 _SIZING = "state/sizings/2026-x-s.yaml"
-_LEAK = "/Users/realperson/X/claude-klabauter"
+_LEAK = "/Users/realperson/X/agent-klabauter"
 
 
 def _sizing_text(text_val: str, source_val: str, evidence_val: str) -> str:

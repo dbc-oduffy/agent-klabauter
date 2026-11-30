@@ -473,15 +473,20 @@ def test_a_named_refusal_is_recorded_for_the_sender_and_only_a_mismatch_marks_th
         assert marker.read_bytes() == b""
 
 
-def test_the_bridge_marker_is_the_one_the_roster_reads(bridge, tmp_path, monkeypatch):
+@pytest.mark.parametrize("config_dir", [False, True])
+def test_the_bridge_marker_is_the_one_the_roster_reads(bridge, tmp_path, monkeypatch, config_dir):
     home = tmp_path / "home"
-    sessions = home / ".claude" / "sessions"
+    sessions = tmp_path / "config" / "sessions" if config_dir else home / ".claude" / "sessions"
     sessions.mkdir(parents=True)
     me = os.getpid()
     (sessions / f"{me}.json").write_text(json.dumps({"pid": me, "name": "far-session", "sessionId": FAR_SID}))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setattr(bridge, "SESSIONS", "~/.claude/sessions")
+    if config_dir:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    else:
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(bridge, "SESSIONS", "")
     bridge._mark_misroute()
     roster = bridge._roster()
     row = {"entry": {"name": "far-session", "sessionId": FAR_SID}}

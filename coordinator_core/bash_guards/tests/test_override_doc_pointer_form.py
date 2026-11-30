@@ -15,9 +15,9 @@ unconditionally, which is exactly the foreign-repo-identity leak
 ``docs/plans/2026-08-30-the-engine-stops-naming-its-own-repo.md`` closes.
 
 The destination-decision pin (the four criterion markers) mechanically
-forbids landing the page under ``<settings-home>/claude-klabauter/`` -- that
+forbids landing the page under ``<settings-home>/agent-klabauter/`` -- that
 destination would make the pointer read
-``~/.coordinator-claude-settings/claude-klabauter/docs/reference/
+``~/.coordinator-claude-settings/agent-klabauter/docs/reference/
 guard-override-keys.md``, which names the repo and self-defeats this
 chunk's whole point.
 """
@@ -30,21 +30,21 @@ from coordinator_core.bash_guards._override_doc import (
     OVERRIDE_KEYS_DOC,
     OVERRIDE_KEYS_DOC_DISPLAY,
 )
-from coordinator_core.install.substrate import _install_claude_klabauter_seed_wiki_page
+from coordinator_core.install.substrate import _install_agent_klabauter_seed_wiki_page
 from pathlib import Path
 
 #: The four foreign-repo-identity markers this plan's exit criterion names.
 #: Mirrors the disposition probe's own criterion set — any one of these
 #: appearing in a guard MESSAGE a session working in an unrelated repo would
 #: see is the exact defect this plan closes.
-_CRITERION_MARKERS = ("claude-klabauter", "claude-klabauter", "coordinator-content-repo", "content-engine")
+_CRITERION_MARKERS = ("agent-klabauter", "agent-klabauter", "coordinator-content-repo", "content-engine")
 
 
 def test_display_form_names_no_repo() -> None:
     for marker in _CRITERION_MARKERS:
         assert marker not in OVERRIDE_KEYS_DOC_DISPLAY, (
             f"OVERRIDE_KEYS_DOC_DISPLAY names {marker!r} — DR-290 form 2 must "
-            "name no repo, mechanically forbidding a claude-klabauter/ destination"
+            "name no repo, mechanically forbidding a agent-klabauter/ destination"
         )
 
 
@@ -74,13 +74,13 @@ def test_resolution_form_stays_split_from_display_form() -> None:
 
 
 def test_install_leg_lands_at_the_declared_destination(tmp_path: Path) -> None:
-    claude_klabauter_root = tmp_path / "claude_klabauter_root"
+    agent_klabauter_root = tmp_path / "agent_klabauter_root"
     settings_home = tmp_path / "settings_home"
-    src = claude_klabauter_root / "docs" / "reference" / "guard-override-keys.md"
+    src = agent_klabauter_root / "docs" / "reference" / "guard-override-keys.md"
     src.parent.mkdir(parents=True)
     src.write_text("override keys content\n", encoding="utf-8")
 
-    _install_claude_klabauter_seed_wiki_page(claude_klabauter_root, settings_home, check_only=False)
+    _install_agent_klabauter_seed_wiki_page(agent_klabauter_root, settings_home, check_only=False)
 
     dst = settings_home / "coordinator-claude" / "docs" / "wiki" / "guard-override-keys.md"
     assert dst.read_text(encoding="utf-8") == "override keys content\n"

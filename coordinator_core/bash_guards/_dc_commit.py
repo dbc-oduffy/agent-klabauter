@@ -1450,7 +1450,7 @@ def check_validate_commit(
 
     # Check 7: CLAUDE.md char budget -- GOVERNED (fleet-loaded OR audience-
     # manifest-declared) surfaces only, per
-    # coordinator_core.claude_md_budget.is_governed_claude_md (claude-klabauter-owned
+    # coordinator_core.claude_md_budget.is_governed_claude_md (agent-klabauter-owned
     # SSOT, unified with DoE's check-claude-md-size.py hook). A bare
     # basename match (the pre-unification shape) fires on ANY file named
     # CLAUDE.md, including a repo-scoped copy that is not fleet-loaded and

@@ -150,7 +150,7 @@ def test_dirty_publisher_delegates_to_a_commit_clone_without_refusing(
     ran = next(line for line in err.splitlines() if line.startswith("ran-from="))
     ran_path = Path(ran[len("ran-from="):])
     assert ran_path.is_relative_to(isolated_runtime)
-    assert ran_path.parents[2].name == sha and ran_path.parents[3].name == "claude-klabauter-commit-clone"
+    assert ran_path.parents[2].name == sha and ran_path.parents[3].name == "agent-klabauter-commit-clone"
     assert "argv=--dry-run" in err
     assert (repo / "coordinator/bin/publish.py").read_text() == "raise RuntimeError('dirty executed')\n"
 
@@ -212,7 +212,7 @@ def test_source_repo_is_the_live_repo_from_a_clone_and_the_root_otherwise(
 
 
 def test_unresolvable_explicit_commit_defers_to_the_target_source_check(pub, repo, monkeypatch):
-    # A ref claude-klabauter lacks may name a commit of the target's source repo, so the entry gate must not
+    # A ref agent-klabauter lacks may name a commit of the target's source repo, so the entry gate must not
     # refuse it; `_resolve_target_source_ref` refuses once rows load (pinned in
     # test_percolate_round_named_source_commit.py).
     class _Reached(Exception):

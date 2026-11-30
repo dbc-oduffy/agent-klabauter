@@ -10,7 +10,7 @@ absolute-path leaf VALUES. It explicitly does not grep raw source text
 (see its own docstring's Negative-spec). That scope is why it never saw
 the defect this module targets: `bash_guards._helpers.
 _resolve_override_keys_doc_display()` used to render an absolute,
-in-process-resolved path (e.g. ``/Users/<operator>/X/claude-klabauter/docs/
+in-process-resolved path (e.g. ``/Users/<operator>/X/agent-klabauter/docs/
 reference/guard-override-keys.md``) into every hard-deny guard's
 ``permissionDecisionReason`` -- a string that exists ONLY at runtime, on
 the machine that renders it. There is no absolute path anywhere in
@@ -20,7 +20,7 @@ guard-message tests assert on affordances/substrings present either way
 (portable or leaking) -- neither category could have caught this.
 (Confirmed live during this dispatch: `_resolve_override_keys_doc_display`
 has since been fixed at its one SSOT to the portable
-``"claude-klabauter docs/reference/guard-override-keys.md"`` form -- this
+``"agent-klabauter docs/reference/guard-override-keys.md"`` form -- this
 ratchet is the mechanical guarantee that fix (and every future guard
 message) STAYS portable, not a report that the bug is still present.)
 

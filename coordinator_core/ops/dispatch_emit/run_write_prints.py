@@ -2,6 +2,11 @@
 
 Stored as `write_prints.json` (`{forward-slash path: blob sha | None}`) in the run record dir. A
 later print of a path replaces the earlier one. Zero spawn; never raises on a bad record.
+
+Beside it, `print_log.jsonl` is the append-only ledger of every distinct print: one
+`{path, sha, at, window_start}` line each, where `window_start` (epoch seconds, or null) is the
+earliest instant the write can have happened. Order between two runs' prints of one block is read
+from it, never from `write_prints.json`.
 """
 
 from __future__ import annotations
@@ -16,7 +21,12 @@ from typing import Iterable, Optional
 from coordinator_core.ops.dispatch_emit import kept_work
 
 PRINTS_FILE = "write_prints.json"
+PRINT_LOG_FILE = "print_log.jsonl"
 AGENT_RUNS_FILE = "agent_runs.json"
+#: invariant: a write is logged within WINDOW_SLACK_S of happening, so a peer print older than `window_start` came first.
+WINDOW_SLACK_S = 1.0
+TAIL_POLL_S = 0.2
+_LOG_MEMO = "run-print-log"
 
 
 def _norm(path: object) -> str:
@@ -73,24 +83,32 @@ def _repo_relative(root: Path, path: str) -> Optional[str]:
         return None
 
 
+def _unique_edit(root: Path, rel: str, tool_input: object) -> Optional[tuple[str, str, str]]:
+    """`(old, new, text)` when `tool_input` is a single-replace `Edit` whose `new_string` occurs exactly
+    once in the file now; else None. Only such an edit is checkable."""
+    if not isinstance(tool_input, dict):
+        return None
+    old, new = tool_input.get("old_string"), tool_input.get("new_string")
+    if not isinstance(old, str) or not isinstance(new, str) or not new or tool_input.get("replace_all"):
+        return None
+    try:
+        text = (root / rel).read_bytes().decode("utf-8")
+    except (OSError, ValueError):
+        return None
+    return (old, new, text) if text.count(new) == 1 else None
+
+
 def _peer_edit_since_last_print(root: Path, run_id: str, rel: str, tool_input: object) -> bool:
     """True when an `Edit` of `rel` provably started from bytes other than the run's last print of it,
     i.e. a peer edited the file between two run writes. Only a unique, single-replace edit is
     checkable; anything else is not a proof."""
-    if not isinstance(tool_input, dict):
-        return False
-    old, new = tool_input.get("old_string"), tool_input.get("new_string")
-    if not isinstance(old, str) or not isinstance(new, str) or not new or tool_input.get("replace_all"):
-        return False
     prior = (read(root, run_id) or {}).get(rel)
     if prior is None:
         return False
-    try:
-        text = (root / rel).read_bytes().decode("utf-8")
-    except (OSError, ValueError):
+    edit = _unique_edit(root, rel, tool_input)
+    if edit is None:
         return False
-    if text.count(new) != 1:
-        return False
+    old, new, text = edit
     return kept_work.blob_sha(text.replace(new, old, 1).encode("utf-8")) != prior
 
 
@@ -223,16 +241,20 @@ def record_write(
         if _peer_edit_since_last_print(Path(root), run_id, rel, tool_input):
             drop(Path(root), run_id, rel)
             return run_id
-        record(Path(root), run_id, [rel])
+        own_time = time.time() - WINDOW_SLACK_S if _unique_edit(Path(root), rel, tool_input) else None
+        record(Path(root), run_id, [rel], window_start=own_time)
         return run_id
     except Exception:  # noqa: BLE001 -- no print: the checkpoint withholds the file
         return None
 
 
 def drop(root: Path, run_id: str, rel: str) -> None:
-    """Remove the run's print of `rel`, so a checkpoint withholds and names it."""
+    """Remove the run's print of `rel`, so a checkpoint withholds and names it. Its logged prints stay
+    in `print_log.jsonl`, read back marked `dropped`."""
+    key = _norm(rel)
+    _append_log_lines(root, run_id, [{"path": key, "at": time.time(), "drop": True}])
     merged = read(root, run_id) or {}
-    if merged.pop(_norm(rel), 0) == 0:
+    if merged.pop(key, 0) == 0:
         return
     target = _prints_path(root, run_id)
     tmp = target.with_name(f"{PRINTS_FILE}.{os.getpid()}.tmp")
@@ -240,18 +262,123 @@ def drop(root: Path, run_id: str, rel: str) -> None:
     os.replace(tmp, target)
 
 
-def record(root: Path, run_id: str, paths: Iterable[str]) -> None:
+def record(root: Path, run_id: str, paths: Iterable[str], *, window_start: Optional[float] = None) -> None:
     """Merge the current blob print of each of `paths` (None when absent) into the run's prints,
-    latest write wins; atomic replace. An unreadable existing record is replaced, not extended."""
+    latest write wins; atomic replace. An unreadable existing record is replaced, not extended.
+    Each distinct print is also appended to the ledger with `window_start` (epoch seconds, None when
+    the write's earliest instant is unknown); a ledger failure never fails the print."""
     target = _prints_path(root, run_id)
     merged = read(root, run_id) or {}
+    shas: dict[str, Optional[str]] = {}
     for rel in paths:
         key = _norm(rel)
-        merged[key] = _print_and_store(Path(root), key)
+        merged[key] = shas[key] = _print_and_store(Path(root), key)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f"{PRINTS_FILE}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(merged, sort_keys=True), encoding="utf-8", newline="\n")
     os.replace(tmp, target)
+    log_prints(root, run_id, shas, window_start=window_start)
+
+
+def _log_path(root: Path, run_id: str) -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    return record_dir(Path(root), run_id) / PRINT_LOG_FILE
+
+
+def _read_log(root: Path, run_id: str) -> list[dict]:
+    """Ledger entries in file order; a torn or malformed line is skipped, and a `drop` marker flags
+    every earlier entry of its path `dropped`. [] when absent or unreadable."""
+    try:
+        raw = _log_path(root, run_id).read_bytes()
+    except (OSError, ValueError):
+        return []
+    entries: list[dict] = []
+    # trap: the last segment has no newline until its writer finishes; it is never a complete line.
+    for line in raw.split(b"\n")[:-1]:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            continue
+        if item.get("drop") is True:
+            for earlier in entries:
+                if earlier["path"] == item["path"]:
+                    earlier["dropped"] = True
+        elif isinstance(item.get("sha"), str):
+            at, start = item.get("at"), item.get("window_start")
+            entries.append(
+                {
+                    "path": item["path"],
+                    "sha": item["sha"],
+                    "at": at if isinstance(at, (int, float)) else None,
+                    "window_start": start if isinstance(start, (int, float)) else None,
+                    "dropped": False,
+                }
+            )
+    return entries
+
+
+def print_log(root: Path, run_id: str) -> list[dict]:
+    """The run's ledger as `[{path, sha, at, window_start, dropped}]` in append order; [] when absent,
+    unreadable or the run id is unsafe. Computed once per `call_io_scope`; callers never mutate it."""
+    from coordinator_core.git import call_io_scope
+
+    try:
+        return call_io_scope.memo(_LOG_MEMO, f"{root}\0{run_id}", lambda: _read_log(Path(root), run_id))
+    except Exception:  # noqa: BLE001 -- no ledger evidence
+        return []
+
+
+def _append_log_lines(root: Path, run_id: str, items: list[dict]) -> None:
+    """Append each of `items` as one whole line; never raises."""
+    if not items:
+        return
+    try:
+        from coordinator_core.atomic_append import append_line
+        from coordinator_core.git import call_io_scope
+
+        sink = _log_path(Path(root), run_id)
+        sink.parent.mkdir(parents=True, exist_ok=True)
+        for item in items:
+            append_line(sink, (json.dumps(item, sort_keys=True) + "\n").encode("utf-8"))
+        call_io_scope.invalidate(_LOG_MEMO)
+    except Exception:  # noqa: BLE001 -- the ledger is evidence only; the print stands without it
+        pass
+
+
+def log_prints(
+    root: Path, run_id: str, shas: dict[str, Optional[str]], *, window_start: Optional[float] = None
+) -> None:
+    """Append `{path, sha, at, window_start}` to the ledger for each `shas` entry whose sha the path
+    does not already hold undropped; an absent file (None) logs nothing. Never raises."""
+    try:
+        held = {(e["path"], e["sha"]) for e in _read_log(Path(root), run_id) if not e["dropped"]}
+        now = time.time()
+        _append_log_lines(
+            root,
+            run_id,
+            [
+                {"path": key, "sha": sha, "at": now, "window_start": window_start}
+                for key, sha in shas.items()
+                if sha is not None and (key, sha) not in held
+            ],
+        )
+    except Exception:  # noqa: BLE001 -- the ledger is evidence only
+        pass
+
+
+def _completed_change_paths(raw: str) -> list[str]:
+    """Paths of the completed `file_change` item on one codex event line; [] for any other line."""
+    try:
+        item = json.loads(raw).get("item")
+    except (ValueError, AttributeError):
+        return []
+    if not isinstance(item, dict) or item.get("type") != "file_change" or item.get("status") != "completed":
+        return []
+    paths = (change.get("path") if isinstance(change, dict) else None for change in item.get("changes") or ())
+    return [p for p in paths if isinstance(p, str) and p]
 
 
 def codex_written_paths(stdout_path: Path) -> list[str]:
@@ -264,26 +391,91 @@ def codex_written_paths(stdout_path: Path) -> list[str]:
     except OSError:
         return []
     for raw in lines:
-        try:
-            item = json.loads(raw).get("item")
-        except (ValueError, AttributeError):
-            continue
-        if not isinstance(item, dict) or item.get("type") != "file_change" or item.get("status") != "completed":
-            continue
-        for change in item.get("changes") or ():
-            path = change.get("path") if isinstance(change, dict) else None
-            if isinstance(path, str) and path:
-                seen.setdefault(path)
+        for path in _completed_change_paths(raw):
+            seen.setdefault(path)
     return list(seen)
 
 
-def record_codex_writes(root: Path, run_id: str, stdout_path: Path) -> list[str]:
+def record_codex_writes(
+    root: Path, run_id: str, stdout_path: Path, *, window_start: Optional[float] = None
+) -> list[str]:
     """Print each path a codex row's `file_change` events wrote, for `run_id`, so the checkpoint reads
-    them as the run's own bytes. Returns the repo-relative paths printed. Zero spawn; never raises."""
+    them as the run's own bytes; `window_start` is the leg's start when the stream was not tailed.
+    Returns the repo-relative paths printed. Zero spawn; never raises."""
     try:
         rels = [r for r in (_repo_relative(Path(root), p) for p in codex_written_paths(stdout_path)) if r]
         if rels:
-            record(Path(root), run_id, rels)
+            record(Path(root), run_id, rels, window_start=window_start)
         return rels
     except Exception:  # noqa: BLE001 -- no print: the checkpoint withholds the file
         return []
+
+
+class CodexWriteTailer:
+    """Daemon thread logging each completed `file_change` of a growing codex `stdout.jsonl` to the
+    ledger as it arrives, with `window_start` the time it was seen less `WINDOW_SLACK_S`.
+
+    Reads only new bytes, whole lines, every `TAIL_POLL_S`; `stop()` drains once more, then joins.
+    Appends to `print_log.jsonl` only, never `write_prints.json`. Any failure ends the thread and
+    changes nothing else; zero spawn.
+    """
+
+    def __init__(self, root: Path, run_id: str, stdout_path: Path, *, poll_s: float = TAIL_POLL_S, clock=time.time) -> None:
+        self.root, self.run_id, self.path = Path(root), run_id, Path(stdout_path)
+        self._poll_s, self._clock = poll_s, clock
+        self._offset, self._pending = 0, b""
+        self._stop = threading.Event()
+        self.error: Optional[BaseException] = None
+        self._thread = threading.Thread(target=self._run, daemon=True, name="codex-write-print-tailer")
+
+    def start(self) -> "CodexWriteTailer":
+        self._thread.start()
+        return self
+
+    def stop(self, timeout: float = 2.0) -> None:
+        """End the tail after one final read of the stream, and join; never raises."""
+        self._stop.set()
+        try:
+            self._thread.join(timeout=timeout)
+        except RuntimeError:
+            pass
+
+    def _run(self) -> None:
+        try:
+            while True:
+                stopping = self._stop.is_set()
+                self._drain()
+                if stopping:
+                    return
+                self._stop.wait(self._poll_s)
+        except Exception as exc:  # noqa: BLE001 -- the end-of-leg print is the fallback
+            self.error = exc
+
+    def _drain(self) -> None:
+        try:
+            if self.path.stat().st_size < self._offset:
+                self._offset, self._pending = 0, b""
+            with self.path.open("rb") as stream:
+                stream.seek(self._offset)
+                data = stream.read()
+        except OSError:
+            return
+        self._offset += len(data)
+        *whole, self._pending = (self._pending + data).split(b"\n")
+        seen = self._clock()
+        for line in whole:
+            for path in _completed_change_paths(line.decode("utf-8", errors="replace")):
+                rel = _repo_relative(self.root, path)
+                if rel:
+                    log_prints(
+                        self.root, self.run_id, {rel: _print_and_store(self.root, rel)},
+                        window_start=seen - WINDOW_SLACK_S,
+                    )
+
+
+def tail_codex_writes(root: Path, run_id: str, stdout_path: Path) -> Optional[CodexWriteTailer]:
+    """Start a `CodexWriteTailer` on `stdout_path`; None when it cannot start. Never raises."""
+    try:
+        return CodexWriteTailer(root, run_id, stdout_path).start()
+    except Exception:  # noqa: BLE001 -- the end-of-leg print is the fallback
+        return None

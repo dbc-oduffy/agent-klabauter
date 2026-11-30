@@ -1433,7 +1433,7 @@ def test_extract_failure_cause_fatal_prefixed():
 
 def test_extract_failure_cause_names_the_gate_not_interpreter_noise():
     noise = "Error in sitecustomize; set PYTHONVERBOSE for traceback:\nKeyError: sitecustomize\n"
-    gate = "  Error: payload parity gate FAILED for claude-klabauter: 3 files differ\n"
+    gate = "  Error: payload parity gate FAILED for agent-klabauter: 3 files differ\n"
     other = "  Error: some downstream fallout\n"
     assert _mod._extract_failure_cause("", noise + other + gate) == gate.strip()
     assert _mod._extract_failure_cause("", noise + other) == other.strip()
@@ -2751,7 +2751,7 @@ def _init_publishable_dest(root: Path) -> None:
 
     _git("init", "-b", "main")
     _git(
-        "-c", "user.email=percolate-round-lock-test@claude-klabauter.test",
+        "-c", "user.email=percolate-round-lock-test@agent-klabauter.test",
         "-c", "user.name=Percolate Round Lock Test",
         "-c", "commit.gpgsign=false",
         "commit", "--allow-empty", "-m", "chore: init",
@@ -2805,7 +2805,7 @@ def _wire_lock_test_fakes(publish_mod, monkeypatch, tmp_path, row_dests: "dict[s
         ]
     )
 
-    class _FakeClaudeKlabauter:
+    class _FakeAgentKlabauter:
         def resolve_target(self, store, name):
             raise KeyError(name)
 
@@ -2819,8 +2819,8 @@ def _wire_lock_test_fakes(publish_mod, monkeypatch, tmp_path, row_dests: "dict[s
     # the settings home; redirect it so the run never touches the real one.
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
 
-    monkeypatch.setattr(publish_mod, "_import_claude_klabauter_percolate", lambda: _FakeClaudeKlabauter())
-    monkeypatch.setattr(publish_mod, "assert_percolate_store_ready", lambda engine_claude_klabauter, path: {})
+    monkeypatch.setattr(publish_mod, "_import_agent_klabauter_percolate", lambda: _FakeAgentKlabauter())
+    monkeypatch.setattr(publish_mod, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
     monkeypatch.setattr(publish_mod, "locate_percolate_store", lambda setup_dir: tmp_path / "store.yaml")
     monkeypatch.setattr(publish_mod, "resolve_percolate_identity_path", lambda setup_dir: tmp_path / "id")
     monkeypatch.setattr(publish_mod, "check_identity_file_present", lambda path, setup_dir: tmp_path / "id")
@@ -3266,7 +3266,7 @@ def test_branch0_gate_suppresses_setup_offer_when_the_gate_routed(monkeypatch, c
     registered rows sharing one mirror — a coordinator-publish job). Offering
     the first-run setup walk on top of it would contradict that line and send
     an operator to re-register rows that already exist, which is exactly what
-    `/percolate klabauter` used to do against nine `claude-klabauter*` rows."""
+    `/percolate klabauter` used to do against nine `agent-klabauter*` rows."""
     err = _branch0_stderr(
         monkeypatch,
         capsys,
@@ -3283,7 +3283,7 @@ def test_round_refuses_a_repo_relative_root_naming_it(flag, monkeypatch, capsys,
     form, before the gate runs; an existing directory passes the check."""
     gate_calls = []
     monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r: gate_calls.append(r) or None)
-    bad = "claude-klabauter:scratch/claude-klabauter-pub"
+    bad = "agent-klabauter:scratch/agent-klabauter-pub"
     args = _mod._build_parser().parse_args(["alpha", flag, bad, "--yes"])
     assert _mod._cmd_round(args) == _mod._EXIT_USAGE
     err = capsys.readouterr().err
@@ -3553,7 +3553,7 @@ def test_classify_dropped_paths_computes_real_causes(tmp_path):
 
 
 def test_refresh_rewritten_stat_clears_stat_only_dirt_from_an_lf_rewrite(tmp_path):
-    """The claude-klabauter 2026-09-11 shape: dest's CRLF checkout (autocrlf=
+    """The agent-klabauter 2026-09-11 shape: dest's CRLF checkout (autocrlf=
     true) rewritten by the sync with the LF payload -- same blob, new size.
     `git status` read ` M` with an empty `git diff`, and percolate-push then
     refused on 151 such paths. The round must leave its own rewrites clean."""
@@ -3792,13 +3792,13 @@ def _drive_field7_round(tmp_path, monkeypatch, result):
     monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(tmp_path))
     reached: list = []
     monkeypatch.setattr(_mod, "_cmd_round_default", lambda *a, **k: reached.append(1) or _mod._EXIT_OK)
-    args = _mod._build_parser().parse_args(["claude-klabauter", "--percolate-root", str(tmp_path), "--yes"])
+    args = _mod._build_parser().parse_args(["agent-klabauter", "--percolate-root", str(tmp_path), "--yes"])
     return _mod._cmd_round(args), reached, publish
 
 
 def test_red_field7_for_an_owned_row_refuses_before_any_sync(tmp_path, monkeypatch, capsys):
     rc, reached, publish = _drive_field7_round(
-        tmp_path, monkeypatch, (False, "stale deny entry: x", frozenset({"claude-klabauter"}))
+        tmp_path, monkeypatch, (False, "stale deny entry: x", frozenset({"agent-klabauter"}))
     )
     assert rc == _mod._EXIT_FAIL
     assert reached == []
@@ -3822,7 +3822,7 @@ def test_red_field7_for_an_unowned_target_proceeds(tmp_path, monkeypatch):
 
 def test_green_field7_proceeds_with_one_check(tmp_path, monkeypatch):
     rc, reached, publish = _drive_field7_round(
-        tmp_path, monkeypatch, (True, "", frozenset({"claude-klabauter"}))
+        tmp_path, monkeypatch, (True, "", frozenset({"agent-klabauter"}))
     )
     assert rc == _mod._EXIT_OK
     assert reached == [1]

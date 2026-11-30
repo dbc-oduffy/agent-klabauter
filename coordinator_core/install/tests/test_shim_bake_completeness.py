@@ -155,7 +155,7 @@ def test_install_bin_resolvers_fails_loudly_on_unresolvable_interpreter(monkeypa
     reachable with placeholder `ml_bin`/`ch_bin`/`bin_dst` paths that are
     never actually read on this path -- only exercised on `os.name == "nt"`,
     matching the source check this guards (`_install_bin_resolvers` itself,
-    non-Windows hosts never bake this family at all). `coordinator_claude_klabauter_
+    non-Windows hosts never bake this family at all). `coordinator_agent_klabauter_
     root_with_class` is stubbed out because the interpreter check runs
     after it and this test's own home-quarantine fixture (see
     `conftest.py`) makes THAT resolution fail first with an unrelated
@@ -210,12 +210,12 @@ def test_install_bin_resolvers_succeeds_when_only_the_py_launcher_is_found(
 
     monkeypatch.setattr(pyresolve, "resolve_python_bin", lambda **_: ("py", ["-3"]))
 
-    claude_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
-    # C14 retired CLAUDE_KLABAUTER_ROOT from Rung 1 of the resolver chain; deleted
+    agent_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
+    # C14 retired AGENT_KLABAUTER_ROOT from Rung 1 of the resolver chain; deleted
     # rather than left alone so an inherited ancestor-process value cannot
     # reintroduce the retired-name advisory.
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     bin_dst = tmp_path / "bin_dst"
     bin_dst.mkdir()

@@ -3,12 +3,12 @@
 
 Arrival note (W4-C10, docs/plans/2026-09-18-doe-holds-no-scripts.md): ported
 from coordinator-content-repo `coordinator/hooks/scripts/session-start-announce-job-mode.py`
-— DR-047 transport-seam PLUMBING: DoE's own version resolved a sibling claude-klabauter
+— DR-047 transport-seam PLUMBING: DoE's own version resolved a sibling agent-klabauter
 checkout, placed it on `sys.path`, and imported
 `coordinator_core.session.mode_resolution.resolve_mode` across that boundary.
 None of that applies here: this module IS inside the engine boundary, so
 `resolve_mode` is a same-repo sibling import — the whole cross-repo resolution
-step (`_engine_root.resolve_claude_klabauter_root`/`arm_lazy_ops`/
+step (`_engine_root.resolve_agent_klabauter_root`/`arm_lazy_ops`/
 `place_engine_root_on_path`) is dropped, matching `preuse_write_dispatch.py`'s
 own W4-C7 precedent for the identical class of simplification.
 

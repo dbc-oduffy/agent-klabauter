@@ -1,7 +1,7 @@
 """
 bin.tests.test_dr084_migrate_handoff_vocabulary -- Unit + subprocess tests for
 bin/dr084-migrate-handoff-vocabulary.py, hardened ahead of a sibling repo
-(claude-central-em) pointing it at a corpus ~4x claude-klabauter's own.
+(claude-central-em) pointing it at a corpus ~4x agent-klabauter's own.
 
 Covers the three hardening asks: real argparse with --dry-run (replacing the
 sys.argv[1].startswith("-") footgun that silently migrated cwd on any flag),

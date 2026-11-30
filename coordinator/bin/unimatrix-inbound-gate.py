@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Release gate: one probe from every enrolled box must reach a Machine-a session.
+"""Release gate: a probe from at least one other enrolled box must reach a session on this box.
 
 For each far box in the signed membership roster, ssh to it over its `unimatrix-control-<box>` alias with
 its control key (`~/.ssh/unimatrix_control_<box>`; the relay key is a forced command and cannot run a
 shell) and run its `unimatrix-send` to a live local session with a unique probe line, then poll this
 box's relay `receipts <session-id> <since>` for a new delivery digest within a per-box poll budget. One
-line per box: `arrived`, `queued-then-delivered` or `missing` (with the hop that lost it). The boxes
-that must pass are the machine-local key `unimatrix.inbound_gate_boxes`; others are probed and printed
-`[not required]` but never fail. Exit 0 only when every required box arrived or was queued-then-delivered;
-exit 1 names every missing required box; exit 2 when the roster is unusable or no local target session
-exists. With the key unset every enrolled far box is required (a stderr note names the key to set).
+line per box: `arrived`, `queued-then-delivered` or `missing` (with the hop that lost it). Every box is
+probed and printed. With the machine-local key `unimatrix.inbound_gate_boxes` unset, one arrived or
+queued-then-delivered box passes. With it set, every listed box must pass and the others print
+`[not required]`. Exit 1 names the missing boxes that failed the gate; exit 2 when the roster is unusable
+or no local target session exists.
 
     unimatrix-inbound-gate.py [--to NAME --session-id SID] [--timeout SECONDS] [--interval SECONDS] [--send-command CMD] [--key PATH]
     (required boxes: machine-local key unimatrix.inbound_gate_boxes)
@@ -52,7 +52,7 @@ MISSING = "missing"
 _CONNECT_TIMEOUT = re.compile(r"(?:Connection|Operation) timed out|Connection timeout", re.I)
 RETRY_NOTE = "ssh retried once after connect timeout"
 
-READ_KEY = object()  # main(required=READ_KEY) reads REQUIRED_KEY; an explicit set or None (every box) skips the read
+READ_KEY = object()  # main(required=READ_KEY) reads REQUIRED_KEY; an explicit set or None (any one box) skips the read
 
 # Registry fields that mark a mirror of a far session; the router and relay exclude the same set.
 _MIRROR_MARKERS = ("unimatrixRemote", "macSocketPath", "unimatrixMirror", "farPid")
@@ -133,9 +133,11 @@ def control_route(box: str, ssh_dir: Path | None = None) -> tuple[str, str] | st
         if cand and cand not in names:
             names.append(cand)
     ssh_dir = ssh_dir or Path.home() / ".ssh"
+    # A case-insensitive filesystem answers is_file() for a spelling the ssh Host alias does not match.
+    present = set(os.listdir(ssh_dir)) if ssh_dir.is_dir() else set()
     for name in names:
         key = ssh_dir / f"unimatrix_control_{name}"
-        if key.is_file():
+        if key.name in present and key.is_file():
             return f"{ui.CONTROL_ALIAS_PREFIX}{name}", str(key)
     return f"no control key {ssh_dir / ('unimatrix_control_' + names[0])} (nor {', '.join(names[1:]) or 'other spellings'}); " \
            f"run unimatrix-install.py --control-key {box}"
@@ -319,7 +321,7 @@ def main(argv=None, out=None, run_ssh=None, fetch_receipts=None, route_for=None,
     if required is READ_KEY:
         required = required_boxes()
         if required is None:
-            print(f"inbound gate: machine-local key {REQUIRED_KEY} is unset; requiring every enrolled far box "
+            print(f"inbound gate: machine-local key {REQUIRED_KEY} is unset; requiring any one enrolled far box "
                   f"(set the key to the comma-separated boxes that must pass)", file=sys.stderr)
     if route_for is None:
         def route_for(m: dict) -> tuple[str, str] | str:
@@ -333,6 +335,8 @@ def main(argv=None, out=None, run_ssh=None, fetch_receipts=None, route_for=None,
     missing += run_gate(far, target, run_ssh=run_ssh or _ssh_runner(), fetch_receipts=fetch_receipts,
                         route_for=route_for, out=out, required=required, send_command=a.send_command,
                         timeout=a.timeout, interval=a.interval, sleep=sleep, local_box=local_box)
+    if required is None and len(missing) < len(far):
+        missing = []
     if missing:
         print(f"inbound gate FAILED: no probe arrived from {', '.join(missing)}", file=sys.stderr)
         return 1

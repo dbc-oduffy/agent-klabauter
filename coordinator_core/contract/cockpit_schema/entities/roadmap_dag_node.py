@@ -3,7 +3,7 @@ RoadmapDagNode — a single stub-node in a roadmap dependency graph. Pydantic
 port of DoE `coordinator/cockpit-contract/src/entities/roadmap-dag-node.ts`
 (Zod source).
 
-Represents one stub's position within a roadmap DAG as emitted by claude-klabauter's
+Represents one stub's position within a roadmap DAG as emitted by agent-klabauter's
 `coordinator_core/ops/roadmap_dag.py`. Each node carries the stub's current
 phase status plus scheduling metadata (sprint, wave) and the SHA at which it
 shipped.

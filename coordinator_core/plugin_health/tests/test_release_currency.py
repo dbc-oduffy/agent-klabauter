@@ -13,7 +13,7 @@ annotated-tag ^{} peel, merge-base ancestry, the tag allowlist gate, the
 RELEASE_CURRENCY_FORCE_OFFLINE shim, and the ImportError/unexpected-exception ->
 _absent ProbeNote remap (the Staff Engineer F6).
 
-Spec backlink: pln-retire-claude-klabauter-s-doe-bash-bridg-5ab742 § Port C.
+Spec backlink: pln-retire-agent-klabauter-s-doe-bash-bridg-5ab742 § Port C.
 Port of: release-currency.sh (DoE 5aa75f3b, 2026-07-21)
 """
 

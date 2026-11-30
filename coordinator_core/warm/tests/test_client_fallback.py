@@ -80,6 +80,7 @@ def _warm_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client, "_spawned_this_process", False)
     monkeypatch.setattr(client, "_live_tree_cold", False)
     monkeypatch.setattr(client, "_cold_reason", None)
+    monkeypatch.setattr(client, "_spawn_epoch", None)
     from coordinator_core.warm import breadcrumb
 
     monkeypatch.setattr(breadcrumb, "should_spawn", lambda engine_root=None, **kw: True)
@@ -156,6 +157,120 @@ def test_spawn_once_consults_should_spawn_and_skips_when_debounced(
     assert client.try_warm_dispatch(_MSG) is None
     assert spawns == [], "should_spawn=False must suppress the spawn"
     assert len(calls) == 1
+
+
+def _boot_death_paths():
+    from coordinator_core.warm import boot_death, breadcrumb
+
+    svc = breadcrumb.svc_dir(client._engine_clone_root())
+    return boot_death, boot_death.boot_death_path(svc), boot_death.boot_stderr_path(svc)
+
+
+def _enoent_pipe(monkeypatch: pytest.MonkeyPatch) -> list:
+    def _raise_enoent(pipe):
+        raise FileNotFoundError(2, "no such pipe")
+
+    monkeypatch.setattr(client, "_open_pipe", _raise_enoent)
+    spawns: list = []
+    monkeypatch.setattr(
+        client,
+        "spawn_detached",
+        lambda repo_root, script, args=None, **kwargs: spawns.append(kwargs) or True,
+    )
+    return spawns
+
+
+def test_spawn_names_the_record_and_stderr_paths_to_the_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    spawns = _enoent_pipe(monkeypatch)
+    boot_death, death_path, stderr_path = _boot_death_paths()
+    assert client.try_warm_dispatch(_MSG) is None
+    assert len(spawns) == 1
+    assert spawns[0]["env_extra"][boot_death.BOOT_DEATH_PATH_ENV] == str(death_path)
+    assert spawns[0]["env_extra"][boot_death.BOOT_STDERR_PATH_ENV] == str(stderr_path)
+    assert spawns[0]["stderr_path"] == str(stderr_path)
+    assert client.last_cold_reason() is None
+
+
+def test_two_consecutive_boot_deaths_suppress_spawn_and_name_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spawns = _enoent_pipe(monkeypatch)
+    boot_death, death_path, stderr_path = _boot_death_paths()
+    for _ in range(2):
+        boot_death.record_boot_death(
+            death_path, stage="engine-root", reason="engine root resolution failed", exit_code=2, pid=7
+        )
+    assert client.try_warm_dispatch(_MSG) is None
+    assert spawns == []
+    reason = client.last_cold_reason()
+    assert reason is not None
+    assert "warm server died at boot (engine-root: engine root resolution failed, exit 2)" in reason
+    assert f"record {death_path}" in reason
+    assert f"stderr {stderr_path}" in reason
+    assert "next respawn in" in reason
+
+
+def test_boot_death_backoff_expires_and_spawns_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    spawns = _enoent_pipe(monkeypatch)
+    boot_death, death_path, _stderr = _boot_death_paths()
+    import json
+    import time as _time
+
+    old = _time.time() - boot_death.RESPAWN_BACKOFF_CAP_SECS - 1
+    death_path.parent.mkdir(parents=True, exist_ok=True)
+    death_path.write_text(
+        json.dumps({"kind": "death", "ts": old, "stage": "import", "reason": "x", "exit_code": 1, "pid": 7}) + "\n",
+        encoding="utf-8",
+    )
+    assert client.try_warm_dispatch(_MSG) is None
+    assert len(spawns) == 1
+    assert client.last_cold_reason() is None
+
+
+def test_served_row_clears_the_streak_and_spawn_proceeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    spawns = _enoent_pipe(monkeypatch)
+    boot_death, death_path, _stderr = _boot_death_paths()
+    for _ in range(3):
+        boot_death.record_boot_death(death_path, stage="import", reason="x", exit_code=1, pid=7)
+    boot_death.record_served(death_path)
+    assert client.try_warm_dispatch(_MSG) is None
+    assert len(spawns) == 1
+    assert client.last_cold_reason() is None
+
+
+def test_death_row_with_young_breadcrumb_names_the_record_on_a_no_spawn_miss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from coordinator_core.warm import breadcrumb
+
+    monkeypatch.setattr(breadcrumb, "should_spawn", lambda engine_root=None, **kw: False)
+    spawns = _enoent_pipe(monkeypatch)
+    boot_death, death_path, _stderr = _boot_death_paths()
+    boot_death.record_boot_death(death_path, stage="import", reason="boom", exit_code=1, pid=7)
+    monkeypatch.setattr(boot_death, "respawn_wait_secs", lambda path, now: 0.0)
+    assert client.try_warm_dispatch(_MSG) is None
+    assert spawns == []
+    assert "warm server died at boot (import: boom, exit 1)" in client.last_cold_reason()
+
+
+def test_death_after_this_process_spawned_is_named_but_an_older_one_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time as _time
+
+    spawns = _enoent_pipe(monkeypatch)
+    boot_death, death_path, _stderr = _boot_death_paths()
+    monkeypatch.setattr(client, "_spawned_this_process", True)
+    monkeypatch.setattr(client, "_spawn_epoch", _time.time())
+    boot_death.record_boot_death(death_path, stage="old", reason="stale", exit_code=1, pid=7)
+    row = boot_death.latest(death_path)
+    monkeypatch.setattr(client, "_spawn_epoch", row["ts"] + 10)
+    client._spawn_once()
+    assert client.last_cold_reason() is None
+    monkeypatch.setattr(client, "_spawn_epoch", row["ts"] - 10)
+    client._spawn_once()
+    assert "warm server died at boot (old: stale, exit 1)" in client.last_cold_reason()
+    assert spawns == []
 
 
 def test_backstop_one_spawn_attempt_per_process(monkeypatch: pytest.MonkeyPatch) -> None:

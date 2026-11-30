@@ -25,7 +25,7 @@ from coordinator_core.git import git_state
 
 pytestmark = pytest.mark.complete
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
 _HANDOFF_FM = "kind: session-handoff\nhandoff_id: {hid}\n{extra}"
 
 
@@ -335,7 +335,7 @@ def test_inert_without_a_git_dir(tmp_path: Path, capsys: pytest.CaptureFixture[s
     _seed(root)
     out = _sweep(root, capsys)
     assert out['violations']
-    assert list(root.glob('**/claude-klabauter-lint-tree.json')) == []
+    assert list(root.glob('**/agent-klabauter-lint-tree.json')) == []
 
 
 def test_roadmap_env_name_matches_the_validator_constant() -> None:
@@ -414,7 +414,7 @@ def test_warm_run_in_a_fresh_interpreter_never_imports_the_validator(tree, capsy
         pytest.skip('PyYAML is not importable by the test interpreter')
     # The child must resolve yaml from the parent's location (user site or inherited path).
     yaml_root = os.path.dirname(list(yaml_spec.submodule_search_locations)[0])
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(_CLAUDE_KLABAUTER_ROOT), yaml_root]))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(_AGENT_KLABAUTER_ROOT), yaml_root]))
     # The fixture fingerprints private copies; the child fingerprints the real files. Content is
     # identical, so the first child run only restamps the store and the second replays warm.
     for _ in range(2):

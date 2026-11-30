@@ -191,7 +191,7 @@ def test_setup_check_cli_fails_on_a_bare_settings_home(tmp_path):
         "MACHINE_LOCAL_REGISTRY_DIR": str(tmp_path / "reg"),
     }
     proc = subprocess.run(
-        ["python3", str(REPO_ROOT / "scripts" / "setup.py"), "--check", "--claude-klabauter-live-root", str(engine_root)],
+        ["python3", str(REPO_ROOT / "scripts" / "setup.py"), "--check", "--agent-klabauter-live-root", str(engine_root)],
         capture_output=True, text=True, env=env, timeout=120, check=False, **no_console_creationflags(),
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr

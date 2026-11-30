@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""classify-dispatch-shape.py — CLI trampoline over the claude-klabauter dispatch-shape
+"""classify-dispatch-shape.py — CLI trampoline over the agent-klabauter dispatch-shape
 classify op (Flag 9 post-hoc dispatch-shape observer).
 
 Given a plan slug, compares the plan's declared parallel-permitted chunk
@@ -10,7 +10,7 @@ stderr when fewer executors ran than chunks were declared. Survives the
 2026-07-13 Dispatch Ledger retirement as the hand-orchestrated carve-out
 path's serial-grind backstop.
 """
-# classify-dispatch-shape.sh — CLI trampoline over claude-klabauter
+# classify-dispatch-shape.sh — CLI trampoline over agent-klabauter
 # coordinator_core.ops.dispatch_shape_classify (Flag 9 post-hoc dispatch-shape
 # observer). Given a plan slug, counts the plan's declared parallel-permitted
 # chunk count — the `## Tasks` fenced ```yaml plan-tasks``` spine's
@@ -18,7 +18,7 @@ path's serial-grind backstop.
 # EM session's dispatched-agents.txt. If N > 1 declared chunks were observed
 # but only 1 distinct executor ran, emits a question-framed offer (never a
 # verdict) to stderr. Full behavioral spec, binding constraints (F2-F4),
-# forbidden mechanisms, and fidelity limits now live on the claude-klabauter module
+# forbidden mechanisms, and fidelity limits now live on the agent-klabauter module
 # docstring (coordinator_core/ops/dispatch_shape_classify.py) — this file is a
 # thin argv/exit-code passthrough over that module's main().
 #
@@ -32,7 +32,7 @@ path's serial-grind backstop.
 # Exit codes (parity-critical — OFFER SHAPE, unchanged from the bash oracle):
 #   0 — ALWAYS. This is a best-effort / never-block advisory observer, not a
 #       gate. A finding (if any) is printed to stderr; stdout is unused.
-#       A claude-klabauter-link (transport) failure ALSO degrades to exit 0, loud on
+#       A agent-klabauter-link (transport) failure ALSO degrades to exit 0, loud on
 #       stderr — consistent with this script's own never-block posture (it
 #       must not be able to block a caller even when the engine is
 #       unreachable). No dedicated transport-failure code is allocated here
@@ -55,7 +55,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.dispatch_shape_classify import main as _op_main
     return _op_main
 
@@ -65,7 +65,7 @@ def main(argv: "list[str] | None" = None) -> int:
         op_main = _import_main()
     except RuntimeError as exc:
         print(
-            f"classify-dispatch-shape.sh: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"classify-dispatch-shape.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 0

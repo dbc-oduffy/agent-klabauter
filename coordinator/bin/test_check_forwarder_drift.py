@@ -34,7 +34,7 @@ class _FakeFdModule:
         return self._settings_bin
 
 
-_LIB_NAME = "_resolve_claude_klabauter.py"
+_LIB_NAME = "_resolve_agent_klabauter.py"
 
 
 def _write_lib(root: Path, contents: str) -> Path:
@@ -49,13 +49,13 @@ def test_name_axis_ok_content_axis_drifts_on_stale_installed_lib(tmp_path: Path,
 
     checkout_root = tmp_path / "engine-checkout"
     monkeypatch.setenv("COORDINATOR_ENGINE_SOURCE_ROOT", str(checkout_root))
-    source_dir = checkout_root / "coordinator" / "lib" / "resolve-claude-klabauter"
+    source_dir = checkout_root / "coordinator" / "lib" / "resolve-agent-klabauter"
     _write_lib(source_dir, "# current source, 500 lines of two-tier gate\n")
 
     settings_bin = tmp_path / "settings-home" / "bin"
     _write_lib(settings_bin, "# stale installed copy, 486 lines behind\n")
 
-    assert source_dir.name == "resolve-claude-klabauter"
+    assert source_dir.name == "resolve-agent-klabauter"
     name_axis_parity = True
     assert name_axis_parity is True
 
@@ -74,7 +74,7 @@ def test_content_axis_clean_when_installed_matches_source(tmp_path: Path, monkey
 
     checkout_root = tmp_path / "engine-checkout"
     monkeypatch.setenv("COORDINATOR_ENGINE_SOURCE_ROOT", str(checkout_root))
-    source_dir = checkout_root / "coordinator" / "lib" / "resolve-claude-klabauter"
+    source_dir = checkout_root / "coordinator" / "lib" / "resolve-agent-klabauter"
     _write_lib(source_dir, "# identical content\n")
 
     settings_bin = tmp_path / "settings-home" / "bin"
@@ -102,10 +102,10 @@ def test_content_axis_skips_when_settings_bin_missing(tmp_path: Path, monkeypatc
     assert any("[skip]" in line for line in lines)
 
 
-def test_content_axis_lib_names_includes_resolve_claude_klabauter_file() -> None:
+def test_content_axis_lib_names_includes_resolve_agent_klabauter_file() -> None:
     mod = _load_module()
     names = mod._content_axis_lib_names()
-    assert "_resolve_claude_klabauter.py" in names
+    assert "_resolve_agent_klabauter.py" in names
 
 
 def test_content_axis_lib_names_falls_back_when_substrate_unimportable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,7 +123,7 @@ def test_content_axis_lib_names_falls_back_when_substrate_unimportable(monkeypat
 
     names = mod._content_axis_lib_names()
 
-    assert names == ("_resolve_claude_klabauter.py",)
+    assert names == ("_resolve_agent_klabauter.py",)
 
 
 def test_content_axis_unresolved_source_reported_and_not_counted_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

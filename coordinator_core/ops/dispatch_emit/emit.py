@@ -680,7 +680,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 # `estimate.tshirt`) as the INPUT and the three-rung vocabulary
 # `coordinator:staff-session` already selects on (lightweight/standard/full)
 # as the OUTPUT -- see module docstring § Review phases for why this
-# mapping lives here (claude-klabauter-owned) rather than a sizing->reviewer table
+# mapping lives here (agent-klabauter-owned) rather than a sizing->reviewer table
 # (DoE-owned, supplied as a roster fragment, never authored in this repo).
 _TSHIRT_TO_REVIEW_TIER: dict[str, str] = {
     "XS": "lightweight",
@@ -931,7 +931,7 @@ _VERIFICATION_CLAUSE_RE = re.compile(r"verification\b[^:\n]*:(?P<clause>[^\n]*)"
 #: tells it to "run required validation", and the mise-prep lane's rows —
 #: edit a plan, run mise-prep-gate.py until PREPPED, stamp it — are exactly
 #: that. A first cut keyed on `python`/`.py`/`prints` refused all twelve of
-#: them (measured 2026-09-11 across every mise-inventory spine in claude-klabauter,
+#: them (measured 2026-09-11 across every mise-inventory spine in agent-klabauter,
 #: example-retrieval-repo and coordinator-content-repo) while the one true positive, D16, needs none
 #: of those words to be caught.
 _RUN_REQUIRED_RE = re.compile(
@@ -1021,7 +1021,7 @@ class DispatchGateViolation(ValueError):
 # says whether the row is dispatchable.
 #
 # Check A (a declared, uncleared ``external_gate``) is NOT carried: DoE's own
-# module docstring records it verified, against claude-klabauter's own tree,
+# module docstring records it verified, against agent-klabauter's own tree,
 # that ``dispatch_emit.spine_read._has_uncleared_execution_gate`` already
 # applies the identical rule and excludes such a row from ``read_spine``'s
 # output before it ever reaches a wave — the state DoE's Check A refuses
@@ -1779,7 +1779,7 @@ class PlanContext:
 #: standing in" — and on a fleet box that premise is false. A workflow inherits
 #: the DRIVER SESSION's cwd, which on a multi-repo box is routinely a sibling
 #: of the repo the script was emitted for. Measured 2026-09-10: a 23-row mise
-#: run emitted for claude-klabauter, fired from a session standing in coordinator-content-repo,
+#: run emitted for agent-klabauter, fired from a session standing in coordinator-content-repo,
 #: returned BLOCKED from eight of ten executors against a spine that existed —
 #: in the repo they were not in — and its commit agent read the same-named file
 #: in the sibling as a cross-repo divergence and halted the run.
@@ -1862,7 +1862,7 @@ _PREFLIGHT_CD_AND_ROOT_CHECK = (
     "'{blocked_token} git root did not resolve from {root}'."
 )
 
-#: Item 22 (part 1), docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md:
+#: Item 22 (part 1), docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md:
 #: the sibling of `_PREFLIGHT_CD_AND_ROOT_CHECK` for the case NO anchor was
 #: supplied at all (`repo_root` falsy). Before this fix `_preflight_agent_call`
 #: emitted a tree-liveness check ONLY `if repo_root`, so a preflight composed
@@ -1913,7 +1913,7 @@ def _dispatching_session_id_paragraph(session_id: Optional[str]) -> str:
 #: permissions -- does that work?" above their brief, answered it, made zero
 #: tool calls, and voided their waves. The emitted brief is the one surface
 #: this module controls, so the precedence is stated there, first. A second
-#: claude-klabauter repro the same day (claude-klabauter#58) relayed a *task* instead of a
+#: agent-klabauter repro the same day (agent-klabauter#58) relayed a *task* instead of a
 #: question -- "file this as an issue to klabauter" -- and two executors
 #: filed real GitHub issues outside their footprint; both made tool calls,
 #: so the zero-tool-use detector above does not catch this shape.
@@ -2727,7 +2727,7 @@ _ROW_ID_ALLOWLIST_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 #: Windows reserved device names (case-insensitive), bare or with any
 #: extension (`CON`, `CON.md`) -- cannot be created as a regular file on
 #: Windows and raises an OS-level error far from this function, with no
-#: message naming the row_id as the cause. Claude-klabauter's CLAUDE.md declares
+#: message naming the row_id as the cause. Agent-klabauter's CLAUDE.md declares
 #: Windows first-class, so this check is not optional politeness.
 _WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -2972,7 +2972,7 @@ def _declared_scope_block(row: WaveRow) -> str:
     among them is IN SCOPE, not optional), a positive ``writes: []`` claim,
     or UNDECLARED (unknown scope -- stop and report BLOCKED rather than
     infer). DoE's own defect: two independent reproductions 2026-08-20
-    (claude-klabauter-em, claude-klabauter-53) of an executor handed a directory
+    (agent-klabauter-em, agent-klabauter-53) of an executor handed a directory
     guess or prose inference that dropped the declared test path silently.
 
     Appended into ``_row_return_contract``'s own rendered text rather than a

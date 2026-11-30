@@ -15,23 +15,23 @@ verb writes `engine.target` or `track_ref` — this script moves a tree and
 reports; the installer (C8's own scope) owns declaring a box's intent.
 
 Default invocation REPORTS; it never mutates. It prints:
-  - the resolved tree at `repos.claude_klabauter`,
+  - the resolved tree at `repos.agent_klabauter`,
   - the ref that tree is actually checked out on,
   - the channel the box DECLARES via `engine.target`
-    (`coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py::resolve_engine_target`,
+    (`coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py::resolve_engine_target`,
     imported — never reimplemented), and
   - whether those agree. An absent `engine.target` is the not-yet-rolled-out
     state (AC20) and is reported as such, never as a mismatch.
 
 Mutation requires `--set <main|candidate>` and refuses, loudly and without
 partial effect, when:
-  - `repos.claude_klabauter` is unset, or does not resolve to a directory
+  - `repos.agent_klabauter` is unset, or does not resolve to a directory
     that is a git repository;
   - the target tree has uncommitted changes or untracked files;
   - the requested branch does not exist on the remote;
   - the target tree IS the operator's own publish mirror
-    (`publish.mirrors.claude_klabauter.path`) AND `--set` contradicts what
-    `publish.mirrors.claude_klabauter.track_ref` already declares (Finding
+    (`publish.mirrors.agent_klabauter.path`) AND `--set` contradicts what
+    `publish.mirrors.agent_klabauter.track_ref` already declares (Finding
     3, staff-eng C8 review: narrowed from tree-IDENTITY to intent-
     CONFLICT). `--set <declared>` on a publish mirror is reconciliation
     with the declaration and PROCEEDS — moving a mirror onto the branch it
@@ -44,10 +44,10 @@ prose (docs/wiki/guard-messaging.md § Register): no self-legitimacy, no
 repetition, no reassurance, no apology, never the override key.
 
 Negative-spec (do not restore any of this as a "fix"):
-  - Does NOT write `engine.target` or `publish.mirrors.claude_klabauter.track_ref`
+  - Does NOT write `engine.target` or `publish.mirrors.agent_klabauter.track_ref`
     — the installer owns those writes; this verb moves a tree and reports.
   - Does NOT introduce a per-channel mirror root
-    (`repos.claude_klabauter_main` / `_candidate`) — considered and declined
+    (`repos.agent_klabauter_main` / `_candidate`) — considered and declined
     for this plan; see C8's negative spec.
   - Does NOT infer a channel from whatever is checked out when declaring —
     `resolve_engine_target` is the only source of the declared value.
@@ -59,7 +59,7 @@ Exit codes:
     0  — report succeeded, or `--set` moved the tree successfully.
     1  — `--set` and the git fetch/checkout itself failed (forwarded
          failure, nothing refused up front).
-    2  — usage refusal: `repos.claude_klabauter` unset, or does not resolve
+    2  — usage refusal: `repos.agent_klabauter` unset, or does not resolve
          to a directory that is a git repository.
     3  — refused: target tree has uncommitted changes or untracked files.
     4  — refused: requested branch does not exist on the remote.
@@ -76,11 +76,11 @@ from typing import Optional, Tuple
 _BIN_DIR = Path(__file__).resolve().parent
 _LIB_DIR = _BIN_DIR / "lib"
 _REPO_ROOT = _BIN_DIR.parent.parent
-_RESOLVE_CLAUDE_KLABAUTER_DIR = _REPO_ROOT / "coordinator" / "lib" / "resolve-claude-klabauter"
+_RESOLVE_AGENT_KLABAUTER_DIR = _REPO_ROOT / "coordinator" / "lib" / "resolve-agent-klabauter"
 
 _BOOTSTRAP_DONE = False
 
-_BOOTSTRAPPED_NAMES = ("cli_shared", "_resolve_claude_klabauter", "registry_get", "same_path")
+_BOOTSTRAPPED_NAMES = ("cli_shared", "_resolve_agent_klabauter", "registry_get", "same_path")
 
 
 def _expected_local_branch(track_ref: str) -> str:
@@ -96,9 +96,9 @@ def _expected_local_branch(track_ref: str) -> str:
 
 
 def _bootstrap_engine() -> None:
-    """Put lib/, resolve-claude-klabauter/, this dir, and the repo root on sys.path,
+    """Put lib/, resolve-agent-klabauter/, this dir, and the repo root on sys.path,
     then bind the deferred module-level names every sibling function reads
-    as a global (`cli_shared`, `_resolve_claude_klabauter`, `registry_get`,
+    as a global (`cli_shared`, `_resolve_agent_klabauter`, `registry_get`,
     `same_path`, `_expected_local_branch`).
 
     Moved out of module scope: this used to mutate sys.path on every import
@@ -108,22 +108,22 @@ def _bootstrap_engine() -> None:
     `coordinator_core` is only
     importable below because it happens to be reachable from an ambient site
     entry on this box -- verified false in general (a foreign cwd, or an exec
-    through `_resolve_claude_klabauter.exec_cli` into a published mirror, would not
+    through `_resolve_agent_klabauter.exec_cli` into a published mirror, would not
     carry it). `publish.py` already inserts `_REPO_ROOT` for the same reason;
     mirror it.
     """
     global _BOOTSTRAP_DONE
     if _BOOTSTRAP_DONE:
         return
-    for _p in (str(_LIB_DIR), str(_RESOLVE_CLAUDE_KLABAUTER_DIR), str(_BIN_DIR)):
+    for _p in (str(_LIB_DIR), str(_RESOLVE_AGENT_KLABAUTER_DIR), str(_BIN_DIR)):
         if _p not in sys.path:
             sys.path.insert(0, _p)
     if str(_REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(_REPO_ROOT))
 
-    global cli_shared, _resolve_claude_klabauter, registry_get, same_path
+    global cli_shared, _resolve_agent_klabauter, registry_get, same_path
     import cli_shared
-    import _resolve_claude_klabauter
+    import _resolve_agent_klabauter
     from coordinator_core.machine_resolver import registry_get
     from coordinator_core.win_portability import same_path
 
@@ -132,7 +132,7 @@ def _bootstrap_engine() -> None:
 
 def __getattr__(name: str):
     """PEP 562 hook so a caller reaching for a deferred name (a test
-    monkeypatching `_mod.cli_shared`/`_mod._resolve_claude_klabauter`/etc before
+    monkeypatching `_mod.cli_shared`/`_mod._resolve_agent_klabauter`/etc before
     `main()` has run, or any consumer importing rather than executing this
     module) triggers `_bootstrap_engine()` lazily instead of finding the
     name absent.
@@ -167,9 +167,9 @@ _EXIT_DIRTY_TREE = 3
 _EXIT_BRANCH_NOT_ON_REMOTE = 4
 _EXIT_IS_PUBLISH_MIRROR = 5
 
-_REPOS_KEY = "repos.claude_klabauter"
-_PUBLISH_MIRROR_PATH_KEY = "publish.mirrors.claude_klabauter.path"
-_TRACK_REF_KEY = "publish.mirrors.claude_klabauter.track_ref"
+_REPOS_KEY = "repos.agent_klabauter"
+_PUBLISH_MIRROR_PATH_KEY = "publish.mirrors.agent_klabauter.path"
+_TRACK_REF_KEY = "publish.mirrors.agent_klabauter.track_ref"
 
 
 def _run(cmd, **kwargs) -> subprocess.CompletedProcess:
@@ -244,7 +244,7 @@ def _declared_track_ref_branch() -> Optional[str]:
 def _cmd_report(args: argparse.Namespace) -> int:
     _bootstrap_engine()
     tree = _resolve_tree()
-    declared = _resolve_claude_klabauter.resolve_engine_target()
+    declared = _resolve_agent_klabauter.resolve_engine_target()
 
     print(f"klabauter-channel: {_REPOS_KEY} = {tree!r}")
 
@@ -317,8 +317,8 @@ def _cmd_set(args: argparse.Namespace) -> int:
         return _refuse(_EXIT_DIRTY_TREE, dirty_refusal)
 
     # Narrowed from tree-IDENTITY to
-    # intent-CONFLICT. On a normal claude-klabauter developer box the discovered
-    # `repos.claude_klabauter` IS the publish mirror, so a blanket refusal
+    # intent-CONFLICT. On a normal agent-klabauter developer box the discovered
+    # `repos.agent_klabauter` IS the publish mirror, so a blanket refusal
     # here had zero mutating capability on the only box class that can
     # reach this path. `--set X` that agrees with the declared `track_ref`
     # is reconciliation -- the case this verb exists for -- and proceeds;
@@ -376,9 +376,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--set",
-        choices=(_resolve_claude_klabauter.ENGINE_TARGET_MAIN, _resolve_claude_klabauter.ENGINE_TARGET_CANDIDATE),
+        choices=(_resolve_agent_klabauter.ENGINE_TARGET_MAIN, _resolve_agent_klabauter.ENGINE_TARGET_CANDIDATE),
         default=None,
-        help="Move the tree at repos.claude_klabauter onto this branch.",
+        help="Move the tree at repos.agent_klabauter onto this branch.",
     )
     return parser
 

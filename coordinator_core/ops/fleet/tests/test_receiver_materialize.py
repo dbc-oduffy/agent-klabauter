@@ -26,8 +26,8 @@ def _make_repo(tmp_path: Path) -> Path:
     root = tmp_path / "receiver"
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     (root / "state" / "cross-repo").mkdir(parents=True)
     (root / ".gitkeep").write_text("", encoding="utf-8")

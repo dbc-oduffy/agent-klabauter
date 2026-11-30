@@ -38,7 +38,7 @@ second hand-written copy that could silently diverge from it.
 Explicitly NOT a rewrite target: the ``Grep`` tool (confirmed unreachable
 at every layer under this project's control on build 2.1.220 --
 permissions, launcher, agent frontmatter with ``Tools: *``, and tool
-deferral were all eliminated as live options) and any claude-klabauter-owned op
+deferral were all eliminated as live options) and any agent-klabauter-owned op
 (out of scope for this plan; the coordinator-owned op transport and its
 outlets are deferred to Plan B). The ONLY thing this guard's deny message
 ever points at is the Bash-to-Bash ``python3 -c`` rewrite BX-16 already

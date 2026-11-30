@@ -3,11 +3,11 @@ CommitClosure — one `(repo, item_id, sha)` fact: a commit whose `Closes:`
 trailer referenced a work item, plus whether that commit is reachable on the
 repo's default branch.
 
-Represents a single closure-reference row as collected by claude-klabauter's
+Represents a single closure-reference row as collected by agent-klabauter's
 `coordinator_core/ops/emit/sections/commit_closures.py` porter from a `git
 log` scan of `Closes:` trailers (DECISION-2/DECISION-3). Multi-commit
 resolution ("is item X actually closed") is cockpit's read-side query over
-these rows, not a write-time claude-klabauter concern (DECISION-4).
+these rows, not a write-time agent-klabauter concern (DECISION-4).
 
 A row is either a CLOSE row (`reverts_sha` null, from a `Closes:` trailer match) or a REVERT
 row (`reverts_sha` non-null, from git's own auto-generated revert-body linkage) — never both.
@@ -70,6 +70,6 @@ class CommitClosure(BaseModel):
     content_hash: ContentHash | None = None
     """
     R5 content-hash change-signal (optional; sibling of provenance). Omitted by
-    claude-klabauter for records with no resolvable single source file. Version-neutral
+    agent-klabauter for records with no resolvable single source file. Version-neutral
     optional — absent on all existing records. Spec: producer-contract § 3.3.
     """

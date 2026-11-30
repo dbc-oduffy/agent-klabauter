@@ -1,14 +1,14 @@
 [
   {
-    "detail": "bin/claude-klabauter-doctor-probe.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "bin/claude-klabauter-doctor-probe.py",
+    "detail": "bin/agent-klabauter-doctor-probe.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "bin/agent-klabauter-doctor-probe.py",
     "mutates": [],
     "pairs": [],
     "verdict": null
   },
   {
-    "detail": "bin/claude-klabauter-revendor-schema.py declares MUTATES_APPEND = ['coordinator_core/frontmatter/tests/test_schema_validate.py'] (append-only ledger or surgical edit) (no staleness contract)",
-    "generator": "bin/claude-klabauter-revendor-schema.py",
+    "detail": "bin/agent-klabauter-revendor-schema.py declares MUTATES_APPEND = ['coordinator_core/frontmatter/tests/test_schema_validate.py'] (append-only ledger or surgical edit) (no staleness contract)",
+    "generator": "bin/agent-klabauter-revendor-schema.py",
     "mutates": [
       "coordinator_core/frontmatter/tests/test_schema_validate.py"
     ],

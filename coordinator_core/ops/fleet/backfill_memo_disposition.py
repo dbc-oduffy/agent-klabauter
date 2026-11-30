@@ -106,12 +106,12 @@ BACKFILL_TABLE: dict[str, dict[str, str]] = {
     },
     "2026-07-25-coordinator-content-repo-em-planless-dispatch-sidecar-provisioning.md": {
         "actioned_note": (
-            "reply memo: DoE 2026-07-26-claude-klabauter-em-planless-dispatch-sidecar-fallback-exists.md"
+            "reply memo: DoE 2026-07-26-agent-klabauter-em-planless-dispatch-sidecar-fallback-exists.md"
         ),
     },
     "2026-07-24-coordinator-content-repo-em-b4-author-fork-seam-and-apply-base-heads-up.md": {
         "actioned_note": (
-            "reply memo: DoE 2026-07-26-claude-klabauter-em-b4-author-fork-seam-decision.md; "
+            "reply memo: DoE 2026-07-26-agent-klabauter-em-b4-author-fork-seam-decision.md; "
             "follow-on 17e130a1, 2fdee742"
         ),
     },
@@ -125,7 +125,7 @@ BACKFILL_TABLE: dict[str, dict[str, str]] = {
         "realized_by": "d6571942",
     },
     "2026-07-22-claude-central-em-adopt-portability-gates.md": {
-        "actioned_note": "reply memo: DoE 2026-07-26-claude-klabauter-em-portability-gates-already-discharged.md",
+        "actioned_note": "reply memo: DoE 2026-07-26-agent-klabauter-em-portability-gates-already-discharged.md",
     },
     "2026-07-22-claude-central-em-tests-returned-22-not-40-split-subject-kept.md": {
         "actioned_note": "spinoff: state/handoffs/2026-07-26-split-subject-test-seam-audit-13-files-n.md",
@@ -133,17 +133,17 @@ BACKFILL_TABLE: dict[str, dict[str, str]] = {
     "2026-07-25-example-market-data-repo-em-competitor-identifier-wire-cc.md": {
         "actioned_note": (
             "baton: state/handoffs/2026-07-21_190743_track-b-competitor-uid-anchor-migration.md; "
-            "reply memo: example-market-data-repo 2026-07-26-claude-klabauter-em-competitor-url-field-bilateral-gate.md"
+            "reply memo: example-market-data-repo 2026-07-26-agent-klabauter-em-competitor-url-field-bilateral-gate.md"
         ),
     },
-    "2026-07-25-example-cockpit-repo-em-claude-klabauter-durable-priority-artifact.md": {
+    "2026-07-25-example-cockpit-repo-em-agent-klabauter-durable-priority-artifact.md": {
         "actioned_note": "spinoff: state/handoffs/2026-07-26-cockpit-durable-priority-artifact-chain-.md",
     },
-    "2026-07-25-example-cockpit-repo-em-claude-klabauter-sovereign-tracker-store.md": {
+    "2026-07-25-example-cockpit-repo-em-agent-klabauter-sovereign-tracker-store.md": {
         "actioned_note": "spinoff: state/handoffs/2026-07-26-cockpit-sovereign-action-item-tracker-st.md",
     },
     "2026-07-26-example-cockpit-repo-em-fleet-state-memo-ingest-landed.md": {
-        "actioned_note": "reply memo: cockpit 2026-07-26-claude-klabauter-em-memo-body-projection-scope-accepted.md",
+        "actioned_note": "reply memo: cockpit 2026-07-26-agent-klabauter-em-memo-body-projection-scope-accepted.md",
     },
     "2026-07-26-coordinator-content-repo-em-memo-send-summary-cap-discoverable-at-draft-time.md": {
         "realized_by": "892045f4",
@@ -171,7 +171,7 @@ BACKFILL_TABLE: dict[str, dict[str, str]] = {
     },
     "2026-07-26-coordinator-content-repo-em-fleet-capability-gate3-correction.md": {
         "actioned_note": (
-            "reply memo: DoE 2026-07-26-claude-klabauter-em-gate3-exemplar-already-landed-no-relay-owed.md "
+            "reply memo: DoE 2026-07-26-agent-klabauter-em-gate3-exemplar-already-landed-no-relay-owed.md "
             "(relay moot -- rag 33fa28182)"
         ),
     },
@@ -179,19 +179,19 @@ BACKFILL_TABLE: dict[str, dict[str, str]] = {
         "actioned_note": "terminal-ack: declines receiver-side build; nothing owed",
     },
     "2026-07-26-coordinator-content-repo-em-handoff-chain-exit-code-confirm.md": {
-        "actioned_note": "terminal-ack: answers a claude-klabauter question; no edit needed",
+        "actioned_note": "terminal-ack: answers a agent-klabauter question; no edit needed",
     },
     "2026-07-26-coordinator-content-repo-em-tri-plane-citation-sweep-gap.md": {
         "actioned_note": "terminal-ack: no such convention exists; DoE retains authorship",
     },
     "2026-07-26-coordinator-content-repo-em-nine-baton-fixed-ack.md": {
-        "actioned_note": "terminal-ack: ack of four claude-klabauter fixes against 05bc8c8c",
+        "actioned_note": "terminal-ack: ack of four agent-klabauter fixes against 05bc8c8c",
     },
     "2026-07-26-coordinator-content-repo-em-ceremony-c18-subsumed.md": {
         "actioned_note": "terminal-ack: self-declaring no-op; subsumed by companion memo",
     },
     "2026-07-26-coordinator-content-repo-em-coverage-gate-ack.md": {
-        "actioned_note": "terminal-ack: pure ack of a claude-klabauter fix",
+        "actioned_note": "terminal-ack: pure ack of a agent-klabauter fix",
     },
     "2026-07-26-coordinator-content-repo-em-docgen-oss-reply.md": {
         "actioned_note": "terminal-ack: agreement citing DR-074 precedent",

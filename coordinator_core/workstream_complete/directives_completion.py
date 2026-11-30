@@ -19,7 +19,7 @@ turns already-decided prose/nature values into directive-argument shape.
 This module is one of seven siblings (directives_lessons_plan.py,
 directives_memo_lifecycle.py, directives_session_hygiene.py,
 directives_review.py, directives_commit_tail.py, judgments.py) built under
-the new intra-claude-klabauter multi-module-assembler convention this plan sets:
+the new intra-agent-klabauter multi-module-assembler convention this plan sets:
 `__init__.py` is retained as the assembly + CLI seam ONLY, and every
 submodule exposes pure, `__init__`-independent builder functions — this is
 the first multi-module assembler in the tree (D-4,

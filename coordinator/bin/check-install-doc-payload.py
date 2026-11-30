@@ -85,7 +85,7 @@ MECHANISM (the load-bearing design choice)
     else, by design. A doc author who needs to say "this path is real, but
     it lives in the other repo you just cloned" marks the token
     `foreign-repo:<repo-name>/<relative-script-path>` (e.g.
-    `foreign-repo:claude-klabauter/scripts/setup.py`) inside a code span.
+    `foreign-repo:agent-klabauter/scripts/setup.py`) inside a code span.
     This is checked for WELL-FORMEDNESS only — a repo-name segment, then a
     relative path ending in one of the tracked script extensions, no `..`
     traversal, no absolute/drive-rooted/drive-relative path, no leading `\`
@@ -118,7 +118,7 @@ MECHANISM (the load-bearing design choice)
     check from the command-span extraction above rather than a widened
     regex on the same pass: a Markdown LINK is not a code span — the
     original gap this closes (`INSTALL.md` linking `docs/reference/install-
-    chain-walk.md`, a file `claude-klabauter-toplevel-reference`'s allowlist
+    chain-walk.md`, a file `agent-klabauter-toplevel-reference`'s allowlist
     never shipped) went uncaught by the command-extraction pass precisely
     because a plain prose link carries no backticks for it to see.
 
@@ -175,7 +175,7 @@ WIRING (not performed by this module — see report / docstring below)
     executor owns `publish.py` for this dispatch.
 
 Spec backlink: state/audits/2026-08-05-klabauter-scrub-and-gate-both-silent.md
-Spec backlink: pln-claude-klabauter-oss-release-e-50bd5d
+Spec backlink: pln-agent-klabauter-oss-release-e-50bd5d
 """
 from __future__ import annotations
 

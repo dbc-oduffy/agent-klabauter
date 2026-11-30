@@ -499,7 +499,7 @@ def test_archive_round_trip_id_citation_survives_and_gate_stays_clean(tmp_path):
 # GRAVESTONE (TF-20260923-bb-066): test_archive_plans_act_phase_wires_the_citation_gate
 # deleted. The inline post-move backlink gate it pinned measured ~5.2s on
 # archive_plans' normal path, over the DR-344 500ms kill bar
-# (docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md). The
+# (docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md). The
 # requirement (a post-move dangling-plan-backlink audit for archive_plans)
 # survives as an open bug row, to be met by a first-principles plan — not by
 # restoring this inline call.

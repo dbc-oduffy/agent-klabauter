@@ -7,7 +7,7 @@ repo's pinned interpreter, so committed config never carries a host path; the en
 Ladder, first hit wins: `targeted_test_python:` in the repo's coordinator.local.md, then an explicit
 interpreter leading `fast_test_cmd:` (absolute path or versioned name; bare python/python3 is not a
 pin, and only when it runs `-m <module>`: an interpreter plus a script is a wrapper's launcher, not a pin),
-then, for the claude-klabauter root only, the provisioned interpreter (one in-process pin read per process,
+then, for the agent-klabauter root only, the provisioned interpreter (one in-process pin read per process,
 lazy), then none. `targeted_test_python: machine-local:<key>` resolves the key through the per-box registry, so tracked config
 carries no host path. A pin is one executable: arguments or spaces resolve as "not on PATH". Pin
 resolution is in-process: shutil.which and os.access.
@@ -159,11 +159,11 @@ def _provisioned_path() -> Optional[str]:
 
 
 def _provisioned_for(root: str) -> Optional[str]:
-    """The provisioned interpreter when ``root`` is the claude-klabauter root, else None; lazy so hook paths never reach it."""
-    from coordinator_core.install.provisioned_interpreter import _CLAUDE_KLABAUTER_ROOT
+    """The provisioned interpreter when ``root`` is the agent-klabauter root, else None; lazy so hook paths never reach it."""
+    from coordinator_core.install.provisioned_interpreter import _AGENT_KLABAUTER_ROOT
 
     try:
-        if Path(root).resolve() != _CLAUDE_KLABAUTER_ROOT:
+        if Path(root).resolve() != _AGENT_KLABAUTER_ROOT:
             return None
     except OSError:
         return None

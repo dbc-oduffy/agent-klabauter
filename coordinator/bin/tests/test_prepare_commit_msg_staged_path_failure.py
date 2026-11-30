@@ -198,7 +198,7 @@ def test_mirrored_ladder_never_refuses_on_a_lost_derivation(
     mod = _load_hook()
     msg = tmp_path / "MSG"
     msg.write_text("subject\n", encoding="utf-8")
-    monkeypatch.setattr(mod, "_ensure_claude_klabauter_on_syspath", lambda: False)
+    monkeypatch.setattr(mod, "_ensure_agent_klabauter_on_syspath", lambda: False)
     monkeypatch.setattr(mod, "_resolve_git_dir", lambda: "")
     monkeypatch.setattr(mod, "_resolve_session_id", lambda git_dir: "")
     monkeypatch.setattr(mod, "_resolve_operator", lambda git_dir: "")

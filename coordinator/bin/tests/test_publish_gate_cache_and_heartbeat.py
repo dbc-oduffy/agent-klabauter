@@ -39,7 +39,7 @@ def test_a_subdirectory_row_finds_the_destination_repos_cache(tmp_path):
     assert cache is not None and digest == "identity:P"
     cache.put(cache.key("a.py", b"x", digest), {"ok": True})
     cache.flush()
-    assert (repo / ".git" / "claude-klabauter-gate-result").is_dir()
+    assert (repo / ".git" / "agent-klabauter-gate-result").is_dir()
 
 
 def test_no_destination_repo_runs_uncached(tmp_path):

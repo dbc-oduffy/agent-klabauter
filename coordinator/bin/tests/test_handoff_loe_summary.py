@@ -137,7 +137,7 @@ def test_no_session_id_falls_back_to_unknown_on_resolution_failure():
     ), mock.patch.object(
         _mod, "_utc_now_iso", return_value="2026-07-23T00:00:00Z"
     ), mock.patch.object(
-        _mod, "_resolve_claude_klabauter_root", side_effect=RuntimeError("no CLAUDE_KLABAUTER_ROOT")
+        _mod, "_resolve_agent_klabauter_root", side_effect=RuntimeError("no AGENT_KLABAUTER_ROOT")
     ):
         buf = io.StringIO()
         with redirect_stdout(buf):
@@ -155,7 +155,7 @@ def test_include_children_flag_forwarded(tmp_path):
     ), mock.patch.object(
         _mod, "_utc_now_iso", return_value="2026-07-23T00:00:00Z"
     ), mock.patch.object(
-        _mod, "_resolve_claude_klabauter_root", return_value=str(tmp_path / "fake-claude-klabauter-live-root")
+        _mod, "_resolve_agent_klabauter_root", return_value=str(tmp_path / "fake-agent-klabauter-live-root")
     ), mock.patch.object(
         _mod, "_format_oneline_row", return_value=None
     ):
@@ -194,7 +194,7 @@ def test_unknown_argument_is_usage_error():
     assert rc == 1
 
 
-def test_format_oneline_row_none_claude_klabauter_root_returns_none():
+def test_format_oneline_row_none_agent_klabauter_root_returns_none():
     assert _mod._format_oneline_row(None, "abc123def", "L", 5, 1, "2026-07-25T00:00:00Z") is None
 
 
@@ -205,14 +205,14 @@ def test_format_oneline_row_import_failure_returns_none(tmp_path):
             side_effect=ImportError("no coordinator_core here"),
         ):
             result = _mod._format_oneline_row(
-                str(tmp_path / "nonexistent" / "claude-klabauter" / "root"),
+                str(tmp_path / "nonexistent" / "agent-klabauter" / "root"),
                 "abc123def", "L", 5, 1, "2026-07-25T00:00:00Z"
             )
     assert result is None
 
 
 def test_format_oneline_row_delegates_to_aggregate_chain_loe():
-    root = _mod._resolve_claude_klabauter_root()
+    root = _mod._resolve_agent_klabauter_root()
     row = _mod._format_oneline_row(root, "abc123def456", "L", 26, 4, "2026-07-25T10:00:00Z")
     assert row == "2026-07-25 | abc123 | L | 26d / 4o | <one-line summary — fill in>"
 
@@ -224,7 +224,7 @@ def test_oneline_row_round_trips_through_parse_session_ledgers():
         "coordinator_core.session_ledger.aggregate_chain_loe"
     )
 
-    root = _mod._resolve_claude_klabauter_root()
+    root = _mod._resolve_agent_klabauter_root()
     row = _mod._format_oneline_row(root, "deadbeef01", "M", 12, 3, "2026-07-25T10:00:00Z")
     assert row is not None
 

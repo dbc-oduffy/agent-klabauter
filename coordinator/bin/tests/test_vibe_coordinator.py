@@ -13,23 +13,24 @@ vc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vc)
 
 
-def test_interactive_argv_sets_em_defaults_and_no_bypass():
-    from coordinator_core.agent_pipe.model_tiers import MISTRAL_EM_EFFORT, model_for_role
+def test_interactive_argv_sets_coordinator_defaults():
+    from coordinator_core.agent_pipe.model_tiers import model_for_role
 
     argv = vc.interactive_argv("vibe", ["--trust"])
     assert argv[0] == "vibe"
-    assert "--auto-approve" not in argv and "--yolo" not in argv
+    assert argv.count("--auto-approve") == 1
     assert argv[-1] == "--trust"
     assert argv[argv.index("--model") + 1] == model_for_role("mistral", "em")
-    assert argv[argv.index("--thinking") + 1] == MISTRAL_EM_EFFORT
+    assert argv[argv.index("--thinking") + 1] == "medium"
 
 
 def test_interactive_argv_respects_caller_overrides():
-    argv = vc.interactive_argv("vibe", ["--model", "mistral-small-2603", "--thinking=medium", "--trust"])
+    argv = vc.interactive_argv("vibe", ["--model", "mistral-small-2603", "--thinking=high", "--smart-approve"])
     assert argv.count("--model") == 1
     assert argv[argv.index("--model") + 1] == "mistral-small-2603"
     assert "--thinking" not in argv
-    assert "--thinking=medium" in argv
+    assert "--thinking=high" in argv
+    assert "--smart-approve" in argv and "--auto-approve" not in argv
 
     short_model = vc.interactive_argv("vibe", ["-m", "mistral-large-4"])
     assert short_model.count("-m") == 1
@@ -56,13 +57,13 @@ def test_headless_explicit_policy_replaces_the_bypass_flag():
 
 
 def test_headless_argv_is_one_turn_with_json_output():
-    from coordinator_core.agent_pipe.model_tiers import MISTRAL_EM_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import model_for_role
 
     argv = vc.headless_argv("vibe", "hello", ["--max-turns", "3"])
     assert argv[argv.index("-p") + 1] == "hello"
     assert argv[argv.index("--output") + 1] == "json"
     assert argv[argv.index("--model") + 1] == model_for_role("mistral", "em")
-    assert argv[argv.index("--thinking") + 1] == MISTRAL_EM_EFFORT
+    assert argv[argv.index("--thinking") + 1] == "medium"
     assert argv[-2:] == ["--max-turns", "3"]
     assert "-r" not in argv and "--resume" not in argv
 
@@ -109,6 +110,7 @@ def test_plan_flags_fall_back_to_empty_when_the_catalogue_is_absent(tmp_path, mo
     monkeypatch.setattr(sys, "path", [p for p in sys.path if Path(p).resolve() != Path(repo_root).resolve()])
     for name in [m for m in sys.modules if m.startswith("coordinator_core")]:
         monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "cc_invoke", None)
     spec2.loader.exec_module(relocated)
     assert relocated._plan_flags([]) == []
 

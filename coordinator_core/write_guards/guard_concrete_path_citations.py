@@ -52,7 +52,7 @@ contributes equally to both sides of the diff and never surfaces here; only
 a citation this write is the first to introduce (or duplicates an existing
 one an additional time) does. Same detection design as
 `coordinator/hooks/scripts/guard-prompt-surface-citations.py` (coordinator-content-repo)
--- this guard reimplements that shape natively in claude-klabauter rather than
+-- this guard reimplements that shape natively in agent-klabauter rather than
 depending on a DoE-owned module, because (unlike that guard's SEED_WIKIS
 data dependency) nothing here needs DoE-owned data at hook time.
 

@@ -3,7 +3,7 @@ docs/plans/ must not be validated against the `plan` schema (2026-08-19).
 
 Purpose: `_assert_scaffold_content_valid`'s own docstring claims sidecar types
 (review, prior-art-check, plan-coverage-check, docs-check) "have no schema in
-Claude-klabauter's own ~14-schema corpus and resolve to no match, so this check is a
+Agent-klabauter's own ~14-schema corpus and resolve to no match, so this check is a
 no-op for them" -- but that was false. A sidecar's output path
 (`docs/plans/<stem>.<suffix>.md`) falls through `match_schema`'s glob
 fallback to `docs/plans/*.md`, which resolves to the `plan` schema, so every

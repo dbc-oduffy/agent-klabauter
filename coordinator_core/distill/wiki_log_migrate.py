@@ -1,11 +1,11 @@
 """
-coordinator_core.distill.wiki_log_migrate — one-time RETIREMENT of claude-klabauter's legacy
+coordinator_core.distill.wiki_log_migrate — one-time RETIREMENT of agent-klabauter's legacy
 wiki-side distill ledger (C7).
 
 Purpose: `docs/wiki/.distill-log.md` (the `<spec> → <wiki-target>` unicode-arrow
 ledger) is a SECOND, divergent distillation-log instance — the real one cockpit's §2
 reflection was pointing at (cockpit's premise that "DoE has two logs" is wrong; DoE's
-schema declares the wiki-side path fictional. Claude-Klabauter's own copy is the genuine
+schema declares the wiki-side path fictional. Agent-Klabauter's own copy is the genuine
 divergent instance). This module folds every row of that ledger into the canonical
 `state/distillation-log.md` (DoE C1 canonical schema, `_common.parse_distillation_log`
 grammar) as a DISTILLED or SKIP row, then replaces the wiki-side file with a one-line
@@ -77,7 +77,7 @@ Negative-spec: this module does not run itself against any live repo file as a s
 effect of import — invocation is always explicit, via `migrate_wiki_log`. It does not
 delete the wiki-log file; the original is preserved in-place at `backup_path`.
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C7.
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C7.
 """
 
 from __future__ import annotations

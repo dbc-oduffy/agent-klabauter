@@ -179,7 +179,7 @@ def test_the_family_stays_quarantined_to_the_install_chain() -> None:
 
 def test_the_publish_round_is_not_sheltered_by_the_carve_out() -> None:
     """`first_run.provision_stamped_engine` bounds a `publish.py` round —
-    claude-klabauter's OWN compute, measured at 80.8s of process time for a --dry-run
+    agent-klabauter's OWN compute, measured at 80.8s of process time for a --dry-run
     preview alone. The hitlist § G11 Exception 1 names it as the thing the
     carve-out must not shelter, so it may not become a family member and may
     not drift back to a quarter-hour."""

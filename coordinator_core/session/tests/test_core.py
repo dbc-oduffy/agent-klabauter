@@ -369,7 +369,7 @@ def test_init_writes_resolved_name_from_harness_registry_on_create(tmp_path, mon
 
     def fake_self_record():
         return sid, harness_registry.RegistryRecord(
-            pid=os.getpid(), start_epoch=time.time(), name="claude-klabauter-57"
+            pid=os.getpid(), start_epoch=time.time(), name="agent-klabauter-57"
         )
 
     monkeypatch.setattr(harness_registry, "self_record", fake_self_record)
@@ -378,7 +378,7 @@ def test_init_writes_resolved_name_from_harness_registry_on_create(tmp_path, mon
 
     sdir = Path(core.sessions_dir(cwd=str(repo))) / sid
     meta = json.loads((sdir / "meta.json").read_text())
-    assert meta["name"] == "claude-klabauter-57"
+    assert meta["name"] == "agent-klabauter-57"
 
 
 def test_init_leaves_name_empty_when_registry_session_id_mismatches(tmp_path, monkeypatch):
@@ -2405,8 +2405,8 @@ class TestUpdateMetaFields:
 # sessions_dir() root normalization — the Git-Bash POSIX cwd
 #
 # A session launched from Git Bash hands `sessions_dir()` an MSYS drive-mount
-# cwd (`/x/claude-klabauter`). Before the `_normalize_cwd` fix that resolved to
-# `C:\x\claude-klabauter`, the `.git` walk found nothing, and the hub came back  # abs-path-ok: illustrative example shape
+# cwd (`/x/agent-klabauter`). Before the `_normalize_cwd` fix that resolved to
+# `C:\x\agent-klabauter`, the `.git` walk found nothing, and the hub came back  # abs-path-ok: illustrative example shape
 # as `""` — which every registry lookup layered on it reads as "this repo has
 # no sessions". A PM grant recorded under the real hub was therefore
 # INVISIBLE, not denied, and the failure was directional: always toward "no
@@ -2461,7 +2461,7 @@ def test_normalize_cwd_never_mangles_a_genuine_posix_path_off_windows(monkeypatc
     with monkeypatch.context() as context:
         from types import SimpleNamespace
         context.setattr(core, "os", SimpleNamespace(**{**vars(core.os), "name": "posix"}))
-        for candidate in ("/x/claude-klabauter", "/x", "/usr/local/src/repo", "/tmp/t", None):
+        for candidate in ("/x/agent-klabauter", "/x", "/usr/local/src/repo", "/tmp/t", None):
             assert core._normalize_cwd(candidate) == candidate
 
 

@@ -480,7 +480,7 @@ _RUNNER_NAME_PREFIXES: tuple[str, ...] = ("run", "git", "spawn")
 #:
 #: 2026-08-19 -- ADVERSARIAL RE-VERIFICATION, and what it cost this register. The PM rejected
 #: wave 4's shape ("I don't like having blanket exemptions, that's how we got into a situation
-#: where we had a windows-poison system in claude-klabauter"). All 75 entries were then re-read AT THE
+#: where we had a windows-poison system in agent-klabauter"). All 75 entries were then re-read AT THE
 #: CALL SITE by eight independent readers instructed to REFUTE each exemption and default to
 #: NOT PROVEN. Result: 53 upheld, 14 REFUTED with a named batch primitive, 8 NOT PROVEN. All 22
 #: were returned to `_KNOWN_SITES` (see its OVERTURNED block for the per-key reason); this

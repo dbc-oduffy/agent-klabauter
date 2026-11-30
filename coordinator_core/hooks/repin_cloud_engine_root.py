@@ -4,11 +4,11 @@ re-points `/root/engine-current` (the symlink `scripts/cloud_setup.py` pins
 the frozen `/root/klabauter` clone onto a fresher per-session checkout, when
 one is mounted.
 
-Design agreed on claude-klabauter#67 (comments 5785027514, 5785078234) between
-the claude-klabauter and DoE EMs. `scripts/cloud_setup.py` runs ONCE, before
+Design agreed on agent-klabauter#67 (comments 5785027514, 5785078234) between
+the agent-klabauter and DoE EMs. `scripts/cloud_setup.py` runs ONCE, before
 `/home/user` is mounted, and pins the symlink at the frozen clone — this hook
 is the only surface that runs AFTER the platform mounts a fresh
-`claude-klabauter` checkout and can safely re-point onto it.
+`agent-klabauter` checkout and can safely re-point onto it.
 
 Inert unless `CLAUDE_CODE_REMOTE=true` — a workstation session must never
 touch `/root/engine-current`. Re-points only when the discovered checkout
@@ -38,9 +38,9 @@ Negative-spec:
     or not the literal string `"true"`.
     Never shells out — `git`, `os.system`, `subprocess` are absent from this
     module on purpose; see `docs/decisions/DR-344-the-brightline-process-
-    budget-for-claude-klabauter.md`.
+    budget-for-agent-klabauter.md`.
 
-Spec backlink: claude-klabauter#67 (comments 5785027514, 5785078234)
+Spec backlink: agent-klabauter#67 (comments 5785027514, 5785078234)
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ DEFAULT_FROZEN_ROOT = Path("/root/klabauter")
 
 DEFAULT_SEARCH_PARENT = Path("/home/user")
 
-FRESH_CHECKOUT_BASENAME = "claude-klabauter"
+FRESH_CHECKOUT_BASENAME = "agent-klabauter"
 
 _STAMP_REL = ("coordinator_core", "_engine_stamp")
 

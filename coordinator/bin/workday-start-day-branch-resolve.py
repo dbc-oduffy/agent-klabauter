@@ -86,10 +86,10 @@ Exit codes:
 
 Negative-spec (do NOT reintroduce while touching this file):
     - Does NOT carry the `_cc_trusted`/`_cc_root` guard preamble, the
-      resolve-claude-klabauter-bin resolver block, or the `_cc_claude_klabauter` resolution ladder —
+      resolve-agent-klabauter-bin resolver block, or the `_cc_agent_klabauter` resolution ladder —
       those are a separate concern (D1/D2 of the extirpation plan), and this file
-      lives INSIDE the claude-klabauter checkout so it self-resolves via
-      `resolve_colocated_claude_klabauter_root`, not the DoE-side ladder.
+      lives INSIDE the agent-klabauter checkout so it self-resolves via
+      `resolve_colocated_agent_klabauter_root`, not the DoE-side ladder.
     - Does NOT re-implement reap-sessions.py's own session.reap dispatch — it
       SHELLS OUT to the co-located script and only owns the log-append conditional,
       matching the bash fragment's own division of labor.
@@ -119,7 +119,7 @@ GENERATES = []
 _GIT_TIMEOUT = 10
 
 
-def _ensure_claude_klabauter_on_path() -> str:
+def _ensure_agent_klabauter_on_path() -> str:
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_colocated_engine_on_path
 
@@ -128,7 +128,7 @@ def _ensure_claude_klabauter_on_path() -> str:
 
 def _no_console_kw() -> dict:
     try:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
         from coordinator_core.win_portability import no_console_creationflags
 
         return no_console_creationflags()
@@ -166,7 +166,7 @@ def _run_reap_sessions() -> str:
 def cmd_reap_log(_args: argparse.Namespace) -> int:
     reap_log = _run_reap_sessions()
     if reap_log:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
         from coordinator_core._settings_home import claude_config_dir
 
         log_dir = claude_config_dir() / "logs"
@@ -213,7 +213,7 @@ def _span_assert(branch: str, today: str, parse_branch_span, format_span_suffix,
 
 
 def cmd_span_assert(args: argparse.Namespace) -> int:
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
     from coordinator_core.daily_branch import parse_branch_span, format_span_suffix
     from coordinator_core.daily_day import local_day
     from coordinator_core.machine_resolver import compute_machine
@@ -228,7 +228,7 @@ def cmd_span_assert(args: argparse.Namespace) -> int:
 
 
 def cmd_day_branch_assert(args: argparse.Namespace) -> int:
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
     from coordinator_core.daily_day import local_day
     from coordinator_core.hooks.day_branch_assert import FAILED, assert_day_branch
     from coordinator_core.machine_resolver import compute_machine

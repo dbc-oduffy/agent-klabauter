@@ -4,17 +4,17 @@
 > `state/cockpit-emission.json`, `artifact.emit`, `emit.cadence` and `emission.publish` were deleted
 > (DR-351). Every clause below that names the emission as an authoritative surface, a schema_version
 > source, or an invocation target describes something that is gone. Nothing here has been rewritten:
-> this is a contract with a sibling repo and re-cutting it unilaterally is not claude-klabauter's call. Treat
+> this is a contract with a sibling repo and re-cutting it unilaterally is not agent-klabauter's call. Treat
 > the whole document as historical until both sides re-cut it against the `query-*` surface.
 > Producer-side detail: `docs/decisions/DR-351-the-emission-is-deleted-not-halted.md`.
 
 
 > **What this is.** The frozen producer-side contract of the `fleet.*` mutating invoke
-> envelope that the coordinator control-plane engine (**claude-klabauter**) exposes to
+> envelope that the coordinator control-plane engine (**agent-klabauter**) exposes to
 > **example-cockpit-repo**. It defines the op namespace, per-op request/response wire shapes,
 > and the four resolved co-design seam questions so that cockpit can build its `/fleet`
 > connector, Next.js route, and WS2 UI against a stable wire contract.
-> claude-klabauter *acts*; cockpit *triggers and displays*.
+> agent-klabauter *acts*; cockpit *triggers and displays*.
 >
 > **Who consumes this.** A context-less cockpit EM building the `/fleet` connector +
 > Next.js route + WS2 dashboard UI. Everything needed to implement against the wire envelope is
@@ -55,7 +55,7 @@
 >   `cross-repo/inbox/2026-07-05-global-multiplex-superseded-frozen-cockpit-transport.md`.
 > - **2026-07-04 (FROZEN, v1.0):** co-design complete — cockpit accepted all four seams + wire
 >   shape; Delta 1 candidates[] fields pinned; §6 execution model resolved SYNCHRONOUS
->   (async job-handle shape reserved for future long-running ops); claude-klabauter-internal execution
+>   (async job-handle shape reserved for future long-running ops); agent-klabauter-internal execution
 >   mechanics (substrate-write boundary DR, commit-ownership, async-subprocess) tracked
 >   separately and do not reshape the wire. pcore-11 unblocked.
 >
@@ -76,7 +76,7 @@
 
 ## 0. Contract summary (read this first)
 
-Cockpit triggers claude-klabauter's `fleet.*` ops via the **Unix-domain socket** (UDS) + JSON-RPC 2.0
+Cockpit triggers agent-klabauter's `fleet.*` ops via the **Unix-domain socket** (UDS) + JSON-RPC 2.0
 channel. Three slice-1 ops expose existing coordinator sweep behavior behind a wire envelope:
 
 | op | what it exposes |
@@ -94,12 +94,12 @@ All three are **MUTATING** ops. They follow a two-call confirm→act flow:
 
 **Boundary invariant:** `dry_run:true` is the mutation op's own act-scoped preview — it is
 NOT a general-purpose query surface. Cockpit's steady-state `/fleet` state display comes from
-**example-retrieval-repo's typed query surface**, not from polling claude-klabauter's `dry_run`. Claude-klabauter does NOT
+**example-retrieval-repo's typed query surface**, not from polling agent-klabauter's `dry_run`. Agent-klabauter does NOT
 own the cockpit-facing query surface (capability-vs-custody boundary;
 `docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md`, successor to
 `docs/decisions/2026-07-03-tri-plane-ownership-boundary.md`; `CLAUDE.md § Project Overview`).
 
-**Execution model for `dry_run:false` — RATIFIED SYNCHRONOUS (DR-211).** The claude-klabauter-side
+**Execution model for `dry_run:false` — RATIFIED SYNCHRONOUS (DR-211).** The agent-klabauter-side
 execution model — handler mutates synchronously within the request, atomic scoped-pathspec
 commit (`git add -- <exact archived paths> && git commit -- <same>`), asyncio-awaited git
 subprocesses — is ratified per `docs/decisions/DR-211-fleet-op-substrate-write-boundary.md`.
@@ -265,7 +265,7 @@ the op surface for read-only queries (use rag's query surface for that).
 | `fleet.archive_completed_plans` | **MUTATING** | yes — on human confirm |
 | `fleet.archive_completed_handoffs` | **MUTATING** | yes — on human confirm |
 | `fleet.prune_closed_bugs` | **MUTATING** | yes — on human confirm |
-| any other claude-klabauter op | read-only or MUTATING | **no** — cockpit calls only fleet.* |
+| any other agent-klabauter op | read-only or MUTATING | **no** — cockpit calls only fleet.* |
 
 **HTTP admission invariant.** `coordinator_core/invoke/dispatch.py` gate 6
 (`requires_single_writer_queue`) already returns `403` for any MUTATING op over HTTP until
@@ -329,7 +329,7 @@ All three slice-1 ops share one params/result shape. The op is identified by `me
 | `exit_code` | int | always | `0` clean · `2` DETERMINATE-PARTIAL · `1` setup-error. See § 3.2 for the full exit-code contract. |
 | `mode` | str | always | Echoed from params. |
 | `dry_run` | bool | always | Echoed from params. |
-| `candidates` | list | `dry_run:true` | The preview set the human confirms. Each item: `id` (repo-relative source path; matches `provenance.path`), `title` (human label: plan title / handoff heading / bug summary), `status` (terminal status string — for handoffs, `archive_handoffs.py` Branch-A hard-codes the literal `"consumed"` sentinel here regardless of whether the record's own frontmatter says `status: consumed` or `status: claimed`; DR-084 P4 (2026-07-22) narrowed the frontmatter vocabulary but this wire value is legacy display wording retained deliberately — changing an existing value's shape is a compatibility risk this field's producer declined to take, see `coordinator_core/ops/fleet/archive_handoffs.py` `~:965`), `family` (`plan\|handoff\|bug`), `terminal_since` (RFC3339 or null — null acceptable when expensive to source for a family; age drives the human's confirm, so degrade gracefully), `note` (handoff-only short evidence string e.g. `"consumed; no live children; no live claim"`; null/omit for plans+bugs). These are generic display fields — NOT claude-klabauter frontmatter keys. Do not couple cockpit to claude-klabauter internals. |
+| `candidates` | list | `dry_run:true` | The preview set the human confirms. Each item: `id` (repo-relative source path; matches `provenance.path`), `title` (human label: plan title / handoff heading / bug summary), `status` (terminal status string — for handoffs, `archive_handoffs.py` Branch-A hard-codes the literal `"consumed"` sentinel here regardless of whether the record's own frontmatter says `status: consumed` or `status: claimed`; DR-084 P4 (2026-07-22) narrowed the frontmatter vocabulary but this wire value is legacy display wording retained deliberately — changing an existing value's shape is a compatibility risk this field's producer declined to take, see `coordinator_core/ops/fleet/archive_handoffs.py` `~:965`), `family` (`plan\|handoff\|bug`), `terminal_since` (RFC3339 or null — null acceptable when expensive to source for a family; age drives the human's confirm, so degrade gracefully), `note` (handoff-only short evidence string e.g. `"consumed; no live children; no live claim"`; null/omit for plans+bugs). These are generic display fields — NOT agent-klabauter frontmatter keys. Do not couple cockpit to agent-klabauter internals. |
 | `acted` | list | `dry_run:false` | Items successfully archived. Shape: `{id, archived: true}`. `id` is the stable repo-relative source path — the correlation and reversal handle. |
 | `skipped` | list | `dry_run:false` | Items that were terminal at preview (T1) but no longer terminal at act-time re-verify (T3). NOT a failure — see § 3.1. |
 | `failed` | list | `dry_run:false` | Per-item mutation failures (lock, dirty tree, permission, git-mv conflict). See § 3.2. |
@@ -338,7 +338,7 @@ All three slice-1 ops share one params/result shape. The op is identified by `me
 `state/handoffs/2026-07-01_120000_abcdef.md`). It matches the Channel-B
 `provenance.path` convention so cockpit can correlate fleet op results against rag's
 projection. `from_path` is redundant with `id` and is NOT in the contract. `to_path`
-(the archive/ destination) is claude-klabauter-internal layout and MUST NOT appear in the contract —
+(the archive/ destination) is agent-klabauter-internal layout and MUST NOT appear in the contract —
 reversal routes by `id`, not `to_path`.
 
 ### 2.2 Op-specific notes
@@ -518,11 +518,11 @@ re-verification generalizes to adjudication — "terminal at T3 by adjudication"
 "terminal at T3 by frontmatter" with the same skip/act branching.
 
 **Version-skew safety — fail-closed on unknown mode.** The mode enum design is
-version-skew-safe: a pre-B claude-klabauter daemon receiving `mode:"adjudicate-in-flight"` (from an
+version-skew-safe: a pre-B agent-klabauter daemon receiving `mode:"adjudicate-in-flight"` (from an
 Cockpit already updated to slice B) yields a clean `exit_code:1` setup-error. It does NOT
 fall through to `"already-terminal"` behavior (that would be a silent wrong-mode mutation).
 This fail-closed-on-unknown-mode property is the **load-bearing guarantee** that makes the
-enum-extension safe across cockpit/claude-klabauter version skew. Slice B can ship as a purely
+enum-extension safe across cockpit/agent-klabauter version skew. Slice B can ship as a purely
 additive enum value because old daemons fail loud, not silently wrong.
 
 ---
@@ -582,7 +582,7 @@ queue. At that point:
 ## 6. Execution model — RATIFIED SYNCHRONOUS (DR-211)
 
 **Status: RATIFIED (DR-211).** The wire execution model for `dry_run:false` is synchronous
-single-round-trip; the claude-klabauter-side execution model (handler-mutates synchronously, scoped-pathspec
+single-round-trip; the agent-klabauter-side execution model (handler-mutates synchronously, scoped-pathspec
 commit, asyncio-awaited git subprocesses) is ratified per
 `docs/decisions/DR-211-fleet-op-substrate-write-boundary.md`.
 
@@ -608,9 +608,9 @@ synchronous by their bounded nature; this reservation ensures a future long-runn
 a contract break. Old cockpit clients receiving an unexpected `job_id` field fail loud (unknown
 shape), not silently wrong — the same fail-closed discipline as the mode enum unknown-value guard.
 
-### Claude-Klabauter-internal implementation obligations (DO NOT reshape the wire)
+### Agent-Klabauter-internal implementation obligations (DO NOT reshape the wire)
 
-The following items are claude-klabauter-internal implementation requirements tracked separately as a
+The following items are agent-klabauter-internal implementation requirements tracked separately as a
 reconciliation spinoff. They do **NOT** appear in or reshape the frozen wire contract. Cockpit
 coding against this contract is NOT gated on their resolution:
 
@@ -632,10 +632,10 @@ model — the same scoped-commit discipline as `docs/wiki/scoped-safety-commits.
 
 **(c) Asyncio subprocess discipline.** The handler MUST `await` git subprocesses (asyncio
 non-blocking I/O — NOT blocking `subprocess.run`) so the synchronous wire shape never stalls
-Claude-klabauter's single event loop. The round-trip is synchronous from the wire perspective; the
+Agent-klabauter's single event loop. The round-trip is synchronous from the wire perspective; the
 implementation must be non-blocking from the event-loop perspective.
 
-These are claude-klabauter-internal implementation requirements, now RATIFIED per DR-211
+These are agent-klabauter-internal implementation requirements, now RATIFIED per DR-211
 (`docs/decisions/DR-211-fleet-op-substrate-write-boundary.md`). They do NOT gate the frozen
 wire contract. **Path 2** (op returns a confirmed candidate set; a bash/git surface executes)
 is retired. **Path 1 (handler mutates synchronously) is the RATIFIED execution model per
@@ -646,7 +646,7 @@ and awaits git subprocesses via asyncio.
 
 ## 7. Shell-out vs. port (D6 — producer-internal; deferred)
 
-The underlying sweeps are bash in `~/.claude` (a soft claude-klabauter prereq):
+The underlying sweeps are bash in `~/.claude` (a soft agent-klabauter prereq):
 `cs_sweep_terminal_plans` (`lib/coordinator-session.sh`),
 `cs_sweep_actioned_memos` (no slice-1 op — memo archival is not included in this batch; potential future `fleet.archive_actioned_memos` op), `bin/coordinator-handoff-archive.sh`, bug-backlog
 closure = git-mv to `archive/`.

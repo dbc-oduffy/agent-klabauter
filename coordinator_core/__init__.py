@@ -25,7 +25,7 @@ import os as _os
 
 
 def _hide_child_consoles() -> None:
-    """Windows: every child any claude-klabauter process spawns opens no console window and raises
+    """Windows: every child any agent-klabauter process spawns opens no console window and raises
     no AppStarting cursor, unless the call asks for its own console.
 
     Root of the PM-visible pointer flicker: Python's default spawn shows both, and the box

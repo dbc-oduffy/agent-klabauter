@@ -180,7 +180,7 @@ def test_local_precondition_refusal_omits_the_pr_comment_fallback(monkeypatch, c
 
 def test_delivery_failure_keeps_the_pr_comment_fallback(monkeypatch, capsys):
     rc, captured = _send_raising(
-        monkeypatch, capsys, RuntimeError("claude-klabauter engine seam not found")
+        monkeypatch, capsys, RuntimeError("agent-klabauter engine seam not found")
     )
     assert rc == 1
     assert captured.err.count("Fallback: post the memo as a comment") == 1

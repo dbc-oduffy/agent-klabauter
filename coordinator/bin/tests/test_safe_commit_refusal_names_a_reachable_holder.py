@@ -124,9 +124,9 @@ def test_a_corrupt_baton_does_not_lose_the_age(tmp_path):
 
 
 def test_resolves_the_sid_to_the_stable_name(tmp_path, monkeypatch):
-    _patch_registry(monkeypatch, {_SID: _Rec("claude-klabauter-2d")})
+    _patch_registry(monkeypatch, {_SID: _Rec("agent-klabauter-2d")})
     rendered = safe_commit._holder_context(str(tmp_path), _SID, "some/file.py")
-    assert rendered.startswith("claude-klabauter-2d [d12e25cf]")
+    assert rendered.startswith("agent-klabauter-2d [d12e25cf]")
 
 
 def test_an_unregistered_sid_is_marked_unnamed_not_printed_as_an_address(
@@ -136,7 +136,7 @@ def test_an_unregistered_sid_is_marked_unnamed_not_printed_as_an_address(
     rendered = safe_commit._holder_context(str(tmp_path), _SID, "some/file.py")
     assert "no name in the harness registry" in rendered
     assert "stale" not in rendered
-    assert "claude-klabauter" not in rendered
+    assert "agent-klabauter" not in rendered
 
 
 def test_a_registry_failure_still_renders_the_holder(tmp_path, monkeypatch):

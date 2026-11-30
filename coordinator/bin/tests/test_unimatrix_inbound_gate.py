@@ -79,7 +79,7 @@ def test_a_receipt_after_the_first_poll_is_queued_then_delivered_and_still_passe
 
 
 def test_a_probe_that_never_lands_exits_nonzero_naming_the_box(capsys):
-    rc, out = run_main(World({"mini": "silent", "example-fleet": "ok"}))
+    rc, out = run_main(World({"mini": "silent", "example-fleet": "ok"}), required={"mini", "example-fleet"})
     assert rc == 1
     assert "mini: missing (hop relay-in" in out
     assert "example-fleet: arrived" in out
@@ -193,9 +193,9 @@ def test_the_default_target_prefers_a_session_name_no_other_session_shares():
 
 def test_the_default_target_is_the_publishing_session_then_the_group_em(monkeypatch):
     rows = [{"name": "example-game-repo-em", "sessionId": "h"}, {"name": "group-em-3d", "sessionId": "g"},
-            {"name": "claude-klabauter-em", "sessionId": "me"}]
+            {"name": "agent-klabauter-em", "sessionId": "me"}]
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "me")
-    assert gate.local_target(rows) == ("claude-klabauter-em", "me")
+    assert gate.local_target(rows) == ("agent-klabauter-em", "me")
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
     assert gate.local_target(rows) == ("group-em-3d", "g")
 
@@ -297,11 +297,18 @@ def test_route_comes_from_the_control_alias_and_key_never_unimatrix_zero(tmp_pat
     assert "zero" not in "".join(gate.control_route("gipsy", tmp_path))
 
 
+def test_the_alias_takes_the_key_files_own_spelling_on_a_case_insensitive_filesystem(tmp_path):
+    (tmp_path / "unimatrix_control_machine_b").write_text("k")
+    assert gate.control_route("Machine-b", tmp_path) == (
+        "unimatrix-control-machine-b", str(tmp_path / "unimatrix_control_machine_b"))
+
+
 def test_a_box_with_no_control_key_is_missing_at_the_route_hop_never_a_fake_arrive(tmp_path):
     reason = gate.control_route("Machine-b", tmp_path)
     assert isinstance(reason, str) and "no control key" in reason and "--control-key Machine-b" in reason
     w = World({"mini": "ok", "example-fleet": "ok"})
-    rc, out = run_main(w, route_for=lambda m: reason if m["box"] == "example-fleet" else route(m))
+    rc, out = run_main(w, required={"mini", "example-fleet"},
+                       route_for=lambda m: reason if m["box"] == "example-fleet" else route(m))
     assert rc == 1 and "example-fleet: missing (hop route: no control key" in out and "mini: arrived" in out
     assert [b for b, _, _ in w.ssh] == ["mini"]
 
@@ -413,11 +420,19 @@ def _main_with_unset_key(monkeypatch, world):
                      local_box="machine-a", sleep=lambda s: None)
 
 
-def test_an_unset_required_key_requires_every_far_box_and_names_the_key(monkeypatch, capsys):
-    assert _main_with_unset_key(monkeypatch, World({"mini": "ok", "example-fleet": "silent"})) == 1
+@pytest.mark.parametrize("behaviour, rc", [
+    ({"mini": "ok", "example-fleet": "ok"}, 0),
+    ({"mini": "ok", "example-fleet": "silent"}, 0),
+    ({"mini": "ssh-down", "example-fleet": "late"}, 0),
+    ({"mini": "ssh-down", "example-fleet": "silent"}, 1),
+])
+def test_an_unset_required_key_passes_on_any_one_far_box_and_names_the_key(monkeypatch, capsys, behaviour, rc):
+    world = World(behaviour)
+    assert _main_with_unset_key(monkeypatch, world) == rc
     err = capsys.readouterr().err
-    assert "unimatrix.inbound_gate_boxes" in err and "example-fleet" in err
-    assert _main_with_unset_key(monkeypatch, World({"mini": "ok", "example-fleet": "ok"})) == 0
+    assert "unimatrix.inbound_gate_boxes" in err
+    assert ("mini, example-fleet" in err) is bool(rc)
+    assert [b for b, _, _ in world.ssh] == ["mini", "example-fleet"]
 
 
 def test_the_required_key_parses_commas_and_spaces_case_folded():

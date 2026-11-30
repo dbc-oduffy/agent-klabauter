@@ -13,7 +13,7 @@ import pytest
 pytestmark = pytest.mark.complete
 
 GATE_SCRIPT_PATH = Path(__file__).resolve().parents[1] / "survey-consume-gate.py"
-CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.fixture
@@ -56,7 +56,7 @@ def _fake_ls_files(monkeypatch):
 def _config(repo: Path, tmp_path: Path) -> dict:
     return {
         "repo_root": str(repo),
-        "claude_klabauter_root": str(CLAUDE_KLABAUTER_ROOT),
+        "agent_klabauter_root": str(AGENT_KLABAUTER_ROOT),
         "run_id": "20261112T000000Z-t",
         "run_dir": str(tmp_path / "run"),
         "census_buckets": [{"bucketId": "A", "dirs": ["a"]}, {"bucketId": "B", "dirs": ["b"]}],

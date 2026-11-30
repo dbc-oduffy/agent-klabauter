@@ -1,9 +1,9 @@
-"""Parity between `bin/claude-klabauter-doctor-probe.py`'s local ladder and the shared
+"""Parity between `bin/agent-klabauter-doctor-probe.py`'s local ladder and the shared
 engine-root resolver — this is the artifact that discharges AC8.
 
 Spec backlink: docs/plans/2026-08-19-an-engine-root-is-a-stamped-build.md § C3, § "The fourth site".
 
-WHY THIS TEST EXISTS, NOT A COLLAPSE. `bin/claude-klabauter-doctor-probe.py::_resolve_claude_klabauter_root`
+WHY THIS TEST EXISTS, NOT A COLLAPSE. `bin/agent-klabauter-doctor-probe.py::_resolve_agent_klabauter_root`
 is excluded BY NAME from the C3 collapse: it must keep working on a tree
 where `coordinator_core` is not importable, which is exactly the broken
 state a doctor exists to diagnose. Collapsing it onto
@@ -48,13 +48,13 @@ from typing import Optional
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-_BIN_PROBE = _REPO_ROOT / "bin" / "claude-klabauter-doctor-probe.py"
+_BIN_PROBE = _REPO_ROOT / "bin" / "agent-klabauter-doctor-probe.py"
 
 
 def _load_probe_module() -> Optional[ModuleType]:
     if not _BIN_PROBE.exists():
         return None
-    _KEY = "claude_klabauter_doctor_probe_ladder_parity_unit"
+    _KEY = "agent_klabauter_doctor_probe_ladder_parity_unit"
     spec = importlib.util.spec_from_file_location(_KEY, _BIN_PROBE)
     if spec is None or spec.loader is None:
         return None
@@ -71,7 +71,7 @@ def _load_probe_module() -> Optional[ModuleType]:
 def _require_probe_module() -> ModuleType:
     mod = _load_probe_module()
     if mod is None:
-        pytest.skip("bin/claude-klabauter-doctor-probe.py not on disk or not importable")
+        pytest.skip("bin/agent-klabauter-doctor-probe.py not on disk or not importable")
     return mod
 
 
@@ -90,14 +90,14 @@ def test_neither_ladder_fabricates_a_root_with_no_signal(tmp_path, monkeypatch):
     bare = tmp_path / "bare"
     bare.mkdir()
 
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
-    monkeypatch.setattr(probe, "__file__", str(bare / "bin" / "claude-klabauter-doctor-probe.py"))
+    monkeypatch.setattr(probe, "__file__", str(bare / "bin" / "agent-klabauter-doctor-probe.py"))
     import coordinator_core.machine_resolver as machine_resolver
 
     monkeypatch.setattr(machine_resolver, "registry_get", lambda *a, **k: None)
 
-    root, source = probe._resolve_claude_klabauter_root()
+    root, source = probe._resolve_agent_klabauter_root()
     assert root is None or not (Path(root) / ".git").is_dir(), (
         f"doctor ladder resolved {root!r} from an unmarked directory ({source}); "
         "expected no fabricated root"
@@ -118,7 +118,7 @@ def test_doctor_ladder_is_deliberately_stamp_blind(tmp_path):
     assert engine_root.is_engine_root(candidate) is False
     assert probe is not None
 
-    fake_script = candidate / "bin" / "claude-klabauter-doctor-probe.py"
+    fake_script = candidate / "bin" / "agent-klabauter-doctor-probe.py"
     resolved_dir = fake_script.resolve().parent.parent
     assert resolved_dir == candidate
     assert (resolved_dir / ".git").is_dir(), (

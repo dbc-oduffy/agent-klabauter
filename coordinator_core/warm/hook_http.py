@@ -33,7 +33,7 @@ THREE OBLIGATIONS, each with a test that fails loudly if it stops holding.
 NEGATIVE SPEC.
 
 - **No fallback to cold dispatch from in here.** DR-347 Ruling 3 forbids a silent
-  fall-through to claude-klabauter for live ops. This module reports; it does not reroute.
+  fall-through to agent-klabauter for live ops. This module reports; it does not reroute.
 - **No second authorisation scheme.** The engine token is judged by `_serve_line`, the same
   code that judges a named-pipe caller. See `http_listener`'s docstring.
 - **No per-fire stderr banner.** A resident server serving dozens of sessions cannot print
@@ -188,7 +188,7 @@ def _with_context(body: Dict[str, Any], context: Optional[str]) -> Dict[str, Any
     """Attach `additionalContext` where the harness actually reads it: NESTED inside
     `hookSpecificOutput`, never at the top level of the response body.
 
-    MEASURED, not inferred. Claude-klabauter-0e probed harness 2.1.245 with each shape sent
+    MEASURED, not inferred. Agent-klabauter-0e probed harness 2.1.245 with each shape sent
     ALONE on the same event over the same transport, differing in nothing else:
 
         {"additionalContext": "<sentinel>"}                        -> model: ABSENT

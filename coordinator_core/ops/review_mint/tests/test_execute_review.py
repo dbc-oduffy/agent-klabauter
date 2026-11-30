@@ -1115,7 +1115,7 @@ def test_owner_repo_clause_js_carries_the_same_text_fragments():
 
 
 _ENGINE_ROWS = [
-    {"id": "T8", "owner_repo": "claude-klabauter", "owner_root": "/roots/engine",
+    {"id": "T8", "owner_repo": "agent-klabauter", "owner_root": "/roots/engine",
      "root_class": "resolved-engine", "engine": True},
 ]
 
@@ -1134,7 +1134,7 @@ def test_engine_row_with_no_root_renders_the_absent_text():
     from coordinator_core.ops.review_mint.execute_review import owner_repo_clause
 
     text = owner_repo_clause([{**_ENGINE_ROWS[0], "owner_root": ""}], {})
-    assert "T8: owner claude-klabauter is not on this machine" in text
+    assert "T8: owner agent-klabauter is not on this machine" in text
     assert "engine root" not in text
 
 

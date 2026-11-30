@@ -203,7 +203,7 @@ nothing but the warm server under test.
 
 FIXTURE-SIZE PARAMETERISATION (C4, docs/plans/2026-08-27-the-stopwatch-is-
 fixed-then-the-index-re-reads-stop.md). Every fixture repo here previously
-carried a ONE-ENTRY index, while claude-klabauter's own working tree carries 37,334 --
+carried a ONE-ENTRY index, while agent-klabauter's own working tree carries 37,334 --
 the op's dominant cost (index read/write) is invisible at n=1 BY
 CONSTRUCTION, the same genus of defect as the LF-only-fixture failure this
 plan's C1/C2 already fixed on a different axis (`state/lessons/2026-08-26-a-
@@ -336,7 +336,7 @@ N_CONCURRENT = 8
 worktrees off a shared base (module docstring's C3 WORKTREE FIX)."""
 
 LARGE_INDEX_ENTRY_COUNT = 30_000
-"""C4 dispatch brief: ">=30,000-entry case" -- claude-klabauter's own working tree
+"""C4 dispatch brief: ">=30,000-entry case" -- agent-klabauter's own working tree
 carries 37,334 tracked entries; this stays comfortably in that regime
 without paying that exact figure's build cost."""
 

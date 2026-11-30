@@ -1,4 +1,4 @@
-"""Every child a claude-klabauter process spawns on Windows is windowless and raises no busy cursor."""
+"""Every child a agent-klabauter process spawns on Windows is windowless and raises no busy cursor."""
 from __future__ import annotations
 
 import subprocess

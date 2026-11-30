@@ -1,20 +1,20 @@
-"""coordinator-state-root.py — Python-native CLI trampoline over claude-klabauter
+"""coordinator-state-root.py — Python-native CLI trampoline over agent-klabauter
 coordinator_core.state_root.coordinator_state_root.
 
 Purpose: single entry point for resolving the coordinator state directory
 root. Replaces the sourced bash oracle that paid the bash-invocation tax on
 every call and degrades Windows. Its
-5-rule routing logic is NOT reimplemented here — the claude-klabauter side already
+5-rule routing logic is NOT reimplemented here — the agent-klabauter side already
 carries a native peer, `coordinator_core.state_root` (COMPOSED over the
 already-native `coordinator_core.content_root`,
 `coordinator_core.engine_root`, `coordinator_core.artifact_subject`, and
 `coordinator_core.meta_repo_identity`), so this file is a thin argv/exit-code
 + importable bridge over that seam — mirroring `coordinator-is-meta-repo.py`'s
-bridge shape (DR-047: DoE owns contract, claude-klabauter owns engine).
+bridge shape (DR-047: DoE owns contract, agent-klabauter owns engine).
 
 De-bash campaign port: docs/plans/2026-07-16-bash-clean-slate-residual-migration.md
 Spec backlinks:
-  docs/plans/2026-07-03-stop-the-rot-claude-klabauter-state-home-placement.md § C2 / AC2
+  docs/plans/2026-07-03-stop-the-rot-agent-klabauter-state-home-placement.md § C2 / AC2
   docs/plans/2026-07-04-doe-authoring-repo-build-subject-matter-.md § W2.3
 
 Usage (byte-for-byte CLI parity with the retired bash oracle):
@@ -26,7 +26,7 @@ Usage (byte-for-byte CLI parity with the retired bash oracle):
   coordinator-state-root.py --print-map
     Prints a single-line JSON object mapping the two central subjects to
     their resolved state roots:
-      {"schema":"coordinator-state-root-map/v1","subjects":{"doctrine":"<doe>/state","engine":"<claude-klabauter>/state"}}
+      {"schema":"coordinator-state-root-map/v1","subjects":{"doctrine":"<doe>/state","engine":"<agent-klabauter>/state"}}
     Unresolvable subjects emit JSON null (not a hard error) plus one stderr
     WARN line per unresolvable subject; always returns 0.
     --print-map is standalone: cannot be combined with --subject or
@@ -63,16 +63,16 @@ Negative-spec (faithfully reproduced — do NOT "fix" mid-port):
     coordinator_core.state_root.
   - Does NOT fall back silently when git root is missing (Rule 5) — the
     native module fails loud; this bridge does not swallow that failure.
-  - Does NOT fall back to claude-klabauter when doctrine DoE root fails (Rule 1).
+  - Does NOT fall back to agent-klabauter when doctrine DoE root fails (Rule 1).
   - Does NOT auto-route a cross-cutting artifact (Rule 3) — rc=2 preserved.
-  - Does NOT define any function named `coordinator_claude_klabauter_root` — that
-    identifier is owned by the still-live coordinator-claude-klabauter-root.sh
+  - Does NOT define any function named `coordinator_agent_klabauter_root` — that
+    identifier is owned by the still-live coordinator-agent-klabauter-root.sh
     (collision-avoidance note carried over from the retired bash oracle;
     see that file's own header for why a same-named public function here
     would silently collide via source-order-dependent resolution).
 
 Port of: coordinator-state-root.sh (DoE 6fb5fb37, 2026-07-22, bash sourced-lib oracle)
-Native module: claude-klabauter coordinator_core/state_root.py
+Native module: agent-klabauter coordinator_core/state_root.py
 """
 from __future__ import annotations
 
@@ -92,12 +92,12 @@ def _cc_invoke():
     return cc_invoke
 
 
-def _resolve_claude_klabauter_root() -> str:
-    return _cc_invoke()._resolve_claude_klabauter_root()
+def _resolve_agent_klabauter_root() -> str:
+    return _cc_invoke()._resolve_agent_klabauter_root()
 
 
 def _import_state_root():
-    claude_klabauter_root = _cc_invoke().require_dispatch_engine_on_path()
+    agent_klabauter_root = _cc_invoke().require_dispatch_engine_on_path()
     from coordinator_core.state_root import (  # noqa: E402
         CrossCuttingStateRoot as _CrossCuttingStateRoot,
         StateRootError as _StateRootError,
@@ -193,7 +193,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         native_fn, native_print_map, _StateRootError, _CrossCuttingStateRoot = _import_state_root()
     except RuntimeError as exc:
-        print(f"coordinator_state_root: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"coordinator_state_root: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(

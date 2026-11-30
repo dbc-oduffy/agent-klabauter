@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """classify-resolver-callers.py — mechanical bucket enumerator for the
-resolve_claude_klabauter naming retirement (C7,
+resolve_agent_klabauter naming retirement (C7,
 docs/plans/2026-08-19-an-engine-root-is-a-stamped-build.md).
 
 THE ENUMERATION IS MECHANICAL, NOT MANUAL (C7's own body). A raw grep over
@@ -9,19 +9,19 @@ hundreds of files — not a number a human should triage file-by-file. This
 script assigns each matching file to exactly ONE bucket, by an explicit
 PRIORITY ORDER, so two runs of the same tree agree even where a file's raw
 grep hits span more than one bucket's pattern (a `require_engine_on_path`
-caller commonly also contains a bare `_resolve_claude_klabauter_root` reference in a
+caller commonly also contains a bare `_resolve_agent_klabauter_root` reference in a
 comment or docstring, for instance).
 
 Bucket priority order (first match wins — checked in this order):
-  1. resolve_claude_klabauter_root_with_class  — class-aware DISPATCH callers. Route
+  1. resolve_agent_klabauter_root_with_class  — class-aware DISPATCH callers. Route
      individually; verdict recorded per-file, not blanket.
-  2. resolve_engine_root / resolve_colocated_claude_klabauter_root — self-location
+  2. resolve_engine_root / resolve_colocated_agent_klabauter_root — self-location
      LOCATOR family. Bucket verdict: wanted the SOURCE TREE.
   3. require_engine_on_path / ensure_engine_on_path /
      require_colocated_engine_on_path — LOCATOR axis (NOT dispatch — see
      C7's body for why routing this bucket to dispatch would shadow an
      editable install and break Hard constraint 2 in substance).
-  4. bare _resolve_claude_klabauter_root() — class-blind DISPATCH callers. Bucket
+  4. bare _resolve_agent_klabauter_root() — class-blind DISPATCH callers. Bucket
      verdict: wanted the ENGINE.
 
 A file matching none of the four patterns is not enumerated at all — it is
@@ -60,17 +60,17 @@ _EXCLUDE_DIR_NAMES = {
 _BUCKETS = [
     (
         "1-class-aware",
-        "resolve_claude_klabauter_root_with_class (class-aware DISPATCH callers)",
+        "resolve_agent_klabauter_root_with_class (class-aware DISPATCH callers)",
         "route individually — thirteen-ish, tractable by hand",
-        [re.compile(r"resolve_claude_klabauter_root_with_class")],
+        [re.compile(r"resolve_agent_klabauter_root_with_class")],
     ),
     (
         "2-self-location",
-        "resolve_engine_root / resolve_colocated_claude_klabauter_root (self-location LOCATOR family)",
+        "resolve_engine_root / resolve_colocated_agent_klabauter_root (self-location LOCATOR family)",
         "SOURCE TREE — inspect file-by-file, do not blanket-verdict",
         [
             re.compile(r"\bresolve_engine_root\b"),
-            re.compile(r"\bresolve_colocated-claude-klabauter-root\b"),
+            re.compile(r"\bresolve_colocated-agent-klabauter-root\b"),
         ],
     ),
     (
@@ -85,9 +85,9 @@ _BUCKETS = [
     ),
     (
         "4-bare-class-blind",
-        "bare _resolve_claude_klabauter_root() (class-blind DISPATCH callers)",
+        "bare _resolve_agent_klabauter_root() (class-blind DISPATCH callers)",
         "ENGINE",
-        [re.compile(r"_resolve-claude-klabauter-root\s*\(")],
+        [re.compile(r"_resolve-agent-klabauter-root\s*\(")],
     ),
 ]
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-regenerate-orientation-cache — CLI trampoline over claude-klabauter
+regenerate-orientation-cache — CLI trampoline over agent-klabauter
 coordinator_core.orientation.regenerate_cache.
 
 Single source-of-truth derivation for state/orientation_cache.md.
@@ -69,7 +69,7 @@ def _import_orientation_module():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.orientation import regenerate_cache as mod
 
     return mod
@@ -105,7 +105,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         mod = _import_orientation_module()
     except RuntimeError as exc:
-        print(f"regenerate-orientation-cache: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"regenerate-orientation-cache: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(

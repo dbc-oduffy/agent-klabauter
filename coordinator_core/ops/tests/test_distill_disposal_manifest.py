@@ -42,7 +42,7 @@ Coverage:
     (o) missing/non-list candidates raises ValueError
     (p) end-to-end dispatch_message smoke via the real registered wiring
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C12
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C12
 """
 
 from __future__ import annotations

@@ -12,7 +12,7 @@ from coordinator_core.bash_guards import _dc_rewrites, dispatch
 from coordinator_core.bash_guards._rewrite_support import _bt_python3_invocation
 from pathlib import Path
 
-SCRIPT = "C:/dev/claude-klabauter/coordinator/bin/plan-spine-check.py"  # abs-path-ok: synthetic command text under test, never executed
+SCRIPT = "C:/dev/agent-klabauter/coordinator/bin/plan-spine-check.py"  # abs-path-ok: synthetic command text under test, never executed
 
 
 def _dispatch(cmd, tmp_path):

@@ -154,7 +154,7 @@ def test_day_coverage_sweep_separates_foreign_authored_deliveries(repo: Path) ->
     — so neither absence-of-``Session-Id`` nor the subject string alone can
     reclassify a real orphan. The false-trailer case covers deliveries made
     before the all-hooks-off mechanism, where the receiver's own
-    ``prepare-commit-msg`` injected a ``Session-Id`` that no claude-klabauter session
+    ``prepare-commit-msg`` injected a ``Session-Id`` that no agent-klabauter session
     ever owned.
     """
     day = "2026-07-20"
@@ -175,7 +175,7 @@ def test_day_coverage_sweep_separates_foreign_authored_deliveries(repo: Path) ->
         iso_date=iso,
         trailer="Session-Id: sess-injected-by-receiver-hook",
     )
-    # Negative 1 — no trailer, but claude-klabauter's own work: a genuine orphan.
+    # Negative 1 — no trailer, but agent-klabauter's own work: a genuine orphan.
     untrailed_orphan_sha = _commit_on(
         repo, "src/a.py", "a", "install: fix the thing", iso_date=iso
     )
@@ -278,13 +278,13 @@ def test_day_coverage_sweep_separates_sibling_homed_sessions(
 
     The negative cases are the point. A session whose only footprint is in THIS
     tree stays ORPHANED — the predicate is positive sibling-tree evidence, never
-    the inverse "absent locally" test, which would fail open on every claude-klabauter
+    the inverse "absent locally" test, which would fail open on every agent-klabauter
     session that dispatched no subagent. And a session with no footprint
     anywhere stays ORPHANED too: no evidence means no reclassification.
     """
     sibling = tmp_path / "sibling-repo"
     sibling.mkdir()
-    _register_repos(monkeypatch, tmp_path, content_root=sibling, claude_klabauter=repo)
+    _register_repos(monkeypatch, tmp_path, content_root=sibling, agent_klabauter=repo)
 
     day = "2026-07-20"
     iso = f"{day}T12:00:00+00:00"
@@ -345,7 +345,7 @@ def test_day_coverage_sweep_local_evidence_outranks_sibling_homed(
     disqualifier."""
     sibling = tmp_path / "sibling-repo"
     sibling.mkdir()
-    _register_repos(monkeypatch, tmp_path, content_root=sibling, claude_klabauter=repo)
+    _register_repos(monkeypatch, tmp_path, content_root=sibling, agent_klabauter=repo)
 
     day = "2026-07-20"
     iso = f"{day}T12:00:00+00:00"

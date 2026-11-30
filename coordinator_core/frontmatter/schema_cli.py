@@ -53,11 +53,11 @@ byte-identical including the trailing space before the message.
 
 Negative-spec:
     - Does NOT support COORDINATOR_SCHEMAS_DIR override — schema_validate.describe()/
-      validate() always read claude-klabauter's own vendored schema set
-      (coordinator_core/frontmatter/schemas/); claude-klabauter vendors a single fixed schema
+      validate() always read agent-klabauter's own vendored schema set
+      (coordinator_core/frontmatter/schemas/); agent-klabauter vendors a single fixed schema
       set with no consumer-test fixture redirection (see schema_validate.py's
       describe() docstring). This is a deliberate, narrower scope than
-      schema-cli.js's env-override — claude-klabauter has no consumer-test schema-dir
+      schema-cli.js's env-override — agent-klabauter has no consumer-test schema-dir
       isolation need today.
     - Does NOT reimplement schema shape validation or cross-field rules — both
       op handlers and main() call schema_validate.describe()/validate() only.
@@ -190,7 +190,7 @@ async def _op_schema_describe(params: dict, repo_root: Optional[Path] = None) ->
     Params:
         schema_name (str): required. The vendored schema name to describe
             (e.g. "lesson-entry"). repo_root is unused — describe() always
-            reads claude-klabauter's own fixed vendored schema set, never a per-repo path.
+            reads agent-klabauter's own fixed vendored schema set, never a per-repo path.
 
     Returns:
         {"required": [...], "optional": [...], "enums": {...}, "applies_to": str|None}

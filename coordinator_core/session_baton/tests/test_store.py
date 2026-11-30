@@ -550,7 +550,7 @@ def test_adopt_into_baton_survives_frontmatter_less_artifact(tmp_path, monkeypat
 # `minted_artifacts` — what the session was HANDED, as against
 # `adopted_artifacts`' what-it-picked-up. The signal half of the handoff-mint
 # advisory: DoE's UserPromptSubmit hook can only announce what it can read off
-# this record (their reply to cross-repo/inbox/2026-08-20-claude-klabauter-em-
+# this record (their reply to cross-repo/inbox/2026-08-20-agent-klabauter-em-
 # handoff-mint-has-no-announce.md).
 # ---------------------------------------------------------------------------
 

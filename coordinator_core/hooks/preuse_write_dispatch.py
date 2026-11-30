@@ -3,13 +3,13 @@ MultiEdit|NotebookEdit) write-guard op.
 
 Arrival note (W4-C7, docs/plans/2026-09-18-doe-holds-no-scripts.md): ported
 from coordinator-content-repo `coordinator/hooks/scripts/preuse-write-dispatch.py`. That
-script's whole job was PLUMBING: resolve a SIBLING claude-klabauter checkout from a
-doctrine-plane repo (`_engine_root.resolve_claude_klabauter_root`), place it on
+script's whole job was PLUMBING: resolve a SIBLING agent-klabauter checkout from a
+doctrine-plane repo (`_engine_root.resolve_agent_klabauter_root`), place it on
 `sys.path`, import `coordinator_core.write_guards.engine` across that
 boundary, and fold a SECOND, doctrine-plane-resident guard registry
 (`_guard_runner.REAL_GUARD_REGISTRY`) into the engine's own verdict via
 `_run_guards`/`_verdict_to_envelope`, because DoE used to host a handful of
-guards the claude-klabauter engine did not know about. None of that plumbing applies
+guards the agent-klabauter engine did not know about. None of that plumbing applies
 here: this module IS inside the engine boundary, `coordinator_core.
 write_guards.engine` is a same-repo sibling import, and there is no second
 guard registry to fold in — `evaluate()`'s own discovery already enumerates

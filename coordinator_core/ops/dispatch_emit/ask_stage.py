@@ -457,7 +457,7 @@ def _wave_test_scopes(waves, root: Path, probes: Optional[dict] = None) -> dict[
     return out
 
 
-# Mirrors DoE's coordinator/lib/plan_scaffold_markers.py; claude-klabauter never imports DoE's tree.
+# Mirrors DoE's coordinator/lib/plan_scaffold_markers.py; agent-klabauter never imports DoE's tree.
 _SCAFFOLD_MARKERS = (
     ("PLACEHOLDER", re.compile(r"\bPLACEHOLDER\b")),
     ("<REPLACE:", re.compile(r"<REPLACE:")),

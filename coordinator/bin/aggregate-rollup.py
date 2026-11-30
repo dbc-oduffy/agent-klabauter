@@ -366,7 +366,7 @@ _ENGINE_ROOT = Path(__file__).resolve().parents[2]
 def _default_repo_root() -> Path:
     """The repo the invocation is standing in — cwd's git root.
 
-    This CLI can be invoked against any consumer repo, not only claude-klabauter's own tree, so its
+    This CLI can be invoked against any consumer repo, not only agent-klabauter's own tree, so its
     default repo root must resolve from the caller's cwd (§ Path resolution "session repo" class),
     never from this module's own `__file__` location.
     """

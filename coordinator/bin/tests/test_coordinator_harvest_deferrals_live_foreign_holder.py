@@ -89,7 +89,7 @@ def _pin_closing_session(monkeypatch, sid: str) -> None:
 
     BOTH names, deliberately. The guard moved from `resolve_session_id` to
     `attributable_session_id` on 2026-08-30 (the warm branch must not degrade to the
-    engine owner's environment), and this test suite runs the claude-klabauter CLI against the
+    engine owner's environment), and this test suite runs the agent-klabauter CLI against the
     PUBLISHED klabauter engine, so during a publish-lag window the two trees disagree
     about which one the guard calls. Pinning both is correct against either.
 

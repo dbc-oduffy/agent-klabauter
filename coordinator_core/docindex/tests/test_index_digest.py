@@ -2,7 +2,7 @@
 Zero-spawn fast-tier drift leg (C4a, AC6b) for coordinator_core.docindex.
 
 Spec backlink:
-  claude-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
+  agent-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
                   plan-spine id C4a
 
 WHAT THIS ASSERTS (AC6b): for every document carrying `index_source_dir:` in

@@ -20,7 +20,7 @@ def test_repo_name_present_for_a_reader_who_owns_the_engine_repo(monkeypatch: py
     monkeypatch.setattr(skew, "_reader_owns_engine_repo", lambda: True)
     message = skew.publish_lag_message(_make_lag())
     assert message is not None
-    assert "claude-klabauter" in message
+    assert "agent-klabauter" in message
     assert "3 commit(s)" in message
 
 
@@ -28,7 +28,7 @@ def test_repo_name_absent_for_a_third_repo_reader(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(skew, "_reader_owns_engine_repo", lambda: False)
     message = skew.publish_lag_message(_make_lag())
     assert message is not None
-    assert "claude-klabauter" not in message
+    assert "agent-klabauter" not in message
     assert "3 commit(s)" in message
     assert "Publish:" in message
 

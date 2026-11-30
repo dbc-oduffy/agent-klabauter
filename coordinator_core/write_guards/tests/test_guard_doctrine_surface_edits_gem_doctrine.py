@@ -183,7 +183,7 @@ def test_derived_claude_config_copy_is_not_a_surface(box) -> None:
 
 
 def test_engine_plane_is_not_admitted_to_the_live_gem(box) -> None:
-    engine = box.root / "claude-klabauter" / "coordinator" / "skills" / "x.md"
+    engine = box.root / "agent-klabauter" / "coordinator" / "skills" / "x.md"
     payload = box.payload(str(engine))
     assert co.gem_admitted(payload, str(engine)) is False
 

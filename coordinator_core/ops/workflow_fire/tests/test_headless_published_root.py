@@ -77,13 +77,13 @@ def test_worker_spawns_from_the_published_root(tmp_path, monkeypatch, explicit_p
 
 
 def test_no_published_root_is_a_typed_refusal_before_any_reservation(tmp_path, monkeypatch):
-    source, registry = _isolate(tmp_path, monkeypatch, InstallEngineRoot('none', None, 'machine-local set repos.claude_klabauter X'))
+    source, registry = _isolate(tmp_path, monkeypatch, InstallEngineRoot('none', None, 'machine-local set repos.agent_klabauter X'))
 
     def popen(*a, **k):
         raise AssertionError('worker must not spawn')
 
     monkeypatch.setattr(headless.subprocess, 'Popen', popen)
-    with pytest.raises(headless.HeadlessEngineRootUnavailable, match=r'repos\.claude_klabauter') as caught:
+    with pytest.raises(headless.HeadlessEngineRootUnavailable, match=r'repos\.agent_klabauter') as caught:
         headless.start(str(source))
     assert isinstance(caught.value, RuntimeError)
     assert not registry.exists() or not list(registry.glob('*.json'))

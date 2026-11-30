@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# verify-coverage — CLI trampoline over claude-klabauter coordinator_core.ops.verify_coverage.
+# verify-coverage — CLI trampoline over agent-klabauter coordinator_core.ops.verify_coverage.
 #
 # Cross-reference integrity sweep for the coordinator-claude plugin tree: every
 # `<plugin>:<name>` skill/agent/command reference, `subagent_type:` assignment,
@@ -31,7 +31,7 @@
 #       coordinator_core.ops.verify_coverage import failure AT THIS trampoline
 #       layer. Deliberately distinct from both CLI-usage (2) and business (1)
 #       failure — a caller branching on exit code alone (e.g. /update-docs
-#       Phase 11h2) must be able to tell "the claude-klabauter engine couldn't be
+#       Phase 11h2) must be able to tell "the agent-klabauter engine couldn't be
 #       located" apart from "your flag/root was wrong" without parsing
 #       stderr text. Phase 11h2 itself only checks nonzero (no per-code
 #       branching found), so this change is exit-code-additive, not
@@ -59,7 +59,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

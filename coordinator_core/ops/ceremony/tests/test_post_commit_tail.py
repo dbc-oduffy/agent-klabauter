@@ -426,7 +426,7 @@ def test_module_does_not_import_ceremony_lock():
 # ---------------------------------------------------------------------------
 # (l) origin-stub-close follow-up commit routes through commit_paths — a
 # peer's deliberately-staged partial-hunk content on a path in the closed
-# set survives verbatim (the claude-klabauter 506748a0 incident shape,
+# set survives verbatim (the agent-klabauter 506748a0 incident shape,
 # closed). Real git required (fixtures.real_git) -- divergence cannot be
 # exhibited by a mocked git.
 # ---------------------------------------------------------------------------

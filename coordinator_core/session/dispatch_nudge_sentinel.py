@@ -3,7 +3,7 @@ coordinator_core.session.dispatch_nudge_sentinel — single-source resolver for
 the ``.dispatch-nudge-ok`` suppression sentinel, keyed by session id.
 
 This sentinel's home is ``<gettempdir()>/coordinator/_fleet/``; a file already
-at the legacy bare-Temp location is still honoured (dual-read window). Nothing in either repo (claude-klabauter or
+at the legacy bare-Temp location is still honoured (dual-read window). Nothing in either repo (agent-klabauter or
 Coordinator-content-repo) writes any other home — verified by census, not assumed. The
 reader ``nudge_em_code_dispatch.py`` historically carried a second, git-tree
 candidate location (``<repo_root>/coordinator-sessions/<sid>/.dispatch-nudge-ok``)

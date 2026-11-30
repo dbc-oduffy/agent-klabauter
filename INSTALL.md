@@ -3,9 +3,9 @@
 > This document describes an install path that already works today. It is not a design
 > proposal.
 
-## What claude-klabauter is
+## What agent-klabauter is
 
-Claude-klabauter is the **control-plane engine** for a fleet of repositories whose engineering
+Agent-klabauter is the **control-plane engine** for a fleet of repositories whose engineering
 work is executed by AI agents — the `coordinator_core` Python package: a JSON-RPC 2.0 operation
 registry, command-type and spawn-per-call, with no resident daemon. It is **not a plugin and not
 usable standalone.** It produces and mutates the authoritative on-disk work-state and computes
@@ -79,7 +79,7 @@ forwarder exits 127, reporting `resolver not installed` and directing you to
 `run /coordinator:setup (Phase 3)`.
 
 Read alongside coordinator-claude's own `commands/install.md`, which requires this engine's
-repo cloned *and* `repos.claude_klabauter` registered before it runs, that looks circular — each
+repo cloned *and* `repos.agent_klabauter` registered before it runs, that looks circular — each
 side apparently demanding the other first. It is not: **one side needs the other's clone, the
 other needs its install.** An installing agent that reads it as circular interleaves the two legs
 and re-enters coordinator's Phase 2, re-asking operator identity and engagement posture that were
@@ -88,8 +88,8 @@ already answered. The one true sequence on a fresh machine:
 1. **Clone both repos**, side by side. Clone only — neither installer runs yet.
    coordinator-claude needs this engine's *files* on disk (its command fences resolve out of that
    tree); it does not need this engine installed.
-2. **Register `repos.claude_klabauter`** at the clone from step 1 —
-   `machine-local set repos.claude_klabauter <path>`. Hard, never auto-discovered;
+2. **Register `repos.agent_klabauter`** at the clone from step 1 —
+   `machine-local set repos.agent_klabauter <path>`. Hard, never auto-discovered;
    coordinator-claude's `commands/install.md` § Requirements states the exact invocation.
 3. **Run coordinator-claude's `/coordinator:install`** (the depositor), restart, and confirm `machine-local`
    resolves. `/coordinator:setup` is the verifier that runs after the engine install, not the

@@ -1,4 +1,4 @@
-"""R26 (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md): guards
+"""R26 (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md): guards
 `PUSH_RETRY_BUDGET_SECS` against the measured worst-case single-leg `git push`
 floor DR-401 established, mirroring the sibling
 `CADENCE_PUSH_RETRY_BUDGET_SECS` guard the same measurement already backs.

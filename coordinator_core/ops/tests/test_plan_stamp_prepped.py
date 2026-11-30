@@ -73,7 +73,7 @@ def _plan(
     if spine is not None:
         body += ["## Tasks", "", "```yaml plan-tasks", spine.strip(), "```", ""]
     (plans / "2026-09-07-fixture.md").write_text(
-        "---\ntitle: fixture\nauthor: claude-klabauter-em\nstatus: draft\n"
+        "---\ntitle: fixture\nauthor: agent-klabauter-em\nstatus: draft\n"
         "created: 2026-09-07\n" + frontmatter + extra + "---\n" + "\n".join(body),
         encoding="utf-8",
     )

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# sprint-planning-assemble — CLI trampoline over claude-klabauter
+# sprint-planning-assemble — CLI trampoline over agent-klabauter
 # coordinator_core.sprint_planning_assemble (the sprint-seam computed-skill
 # assembler for `sprint-planning`'s own research wave / OVERVIEW / stubs /
 # intra-sprint wave graph / gates). Direct-import shape (mirrors
@@ -22,7 +22,7 @@
 #
 # HARD: no module-scope import of coordinator_core.ops anywhere on this
 # path — coordinator_core.sprint_planning_assemble is imported lazily,
-# inside main(), only after CLAUDE_KLABAUTER_ROOT resolves. Mirrors
+# inside main(), only after AGENT_KLABAUTER_ROOT resolves. Mirrors
 # roadmap-planning-assemble.py's own shape verbatim (module-scope imports
 # here are only os/sys).
 #
@@ -52,7 +52,7 @@ def _main(argv: list[str]) -> int:
     try:
         require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"sprint-planning-assemble: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"sprint-planning-assemble: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
 
     try:

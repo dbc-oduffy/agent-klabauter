@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-backfill-week-changelog-gaps.py -- CLI trampoline over claude-klabauter
+backfill-week-changelog-gaps.py -- CLI trampoline over agent-klabauter
 coordinator_core.ops.changelog_ops.main (changelog.backfill_gaps).
 
 Finish-strangler port (bash to pure-Python engine migration): the prior body
@@ -59,7 +59,7 @@ Exit codes:
         D2) this whole op family preserves.
     1 -- cannot resolve git repo root from $PWD (not a git repo). Raised by
         changelog_ops.main() itself.
-    2 -- claude-klabauter-link failure: the engine root unresolvable, or
+    2 -- agent-klabauter-link failure: the engine root unresolvable, or
         coordinator_core.ops.changelog_ops not importable at that root. This
         preserves the PRIOR cc_invoke veneer's own documented exit-2
         "post-spawn transport failure -- fail loud, no fallback" contract
@@ -90,7 +90,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
     return run_op_main
 
@@ -197,7 +197,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"backfill-week-changelog-gaps.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"backfill-week-changelog-gaps.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 2
     except ImportError as exc:
         print(

@@ -53,7 +53,7 @@
         "precision": "high",
         "note": "Fleet-stable ROLE words only. This is a floor, not the leg."
       },
-      "description": "Who a gate is addressed to is not derivable by matching. A stakeholder is often a peer TEAM rather than a role word -- 'coordinate with claude-klabauter-em', 'ask whoever owns the ingest path' -- and resolving that takes knowledge of the fleet and of who is actually on the hook, which no term list holds. The mechanical floor catches the role words; everything past it is EM judgment and surfaces as a judgment point offering the candidate, never as a silent yes or no. A consumer that implements only the floor and reports the leg as done has closed a judgment call by omission.",
+      "description": "Who a gate is addressed to is not derivable by matching. A stakeholder is often a peer TEAM rather than a role word -- 'coordinate with agent-klabauter-em', 'ask whoever owns the ingest path' -- and resolving that takes knowledge of the fleet and of who is actually on the hook, which no term list holds. The mechanical floor catches the role words; everything past it is EM judgment and surfaces as a judgment point offering the candidate, never as a silent yes or no. A consumer that implements only the floor and reports the leg as done has closed a judgment call by omission.",
       "never": "Do not extend the floor into peer-team or person names -- neither a hardcoded roster nor an inferred one. A fleet roster decays the moment a repo is added or renamed, and the wrong answer here is invisible: a gate silently addressed to nobody."
     },
     {

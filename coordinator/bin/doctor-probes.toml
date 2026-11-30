@@ -273,7 +273,7 @@ fix = "none"
 symptom_keywords = ["claude-author wrapper drift", "claude-author stale", "wrapper byte copy stale", "claude-author not updated", "launcher fix had no effect"]
 triage = false
 severity_if_fail = "degraded"
-remediation = "Re-publish the wrapper: re-run python scripts/setup.py (installer Step 3.5b, _install_claude_author_wrapper in coordinator_core/install/maximalist.py) to sync ~/.local/bin/claude-author from <claude_klabauter_root>/coordinator/bin/claude-author.py"
+remediation = "Re-publish the wrapper: re-run python scripts/setup.py (installer Step 3.5b, _install_claude_author_wrapper in coordinator_core/install/maximalist.py) to sync ~/.local/bin/claude-author from <agent_klabauter_root>/coordinator/bin/claude-author.py"
 
 [[probe]]
 id = "P-24"

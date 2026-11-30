@@ -1,4 +1,4 @@
-"""Byte parity of the DoE-only lib modules claude-klabauter carries in coordinator/lib with coordinator-content-repo's copies.
+"""Byte parity of the DoE-only lib modules agent-klabauter carries in coordinator/lib with coordinator-content-repo's copies.
 
 The published payload imports these as `lib/<name>`; the engine ports under coordinator_core serve
 the engine and are a separate contract.
@@ -14,7 +14,7 @@ CARRIED = (
     "plugin_review_signals.py",
     "ue_review_signal.py",
 )
-CLAUDE_KLABAUTER_LIB = Path(__file__).resolve().parent.parent
+AGENT_KLABAUTER_LIB = Path(__file__).resolve().parent.parent
 
 
 def _doe_lib() -> Path:
@@ -28,8 +28,8 @@ def _doe_lib() -> Path:
 
 
 @pytest.mark.parametrize("name", CARRIED)
-def test_carried_module_exists_in_claude_klabauter(name):
-    assert (CLAUDE_KLABAUTER_LIB / name).is_file()
+def test_carried_module_exists_in_agent_klabauter(name):
+    assert (AGENT_KLABAUTER_LIB / name).is_file()
 
 
 @pytest.mark.parametrize("name", CARRIED)
@@ -37,4 +37,4 @@ def test_carried_module_bytes_equal_doe(name):
     doe = _doe_lib() / name
     if not doe.is_file():
         pytest.skip(f"DoE {name} absent")
-    assert (CLAUDE_KLABAUTER_LIB / name).read_bytes() == doe.read_bytes()
+    assert (AGENT_KLABAUTER_LIB / name).read_bytes() == doe.read_bytes()

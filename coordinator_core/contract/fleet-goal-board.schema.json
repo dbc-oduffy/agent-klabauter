@@ -3,7 +3,7 @@
   "$id": "https://coordinator.local/schemas/fleet-goal-board.schema.json",
   "x-schema-name": "fleet-goal-board",
   "x-schema-version": "1.0.0",
-  "description": "Fleet goal board: one row per fleet goal (owners, measured distance, next action, blocked_on, last_updated) plus a task-to-goal map. Contract page: coordinator/docs/wiki/fleet-goal-board-contract.md. The refresh op that writes it is claude-klabauter's; nothing hand-edits a live board.",
+  "description": "Fleet goal board: one row per fleet goal (owners, measured distance, next action, blocked_on, last_updated) plus a task-to-goal map. Contract page: coordinator/docs/wiki/fleet-goal-board-contract.md. The refresh op that writes it is agent-klabauter's; nothing hand-edits a live board.",
   "type": "object",
   "required": ["schema", "board_as_of", "goals", "task_map"],
   "additionalProperties": false,

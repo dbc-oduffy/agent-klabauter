@@ -58,7 +58,7 @@ if str(_LIB_DIR) not in sys.path:
 import cli_shared  # noqa: E402
 
 _FIXTURE_REGISTRY = {
-    "repos.claude_klabauter": "/machine/claude-klabauter",
+    "repos.agent_klabauter": "/machine/agent-klabauter",
     "repos.content_root": "/machine/content-root",
     "repos.some_other_repo": "/machine/some-other-repo",
 }
@@ -153,7 +153,7 @@ def test_cli_shared_dump_fails_closed_on_operational_failure_for_any_key(monkeyp
     monkeypatch.setattr(
         cli_shared,
         "_load_machine_local_kernel",
-        lambda: _FakeKernel({"repos.claude_klabauter": "/machine/claude-klabauter"}, operational_keys={"repos.crashed_key"}),
+        lambda: _FakeKernel({"repos.agent_klabauter": "/machine/agent-klabauter"}, operational_keys={"repos.crashed_key"}),
     )
     assert cli_shared.machine_local_dump_repos() == {}
 
@@ -183,6 +183,6 @@ def test_doc_new_dump_fails_closed_on_operational_failure_for_any_key(monkeypatc
     monkeypatch.setattr(
         _doc_new,
         "_load_machine_local_kernel",
-        lambda: _FakeKernel({"repos.claude_klabauter": "/machine/claude-klabauter"}, operational_keys={"repos.crashed_key"}),
+        lambda: _FakeKernel({"repos.agent_klabauter": "/machine/agent-klabauter"}, operational_keys={"repos.crashed_key"}),
     )
     assert _doc_new._machine_local_dump_repos() == {}

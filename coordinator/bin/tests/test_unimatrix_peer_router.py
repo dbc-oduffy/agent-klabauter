@@ -3063,7 +3063,7 @@ def _relay_router(tmp_path, *rows):
 
 @portable
 def test_relay_target_resolves_the_named_session_not_another_live_one(tmp_path):
-    r, log = _relay_router(tmp_path, ("example-game-workbench-repo-66", "/s/h66.sock"), ("claude-klabauter-a1", "/s/a1.sock"))
+    r, log = _relay_router(tmp_path, ("example-game-workbench-repo-66", "/s/h66.sock"), ("agent-klabauter-a1", "/s/a1.sock"))
     out = r.resolve_relay_target("example-game-workbench-repo-66")
     assert out["ok"] and out["endpoint"] == "/s/h66.sock" and out["name"] == "example-game-workbench-repo-66"
     assert "RELAY-TARGET" in log.read_text()
@@ -3071,7 +3071,7 @@ def test_relay_target_resolves_the_named_session_not_another_live_one(tmp_path):
 
 @portable
 def test_relay_target_unknown_name_is_refused_and_recorded_never_a_fallback(tmp_path):
-    r, log = _relay_router(tmp_path, ("claude-klabauter-a1", "/s/a1.sock"))
+    r, log = _relay_router(tmp_path, ("agent-klabauter-a1", "/s/a1.sock"))
     out = r.resolve_relay_target("example-game-workbench-repo-66")
     assert out["ok"] is False and out["recorded"] is True and "endpoint" not in out
     assert "RELAY-REFUSED example-game-workbench-repo-66" in log.read_text()

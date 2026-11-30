@@ -12,8 +12,8 @@ ambiguous / cross_surface / rot), pathed (repo-root-relative, NOT joined
 against the citing file's directory -- the inherited-bug regression this
 module's Anti-scope names explicitly), and markdown-link (resolved relative
 to the citing file). Also covers the seeded sampler's determinism and a
-smoke test against claude-klabauter's own real `docs/wiki/` corpus, which lives in
-`test_citation_graph_claude_klabauter_corpus.py`, so a wiring regression (e.g.
+smoke test against agent-klabauter's own real `docs/wiki/` corpus, which lives in
+`test_citation_graph_agent_klabauter_corpus.py`, so a wiring regression (e.g.
 `TRACKED_EXTENSIONS` widened without updating resolution) is caught even
 though this module's detailed behaviour is otherwise tested on synthetic
 fixtures.

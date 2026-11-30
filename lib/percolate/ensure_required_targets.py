@@ -422,7 +422,7 @@ def _legacy_branch(targets_file: Path, out: IO[str], err: IO[str]) -> int:
 def _default_repo_root() -> Path:
     """Post-split default root: the percolation SOURCE tree (the one holding
     `setup/`), not this file's own repo root. The 2026-07-22 executable-surface
-    migration moved this module into claude-klabauter while `setup/` stayed in
+    migration moved this module into agent-klabauter while `setup/` stayed in
     the percolation source (the content repo / a `~/.claude` shared install), so the
     old `parents[3]` walk lands on a tree with no `setup/` at all. Rung order:
       1. Co-located `setup/` beside this module's repo root — the pre-split

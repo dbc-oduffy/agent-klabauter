@@ -1,4 +1,4 @@
-"""`_run_churn` never invokes an op: refresh mode reports the producer-not-in-claude-klabauter skip.
+"""`_run_churn` never invokes an op: refresh mode reports the producer-not-in-agent-klabauter skip.
 
 The skip holds whatever `since`, `system_dirs` or `excluded_dirs` the config carries.
 """
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 GATE_SCRIPT_PATH = Path(__file__).resolve().parents[1] / "survey-consume-gate.py"
-SKIP = {"skipped": True, "reason": "producer-not-in-claude-klabauter"}
+SKIP = {"skipped": True, "reason": "producer-not-in-agent-klabauter"}
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def _config(**overrides):
     cfg = {
         "mode": "refresh",
         "repo_root": "/repo",
-        "claude_klabauter_root": "/claude-klabauter",
+        "agent_klabauter_root": "/agent-klabauter",
         "since": "2026-01-01",
         "system_dirs": ["coordinator_core"],
     }

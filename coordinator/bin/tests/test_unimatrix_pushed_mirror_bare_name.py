@@ -9,7 +9,7 @@ spec = importlib.util.spec_from_file_location(
 router = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(router)
 
-NAME, SID, OTHER_SID = "claude-klabauter-0e", "217c73d7-2e34-4008-bb67-298d4f9c067a", "0a1b2c3d-1111-2222-3333-444455556666"
+NAME, SID, OTHER_SID = "agent-klabauter-0e", "217c73d7-2e34-4008-bb67-298d4f9c067a", "0a1b2c3d-1111-2222-3333-444455556666"
 # Mac-mini incident 2026-11-23: the roster's bridge mirror was unmirrored; only this pushed row remained.
 PUSHED = {"name": f"{NAME}.machine-a", "unimatrixMirrorName": NAME, "unimatrixBox": "machine-a", "unimatrixMirror": True,
           "sessionId": SID}

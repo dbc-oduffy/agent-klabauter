@@ -55,7 +55,7 @@ if _ENGINE_ROOT not in sys.path:
 
 from coordinator_core.owner_safe_rmtree import make_removable  # noqa: E402
 
-# Stable markers of live peer processes, measured in a claude-klabauter fast-suite run
+# Stable markers of live peer processes, measured in a agent-klabauter fast-suite run
 # (2026-10-03): Claude Code's atomic ~/.claude.json writes and a concurrent
 # publish round's sibling staging dir, and (2026-10-06, six live sessions) the
 # harness's transient `~/.claude.lock`. Exact names or fixed-prefix globs only,

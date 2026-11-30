@@ -1,11 +1,11 @@
-"""Engine banner: names the published engine, or says to fetch it; never a claude-klabauter tree."""
+"""Engine banner: names the published engine, or says to fetch it; never a agent-klabauter tree."""
 
 from __future__ import annotations
 
 from coordinator_core.hooks import project_orientation as po
 import pytest
 
-_FETCH = "Engine: none - fetch claude-klabauter (github.com/dbc-oduffy/claude-klabauter)"
+_FETCH = "Engine: none - fetch agent-klabauter (github.com/dbc-oduffy/agent-klabauter)"
 
 
 def _banner(monkeypatch, root, klass) -> str:
@@ -20,7 +20,7 @@ def test_published_engine_names_the_mirror(monkeypatch: pytest.MonkeyPatch) -> N
     text = _banner(monkeypatch, "/x/klabauter", po.RESOLUTION_RESOLVED_ENGINE)
     assert "published mirror" in text
     assert "/x/klabauter" in text
-    assert "fetch claude-klabauter" not in text
+    assert "fetch agent-klabauter" not in text
 
 
 def test_live_tree_is_never_reported_as_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,7 +10,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.audit_enabled_plugins import main as _op_main
 
     return _op_main
@@ -20,10 +20,10 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        # CLAUDE_KLABAUTER_ROOT resolution failed. This is an advisory check that must
+        # AGENT_KLABAUTER_ROOT resolution failed. This is an advisory check that must
         # never block the calling ceremony, so this is a loud stderr note, not
         # a nonzero exit.
-        print(f"audit-enabled-plugins.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"audit-enabled-plugins.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 0
     except ImportError as exc:
         print(

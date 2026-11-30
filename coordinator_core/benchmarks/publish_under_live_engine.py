@@ -382,7 +382,7 @@ def _env_for(work: Path, dest: Path) -> dict:
     """The env every fixture client and its client-spawned server run under.
 
     `COORDINATOR_CLONE_ROOT` pins the client's configured engine root to the fixture: without it a
-    settings-home `.claude-klabauter-root` (or door sidecar) naming the real engine makes the client
+    settings-home `.agent-klabauter-root` (or door sidecar) naming the real engine makes the client
     judge the fixture foreign, go cold and never spawn the pair.
     """
     env = dict(os.environ)

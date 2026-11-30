@@ -84,7 +84,7 @@ state/audits/2026-07-22-command-payload-inventory/op-classification.tsv.
 Consumption status: UNCONSUMED — no call site exists today, in the
 architecture-survey Workflow script or elsewhere; only
 `cartography.chunk_table` and `cartography.churn` have call sites
-(docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md § "The survey calls
+(docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md § "The survey calls
 two of nine cartography op names"). Would be consumed by a bug-sweep-shaped
 Phase-0 scoping caller (the fence-inventory `detect-project-stack` fingerprint
 this ports), if and when that caller is wired to invoke it.

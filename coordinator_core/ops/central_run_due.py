@@ -21,7 +21,7 @@ fail-open shape.
 Companion-script resolution: the bash oracle located its DoE-resident sibling scripts
 (coordinator-state-root.sh, resolve-coordinator-clone.sh, learn-lessons-roots.sh,
 extract-lessons.py) via its OWN on-disk location (BASH_SOURCE[0]-relative), since it
-lived inside coordinator/bin/ itself. Ported into the claude-klabauter engine tree, that anchor is
+lived inside coordinator/bin/ itself. Ported into the agent-klabauter engine tree, that anchor is
 gone — this module re-derives the DoE coordinator content root via `_resolve_doe_content_root()`
 (env override → `~/.claude/.coordinator-content-root` pointer → machine-local registry → the SAME
 unconditional flat-layout fallback the oracle used) for the one remaining subprocess

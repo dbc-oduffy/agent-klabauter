@@ -4,7 +4,7 @@ coordinator_core.ops.fleet.archive_terminal_handoffs — fleet.archive_completed
 Purpose: archive terminal handoffs from state/handoffs/ into
 archive/handoffs/YYYY-MM/, bounded by a required per-invocation MOVE CAP so the
 op stays inside the 500ms brightline regardless of how large the retained
-population grows (docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md).
+population grows (docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md).
 
 Registered under "fleet.archive_completed_handoffs" — the atomic name-cutover
 (C1b of this plan, per staff-eng F9) deleted the killed

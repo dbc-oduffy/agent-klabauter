@@ -4,7 +4,7 @@ the C5 native-Python Port of: claude-ue-bootstrap.sh (DoE 4518ca1a,
 2026-07-21)'s settings.json write/merge logic (retires the bash subprocess
 spawn on this session-hot-path hook; see module docstring).
 
-Spec backlink: pln-claude-klabauter-pure-python-shop-retire-0f8aee id: C5
+Spec backlink: pln-agent-klabauter-pure-python-shop-retire-0f8aee id: C5
 """
 from __future__ import annotations
 

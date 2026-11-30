@@ -27,7 +27,7 @@ INCIDENT = (
 @pytest.fixture
 def fake_fs(monkeypatch):
     """Windows host with an in-memory set of existing drive-root entries."""
-    existing = {"e:\\", "f:\\", "e:\\example-retrieval-repo", "e:\\claude-klabauter", "f:\\dev"}  # abs-path-ok: in-memory fake drive table
+    existing = {"e:\\", "f:\\", "e:\\example-retrieval-repo", "e:\\agent-klabauter", "f:\\dev"}  # abs-path-ok: in-memory fake drive table
     real = os.path.lexists
 
     def fake_lexists(p):
@@ -63,12 +63,12 @@ def test_incident_command_is_denied(fake_fs):
 
 
 def test_incident_denied_when_cd_is_the_only_drive_change(fake_fs):
-    assert _enveloped(guard.check)(_payload(INCIDENT, "E:\\claude-klabauter")) is not None
+    assert _enveloped(guard.check)(_payload(INCIDENT, "E:\\agent-klabauter")) is not None
 
 
 def test_same_command_from_target_drive_is_allowed(fake_fs):
-    cmd = INCIDENT.replace("cd /f/dev/research/example-retrieval-repo/scip-clang", "cd /e/claude-klabauter")
-    assert _enveloped(guard.check)(_payload(cmd, "E:\\claude-klabauter")) is None
+    cmd = INCIDENT.replace("cd /f/dev/research/example-retrieval-repo/scip-clang", "cd /e/agent-klabauter")
+    assert _enveloped(guard.check)(_payload(cmd, "E:\\agent-klabauter")) is None
 
 
 MEMO_EXE = "/c/Users/example-operator/.coordinator-claude-settings/bin/cross-repo-memo.exe"  # abs-path-ok: exact incident command shape
@@ -83,7 +83,7 @@ INVOKE_AFTER_HEREDOC = (
 
 def test_msys_exe_invocation_after_repo_relative_heredoc_is_allowed(fake_fs):
     fake_fs.update({"c:\\", "c:\\users"})
-    assert _enveloped(guard.check)(_payload(INVOKE_AFTER_HEREDOC, "E:\\claude-klabauter")) is None
+    assert _enveloped(guard.check)(_payload(INVOKE_AFTER_HEREDOC, "E:\\agent-klabauter")) is None
 
 
 def test_interpreter_write_to_new_msys_literal_still_denied(fake_fs):

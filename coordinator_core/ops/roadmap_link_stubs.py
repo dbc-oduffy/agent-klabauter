@@ -62,7 +62,7 @@ of DR-247 § 3, and this op does not inherit it. Roadmap batons live under
 the EM session's responsibility.
 
 List-field writes (2026-07-13 lesson,
-`state/lessons/2026-07-13-claude-klabauter-frontmatter-write-list-fields-via-51feff6964c3.yaml`):
+`state/lessons/2026-07-13-agent-klabauter-frontmatter-write-list-fields-via-51feff6964c3.yaml`):
 `replace_fm_field`/`insert_fm_field` route every value through
 `serialize_yaml_scalar`, which single-quotes any string containing `[`/`]`,
 turning an array into a YAML STRING. This op therefore writes `blocked_by`/

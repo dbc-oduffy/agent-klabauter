@@ -6,7 +6,7 @@ a rewriting guard first -- **against the real dispatcher entry point**,
 no-bash-on-windows plan's AC-7.
 
 Deliberately NOT a guard-in-isolation suite. ``test_hard_denies_precede_
-rewrites.py`` (landed same day, claude-klabauter ``a0611446``) asserts the CHAIN-ORDER
+rewrites.py`` (landed same day, agent-klabauter ``a0611446``) asserts the CHAIN-ORDER
 invariant (every hard-deny is registered ahead of every rewriting guard) by
 reading the registered list structurally. That is necessary but not
 sufficient: an ordering invariant can hold while a specific command still

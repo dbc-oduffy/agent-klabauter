@@ -8,7 +8,7 @@ index/worktree divergence cannot be exhibited by a mocked git.
 
 Coverage:
   - a partial-hunk staged path survives the commit VERBATIM (the
-    claude-klabauter 506748a0 incident shape, closed).
+    agent-klabauter 506748a0 incident shape, closed).
   - the AGREE branch still carries the trailing-pathspec race protection
     (`git add` + `git commit -F ... --`, both explicit-pathspec).
   - a concurrent peer's staged file is never absorbed, in BOTH branches.
@@ -616,7 +616,7 @@ def test_indeterminate_divergence_fails_loud_never_agree_branch(tmp_path, monkey
     `_v2_state_records_chunked`) must FAIL LOUD (`GitResult.ok is
     False`), never be silently read as "no divergence" and take the AGREE
     branch -- that would discard the deliberately-staged content exactly
-    like the claude-klabauter 506748a0 incident, through `commit_scoped()`
+    like the agent-klabauter 506748a0 incident, through `commit_scoped()`
     itself.
     """
     repo = real_git_repo(tmp_path)

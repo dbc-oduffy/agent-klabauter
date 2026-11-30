@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/mise-lane-map.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/mise-lane-map.schema.json",
   "x-schema-version": "1.0.0",
   "title": "Mise lane map",
   "description": "Write-disjoint lanes and size-bounded sequential parts of one mise inventory, pinned on disk at first --lanes.",

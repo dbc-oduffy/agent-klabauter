@@ -26,6 +26,7 @@ directory is ever created and there is nothing to clean up afterward.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -108,3 +109,113 @@ def test_boot_crash_surfaces_under_devnull_stdio(tmp_path: Path) -> None:
     assert "CHILD FAILED" in content
     assert "RuntimeError" in content
     assert "synthetic boot crash under DEVNULL" in content
+
+
+def _run_entry_worker(tmp_path: Path, body: str, record: Path) -> "subprocess.CompletedProcess":
+    repo_root = Path(server.__file__).resolve().parents[2]
+    worker = tmp_path / "_entry_worker.py"
+    worker.write_text(
+        "import sys\n"
+        "sys.path.insert(0, %r)\n"
+        "from coordinator_core.warm import server\n"
+        "server.scrub_test_env = lambda: None\n"
+        "%s\n"
+        "sys.exit(server._process_entry())\n" % (str(repo_root), body),
+        encoding="utf-8",
+    )
+    env = dict(os.environ)
+    env["COORDINATOR_WARM_BOOT_DEATH_PATH"] = str(record)
+    return subprocess.run(
+        [sys.executable, str(worker)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def _rows(record: Path) -> list:
+    import json
+
+    return [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+
+
+def test_boot_crash_leaves_boot_death_row_under_devnull(tmp_path: Path) -> None:
+    record = tmp_path / "svc" / "server-boot-death.jsonl"
+    proc = _run_entry_worker(
+        tmp_path,
+        "server._engine_clone_root = lambda: (_ for _ in ()).throw(RuntimeError('registry key missing'))",
+        record,
+    )
+    assert proc.returncode != 0
+    rows = _rows(record)
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "death"
+    assert rows[0]["stage"] == "engine-root-resolution"
+    assert "registry key missing" in rows[0]["reason"]
+    assert rows[0]["exit_code"] == 1
+
+
+def test_divergence_refusal_records_once_with_exit_2(tmp_path: Path) -> None:
+    record = tmp_path / "server-boot-death.jsonl"
+    proc = _run_entry_worker(
+        tmp_path,
+        "server._engine_clone_root = lambda: %r\n"
+        "server.engine_root_divergence_message = lambda root: 'engine root diverged'"
+        % str(tmp_path),
+        record,
+    )
+    assert proc.returncode == 2
+    rows = _rows(record)
+    assert [(r["stage"], r["reason"], r["exit_code"]) for r in rows] == [
+        ("engine-root-divergence", "engine root diverged", 2)
+    ]
+
+
+def test_clean_zero_return_records_nothing(tmp_path: Path) -> None:
+    record = tmp_path / "server-boot-death.jsonl"
+    proc = _run_entry_worker(
+        tmp_path,
+        "server._engine_clone_root = lambda: %r\n"
+        "server.engine_root_divergence_message = lambda root: None\n"
+        "server._run_guarded = lambda: 0" % str(tmp_path),
+        record,
+    )
+    assert proc.returncode == 0
+    assert not record.exists()
+
+
+def test_accept_ready_records_served_and_clears_streak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.warm import boot_death
+
+    record = tmp_path / "server-boot-death.jsonl"
+    boot_death.record_boot_death(record, stage="x", reason="y", exit_code=1, pid=1)
+    monkeypatch.setenv(boot_death.BOOT_DEATH_PATH_ENV, str(record))
+    monkeypatch.setattr(server, "_boot_served", False)
+    server._note_boot_served(tmp_path)
+    assert boot_death.latest(record) is None
+    server._note_boot_death("late", "after serving", 1)
+    assert boot_death.latest(record) is None
+
+
+def test_spawn_detached_captures_child_stderr(tmp_path: Path) -> None:
+    import time
+
+    from coordinator_core.ops.ceremony import detached_spawn
+
+    script = tmp_path / "boom.py"
+    script.write_text("import sys\nsys.stderr.write('pre-guard death\\n')\n", encoding="utf-8")
+    err = tmp_path / "svc" / "stderr.log"
+    spawned = detached_spawn.spawn_detached(
+        str(tmp_path), str(script), stderr_path=err
+    )
+    if not spawned:
+        pytest.skip("spawn refused under test (spawn gate)")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and not (err.exists() and err.read_text()):
+        time.sleep(0.1)
+    assert "pre-guard death" in err.read_text()

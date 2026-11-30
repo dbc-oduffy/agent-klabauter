@@ -13,7 +13,7 @@ Coverage:
   (a) registration — op name present in _REGISTRY.
   (b) AC6 round-trip — after a successful link write, blocked_by/blocks are
       an ARRAY (not a single-quoted string) per the 2026-07-13 lesson
-      (state/lessons/2026-07-13-claude-klabauter-frontmatter-write-list-fields-via-
+      (state/lessons/2026-07-13-agent-klabauter-frontmatter-write-list-fields-via-
       51feff6964c3.yaml) — asserted via a schema_validate pass on the
       re-parsed frontmatter, not by eyeballing the raw text.
   (c) idempotent re-link — linking the same pair twice is a no-op the second
@@ -97,7 +97,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "roadmap-link-stubs-test@claude-klabauter.test")
+    _git(repo, "config", "user.email", "roadmap-link-stubs-test@agent-klabauter.test")
     _git(repo, "config", "user.name", "Roadmap Link Stubs Test")
     _git(repo, "config", "commit.gpgsign", "false")
 

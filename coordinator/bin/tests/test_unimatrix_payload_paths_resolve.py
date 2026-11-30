@@ -16,7 +16,7 @@ pytestmark = pytest.mark.complete
 REPO = Path(__file__).resolve().parents[3]
 TARGETS = REPO / "setup" / "publish-targets.portable"
 BIN = REPO / "coordinator" / "bin"
-PUBLISH_DEST = "publish-mirror:claude_klabauter"
+PUBLISH_DEST = "publish-mirror:agent_klabauter"
 
 
 def _has_klabauter_rows() -> bool:
@@ -33,7 +33,7 @@ def _has_klabauter_rows() -> bool:
 
 needs_targets = pytest.mark.skipif(
     not _has_klabauter_rows(),
-    reason="setup/publish-targets.portable has no publish-mirror:claude_klabauter rows (consumer mirror or published tree)",
+    reason="setup/publish-targets.portable has no publish-mirror:agent_klabauter rows (consumer mirror or published tree)",
 )
 
 
@@ -150,7 +150,7 @@ def test_klabauter_rows_gate_keys_on_dest_not_file_existence(tmp_path, monkeypat
     foreign.write_text("a|flat-mirror|publish-mirror:other|x|y||\n", encoding="utf-8")
     monkeypatch.setitem(globals(), "TARGETS", foreign)
     assert not _has_klabauter_rows()
-    foreign.write_text("a|flat-mirror|publish-mirror:claude_klabauter|x|y||\n", encoding="utf-8")
+    foreign.write_text("a|flat-mirror|publish-mirror:agent_klabauter|x|y||\n", encoding="utf-8")
     assert _has_klabauter_rows()
     monkeypatch.setitem(globals(), "TARGETS", tmp_path / "absent")
     assert not _has_klabauter_rows()

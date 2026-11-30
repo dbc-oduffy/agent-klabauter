@@ -608,7 +608,7 @@ def guard_not_nested() -> None:
 def assert_no_self_containment(repo_root: Path, roots: list) -> None:
     """Refuse a `collection_roots` entry that contains this file's own path.
 
-    Carry-over from claude-klabauter's lesson `2026-08-07-a-gate-that-measures-a-corpus-must-not-live-
+    Carry-over from agent-klabauter's lesson `2026-08-07-a-gate-that-measures-a-corpus-must-not-live-
     inside-it`: a prior version of a ratchet like this one sat inside the directory it measured
     and recursed unboundedly, discovered only because a plain run never returned.
     """

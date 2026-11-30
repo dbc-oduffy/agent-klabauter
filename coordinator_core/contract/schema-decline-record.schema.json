@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/schema-decline-record.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/schema-decline-record.schema.json",
   "title": "Vendored-schema decline record",
-  "description": "A deliberate, session-surviving refusal to re-vendor an upstream DoE schema shape, recorded by `bin/claude-klabauter-revendor-schema.py --decline` at `state/schema-decline-records/<schema>.json` and read back by `_decline_gate_reasons` to block a re-vendor that reproduces the declined shape. Self-expires the moment EITHER the incoming `x-schema-version` or the incoming shape hash moves off what was declined (see `declared_schema_version`'s description) — an operator never has to hand-clear a decline upstream already resolved.",
+  "description": "A deliberate, session-surviving refusal to re-vendor an upstream DoE schema shape, recorded by `bin/agent-klabauter-revendor-schema.py --decline` at `state/schema-decline-records/<schema>.json` and read back by `_decline_gate_reasons` to block a re-vendor that reproduces the declined shape. Self-expires the moment EITHER the incoming `x-schema-version` or the incoming shape hash moves off what was declined (see `declared_schema_version`'s description) — an operator never has to hand-clear a decline upstream already resolved.",
   "type": "object",
   "additionalProperties": false,
   "required": [

@@ -917,7 +917,7 @@ def _discover_directory_md(repo_root: Path) -> str | None:
 
     Negative spec: never returns a path hardcoded to one repo's layout. A
     hardcoded `coordinator_core/DIRECTORY.md` read UNAVAILABLE forever on
-    every consumer of this ceremony except claude-klabauter, which is the
+    every consumer of this ceremony except agent-klabauter, which is the
     silent-failure route this function exists to close.
 
     Cost: at most two `is_file` probes plus one non-recursive listing of the

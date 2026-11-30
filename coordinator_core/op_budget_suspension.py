@@ -34,7 +34,7 @@ THERE IS NO REINSTATEMENT LANE, AND A ROW HERE IS DEAD, NOT PAUSED.
     108 invocations") are WALL CLOCK off the op-latency sink, and `CLAUDE.md`
     § The brightline refuses wall clock as a cost measurement. Measured on
     process time by `benchmarks/process_time.batched_process_time_ms`
-    (claude-klabauter-24, 2026-08-23, commits 060230992 / 5ffce81fc / bcba631b2):
+    (agent-klabauter-24, 2026-08-23, commits 060230992 / 5ffce81fc / bcba631b2):
     212.5ms cold end-to-end concrete, 296.9ms symbolic, 46.9ms warm marginal --
     under the 500ms brightline on every sample taken. It never met the kill bar
     on the axis that governs, and 46% of its cold cost is its own module import
@@ -632,14 +632,14 @@ SUSPENDED_OPS: Dict[str, Dict[str, object]] = {
         "measured": {"max_ms": 578.1, "p50_ms": 406.2, "n": 585, "unit": "process_ms"},
         "note": "n=585, the best-evidenced row in this batch.",
         "disposition": (
-            "SUPERSEDED 2026-09-02 -- claude-klabauter owns the v2 and is building it. "
+            "SUPERSEDED 2026-09-02 -- agent-klabauter owns the v2 and is building it. "
             "PM: 'let\'s do the work. we own it. Example-retrieval-repo can do other "
             "stuff.' Sized M at state/sizings/2026-09-02-roadmap-serve-v2-"
             "and-the-identity-corpus.yaml; spike verdict viable at docs/"
             "research/spike-verdicts/2026-09-02-roadmap-serve-v2-read-shape.md."
             " "
             "The 2026-08-27 ruling this replaces read: 'gravestone -- but the "
-            "JOB survives; only claude-klabauter\'s ownership of it does not. Job was "
+            "JOB survives; only agent-klabauter\'s ownership of it does not. Job was "
             "\'answer questions about the roadmap on demand\'. PM: \'can be "
             "handled by example-retrieval-repo, they do lots of query stuff.\' ... This "
             "routes to example-retrieval-repo as a cross-repo note, not a v2 owed here.' "
@@ -650,7 +650,7 @@ SUSPENDED_OPS: Dict[str, Dict[str, object]] = {
             "roadmap ids in ONE process (batched_process_time_ms, k=20). Its "
             "job description does not match the consumer: the only live caller "
             "is example-cockpit-repo\'s build-store ingest, a build step, not an "
-            "operator asking a question on demand. The corpus is claude-klabauter\'s own "
+            "operator asking a question on demand. The corpus is agent-klabauter\'s own "
             "-- the read is over state/roadmap/, which CLAUDE.md makes this "
             "repo\'s authoritative disk-truth and forbids example-retrieval-repo writing "
             "into. And example-retrieval-repo does not index this repo at all, so routing "
@@ -1281,7 +1281,7 @@ def refusal_message(method: str) -> str:
         # caller_timeout at 30s" -- the figure is `ipc.DISPATCH_TIMEOUT_SECS`,
         # the point where the dispatcher gave up, not a duration anything ran
         # for. Rendering it as "measured max 30016ms" and dropping the note read
-        # to two EMs (claude-klabauter-em and coordinator-content-repo-em, 2026-08-26) as a
+        # to two EMs (agent-klabauter-em and coordinator-content-repo-em, 2026-08-26) as a
         # measured 15x overshoot of the bar, and a cross-repo plan sized a
         # from-scratch rewrite against it before either of us read the note that
         # was in the record all along. The record was honest; the message was

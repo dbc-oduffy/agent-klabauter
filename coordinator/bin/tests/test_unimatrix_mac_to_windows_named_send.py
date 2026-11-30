@@ -24,7 +24,7 @@ def _load(filename, modname):
 router = _load("unimatrix-peer-router.py", "mac_to_windows_router")
 send_cli = _load("unimatrix-send.py", "mac_to_windows_send")
 
-GEM, TARGET, DECOY = "group-em-56", "machine-a-addon-83", "claude-klabauter-c6"
+GEM, TARGET, DECOY = "group-em-56", "machine-a-addon-83", "agent-klabauter-c6"
 SID = "sid-machine-a-83"
 PIPE = r"\\.\pipe\LOCAL\cc-msg-machine-a-83"
 MIRROR_EP = "/tmp/cc-mac/mirror-machine-a-83.sock"

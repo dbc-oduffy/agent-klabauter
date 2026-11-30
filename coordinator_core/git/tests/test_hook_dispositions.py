@@ -215,7 +215,7 @@ def test_walk_spawns_nothing(repo, table, monkeypatch):
 
 DOE_STUB = (
     "#!/usr/bin/env python3\n"
-    "# engine-owned; forwards to the resolved engine root. Edit in claude-klabauter.\n"
+    "# engine-owned; forwards to the resolved engine root. Edit in agent-klabauter.\n"
     "import os, sys\n"
     "sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))\n"
     "from _engine_forward import forward\n"

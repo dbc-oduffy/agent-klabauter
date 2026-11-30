@@ -5,9 +5,8 @@ Bare `vibe` is unchanged. `vibe-coordinator` and `coordinator-vibe` are the
 parent: they drop a leading `--coordinator`, add the coordinator EM defaults
 (frontier model and thinking level from `coordinator_core.agent_pipe.model_tiers`),
 and `os.execvp` straight into `vibe` on POSIX so TTY/child-process invariants
-hold. There is no `--dangerously-skip-permissions` equivalent: interactive runs
-get no permission override, and a headless turn adds `--auto-approve` because
-headless EM runs for agy/grok already bypass approvals.
+hold. Coordinator sessions default to auto-approval and medium thinking.
+Explicit caller settings take precedence.
 
 Headless is one turn: `vibe -p TEXT` with `--output json` (flag name verified
 against `vibe -h`: `--output <OUTPUT>`, possible values text|json|streaming).
@@ -40,19 +39,21 @@ def _plan_flags(extra: list[str]) -> list[str]:
     The catalogue lives in coordinator_core. A copy of this file launched outside the
     repo keeps the CLI default rather than inventing an id.
     """
-    root = Path(__file__).resolve().parents[2]
-    catalogue = root / "coordinator_core" / "agent_pipe" / "model_tiers.py"
-    if catalogue.is_file() and str(root) not in sys.path:
-        sys.path.insert(0, str(root))
     try:
-        from coordinator_core.agent_pipe.model_tiers import MISTRAL_EM_EFFORT, model_for_role
+        _lib = str(Path(__file__).resolve().parent / "lib")
+        if _lib not in sys.path:
+            sys.path.insert(0, _lib)
+        import cc_invoke
+
+        cc_invoke.ensure_engine_on_path(__file__)
+        from coordinator_core.agent_pipe.model_tiers import model_for_role
     except Exception:
         return []
     flags: list[str] = []
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
         flags += ["--model", model_for_role("mistral", "em")]
     if not any(a == "--thinking" or a.startswith("--thinking=") for a in extra):
-        flags += ["--thinking", MISTRAL_EM_EFFORT]
+        flags += ["--thinking", "medium"]
     return flags
 
 
@@ -67,13 +68,8 @@ def _explicit_policy(extra: list[str]) -> bool:
     )
 
 
-def _permission_flags(extra: list[str], headless: bool) -> list[str]:
-    """`--auto-approve` on headless turns only; interactive runs stay default.
-
-    A caller's explicit `--approval-policy`/`--auto-approve`/`--smart-approve` replaces
-    it, never stacks on it.
-    """
-    if not headless or _explicit_policy(extra):
+def _permission_flags(extra: list[str]) -> list[str]:
+    if _explicit_policy(extra):
         return []
     return [AUTO_APPROVE]
 
@@ -84,7 +80,7 @@ def _without_auto_approve(extra: list[str]) -> list[str]:
 
 def interactive_argv(binary: str, extra: list[str]) -> list[str]:
     """Interactive launch. Extra args are the caller's."""
-    return [binary, *_plan_flags(extra), *extra]
+    return [binary, *_permission_flags(extra), *_plan_flags(extra), *extra]
 
 
 def headless_argv(binary: str, text: str, extra: list[str] | None = None) -> list[str]:
@@ -94,7 +90,7 @@ def headless_argv(binary: str, text: str, extra: list[str] | None = None) -> lis
         [] if any(a == "--output" or a.startswith("--output=") for a in rest)
         else ["--output", "json"]
     )
-    return [binary, *_permission_flags(rest, headless=True), *_plan_flags(rest), "-p", text, *fmt_flags, *rest]
+    return [binary, *_permission_flags(rest), *_plan_flags(rest), "-p", text, *fmt_flags, *rest]
 
 
 def exec_vibe(argv: list[str]) -> int:

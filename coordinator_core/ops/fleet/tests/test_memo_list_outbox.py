@@ -14,7 +14,7 @@ Test surface (docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md):
 Harness: asyncio.run() in sync test functions — no pytest-asyncio dependency.
 Pattern: mirrors test_memo_draft.py's real-git-repo sender fixture.
 
-Spec backlink: pln-memo-tool-rebuild-claude-klabauter-owns--bd5745
+Spec backlink: pln-memo-tool-rebuild-agent-klabauter-owns--bd5745
 """
 
 from __future__ import annotations
@@ -53,8 +53,8 @@ def _make_sender_git_repo(tmp_path: Path) -> Path:
     root = tmp_path / "sender-repo"
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     (root / ".gitkeep").write_text("", encoding="utf-8")
     _git(root, "add", ".gitkeep")

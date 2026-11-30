@@ -6,16 +6,16 @@
 
 ## Why these files exist
 
-Six `claude-klabauter` test suites skip (not fail) when `node` is absent, because they use
+Six `agent-klabauter` test suites skip (not fail) when `node` is absent, because they use
 Coordinator-content-repo's `.js` files as *live differential oracles* — their Python ports are proven
 correct by shelling out to the JS at test time and diffing outputs. Deleting the `.js`
 before those suites are converted to frozen goldens silently blinds their correctness
-proof (CI stays green-with-skips). DEC-3 gates DoE-side JS deletion on claude-klabauter confirming
+proof (CI stays green-with-skips). DEC-3 gates DoE-side JS deletion on agent-klabauter confirming
 that conversion; DEC-3(c) is the fallback that unblocks the wait — DoE captures the JS
-oracles' output itself (snapshotting DoE's own JavaScript needs neither claude-klabauter's context
-nor consent) and hands claude-klabauter ready-to-wire fixtures via cross-repo memo. Wiring these
+oracles' output itself (snapshotting DoE's own JavaScript needs neither agent-klabauter's context
+nor consent) and hands agent-klabauter ready-to-wire fixtures via cross-repo memo. Wiring these
 into the actual pytest suites (replacing the live `node` shell-out with a load of the
-frozen JSON below) remains claude-klabauter's own follow-up — not done here.
+frozen JSON below) remains agent-klabauter's own follow-up — not done here.
 
 Every file below was produced by an **actual run of the real DoE `.js` oracle** against a
 fixture tree reconstructed from the reference suite's own fixture-generation code (or, for
@@ -24,7 +24,7 @@ None of the JSON content in these files was hand-written.
 
 ## Per-golden index
 
-| Golden file | Oracle `.js` | Command shape | Consuming claude-klabauter suite |
+| Golden file | Oracle `.js` | Command shape | Consuming agent-klabauter suite |
 |---|---|---|---|
 | `test_dag_js_parity.golden.json` | `coordinator/bin/lib/walk-handoff-dag.js` | `node walk-handoff-dag.js --start <path> --format {paths,json} [--edge-kinds ...] [--reverse-membership ... --live-set-json ... [--exclude ...]]` | `coordinator_core/tests/test_dag_js_parity.py` |
 | `test_records_query_parity.golden.json` | `coordinator/bin/query-records.js` | `node query-records.js --type <t> --where <expr> --format {paths,json} --root <fixture_repo> --limit <n>` | `coordinator_core/ops/tests/test_records_query_parity.py` **and** `coordinator_core/text/test_refresh_queries.py`'s live-bridge leg (per migration-hitlist.md's correction: that suite's node-skip gate is really about `query-records.js`'s liveness via `REFRESH_QUERIES_QUERY_RECORDS_JS`, not `refresh-queries.js` — this same golden covers both) |
@@ -37,7 +37,7 @@ None of the JSON content in these files was hand-written.
 `test_parity_handoff_ops.py` names `normalize-handoff-frontmatter.js` as a fifth required
 oracle (its module-level existence-gate skips the whole suite if any of the five CLIs is
 missing), but its actual comparison class, `TestNormalizeParity`, is **already permanently
-`@pytest.mark.skip`'d** on the claude-klabauter side — the docstring there says the legacy JS-compare
+`@pytest.mark.skip`'d** on the agent-klabauter side — the docstring there says the legacy JS-compare
 path "was intentionally removed in the finish-strangler collapse (chunk C6)... there is no
 JS side left to compare against." Capturing a golden for a retired comparison target would
 be dead weight, not a live coverage gap — so this golden set does not include one. If that
@@ -84,12 +84,12 @@ record rather than a raw diff-target, and why path-shaped substrings are normali
   argument sets the suite's `TestClaimParity` / `TestActionParity` / `TestReleaseParity` /
   rejection-arm classes use (`test_parity_memo_ops.py:383-1391`).
 - **`test_verify_schema_registry_sync`**: re-derives the schema-name → `--type` mapping the
-  claude-klabauter module uses (`_schema_to_query_type` / `_extract_applies_to`, reproduced read-only
+  agent-klabauter module uses (`_schema_to_query_type` / `_extract_applies_to`, reproduced read-only
   in the capture script rather than imported, to avoid a cross-repo coupling), then runs
   `node coordinator/bin/query-records.js --type <t> --format json --limit 1` once per DoE
   schema file (`coordinator/schemas/*.schema.json`) carrying an `applies_to:` field. The
   captured result (`bug-backlog`, `debt-backlog`, `improvement-queue` NOT recognised) matches
-  the claude-klabauter suite's own documented expectation of this exact pre-existing drift.
+  the agent-klabauter suite's own documented expectation of this exact pre-existing drift.
 
 All captures were run against a live `node v24.18.0` on the author's machine, 2026-07-21,
 against coordinator-content-repo HEAD at commit range starting `b22f543b`.

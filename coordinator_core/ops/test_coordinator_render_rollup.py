@@ -71,14 +71,14 @@ class TestRenderContract:
                 "resolution_mode": "direct",
                 "artifacts_matched": 1,
                 "advances_initiatives": [
-                    {"id": "claude-klabauter-strangler", "label": "Claude-Klabauter Strangler", "status": "active"}
+                    {"id": "agent-klabauter-strangler", "label": "Agent-Klabauter Strangler", "status": "active"}
                 ],
             },
         )
         rc = m.main(["d-002", "/fake/repo"])
         out = capsys.readouterr()
         assert rc == 0
-        assert out.out == "advances initiative Claude-Klabauter Strangler (claude-klabauter-strangler)\n"
+        assert out.out == "advances initiative Agent-Klabauter Strangler (agent-klabauter-strangler)\n"
 
     def test_duplicate_id_deduped(self, monkeypatch, tmp_path, capsys):
         _patch_common_dir(monkeypatch, tmp_path)
@@ -121,14 +121,14 @@ class TestRenderContract:
                 "resolution_mode": "direct",
                 "artifacts_matched": 1,
                 "advances_initiatives": [
-                    {"id": "claude-klabauter-strangler", "label": "Claude-Klabauter Strangler", "status": "active"}
+                    {"id": "agent-klabauter-strangler", "label": "Agent-Klabauter Strangler", "status": "active"}
                 ],
             },
         )
         rc = m.main(["d-007", "/fake/repo"])
         out = capsys.readouterr()
         assert rc == 0
-        assert out.out == "advances initiative Claude-Klabauter Strangler (claude-klabauter-strangler)\n"
+        assert out.out == "advances initiative Agent-Klabauter Strangler (agent-klabauter-strangler)\n"
 
     def test_scan_incomplete_true_appends_partial_scan_qualifier(
         self, monkeypatch, tmp_path, capsys
@@ -142,7 +142,7 @@ class TestRenderContract:
                 "artifacts_matched": 1,
                 "scan_incomplete": True,
                 "advances_initiatives": [
-                    {"id": "claude-klabauter-strangler", "label": "Claude-Klabauter Strangler", "status": "active"}
+                    {"id": "agent-klabauter-strangler", "label": "Agent-Klabauter Strangler", "status": "active"}
                 ],
             },
         )
@@ -150,7 +150,7 @@ class TestRenderContract:
         out = capsys.readouterr()
         assert rc == 0
         assert out.out == (
-            "advances initiative Claude-Klabauter Strangler (claude-klabauter-strangler) (partial scan)\n"
+            "advances initiative Agent-Klabauter Strangler (agent-klabauter-strangler) (partial scan)\n"
         )
 
     def test_scan_incomplete_false_explicit_unchanged(self, monkeypatch, tmp_path, capsys):
@@ -163,14 +163,14 @@ class TestRenderContract:
                 "artifacts_matched": 1,
                 "scan_incomplete": False,
                 "advances_initiatives": [
-                    {"id": "claude-klabauter-strangler", "label": "Claude-Klabauter Strangler", "status": "active"}
+                    {"id": "agent-klabauter-strangler", "label": "Agent-Klabauter Strangler", "status": "active"}
                 ],
             },
         )
         rc = m.main(["d-009", "/fake/repo"])
         out = capsys.readouterr()
         assert rc == 0
-        assert out.out == "advances initiative Claude-Klabauter Strangler (claude-klabauter-strangler)\n"
+        assert out.out == "advances initiative Agent-Klabauter Strangler (agent-klabauter-strangler)\n"
 
     def test_scan_incomplete_truthy_non_bool_does_not_trip_qualifier(
         self, monkeypatch, tmp_path, capsys
@@ -184,14 +184,14 @@ class TestRenderContract:
                 "artifacts_matched": 1,
                 "scan_incomplete": "false",
                 "advances_initiatives": [
-                    {"id": "claude-klabauter-strangler", "label": "Claude-Klabauter Strangler", "status": "active"}
+                    {"id": "agent-klabauter-strangler", "label": "Agent-Klabauter Strangler", "status": "active"}
                 ],
             },
         )
         rc = m.main(["d-010", "/fake/repo"])
         out = capsys.readouterr()
         assert rc == 0
-        assert out.out == "advances initiative Claude-Klabauter Strangler (claude-klabauter-strangler)\n"
+        assert out.out == "advances initiative Agent-Klabauter Strangler (agent-klabauter-strangler)\n"
 
     def test_transitive_resolution_mode_no_stdout(self, monkeypatch, tmp_path, capsys):
         _patch_common_dir(monkeypatch, tmp_path)

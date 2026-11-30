@@ -4,8 +4,8 @@ coordinator_core.ops.queue_promote — lessons-outbox appender (queue.promote op
 Purpose: Port of coordinator-lesson-promote. Writes ONE YAML entry to
 ``<content_root>/state/lessons-outbox/<ISO-ts-safe>-<slug>.yaml`` for drain by the
 /learn-lessons --central procedure. Coordinator-content-repo is the central lessons repo — the
-outbox is NOT claude-klabauter-rooted (see the "Claude-Klabauter root" note below, corrected
-2026-07-22 after 72 outbox YAMLs from a coordinator-content-repo session landed in claude-klabauter's own
+outbox is NOT agent-klabauter-rooted (see the "Agent-Klabauter root" note below, corrected
+2026-07-22 after 72 outbox YAMLs from a coordinator-content-repo session landed in agent-klabauter's own
 ``state/lessons-outbox/`` — cross-repo contamination from a misrouted root).
 
 Byte-parity target: ``[coordinator-content-repo] coordinator/bin/coordinator-lesson-promote``.
@@ -25,7 +25,7 @@ materially (design decision, strang-08 Design decisions section):
                    legacy was plain open() — atomicity is safe to add, not a parity break).
     - Env override: ``LESSON_PROMOTE_OUTBOX_ROOT`` (not QUEUE_APPEND_OUTPUT_ROOT).
     - Content root: NO cwd fallback on an unresolvable content root (C12 negative-spec,
-      mirrored onto the content-rooted seam — same negative-spec as the claude-klabauter-rooted
+      mirrored onto the content-rooted seam — same negative-spec as the agent-klabauter-rooted
       queue.append central scope, just against the content-root resolver instead).
 
 Output path: ``<outbox_root>/<ISO-ts-safe>-<slug>-<digest12>.yaml``
@@ -44,7 +44,7 @@ No in-memory state retained (store-less-ness invariant).
 Caller repo_root threading (F1): handler third arg receives ``git_common_dir(caller_worktree)``
 via ``_OP_KEY_SCOPE: common_dir`` (ipc.py). The outbox root always routes to the
 central content root (lessons-outbox is central state owned by coordinator-content-repo, NOT
-Claude-klabauter — claude-klabauter is just one of many senders), so ``caller_worktree`` is not used for
+Agent-klabauter — agent-klabauter is just one of many senders), so ``caller_worktree`` is not used for
 path routing — but the content root MUST be resolvable; unresolvable → WARN+skip
 exit 0.
 
@@ -151,7 +151,7 @@ def _outbox_root(content_root: Optional[str] = None) -> str:
            the server.
         3. ``<content_root>/state/lessons-outbox/`` via ``read_content_root()`` — the
            lessons-outbox is central state owned by coordinator-content-repo (the central lessons
-           repo), NOT claude-klabauter. Matches the documented CLI oracle contract
+           repo), NOT agent-klabauter. Matches the documented CLI oracle contract
            (``coordinator-lesson-promote``'s ``_outbox_root()``).
 
     Raises:
@@ -163,7 +163,7 @@ def _outbox_root(content_root: Optional[str] = None) -> str:
     unresolvable — that silent fallback was the landmine closed by stop-the-rot C12,
     mirrored here against the content-root resolver.
 
-    Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § C12 / AC13
+    Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § C12 / AC13
     Parity oracle: [coordinator-content-repo] coordinator/bin/coordinator-lesson-promote § _outbox_root
     """
     override = _outbox_root_override()
@@ -388,7 +388,7 @@ def _queue_promote_handler(
 
     ``repo_root`` receives ``git_common_dir(caller_worktree)`` via the
     ``_OP_KEY_SCOPE: common_dir`` mechanism (ipc.py). The outbox always routes to
-    claude-klabauter central state, so ``caller_worktree`` is used only for ``from_repo`` fallback,
+    agent-klabauter central state, so ``caller_worktree`` is used only for ``from_repo`` fallback,
     not for path routing (F1 / AC13).
 
     Required params:

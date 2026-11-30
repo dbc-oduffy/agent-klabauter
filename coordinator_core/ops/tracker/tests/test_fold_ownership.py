@@ -46,7 +46,7 @@ def _make_git_repo(root: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "fold-ownership-test@claude-klabauter.test")
+    _git("config", "user.email", "fold-ownership-test@agent-klabauter.test")
     _git("config", "user.name", "Fold Ownership Test")
     _git("config", "commit.gpgsign", "false")
     (root / ".gitkeep").write_text("", encoding="utf-8")

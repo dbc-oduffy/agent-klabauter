@@ -1,6 +1,6 @@
 """`cross-repo-memo draft --body-file` keeps the explicit --summary, and a body-derived summary fits send's cap.
 
-Dispatches to the stamped published engine (a claude-klabauter tree is never an engine root).
+Dispatches to the stamped published engine (a agent-klabauter tree is never an engine root).
 """
 
 from __future__ import annotations

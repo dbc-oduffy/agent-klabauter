@@ -15,7 +15,7 @@ consumed handoff) already carries in its own frontmatter.
 NATIVE TRAMPOLINE (2026-07-19 Windows de-bash campaign, W1b): a per-op
 Python entry (shape-(b) per docs/plans/2026-07-19-debash-coordinator-windows.md)
 that subprocess-spawns `coordinator_core.invoke` via `cc_invoke.route_mutation`
-to reach claude-klabauter's `handoff.close_origin_stub` op — the join+scan+stamp logic
+to reach agent-klabauter's `handoff.close_origin_stub` op — the join+scan+stamp logic
 itself lives there, not here. This replaces the retired bash veneer
 (DR-059 THIN OP-VENEER) with a pure-Python call: no `#!/bin/sh` polyglot
 header, no bash re-wrap, no legacy fallback under big-bang cutover
@@ -24,8 +24,8 @@ header, no bash re-wrap, no legacy fallback under big-bang cutover
 Spec backlinks:
   cross-repo/inbox/2026-07-08-example-cockpit-repo-em-spinoff-roadmap-lifecycle-never-closed.md
   state/handoffs/2026-07-08_205600_roadmap-lvv-09.md (C9/lvv-09 — sibling cadence backstop)
-  cross-repo/archive/2026-07-14-claude-klabauter-em-dr059-portship-handshake-contract.md
-    (DR-059 — claude-klabauter's handoff.close_origin_stub op contract this trampoline routes to)
+  cross-repo/archive/2026-07-14-agent-klabauter-em-dr059-portship-handshake-contract.md
+    (DR-059 — agent-klabauter's handoff.close_origin_stub op contract this trampoline routes to)
   docs/plans/2026-07-19-debash-coordinator-windows.md (Wave 1b — B-facade repoint)
 
 Negative-spec: this is the PROACTIVE close-on-ship path, run inline from

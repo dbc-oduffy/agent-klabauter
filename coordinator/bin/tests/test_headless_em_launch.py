@@ -550,7 +550,7 @@ def _agy_prepare(capsys, extra=(), cwd=None) -> list[str]:
 
 # Flag sources: `agy --help` (1.4.x) lists `--add-dir  Add a directory to the workspace (repeatable)`,
 # `--mode  ... (accept-edits, auto, plan)` and `--dangerously-skip-permissions  Auto-approve all tool
-# permission requests without prompting`; the permissions doc (docs/research/claude-klabauter-klabauter-on-agy-codex-9c3013
+# permission requests without prompting`; the permissions doc (docs/research/agent-klabauter-klabauter-on-agy-codex-9c3013
 # gap-report) names accept-edits as a per-invocation non-bypass mode.
 def test_agy_prepare_grants_cwd_and_coordinator_home_with_accept_edits(capsys) -> None:
     argv = _agy_prepare(capsys, ["-p", "hi", "--output-format", "json"], cwd="work/tree")

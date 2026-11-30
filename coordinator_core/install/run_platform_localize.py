@@ -14,7 +14,7 @@ schema-validation half natively:
 
   1. Runs :func:`coordinator_core.hooks.platform_localize.main` IN-PROCESS
      (direct import, no subprocess re-exec) — this caller already lives
-     inside the claude-klabauter tree the harness copy was generated from, so the
+     inside the agent-klabauter tree the harness copy was generated from, so the
      direct import is available here even though it isn't at the harness
      copy's own call sites.
   2. On a live (non ``--check-only``) run that completed with rc 0, performs

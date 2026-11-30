@@ -10,16 +10,16 @@ with a timeout cap; applies a fail-closed timeout/nonzero-exit/empty-stdout ladd
 then parses the
 {jsonrpc,id,result} envelope that is coordinator_core.invoke's default (non---bare)
 response shape (see DR-215 ref below). On the route() path, the engine root is resolved ONCE via the native
-_resolve_claude_klabauter_root ladder (env var → pointer file → coordinator_core.engine_root,
+_resolve_agent_klabauter_root ladder (env var → pointer file → coordinator_core.engine_root,
 no bash subprocess anywhere) — forwarded to cc_invoke() via _engine_root for both the
 find_spec gate and the subprocess env (single resolution source).
 
 Public API:
-    resolve_colocated_claude_klabauter_root(script_file) -> str
+    resolve_colocated_agent_klabauter_root(script_file) -> str
         Self-location-first engine-root resolution for a CLI that lives INSIDE the
         engine checkout (coordinator/bin/*.py). Tries Path(script_file)'s
         parents[2] first (probed against coordinator_core/ + pyproject.toml markers);
-        falls back to _resolve_claude_klabauter_root()'s machine-local registry ladder only
+        falls back to _resolve_agent_klabauter_root()'s machine-local registry ladder only
         when that probe misses (the published/vendored-outside-the-checkout case).
 
     cc_invoke(op, params, repo_root) -> dict
@@ -116,12 +116,12 @@ class StructuralPinError(RuntimeError):
 
 class ProvenanceDivergenceError(RuntimeError):
     """Marks `require_dispatch_engine_on_path`'s divergent-provenance raise
-    (C9), distinct from `_resolve_claude_klabauter_root`'s missed-rung RuntimeError.
+    (C9), distinct from `_resolve_agent_klabauter_root`'s missed-rung RuntimeError.
 
     A bare `except RuntimeError`
     around this call (e.g. `agent-worktree-sweep.py`) previously reframed
-    EVERY cause under a "CLAUDE_KLABAUTER_ROOT resolution failed" banner, which is
-    false for this one (remedy is import ordering, not CLAUDE_KLABAUTER_ROOT).
+    EVERY cause under a "AGENT_KLABAUTER_ROOT resolution failed" banner, which is
+    false for this one (remedy is import ordering, not AGENT_KLABAUTER_ROOT).
     Subclasses RuntimeError so an existing `except RuntimeError` caller still
     catches it unchanged; a caller that needs to discriminate catches this
     first, same pattern as `StructuralPinError`.
@@ -225,10 +225,10 @@ class AppliedReportUndecodableError(RuntimeError):
 #:
 #: It was repo-relative for its first hours and that was wrong in a way worth
 #: recording, because the failure renders as silence. The path resolved through
-#: the registry key `repos.claude_klabauter`, on the reasoning that every session
+#: the registry key `repos.agent_klabauter`, on the reasoning that every session
 #: should append to one registered checkout. The publish transform REWRITES
 #: that key when mirroring source to twin -- the published copy in
-#: `claude-klabauter` asks for `repos.claude_klabauter` and gets it -- so the
+#: `agent-klabauter` asks for `repos.agent_klabauter` and gets it -- so the
 #: mirror wrote its own `state/` file. Since this box resolves its hooks to the
 #: published engine, that was most of the traffic: 8.4KB in the mirror against
 #: five rows in the source, and a reader looking only at the source rendered
@@ -330,11 +330,11 @@ def _utc_now_iso_seconds() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-def _params_tempdir(claude_klabauter_root: str) -> "str | None":
+def _params_tempdir(agent_klabauter_root: str) -> "str | None":
     """Managed Temp dir for the ``--params-file`` handoff; None (system Temp) if the engine
     cannot be imported, so a resolution failure never blocks the spawn."""
     try:
-        _front_insert_on_path(claude_klabauter_root)
+        _front_insert_on_path(agent_klabauter_root)
         from coordinator_core.temp_layout import managed_tempdir
 
         return str(managed_tempdir())
@@ -342,7 +342,7 @@ def _params_tempdir(claude_klabauter_root: str) -> "str | None":
         return None
 
 
-def _create_params_file(claude_klabauter_root: str) -> "tuple[int, str]":
+def _create_params_file(agent_klabauter_root: str) -> "tuple[int, str]":
     """Create the private ``--params-file`` handoff; returns ``(fd, path)``.
 
     O_EXCL under the managed Temp dir with an unpredictable name, mode 0600 --
@@ -350,7 +350,7 @@ def _create_params_file(claude_klabauter_root: str) -> "tuple[int, str]":
     ``shutil``/``random`` closure on every spawn-path CLI call. The system-Temp
     fallback (managed dir unresolvable) still goes through ``tempfile``.
     """
-    directory = _params_tempdir(claude_klabauter_root)
+    directory = _params_tempdir(agent_klabauter_root)
     if directory is None:
         import tempfile
 
@@ -368,9 +368,9 @@ def _create_params_file(claude_klabauter_root: str) -> "tuple[int, str]":
     raise FileExistsError("cc_invoke: no unused params-file name after 100 attempts")
 
 
-def _no_console_kw(claude_klabauter_root: str) -> dict:
+def _no_console_kw(agent_klabauter_root: str) -> dict:
     """Splat-ready Windows console-suppression kwarg for a `coordinator_core.invoke`
-    child spawn. ``claude_klabauter_root`` is already resolved by every call site here (the
+    child spawn. ``agent_klabauter_root`` is already resolved by every call site here (the
     engine spawn itself), so this is a plain function-local coordinator_core import
     (no seam violation — see the module-top note above) rather than a fresh
     resolution. Falls back to the same suppression kwargs computed inline (zero
@@ -387,7 +387,7 @@ def _no_console_kw(claude_klabauter_root: str) -> dict:
     or testing the mapping's truthiness would see the substitute disagree with the
     thing it substitutes for."""
     try:
-        _front_insert_on_path(claude_klabauter_root)
+        _front_insert_on_path(agent_klabauter_root)
         from coordinator_core.win_portability import no_console_creationflags
 
         return no_console_creationflags()
@@ -413,7 +413,7 @@ def _parent_has_console() -> bool:
     return True
 
 
-def _invoke_spawn_kw(claude_klabauter_root: str) -> dict:
+def _invoke_spawn_kw(agent_klabauter_root: str) -> dict:
     """`_no_console_kw` for a `coordinator_core.invoke` child, minus the second conhost.
 
     ``CREATE_NO_WINDOW`` allocates a fresh conhost for the child; when this process
@@ -422,10 +422,10 @@ def _invoke_spawn_kw(claude_klabauter_root: str) -> dict:
     """
     if os.name == "nt" and _parent_has_console():
         return {"creationflags": 0}
-    return _no_console_kw(claude_klabauter_root)
+    return _no_console_kw(agent_klabauter_root)
 
 
-def _no_console_passthrough_kw(claude_klabauter_root: str) -> dict:
+def _no_console_passthrough_kw(agent_klabauter_root: str) -> dict:
     """`_no_console_kw` for a child whose OUTPUT MUST REACH THE OPERATOR.
 
     Same resolution and fail-open posture as `_no_console_kw` above, plus the
@@ -443,7 +443,7 @@ def _no_console_passthrough_kw(claude_klabauter_root: str) -> dict:
     (``pythonw``, a captured object) contributes nothing and degrades to plain
     inheritance rather than raising.
     """
-    kwargs = dict(_no_console_kw(claude_klabauter_root))
+    kwargs = dict(_no_console_kw(agent_klabauter_root))
     for key, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
         try:
             fd = stream.fileno()
@@ -592,7 +592,7 @@ def _machine_local_get_in_process(key: str) -> str | None:
 # _state1_remediation_message(), _machine_local_get_in_process())
 # keeps resolving them through cc_invoke's own globals, unchanged.
 #
-# `_resolve_claude_klabauter_root = _resolve_engine_root` immediately below is a PLAIN
+# `_resolve_agent_klabauter_root = _resolve_engine_root` immediately below is a PLAIN
 # NAME ALIAS, never a wrapper — see that assignment's own comment and
 # engine_bootstrap.py's module docstring condition (b)/(c)/(d).
 # ---------------------------------------------------------------------------
@@ -614,7 +614,7 @@ if _LIB_DIR not in sys.path:
 
 from engine_bootstrap import (  # noqa: E402 -- see module-top note on this file's own lazy-op seam
     _MACHINE_LOCAL_READ_TIMEOUT_SECS,
-    _CLAUDE_KLABAUTER_ROOT_REMEDIATION,
+    _AGENT_KLABAUTER_ROOT_REMEDIATION,
     _REGISTRY_READ_TIMEOUT_TOKEN,
     _RegistryReadTimeout,
     _ENGINE_ROOT_NEW_VAR,
@@ -625,25 +625,25 @@ from engine_bootstrap import (  # noqa: E402 -- see module-top note on this file
 )
 
 
-_resolve_claude_klabauter_root = _resolve_engine_root
+_resolve_agent_klabauter_root = _resolve_engine_root
 
 # Dual-read window for the engine-root rename (docs/plans/2026-08-20-an-engine-
 # root-is-not-named-for-the-repo.md). The PUBLISHED engine is transformed on the
-# way out -- every `claude-klabauter` identifier becomes `claude_klabauter` -- but it still
+# way out -- every `agent-klabauter` identifier becomes `agent_klabauter` -- but it still
 # imports THIS module from the live tree, which is not transformed. So a published
-# workstream_complete asks for `_resolve_claude_klabauter_root` and finds only
-# `_resolve_claude_klabauter_root`, and the ceremony tail dies on ImportError for every
+# workstream_complete asks for `_resolve_agent_klabauter_root` and finds only
+# `_resolve_agent_klabauter_root`, and the ceremony tail dies on ImportError for every
 # session on the box. Exporting both names costs nothing and closes that window.
 # In the mirror this line transforms into a self-assignment, which is a harmless
 # no-op. Remove it only once no published engine references the old spelling.
-_resolve_claude_klabauter_root = _resolve_claude_klabauter_root
-def resolve_colocated_claude_klabauter_root(script_file: str) -> str:
+_resolve_agent_klabauter_root = _resolve_agent_klabauter_root
+def resolve_colocated_agent_klabauter_root(script_file: str) -> str:
     """Resolve the engine root for a CLI that lives INSIDE the engine checkout itself.
 
     Self-location-first ladder for scripts under coordinator/bin/ (e.g. the
     distill-*.py CLIs): those scripts need to find their OWN repo root, which
     `Path(__file__)` answers with zero external dependency and can never be
-    "unset" — unlike `_resolve_claude_klabauter_root`'s machine-local registry lookup,
+    "unset" — unlike `_resolve_agent_klabauter_root`'s machine-local registry lookup,
     which exists to resolve a *different* repo across a repo boundary and is a
     manufactured fail-hard dependency for a co-located script.
 
@@ -653,18 +653,18 @@ def resolve_colocated_claude_klabauter_root(script_file: str) -> str:
             engine checkout (has BOTH a coordinator_core/ directory AND a
             pyproject.toml — the same two-marker probe on every caller, so a
             change here can't silently diverge across the six distill CLIs).
-    Rung 2: `_resolve_claude_klabauter_root()` (machine-local registry ladder) — only reached
+    Rung 2: `_resolve_agent_klabauter_root()` (machine-local registry ladder) — only reached
             when rung 1's probe misses, i.e. the script has been published/vendored
             to a location outside its own engine checkout (the case the previous
             registry-only resolution was actually trying to cover).
 
-    Raises RuntimeError (via _resolve_claude_klabauter_root's own fail-loud remediation text)
+    Raises RuntimeError (via _resolve_agent_klabauter_root's own fail-loud remediation text)
     if BOTH rungs miss.
     """
     _candidate = Path(script_file).resolve().parents[2]
     if (_candidate / "coordinator_core").is_dir() and (_candidate / "pyproject.toml").is_file():
         return str(_candidate)
-    return _resolve_claude_klabauter_root()
+    return _resolve_agent_klabauter_root()
 
 
 def resolve_engine_root(script_file: str) -> str:
@@ -678,22 +678,22 @@ def resolve_engine_root(script_file: str) -> str:
               (The retired name is no longer consulted here.)
       Rung 2: self-location — ``_walk_up_to_checkout(script_file)``, the
               nearest enclosing checkout at any depth.
-      Rung 3: ``_resolve_claude_klabauter_root()``'s remaining rungs — the
-              ``<settings-home>/machine-local/.claude-klabauter-root`` pointer
-              file, then the machine-local ``repos.claude_klabauter`` registry
+      Rung 3: ``_resolve_agent_klabauter_root()``'s remaining rungs — the
+              ``<settings-home>/machine-local/.agent-klabauter-root`` pointer
+              file, then the machine-local ``repos.agent_klabauter`` registry
               key.
 
-    Distinct from ``resolve_colocated_claude_klabauter_root`` in rung ORDER, and the
+    Distinct from ``resolve_colocated_agent_klabauter_root`` in rung ORDER, and the
     difference is load-bearing: that function probes self-location BEFORE the
     environment, so a caller pointing a script at a different engine checkout
     via ``COORDINATOR_ENGINE_ROOT`` is silently served the one the script
     happens to sit in. Its existing callers are pinned to that ordering, so
     this is a new function rather than a change of semantics underneath them.
 
-    Relative to the bare ``_resolve_claude_klabauter_root()`` this replaces at ~26 call
+    Relative to the bare ``_resolve_agent_klabauter_root()`` this replaces at ~26 call
     sites, rung 1 is NOT byte-identical. Both still consult
     ``COORDINATOR_ENGINE_ROOT`` first and both still let it outrank every
-    other rung — but unlike ``_resolve_claude_klabauter_root``, which returns any
+    other rung — but unlike ``_resolve_agent_klabauter_root``, which returns any
     non-empty env value verbatim, this rung 1 is gated on
     ``os.path.isdir(env_root)``: a set-but-nonexistent
     ``COORDINATOR_ENGINE_ROOT`` (e.g. stale after a cross-platform sync —
@@ -716,12 +716,12 @@ def resolve_engine_root(script_file: str) -> str:
     Note the one behavior change that follows: on a box whose pointer file or
     registry names a DIFFERENT checkout than the one the script lives in, the
     script now uses its own. That is the intended reading of "co-located" and
-    matches what ``resolve_colocated_claude_klabauter_root``'s callers already do; an
+    matches what ``resolve_colocated_agent_klabauter_root``'s callers already do; an
     operator who genuinely wants the other tree sets
     ``COORDINATOR_ENGINE_ROOT`` to an EXISTING directory, which still outranks
     everything.
 
-    Raises RuntimeError (via ``_resolve_claude_klabauter_root``'s fail-loud remediation
+    Raises RuntimeError (via ``_resolve_agent_klabauter_root``'s fail-loud remediation
     text) when every rung misses.
 
     A caller that must fail loud when the engine is unresolvable belongs on
@@ -734,7 +734,7 @@ def resolve_engine_root(script_file: str) -> str:
     walked = _walk_up_to_checkout(script_file)
     if walked:
         return walked
-    return _resolve_claude_klabauter_root()
+    return _resolve_agent_klabauter_root()
 
 
 def _front_insert_on_path(root: str) -> str:
@@ -908,7 +908,7 @@ def provenance_against(*, root: str | None) -> EngineProvenance:
     itself resolve.
 
     ``root`` is keyword-only on purpose: a call site written as
-    ``provenance_against(_resolve_claude_klabauter_root())`` at a locator-axis wrapper
+    ``provenance_against(_resolve_agent_klabauter_root())`` at a locator-axis wrapper
     must read as wrong (missing the required keyword) rather than silently
     type-checking with the wrong root bound positionally.
 
@@ -1026,22 +1026,22 @@ def require_engine_on_path(script_file: str) -> str:
 
 
 def require_colocated_engine_on_path(script_file: str) -> str:
-    """Resolve the engine root via ``resolve_colocated_claude_klabauter_root`` and put it on ``sys.path``, fail-loud.
+    """Resolve the engine root via ``resolve_colocated_agent_klabauter_root`` and put it on ``sys.path``, fail-loud.
 
-    Self-location-first ladder: ``resolve_colocated_claude_klabauter_root``'s rung 1 probes
+    Self-location-first ladder: ``resolve_colocated_agent_klabauter_root``'s rung 1 probes
     ``Path(script_file)``'s own ``parents[2]`` as a candidate engine checkout BEFORE
     consulting the environment — while its two-marker probe hits, an explicit
     ``COORDINATOR_ENGINE_ROOT`` is never even consulted. Only when that self-location probe misses
-    does resolution fall through to ``_resolve_claude_klabauter_root()``'s ladder, where
+    does resolution fall through to ``_resolve_agent_klabauter_root()``'s ladder, where
     ``COORDINATOR_ENGINE_ROOT`` is rung 1.
 
-    Catches NOTHING: a ``RuntimeError`` from ``resolve_colocated_claude_klabauter_root`` (both
+    Catches NOTHING: a ``RuntimeError`` from ``resolve_colocated_agent_klabauter_root`` (both
     rungs missed) or an ``OSError`` from a filesystem probe along the way propagates
     straight to the caller.
 
     Returns the resolved root.
     """
-    root = resolve_colocated_claude_klabauter_root(script_file)
+    root = resolve_colocated_agent_klabauter_root(script_file)
     root = _front_insert_on_path(root)
     _report_provenance("require_colocated_engine_on_path", root, "locator")
     return root
@@ -1140,7 +1140,7 @@ def require_dispatch_engine_on_path() -> str:
     The collapse target for the inline bootstrap preamble that ~200 CLIs under
     ``coordinator/bin`` carry verbatim::
 
-        claude_klabauter_root = _resolve_claude_klabauter_root()
+        agent_klabauter_root = _resolve_agent_klabauter_root()
         <membership test on sys.path, then a tail-less insert at index 0>
 
     NOTE THE MISSING PARAMETER, because it is the whole point. Every other
@@ -1153,7 +1153,7 @@ def require_dispatch_engine_on_path() -> str:
     WHY NOT REUSE ``require_engine_on_path``. It is the same shape one axis over
     and adopting it here looks like the obvious collapse, but on a conformant box
     with both env vars unset the two ladders return DIFFERENT ROOTS:
-    ``_resolve_claude_klabauter_root()`` reaches the published mirror through the
+    ``_resolve_agent_klabauter_root()`` reaches the published mirror through the
     pointer-file/registry rung, while ``resolve_engine_root()`` reaches the live
     working tree through its self-location rung. Routing the inline copies onto the
     locator seam therefore repoints every one of them from the published engine to
@@ -1164,7 +1164,7 @@ def require_dispatch_engine_on_path() -> str:
     duplication C16 forbids is two seams answering the same question.
 
     Catches NOTHING, matching the inline body it replaces: a ``RuntimeError`` from
-    ``_resolve_claude_klabauter_root()`` (every rung missed) propagates to the caller, whose
+    ``_resolve_agent_klabauter_root()`` (every rung missed) propagates to the caller, whose
     own ``except RuntimeError`` remediation path is usually the reason it is there.
 
     Returns the resolved dispatch root, so a caller that also needs to hand it to
@@ -1213,7 +1213,7 @@ def require_dispatch_engine_on_path() -> str:
     (C16), and docs/reference/engine-root-env-var-routing.md for which call sites
     are on which axis.
     """
-    root = _front_insert_on_path(_resolve_claude_klabauter_root())
+    root = _front_insert_on_path(_resolve_agent_klabauter_root())
     report = _report_provenance("require_dispatch_engine_on_path", root, "dispatch")
     if report.verdict == PROVENANCE_DIVERGENT and _is_repinned_engine_twin(report):
         _announce_repinned_engine_twin(report)
@@ -1443,11 +1443,11 @@ def _announce_repinned_engine_twin(report: "ProvenanceReport") -> None:
         return
 
 
-def _seam_present(claude_klabauter_root: str) -> bool:
-    """Return True if coordinator_core.invoke is importable from claude_klabauter_root.
+def _seam_present(agent_klabauter_root: str) -> bool:
+    """Return True if coordinator_core.invoke is importable from agent_klabauter_root.
 
     Uses importlib.util.find_spec — disk-presence check with a sys.modules side-effect.
-    Temporarily injects claude_klabauter_root onto sys.path for the probe; restores sys.path on exit.
+    Temporarily injects agent_klabauter_root onto sys.path for the probe; restores sys.path on exit.
 
     Note: find_spec on a dotted name ("coordinator_core.invoke") imports the parent
     package coordinator_core as an internal step when it is not already in sys.modules —
@@ -1457,12 +1457,12 @@ def _seam_present(claude_klabauter_root: str) -> bool:
     that find_spec can locate routes to the native path and raises hard on import.
     """
 
-    if not os.path.isabs(claude_klabauter_root) or not os.path.isdir(claude_klabauter_root):
+    if not os.path.isabs(agent_klabauter_root) or not os.path.isdir(agent_klabauter_root):
         return False
 
-    _injected = claude_klabauter_root not in sys.path
+    _injected = agent_klabauter_root not in sys.path
     if _injected:
-        sys.path.insert(0, claude_klabauter_root)
+        sys.path.insert(0, agent_klabauter_root)
     try:
         spec = importlib.util.find_spec("coordinator_core.invoke")
         result = spec is not None
@@ -1471,10 +1471,10 @@ def _seam_present(claude_klabauter_root: str) -> bool:
     finally:
         if _injected:
             try:
-                sys.path.remove(claude_klabauter_root)
+                sys.path.remove(agent_klabauter_root)
             except ValueError:
                 pass
-    _report_provenance("_seam_present", claude_klabauter_root, "dispatch")
+    _report_provenance("_seam_present", agent_klabauter_root, "dispatch")
     return result
 
 
@@ -1506,7 +1506,7 @@ def _emit_should_pass_repo_fail_open(branch: str, op: str) -> None:
         pass
 
 
-def _should_pass_repo(op: str, claude_klabauter_root: str | None = None) -> bool:
+def _should_pass_repo(op: str, agent_klabauter_root: str | None = None) -> bool:
     """Return whether `--repo` should be spawned on argv for `op`.
 
     DR-279 (docs/decisions/DR-279-repo-on-a-none-scoped-op-fails-loud.md) made
@@ -1532,7 +1532,7 @@ def _should_pass_repo(op: str, claude_klabauter_root: str | None = None) -> bool
     module exists to fix, for exactly the callers most likely to hit it. Mirrors
     `_seam_present()`'s own temporary sys.path injection: try the ambient import
     first (covers callers that already have coordinator_core importable, zero
-    added cost), and only on failure try again with `claude_klabauter_root` (resolved by
+    added cost), and only on failure try again with `agent_klabauter_root` (resolved by
     the caller, or freshly resolved here if not supplied) temporarily inserted
     onto sys.path. Still fails OPEN (returns True) if BOTH attempts fail — cc_invoke
     is on the hot path for many callers, and a broken resolution here must never
@@ -1546,7 +1546,7 @@ def _should_pass_repo(op: str, claude_klabauter_root: str | None = None) -> bool
         pass
 
     try:
-        _root = claude_klabauter_root if claude_klabauter_root is not None else _resolve_claude_klabauter_root()
+        _root = agent_klabauter_root if agent_klabauter_root is not None else _resolve_agent_klabauter_root()
     except RuntimeError:
         _emit_should_pass_repo_fail_open("root-resolution-failed", op)
         return True
@@ -1580,7 +1580,7 @@ def none_scoped_repo_refusal(prog: str, op: str) -> str:
     D2+D3+D4 (docs/plans/2026-08-20-a-refusal-cannot-exit-zero.md § C16): a
     scope="none" op is never repo-targeted at the wire — `_should_pass_repo`
     above suppresses forwarding `--repo` on argv for it, and `cc_invoke_bare`
-    always spawns with `cwd=claude_klabauter_root`, so a caller-computed root is
+    always spawns with `cwd=agent_klabauter_root`, so a caller-computed root is
     discarded before the child process starts regardless of how it was
     obtained. A caller-facing `--repo` flag on such an op must therefore
     refuse loud (DR-279's shape, docs/decisions/DR-279-repo-on-a-none-scoped-
@@ -1605,13 +1605,13 @@ def _locator_axis_export() -> dict[str, str]:
     Axis definition: docs/decisions/DR-326.
 
     `COORDINATOR_ENGINE_ROOT` in the child env carries the DISPATCH answer -- which engine
-    executes -- because that is what `_resolve_claude_klabauter_root()` returns and what
+    executes -- because that is what `_resolve_agent_klabauter_root()` returns and what
     this process is about to run. A grandchild asking the LOCATOR question
     ("where is the source checkout?") reads the same variable and is handed a
     published mirror. Two facts, one variable.
 
     NEGATIVE SPEC -- ADDITIVE ONLY. This returns ONLY the locator key. It never
-    touches `CLAUDE_KLABAUTER_ROOT`, `COORDINATOR_ENGINE_ROOT`, or `PYTHONPATH`, so the
+    touches `AGENT_KLABAUTER_ROOT`, `COORDINATOR_ENGINE_ROOT`, or `PYTHONPATH`, so the
     dispatch variable's meaning and value are byte-identical to before this
     landed and a child that ignores the new key behaves exactly as it does
     today. That property is what makes a semantic split landable across four
@@ -1619,8 +1619,8 @@ def _locator_axis_export() -> dict[str, str]:
     sibling repos) -- it turns "four parties x two meanings" into "four parties
     x two variables".
 
-    Resolves through `_machine_local_get`, NOT through `_resolve_claude_klabauter_root()`:
-    the registry's `repos.claude_klabauter` IS the locator answer, whereas the
+    Resolves through `_machine_local_get`, NOT through `_resolve_agent_klabauter_root()`:
+    the registry's `repos.agent_klabauter` IS the locator answer, whereas the
     ladder deliberately prefers the published engine. Returns `{}` when the key
     is unset or the lookup fails -- a box with no registered checkout must keep
     spawning children exactly as it does now, so this is best-effort by design
@@ -1633,10 +1633,10 @@ def _locator_axis_export() -> dict[str, str]:
     on both paths -- `resolve_one` is the accessor the spawned `cmd_get` itself
     calls -- so the additive-only property above is unchanged.
     """
-    source_root = _machine_local_get_in_process("repos.claude_klabauter")
+    source_root = _machine_local_get_in_process("repos.agent_klabauter")
     if not source_root:
         try:
-            source_root = _machine_local_get("repos.claude_klabauter")
+            source_root = _machine_local_get("repos.agent_klabauter")
         except Exception:
             return {}
     if not source_root:
@@ -1644,7 +1644,7 @@ def _locator_axis_export() -> dict[str, str]:
     return {"COORDINATOR_ENGINE_SOURCE_ROOT": source_root}
 
 
-def _build_subprocess_env(claude_klabauter_root: str) -> dict[str, str]:
+def _build_subprocess_env(agent_klabauter_root: str) -> dict[str, str]:
     """Build the subprocess env for a coordinator_core.invoke spawn.
 
     Passes os.environ through, sets COORDINATOR_ENGINE_ROOT, and prepends it to PYTHONPATH only if
@@ -1669,23 +1669,23 @@ def _build_subprocess_env(claude_klabauter_root: str) -> dict[str, str]:
     axis split (C18) is not this function's concern.
     """
     env: dict[str, str] = _settings_home_env(
-        {**os.environ, _ENGINE_ROOT_NEW_VAR: claude_klabauter_root},
-        claude_klabauter_root,
+        {**os.environ, _ENGINE_ROOT_NEW_VAR: agent_klabauter_root},
+        agent_klabauter_root,
     )
     env.update(_locator_axis_export())
     existing_pp = env.get("PYTHONPATH", "")
     _sep = os.pathsep
-    if f"{_sep}{claude_klabauter_root}{_sep}" not in f"{_sep}{existing_pp}{_sep}":
-        env["PYTHONPATH"] = f"{claude_klabauter_root}{_sep}{existing_pp}" if existing_pp else claude_klabauter_root
+    if f"{_sep}{agent_klabauter_root}{_sep}" not in f"{_sep}{existing_pp}{_sep}":
+        env["PYTHONPATH"] = f"{agent_klabauter_root}{_sep}{existing_pp}" if existing_pp else agent_klabauter_root
     return env
 
 
-def _settings_home_env(base_env: dict[str, str], claude_klabauter_root: str | None = None) -> dict[str, str]:
+def _settings_home_env(base_env: dict[str, str], agent_klabauter_root: str | None = None) -> dict[str, str]:
     """Return `base_env` with COORDINATOR_SETTINGS_HOME set to the resolved
     settings-home root, UNLESS `base_env` already carries the key.
 
     AC11 (pln-the-machine-local-registry-rea-50be37 § C5): the actual spawn seam
-    that builds child env for claude-klabauter-owned fan-outs. `coordinator_core._settings_home
+    that builds child env for agent-klabauter-owned fan-outs. `coordinator_core._settings_home
     .settings_home()` is a pure env/home read with zero external calls (no CLI
     spawn), so this is re-derived fresh on every call — there is no per-process
     cache to go stale across a long-lived warm engine or EM session, which
@@ -1697,7 +1697,7 @@ def _settings_home_env(base_env: dict[str, str], claude_klabauter_root: str | No
 
     Import is function-local, matching this module's convention (see the
     eager-op-registration seam note above): no coordinator_core import sits
-    above that seam at module top. `claude_klabauter_root` is inserted onto `sys.path`
+    above that seam at module top. `agent_klabauter_root` is inserted onto `sys.path`
     only for the duration of the import, mirroring `_is_worktree_scoped_op`'s
     own inject/finally-remove pattern — this function must never crash the
     transport, so a resolution failure falls back to `base_env` unchanged.
@@ -1705,7 +1705,7 @@ def _settings_home_env(base_env: dict[str, str], claude_klabauter_root: str | No
     if base_env.get("COORDINATOR_SETTINGS_HOME"):
         return base_env
 
-    _root = claude_klabauter_root if claude_klabauter_root is not None else os.environ.get(_ENGINE_ROOT_NEW_VAR)
+    _root = agent_klabauter_root if agent_klabauter_root is not None else os.environ.get(_ENGINE_ROOT_NEW_VAR)
     _injected_root = _root if _root and _root not in sys.path else None
     if _injected_root is not None:
         sys.path.insert(0, _injected_root)
@@ -1853,7 +1853,7 @@ def _raise_on_process_failure(
     stdout_text: str,
     stderr_text: str,
     op: str,
-    claude_klabauter_root: str,
+    agent_klabauter_root: str,
 ) -> None:
     """Fail-closed rungs (2) and (3) of the shell ladder — nonzero exit and empty stdout.
 
@@ -1915,7 +1915,7 @@ def _raise_on_process_failure(
             lines = [
                 f"cc_invoke: engine will not import/start (op={op}, rc={rc})",
                 "  ImportError — verify COORDINATOR_ENGINE_ROOT and coordinator_core installation:",
-                f"    COORDINATOR_ENGINE_ROOT={claude_klabauter_root!r}",
+                f"    COORDINATOR_ENGINE_ROOT={agent_klabauter_root!r}",
                 f"    ImportError token seen on: {token_origin}",
             ]
             if token_origin == "stdout":
@@ -1984,15 +1984,15 @@ _OP_TIMEOUT_MAP_SOURCES = (
 _OP_TIMEOUT_MAP_ENV = ("COORDINATOR_DISPATCH_TIMEOUT_SECS", "COORDINATOR_WARM_BOOT_WAIT_SECS")
 
 
-def _op_timeout_map_cache_key(claude_klabauter_root: str, env: dict[str, str] | None = None) -> list | None:
+def _op_timeout_map_cache_key(agent_klabauter_root: str, env: dict[str, str] | None = None) -> list | None:
     """Fingerprint of everything the map derives from, or None when a source is unreadable.
 
     `env` is the spawn env: a probe child reads its knobs from there, not from this process.
     """
-    key: list = [os.path.normcase(os.path.realpath(claude_klabauter_root))]
+    key: list = [os.path.normcase(os.path.realpath(agent_klabauter_root))]
     for rel in _OP_TIMEOUT_MAP_SOURCES:
         try:
-            st = os.stat(os.path.join(claude_klabauter_root, *rel.split("/")))
+            st = os.stat(os.path.join(agent_klabauter_root, *rel.split("/")))
         except OSError:
             return None
         key.append([rel, st.st_mtime_ns, st.st_size])
@@ -2045,10 +2045,10 @@ def _write_cached_op_timeout_map(path: str, key: list, payload: dict) -> None:
             pass
 
 
-def _dump_op_timeouts_in_process(claude_klabauter_root: str) -> dict | None:
-    """The engine's `--dump-op-timeouts` payload for `claude_klabauter_root`, or None.
+def _dump_op_timeouts_in_process(agent_klabauter_root: str) -> dict | None:
+    """The engine's `--dump-op-timeouts` payload for `agent_klabauter_root`, or None.
 
-    None means "use the probe spawn": the engine at `claude_klabauter_root` is not the one this
+    None means "use the probe spawn": the engine at `agent_klabauter_root` is not the one this
     process would import (a different `coordinator_core` is already loaded, or the
     import fails), so only the spawned child can speak for it. Same projection the CLI
     prints -- `invoke.__main__._dump_op_timeouts` -- so the map cannot drift.
@@ -2056,11 +2056,11 @@ def _dump_op_timeouts_in_process(claude_klabauter_root: str) -> dict | None:
     loaded = sys.modules.get("coordinator_core")
     if loaded is not None:
         loaded_file = getattr(loaded, "__file__", None) or ""
-        if os.path.normcase(os.path.realpath(os.path.dirname(os.path.dirname(loaded_file)))) !=                 os.path.normcase(os.path.realpath(claude_klabauter_root)):
+        if os.path.normcase(os.path.realpath(os.path.dirname(os.path.dirname(loaded_file)))) !=                 os.path.normcase(os.path.realpath(agent_klabauter_root)):
             return None
-    elif not os.path.isfile(os.path.join(claude_klabauter_root, "coordinator_core", "invoke", "__main__.py")):
+    elif not os.path.isfile(os.path.join(agent_klabauter_root, "coordinator_core", "invoke", "__main__.py")):
         return None
-    _front_insert_on_path(claude_klabauter_root)
+    _front_insert_on_path(agent_klabauter_root)
     try:
         from coordinator_core.invoke.__main__ import _dump_op_timeouts  # noqa: PLC0415
 
@@ -2069,7 +2069,7 @@ def _dump_op_timeouts_in_process(claude_klabauter_root: str) -> dict | None:
         return None
 
 
-def _resolve_op_timeouts(claude_klabauter_root: str, env: dict[str, str], probe_timeout: int) -> None:
+def _resolve_op_timeouts(agent_klabauter_root: str, env: dict[str, str], probe_timeout: int) -> None:
     """Resolve the engine's per-op timeout budget map ONCE per process (DEC-1..3).
 
     Spawns `coordinator_core.invoke --dump-op-timeouts` (capped at `probe_timeout`) and feature-
@@ -2108,13 +2108,13 @@ def _resolve_op_timeouts(claude_klabauter_root: str, env: dict[str, str], probe_
     cache_key = (
         None
         if "coordinator_core.ops._registry_map" in sys.modules
-        else _op_timeout_map_cache_key(claude_klabauter_root, env)
+        else _op_timeout_map_cache_key(agent_klabauter_root, env)
     )
     cache_path = _op_timeout_map_cache_path(cache_key) if cache_key is not None else None
     parsed = _read_cached_op_timeout_map(cache_path, cache_key) if cache_path else None
     from_cache = parsed is not None
     if parsed is None:
-        parsed = _dump_op_timeouts_in_process(claude_klabauter_root)
+        parsed = _dump_op_timeouts_in_process(agent_klabauter_root)
     if parsed is None:
         try:
             proc = subprocess.run(
@@ -2124,8 +2124,8 @@ def _resolve_op_timeouts(claude_klabauter_root: str, env: dict[str, str], probe_
                 encoding="utf-8",
                 timeout=probe_timeout,
                 env=env,
-                cwd=claude_klabauter_root,
-                **_invoke_spawn_kw(claude_klabauter_root),
+                cwd=agent_klabauter_root,
+                **_invoke_spawn_kw(agent_klabauter_root),
             )
         except subprocess.TimeoutExpired:
             _OP_TIMEOUTS_STATE = "error"
@@ -2171,7 +2171,7 @@ def _resolve_op_timeouts(claude_klabauter_root: str, env: dict[str, str], probe_
         _write_cached_op_timeout_map(cache_path, cache_key, parsed)
 
 
-def _op_timeout_ceiling(op: str, claude_klabauter_root: str, env: dict[str, str]) -> int:
+def _op_timeout_ceiling(op: str, agent_klabauter_root: str, env: dict[str, str]) -> int:
     """Per-op timeout ceiling (DEC-1..3): _t = engine_budget(op) + `_CLIENT_START_MARGIN_SECS`.
 
     The engine's OWN published budget is the only term that varies. The margin is the
@@ -2228,7 +2228,7 @@ def _op_timeout_ceiling(op: str, claude_klabauter_root: str, env: dict[str, str]
     """
     global _OP_TIMEOUTS_BREADCRUMB_SHOWN
 
-    _resolve_op_timeouts(claude_klabauter_root, env, _DUMP_PROBE_TIMEOUT_SECS)
+    _resolve_op_timeouts(agent_klabauter_root, env, _DUMP_PROBE_TIMEOUT_SECS)
 
     if _OP_TIMEOUTS_STATE == "ok":
         is_ceremony = _is_ceremony_op(op)
@@ -2269,7 +2269,7 @@ def is_timeout_error(exc: BaseException) -> bool:
     every other RuntimeError this module's ladder can raise (which may legitimately be
     install-related, e.g. `_engine_wont_start`) WITHOUT re-deriving or duplicating
     `_timeout_exceeded_message`'s text. A caller that appends its own generic "verify
-    CLAUDE_KLABAUTER_ROOT / installation" remedy line after any `except RuntimeError` should gate
+    AGENT_KLABAUTER_ROOT / installation" remedy line after any `except RuntimeError` should gate
     that line on `not is_timeout_error(exc)` — see AC7,
     docs/plans/2026-08-08-claim-index-the-commit-gate-never-had.md § C5.
     """
@@ -2402,7 +2402,7 @@ def _try_in_engine_dispatch(
     op: str,
     params: dict[str, Any],
     repo_root: str,
-    claude_klabauter_root: str,
+    agent_klabauter_root: str,
 ) -> dict[str, Any] | None:
     """Dispatch `op` in THIS process when this process is already inside the
     warm engine's process tree. Returns the JSON-RPC response, or `None` to
@@ -2439,7 +2439,7 @@ def _try_in_engine_dispatch(
         return None
     path_before = list(sys.path)
     try:
-        _front_insert_on_path(claude_klabauter_root)
+        _front_insert_on_path(agent_klabauter_root)
         import asyncio
 
         from coordinator_core.git.repo_root import show_toplevel
@@ -2719,13 +2719,13 @@ def _try_stamped_in_process_dispatch(
     op: str,
     params: dict[str, Any],
     repo_root: str,
-    claude_klabauter_root: str,
+    agent_klabauter_root: str,
 ) -> dict[str, Any] | None:
     """Rung 3: serve a warm miss inside this interpreter on a stamped tree.
 
     Preconditions, all required (any failure returns None before dispatch):
-      (a) `claude_klabauter_root` carries a non-empty `coordinator_core/_engine_stamp`;
-      (b) the imported `coordinator_core.ipc` resolves under `claude_klabauter_root`;
+      (a) `agent_klabauter_root` carries a non-empty `coordinator_core/_engine_stamp`;
+      (b) the imported `coordinator_core.ipc` resolves under `agent_klabauter_root`;
       (c) `ipc._is_dispatch_engine_stamped()` holds.
     An unstamped root, an empty stamp, or a provenance mismatch never takes
     this rung and never calls an unstamped allowance.
@@ -2749,15 +2749,15 @@ def _try_stamped_in_process_dispatch(
     # the bound package before paying for the ipc import; once ipc is loaded, ask it.
     if (
         "coordinator_core.ipc" not in sys.modules
-        and provenance_against(root=claude_klabauter_root).verdict == PROVENANCE_DIVERGENT
+        and provenance_against(root=agent_klabauter_root).verdict == PROVENANCE_DIVERGENT
     ):
         return None
     path_before = list(sys.path)
     try:
-        _front_insert_on_path(claude_klabauter_root)
+        _front_insert_on_path(agent_klabauter_root)
         from coordinator_core import ipc
 
-        if os.path.realpath(str(ipc._DISPATCH_ENGINE_ROOT)) != os.path.realpath(claude_klabauter_root):
+        if os.path.realpath(str(ipc._DISPATCH_ENGINE_ROOT)) != os.path.realpath(agent_klabauter_root):
             sys.path[:] = path_before
             return None
         if not ipc._is_dispatch_engine_stamped():
@@ -2872,7 +2872,7 @@ def cc_invoke(
     Args:
         _engine_root: already-resolved engine root (forwarded by route() to avoid a
             second resolution on the State-2 path). If None, resolved here via
-            _resolve_claude_klabauter_root(). Keyword-only; callers outside route() should omit it.
+            _resolve_agent_klabauter_root(). Keyword-only; callers outside route() should omit it.
         _stderr_sink: when provided, the child's captured stderr text is appended to
             this list on the SUCCESS return path (rung 4) if non-empty — lets a caller
             recover diagnostic text a well-formed op-level refusal envelope wrote to
@@ -2888,12 +2888,12 @@ def cc_invoke(
             point, so this always means the op already succeeded and the failure is
             confined to parsing its report. See that type's own docstring.
     """
-    claude_klabauter_root = _engine_root if _engine_root is not None else _resolve_claude_klabauter_root()
+    agent_klabauter_root = _engine_root if _engine_root is not None else _resolve_agent_klabauter_root()
 
     global last_rung
     last_rung = None
     _in_engine, _in_engine_stderr = _capturing_stderr(
-        _try_in_engine_dispatch, op, params, repo_root, claude_klabauter_root
+        _try_in_engine_dispatch, op, params, repo_root, agent_klabauter_root
     )
     if _in_engine is not None:
         last_rung = "warm"
@@ -2905,7 +2905,7 @@ def cc_invoke(
         return _apply_warm_envelope(op, _warm_response, _warm_stderr, _stderr_sink)
 
     _stamped, _stamped_stderr = _capturing_stderr(
-        _try_stamped_in_process_dispatch, op, params, repo_root, claude_klabauter_root
+        _try_stamped_in_process_dispatch, op, params, repo_root, agent_klabauter_root
     )
     if _stamped is not None:
         last_rung = "in-process"
@@ -2921,14 +2921,14 @@ def cc_invoke(
 
     # Build subprocess env: pass through os.environ, set COORDINATOR_ENGINE_ROOT, prepend PYTHONPATH.
     # Mirrors _cc_resolve_deps() PYTHONPATH idempotency check in the shell transport.
-    env = _build_subprocess_env(claude_klabauter_root)
+    env = _build_subprocess_env(agent_klabauter_root)
 
     # Per-op timeout ceiling (DEC-1..3): _t = engine_budget(op) + _CLIENT_START_MARGIN_SECS,
     # resolved once-per-process from the engine's --dump-op-timeouts map
     # (_NO_BUDGET_FALLBACK_SECS when absent/errored). Shares the ceiling path with
     # cc_invoke_bare so a composite op (e.g. session.boot_sweep, engine budget 30s) never
     # gets a facade timeout tighter than its engine-side DISPATCH_TIMEOUT_SECS budget.
-    timeout = _op_timeout_ceiling(op, claude_klabauter_root, env)
+    timeout = _op_timeout_ceiling(op, agent_klabauter_root, env)
 
     rc: int = 0
     stdout_text: str = ""
@@ -2938,7 +2938,7 @@ def cc_invoke(
     # docstring's Params transport note above). Written, closed, passed by path,
     # and unlinked in finally so a large payload never overflows argv. Mirrors
     # cc_invoke_bare()'s identical --params-file handling below.
-    _params_fd, _params_path = _create_params_file(claude_klabauter_root)
+    _params_fd, _params_path = _create_params_file(agent_klabauter_root)
     try:
         try:
             _pf = os.fdopen(_params_fd, "w", encoding="utf-8", newline="\n")
@@ -2951,7 +2951,7 @@ def cc_invoke(
             sys.executable, "-m", "coordinator_core.invoke", op,
             "--params-file", _params_path,
         ]
-        if _should_pass_repo(op, claude_klabauter_root):
+        if _should_pass_repo(op, agent_klabauter_root):
             argv += ["--repo", repo_root]
 
         try:
@@ -2962,8 +2962,8 @@ def cc_invoke(
                 encoding="utf-8",
                 timeout=timeout,
                 env=env,
-                cwd=claude_klabauter_root,
-                **_invoke_spawn_kw(claude_klabauter_root),
+                cwd=agent_klabauter_root,
+                **_invoke_spawn_kw(agent_klabauter_root),
             )
             rc = proc.returncode
             stdout_text = proc.stdout
@@ -2976,7 +2976,7 @@ def cc_invoke(
         except OSError:
             pass
 
-    _raise_on_process_failure(rc, stdout_text, stderr_text, op, claude_klabauter_root)
+    _raise_on_process_failure(rc, stdout_text, stderr_text, op, agent_klabauter_root)
 
     # (4) Parse the JSON-RPC envelope and extract the bare result object.
     #     Mirrors the inline python3 -c '...' parse in the retired bash transport.
@@ -3060,12 +3060,12 @@ def cc_invoke_bare(
     Returns the bare result dict on success. Raises RuntimeError on any transport failure;
     NEVER returns legacy after a spawn.
     """
-    claude_klabauter_root = _engine_root if _engine_root is not None else _resolve_claude_klabauter_root()
+    agent_klabauter_root = _engine_root if _engine_root is not None else _resolve_agent_klabauter_root()
 
     global last_rung
     last_rung = None
     _in_engine, _in_engine_stderr = _capturing_stderr(
-        _try_in_engine_dispatch, op, params, repo_root, claude_klabauter_root
+        _try_in_engine_dispatch, op, params, repo_root, agent_klabauter_root
     )
     if _in_engine is not None:
         last_rung = "warm"
@@ -3083,9 +3083,9 @@ def cc_invoke_bare(
         raise RuntimeError(
             f"cc_invoke: params is not JSON-serializable (op={op}): {exc}"
         ) from exc
-    env = _build_subprocess_env(claude_klabauter_root)
+    env = _build_subprocess_env(agent_klabauter_root)
 
-    timeout = _op_timeout_ceiling(op, claude_klabauter_root, env)
+    timeout = _op_timeout_ceiling(op, agent_klabauter_root, env)
 
     rc: int = 0
     stdout_text: str = ""
@@ -3093,7 +3093,7 @@ def cc_invoke_bare(
 
     # params ride a temp file (--params-file), NOT argv — ARG_MAX-immune. Written, closed,
     # passed by path, and unlinked in finally so a large payload never overflows argv.
-    _params_fd, _params_path = _create_params_file(claude_klabauter_root)
+    _params_fd, _params_path = _create_params_file(agent_klabauter_root)
     try:
         try:
             _pf = os.fdopen(_params_fd, "w", encoding="utf-8", newline="\n")
@@ -3106,7 +3106,7 @@ def cc_invoke_bare(
             sys.executable, "-m", "coordinator_core.invoke", op,
             "--bare", "--params-file", _params_path,
         ]
-        if _should_pass_repo(op, claude_klabauter_root):
+        if _should_pass_repo(op, agent_klabauter_root):
             _argv += ["--repo", repo_root]
         try:
             proc = subprocess.run(
@@ -3116,8 +3116,8 @@ def cc_invoke_bare(
                 encoding="utf-8",
                 timeout=timeout,
                 env=env,
-                cwd=claude_klabauter_root,
-                **_invoke_spawn_kw(claude_klabauter_root),
+                cwd=agent_klabauter_root,
+                **_invoke_spawn_kw(agent_klabauter_root),
             )
             rc = proc.returncode
             stdout_text = proc.stdout
@@ -3130,7 +3130,7 @@ def cc_invoke_bare(
         except OSError:
             pass
 
-    _raise_on_process_failure(rc, stdout_text, stderr_text, op, claude_klabauter_root)
+    _raise_on_process_failure(rc, stdout_text, stderr_text, op, agent_klabauter_root)
 
     # (4) --bare: stdout IS the bare result object already (no jsonrpc/id/result wrapper,
     #     no second strip-the-envelope spawn). The engine only reaches rc0 on a success
@@ -3162,24 +3162,24 @@ def cc_invoke_bare(
 # "native seam required (no bash fallback)" message (see e.g.
 # the retired bash sweep-shipped-handoffs.sh's _no_fallback). This wraps any legacy_fn
 # failure on the seam-absent path with the SAME four-rung remediation ladder
-# _resolve_claude_klabauter_root() itself walks, so every caller gets one consistent,
+# _resolve_agent_klabauter_root() itself walks, so every caller gets one consistent,
 # actionable error instead of N different bespoke stub messages.
 # ---------------------------------------------------------------------------
 
 def _state1_remediation_message(
     op: str,
-    attempted_claude_klabauter_root: str | None,
+    attempted_agent_klabauter_root: str | None,
     *,
     registry_read_timed_out: bool = False,
 ) -> str:
     """Build the engine-install-specific remediation text for a State-1 (seam-absent) failure.
 
     Enumerates the four-rung COORDINATOR_ENGINE_ROOT resolution ladder (mirrors
-    _resolve_claude_klabauter_root's own rung order) so an operator sees exactly which
+    _resolve_agent_klabauter_root's own rung order) so an operator sees exactly which
     rung to fix, instead of a bare caller-specific "no fallback wired" message.
 
     `registry_read_timed_out` (AC1/AC3, default False so the absent-key text
-    below is unchanged byte-for-byte — AC2a): when True, `_resolve_claude_klabauter_root`
+    below is unchanged byte-for-byte — AC2a): when True, `_resolve_agent_klabauter_root`
     raised `_RegistryReadTimeout` rather than genuinely finding no candidate —
     a transient reader timeout, not a missing/unregistered checkout. The
     clone/register remediation below is wrong for that case, so it gets its
@@ -3187,7 +3187,7 @@ def _state1_remediation_message(
     """
     if registry_read_timed_out:
         # foreign-identity: SUBJECT — same function/reader as the unconditional remediation
-        # below; the reader must resolve claude-klabauter to act on either branch, so naming
+        # below; the reader must resolve agent-klabauter to act on either branch, so naming
         # it here (to distinguish a transient timeout from genuine non-registration) is part
         # of the same axis-3 subject-class remedy, not incidental noise.
         return (
@@ -3197,32 +3197,32 @@ def _state1_remediation_message(
             "also missed.\n"
             "  This machine's declared load norm is 50-70 concurrent LLM sessions "
             "(CLAUDE.md § Load norm); a subprocess-bounded registry read timing out "
-            "under that load is expected, not a sign claude-klabauter is unregistered.\n"
+            "under that load is expected, not a sign agent-klabauter is unregistered.\n"
             "  Retry the operation."
         )
     root_line = (
-        f"  COORDINATOR_ENGINE_ROOT resolved to {attempted_claude_klabauter_root!r} but coordinator_core.invoke "
+        f"  COORDINATOR_ENGINE_ROOT resolved to {attempted_agent_klabauter_root!r} but coordinator_core.invoke "
         "was not importable from it (broken/partial checkout).\n"
-        if attempted_claude_klabauter_root
+        if attempted_agent_klabauter_root
         else "  COORDINATOR_ENGINE_ROOT could not be resolved via any rung below.\n"
     )
-    # foreign-identity: SUBJECT — reader must clone/register claude-klabauter; the repo name
+    # foreign-identity: SUBJECT — reader must clone/register agent-klabauter; the repo name
     # and clone URL/registry key are the remedy itself, not incidental context (C3 ruling).
     return (
-        f"cc_invoke: native seam unavailable for op={op!r} — claude-klabauter is a mandatory "
+        f"cc_invoke: native seam unavailable for op={op!r} — agent-klabauter is a mandatory "
         "coordinator dependency in every environment (W0.5 Option B+C, 2026-07-19); there is "
         "no bash fallback under the big-bang cutover.\n"
         f"{root_line}"
         "  Resolution ladder (in order):\n"
         "    1. COORDINATOR_ENGINE_ROOT environment variable\n"
-        "    2. <settings-home>/machine-local/.claude-klabauter-root pointer file\n"
-        "    3. `machine-local get repos.claude_klabauter` registry entry\n"
+        "    2. <settings-home>/machine-local/.agent-klabauter-root pointer file\n"
+        "    3. `machine-local get repos.agent_klabauter` registry entry\n"
         "    4. coordinator_core.invoke importable from the resolved root\n"
-        "  Remediation: clone claude-klabauter as a sibling repo "
-        "(git clone https://github.com/dbc-oduffy/claude-klabauter) and register it — "
+        "  Remediation: clone agent-klabauter as a sibling repo "
+        "(git clone https://github.com/dbc-oduffy/agent-klabauter) and register it — "
         "set $COORDINATOR_ENGINE_ROOT, write the settings-home pointer file, or run "
-        "`machine-local set repos.claude_klabauter /path/to/claude-klabauter` — then retry. "
-        "See docs/install/AGENT.md § Fail-loud claude-klabauter resolution, or run /coordinator:setup."
+        "`machine-local set repos.agent_klabauter /path/to/agent-klabauter` — then retry. "
+        "See docs/install/AGENT.md § Fail-loud agent-klabauter resolution, or run /coordinator:setup."
     )
 
 
@@ -3256,27 +3256,27 @@ def route(
         _stderr_sink: forwarded to cc_invoke() unchanged (see its docstring); no effect
             on the State-1/legacy_fn path. Keyword-only; most callers omit it.
     """
-    claude_klabauter_root: str | None
+    agent_klabauter_root: str | None
     _registry_read_timed_out = False
     try:
-        claude_klabauter_root = _resolve_claude_klabauter_root()
+        agent_klabauter_root = _resolve_agent_klabauter_root()
     except _RegistryReadTimeout:
-        claude_klabauter_root = None
+        agent_klabauter_root = None
         _registry_read_timed_out = True
     except RuntimeError:
-        claude_klabauter_root = None
+        agent_klabauter_root = None
 
-    if claude_klabauter_root is None or not _seam_present(claude_klabauter_root):
+    if agent_klabauter_root is None or not _seam_present(agent_klabauter_root):
         try:
             return legacy_fn()
         except Exception as exc:
             raise RuntimeError(
                 _state1_remediation_message(
-                    op, claude_klabauter_root, registry_read_timed_out=_registry_read_timed_out
+                    op, agent_klabauter_root, registry_read_timed_out=_registry_read_timed_out
                 )
             ) from exc
 
-    return cc_invoke(op, params, repo_root, _engine_root=claude_klabauter_root, _stderr_sink=_stderr_sink)
+    return cc_invoke(op, params, repo_root, _engine_root=agent_klabauter_root, _stderr_sink=_stderr_sink)
 
 
 class RouteMutationError(RuntimeError):

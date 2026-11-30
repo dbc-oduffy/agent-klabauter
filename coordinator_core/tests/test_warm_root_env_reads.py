@@ -5,7 +5,7 @@ THE DEFECT CLASS, restated for ROOT. A resident warm server resolves a
 repo-root value from its own process environment, which names whoever
 SPAWNED it rather than the session whose request it is currently serving.
 Two ops carried the transport cure for IDENTITY (``resolve_current_session_id``)
-while leaving ROOT resolution as a bare ``os.environ.get(_CLAUDE_KLABAUTER_ROOT_ENV)`` —
+while leaving ROOT resolution as a bare ``os.environ.get(_AGENT_KLABAUTER_ROOT_ENV)`` —
 the cure was applied to one axis and not the other. Under warm serving a
 handler reads the SERVER's environment, so the root names whoever spawned the
 server rather than the caller — the write exits 0, prints a normal path, and
@@ -21,7 +21,7 @@ fast tier rather than tripping the per-item spawn budget.
 
 THE FIX SHAPE differs from identity's ContextVar cure, and deliberately so:
 a repo root is not a per-request identity that needs binding through the
-request envelope, it is a machine-scoped fact (there is exactly one claude-klabauter
+request envelope, it is a machine-scoped fact (there is exactly one agent-klabauter
 clone). The existing precedent in this file's own sibling defect
 (``queue_append._output_root_override``, guarding ``QUEUE_APPEND_OUTPUT_ROOT``)
 already established the shape: gate the env-var trust behind
@@ -61,7 +61,7 @@ import pytest
 
 #: The root vars whose direct, ungated reading is the defect's shape.
 ROOT_ENV_NAMES = frozenset(
-    {"CLAUDE_KLABAUTER_ROOT", "COORDINATOR_ENGINE_ROOT", "COORDINATOR_ROOT", "CLAUDE_PROJECT_DIR"}
+    {"AGENT_KLABAUTER_ROOT", "COORDINATOR_ENGINE_ROOT", "COORDINATOR_ROOT", "CLAUDE_PROJECT_DIR"}
 )
 
 #: The cohort this ratchet governs. Value is the triage verdict — `False` means
@@ -76,18 +76,18 @@ ROOT_ENV_NAMES = frozenset(
 COHORT: dict[str, tuple[bool, str]] = {
     "coordinator_core/ops/queue_append.py": (
         False,
-        "Warm-reachable: the registered op `queue.append`. `_claude_klabauter_root()` "
+        "Warm-reachable: the registered op `queue.append`. `_agent_klabauter_root()` "
         "is called (via `_output_path`/`append_queue_entry`) to resolve the "
         "central-scope write destination. A spawner's root here silently "
         "redirects the write to whichever repo happened to spawn the "
         "server. Guarded via `op_latency.execution_route() == IN_PROCESS` "
-        "in `_claude_klabauter_root`, falling through to the machine-local registry "
+        "in `_agent_klabauter_root`, falling through to the machine-local registry "
         "lookup under warm serving.",
     ),
     "coordinator_core/ops/deliverable_rollup.py": (
         False,
         "Warm-reachable: the registered op `deliverable.rollup`. "
-        "`_claude_klabauter_root()` feeds the central-initiatives-dir resolution the "
+        "`_agent_klabauter_root()` feeds the central-initiatives-dir resolution the "
         "op's handler drives. Same hazard and same guard shape as "
         "queue_append's sibling helper.",
     ),
@@ -95,10 +95,10 @@ COHORT: dict[str, tuple[bool, str]] = {
         False,
         "Warm-reachable: the registered (async) op `orientation.regenerate_cache`. "
         "Its handler calls `build_cache(repo_root=...)`, which calls "
-        "`_state_root(repo_root)`, which calls `_claude_klabauter_root()` whenever "
+        "`_state_root(repo_root)`, which calls `_agent_klabauter_root()` whenever "
         "`repo_root` equals the meta-repo home (~/.claude) — the branch a "
         "workday-start/handoff invoker for the meta-repo itself takes. "
-        "Guarded the same way as queue_append's `_claude_klabauter_root`.",
+        "Guarded the same way as queue_append's `_agent_klabauter_root`.",
     ),
     "coordinator_core/ops/_git_root_util.py": (
         False,
@@ -133,13 +133,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: the `os.environ` read. A read outside one of these functions in a
 #: warm-reachable cohort file is unguarded and must fail.
 GATED_FUNCTIONS: dict[tuple[str, str], str] = {
-    ("coordinator_core/ops/queue_append.py", "_claude_klabauter_root"): (
+    ("coordinator_core/ops/queue_append.py", "_agent_klabauter_root"): (
         "override and op_latency.execution_route() == op_latency.IN_PROCESS"
     ),
-    ("coordinator_core/ops/deliverable_rollup.py", "_claude_klabauter_root"): (
+    ("coordinator_core/ops/deliverable_rollup.py", "_agent_klabauter_root"): (
         "override and op_latency.execution_route() == op_latency.IN_PROCESS"
     ),
-    ("coordinator_core/orientation/regenerate_cache.py", "_claude_klabauter_root"): (
+    ("coordinator_core/orientation/regenerate_cache.py", "_agent_klabauter_root"): (
         "override and op_latency.execution_route() == op_latency.IN_PROCESS"
     ),
     ("coordinator_core/ops/_git_root_util.py", "git_root_zero_spawn"): (
@@ -227,7 +227,7 @@ def test_warm_reachable_modules_gate_root_env_reads(rel: str) -> None:
         "Inside a warm-served dispatch os.environ names whoever spawned the "
         "server, not the caller. Gate the read behind "
         "`op_latency.execution_route() == op_latency.IN_PROCESS` in the same "
-        "boolean expression (see queue_append._claude_klabauter_root / "
+        "boolean expression (see queue_append._agent_klabauter_root / "
         "_output_root_override for the established shape) and fall through "
         "to the machine-local registry lookup otherwise."
     )

@@ -3,7 +3,7 @@ coordinator_core.frontmatter.tests.test_parity_memo_ops
 
 Parity harness — proves byte-identical frontmatter output between a FROZEN GOLDEN
 snapshot of the legacy JS CLI (coordinator-content-repo coordinator/bin/memo-transition.js) and the
-Claude-klabauter-native Python op handler for all three memo lifecycle verbs:
+Agent-klabauter-native Python op handler for all three memo lifecycle verbs:
 
   claim   — open → in_progress
   action  — in_progress → actioned
@@ -406,7 +406,7 @@ def _js_memo(
 # ---------------------------------------------------------------------------
 
 
-#: Frontmatter keys claude-klabauter's Python path writes that the frozen oracle never
+#: Frontmatter keys agent-klabauter's Python path writes that the frozen oracle never
 #: could — added to the memo vocabulary AFTER the 2026-07-21 golden capture, and
 #: after `coordinator/bin/memo-transition.js` itself was deleted in the
 #: 2026-07-24 de-node cutover. The goldens are an unrecapturable snapshot of a
@@ -1015,7 +1015,7 @@ class TestActionParity:
 # the JS oracle's distill_fate/in_repo_capture stamp-at-source fields and silently
 # dropped them on write, even though the DoE-side strangler facade
 # (coordinator/lib/memo-transition-facade.sh) already forwarded them.
-# Spec backlink: docs/plans/2026-07-12-distill-rebuild-claude-klabauter-reliant.md § C3
+# Spec backlink: docs/plans/2026-07-12-distill-rebuild-agent-klabauter-reliant.md § C3
 # ---------------------------------------------------------------------------
 
 
@@ -1335,20 +1335,20 @@ class TestValidationRejectionParity:
         )
 
     def test_receive_overcap_summary_truncated_and_warned(self, tmp_path, capsys):
-        """Claim on memo with >240-char summary → claude-klabauter ABSORBS it, JS golden still rejects.
+        """Claim on memo with >240-char summary → agent-klabauter ABSORBS it, JS golden still rejects.
 
         This surface has ratcheted through three rulings; read all three before touching it
         again, since the second one already got mistaken for a bug by an agent that only saw
         the first:
 
-        1. 2026-07-13 (`2914a382`, "claude-klabauter-canonical-memo-summary-reject"): claude-klabauter ratified
+        1. 2026-07-13 (`2914a382`, "agent-klabauter-canonical-memo-summary-reject"): agent-klabauter ratified
            canonical REJECT for the DR-210 x-repo memo cap — "fail-loud over silent truncation
-           of a human-authored capped field; claude-klabauter is the DR-210 owner of the x-repo memo
+           of a human-authored capped field; agent-klabauter is the DR-210 owner of the x-repo memo
            system." At that point Python and the (then-current) JS oracle both rejected, so the
            parity assertion held both ways.
         2. 2026-07-22 (`ba858ae6`, actioning claude-central-em's cross-repo Ask 2,
            `cross-repo/inbox/2026-07-22-claude-central-em-two-asks-installer-seed-and-memo-stamp-
-           normalization.md`): claude-klabauter deliberately SUPERSEDED rule (1) on the receive path only.
+           normalization.md`): agent-klabauter deliberately SUPERSEDED rule (1) on the receive path only.
            An over-cap `summary:` is cosmetic; hard-failing it strands an otherwise-good inbound
            memo at the receiver — and unlike the sender, the receiver cannot fix the sender's
            file without hand-editing another repo's memo. `_normalize_oversize_summary`
@@ -1365,7 +1365,7 @@ class TestValidationRejectionParity:
 
         The JS golden here is frozen from the pre-(2) oracle and stays rc!=0 forever — it is
         a retiring, test-only Node artifact (de-node cutover completed 2026-07-22) and was
-        never authoritative over this receive-path ruling; claude-klabauter owns this surface per (1).
+        never authoritative over this receive-path ruling; agent-klabauter owns this surface per (1).
         So this test does NOT assert JS/Python parity — it asserts Python's ratified,
         permanent behaviour directly. If you are reading this because the test looks "wrong"
         against the JS golden: it is supposed to diverge. Only rules (1)-(3) above can change
@@ -1574,12 +1574,12 @@ class TestValidationRejectionParity:
             "Distinct from test_receive_overcap_summary_truncated_and_warned's ruling (that "
             "one is a settled, permanent divergence — this one is an open quoting-style bug): "
             "DoE's normalizeMemoSummary() re-serializes the grandfathered summary without YAML "
-            "quotes, diverging from claude-klabauter's Python truncated-and-quoted serialization. Both "
+            "quotes, diverging from agent-klabauter's Python truncated-and-quoted serialization. Both "
             "sides truncate the grandfathered summary (normalizeMemoSummary runs unconditionally "
             "on both paths, ahead of the grandfather __skip__ check) — the mismatch is quoting "
             "style only, not accept-vs-reject. expected-fail vs the frozen golden (last-known-good "
             "live-JS-oracle capture) until DoE reconciles its quoting. XPASS means DoE reconciled "
-            "— remove this marker. See memo 2026-07-13 claude-klabauter-canonical-memo-summary-reject."
+            "— remove this marker. See memo 2026-07-13 agent-klabauter-canonical-memo-summary-reject."
         ),
     )
     def test_grandfather_skip_pre_cutoff(self, tmp_path):

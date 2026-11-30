@@ -28,7 +28,7 @@
 # version guard is needed any more (CPython, not bash 3.2/4 discrimination).
 #
 # Test override: COORDINATOR_INITIATIVE_ROOT bypasses coordinator_state_root
-# resolution (for unit tests that do not have a configured claude-klabauter/central
+# resolution (for unit tests that do not have a configured agent-klabauter/central
 # state root).
 #
 # Negative-spec: does NOT auto-create initiatives from detector output (surface-and-confirm only).
@@ -64,10 +64,10 @@ def _bootstrap_imports() -> None:
 #
 # central=False (not True) is deliberate: coordinator_state_root(central=True)
 # is Rule 4, a hardcoded backward-compat default that always resolves to
-# claude-klabauter's own engine install location (_claude_klabauter_state()) regardless
+# agent-klabauter's own engine install location (_agent_klabauter_state()) regardless
 # of which repo invoked this CLI. A consumer repo (e.g. Example-market-data-repo)
 # running `coordinator-initiative create` would silently mint its initiative
-# under claude-klabauter's state tree instead of its own. central=False (Rule 5) resolves
+# under agent-klabauter's state tree instead of its own. central=False (Rule 5) resolves
 # from the invoking repo's own git root instead -- falling through to the
 # shared engine root only when that root IS the meta-repo, which is the
 # correct "central" case.
@@ -84,7 +84,7 @@ def _resolve_initiatives_dir() -> str | None:
             file=sys.stderr,
         )
         print(
-            "  Ensure CLAUDE_KLABAUTER_ROOT is configured (machine-local registry) and the lib is reachable.",
+            "  Ensure AGENT_KLABAUTER_ROOT is configured (machine-local registry) and the lib is reachable.",
             file=sys.stderr,
         )
         return None
@@ -98,7 +98,7 @@ def _resolve_initiatives_dir() -> str | None:
             file=sys.stderr,
         )
         print(
-            "  Ensure CLAUDE_KLABAUTER_ROOT is configured (machine-local registry) and the lib is reachable.",
+            "  Ensure AGENT_KLABAUTER_ROOT is configured (machine-local registry) and the lib is reachable.",
             file=sys.stderr,
         )
         return None
@@ -493,7 +493,7 @@ def _cmd_attach_batch(pairs_file: str) -> int:
 
 # ── list-unattached ────────────────────────────────────────────────────────────
 # In-process call into the native `unattached` union lens (coordinator/bin/lib/
-# records_query.py -> coordinator_core records.query op, claude-klabauter commit 5709969b).
+# records_query.py -> coordinator_core records.query op, agent-klabauter commit 5709969b).
 # De-bash/de-node campaign: this was the last live `node` spawn on the initiative
 # surface (execvp into the now-retired query-records.js CLI); repointed to call
 # records_query.query_records() directly instead of shelling out.
@@ -519,7 +519,7 @@ def _cmd_attach_batch(pairs_file: str) -> int:
 # paths --limit 0 invocations, back-to-back against the same corpus).
 #
 # Negative-spec: does NOT filter, transform, or re-implement the lens logic —
-# the engine (claude-klabauter's records.query op, reached via records_query.py) still
+# the engine (agent-klabauter's records.query op, reached via records_query.py) still
 # owns the union/lens computation; this function only shapes the CLI surface
 # around a single in-process call.
 _LIST_UNATTACHED_FORMATS = ("paths", "json", "markdown-list")

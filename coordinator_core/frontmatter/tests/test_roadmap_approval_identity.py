@@ -30,7 +30,7 @@ Negative-spec:
     coordinator-content-repo against its own corpus (CLAUDE.md: its leniency is contract),
     so a `pattern` there would reject a sibling's records for a convention
     that is ours. `additionalProperties` is already true, so `*_approved_via`
-    needs no schema edit to be legal. This guard polices claude-klabauter's corpus only.
+    needs no schema edit to be legal. This guard polices agent-klabauter's corpus only.
   - Does NOT bump any schema version — a bump inverts the live guard until the
     mirror publishes.
   - Does NOT assert WHICH human approved, only that the value is slug-shaped.

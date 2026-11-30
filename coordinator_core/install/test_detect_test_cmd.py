@@ -423,10 +423,10 @@ def test_main_defaults_to_cwd_when_root_omitted(tmp_path: Path, monkeypatch: pyt
 
 def test_fresh_install_shape_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Simulates a first-run repo-setup invocation on a cold checkout: no
-    CLAUDE_KLABAUTER_ROOT env var needed (this test exercises the module directly, not
+    AGENT_KLABAUTER_ROOT env var needed (this test exercises the module directly, not
     the trampoline), a freshly-created coordinator.local.md with only
     project_type set, and a Node-only stack — the common onboarding shape."""
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     _write(tmp_path / "package.json", '{"scripts": {"test": "npm test"}}\n')
     _local_md(tmp_path, "---\nproject_type: node\n---\n")
     rc = main(["--root", str(tmp_path), "--non-interactive"])

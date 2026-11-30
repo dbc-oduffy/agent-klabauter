@@ -1,13 +1,13 @@
 """
 bin.tests.test_generator_staleness_probe — unit tests for the
-Claude-klabauter.generator.output_staleness doctor probe.
+Agent-klabauter.generator.output_staleness doctor probe.
 
 Covers the probe's verdict mapping over the dict shape
 coordinator_core.ops.check_generator_output_staleness.compute_all_staleness returns
 (this file tests the WIRING: verdict dict -> _ProbeResult status/required/skipped,
 not the checker's own predicate — that is C0/C3/C6's own test surface), by
 monkeypatching that module's compute_all_staleness function per the shipped
-`_run_probe_vendored_schema_drift` precedent (bin/claude-klabauter-doctor-probe.py ~L1479).
+`_run_probe_vendored_schema_drift` precedent (bin/agent-klabauter-doctor-probe.py ~L1479).
 
   any STALE                        -> DEGRADED
   no STALE, any UNDECLARED/
@@ -40,11 +40,11 @@ from typing import Optional
 import pytest
 
 _REPO_ROOT = Path(__file__).parent.parent.parent.resolve()
-_BIN_PROBE = _REPO_ROOT / "bin" / "claude-klabauter-doctor-probe.py"
+_BIN_PROBE = _REPO_ROOT / "bin" / "agent-klabauter-doctor-probe.py"
 
 
 def _load_probe_module() -> Optional[ModuleType]:
-    """Import bin/claude-klabauter-doctor-probe.py as a fresh module via importlib.
+    """Import bin/agent-klabauter-doctor-probe.py as a fresh module via importlib.
 
     Registered in sys.modules under a unique key BEFORE exec so Python's dataclass
     annotation-resolution path (sys.modules[cls.__module__]) finds a valid namespace
@@ -52,7 +52,7 @@ def _load_probe_module() -> Optional[ModuleType]:
     """
     if not _BIN_PROBE.exists():
         return None
-    key = "claude_klabauter_doctor_probe_generator_staleness_unit"
+    key = "agent_klabauter_doctor_probe_generator_staleness_unit"
     spec = importlib.util.spec_from_file_location(key, _BIN_PROBE)
     if spec is None or spec.loader is None:
         return None
@@ -69,7 +69,7 @@ def _load_probe_module() -> Optional[ModuleType]:
 def _require_module() -> ModuleType:
     mod = _load_probe_module()
     if mod is None:
-        pytest.skip("bin/claude-klabauter-doctor-probe.py not on disk or not importable")
+        pytest.skip("bin/agent-klabauter-doctor-probe.py not on disk or not importable")
     return mod  # type: ignore[return-value]
 
 
@@ -102,7 +102,7 @@ def _entry(artifact: str, verdict: str, detail: str = "stub detail"):
 
 
 class TestGeneratorStalenessProbe:
-    """Verdict mapping for claude-klabauter.generator.output_staleness."""
+    """Verdict mapping for agent-klabauter.generator.output_staleness."""
 
     def test_empty_report_is_pass(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A repo with NO declared generators returns a verdict dict, not a raise."""
@@ -112,7 +112,7 @@ class TestGeneratorStalenessProbe:
         result = mod._run_probe_generator_output_staleness(_REPO_ROOT)
 
         assert _is_parseable_probe_result(result)
-        assert result.probe == "claude-klabauter.generator.output_staleness"
+        assert result.probe == "agent-klabauter.generator.output_staleness"
         assert result.status == mod._PASS
         assert result.required is False
         assert result.skipped is False
@@ -242,7 +242,7 @@ class TestGeneratorStalenessProbe:
         assert result.status == mod._DEGRADED
         assert "a" in result.detail
 
-    def test_claude_klabauter_root_none_is_skip(self) -> None:
+    def test_agent_klabauter_root_none_is_skip(self) -> None:
         mod = _require_module()
 
         result = mod._run_probe_generator_output_staleness(None)
@@ -284,7 +284,7 @@ class TestGeneratorStalenessProbe:
 
         gap_result = mod._run_probe_generator_output_staleness(_REPO_ROOT)
         pass_result = mod._ProbeResult(
-            probe="claude-klabauter.some.other_probe",
+            probe="agent-klabauter.some.other_probe",
             status=mod._PASS,
             detail="all good",
             remediation="—",
@@ -304,7 +304,7 @@ class TestGeneratorStalenessProbe:
         result = mod._run_probe_generator_output_staleness(_REPO_ROOT)
 
         assert _is_parseable_probe_result(result)
-        assert result.probe == "claude-klabauter.generator.output_staleness"
+        assert result.probe == "agent-klabauter.generator.output_staleness"
         assert result.required is False
         assert result.status != mod._BROKEN
 
@@ -463,9 +463,9 @@ class TestManifestRegistration:
         import tomllib
 
         data = tomllib.loads((_REPO_ROOT / "bin" / "doctor-probes.toml").read_text(encoding="utf-8"))
-        entries = [p for p in data["probe"] if p["id"] == "claude-klabauter.generator.output_staleness"]
+        entries = [p for p in data["probe"] if p["id"] == "agent-klabauter.generator.output_staleness"]
 
-        assert len(entries) == 1, "claude-klabauter.generator.output_staleness must be declared exactly once"
+        assert len(entries) == 1, "agent-klabauter.generator.output_staleness must be declared exactly once"
         entry = entries[0]
         assert entry["triage"] is True, (
             "must be triage=true — only --triage/full runs write state/doctor-last-run.json, "
@@ -476,4 +476,4 @@ class TestManifestRegistration:
             "manifest INVARIANT: triage=true ==> weight in {cheap, standard}"
         )
         assert entry["required"] is False, "AC7: a probe reports, it does not gate"
-        assert entry["body"] == "bin/claude-klabauter-doctor-probe.py:_run_probe_generator_output_staleness"
+        assert entry["body"] == "bin/agent-klabauter-doctor-probe.py:_run_probe_generator_output_staleness"

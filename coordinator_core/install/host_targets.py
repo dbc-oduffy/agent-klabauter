@@ -30,7 +30,7 @@ class HostPlan:
     """What an install onto one host changes, needs and cannot reach.
 
     config_path is the host's MCP config file, hooks_path the host's own hooks file (never written
-    by claude-klabauter). binary is the detected host executable argv head, or None when the host is not
+    by agent-klabauter). binary is the detected host executable argv head, or None when the host is not
     installed.
     """
 

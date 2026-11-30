@@ -9,7 +9,7 @@ path exists for it, so none is asserted here.
 
 Purpose: REQUIRED FOR THE COCKPIT LEG, not a convenience. DR-215 retired the
 live invoke transport, so a cross-language consumer (a Node/TS fleet-board
-consumer) reaches a claude-klabauter read by SPAWNING this CLI, never by calling the
+consumer) reaches a agent-klabauter read by SPAWNING this CLI, never by calling the
 op directly. Modeled on `coordinator/bin/query-handoff-columns.py` (read
 that file's own docstring first — this mirrors its shape byte-for-byte
 where the two ops agree): resolve the repo root, route `session.work_state`

@@ -114,17 +114,17 @@ def _worker_engine_root() -> Path:
     if resolved.kind == 'none' or resolved.root is None:
         raise HeadlessEngineRootUnavailable(
             'headless Workflow worker needs a published stamped engine root '
-            f'(repos.claude_klabauter): {resolved.remediation}')
+            f'(repos.agent_klabauter): {resolved.remediation}')
     return Path(resolved.root)
 
 
 def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = None,
-          backend: str = 'codex', concurrency_cap: int = fire.DEFAULT_CONCURRENCY_CAP,
+          backend: str = 'codex', concurrency_cap: int | None = fire.DEFAULT_CONCURRENCY_CAP,
           timeout_s: int = DEFAULT_TIMEOUT_S, args: dict | None = None, run_id: str | None = None,
           caller_session_id: str | None = None, expected: str | None = None,
           private_engine: dict | None = None, refire: bool = False) -> dict:
     check_backend(backend)
-    if type(concurrency_cap) is not int or concurrency_cap < 1:
+    if concurrency_cap is not None and (type(concurrency_cap) is not int or concurrency_cap < 1):
         raise ValueError('concurrency_cap must be a positive integer')
     if type(timeout_s) is not int or not 1 <= timeout_s <= 86400:
         raise ValueError('timeout_s must be an integer within 1..86400')
@@ -472,8 +472,9 @@ def _invoke_source(op: str, params: dict, repo: str, artifacts: Path, timeout: f
 
 
 def _host_gate_binding(record: dict) -> dict:
-    return {"run_id": record["run_id"], "fire_id": record["fire_id"],
-            **{key: record[key] for key in ("script_path", "script_sha256", "caller_session_id") if key in record},
+    return {**{key: record[key] for key in ("run_id", "fire_id", "script_path", "script_sha256")},
+            **({"caller_session_id": record["caller_session_id"]} if "caller_session_id" in record else {}),
+            "provider": check_backend(record["backend"]),
             "stage": "gate", "operation": "dispatch.ask_gate"}
 
 
@@ -505,19 +506,6 @@ def _emitted_host_root(result: dict, record: dict) -> dict:
 _GATE_ARTIFACTS = ("request", "response", "warm_route")
 
 
-def _gate_login_status(repo: str, timeout: float) -> bool:
-    executable = shutil.which("claude")
-    if not executable:
-        return False
-    auth = subprocess.run(
-        [executable, "auth", "status", "--json"], cwd=repo,
-        capture_output=True, timeout=timeout,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    if auth.returncode:
-        return False
-    status = json.loads(auth.stdout)
-    return isinstance(status, dict) and status.get("loggedIn") is True
 
 
 def _host_gate(params: dict, record: dict, artifacts: Path, timeout: float) -> tuple[dict, str]:
@@ -525,8 +513,18 @@ def _host_gate(params: dict, record: dict, artifacts: Path, timeout: float) -> t
             or params.get("require_live_token") is not True):
         raise ValueError("host gate run binding requires the current live run")
     started = time.monotonic()
-    # This is provider-status evidence; dispatch.ask_gate itself uses the live run token.
-    logged_in = _gate_login_status(record["repo_root"], min(timeout, 10))
+    binding = _host_gate_binding(record)
+    provider = binding["provider"]
+    provider_evidence = {}
+    if provider == "codex":
+        from coordinator_core.codex_runner.resolve import auth_mode, preflight_auth
+        from coordinator_core.ops.dispatch_emit import run_token
+
+        if auth_mode() not in {"chatgpt", "chatgptauthtokens", "apikey"}:
+            raise ValueError("Codex auth mode is unavailable; check the Codex auth record")
+        preflight_auth()
+        provider_evidence["codex_auth_preflight"] = "passed"
+        live_at_start = run_token.is_live(Path(record["repo_root"]), record["run_id"])
     observation: dict = {}
     result = _invoke_source(
         "dispatch.ask_gate", params, record["repo_root"], artifacts,
@@ -534,10 +532,11 @@ def _host_gate(params: dict, record: dict, artifacts: Path, timeout: float) -> t
     )
     if not isinstance(result, dict) or "arm" not in result or "halt" not in result:
         raise ValueError("host gate returned no typed result")
-    if observation.get("process_exit_code") != 0:
+    if type(observation.get("process_exit_code")) is not int or observation["process_exit_code"] != 0:
         raise ValueError("host gate completed without a successful observed exit")
-    receipt = {**_host_gate_binding(record), "arm": result["arm"],
-               "loggedIn": logged_in, **observation,
+    if provider == "codex" and result["arm"] is not None and result["halt"] is None and not live_at_start:
+        raise ValueError("host gate success requires a live run at admission")
+    receipt = {**binding, "arm": result["arm"], **provider_evidence, **observation,
                "result_sha256": hashlib.sha256(
                    json.dumps(result, sort_keys=True).encode("utf-8")
                ).hexdigest()}
@@ -602,6 +601,8 @@ def _read_host_gate_receipt(path: Path, record: dict, digest: str | None) -> dic
         raise ValueError("host gate receipt binding mismatch")
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("host gate receipt content mismatch")
+    if type(receipt.get("process_exit_code")) is not int or receipt["process_exit_code"] != 0:
+        raise ValueError("host gate receipt lacks a successful observed exit")
     artifacts = {"consumed": receipt}
     for name in _GATE_ARTIFACTS:
         data = path.with_name(f"{name}.json").read_bytes()
@@ -1307,10 +1308,16 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                         raise ValueError('commit request lacks observed native session')
                                     native_landing.acknowledge(verified_actor, command)
                                 extra['on_native_command'] = acknowledge_commit
+                        print_tailer = None
                         try:
                             prompt = commit_prompt or event['prompt']
                             if gate_relay:
                                 prompt += _GATE_RELAY_GUIDANCE
+                            leg_start = time.time()
+                            if record.get('backend') == 'codex' and record.get('run_id'):
+                                from coordinator_core.ops.dispatch_emit import run_write_prints
+                                print_tailer = run_write_prints.tail_codex_writes(
+                                    Path(record['repo_root']), record['run_id'], agent_dir / 'stdout.jsonl')
                             reply['result'] = runner(prompt, options,
                             repo_root=Path(record['repo_root']), artifact_dir=agent_dir,
                             backend=record['backend'], timeout_s=remaining,
@@ -1319,11 +1326,14 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                             **({'run_id': record['run_id']} if record.get('run_id') else {}),
                             **({'usage_owner_session_id': record['usage_owner_session_id']}
                                if record.get('usage_owner_session_id') else {}), **extra)
+                            if print_tailer is not None:
+                                print_tailer.stop()
                             if record.get('backend') == 'codex' and record.get('run_id'):
                                 from coordinator_core.ops.dispatch_emit import run_write_prints
                                 run_write_prints.record_codex_writes(
                                     Path(record['repo_root']), record['run_id'],
-                                    artifacts / 'agents' / str(event['id']) / 'stdout.jsonl')
+                                    artifacts / 'agents' / str(event['id']) / 'stdout.jsonl',
+                                    window_start=leg_start)
                             if native_landing is not None:
                                 if native_landing.result is None:
                                     raise ValueError('commit worker did not acknowledge its host landing request')
@@ -1334,6 +1344,8 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                 # The model reply is not proof: replace it with the host's sealed result.
                                 reply['result'] = _private_commit_receipt(private, request_id, record)
                         finally:
+                            if print_tailer is not None:
+                                print_tailer.stop()
                             if reply_stream is not None:
                                 reply_stream.close()
                             if gate_relay:

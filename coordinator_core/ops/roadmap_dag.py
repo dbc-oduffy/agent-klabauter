@@ -38,7 +38,7 @@ main_worktree_root precision (lesson: common-dir-keyed-ops-must-derive-the-wor):
 callers must pass worktree_root as the result of main_worktree_root(common_dir) — NOT
 ctx.repo_root.  See roadmap_serve.py.
 
-Spec backlink: pln-claude-klabauter-served-initiative-roadm-8e0492 § C3/C4
+Spec backlink: pln-agent-klabauter-served-initiative-roadm-8e0492 § C3/C4
 
 Negative-spec:
   - Does NOT register any op.
@@ -47,7 +47,7 @@ Negative-spec:
   - Does NOT emit phantom nodes for dangling edges.
   - Does NOT use _simple_yaml_load for stub handoff frontmatter.
   - Does NOT serve state/initiatives/ as a fleet-wide/cross-initiative query surface —
-    state/ IS claude-klabauter's own disk-truth custody (per
+    state/ IS agent-klabauter's own disk-truth custody (per
     docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md); this module's
     negative scope is that it does not additionally act as rag's fleet-wide query surface.
   - critical_path is NOT a duration-weighted CPM path (F7); it is unweighted

@@ -3,7 +3,7 @@
 Regression fixture for `plan.merge`: the two plans merged by hand at coordinator-content-repo commit
 `bea0332877c3504a917e0633dd41e3bde8b4f172`, plus the delta that reproduces that merge.
 
-Extraction (run in a coordinator-content-repo clone; refs here are coordinator-content-repo refs, not claude-klabauter refs):
+Extraction (run in a coordinator-content-repo clone; refs here are coordinator-content-repo refs, not agent-klabauter refs):
 
     git show bea0332877:coordinator/schemas/plan.schema.json
     git show bea0332877:coordinator/schemas/plan-tasks.schema.json

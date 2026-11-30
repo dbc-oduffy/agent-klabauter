@@ -114,7 +114,7 @@ def test_refusal_names_the_converter() -> None:
     """A NOT-PREPPED plan authored before the bar names the runnable remedy.
 
     Cold-path remediation names a runnable script, never a slash command
-    (claude-klabauter CLAUDE.md § Runtime conventions).
+    (agent-klabauter CLAUDE.md § Runtime conventions).
     """
     passing = {"status": "PASS", "detail": "", "kind": None, "withheld": []}
     message = refusal_message(

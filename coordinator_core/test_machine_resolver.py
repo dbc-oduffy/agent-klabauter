@@ -509,13 +509,13 @@ def test_registry_set_creates_file_and_writes_flat_key(monkeypatch, tmp_path):
     reg_dir = tmp_path / "reg"
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
 
-    mr.registry_set("repos.claude_klabauter", "/srv/claude-klabauter")
+    mr.registry_set("repos.agent_klabauter", "/srv/agent-klabauter")
 
     target = reg_dir / "registry.local.toml"
     assert target.is_file()
     content = target.read_text(encoding="utf-8")
-    assert "\"repos.claude_klabauter\" = '/srv/claude-klabauter'" in content
-    assert mr.registry_get("repos.claude_klabauter") == "/srv/claude-klabauter"
+    assert "\"repos.agent_klabauter\" = '/srv/agent-klabauter'" in content
+    assert mr.registry_get("repos.agent_klabauter") == "/srv/agent-klabauter"
 
 
 def test_registry_set_appends_to_existing_file_preserving_other_keys(monkeypatch, tmp_path):
@@ -526,26 +526,26 @@ def test_registry_set_appends_to_existing_file_preserving_other_keys(monkeypatch
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
 
-    mr.registry_set("repos.claude_klabauter", "/srv/claude-klabauter")
+    mr.registry_set("repos.agent_klabauter", "/srv/agent-klabauter")
 
     assert mr.registry_get("repos.content_root") == "/srv/content-root"
-    assert mr.registry_get("repos.claude_klabauter") == "/srv/claude-klabauter"
+    assert mr.registry_get("repos.agent_klabauter") == "/srv/agent-klabauter"
 
 
 def test_registry_set_replaces_existing_key_in_place(monkeypatch, tmp_path):
     reg_dir = tmp_path / "reg"
     reg_dir.mkdir(parents=True)
     (reg_dir / "registry.local.toml").write_text(
-        "schema = 1\n\"repos.claude_klabauter\" = '/old/path'\n\"repos.content_root\" = '/srv/content-root'\n",
+        "schema = 1\n\"repos.agent_klabauter\" = '/old/path'\n\"repos.content_root\" = '/srv/content-root'\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
 
-    mr.registry_set("repos.claude_klabauter", "/new/path")
+    mr.registry_set("repos.agent_klabauter", "/new/path")
 
     content = (reg_dir / "registry.local.toml").read_text(encoding="utf-8")
-    assert content.count('"repos.claude_klabauter"') == 1
-    assert mr.registry_get("repos.claude_klabauter") == "/new/path"
+    assert content.count('"repos.agent_klabauter"') == 1
+    assert mr.registry_get("repos.agent_klabauter") == "/new/path"
     assert mr.registry_get("repos.content_root") == "/srv/content-root"
 
 
@@ -556,11 +556,11 @@ def test_registry_set_same_value_is_a_true_noop(monkeypatch, tmp_path):
     reg_dir = tmp_path / "reg"
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
 
-    mr.registry_set("repos.claude_klabauter", "/srv/claude-klabauter")
+    mr.registry_set("repos.agent_klabauter", "/srv/agent-klabauter")
     target = reg_dir / "registry.local.toml"
     mtime_before = target.stat().st_mtime_ns
 
-    mr.registry_set("repos.claude_klabauter", "/srv/claude-klabauter")
+    mr.registry_set("repos.agent_klabauter", "/srv/agent-klabauter")
     mtime_after = target.stat().st_mtime_ns
 
     assert mtime_before == mtime_after
@@ -628,9 +628,9 @@ def test_registry_set_to_a_file_with_no_table_still_appends(monkeypatch, tmp_pat
     (reg_dir / "registry.local.toml").write_text("schema = 1", encoding="utf-8")
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
 
-    mr.registry_set("repos.claude_klabauter", "/srv/claude-klabauter")
+    mr.registry_set("repos.agent_klabauter", "/srv/agent-klabauter")
 
-    assert mr.registry_get("repos.claude_klabauter") == "/srv/claude-klabauter"
+    assert mr.registry_get("repos.agent_klabauter") == "/srv/agent-klabauter"
     assert (reg_dir / "registry.local.toml").read_text(encoding="utf-8").startswith("schema = 1")
 
 
@@ -694,14 +694,14 @@ def test_retirement_leaves_other_keys_and_tables_intact(monkeypatch, tmp_path):
     reg.mkdir()
     clone = _clone(tmp_path)
     (reg / "registry.local.toml").write_text(
-        f"schema = 1\n\"{old}\" = '{clone}'\n\"repos.claude_klabauter\" = '/m'\n\n[plugin]\nx = 1\n"
+        f"schema = 1\n\"{old}\" = '{clone}'\n\"repos.agent_klabauter\" = '/m'\n\n[plugin]\nx = 1\n"
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
 
     mr.registry_set(new, clone)
 
     text = (reg / "registry.local.toml").read_text(encoding="utf-8")
-    assert "\"repos.claude_klabauter\" = '/m'" in text and "[plugin]\nx = 1" in text
+    assert "\"repos.agent_klabauter\" = '/m'" in text and "[plugin]\nx = 1" in text
     assert f'"{old}"' not in text
 
 

@@ -90,7 +90,7 @@ def week_window(d: date, week_anchor: date) -> tuple[date, date]:
     """`(start, end_exclusive)` of the 7-day window containing `d`, on `week_anchor`'s chain.
 
     Trap: anchor on `week_anchor`'s weekday, never Monday — repos differ
-    (claude-klabauter's chain is Monday, DoE's is Tuesday) and a hardcoded weekday
+    (agent-klabauter's chain is Monday, DoE's is Tuesday) and a hardcoded weekday
     splits one repo's archive across two chains."""
     start = week_anchor + timedelta(days=7 * ((d - week_anchor).days // 7))
     return start, start + timedelta(days=7)

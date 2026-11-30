@@ -18,7 +18,7 @@ chunk unemittable.
 
 Population-drift note (read before touching oracle choices): the plan's own
 body records three shrinking Bash-only censuses (21 -> 19 -> 16) as a
-concurrent peer plan (`claude-klabauter-ec`) widens registrations while this
+concurrent peer plan (`agent-klabauter-ec`) widens registrations while this
 one runs. Measured fresh in this file (not copied from the plan): the
 plan's OWN suggested AC3 oracle, `head-tail-plumbing-rewrite` (`cat foo.txt
 | head -20`), no longer demonstrates anything -- it is registered at

@@ -41,7 +41,7 @@ This section previously read "Human-only affordances — an in-session agent
 cannot exercise these", and that claim was false for the unlock sentinel. The
 sentinel is an ordinary file under the platform temp directory; writing it takes
 a `touch`, which any agent with Bash can do. It was measured, not reasoned
-about: claude-klabauter-em cleared `block-stash-destruction` and
+about: agent-klabauter-em cleared `block-stash-destruction` and
 `bump-foreign-repo-write` with two `touch` calls on 2026-09-02, on PM
 authorisation ("that guard has to be breachable, realistically, for exactly this
 sort of use case"), and dropped a mode-only stash the guard had been refusing.
@@ -396,9 +396,9 @@ excluded from BOTH tables, for the reasons stated in this section.
 Also out of this scope by the same boundary: `COORDINATOR_OVERRIDE_PRECOMMIT_MASS_DELETION`
 and `COORDINATOR_OVERRIDE_PRECOMMIT_STAGED_ROLLBACK` — both named a pre-commit-gate-registry
 override read by `coordinator_core.ops.detect_staged_rollback` and the registry
-(`coordinator_core.ops.install_claude_klabauter_precommit_hook._GATE_REGISTRY`) it hung off, KILLED
+(`coordinator_core.ops.install_agent_klabauter_precommit_hook._GATE_REGISTRY`) it hung off, KILLED
 2026-08-21/2026-08-25 (PM ruling — the staged-rollback gate and its installer are both
-deleted; claude-klabauter ends with no pre-commit hook installed by this repo). Neither var is read
+deleted; agent-klabauter ends with no pre-commit hook installed by this repo). Neither var is read
 anywhere in this repo's non-test Python and both are listed as dead in the "Excluded from
 the table above" section below, not here.
 
@@ -407,8 +407,8 @@ from before this deletion: that hook's gate script(s) are now gone from disk, so
 every commit until removed. This fires at commit time, before any Claude Code session exists,
 so the remediation names a runnable script, never a slash command
 (`coordinator/tests/test_cold_path_remediation_is_runnable.py`'s rule). Run
-`python3 coordinator/bin/remove-claude-klabauter-precommit-hook.py` (Windows:
-`coordinator\bin\remove-claude-klabauter-precommit-hook.cmd`) from the repo root to
+`python3 coordinator/bin/remove-agent-klabauter-precommit-hook.py` (Windows:
+`coordinator\bin\remove-agent-klabauter-precommit-hook.cmd`) from the repo root to
 remove a stale registry-banner-carrying hook cleanly — it refuses to touch
 any hook that does not carry the banner it stamps, so it is always safe to
 run. See that script's own module docstring for the full contract.
@@ -538,7 +538,7 @@ Excluded from the table above (found by the sweep, deliberately not rostered):
 - `COORDINATOR_OVERRIDE_PRECOMMIT_MASS_DELETION` — already covered by the
   "Also out of this scope" paragraph above. `coordinator_core/ops/detect_staged_rollback.py`,
   the module that read it, is deleted (2026-08-25, PM ruling — the staged-rollback gate
-  and its installer are both retired, claude-klabauter ends with no pre-commit hook). No
+  and its installer are both retired, agent-klabauter ends with no pre-commit hook). No
   `os.environ` read site for it exists anywhere in this repo's non-test Python — it is
   dead, not merely undocumented, same class as `COORDINATOR_OVERRIDE_CARRY_GATE` above.
 - `COORDINATOR_OVERRIDE_PRECOMMIT_STAGED_ROLLBACK` — named only in the

@@ -16,7 +16,7 @@ duplicating an already-present entry, and never spawning a subprocess to
 do it.
 
 Spec backlink: claude-klabauter#45 class D
-Spec backlink: docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md
+Spec backlink: docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md
 § C4 (``build_fire_env`` itself)
 
 Negative-spec:

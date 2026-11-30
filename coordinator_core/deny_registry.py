@@ -309,6 +309,8 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     _OPS + "dispatch_emit.op:SizingFireRefused": _pending("C8"),
     _OPS + "dispatch_emit.sizing_fire:SizingFireRefused": _pending("C8"),
     _OPS + "dispatch_emit.close_without_script:CloseRefusal": _pending("C8"),
+    _OPS + "dispatch_emit.resume_gate:ResumeRefused": _pending("043adb"),
+    _OPS + "workflow_fire.stage_revision:StageRevisionRefused": _pending("812486"),
     _OPS + "dispatch_emit.emit:FidelityBarRefusalError": _pending("C8"),
     _OPS + "dispatch_emit.pipeline_compose:_ScriptCapRefused": _pending("C8"),
     _OPS + "_research_sizing:ResearchSizingRefused": _pending("C8"),

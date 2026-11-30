@@ -47,7 +47,7 @@ def _publish(box, body="# published wrapper\n") -> Path:
     src = _write_wrapper(root, body)
     posix_root = root.as_posix()
     (box["registry"] / "registry.local.toml").write_text(
-        f'[repos]\nclaude_klabauter = "{posix_root}"\n', encoding="utf-8"
+        f'[repos]\nagent_klabauter = "{posix_root}"\n', encoding="utf-8"
     )
     return src
 
@@ -58,7 +58,7 @@ def _install(box):
         claude_home_dir=str(box["home"]),
         check_only=False,
         orch=maximalist._Orchestrator(),
-        claude_klabauter_root=str(box["live"]),
+        agent_klabauter_root=str(box["live"]),
         settings_bin=str(box["settings_bin"]),
     )
     # DoE's install chain runs the forwarder right after Step 3.5b; on POSIX the

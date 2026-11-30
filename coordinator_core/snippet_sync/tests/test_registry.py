@@ -176,7 +176,7 @@ def test_resolve_consumers_file_exists_conditional_present(tmp_path):
 def test_resolve_consumers_sibling_plugin_file_exists_anchors_to_home_regardless_of_plugin_root(
     tmp_path, monkeypatch
 ):
-    """Regression for the claude-klabauter-consolidation drop: a example-game-workbench-repo
+    """Regression for the agent-klabauter-consolidation drop: a example-game-workbench-repo
     sibling-plugin file-exists conditional must resolve against the live-install
     plugins root ($CLAUDE_HOME-or-$HOME/.claude/plugins/example-game-workbench-repo/...)
     in BOTH production contexts — plugin_root == the live-install itself, and

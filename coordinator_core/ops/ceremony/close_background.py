@@ -1134,18 +1134,20 @@ def _completion_entry(ctx: JobContext) -> LegResult:
 def _baton_ship(ctx: JobContext) -> LegResult:
     if not ctx.claimed_batons:
         return _leg("not-applicable", "run claims no baton")
-    if not ctx.terminal_sha:
-        return _leg("failed", "no terminal commit to ship the batons at")
     criterion = _criterion(ctx)
     status = criterion.get("status") if criterion else None
     ledger_met = _inputs(ctx).get("ledger_met")
-    if not (status == "met" or (bool(ledger_met) and status != "not_met")):
-        return _leg("failed", f"criterion {status or 'absent'}: batons not shipped")
-    from coordinator_core.ops.dispatch_emit.run_close_baton_ship import baton_ship_leg
+    refuse = None
+    if not ctx.terminal_sha:
+        refuse = "no terminal commit to ship the batons at"
+    elif not (status == "met" or (bool(ledger_met) and status != "not_met")):
+        refuse = f"criterion {status or 'absent'}: batons not shipped"
+    from coordinator_core.ops.dispatch_emit.run_close_baton_ship import ship_delivered
 
-    result = baton_ship_leg(ctx.root, ctx.run_id, list(ctx.claimed_batons), ctx.terminal_sha)
-    if result.status == "ran":
-        _note_written(ctx, *ctx.claimed_batons)
+    result, shipped = ship_delivered(
+        ctx.root, ctx.run_id, list(ctx.claimed_batons), ctx.terminal_sha or "", _plan_rel(ctx), refuse
+    )
+    _note_written(ctx, *shipped)
     return result
 
 

@@ -141,7 +141,7 @@ class TestVendoredSchemaPaths:
         assert "README.md" not in names
 
     def test_excludes_generated_not_vendored_memo_schemas(self, vendored_dir: Path) -> None:
-        """cross-repo-memo.schema.json / archived-memo.schema.json are claude-klabauter-
+        """cross-repo-memo.schema.json / archived-memo.schema.json are agent-klabauter-
         GENERATED projections (Decision-0, C5), never DoE-vendored copies — if one
         ever lands in this dir by mistake it must not silently join the watch."""
         (vendored_dir / "cross-repo-memo.schema.json").write_text(_schema_body("x"), encoding="utf-8")
@@ -645,7 +645,7 @@ class TestSchemaAdvisoryBatch:
 # ---------------------------------------------------------------------------
 # Parallel `*.vendor.ts`-vs-cockpit-HEAD comparison (C7, 2026-08-19) — the
 # durability gap C1's parity check does not close on its own: this watch is
-# what surfaces cockpit editing `mintContributorId` out from under claude-klabauter's
+# what surfaces cockpit editing `mintContributorId` out from under agent-klabauter's
 # transcribed derivation. Same verdict vocabulary, same non-gating negative-
 # spec, glob-derived coverage set, deliberately mirrored test shape.
 # ---------------------------------------------------------------------------
@@ -763,7 +763,7 @@ class TestSourceDriftAdvisory:
     def test_header_annotation_is_not_itself_drift(
         self, fake_cockpit: Path, vendored_source_dir: Path
     ) -> None:
-        """The claude-klabauter-local header lines must not register as a divergence from
+        """The agent-klabauter-local header lines must not register as a divergence from
         cockpit's own file, which never carries them."""
         result = check_source_drift_advisory(
             vendored_source_dir / _VENDOR_SOURCE_NAME, fake_cockpit
@@ -988,7 +988,7 @@ class TestResolveScanSchemasDir:
     """The scan-only directory resolver (C1) — see `schema_drift_watch._resolve_scan_schemas_dir`.
 
     Fixture directories all live under `tmp_path`; nothing here depends on a real
-    claude-klabauter or claude-klabauter checkout existing on this host.
+    agent-klabauter or agent-klabauter checkout existing on this host.
     """
 
     def test_explicit_schemas_dir_wins_outright(self, tmp_path: Path) -> None:

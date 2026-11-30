@@ -162,7 +162,7 @@ def test_module_imports_standalone_in_an_oss_shaped_hermetic_subprocess(tmp_path
     Regression, 2026-08-21: a module-level import of a content-root resolver
     from the `coordinator_core` package failed that gate with
     `ModuleNotFoundError: No module named 'coordinator_core'`, so the ENGINE row
-    of the claude-klabauter target never published while the other eight landed —
+    of the agent-klabauter target never published while the other eight landed —
     the mirror silently lagged the source tree fleet-wide
     (`state/bug-backlog/2026-08-21-the-engine-row-cannot-publish-data-root-b0706ca7fc0d.yaml`).
     This asserts the gate's own import, not a proxy for it.

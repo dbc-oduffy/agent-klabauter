@@ -226,7 +226,7 @@ def test_scan_root_flags_exactly_the_positive_controls(tmp_path):
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 def test_this_repo_has_no_interpreter_mediated_site():
-    findings = guard.scan_root(str(_REPO_ROOT), root_label="claude-klabauter")
+    findings = guard.scan_root(str(_REPO_ROOT), root_label="agent-klabauter")
     assert findings == [], "\n".join(f.render() for f in findings) + f"\n\nFix: {guard.REMEDY}"
 
 
@@ -239,7 +239,7 @@ def test_this_repo_is_always_a_root_and_a_missing_doe_is_a_skip(monkeypatch):
     monkeypatch.setattr(content_root_mod, "read_content_root", lambda: "")
 
     roots, skips = guard.resolve_roots()
-    assert [label for label, _ in roots] == ["claude-klabauter"]
+    assert [label for label, _ in roots] == ["agent-klabauter"]
     assert any("coordinator-content-repo" in skip for skip in skips)
 
 

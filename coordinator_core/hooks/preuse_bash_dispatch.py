@@ -3,8 +3,8 @@ op: run the full cold-hook bash-guard chain against a native-door payload.
 
 Arrival note (W4-C8, docs/plans/2026-09-18-doe-holds-no-scripts.md): ported
 from coordinator-content-repo `coordinator/hooks/scripts/preuse-bash-dispatch.py`. That
-script's whole job was PLUMBING: resolve a SIBLING claude-klabauter checkout
-(`_engine_root.resolve_claude_klabauter_root_with_provenance`), place it on
+script's whole job was PLUMBING: resolve a SIBLING agent-klabauter checkout
+(`_engine_root.resolve_agent_klabauter_root_with_provenance`), place it on
 `sys.path`, arm the lazy-ops channel, then call
 `coordinator_core.bash_guards.dispatch.evaluate_payload_json`. None of that
 applies here: this module IS inside the engine boundary, the chain is a

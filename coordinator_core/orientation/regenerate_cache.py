@@ -117,9 +117,9 @@ still emit, except the one named parity-plus below):
 
 state-root resolution (``_state_root``): a MINIMAL, LOCAL reimplementation of
 ``coordinator-state-root.sh``'s Rule 5 (no ``--central`` flag) — meta-repo
-(``~/.claude``) routes to claude-klabauter's ``state/``; any other (sibling) repo uses its
+(``~/.claude``) routes to agent-klabauter's ``state/``; any other (sibling) repo uses its
 own ``<repo_root>/state``. This duplicates the same small pattern already
-inlined in ``coordinator_core.ops.queue_append._claude_klabauter_root`` /
+inlined in ``coordinator_core.ops.queue_append._agent_klabauter_root`` /
 ``_claude_home`` / ``_same_path`` (that module carries its own
 "de-dup into a shared module" TODO — see queue_append.py:547) rather than
 importing those private names cross-module. A canonical
@@ -202,7 +202,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from coordinator_core._claude_klabauter_root import _claude_home, _machine_local_get
+from coordinator_core._agent_klabauter_root import _claude_home, _machine_local_get
 from coordinator_core.daily_branch import is_work_branch
 from coordinator_core.engine_root import coordinator_engine_root_env
 from coordinator_core.git.git_dir import resolve_git_common_dir
@@ -267,15 +267,15 @@ GENERATES = [
 # ---------------------------------------------------------------------------
 #
 # `_claude_home`/`_machine_local_impl`/`_machine_local_get` are imported from
-# the shared `coordinator_core._claude_klabauter_root` helper (Kira close-review
+# the shared `coordinator_core._agent_klabauter_root` helper (Kira close-review
 # ab37bb04 finding #2) -- this module's own prior copies matched that
 # helper's policy exactly (same env var names, same settings-home-first
 # fallback, same subprocess shape), so the duplication carried no real
 # difference and consolidated cleanly.
 
 
-def _claude_klabauter_root() -> Optional[str]:
-    """Resolve the claude-klabauter repo root: COORDINATOR_ENGINE_ROOT env (via the
+def _agent_klabauter_root() -> Optional[str]:
+    """Resolve the agent-klabauter repo root: COORDINATOR_ENGINE_ROOT env (via the
     accessor), else machine-local registry.
 
     The engine-root env var is a property of a CALLING process. This module's
@@ -291,18 +291,18 @@ def _claude_klabauter_root() -> Optional[str]:
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if override and op_latency.execution_route() == op_latency.IN_PROCESS:
         return override
-    val = _machine_local_get("repos.claude_klabauter")
+    val = _machine_local_get("repos.agent_klabauter")
     return val if val else None
 
 
-def _claude_klabauter_root_unresolved_detail() -> str:
-    """Diagnostic detail for a `_claude_klabauter_root()` miss (F12, staff-eng review
+def _agent_klabauter_root_unresolved_detail() -> str:
+    """Diagnostic detail for a `_agent_klabauter_root()` miss (F12, staff-eng review
     2026-08-20) -- same shape as `coordinator_core.ops.queue_append`'s
     sibling helper. Names the missing registry key explicitly, and
     distinguishes "genuinely unset" from "COORDINATOR_ENGINE_ROOT is set but
     discarded under warm serving" (the latter otherwise reads as a silent
     no-write: the env var IS present, just not the current caller's -- see
-    `_claude_klabauter_root`'s own docstring on the warm-server hazard).
+    `_agent_klabauter_root`'s own docstring on the warm-server hazard).
 
     No fallback rung is added here -- a wrong root writing into a stranger's
     tree is worse than a skipped write (accepted as-is; direction-class per
@@ -311,18 +311,18 @@ def _claude_klabauter_root_unresolved_detail() -> str:
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if override and op_latency.execution_route() != op_latency.IN_PROCESS:
         return (
-            f"repos.claude_klabauter not set in machine-local registry; "
+            f"repos.agent_klabauter not set in machine-local registry; "
             f"COORDINATOR_ENGINE_ROOT env var IS set ({override!r}) but "
             f"discarded under warm serving "
             f"(execution_route={op_latency.execution_route()!r} != IN_PROCESS) -- a "
             "warm-served process inherits its SPAWNER's environment, not the "
             "current caller's, so trusting it here risks writing into a stranger's "
-            "tree. Register the key: machine-local set repos.claude_klabauter "
-            "/path/to/claude-klabauter"
+            "tree. Register the key: machine-local set repos.agent_klabauter "
+            "/path/to/agent-klabauter"
         )
     if not override:
-        return "no COORDINATOR_ENGINE_ROOT env, no repos.claude_klabauter machine-local entry"
-    return "repos.claude_klabauter not set in machine-local registry"
+        return "no COORDINATOR_ENGINE_ROOT env, no repos.agent_klabauter machine-local entry"
+    return "repos.agent_klabauter not set in machine-local registry"
 
 
 def _same_path(a: str, b: str) -> bool:
@@ -338,18 +338,18 @@ def _same_path(a: str, b: str) -> bool:
 def _state_root(repo_root: Path) -> Path:
     """Resolve the per-repo state root (coordinator-state-root.sh Rule 5, no --central).
 
-    meta-repo (~/.claude) -> claude-klabauter/state; sibling repo -> repo_root/state.
-    Fails loud (RuntimeError) when repo_root is the meta-repo and CLAUDE_KLABAUTER_ROOT is
+    meta-repo (~/.claude) -> agent-klabauter/state; sibling repo -> repo_root/state.
+    Fails loud (RuntimeError) when repo_root is the meta-repo and AGENT_KLABAUTER_ROOT is
     unresolvable — mirrors the bash seam's ``|| return 1`` fail-loud posture.
     """
     if _same_path(str(repo_root), _claude_home()):
-        claude_klabauter_root = _claude_klabauter_root()
-        if claude_klabauter_root is None:
+        agent_klabauter_root = _agent_klabauter_root()
+        if agent_klabauter_root is None:
             raise RuntimeError(
-                "coordinator_state_root: repo_root is the meta-repo but CLAUDE_KLABAUTER_ROOT is "
-                "unresolvable: " + _claude_klabauter_root_unresolved_detail()
+                "coordinator_state_root: repo_root is the meta-repo but AGENT_KLABAUTER_ROOT is "
+                "unresolvable: " + _agent_klabauter_root_unresolved_detail()
             )
-        return Path(claude_klabauter_root) / "state"
+        return Path(agent_klabauter_root) / "state"
     return repo_root / "state"
 
 
@@ -978,7 +978,7 @@ _ACTION_MAP = {
     # Both trampoline classes: nothing reached the remote, so "retry the push"
     # is the wrong instruction -- the install is what is broken, and the
     # commits still need pushing by hand once it is fixed.
-    "claude-klabauter-unresolved": (
+    "agent-klabauter-unresolved": (
         "auto-push could not resolve the engine root — no commit is being pushed "
         "on ANY repo; repair the install, then: git push"
     ),

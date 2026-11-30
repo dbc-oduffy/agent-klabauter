@@ -105,7 +105,7 @@ class Door:
 
 def _stamped_engine_twin(tmp_path) -> str:
     """A stamped engine root whose coordinator_core entries symlink the working tree's: the gate
-    refuses a claude-klabauter tree as an engine, and the stamp must not be written into the checkout.
+    refuses a agent-klabauter tree as an engine, and the stamp must not be written into the checkout.
     Returned as a symlink: the provenance check admits an already-bound tree only for a linked engine root."""
     twin = tmp_path / "engine-real"
     core = twin / "coordinator_core"

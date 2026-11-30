@@ -22,7 +22,7 @@ Negative-spec:
       `coordinator_core.trusted_root_guard.is_trusted` (fail-loud
       call-site shape) rather than a local reimplementation — see that
       module for the full anchor list (`.claude/` prefix, DoE clone,
-      registry-resolved claude-klabauter root, `COORDINATOR_PLUGIN_ROOT_TRUSTED=1`
+      registry-resolved agent-klabauter root, `COORDINATOR_PLUGIN_ROOT_TRUSTED=1`
       opt-out).
     - Reproduces the original's interpreter-probe order (python3 → python →
       py -3), with the same PYTHON= override escape hatch.
@@ -63,7 +63,7 @@ def main(argv: List[str], plugin_root: Optional[str] = None, site: str = "genera
     if not _trusted_root(plugin_root):
         print(
             f"ERROR: {site} '{plugin_root}' outside trusted prefix — refusing to source; "
-            "re-run python3 <claude-klabauter>/scripts/setup.py (or set "
+            "re-run python3 <agent-klabauter>/scripts/setup.py (or set "
             "COORDINATOR_PLUGIN_ROOT_TRUSTED=1 for a sanctioned --plugin-dir spike)",
             file=sys.stderr,
         )

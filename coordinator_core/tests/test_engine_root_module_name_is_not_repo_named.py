@@ -2,7 +2,7 @@
 docs/plans/2026-08-20-an-engine-root-is-not-named-for-the-repo.md.
 
 Purpose: the whole plan turns on AC7 -- "no module on the engine-resolution
-path carries a `claude-klabauter` token in its NAME" -- so this file is the mechanical
+path carries a `agent-klabauter` token in its NAME" -- so this file is the mechanical
 backstop that keeps the transform's own claim honest rather than aspirational.
 It also owns AC6 (cc_invoke's `_delegate_to_gate` import target exists in
 both the live tree and the published mirror) and C0's pinned accepted limit
@@ -72,7 +72,7 @@ def _mirror_skip_reason(mirror: str | None, mirror_module: Path) -> str | None:
     """`None` if the mirror is usable and post-rename; else the SKIP reason."""
     if mirror is None:
         return (
-            "repos.claude_klabauter is not registered/usable on this machine "
+            "repos.agent_klabauter is not registered/usable on this machine "
             "(published_engine_mirror_path() returned None) -- cannot read the "
             "mirror off disk to assert parity."
         )
@@ -86,36 +86,36 @@ def _mirror_skip_reason(mirror: str | None, mirror_module: Path) -> str | None:
     return None
 
 
-def test_claude_klabauter_root_module_is_retired() -> None:
-    """`coordinator_core/claude_klabauter_root.py` no longer exists, and the module is
+def test_agent_klabauter_root_module_is_retired() -> None:
+    """`coordinator_core/agent_klabauter_root.py` no longer exists, and the module is
     not importable under its old name -- the transform did not leave an
     alias or a re-export behind (C1: "move the whole module, do not
     re-export it")."""
-    old_path = _REPO_ROOT / "coordinator_core" / "claude_klabauter_root.py"
+    old_path = _REPO_ROOT / "coordinator_core" / "agent_klabauter_root.py"
     assert not old_path.is_file(), (
-        f"{old_path} still exists -- C1 was to MOVE coordinator_core/claude_klabauter_root.py "
+        f"{old_path} still exists -- C1 was to MOVE coordinator_core/agent_klabauter_root.py "
         "to engine_root.py, not leave the old module behind."
     )
     with pytest.raises(ModuleNotFoundError):
-        import coordinator_core.claude_klabauter_root  # noqa: F401
+        import coordinator_core.agent_klabauter_root  # noqa: F401
 
 
-def test_engine_root_module_name_carries_no_claude_klabauter_token() -> None:
+def test_engine_root_module_name_carries_no_agent_klabauter_token() -> None:
     """AC7 (live half): the ladder module's own basename and its public
-    entry-point names carry no `claude-klabauter` token, case-insensitively."""
-    assert "claude-klabauter" not in _ENGINE_ROOT_MODULE.stem.lower()
+    entry-point names carry no `agent-klabauter` token, case-insensitively."""
+    assert "agent-klabauter" not in _ENGINE_ROOT_MODULE.stem.lower()
 
     for name in (
         "coordinator_engine_root",
         "coordinator_engine_root_with_class",
         "published_engine_mirror_path",
     ):
-        assert "claude-klabauter" not in name.lower()
+        assert "agent-klabauter" not in name.lower()
 
     import coordinator_core.engine_root as engine_root_mod
 
-    assert not hasattr(engine_root_mod, "coordinator_claude_klabauter_root")
-    assert not hasattr(engine_root_mod, "coordinator_claude_klabauter_root_with_class")
+    assert not hasattr(engine_root_mod, "coordinator_agent_klabauter_root")
+    assert not hasattr(engine_root_mod, "coordinator_agent_klabauter_root_with_class")
 
 
 def test_engine_root_mirror_ships_same_module_name() -> None:

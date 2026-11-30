@@ -7,7 +7,7 @@ Coordinator-content-repo (retire the execute-review INTEGRATION pass):
 
     (b') the engine tolerates ZERO integration stages -> (a) DoE drops the
     stage from the roster fragment -> (c) DoE deletes code-reviewer's
-    Integrate remit -> (d) claude-klabauter removes the one-stage branch.
+    Integrate remit -> (d) agent-klabauter removes the one-stage branch.
 
 On the zero-integration-stage path (``roster.parse_execute_review``'s
 ``ExecuteReview.integration is None``), each review-wave reviewer applies

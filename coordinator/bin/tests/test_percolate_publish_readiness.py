@@ -51,7 +51,7 @@ def gate():
 
 def test_the_report_never_stops_at_the_first_failure(gate, monkeypatch, capsys):
     monkeypatch.setattr(gate, "_check_engine_root", lambda f: (f.append((gate._FAIL, "engine-root", "boom")), None)[1])
-    args = gate._build_parser().parse_args(["publish-readiness", "claude-klabauter"])
+    args = gate._build_parser().parse_args(["publish-readiness", "agent-klabauter"])
     rc = args.func(args)
     out = capsys.readouterr().out
     assert rc == 1

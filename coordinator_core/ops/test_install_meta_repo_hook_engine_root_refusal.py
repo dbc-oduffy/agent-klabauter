@@ -2,7 +2,7 @@
 
 Pins the fix for the failure coordinator-content-repo-6b reported on 2026-08-26: three of
 four pre-commit gates resolved and one did not, because the hook's gate paths
-were frozen against a sibling claude-klabauter checkout that had since changed branch.
+were frozen against a sibling agent-klabauter checkout that had since changed branch.
 The gate could not run, and the only remedy the hook offered was
 `COORDINATOR_OVERRIDE_PRECOMMIT_*` — a resolution bug that teaches an operator
 to switch off a safety gate.
@@ -38,7 +38,7 @@ def resolver(monkeypatch):
 
 
 def test_refuses_from_live_tree_when_a_mirror_is_registered(resolver, tmp_path):
-    mirror = tmp_path / "claude-klabauter"
+    mirror = tmp_path / "agent-klabauter"
     mirror.mkdir()
     resolver("live-working-tree", str(mirror))
 

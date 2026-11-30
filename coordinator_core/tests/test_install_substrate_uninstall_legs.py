@@ -475,11 +475,11 @@ def _build_success_fixture(tmp_path, monkeypatch, *, omit_plugin_root_lib: bool 
     """Lay down the MINIMUM dual-anchor tree substrate.run() actually needs to
     reach rc==0: a DoE-side ``plugin_root`` (templates/{bin,setup,machine-local}
     + whoami/ deliberately ABSENT — no-viable-whoami is a non-fatal warning
-    branch, not a precondition) and a claude-klabauter-side root (``coordinator/lib`` +
-    ``coordinator/bin``) resolved via ``CLAUDE_KLABAUTER_ROOT``, per the dual-anchor
+    branch, not a precondition) and a agent-klabauter-side root (``coordinator/lib`` +
+    ``coordinator/bin``) resolved via ``AGENT_KLABAUTER_ROOT``, per the dual-anchor
     contract this test pins.
 
-    Returns (plugin_root, claude_klabauter_root) for the caller to mutate/assert against.
+    Returns (plugin_root, agent_klabauter_root) for the caller to mutate/assert against.
     """
     home = tmp_path / "home"
     home.mkdir()
@@ -520,21 +520,21 @@ def _build_success_fixture(tmp_path, monkeypatch, *, omit_plugin_root_lib: bool 
 
     (setup_src / "hello.py").write_text("# stub percolated file\n", encoding="utf-8")
 
-    claude_klabauter_root = tmp_path / "claude-klabauter-live-root"
-    # C14 closed the dual-read window: CLAUDE_KLABAUTER_ROOT no longer answers Rung 1, so
+    agent_klabauter_root = tmp_path / "agent-klabauter-live-root"
+    # C14 closed the dual-read window: AGENT_KLABAUTER_ROOT no longer answers Rung 1, so
     # pinning it here resolved nothing and fell through to this machine's real
     # registry ladder. Deleted rather than left set, so an inherited value cannot
     # re-emit the retired-name advisory into these tests' captured stderr.
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
-    claude_klabauter_lib = claude_klabauter_root / "coordinator" / "lib"
-    ch_bin = claude_klabauter_lib / "claude-home"
+    agent_klabauter_lib = agent_klabauter_root / "coordinator" / "lib"
+    ch_bin = agent_klabauter_lib / "claude-home"
     ch_bin.mkdir(parents=True)
     for f in ("claude-home", "_claude_home.py", "claude-home.cmd"):
         (ch_bin / f).write_text(f"# stub {f}\n", encoding="utf-8")
 
-    (claude_klabauter_lib / "setup-templates-manifest.py").write_text(
+    (agent_klabauter_lib / "setup-templates-manifest.py").write_text(
         "SETUP_TEMPLATE_FILES = ['hello.py']\n"
         "SETUP_TEMPLATE_EXEC_FILES = []\n"
         "SETUP_TEMPLATE_HOOK_FILES = []\n",
@@ -542,17 +542,17 @@ def _build_success_fixture(tmp_path, monkeypatch, *, omit_plugin_root_lib: bool 
     )
 
     # `_install_bin_resolvers` loads coordinator/lib/bin-templates-manifest.py
-    # (C12) off CLAUDE_KLABAUTER_ROOT before its write loops run — this fixture's
+    # (C12) off AGENT_KLABAUTER_ROOT before its write loops run — this fixture's
     # `ml_bin` stub file list above is exactly the real manifest's
     # `ML_FAMILY_FILES`/`ML_EXPLICIT_FILES`/`PLATFORM_LOCALIZE_FILES` name
     # set, so copy the REAL manifest in rather than hand-authoring a second
     # copy that could drift from it.
     shutil.copyfile(
         pathlib.Path(__file__).resolve().parents[2] / "coordinator" / "lib" / "bin-templates-manifest.py",
-        claude_klabauter_lib / "bin-templates-manifest.py",
+        agent_klabauter_lib / "bin-templates-manifest.py",
     )
 
-    agent_bin = claude_klabauter_root / "coordinator" / "bin"
+    agent_bin = agent_klabauter_root / "coordinator" / "bin"
     agent_bin.mkdir(parents=True)
     # Bare-name CLIs (extensionless on the real tree) + their .cmd twins —
     # _derive_agent_helper_names (M1) derives the installed forwarder SET
@@ -575,12 +575,12 @@ def _build_success_fixture(tmp_path, monkeypatch, *, omit_plugin_root_lib: bool 
     (agent_bin / "mint-deliverable-id.py").chmod(0o755)
     (agent_bin / "mint-deliverable-id.cmd").write_text("rem stub mint-deliverable-id.cmd\n", encoding="utf-8")
 
-    # _resolve_claude_klabauter.py: the shared resolve-claude-klabauter-bin ladder module rm_family
+    # _resolve_agent_klabauter.py: the shared resolve-agent-klabauter-bin ladder module rm_family
     # installs into bin_dst alongside every emitted forwarder.
-    resolve_claude_klabauter_lib = claude_klabauter_root / "coordinator" / "lib" / "resolve-claude-klabauter"
-    resolve_claude_klabauter_lib.mkdir(parents=True)
-    (resolve_claude_klabauter_lib / "_resolve_claude_klabauter.py").write_text(
-        "# stub _resolve_claude_klabauter.py\n", encoding="utf-8"
+    resolve_agent_klabauter_lib = agent_klabauter_root / "coordinator" / "lib" / "resolve-agent-klabauter"
+    resolve_agent_klabauter_lib.mkdir(parents=True)
+    (resolve_agent_klabauter_lib / "_resolve_agent_klabauter.py").write_text(
+        "# stub _resolve_agent_klabauter.py\n", encoding="utf-8"
     )
 
     # schemas/seed-wikis.json + its named page: Step C10b (`7674104db`,
@@ -612,7 +612,7 @@ def _build_success_fixture(tmp_path, monkeypatch, *, omit_plugin_root_lib: bool 
     # run for real inside a unit test.
     monkeypatch.setattr(substrate, "_fnm_step", lambda check_only: None)
 
-    return plugin_root, claude_klabauter_root
+    return plugin_root, agent_klabauter_root
 
 
 def test_substrate_run_success_path_dual_anchor_populated_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -621,7 +621,7 @@ def test_substrate_run_success_path_dual_anchor_populated_tree(tmp_path: Path, m
     manifest masked the fact the installer was dead post-relocation. This
     proves rc==0 against a real dual-anchor tree AND asserts the installed
     destination reflects both anchors correctly."""
-    plugin_root, claude_klabauter_root = _build_success_fixture(tmp_path, monkeypatch)
+    plugin_root, agent_klabauter_root = _build_success_fixture(tmp_path, monkeypatch)
     monkeypatch.setattr(substrate, "_door_engine_root", lambda: None)
 
     rc = substrate.run()
@@ -640,19 +640,19 @@ def test_substrate_run_success_path_dual_anchor_populated_tree(tmp_path: Path, m
     assert (bin_dst / "machine-local").is_file()
     assert is_executable(bin_dst / "machine-local")
 
-    # claude-klabauter-side (coordinator/lib/claude-home) resolvers landed.
+    # agent-klabauter-side (coordinator/lib/claude-home) resolvers landed.
     assert (bin_dst / "claude-home").is_file()
     # exec-bit check was present for
     # machine-local but skipped for claude-home/cross-repo-memo.
     assert is_executable(bin_dst / "claude-home")
 
-    # claude-klabauter-side (coordinator/bin) agent-helper forwarders landed, resolving
-    # against CLAUDE_KLABAUTER_ROOT — not a dead plugin_root/bin.
+    # agent-klabauter-side (coordinator/bin) agent-helper forwarders landed, resolving
+    # against AGENT_KLABAUTER_ROOT — not a dead plugin_root/bin.
     assert (bin_dst / "cross-repo-memo").is_file()
     forwarder_body = (bin_dst / "cross-repo-memo").read_text(encoding="utf-8")
     assert "coordinator/bin" in forwarder_body
 
-    # THIS FIXTURE'S CLAUDE-KLABAUTER ROOT CARRIES NO ENGINE STAMP, so it is the
+    # THIS FIXTURE'S AGENT-KLABAUTER ROOT CARRIES NO ENGINE STAMP, so it is the
     # DOORLESS install shape, and the assertions here changed with the
     # 2026-08-29 ruling (one native entrypoint per platform, and that
     # entrypoint is the door) rather than being relaxed to keep a green bar.
@@ -717,12 +717,12 @@ def test_substrate_run_success_path_resolves_home_via_userprofile(tmp_path: Path
     assert (home / ".claude" / "setup" / "hello.py").is_file()
 
 
-def test_substrate_run_manifest_resolves_off_claude_klabauter_root_not_plugin_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Regression pin: manifest resolution must consult the claude-klabauter root, never
+def test_substrate_run_manifest_resolves_off_agent_klabauter_root_not_plugin_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression pin: manifest resolution must consult the agent-klabauter root, never
     ``plugin_root/lib`` — this reconstructs a competing, WRONG manifest at
     ``plugin_root/lib`` (a booby-trapped ``SETUP_TEMPLATE_FILES`` naming a file
     that does not exist anywhere on disk) and asserts run() both succeeds AND
-    installs the claude-klabauter-live-root manifest's real content, never the booby-trapped
+    installs the agent-klabauter-live-root manifest's real content, never the booby-trapped
     one — a prior version of this test built an identical fixture to the
     success-path test above (``plugin_root/lib`` absent in both) and so could
     not fail for the regression it named; this seeds a distinguishable
@@ -730,7 +730,7 @@ def test_substrate_run_manifest_resolves_off_claude_klabauter_root_not_plugin_ro
     # non-discriminating duplicate test;
     # rebuilt as a real regression pin per suggested fix option (b).
     """
-    plugin_root, claude_klabauter_root = _build_success_fixture(
+    plugin_root, agent_klabauter_root = _build_success_fixture(
         tmp_path, monkeypatch, omit_plugin_root_lib=False,
     )
     assert (plugin_root / "lib").is_dir()
@@ -748,7 +748,7 @@ def test_substrate_run_manifest_resolves_off_claude_klabauter_root_not_plugin_ro
     settings_home_path = tmp_path / "settings-home"
     home_setup_dir = tmp_path / "home" / ".claude" / "setup"
 
-    # Claude-Klabauter-root manifest's real content landed (SETUP_TEMPLATE_FILES = ['hello.py']).
+    # Agent-Klabauter-root manifest's real content landed (SETUP_TEMPLATE_FILES = ['hello.py']).
     assert (home_setup_dir / "hello.py").is_file()
 
     # The booby-trapped plugin_root/lib manifest was never consulted: its
@@ -884,29 +884,29 @@ def test_substrate_run_fails_loud_on_bad_layout(tmp_path: Path, monkeypatch: pyt
     assert substrate.run() == 1
 
 
-def test_substrate_run_fails_loud_when_claude_klabauter_lib_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """DoE-side layout (plugin_root/templates) satisfied, but claude-klabauter-side
-    coordinator/lib is missing at the resolved CLAUDE_KLABAUTER_ROOT — the dual-anchor
+def test_substrate_run_fails_loud_when_agent_klabauter_lib_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DoE-side layout (plugin_root/templates) satisfied, but agent-klabauter-side
+    coordinator/lib is missing at the resolved AGENT_KLABAUTER_ROOT — the dual-anchor
     precondition (§ item 3) must fail loud rather than treat the DoE-side
     check alone as sufficient."""
     plugin_root = tmp_path / "plugin-root"
     (plugin_root / "templates").mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))
 
-    claude_klabauter_root = tmp_path / "claude-klabauter-live-root"  # no coordinator/lib under it
-    claude_klabauter_root.mkdir()
-    # C14 closed the dual-read window: CLAUDE_KLABAUTER_ROOT no longer answers Rung 1, so
+    agent_klabauter_root = tmp_path / "agent-klabauter-live-root"  # no coordinator/lib under it
+    agent_klabauter_root.mkdir()
+    # C14 closed the dual-read window: AGENT_KLABAUTER_ROOT no longer answers Rung 1, so
     # pinning it here resolved nothing and fell through to this machine's real
     # registry ladder. Deleted rather than left set, so an inherited value cannot
     # re-emit the retired-name advisory into these tests' captured stderr.
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     assert substrate.run() == 1
 
 
 def test_substrate_run_fails_loud_when_bin_resolvers_step_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """The `.cmd`-twin claude-klabauter-live-root repoint inside `_install_bin_resolvers`
+    """The `.cmd`-twin agent-klabauter-live-root repoint inside `_install_bin_resolvers`
     (~3349) calls the real `coordinator_engine_root_with_class()` a *second*
     time (the first is run()'s own dual-anchor precondition at ~2517) and
     converts a `RuntimeError` from it into `SubstrateFatalError`. `run()`'s
@@ -924,27 +924,27 @@ def test_substrate_run_fails_loud_when_bin_resolvers_step_raises(tmp_path: Path,
     (plugin_root / "templates" / "setup").mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))
 
-    claude_klabauter_root = tmp_path / "claude-klabauter-live-root"
-    (claude_klabauter_root / "coordinator" / "lib" / "claude-home").mkdir(parents=True)
+    agent_klabauter_root = tmp_path / "agent-klabauter-live-root"
+    (agent_klabauter_root / "coordinator" / "lib" / "claude-home").mkdir(parents=True)
 
     # First call (run()'s own dual-anchor precondition at ~741) succeeds and
-    # resolves claude_klabauter_root normally; the second call — inside
+    # resolves agent_klabauter_root normally; the second call — inside
     # _install_bin_resolvers, for the agent-forwarder .cmd-twin source dir —
     # is made to fail, so the genuine wiring under test actually executes:
-    # claude-klabauter-live-root failure -> SubstrateFatalError inside _install_bin_resolvers
+    # agent-klabauter-live-root failure -> SubstrateFatalError inside _install_bin_resolvers
     # -> caught by run()'s except clause.
     calls = {"n": 0}
 
-    def _fake_claude_klabauter_root_with_class():
+    def _fake_agent_klabauter_root_with_class():
         calls["n"] += 1
         if calls["n"] == 1:
-            return str(claude_klabauter_root), "live-working-tree"
-        raise RuntimeError("install-substrate: repos.claude_klabauter unresolvable on second lookup")
+            return str(agent_klabauter_root), "live-working-tree"
+        raise RuntimeError("install-substrate: repos.agent_klabauter unresolvable on second lookup")
 
-    monkeypatch.setattr(substrate, "coordinator_engine_root_with_class", _fake_claude_klabauter_root_with_class)
+    monkeypatch.setattr(substrate, "coordinator_engine_root_with_class", _fake_agent_klabauter_root_with_class)
 
     # check_only=True now filecmp-gates every family file `_install_bin_resolvers`
-    # installs BEFORE it ever reaches the second `coordinator_claude_klabauter_root()` call
+    # installs BEFORE it ever reaches the second `coordinator_agent_klabauter_root()` call
     # (commit 5dc11f0f, plan chunk C2, AC2/AC5) — an absent/stale destination
     # raises SubstrateFatalError right there, so the fixture must pre-seed
     # byte-identical source/dest pairs for every family file that step touches
@@ -967,7 +967,7 @@ def test_substrate_run_fails_loud_when_bin_resolvers_step_raises(tmp_path: Path,
         (plugin_root / "templates" / "bin" / f).write_text(f"stub {f}\n", encoding="utf-8")
         (bin_dst / f).write_text(f"stub {f}\n", encoding="utf-8")
     for f, _exec_bit in substrate._CH_FAMILY_FILES:
-        (claude_klabauter_root / "coordinator" / "lib" / "claude-home" / f).write_text(f"stub {f}\n", encoding="utf-8")
+        (agent_klabauter_root / "coordinator" / "lib" / "claude-home" / f).write_text(f"stub {f}\n", encoding="utf-8")
         (bin_dst / f).write_text(f"stub {f}\n", encoding="utf-8")
     for entry in bin_manifest.ml_explicit:
         f = entry.name
@@ -976,7 +976,7 @@ def test_substrate_run_fails_loud_when_bin_resolvers_step_raises(tmp_path: Path,
 
     # The tracked machine-local seed step's check_only branch asserts these
     # exist in ml_dst, so an unseeded fixture now fails there before reaching
-    # the second coordinator_claude_klabauter_root() call this test actually drives.
+    # the second coordinator_agent_klabauter_root() call this test actually drives.
     ml_dst = settings_home_dir / "machine-local"
     ml_dst.mkdir(parents=True, exist_ok=True)
     for f in ("README.md", ".gitignore", "registry.toml.example", "registry.local.toml.example"):
@@ -1091,7 +1091,7 @@ def test_resolve_coordinator_root_content_root_pointer_rung_uses_userprofile(tmp
 #
 # `_install_bin_resolvers` no longer accepts a `compat_bin_dst` parameter and
 # no longer writes anything under ``~/.claude/bin/`` — every consumer
-# (example-retrieval-repo, example-game-repo, example-retrieval-repo-ue-addon, cockpit, and claude-klabauter's own
+# (example-retrieval-repo, example-game-repo, example-retrieval-repo-ue-addon, cockpit, and agent-klabauter's own
 # resolvers) was repointed to try settings-home FIRST, with ``~/.claude/bin``
 # only as a fallback, before this producer was deleted; on a fresh install
 # after this chunk that fallback path is simply never triggered.
@@ -1131,15 +1131,15 @@ def test_install_bin_resolvers_no_longer_writes_compat_mirror(tmp_path: Path, mo
     for f, _exec_bit in substrate._CH_FAMILY_FILES:
         (ch_bin / f).write_text(f"stub {f}\n", encoding="utf-8")
 
-    fake_claude_klabauter_root = tmp_path / "fake_claude_klabauter_root"
-    (fake_claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)  # empty -> no agent-helper forwarders
-    resolve_claude_klabauter_lib = fake_claude_klabauter_root / "coordinator" / "lib" / "resolve-claude-klabauter"
-    resolve_claude_klabauter_lib.mkdir(parents=True)
-    (resolve_claude_klabauter_lib / "_resolve_claude_klabauter.py").write_text("# stub\n", encoding="utf-8")
+    fake_agent_klabauter_root = tmp_path / "fake_agent_klabauter_root"
+    (fake_agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)  # empty -> no agent-helper forwarders
+    resolve_agent_klabauter_lib = fake_agent_klabauter_root / "coordinator" / "lib" / "resolve-agent-klabauter"
+    resolve_agent_klabauter_lib.mkdir(parents=True)
+    (resolve_agent_klabauter_lib / "_resolve_agent_klabauter.py").write_text("# stub\n", encoding="utf-8")
     # `_install_bin_resolvers` now loads the bin-templates manifest (C12) off
-    # the resolved claude-klabauter root BEFORE anything else — this fixture's
+    # the resolved agent-klabauter root BEFORE anything else — this fixture's
     # `coordinator_engine_root_with_class` is faked to point at
-    # `fake_claude_klabauter_root`, so a real manifest file must exist there too, or
+    # `fake_agent_klabauter_root`, so a real manifest file must exist there too, or
     # the load fails loud before this test's actual assertion (no
     # compat-mirror write) is ever reached. Copy the real manifest verbatim
     # rather than hand-authoring a second copy that could drift from it.
@@ -1147,13 +1147,13 @@ def test_install_bin_resolvers_no_longer_writes_compat_mirror(tmp_path: Path, mo
         substrate._resolve_bin_templates_manifest_root()
         / "coordinator" / "lib" / "bin-templates-manifest.py"
     )
-    fake_lib_dir = fake_claude_klabauter_root / "coordinator" / "lib"
+    fake_lib_dir = fake_agent_klabauter_root / "coordinator" / "lib"
     fake_lib_dir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(real_manifest, fake_lib_dir / "bin-templates-manifest.py")
 
     monkeypatch.setattr(
         substrate, "coordinator_engine_root_with_class",
-        lambda: (str(fake_claude_klabauter_root), "live-working-tree"),
+        lambda: (str(fake_agent_klabauter_root), "live-working-tree"),
     )
 
     substrate._install_bin_resolvers(
@@ -1176,13 +1176,13 @@ def test_uninstall_leg7_removes_legacy_compat_mirror_artifacts(tmp_path: Path, m
     still sweep those pre-existing artifacts by name, even though nothing
     installs new ones any more.
 
-    2026-07-24-codereview-sliceowns-zero-claude-klabauter
+    2026-07-24-codereview-sliceowns-zero-agent-klabauter
     sidecar (option (a)): ``coordinator_engine_root_with_class`` is pointed at a
-    REAL fake claude-klabauter root with a nonempty ``coordinator/bin/`` dir (one on-disk CLI file),
+    REAL fake agent-klabauter root with a nonempty ``coordinator/bin/`` dir (one on-disk CLI file),
     so ``_derive_agent_helper_names`` genuinely returns a nonempty
     ``derived_names`` set and the agent-helper-forwarder half of leg #7's sweep
     (``agent_helper_bin_names``, not just the static ``legacy_names`` tuple) is
-    actually exercised — the prior version monkeypatched the claude-klabauter root to a
+    actually exercised — the prior version monkeypatched the agent-klabauter root to a
     nonexistent path, so that sweep sub-leg silently no-op'd (``derived_names``
     was always ``()`` via the ``RuntimeError`` fallback) and was never asserted.
     """
@@ -1195,19 +1195,19 @@ def test_uninstall_leg7_removes_legacy_compat_mirror_artifacts(tmp_path: Path, m
         "resolve-coordinator-clone", "coordinator-settings-home",
         "coordinator-settings-home.cmd", "coordinator-settings-home.ps1",
         "claude_machine_local.py", "claude-machine-local.sh", "claude-machine-local.ps1",
-        "resolve-coordinator-clone.cmd", "_resolve_claude_klabauter.py",
+        "resolve-coordinator-clone.cmd", "_resolve_agent_klabauter.py",
     )
     for name in legacy_names:
         (compat_bin_dst / name).write_text("stub", encoding="utf-8")
 
-    # A REAL fake claude-klabauter root with a nonempty coordinator/bin/ dir, so
+    # A REAL fake agent-klabauter root with a nonempty coordinator/bin/ dir, so
     # _derive_agent_helper_names(agent_bin) genuinely derives a nonempty
     # name set instead of hitting the RuntimeError fallback (derived_names
     # == ()). "fake-agent-helper" is the derived installed name; its
     # generated ".cmd" twin is swept alongside it (agent_helper_bin_names =
     # derived_names + the .cmd forms — see uninstall_legs.py leg #7).
-    fake_claude_klabauter_root = tmp_path / "fake_claude_klabauter_root"
-    agent_bin = fake_claude_klabauter_root / "coordinator" / "bin"
+    fake_agent_klabauter_root = tmp_path / "fake_agent_klabauter_root"
+    agent_bin = fake_agent_klabauter_root / "coordinator" / "bin"
     agent_bin.mkdir(parents=True)
     (agent_bin / "fake-agent-helper.py").write_text("stub", encoding="utf-8")
 
@@ -1225,7 +1225,7 @@ def test_uninstall_leg7_removes_legacy_compat_mirror_artifacts(tmp_path: Path, m
     monkeypatch.setenv("PATH", "/nonexistent-bin-dir")
     monkeypatch.setattr(
         uninstall_legs, "coordinator_engine_root_with_class",
-        lambda: (str(fake_claude_klabauter_root), "live-working-tree"),
+        lambda: (str(fake_agent_klabauter_root), "live-working-tree"),
     )
 
     assert uninstall_legs.uninstall_remove_substrate("full-remove") is True

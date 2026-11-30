@@ -1,4 +1,4 @@
-# Contributing to claude-klabauter
+# Contributing to agent-klabauter
 
 Thanks for your interest. This project is small, opinionated, and genuinely happy to receive
 patches.

@@ -197,7 +197,7 @@ baton.
 ## 4. Roster `tiers`
 
 Optional per-agent array in `execute_review` stages; values `lightweight | standard | full`.
-**Absent means every tier.** claude-klabauter reads the field and mints no size-to-reviewer table; the
+**Absent means every tier.** agent-klabauter reads the field and mints no size-to-reviewer table; the
 roster is DoE-owned. `coordinator:code-reviewer` runs at every tier, so a wave is never empty.
 
 ## 5. Folded judge fields

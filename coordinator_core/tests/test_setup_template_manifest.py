@@ -3,7 +3,7 @@ Tests for coordinator_core.install.substrate's manifest-reader,
 _load_setup_template_manifest().
 
 Port of: setup-templates-manifest.sh (DoE 6fb5fb37, 2026-07-22).
-b644d5a9's executable-surface relocation moved the manifest into claude-klabauter's
+b644d5a9's executable-surface relocation moved the manifest into agent-klabauter's
 own `coordinator/lib/setup-templates-manifest.py` as a plain
 Python module exporting SETUP_TEMPLATE_FILES / SETUP_TEMPLATE_EXEC_FILES /
 SETUP_TEMPLATE_HOOK_FILES (list[str]) — its own header is explicit that it is
@@ -12,10 +12,10 @@ _load_setup_template_manifest reads it back via importlib
 (spec_from_file_location — the hyphenated filename precludes a normal
 `import`), never by hand-duplicating the file list.
 
-Negative-spec: does NOT read the real claude-klabauter checkout — claude_klabauter_root
+Negative-spec: does NOT read the real agent-klabauter checkout — agent_klabauter_root
 is a tmp_path fixture shaping a synthetic `coordinator/lib/` tree, so this
 test has no cross-repo/cross-checkout path dependency and stays green
-regardless of what CLAUDE_KLABAUTER_ROOT resolves to on the running machine.
+regardless of what AGENT_KLABAUTER_ROOT resolves to on the running machine.
 """
 import pytest
 
@@ -53,23 +53,23 @@ def _write_manifest(tmp_path, body: str = _MANIFEST_BODY):
 
 
 def test_load_setup_template_manifest_parses_three_lists(tmp_path: Path) -> None:
-    claude_klabauter_root = _write_manifest(tmp_path)
-    files, exec_files, hook_files = _load_setup_template_manifest(claude_klabauter_root)
+    agent_klabauter_root = _write_manifest(tmp_path)
+    files, exec_files, hook_files = _load_setup_template_manifest(agent_klabauter_root)
     assert files == ["publish.sh", "publish_sync.py"]
     assert exec_files == ["publish.sh"]
     assert hook_files == ["percolate-hooks/README.md"]
 
 
 def test_load_setup_template_manifest_exec_files_subset_of_files(tmp_path: Path) -> None:
-    claude_klabauter_root = _write_manifest(tmp_path)
-    files, exec_files, _hook_files = _load_setup_template_manifest(claude_klabauter_root)
+    agent_klabauter_root = _write_manifest(tmp_path)
+    files, exec_files, _hook_files = _load_setup_template_manifest(agent_klabauter_root)
     assert set(exec_files) <= set(files)
 
 
 def test_load_setup_template_manifest_missing_file_raises(tmp_path: Path) -> None:
-    claude_klabauter_root = tmp_path
+    agent_klabauter_root = tmp_path
     with pytest.raises(SubstrateFatalError, match="not found"):
-        _load_setup_template_manifest(claude_klabauter_root)
+        _load_setup_template_manifest(agent_klabauter_root)
 
 
 def test_load_setup_template_manifest_empty_files_list_raises(tmp_path: Path) -> None:
@@ -78,9 +78,9 @@ def test_load_setup_template_manifest_empty_files_list_raises(tmp_path: Path) ->
         "SETUP_TEMPLATE_EXEC_FILES: list = []\n"
         "SETUP_TEMPLATE_HOOK_FILES: list = ['percolate-hooks/README.md']\n"
     )
-    claude_klabauter_root = _write_manifest(tmp_path, body=empty_body)
+    agent_klabauter_root = _write_manifest(tmp_path, body=empty_body)
     with pytest.raises(SubstrateFatalError, match="SETUP_TEMPLATE_FILES is empty"):
-        _load_setup_template_manifest(claude_klabauter_root)
+        _load_setup_template_manifest(agent_klabauter_root)
 
 
 def test_load_setup_template_manifest_missing_attr_raises(tmp_path: Path) -> None:
@@ -89,8 +89,8 @@ def test_load_setup_template_manifest_missing_attr_raises(tmp_path: Path) -> Non
         "SETUP_TEMPLATE_EXEC_FILES: list = ['publish.sh']\n"
         # SETUP_TEMPLATE_HOOK_FILES deliberately omitted.
     )
-    claude_klabauter_root = _write_manifest(tmp_path, body=body)
-    files, exec_files, hook_files = _load_setup_template_manifest(claude_klabauter_root)
+    agent_klabauter_root = _write_manifest(tmp_path, body=body)
+    files, exec_files, hook_files = _load_setup_template_manifest(agent_klabauter_root)
     # Missing attribute degrades to an empty list, not a crash — only
     # SETUP_TEMPLATE_FILES is a hard precondition (see docstring).
     assert files == ["publish.sh"]
@@ -99,15 +99,15 @@ def test_load_setup_template_manifest_missing_attr_raises(tmp_path: Path) -> Non
 
 def test_load_setup_template_manifest_syntax_error_raises_loud_not_traceback(tmp_path: Path) -> None:
     body = "SETUP_TEMPLATE_FILES: list = [\n"
-    claude_klabauter_root = _write_manifest(tmp_path, body=body)
+    agent_klabauter_root = _write_manifest(tmp_path, body=body)
     with pytest.raises(SubstrateFatalError, match="failed to import"):
-        _load_setup_template_manifest(claude_klabauter_root)
+        _load_setup_template_manifest(agent_klabauter_root)
 
 
-def test_load_setup_template_manifest_matches_live_claude_klabauter_oracle(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_setup_template_manifest_matches_live_agent_klabauter_oracle(monkeypatch: pytest.MonkeyPatch) -> None:
     """Parity oracle: the REAL setup-templates-manifest.py in this checkout's
     own coordinator/lib/ must import without error and every EXEC_FILES entry
-    must remain a subset of FILES. Uses CLAUDE_KLABAUTER_ROOT pinned to this checkout
+    must remain a subset of FILES. Uses AGENT_KLABAUTER_ROOT pinned to this checkout
     (deterministic — never the real machine registry), per the
     pin-the-root-in-tests convention."""
     from pathlib import Path

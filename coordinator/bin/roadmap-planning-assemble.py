@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# roadmap-planning-assemble — CLI trampoline over claude-klabauter
+# roadmap-planning-assemble — CLI trampoline over agent-klabauter
 # coordinator_core.roadmap_planning_assemble (the spine-seam computed-skill
 # assembler for `roadmap-planning`'s Phase 1 synthesis / N sprint
 # descriptors / cross-sprint edge set). Direct-import shape (mirrors
@@ -22,7 +22,7 @@
 #
 # HARD: no module-scope import of coordinator_core.ops anywhere on this
 # path — coordinator_core.roadmap_planning_assemble is imported lazily,
-# inside main(), only after CLAUDE_KLABAUTER_ROOT resolves. Mirrors sizing-assemble's
+# inside main(), only after AGENT_KLABAUTER_ROOT resolves. Mirrors sizing-assemble's
 # own shape verbatim (module-scope imports here are only os/sys).
 #
 # READ-ONLY — mutates nothing. roadmap_planning_assemble.brief() never
@@ -50,7 +50,7 @@ def _main(argv: list[str]) -> int:
     try:
         require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"roadmap-planning-assemble: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"roadmap-planning-assemble: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
 
     try:

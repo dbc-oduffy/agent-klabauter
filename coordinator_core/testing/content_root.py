@@ -2,7 +2,7 @@
 
 One `resolve_content_root()` for every test needing the coordinator content
 checkout, backed by `coordinator_core.content_root.read_content_root()` with a
-`CLAUDE_KLABAUTER_TEST_CONTENT_ROOT` override on top.
+`AGENT_KLABAUTER_TEST_CONTENT_ROOT` override on top.
 
 Negative-spec: does not validate the resolved root; callers apply their own
 site-specific existence gate.
@@ -16,8 +16,8 @@ from coordinator_core.content_root import read_content_root
 
 
 def resolve_content_root() -> str:
-    """`CLAUDE_KLABAUTER_TEST_CONTENT_ROOT` if set, else `read_content_root()`; "" when nothing resolves."""
-    override = os.environ.get("CLAUDE_KLABAUTER_TEST_CONTENT_ROOT")
+    """`AGENT_KLABAUTER_TEST_CONTENT_ROOT` if set, else `read_content_root()`; "" when nothing resolves."""
+    override = os.environ.get("AGENT_KLABAUTER_TEST_CONTENT_ROOT")
     if override:
         return override
     return read_content_root() or ""

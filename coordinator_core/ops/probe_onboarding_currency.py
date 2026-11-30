@@ -56,7 +56,7 @@ Interface — env-only (mirrors the original script; no CLI args):
                                             and coordinator-schema-version are
                                             co-located (true of the retired coordinator-content-repo
                                             layout, NOT of the current trampoline,
-                                            which migrated to claude-klabauter while
+                                            which migrated to agent-klabauter while
                                             coordinator-schema-version stayed in
                                             coordinator-content-repo's coordinator/ tree — see that
                                             trampoline's module docstring "Plugin-root

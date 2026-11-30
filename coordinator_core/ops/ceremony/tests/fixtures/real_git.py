@@ -85,7 +85,7 @@ def make_diverged_path(root: Path, rel: str, staged_content: str, worktree_conte
 
     ``git commit -- rel`` here would silently commit ``worktree_content``
     and discard the deliberately staged ``staged_content`` hunk -- this is
-    the claude-klabauter 506748a0 incident shape.
+    the agent-klabauter 506748a0 incident shape.
     """
     p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)

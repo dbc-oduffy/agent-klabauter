@@ -60,7 +60,7 @@ Negative-spec:
   - Does NOT re-derive the ratification/in_repo_capture format rule — composes
     ``schema_validate._memo_cf_distill_fate`` (F1 reuse) rather than re-implementing it.
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C16
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C16
 Authority:     docs/decisions/DR-228-distill-disposal-substrate-writer-category.md § D6
 """
 

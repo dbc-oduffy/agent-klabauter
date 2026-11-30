@@ -28,7 +28,7 @@ Negative-spec:
     - Never raises. Every failure mode (unwritable .cache, unencodable detail,
       OSError on write) is swallowed — this module's entire contract is
       best-effort, non-fatal recording.
-    - Not registered as a claude-klabauter op (no register_op / IPC surface) — this is a
+    - Not registered as a agent-klabauter op (no register_op / IPC surface) — this is a
       plain importable helper module, same disposition class as liveness.py:
       called in-process by a hook stub via direct import, not dispatched
       through coordinator_core.ipc.
@@ -46,7 +46,7 @@ from coordinator_core._settings_home import claude_config_dir
 
 # Generator-provenance declaration (coordinator_core/ops/generator_census). record_failure
 # writes a JSON marker under claude_config_dir()/.cache/async-hook-status/ --
-# a settings-home cache directory, never a tracked claude-klabauter repo artifact.
+# a settings-home cache directory, never a tracked agent-klabauter repo artifact.
 GENERATES = []
 
 

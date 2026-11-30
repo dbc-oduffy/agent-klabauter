@@ -238,7 +238,7 @@ ENGINE_TARGETS = ("main", "candidate")
 
 
 def register_engine(engine_root: str | None, engine_target: str | None) -> list[str]:
-    """Write `repos.claude_klabauter` / `engine.target` to the registry on a box with no engine
+    """Write `repos.agent_klabauter` / `engine.target` to the registry on a box with no engine
     yet resolvable; idempotent. Returns the `key=value` pairs asked for. ValueError on a root that
     is not an engine checkout or a target outside `ENGINE_TARGETS`."""
     pairs: dict[str, str] = {}
@@ -246,13 +246,13 @@ def register_engine(engine_root: str | None, engine_target: str | None) -> list[
         root = Path(engine_root).expanduser().resolve()
         if not (root / "coordinator_core").is_dir():
             raise ValueError(f"--engine-root {root} holds no coordinator_core/; pass the engine checkout")
-        pairs["repos.claude_klabauter"] = str(root)
+        pairs["repos.agent_klabauter"] = str(root)
     if engine_target:
         if engine_target not in ENGINE_TARGETS:
             raise ValueError(f"--engine-target must be one of {', '.join(ENGINE_TARGETS)}, got {engine_target!r}")
         pairs["engine.target"] = engine_target
-    if "repos.claude_klabauter" in pairs and pairs["repos.claude_klabauter"] not in sys.path:
-        sys.path.insert(0, pairs["repos.claude_klabauter"])
+    if "repos.agent_klabauter" in pairs and pairs["repos.agent_klabauter"] not in sys.path:
+        sys.path.insert(0, pairs["repos.agent_klabauter"])
     if pairs:
         from coordinator_core.machine_resolver import registry_set
         for key, value in pairs.items():
@@ -909,7 +909,7 @@ def step_engine_root(ctx: Ctx) -> StepResult:
         ctx.engine_root = root
         return StepResult(INHERITED, f"engine root {root}")
     return _fail("artifact", "engine root does not resolve",
-                 "clone the engine as a sibling of this plugin clone and register it: machine-local set repos.claude_klabauter <path>")
+                 "clone the engine as a sibling of this plugin clone and register it: machine-local set repos.agent_klabauter <path>")
 
 
 def _deps_blocked(ctx: Ctx) -> StepResult | None:
@@ -923,7 +923,7 @@ def step_engine_deps(ctx: Ctx) -> StepResult:
     script, why = _engine_setup_script()
     if script is None:
         ctx.engine_deps_failed = why
-        return _fail("load", why, "clone the engine as a sibling of this plugin clone and register it: machine-local set repos.claude_klabauter <path>")
+        return _fail("load", why, "clone the engine as a sibling of this plugin clone and register it: machine-local set repos.agent_klabauter <path>")
     rc, out = run(_py(str(script), "--deps-only", "--i-am-agent"), timeout=600)
     detail = out.splitlines()[-1] if out else f"exited {rc}"
     if rc == 0:
@@ -2018,7 +2018,7 @@ def step_plugin_update(ctx: Ctx) -> StepResult:
 def step_engine_setup(ctx: Ctx) -> StepResult:
     script, why = _engine_setup_script()
     if script is None:
-        return _fail("load", why, "clone the engine as a sibling of this plugin clone and register it: machine-local set repos.claude_klabauter <path>")
+        return _fail("load", why, "clone the engine as a sibling of this plugin clone and register it: machine-local set repos.agent_klabauter <path>")
     rc, out = run(_py(str(script)), timeout=600)
     detail = out.splitlines()[-1] if out else f"exited {rc}"
     return StepResult(RAN, detail) if rc == 0 else _fail_run("load", rc, detail)
@@ -2306,7 +2306,7 @@ def engine_channel() -> dict:
     """Engine checkout branch beside registry `engine.target`, with which governs. Report only:
     a mismatch is never resolved here and this installer never proposes `engine.target=main`."""
     flat = _registry_flat()
-    root = str(flat.get("repos.claude_klabauter") or "").strip()
+    root = str(flat.get("repos.agent_klabauter") or "").strip()
     branch = _checkout_branch(Path(root)) if root else None
     target = flat.get("engine.target")
     target = target if isinstance(target, str) and target else None
@@ -2754,7 +2754,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--permission-mode", default=os.environ.get("COORDINATOR_PERMISSION_MODE"),
                     help="harness permission_mode from hook input; adapts defaults")
     ap.add_argument("--format", choices=("json", "text"), default="json")
-    ap.add_argument("--engine-root", help="engine checkout to register as repos.claude_klabauter (cold box)")
+    ap.add_argument("--engine-root", help="engine checkout to register as repos.agent_klabauter (cold box)")
     ap.add_argument("--engine-target", choices=ENGINE_TARGETS, help="engine channel to register as engine.target")
     ap.add_argument("--host", action="append",
                     help="host whose own plugin registry the plan probes (repeatable; claude is always probed); "

@@ -99,7 +99,7 @@ class World:
         self.tmp = tmp_path
         self.capsys = capsys
         self.default_repo = tmp_path / "default-repo"
-        self.engine_repo = tmp_path / "claude-klabauter"
+        self.engine_repo = tmp_path / "agent-klabauter"
         self.routed = self.engine_repo / "coordinator"
         self.dest = tmp_path / "dest-repo"
         _init_repo(self.default_repo, self_origin=False)
@@ -114,7 +114,7 @@ class World:
 
         _write(self.routed / "bin" / "kept-tool", "#!/usr/bin/env python3\nprint('kept')\n")
         _write(self.routed / "bin" / "demoted.py", "demoted = 1\n")
-        self.source_head = _commit_with_modes(self.engine_repo, "claude-klabauter: seed bin", ("coordinator/bin/kept-tool",))
+        self.source_head = _commit_with_modes(self.engine_repo, "agent-klabauter: seed bin", ("coordinator/bin/kept-tool",))
         if os.name != "nt":
             os.chmod(self.routed / "bin" / "kept-tool", 0o755)
 
@@ -136,15 +136,15 @@ class World:
         monkeypatch.setattr(publish, "_resolve_percolate_root_and_rung", lambda **kw: (tmp, "test-rung"))
         monkeypatch.setattr(publish, "load_targets", lambda setup_dir, target_filter=None, **_: [row])
 
-        class _FakeClaudeKlabauter:
+        class _FakeAgentKlabauter:
             def resolve_target(self, store, name):
                 raise KeyError(name)
 
         publish._bootstrap_engine()
         from percolate import publish_sync as real_publish_sync
 
-        monkeypatch.setattr(publish, "_import_claude_klabauter_percolate", lambda: _FakeClaudeKlabauter())
-        monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_claude_klabauter, path: {})
+        monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _FakeAgentKlabauter())
+        monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
         monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp / "store.yaml")
         monkeypatch.setattr(publish, "resolve_percolate_identity_path", lambda setup_dir: tmp / "id")
         monkeypatch.setattr(publish, "check_identity_file_present", lambda path, setup_dir: tmp / "id")

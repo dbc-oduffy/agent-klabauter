@@ -1,5 +1,5 @@
 """Index-only landing convergence is fleet-wide: `commit_paths` converges an untouched supplied
-path and leaves an edited one alone in any target repo, including one with no claude-klabauter markers."""
+path and leaves an edited one alone in any target repo, including one with no agent-klabauter markers."""
 
 from __future__ import annotations
 
@@ -35,8 +35,8 @@ def _make_repo(root: Path, name: str, marker: bool) -> Path:
     files = {"a.txt": b"a0\n", "b.txt": b"b0\n"}
     if marker:
         (repo / ".coordinator-local").mkdir()
-        (repo / ".coordinator-local" / "marker").write_bytes(b"claude-klabauter\n")
-        files[".coordinator-local/marker"] = b"claude-klabauter\n"
+        (repo / ".coordinator-local" / "marker").write_bytes(b"agent-klabauter\n")
+        files[".coordinator-local/marker"] = b"agent-klabauter\n"
     for rel, data in files.items():
         (repo / rel).write_bytes(data)
     _run(repo, ["add", "--", *files])
@@ -44,7 +44,7 @@ def _make_repo(root: Path, name: str, marker: bool) -> Path:
     return repo
 
 
-@pytest.mark.parametrize("marker", [True, False], ids=["claude-klabauter-marked", "unmarked-second-repo"])
+@pytest.mark.parametrize("marker", [True, False], ids=["agent-klabauter-marked", "unmarked-second-repo"])
 def test_landing_converges_untouched_and_spares_edited_in_each_target_repo(
     tmp_path, monkeypatch, marker
 ):

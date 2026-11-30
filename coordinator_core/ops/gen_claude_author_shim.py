@@ -61,11 +61,11 @@ applied in the sibling port gen_claude_author_launcher.py).
 
 Transport-failure exit code note (porter-brief addendum § 3b): this module's own
 exit codes are pure CLI-usage/business codes (0 success, 1 failure) — it has no
-notion of a "transport" failure itself (no subprocess, no claude-klabauter-internal call).
+notion of a "transport" failure itself (no subprocess, no agent-klabauter-internal call).
 The DoE-side trampoline's engine-root-resolution / import-failure path (a distinct,
 outer transport-failure class) maps to a DEDICATED exit code 2 — never a reused
 business rc — per addendum rule A3b, so `run_required`-style callers can tell
-"the install step's own business logic failed" (1) apart from "the claude-klabauter engine
+"the install step's own business logic failed" (1) apart from "the agent-klabauter engine
 link is broken" (2).
 """
 
@@ -114,7 +114,7 @@ SHELL_FAMILIES = ("bash", "powershell")
 # Generator-provenance: writes the rendered shim under <CLAUDE_HOME|HOME>/
 # .claude/shell/claude-author-shim.sh and wires a sentinel block into the
 # operator's interactive rc (~/.bashrc or ~/.zshrc) -- entirely outside
-# claude-klabauter's own tracked tree.
+# agent-klabauter's own tracked tree.
 GENERATES = []
 
 

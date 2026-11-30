@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
 check-deferral-partial-strangle.py -- CLI trampoline: read-only consumer of
-Claude-klabauter's registered "deferral.detect_partial_strangle" op, via
+Agent-klabauter's registered "deferral.detect_partial_strangle" op, via
 coordinator/bin/lib/cc_invoke.py.
 
-Purpose: surface claude-klabauter's registered partial-strangle deferral probe during
+Purpose: surface agent-klabauter's registered partial-strangle deferral probe during
 fleet /workday-start, mirroring how check-engine-drift.py nudges on engine
 freshness drift. This is a READ-CONSUMER only -- the op is owned and invoked
-by claude-klabauter's coordinator_core package; this script never writes anything, it
+by agent-klabauter's coordinator_core package; this script never writes anything, it
 only invokes and renders.
 
 Invoke contract (via
@@ -22,13 +22,13 @@ cc_invoke.cc_invoke("deferral.detect_partial_strangle", {}, repo_root)):
   posture.
 
 Three-state rendering + error-silent rule:
-  - transport failure / RuntimeError (op unregistered / claude-klabauter not ready) -> silent.
+  - transport failure / RuntimeError (op unregistered / agent-klabauter not ready) -> silent.
   - result["state"] == "partial_strangles_found" -> print result["offer"].
   - result["state"] == "indeterminate" -> print result["notice"].
   - any other/unknown/missing state (including "clean") -> silent.
 
 Deliberate choice (not an oversight): a "partial_strangles_found" result may
-also carry a `notices` list riding alongside the `offer` (per claude-klabauter's
+also carry a `notices` list riding alongside the `offer` (per agent-klabauter's
 coordinator_core/ops/deferral_detect_partial_strangle.py). Per the spec memo,
 this trampoline renders `offer` only on that state -- it does not also print
 the sibling `notices` on the found path.
@@ -43,19 +43,19 @@ and non-empty, its value is parsed AS the bare `result` dict payload directly
 `error` key renders silent, and malformed JSON renders silent) -- the real
 cc_invoke() call below is skipped entirely. This lets
 check-deferral-partial-strangle.test.sh drive the rendering logic without a
-live claude-klabauter checkout. The seam is checked BEFORE engine-root resolution so
-tests do not need a real claude-klabauter checkout to exercise it.
+live agent-klabauter checkout. The seam is checked BEFORE engine-root resolution so
+tests do not need a real agent-klabauter checkout to exercise it.
 
-Spec backlink: cross-repo/inbox/2026-07-21-claude-klabauter-em-deferral-detectors-workday-start.md
+Spec backlink: cross-repo/inbox/2026-07-21-agent-klabauter-em-deferral-detectors-workday-start.md
 
 Negative-spec:
-  - Does NOT write anything -- claude-klabauter's deferral.detect_partial_strangle op
+  - Does NOT write anything -- agent-klabauter's deferral.detect_partial_strangle op
     owns its own state.
   - Does NOT hardcode the engine root -- resolves via cc_invoke's
-    _resolve_claude_klabauter_root() (env var -> settings-home pointer -> bash resolver).
-  - Does NOT hard-error or nag when the op is unregistered/claude-klabauter absent --
+    _resolve_agent_klabauter_root() (env var -> settings-home pointer -> bash resolver).
+  - Does NOT hard-error or nag when the op is unregistered/agent-klabauter absent --
     degrades to a fully silent skip (exit 0, no output). DoE is a consumer;
-    it must never nag about claude-klabauter's activation state.
+    it must never nag about agent-klabauter's activation state.
   - Does NOT re-implement the invoke transport -- imports and calls cc_invoke().
 """
 
@@ -89,17 +89,17 @@ def _fetch_result() -> dict:
         return result if isinstance(result, dict) else {}
 
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-    from cc_invoke import _resolve_claude_klabauter_root, cc_invoke  # noqa: E402
+    from cc_invoke import _resolve_agent_klabauter_root, cc_invoke  # noqa: E402
 
     try:
-        claude_klabauter_root = _resolve_claude_klabauter_root()
+        agent_klabauter_root = _resolve_agent_klabauter_root()
     except RuntimeError:
         return {}
-    if not claude_klabauter_root:
+    if not agent_klabauter_root:
         return {}
 
     try:
-        result = cc_invoke("deferral.detect_partial_strangle", {}, claude_klabauter_root)
+        result = cc_invoke("deferral.detect_partial_strangle", {}, agent_klabauter_root)
     except RuntimeError:
         return {}
     return result if isinstance(result, dict) else {}

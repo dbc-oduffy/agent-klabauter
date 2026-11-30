@@ -73,7 +73,7 @@ override is inert rather than wrong.
 Reading a gate-off registry therefore does NOT license "nothing local can
 be done". `coordinator/bin/claude-author.py` already defaults the variable
 on for every session it launches. What is still unexplained, and is a
-Claude-klabauter defect rather than a remote-flag fact, is that the default has not
+Agent-klabauter defect rather than a remote-flag fact, is that the default has not
 yet produced a bound inbox on the interactive path: measured 2026-08-15,
 45 records started after that launcher default landed and 0 of them carry
 `messaging_socket_path`. Until that is chased down, a `False` from
@@ -202,7 +202,7 @@ Negative-spec:
       clean errors — the `busy` precision figure and the staleness
       distribution do not depend on that threshold.
 
-      RULING (EM ruling, claude-klabauter-em, 2026-08-14, in response to DoE's
+      RULING (EM ruling, agent-klabauter-em, 2026-08-14, in response to DoE's
       memo `cross-repo/inbox/2026-08-13-coordinator-content-repo-em-session-state-surface-findings.md`):
       DoE's observation was correct — the ban IS broader than the 1465s
       `updatedAt` measurement alone supports — and it is kept broad
@@ -239,7 +239,7 @@ Negative-spec:
       apparently-orphaned claim — rests that mutual-exclusion verdict on
       this module's basis. Their live sample: 18 candidates, 9 live-peer,
       9 stale-claim, the takeover-authorizing half. Corroborated the same
-      day by a claude-klabauter pickup brief carrying the same two fields. Second
+      day by a agent-klabauter pickup brief carrying the same two fields. Second
       named cross-repo consumer after C1's; whether the ban widens to
       cover it stays a PM scope call, unchanged by this note.
 
@@ -419,7 +419,7 @@ class RegistryRecord:
     `pickup_assemble.compute_repo_identity_gate`'s containment + plausibility
     check) — this module stays a pure parser.
 
-    `name` is the harness-rendered peer label (e.g. `"claude-klabauter-57"`,
+    `name` is the harness-rendered peer label (e.g. `"agent-klabauter-57"`,
     ONE cryptographically-random-byte suffix over `slug(basename(cwd))` —
     see `coordinator_core.session.reachability`, which does not attempt to
     derive or validate it). `messaging_socket_path` is the opaque string the

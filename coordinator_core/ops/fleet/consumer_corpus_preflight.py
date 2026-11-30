@@ -4,14 +4,14 @@ consumer-corpus pre-flight.
 
 Purpose: report, PER REGISTERED FLEET REPO, how many ``state/handoffs/**`` +
 ``archive/handoffs/**`` records carry each ``kind`` frontmatter value — scanning
-CONSUMER trees (coordinator-content-repo, claude-klabauter, example-retrieval-repo, example-cockpit-repo,
+CONSUMER trees (coordinator-content-repo, agent-klabauter, example-retrieval-repo, example-cockpit-repo,
 Example-retrieval-repo-ue-addon, example-game-workbench-repo, example-market-data-repo), never just
 this repo's own corpus — AND fail loud the moment any counted LIVE value falls
 outside the live ``kind`` enum, or the fleet-repo set itself has silently
 fallen behind the registry. This closes the exact gap named in
 ``state/improvement-queue/2026-07-23-vocabulary-retirement-needs-consumer-corpus-
 preflight.yaml``: DR-084 C7 retired old-vocabulary dual-read tolerance on the
-strength of a test that scanned ONLY claude-klabauter's own corpus, while claude-klabauter's ops
+strength of a test that scanned ONLY agent-klabauter's own corpus, while agent-klabauter's ops
 execute INSIDE consumer repos against THEIR corpora — at retirement time
 Example-retrieval-repo was 100% un-migrated and example-cockpit-repo ~96% un-migrated, and
 nothing caught it before ceremony failures did. A producer-scoped oracle is the
@@ -42,7 +42,7 @@ carrying either vocabulary keep validating (see that file's own
 ``spinoff-goal``, ``spinoff-roadmap-creator``, and ``spike-result``). A record
 under ``archive/handoffs/`` — or under a nested ``archive/``/``.archive/`` dir
 inside ``state/handoffs/`` — on a retired kind is CORRECT, not stranded; the
-first cut of this hardening would have gated a re-vendor on claude-klabauter's
+first cut of this hardening would have gated a re-vendor on agent-klabauter's
 own 25 correctly-archived ``spinoff-roadmap`` records (0 live), and dozens more
 across example-retrieval-repo and example-market-data-repo. A gate that fires on correct data
 gets acknowledged reflexively and ignored, which is no better than the
@@ -107,7 +107,7 @@ tag)
 The discriminator that decides which enum governs a record is "is this record
 archived", never "which of the two scan bases (``state/handoffs/`` vs
 ``archive/handoffs/``) produced it". A record physically parked under a nested
-archive dir INSIDE ``state/handoffs/`` (claude-klabauter's hidden ``.archive/``,
+archive dir INSIDE ``state/handoffs/`` (agent-klabauter's hidden ``.archive/``,
 Example-game-workbench-repo's non-hidden ``archive/`` subdir) is governed by the
 SAME archived-schema enum as one under the repo-root ``archive/handoffs/``
 tree — both are archived, not live, corpus. ``_is_archived_record`` implements
@@ -117,7 +117,7 @@ case in one rule.
 
 Enum oracles: ``coordinator_core/frontmatter/schemas/handoff.schema.json``
 (live) and ``coordinator_core/frontmatter/schemas/handoff-archived.schema.json``
-(archived) — both vendored copies, authoritative for claude-klabauter's engine; this
+(archived) — both vendored copies, authoritative for agent-klabauter's engine; this
 module never reads across into DoE's tree. Both ``properties.kind.enum``
 lists are loaded fresh every run; a schema file that is missing, unparseable,
 or has no ``properties.kind.enum`` is a broken oracle and FAILS LOUD (raises
@@ -186,7 +186,7 @@ class PreflightOracleError(Exception):
 
 FLEET_REPO_KEYS: Dict[str, str] = {
     "coordinator-content-repo": "content_root",
-    "claude-klabauter": "claude_klabauter",
+    "agent-klabauter": "agent_klabauter",
     "project-rag": "project_rag",
     "cockpit": "example_cockpit_repo",
     "example-retrieval-repo-ue-addon": "project_rag_ue_addon",
@@ -215,7 +215,7 @@ NON_FLEET_EXCLUDED_KEYS: Dict[str, str] = {
     # not by name — the two aliases below resolve to a tree FLEET_REPO_KEYS
     # already scans under a different key, so promoting either would double-count
     # that repo's corpus and silently inflate every count this oracle reports.
-    "repos.claude_klabauter": "published engine mirror (percolate publish target), not an authoring EM working tree — its handoff corpus, if any, is a transformed copy of claude-klabauter's",
+    "repos.agent_klabauter": "published engine mirror (percolate publish target), not an authoring EM working tree — its handoff corpus, if any, is a transformed copy of agent-klabauter's",
     "repos.example_doctrine_repo": "ALIAS: resolves to the same tree as repos.content_root, already scanned as coordinator-content-repo — classifying it fleet would double-count that corpus",
     "repos.holodeck": "ALIAS: resolves to the same tree as repos.claude_unreal_holodeck, already scanned as example-game-workbench-repo — classifying it fleet would double-count that corpus",
     "repos.fleet_root": "the PARENT DIRECTORY holding the fleet's repos, not a repo itself — a scan rooted here would walk every tree at once",
@@ -235,7 +235,7 @@ def _iter_handoff_md_files(repo_root: Path) -> List[Path]:
     repo, distinct from the ``unresolvable`` bucket entirely.
 
     Traversal itself is unchanged from the first cut of this module: nested
-    archive directories under ``state/handoffs/`` — hidden (claude-klabauter's own
+    archive directories under ``state/handoffs/`` — hidden (agent-klabauter's own
     ``state/handoffs/.archive/``) OR NOT (example-game-workbench-repo's non-hidden
     ``state/handoffs/archive/`` subdir) — ARE walked and counted here, by
     design. What changed (2026-07-31 second-pass fix) is what happens to a

@@ -50,7 +50,7 @@ def candidate_source_roots() -> list[Path]:
     if override:
         return [Path(override)]
     live_tree_root = Path(__file__).resolve().parents[3]
-    return [live_tree_root.parent / "claude-klabauter"]
+    return [live_tree_root.parent / "agent-klabauter"]
 
 
 def resolve_stamped_source_root() -> Optional[Path]:

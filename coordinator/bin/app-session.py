@@ -57,7 +57,7 @@ field):
     5 — the result is ok:false (refusal, incomplete run) or the wait lapsed.
 
 Spec backlink: cross-repo/inbox/2026-08-15-*-app-session-ops-need-a-cli-entrypoint.md
-Spec backlink: claude-klabauter coordinator_core/ops/app_session.py
+Spec backlink: agent-klabauter coordinator_core/ops/app_session.py
 
 Negative-spec: does NOT re-implement config resolution, runtime resolution,
 argv-splitting, handle persistence, or PID/create-time liveness

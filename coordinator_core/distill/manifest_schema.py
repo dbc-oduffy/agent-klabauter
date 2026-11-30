@@ -36,7 +36,7 @@ Negative-spec: this module performs no writes, no subprocess calls, and makes no
 PM-authorization or guard-verdict judgment calls — it only shapes and validates
 the dicts the op tier assembles and stamps.
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C9
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C9
 """
 
 from __future__ import annotations

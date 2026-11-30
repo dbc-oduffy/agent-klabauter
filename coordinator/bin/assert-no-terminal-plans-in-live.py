@@ -34,10 +34,10 @@ def _query_terminal_paths() -> list[str]:
 
 
 def _coordinator_state_root() -> str | None:
-    from cc_invoke import _resolve_claude_klabauter_root, ensure_engine_on_path  # noqa: E402
+    from cc_invoke import _resolve_agent_klabauter_root, ensure_engine_on_path  # noqa: E402
 
     try:
-        _resolve_claude_klabauter_root()
+        _resolve_agent_klabauter_root()
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return None

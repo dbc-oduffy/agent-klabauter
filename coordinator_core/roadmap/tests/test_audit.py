@@ -8,10 +8,10 @@ from typing import List, Optional
 
 import pytest
 
-from coordinator_core._claude_klabauter_root import clear_machine_local_cache
+from coordinator_core._agent_klabauter_root import clear_machine_local_cache
 from coordinator_core.roadmap.audit import (
     _count_verdict,
-    _claude_klabauter_root,
+    _agent_klabauter_root,
     _machine_local_get,
     _parse_pending_stubs,
     parse_keep_cluster_ids,
@@ -30,9 +30,9 @@ from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 @pytest.fixture(autouse=True)
 def _reset_shared_machine_local_cache() -> None:
-    """The shared ``_machine_local_get`` (coordinator_core._claude_klabauter_root, R4) is
+    """The shared ``_machine_local_get`` (coordinator_core._agent_klabauter_root, R4) is
     memoized per (key, resolved impl path) at MODULE scope. Without this reset,
-    a test that resolves ``repos.claude_klabauter`` under one MACHINE_LOCAL_IMPL/
+    a test that resolves ``repos.agent_klabauter`` under one MACHINE_LOCAL_IMPL/
     COORDINATOR_SETTINGS_HOME combination leaks its cached result into a later
     test using the same (now-stale) impl path but a different env, producing a
     false pass or false failure depending on test order."""
@@ -114,7 +114,7 @@ def _write_reconciliation(path: Path, count: int) -> None:
 
 
 def test_validate_run_id_accepts_lowercase_alnum_hyphen() -> None:
-    assert validate_run_id("claude-klabauter-strangler-2026-07-04") is None
+    assert validate_run_id("agent-klabauter-strangler-2026-07-04") is None
 
 
 @pytest.mark.parametrize("bad", ["", "Bad-Id", "-leading-hyphen", "under_score", "UP"])
@@ -598,7 +598,7 @@ def test_run_audit_dual_spelling_both_legacy_and_canonical_kind_found(
 
 
 # ---------------------------------------------------------------------------
-# resolve_repo_root / _state_root / _claude_klabauter_root / resolve_data_root —
+# resolve_repo_root / _state_root / _agent_klabauter_root / resolve_data_root —
 # The DATA_ROOT/state-root resolution chain had
 # zero direct unit tests despite ~50 lines of module docstring justifying it
 # as a genuine correctness fix over the oracle. A test exercising
@@ -643,76 +643,76 @@ def test_state_root_meta_repo_resolves_via_engine_root_env(
 ) -> None:
     fake_claude_home = tmp_path / "fake-claude-home"
     fake_claude_home.mkdir()
-    fake_claude_klabauter = tmp_path / "fake-claude-klabauter-repo"
-    fake_claude_klabauter.mkdir()
+    fake_agent_klabauter = tmp_path / "fake-agent-klabauter-repo"
+    fake_agent_klabauter.mkdir()
     monkeypatch.setenv("CLAUDE_HOME", str(fake_claude_home))
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(fake_claude_klabauter))
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(fake_agent_klabauter))
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
-    assert _state_root(fake_claude_home) == fake_claude_klabauter / "state"
+    assert _state_root(fake_claude_home) == fake_agent_klabauter / "state"
 
 
-def test_state_root_meta_repo_unresolvable_claude_klabauter_root_fails_loud(
+def test_state_root_meta_repo_unresolvable_agent_klabauter_root_fails_loud(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_claude_home = tmp_path / "fake-claude-home"
     fake_claude_home.mkdir()
     monkeypatch.setenv("CLAUDE_HOME", str(fake_claude_home))
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
     monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(tmp_path / "does-not-exist.py"))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "no-settings-home"))
 
-    with pytest.raises(RuntimeError, match="CLAUDE_KLABAUTER_ROOT is"):
+    with pytest.raises(RuntimeError, match="AGENT_KLABAUTER_ROOT is"):
         _state_root(fake_claude_home)
 
 
 def test_engine_root_env_override_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", "/explicit/override")
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
-    assert _claude_klabauter_root() == "/explicit/override"
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
+    assert _agent_klabauter_root() == "/explicit/override"
 
 
-def test_retired_claude_klabauter_root_env_no_longer_answers(
+def test_retired_agent_klabauter_root_env_no_longer_answers(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """C14 closed the dual-read window: `coordinator_engine_root_env` still
-    READS `CLAUDE_KLABAUTER_ROOT` (to emit the retired advisory and a census row) but
+    READS `AGENT_KLABAUTER_ROOT` (to emit the retired advisory and a census row) but
     never RETURNS it. A set-but-retired old name must not resolve, or the
     rename it completes is cosmetic."""
-    monkeypatch.setenv("CLAUDE_KLABAUTER_ROOT", "/retired/name")
+    monkeypatch.setenv("AGENT_KLABAUTER_ROOT", "/retired/name")
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "no-settings-home"))
     monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(tmp_path / "does-not-exist.py"))
 
-    assert _claude_klabauter_root() is None
+    assert _agent_klabauter_root() is None
 
 
 def test_engine_root_wins_while_both_are_set(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Precedence is load-bearing: a stale `CLAUDE_KLABAUTER_ROOT` inherited from an
+    """Precedence is load-bearing: a stale `AGENT_KLABAUTER_ROOT` inherited from an
     ancestor process must never override a fresh `COORDINATOR_ENGINE_ROOT`
     set by the immediate parent."""
-    monkeypatch.setenv("CLAUDE_KLABAUTER_ROOT", "/stale/ancestor")
+    monkeypatch.setenv("AGENT_KLABAUTER_ROOT", "/stale/ancestor")
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", "/fresh/parent")
-    assert _claude_klabauter_root() == "/fresh/parent"
+    assert _agent_klabauter_root() == "/fresh/parent"
 
 
-def test_claude_klabauter_root_none_when_fully_unresolvable(
+def test_agent_klabauter_root_none_when_fully_unresolvable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "no-settings-home"))
     monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(tmp_path / "does-not-exist.py"))
 
-    assert _claude_klabauter_root() is None
+    assert _agent_klabauter_root() is None
 
 
 def test_machine_local_get_missing_impl_returns_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(tmp_path / "does-not-exist.py"))
-    assert _machine_local_get("repos.claude_klabauter") is None
+    assert _machine_local_get("repos.agent_klabauter") is None
 
 
 def test_resolve_data_root_root_flag_wins(tmp_path: Path) -> None:
@@ -765,10 +765,10 @@ def test_main_root_flag_consumed_runs_audit(tmp_path: Path) -> None:
 
 def test_main_config_error_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
     # A foreseeable config gap (unresolvable
-    # CLAUDE_KLABAUTER_ROOT) is a usage/config error, exit 1 — not this module's own
+    # AGENT_KLABAUTER_ROOT) is a usage/config error, exit 1 — not this module's own
     # documented exit-3 "unexpected internal error" contract.
     def _boom(root_flag: Optional[str], cwd: Optional[Path] = None) -> Path:
-        raise RuntimeError("audit-roadmap: repo_root is the meta-repo but CLAUDE_KLABAUTER_ROOT is unresolvable")
+        raise RuntimeError("audit-roadmap: repo_root is the meta-repo but AGENT_KLABAUTER_ROOT is unresolvable")
 
     monkeypatch.setattr("coordinator_core.roadmap.audit.resolve_data_root", _boom)
 

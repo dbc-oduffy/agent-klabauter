@@ -1,11 +1,11 @@
 # coordinator → git-history commit-trailer producer contract (FROZEN)
 
 > **What this is.** The FROZEN producer-side contract of the git commit-trailer set that the
-> coordinator control-plane engine (**claude-klabauter**) derives and emits via the `commit.anchors` op.
+> coordinator control-plane engine (**agent-klabauter**) derives and emits via the `commit.anchors` op.
 > It defines the trailer key set, per-key source, grain, cardinality, and durable-join semantics,
 > so that **example-retrieval-repo** can build its typed ingest and **example-cockpit-repo** can build its
-> intent→reality display against a stable schema — without further co-design on the claude-klabauter side.
-> claude-klabauter *derives and stamps*; rag *ingests and serves*; cockpit *displays over rag's surface*.
+> intent→reality display against a stable schema — without further co-design on the agent-klabauter side.
+> agent-klabauter *derives and stamps*; rag *ingests and serves*; cockpit *displays over rag's surface*.
 >
 > **Who consumes this.** A context-less example-retrieval-repo EM building the commit-edge ingest path, and
 > a context-less example-cockpit-repo EM building the intent→reality display. Everything needed to
@@ -21,7 +21,7 @@
 > **Status: FROZEN — co-design closed 2026-07-05, v1.0.** All three freeze-gate items are
 > resolved (see § 0, Freeze-gate items): item 1 (rag↔cockpit `workstate-query` v8 alignment)
 > closed bilaterally by rag + cockpit; item 2 (`source_kind: git_commit` enum) notify-at-freeze
-> → DoE/central; item 3 (claude-klabauter `commit.anchors` op + invocation shim) shipped. Sibling EMs
+> → DoE/central; item 3 (agent-klabauter `commit.anchors` op + invocation shim) shipped. Sibling EMs
 > build against this frozen schema. Post-freeze changes follow the reader-widen-before-writer-flips
 > co-ratified bump protocol (§ 5.2); consumers are notified via cross-repo memo before any
 > breaking change.
@@ -49,9 +49,9 @@
 >   not to extraction-pattern or cardinality changes — but the changelog entry and memo both name
 >   this a semantics change, not an additive widen, so a consumer cannot mistake it for one.
 >
->   **§ 5.2 step 3 gate is split, not blanket-deferred.** Step 3 ("claude-klabauter begins emitting only
+>   **§ 5.2 step 3 gate is split, not blanket-deferred.** Step 3 ("agent-klabauter begins emitting only
 >   after both consumers confirm") gates *rag's and cockpit's own decision to consume* the new
->   surface — theirs to make, not claude-klabauter's landing gate. It does NOT gate claude-klabauter's own internal
+>   surface — theirs to make, not agent-klabauter's landing gate. It does NOT gate agent-klabauter's own internal
 >   work: the recording (C1) and the query CLI (C4) land now, since nothing here is visible to a
 >   consumer until they query it — no round trip is in the critical path of landing.
 >
@@ -74,7 +74,7 @@
 >   an existing omit-on-ambiguity check*, not to the trailer's key/grain/enum/cardinality/
 >   extraction pattern, so it does not change this entry's § 5.2 conclusion. Source:
 >   `docs/plans/2026-08-19-commit-scoping-keys-on-the-baton.md`, tasks C6, C7B.
-> - **2026-08-10 (producer-count correction):** § 1.2's "claude-klabauter has TWO independent producers of
+> - **2026-08-10 (producer-count correction):** § 1.2's "agent-klabauter has TWO independent producers of
 >   this one FK" corrected to THREE: `commit.anchors`, `coordinator-prepare-commit-msg`, and the
 >   previously-unnamed `coordinator_core/git/commit_trailers.py::compute_missing_trailer_args`,
 >   invoked by `coordinator_core/ops/ceremony/git_native.py::commit_scoped`'s diverged/commit-tree
@@ -92,7 +92,7 @@
 >   trailer emitted by `commit.anchors`) is unchanged; it follows the reader-widen-before-
 >   writer-flips protocol (§ 5.2) like any other additive change. Before this, `Resolves:`
 >   was a documented convention (`coordinator/docs/wiki/resolves-commit-trailer.md`) with
->   **zero** producers fleet-wide (0 commits in claude-klabauter's entire history carried it)
+>   **zero** producers fleet-wide (0 commits in agent-klabauter's entire history carried it)
 >   — `rollup_derive.py`'s sole ship-state oracle join
 >   (`--grep=Resolves: {artifact_id}`, exact-key-verified) therefore returned
 >   `no-resolving-commits` for every deliverable ever shipped. The oracle's join is left
@@ -120,14 +120,14 @@
 > - **2026-07-17:** `Closes:` added to § 1.1's key table. This does **not** reopen the FROZEN
 >   v1.0 co-design gate — `Closes:` is not derived/stamped by `commit.anchors` (the surface this
 >   freeze governs); it is a pre-existing author-supplied git-trailer convention that a *separate*
->   claude-klabauter subsystem (the emit-time `commit_closures` section porter) now reads. Documented here
+>   agent-klabauter subsystem (the emit-time `commit_closures` section porter) now reads. Documented here
 >   so this table stays the single registry of recognized commit trailers (the Staff Engineer F9). Source:
 >   `docs/plans/2026-07-17-commit-closure-emission-fact.md`.
 > - **2026-07-05 (FROZEN, v1.0):** co-design closed — all three freeze-gate items resolved.
 >   Item 1 (rag↔cockpit `workstate-query` v8 alignment) closed bilaterally (rag `d5370eeab`
 >   trailer-edge-query-spec + `4bff8ce43` trailer-edge-key-pin; cockpit confirmed; DR §7 resolved).
 >   Item 2 (`source_kind: git_commit`) notify-at-freeze → DoE/central (ships with rag surface (b)).
->   Item 3 (claude-klabauter `commit.anchors` op + shim) shipped (`043b214` C1–C4, `9f3ad55` shim,
+>   Item 3 (agent-klabauter `commit.anchors` op + shim) shipped (`043b214` C1–C4, `9f3ad55` shim,
 >   `da13148` workstream-complete). Trigger memo:
 >   `cross-repo/inbox/2026-07-05-cockpit-rag-alignment-closed-freeze-gate-a.md`.
 > - **2026-07-04 (PROPOSED):** initial authoring from plan D1 + co-design resolution; rag
@@ -136,34 +136,34 @@
 >   vendored-pin confirmed by both consumers.
 >
 > **Spec backlinks.**
-> - Plan (source of truth): `docs/plans/2026-07-04-claude-klabauter-commit-anchor-stamper.md`
+> - Plan (source of truth): `docs/plans/2026-07-04-agent-klabauter-commit-anchor-stamper.md`
 > - Co-design resolution: plan § Co-design resolution (2026-07-04)
 > - Deliverable spine: `docs/decisions/DR-207-deliverable-spine-initiative-entity.md`
 > - Tri-plane boundary: `docs/decisions/2026-07-03-tri-plane-ownership-boundary.md` (superseded
 >   on read-model ownership / dual-write ban by
 >   `docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md`)
-> - DoE ratification memo: `cross-repo/inbox/2026-07-04-claude-klabauter-stamper-ratify-and-wedge-closed.md`
+> - DoE ratification memo: `cross-repo/inbox/2026-07-04-agent-klabauter-stamper-ratify-and-wedge-closed.md`
 > - rag co-design reply: `cross-repo/inbox/2026-07-04-rag-consumed-subset-trailer-contract.md`
 
 ---
 
 ## 0. Contract summary (read this first)
 
-Claude-klabauter's `commit.anchors` op (`COMPUTE_ONLY` — see plan D2, AC2) derives a structured git trailer
+Agent-klabauter's `commit.anchors` op (`COMPUTE_ONLY` — see plan D2, AC2) derives a structured git trailer
 block from the live operational read-model and returns it as text. The existing
 `coordinator-prepare-commit-msg` hook (DoE surface) stamps that block onto every coordinator-session
 commit, extending the already-in-use `Session-Id:` trailer injection.
 
-The result is a set of **six trailer keys** per commit — five derived by claude-klabauter, one already-in-place
+The result is a set of **six trailer keys** per commit — five derived by agent-klabauter, one already-in-place
 (`Session-Id:`). Dual-legible by construction: plainly human-readable in `git log`; machine-extractable
 via `git interpret-trailers` and `git log --format='%(trailers:key=...)'`.
 
 A **seventh key, `Closes:`**, is documented in § 1.1 alongside these six for registry
 completeness, but it is architecturally distinct: it is **not derived or stamped by
 `commit.anchors`** — it is a pre-existing author-supplied convention (the commit author writes
-`Closes: <ID>` themselves) that claude-klabauter's *emit-time* `commit_closures` section porter reads via
+`Closes: <ID>` themselves) that agent-klabauter's *emit-time* `commit_closures` section porter reads via
 a git-native trailer scan (see `example-retrieval-repo-producer-contract.md § 2.5`). It is included here so
-this table remains the single source of truth for every commit trailer claude-klabauter's tooling
+this table remains the single source of truth for every commit trailer agent-klabauter's tooling
 recognizes, derived or not.
 
 An **eighth key, `Resolves:`**, is a completion-grain trailer ALSO derived and stamped by
@@ -174,12 +174,12 @@ workstream-complete / ship-handoff completion event only (gated on a staged
 (membership vs. completion) and different emission gate (every commit vs. completion-event-only).
 
 **Three planes, three roles:**
-- **claude-klabauter** — derives anchors from its live read-model; stamps trailers; owns this contract.
+- **agent-klabauter** — derives anchors from its live read-model; stamps trailers; owns this contract.
 - **example-retrieval-repo** — ingests the trailer stream from git history into its typed store; owns the query surface.
 - **example-cockpit-repo** — displays the intent→reality graph over **rag's** `workstate-query` surface,
-  not directly from claude-klabauter.
+  not directly from agent-klabauter.
 
-**Producer precision guarantee.** A *present* trailer key is a high-confidence edge; claude-klabauter stamps only
+**Producer precision guarantee.** A *present* trailer key is a high-confidence edge; agent-klabauter stamps only
 what it can resolve unambiguously. An *absent* key is a safe null, never a guess. A wrong stamped anchor
 is worse than none — cockpit renders it with confidence as a false edge.
 
@@ -189,7 +189,7 @@ is worse than none — cockpit renders it with confidence as a false edge.
 |---|------|-------|--------|
 | 1 | **rag ↔ cockpit `workstate-query` v8 alignment** — rag exposes trailer edges keyed on logical-repo identity so cockpit adds one query-mapping entry, not a second transport. | rag + cockpit bilateral | **RESOLVED** — closed bilaterally (rag `d5370eeab` + `4bff8ce43`; cockpit confirmed; DR §7 resolved 2026-07-05) |
 | 2 | **`source_kind: git_commit`** provenance enum extension — rag needs a new `source_kind` value for the commit stream; the enum is coordinator-owned and routes via DoE/central on freeze notification. | coordinator (DoE surface, notified at freeze) | **notify-at-freeze** — DoE/central notified at freeze; ships with rag surface (b), not a pre-freeze blocker |
-| 3 | **claude-klabauter ships `commit.anchors` op + invocation shim + finalizes this contract** (plan AC1/AC2/AC7) → DoE wires the `prepare-commit-msg` hook (gated on this delivery). | claude-klabauter (op + shim) → DoE (hook wiring) | **SHIPPED** — `043b214` C1–C4, `9f3ad55` shim, `da13148` workstream-complete |
+| 3 | **agent-klabauter ships `commit.anchors` op + invocation shim + finalizes this contract** (plan AC1/AC2/AC7) → DoE wires the `prepare-commit-msg` hook (gated on this delivery). | agent-klabauter (op + shim) → DoE (hook wiring) | **SHIPPED** — `043b214` C1–C4, `9f3ad55` shim, `da13148` workstream-complete |
 
 *Sibling EMs build against this frozen schema. Any post-freeze key-set delta surfaces through the
 reader-widen path (§ 5) — no breaking change, no re-dispatch.*
@@ -207,14 +207,14 @@ derived/stamped by `commit.anchors`, at the completion event only.
 
 | Trailer key | Source | Grain | Cardinality | Durable join key? | Example value |
 |-------------|--------|-------|-------------|-------------------|---------------|
-| `Plan:` | plan file present in commit diff; OR active plan in read-model (D2 DD#1 freshness-gated) | display / human-legible | 0..1 | **NO** — rename-fragile path | `docs/plans/2026-07-04-claude-klabauter-commit-anchor-stamper.md` |
-| `Plan-Id:` | `plan_id` frontmatter field of the same plan source | plan-grain | 0..1 | **YES** — durable `pln-…` minted id | `pln-claude-klabauter-commit-anchor-stamper-q-29b891` |
-| `Deliverable-Id:` | `deliverable_id` frontmatter field (DR-207 deliverable-spine key) | deliverable-grain | 0..1 | **YES** — durable `dlv-…` minted id; cross-entity join | `dlv-claude-klabauter-commit-anchor-stamper-queryable-g-2064ae` |
+| `Plan:` | plan file present in commit diff; OR active plan in read-model (D2 DD#1 freshness-gated) | display / human-legible | 0..1 | **NO** — rename-fragile path | `docs/plans/2026-07-04-agent-klabauter-commit-anchor-stamper.md` |
+| `Plan-Id:` | `plan_id` frontmatter field of the same plan source | plan-grain | 0..1 | **YES** — durable `pln-…` minted id | `pln-agent-klabauter-commit-anchor-stamper-q-29b891` |
+| `Deliverable-Id:` | `deliverable_id` frontmatter field (DR-207 deliverable-spine key) | deliverable-grain | 0..1 | **YES** — durable `dlv-…` minted id; cross-entity join | `dlv-agent-klabauter-commit-anchor-stamper-queryable-g-2064ae` |
 | `Nature:` | EM-supplied; defaulted from commit subject-prefix taxonomy (§ 1.3) | classification facet | **0..1** (present when subject prefix is resolvable or override supplied) | **NO** — display/filter facet, not a join key | `infra` |
 | `Anchor:` | nearest live handoff/pickup basename in read-model (D2 DD#1 freshness-gated) | handoff/continuity-thread | 0..1 | **NO** — human-legible breadcrumb only (§ 1.2) | `handoff/2026-07-04_strang-01-tc3` |
 | `Session-Id:` | already stamped by existing `coordinator-prepare-commit-msg` hook | session-grain | **1** (always present) | **YES** — durable commit→session edge; transitive root | `<session-uuid>` |
 | `Closes:` | **author-supplied** git-trailer convention — NOT derived/stamped by `commit.anchors`; consumed at emit time by the `commit_closures` section porter (§ 1.2a) | work-item reference | 0..N (per commit; multiple `Closes:` values recognized) | **YES** — but the join key is `(repo, item_id, sha)`, a write-time-per-row identity, not a single durable id (docs/plans/2026-07-17-commit-closure-emission-fact.md DECISION-4) | `RECS-42` |
-| `Resolves:` | derived/stamped by `commit.anchors` — same `deliverable_id` as `Deliverable-Id:` (staged plan frontmatter), emitted ONLY when a completion entry (`archive/completed/*.md`) is ALSO in the staged diff (the completion-event gate; § 1.2b) | completion-grain (contrast `Deliverable-Id:`'s membership-grain) | **0..1 from this producer** (this op resolves at most one staged plan per commit, mirroring `Deliverable-Id:`; the `Resolves:` convention itself is 0..N-capable per `coordinator/docs/wiki/resolves-commit-trailer.md` for a hand-authored multi-artifact commit, but `commit.anchors` never emits more than one) | **YES** — durable `dlv-…` minted id; the fleet's sole ship-state oracle join (`rollup_derive.py`, unchanged by this addition) | `dlv-claude-klabauter-commit-anchor-stamper-queryable-g-2064ae` |
+| `Resolves:` | derived/stamped by `commit.anchors` — same `deliverable_id` as `Deliverable-Id:` (staged plan frontmatter), emitted ONLY when a completion entry (`archive/completed/*.md`) is ALSO in the staged diff (the completion-event gate; § 1.2b) | completion-grain (contrast `Deliverable-Id:`'s membership-grain) | **0..1 from this producer** (this op resolves at most one staged plan per commit, mirroring `Deliverable-Id:`; the `Resolves:` convention itself is 0..N-capable per `coordinator/docs/wiki/resolves-commit-trailer.md` for a hand-authored multi-artifact commit, but `commit.anchors` never emits more than one) | **YES** — durable `dlv-…` minted id; the fleet's sole ship-state oracle join (`rollup_derive.py`, unchanged by this addition) | `dlv-agent-klabauter-commit-anchor-stamper-queryable-g-2064ae` |
 | `Commit-Token:` | `coordinator_core.ops.ceremony.commit_pipeline.commit()` — minted `uuid4().hex` per call, appended before the message is written to its temp file (docs/plans/2026-08-08-a-landed-commit-reported-as-failed.md, W1) | producer-internal verification token | **1** (always present on every commit `commit_pipeline.commit()` makes) | **NO** — producer-internal verification token, not a join key; matched by this call's own post-commit `git log --grep` to resolve `committed_sha` on the agree branch, never read back by any other consumer | `a1b2c3d4e5f6...` (32 hex chars) |
 
 ### 1.2 Grain and join-key semantics — critical distinctions
@@ -226,14 +226,14 @@ on `Plan:`.
 
 **`Plan-Id:` is the durable plan-grain join.** `pln-…` minted ids are stable across file moves,
 renames, and archival. rag joins commit→plan on `Plan-Id:`; `Plan:` is ignored for graph construction.
-Both come from the same frontmatter claude-klabauter already reads; emitting `Plan-Id:` is free. `Plan:` is
+Both come from the same frontmatter agent-klabauter already reads; emitting `Plan-Id:` is free. `Plan:` is
 retained in the schema purely for human legibility in `git log`.
 
 **`Deliverable-Id:` is the durable cross-entity join (DR-207 spine).** `dlv-…` is the coarser
 deliverable-grain key spanning plans, commits, and sessions. It is the cross-entity join key from
 DR-207's deliverable-spine initiative. Consumers join commit→deliverable on this key.
 
-**The key is `Deliverable-Id:`, never bare `Deliverable:` (ruled 2026-07-28).** claude-klabauter has THREE
+**The key is `Deliverable-Id:`, never bare `Deliverable:` (ruled 2026-07-28).** agent-klabauter has THREE
 independent producers of this one FK (2026-08-10 correction — a prior revision of this paragraph
 said TWO): `commit.anchors` (`coordinator_core/ops/commit_anchors.py`, staged plan frontmatter,
 ceremony path), `coordinator/bin/coordinator-prepare-commit-msg` (session-shape, every commit —
@@ -245,7 +245,7 @@ precisely why a third, independent producer exists: `commit_scoped`'s diverged b
 own resolution of the same FK because it cannot rely on `coordinator-prepare-commit-msg` firing.
 All three spell the key the same way today (`Deliverable-Id:`), same `dlv-…` value space, same
 commit→deliverable edge. `Deliverable-Id:` wins on three counts: every consumer already reads it
-(claude-klabauter's `coverage.py` DAG attribution and `execute_plan_assemble/close_out_and_stamp.py`,
+(agent-klabauter's `coverage.py` DAG attribution and `execute_plan_assemble/close_out_and_stamp.py`,
 Example-retrieval-repo's `workstate_store` ingest), it is 84-commits-to-4 in live history, and it matches the
 `-Id`-suffix convention the sibling id-valued keys follow (`Plan-Id:`, `Session-Id:` — bare
 `Plan:` is the path, not an id).
@@ -278,7 +278,7 @@ producers needed a plan to acquire.
 
 Because `%(trailers:key=X)` is an **exact** key match and not a prefix match, the bare spelling
 was not a cosmetic inconsistency: it read as empty for every consumer in the fleet and errored
-nowhere. The four `Deliverable:`-stamped commits in claude-klabauter history predate the ruling; they are
+nowhere. The four `Deliverable:`-stamped commits in agent-klabauter history predate the ruling; they are
 still session-attributed via `coverage.py`'s no-`Deliverable-Id` legacy fallback, so no backfill
 is required. New consumers MUST NOT add a bare-`Deliverable:` fallback read — there is no live
 producer of it.
@@ -340,7 +340,7 @@ item their commit closes. This contract registers it (§ 1.1) so the trailer key
 single source of truth, but its producer/consumer wiring is distinct:
 
 - **Producer:** the commit author (or their tooling), not `commit.anchors`.
-- **Reader:** claude-klabauter's *emit-time* `commit_closures` section porter (not the commit-time
+- **Reader:** agent-klabauter's *emit-time* `commit_closures` section porter (not the commit-time
   `prepare-commit-msg` hook), which runs one bounded `git log
   --format=%(trailers:key=Closes,valueonly)` scan (house precedent: this contract's own §2.1
   extraction pattern; also `coverage.py`'s `Session-Id:` extraction) and stamps
@@ -455,13 +455,13 @@ A commit stamped by the `commit.anchors` op (all keys resolved):
 execute(C4-contract): add commit-trailer producer contract (PROPOSED)
 
 Authors the coordinator_core/contract/commit-trailer-producer-contract.md,
-the PROPOSED trailer producer contract for the claude-klabauter commit-anchor stamper.
+the PROPOSED trailer producer contract for the agent-klabauter commit-anchor stamper.
 Mirrors the cockpit/rag contract shape. Freezes on co-design close.
 
 Nature: docs
-Plan: docs/plans/2026-07-04-claude-klabauter-commit-anchor-stamper.md
-Plan-Id: pln-claude-klabauter-commit-anchor-stamper-q-29b891
-Deliverable-Id: dlv-claude-klabauter-commit-anchor-stamper-queryable-g-2064ae
+Plan: docs/plans/2026-07-04-agent-klabauter-commit-anchor-stamper.md
+Plan-Id: pln-agent-klabauter-commit-anchor-stamper-q-29b891
+Deliverable-Id: dlv-agent-klabauter-commit-anchor-stamper-queryable-g-2064ae
 Anchor: handoff/2026-07-04_strang-01-tc3
 Session-Id: <session-uuid>
 Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
@@ -473,8 +473,8 @@ multi-live-ambiguous → omitted per precision-over-recall):
 ```
 fix: correct partition registry key collision on concurrent lookup
 
-Plan-Id: pln-claude-klabauter-commit-anchor-stamper-q-29b891
-Deliverable-Id: dlv-claude-klabauter-commit-anchor-stamper-queryable-g-2064ae
+Plan-Id: pln-agent-klabauter-commit-anchor-stamper-q-29b891
+Deliverable-Id: dlv-agent-klabauter-commit-anchor-stamper-queryable-g-2064ae
 Nature: bugfix
 Session-Id: <session-uuid>
 Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
@@ -518,7 +518,7 @@ starved for weeks with nothing surfaced anywhere.
 
 **A present key is a high-confidence edge. An absent key is a safe null, never a guess.**
 
-Claude-klabauter's `commit.anchors` op resolves only what it can pin unambiguously from the live read-model:
+Agent-klabauter's `commit.anchors` op resolves only what it can pin unambiguously from the live read-model:
 
 - **`Plan:` / `Plan-Id:` / `Deliverable-Id:`** — emitted only when exactly one plan is unambiguously
   active (plan file in the diff is the self-verifying ground-truth branch; read-model-derived branch
@@ -554,7 +554,7 @@ producers to parity with it.
 
 ### 4.1 example-retrieval-repo (ingest)
 
-rag ingests the trailer set from git history into its typed store. Claude-Klabauter's producer side is agnostic
+rag ingests the trailer set from git history into its typed store. Agent-Klabauter's producer side is agnostic
 to rag's ingest mechanics — the following are **rag-internal** and are NOT part of this contract:
 
 - rag's temporal model (immutable-event, insert-once) and the "no `current_commits` resolver"
@@ -567,7 +567,7 @@ to rag's ingest mechanics — the following are **rag-internal** and are NOT par
 value for the commit stream. The `source_kind` enum is coordinator-owned (lives in the
 `artifact-shape-contract/`); DoE/central will be notified at contract freeze so the enum can be
 extended additively. This extension follows reader-widen-before-writer-flips — rag widens its
-validator to accept `git_commit` before claude-klabauter emits it.
+validator to accept `git_commit` before agent-klabauter emits it.
 
 **Join keys for rag's store:**
 
@@ -583,20 +583,20 @@ validator to accept `git_commit` before claude-klabauter emits it.
 
 **rag ↔ cockpit query-surface alignment (freeze-gate item 1).** cockpit requires trailer edges
 exposed via rag's `workstate-query` v8 envelope keyed on logical-repo identity. Rag's trailer-edge
-query must land joinable in that envelope. This is a rag↔cockpit bilateral surface; claude-klabauter carries
+query must land joinable in that envelope. This is a rag↔cockpit bilateral surface; agent-klabauter carries
 the freeze flag but does not own or constrain the surface shape.
 
 ### 4.2 example-cockpit-repo (display)
 
 Cockpit displays the intent→reality graph over **example-retrieval-repo's `workstate-query` surface** — NOT
-directly from claude-klabauter or from raw git history. The tri-plane boundary is load-bearing here:
-Claude-klabauter emits authoritative disk-truth; rag is the durable system-of-record and query surface.
-Cockpit queries rag, not claude-klabauter.
+directly from agent-klabauter or from raw git history. The tri-plane boundary is load-bearing here:
+Agent-klabauter emits authoritative disk-truth; rag is the durable system-of-record and query surface.
+Cockpit queries rag, not agent-klabauter.
 
 **`Nature:` as a first-class filter facet.** cockpit consumes `Nature:` as an additive-only filter
 dimension. Treat the enum vocabulary (§ 1.4) as stable and versioned — new values arrive via the
 reader-widen-before-writer-flips protocol, never as silent renames. Cockpit widens its filter set
-before claude-klabauter emits a new value.
+before agent-klabauter emits a new value.
 
 ---
 
@@ -621,11 +621,11 @@ after completing its widen.
 
 All post-freeze changes follow **reader-widen-before-writer-flips**:
 
-1. Claude-klabauter notifies rag and cockpit via cross-repo memo, naming the added/changed key and the
+1. Agent-klabauter notifies rag and cockpit via cross-repo memo, naming the added/changed key and the
    effective date.
 2. Each consumer widens its ingest/display (accepts the new value; old behavior unchanged for existing
    values) and replies confirming readiness.
-3. Claude-klabauter begins emitting the new key/value only after both consumers confirm.
+3. Agent-klabauter begins emitting the new key/value only after both consumers confirm.
 
 **Additive changes** (new `Nature:` enum value, new optional trailer key, relaxed cardinality):
 follow the widen-before-flip protocol; no schema version bump.
@@ -679,18 +679,18 @@ this contract**:
 - **rag's ingest implementation** — temporal model, watermark driver, `git log` walk mechanics,
   `(source_path, content_hash)` cache-invalidation implementation. Example-retrieval-repo's own design surface.
 - **rag's `workstate-query` HTTP projection shapes** — the v8 surface shape, query endpoint design,
-  SSE/pull mechanics. Example-retrieval-repo's output, not claude-klabauter's.
+  SSE/pull mechanics. Example-retrieval-repo's output, not agent-klabauter's.
 - **cockpit's display UI and query-mapping entries** — filter facets, intent→reality graph rendering,
   the single query-mapping entry cockpit adds to join rag's workstate-query surface. Example-cockpit-repo's
   own design surface.
 - **The DoE append-hook wiring** — editing `coordinator-prepare-commit-msg` to call `commit.anchors`
   and inject the returned block. DoE surface (`coordinator-prepare-commit-msg` lives in
-  `coordinator-content-repo/coordinator/bin/`); claude-klabauter proposes via memo + PM-relay per
+  `coordinator-content-repo/coordinator/bin/`); agent-klabauter proposes via memo + PM-relay per
   `CLAUDE.md § Cross-repo writes`. The hook wiring is the DoE consultation deliverable (AC6 ratified).
 - **`commit.anchors` op implementation** — handler code, DD#1 freshness cross-check mechanics,
   subject-prefix taxonomy lookup, `OP_CLASSIFICATION` and `_OP_KEY_SCOPE` registration entries.
   Implementation slices C1-op and C2-register.
-- **The claude-klabauter invocation shim** (`bin/claude-klabauter-commit-anchors.py`) — the fail-open shim the DoE hook
+- **The agent-klabauter invocation shim** (`bin/agent-klabauter-commit-anchors.py`) — the fail-open shim the DoE hook
   execs. Implementation slice C3-shim.
 - **Historical backfill** — stamping trailers onto commits predating this feature. Possible follow-on;
   slice-1 is stamp-going-forward only.
@@ -701,5 +701,5 @@ this contract**:
 
 ---
 
-<!-- producer-contract: claude-klabauter commit-anchor stamper — coordinator→git-history trailer schema.
+<!-- producer-contract: agent-klabauter commit-anchor stamper — coordinator→git-history trailer schema.
      FROZEN (2026-07-05, v1.0) on co-design close — three gate items resolved (see § 0). -->

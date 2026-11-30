@@ -56,7 +56,7 @@ def _git(cwd: Path, *args: str) -> str:
 def _init_repo(root: Path) -> None:
     root.mkdir()
     _git(root, "init", "-q")
-    _git(root, "config", "user.email", "t@claude-klabauter.test")
+    _git(root, "config", "user.email", "t@agent-klabauter.test")
     _git(root, "config", "user.name", "T")
     _git(root, "config", "commit.gpgsign", "false")
     (root / ".gitattributes").write_bytes(b"* -text\n")

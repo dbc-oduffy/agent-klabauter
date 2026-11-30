@@ -532,7 +532,7 @@ static int accept_candidate(char *root, size_t root_len, int rung, const char *l
  * stamped candidate wins (an unstamped one falls to the next rung):
  *   1. env-var override (`ENGINE_ROOT_ENV_OVERRIDE`)
  *   2. the sidecar file next to this executable
- *   3. <settings-home>/machine-local/.claude-klabauter-root
+ *   3. <settings-home>/machine-local/.agent-klabauter-root
  * No rung resolving makes `fall_through` refuse. Returns 0 with
  * `*out` unwritten when no rung yields a stamped root. */
 static int resolve_engine_root(char **out, size_t *out_len) {
@@ -573,7 +573,7 @@ static int resolve_engine_root(char **out, size_t *out_len) {
     char home[PATH_MAX];
     char pointer_path[PATH_MAX];
     if (settings_home_path(home, sizeof(home)) &&
-        snprintf(pointer_path, sizeof(pointer_path), "%s/machine-local/.claude-klabauter-root",
+        snprintf(pointer_path, sizeof(pointer_path), "%s/machine-local/.agent-klabauter-root",
                  home) < (int)sizeof(pointer_path)) {
         size_t len = 0;
         int why = RUNG_UNREADABLE;

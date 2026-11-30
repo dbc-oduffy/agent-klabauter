@@ -32,7 +32,7 @@ def _record(name, socket, cwd: str = "/repo"):
 
 
 def test_reachable_shape(monkeypatch: pytest.MonkeyPatch) -> None:
-    snap = {"sid-a": _record("claude-klabauter-57", "/sock/a.sock")}
+    snap = {"sid-a": _record("agent-klabauter-57", "/sock/a.sock")}
     monkeypatch.setattr(hr, "snapshot", lambda: snap)
     monkeypatch.setattr(hr, "self_record", lambda: None)
 
@@ -44,13 +44,13 @@ def test_reachable_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     # SendMessage target (reachability's module docstring, measured live
     # 2026-08-13). Matched by shape rather than a literal digest so the
     # test pins the contract, not a re-typed sha256 of the fixture socket.
-    assert re.fullmatch(r"claude-klabauter-57 \[[0-9a-f]{6,12}\]", result["address"])
+    assert re.fullmatch(r"agent-klabauter-57 \[[0-9a-f]{6,12}\]", result["address"])
     assert result["reason"] is None
     assert result["candidates"] == []
 
 
 def test_own_session_shape(monkeypatch: pytest.MonkeyPatch) -> None:
-    snap = {"sid-self": _record("claude-klabauter-99", "/sock/self.sock")}
+    snap = {"sid-self": _record("agent-klabauter-99", "/sock/self.sock")}
     monkeypatch.setattr(hr, "snapshot", lambda: snap)
     monkeypatch.setattr(hr, "self_record", lambda: ("sid-self", 1))
 
@@ -71,7 +71,7 @@ def test_missing_param_degrades_to_not_reachable() -> None:
 def test_not_reachable_reason_reaches_the_wire(monkeypatch: pytest.MonkeyPatch) -> None:
     """A live-but-unaddressable peer and a nonexistent session are both
     `not_reachable`; only `reason` tells a JSON-RPC caller which it got."""
-    snap = {"sid-live": _record("claude-klabauter-57", None)}
+    snap = {"sid-live": _record("agent-klabauter-57", None)}
     monkeypatch.setattr(hr, "snapshot", lambda: snap)
     monkeypatch.setattr(hr, "self_record", lambda: None)
 
@@ -89,7 +89,7 @@ def test_fallback_channel_reaches_the_wire_and_is_repo_conditional(monkeypatch: 
     (this_repo / "subdir").mkdir(parents=True)
     sibling_repo.mkdir()
 
-    snap = {"sid-live": _record("claude-klabauter-57", None, cwd=str(this_repo / "subdir"))}
+    snap = {"sid-live": _record("agent-klabauter-57", None, cwd=str(this_repo / "subdir"))}
     monkeypatch.setattr(hr, "snapshot", lambda: snap)
     monkeypatch.setattr(hr, "self_record", lambda: None)
 
@@ -106,8 +106,8 @@ def test_ambiguous_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.session.reachability import Candidate, ResolveResult
 
     candidates = [
-        Candidate(session_id="5d3d5763-aaaa", name="claude-klabauter-a1", ref="ab", address="claude-klabauter-a1 [ab]"),
-        Candidate(session_id="5d3d5763-bbbb", name="claude-klabauter-b2", ref="cd", address="claude-klabauter-b2 [cd]"),
+        Candidate(session_id="5d3d5763-aaaa", name="agent-klabauter-a1", ref="ab", address="agent-klabauter-a1 [ab]"),
+        Candidate(session_id="5d3d5763-bbbb", name="agent-klabauter-b2", ref="cd", address="agent-klabauter-b2 [cd]"),
     ]
     monkeypatch.setattr(
         mod.reachability,
@@ -121,11 +121,11 @@ def test_ambiguous_shape(monkeypatch: pytest.MonkeyPatch) -> None:
         "5d3d5763-aaaa",
         "5d3d5763-bbbb",
     }
-    assert result["candidates"][0]["address"] == "claude-klabauter-a1 [ab]"
+    assert result["candidates"][0]["address"] == "agent-klabauter-a1 [ab]"
 
 
 def test_caller_messaging_gate_is_present_on_every_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
-    snap = {"sid-a": _record("claude-klabauter-57", "/sock/a.sock")}
+    snap = {"sid-a": _record("agent-klabauter-57", "/sock/a.sock")}
     monkeypatch.setattr(hr, "snapshot", lambda: snap)
     monkeypatch.setattr(hr, "self_record", lambda: None)
 
@@ -145,7 +145,7 @@ def test_caller_messaging_gate_is_present_on_every_outcome(monkeypatch: pytest.M
 
 
 def test_caller_messaging_gate_separates_asked_and_unbound_from_never_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    snap = {"sid-live": _record("claude-klabauter-57", None)}
+    snap = {"sid-live": _record("agent-klabauter-57", None)}
     monkeypatch.setattr(hr, "snapshot", lambda: snap)
     monkeypatch.setattr(hr, "self_record", lambda: None)
 
@@ -174,7 +174,7 @@ def test_caller_messaging_gate_separates_asked_and_unbound_from_never_asked(monk
 
 
 def test_caller_messaging_gate_does_not_change_outcome_reason_or_address(monkeypatch: pytest.MonkeyPatch) -> None:
-    snap = {"sid-a": _record("claude-klabauter-57", "/sock/a.sock")}
+    snap = {"sid-a": _record("agent-klabauter-57", "/sock/a.sock")}
     monkeypatch.setattr(hr, "snapshot", lambda: snap)
     monkeypatch.setattr(hr, "self_record", lambda: None)
 

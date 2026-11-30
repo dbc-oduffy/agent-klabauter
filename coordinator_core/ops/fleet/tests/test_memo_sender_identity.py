@@ -1,14 +1,14 @@
 """
 Tests for coordinator_core.ops.fleet._memo_compose's sender-identity resolution —
 the DoE `e267d18336` fix (coordinator-content-repo-bc withdrew the Ask-1 concurrence that had
-excused a fixed `_ENGINE_ACTOR_ID = "claude-klabauter-engine"` literal in `from:`).
+excused a fixed `_ENGINE_ACTOR_ID = "agent-klabauter-engine"` literal in `from:`).
 
 Covers:
   - a falsy `from_id` resolves to a RESOLVED RECEIVER (the sending repo's own
     registered identity), never the old fixed literal.
   - a sending repo registered as a publish-target mirror resolves to the
     mirror's declared OWNER, not the mirror's own unaddressable alias — the
-    exact `claude-klabauter-em` -> `claude-klabauter-em` case the defect report
+    exact `agent-klabauter-em` -> `agent-klabauter-em` case the defect report
     cites.
   - `resolve_and_assert_sender_id` warns once at compose time, and still
     composes, when a defaulted sender identity does not resolve to anything
@@ -77,14 +77,14 @@ class TestEngineDefaultedSenderResolvesToRegisteredReceiver:
     def test_falsy_from_id_resolves_to_sending_repo_own_identity(
         self, tmp_path, monkeypatch
     ):
-        sender = _make_sender_root(tmp_path / "claude-klabauter")
-        claude_home = _make_claude_home(tmp_path, {"claude_klabauter": sender})
+        sender = _make_sender_root(tmp_path / "agent-klabauter")
+        claude_home = _make_claude_home(tmp_path, {"agent_klabauter": sender})
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
 
         resolved = resolve_sender_id(None, root=str(sender))
 
-        assert resolved == "claude-klabauter-em"
-        assert resolved != "claude-klabauter-engine"
+        assert resolved == "agent-klabauter-em"
+        assert resolved != "agent-klabauter-engine"
 
     def test_explicit_from_id_still_passes_through_unchanged(self, tmp_path, monkeypatch):
         assert resolve_sender_id("some-caller-em", root=str(tmp_path)) == "some-caller-em"

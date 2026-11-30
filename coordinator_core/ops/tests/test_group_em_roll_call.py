@@ -100,7 +100,7 @@ def test_bad_params_are_caller_errors(home):
 def _goal(**over):
     goal = {
         "goal_id": "G1", "target": "p95 < 500ms", "measured_now": "420ms", "gap": "none",
-        "next_lever": "cache roster", "expected_gain": "-80ms", "owner": "claude-klabauter-0e", "eta": "2026-12-01",
+        "next_lever": "cache roster", "expected_gain": "-80ms", "owner": "agent-klabauter-0e", "eta": "2026-12-01",
     }
     goal.update(over)
     return goal

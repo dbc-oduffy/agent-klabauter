@@ -36,7 +36,7 @@ _REPO_MODULE_PATH = (
     pathlib.Path(__file__).resolve().parents[3]
     / "dist"
     / "mirror-native"
-    / "claude-klabauter"
+    / "agent-klabauter"
     / ".github"
     / "scripts"
     / "_repo.py"

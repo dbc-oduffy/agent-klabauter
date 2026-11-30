@@ -52,8 +52,8 @@ def _repo(root: Path, rel: str, text: str) -> str:
     return _git(root, "rev-parse", "HEAD")
 
 
-def _claude_klabauter(tmp_path: Path, target: str, *, base_text: str | None = None) -> Path:
-    root = tmp_path / "claude-klabauter"
+def _agent_klabauter(tmp_path: Path, target: str, *, base_text: str | None = None) -> Path:
+    root = tmp_path / "agent-klabauter"
     (root / "scripts").mkdir(parents=True)
     script = root / "scripts" / "falsify.py"
     script.write_text(_script(target), encoding="utf-8")
@@ -74,7 +74,7 @@ def _objective(root: Path) -> dict:
 
 
 def test_discriminating_falsifier_passes_and_pins(tmp_path):
-    root = _claude_klabauter(tmp_path, "lens.md")
+    root = _agent_klabauter(tmp_path, "lens.md")
     sha = _repo(tmp_path / "work", "lens.md", "Lens 8\n")
     res = calibrate({"run_id": RUN, "at": "wave0", "credited": [{"sha": sha, "repo_root": str(tmp_path / "work"),
                                                                   "axes": ["lens8"]}]}, root)
@@ -91,7 +91,7 @@ def test_discriminating_falsifier_passes_and_pins(tmp_path):
 def test_calibration_run_dir_is_ledgered_for_the_run_end_reap(tmp_path):
     from coordinator_core.ops.dispatch_emit import run_scratch
 
-    root = _claude_klabauter(tmp_path, "lens.md")
+    root = _agent_klabauter(tmp_path, "lens.md")
     sha = _repo(tmp_path / "work", "lens.md", "Lens 8\n")
     calibrate({"run_id": RUN, "at": "wave0", "credited": [{"sha": sha, "repo_root": str(tmp_path / "work"),
                                                             "axes": ["lens8"]}]}, root)
@@ -105,7 +105,7 @@ def test_ledger_write_failure_never_breaks_calibration(tmp_path, monkeypatch):
         raise OSError("ledger unwritable")
 
     monkeypatch.setattr(run_scratch, "record_paths", boom)
-    root = _claude_klabauter(tmp_path, "lens.md")
+    root = _agent_klabauter(tmp_path, "lens.md")
     sha = _repo(tmp_path / "work", "lens.md", "Lens 8\n")
     res = calibrate({"run_id": RUN, "at": "wave0", "credited": [{"sha": sha, "repo_root": str(tmp_path / "work"),
                                                                   "axes": ["lens8"]}]}, root)
@@ -113,7 +113,7 @@ def test_ledger_write_failure_never_breaks_calibration(tmp_path, monkeypatch):
 
 
 def test_pass_with_stale_candidate_sha_fails_instead_of_passing_unpinned(tmp_path):
-    root = _claude_klabauter(tmp_path, "lens.md")
+    root = _agent_klabauter(tmp_path, "lens.md")
     sha = _repo(tmp_path / "work", "lens.md", "Lens 8\n")
     path = root / "state" / "warp" / RUN / oc.OBJECTIVE_FILE
     path.write_text(json.dumps({**_objective(root), "falsifier_candidate_sha256": "0" * 64}), encoding="utf-8")
@@ -124,8 +124,8 @@ def test_pass_with_stale_candidate_sha_fails_instead_of_passing_unpinned(tmp_pat
     assert _objective(root)["falsifier_sha256"] is None
 
 
-def test_run_e_replay_claude_klabauter_file_falsifier_fails_against_doe_commit(tmp_path):
-    root = _claude_klabauter(tmp_path, "skills/lens.md")
+def test_run_e_replay_agent_klabauter_file_falsifier_fails_against_doe_commit(tmp_path):
+    root = _agent_klabauter(tmp_path, "skills/lens.md")
     sha = _repo(tmp_path / "doe", "coordinator/lens.md", "Lens 8\n")
     res = calibrate({"run_id": RUN, "at": "wave0", "credited": [{"sha": sha, "repo_root": str(tmp_path / "doe"),
                                                                   "axes": ["lens8"]}]}, root)
@@ -138,7 +138,7 @@ def test_run_e_replay_claude_klabauter_file_falsifier_fails_against_doe_commit(t
 def test_spawn_count_is_one_falsifier_at_base_plus_archive_and_falsifier_per_credited_sha(tmp_path, monkeypatch):
     from coordinator_core.ops.dispatch_emit import objective_calibrate as mod
 
-    root = _claude_klabauter(tmp_path, "lens.md")
+    root = _agent_klabauter(tmp_path, "lens.md")
     shas = [_repo(tmp_path / f"w{i}", "lens.md", f"Lens 8 {i}\n") for i in range(2)]
     counts = {"falsifier": 0, "archive": 0}
     real_run, real_stream = mod.subprocess.run, mod.run_git_stream

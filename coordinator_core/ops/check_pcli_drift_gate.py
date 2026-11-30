@@ -11,7 +11,7 @@ Workflow scripts against the `dispatch_feed` contract. If that contract and
 the live `Workflow` `agent()` option surface silently diverge, the failure
 surfaces at execute-plan time — the most expensive dispatch shape in the
 fleet. Only an EM session holding the `Workflow` tool can read the live API,
-so this claude-klabauter-resident gate cannot read it directly; it compares two files
+so this agent-klabauter-resident gate cannot read it directly; it compares two files
 DoE already produced. **The staleness leg (below) is not incidental hygiene
 — it is the entire live-detection mechanism.** The contract-vs-capture diff
 alone can only catch DoE editing their own schema; nothing else in this gate

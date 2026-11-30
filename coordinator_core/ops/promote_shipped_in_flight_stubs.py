@@ -70,7 +70,7 @@ stamp_abort_count) rather than one global boolean:
 This was previously "0 always" (matching the retired bash oracle's
 `set -euo pipefail` + `|| true` fallbacks); AC3/AC14 require the
 stamp-write-failure case to survive as a caller-visible signal, so the
-unconditional-0 contract no longer holds. A claude-klabauter-link/import failure at
+unconditional-0 contract no longer holds. A agent-klabauter-link/import failure at
 the DoE-side trampoline layer still degrades to exit 0 with a loud stderr
 diagnostic (never-block posture, per the porter-brief addendum's
 transport-failure rule for best-effort/advisory scripts) — that failure

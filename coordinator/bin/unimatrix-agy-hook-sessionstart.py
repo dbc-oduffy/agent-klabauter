@@ -143,8 +143,8 @@ def _resolve_engine_root(engine_root=None):
         lib_dir = str(HERE / "lib")
         if lib_dir not in sys.path:
             sys.path.insert(0, lib_dir)
-        from cc_invoke import resolve_colocated_claude_klabauter_root
-        found = resolve_colocated_claude_klabauter_root(str(Path(__file__).resolve()))
+        from cc_invoke import resolve_colocated_agent_klabauter_root
+        found = resolve_colocated_agent_klabauter_root(str(Path(__file__).resolve()))
         if found:
             root = Path(found)
             if root.is_absolute():

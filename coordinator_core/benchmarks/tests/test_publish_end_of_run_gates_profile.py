@@ -120,7 +120,7 @@ def test_find_drift_rules_skips_a_literal_the_row_protects(tmp_path: Path) -> No
 
 def test_drift_probe_makes_both_literal_gates_false_and_the_clean_tree_passes(publish, tmp_path: Path) -> None:
     target = _tree(tmp_path)
-    ctx = SimpleNamespace(engine_claude_klabauter=object())
+    ctx = SimpleNamespace(engine_agent_klabauter=object())
     clean = prof.gate_calls(publish, ctx, [(target, _SECTION)], tmp_path, tmp_path)
     assert prof._quiet(clean["repo_key_literal"])[0] is True
     assert prof._quiet(clean["live_identifier"])[0] is True

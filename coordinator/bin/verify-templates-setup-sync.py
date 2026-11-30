@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-verify-templates-setup-sync.py — CLI trampoline over claude-klabauter
+verify-templates-setup-sync.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.verify_templates_setup_sync.
 
 Drift oracle over the setup/ tracked set: template<->live byte parity,
-template<->repo-root byte parity, and (for publish_sync.py) the claude-klabauter
+template<->repo-root byte parity, and (for publish_sync.py) the agent-klabauter
 dispatch contract. Inspect-only: reports drift per tracked relpath, exits
 non-zero on any leg's failure. There is no
 --fix flag — recovery is manual and template-as-authoritative (`cp
@@ -14,7 +14,7 @@ the outward-only publish doctrine (state/lessons/2026-07-06-verify-
 templates-setup-sync-sh-fix-is-ba.yaml).
 
 Spec backlink: docs/plans/2026-05-21-generic-percolation-via-coordinator-install.md § Step 3 [DEAD-CITATION: plan file never committed to this repo]
-Port target: claude-klabauter coordinator_core/ops/verify_templates_setup_sync.py
+Port target: agent-klabauter coordinator_core/ops/verify_templates_setup_sync.py
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
     return run_op_main
 
@@ -43,7 +43,7 @@ def _resolve_plugin_root() -> str:
     <content_root()>/coordinator.
 
     This does NOT derive from this script's own __file__ location: this
-    executable lives in claude-klabauter while coordinator/templates/
+    executable lives in agent-klabauter while coordinator/templates/
     stayed in coordinator-content-repo per DR-047, so self-location no longer resolves
     to a directory containing templates/ (see
     verify-templates-bin-sync.py's _resolve_plugin_root() for the same fix

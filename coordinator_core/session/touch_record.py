@@ -426,7 +426,7 @@ def record_carries_content(record_path: "Path | str") -> bool:
     the file and writes nothing leaves a zero-byte record that reads as
     "drained" to the gate AND as "already_drained" to the migration -- the
     drain cannot repair what it half-did, and the gate reports green over it.
-    Measured 2026-08-27 on claude-klabauter: eight sessions, 167 legacy claims
+    Measured 2026-08-27 on agent-klabauter: eight sessions, 167 legacy claims
     stranded against empty siblings, gate reporting zero undrained.
 
     Unreadable (OSError, undecodable bytes) returns False -- both callers
@@ -1942,9 +1942,14 @@ def project_live_claims(
             reasons.extend(stream_reasons)
 
     merged = _merge_across_streams(per_stream_claims)
-    live_claims = {
-        path: event
-        for path, event in merged.items()
-        if event.verb == VERB_TOUCH and session_live(event.session_id, cwd)
-    }
+    verdicts: dict[str, bool] = {}
+    live_claims = {}
+    for path, event in merged.items():
+        if event.verb != VERB_TOUCH:
+            continue
+        sid = event.session_id
+        if sid not in verdicts:
+            verdicts[sid] = session_live(sid, cwd)
+        if verdicts[sid]:
+            live_claims[path] = event
     return TouchProjection(claims=live_claims, degraded=degraded, degrade_reasons=tuple(reasons))

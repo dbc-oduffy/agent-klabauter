@@ -17,15 +17,15 @@ CLI usage (mirrors the bash oracle byte-for-byte):
 Options:
     --check   Print generated content to stdout without writing to disk.
 
-Exit-code contract (main()), UNCHANGED from the bash oracle — no claude-klabauter-engine
+Exit-code contract (main()), UNCHANGED from the bash oracle — no agent-klabauter-engine
 transport call exists inside this module (no cc_invoke / IPC round-trip):
     0  — success (file written, or --check printed).
     1  — fail-loud: not inside a git repository; a HAND fence pair is absent or
          malformed on an existing target (generator refuses to overwrite an
-         unparseable HAND region); or the claude-klabauter/state-root resolver failed
-         (coordinator_claude_klabauter_root_with_class() raised, including the
+         unparseable HAND region); or the agent-klabauter/state-root resolver failed
+         (coordinator_agent_klabauter_root_with_class() raised, including the
          published-engine-mirror refusal reused from
-         coordinator_core.state_root._claude_klabauter_state).
+         coordinator_core.state_root._agent_klabauter_state).
     2  — CLI usage error (unknown argument).
 
 Behavior:
@@ -82,7 +82,7 @@ from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.ops._relative_link import relative_markdown_target
 from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.state_root import StateRootError
-from coordinator_core.state_root import _claude_klabauter_state as _guarded_claude_klabauter_state
+from coordinator_core.state_root import _agent_klabauter_state as _guarded_agent_klabauter_state
 
 # Generator-provenance declaration (C2, coordinator_core/ops/generator_census reader).
 # THIS module is the real implementer of the write (main() below) -- `sources`
@@ -117,18 +117,18 @@ def _resolve_state_root(repo_root: str) -> str:
     coordinator/lib/coordinator-state-root.py (the only rule this script's bare
     `coordinator_state_root` call site exercises — no --central/--subject/--artifact).
 
-    Returns `<claude_klabauter_root>/state` when repo_root IS the coordinator meta-repo,
+    Returns `<agent_klabauter_root>/state` when repo_root IS the coordinator meta-repo,
     else `<repo_root>/state`.
 
-    Raises RuntimeError (coordinator_claude_klabauter_root's own remediation text) when
-    repo_root IS the meta-repo but CLAUDE_KLABAUTER_ROOT cannot be resolved — matches the
+    Raises RuntimeError (coordinator_agent_klabauter_root's own remediation text) when
+    repo_root IS the meta-repo but AGENT_KLABAUTER_ROOT cannot be resolved — matches the
     bash oracle's fail-loud `|| return 1` on that branch. Also raises
     RuntimeError (as `coordinator_core.state_root.StateRootError`, itself a
     RuntimeError subclass) when the meta-repo branch resolves to a PUBLISHED
     engine mirror rather than a live working tree — this reuses
-    `coordinator_core.state_root._claude_klabauter_state`'s own published-mirror guard
-    (class-AWARE `coordinator_claude_klabauter_root_with_class`, not the class-less
-    `coordinator_claude_klabauter_root` this function used to call directly) rather than
+    `coordinator_core.state_root._agent_klabauter_state`'s own published-mirror guard
+    (class-AWARE `coordinator_agent_klabauter_root_with_class`, not the class-less
+    `coordinator_agent_klabauter_root` this function used to call directly) rather than
     reimplementing the check; see commit 5dedf53b9, which added that guard to
     `state_root.py` and this call site was found to have been missed by.
     """
@@ -138,7 +138,7 @@ def _resolve_state_root(repo_root: str) -> str:
         is_meta = False
 
     if is_meta:
-        return _guarded_claude_klabauter_state()
+        return _guarded_agent_klabauter_state()
     return os.path.join(repo_root, "state")
 
 

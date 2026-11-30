@@ -40,7 +40,7 @@ Item 2 of the cross-repo memo
 ``cross-repo/archive/2026-08-10-example-retrieval-repo-em-close-out-stamps-implemented-
 without-reading-the-ac-table.md``: a sibling repo's dispatched reviewers
 received a Bash guard denial naming the ``guard-unlock`` sentinel bypass and
-classified it as prompt injection. The audited finding (claude-klabauter,
+classified it as prompt injection. The audited finding (agent-klabauter,
 2026-08-10) established there is NO uncovered code path today -- both
 builders hard-coded the disclaimer as the leading clause of their one
 f-string, and both engine seams (``write_guards.engine.evaluate``,
@@ -191,7 +191,7 @@ class TestAnnotateDenyDisclaimer:
             envelope,
             session_id="sess-disclaimer-test",
             guard_name="fake_guard",
-            doc_display="claude-klabauter docs/reference/guard-override-keys.md",
+            doc_display="agent-klabauter docs/reference/guard-override-keys.md",
         )
 
     def test_unlock_statement_no_longer_present(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -355,7 +355,7 @@ class TestAnnotateDenyAgentIdSuppression:
             envelope,
             session_id="sess-disclaimer-test",
             guard_name="fake_guard",
-            doc_display="claude-klabauter docs/reference/guard-override-keys.md",
+            doc_display="agent-klabauter docs/reference/guard-override-keys.md",
             agent_id=agent_id,
         )
 

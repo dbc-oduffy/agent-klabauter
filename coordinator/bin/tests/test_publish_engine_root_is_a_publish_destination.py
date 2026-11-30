@@ -1,7 +1,7 @@
 """test_publish_engine_root_is_a_publish_destination — publish.py's discrimination
 between a MIRROR-shaped engine root and a genuine engine import failure.
 
-`_import_claude_klabauter_percolate` resolves its engine root by walking up from the SCRIPT'S
+`_import_agent_klabauter_percolate` resolves its engine root by walking up from the SCRIPT'S
 OWN location (`cc_invoke.resolve_engine_root`), so running the published mirror's copy
 of publish.py resolves the engine root TO that mirror — which carries no percolate
 engine, because `setup/publish-targets.portable`'s engine row negates
@@ -72,7 +72,7 @@ class TestDescribeEngineImportFailure:
 
         message = publish._describe_engine_import_failure(str(root), ImportError("boom"))
 
-        assert "CLAUDE_KLABAUTER_ROOT" not in message
+        assert "AGENT_KLABAUTER_ROOT" not in message
 
     def test_root_with_percolate_engine_keeps_the_generic_cause(self, tmp_path):
         root = _make_engine_root(tmp_path, with_percolate=True)

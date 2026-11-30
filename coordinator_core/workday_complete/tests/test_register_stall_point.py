@@ -44,7 +44,7 @@ def test_brief_surfaces_the_point_in_narration(monkeypatch):
     monkeypatch.setattr(
         wc_brief,
         "resolve_operator_config",
-        lambda env=None: {"settings_home": "", "claude_klabauter_bin": "", "claude_klabauter_root": "", "content_root": ""},
+        lambda env=None: {"settings_home": "", "agent_klabauter_bin": "", "agent_klabauter_root": "", "content_root": ""},
     )
     monkeypatch.setattr(wc_brief, "_compute_open_day_goals", lambda: _GOALS)
     monkeypatch.setattr(wc_brief, "_compute_dirty_tree_verdict", lambda: _DIRTY)

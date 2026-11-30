@@ -8,8 +8,8 @@ from coordinator_core import engine_root
 from coordinator_core.write_guards import block_published_engine_mirror_write as guard
 from pathlib import Path
 
-MIRROR = "/fake/claude-klabauter"
-SOURCE = "/fake/claude-klabauter"
+MIRROR = "/fake/agent-klabauter"
+SOURCE = "/fake/agent-klabauter"
 REL = "coordinator_core/ops/dispatch_emit/plan_blitz_args.py"
 
 
@@ -40,7 +40,7 @@ def test_mirror_write_names_source_twin_and_does_not_deny(roots) -> None:
 
 
 def test_backslash_and_case_variants_still_match(roots) -> None:
-    out = guard.check(_payload("\\FAKE\\claude-klabauter\\" + REL.replace("/", "\\"), tool="Write"))
+    out = guard.check(_payload("\\FAKE\\agent-klabauter\\" + REL.replace("/", "\\"), tool="Write"))
     assert out is not None
     assert f"{SOURCE}/{REL}" in _context(out)
 
@@ -89,8 +89,8 @@ def test_engine_dispatch_surfaces_advisory_for_mirror_write(monkeypatch: pytest.
     demoted advisory, which the engine returns ahead of an advisory-class guard."""
     from coordinator_core.write_guards import engine
 
-    mirror = (tmp_path / "claude-klabauter").as_posix()
-    source = (tmp_path / "claude-klabauter").as_posix()
+    mirror = (tmp_path / "agent-klabauter").as_posix()
+    source = (tmp_path / "agent-klabauter").as_posix()
     monkeypatch.setattr(engine_root, "published_engine_mirror_path", lambda: mirror)
     monkeypatch.setattr(engine_root, "engine_source_root", lambda: source)
 

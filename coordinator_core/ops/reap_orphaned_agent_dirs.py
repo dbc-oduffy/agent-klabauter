@@ -26,7 +26,7 @@ closed on any ambiguity — unknown ownership is NOT candidate):
   R2 sessiondir: ``.coordinator-local/coordinator-sessions/<owner-id>/`` does not exist.
   R3 clean     : no path named in ``touched.txt`` is currently dirty in the
                  calling repo's working tree (``git status --porcelain``) —
-                 this claude-klabauter repo IS the working tree for this reaper's use
+                 this agent-klabauter repo IS the working tree for this reaper's use
                  case (agent dirs under this repo's own coordinator-sessions
                  substrate); a touched path outside this repo cannot be dirty
                  here and does not block on that basis. Comparison is prefix-

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-append-goal-event.sh — CLI trampoline over claude-klabauter's goal.append op
+append-goal-event.sh — CLI trampoline over agent-klabauter's goal.append op
 (coordinator_core/ops/goal_append.py), dispatched via a local `--bare`
 coordinator_core.invoke spawn (same wire shape coordinator-core-invoke.sh's
 cc_invoke() uses).
 
-Purpose: DR-210/AC4 finished strangler — goal.append routes through the claude-klabauter
+Purpose: DR-210/AC4 finished strangler — goal.append routes through the agent-klabauter
 invoke transport unconditionally (spawn-per-call, DR-215). There is no legacy
 body left to strangle: this trampoline parses the same CLI contract the
 pre-port bash body exposed (period/period-value/text/repo/root + the C11
@@ -19,7 +19,7 @@ Deliberately does NOT reuse coordinator/bin/lib/cc_invoke.py's own `cc_invoke()`
 function: that sibling dispatches WITHOUT `--bare` and unwraps a full JSON-RPC
 envelope (`envelope["result"]`), a different wire shape than the bash oracle's
 `--bare` transport this script's own parity test
-(append-goal-event-facade.test.sh) exercises. `_resolve_claude_klabauter_root()` is
+(append-goal-event-facade.test.sh) exercises. `_resolve_agent_klabauter_root()` is
 reused from that module; `_op_timeout_ceiling()`/`_timeout_exceeded_message()`
 are NOT (P055-C1 dropped the `subprocess.run(timeout=...)` kill guard this
 call site used to derive a ceiling for -- see `_cc_invoke_bare`'s own
@@ -129,7 +129,7 @@ GENERATES = []
 
 _BOOTSTRAPPED_NAMES = (
     "resolve_checked_repo_root",
-    "_resolve_claude_klabauter_root",
+    "_resolve_agent_klabauter_root",
 )
 
 
@@ -142,11 +142,11 @@ def _bootstrap_age() -> None:
 
         resolve_checked_repo_root = _rcr
 
-    global _resolve_claude_klabauter_root
-    if "_resolve_claude_klabauter_root" not in globals():
-        from cc_invoke import _resolve_claude_klabauter_root as _rmr
+    global _resolve_agent_klabauter_root
+    if "_resolve_agent_klabauter_root" not in globals():
+        from cc_invoke import _resolve_agent_klabauter_root as _rmr
 
-        _resolve_claude_klabauter_root = _rmr
+        _resolve_agent_klabauter_root = _rmr
 
 
 def __getattr__(name: str):
@@ -175,14 +175,14 @@ def __getattr__(name: str):
 def _cc_invoke_bare(op: str, params: dict[str, object], repo_root: str) -> dict[str, object]:
     _bootstrap_age()
 
-    claude_klabauter_root = _resolve_claude_klabauter_root()
+    agent_klabauter_root = _resolve_agent_klabauter_root()
     # `sys.path`, not the child-env PYTHONPATH the spawn form used: this call
-    # is in-process now, so coordinator_core must resolve from claude_klabauter_root
+    # is in-process now, so coordinator_core must resolve from agent_klabauter_root
     # for the interpreter already running this file, not a future child's.
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
-    os.environ["CLAUDE_KLABAUTER_ROOT"] = claude_klabauter_root
-    os.environ["COORDINATOR_ENGINE_ROOT"] = claude_klabauter_root
+    if agent_klabauter_root not in sys.path:
+        sys.path.insert(0, agent_klabauter_root)
+    os.environ["AGENT_KLABAUTER_ROOT"] = agent_klabauter_root
+    os.environ["COORDINATOR_ENGINE_ROOT"] = agent_klabauter_root
 
     try:
         from coordinator_core.invoke.__main__ import _dispatch_argv

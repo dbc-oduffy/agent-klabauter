@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# percolate-liveops-preflight — CLI trampoline over claude-klabauter
+# percolate-liveops-preflight — CLI trampoline over agent-klabauter
 # coordinator_core.session.{liveness,peer_roster} and
 # coordinator_core.machine_resolver, answering the operator's actual
 # question before a percolation/publish run: "will this affect any live
@@ -13,7 +13,7 @@
 #                              liveness`), classify each as affected/
 #                              unaffected by resolving whether that repo's
 #                              path IS the engine's own resolved source tree
-#                              (`_resolve_claude_klabauter.py::_resolve_claude_klabauter_root` --
+#                              (`_resolve_agent_klabauter.py::_resolve_agent_klabauter_root` --
 #                              the same structural check the resolver's own
 #                              gate makes; unaffected -- resolves its own
 #                              tree by construction) or falls through to the
@@ -40,10 +40,10 @@ human, but we can include it in preflight for the percolate skill."
 WHAT IT DOES: for every repo the machine-local registry knows about
 (`repos.*`), lists that repo's currently-live coordinator sessions
 (`coordinator_core.session.liveness.active_sessions`, one pass per repo),
-and classifies each live session as AFFECTED or UNAFFECTED by a claude-klabauter engine percolation/publish:
+and classifies each live session as AFFECTED or UNAFFECTED by a agent-klabauter engine percolation/publish:
 
   - UNAFFECTED: the session's repo IS the engine's own resolved source tree
-    (same structural check `_resolve_claude_klabauter.py::resolve_claude_klabauter_root_with_class`
+    (same structural check `_resolve_agent_klabauter.py::resolve_agent_klabauter_root_with_class`
     makes, 2026-08-18 C4 -- not per-repo `engine.working_repos.*` membership,
     retired as the discriminant) -- it resolves ITS OWN tree, not the
     published mirror, so a mirror publish cannot touch what that session
@@ -93,7 +93,7 @@ def _import_modules():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     import coordinator_core.session.liveness as liveness_mod
     import coordinator_core.session.peer_roster as peer_roster_mod
     import coordinator_core.machine_resolver as machine_resolver_mod
@@ -174,25 +174,25 @@ def _build_id_to_address(peer_roster_mod, repo_path: str) -> "dict[str, str]":
     return out
 
 
-_CLAUDE_KLABAUTER_RESOLVER_NAMES = (
-    "ClaudeKlabauterResolutionError",
-    "_claude_klabauter_ml_dir",
-    "_resolve_claude_klabauter_source_root",
+_AGENT_KLABAUTER_RESOLVER_NAMES = (
+    "AgentKlabauterResolutionError",
+    "_agent_klabauter_ml_dir",
+    "_resolve_agent_klabauter_source_root",
 )
 
 
 def __getattr__(name: str):
     """PEP 562 module `__getattr__` -- lets a caller that reaches for one of
-    the `_resolve_claude_klabauter` names before `_run()` has bound them (e.g. this
+    the `_resolve_agent_klabauter` names before `_run()` has bound them (e.g. this
     file's own test suite, which does `monkeypatch.setattr(_cli,
-    "_resolve_claude_klabauter_source_root", ...)` ahead of calling `_cli.main()`;
+    "_resolve_agent_klabauter_source_root", ...)` ahead of calling `_cli.main()`;
     `monkeypatch.setattr` reads the old value via `getattr()` first, which is
-    what actually triggers this) run `_bootstrap_claude_klabauter_resolver()` lazily on
+    what actually triggers this) run `_bootstrap_agent_klabauter_resolver()` lazily on
     first access, instead of requiring the name to already be a module
     global at import time. Only fires when the name is NOT already present
     in this module's `__dict__`."""
-    if name in _CLAUDE_KLABAUTER_RESOLVER_NAMES:
-        _bootstrap_claude_klabauter_resolver()
+    if name in _AGENT_KLABAUTER_RESOLVER_NAMES:
+        _bootstrap_agent_klabauter_resolver()
         try:
             return globals()[name]
         except KeyError:
@@ -202,41 +202,41 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _bootstrap_claude_klabauter_resolver() -> None:
-    """Same seam `resolve_claude_klabauter_root_with_class()` uses to determine the ONE
+def _bootstrap_agent_klabauter_resolver() -> None:
+    """Same seam `resolve_agent_klabauter_root_with_class()` uses to determine the ONE
     engine source tree (C4, 2026-08-18) — imported directly rather than
     re-deriving the discriminant against `engine.working_repos.*` a second
     time (the exact duplication C4 exists to kill; see that module's
-    `_is_claude_klabauter_source_tree` docstring for why a structural comparison
+    `_is_agent_klabauter_source_tree` docstring for why a structural comparison
     replaced the retired per-repo exemption family). Bound at module scope
     (C6k import-motion: module bodies stay inert on both the warm door and
     the un-bootstrapped settings-home forwarder load routes). Idempotent by
     construction: the all-names guard covers every name in
-    `_CLAUDE_KLABAUTER_RESOLVER_NAMES`, not a single sentinel, and each
+    `_AGENT_KLABAUTER_RESOLVER_NAMES`, not a single sentinel, and each
     freshly-imported name is published via `globals().setdefault(...)`, so a
     caller's monkeypatch of just one of these names is left alone even when
     another is still missing -- see `__getattr__` above.
     """
-    if all(n in globals() for n in _CLAUDE_KLABAUTER_RESOLVER_NAMES):
+    if all(n in globals() for n in _AGENT_KLABAUTER_RESOLVER_NAMES):
         return
 
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
 
-    _resolve_claude_klabauter_lib_dir = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "lib", "resolve-claude-klabauter"
+    _resolve_agent_klabauter_lib_dir = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "lib", "resolve-agent-klabauter"
     )
-    if _resolve_claude_klabauter_lib_dir not in sys.path:
-        sys.path.insert(0, _resolve_claude_klabauter_lib_dir)
-    from _resolve_claude_klabauter import (
-        ClaudeKlabauterResolutionError as _ClaudeKlabauterResolutionError,
-        _ml_dir as _claude_klabauter_ml_dir_fn,
-        _resolve_claude_klabauter_root as _resolve_claude_klabauter_source_root_fn,
+    if _resolve_agent_klabauter_lib_dir not in sys.path:
+        sys.path.insert(0, _resolve_agent_klabauter_lib_dir)
+    from _resolve_agent_klabauter import (
+        AgentKlabauterResolutionError as _AgentKlabauterResolutionError,
+        _ml_dir as _agent_klabauter_ml_dir_fn,
+        _resolve_agent_klabauter_root as _resolve_agent_klabauter_source_root_fn,
     )
 
     for _name, _value in (
-        ("ClaudeKlabauterResolutionError", _ClaudeKlabauterResolutionError),
-        ("_claude_klabauter_ml_dir", _claude_klabauter_ml_dir_fn),
-        ("_resolve_claude_klabauter_source_root", _resolve_claude_klabauter_source_root_fn),
+        ("AgentKlabauterResolutionError", _AgentKlabauterResolutionError),
+        ("_agent_klabauter_ml_dir", _agent_klabauter_ml_dir_fn),
+        ("_resolve_agent_klabauter_source_root", _resolve_agent_klabauter_source_root_fn),
     ):
         globals().setdefault(_name, _value)
 
@@ -256,12 +256,12 @@ def _live_lines_by_id(lines: "list[str]") -> "dict[str, str]":
 
 
 def _run(liveness_mod, peer_roster_mod, machine_resolver_mod) -> int:
-    _bootstrap_claude_klabauter_resolver()
+    _bootstrap_agent_klabauter_resolver()
 
     repos = _load_registry_prefix(machine_resolver_mod, "repos.")
 
     # The ONE path that IS the engine's own live source tree — same
-    # structural comparison `_resolve_claude_klabauter.py::_is_claude_klabauter_source_tree`
+    # structural comparison `_resolve_agent_klabauter.py::_is_agent_klabauter_source_tree`
     # makes, not a scan over `engine.working_repos.*` (C4 retired that as
     # the resolution-class discriminant; the key survives elsewhere as a
     # pure locator, but is no longer this question's input). `None` means
@@ -270,9 +270,9 @@ def _run(liveness_mod, peer_roster_mod, machine_resolver_mod) -> int:
     # tree for anyone to be unaffected via.
     try:
         source_tree_path = _path_identity(
-            _resolve_claude_klabauter_source_root(_claude_klabauter_ml_dir())
+            _resolve_agent_klabauter_source_root(_agent_klabauter_ml_dir())
         )
-    except ClaudeKlabauterResolutionError:
+    except AgentKlabauterResolutionError:
         source_tree_path = None
 
     here = os.getcwd()
@@ -339,7 +339,7 @@ def main(argv: list[str]) -> int:
     try:
         liveness_mod, peer_roster_mod, machine_resolver_mod = _import_modules()
     except RuntimeError as exc:
-        print(f"percolate-liveops-preflight: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"percolate-liveops-preflight: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(f"percolate-liveops-preflight: coordinator_core.session modules not importable: {exc}", file=sys.stderr)

@@ -128,7 +128,7 @@ def _isolate_op_timeout_state(monkeypatch):
     # `_IN_PROCESS_REGISTRY_MEMO` memoizes the locator read once per process, a failed read
     # included; a miss sends every later `cc_invoke` through an extra `_machine_local.py`
     # spawn and breaks the one-spawn counts. Seeding pins the read off the machine registry.
-    monkeypatch.setitem(_mod._IN_PROCESS_REGISTRY_MEMO, "repos.claude_klabauter", "/fake/src")
+    monkeypatch.setitem(_mod._IN_PROCESS_REGISTRY_MEMO, "repos.agent_klabauter", "/fake/src")
     _mod._reset_op_timeout_cache()
     yield
     _mod._reset_op_timeout_cache()
@@ -185,7 +185,7 @@ def _invoke_argv(captured):
 
 
 # ---------------------------------------------------------------------------
-# Fake CLAUDE_KLABAUTER_ROOT factory — creates a temp dir with a coordinator_core.invoke
+# Fake AGENT_KLABAUTER_ROOT factory — creates a temp dir with a coordinator_core.invoke
 # package whose __main__.py reads FAKE_INVOKE_MODE env var and emits the
 # corresponding golden vector response. Used for AC1 integration tests and AC10
 # cross-implementation parity tests.
@@ -262,8 +262,8 @@ _FAKE_MAIN_PY = textwrap.dedent("""\
 """)
 
 
-def _make_fake_claude_klabauter_root(tmp_dir: str) -> str:
-    """Create a fake CLAUDE_KLABAUTER_ROOT at tmp_dir with a coordinator_core.invoke package."""
+def _make_fake_agent_klabauter_root(tmp_dir: str) -> str:
+    """Create a fake AGENT_KLABAUTER_ROOT at tmp_dir with a coordinator_core.invoke package."""
     cc_dir = os.path.join(tmp_dir, "coordinator_core")
     invoke_dir = os.path.join(cc_dir, "invoke")
     os.makedirs(invoke_dir, exist_ok=True)
@@ -292,7 +292,7 @@ class TestRouteState1(unittest.TestCase):
 
         # Mock _seam_present to return False (seam absent)
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/claude-klabauter"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/agent-klabauter"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=False),
             unittest.mock.patch("subprocess.run") as mock_run,
         ):
@@ -302,8 +302,8 @@ class TestRouteState1(unittest.TestCase):
         self.assertTrue(legacy_called, "legacy_fn must be called on State-1")
         mock_run.assert_not_called()
 
-    def test_legacy_called_when_claude_klabauter_root_unresolvable(self) -> None:
-        """State-1 fallback: if CLAUDE_KLABAUTER_ROOT can't be resolved, route() goes to legacy."""
+    def test_legacy_called_when_agent_klabauter_root_unresolvable(self) -> None:
+        """State-1 fallback: if AGENT_KLABAUTER_ROOT can't be resolved, route() goes to legacy."""
         legacy_called: list[bool] = []
 
         def _legacy() -> str:
@@ -311,7 +311,7 @@ class TestRouteState1(unittest.TestCase):
             return "legacy-fallback"
 
         with unittest.mock.patch.object(
-            _mod, "_resolve_claude_klabauter_root", side_effect=RuntimeError("cannot resolve")
+            _mod, "_resolve_agent_klabauter_root", side_effect=RuntimeError("cannot resolve")
         ):
             result = _mod.route("test.op", {}, "/fake/repo", _legacy)
 
@@ -321,21 +321,21 @@ class TestRouteState1(unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 # W0.5 Option B+C — State-1 remediation: legacy_fn raise wrapped with the
-# four-rung claude-klabauter-install-specific remediation message.
+# four-rung agent-klabauter-install-specific remediation message.
 # ---------------------------------------------------------------------------
 
 class TestRouteState1Remediation(unittest.TestCase):
-    """State-1: when legacy_fn() raises, route() wraps it with claude-klabauter remediation."""
+    """State-1: when legacy_fn() raises, route() wraps it with agent-klabauter remediation."""
 
     def test_legacy_raise_wrapped_with_remediation_when_root_unresolvable(self) -> None:
-        """CLAUDE_KLABAUTER_ROOT unresolvable + legacy_fn raises → RuntimeError carries the
+        """AGENT_KLABAUTER_ROOT unresolvable + legacy_fn raises → RuntimeError carries the
         four-rung resolution ladder, not the bare legacy_fn message."""
 
         def _legacy() -> None:
             raise RuntimeError("native seam required (no bash fallback -- big-bang cutover)")
 
         with unittest.mock.patch.object(
-            _mod, "_resolve_claude_klabauter_root", side_effect=RuntimeError("cannot resolve")
+            _mod, "_resolve_agent_klabauter_root", side_effect=RuntimeError("cannot resolve")
         ):
             with self.assertRaises(RuntimeError) as ctx:
                 _mod.route("test.op", {}, "/fake/repo", _legacy)
@@ -343,20 +343,20 @@ class TestRouteState1Remediation(unittest.TestCase):
         msg = str(ctx.exception)
         self.assertIn("test.op", msg)
         self.assertIn("COORDINATOR_ENGINE_ROOT environment variable", msg)
-        self.assertIn(".claude-klabauter-root pointer file", msg)
-        self.assertIn("repos.claude_klabauter", msg)
-        self.assertIn("git clone https://github.com/dbc-oduffy/claude-klabauter", msg)
+        self.assertIn(".agent-klabauter-root pointer file", msg)
+        self.assertIn("repos.agent_klabauter", msg)
+        self.assertIn("git clone https://github.com/dbc-oduffy/agent-klabauter", msg)
         # The original legacy_fn exception is chained, not silently discarded.
         self.assertIsInstance(ctx.exception.__cause__, RuntimeError)
 
     def test_legacy_raise_wrapped_with_remediation_when_seam_absent(self) -> None:
-        """CLAUDE_KLABAUTER_ROOT resolvable but seam absent + legacy_fn raises → same wrap."""
+        """AGENT_KLABAUTER_ROOT resolvable but seam absent + legacy_fn raises → same wrap."""
 
         def _legacy() -> None:
             raise RuntimeError("native seam required (no bash fallback -- big-bang cutover)")
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/claude-klabauter"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/agent-klabauter"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=False),
         ):
             with self.assertRaises(RuntimeError) as ctx:
@@ -364,7 +364,7 @@ class TestRouteState1Remediation(unittest.TestCase):
 
         msg = str(ctx.exception)
         self.assertIn("test.op", msg)
-        self.assertIn("/fake/claude-klabauter", msg)
+        self.assertIn("/fake/agent-klabauter", msg)
         self.assertIn("Resolution ladder", msg)
 
     def test_legacy_success_not_wrapped(self) -> None:
@@ -374,7 +374,7 @@ class TestRouteState1Remediation(unittest.TestCase):
             return "legacy-ok"
 
         with unittest.mock.patch.object(
-            _mod, "_resolve_claude_klabauter_root", side_effect=RuntimeError("cannot resolve")
+            _mod, "_resolve_agent_klabauter_root", side_effect=RuntimeError("cannot resolve")
         ):
             result = _mod.route("test.op", {}, "/fake/repo", _legacy)
 
@@ -406,7 +406,7 @@ class TestRouteState2Success(unittest.TestCase):
             legacy_called.append(True)
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/claude-klabauter"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/agent-klabauter"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
             unittest.mock.patch("subprocess.run", return_value=mock_proc),
         ):
@@ -434,7 +434,7 @@ class TestRouteState2Success(unittest.TestCase):
             return mock_proc
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
             unittest.mock.patch("subprocess.run", side_effect=_capture_run),
         ):
@@ -470,7 +470,7 @@ class TestRouteState2Success(unittest.TestCase):
             return mock_proc
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
             unittest.mock.patch("subprocess.run", side_effect=_capture),
         ):
@@ -502,7 +502,7 @@ class TestRouteState2Success(unittest.TestCase):
             return mock_proc
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
             unittest.mock.patch("subprocess.run", side_effect=_capture),
         ):
@@ -536,7 +536,7 @@ class TestRouteState2Success(unittest.TestCase):
             return mock_proc
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
             unittest.mock.patch("subprocess.run", side_effect=_capture),
         ):
@@ -571,7 +571,7 @@ class TestRouteState2Success(unittest.TestCase):
             return mock_proc
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
             unittest.mock.patch("subprocess.run", side_effect=_run),
         ):
@@ -583,11 +583,11 @@ class TestRouteState2Success(unittest.TestCase):
             "params file must be unlinked after cc_invoke returns",
         )
 
-    def test_claude_klabauter_root_in_subprocess_env(self) -> None:
+    def test_agent_klabauter_root_in_subprocess_env(self) -> None:
         """State-2: subprocess env carries the ENGINE-ROOT name and PYTHONPATH.
 
         INVERTED 2026-08-20, and left red until then. C14 stopped
-        `_build_subprocess_env` exporting the retired `CLAUDE_KLABAUTER_ROOT`, and the
+        `_build_subprocess_env` exporting the retired `AGENT_KLABAUTER_ROOT`, and the
         same session inverted the other window-open tests but missed this one,
         so it sat asserting an export C14 had deliberately removed. Kept rather
         than deleted, on the same reasoning as the bootstrap-carve-out tripwire:
@@ -607,7 +607,7 @@ class TestRouteState2Success(unittest.TestCase):
             return mock_proc
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
             unittest.mock.patch("subprocess.run", side_effect=_capture),
         ):
@@ -616,14 +616,14 @@ class TestRouteState2Success(unittest.TestCase):
         env = captured_envs[0]
         self.assertEqual(env.get("COORDINATOR_ENGINE_ROOT"), "/fake/mr")
         self.assertIsNone(
-            env.get("CLAUDE_KLABAUTER_ROOT"),
+            env.get("AGENT_KLABAUTER_ROOT"),
             "cc_invoke exported the retired name into a child environment; "
             "C14 removed that export and this pin is what keeps it removed",
         )
         self.assertIn("/fake/mr", env.get("PYTHONPATH", ""))
 
-    def test_claude_klabauter_root_idempotency_in_pythonpath(self) -> None:
-        """PYTHONPATH idempotency fence: claude_klabauter_root not prepended when already present.
+    def test_agent_klabauter_root_idempotency_in_pythonpath(self) -> None:
+        """PYTHONPATH idempotency fence: agent_klabauter_root not prepended when already present.
 
         A regression here (flipped condition) would otherwise pass the suite silently.
         """
@@ -639,9 +639,9 @@ class TestRouteState2Success(unittest.TestCase):
             captured_envs.append(kwargs.get("env", {}))
             return mock_proc
 
-        # Pre-populate PYTHONPATH with claude_klabauter_root to trigger the idempotency fence.
+        # Pre-populate PYTHONPATH with agent_klabauter_root to trigger the idempotency fence.
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
             unittest.mock.patch("subprocess.run", side_effect=_capture),
             # os.pathsep, not a hardcoded ":" — the production fence in
@@ -670,7 +670,7 @@ class TestRouteState2Success(unittest.TestCase):
         module's documented "raises RuntimeError on ANY transport failure" contract
         as a bare TypeError — no spawn should even be attempted."""
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
             unittest.mock.patch("subprocess.run") as mock_run,
         ):
@@ -723,7 +723,7 @@ class TestRouteState2Success(unittest.TestCase):
             raise AssertionError("op spawn must not be reached — fdopen fails first")
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
             unittest.mock.patch.object(_mod, "_capture_warm_reach", return_value=(None, "")),
             unittest.mock.patch("subprocess.run", side_effect=_run),
@@ -756,7 +756,7 @@ class TestRouteState2TransportFail(unittest.TestCase):
             legacy_called.append(True)
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_seam_present", return_value=True),
         ):
             if side_effect is not None:
@@ -1133,27 +1133,27 @@ class TestSeamPresent(unittest.TestCase):
 
     _seam_present had zero direct unit coverage previously — every call in the rest
     of the suite was mocked. These tests call _seam_present directly against a real
-    fake claude_klabauter_root built by _make_fake_claude_klabauter_root.
+    fake agent_klabauter_root built by _make_fake_agent_klabauter_root.
     """
 
-    _fake_claude_klabauter_tmpdir: tempfile.TemporaryDirectory  # type: ignore[type-arg]
-    _fake_claude_klabauter_root: str
+    _fake_agent_klabauter_tmpdir: tempfile.TemporaryDirectory  # type: ignore[type-arg]
+    _fake_agent_klabauter_root: str
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls._fake_claude_klabauter_tmpdir = tempfile.TemporaryDirectory(prefix="cc-invoke-seam-")
-        cls._fake_claude_klabauter_root = _make_fake_claude_klabauter_root(cls._fake_claude_klabauter_tmpdir.name)
+        cls._fake_agent_klabauter_tmpdir = tempfile.TemporaryDirectory(prefix="cc-invoke-seam-")
+        cls._fake_agent_klabauter_root = _make_fake_agent_klabauter_root(cls._fake_agent_klabauter_tmpdir.name)
 
     @classmethod
     def tearDownClass(cls) -> None:
-        cls._fake_claude_klabauter_tmpdir.cleanup()
+        cls._fake_agent_klabauter_tmpdir.cleanup()
 
     def test_seam_present_returns_true_when_module_exists(self) -> None:
-        """_seam_present returns True when coordinator_core.invoke is in claude_klabauter_root."""
-        result = _mod._seam_present(self._fake_claude_klabauter_root)
+        """_seam_present returns True when coordinator_core.invoke is in agent_klabauter_root."""
+        result = _mod._seam_present(self._fake_agent_klabauter_root)
         self.assertTrue(
             result,
-            f"_seam_present must return True for a valid fake claude_klabauter_root: {self._fake_claude_klabauter_root!r}",
+            f"_seam_present must return True for a valid fake agent_klabauter_root: {self._fake_agent_klabauter_root!r}",
         )
 
     def test_seam_present_returns_false_for_nonexistent_root(self) -> None:
@@ -1165,16 +1165,16 @@ class TestSeamPresent(unittest.TestCase):
         self.assertFalse(result, "_seam_present must return False for a nonexistent root")
 
     def test_sys_path_not_polluted_after_present_probe(self) -> None:
-        """sys.path must not contain claude_klabauter_root after a successful _seam_present probe."""
-        # Precondition: claude_klabauter_root not in sys.path before the call.
+        """sys.path must not contain agent_klabauter_root after a successful _seam_present probe."""
+        # Precondition: agent_klabauter_root not in sys.path before the call.
         self.assertNotIn(
-            self._fake_claude_klabauter_root,
+            self._fake_agent_klabauter_root,
             sys.path,
-            "test precondition: fake_claude_klabauter_root must not be in sys.path before probe",
+            "test precondition: fake_agent_klabauter_root must not be in sys.path before probe",
         )
-        _mod._seam_present(self._fake_claude_klabauter_root)
+        _mod._seam_present(self._fake_agent_klabauter_root)
         self.assertNotIn(
-            self._fake_claude_klabauter_root,
+            self._fake_agent_klabauter_root,
             sys.path,
             "sys.path must not be polluted after _seam_present(present) probe",
         )
@@ -1261,7 +1261,7 @@ class TestRetiredTimeoutEnvKnobsAreInert(unittest.TestCase):
             return op_proc
 
         with (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch("subprocess.run", side_effect=_run),
             unittest.mock.patch.dict(os.environ, env, clear=False),
         ):
@@ -1430,7 +1430,7 @@ class TestGrepGate(unittest.TestCase):
 
 
 def _dump_absent_proc() -> Any:
-    """A fake --dump-op-timeouts response for an older claude-klabauter (DEC-2a, silent)."""
+    """A fake --dump-op-timeouts response for an older agent-klabauter (DEC-2a, silent)."""
     p = unittest.mock.Mock()
     p.returncode = 2
     p.stdout = ""
@@ -1474,7 +1474,7 @@ class TestCcInvokeBare(unittest.TestCase):
         _mod._reset_op_timeout_cache()
 
     def _mr(self) -> Any:
-        return unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr")
+        return unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr")
 
     def test_bare_success_returns_result_dict(self) -> None:
         """--bare: stdout IS the bare result dict — returned directly, no envelope strip."""
@@ -1637,7 +1637,7 @@ class TestCcInvokeBareOpTimeout(unittest.TestCase):
         _mod._reset_op_timeout_cache()
 
     def _mr(self) -> Any:
-        return unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr")
+        return unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr")
 
     def _dump_ok(self, payload: dict) -> Any:
         p = unittest.mock.Mock()
@@ -1711,7 +1711,7 @@ class TestCcInvokeBareOpTimeout(unittest.TestCase):
         )
 
     def test_dump_absent_falls_back_silently(self) -> None:
-        """AC3(a): dump surface absent (older claude-klabauter) -> no-budget fallback, no breadcrumb."""
+        """AC3(a): dump surface absent (older agent-klabauter) -> no-budget fallback, no breadcrumb."""
         t, err = self._run_capture_timeout(
             "other.op", _dump_absent_proc(), dict(self._RETIRED_KNOBS)
         )
@@ -1802,7 +1802,7 @@ class TestCcInvokeCompositeOpTimeout(unittest.TestCase):
             return op_proc
 
         with unittest.mock.patch.object(
-            _mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"
+            _mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"
         ), unittest.mock.patch("subprocess.run", side_effect=_run), unittest.mock.patch.dict(
             os.environ,
             {"CC_INVOKE_TIMEOUT_SECS": "460", "CC_INVOKE_CLIENT_MARGIN_SECS": "9999"},
@@ -1829,24 +1829,24 @@ class TestCcInvokeCompositeOpTimeout(unittest.TestCase):
         ceiling is resolved by spawning the real `coordinator_core.invoke
         --dump-op-timeouts`, and the engine budget is read from the same module the
         engine dispatches under. Skips (never fails) where the engine is not importable
-        from this checkout, so the suite stays green off the claude-klabauter tree.
+        from this checkout, so the suite stays green off the agent-klabauter tree.
         """
         try:
             from coordinator_core.ipc import _timeout_for
         except Exception as exc:  # ImportError or engine-load failure off-tree
             self.skipTest(f"coordinator_core.ipc not importable here: {exc!r}")
 
-        # claude-klabauter repo root (contains coordinator_core/) — the CLAUDE_KLABAUTER_ROOT the real
+        # agent-klabauter repo root (contains coordinator_core/) — the AGENT_KLABAUTER_ROOT the real
         # --dump-op-timeouts spawn resolves the engine from.
-        claude_klabauter_root = str(_COORDINATOR_ROOT.parent)
-        if not (Path(claude_klabauter_root) / "coordinator_core" / "invoke" / "__main__.py").exists():
-            self.skipTest(f"coordinator_core.invoke not present under {claude_klabauter_root!r}")
+        agent_klabauter_root = str(_COORDINATOR_ROOT.parent)
+        if not (Path(agent_klabauter_root) / "coordinator_core" / "invoke" / "__main__.py").exists():
+            self.skipTest(f"coordinator_core.invoke not present under {agent_klabauter_root!r}")
 
         engine_budget = _timeout_for("session.boot_sweep")
 
-        env = _mod._build_subprocess_env(claude_klabauter_root)
+        env = _mod._build_subprocess_env(agent_klabauter_root)
         _mod._reset_op_timeout_cache()
-        ceiling = _mod._op_timeout_ceiling("session.boot_sweep", claude_klabauter_root, env)
+        ceiling = _mod._op_timeout_ceiling("session.boot_sweep", agent_klabauter_root, env)
 
         self.assertGreaterEqual(
             ceiling, engine_budget,
@@ -1969,7 +1969,7 @@ class TestSpawnSeamSettingsHomePropagation(unittest.TestCase):
         os.environ["CLAUDE_HOME"] = claude_home
         expected = str(Path(claude_home) / ".coordinator-claude-settings")
 
-        result = _mod._build_subprocess_env("/fake/claude-klabauter/root")
+        result = _mod._build_subprocess_env("/fake/agent-klabauter/root")
 
         self.assertEqual(
             result.get("COORDINATOR_SETTINGS_HOME"), expected,
@@ -2147,7 +2147,7 @@ class TestShouldPassRepoFailOpenDiagnostics(unittest.TestCase):
         with unittest.mock.patch.dict(
             sys.modules, {"coordinator_core.op_scopes": None}
         ), unittest.mock.patch.object(
-            _mod, "_resolve_claude_klabauter_root", side_effect=RuntimeError("no root")
+            _mod, "_resolve_agent_klabauter_root", side_effect=RuntimeError("no root")
         ):
             fake_err = io.StringIO()
             with unittest.mock.patch("sys.stderr", fake_err):
@@ -2166,7 +2166,7 @@ class TestShouldPassRepoFailOpenDiagnostics(unittest.TestCase):
         ):
             fake_err = io.StringIO()
             with unittest.mock.patch("sys.stderr", fake_err):
-                result = _mod._should_pass_repo("memo.list", claude_klabauter_root="not-absolute")
+                result = _mod._should_pass_repo("memo.list", agent_klabauter_root="not-absolute")
 
         self.assertTrue(result)
         out = fake_err.getvalue()
@@ -2181,7 +2181,7 @@ class TestShouldPassRepoFailOpenDiagnostics(unittest.TestCase):
         ):
             fake_err = io.StringIO()
             with unittest.mock.patch("sys.stderr", fake_err):
-                result = _mod._should_pass_repo("memo.list", claude_klabauter_root=os.getcwd())
+                result = _mod._should_pass_repo("memo.list", agent_klabauter_root=os.getcwd())
 
         self.assertTrue(result)
         out = fake_err.getvalue()
@@ -2203,8 +2203,8 @@ class TestShouldPassRepoFailOpenDiagnostics(unittest.TestCase):
         ):
             fake_err = io.StringIO()
             with unittest.mock.patch("sys.stderr", fake_err):
-                _mod._should_pass_repo("memo.list", claude_klabauter_root="not-absolute")
-                _mod._should_pass_repo("queue.append", claude_klabauter_root="not-absolute")
+                _mod._should_pass_repo("memo.list", agent_klabauter_root="not-absolute")
+                _mod._should_pass_repo("queue.append", agent_klabauter_root="not-absolute")
 
         out = fake_err.getvalue()
         # Two genuinely different ops hitting the same fail-open branch must
@@ -2222,8 +2222,8 @@ class TestShouldPassRepoFailOpenDiagnostics(unittest.TestCase):
         ):
             fake_err = io.StringIO()
             with unittest.mock.patch("sys.stderr", fake_err):
-                _mod._should_pass_repo("memo.list", claude_klabauter_root="not-absolute")
-                _mod._should_pass_repo("memo.list", claude_klabauter_root="not-absolute")
+                _mod._should_pass_repo("memo.list", agent_klabauter_root="not-absolute")
+                _mod._should_pass_repo("memo.list", agent_klabauter_root="not-absolute")
 
         out = fake_err.getvalue()
         self.assertEqual(out.count("root-not-isabs-or-isdir"), 1)
@@ -2238,7 +2238,7 @@ class TestShouldPassRepoFailOpenDiagnostics(unittest.TestCase):
         ):
             fake_err = io.StringIO()
             with unittest.mock.patch("sys.stderr", fake_err):
-                _mod._should_pass_repo("memo.list", claude_klabauter_root=os.getcwd())
+                _mod._should_pass_repo("memo.list", agent_klabauter_root=os.getcwd())
 
         out = fake_err.getvalue()
         # Exactly one diagnostic line (the terminal post-injection branch),
@@ -2252,7 +2252,7 @@ class ResolveEngineRootTest(unittest.TestCase):
 
     Spec backlink: the coordinator-doc-new ModuleNotFoundError fix — engine-
     touching seams resolved the root through the registry-only ladder (no
-    self-location rung), so an install with no repos.claude_klabauter entry and
+    self-location rung), so an install with no repos.agent_klabauter entry and
     no pointer file had no answer but a hand-set PYTHONPATH.
     """
 
@@ -2264,7 +2264,7 @@ class ResolveEngineRootTest(unittest.TestCase):
     def test_env_override_outranks_self_location(self) -> None:
         """COORDINATOR_ENGINE_ROOT wins over the checkout the script sits in —
         the whole point of rung 1, and the regression a naive swap onto
-        resolve_colocated_claude_klabauter_root introduces."""
+        resolve_colocated_agent_klabauter_root introduces."""
         with tempfile.TemporaryDirectory() as tmp:
             own = Path(tmp) / "own"
             other = Path(tmp) / "other"
@@ -2281,14 +2281,14 @@ class ResolveEngineRootTest(unittest.TestCase):
         """An empty or stale COORDINATOR_ENGINE_ROOT is not an override — it
         must not shadow a perfectly good co-located checkout.
 
-        Deliberate divergence from ``_resolve_claude_klabauter_root``'s rung 1, which
+        Deliberate divergence from ``_resolve_agent_klabauter_root``'s rung 1, which
         returns any non-empty env value verbatim (no isdir gate): this
         function adds the gate because a stale COORDINATOR_ENGINE_ROOT
         surviving a cross-platform ~/.claude sync must fall through, not be
         honored.
 
         NOTE: before C14 retargeted this fixture from the retired
-        ``CLAUDE_KLABAUTER_ROOT`` name, this test passed VACUOUSLY — it set a variable
+        ``AGENT_KLABAUTER_ROOT`` name, this test passed VACUOUSLY — it set a variable
         the ladder no longer read, so the assertion below was unreachable and
         would have passed even if the isdir gate it exists to pin were
         deleted outright. Retargeting to the name the ladder actually reads
@@ -2323,22 +2323,22 @@ class ResolveEngineRootTest(unittest.TestCase):
             deep.write_text("", encoding="utf-8")
 
             with unittest.mock.patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("CLAUDE_KLABAUTER_ROOT", None)
+                os.environ.pop("AGENT_KLABAUTER_ROOT", None)
                 os.environ.pop("COORDINATOR_ENGINE_ROOT", None)
                 self.assertEqual(_mod.resolve_engine_root(str(deep)), str(own.resolve()))
 
     def test_falls_back_to_registry_ladder_outside_any_checkout(self) -> None:
-        """Published/vendored outside a claude-klabauter tree — rung 3 answers."""
+        """Published/vendored outside a agent-klabauter tree — rung 3 answers."""
         with tempfile.TemporaryDirectory() as tmp:
             stray = Path(tmp) / "vendored" / "x.py"
             stray.parent.mkdir(parents=True)
             stray.write_text("", encoding="utf-8")
 
             with unittest.mock.patch.object(
-                _mod, "_resolve_claude_klabauter_root", return_value="/from/registry"
+                _mod, "_resolve_agent_klabauter_root", return_value="/from/registry"
             ):
                 with unittest.mock.patch.dict(os.environ, {}, clear=False):
-                    os.environ.pop("CLAUDE_KLABAUTER_ROOT", None)
+                    os.environ.pop("AGENT_KLABAUTER_ROOT", None)
                     os.environ.pop("COORDINATOR_ENGINE_ROOT", None)
                     self.assertEqual(
                         _mod.resolve_engine_root(str(stray)), "/from/registry"
@@ -2355,7 +2355,7 @@ class ResolveEngineRootTest(unittest.TestCase):
             saved = list(sys.path)
             try:
                 with unittest.mock.patch.dict(os.environ, {}, clear=False):
-                    os.environ.pop("CLAUDE_KLABAUTER_ROOT", None)
+                    os.environ.pop("AGENT_KLABAUTER_ROOT", None)
                     os.environ.pop("COORDINATOR_ENGINE_ROOT", None)
                     self.assertEqual(_mod.ensure_engine_on_path(str(script)), str(own.resolve()))
                     self.assertEqual(sys.path[0], str(own.resolve()))
@@ -2373,17 +2373,17 @@ class ResolveEngineRootTest(unittest.TestCase):
             stray.write_text("", encoding="utf-8")
 
             with unittest.mock.patch.object(
-                _mod, "_resolve_claude_klabauter_root", side_effect=RuntimeError("no root")
+                _mod, "_resolve_agent_klabauter_root", side_effect=RuntimeError("no root")
             ):
                 with unittest.mock.patch.dict(os.environ, {}, clear=False):
-                    os.environ.pop("CLAUDE_KLABAUTER_ROOT", None)
+                    os.environ.pop("AGENT_KLABAUTER_ROOT", None)
                     os.environ.pop("COORDINATOR_ENGINE_ROOT", None)
                     self.assertIsNone(_mod.ensure_engine_on_path(str(stray)))
 
 
 class RequireEngineVariantsTest(unittest.TestCase):
     """require_engine_on_path / require_colocated_engine_on_path — the fail-loud
-    wrappers C1 added around resolve_engine_root / resolve_colocated_claude_klabauter_root.
+    wrappers C1 added around resolve_engine_root / resolve_colocated_agent_klabauter_root.
 
     Spec backlink: pln-every-hand-rolled-engine-root-ceafca § C2
     AC2 (agreement with the wrapped ladder), AC3 (fail-loud, no swallowing), AC8
@@ -2400,10 +2400,10 @@ class RequireEngineVariantsTest(unittest.TestCase):
     @contextlib.contextmanager
     def _hermetic_env(settings_home: Path):
         """Pin COORDINATOR_SETTINGS_HOME to a tmp dir with no pointer file, and
-        neutralize CLAUDE_HOME/CLAUDE_KLABAUTER_ROOT — required per the brief's Part 1
-        Hermeticity note: _resolve_claude_klabauter_root reads COORDINATOR_SETTINGS_HOME /
-        CLAUDE_HOME (for the .claude-klabauter-root pointer) and the machine-local
-        repos.claude_klabauter registry, not just CLAUDE_KLABAUTER_ROOT.
+        neutralize CLAUDE_HOME/AGENT_KLABAUTER_ROOT — required per the brief's Part 1
+        Hermeticity note: _resolve_agent_klabauter_root reads COORDINATOR_SETTINGS_HOME /
+        CLAUDE_HOME (for the .agent-klabauter-root pointer) and the machine-local
+        repos.agent_klabauter registry, not just AGENT_KLABAUTER_ROOT.
 
         CLAUDE_HOME/CLAUDE_CONFIG_DIR are PINNED to an empty tmp subdir, not
         merely popped: machine_local_impl_resolve.claude_home() falls through
@@ -2424,11 +2424,11 @@ class RequireEngineVariantsTest(unittest.TestCase):
             },
             clear=False,
         ):
-            os.environ.pop("CLAUDE_KLABAUTER_ROOT", None)
+            os.environ.pop("AGENT_KLABAUTER_ROOT", None)
             # C11: cc_invoke's env-root reads now also check COORDINATOR_ENGINE_ROOT
             # (dual-read rename window) — must be neutralized here too, or a real
             # session's exported COORDINATOR_ENGINE_ROOT leaks into this "unset"
-            # fixture the same way an un-popped CLAUDE_KLABAUTER_ROOT would.
+            # fixture the same way an un-popped AGENT_KLABAUTER_ROOT would.
             os.environ.pop("COORDINATOR_ENGINE_ROOT", None)
             yield
 
@@ -2483,7 +2483,7 @@ class RequireEngineVariantsTest(unittest.TestCase):
             saved = list(sys.path)
             try:
                 with self._hermetic_env(settings_home):
-                    expected = _mod.resolve_colocated_claude_klabauter_root(str(script))
+                    expected = _mod.resolve_colocated_agent_klabauter_root(str(script))
                     sys.path[:] = saved
                     self.assertEqual(
                         _mod.require_colocated_engine_on_path(str(script)), expected
@@ -2536,7 +2536,7 @@ class RequireEngineVariantsTest(unittest.TestCase):
             try:
                 with self._hermetic_env(settings_home):
                     raw = _outcome(
-                        lambda: _mod.resolve_colocated_claude_klabauter_root(str(deep))
+                        lambda: _mod.resolve_colocated_agent_klabauter_root(str(deep))
                     )
                     sys.path[:] = saved
                     wrapped = _outcome(
@@ -2586,7 +2586,7 @@ class RequireEngineVariantsTest(unittest.TestCase):
         """Not reachable by unsetting env and moving the script outside a
         checkout — cc_invoke's own __file__-based terminal rung always
         resolves from a live checkout. Force the miss by patching
-        _resolve_claude_klabauter_root to raise, mirroring
+        _resolve_agent_klabauter_root to raise, mirroring
         test_falls_back_to_registry_ladder_outside_any_checkout's precedent."""
         with tempfile.TemporaryDirectory() as tmp:
             stray = Path(tmp) / "vendored" / "x.py"
@@ -2595,7 +2595,7 @@ class RequireEngineVariantsTest(unittest.TestCase):
             settings_home = Path(tmp) / "settings-home"
 
             with unittest.mock.patch.object(
-                _mod, "_resolve_claude_klabauter_root", side_effect=RuntimeError("no root")
+                _mod, "_resolve_agent_klabauter_root", side_effect=RuntimeError("no root")
             ):
                 with self._hermetic_env(settings_home):
                     with self.assertRaises(RuntimeError):
@@ -2612,7 +2612,7 @@ class RequireEngineVariantsTest(unittest.TestCase):
             settings_home = Path(tmp) / "settings-home"
 
             with unittest.mock.patch.object(
-                _mod, "_resolve_claude_klabauter_root", side_effect=OSError("broken junction")
+                _mod, "_resolve_agent_klabauter_root", side_effect=OSError("broken junction")
             ):
                 with self._hermetic_env(settings_home):
                     with self.assertRaises(OSError):
@@ -2687,7 +2687,7 @@ class TestNonzeroExitStdoutDiagnosis(unittest.TestCase):
     """
 
     OP = "ceremony.wsc_tail"
-    ROOT = "/fake/claude-klabauter"
+    ROOT = "/fake/agent-klabauter"
 
     def _raises(self, rc: int, stdout: str, stderr: str = "") -> BaseException:
         with self.assertRaises(RuntimeError) as ctx:
@@ -2789,7 +2789,7 @@ class TestDiagnosticsProbesEndToEnd(unittest.TestCase):
     Everything above this class is spawn-free: `TestNonzeroExitStdoutDiagnosis`
     exercises the ladder as a pure function over already-captured
     `(rc, stdout, stderr)`, and the State-2 classes drive a synthetic
-    `__main__.py` written by `_make_fake_claude_klabauter_root`. Neither can catch a
+    `__main__.py` written by `_make_fake_agent_klabauter_root`. Neither can catch a
     disagreement between what the ladder expects a child to emit and what
     `coordinator_core.invoke` actually emits — a fake oracle agrees with itself
     by construction. These three cases close exactly that gap by firing the
@@ -2808,7 +2808,7 @@ class TestDiagnosticsProbesEndToEnd(unittest.TestCase):
     Stderr-borne ImportError, empty stdout, and transport-absent are unreachable
     from a REGISTERED op (the engine has already imported and started before any
     handler runs; `invoke.main` always prints a response; and transport-absent is
-    a CLAUDE_KLABAUTER_ROOT resolution failure with no op involved). They stay unit-level —
+    a AGENT_KLABAUTER_ROOT resolution failure with no op involved). They stay unit-level —
     see docs/reference/transport-failure-probes.md.
 
     Spec backlink: pln-a-safe-target-for-transport-fa-7ea067 § C2

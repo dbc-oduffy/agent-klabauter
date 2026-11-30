@@ -1,6 +1,6 @@
 # Notice
 
-Claude-klabauter
+Agent-klabauter
 Copyright 2025-2026 Dónal O'Duffy
 
 This product includes software developed by Dónal O'Duffy.

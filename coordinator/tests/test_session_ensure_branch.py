@@ -19,20 +19,20 @@ for _p in (_LIB_DIR, _BIN_LIB_DIR):
 import session_ensure_branch as seb  # noqa: E402
 
 
-def _claude_klabauter_root() -> str:
+def _agent_klabauter_root() -> str:
     try:
-        from cc_invoke import _resolve_claude_klabauter_root  # noqa: E402
+        from cc_invoke import _resolve_agent_klabauter_root  # noqa: E402
     except ImportError:
-        pytest.skip("cc_invoke not importable — claude-klabauter root resolution unavailable")
+        pytest.skip("cc_invoke not importable — agent-klabauter root resolution unavailable")
     try:
-        return _resolve_claude_klabauter_root()
+        return _resolve_agent_klabauter_root()
     except RuntimeError:
-        pytest.skip("CLAUDE_KLABAUTER_ROOT unresolvable in this environment")
+        pytest.skip("AGENT_KLABAUTER_ROOT unresolvable in this environment")
 
 
 @pytest.fixture(autouse=True)
-def _claude_klabauter_on_path() -> None:
-    root = _claude_klabauter_root()
+def _agent_klabauter_on_path() -> None:
+    root = _agent_klabauter_root()
     if root not in sys.path:
         sys.path.insert(0, root)
 

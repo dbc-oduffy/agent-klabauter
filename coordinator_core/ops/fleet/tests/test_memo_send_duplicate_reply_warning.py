@@ -41,7 +41,7 @@ def _write_reply_draft(sender_repo: Path, topic: str, *, in_reply_to, sent_by: s
     content = (
         "---\n"
         'title: "A reply"\n'
-        'from: "claude-klabauter-engine"\n'
+        'from: "agent-klabauter-engine"\n'
         'to: "example-retrieval-repo-em"\n'
         "created: 2026-09-11\n"
         "status: draft\n"

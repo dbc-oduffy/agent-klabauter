@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# baton-assemble — CLI trampoline over claude-klabauter
+# baton-assemble — CLI trampoline over agent-klabauter
 # coordinator_core.baton_assemble (the kind-flagged computed-skill assembler
 # shared by `/handoff` and `/spinoff`'s id-inheritance/lineage cascade).
 # Direct-import variant (template-variant #1, mirrors coordinator/bin/

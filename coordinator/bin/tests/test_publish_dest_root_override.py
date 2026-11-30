@@ -47,7 +47,7 @@ def _git(*args: str, cwd: Path) -> None:
 def _init_repo(root: Path, branch: str) -> None:
     root.mkdir(parents=True, exist_ok=True)
     _git("init", "-b", branch, cwd=root)
-    _git("config", "user.email", "dest-root-override-test@claude-klabauter.test", cwd=root)
+    _git("config", "user.email", "dest-root-override-test@agent-klabauter.test", cwd=root)
     _git("config", "user.name", "Dest Root Override Test", cwd=root)
     _git("config", "commit.gpgsign", "false", cwd=root)
     (root / ".gitkeep").write_text("", encoding="utf-8")

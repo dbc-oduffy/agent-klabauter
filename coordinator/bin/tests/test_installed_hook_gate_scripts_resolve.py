@@ -10,7 +10,7 @@ ceremony-path bypass can all land a commit while leaving a stale hook
 installed on THIS box. This test is the mechanism that actually discharges
 the rule: it reads whatever `.git/hooks/pre-commit` is really installed
 (git-common-dir-resolved, worktree/submodule-safe) and, if it carries the
-registry banner `install_claude_klabauter_precommit_hook` stamps into every hook it
+registry banner `install_agent_klabauter_precommit_hook` stamps into every hook it
 writes, asserts every `_gate_script="..."` path the hook body names resolves
 on disk relative to the repo root.
 
@@ -22,7 +22,7 @@ static in-repo fixture.
 Negative-spec:
     - Skips (does not fail) when no hook is installed, or the installed hook
       does not carry the registry banner — this test proves nothing about a
-      hook that was never installed by `install_claude_klabauter_precommit_hook`, and
+      hook that was never installed by `install_agent_klabauter_precommit_hook`, and
       an absent/foreign hook is a legitimate, expected state on most boxes.
     - Does not itself install, remove, or modify the hook — read-only probe.
 """
@@ -37,7 +37,7 @@ import pytest
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_BANNER = "Registry-driven (coordinator_core.ops.install_claude_klabauter_precommit_hook)"
+_BANNER = "Registry-driven (coordinator_core.ops.install_agent_klabauter_precommit_hook)"
 _GATE_SCRIPT_RE = re.compile(r'_gate_script="([^"]+)"')
 
 
@@ -99,6 +99,6 @@ def test_installed_hook_gate_scripts_resolve_on_disk():
         f"{hook_path} is installed and carries the registry banner, but names "
         f"gate script(s) that no longer exist on disk: {missing} — this is the "
         "exact state AC8 exists to prevent. Re-run "
-        "coordinator/bin/remove-claude-klabauter-precommit-hook.py (or the installer) "
+        "coordinator/bin/remove-agent-klabauter-precommit-hook.py (or the installer) "
         "to repair it."
     )

@@ -201,7 +201,7 @@ def registration_api(tmp_path: Path,monkeypatch: pytest.MonkeyPatch) -> Path:
  return tmp_path
 
 def test_legacy_root_face_publishes_explicit_accepted_native_target(registration_api) -> None:
- name='codex-claude-klabauter-d3cfb00b01-on-machine-a'
+ name='codex-agent-klabauter-d3cfb00b01-on-machine-a'
  peer={'name':name,'vendor':'codex','target':ROOT}
  face=R.Registration(name,'fixture-pipe',str(registration_api),vendor='codex',peer=peer)
  assert face.data['target']==ROOT
@@ -216,13 +216,13 @@ def test_codex_face_without_accepted_native_target_refuses_before_roster_write(r
 
 def test_old_legitimate_local_root_face_without_native_binding_is_not_guessed(fallback_roster) -> None:
  obj,metadata,put=fallback_roster
- name='codex-claude-klabauter-d3cfb00b01-on-machine-a'
+ name='codex-agent-klabauter-d3cfb00b01-on-machine-a'
  put(name,sessionId='peer-'+name+'-3940')
  assert obj.resolve_sender(name,'unsafe-fallback')==''
 
 def test_new_legacy_face_explicit_target_restores_same_name_root_route(fallback_roster) -> None:
  obj,metadata,put=fallback_roster
- name='codex-claude-klabauter-d3cfb00b01-on-machine-a'
+ name='codex-agent-klabauter-d3cfb00b01-on-machine-a'
  put(name,sessionId='peer-'+name+'-3940',target=ROOT)
  assert obj.resolve_sender(name)=='fixture-local-endpoint'
 

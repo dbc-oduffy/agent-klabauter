@@ -64,7 +64,7 @@ def test_human_engine_and_non_code_commits_are_exempt(world, monkeypatch):
     _set_base(root, FULL_BASE)
     log = (
         _commit("1" * 40, "human edit\n", "pkg/mod.py")
-        + _commit("2" * 40, "engine\n\nSession-Id: claude-klabauter-engine\n", "pkg/mod.py")
+        + _commit("2" * 40, "engine\n\nSession-Id: agent-klabauter-engine\n", "pkg/mod.py")
         + _commit("3" * 40, "docs only\n\nSession-Id: sess-1\n", "docs/notes.md")
     )
     _log(monkeypatch, log, [])

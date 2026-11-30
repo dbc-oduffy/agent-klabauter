@@ -184,7 +184,7 @@ _EXEMPT: dict[tuple[str, str], str] = {
     ("scripts/setup.py", "apply_cross_session_inbound_default"): (
         "target carries no `import lib` (coordinator/bin/seed-cross-session-inbound.py)"
     ),
-    ("bin/claude-klabauter-doctor-probe.py", "_load_inbound_seeder"): (
+    ("bin/agent-klabauter-doctor-probe.py", "_load_inbound_seeder"): (
         "target carries no `import lib` (coordinator/bin/seed-cross-session-inbound.py)"
     ),
     ("coordinator_core/hooks/project_orientation.py", "_load_tier_last_run_module"): (

@@ -34,6 +34,14 @@ that was absent or unchanged at the freeze and written later recomputes, shelvin
 Range mode ignores it. Trap: both keys are deliberately outside ``_STORED_KEYS``, so an older sidecar
 without them stays readable by ``stored_reply_for_run`` (and recomputes in worktree mode).
 
+Shared files: a worktree-mode run_id prep narrows a declared file that another run (live or halted) also
+holds uncommitted hunks of to HEAD plus the run's own hunks (``own_hunk_candidate.candidate``). A path is
+dropped only when every hunk is proved foreign; a tied or unprinted hunk stays frozen, a ``mixed`` hunk
+(sharing a changed line with the run's own print) is left out of the view and named, and an unattributable
+path is frozen whole. The reply and sidecar carry ``shared_hunks`` ``[{path, owner, outcome}]`` (outside
+``_STORED_KEYS``, never in ``foreign_claims``: a sliced foreign claim refuses the review stamp), and a
+stored reply is served only while the fresh view map and ``shared_hunks`` equal the stored ones.
+
 Both modes write a write-once pre-review snapshot beside the sidecar (``review.reverify`` refuses a prefix without one):
 ``<slice_prefix>.pre-review/manifest.json`` (``base``, ``head``, ``recorded_at``, ``paths``, ``files``: product
 path -> sha256) and one blob per distinct hash holding the bytes frozen. The reply names the manifest
@@ -84,7 +92,7 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 import yaml
 
@@ -146,6 +154,7 @@ def _fail(message: str) -> dict:
         "whole_diff_path": None,
         "product_files": 0,
         "foreign_claims": [],
+        "shared_hunks": [],
         "slices": [],
         "whole_diff_sidecars": {"kira": "", "personas": [], "delivery": ""},
         "excluded": [],
@@ -592,13 +601,16 @@ def _stored_reply(
     peer_bases: Optional[Callable[[], dict]] = None,
     run_id: str = "",
     committed_only: bool = False,
+    attribution: Optional[Tuple[Dict[str, str], List[dict]]] = None,
 ) -> Optional[dict]:
     """The reply a success sidecar stored, or ``None`` when absent, unreadable, written before
     replies were stored, written for another base, basis, head or path list, (with ``run_id``)
     not stamped with that run id (every manifest-driven run shares ``plan_id`` ``manifest``), (worktree mode)
     lacking a ``declared_sha256`` map or recorded over declared bytes that have since moved, or
     (when ``peer_bases`` is given) recorded under a ``peer_bases`` map that differs from the one it
-    returns now: a peer commit can land without moving the declared bytes."""
+    returns now: a peer commit can land without moving the declared bytes. ``attribution`` is the fresh
+    ``(own-hunk view hashes, shared_hunks)``: a stored pair that differs recomputes, since a peer's record can
+    move without the declared bytes."""
     try:
         split = split_frontmatter(sidecar.read_text(encoding="utf-8"))
         fm = _safe_load(split.fm_text) if split else None
@@ -617,9 +629,14 @@ def _stored_reply(
         return None
     if not head and not _declared_bytes_unmoved(repo_root, fm.get("declared_sha256")):
         return None
+    if attribution is not None and (
+        (fm.get("own_views") or {}) != attribution[0] or (fm.get("shared_hunks") or []) != attribution[1]
+    ):
+        return None
     if peer_bases is not None and (fm.get("peer_bases") or {}) != peer_bases():
         return None
     reply = {**{k: fm[k] for k in _STORED_KEYS}, "error": None}
+    reply["shared_hunks"] = fm.get("shared_hunks") or []
     for pinned in ("reviewed_sha256", VERDICT_JUDGED_KEY):
         if pinned in fm:
             reply[pinned] = fm[pinned]
@@ -796,7 +813,12 @@ def stored_reply_for_run(
                     continue
             elif not all(p in allowed for p in paths):
                 continue
-        entry = {**{k: fm[k] for k in _STORED_KEYS}, "error": None, "sidecar_path": _rel(sidecar, repo_root)}
+        entry = {
+            **{k: fm[k] for k in _STORED_KEYS},
+            "error": None,
+            "sidecar_path": _rel(sidecar, repo_root),
+            "shared_hunks": fm.get("shared_hunks") or [],
+        }
         for optional in ("reviewed_sha256", "recorded_at"):
             if optional in fm:
                 entry[optional] = fm[optional]
@@ -871,9 +893,11 @@ def review_prep(
     peer_held: Sequence[str] = (),
     own_hunk_bytes: Optional[Mapping[str, bytes]] = None,
     committed_only: bool = False,
+    shared_hunks: Sequence[dict] = (),
 ) -> dict:
     """Freeze, partition and claim-check one run's diff once per ``slice_prefix``; see the module
-    docstring. ``committed_only`` (range mode only) freezes exactly ``base..head``: no declared path
+    docstring. ``shared_hunks`` is the handler's ``[{path, owner, outcome}]`` naming each shared-file path
+    narrowed, dropped or frozen whole beside a peer; it rides on the reply and the stored sidecar. ``committed_only`` (range mode only) freezes exactly ``base..head``: no declared path
     is measured or frozen from working-tree bytes, so a peer's uncommitted hunk in a shared tree
     never enters the slice (a path with no range delta is excluded ``no-delta``). ``own_hunk_bytes`` maps a worktree-mode path that also carries a halted peer's hunks to
     its HEAD bytes plus only the run's own hunks: the frozen diff holds that view for the path.
@@ -969,7 +993,7 @@ def review_prep(
             return _for_group(zero, group_index, group_count)
     reply = _prepare(
         repo_root, base, paths, slice_prefix, plan_path, head, session_id, group_index, group_count,
-        run_id, excluded, peer_held, undeclared_edits, own_hunk_bytes, committed_only,
+        run_id, excluded, peer_held, undeclared_edits, own_hunk_bytes, committed_only, shared_hunks,
     )
     if foreign_unparseable and not reply.get("error"):
         reply = {**reply, "foreign_unparseable": foreign_unparseable}
@@ -992,11 +1016,14 @@ def _prepare(
     undeclared_edits: Sequence[str],
     own_hunk_bytes: Optional[Mapping[str, bytes]] = None,
     committed_only: bool = False,
+    shared_hunks: Sequence[dict] = (),
 ) -> dict:
     """The claim, serve-or-compute and group-slice tail of ``review_prep`` once the parse gate passed."""
     session = session_id or resolve_session_id(str(repo_root))
     if not session:
         return _fail("no session id: pass session_id or run under a session")
+    shared = [dict(h) for h in shared_hunks]
+    views = _view_hashes(own_hunk_bytes)
 
     share = Path(share_dir(str(repo_root), session))
     sidecar = share / f"{slice_prefix}.review-prep.md"
@@ -1015,13 +1042,15 @@ def _prepare(
 
     def served() -> Optional[dict]:
         with review_prep_legs.leg("stored_reply"):
-            return _stored_reply(repo_root, sidecar, base, paths, head, peer_bases, run_id, committed_only)
+            return _stored_reply(
+                repo_root, sidecar, base, paths, head, peer_bases, run_id, committed_only, (views, shared)
+            )
 
     def compute_locked() -> dict:
         try:
             return served() or _compute(
                 repo_root, base, paths, slice_prefix, plan_path, head, session, share, sidecar, peer_bases(),
-                excluded, peer_held, list(undeclared_edits), own_hunk_bytes, run_id, committed_only,
+                excluded, peer_held, list(undeclared_edits), own_hunk_bytes, run_id, committed_only, shared,
             )
         finally:
             try:
@@ -1070,6 +1099,7 @@ def _compute(
     own_hunk_bytes: Optional[Mapping[str, bytes]] = None,
     run_id: str = "",
     committed_only: bool = False,
+    shared_hunks: Optional[List[dict]] = None,
 ) -> dict:
     if peer_bases is None:
         peer_bases = _peer_bases(repo_root, base, head, paths, session, plan_path)
@@ -1089,6 +1119,8 @@ def _compute(
         excluded=list(excluded or []),
         peer_held=list(peer_held or []),
         undeclared_edits=list(undeclared_edits or []),
+        shared_hunks=list(shared_hunks or []),
+        own_views=_view_hashes(own_hunk_bytes),
         error=None,
     )
 
@@ -1139,7 +1171,7 @@ def _compute(
                         got = {"error": f"no committed delta in {base}..{head} for any declared path"}
                         break
                 if own_hunk_bytes and not got.get("error"):
-                    _narrow_frozen_diff(repo_root, base, Path(got["diff_path"]), own_hunk_bytes)
+                    _narrow_frozen_diff(repo_root, base, Path(got["diff_path"]), own_hunk_bytes, peer_bases)
         except ValueError as exc:
             got = {"error": str(exc)}
         frozen_whole.append(got)
@@ -1255,45 +1287,143 @@ def _compute(
         _write_pointers(share, sidecar, base, slice_prefix, plan_path)
     out.pop("declared_sha256", None)
     out.pop("peer_bases", None)
+    out.pop("own_views", None)
     return out
 
 
-def _own_hunk_views(repo_root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, Optional[bytes]]:
-    """``{path: view}`` for each of ``paths`` (declared by ``run_id``, dirty beside a halted peer's
-    hunks) that holds a hunk of the run's own. ``view`` is HEAD plus only the run's hunks
-    (``own_hunk_candidate.candidate``), or None when the worktree bytes carry no foreign hunk. A path with
-    no own hunk, an unreadable side or a refused attribution is absent: the caller drops it. Spawns nothing."""
+class _PathView(NamedTuple):
+    """The attribution of one shared path. ``view`` is HEAD plus only the run's own hunks (None: the bytes
+    carry no foreign hunk); ``has_view`` is False when none could be built; ``drop`` is True only when every
+    hunk is proved foreign; ``named`` is the ``(outcome, owner)`` pairs for ``shared_hunks``."""
+
+    view: Optional[bytes]
+    has_view: bool
+    drop: bool
+    named: Tuple[Tuple[str, str], ...]
+
+
+def _owners(entries: Sequence[Mapping]) -> str:
+    return ",".join(sorted({str(e.get("owner") or "") for e in entries}))
+
+
+def _peer_evidence(repo_root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, Tuple[str, ...]]:
+    """``{path: live peer runs declaring it}`` for each of ``paths`` another run's record names: a recorded
+    blob, a logged print or a declaration in its manifest, among the recently modified run dirs. A path no
+    other run names is absent. Spawns nothing; the dir listing and each record read once per call scope."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import (
+        kept_work, own_hunk_candidate, run_token, run_write_prints, stranded_sibling,
+    )
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.halted_record_request import _manifest_doc
+
+    base = Path(repo_root) / RECORD_DIR_ROOT
+    peers = call_io_scope.memo(
+        "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
+    )
+    found: Dict[str, List[str]] = {}
+    for name, rdir in peers:
+        declared = stranded_sibling._declared_paths(_manifest_doc(rdir))
+        kept, touched, blobs = call_io_scope.memo(
+            "own-hunk-recorded", str(rdir),
+            lambda rdir=rdir: (kept_work.kept_fingerprints(rdir), stranded_sibling.read(rdir), own_hunk_candidate.printed_blobs(rdir)),
+        )
+        named_by_record = {
+            *(p for p, shas in kept.items() if shas), *touched, *blobs,
+            *(e["path"] for e in run_write_prints.print_log(repo_root, name) if not e["dropped"]),
+        }
+        live: Optional[bool] = None
+        for path in paths:
+            norm = path.replace("\\", "/")
+            declares = norm in declared
+            if not (declares or norm in named_by_record):
+                continue
+            named = found.setdefault(path, [])
+            if declares:
+                live = run_token.is_live(repo_root, name) if live is None else live
+                if live:
+                    named.append(name)
+    return {p: tuple(v) for p, v in found.items()}
+
+
+def _unprinted(counted: dict, strict: dict) -> List[dict]:
+    """Hunks the run owns only by declaration: unrecorded by any run (``strict`` attributes them to no
+    one) yet kept by ``counted``."""
+    if "bytes" not in counted:
+        return []
+    kept = {e["lines"] for e in counted["excluded"]}
+    found = strict["excluded"] if "bytes" in strict else strict.get("foreign") or []
+    return [e for e in found if e["owner"] == "unknown" and e["lines"] not in kept]
+
+
+def _own_hunk_views(
+    repo_root: Path, run_id: str, paths: Sequence[str], live_declared: Optional[Mapping[str, Sequence[str]]] = None
+) -> Dict[str, _PathView]:
+    """``{path: _PathView}`` for each of ``paths`` (declared by ``run_id``, dirty beside a peer's hunks).
+    ``view`` is HEAD plus only the run's hunks (``own_hunk_candidate.candidate``), or None when the worktree
+    bytes carry no foreign hunk. A path with no view says why: ``drop`` when every hunk is proved foreign,
+    else it is refused (coarse, no evidence, a hunk both runs touch) or unreadable and the caller freezes it
+    whole. ``live_declared`` maps a path to the live runs also declaring it: a hunk no run printed there is
+    kept and named ``unprinted``. Spawns nothing."""
     from coordinator_core.git import call_io_scope
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
     from coordinator_core.ops.dispatch_emit import kept_work, own_hunk_candidate
 
-    views: Dict[str, Optional[bytes]] = {}
+    unreadable = _PathView(None, False, False, (("unreadable", ""),))
+    views: Dict[str, _PathView] = {}
     try:
         common = resolve_git_common_dir(repo_root)
         entries = git_state.head_blobs(repo_root, list(paths))
-    except Exception:  # noqa: BLE001 -- no view is a drop, as before
-        return views
+    except Exception:  # noqa: BLE001 -- no view: the halted caller drops, a live-peer path stays whole
+        return {p: unreadable for p in paths}
     for path in paths:
+        peers = tuple((live_declared or {}).get(path) or ())
         try:
             entry = entries.get(path)
             stored = read_object(common, entry[1]) if entry else None
             raw = call_io_scope.read_bytes(repo_root / path)
-            if raw is None:
-                continue
-            tree = kept_work.checkin_form(repo_root, path, raw)
+            tree = kept_work.checkin_form(repo_root, path, raw) if raw is not None else None
             if stored is None or tree is None:
+                views[path] = unreadable
                 continue
             res = own_hunk_candidate.candidate(repo_root, run_id, path, stored[1], tree, declared=True)
+            unprinted = (
+                _unprinted(res, own_hunk_candidate.candidate(repo_root, run_id, path, stored[1], tree, declared=False))
+                if peers
+                else []
+            )
         except (OSError, ValueError):
+            views[path] = unreadable
             continue
         if "bytes" not in res:
+            foreign = res.get("foreign") or []
+            proved = bool(foreign) and res.get("refused") == own_hunk_candidate.NO_EVIDENCE and all(
+                e["owner"] != own_hunk_candidate.UNKNOWN_OWNER and not e.get("mixed") for e in foreign
+            )
+            views[path] = _PathView(None, False, proved, (("dropped" if proved else "refused", _owners(foreign)),))
             continue
-        if not res["excluded"]:
-            views[path] = None
-        elif res["bytes"] != stored[1]:
-            views[path] = res["bytes"]
+        excluded = res["excluded"]
+        if excluded and res["bytes"] == stored[1]:
+            views[path] = _PathView(None, False, True, (("dropped", _owners(excluded)),))
+            continue
+        named = []
+        if excluded:
+            named.append(("narrowed", _owners(excluded)))
+        mixed = [e for e in excluded if e.get("mixed")]
+        if mixed:
+            named.append(("mixed", _owners(mixed)))
+        if res.get("ambiguous"):
+            named.append(("ambiguous", _owners(res["ambiguous"])))
+        if unprinted:
+            named.append(("unprinted", ",".join(peers)))
+        views[path] = _PathView(res["bytes"] if excluded else None, True, False, tuple(named))
     return views
+
+
+def _view_hashes(own: Optional[Mapping[str, bytes]]) -> Dict[str, str]:
+    """``{path: sha256}`` of each own-hunk view: the stored reply's proof the narrowing it froze still holds."""
+    return {p: hashlib.sha256(b).hexdigest() for p, b in (own or {}).items()}
 
 
 def _own_section(path: str, old: bytes, new: bytes) -> str:
@@ -1309,10 +1439,13 @@ def _own_section(path: str, old: bytes, new: bytes) -> str:
     return f"diff --git a/{path} b/{path}\n" + "".join(body) if body else ""
 
 
-def _narrow_frozen_diff(repo_root: Path, base: str, diff_path: Path, own: Mapping[str, bytes]) -> None:
-    """Rewrite the frozen worktree diff at ``diff_path`` so each path of ``own`` carries ``base`` -> its
-    own-hunk view, never the halted peer's hunks beside it. Raises ValueError when a base blob is
-    unreadable: a diff that still holds the foreign hunks is never served."""
+def _narrow_frozen_diff(
+    repo_root: Path, base: str, diff_path: Path, own: Mapping[str, bytes], path_bases: Optional[Mapping[str, str]] = None
+) -> None:
+    """Rewrite the frozen worktree diff at ``diff_path`` so each path of ``own`` carries its base -> its
+    own-hunk view, never a peer's hunks beside it. A path's base is its ``path_bases`` entry (the peer
+    commit the freeze diffed from) else ``base``. Raises ValueError when a base blob is unreadable: a diff
+    that still holds the foreign hunks is never served."""
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
     from coordinator_core.git.rollback_check import _blob_at_commit
@@ -1325,10 +1458,11 @@ def _narrow_frozen_diff(repo_root: Path, base: str, diff_path: Path, own: Mappin
         if hit is None:
             out.append(part)
             continue
-        sha = _blob_at_commit(common, base, hit)
+        from_base = (path_bases or {}).get(hit) or base
+        sha = _blob_at_commit(common, from_base, hit)
         stored = read_object(common, sha) if isinstance(sha, str) else None
         if stored is None:
-            raise ValueError(f"own-hunk view of {hit}: base blob at {base[:12]} unreadable")
+            raise ValueError(f"own-hunk view of {hit}: base blob at {from_base[:12]} unreadable")
         out.append(_own_section(hit, stored[1], own[hit]))
     narrowed = "".join(out)
     if narrowed != text:
@@ -1482,6 +1616,8 @@ def _write_sidecar(
         "peer_bases": result.get("peer_bases", {}),
         "peer_held": result.get("peer_held", []),
         "undeclared_edits": result.get("undeclared_edits", []),
+        "shared_hunks": result.get("shared_hunks", []),
+        "own_views": result.get("own_views", {}),
         "head": head or None,
         "paths": paths,
         **({"run_id": run_id} if run_id else {}),
@@ -1765,6 +1901,8 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
     run_id = str(params.get("run_id") or "")
     halted_foreign: List[str] = []
     own_hunk_bytes: Dict[str, Optional[bytes]] = {}
+    shared_hunks: List[dict] = []
+    held: Dict[str, str] = {}
     if live_runs is None and run_id:
         from coordinator_core.ops.dispatch_emit.land_run import foreign_halted_withheld
 
@@ -1772,13 +1910,22 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             held = foreign_halted_withheld(repo_root, run_id, str(params.get("plan_path") or "") or None, [str(p) for p in paths])
         if not head:
             halted_foreign = [str(p) for p in paths if str(p) in held]
-            if halted_foreign:
-                own_hunk_bytes = _own_hunk_views(repo_root, run_id, halted_foreign)
-                gone = {p for p in halted_foreign if p not in own_hunk_bytes}
-                paths = [p for p in paths if str(p) not in gone]
-                held_by_peer = {p: v for p, v in held_by_peer.items() if p not in gone}
-                undeclared = [p for p in undeclared if p not in gone]
-                held = {p: r for p, r in held.items() if p not in gone}
+    if run_id and not head:
+        with review_prep_legs.leg("handler.peer_hunks"):
+            evidence = _peer_evidence(repo_root, run_id, [str(p) for p in paths if str(p) not in halted_foreign])
+            attributed = [str(p) for p in paths if str(p) in halted_foreign or str(p) in evidence]
+            views = _own_hunk_views(repo_root, run_id, attributed, evidence) if attributed else {}
+        gone = {p for p in halted_foreign if not views[p].has_view} | {p for p in evidence if views[p].drop}
+        own_hunk_bytes = {p: v.view for p, v in views.items() if v.view is not None}
+        shared_hunks = [
+            {"path": p, "owner": owner, "outcome": outcome} for p, v in sorted(views.items()) for outcome, owner in v.named
+        ]
+        if gone:
+            paths = [p for p in paths if str(p) not in gone]
+            held_by_peer = {p: v for p, v in held_by_peer.items() if p not in gone}
+            undeclared = [p for p in undeclared if p not in gone]
+            held = {p: r for p, r in held.items() if p not in gone}
+    if live_runs is None and run_id:
         live_runs = holders_from_held(held) or None
     from coordinator_core.ops.review_freeze_diff import diff_targets_batch
 
@@ -1799,7 +1946,10 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             peer_held=list(held_by_peer),
             own_hunk_bytes={p: b for p, b in own_hunk_bytes.items() if b is not None and p in paths},
             committed_only=bool(params.get("committed_only")),
+            shared_hunks=shared_hunks,
         )
+    if not reply.get("error"):
+        reply = {**reply, "shared_hunks": shared_hunks}
     if halted_foreign and not reply.get("error"):
         reply = {**reply, "foreign_claims": sorted({*(reply.get("foreign_claims") or []), *halted_foreign})}
     return reply

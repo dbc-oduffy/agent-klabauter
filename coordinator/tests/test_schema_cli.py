@@ -19,7 +19,7 @@ subprocess-CLI shape, same assertions, different interpreter.
 COORDINATOR_SCHEMAS_DIR override (former AC-5/AC-6) is a documented
 negative-spec on the Python successor — schema_cli.py: "Does NOT support
 COORDINATOR_SCHEMAS_DIR override ... a deliberate, narrower scope than
-schema-cli.js's env-override — claude-klabauter has no consumer-test schema-dir
+schema-cli.js's env-override — agent-klabauter has no consumer-test schema-dir
 isolation need today." Those three tests are marked skip (not deleted) below,
 citing that negative-spec, rather than silently dropping the coverage record.
 
@@ -196,9 +196,9 @@ def test_validate_unknown_schema_name_nonzero_exit() -> None:
 #
 # The Python successor (coordinator_core/frontmatter/schema_cli.py) documents
 # this as a deliberate negative-spec: "Does NOT support COORDINATOR_SCHEMAS_DIR
-# override ... schema_validate.describe()/validate() always read claude-klabauter's own
+# override ... schema_validate.describe()/validate() always read agent-klabauter's own
 # vendored schema set ... a deliberate, narrower scope than schema-cli.js's
-# env-override — claude-klabauter has no consumer-test schema-dir isolation need today."
+# env-override — agent-klabauter has no consumer-test schema-dir isolation need today."
 # The three tests below asserted schema-cli.js's env-override behavior, which
 # has no successor to test against; skipped (with reason) rather than deleted
 # so the former AC-5/AC-6 coverage record stays visible.

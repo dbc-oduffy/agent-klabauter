@@ -330,11 +330,11 @@ def test_tracked_set_equals_union_of_manifest_attrs():
     from coordinator_core.ops.verify_templates_setup_sync import _tracked_relpaths
     import coordinator_core.install.setup_template_manifest as stm
 
-    claude_klabauter_root, _cls = vtss.coordinator_engine_root_with_class()
-    files, exec_files, hook_files = stm._load_setup_template_manifest(Path(claude_klabauter_root))
+    agent_klabauter_root, _cls = vtss.coordinator_engine_root_with_class()
+    files, exec_files, hook_files = stm._load_setup_template_manifest(Path(agent_klabauter_root))
     expected = list(files) + list(exec_files) + list(hook_files)
 
-    actual = _tracked_relpaths(Path(claude_klabauter_root))
+    actual = _tracked_relpaths(Path(agent_klabauter_root))
     assert actual == expected
     assert len(_MANIFEST_ATTRS) == 3
 

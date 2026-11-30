@@ -63,13 +63,13 @@ Observations:
 
 ## Fixture-realism spot-check (AC / prior-art §69)
 
-Benchmarked `records.query` (worktree-scoped) against **claude-klabauter's real `state/` tree** in addition to
+Benchmarked `records.query` (worktree-scoped) against **agent-klabauter's real `state/` tree** in addition to
 the pinned synthetic fixture (N=40 each):
 
 | target | min | p50 |
 |---|---|---|
 | synthetic fixture | 61.94 | 64.17 |
-| real claude-klabauter `state/` | 64.63 | 68.26 |
+| real agent-klabauter `state/` | 64.63 | 68.26 |
 
 Real-state `min` is **+2.69ms (+4.3%)** above the synthetic fixture — well within noise (floor CoV is
 1.55%) and far inside the 20% tolerance band. **The synthetic fixture does not shape-pin an
@@ -100,7 +100,7 @@ The 5 `cartography.*` ops (strand-a plan) were run through the same harness prim
 (`budget.resolve_budget` + `gate.evaluate`, N=8, 2 warm-up) as a standalone gate check, not yet
 folded into `op_fixtures.COMPUTE_ONLY_FIXTURES`'s 20-op wave-1 set (cartography ops are `scope:
 "none"` with an explicit `target_root`/`files` param, not `--repo`-keyed). Measured against this
-repo (`claude-klabauter`, ~600+ tracked files for `tree`, a 40-file sample for `symbols`/`edges`):
+repo (`agent-klabauter`, ~600+ tracked files for `tree`, a 40-file sample for `symbols`/`edges`):
 
 | op | min (ms) | verdict under 70ms default | action |
 |---|---|---|---|

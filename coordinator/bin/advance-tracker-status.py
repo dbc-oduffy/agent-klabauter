@@ -2,7 +2,7 @@
 """advance-tracker-status.py — bareword CLI trampoline over tracker.advance_status.
 
 Purpose: `coordinator/skills/enrich-and-review/SKILL.md` (Phase 2.5, 4.5, 6) names
-"the advance-tracker-status op — claude-klabauter's `tracker.advance_status`
+"the advance-tracker-status op — agent-klabauter's `tracker.advance_status`
 (`coordinator_core/ops/tracker/advance_status.py`, `register_op
 "tracker.advance_status"`)" but, prior to this file, the op had no bareword
 `coordinator/bin/` entrypoint to invoke it through — same shape gap
@@ -43,7 +43,7 @@ shape, which carries no error signal of its own on success):
         outside the worktree, missing tracker file, malformed to_status).
 
 Spec backlink: coordinator-content-repo coordinator/skills/enrich-and-review/SKILL.md § Phase 2.5/4.5/6
-Spec backlink: claude-klabauter coordinator_core/ops/tracker/advance_status.py
+Spec backlink: agent-klabauter coordinator_core/ops/tracker/advance_status.py
 
 Negative-spec: does NOT re-implement row resolution, markdown-table parsing, or the
 atomic-write mechanics — those are entirely the op's (`advance_status()` /

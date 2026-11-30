@@ -229,8 +229,9 @@ def settle_warm_miss(msg: dict) -> Optional[dict]:
     server's response if one came up inside the bound, else None, meaning the
     caller runs the op cold. Returns None silently when
     `ipc.is_unstamped_dispatch_allowed()` (that caller asked for cold). A
-    permanent `last_cold_reason` skips the wait. On None otherwise, prints the
-    "ENGINE UNREACHABLE ... COLD" line to stderr once.
+    permanent `last_cold_reason` skips the wait. A configured root naming another
+    engine skips it too and prints that reason instead. On None otherwise, prints
+    the "ENGINE UNREACHABLE ... COLD" line to stderr once.
 
     `None` from `try_warm_dispatch` is never a delivered mutation (a delivered
     but unanswered mutation returns the -32004 indeterminate envelope), so
@@ -242,7 +243,13 @@ def settle_warm_miss(msg: dict) -> Optional[dict]:
     if is_unstamped_dispatch_allowed():
         return None
 
-    from coordinator_core.warm.client import last_cold_reason
+    from coordinator_core.warm.client import last_cold_reason, last_foreign_root_reason
+
+    foreign = last_foreign_root_reason()
+    if foreign:
+        print(f"[warm-client] {msg.get('method')} runs cold: {foreign}", file=sys.stderr)
+        sys.stderr.flush()
+        return None
 
     reason = last_cold_reason()
     waited = 0.0

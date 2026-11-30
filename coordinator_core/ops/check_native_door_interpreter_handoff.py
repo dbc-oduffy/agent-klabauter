@@ -933,7 +933,7 @@ def _suffix_arm_files(root: str) -> List[str]:
     nothing. Each grep is an OR over its own token set; the AND is the set
     intersection.
 
-    Measured (claude-klabauter-7f, 2026-09-02, this repo): ``.exe``/``.com``
+    Measured (agent-klabauter-7f, 2026-09-02, this repo): ``.exe``/``.com``
     alone selects 1335 files, a suffix-read token alone 676, the intersection
     234. The INTERPRETER half is deliberately NOT a third grep and is applied
     in Python at the parse site instead -- its cheapest token is ``python``,
@@ -1037,7 +1037,7 @@ def resolve_roots(
     skips: List[str] = []
 
     here = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    roots.append(("claude-klabauter", here))
+    roots.append(("agent-klabauter", here))
 
     for path in extra or ():
         expanded = os.path.abspath(os.path.expanduser(path))

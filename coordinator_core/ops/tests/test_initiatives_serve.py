@@ -69,7 +69,7 @@ def _make_git_repo(root: Path) -> Path:
         check=True, **no_console_creationflags(),
     )
     subprocess.run(
-        ["git", "config", "user.email", "serve-test@claude-klabauter.test"],
+        ["git", "config", "user.email", "serve-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True, **no_console_creationflags(),
@@ -150,9 +150,9 @@ class TestInitiativeServeSet:
         ini_dir = repo_root / "state" / "initiatives"
         _seed_initiative(
             ini_dir,
-            "claude-klabauter-strangler.yaml",
-            id_val="claude-klabauter-strangler",
-            label="Claude-Klabauter Strangler",
+            "agent-klabauter-strangler.yaml",
+            id_val="agent-klabauter-strangler",
+            label="Agent-Klabauter Strangler",
             target_date=None,
         )
 

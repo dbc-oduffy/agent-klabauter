@@ -258,7 +258,7 @@ def instrumented_engine(source_root: Path, stamps: Path) -> Iterator[dict]:
     job = None
     try:
         clone_engine(source_root, root, entrypoint=ENTRYPOINT)
-        _link_tree(source_root / "coordinator" / "lib" / "resolve-claude-klabauter", root / "coordinator" / "lib" / "resolve-claude-klabauter",
+        _link_tree(source_root / "coordinator" / "lib" / "resolve-agent-klabauter", root / "coordinator" / "lib" / "resolve-agent-klabauter",
                    skip_dirs=("__pycache__", "tests"))
         _instrument_clone(root)
         env = {**engine_env(root), "COORDINATOR_ENGINE_ROOT": str(root), STAMP_ENV: str(stamps)}

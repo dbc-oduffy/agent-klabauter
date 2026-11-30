@@ -15,7 +15,7 @@ classification and _OP_KEY_SCOPE entry are wired in C7.
 
 Spec backlink:
     docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md § C5 (AC5)
-    DR-210: docs/decisions/DR-210-claude-klabauter-native-tooling-ownership-strangler.md
+    DR-210: docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md
         § Amendment 2026-07-21 (receiver-resolution + compose/draft/list move)
     Parity source: DoE coordinator/bin/cross-repo-memo.py _cmd_compose (~line 2615)
         — NOTE: DoE's compose is an editor-open helper (os.execvp $EDITOR), which

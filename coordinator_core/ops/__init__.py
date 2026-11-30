@@ -13,7 +13,7 @@ Op registration list is maintained in coordinator_core/op_scopes.py::_OP_KEY_SCO
 Replaced stale hand-enumeration (8 of 19+ ops) with a canonical
 reference to _OP_KEY_SCOPE, which is kept current as each op lands.
 
-Lazy op registration (F6 / claude-klabauter-windows-portability § C4, made unconditional
+Lazy op registration (F6 / agent-klabauter-windows-portability § C4, made unconditional
 2026-08-22 — the import-path-costs-nothing sprint): dispatching a single op via
 coordinator_core.invoke used to unconditionally `import coordinator_core.ops`,
 which (because Python always executes a package's __init__.py in full before any
@@ -68,7 +68,7 @@ Failure-mode analysis (why this design, not a stricter one):
     silently no-ops, and no failure that used to be visible becomes invisible.
 
 Spec backlink: pln-pcore-03-beachhead-coordinator-core-fecdbb § C1b
-                docs/plans/2026-07-14-claude-klabauter-windows-portability.md § C4
+                docs/plans/2026-07-14-agent-klabauter-windows-portability.md § C4
                 (2026-07-21 resilient-eager-import fix — no dedicated plan doc;
                 PM-authorized same-day break-class fix, see session record)
 
@@ -861,7 +861,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     (
         "coordinator_core.ops.op_budget_breaches",
         'registers "op_census.breaches" (the budget-breach surface — DR-344-the-'
-        "brightline-process-budget-for-claude-klabauter.md)",
+        "brightline-process-budget-for-agent-klabauter.md)",
     ),
     (
         "coordinator_core.ops.doctor_kept_blobs",

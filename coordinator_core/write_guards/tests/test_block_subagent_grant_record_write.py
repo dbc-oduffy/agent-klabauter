@@ -253,7 +253,7 @@ class TestUNCPathHandling:
         ) == "//server/share/.git/coordinator-sessions/sid/x.json"
 
     def test_unc_shaped_common_dir_still_denies_subagent_write(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        unc_common_dir = r"\\fileserver\repos\claude-klabauter\.git"
+        unc_common_dir = r"\\fileserver\repos\agent-klabauter\.git"
         monkeypatch.setattr(
             guard, "_resolve_git_common_dir", lambda cwd: unc_common_dir
         )

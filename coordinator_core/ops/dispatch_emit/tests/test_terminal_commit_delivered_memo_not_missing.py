@@ -21,7 +21,7 @@ _REVIEWED = {
 }
 _SID = "11111111-2222-3333-4444-555555555555"
 PRESENT = "tools/names.py"
-SLUG = "2026-11-22-claude-klabauter-to-coordinator-content-repo-tier-t-narrowed-to-test-runner"
+SLUG = "2026-11-22-agent-klabauter-to-coordinator-content-repo-tier-t-narrowed-to-test-runner"
 DRAFTS = (
     f"state/cross-repo/outbox/{SLUG}.md",
     f".coordinator-local/memo-outbox/{SLUG}.md",

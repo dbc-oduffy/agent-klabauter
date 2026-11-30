@@ -41,7 +41,7 @@ _SWEPT_MODULES = (
     "session_ledger/aggregate_chain_loe.py",
 )
 
-#: Swept modules the mirror does not carry; `test_wire_paths_separator_claude_klabauter_corpus.py` sweeps them.
+#: Swept modules the mirror does not carry; `test_wire_paths_separator_agent_klabauter_corpus.py` sweeps them.
 _SOURCE_ONLY_SWEPT_MODULES = (
     "percolate/guards.py",
     "percolate/rewrite_basename.py",

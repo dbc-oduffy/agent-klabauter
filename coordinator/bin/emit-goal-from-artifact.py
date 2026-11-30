@@ -17,7 +17,7 @@ Spec backlink: coordinator-content-repo:pln-per-repo-okr-goal-setting-syst-80bce
 Spec backlink: docs/plans/2026-06-22-cockpit-tc-3-coordinator-emission.md § DR-210
 Spec backlink: coordinator-content-repo:pln-close-the-weekly-goal-loop-yam-d31316 § C11 (thin passthrough
     of weekly_perceptible / parent_goal_id / key_results_status / goal_id to
-    append-goal-event.py; claude-klabauter's artifact.emit carries the wire projection + engine)
+    append-goal-event.py; agent-klabauter's artifact.emit carries the wire projection + engine)
 
 Usage:
     emit-goal-from-artifact.py [--root <repo-root>] [--repo <owner/repo>] [--dry-run]

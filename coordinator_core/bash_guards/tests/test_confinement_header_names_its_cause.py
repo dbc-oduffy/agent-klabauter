@@ -8,7 +8,7 @@ review-findings` allowlist as their remedy.
 
 That is a wrong diagnosis, not a cosmetic one, and it has a measured cost.
 `2026-08-20-example-retrieval-repo-em-executor-confined-under-the-reviewer-allowlist.md`
-reported a confined `coordinator:executor`. Two claude-klabauter sessions across
+reported a confined `coordinator:executor`. Two agent-klabauter sessions across
 nineteen days went looking for the executor in
 `_helpers._CONFINED_FINDINGS_AGENTS` — the one set that cannot contain it —
 and both reported finding no resolver. The message had pointed them there.

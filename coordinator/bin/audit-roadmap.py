@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-audit-roadmap.sh — CLI trampoline over claude-klabauter coordinator_core.roadmap.audit.
+audit-roadmap.sh — CLI trampoline over agent-klabauter coordinator_core.roadmap.audit.
 
 Finish-strangler port (DR-059): the bash implementation (Phase 2 close
 cross-file audits for coordinator:roadmap-planning — 5 audits comparing
 multiple stubs in the active set and cross-referencing pm-gates.md) has been
 fully ported to coordinator_core/roadmap/audit.py (48 tests in
 coordinator_core/roadmap/tests/test_audit.py). This file is now a thin
-DoE-side (contract) trampoline over that claude-klabauter (engine) module, per DR-047
-(DoE owns contract/generator, claude-klabauter owns engine).
+DoE-side (contract) trampoline over that agent-klabauter (engine) module, per DR-047
+(DoE owns contract/generator, agent-klabauter owns engine).
 
 Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
 owned by `gen-launcher-shim.py --ensure-unix`, and correct for this shape. On
@@ -23,7 +23,7 @@ here).
 
 Exit convention: this is a fail-loud GATE script (exit 1 blocks Phase 2
 close on any audit failure; exit 2 on usage/config error; exit 3 on a hard
-internal error) — never a never-block/best-effort script. A claude-klabauter-link
+internal error) — never a never-block/best-effort script. A agent-klabauter-link
 failure (the engine root unresolvable, or coordinator_core.roadmap.audit not
 importable) is therefore surfaced as exit 3, mirroring the ported module's
 own "hard error while auditing — aborting to avoid dead-gate silent skip"
@@ -33,12 +33,12 @@ rather than exit 0 (which would silently let a broken gate pass) or exit 1
 
 Known pre-existing bash-oracle bug, NOT reproduced (fix-in-port, DR-059):
 the bash oracle threads DATA_ROOT to cc_records_query via
-`export CLAUDE_KLABAUTER_ROOT="$DATA_ROOT"` — a subprocess-boundary env-var overload
+`export AGENT_KLABAUTER_ROOT="$DATA_ROOT"` — a subprocess-boundary env-var overload
 that silently mis-roots PMG/RECON whenever the caller's cwd is a different
 repo than an explicit `--root`, AND (verified empirically during this port's
 parity pass) unconditionally clobbers any ambient engine root needed to
 locate the coordinator_core Python package itself, breaking cc_records_query
-in any environment where the data root and the claude-klabauter installation root
+in any environment where the data root and the agent-klabauter installation root
 differ. The ported module (coordinator_core/roadmap/audit.py) has no such
 env-var boundary — DATA_ROOT is passed as an explicit `worktree_root`
 argument to an in-process `query_records()` call, never through an
@@ -60,7 +60,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.roadmap.audit import main as _op_main
 
     return _op_main
@@ -70,7 +70,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"audit-roadmap.sh: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"audit-roadmap.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 3
     except ImportError as exc:
         print(

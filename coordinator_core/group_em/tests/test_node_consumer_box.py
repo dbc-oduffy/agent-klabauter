@@ -61,7 +61,7 @@ def test_seam_modules_hold_no_repo_relative_lookup():
     for name in SEAM_MODULES:
         source = (GROUP_EM / name).read_text(encoding="utf-8")
         assert "__file__" not in source, name
-        assert "claude-klabauter" not in source.lower(), name
+        assert "agent-klabauter" not in source.lower(), name
         assert "coordinator-content-repo" not in source.lower(), name
 
 

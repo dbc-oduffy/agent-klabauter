@@ -54,7 +54,7 @@ def resolve_doe_repo(override: Optional[Path] = None) -> Path:
     Raises MissingRepoKey naming the key when it is unset or is not a directory."""
     if override is not None:
         return override.resolve()
-    from coordinator_core._claude_klabauter_root import _machine_local_get
+    from coordinator_core._agent_klabauter_root import _machine_local_get
 
     raw = _machine_local_get(DOE_KEY)
     if not raw:

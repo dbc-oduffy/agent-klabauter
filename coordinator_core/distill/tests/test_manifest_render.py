@@ -17,7 +17,7 @@ Coverage:
       rendering a blank guard/evidence pair.
   (f) empty rows list renders a counts-only document, no crash.
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C9/C12/C13
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C9/C12/C13
 Governing review: state/review-trail/findings/2026-07-23-the Staff Engineer-arch-ceremony-redesign-post-execution.md § 1b
 """
 

@@ -31,7 +31,7 @@ def test_mirror_registered_as_content_root_is_not_a_central_match(box) -> None:
 
 def test_refusal_suggests_an_id_that_resolves_to_the_working_tree(box) -> None:
     _, mirror, _ = box
-    text = mr.never_inbox_mirror_refusal("claude-klabauter-em", mirror)
+    text = mr.never_inbox_mirror_refusal("agent-klabauter-em", mirror)
     assert text is not None
     assert "Send coordinator/doctrine topics to coordinator-content-repo-em;" in text
     assert "content-root-em" not in text

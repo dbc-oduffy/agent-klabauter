@@ -67,13 +67,13 @@ def _clear_caches():
 
 @pytest.fixture(autouse=True)
 def _pin_mirror_registry(tmp_path, monkeypatch):
-    """The real portable rows name `publish-mirror:claude_klabauter`, which
-    resolves only through `publish.mirrors.claude_klabauter.path`. Pin that
+    """The real portable rows name `publish-mirror:agent_klabauter`, which
+    resolves only through `publish.mirrors.agent_klabauter.path`. Pin that
     key to a throwaway dir via the registry's env escape hatch so the pins run
     identically on a box with the key unset; the dest is never written."""
     dest = tmp_path / "klabauter-mirror"
     dest.mkdir()
-    monkeypatch.setenv("MACHINE_LOCAL_PUBLISH_MIRRORS_CLAUDE_KLABAUTER_PATH", str(dest))
+    monkeypatch.setenv("MACHINE_LOCAL_PUBLISH_MIRRORS_AGENT_KLABAUTER_PATH", str(dest))
 
 
 def _resolved_contributing_roots() -> "list[Path]":
@@ -139,7 +139,7 @@ def test_inject_src_not_covered_by_contributing_roots_alone_is_present():
     license_src = None
     for src in _resolved_inject_srcs():
         if src.replace("\\", "/").endswith(
-            "dist/mirror-native/claude-klabauter/vendor/cockpit-contract/LICENSE"
+            "dist/mirror-native/agent-klabauter/vendor/cockpit-contract/LICENSE"
         ):
             license_src = Path(src)
             break
@@ -197,7 +197,7 @@ def test_root_tracked_at_sha_but_absent_from_working_tree_is_still_covered(tmp_p
     root.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True, creationflags=_NO_WINDOW)
     subprocess.run(
-        ["git", "-C", str(root), "config", "user.email", "c5-test@claude-klabauter.test"],
+        ["git", "-C", str(root), "config", "user.email", "c5-test@agent-klabauter.test"],
         check=True,
         creationflags=_NO_WINDOW,
     )
@@ -368,7 +368,7 @@ def test_scoped_extraction_covers_fewer_files_than_full_tree():
 def test_root_on_disk_but_untracked_at_sha_is_left_out(tmp_path, monkeypatch):
     root = tmp_path / "tracked-repo"
     root.mkdir()
-    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "c5-test@claude-klabauter.test"],
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "c5-test@agent-klabauter.test"],
                  ["config", "user.name", "C5 Test"], ["config", "commit.gpgsign", "false"]):
         subprocess.run(["git", "-C", str(root), *args], check=True, creationflags=_NO_WINDOW)
     committed = root / "src"
@@ -396,7 +396,7 @@ def test_root_on_disk_but_untracked_at_sha_is_left_out(tmp_path, monkeypatch):
 
 def _init_repo(root, tracked_rel):
     root.mkdir()
-    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "c1-test@claude-klabauter.test"],
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "c1-test@agent-klabauter.test"],
                  ["config", "user.name", "C1 Test"], ["config", "commit.gpgsign", "false"]):
         subprocess.run(["git", "-C", str(root), *args], check=True, creationflags=_NO_WINDOW)
     if tracked_rel:

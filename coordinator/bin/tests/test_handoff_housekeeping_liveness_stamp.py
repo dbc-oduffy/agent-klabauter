@@ -38,7 +38,7 @@ class TestArchiveSweepsLivenessStamp:
         monkeypatch.setattr(
             mod, "_stamp_archive_sweeps_liveness", lambda root: stamped.append(root)
         )
-        monkeypatch.setattr(mod, "_ensure_claude_klabauter_on_path", lambda: str(tmp_path))
+        monkeypatch.setattr(mod, "_ensure_agent_klabauter_on_path", lambda: str(tmp_path))
         import coordinator_core.lifecycle as lifecycle
         import coordinator_core.ops.fleet._common as fleet_common
         import coordinator_core.ops.fleet.archive_terminal_handoffs as ath
@@ -52,7 +52,7 @@ class TestArchiveSweepsLivenessStamp:
 
     @staticmethod
     def _run_with_stubs(mod, monkeypatch, tmp_path, argv):
-        monkeypatch.setattr(mod, "_ensure_claude_klabauter_on_path", lambda: str(tmp_path))
+        monkeypatch.setattr(mod, "_ensure_agent_klabauter_on_path", lambda: str(tmp_path))
         import coordinator_core.lifecycle as lifecycle
         import coordinator_core.ops.fleet._common as fleet_common
         import coordinator_core.housekeeping.cycle as cycle
@@ -132,7 +132,7 @@ class TestHealInboxOnTheHousekeepingDoor:
 
     def test_dry_run_reports_candidates_in_candidate_voice(self, tmp_path, monkeypatch, capsys):
         mod = _load_module()
-        monkeypatch.setattr(mod, "_ensure_claude_klabauter_on_path", lambda: str(tmp_path))
+        monkeypatch.setattr(mod, "_ensure_agent_klabauter_on_path", lambda: str(tmp_path))
         import coordinator_core.lifecycle as lifecycle
         import coordinator_core.ops.fleet._common as fleet_common
         import coordinator_core.ops.fleet.archive_terminal_handoffs as ath
@@ -173,7 +173,7 @@ class TestHealInboxOnTheHousekeepingDoor:
     @staticmethod
     def _stub_cycle(mod, monkeypatch, tmp_path):
         ran: list[bool] = []
-        monkeypatch.setattr(mod, "_ensure_claude_klabauter_on_path", lambda: str(tmp_path))
+        monkeypatch.setattr(mod, "_ensure_agent_klabauter_on_path", lambda: str(tmp_path))
         monkeypatch.setattr(mod, "_stamp_archive_sweeps_liveness", lambda _root: None)
         import coordinator_core.housekeeping.cycle as cycle
         import coordinator_core.lifecycle as lifecycle

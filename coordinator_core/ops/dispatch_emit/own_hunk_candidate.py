@@ -3,9 +3,14 @@
 `candidate(repo_root, run_id, path, head_bytes, tree_bytes)` diffs the tree against HEAD and classifies each
 hunk. Own: its exact (removed, added) block is in a blob the run recorded for `path` (`kept.json`, the
 halt's `touched-blobs.json`), or the run declares `path` in its manifest and no other run recorded the
-block. A block the run recorded is own even when a peer recorded it too. Foreign: any other hunk, named by
-the other run that recorded it, else `unknown`. Foreign hunks are excluded from `bytes`; a path whose delta
-cannot be classified is refused. Zero spawn, never raises; `head_bytes` and `tree_bytes` are check-in form.
+block. A block the run recorded is own even when a peer recorded it too, unless the print ledger
+(`print_log.jsonl`) proves order: the peer's earliest print holding it is at or before the `window_start` of
+the run's earliest print holding it, no kept blob of the run holds it. A block only in an earlier print of the
+run is own when that print predates the peer's window. A null or overlapping window is a tie: the block stays
+own and is named in `ambiguous`. Foreign: any other hunk, named by the other run that recorded it, else
+`unknown`; its entry is `mixed` when it shares a changed line with a block of the run's logged prints.
+Foreign hunks are excluded from `bytes`; a path whose delta cannot be classified is refused. Zero spawn, never
+raises; `head_bytes` and `tree_bytes` are check-in form.
 
 `close_over(root, paths, withheld, ...)` is the path-level closure the checkpoint, halt and terminal commits
 share: the further staged paths that must leave because a withheld path's definition or module left.
@@ -14,7 +19,7 @@ share: the further staged paths that must leave because a withheld path's defini
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Iterator, Optional, Sequence
 
 UNKNOWN_OWNER = "unknown"
 COARSE = "coarse"
@@ -86,14 +91,13 @@ def _lines(first: int, last: int, deletion: bool) -> str:
     return f"{first}-{last}" if last > first else str(first)
 
 
-def _blocks(root: Path, common: Path, path: str, head_keys: list, shas) -> set:
-    """`{(removed, added)}` blocks of each recorded blob in `shas` against HEAD; an unreadable or
-    unliftable blob contributes nothing."""
+def _opcodes(root: Path, common: Path, path: str, head_keys: list, shas) -> Iterator[tuple]:
+    """`(keys, i1, i2, j1, j2)` of each changed opcode of each recorded blob in `shas` against HEAD; an
+    unreadable or unliftable blob contributes nothing."""
     from coordinator_core.git import git_objects
     from coordinator_core.ops.dispatch_emit import kept_work
     from coordinator_core.ops.dispatch_emit import run_hunk_claims as rhc
 
-    out: set = set()
     for sha in shas:
         obj = git_objects.read_object(common, sha)
         lifted = kept_work.checkin_form(root, path, obj[1]) if obj is not None and obj[0] == "blob" else None
@@ -101,12 +105,20 @@ def _blocks(root: Path, common: Path, path: str, head_keys: list, shas) -> set:
             continue
         keys = _key(lifted)
         for _tag, i1, i2, j1, j2 in rhc.changed_opcodes(head_keys, keys):
-            out.add((tuple(head_keys[i1:i2]), tuple(keys[j1:j2])))
-    return out
+            yield keys, i1, i2, j1, j2
 
 
-def _recorded(record_dir: Path, path: str) -> set:
-    """Blob shas a run's record names for `path`: kept blobs, the touched run blob and the latest write print."""
+def _blocks(root: Path, common: Path, path: str, head_keys: list, shas) -> set:
+    """`{(removed, added)}` blocks of each recorded blob in `shas` against HEAD."""
+    return {
+        (tuple(head_keys[i1:i2]), tuple(keys[j1:j2]))
+        for keys, i1, i2, j1, j2 in _opcodes(root, common, path, head_keys, shas)
+    }
+
+
+def _record_parts(record_dir: Path, path: str) -> tuple:
+    """`(lineage shas, latest print sha | None)` a run's record names for `path`: kept blobs and the
+    touched run blob, then the latest write print."""
     from coordinator_core.git import call_io_scope
     from coordinator_core.ops.dispatch_emit import kept_work, stranded_sibling
 
@@ -118,9 +130,13 @@ def _recorded(record_dir: Path, path: str) -> set:
     run_blob = touched.get(path, {}).get("run")
     if run_blob:
         shas.add(run_blob)
-    if printed.get(path):
-        shas.add(printed[path])
-    return shas
+    return shas, printed.get(path) or None
+
+
+def _recorded(record_dir: Path, path: str) -> set:
+    """Blob shas a run's record names for `path`: kept blobs, the touched run blob and the latest write print."""
+    lineage, printed = _record_parts(record_dir, path)
+    return lineage | ({printed} if printed else set())
 
 
 def printed_blobs(record_dir: Path) -> dict:
@@ -138,9 +154,9 @@ def printed_blobs(record_dir: Path) -> dict:
     return {run_write_prints._norm(p): s for p, s in data.items() if isinstance(p, str) and isinstance(s, str) and s}
 
 
-def _peer_owners(root: Path, common: Path, run_id: str, path: str, head_keys: list) -> dict:
-    """`{block: run id}` over the most recent other runs' recorded blobs for `path`
-    (`stranded_sibling.recent_run_dirs` bounds the runs)."""
+def _peer_dirs(root: Path, run_id: str, path: str) -> dict:
+    """`{run id: record dir}` of the most recent other runs (`stranded_sibling.recent_run_dirs` bounds
+    them) plus the halted runs holding hunks of `path`."""
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, stranded_sibling
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
@@ -152,13 +168,68 @@ def _peer_owners(root: Path, common: Path, run_id: str, path: str, head_keys: li
                 dirs.setdefault(name, base / name)
     except Exception:  # noqa: BLE001 -- no halted attribution: the recent runs stand
         pass
+    return dirs
+
+
+def _peer_owners(root: Path, common: Path, run_id: str, path: str, head_keys: list, dirs: Optional[dict] = None) -> dict:
+    """`{block: run id}` over the most recent other runs' recorded blobs for `path`; `dirs` overrides
+    the `_peer_dirs` scan."""
     owners: dict = {}
-    for name, rdir in sorted(dirs.items()):
+    for name, rdir in sorted((_peer_dirs(root, run_id, path) if dirs is None else dirs).items()):
         shas = _recorded(rdir, path)
         if shas:
             for block in _blocks(root, common, path, head_keys, sorted(shas)):
                 owners.setdefault(block, name)
     return owners
+
+
+def _logged(root: Path, common: Path, run_id: str, path: str, head_keys: list) -> list:
+    """`[(entry, [(i1, i2, block)])]` for each undropped ledger print of `path` by `run_id`, in append
+    order; a print whose blob cannot be read has no spans."""
+    from coordinator_core.ops.dispatch_emit import run_write_prints as rwp
+
+    want = rwp._norm(path)
+    out: list = []
+    for entry in rwp.print_log(root, run_id):
+        if entry["path"] != want or entry["dropped"] or entry["at"] is None:
+            continue
+        spans = [
+            (i1, i2, (tuple(head_keys[i1:i2]), tuple(keys[j1:j2])))
+            for keys, i1, i2, j1, j2 in _opcodes(root, common, path, head_keys, [entry["sha"]])
+        ]
+        out.append((entry, spans))
+    return out
+
+
+def _earliest(logged: list, owner: str) -> dict:
+    """`{block: {"at", "window_start", "owner"}}` of the earliest print (smallest `at`) holding each block."""
+    first: dict = {}
+    for entry, spans in logged:
+        for _i1, _i2, block in spans:
+            held = first.get(block)
+            if held is None or entry["at"] < held["at"]:
+                first[block] = {"at": entry["at"], "window_start": entry["window_start"], "owner": owner}
+    return first
+
+
+def _order(own: Optional[dict], peer: Optional[dict]) -> Optional[str]:
+    """`"peer"` when the peer's print is at or before the run's window start, `"own"` when the run's
+    print is at or before the peer's window start, else None (no proved order)."""
+    if own is None or peer is None:
+        return None
+    if own["window_start"] is not None and peer["at"] <= own["window_start"]:
+        return "peer"
+    if peer["window_start"] is not None and own["at"] <= peer["window_start"]:
+        return "own"
+    return None
+
+
+def _touches(span: tuple, other: tuple) -> bool:
+    """True when two `(i1, i2, block)` HEAD ranges overlap, or an insertion sits within or at the edge of the other."""
+    (a1, a2, _a), (b1, b2, _b) = span, other
+    if a1 == a2 or b1 == b2:
+        return b1 <= a1 <= b2 if b1 != b2 else a1 <= b1 <= a2
+    return a1 < b2 and b1 < a2
 
 
 def _declares(root: Path, run_id: str, path: str) -> bool:
@@ -173,11 +244,12 @@ def candidate(
     repo_root: Path, run_id: str, path: str, head_bytes: Optional[bytes], tree_bytes: bytes,
     *, declared: Optional[bool] = None,
 ) -> dict:
-    """`{"bytes", "excluded": [{"lines", "owner"}]}` when `path` can be landed as HEAD plus the run's own
-    hunks (`excluded` empty: the tree is the run's own and `bytes` is `tree_bytes`), else
-    `{"refused": reason, "lines", "owner"}` naming the first hunk it could not attribute and a `foreign`
-    list of every one. `lines` are tree-side ranges. `declared` overrides the manifest read: True lets the
-    run own every hunk no other run recorded, False requires a recorded block for every own hunk."""
+    """`{"bytes", "excluded": [{"lines", "owner"[, "mixed"]}][, "ambiguous": [{"lines", "owner"}]]}` when
+    `path` can be landed as HEAD plus the run's own hunks (`excluded` empty: the tree is the run's own and
+    `bytes` is `tree_bytes`; `ambiguous` names own blocks whose print order against a peer is unproved),
+    else `{"refused": reason, "lines", "owner"}` naming the first hunk it could not attribute and a
+    `foreign` list of every one. `lines` are tree-side ranges. `declared` overrides the manifest read: True
+    lets the run own every hunk no other run recorded, False requires a recorded block for every own hunk."""
     try:
         return _candidate(Path(repo_root), run_id, path, head_bytes or b"", tree_bytes, declared)
     except Exception as exc:  # noqa: BLE001 -- unknown is refused, never landed
@@ -196,29 +268,56 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
     if rhc.exceeds_match_bound(head_keys, tree_keys):
         return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
     common = resolve_git_common_dir(root)
-    own_blocks = _blocks(root, common, path, head_keys, sorted(_recorded(record_dir(root, run_id), path)))
+    lineage, printed = _record_parts(record_dir(root, run_id), path)
+    lineage_blocks = _blocks(root, common, path, head_keys, sorted(lineage))
+    own_blocks = lineage_blocks | _blocks(root, common, path, head_keys, [printed] if printed else [])
     owns_path = declared if declared is not None else _declares(root, run_id, path)
-    peers = _peer_owners(root, common, run_id, path, head_keys)
+    peer_dirs = _peer_dirs(root, run_id, path)
+    peers = _peer_owners(root, common, run_id, path, head_keys, peer_dirs)
+    own_logged = _logged(root, common, run_id, path, head_keys)
+    own_first = _earliest(own_logged, run_id)
+    own_spans = [span for _entry, spans in own_logged for span in spans]
+    peer_first: dict = {}
+    for name in sorted(peer_dirs):
+        for block, held in _earliest(_logged(root, common, name, path, head_keys), name).items():
+            if block not in peer_first or held["at"] < peer_first[block]["at"]:
+                peer_first[block] = held
 
     h_lines, t_lines = head.splitlines(True), tree.splitlines(True)
     out: list = []
     excluded: list = []
+    ambiguous: list = []
     pos = 0
     taken = 0
     for _tag, i1, i2, j1, j2 in hunks:
         block = (tuple(head_keys[i1:i2]), tuple(tree_keys[j1:j2]))
         out += h_lines[pos:i1]
-        if block in own_blocks or (owns_path and block not in peers):
+        lines = _lines(j1 + 1, j2, j2 == j1)
+        verdict = _order(own_first.get(block), peer_first.get(block)) if block in peers else None
+        if block in own_blocks:
+            keep = block not in peers or block in lineage_blocks or verdict != "peer"
+            if keep and block in peers and block not in lineage_blocks and verdict is None:
+                ambiguous.append({"lines": lines, "owner": peers[block]})
+        elif block in peers and block in own_first:
+            keep = verdict == "own"
+        else:
+            keep = owns_path and block not in peers
+        if keep:
             out += t_lines[j1:j2]
             taken += 1
         else:
             out += h_lines[i1:i2]
-            excluded.append({"lines": _lines(j1 + 1, j2, j2 == j1), "owner": peers.get(block, UNKNOWN_OWNER)})
+            owner = peer_first[block]["owner"] if verdict == "peer" else peers.get(block, UNKNOWN_OWNER)
+            entry = {"lines": lines, "owner": owner}
+            if any(span[2] != block and _touches((i1, i2, block), span) for span in own_spans):
+                entry["mixed"] = True
+            excluded.append(entry)
         pos = i2
     out += h_lines[pos:]
+    extra = {"ambiguous": ambiguous} if ambiguous else {}
     if not excluded:
-        return {"bytes": tree, "excluded": []}
+        return {"bytes": tree, "excluded": [], **extra}
     if not taken:
         first = excluded[0]
         return {"refused": NO_EVIDENCE, "lines": first["lines"], "owner": first["owner"], "foreign": excluded}
-    return {"bytes": b"".join(out), "excluded": excluded}
+    return {"bytes": b"".join(out), "excluded": excluded, **extra}

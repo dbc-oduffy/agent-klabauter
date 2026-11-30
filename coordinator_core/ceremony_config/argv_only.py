@@ -10,7 +10,7 @@ repo's `coordinator.local.md` through this predicate.
 Provenance: example-cockpit-repo wrote their own TypeScript twin of this rule
 (`tests/portability/ceremony-command-word-form.test.ts`) after their
 `workday_complete_post_command` broke under the argv-only change, and asked
-Claude-klabauter (`cross-repo/inbox/2026-08-06-example-cockpit-repo-em-argv-only-landed-
+Agent-klabauter (`cross-repo/inbox/2026-08-06-example-cockpit-repo-em-argv-only-landed-
 Cockpit-config-fixed.md`) to expose the check so they can delete their fork
 and call this one instead. Rule naming (W1/W2/W3/W4) intentionally mirrors
 theirs so the two implementations are recognisably the same rule.

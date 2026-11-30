@@ -1,7 +1,7 @@
 """Pins `coordinator_core/conftest.py`'s live cross-repo-inbox write guard.
 
 The guard exists because eighteen synthetic fixture memos, sent from
-`claude-klabauter-engine` with names matching this repo's own `test_memo_list.py`
+`agent-klabauter-engine` with names matching this repo's own `test_memo_list.py`
 fixtures, were delivered into example-retrieval-repo's REAL `state/cross-repo/inbox/` on
 2026-09-04 — the `COORDINATOR_SETTINGS_HOME` vector `_quarantine_real_home`
 did not close until two days later. See

@@ -23,7 +23,7 @@ from coordinator_core.ops.fleet.tests.test_memo_send import (
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
-_FILENAME = "2026-11-10-claude-klabauter-em-stranded-topic.md"
+_FILENAME = "2026-11-10-agent-klabauter-em-stranded-topic.md"
 _SOURCE_SENT_BY = "11111111-2222-3333-4444-555555555555"
 
 
@@ -35,7 +35,7 @@ def _write_stranded(tmp_path: Path, *, to: str = "example-retrieval-repo-em", bo
     path.write_text(
         "---\n"
         'title: "A stranded memo"\n'
-        'from: "claude-klabauter-em"\n'
+        'from: "agent-klabauter-em"\n'
         f'to: "{to}"\n'
         "created: 2026-11-10\n"
         'kind: "fyi"\n'
@@ -72,7 +72,7 @@ class TestPreservedDelivery:
         assert Path(result["acted"][0]["id"]).name == _FILENAME
         delivered = _delivered_text(receiver)
         assert delivered == source.read_text(encoding="utf-8")
-        assert 'from: "claude-klabauter-em"' in delivered
+        assert 'from: "agent-klabauter-em"' in delivered
         assert f'sent_by: "{_SOURCE_SENT_BY}"' in delivered
         assert "created: 2026-11-10" in delivered
         assert [a[0] for a in anchor_names(resolve_git_common_dir(receiver))] == [_FILENAME]
@@ -152,7 +152,7 @@ class TestRefusals:
     def test_memo_without_a_sender_is_invalid(self, tmp_path: Path, world) -> None:
         sender, receiver = world
         source = _write_stranded(tmp_path)
-        source.write_text(source.read_text(encoding="utf-8").replace('from: "claude-klabauter-em"\n', ""), encoding="utf-8")
+        source.write_text(source.read_text(encoding="utf-8").replace('from: "agent-klabauter-em"\n', ""), encoding="utf-8")
 
         result = _memo_redeliver({"dry_run": False, "path": str(source)}, repo_root=sender)
 

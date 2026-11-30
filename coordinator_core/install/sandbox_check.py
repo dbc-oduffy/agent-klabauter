@@ -15,11 +15,11 @@ FAMILY-I (fresh-install surface): on a cold machine ``REPO_DOE_CLAUDE`` /
 ``repos.content_root`` may be unresolvable — every unresolved-clone branch below
 degrades to a SKIP with actionable remediation text, never a hard crash, and
 :func:`main` prints a dedicated engine-root-resolution remediation block if
-the claude-klabauter link itself cannot be established (the trampoline's own concern,
-not this module's — this module assumes it is already running IN claude-klabauter).
+the agent-klabauter link itself cannot be established (the trampoline's own concern,
+not this module's — this module assumes it is already running IN agent-klabauter).
 
 Of the dependency scripts this validator drives, only ``claude-author`` remains
-a genuine subprocess-exec of a DoE-owned artifact: it has no native claude-klabauter
+a genuine subprocess-exec of a DoE-owned artifact: it has no native agent-klabauter
 peer, and its OWN dry-run/exec-line behavior is what checks 7/7b/F5 assert
 on — there is no "port" of a wrapper whose entire job is to be invoked as a
 standalone binary. The invocation (check 7) uses ``sys.executable`` directly
@@ -30,7 +30,7 @@ this module.
 ``gen-settings-hooks.sh`` (DoE a2078a9b, 2026-07-22) and
 ``resolve-coordinator-clone.sh`` (DoE 290997c7, 2026-07-22)
 [coordinator-content-repo repo] are the two bridges this module used to subprocess-exec
-(``bash <script> ...``) and now calls **in-process** instead, against claude-klabauter's
+(``bash <script> ...``) and now calls **in-process** instead, against agent-klabauter's
 own native peer modules — :mod:`coordinator_core.install.gen_settings_hooks`
 and :mod:`coordinator_core.resolve_coordinator_clone` respectively (see
 :func:`_call_gen_settings_hooks`, :func:`_call_resolve_coordinator_clone`,
@@ -44,10 +44,10 @@ and its correction
 (the correction is authoritative for gen-settings-hooks specifically: Step
 3.5c/F8 were independently already red on a registry-less sandbox
 ``CLAUDE_HOME`` before that repoint, for a reason the repoint does NOT fix —
-see the correction memo's rc=3 ``CLAUDE_KLABAUTER_ROOT``-resolution finding); the same
+see the correction memo's rc=3 ``AGENT_KLABAUTER_ROOT``-resolution finding); the same
 in-process pattern is the general "reimplement native, do not subprocess a
 DoE oracle" doctrine for this plan
-(`docs/plans/2026-07-21-claude-klabauter-pure-python-shop-retire-all-bash.md`
+(`docs/plans/2026-07-21-agent-klabauter-pure-python-shop-retire-all-bash.md`
 § Decisions).
 
 Unit decomposition (per porter brief):
@@ -132,7 +132,7 @@ BACKSLASH = chr(92)
 # Generator-provenance declaration (coordinator_core/ops/generator_census). Every write in
 # this module targets an isolated sandbox CLAUDE_HOME created for the test
 # run (docstring: "exercises...against an isolated sandbox CLAUDE_HOME") --
-# tmp/test fixtures, never tracked claude-klabauter paths.
+# tmp/test fixtures, never tracked agent-klabauter paths.
 GENERATES = []
 
 _DEFAULT_TIMEOUT = 60
@@ -327,7 +327,7 @@ def _claude_author_wrapper_src() -> str:
     """Absolute path to the `claude-author` wrapper this validator installs and
     dry-runs.
 
-    It lives in THIS repo (`<claude-klabauter>/coordinator/bin/claude-author.py`), not under
+    It lives in THIS repo (`<agent-klabauter>/coordinator/bin/claude-author.py`), not under
     the `--coordinator-root` DoE tree — `<doe>/coordinator/bin/` has no
     `claude-author*` file at all. Probing the DoE tree made the wrapper checks FAIL
     on a correctly-installed machine and then crashed the whole run: the F5 leg
@@ -408,7 +408,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override <doe_clone>/coordinator resolution (the claude-author trampoline "
         "resolves the default from the upstream clone, NOT its own script-dir "
-        "location, since this executable now lives in claude-klabauter while "
+        "location, since this executable now lives in agent-klabauter while "
         "coordinator/templates/ stayed in the upstream clone).",
     )
     parser.add_argument("-h", "--help", action="store_true", dest="help")

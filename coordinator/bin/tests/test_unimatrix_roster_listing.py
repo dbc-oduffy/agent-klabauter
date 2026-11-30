@@ -61,7 +61,7 @@ def local_claude_row(roster, name):
 
 def test_far_codex_row_from_a_box_reporting_no_holder_is_unlisted_past_grace(roster) -> None:
     old = now_ms() - 2 * GRACE_MS
-    ghost = mirror_row(roster, "codex-claude-klabauter.machine-b", "codex", "me@machine-b", startedAt=old)
+    ghost = mirror_row(roster, "codex-agent-klabauter.machine-b", "codex", "me@machine-b", startedAt=old)
     assert "codexHolder" not in ghost
     assert not roster.listed_row(ghost, [ghost])
 
@@ -166,7 +166,7 @@ def put_session(router, row) -> None:
 def test_send_to_a_ghost_or_unknown_name_fails_naming_it_and_a_listed_name_resolves(router, roster) -> None:
     me = os.getpid()
     live = local_claude_row(roster, "group-em-54")
-    ghost = mirror_row(roster, "codex-claude-klabauter.machine-b", "codex", "me@machine-b",
+    ghost = mirror_row(roster, "codex-agent-klabauter.machine-b", "codex", "me@machine-b",
                        startedAt=now_ms() - 2 * GRACE_MS, farPid=me, box="farbox",
                        pidDomain=roster.pid_domain(), messagingSocketPath="/tmp/cc-socks/ghost.sock")
     put_session(router, live)

@@ -5,10 +5,10 @@ answer "where is root X?", and report where they disagree.
 THE DEFECT SHAPE, three times in one day:
 
   1. 2026-08-22, install dogfood on `machine-b`. The pointer file
-     `<settings-home>/machine-local/.claude-klabauter-root` held a
+     `<settings-home>/machine-local/.agent-klabauter-root` held a
      drive-lettered Windows path for the published mirror -- on a Mac,
      arrived through a git-synced `~/.claude` meta-repo. The registry key
-     `repos.claude_klabauter` held that box's correct POSIX path the whole
+     `repos.agent_klabauter` held that box's correct POSIX path the whole
      time. The two channels
      disagreed SILENTLY: `cc_invoke`'s rung 1.5
      (`coordinator/bin/lib/engine_bootstrap.py :: _resolve_engine_root`)
@@ -17,14 +17,14 @@ THE DEFECT SHAPE, three times in one day:
      every live op from settings-home `bin/` failed with a message about
      an unstamped clone, naming no path and no pointer file.
 
-  2. 2026-08-22, independently. DoE's `_engine_root.resolve_claude_klabauter_root`
-     answers `repos.claude_klabauter` (classed `resolved-engine`) while
-     claude-klabauter's `trusted_root_guard._claude_klabauter_root` answers
-     `repos.claude_klabauter` and never reads that key at all -- one ladder
+  2. 2026-08-22, independently. DoE's `_engine_root.resolve_agent_klabauter_root`
+     answers `repos.agent_klabauter` (classed `resolved-engine`) while
+     agent-klabauter's `trusted_root_guard._agent_klabauter_root` answers
+     `repos.agent_klabauter` and never reads that key at all -- one ladder
      hands out a root the other refuses, and an operator was handed an
      unrunnable remediation path out of it.
      Filed: `state/bug-backlog/2026-08-22-published-mirror-resolves-as-
-     claude-klabauter-live-root-but-is-never-trusted.yaml`.
+     agent-klabauter-live-root-but-is-never-trusted.yaml`.
 
   3. 2026-08-22, same day again. `require_dispatch_engine_on_path()`
      resolves the published mirror, so a script running FROM the live tree
@@ -43,7 +43,7 @@ says which ones disagree, and which name a path that is not there.
 
 GENERAL, NOT PER-FILENAME (this module's reason to exist): the fix asked for
 after incident 1 was "detect a pointer file that disagrees with its registry
-key". Written for `.claude-klabauter-root` alone it would have seen neither
+key". Written for `.agent-klabauter-root` alone it would have seen neither
 of the other two. `_ROOTS` is therefore a table of logical roots, each with
 the full set of channels that claim to answer for it; adding a root or a
 channel is a row, not a code path.
@@ -51,7 +51,7 @@ channel is a row, not a code path.
 WHAT THIS DOES AND DOES NOT REACH. Incidents 1 and 2 are both channels
 holding a PATH, and this module reconciles them directly. Incident 3 is one
 rung further out -- the divergence is between two trees' CONTENTS, not two
-recorded paths -- so what lands here for it is the `claude_klabauter` row
+recorded paths -- so what lands here for it is the `agent_klabauter` row
 proving the mirror path every importer resolves to. Closing incident 3
 properly needs a content/stamp comparison between the live tree and the
 mirror it publishes to, which belongs with `publish_lag` (already the
@@ -115,19 +115,19 @@ class _RootSpec:
 #: docstring's "GENERAL, NOT PER-FILENAME".
 _ROOTS: Tuple[_RootSpec, ...] = (
     _RootSpec(
-        name="claude_klabauter",
+        name="agent_klabauter",
         purpose="the published engine build every warm dispatch resolves to (DR-326)",
         channels=(
-            _ChannelSpec("registry", "repos.claude_klabauter"),
-            _ChannelSpec("pointer", ".claude-klabauter-root"),
+            _ChannelSpec("registry", "repos.agent_klabauter"),
+            _ChannelSpec("pointer", ".agent-klabauter-root"),
         ),
     ),
     _RootSpec(
-        name="claude_klabauter",
-        purpose="the live claude-klabauter working tree (source, never a dispatch target)",
+        name="agent_klabauter",
+        purpose="the live agent-klabauter working tree (source, never a dispatch target)",
         channels=(
-            _ChannelSpec("registry", "repos.claude_klabauter"),
-            _ChannelSpec("registry", "engine.working_repos.claude_klabauter"),
+            _ChannelSpec("registry", "repos.agent_klabauter"),
+            _ChannelSpec("registry", "engine.working_repos.agent_klabauter"),
         ),
     ),
 )

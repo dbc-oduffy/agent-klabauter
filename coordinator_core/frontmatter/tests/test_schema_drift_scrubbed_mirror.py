@@ -81,7 +81,7 @@ def test_scrub_changes_some_schema_bytes(shapes: tuple[Path, Path]) -> None:
 
 def test_mirror_carries_no_codename(shapes: tuple[Path, Path]) -> None:
     _doe, mirror = shapes
-    leaks = [p.name for p in mirror.iterdir() if 'claude-klabauter' in p.read_text(encoding='utf-8').lower()]
+    leaks = [p.name for p in mirror.iterdir() if 'agent-klabauter' in p.read_text(encoding='utf-8').lower()]
     assert leaks == []
 
 

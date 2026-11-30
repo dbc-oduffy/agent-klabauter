@@ -1,6 +1,6 @@
-# claude-klabauter
+# agent-klabauter
 
-**claude-klabauter is the control-plane engine for a fleet of repositories whose engineering
+**agent-klabauter is the control-plane engine for a fleet of repositories whose engineering
 work is executed by AI agents.** It exists to answer one question: can agentic software
 engineering be run at scale — token-efficiently, to a consistent standard, and leaving a record
 that a human can read and a machine can query — without the whole thing resting on a model
@@ -21,22 +21,22 @@ working.
 
 ---
 
-## claude-klabauter and coordinator-claude
+## agent-klabauter and coordinator-claude
 
-Claude-klabauter is one of three parts of my setup, and it deliberately lacks opinions.
+Agent-klabauter is one of three parts of my setup, and it deliberately lacks opinions.
 
 - **coordinator-claude** — the doctrine and the agent-facing surface: the rules,
   the skills and slash commands, the session ceremonies, and the meaning of every artifact shape.
   This is what an agent experiences. [Also OSS](https://github.com/dbc-oduffy/coordinator-claude).
-- **claude-klabauter** (this repo) — the engine underneath it. It produces and mutates the
+- **agent-klabauter** (this repo) — the engine underneath it. It produces and mutates the
   authoritative on-disk work-state, triggers sessions, and computes the answers the doctrine would
   otherwise have to ask someone to remember. It owns mechanism, not meaning: it is not a successor
   to coordinator-claude and it does not own doctrine.
 - **bonus retrieval layer** — the indexing and query capability: chunker, embedder, query surface. It 
-  reads claude-klabauter's artifacts; claude-klabauter never writes into its store. Add one if you've
+  reads agent-klabauter's artifacts; agent-klabauter never writes into its store. Add one if you've
   got one, cos all this emitting of data would love a good home. Mine isn't OSS ready yet.
 
-Claude-klabauter is a **hard prerequisite** of coordinator-claude — most mutating coordinator operations
+Agent-klabauter is a **hard prerequisite** of coordinator-claude — most mutating coordinator operations
 fail without it present. The reverse edge is soft: the engine runs standalone.
 
 For how the coordinator-claude doctrine performs against a bare model on a measured benchmark, see
@@ -81,7 +81,7 @@ gate in the artifact rather than a sentence in a document.
 
 **3. Work should leave its own record, without anyone stopping to write one.**
 Agentic work is fast and structurally messy — incoherent commits, no durable trace outside the
-code, and native planning artifacts that are ephemeral by design. Claude-klabauter attaches the record to
+code, and native planning artifacts that are ephemeral by design. Agent-klabauter attaches the record to
 the act instead of asking for it afterwards:
 
 - every plain `git commit` gets a ~20ms injection of human-legible, machine-parseable context —
@@ -108,7 +108,7 @@ what stalled — without a status report being written.
 **4. The same coordination logic was being reimplemented per repo, in shell.**
 The starting inventory was 813 resident executing artifacts scattered across a harness config
 directory (615 scripts, 116 hooks, 82 libs) — untested, unversioned, and impossible to change in
-one place. Claude-klabauter consolidates that into one installable Python engine.
+one place. Agent-klabauter consolidates that into one installable Python engine.
 
 **5. Shell on the hot path is not portable.**
 Agent tooling is optimised for POSIX and trained to reach for bash, which on Windows means a cold
@@ -151,7 +151,7 @@ subprocess; nothing needs to be running first.
 ## The path a piece of work takes
 
 The core pathway mirrors how a product manager works with an engineering team, and every stage
-below is a claude-klabauter artifact that coordinator-claude's doctrine reads and advances:
+below is a agent-klabauter artifact that coordinator-claude's doctrine reads and advances:
 
 1. **An ask arrives** and is sized before anything else happens.
 2. **Sizing picks the room** — dispatch it directly, converge on its shape first, turn it into a
@@ -219,7 +219,7 @@ Check it the way its owner does — resolve `fleet_env.root`, then run the inter
 machine-local get fleet_env.root
 ```
 
-Contract and provisioning detail live in claude-klabauter's
+Contract and provisioning detail live in agent-klabauter's
 `docs/reference/fleet-shared-environment-contract.md`.
 
 **A plain `pip install .` is not wrong, only narrower than it looks:** it does genuinely

@@ -30,7 +30,7 @@ Handler shapes, one per directive `pre_execution_directives()` ever emits:
        launcher-spawn shape as d2.
     d4 the workflow emit — the one piece of genuinely new mechanism.
        `emit-dispatch-workflow.py` is plugin-local in coordinator-content-repo with ZERO
-       claude-klabauter launchers, so it cannot be a bare `cli:` string; this handler
+       agent-klabauter launchers, so it cannot be a bare `cli:` string; this handler
        resolves the content root itself via
        `coordinator_core.content_root.read_content_root()`
        and spawns that script directly. `--out` is EXPLICIT and

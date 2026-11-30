@@ -234,7 +234,7 @@ LEGACY_TOP_LEVEL_GLOBS: tuple[str, ...] = (
     "backfill-initiative-fk.lock",
     "coordinator-falsifier",
     "bash-dispatch-probe-root",
-    # Test and audit-probe leftovers from our own code; each has a producer in claude-klabauter,
+    # Test and audit-probe leftovers from our own code; each has a producer in agent-klabauter,
     # coordinator-content-repo or example-store-repo (the producer is named in the commit message).
     "altlive-*",
     "sgc-cold-*",
@@ -244,8 +244,8 @@ LEGACY_TOP_LEVEL_GLOBS: tuple[str, ...] = (
     "land_pull_test_*",
     "c[0-9]-census-fixture-*",
     "hook-census-fixture-*",
-    "claude-klabauter-throwaway-tree-*",
-    "claude-klabauter-publish-materialize-*",
+    "agent-klabauter-throwaway-tree-*",
+    "agent-klabauter-publish-materialize-*",
 )
 
 
@@ -269,8 +269,8 @@ def scratch_root(repo_root: Path | str | None = None) -> Path:
     )
 
 
-PUBLISH_ENGINE_DIRNAME = "claude-klabauter-publish-engine"
-PUBLISH_GATE_DIRNAME = "claude-klabauter-publish-gate"
+PUBLISH_ENGINE_DIRNAME = "agent-klabauter-publish-engine"
+PUBLISH_GATE_DIRNAME = "agent-klabauter-publish-gate"
 
 
 def _run_scratch_module() -> ModuleType:
@@ -296,17 +296,17 @@ def _run_scratch_module() -> ModuleType:
 
 
 def publish_engine_export_base() -> Path:
-    """``<scratch_root>/claude-klabauter-publish-engine`` (not created); fleet Temp when ``paths.scratch_root`` is unset."""
+    """``<scratch_root>/agent-klabauter-publish-engine`` (not created); fleet Temp when ``paths.scratch_root`` is unset."""
     return _run_scratch_module().scratch_root(fleet_temp_root()) / PUBLISH_ENGINE_DIRNAME
 
 
 def legacy_publish_engine_export_base() -> Path:
-    """``<fleet Temp>/claude-klabauter-publish-engine``, where exports lived before moving under scratch_root."""
+    """``<fleet Temp>/agent-klabauter-publish-engine``, where exports lived before moving under scratch_root."""
     return fleet_temp_root() / PUBLISH_ENGINE_DIRNAME
 
 
 def publish_gate_state_base() -> Path | None:
-    """``<paths.build_root>/claude-klabauter-publish-gate`` (not created), the home of publish gate caches and closure baselines that must outlive an ephemeral mirror; None when ``paths.build_root`` is unset."""
+    """``<paths.build_root>/agent-klabauter-publish-gate`` (not created), the home of publish gate caches and closure baselines that must outlive an ephemeral mirror; None when ``paths.build_root`` is unset."""
     value = _run_scratch_module().configured("paths.build_root")
     return Path(value) / PUBLISH_GATE_DIRNAME if value else None
 
@@ -406,7 +406,7 @@ def _reap_dead_owner_dirs(
 # bug-blitz keeps prune_claude_temp's 7-day retention; the mirrors and commit clones rebuild cheaply.
 _LEGACY_CACHE_PATHS = (
     (("clean-mirror",), 86400),
-    ((FLEET_DIRNAME, "claude-klabauter-commit-clone"), 86400),
+    ((FLEET_DIRNAME, "agent-klabauter-commit-clone"), 86400),
     ((FLEET_DIRNAME, "coordinator-bug-blitz"), 7 * 86400),
 )
 _legacy_root_reaped = False
@@ -460,7 +460,7 @@ def _reap_legacy_root_once() -> None:
                 try:
                     if now - entry.stat(follow_symlinks=False).st_mtime < max_age:
                         continue
-                    if parts[-1] == "claude-klabauter-commit-clone" and _commit_clone_leased(Path(entry.path)):
+                    if parts[-1] == "agent-klabauter-commit-clone" and _commit_clone_leased(Path(entry.path)):
                         continue
                     _rmtree_strict(Path(entry.path))
                 except OSError:
@@ -706,7 +706,7 @@ _FLEET_SESSION_FILE_PREFIXES = (
     "compaction-state-",
     "commit-trailers-stage-",
 )
-_FLEET_CACHE_DIR_PREFIXES = ("claude-klabauter-publish-inject-", "mk-git-seed-", "publish-committed-")
+_FLEET_CACHE_DIR_PREFIXES = ("agent-klabauter-publish-inject-", "mk-git-seed-", "publish-committed-")
 _BARE_MKDTEMP_PATTERN = r"tmp[a-z0-9_]{8}"
 
 
@@ -758,10 +758,10 @@ COORDINATOR_ROOT_WRITERS: tuple[RootWriter, ...] = (
         prefixes=_FLEET_CACHE_DIR_PREFIXES, name_pattern=_BARE_MKDTEMP_PATTERN,
     ),
     RootWriter(
-        "claude-klabauter-commit-clone", SCOPE_FLEET, ("claude-klabauter-commit-clone",), OWNER_SIGNAL_LEASE, 86400, KEEP_LATEST
+        "agent-klabauter-commit-clone", SCOPE_FLEET, ("agent-klabauter-commit-clone",), OWNER_SIGNAL_LEASE, 86400, KEEP_LATEST
     ),
     RootWriter(
-        "claude-klabauter-publish-engine", SCOPE_FLEET, ("claude-klabauter-publish-engine",), OWNER_SIGNAL_NONE, 2 * 86400,
+        "agent-klabauter-publish-engine", SCOPE_FLEET, ("agent-klabauter-publish-engine",), OWNER_SIGNAL_NONE, 2 * 86400,
         KEEP_LATEST,
     ),
 )

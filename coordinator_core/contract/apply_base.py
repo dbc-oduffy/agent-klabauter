@@ -61,10 +61,12 @@ Negative-spec:
       into this module's own parameters (DR-092; see C6/C8's
       authorization to widen, not bolt on).
     - Do NOT reintroduce a per-item `add`/`commit` loop into
-      `scoped_commit` — it takes exactly ONE `artifact_rel_path` and stays
-      O(1) at 2 `.git/index.lock` acquisitions per call BY CONSTRUCTION
-      (one `add`, one `commit`, both `run_with_lock_retry`-wrapped),
-      never scaling with a caller-side item count (AC-7,
+      `scoped_commit` — it takes ONE `artifact_rel_path` plus the optional
+      `extra_paths` of the same run, all named in a single pathspec, and
+      stays O(1) at 2 `.git/index.lock` acquisitions per call BY
+      CONSTRUCTION (one `add`, one `commit`, both
+      `run_with_lock_retry`-wrapped), never scaling with a caller-side
+      item count (AC-7,
       archive/specs/2026-08/2026-08-13-commit-seams-inherit-lock-reap-and-retry.md
       chunk C5 — the burst-source table's `contract/apply_base.py` row is
       already O(1) and has no further reduction available; a caller
@@ -199,7 +201,7 @@ import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, List, Optional
+from typing import Any, Callable, Iterator, List, Optional, Sequence
 
 from coordinator_core.authz.dispatchable import ASSEMBLER_DISPATCHABLE
 from coordinator_core.composition_budget import BudgetBreach, CompositionBudget
@@ -600,7 +602,7 @@ def resolve_explicit_session_id(
     input. Measured 2026-08-30 (abs-path-ok: verbatim captured op output — the
     root IS the evidence): `baton-assemble.exe apply handoff <plan>` refused with
     `sid=a12e2a71… session_root=C:\\coordinator-content-repo verdict=MISMATCH` for a call
-    made by a claude-klabauter session, leaving that session unable to author a
+    made by a agent-klabauter session, leaving that session unable to author a
     handoff by the one sanctioned route
     (`state/bug-backlog/2026-08-30-baton-assemble-apply-resolves-a-foreign-session-identity.yaml`).
     Intermittent only because it names whichever session won the last warm
@@ -1269,17 +1271,29 @@ def scoped_commit(
     artifact_rel_path: str,
     message: str,
     run_git: Callable[[list[str], Path], Any],
+    *,
+    extra_paths: Sequence[str] = (),
 ) -> Optional[str]:
-    if not artifact_rel_path:
+    """Stages then commits `artifact_rel_path` and `extra_paths` through ONE
+    explicit pathspec on `add` and on `commit`, so a peer's staged or dirty
+    file is never swept in. `extra_paths` are further files the same run wrote;
+    each must already be a tracked-or-addable, non-ignored path. Returns the
+    new SHA, or `None` when nothing in the pathspec changed."""
+    named = [p for p in (artifact_rel_path, *extra_paths) if p]
+    if not named:
         return None
-    resolved = assert_in_repo_root(Path(artifact_rel_path), repo_root)
-    pathspec = ["--", str(resolved)]
+    resolved_paths: list[str] = []
+    for rel in named:
+        resolved = str(assert_in_repo_root(Path(rel), repo_root))
+        if resolved not in resolved_paths:
+            resolved_paths.append(resolved)
+    pathspec = ["--", *resolved_paths]
 
     with _mirror_session_env_for_subprocess():
         add_proc = run_with_lock_retry(lambda: run_git(["add", *pathspec], repo_root))
     if add_proc.returncode != 0:
         raise RuntimeError(
-            f"git add {artifact_rel_path} failed (rc={add_proc.returncode}, "
+            f"git add {', '.join(named)} failed (rc={add_proc.returncode}, "
             f"cwd={repo_root}): {add_proc.stderr.strip() or '<no stderr>'}"
         )
 
@@ -1294,7 +1308,7 @@ def scoped_commit(
         )
     if commit_proc.returncode != 0:
         raise RuntimeError(
-            f"git commit {artifact_rel_path} failed (rc={commit_proc.returncode}, "
+            f"git commit {', '.join(named)} failed (rc={commit_proc.returncode}, "
             f"cwd={repo_root}): {commit_proc.stderr.strip() or '<no stderr>'}"
         )
 
@@ -1305,7 +1319,5 @@ def scoped_commit(
     from coordinator_core.git.commit_trailers import extract_closure_facts_from_text
 
     closes, reverts_sha = extract_closure_facts_from_text(message)
-    record_ledger_entry(
-        repo_root, [artifact_rel_path], landed_sha, closes=closes, reverts_sha=reverts_sha
-    )
+    record_ledger_entry(repo_root, named, landed_sha, closes=closes, reverts_sha=reverts_sha)
     return landed_sha

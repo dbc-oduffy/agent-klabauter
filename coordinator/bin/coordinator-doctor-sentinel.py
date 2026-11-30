@@ -9,7 +9,7 @@
 # Invoke via the generated launcher (coordinator-doctor-sentinel.cmd/.ps1) or
 # `python coordinator-doctor-sentinel.py` directly.
 """
-coordinator-doctor-sentinel.py — CLI trampoline over claude-klabauter
+coordinator-doctor-sentinel.py — CLI trampoline over agent-klabauter
 coordinator_core.plugin_health.sentinel.
 
 Fires the coordinator-doctor wiki's probes (P-1..P-19, minus the pre-existing
@@ -59,7 +59,7 @@ def _import_main():
     test override always wins.
 
     Reuses cc_invoke's battle-tested engine-root resolution ladder (env var ->
-    settings-home pointer file -> coordinator-claude-klabauter-root.sh) rather than
+    settings-home pointer file -> coordinator-agent-klabauter-root.sh) rather than
     re-deriving it — this is a plain in-process import, not an RPC invoke, so
     cc_invoke's subprocess-spawn transport (cc_invoke()/route()) is
     deliberately NOT used here.
@@ -70,7 +70,7 @@ def _import_main():
     os.environ.setdefault(
         "COORDINATOR_BIN_ROOT", os.path.dirname(os.path.abspath(__file__))
     )
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.plugin_health.sentinel import main as _op_main
 
     return _op_main

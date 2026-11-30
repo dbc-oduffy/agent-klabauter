@@ -71,7 +71,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
-from coordinator_core._claude_klabauter_root import _machine_local_get
+from coordinator_core._agent_klabauter_root import _machine_local_get
 from coordinator_core.engine_root import coordinator_engine_root_env
 from coordinator_core.git.repo_root import show_toplevel
 
@@ -95,13 +95,13 @@ def _claude_home() -> str:
     return os.path.join(os.path.expanduser("~"), ".claude")
 
 
-def _claude_klabauter_root() -> Optional[str]:
-    """Resolve the claude-klabauter repo root: COORDINATOR_ENGINE_ROOT env (via the
+def _agent_klabauter_root() -> Optional[str]:
+    """Resolve the agent-klabauter repo root: COORDINATOR_ENGINE_ROOT env (via the
     accessor), else machine-local, else None."""
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if override:
         return override
-    return _machine_local_get("repos.claude_klabauter")
+    return _machine_local_get("repos.agent_klabauter")
 
 
 def _same_path(a: str, b: str) -> bool:
@@ -169,15 +169,15 @@ def _resolve_state_root() -> Optional[str]:
         return None
 
     if _same_path(git_root, _claude_home()):
-        claude_klabauter_root = _claude_klabauter_root()
-        if claude_klabauter_root is None:
+        agent_klabauter_root = _agent_klabauter_root()
+        if agent_klabauter_root is None:
             return None
         # pathlib join (not os.path.join) — os.path.join left a mixed
-        # separator form ('/claude-klabauter/root\state') when `claude_klabauter_root` came back
+        # separator form ('/agent-klabauter/root\state') when `agent_klabauter_root` came back
         # forward-slash-rooted from a resolver but the join used os.sep;
         # Path(...) / "state" renders consistently under the platform's own
         # separator end to end (C5 root-cause: os.sep-in-wire-id class).
-        return str(Path(claude_klabauter_root) / "state")
+        return str(Path(agent_klabauter_root) / "state")
 
     return os.path.join(git_root, "state")
 

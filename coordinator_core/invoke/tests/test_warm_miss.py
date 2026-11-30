@@ -210,3 +210,28 @@ def test_main_reexports_moved_names():
     for name in ("_wait_for_warm_boot", "_warm_boot_wait_deadline", "_warm_miss_wait_secs",
                  "WARM_BOOT_WAIT_SECS"):
         assert getattr(m, name) is getattr(w, name)
+
+
+def test_unreachable_line_names_the_boot_death_record_and_skips_the_wait(client, monkeypatch, tmp_path, capsys):
+    from coordinator_core.invoke.warm_miss import settle_warm_miss
+    from coordinator_core.warm import boot_death
+
+    death = boot_death.boot_death_path(tmp_path)
+    stderr_log = boot_death.boot_stderr_path(tmp_path)
+    for _ in range(2):
+        boot_death.record_boot_death(
+            death, stage="engine-root", reason="engine root resolution failed", exit_code=2, pid=9
+        )
+    monkeypatch.setattr(client, "_cold_reason", None)
+    client._note_boot_death(death, stderr_log, 10.0)
+    assert client._cold_reason is not None
+    monkeypatch.setattr(client, "last_cold_reason", lambda: client._cold_reason)
+    monkeypatch.setattr(
+        client, "try_warm_dispatch", lambda *a, **k: pytest.fail("must not poll")
+    )
+    assert settle_warm_miss(MSG) is None
+    err = capsys.readouterr().err
+    assert "waiting up to" not in err
+    assert err.count("ENGINE UNREACHABLE") == 1
+    assert f"record {death}" in err
+    assert "engine root resolution failed, exit 2" in err

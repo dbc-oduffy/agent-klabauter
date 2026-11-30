@@ -21,7 +21,7 @@ _NO_UPSTREAM_STDERR = (
 )
 
 _AUTH_STDERR = (
-    "ERROR: Permission to dbc-oduffy/claude-klabauter.git denied to nobody.\n"
+    "ERROR: Permission to dbc-oduffy/agent-klabauter.git denied to nobody.\n"
     "fatal: Could not read from remote repository.\n"
 )
 

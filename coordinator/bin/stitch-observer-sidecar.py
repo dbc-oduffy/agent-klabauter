@@ -103,7 +103,7 @@ import glob
 import os
 import sys
 
-GENERATES = []  # writes only to `<week_summary_path>`, an arbitrary CLI positional argument (archive/week-changelogs/... in whichever repo invokes it) — caller-supplied, not a fixed claude-klabauter artifact
+GENERATES = []  # writes only to `<week_summary_path>`, an arbitrary CLI positional argument (archive/week-changelogs/... in whichever repo invokes it) — caller-supplied, not a fixed agent-klabauter artifact
 
 _HEADING = "## Strategic Review"
 _SIDECAR_SUFFIX = ".observer.md"

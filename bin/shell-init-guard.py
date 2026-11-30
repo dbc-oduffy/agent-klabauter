@@ -9,7 +9,7 @@ the seam wires this eval into zsh rc files too, and `shopt` is a bash builtin â€
 
     eval "$(python3 <path>/bin/shell-init-guard.py 2>/dev/null)"
 
-DR-047 cross-repo split: DoE owns the ~/.bashrc seam and the eval invocation; claude-klabauter owns
+DR-047 cross-repo split: DoE owns the ~/.bashrc seam and the eval invocation; agent-klabauter owns
 this pure emitter engine. The two sides communicate only through stdout (bash to eval) and
 one env var, `COORDINATOR_OVERRIDE_FSIZE_CAP`, read by this script to size the cap.
 

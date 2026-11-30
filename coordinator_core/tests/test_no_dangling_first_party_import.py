@@ -25,7 +25,7 @@ fallback. All three stages are load-bearing:
   - The prefilter is a line-level regex, not an `ast.parse` of every file. A
     full-tree AST pass over the same 4,050 files measures 5.6s of process
     time against `docs/decisions/DR-344-the-brightline-process-budget-for-
-    claude-klabauter.md`'s 500ms end-to-end bar; the regex pass measures 0.41s. Neither
+    agent-klabauter.md`'s 500ms end-to-end bar; the regex pass measures 0.41s. Neither
     half spawns a process.
   - The oracle resolves each `(module, name)` pair by parsing the TARGET
     module's own file and walking its top-level statements (recursing into

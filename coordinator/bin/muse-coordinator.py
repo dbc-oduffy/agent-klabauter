@@ -95,7 +95,7 @@ def strip_coordinator(argv: list[str]) -> list[str]:
 
 
 def interactive_argv(binary: str, extra: list[str]) -> list[str]:
-    """One `--contributor-mode off` first; a caller's own value is dropped, never stacked."""
+    """Force contributor mode off; a caller's own value is dropped, never stacked."""
     option_end = extra.index("--") if "--" in extra else len(extra)
     kept: list[str] = []
     skip = False
@@ -109,6 +109,8 @@ def interactive_argv(binary: str, extra: list[str]) -> list[str]:
         if i < option_end and arg.startswith(CONTRIBUTOR_FLAG + "="):
             continue
         kept.append(arg)
+    if kept[:1] == ["exec"]:
+        return [binary, "exec", CONTRIBUTOR_FLAG, "off", *kept[1:]]
     return [binary, CONTRIBUTOR_FLAG, "off", *kept]
 
 

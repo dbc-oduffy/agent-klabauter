@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 # promote-shipped-in-flight-stubs.py — interim /workday-start closer: CLI
-# trampoline over claude-klabauter coordinator_core.ops.promote_shipped_in_flight_stubs.
+# trampoline over agent-klabauter coordinator_core.ops.promote_shipped_in_flight_stubs.
 #
 # Promotes clean-fork consumed spinoff-roadmap stubs whose deliverable has
 # SHIPPED on origin/main from deployment_state:in_flight to terminal shipped.
@@ -28,7 +28,7 @@ from __future__ import annotations
 # promote_shipped_in_flight_stubs.main() — see that module's own docstring
 # for the AC14 split. In short: 0 when there is nothing to do or every
 # candidate legitimately has no resolving commits yet (quiet), non-zero
-# when a shipped candidate's stamp write failed (loud). A claude-klabauter-link/import
+# when a shipped candidate's stamp write failed (loud). A agent-klabauter-link/import
 # failure at THIS trampoline layer still degrades to exit 0 with a loud
 # stderr diagnostic (never-block posture) — that failure class is orthogonal
 # to the ported module's own business-outcome exit code.
@@ -57,7 +57,7 @@ def _import_main():
     """Resolve the engine root, put it on sys.path, and import the ported CLI entry.
 
     Reuses cc_invoke's battle-tested engine-root resolution ladder (env var ->
-    settings-home pointer file -> coordinator-claude-klabauter-root.sh) rather than
+    settings-home pointer file -> coordinator-agent-klabauter-root.sh) rather than
     re-deriving it — this is a plain in-process import, not an RPC invoke, so
     cc_invoke's subprocess-spawn transport (cc_invoke()/route()) is
     deliberately NOT used here.
@@ -75,7 +75,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import recording_declared_writes
     from coordinator_core.ops.promote_shipped_in_flight_stubs import main as _op_main
 
@@ -87,7 +87,7 @@ def main(argv: "list[str] | None" = None) -> int:
         op_main, recording_declared_writes = _import_main()
     except RuntimeError as exc:
         print(
-            f"promote-shipped-in-flight-stubs.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"promote-shipped-in-flight-stubs.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 0

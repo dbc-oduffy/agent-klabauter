@@ -1,16 +1,16 @@
 """
-register-coordinator-mirror.py — CLI trampoline over claude-klabauter
+register-coordinator-mirror.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.register_coordinator_mirror.
 
-Finish-strangler port (DOE-PORT, variant #1 — pristine, no claude-klabauter shim borrows this
+Finish-strangler port (DOE-PORT, variant #1 — pristine, no agent-klabauter shim borrows this
 script): the bash implementation (idempotent atomic write of
 `registry.local.toml::plugin.mirrors.coordinator-claude`) has been fully ported to
 coordinator_core/ops/register_coordinator_mirror.py per DR-047 (DoE owns
-contract/generator, claude-klabauter owns engine). This file is now a thin DoE-side (contract)
-trampoline over that claude-klabauter (engine) module — it resolves the DoE-local "coordinator
+contract/generator, agent-klabauter owns engine). This file is now a thin DoE-side (contract)
+trampoline over that agent-klabauter (engine) module — it resolves the DoE-local "coordinator
 live path" fact (script-relative `resolve-coordinator-clone.py --for-content`, with a
 `claude-home plugins` fallback, exactly as the bash oracle did) and hands it to the
-Claude-klabauter module via `--live-path`; the claude-klabauter module owns only the pure TOML-section
+Agent-klabauter module via `--live-path`; the agent-klabauter module owns only the pure TOML-section
 write.
 
 A sibling `.cmd` launcher (regenerated via `coordinator/bin/gen-launcher-shim.py`)
@@ -34,7 +34,7 @@ from python_interp import python_argv  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.register_coordinator_mirror import main as _op_main
     return _op_main
 
@@ -191,7 +191,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"register-coordinator-mirror.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"register-coordinator-mirror.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(1)
     except ImportError as exc:
         print(

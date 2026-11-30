@@ -60,7 +60,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "goal-append-test@claude-klabauter.test")
+    _git("config", "user.email", "goal-append-test@agent-klabauter.test")
     _git("config", "user.name", "Goal Append Test")
     _git("config", "commit.gpgsign", "false")
     (repo / "state").mkdir(parents=True, exist_ok=True)

@@ -138,7 +138,7 @@ def test_ac6_ts_zod_mirror_retirement_complete_7cca4d4c():
     writer schema narrowed, reader schema deliberately tolerant, and schema-bundle version ==
     the Zod source's `CONTRACT_VERSION`. Every one of those assertions READ the TS/Zod mirror
     (`src/`) — DoE commit `7cca4d4c` (2026-07-16) deleted that mirror wholesale in favor of
-    claude-klabauter's pydantic emitter as sanctioned canonical (see
+    agent-klabauter's pydantic emitter as sanctioned canonical (see
     `cross-repo/archive/2026-07-16-claude-central-em-cockpit-{emitter-ownership,crossrepo-write-and-emitter-dependency}.md`).
     A test that re-parses a deleted tree cannot run — the ORIGINAL `@skip_no_ts_mirror` guard
     correctly kept it from erroring, but a permanently-skipped test is a permanently-blind

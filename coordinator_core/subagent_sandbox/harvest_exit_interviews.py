@@ -12,7 +12,7 @@ this module walks them the same way and folds the results into one report.
 This is deliberately the smallest useful tool: walk the sidecar tree(s),
 pull out each file's Exit interview section body, skip the ones nobody
 answered, and print the rest to stdout with a short provenance header.
-No database, no index, no query language, no claude-klabauter op registration --
+No database, no index, no query language, no agent-klabauter op registration --
 a baton holder pipes this to a file or a pager before writing the next
 dispatch brief.
 
@@ -24,7 +24,7 @@ of the four emitters' provisioned doc IS the lens output -- there is no
 separate vestigial subagent-share file for a plan-side dispatch to also
 harvest.
 
-Spec backlink: pln-claude-klabauter-subagent-run-report-aut-f51428
+Spec backlink: pln-agent-klabauter-subagent-run-report-aut-f51428
 (the sidecar this module reads); this module itself is the harvest leg
 of coordinator baton G0 (agent citizenship), leg (c).
 """

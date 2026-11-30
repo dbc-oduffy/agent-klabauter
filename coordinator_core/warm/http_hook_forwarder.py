@@ -670,7 +670,7 @@ class DialCounter:
 
 #: This module now lives INSIDE coordinator_core (`coordinator_core/warm/http_hook_forwarder.py`),
 #: not in a DoE hook script reaching for a sibling checkout, so the "where is the engine"
-#: question that `_engine_root.resolve_claude_klabauter_root_with_provenance` used to answer via a
+#: question that `_engine_root.resolve_agent_klabauter_root_with_provenance` used to answer via a
 #: machine-local registry read collapses to the module's own tree -- exactly the "engine" path
 #: class in docs/plans/2026-09-18-doe-holds-no-scripts.md § Path resolution:
 #: `Path(__file__).parents[2]` **is** the engine root here, the same computation
@@ -1144,7 +1144,7 @@ def _wait_for_discovery(
     downstream of four conditions that already establish a bootable transport: the routing header
     resolved to a real clone on disk, the engine root resolved, `coordinator_core` imported, and
     `is_engine_root` passed. A host with no engine returns `None` above this, at no cost. Nor is
-    the transport Windows-only: read at `claude-klabauter` branch `candidate`, commit `32d80e15`,
+    the transport Windows-only: read at `agent-klabauter` branch `candidate`, commit `32d80e15`,
     `warm/http_listener.py` and `warm/supervisor.py` carry no platform guard at all, and
     `warm/election.py` exposes TWO election doors rather than one branching function -- `elect`
     (Windows) at :282 and `elect_unix_socket` (POSIX, holding a real `fcntl.flock` across
@@ -1914,7 +1914,7 @@ def publish_door_discovery(port: int) -> bool:
     THROUGH THE ENGINE'S OWN WRITER, never by hand-writing the JSON.
     `front_door.write_discovery` is the sole publisher and stamps `health_path` and
     `door_protocol_version` from the same constants `probe_existing_holder` reads, so the
-    two surfaces cannot drift. Confirmed as the sanctioned route by claude-klabauter-em,
+    two surfaces cannot drift. Confirmed as the sanctioned route by agent-klabauter-em,
     2026-08-30, along with every field below.
 
     `engine_sha=None` DELIBERATELY. It is `Optional[str]`, no consumer reads it today, and

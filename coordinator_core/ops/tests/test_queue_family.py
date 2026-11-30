@@ -112,7 +112,7 @@ def test_load_family_records_improvement_queue(tmp_path: Path) -> None:
         status: open
         surface: coordinator_core/ops/example.py
         proposed_action: do the thing
-        from_repo: claude-klabauter
+        from_repo: agent-klabauter
         change_kind: code-edit
         """,
     )
@@ -186,7 +186,7 @@ def test_load_family_records_with_git_common_dir_finds_records(tmp_path: Path) -
         status: open
         surface: coordinator_core/ops/example.py
         proposed_action: do the thing
-        from_repo: claude-klabauter
+        from_repo: agent-klabauter
         change_kind: code-edit
         """,
     )

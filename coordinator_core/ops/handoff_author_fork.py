@@ -51,7 +51,7 @@ PROVENANCE_FIELD_MAP
 Module-level dict mapping logical names → ratified frontmatter key names, cardinality,
 and serialisation type.  Field names and cardinalities are ratified per the
 spinoff-provenance-ancestry contract (DoE C6 ratification memo
-``cross-repo/inbox/2026-07-07-spinoff-provenance-claude-klabauter-ratified.md``).  No key swap
+``cross-repo/inbox/2026-07-07-spinoff-provenance-agent-klabauter-ratified.md``).  No key swap
 needed — the current ``origin_*`` names match the ratified shape exactly.
 
 Write mechanics
@@ -83,7 +83,7 @@ Blocking FS I/O wrapped in ``asyncio.to_thread``.
 ``_OP_KEY_SCOPE: common_dir`` — handler receives ``git_common_dir(caller_worktree)`` via
 ipc.py; derives worktree via ``main_worktree_root(repo_root)`` before any path construction.
 
-Spec backlink: pln-claude-klabauter-fork-provenance-creatio-01c09f § C3
+Spec backlink: pln-agent-klabauter-fork-provenance-creatio-01c09f § C3
 DR authority:  docs/decisions/DR-208-invoke-op-authz-model.md § 5
 
 Negative-spec:
@@ -169,7 +169,7 @@ _LOG = logging.getLogger(__name__)
 # PROVENANCE_FIELD_MAP
 #
 # RATIFIED field names and cardinalities — spinoff-provenance-ancestry contract
-# (DoE C6 ratification memo: cross-repo/inbox/2026-07-07-spinoff-provenance-claude-klabauter-ratified.md).
+# (DoE C6 ratification memo: cross-repo/inbox/2026-07-07-spinoff-provenance-agent-klabauter-ratified.md).
 # The current ``origin_*`` keys already match the ratified shape — that part needed no
 # rename.  It DID leave a gap, though: ``origin_handoff_id``, the C2 ID-companion for
 # ``origin_handoff`` (DoE schema, ``docs/plans/2026-07-08-lifecycle-vocab-c2-durable-links-rollup.md``
@@ -1305,7 +1305,7 @@ async def _handler(
         operating_person = resolve_operating_person()
         minted_by = operating_person.get("github")
         human_assignee = operating_person.get("contributor_slug")
-        # producer-axis-claude-klabauter-engine-half: op_identity resolved HERE, at this
+        # producer-axis-agent-klabauter-engine-half: op_identity resolved HERE, at this
         # creation seam. This door is machine (EM-initiated); the finer
         # EM-initiated-vs-op-minted distinction is deliberately dropped — the
         # closed op_identity axis carries only machine-minted/hand-authored

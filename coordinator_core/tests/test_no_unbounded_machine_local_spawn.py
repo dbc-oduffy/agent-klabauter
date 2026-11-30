@@ -1,4 +1,4 @@
-"""Collector pinning that no claude-klabauter-owned caller spawns `_machine_local.py` without a bound.
+"""Collector pinning that no agent-klabauter-owned caller spawns `_machine_local.py` without a bound.
 
 A hit is a spawn call (`subprocess.run`/`Popen`/`check_output`/`check_call`/`getoutput`) whose argv
 names the machine-local impl or CLI immediately followed by one of its subcommands, and that has no
@@ -92,7 +92,7 @@ DIRECT_SITES: frozenset[str] = frozenset(
         "coordinator/lib/percolate/resolve_target.py::_dump_registry",
         "coordinator/lib/resolve-coordinator-clone.py::_registry_content_root",
         "coordinator/templates/bin/claude_machine_local.py::_Namespace.__getattr__",
-        "coordinator_core/_claude_klabauter_root.py::_machine_local_get",
+        "coordinator_core/_agent_klabauter_root.py::_machine_local_get",
         "coordinator_core/engine_root.py::coordinator_engine_root",
         "coordinator_core/ops/learn_lessons_roots.py::_machine_local_run",
         "coordinator_core/ops/repo_bootstrap.py::_machine_local_registry_get",

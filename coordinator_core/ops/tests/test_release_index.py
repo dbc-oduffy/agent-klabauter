@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from coordinator_core.ipc import get_op_handler
 from coordinator_core.ops import release_index
 from coordinator_core.ops.release_index import ReleaseIndexError, released_names, write_release_index
 from coordinator_core.session import declared_writes
@@ -74,6 +75,18 @@ def test_later_tag_lists_only_new_names(repo: Path) -> None:
     write_release_index(repo)
     assert _index(repo, "v0.1.0")["entries"] == ["archive/completed/2026-10/a.md"]
     assert _index(repo, "v0.2.0")["entries"] == ["archive/completed/2026-10/b.md"]
+
+
+def test_series_are_keyed_per_target_and_do_not_cover_each_other(repo: Path) -> None:
+    _tag(repo, "v0.6.9", ("2026-10", "a.md"))
+    _tag(repo, "agent-klabauter-v0.1.0", ("2026-10", "b.md"))
+    write_release_index(repo)
+    assert _index(repo, "v0.6.9")["entries"] == ["archive/completed/2026-10/a.md"]
+    write_release_index(repo, tag_prefix="agent-klabauter-")
+    new = _index(repo, "agent-klabauter-v0.1.0")["entries"]
+    assert new == ["archive/completed/2026-10/a.md", "archive/completed/2026-10/b.md"]
+    assert released_names(repo, "agent-klabauter-") == {"a.md": "agent-klabauter-v0.1.0", "b.md": "agent-klabauter-v0.1.0"}
+    assert released_names(repo, "") == {"a.md": "v0.6.9"}
 
 
 def test_existing_index_is_never_rewritten(repo: Path) -> None:
@@ -164,7 +177,36 @@ def test_zero_tags_gives_empty_result(repo: Path) -> None:
 
 
 def _call(params: dict, root: Path | None) -> dict:
-    return asyncio.run(release_index._write_index_handler(params, root))
+    handler = get_op_handler("release.write_index")
+    assert handler is not None
+    return asyncio.run(handler(params, root))
+
+
+@pytest.mark.parametrize(
+    ("origin", "params", "expected", "excluded"),
+    [
+        ("agent-klabauter", {}, "agent-klabauter-v0.1.0", "v0.6.9"),
+        ("other-repo", {}, "v0.6.9", "agent-klabauter-v0.1.0"),
+        ("agent-klabauter", {"tag_prefix": ""}, "v0.6.9", "agent-klabauter-v0.1.0"),
+        ("other-repo", {"tag_prefix": "agent-klabauter-"}, "agent-klabauter-v0.1.0", "v0.6.9"),
+    ],
+    ids=["agent-default", "other-default", "explicit-empty", "explicit-agent"],
+)
+def test_registered_index_selects_one_series(
+    repo: Path, origin: str, params: dict, expected: str, excluded: str
+) -> None:
+    _tag(repo, "v0.6.9", ("2026-10", "legacy.md"))
+    _tag(repo, "agent-klabauter-v0.1.0", ("2026-10", "agent.md"))
+    clone = repo / "checkout"
+    _git(repo, "clone", "-q", str(repo), str(clone))
+    _git(clone, "remote", "set-url", "origin", f"https://github.com/dbc-oduffy/{origin}.git")
+
+    result = _call(params, clone / ".git")
+
+    assert result["tags_considered"] == 1
+    assert [w["tag"] for w in result["written"]] == [expected]
+    assert _index(clone, expected)["sha"] == _git(clone, "rev-parse", f"{expected}^{{commit}}")
+    assert not (clone / release_index.INDEX_ROOT / f"{excluded}.yaml").exists()
 
 
 def test_handler_writes_and_refuses_bad_params(repo: Path) -> None:

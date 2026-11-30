@@ -15,7 +15,7 @@ import pytest
 
 from coordinator_core.ops import doctor
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
 _PROCESS_TIME_BUDGET_S = 0.5
 
 
@@ -33,14 +33,14 @@ def healthy_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "settings-home"
     (home / "bin").mkdir(parents=True)
     shutil.copy(
-        _CLAUDE_KLABAUTER_ROOT / "coordinator" / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py",
-        home / "bin" / "_resolve_claude_klabauter.py",
+        _AGENT_KLABAUTER_ROOT / "coordinator" / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py",
+        home / "bin" / "_resolve_agent_klabauter.py",
     )
     config = tmp_path / "claude-config"
     config.mkdir()
     monkeypatch.setenv("REPO_DOE_CLAUDE", str(root))
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(_CLAUDE_KLABAUTER_ROOT))
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(_CLAUDE_KLABAUTER_ROOT))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(_AGENT_KLABAUTER_ROOT))
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(_AGENT_KLABAUTER_ROOT))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(home / "machine-local"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))

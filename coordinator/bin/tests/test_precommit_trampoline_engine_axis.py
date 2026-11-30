@@ -1,17 +1,17 @@
 """The pre-commit installer trampoline resolves the engine it can actually import.
 
 Regression for a break-class defect measured 2026-08-26 on a dogfooded
-`scripts/setup.py --i-am-agent` reinstall: `install-claude-klabauter-precommit-hook.py`
+`scripts/setup.py --i-am-agent` reinstall: `install-agent-klabauter-precommit-hook.py`
 resolved its engine on the DISPATCH axis (`require_dispatch_engine_on_path`),
 which on any box with a published mirror installed answers
-`/…/claude-klabauter`, not this working tree. The publish transform renames the
-op it dispatches — `install_claude_klabauter_precommit_hook.py` ->
-`install_claude_klabauter_precommit_hook.py`, per the `basename_rename` table in
+`/…/agent-klabauter`, not this working tree. The publish transform renames the
+op it dispatches — `install_agent_klabauter_precommit_hook.py` ->
+`install_agent_klabauter_precommit_hook.py`, per the `basename_rename` table in
 `setup/percolate-hooks/percolate-store.yaml` — so the module name the trampoline
 spells exists ONLY in the tree the trampoline itself ships in. Every run on such
 a box died at `run_op_main` with
 
-    coordinator_core.ops.install_claude_klabauter_precommit_hook not importable
+    coordinator_core.ops.install_agent_klabauter_precommit_hook not importable
 
 and the pre-commit gate silently never installed; setup.py degraded it to one
 `[ADVISORY]` line.
@@ -64,7 +64,7 @@ import cc_invoke  # noqa: E402  (import after path setup)
 _STORE = _REPO_ROOT / "setup" / "percolate-hooks" / "percolate-store.yaml"
 
 #: The population, discovered — not one hardcoded path. The original subject
-#: (`install-claude-klabauter-precommit-hook.py`) was deleted at 65508c924 ("C3: delete
+#: (`install-agent-klabauter-precommit-hook.py`) was deleted at 65508c924 ("C3: delete
 #: staged-rollback and precommit-hook ops"), after which this file's AC-import
 #: test raised FileNotFoundError on every run instead of asserting anything: a
 #: guard pointed at a corpse. The JOB survives the subject, so it is the job
@@ -139,7 +139,7 @@ def test_publish_renamed_op_trampolines_are_off_the_dispatch_axis() -> None:
         "the import fails unconditionally: "
         + "; ".join(sorted(offenders))
         + f". Route them onto the locator axis ({_COLOCATED_SEAM}) with the reason "
-        "named at the call site, as install-claude-klabauter-precommit-hook.py does."
+        "named at the call site, as install-agent-klabauter-precommit-hook.py does."
     )
 
 
@@ -177,9 +177,9 @@ def test_renamed_op_trampolines_resolve_a_root_holding_their_own_op() -> None:
         source = trampoline.read_text(encoding="utf-8", errors="replace")
 
         if _COLOCATED_CALL_RE.search(source):
-            root = Path(cc_invoke.resolve_colocated_claude_klabauter_root(str(trampoline)))
+            root = Path(cc_invoke.resolve_colocated_agent_klabauter_root(str(trampoline)))
         elif _DISPATCH_CALL_RE.search(source):
-            root = Path(cc_invoke._resolve_claude_klabauter_root())
+            root = Path(cc_invoke._resolve_agent_klabauter_root())
         else:  # pragma: no cover - a third axis would need its own reasoning here
             pytest.fail(
                 f"{trampoline.name} resolves its engine root through neither known "

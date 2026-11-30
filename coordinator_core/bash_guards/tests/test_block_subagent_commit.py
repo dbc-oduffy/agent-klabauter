@@ -2115,7 +2115,7 @@ def test_ac16_deny_message_names_ownership_scope_leg_not_just_argv_shape(monkeyp
     absent pathspec plus the route that supplies one, and it must say
     explicitly that path scope was NOT the thing that denied.
 
-    2026-08-25 repoint (claude-klabauter-37, cross-session): the prescribed
+    2026-08-25 repoint (agent-klabauter-37, cross-session): the prescribed
     form named here was `scoped-git-commit`, whose op is RETIRED and whose
     surviving settings-home launcher fails helper-missing (exit 127) -- see
     `coordinator/snippets/scoped-commit-route.md`, which says outright never
@@ -2866,7 +2866,7 @@ class TestRealOwnershipScopeWiring:
         The `other` session this fixture mints via `_session_core.init` IS
         live: it has a fresh `last_activity` in THIS tmp repo. It read DEAD
         only because the classification's oracle was zero-arg and resolved
-        its session registry from the PROCESS cwd (the real claude-klabauter
+        its session registry from the PROCESS cwd (the real agent-klabauter
         checkout), where `other` does not exist at all. With the oracle
         cwd-scoped, the fixture's own peer is correctly named live.
         """

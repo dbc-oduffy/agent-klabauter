@@ -42,7 +42,7 @@ def test_stamp_spawns_no_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_stamp_spawns_nothing_when_registry_and_env_rungs_fail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
 
-    from coordinator_core import _claude_klabauter_root, resolve_coordinator_clone as rcc
+    from coordinator_core import _agent_klabauter_root, resolve_coordinator_clone as rcc
 
     for key in ("CLAUDE_PLUGIN_ROOT", "COORDINATOR_ROOT", "COORDINATOR_SOURCE_MODE"):
         monkeypatch.delenv(key, raising=False)
@@ -55,7 +55,7 @@ def test_stamp_spawns_nothing_when_registry_and_env_rungs_fail(tmp_path: Path, m
 
     monkeypatch.setattr(subprocess, "Popen", refuse)
     monkeypatch.setattr(subprocess, "run", refuse)
-    monkeypatch.setattr(_claude_klabauter_root, "_machine_local_get", refuse)
+    monkeypatch.setattr(_agent_klabauter_root, "_machine_local_get", refuse)
     monkeypatch.setattr(rcc, "_machine_local_get", refuse)
     assert provenance.resolve_doe_plugin_sha() is None
     assert provenance.stamp()["doe_plugin_sha"] is None

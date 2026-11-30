@@ -73,7 +73,7 @@ def _engine(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _doctrine_beside_plugin(monkeypatch, tmp_path):
-    # claude-klabauter carries no global-doctrine/ tree: a minimal one beside a stand-in plugin root keeps installs complete.
+    # agent-klabauter carries no global-doctrine/ tree: a minimal one beside a stand-in plugin root keeps installs complete.
     doc = tmp_path / "std-doctrine" / "global-doctrine"
     (doc / "rules").mkdir(parents=True)
     (doc / "CLAUDE.md").write_text("# doctrine\n", encoding="utf-8")
@@ -366,9 +366,9 @@ def test_publish_list_names_the_membership_scripts():
     if not targets.exists():
         pytest.skip(f"{targets} absent: publish targets are not part of this tree")
     line = next((l for l in targets.read_text(encoding="utf-8").splitlines()
-                 if l.startswith("claude-klabauter-coordinator-bin|")), None)
+                 if l.startswith("agent-klabauter-coordinator-bin|")), None)
     if line is None:
-        pytest.skip("publish-targets.portable has no claude-klabauter-coordinator-bin row")
+        pytest.skip("publish-targets.portable has no agent-klabauter-coordinator-bin row")
     names = set(line.split("|")[6].split(","))
     assert {"unimatrix-membership.py", "unimatrix-doctor.py", "unimatrix-pair.py"} <= names
 
@@ -1621,7 +1621,7 @@ def _default_install(monkeypatch, tmp_path, argv=("--install",)):
 
 
 def test_default_install_registers_guards_doctrine_and_skills(monkeypatch, tmp_path, _engine):
-    # claude-klabauter carries no global-doctrine/ tree: a minimal one stands in for the doctrine source.
+    # agent-klabauter carries no global-doctrine/ tree: a minimal one stands in for the doctrine source.
     doc = tmp_path / "doctrine-root" / "global-doctrine"
     (doc / "rules").mkdir(parents=True)
     (doc / "CLAUDE.md").write_text("# doctrine\n", encoding="utf-8")
@@ -2289,7 +2289,7 @@ def test_main_success_says_wiring_verified_and_enforcement_unverified(monkeypatc
 
 # Split so the publish rename (authoring key -> published key) cannot collapse the two
 # registry keys into one: a repeated keyword is a SyntaxError in the published mirror.
-_AUTHORING_KEY = "project_" + "claude-klabauter"
+_AUTHORING_KEY = "project_" + "agent-klabauter"
 
 
 def _registry(monkeypatch, tmp_path, **repos):
@@ -2310,21 +2310,21 @@ def _stamped_root(path):
 def test_resolver_returns_published_klabauter_never_the_authoring_checkout(monkeypatch, tmp_path):
     klabauter = _stamped_root(tmp_path / "klabauter")
     authoring = _stamped_root(tmp_path / "authoring")
-    _registry(monkeypatch, tmp_path, **{"claude_klabauter": klabauter, _AUTHORING_KEY: authoring})
+    _registry(monkeypatch, tmp_path, **{"agent_klabauter": klabauter, _AUTHORING_KEY: authoring})
     monkeypatch.setattr(ui, "PLUGIN_ROOT", tmp_path / "std-doctrine" / "coordinator")
     root, prov = _REAL_RESOLVE()
-    assert root == str(klabauter) and "repos.claude_klabauter" in prov
+    assert root == str(klabauter) and "repos.agent_klabauter" in prov
 
 
 @pytest.mark.parametrize("repos", ["none", "unstamped", "authoring-only"])
 def test_resolver_refuses_naming_the_key_when_klabauter_is_not_published(monkeypatch, tmp_path, repos):
     authoring = _stamped_root(tmp_path / "authoring")
     kwargs = {"none": {}, "authoring-only": {_AUTHORING_KEY: authoring},
-              "unstamped": {"claude_klabauter": tmp_path}}[repos]
+              "unstamped": {"agent_klabauter": tmp_path}}[repos]
     _registry(monkeypatch, tmp_path, **kwargs)
     monkeypatch.setattr(ui, "PLUGIN_ROOT", tmp_path / "std-doctrine" / "coordinator")
     root, prov = _REAL_RESOLVE()
-    assert root is None and "repos.claude_klabauter" in prov
+    assert root is None and "repos.agent_klabauter" in prov
 
 
 def test_default_install_resolves_engine_root_through_settings_home_door(monkeypatch, tmp_path):
@@ -2342,9 +2342,9 @@ def test_default_install_resolves_engine_root_through_settings_home_door(monkeyp
     _write_stubs(_engine_bin(tmp_path, "door-root"))
     monkeypatch.setattr(ui, "resolve_engine_root", _REAL_RESOLVE)
     monkeypatch.setattr(ui, "PLUGIN_ROOT", tmp_path / "std-doctrine" / "coordinator")
-    _registry(monkeypatch, tmp_path, claude_klabauter=root)
+    _registry(monkeypatch, tmp_path, agent_klabauter=root)
     home, rc, out = _default_install(monkeypatch, tmp_path)
-    assert rc == 0 and f"governance engine root: {root} (published klabauter (repos.claude_klabauter))" in out
+    assert rc == 0 and f"governance engine root: {root} (published klabauter (repos.agent_klabauter))" in out
     assert "governance DEGRADED" not in out
     codex = _hooks_file(home / ".codex" / "hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     agy = _hooks_file(home / ".gemini" / "config" / "hooks.json")[ui.AGY_HOOK_KEY]["PreToolUse"][0]["hooks"][0]["command"]
@@ -2353,10 +2353,10 @@ def test_default_install_resolves_engine_root_through_settings_home_door(monkeyp
 
 def test_degraded_line_names_the_resolver_failure_reason(monkeypatch, tmp_path):
     bin_dir = tmp_path / "fakeplugin" / "bin"
-    shim_dir = tmp_path / "fakeplugin" / "lib" / "resolve-claude-klabauter"
+    shim_dir = tmp_path / "fakeplugin" / "lib" / "resolve-agent-klabauter"
     shim_dir.mkdir(parents=True)
     bin_dir.mkdir(parents=True)
-    (shim_dir / "_resolve_claude_klabauter.py").write_text(
+    (shim_dir / "_resolve_agent_klabauter.py").write_text(
         "def _resolve_published_engine(ml):\n    return None\n"
         "def _ml_dir():\n    raise RuntimeError('no engine root\\nfix it')\n", encoding="utf-8")
     monkeypatch.setattr(ui, "resolve_engine_root", _REAL_RESOLVE)
@@ -4967,15 +4967,15 @@ def test_forced_command_interpreter_survives_an_unset_settings_home(monkeypatch,
 
 
 def test_install_repoints_a_checkout_forced_relay_at_the_installed_copy(monkeypatch, tmp_path):
-    checkout = f'restrict,command="{ui.forced_command_interpreter()} /Users/x/claude-klabauter/coordinator/bin/unimatrix-relay.py" {_KEY}'
+    checkout = f'restrict,command="{ui.forced_command_interpreter()} /Users/x/agent-klabauter/coordinator/bin/unimatrix-relay.py" {_KEY}'
     py = ui.forced_command_interpreter()
     other = f'restrict,command="{py} /d/unimatrix-relay.py" {_KEY}'
-    filekey = f'restrict,command="{py} /Users/x/claude-klabauter/coordinator/bin/unimatrix-file-relay.py --peer b" {_KEY}'
+    filekey = f'restrict,command="{py} /Users/x/agent-klabauter/coordinator/bin/unimatrix-file-relay.py --peer b" {_KEY}'
     rc, out, keys = _install_with_keys(monkeypatch, tmp_path, "\n".join([checkout, other, filekey]) + "\n")
     installed = str(tmp_path / "home" / "unimatrix" / "unimatrix-relay.py")
     lines = keys.read_text(encoding="utf-8").splitlines()
     assert rc == 0 and "relay path(s) rewritten" in out
-    assert lines[0].endswith(f'{installed}" {_KEY}') and "claude-klabauter" not in lines[0]
+    assert lines[0].endswith(f'{installed}" {_KEY}') and "agent-klabauter" not in lines[0]
     assert lines[1:] == [other, filekey]
     assert ui.rewrite_forced_relay_paths(keys, tmp_path / "home" / "unimatrix") == 0
 

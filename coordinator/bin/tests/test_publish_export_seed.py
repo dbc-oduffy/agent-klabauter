@@ -170,7 +170,7 @@ def _engine_repo(tmp_path: Path) -> tuple[Path, str, str]:
 
 
 def _managed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    base = tmp_path / "managed" / "claude-klabauter-publish-engine"
+    base = tmp_path / "managed" / "agent-klabauter-publish-engine"
     monkeypatch.setattr(publish, "_engine_export_base", lambda: base)
     return base
 

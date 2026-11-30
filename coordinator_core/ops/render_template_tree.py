@@ -27,7 +27,7 @@ def _co_located_render_single() -> Optional[str]:
 
     render-template.py migrated with render-template-tree.py in the
     coordinator/bin executable-surface migration (commit b644d5a9 in
-    coordinator-content-repo) -- it is now claude-klabauter's OWN sibling executable, not
+    coordinator-content-repo) -- it is now agent-klabauter's OWN sibling executable, not
     DoE-resident content, so it is resolved relative to this repo
     unconditionally, ahead of any content-root lookup. The content root
     still governs content this module has not itself absorbed (there is

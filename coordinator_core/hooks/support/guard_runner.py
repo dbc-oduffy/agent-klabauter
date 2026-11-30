@@ -25,7 +25,7 @@ Two layers:
 REAL_GUARD_REGISTRY lands EMPTY here, deliberately, not as an omission: the
 enrolled guard bodies this registry would name (`guard-oss-payload-
 locality.py` and its siblings) are a LATER wave's `writes:` (W4-C5/C6), and
-they land there under claude-klabauter's own underscore-named, dotted-importable
+they land there under agent-klabauter's own underscore-named, dotted-importable
 `coordinator_core/hooks/<name>.py` shape -- not DoE's hyphenated-filename,
 `importlib.util.spec_from_file_location`-loaded shape this registry's
 `RegisteredGuard.module_path` field assumes. Populating this registry with

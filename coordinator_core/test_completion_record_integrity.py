@@ -90,7 +90,7 @@ def test_the_defect_fixture_reproduces_the_original_incident(tmp_path: Path) -> 
     _write(
         record,
         f"""---
-title: "Accomplished: DoE holds no scripts: absorb DoE executables into claude-klabauter"
+title: "Accomplished: DoE holds no scripts: absorb DoE executables into agent-klabauter"
 created: 2026-09-20
 nature: tech-debt
 chain: "{slug}"

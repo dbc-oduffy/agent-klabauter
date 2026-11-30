@@ -10,7 +10,7 @@ Two seams in this package short-circuit a Bash call rather than letting it spawn
     single `git status --porcelain=v2 --branch`.
 
 Both are right to exist -- `docs/decisions/DR-344-the-brightline-process-budget-
-for-claude-klabauter.md` makes process creation the cost to eliminate. Neither is allowed to
+for-agent-klabauter.md` makes process creation the cost to eliminate. Neither is allowed to
 turn a cheap correct answer into a fast wrong one about state eleven peers are
 mutating underneath it.
 

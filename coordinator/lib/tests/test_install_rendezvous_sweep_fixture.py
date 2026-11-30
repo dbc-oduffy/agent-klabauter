@@ -49,7 +49,7 @@ _TEMPLATE_REL = "coordinator/templates/handoffs/continue-onboarding-and-installa
 
 
 def _resolve_template_path() -> Path | None:
-    """claude-klabauter does not vendor this template — it is coordinator-claude/
+    """agent-klabauter does not vendor this template — it is coordinator-claude/
     DoE content (see this repo's own CLAUDE.md § What this repo is). Resolve
     it via the content root, same as
     coordinator_core/tests/test_install_chain_driven_leaf_seed_sweep.py; the
@@ -87,7 +87,7 @@ def template_text():
         pytest.skip(
             "content root not resolvable via coordinator_core.content_root "
             "on this machine (or the template is missing there) — this template is "
-            "not vendored in claude-klabauter; not a defect in claude-klabauter."
+            "not vendored in agent-klabauter; not a defect in agent-klabauter."
         )
     return template_path.read_text(encoding="utf-8")
 

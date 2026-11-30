@@ -11,7 +11,7 @@ assertion. A fail-closed pre-flight gate: on transport failure it exits loud
 rather than silently passing. Gate logic lives engine-side in
 coordinator_core.ops.percolate_preflight_scratch_publish;
 this file supplies the --coordinator-root path knowledge, resolved via
-cc_invoke._resolve_claude_klabauter_root() + "/coordinator" (NOT a content-repo
+cc_invoke._resolve_agent_klabauter_root() + "/coordinator" (NOT a content-repo
 resolver -- see _resolve_coordinator_root() below for why the content-repo-pointing
 resolver this file used before DR-261 is now the wrong target).
 
@@ -79,10 +79,10 @@ def _resolve_coordinator_root() -> str:
     see coordinator_core.ops.percolate_preflight_scratch_publish.CoordinatorPaths).
 
     CLAUDE_PLUGIN_ROOT wins verbatim if set. Otherwise resolves via
-    cc_invoke._resolve_claude_klabauter_root() (env CLAUDE_KLABAUTER_ROOT -> settings-home pointer file ->
-    machine-local repos.claude_klabauter -> raise) and returns <claude_klabauter_root>/coordinator.
+    cc_invoke._resolve_agent_klabauter_root() (env AGENT_KLABAUTER_ROOT -> settings-home pointer file ->
+    machine-local repos.agent_klabauter -> raise) and returns <agent_klabauter_root>/coordinator.
 
-    DR-261 (docs/decisions/DR-261-claude-klabauter-owns-klabauter-publishing-end-to.md) moved
+    DR-261 (docs/decisions/DR-261-agent-klabauter-owns-klabauter-publishing-end-to.md) moved
     klabauter publishing ownership -- the publish.py driver, the two leak guards, and
     the row/store config -- into the engine repo end to end. Before DR-261 this resolved
     via the content repo's root (coordinator_registry.content_root()), because publish.py /
@@ -99,34 +99,34 @@ def _resolve_coordinator_root() -> str:
     location -- e.g. if this file itself is ever copied/mirrored into another repo or a
     discovered-repo checkout as part of a publish run, __file__ would resolve to that
     OTHER tree's coordinator/ dir, not this repo's own. For that reason this call site
-    deliberately keeps using the bare `_resolve_claude_klabauter_root()` (env -> settings-home
+    deliberately keeps using the bare `_resolve_agent_klabauter_root()` (env -> settings-home
     pointer -> machine-local registry, NO self-location rung) rather than the newer
     `require_engine_on_path()` (used a few lines below, in `_import_main()`, for a
     call site where self-location IS safe): `require_engine_on_path()` wraps
     `resolve_engine_root()`'s same env-first ladder, which consults __file__
     ahead of the registry, which is exactly the failure mode this docstring documents
     -- a copied/mirrored script would self-locate into the wrong tree instead of
-    falling through to the registry. `_resolve_claude_klabauter_root()`'s pointer/registry-only
+    falling through to the registry. `_resolve_agent_klabauter_root()`'s pointer/registry-only
     ladder is invocation-location-independent and is the established pattern this
     repo already relies on for that reason.
 
     Fails loud (sys.exit(2), matching the op's own usage-error exit code)
-    if _resolve_claude_klabauter_root() cannot resolve: this is a pre-flight gate script, not a
+    if _resolve_agent_klabauter_root() cannot resolve: this is a pre-flight gate script, not a
     never-block hook.
     """
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-    from cc_invoke import _resolve_claude_klabauter_root
+    from cc_invoke import _resolve_agent_klabauter_root
 
     env_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
     if env_root:
         return env_root
     try:
-        root = _resolve_claude_klabauter_root()
+        root = _resolve_agent_klabauter_root()
     except RuntimeError as exc:
         print(
             "percolate-preflight-scratch-publish.py: cannot resolve the engine "
-            f"checkout root ({exc}). Set repos.claude_klabauter in the machine-local registry, "
-            "or set the CLAUDE_KLABAUTER_ROOT env var, or set CLAUDE_PLUGIN_ROOT directly.",
+            f"checkout root ({exc}). Set repos.agent_klabauter in the machine-local registry, "
+            "or set the AGENT_KLABAUTER_ROOT env var, or set CLAUDE_PLUGIN_ROOT directly.",
             file=sys.stderr,
         )
         sys.exit(2)
@@ -136,7 +136,7 @@ def _resolve_coordinator_root() -> str:
 def _import_main():
     """Resolve the engine root, put it on sys.path, and import the ported entrypoint.
 
-    Resolves through the bare `cc_invoke._resolve_claude_klabauter_root()` ladder (env ->
+    Resolves through the bare `cc_invoke._resolve_agent_klabauter_root()` ladder (env ->
     settings-home pointer file -> machine-local registry; no self-location rung),
     the same ladder `_resolve_coordinator_root()` uses, so a copy of this script
     inside a materialized shadow tree can never self-locate into the wrong
@@ -161,7 +161,7 @@ def main(argv: "list[str] | None" = None) -> int:
             run_op_main = _import_main()
         except RuntimeError as exc:
             print(
-                f"percolate-preflight-scratch-publish.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+                f"percolate-preflight-scratch-publish.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
                 file=sys.stderr,
             )
             return 3
@@ -174,7 +174,7 @@ def main(argv: "list[str] | None" = None) -> int:
             return 3
     
         # COORDINATOR_ROOT is resolved via _resolve_coordinator_root() (CLAUDE_PLUGIN_ROOT
-        # env override, else <claude_klabauter_root>/coordinator via _resolve_claude_klabauter_root()) -- NOT
+        # env override, else <agent_klabauter_root>/coordinator via _resolve_agent_klabauter_root()) -- NOT
         # this file's own directory. Post-DR-261 this file's directory's parent DOES equal
         # the coordinator root (both live in this repo now), but resolution still goes
         # through the registry ladder rather than __file__ -- see _resolve_coordinator_root()'s

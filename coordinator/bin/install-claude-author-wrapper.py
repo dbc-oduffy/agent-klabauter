@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-install-claude-author-wrapper.py — CLI trampoline over claude-klabauter
+install-claude-author-wrapper.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.install_claude_author_wrapper.
 
 Installs the co-located `coordinator/bin/claude-author.py` wrapper onto
@@ -32,7 +32,7 @@ def _resolve_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
     return run_op_main
 
@@ -72,7 +72,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _resolve_run_op_main()
     except RuntimeError as exc:
-        print(f"install-claude-author-wrapper.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"install-claude-author-wrapper.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(

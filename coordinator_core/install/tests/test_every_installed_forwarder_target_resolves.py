@@ -5,8 +5,8 @@ under the root its own resolution class picks?
 WHY A PROBE AND NOT ANOTHER LIST. Three counts were wrong on 2026-08-28 and
 all three were censuses — of `coordinator/bin/`, of the mirror, of
 `PUBLISHER_ONLY_TARGETS`. A census cannot see a rename: publish ships
-``check-claude-klabauter-doctor-sentinel.sh`` as
-``check-claude-klabauter-doctor-sentinel.py``, so grepping either tree for
+``check-agent-klabauter-doctor-sentinel.sh`` as
+``check-agent-klabauter-doctor-sentinel.py``, so grepping either tree for
 the other tree's spelling reports a false absence, and every list built that
 way agrees with every other one while four CLIs are dead on most of the
 fleet. This file maintains no list of any kind. It asks the door the question
@@ -38,7 +38,7 @@ is exactly the part that runs before the deferred import. The resolution is
 driven directly instead, with the invocation stubbed out.
 
 THE VERDICT CARRIES THE RESOLVER'S IDENTITY. Every failure message names the
-mtime and content hash of the `_resolve_claude_klabauter.py` this run actually loaded,
+mtime and content hash of the `_resolve_agent_klabauter.py` this run actually loaded,
 and whether the installed copy differs from the repo's. On a box where a
 dozen sessions install into a shared settings-home, the instrument is
 rewritten underneath a measurement in progress: a green before an install and
@@ -72,7 +72,7 @@ import pytest
 pytestmark = [pytest.mark.real_home]
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_REPO_DOOR = _REPO_ROOT / "coordinator" / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py"
+_REPO_DOOR = _REPO_ROOT / "coordinator" / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py"
 
 #: `exec_cli("<target>")` — the one thing a forwarder body says, and the only
 #: thing this probe needs from it.
@@ -110,9 +110,9 @@ def door():
     this probe to go green about the wrong thing.
     """
     bin_dir = _settings_home_bin()
-    installed = bin_dir / "_resolve_claude_klabauter.py" if bin_dir else None
+    installed = bin_dir / "_resolve_agent_klabauter.py" if bin_dir else None
     path = installed if installed and installed.is_file() else _REPO_DOOR
-    spec = importlib.util.spec_from_file_location("_resolve_claude_klabauter_probe", path)
+    spec = importlib.util.spec_from_file_location("_resolve_agent_klabauter_probe", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -154,8 +154,8 @@ def forwarder_targets() -> "dict[str, str]":
     found: "dict[str, str]" = {}
     for path in sorted(bin_dir.iterdir()):
         # `_`-prefixed files are the door's own support modules living beside
-        # the forwarders (`_resolve_claude_klabauter.py`, `_machine_local.py`), not
-        # forwarders — `_resolve_claude_klabauter.py` names targets in its own docstrings
+        # the forwarders (`_resolve_agent_klabauter.py`, `_machine_local.py`), not
+        # forwarders — `_resolve_agent_klabauter.py` names targets in its own docstrings
         # and would otherwise enumerate itself as one.
         if path.name.startswith("_") or path.name.startswith("."):
             continue
@@ -191,13 +191,13 @@ def _resolved_target(door, bin_dir: str, target: str, resolution_class: str) -> 
             return getattr(os, attr)
 
     saved = {
-        "resolve_claude_klabauter_root_with_class": door.resolve_claude_klabauter_root_with_class,
+        "resolve_agent_klabauter_root_with_class": door.resolve_agent_klabauter_root_with_class,
         "_resolve_publisher_root": door._resolve_publisher_root,
         "_validate_bin_dir": door._validate_bin_dir,
         "_run_target_in_process": door._run_target_in_process,
         "os": door.os,
     }
-    door.resolve_claude_klabauter_root_with_class = lambda: (bin_dir, resolution_class)
+    door.resolve_agent_klabauter_root_with_class = lambda: (bin_dir, resolution_class)
     door._resolve_publisher_root = lambda: bin_dir
     door._validate_bin_dir = lambda root: root
     door._run_target_in_process = lambda tp, argv, root: seen.setdefault("t", tp) and 0
@@ -239,11 +239,11 @@ def test_every_forwarder_target_resolves_under_the_class_this_box_picks(
     RED ON THIS BOX, for two causes this probe found and no census had:
 
     1. The settings-home carries BOTH SPELLINGS OF FOUR CLIS. Four forwarders
-       ask for the published name (`check-claude-klabauter-doctor-sentinel.py`)
-       and four ask for the claude-klabauter name (`check-claude-klabauter-doctor-sentinel.sh`),
+       ask for the published name (`check-agent-klabauter-doctor-sentinel.py`)
+       and four ask for the agent-klabauter name (`check-agent-klabauter-doctor-sentinel.sh`),
        so whichever class resolves, four of the eight are dead. The install is
        a union of two vintages and nothing removed the older half. C3a's map
-       retry covers the claude-klabauter->published direction only; the reverse
+       retry covers the agent-klabauter->published direction only; the reverse
        direction has no retry and is a fresh finding.
     2. TWENTY-TWO FORWARDERS NAME A TARGET THAT EXISTS IN NEITHER TREE —
        `migrate-*` for migrations long since run, `render-*`/`query-*` for
@@ -256,7 +256,7 @@ def test_every_forwarder_target_resolves_under_the_class_this_box_picks(
     files). `pending_fix` comes off when they are, and the assertion is not
     to be weakened to reach green — the failure list IS the deliverable here.
     """
-    root, resolution_class = door.resolve_claude_klabauter_root_with_class()
+    root, resolution_class = door.resolve_agent_klabauter_root_with_class()
     if not root:
         pytest.skip("the door resolves no root on this box")
     bin_dir = Path(root) / "coordinator" / "bin"
@@ -304,7 +304,7 @@ def test_publisher_only_targets_stay_pinned_to_the_live_tree(
 def test_every_forwarder_target_resolves_under_the_published_engine(
     door, provenance, forwarder_targets
 ):
-    """The class a box WITHOUT a claude-klabauter checkout takes — most of the fleet.
+    """The class a box WITHOUT a agent-klabauter checkout takes — most of the fleet.
 
     RED UNTIL A PUBLISH ROUND RUNS, and that is the finding, not a defect in
     this test. Four targets are renamed by publish's identity transform, so

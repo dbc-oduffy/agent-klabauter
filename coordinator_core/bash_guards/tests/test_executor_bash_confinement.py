@@ -389,7 +389,7 @@ def test_find_no_write_flags_allows(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_coordinator_doc_new_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
     payload = _payload(
-        "/x/claude-klabauter/coordinator/bin/coordinator-doc-new.py --type run-report"
+        "/x/agent-klabauter/coordinator/bin/coordinator-doc-new.py --type run-report"
     )
     assert _enveloped(guard.check)(payload) is None
 
@@ -536,7 +536,7 @@ _AC4_REVIEWER_VERDICT_COMMANDS = (
     "ls -la coordinator_core/bash_guards",
     'grep -rn "foo" coordinator_core',
     "find . -name '*.py'",
-    "/x/claude-klabauter/coordinator/bin/coordinator-doc-new.py --type run-report",
+    "/x/agent-klabauter/coordinator/bin/coordinator-doc-new.py --type run-report",
     "machine-local get repos.content_root",
     "machine-local has repos.content_root",
     "machine-local keys repos",

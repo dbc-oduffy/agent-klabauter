@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-capture-fan-out-threshold.sh — CLI trampoline over claude-klabauter
+capture-fan-out-threshold.sh — CLI trampoline over agent-klabauter
 coordinator_core.ops.capture_fan_out_threshold.
 
 Finish-strangler port (DR-059): the bash implementation (idempotent
@@ -8,8 +8,8 @@ cores-scaled fan-out large-wave threshold capture into the machine-local
 registry — 100 lines) has been fully ported to
 coordinator_core/ops/capture_fan_out_threshold.py (co-located pytest:
 test_capture_fan_out_threshold.py). This file is now a thin DoE-side
-(contract) trampoline over that claude-klabauter (engine) module, per DR-047 (DoE owns
-contract/generator, claude-klabauter owns engine).
+(contract) trampoline over that agent-klabauter (engine) module, per DR-047 (DoE owns
+contract/generator, agent-klabauter owns engine).
 
 Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
 owned by `gen-launcher-shim.py --ensure-unix`, and correct for this shape. On
@@ -58,7 +58,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -69,7 +69,7 @@ def main(argv: "list[str] | None" = None) -> int:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
         print(
-            f"capture-fan-out-threshold.sh: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"capture-fan-out-threshold.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 1

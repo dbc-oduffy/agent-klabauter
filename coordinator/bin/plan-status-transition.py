@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# plan-status-transition — CLI trampoline over claude-klabauter
+# plan-status-transition — CLI trampoline over agent-klabauter
 # coordinator_core.ops.plan_status_transition (the plan lifecycle recorder:
 # stamp-implemented with --falsifier-verdict/--falsifier-output/--prose is the
 # only writer of exit_criterion_met). Direct-import variant (mirrors
@@ -49,7 +49,7 @@ def main(argv: list[str]) -> int:
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
-        print(f"plan-status-transition: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"plan-status-transition: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(

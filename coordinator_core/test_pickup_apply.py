@@ -17,7 +17,7 @@ test. Deliberately does NOT import test_pickup_assemble.py's fixtures — that
 file is edited by a concurrent chunk in this same plan; fixtures here are
 self-contained.
 
-Run: cd /Users/example-operator/X/claude-klabauter && python3 -m pytest coordinator_core/test_pickup_apply.py -q
+Run: cd /Users/example-operator/X/agent-klabauter && python3 -m pytest coordinator_core/test_pickup_apply.py -q
 """
 from __future__ import annotations
 

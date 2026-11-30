@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-detect-project-runtime.py — CLI trampoline over claude-klabauter
+detect-project-runtime.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.detect_project_runtime.
 
 Advisory runtime/operational marker scan for repo-setup Phase 1 context: what
@@ -24,7 +24,7 @@ Carve-out (cross-repo — this wiki lives in the coordinator-content-repo repo, 
 here).
 
 Always exits 0 — this is a best-effort advisory scan, never a gate. On a
-Claude-klabauter-link failure, prints a diagnostic to stderr and still exits 0 rather
+Agent-klabauter-link failure, prints a diagnostic to stderr and still exits 0 rather
 than blocking repo-setup Phase 2 (mirrors the original bash oracle's own
 "exit 0 even when no markers fire" contract — a broken detector is
 equivalent to zero markers found, not a hard failure).
@@ -45,7 +45,7 @@ def _import_runner():
     runner.
 
     Reuses cc_invoke's battle-tested engine-root resolution ladder (env var ->
-    settings-home pointer file -> coordinator-claude-klabauter-root.sh) rather than
+    settings-home pointer file -> coordinator-agent-klabauter-root.sh) rather than
     re-deriving it -- this is a plain in-process import, not an RPC invoke, so
     cc_invoke's subprocess-spawn transport (cc_invoke()/route()) is
     deliberately NOT used here (this is an advisory, low-frequency, non-op CLI
@@ -59,7 +59,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

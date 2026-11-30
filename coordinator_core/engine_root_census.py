@@ -1,20 +1,20 @@
 """
 coordinator_core.engine_root_census -- durable stale-pin regression detector
-for the retired CLAUDE_KLABAUTER_ROOT fallback.
+for the retired AGENT_KLABAUTER_ROOT fallback.
 
 What this is: a durable, append-only observation sink. A row here means some
-process on this box still had `CLAUDE_KLABAUTER_ROOT` exported when
+process on this box still had `AGENT_KLABAUTER_ROOT` exported when
 `coordinator_core.engine_root` checked it; the row names the reading site
 and the pinned value so a recurrence is self-diagnosing rather than costing
 another session's tracing.
 
 What this is NOT, and must never be re-grown into: evidence of ABSENCE. The
 hook that feeds this sink (`engine_root._maybe_emit_engine_root_retired`)
-fires when `CLAUDE_KLABAUTER_ROOT` is merely SET IN THE ENVIRONMENT, never when it
+fires when `AGENT_KLABAUTER_ROOT` is merely SET IN THE ENVIRONMENT, never when it
 actually answers a lookup -- and post-C14 the retired name never answers
 anything. So a zero reading here measures operator shell hygiene across a
 50-70-session box, never code correctness. A verifier who exports
-`CLAUDE_KLABAUTER_ROOT` by hand to drive a ceremony trips the counter by verifying;
+`AGENT_KLABAUTER_ROOT` by hand to drive a ceremony trips the counter by verifying;
 that is exactly how the original absence-verdict design polluted its own
 evidence on 2026-08-21, and is why this module reports observations only,
 never a verdict.
@@ -42,7 +42,7 @@ Where the series lives: `<settings-home>/telemetry/engine-root-fallback-census.j
 Settings-home, NOT a repo `state/` dir, and the choice is load-bearing: the
 accessor fires in any process on this box -- the live tree, the published
 mirror, a sibling repo, a detached agent -- and a repo-anchored sink would
-scatter the series across roots, so a reader anchored on claude-klabauter would see a
+scatter the series across roots, so a reader anchored on agent-klabauter would see a
 partial series and read the gap as quiet. `_settings_home.settings_home()`
 resolves fleet-wide, machine-local, with zero external calls and a Windows
 rung that a bare `$HOME` read does not have. The sink is machine-local
@@ -141,7 +141,7 @@ def record_fallback_read(
     sink_root: Optional[Path] = None,
     now: Optional[float] = None,
 ) -> None:
-    """Best-effort, append-only record that `site` read the `CLAUDE_KLABAUTER_ROOT`
+    """Best-effort, append-only record that `site` read the `AGENT_KLABAUTER_ROOT`
     fallback.
 
     Call site: `coordinator_core.engine_root._maybe_emit_engine_root_fallback`,
@@ -261,7 +261,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="engine_root_census",
         description=(
-            "Report engine-root fallback reads (stale CLAUDE_KLABAUTER_ROOT pins) "
+            "Report engine-root fallback reads (stale AGENT_KLABAUTER_ROOT pins) "
             "off durable disk evidence."
         ),
     )

@@ -28,8 +28,8 @@ Goal-event schema. Required/always-present fields:
 
 Optional passthrough fields (2026-07-13 close-weekly-goal-loop field map — the row
 schema now includes these per the wire's D9 nullability split; see
-cross-repo/archive/2026-07-13-claude-central-em-close-weekly-goal-loop-claude-klabauter-emit-engine.md
-and archive/specs/2026-07/2026-07-13-claude-klabauter-emit-goal-wire-2130-projection.md):
+cross-repo/archive/2026-07-13-claude-central-em-close-weekly-goal-loop-agent-klabauter-emit-engine.md
+and archive/specs/2026-07/2026-07-13-agent-klabauter-emit-goal-wire-2130-projection.md):
     key_results_status   — absent-when-absent; written only when a non-empty list
     weekly_perceptible    — absent-when-absent; written only when a real bool
     parent_goal_id        — absent-in-row when no parent; the emitter projects the

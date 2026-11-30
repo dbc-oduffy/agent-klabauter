@@ -365,39 +365,39 @@ def test_empty_lessons_dir_delegates_normally(tmp_path):
 # ---------------------------------------------------------------------------
 # _lessons_dir meta-repo routing — bug-backlog/2026-07-06-lesson-add-dedup-scans-wrong-dir
 #
-# _lessons_dir must route to <claude-klabauter>/state/lessons when cwd is the meta-repo.
+# _lessons_dir must route to <agent-klabauter>/state/lessons when cwd is the meta-repo.
 #
 # Bug: without this routing, cwd=~/.claude causes the dedup scan to look in
 # ~/.claude/state/lessons while coordinator-queue-append writes to
-# <claude-klabauter>/state/lessons — the dedup check silently misses existing entries.
+# <agent-klabauter>/state/lessons — the dedup check silently misses existing entries.
 #
 # Fix: _lessons_dir aligns with queue-append._output_path else-branch
 # (stop-the-rot meta-repo routing).
 #
 # Real-env/integration companion: test_coordinator_lesson_add_meta_routing.py
 # drives this same branch through a real git repo + real env vars instead of
-# mocking _git_root/_claude_home/_claude_klabauter_root — see that file's docstring for
+# mocking _git_root/_claude_home/_agent_klabauter_root — see that file's docstring for
 # what it covers beyond this mocked suite.
 #
 # Spec backlink: state/bug-backlog/2026-07-06-lesson-add-dedup-scans-wrong-dir-in-meta.yaml
 # ---------------------------------------------------------------------------
 
 
-def test_meta_repo_routes_to_claude_klabauter():
-    """When git root == ~/.claude, _lessons_dir returns <claude-klabauter>/state/lessons."""
+def test_meta_repo_routes_to_agent_klabauter():
+    """When git root == ~/.claude, _lessons_dir returns <agent-klabauter>/state/lessons."""
     fake_home = "/fake/dot-claude"
-    fake_claude_klabauter = "/fake/claude-klabauter"
+    fake_agent_klabauter = "/fake/agent-klabauter"
 
     with (
         unittest.mock.patch.object(_cli_mod, "_git_root", return_value=fake_home),
         unittest.mock.patch.object(_cli_mod, "_claude_home", return_value=fake_home),
-        unittest.mock.patch.object(_cli_mod, "_claude_klabauter_root", return_value=fake_claude_klabauter),
+        unittest.mock.patch.object(_cli_mod, "_agent_klabauter_root", return_value=fake_agent_klabauter),
     ):
         result = _cli_mod._lessons_dir()
 
-    expected = os.path.join(fake_claude_klabauter, "state", "lessons")
+    expected = os.path.join(fake_agent_klabauter, "state", "lessons")
     assert result == expected, (
-        f"meta-repo cwd must route dedup scan to claude-klabauter, got {result!r}"
+        f"meta-repo cwd must route dedup scan to agent-klabauter, got {result!r}"
     )
 
 
@@ -418,15 +418,15 @@ def test_sibling_repo_routes_to_git_root():
     )
 
 
-def test_meta_repo_unresolvable_claude_klabauter_falls_back():
-    """When meta-repo and claude-klabauter is unresolvable, falls back to git-root path (degrades gracefully)."""
+def test_meta_repo_unresolvable_agent_klabauter_falls_back():
+    """When meta-repo and agent-klabauter is unresolvable, falls back to git-root path (degrades gracefully)."""
     fake_home = "/fake/dot-claude"
     captured_err = io.StringIO()
 
     with (
         unittest.mock.patch.object(_cli_mod, "_git_root", return_value=fake_home),
         unittest.mock.patch.object(_cli_mod, "_claude_home", return_value=fake_home),
-        unittest.mock.patch.object(_cli_mod, "_claude_klabauter_root", return_value=None),
+        unittest.mock.patch.object(_cli_mod, "_agent_klabauter_root", return_value=None),
         unittest.mock.patch("sys.stderr", captured_err),
     ):
         result = _cli_mod._lessons_dir()
@@ -434,10 +434,10 @@ def test_meta_repo_unresolvable_claude_klabauter_falls_back():
     # Fallback: git-root path (~/dot-claude/state/lessons)
     expected = os.path.join(fake_home, "state", "lessons")
     assert result == expected, (
-        "unresolvable claude-klabauter must degrade gracefully to git-root path"
+        "unresolvable agent-klabauter must degrade gracefully to git-root path"
     )
-    assert "claude-klabauter root unresolvable" in captured_err.getvalue(), (
-        "unresolvable claude-klabauter must emit a warning to stderr"
+    assert "agent-klabauter root unresolvable" in captured_err.getvalue(), (
+        "unresolvable agent-klabauter must emit a warning to stderr"
     )
 
 

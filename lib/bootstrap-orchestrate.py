@@ -1,22 +1,22 @@
 """bootstrap-orchestrate.py — multi-repo bootstrap orchestrator over working-repos.yaml.
 
-Thin DoE-side (contract) trampoline over claude-klabauter's
+Thin DoE-side (contract) trampoline over agent-klabauter's
 coordinator_core.ops.bootstrap_orchestrate. Discovers repos from
 working-repos.yaml, drives EXPRESS/CUSTOM selection, delegates per-repo
 bootstrap to bootstrap-repo.py, and stamps install currency. Seeds
 COORDINATOR_ROOT so the op's sibling-script resolver
 (lib/coordinator-currency.sh) finds this DoE clone.
 """
-# coordinator/lib/bootstrap-orchestrate.py — CLI trampoline over claude-klabauter
+# coordinator/lib/bootstrap-orchestrate.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.bootstrap_orchestrate.
 #
 # Full port (DR-059/BIG_PORT wave): the bash implementation (working-repos.yaml
 # discovery, EXPRESS/CUSTOM selection, per-repo bootstrap-repo.py delegation,
 # currency stamping) has been fully ported to
-# coordinator_core/ops/bootstrap_orchestrate.py (claude-klabauter-resident, co-located
+# coordinator_core/ops/bootstrap_orchestrate.py (agent-klabauter-resident, co-located
 # test_bootstrap_orchestrate.py). This file is now a thin DoE-side (contract)
-# trampoline over that claude-klabauter (engine) module, per DR-047 (DoE owns
-# contract/generator, claude-klabauter owns engine).
+# trampoline over that agent-klabauter (engine) module, per DR-047 (DoE owns
+# contract/generator, agent-klabauter owns engine).
 #
 # Sibling-script resolution: the ported op needs to find one DoE-resident
 # sibling (`lib/coordinator-currency.sh`, NOT part of this port — see the
@@ -33,9 +33,9 @@ COORDINATOR_ROOT so the op's sibling-script resolver
 # identical text via the op. TRANSPORT failure (engine-root resolution or
 # op-import failure, below) is a DEDICATED exit code 5, distinct from the
 # op's business codes 0-3 — a caller checking rc==1 for "usage error /
-# missing prerequisite" must not conflate that with "the claude-klabauter link is down
+# missing prerequisite" must not conflate that with "the agent-klabauter link is down
 # and nothing ran at all." Matches the sibling trampolines'
-# (bootstrap-repo.py, verify-no-console-flash.py, migrate-state-to-claude-klabauter.sh,
+# (bootstrap-repo.py, verify-no-console-flash.py, migrate-state-to-agent-klabauter.sh,
 # parse-completeness-item.py) dedicated-code convention.
 #
 # Spec backlink: docs/plans/2026-05-29-it-just-works-agentic-install-currency.md § Chunk 4
@@ -60,7 +60,7 @@ def _import_main():
     """Resolve the engine root, put it on sys.path, and import the ported CLI entry.
 
     Reuses cc_invoke's battle-tested engine-root resolution ladder (env var ->
-    settings-home pointer file -> coordinator-claude-klabauter-root.sh) rather than
+    settings-home pointer file -> coordinator-agent-klabauter-root.sh) rather than
     re-deriving it — this is a plain in-process import, not an RPC invoke, so
     cc_invoke's subprocess-spawn transport (cc_invoke()/route()) is
     deliberately NOT used here.
@@ -71,7 +71,7 @@ def _import_main():
     through its ~/.claude-install-layout rungs.
     """
     os.environ.setdefault("COORDINATOR_ROOT", _COORDINATOR_ROOT)
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.bootstrap_orchestrate import main as _op_main
 
     return _op_main
@@ -81,7 +81,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"bootstrap-orchestrate.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"bootstrap-orchestrate.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(5)
     except ImportError as exc:
         print(

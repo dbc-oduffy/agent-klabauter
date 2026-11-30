@@ -1979,7 +1979,7 @@ _DISPOSITION_DETAIL_OFFER = (
 # an `allOf` conditional on the same trigger set, but is presence-only /
 # non-hard-failing at the schema layer (it checks the key exists, not
 # that its prose is non-vacuous) — this op is the hard-rejection
-# enforcement leg asked of claude-klabauter by that plan's C8 memo.
+# enforcement leg asked of agent-klabauter by that plan's C8 memo.
 _PLAN_TASKS_CASE_AGAINST_REQUIRED_DISPOSITIONS = frozenset({'backlogged', 'wont_do'})
 
 _VOIDED = "voided"

@@ -47,7 +47,7 @@ def build_spec_backlink_corpus(root: Path) -> dict[str, Path]:
             "---",
             f'title: "{title}"',
             "created: 2026-08-13",
-            "author: claude-klabauter-em",
+            "author: agent-klabauter-em",
             "status: draft",
         ]
         if plan_id_present:

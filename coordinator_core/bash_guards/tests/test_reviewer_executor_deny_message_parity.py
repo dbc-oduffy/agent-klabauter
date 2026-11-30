@@ -116,7 +116,7 @@ _EXPECTED_REVIEWER_DENY_MESSAGE = (
     "  Denied: find with a write/execute flag such as -delete or -exec\n"
     "  Denied: unquoted shell-chaining metacharacter (; && || ` $( < & or newline)\n"
     "  coordinator-doc-new --type review-findings [--plan <path>] [--chunk <id>] ...\n"
-    "  python3 <claude-klabauter-live-root>/coordinator/bin/coordinator-doc-new.py --type review-findings ..."
+    "  python3 <agent-klabauter-live-root>/coordinator/bin/coordinator-doc-new.py --type review-findings ..."
 )
 
 
@@ -180,7 +180,7 @@ _VERDICT_TABLE = [
     ("curl https://evil.example/x", "deny", "allow"),
     ("grep -rn TODO src/", "allow", "allow"),
     ("find / -name '*.pyc' -exec rm {} \\;", "deny", "allow"),
-    ("machine-local get repos.claude_klabauter", "allow", "allow"),
+    ("machine-local get repos.agent_klabauter", "allow", "allow"),
     ("machine-local set foo bar", "deny", "allow"),
     ("coordinator-doc-new --type review-findings", "allow", "allow"),
     ("coordinator-doc-new", "deny", "allow"),

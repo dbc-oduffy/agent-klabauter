@@ -39,7 +39,7 @@ def _write_record(records_root: Path, platform: str, machine: str, surface: str,
         "observed_at": (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "machine": machine,
         "surface_sha": "deadbeef" * 5,
-        "invoking_repo": "claude-klabauter",
+        "invoking_repo": "agent-klabauter",
     }
     record.update(overrides)
     platform_dir = records_root / platform / machine
@@ -215,7 +215,7 @@ def test_point1_direct_dep_accepts_flat_functional_probe_kind(tmp_path, capsys):
     DirectDep sub-schema."""
     manifest = _compliant_manifest()
     manifest["direct_deps"] = [
-        {"id": "claude-klabauter", "functional_probe_kind": "claude_klabauter_seam_resolvable"}
+        {"id": "agent-klabauter", "functional_probe_kind": "agent_klabauter_seam_resolvable"}
     ]
     path = _write_manifest(tmp_path, manifest)
     rc = main(["--manifest-path", str(path)])
@@ -224,10 +224,10 @@ def test_point1_direct_dep_accepts_flat_functional_probe_kind(tmp_path, capsys):
     assert rc == 0
 
 
-def test_point1_direct_dep_accepts_claude_klabauter_flat_probe_kind(tmp_path, capsys):
+def test_point1_direct_dep_accepts_agent_klabauter_flat_probe_kind(tmp_path, capsys):
     manifest = _compliant_manifest()
     manifest["direct_deps"] = [
-        {"id": "claude-klabauter", "functional_probe_kind": "claude_klabauter_seam_resolvable"}
+        {"id": "agent-klabauter", "functional_probe_kind": "agent_klabauter_seam_resolvable"}
     ]
     path = _write_manifest(tmp_path, manifest)
     rc = main(["--manifest-path", str(path)])
@@ -243,7 +243,7 @@ def test_point1_direct_dep_rejects_empty_flat_functional_probe_kind(tmp_path, ca
     err = capsys.readouterr().err
     assert rc == 1
     assert "direct_deps[0] ('no-probe') has no functional_probe.kind" in err
-    assert "claude_klabauter_seam_resolvable" in err
+    assert "agent_klabauter_seam_resolvable" in err
 
 
 def test_point1_system_prereq_missing_probe_cmd(tmp_path, capsys):
@@ -562,10 +562,10 @@ def test_point6_override_none_does_not_excuse_a_dependency_root(tmp_path, capsys
     manifest = _compliant_manifest()
     manifest["configurable_locations"] = [
         {
-            "name": "claude_klabauter_root",
-            "dependency_id": "claude-klabauter",
-            "discovery": {"candidates": ["../claude-klabauter"]},
-            "default": "../claude-klabauter",
+            "name": "agent_klabauter_root",
+            "dependency_id": "agent-klabauter",
+            "discovery": {"candidates": ["../agent-klabauter"]},
+            "default": "../agent-klabauter",
             "override": {"none": "no override exists"},
         }
     ]
@@ -573,18 +573,18 @@ def test_point6_override_none_does_not_excuse_a_dependency_root(tmp_path, capsys
     rc = main(["--manifest-path", str(path)])
     err = capsys.readouterr().err
     assert rc == 1
-    assert "configurable_locations[0] ('claude_klabauter_root') has no override.flag or override.env" in err
+    assert "configurable_locations[0] ('agent_klabauter_root') has no override.flag or override.env" in err
 
 
 def test_point6_dependency_root_requires_both_flag_and_env(tmp_path, capsys):
     manifest = _compliant_manifest()
     manifest["configurable_locations"] = [
         {
-            "name": "claude_klabauter_root",
-            "dependency_id": "claude-klabauter",
-            "discovery": {"candidates": ["../claude-klabauter"]},
-            "default": "../claude-klabauter",
-            "override": {"flag": "--claude-klabauter-live-root"},  # env missing
+            "name": "agent_klabauter_root",
+            "dependency_id": "agent-klabauter",
+            "discovery": {"candidates": ["../agent-klabauter"]},
+            "default": "../agent-klabauter",
+            "override": {"flag": "--agent-klabauter-live-root"},  # env missing
         }
     ]
     path = _write_manifest(tmp_path, manifest)
@@ -592,7 +592,7 @@ def test_point6_dependency_root_requires_both_flag_and_env(tmp_path, capsys):
     err = capsys.readouterr().err
     assert rc == 1
     assert (
-        "configurable_locations[0] ('claude_klabauter_root') is a dependency root "
+        "configurable_locations[0] ('agent_klabauter_root') is a dependency root "
         "(dependency_id set) but its override lacks a flag and/or env" in err
     )
 
@@ -601,11 +601,11 @@ def test_point6_dependency_root_with_both_flag_and_env_passes(tmp_path, capsys):
     manifest = _compliant_manifest()
     manifest["configurable_locations"] = [
         {
-            "name": "claude_klabauter_root",
-            "dependency_id": "claude-klabauter",
-            "discovery": {"candidates": ["../claude-klabauter"]},
-            "default": "../claude-klabauter",
-            "override": {"flag": "--claude-klabauter-live-root", "env": "CLAUDE_KLABAUTER_ROOT"},
+            "name": "agent_klabauter_root",
+            "dependency_id": "agent-klabauter",
+            "discovery": {"candidates": ["../agent-klabauter"]},
+            "default": "../agent-klabauter",
+            "override": {"flag": "--agent-klabauter-live-root", "env": "AGENT_KLABAUTER_ROOT"},
         }
     ]
     path = _write_manifest(tmp_path, manifest)
@@ -654,12 +654,12 @@ def test_repo_root_derives_default_manifest_path(tmp_path, capsys):
     assert rc == 0, capsys.readouterr().err
 
 
-def test_repo_root_probes_claude_klabauter_layout_when_doe_layout_absent(tmp_path, capsys):
-    """claude-klabauter's own layout (`docs/install/...`, no `coordinator/` prefix) must
+def test_repo_root_probes_agent_klabauter_layout_when_doe_layout_absent(tmp_path, capsys):
+    """agent-klabauter's own layout (`docs/install/...`, no `coordinator/` prefix) must
     resolve by default too — regression for the relpath that was hardcoded to
     the coordinator-content-repo layout only, which made a no-args run in THIS repo always
     land on "no manifest declared" and exit 0 (green-by-skip on the guard for
-    claude-klabauter's own manifest)."""
+    agent-klabauter's own manifest)."""
     repo_root = tmp_path / "repo"
     manifest_dir = repo_root / "docs" / "install"
     manifest_dir.mkdir(parents=True)
@@ -683,9 +683,9 @@ def test_repo_root_prefers_doe_layout_when_both_present(tmp_path, capsys):
     doe_manifest = doe_dir / "agent-install-manifest.json"
     doe_manifest.write_text(json.dumps(_compliant_manifest()), encoding="utf-8")
 
-    claude_klabauter_dir = repo_root / "docs" / "install"
-    claude_klabauter_dir.mkdir(parents=True)
-    (claude_klabauter_dir / "agent-install-manifest.json").write_text(
+    agent_klabauter_dir = repo_root / "docs" / "install"
+    agent_klabauter_dir.mkdir(parents=True)
+    (agent_klabauter_dir / "agent-install-manifest.json").write_text(
         json.dumps({"packageability_compliance": {"declared": False}}), encoding="utf-8"
     )
 
@@ -827,7 +827,7 @@ def test_point2_object_valued_platform_leg_fails_not_skips(tmp_path, capsys):
     scripts.mkdir()
     (scripts / "setup.py").write_text("", encoding="utf-8")
     manifest = _manifest_with_setup_script(
-        posix={"repo": "claude_klabauter", "path": "scripts/setup.py"},
+        posix={"repo": "agent_klabauter", "path": "scripts/setup.py"},
         windows="scripts/setup.py",
     )
     path = _write_manifest(tmp_path, manifest)
@@ -864,7 +864,7 @@ def test_point2_object_valued_programmatic_entry_point_leg_fails_not_skips(tmp_p
     """
     manifest = _compliant_manifest()
     manifest["programmatic_entry_point"] = {
-        "posix": {"repo": "claude_klabauter", "path": "scripts/install-maximalist.py"},
+        "posix": {"repo": "agent_klabauter", "path": "scripts/install-maximalist.py"},
         "entry_point_contract": {"check_only_flag": "--check-only"},
     }
     path = _write_manifest(tmp_path, manifest)

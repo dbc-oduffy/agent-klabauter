@@ -707,7 +707,7 @@ def test_windows_codex_gate_uses_native_command_with_original_payload(tmp_path, 
     calls = _stub_codex(monkeypatch, tmp_path, response='{"arm":"s","halt":null}')
     monkeypatch.setattr(workflow, "preflight_auth", lambda **kw: None)
     monkeypatch.setattr(workflow, "resolve_codex", lambda **kw: ["/bin/codex-x"])
-    args = """dispatch.ask_gate '{"run_id":"ask-revised"}' --repo C:/dev/claude-klabauter"""
+    args = """dispatch.ask_gate '{"run_id":"ask-revised"}' --repo C:/dev/agent-klabauter"""
     assert workflow.run_agent(
         f"Run `{_INVOKE} {args}`",
         {"label": "gate", "phase": "gate", "schema": {"type": "object"}},

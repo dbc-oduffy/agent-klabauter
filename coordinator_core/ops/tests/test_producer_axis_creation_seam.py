@@ -1,6 +1,6 @@
 """
 coordinator_core.ops.tests.test_producer_axis_creation_seam — producer-axis
-engine-half coverage (state/sizings/2026-08-12-producer-axis-claude-klabauter-engine-half.yaml).
+engine-half coverage (state/sizings/2026-08-12-producer-axis-agent-klabauter-engine-half.yaml).
 
 Covers:
   1. `resolve_producer_for_creation` degrades a malformed session-shape record
@@ -22,7 +22,7 @@ Covers:
      `HandoffSummary` — the test that would have caught the original
      three-way token mismatch.
 
-Spec backlink: state/sizings/2026-08-12-producer-axis-claude-klabauter-engine-half.yaml
+Spec backlink: state/sizings/2026-08-12-producer-axis-agent-klabauter-engine-half.yaml
 Spec backlink (cross-repo contract): coordinator-content-repo
     docs/plans/2026-08-12-producer-axis-on-the-baton-contract.md
 

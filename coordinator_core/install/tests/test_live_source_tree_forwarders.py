@@ -23,10 +23,10 @@ from coordinator_core.install.substrate import (
 
 #: The real manifest, copied into each fabricated tree rather than stubbed.
 #: `_install_live_source_tree_forwarders` resolves the static bin-family name
-#: set through `_static_bin_family_names(claude_klabauter_root)` (added 2026-08-30,
+#: set through `_static_bin_family_names(agent_klabauter_root)` (added 2026-08-30,
 #: substrate.py `389fb3268e`), which importlib-loads
 #: `<root>/coordinator/lib/bin-templates-manifest.py` and raises
-#: `SubstrateFatalError` when it is absent. Every real claude-klabauter root and every
+#: `SubstrateFatalError` when it is absent. Every real agent-klabauter root and every
 #: published mirror carries the file, so a tree without it is not a smaller
 #: fixture -- it is a shape that cannot exist. A hand-written stub would pin
 #: this test against a name set the installer never sees; the committed file
@@ -57,7 +57,7 @@ def dual_tree(monkeypatch, tmp_path):
     )
     live = _make_tree(
         tmp_path / "live",
-        resolver_stem="_resolve_claude_klabauter",
+        resolver_stem="_resolve_agent_klabauter",
         bin_names=["shared-cli", "percolate-push"],
     )
     mirror = tmp_path / "mirror"
@@ -91,14 +91,14 @@ def test_only_live_names_get_a_forwarder_bound_to_the_live_resolver(dual_tree):
     )
 
     body = (bin_dst / "percolate-push").read_text(encoding="utf-8")
-    assert "from _resolve_claude_klabauter import exec_cli" in body, (
+    assert "from _resolve_agent_klabauter import exec_cli" in body, (
         "the forwarder must import the LIVE tree's resolver, not the running image's"
     )
-    assert (bin_dst / "_resolve_claude_klabauter.py").exists(), "the resolver must be installed beside it"
+    assert (bin_dst / "_resolve_agent_klabauter.py").exists(), "the resolver must be installed beside it"
     assert not (bin_dst / "shared-cli").exists(), (
         "a name the running engine already serves is written by the ordinary loop, not here"
     )
-    assert {"percolate-push", "shared-cli", "_resolve_claude_klabauter.py"} <= protected
+    assert {"percolate-push", "shared-cli", "_resolve_agent_klabauter.py"} <= protected
 
 
 @pytest.fixture
@@ -109,8 +109,8 @@ def stale_mirror_tree(monkeypatch, tmp_path):
         substrate.tempfile, "gettempdir", lambda: str(tmp_path / "_unrelated-temp-root")
     )
     names = ["shared-cli", "klabauter-promote", "percolate-push"]
-    live = _make_tree(tmp_path / "live", resolver_stem="_resolve_claude_klabauter", bin_names=names)
-    resolver = live / "coordinator" / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py"
+    live = _make_tree(tmp_path / "live", resolver_stem="_resolve_agent_klabauter", bin_names=names)
+    resolver = live / "coordinator" / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py"
     resolver.write_text(
         'PUBLISHER_ONLY_TARGETS = frozenset({"klabauter-promote.py", "percolate-push.py"})\n'
         'PUBLISHER_ONLY_LAUNCHABLE = frozenset({"klabauter-promote.py"})\n'
@@ -142,7 +142,7 @@ def test_publisher_only_name_in_both_trees_gets_the_live_forwarder_and_no_door(s
     protected = _install_live_source_tree_forwarders(bin_dst, mirror, door_map, False)
 
     body = (bin_dst / "klabauter-promote").read_text(encoding="utf-8")
-    assert "from _resolve_claude_klabauter import exec_cli" in body
+    assert "from _resolve_agent_klabauter import exec_cli" in body
     assert not (bin_dst / "klabauter-promote.exe").exists()
     assert "klabauter-promote" in protected
 
@@ -196,7 +196,7 @@ def test_single_tree_box_is_a_no_op(monkeypatch, tmp_path):
 def test_running_engine_that_is_the_live_tree_is_a_no_op(monkeypatch, tmp_path):
     """The ordinary loop already serves every name -- installing a second
     cohort against the same tree would be pure duplication."""
-    live = _make_tree(tmp_path / "live", resolver_stem="_resolve_claude_klabauter", bin_names=["a"])
+    live = _make_tree(tmp_path / "live", resolver_stem="_resolve_agent_klabauter", bin_names=["a"])
     monkeypatch.setattr(substrate, "engine_source_root", lambda: str(live))
     bin_dst = tmp_path / "bin"
     bin_dst.mkdir()

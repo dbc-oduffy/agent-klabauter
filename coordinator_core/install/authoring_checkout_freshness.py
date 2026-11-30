@@ -29,7 +29,7 @@ ACTIONS = (
 )
 
 #: Registry key of the published mirror; kept current by `klabauter_freshness`, not this module.
-KLABAUTER_REGISTRY_KEY = "repos.claude_klabauter"
+KLABAUTER_REGISTRY_KEY = "repos.agent_klabauter"
 
 #: Overlapping paths named in a reason before the rest collapse to a count.
 MAX_NAMED_PATHS = 10

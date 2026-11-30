@@ -11,10 +11,10 @@ from coordinator_core.frontmatter.consumed_marker import (
 # widened lifecycle_constants SSOT, so they admit old ∪ new vocabulary and now
 # diverge DELIBERATELY from the JS original (DoE lib/consumed-marker.js),
 # which stays old-vocabulary-only until the fleet cutover. The divergence is
-# the point -- claude-klabauter must treat a `claimed` / `continued` / `closed` record
+# the point -- agent-klabauter must treat a `claimed` / `continued` / `closed` record
 # as terminal today. Narrowing is gated on the consumer-corpus exit condition
 # in lifecycle_constants.py's module docstring (9d00b459 incident of record),
-# not on a claude-klabauter-scoped signal.
+# not on a agent-klabauter-scoped signal.
 
 
 def test_terminal_status_values():

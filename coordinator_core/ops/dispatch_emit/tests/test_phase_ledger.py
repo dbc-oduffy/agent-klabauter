@@ -7,6 +7,8 @@ import json
 from coordinator_core.ops.dispatch_emit import phase_ledger as pl
 from pathlib import Path
 
+from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import repo  # noqa: F401
+
 
 def test_review_blocked_invalidates_review_and_dependents_only() -> None:
     out = pl.invalidated("review_blocked", revised=())
@@ -19,6 +21,58 @@ def test_review_floor_resumes_at_review_and_old_spelling_is_full_pass() -> None:
     assert out == pl.invalidated("review_blocked")
     assert "execute" not in out
     assert pl.invalidated("review-floor") == frozenset(pl.PHASES)
+
+
+def test_test_infra_failure_resumes_at_test_leg_and_reuses_plan_and_execute() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_compose import TEST_INFRA_CAUSE
+
+    out = pl.invalidated(TEST_INFRA_CAUSE)
+    assert out == {"test", "criterion", "commit"}
+    assert not out & {"plan", "plan_review", "plan_gate_rulings", "execute", "review"}
+    assert pl.invalidated("test_infra") == frozenset(pl.PHASES)
+
+
+def test_test_infra_failure_refire_reuses_plan_and_execute_through_resume_phases(repo, monkeypatch) -> None:  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import ask_gate, halted_run, kept_work
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL, _plan
+
+    monkeypatch.setattr(ask_gate, "_bind_run", lambda *a, **k: None)
+    monkeypatch.setattr(ask_gate, "_plan_gate_resume_ready", lambda *a: True)
+    _put(repo, tshirt="S", route="spec-dispatch")
+    _plan(repo, rows=[("C1", "coded"), ("C2", "open"), ("C3", "open")])
+    node = "tests/test_diag.py::test_x"
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests" / "test_diag.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    contract = {
+        "halt_class": "refusal", "blocker": {"kind": "test_id", "ref": node},
+        "evidence": {"sha": "a" * 40, "locator": node}, "reproduction": ["pytest", node],
+        "clearing_action": "fix test_x", "owner_session": "s-owner",
+        "resume_trigger": {"kind": "nodes_green", "ref": node},
+    }
+    record = repo / RECORD_DIR_ROOT / "ask-20261001T000000-aaaaaa"
+    halted_run.write_halt_marker(record, halted="test_infra_failure", sizing_rel=REL, plan_rel=PLAN_REL, contract=contract)
+    target = repo / "some" / "C2.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"print('c2')\n")
+    plan_gate = {"plan": PLAN_REL, "plan_sha256": "0" * 64, "reviews": [], "coverage": None}
+    kept_work.write(record, kept_work.kept_chunks(repo, {"some/C2.py": "C2"}, {"some/C2.py": "halt-record-only"}), plan_gate)
+    reply = ask_gate._handler({"sizing_path": REL, "run_id": "ask-20261002T000000-bbbbbb"}, repo_root=repo / ".git")
+    phases = reply["resume_phases"]
+    assert {"plan", "plan_review", "execute"} <= set(phases["reuse"])
+    assert not set(phases["rerun"]) & {"plan", "plan_review", "execute"}
+    assert {"test", "criterion", "commit"} <= set(phases["rerun"])
+
+
+def test_test_infra_failure_refire_envelope_resumes_at_test_phase() -> None:
+    from coordinator_core.ops.dispatch_emit.halt_refire import RESUME_PHASE_KEY, refire_next_action
+
+    env = refire_next_action(call="engine-ask", run_id="ask-1", sizing="s.md", halted="test_infra_failure", host="claude")
+    assert env["resume"][RESUME_PHASE_KEY] == "test"
+    assert "phase test" in env["applied"][0]
+    unmapped = refire_next_action(call="engine-ask", run_id="ask-1", sizing="s.md", halted="test_infra", host="claude")
+    assert RESUME_PHASE_KEY not in unmapped["resume"]
 
 
 def test_ruling_halt_maps_to_plan_gate_rulings() -> None:

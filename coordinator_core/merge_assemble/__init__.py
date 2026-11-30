@@ -86,7 +86,7 @@ def portability_sweep_entrypoint() -> Path:
 
     `coordinator/bin/` is resolved from the engine clone through the one seam
     that computes it (`merge_assemble.apply` resolves through the same call) —
-    `portability-sweep.py` is a producer this claude-klabauter install ships (or doesn't),
+    `portability-sweep.py` is a producer this agent-klabauter install ships (or doesn't),
     never a path inside the target repo `repo_root` names (unlike
     `NODE_CEREMONY_TEST_RELPATH`).
 

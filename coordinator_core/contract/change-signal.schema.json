@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/change-signal.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/change-signal.schema.json",
   "title": "R5 content-hash change-signal",
-  "description": "Cache-invalidation signal emitted by claude-klabauter on each work-state record so example-retrieval-repo can invalidate its CQRS projection cache on change. Content-hash (sha256 of the raw source file body), NOT mtime, NOT git-rev. mtime alone is REJECTED for product-facing reads (R5). Convention mirrors coordinator_core/cache.py compute_stamp (Design Decision D2). Spec: coordinator_core/contract/example-retrieval-repo-producer-contract.md § 3.",
+  "description": "Cache-invalidation signal emitted by agent-klabauter on each work-state record so example-retrieval-repo can invalidate its CQRS projection cache on change. Content-hash (sha256 of the raw source file body), NOT mtime, NOT git-rev. mtime alone is REJECTED for product-facing reads (R5). Convention mirrors coordinator_core/cache.py compute_stamp (Design Decision D2). Spec: coordinator_core/contract/example-retrieval-repo-producer-contract.md § 3.",
   "type": "object",
   "additionalProperties": false,
   "required": ["algo", "hex", "source_path"],

@@ -53,7 +53,7 @@ commands in their prompts; the actual dispatch primitive the walker invokes is
 `standalone_setup_script` (`agent-install-contract.md § Skill chain-walker`). A reader who assumes
 the walker "runs the setup skill" has the wrong mental model of the dispatch mechanism.
 
-**A second, related trap: the warm engine's door is not a chain node either.** claude-klabauter's
+**A second, related trap: the warm engine's door is not a chain node either.** agent-klabauter's
 `scripts/setup.py` (its `standalone_setup_script`) installs a native front door
 (`coordinator-invoke[.exe]`) for the warm engine as one internal step of that script, alongside
 `offer_warm_opt_in`. Neither is a `direct_deps` entry the recursive walker above resolves, nor a
@@ -74,7 +74,7 @@ skipping"); otherwise it is appended before the subagent is dispatched
 (`agent-install-contract.md § Visited-set protocol`). This is a property of *this repo's own
 walk*, scoped to one session — it has nothing to do with the baton rendezvous below.
 
-In `claude-klabauter`'s own concrete implementation, this upstream side is
+In `agent-klabauter`'s own concrete implementation, this upstream side is
 `coordinator_core.ops.setup_chain_walker` — a native Python port of the DAG-root's chain-walker
 shell script. Its `dep_probe_all` function probes every `direct_deps` entry (sibling-dir presence
 plus the declared `functional_probe`); `consent_gate` is the last barrier before an install
@@ -133,7 +133,7 @@ coordinator's own source — it only requires seeding its own baton, correctly s
 rendezvous folder before the coordinator reboot.
 
 **Two seeding models, both valid.** A generic downstream leaf **self-seeds**: its own installer
-writes its own baton. `claude-klabauter` is the one repo that instead uses **coordinator-seed** (its
+writes its own baton. `agent-klabauter` is the one repo that instead uses **coordinator-seed** (its
 baton is written by coordinator's own onboarding flow, from a shipped template) — a continuity
 choice for this specific repo, not a structural requirement any other repo must follow. Self-seed
 is the documented default for a new node joining the chain.
@@ -147,7 +147,7 @@ coordinator-claude  (root, terminal — "chain step 5 of 5" means root of the OS
                       plugin-adoption chain, NOT "step five of five")
        |
        v  hard dep
-   claude-klabauter    (the engine)
+   agent-klabauter    (the engine)
        |
        v
    example-retrieval-repo
@@ -157,7 +157,7 @@ coordinator-claude  (root, terminal — "chain step 5 of 5" means root of the OS
 ```
 
 `coordinator-claude` is the walker's terminal upstream node — it has exactly one hard direct dep
-of its own (`claude-klabauter`, the engine) and, once that dep resolves, the recursive walker (§1)
+of its own (`agent-klabauter`, the engine) and, once that dep resolves, the recursive walker (§1)
 has nowhere further upstream to go.
 
 The centrepiece worked example is the fourth node: **a private downstream leaf that neither

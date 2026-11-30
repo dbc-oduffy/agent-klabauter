@@ -293,21 +293,21 @@ def test_roundtrip_field_values() -> None:
 
 
 def test_schema_missing_fails_loud() -> None:
-    """Test 7 — bad CLAUDE_KLABAUTER_ROOT (native schema seam unreachable) causes fail-loud exit.
+    """Test 7 — bad AGENT_KLABAUTER_ROOT (native schema seam unreachable) causes fail-loud exit.
 
     Rewired (de-node cutover, 480ad8f8): schema-cli.js — which honored
     COORDINATOR_SCHEMAS_DIR — was deleted with no legacy fallback; its parity
     successor coordinator_core/frontmatter/schema_cli.py does NOT support that
     override (documented negative-spec, see coordinator/tests/test_schema_cli.py
     and coordinator_core/frontmatter/schema_cli.py:55) — so it can no longer force
-    a schema-load failure. An unresolvable CLAUDE_KLABAUTER_ROOT is schema.describe's own
+    a schema-load failure. An unresolvable AGENT_KLABAUTER_ROOT is schema.describe's own
     fail-loud trigger instead (mirrors coordinator/tests/test_lesson_promote_node_enum.py
     ::test_schema_load_failure_fails_loud, the sibling rewire for this exact class
     of test in this CLI's other pytest home).
     """
-    name = "Test 7 — bad CLAUDE_KLABAUTER_ROOT: native schema seam unreachable → exit non-zero, stderr names error"
+    name = "Test 7 — bad AGENT_KLABAUTER_ROOT: native schema seam unreachable → exit non-zero, stderr names error"
     with tempfile.TemporaryDirectory() as tmpdir:
-        bad_claude_klabauter_root = os.path.join(tmpdir, "not-a-real-claude-klabauter-checkout")
+        bad_agent_klabauter_root = os.path.join(tmpdir, "not-a-real-agent-klabauter-checkout")
         outbox = os.path.join(tmpdir, "state", "lessons-outbox")
         result = _run_cli(
             [
@@ -317,14 +317,14 @@ def test_schema_missing_fails_loud() -> None:
                 "--target-wiki", "docs/wiki/some.md",
             ],
             env={
-                "COORDINATOR_ENGINE_ROOT": bad_claude_klabauter_root,
+                "COORDINATOR_ENGINE_ROOT": bad_agent_klabauter_root,
                 "LESSON_PROMOTE_OUTBOX_ROOT": outbox,
             },
         )
     if result.returncode == 0:
-        raise AssertionError(f"{name}: " + ("expected non-zero exit when CLAUDE_KLABAUTER_ROOT has no coordinator_core; got 0"))
+        raise AssertionError(f"{name}: " + ("expected non-zero exit when AGENT_KLABAUTER_ROOT has no coordinator_core; got 0"))
     combined = (result.stdout + result.stderr).lower()
-    if "schema" not in combined and "not a valid claude-klabauter checkout" not in combined:
+    if "schema" not in combined and "not a valid agent-klabauter checkout" not in combined:
         raise AssertionError(f"{name}: " + (f"error output names neither the schema nor the engine root. stderr: {result.stderr!r}"))
 
 
@@ -396,12 +396,12 @@ def test_multiline_body_roundtrip() -> None:
 
 
 def _force_legacy_route_env(tmpdir: str) -> dict[str, str]:
-    """CLAUDE_KLABAUTER_ROOT override pointing at a directory with no coordinator_core.invoke,
+    """AGENT_KLABAUTER_ROOT override pointing at a directory with no coordinator_core.invoke,
     forcing cc_invoke.route()'s State-1 (seam-absent) branch — the CLI's own
-    legacy_fn write path — regardless of whether this claude-klabauter checkout is itself
+    legacy_fn write path — regardless of whether this agent-klabauter checkout is itself
     registered/importable on the machine running this test.
     """
-    fake_root = os.path.join(tmpdir, "not-a-claude-klabauter-checkout")
+    fake_root = os.path.join(tmpdir, "not-a-agent-klabauter-checkout")
     os.makedirs(fake_root, exist_ok=True)
     return {"COORDINATOR_ENGINE_ROOT": fake_root}
 
@@ -595,7 +595,7 @@ def test_doe_unresolvable_at_write_time_exits_three() -> None:
     """Test 14 — DoE root unresolvable at write time (validation bypassed via 'unknown') → exit 3.
 
     Rewired (de-node cutover, 480ad8f8 / W0.5 Option B+C, 2026-07-19): this test used
-    to force a totally seam-absent CLAUDE_KLABAUTER_ROOT (`_force_legacy_route_env`) to route the
+    to force a totally seam-absent AGENT_KLABAUTER_ROOT (`_force_legacy_route_env`) to route the
     OUTER queue.promote op to legacy_fn(), while `_force_doe_unresolvable_env()` made
     legacy_fn()'s own content_root() call raise `_DoeUnresolvable` — pinning the CLI's
     distinctive "machine-local set repos.content_root" remediation text, which only the
@@ -604,12 +604,12 @@ def test_doe_unresolvable_at_write_time_exits_three() -> None:
     coordinator_core/ops/queue_promote.py's `_DoeUnresolvable` handler).
     That combination is no longer reachable via subprocess: main() calls
     `_describe_schema_node("lessons-outbox")` UNCONDITIONALLY before the routing gate,
-    and that call routes through the SAME CLAUDE_KLABAUTER_ROOT-keyed seam check as the outer
+    and that call routes through the SAME AGENT_KLABAUTER_ROOT-keyed seam check as the outer
     queue.promote op — with schema ops having no legacy fallback post-cutover, a truly
-    seam-absent CLAUDE_KLABAUTER_ROOT now fails at the schema step, before legacy_fn is ever
+    seam-absent AGENT_KLABAUTER_ROOT now fails at the schema step, before legacy_fn is ever
     reached (empirically confirmed: exit 1, "schema load failed", not exit 3). There is
     no environment shape where "schema seam present" and "queue.promote seam absent"
-    diverge, since both resolve the same CLAUDE_KLABAUTER_ROOT. Converted to load the CLI as a
+    diverge, since both resolve the same AGENT_KLABAUTER_ROOT. Converted to load the CLI as a
     module and mock `_cc_route`/`_write_entry` directly (the same in-process pattern
     already used by coordinator/bin/tests/test_lesson_promote.py's AC6 routing-branch
     tests) so legacy_fn()'s own `_DoeUnresolvable` handler — and its remediation text —

@@ -20,7 +20,7 @@ repo + session-claim ledger -- this module's own cascade call site never
 consults `session_id`/git for that rung, only the return value of that one
 function, so stubbing it is a faithful substitute for the real claim
 machinery it wraps (mirrors `test_deliverable_collision_warn.py`'s own
-`resolve_operator_config`/`_resolve_claude_klabauter_bin` stubbing pattern).
+`resolve_operator_config`/`_resolve_agent_klabauter_bin` stubbing pattern).
 
 Spec backlink: `coordinator_core/baton_assemble/__init__.py :: resolve_lineage`,
 `expected_discovery_tier` kwarg and its `_DISCOVERY_TIER_EXPECTATION_ALIASES`

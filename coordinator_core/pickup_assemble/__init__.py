@@ -1986,8 +1986,8 @@ def _reanchor_repo_relative(artifact_path: str, repo_root: Path) -> Optional[Pat
 
     Handles the common paste shape a caller produces when they name the repo
     directory but not its real filesystem parent — e.g.
-    `/claude-klabauter/cross-repo/inbox/m.md` where the repo actually lives at
-    `/Users/…/X/claude-klabauter`. Strips the leading `/<repo-basename>/` segment
+    `/agent-klabauter/cross-repo/inbox/m.md` where the repo actually lives at
+    `/Users/…/X/agent-klabauter`. Strips the leading `/<repo-basename>/` segment
     and re-anchors the remainder at `repo_root`. Returns the re-anchored `Path`
     only when it exists on disk, else `None` (a no-op — the caller keeps the
     original literal path so the archive-fallback / not-found paths are
@@ -4207,7 +4207,7 @@ def route_baton_adoption(
     the sibling did it -- this reversal was held for a day on that
     unverified leg before anyone read the receiving tree. A memo goes to
     them as a record, not because anything of theirs breaks. Raised
-    against this session by `claude-klabauter-67`, whose own C1/C2 fix the
+    against this session by `agent-klabauter-67`, whose own C1/C2 fix the
     neighbouring lie this routing was fed.
 
     A genuine multi-baton fan-in still has an explicit, operator-invoked
@@ -4481,7 +4481,7 @@ def compute_addressee_gate(repo_root: Path, to_value: Optional[str]) -> dict[str
     out to `cross-repo-memo --check-addressee`, itself a thin presentation
     shell over `memo.check_addressee` — a full child-interpreter round trip
     (~1098ms of a ~1192ms `brief()` end-to-end) back into code already
-    importable in THIS process, and a violation of claude-klabauter's own "0
+    importable in THIS process, and a violation of agent-klabauter's own "0
     subprocess resolution rungs on the hot path" budget. Now calls
     `compute_check_addressee_candidate` + `format_addressee_message`
     directly — no subprocess, no event loop (the op handler's body has no
@@ -4572,7 +4572,7 @@ from coordinator_core.repo_identity_gate import (  # noqa: E402
 # consult.md`: an inbound `kind: consult` memo reached `status: actioned`
 # with an `actioned_note` reading "Replied in full under the '## EM
 # Response' heading in the memo body" — but the reply was written into
-# CLAUDE-KLABAUTER'S OWN archived copy of the sender's memo, a file the sender
+# AGENT-KLABAUTER'S OWN archived copy of the sender's memo, a file the sender
 # (`coordinator-content-repo-em`) has no way to read. The sender's memo explicitly asked
 # for a reply naming Q1/Q2/Q3's answers and their plan was blocked on it.
 # Both terminal-memo emit sites in `brief()` reported `coast=clear`,
@@ -4802,7 +4802,7 @@ def compute_reply_closure(frontmatter: dict[str, Any], memo_path: str, repo_root
     # Same per-receiver probe `_memo_resolver`/`resolve_receiver_inbox` roots
     # its own resolution on (C5) — a hardcoded `sender_root / "cross-repo"`
     # here would keep searching a migrated sender's LEGACY tree after that
-    # sender moved to `state/cross-repo/`, inheriting claude-klabauter's own layout
+    # sender moved to `state/cross-repo/`, inheriting agent-klabauter's own layout
     # rather than the sender's actual one.
     corpus_root_str, _ = receiver_inbox_root(str(sender_root))
     cross_repo_dir = Path(corpus_root_str)
@@ -6991,7 +6991,7 @@ class BriefResult:
 #:
 #: Negative-spec — this narration never names the assembler, the brief, the
 #: pre-compute, or the hook that fired it (PM ruling 2026-08-19, memo
-#: `2026-08-19-claude-klabauter-em-pickup-skill-leads-with-the-assembler`): an EM
+#: `2026-08-19-agent-klabauter-em-pickup-skill-leads-with-the-assembler`): an EM
 #: told a brief was computed goes looking for the thing that computed it, and
 #: the observed failure was one narrating "I'll run the pickup assembler" and
 #: then hand-reading the artifact the brief had already resolved. Offering the

@@ -561,7 +561,7 @@ def _plan_blocks_spill(
 def _resolve_role_append_snippet_path() -> Optional[Path]:
     """Locate `snippets/agent-role-dispatched.md` under the coordinator-claude
     plugin's CONTENT root -- never a hardcoded plugin path. This module lives
-    in claude-klabauter, a different on-disk checkout than the coordinator-claude
+    in agent-klabauter, a different on-disk checkout than the coordinator-claude
     plugin the snippet ships in, so the Agent-path hook's own
     `Path(__file__).resolve().parents[2]` colocated resolution (that hook
     lives INSIDE the plugin it reads from) has nothing to anchor against
@@ -805,7 +805,7 @@ def _write_miss_sentinel(
     any failure or when no sentinel is derivable.
 
     The sentinel is never child-created (that plan's own anti-scope) --
-    claude-klabauter writes it eagerly, before the child's first tool call, so an EM
+    agent-klabauter writes it eagerly, before the child's first tool call, so an EM
     polling the derivable path never has to distinguish not-yet-written
     from never-provisioned.
 
@@ -1207,7 +1207,7 @@ def _run_phase_for_stage(stage: str) -> str:
 
 
 def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
-    """Stamp the claude-klabauter run's run-stage `phase` when this child is its plan-author or review stage.
+    """Stamp the agent-klabauter run's run-stage `phase` when this child is its plan-author or review stage.
 
     Any agent type: the Workflow child resolves through `run_stage_lookup`, its stage label picks
     the phase, and the run id comes from the spawn prompt's sidecar or `warp/<run>` path. In-process

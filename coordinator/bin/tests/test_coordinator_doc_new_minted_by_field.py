@@ -25,7 +25,7 @@ from unittest import mock
 
 _CLI_PATH = Path(__file__).resolve().parent.parent / "coordinator-doc-new.py"
 _A_UUID = "bc1ca482-6b06-4943-ab49-92c9b35482ad"
-_SESSION_NAME = "claude-klabauter-51"
+_SESSION_NAME = "agent-klabauter-51"
 
 
 def _load_cli_module():

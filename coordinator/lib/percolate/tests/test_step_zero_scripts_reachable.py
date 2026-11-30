@@ -28,7 +28,7 @@ own field-indexed copy):
      row's allowlist, not just rows rooted at `coordinator/scripts`, closes
      that gap too).
   4. Pin the one row that DOES publish `scripts/setup.py`'s own directory
-     (`claude-klabauter-scripts`, source_subdir `scripts` -- this repo's
+     (`agent-klabauter-scripts`, source_subdir `scripts` -- this repo's
      TOP-LEVEL `scripts/`, a different directory from `coordinator/scripts/`)
      to its known-correct, three-entry allowlist (`setup.py,setup.cmd,test_setup.py`)
      -- catching the exact half-named-path bug this ledger item describes if
@@ -39,7 +39,7 @@ Negative-spec: does NOT reach into coordinator-content-repo's mirror or source t
 half of item 1 -- confirming DoE's C6 strip actually landed in the published
 `commands/install.md` -- is DoE's own closure evidence, sequenced explicitly
 AFTER their percolate round per this chunk's dispatch brief; this test's
-scope is claude-klabauter's own publish-surface row set only). Does NOT assert file
+scope is agent-klabauter's own publish-surface row set only). Does NOT assert file
 existence/non-existence of the three scripts on disk -- their presence
 under `coordinator/scripts/` is not in question; whether the publish
 topology reaches them is.
@@ -63,7 +63,7 @@ _STEP_ZERO_SCRIPTS = ("chain-walk.py", "install-maximalist.py")
 _NORMALIZE_ENV_SPELLINGS = {"normalize-env.py", "normalize-env.cmd", "normalize-env.ps1"}
 
 _UNPUBLISHED_SOURCE_SUBDIR = "coordinator/scripts"
-_NORMALIZE_ENV_ROW = "claude-klabauter-coordinator-scripts"
+_NORMALIZE_ENV_ROW = "agent-klabauter-coordinator-scripts"
 
 
 def test_portable_targets_file_exists():
@@ -115,7 +115,7 @@ def test_no_row_allowlists_a_step_zero_script_by_basename():
 
 
 def test_top_level_scripts_row_allowlist_never_names_a_step_zero_script():
-    """`claude-klabauter-scripts` (source_subdir `scripts` -- this repo's
+    """`agent-klabauter-scripts` (source_subdir `scripts` -- this repo's
     TOP-LEVEL scripts/, scripts/setup.py's own directory, a different tree
     from coordinator/scripts/) keeps the setup entrypoints and never names a
     Step Zero script: that widening is the exact half-named-path bug this
@@ -123,9 +123,9 @@ def test_top_level_scripts_row_allowlist_never_names_a_step_zero_script():
     diff. Other installer entrypoints may join the row; an exact-set pin
     turned every one of them into a false red."""
     rows = _parse_portable_rows(_PORTABLE_TARGETS_PATH)
-    scripts_rows = [row for row in rows if row["name"] == "claude-klabauter-scripts"]
+    scripts_rows = [row for row in rows if row["name"] == "agent-klabauter-scripts"]
     assert len(scripts_rows) == 1, (
-        "expected exactly one claude-klabauter-scripts row in "
+        "expected exactly one agent-klabauter-scripts row in "
         f"{_PORTABLE_TARGETS_PATH}, found {len(scripts_rows)}"
     )
     row = scripts_rows[0]

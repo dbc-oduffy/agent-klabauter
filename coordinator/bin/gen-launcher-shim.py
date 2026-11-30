@@ -107,7 +107,7 @@ FIELD 7 REGENERATION
 SPEC BACKLINKS (2026-08-03)
     CLAUDE.md makes a spec backlink a REQUIRED exception to the
     no-inline-comments rule (the "RAG-bait exception"). A generated launcher
-    could not satisfy it: `bin/claude-klabauter-doctor-probe.cmd` carried the line by
+    could not satisfy it: `bin/agent-klabauter-doctor-probe.cmd` carried the line by
     hand, the fleet regeneration sweep destroyed it, and
     `coordinator_core/test_bin_launcher_parity.py`'s byte-parity guard now
     ENFORCES that destruction. So the backlink is a first-class, OPTIONAL,
@@ -594,7 +594,7 @@ _DISPATCH_ROOT_CACHE_FILENAME = "dispatch-root-cache.json"
 #: invalidation key -- mirrors `coordinator_core.warm.skew.ENGINE_STAMP_FILENAME`
 #: (`coordinator_core/_engine_stamp`) by hand, not by import: that module is
 #: the warm-server's own concept of the stamp, this is a read-only consumer
-#: of the same on-disk fact, same shape as `_resolve_claude_klabauter.py`'s own
+#: of the same on-disk fact, same shape as `_resolve_agent_klabauter.py`'s own
 #: `_ENGINE_STAMP_RELATIVE_PARTS` mirror of it.
 _ENGINE_STAMP_RELATIVE_PARTS = ("coordinator_core", "_engine_stamp")
 

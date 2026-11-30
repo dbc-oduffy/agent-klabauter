@@ -43,19 +43,19 @@ def roster(tmp_path, monkeypatch):
 
 def test_names_self_and_splits_peers(roster):
     roster([
-        _entry(SELF, "claude-klabauter-a1", "machine-a"),
-        _entry("s2", "claude-klabauter-c2", "machine-a"),
+        _entry(SELF, "agent-klabauter-a1", "machine-a"),
+        _entry("s2", "agent-klabauter-c2", "machine-a"),
         _entry("s3", "coordinator-content-repo-a1", "macmini"),
     ])
     out = pi.identity_text({"session_id": SELF})
-    assert "You are claude-klabauter-a1 on machine-a." in out
-    assert "Peers on this box: claude-klabauter-c2 (machine-a)" in out
+    assert "You are agent-klabauter-a1 on machine-a." in out
+    assert "Peers on this box: agent-klabauter-c2 (machine-a)" in out
     assert "Peers on other boxes: coordinator-content-repo-a1 (macmini)" in out
-    assert "claude-klabauter-a1 (" not in out
+    assert "agent-klabauter-a1 (" not in out
 
 
 def test_unstamped_entry_falls_back_to_local_box_not_a_suffix(roster):
-    roster([_entry(SELF, "claude-klabauter-a1.macmini"), _entry("s2", "x-a1")])
+    roster([_entry(SELF, "agent-klabauter-a1.macmini"), _entry("s2", "x-a1")])
     out = pi.identity_text({"session_id": SELF})
     assert "on machine-a." in out
     assert "x-a1 (machine-a)" in out
@@ -90,13 +90,13 @@ def test_roster_name_exact_match_only(roster):
 
 
 def test_compact_dispatch_yields_identity_and_both_headings(roster, monkeypatch):
-    roster([_entry(SELF, "claude-klabauter-a1", "machine-a"), _entry("s2", "peer", "macmini")])
+    roster([_entry(SELF, "agent-klabauter-a1", "machine-a"), _entry("s2", "peer", "macmini")])
     for _k, _s, fn in sd._LEGS:
         if fn != "_leg_peer_identity":
             monkeypatch.setattr(sd, fn, lambda payload: None)
     result = asyncio.run(sd._handler({"payload": {"source": "compact", "session_id": SELF}}))
     ctx = result["hookSpecificOutput"]["additionalContext"]
-    assert "You are claude-klabauter-a1 on machine-a" in ctx
+    assert "You are agent-klabauter-a1 on machine-a" in ctx
     assert "Peers on this box:" in ctx and "Peers on other boxes:" in ctx
 
 

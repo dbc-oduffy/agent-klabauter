@@ -43,7 +43,7 @@ def _ml_bin_names_from_source() -> list:
     groups for ``_sweep_orphaned_agent_helpers``'s completeness check — see
     that function's docstring). ``_CH_FAMILY_FILES`` (sourced from
     ``ch_bin``, not ``ml_bin``), ``_RM_FAMILY_FILES`` (sourced from
-    ``resolve_claude_klabauter_lib``), and the manifest's own ``LAUNCHER_TEMPLATE_
+    ``resolve_agent_klabauter_lib``), and the manifest's own ``LAUNCHER_TEMPLATE_
     FILES`` group (rendered by ``gen_claude_author_launcher.py``, never copied
     via ``_install_one`` / never referenced as an ``ml_bin / "<name>"``
     literal in substrate.py) are deliberately excluded — this guard is

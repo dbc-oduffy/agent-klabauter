@@ -64,7 +64,7 @@ def test_closure_note_on_a_live_entry_is_flagged_not_closed(tmp_path: Path) -> N
 
 
 def test_surface_present_in_sibling_is_not_reported_vanished(tmp_path: Path) -> None:
-    """A DoE entry naming a claude-klabauter path is a routing mistake, not a fix signal."""
+    """A DoE entry naming a agent-klabauter path is a routing mistake, not a fix signal."""
     here, there = str(tmp_path / "here"), str(tmp_path / "there")
     os.makedirs(os.path.join(there, "coordinator_core"), exist_ok=True)
     open(os.path.join(there, "coordinator_core", "x.py"), "w", encoding="utf-8").write("")
@@ -248,7 +248,7 @@ def test_a_verifiers_receipt_does_not_re_flag_the_entry_on_the_next_run(tmp_path
                            divergence_2026_09_19='"asked for a retune, got a redesign"')
     misfiled = write_entry(root, "bug-backlog", "c.yaml", status="open", title="C",
                            surface="nowhere/at/all.py",
-                           misfiled_2026_09_19='"surface belongs to claude-klabauter"')
+                           misfiled_2026_09_19='"surface belongs to agent-klabauter"')
     unread = write_entry(root, "bug-backlog", "d.yaml", status="open", title="D",
                          surface="nowhere/at/all.py")
     got = classes(root)

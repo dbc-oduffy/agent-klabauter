@@ -66,8 +66,8 @@ QUEUE_ROWS = (
     "land-refusal-no-folded-stage-manifest",
 )
 
-#: A registry ``owner`` is a sibling ask or ``claude-klabauter:<queue row id>``.
-OWNERS = SIBLING_OWNERS | frozenset(f"claude-klabauter:{row}" for row in QUEUE_ROWS)
+#: A registry ``owner`` is a sibling ask or ``agent-klabauter:<queue row id>``.
+OWNERS = SIBLING_OWNERS | frozenset(f"agent-klabauter:{row}" for row in QUEUE_ROWS)
 
 _PKG = "coordinator_core.ops.dispatch_emit."
 
@@ -94,7 +94,7 @@ def _harm(kind: str, harm: str, emitted_by: str, note: str = "") -> RefusalClass
 
 
 def _q(kind: str) -> str:
-    return f"claude-klabauter:land-refusal-{kind}"
+    return f"agent-klabauter:land-refusal-{kind}"
 
 
 def _bug(

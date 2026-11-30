@@ -30,16 +30,16 @@ def engine_addresses(monkeypatch):
     """Discovery admits only Codex threads with an engine address; each fixture id gets one."""
     def read(directory, ident, box):
         return {"schema_version": 1, "provider": "codex", "session_id": ident,
-                "address_version": 1, "name": f"claude-klabauter-codex-test-{ident}", "box": box}
+                "address_version": 1, "name": f"agent-klabauter-codex-test-{ident}", "box": box}
     monkeypatch.setattr(router._contract(), "read_codex_address", read)
 
 
 def test_names_distinguish_sessions_and_normalize_foreign_paths():
-    name = router.readable_peer_name("codex", "thread-one", r"E:\work\claude-klabauter")
-    assert name.startswith("codex-claude-klabauter-")
+    name = router.readable_peer_name("codex", "thread-one", r"E:\work\agent-klabauter")
+    assert name.startswith("codex-agent-klabauter-")
     assert "-on-" in name and "@" not in name
-    assert name != router.readable_peer_name("codex", "thread-two", "/work/claude-klabauter")
-    assert name == router.readable_peer_name("codex", "thread-one", "/work/claude-klabauter")
+    assert name != router.readable_peer_name("codex", "thread-two", "/work/agent-klabauter")
+    assert name == router.readable_peer_name("codex", "thread-one", "/work/agent-klabauter")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows named pipes")

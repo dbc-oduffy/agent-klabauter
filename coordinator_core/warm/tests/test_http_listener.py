@@ -177,7 +177,7 @@ def test_engine_link_unchanged_since_start_does_not_report_a_move(monkeypatch: p
 def test_engine_link_repointed_since_start_reports_a_move(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     old_target = tmp_path / "klabauter"
     old_target.mkdir()
-    new_target = tmp_path / "claude-klabauter"
+    new_target = tmp_path / "agent-klabauter"
     new_target.mkdir()
     link = tmp_path / "engine-current"
     link.symlink_to(old_target)

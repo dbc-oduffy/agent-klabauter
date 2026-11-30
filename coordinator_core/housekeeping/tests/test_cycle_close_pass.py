@@ -179,7 +179,7 @@ def _gated_on_unknown_repo(tmp_path: Path) -> Path:
     _record(live / "2026-08-06_peer.md", "hnd-peer", "awaiting_gate",
             blocked_by="blocked_by:\n  - coordinator-content-repo-em")
     _record(live / "2026-08-07_peer2.md", "hnd-peer2", "awaiting_gate",
-            blocked_by="blocked_by: [claude-klabauter-em]")
+            blocked_by="blocked_by: [agent-klabauter-em]")
     _commit_all(root)
     return root
 
@@ -216,7 +216,7 @@ def test_unknown_ids_are_reported_unresolvable_not_dead(tmp_path):
     # Only ids that match no handoff are unresolvable; the three whose blocker
     # resolves to an open record are simply waiting.
     assert [i["blocker_id"] for i in inv["gate_unresolvable_blockers"]] == [
-        "dlv-open", "coordinator-content-repo-em", "claude-klabauter-em",
+        "dlv-open", "coordinator-content-repo-em", "agent-klabauter-em",
     ]
     assert inv["gate_dead_blockers"] == []
 

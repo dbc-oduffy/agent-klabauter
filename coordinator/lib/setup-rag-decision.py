@@ -3,17 +3,17 @@
 # (subprocess, never `source` — see that skill's own doc: sourcing a
 # fail-loud helper would terminate the repo-setup shell).
 #
-# setup-rag-decision.py — CLI trampoline over claude-klabauter coordinator_core.ops.setup_rag_decision.
+# setup-rag-decision.py — CLI trampoline over agent-klabauter coordinator_core.ops.setup_rag_decision.
 #
 # Finish-strangler port (DR-059): the bash implementation (RAG-index decision
 # resolver for /repo-setup — three-branch UE/daemon decision tree, idempotent
 # tripwire-block writer) has been fully ported to
 # coordinator_core/ops/setup_rag_decision.py (28 co-located pytest cases).
-# This file is now a thin DoE-side (contract) trampoline over that claude-klabauter
-# (engine) module, per DR-047 (DoE owns contract/generator, claude-klabauter owns
+# This file is now a thin DoE-side (contract) trampoline over that agent-klabauter
+# (engine) module, per DR-047 (DoE owns contract/generator, agent-klabauter owns
 # engine).
 #
-# Scope note (NOT a regression — see the claude-klabauter module's own negative-spec):
+# Scope note (NOT a regression — see the agent-klabauter module's own negative-spec):
 # the bash oracle offered a dual standalone/sourced CLI contract; this port
 # is EXECUTABLE-ONLY. The sole live caller never sources this file (its own
 # doc forbids it), and a Python file cannot be `source`d by bash anyway — so
@@ -46,7 +46,7 @@ from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.setup_rag_decision import main as _op_main
 
     return _op_main
@@ -56,7 +56,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"setup-rag-decision: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"setup-rag-decision: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(2)
     except ImportError as exc:
         print(

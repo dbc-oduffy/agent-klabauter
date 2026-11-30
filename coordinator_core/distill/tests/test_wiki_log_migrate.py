@@ -2,7 +2,7 @@
 coordinator_core.distill.tests.test_wiki_log_migrate
 
 Unit tests for coordinator_core.distill.wiki_log_migrate — the one-time RETIREMENT of
-Claude-klabauter's legacy wiki-side distill ledger (`docs/wiki/.distill-log.md`, C7). Folds every
+Agent-klabauter's legacy wiki-side distill ledger (`docs/wiki/.distill-log.md`, C7). Folds every
 row of the `<spec> → <wiki-target>` unicode-arrow ledger into the canonical
 `state/distillation-log.md` schema, then tombstones the source file.
 
@@ -27,7 +27,7 @@ Coverage:
   - migrating into a canonical log that already has rows APPENDS rather than
     clobbering existing content
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C7.
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C7.
 """
 
 from __future__ import annotations
@@ -54,16 +54,16 @@ Tracks which `archive/specs/**` plans have been harvested into `docs/wiki/` (or 
 
 ## Harvested-upstream — pre-July example-doctrine-mirror-repo cohort (reclaimed to DoE, pruned 2026-07-08)
 
-archive/specs/2026-03..06/** → harvested-upstream (distilled in DoE; see DoE `state/distillation-log.md`) — reclaimed to DoE, pruned from claude-klabauter per DR `2026-07-08-reclaim-pre-july-history-from-claude-klabauter`
+archive/specs/2026-03..06/** → harvested-upstream (distilled in DoE; see DoE `state/distillation-log.md`) — reclaimed to DoE, pruned from agent-klabauter per DR `2026-07-08-reclaim-pre-july-history-from-agent-klabauter`
 
-## Harvested — 2026-07 claude-klabauter cohort (run 2026-07-08-pass1)
+## Harvested — 2026-07 agent-klabauter cohort (run 2026-07-08-pass1)
 
 archive/specs/2026-07/2026-07-02-pcore-03-beachhead-coordinator-core.md → docs/wiki/coordinator-core-engine.md
 archive/specs/2026-07/2026-07-05-coordinator-core-lifecycle-selfheal.md → docs/wiki/coordinator-core-engine.md
 
 ## Skipped — superseded (retained un-harvested, not extracted)
 
-archive/specs/2026-07/2026-07-04-cross-repo-memo-claude-klabauter-ownership-and-standalone-service.md  # superseded by DR-210-claude-klabauter-native-tooling-ownership-strangler
+archive/specs/2026-07/2026-07-04-cross-repo-memo-agent-klabauter-ownership-and-standalone-service.md  # superseded by DR-210-agent-klabauter-native-tooling-ownership-strangler
 archive/specs/2026-07/2026-07-05-single-writer-queue-mutating-dispatch.md  # superseded
 """
 
@@ -97,7 +97,7 @@ def test_migrate_wiki_log_run_id_extraction(tmp_path: Path) -> None:
     )
     assert (
         by_path[
-            "archive/specs/2026-07/2026-07-04-cross-repo-memo-claude-klabauter-ownership-and-standalone-service.md"
+            "archive/specs/2026-07/2026-07-04-cross-repo-memo-agent-klabauter-ownership-and-standalone-service.md"
         ].run_id
         == FALLBACK_RUN_ID
     )
@@ -200,7 +200,7 @@ def test_migrate_wiki_log_refuses_stale_backup_sibling(tmp_path: Path) -> None:
 def test_migrate_wiki_log_malformed_row_raises_and_writes_nothing(tmp_path: Path) -> None:
     wiki_log_path = tmp_path / ".distill-log.md"
     malformed_fixture = (
-        "## Harvested — 2026-07 claude-klabauter cohort (run 2026-07-08-pass1)\n\n"
+        "## Harvested — 2026-07 agent-klabauter cohort (run 2026-07-08-pass1)\n\n"
         "this line has no arrow and no hash reason\n"
     )
     wiki_log_path.write_text(malformed_fixture, encoding="utf-8")

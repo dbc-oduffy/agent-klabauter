@@ -249,7 +249,7 @@ def test_ue_repo_without_an_install_stays_none(tmp_path):
 def _roles_file(tmp_path, payload):
     d = tmp_path / "plug" / "coordinator" / "contract"
     d.mkdir(parents=True)
-    (d / "example-retrieval-repo-gated-roles.json").write_text(
+    (d / "project-rag-gated-roles.json").write_text(
         payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
     return tmp_path / "plug"
 

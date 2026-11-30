@@ -195,7 +195,7 @@ def test_is_runnable_file_false_for_missing_and_for_dirs(tmp_path, monkeypatch):
 #
 # These 4 probes formerly shelled out to their own DoE-owned `.sh` sibling
 # scripts via _sh_argv (retired). DoE's W4a rename (b5a4192c) turned each
-# `.sh` into a thin polyglot trampoline over an already-native claude-klabauter module,
+# `.sh` into a thin polyglot trampoline over an already-native agent-klabauter module,
 # so the probe now calls that module's main() directly in-process. A
 # subsequent presence-gate (_sibling_present, checking for the sibling script
 # on disk before making the call) has ALSO been retired: the call was always
@@ -953,31 +953,31 @@ def test_p17_end_to_end_native_dispatch_no_subprocess(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 # Manifest resolution (doctor-probes.toml) — regression coverage for the
 # b644d5a9 executable-surface migration (2026-07-22): doctor-probes.toml moved
-# from coordinator-content-repo's coordinator/bin/ into claude-klabauter's own coordinator/bin/,
+# from coordinator-content-repo's coordinator/bin/ into agent-klabauter's own coordinator/bin/,
 # but the manifest's non-override default kept resolving through
 # _doe_coordinator_root()'s content-root ladder, which no longer houses the file.
 # Every real invocation with no DOCTOR_PROBES_MANIFEST / COORDINATOR_BIN_ROOT
 # override hard-failed at the selector ("manifest not found") before any probe
-# fired. These tests pin that the DEFAULT resolution is claude-klabauter-native and does
+# fired. These tests pin that the DEFAULT resolution is agent-klabauter-native and does
 # NOT depend on coordinator-content-repo's coordinator/bin containing the manifest.
 # ---------------------------------------------------------------------------
 
 
-def test_claude_klabauter_bin_root_resolves_this_repos_own_coordinator_bin():
-    """`_claude_klabauter_bin_root()` is a pure `__file__`-relative resolution of THIS
+def test_agent_klabauter_bin_root_resolves_this_repos_own_coordinator_bin():
+    """`_agent_klabauter_bin_root()` is a pure `__file__`-relative resolution of THIS
     repo's own `coordinator/bin/` -- no subprocess, no env, no registry."""
     expected = Path(__file__).resolve().parents[3] / "coordinator" / "bin"
-    assert S._claude_klabauter_bin_root() == expected
+    assert S._agent_klabauter_bin_root() == expected
     assert (expected / "doctor-probes.toml").is_file(), (
         "sanity check: the real manifest must actually live where "
-        "_claude_klabauter_bin_root() resolves to, or this test would pass vacuously"
+        "_agent_klabauter_bin_root() resolves to, or this test would pass vacuously"
     )
 
 
-def test_default_manifest_path_ignores_content_root_and_uses_claude_klabauter_bin_root(monkeypatch, tmp_path):
+def test_default_manifest_path_ignores_content_root_and_uses_agent_klabauter_bin_root(monkeypatch, tmp_path):
     """The regression pin: even when a `bin_dir_sibling` derived from a (fake,
     manifest-less) DoE root is supplied and COORDINATOR_BIN_ROOT is unset, the
-    default manifest path must resolve to claude-klabauter's own coordinator/bin/ -- the
+    default manifest path must resolve to agent-klabauter's own coordinator/bin/ -- the
     exact failure mode this fix closes (manifest resolution silently depending
     on a coordinator-content-repo coordinator/bin/ that no longer carries the file)."""
     monkeypatch.delenv("COORDINATOR_BIN_ROOT", raising=False)
@@ -986,23 +986,23 @@ def test_default_manifest_path_ignores_content_root_and_uses_claude_klabauter_bi
     # Deliberately does NOT contain doctor-probes.toml -- proves the default
     # path never even looks here.
     resolved = S._default_manifest_path(fake_doe_bin)
-    assert resolved == S._claude_klabauter_bin_root() / "doctor-probes.toml"
+    assert resolved == S._agent_klabauter_bin_root() / "doctor-probes.toml"
     assert resolved.is_file()
 
 
-def test_default_manifest_path_none_bin_dir_sibling_still_resolves_claude_klabauter_native(monkeypatch):
+def test_default_manifest_path_none_bin_dir_sibling_still_resolves_agent_klabauter_native(monkeypatch):
     """No DoE root resolvable at all (bin_dir_sibling is None) must still
-    resolve to claude-klabauter's own manifest, not degrade to None/unresolvable."""
+    resolve to agent-klabauter's own manifest, not degrade to None/unresolvable."""
     monkeypatch.delenv("COORDINATOR_BIN_ROOT", raising=False)
     resolved = S._default_manifest_path(None)
-    assert resolved == S._claude_klabauter_bin_root() / "doctor-probes.toml"
+    assert resolved == S._agent_klabauter_bin_root() / "doctor-probes.toml"
     assert resolved.is_file()
 
 
 def test_default_manifest_path_coordinator_bin_root_override_still_wins(monkeypatch, tmp_path):
     """COORDINATOR_BIN_ROOT test-isolation override keeps working exactly as
     before this fix: when set, it still redirects manifest resolution (via
-    bin_dir_sibling), independent of claude-klabauter's own default."""
+    bin_dir_sibling), independent of agent-klabauter's own default."""
     fake_bin = tmp_path / "coordinator" / "bin"
     fake_bin.mkdir(parents=True)
     (fake_bin / "doctor-probes.toml").write_text("[[probe]]\n", encoding="utf-8")

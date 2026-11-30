@@ -275,7 +275,7 @@ MARKER_PREFIX = "allow-xrepo-write-"
 #:     to a hit `Path`, since a fail-open "no repo here" answer for a given
 #:     cwd is exactly as stable within one process as a resolved gitdir is.
 #:   - Lifetime: PROCESS-SCOPED ONLY, never persisted, never shared across
-#:     processes. Claude-klabauter is spawn-per-call with no resident daemon (plan
+#:     processes. Agent-klabauter is spawn-per-call with no resident daemon (plan
 #:     anti-scope item 18) -- this dict is created fresh, and dies, with
 #:     every process. This is the ceiling for this chunk, not a starting
 #:     point for a cross-process cache.

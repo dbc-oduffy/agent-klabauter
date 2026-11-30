@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# orient-assemble — CLI trampoline over claude-klabauter
+# orient-assemble — CLI trampoline over agent-klabauter
 # coordinator_core.orient_brief (the computed-skill assembler for the
 # shared cadence-parameterized orient spine). Routed by
 # entry_point_shim.run_target("orient-assemble", ...) through

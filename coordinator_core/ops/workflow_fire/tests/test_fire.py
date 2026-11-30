@@ -10,7 +10,7 @@ ever spawning a real ``claude`` child -- the spawn seam
 ("Your tests must NOT actually spawn a real `claude` child in the default
 tier").
 
-Spec backlink: docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md
+Spec backlink: docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md
 § C4
 
 Negative-spec:
@@ -418,8 +418,13 @@ def test_fire_workflow_does_not_count_exited_fires_against_cap(repo, script, mon
         fire.fire_workflow(str(script), cwd=str(repo), concurrency_cap=2)
 
 
-def test_default_concurrency_cap_constant_is_three():
-    assert fire.DEFAULT_CONCURRENCY_CAP == 3
+def test_default_fire_admission_skips_live_count(repo, script, monkeypatch):
+    _patch_plugin_dir(monkeypatch)
+    monkeypatch.setattr(fire.subprocess, "Popen", _FakePopen)
+    monkeypatch.setattr(fire.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(fire, "count_live_fires", lambda *a, **kw: pytest.fail("uncapped fire counted drivers"))
+    ids = {fire.fire_workflow(str(script), cwd=str(repo))["fire_id"] for _ in range(4)}
+    assert len(ids) == 4
 
 
 # ---------------------------------------------------------------------------

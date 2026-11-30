@@ -4,26 +4,26 @@
 Flips a record's frontmatter to match its body's `<!-- consumed: YYYY-MM-DD
 [notes] -->` marker: status -> consumed, deployment_state -> shipped,
 consumed_at/shipped_in insertion, gate_dependency strip. A byte-parity port
-of the retired node oracle's own module; engine logic lives claude-klabauter-side in
+of the retired node oracle's own module; engine logic lives agent-klabauter-side in
 coordinator_core.ops.normalize_claimed_frontmatter (module renamed from
 normalize_consumed_frontmatter per DR-084), and this file is a thin DoE-side
 trampoline (direct in-process import, no subprocess re-spawn tax).
 """
 from __future__ import annotations
-# normalize-consumed-frontmatter.py — CLI trampoline over claude-klabauter
+# normalize-consumed-frontmatter.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.normalize_claimed_frontmatter.
 #
 # Purpose: flips a record's frontmatter to match its body's
 # `<!-- consumed: YYYY-MM-DD [notes] -->` marker (status -> consumed,
 # deployment_state -> shipped, consumed_at/shipped_in insertion,
-# gate_dependency strip). The engine (claude-klabauter's
+# gate_dependency strip). The engine (agent-klabauter's
 # coordinator_core/ops/normalize_claimed_frontmatter.py, renamed from
 # normalize_consumed_frontmatter per DR-084) is a byte-parity port of the
 # node oracle's own module — this file is a thin DoE-side
 # (contract) trampoline over that engine module, per DR-047 (DoE owns
-# contract/generator, claude-klabauter owns engine), following the refresh-queries.py
-# precedent: engine in claude-klabauter, thin DoE trampoline, no subprocess re-spawn
-# tax (direct in-process import via _resolve_claude_klabauter_root, same as
+# contract/generator, agent-klabauter owns engine), following the refresh-queries.py
+# precedent: engine in agent-klabauter, thin DoE trampoline, no subprocess re-spawn
+# tax (direct in-process import via _resolve_agent_klabauter_root, same as
 # refresh-queries.py — NOT a `python -c` bootstrap subprocess like the
 # retired node oracle used).
 #
@@ -52,7 +52,7 @@ from __future__ import annotations
 # Spec backlink: coordinator-content-repo:pln-de-polyglot-the-coordinator-mi-119303
 #     § Tasks B1 (chunk B1-E2)
 # Port source: coordinator_core/ops/normalize_claimed_frontmatter.py
-#     (claude-klabauter, renamed from normalize_consumed_frontmatter per
+#     (agent-klabauter, renamed from normalize_consumed_frontmatter per
 #     DR-084) — its own docstring: "mirrors the node CLI verbatim"
 
 import os
@@ -63,7 +63,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
     return run_op_main
 
@@ -73,7 +73,7 @@ def main(argv: "list[str] | None" = None) -> int:
         run_op_main = _import_runner()
     except RuntimeError as exc:
         print(
-            f"normalize-consumed-frontmatter.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"normalize-consumed-frontmatter.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 3

@@ -159,7 +159,7 @@ def handoff_lifecycle() -> ModuleType:
             "resolve claim holders without the single shared lifecycle read "
             "site (never inline a dual-read here)"
         )
-    module_name = "_claude_klabauter_handoff_lifecycle_accessor"
+    module_name = "_agent_klabauter_handoff_lifecycle_accessor"
     with held_during_load(module_name):
         if _handoff_lifecycle_cache is not None:
             return _handoff_lifecycle_cache
@@ -1954,7 +1954,7 @@ def claim_plan(
     that module's ``_stamp_executing``/``_stamp_rung`` docstrings for the
     transition's own contract (AC2-AC6). Set ONLY by ``session-claim-cli
     claim-plan --for-execution``, which ``/execute-plan`` Step 0 alone
-    passes (a DoE ``SKILL.md`` line-edit, tracked cross-repo, not a claude-klabauter
+    passes (a DoE ``SKILL.md`` line-edit, tracked cross-repo, not a agent-klabauter
     change) — the plan's OTHER production ``claim_plan`` caller
     (``wsc-coverage-gate-runner.py cmd_claim_plan`` at workstream-complete)
     stays at the default and never flips status. Anchored on the claim
@@ -3489,8 +3489,8 @@ def reconcile_dead_handoff_claim_frontmatter(basename: str, sessions_dir: Path) 
     some other baton already names as its predecessor is NOT returned to the
     pool, whatever the holder's liveness: the unclaim is SKIPPED and only the
     caller's lock clear proceeds. Two distinct harms made this break-class,
-    both observed on disk (three claude-klabauter batons: the DR-084 vocabulary-migration,
-    claude-klabauter-driven-ceremony-redesign, and registration-quad chains, reaped at
+    both observed on disk (three agent-klabauter batons: the DR-084 vocabulary-migration,
+    agent-klabauter-driven-ceremony-redesign, and registration-quad chains, reaped at
     ``796ebf5b`` / ``8a90946c`` / ``2892e394``):
 
       - RESURRECTION. ``_unclaim`` restores ``status: open`` +

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""verify-ps51-clean.py — CLI trampoline over claude-klabauter coordinator_core.ops.verify_ps51_clean.
+"""verify-ps51-clean.py — CLI trampoline over agent-klabauter coordinator_core.ops.verify_ps51_clean.
 
 Repo-agnostic smoke check asserting Windows PowerShell .ps1 setup/install
 legs are PS-5.1-clean: they parse under the Windows PowerShell 5.1 console
@@ -8,15 +8,15 @@ classification (OK / FAIL / EXPECTED-PS7 / WARN); shared home in coordinator
 bin/ — each consuming repo (coordinator, example-game-workbench-repo) calls it
 pointing at its own .ps1 set.
 """
-# verify-ps51-clean.py — CLI trampoline over claude-klabauter
+# verify-ps51-clean.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.verify_ps51_clean. Repo-agnostic smoke check that asserts
 # Windows PowerShell .ps1 setup/install legs are PS-5.1-clean: they PARSE under
 # the Windows PowerShell 5.1 console host (NOT pwsh 7) and contain no pwsh-7-only
 # syntax patterns. Four-way per-file classification (OK / FAIL / EXPECTED-PS7 /
-# WARN) — see the claude-klabauter module's own docstring for the full classification
+# WARN) — see the agent-klabauter module's own docstring for the full classification
 # rules; this trampoline only resolves the engine root, imports the op, and
 # forwards argv/exit-code. (The actual console-host subprocess invocation, with
-# its CREATE_NO_WINDOW popup guard, lives entirely in the claude-klabauter module — this
+# its CREATE_NO_WINDOW popup guard, lives entirely in the agent-klabauter module — this
 # trampoline itself spawns nothing.)
 #
 # Shared home in coordinator bin/; each consuming repo (coordinator,
@@ -40,13 +40,13 @@ pointing at its own .ps1 set.
 #        or if the PS 5.1 console host is absent (SKIP — Windows-only check);
 #        1 if any file has an unexpected 5.1 parse error (genuine FAIL);
 #        2 if called with no arguments (usage error);
-#        3 if the claude-klabauter link itself is unreachable (engine-root resolution
+#        3 if the agent-klabauter link itself is unreachable (engine-root resolution
 #          failure or the op module is not importable) — a DEDICATED code so a
 #          transport/infra outage is never misread as "all clean" (exit 0) or
 #          a business FAIL (exit 1). This is a fail-loud gate script (a broken
 #          Windows-clean-install smoke check must not silently report green),
 #          so unlike auto-push/handoff-gate-aging's never-block posture, a
-#          claude-klabauter-link failure here is loud, not swallowed. Per
+#          agent-klabauter-link failure here is loud, not swallowed. Per
 #          PORTER-BRIEF-ADDENDUM § 3b.
 #
 # Spec backlink: state/handoffs/2026-06-22_215618_windows-clean-install-verification.md
@@ -62,7 +62,7 @@ def _import_runner():
     """Resolve the engine root, put it on sys.path, and import `run_op_main`.
 
     Reuses cc_invoke's battle-tested engine-root resolution ladder (env var ->
-    settings-home pointer file -> coordinator-claude-klabauter-root.sh) rather than
+    settings-home pointer file -> coordinator-agent-klabauter-root.sh) rather than
     re-deriving it — this is a plain in-process import, not an RPC invoke, so
     cc_invoke's subprocess-spawn transport (cc_invoke()/route()) is
     deliberately NOT used here (template-variant #1, direct-import trampoline;
@@ -76,7 +76,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

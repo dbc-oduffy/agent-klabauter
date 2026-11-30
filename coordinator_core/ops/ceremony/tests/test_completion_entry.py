@@ -74,7 +74,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "completion-entry-test@claude-klabauter.test")
+    _git("config", "user.email", "completion-entry-test@agent-klabauter.test")
     _git("config", "user.name", "Completion Entry Test")
     _git("config", "commit.gpgsign", "false")
     (repo / ".gitkeep").write_text("", encoding="utf-8")

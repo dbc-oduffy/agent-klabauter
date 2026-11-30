@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ensure-vscode-readonly — CLI trampoline over claude-klabauter
+ensure-vscode-readonly — CLI trampoline over agent-klabauter
 coordinator_core.ops.ensure_vscode_readonly.
 
 Idempotently, additively merges `files.readonlyInclude` globs for the two
@@ -38,7 +38,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

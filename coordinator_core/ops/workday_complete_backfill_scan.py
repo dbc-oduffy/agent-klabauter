@@ -44,7 +44,7 @@ Exit codes (main()):
         non-positive-integer `--lookback`) OR the process cwd is not a git
         repository and `COORDINATOR_ROOT` is not set. Both are pre-flight
         validation failures, distinct from any in-scan degrade.
-This module has no claude-klabauter-transport dependency of its own (it IS the claude-klabauter
+This module has no agent-klabauter-transport dependency of its own (it IS the agent-klabauter
 module) — the transport-failure code (import/engine-root resolution) lives at
 the DoE trampoline layer, which treats that failure as best-effort/
 advisory (exit 0, loud stderr) since this scanner only ever feeds a nudge or
@@ -128,7 +128,7 @@ from datetime import date, datetime, time as _dtime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-from coordinator_core._claude_klabauter_root import _machine_local_get
+from coordinator_core._agent_klabauter_root import _machine_local_get
 from coordinator_core.daily_day import local_day as _coordinator_local_day
 from coordinator_core.engine_root import coordinator_engine_root_env
 from coordinator_core.win_portability import no_console_creationflags, same_path
@@ -242,11 +242,11 @@ def _claude_home() -> str:
     return os.path.join(os.path.expanduser("~"), ".claude")
 
 
-def _claude_klabauter_root() -> Optional[str]:
+def _agent_klabauter_root() -> Optional[str]:
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if override:
         return override
-    return _machine_local_get("repos.claude_klabauter")
+    return _machine_local_get("repos.agent_klabauter")
 
 
 def _same_path(a: str, b: str) -> bool:
@@ -273,10 +273,10 @@ def _resolve_state_root_seam() -> Optional[str]:
     if not git_root:
         return None
     if _same_path(git_root, _claude_home()):
-        claude_klabauter_root = _claude_klabauter_root()
-        if claude_klabauter_root is None:
+        agent_klabauter_root = _agent_klabauter_root()
+        if agent_klabauter_root is None:
             return None
-        return os.path.join(claude_klabauter_root, "state")
+        return os.path.join(agent_klabauter_root, "state")
     return os.path.join(git_root, "state")
 
 
@@ -929,11 +929,11 @@ def main(argv: List[str]) -> int:
 
     if repo_root_arg:
         # Mirrors `_resolve_state_root_seam` exactly, resolved from the given
-        # root instead of the cwd: a meta-repo root routes to claude-klabauter's state,
+        # root instead of the cwd: a meta-repo root routes to agent-klabauter's state,
         # anything else to <root>/state. Not a bare join — that would send a
         # `~/.claude` root to a state dir that does not exist.
         state_root: Optional[str] = (
-            (os.path.join(_claude_klabauter_root(), "state") if _claude_klabauter_root() else None)
+            (os.path.join(_agent_klabauter_root(), "state") if _agent_klabauter_root() else None)
             if _same_path(root, _claude_home())
             else os.path.join(root, "state")
         )
@@ -960,7 +960,7 @@ def scan(repo_root: str, lookback: int = DEFAULT_LOOKBACK, today: Optional[str] 
     """Read-only library entry: the rows `main()` prints for `repo_root`, plus
     `older_gaps`. State root resolves as `main()` does for `--repo-root`."""
     state_root: Optional[str] = (
-        (os.path.join(_claude_klabauter_root(), "state") if _claude_klabauter_root() else None)
+        (os.path.join(_agent_klabauter_root(), "state") if _agent_klabauter_root() else None)
         if _same_path(repo_root, _claude_home())
         else os.path.join(repo_root, "state")
     )

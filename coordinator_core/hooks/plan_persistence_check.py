@@ -91,7 +91,7 @@ inherited or silently fixed:
      HOOK") is preserved verbatim, just against the payload's env mapping.
      The source script's FIRST home-resolution rung — importing this very
      engine's own `claude_home_shim.resolve_home_base()` via a
-     `_resolve_claude_klabauter_root()` sys.path dance — is dropped entirely: that
+     `_resolve_agent_klabauter_root()` sys.path dance — is dropped entirely: that
      dance exists so a script running OUTSIDE this engine can find it. This
      op already runs INSIDE the engine, and `resolve_home_base()`/
      `home_dir()` read `os.environ` directly (the ENGINE's own ambient env,
@@ -108,7 +108,7 @@ inherited or silently fixed:
      `coordinator/` directory before being printed. This op has no reliable,
      already-pinned way to locate coordinator-content-repo's checkout on an arbitrary
      machine (the reverse of `coordinator_core.engine_root`'s own
-     DoE-side-finds-claude-klabauter direction; no such find-DoE-from-claude-klabauter seam
+     DoE-side-finds-agent-klabauter direction; no such find-DoE-from-agent-klabauter seam
      exists today), and that resolution is itself DoE-plane wiki-citation
      policy this engine does not own (`CLAUDE.md` § What this repo is:
      coordinator-claude owns "every discovery-resolved surface"). The
@@ -156,7 +156,7 @@ from coordinator_core.session.output_tree_layout import write_rel
 
 #: This op's own repo root, the shared `engine_root.ENGINE_CHECKOUT_ROOT`
 #: anchor. Used only for the meta-repo-routing branch below: unlike the source
-#: script (which had to resolve ITS OWN host engine via `_resolve_claude_klabauter_root()`
+#: script (which had to resolve ITS OWN host engine via `_resolve_agent_klabauter_root()`
 #: from a DIFFERENT repo), this op already runs inside that engine, so its
 #: own root is a fixed fact of this file's location, never something to
 #: resolve at call time.

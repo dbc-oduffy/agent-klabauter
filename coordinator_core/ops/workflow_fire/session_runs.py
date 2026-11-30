@@ -1,9 +1,185 @@
-"""Open runs a session fired: fire records whose run is neither landed nor halted."""
+"""Open fire records and exact-session observations of known runs."""
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from math import isfinite
 from pathlib import Path
 
+from coordinator_core.ops._path_guard import safe_id
+
 _TERMINAL_STAGES = frozenset({"landed", "halted"})
+
+
+@dataclass(frozen=True)
+class SessionRun:
+    """One run-stage observation, including a terminal stage when recorded."""
+
+    run_id: str
+    stage: str
+    terminal_outcome: str | None = None
+    fire_id: str | None = None
+    exit_code: int | None = None
+
+
+def session_run_status(
+    repo_root: Path, session_id: str, run_id: str, *, include_phase: bool = False,
+    generation: str | None = None, observed_at: float | None = None, allow_unfired: bool = False,
+) -> SessionRun | None:
+    """Read a known run, scoped to the current fire if a registration generation is supplied."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
+
+    if not session_id or not run_id:
+        return None
+    if generation is not None and not allow_unfired:
+        return scoped_session_run_status(repo_root, session_id, generation, observed_at, only_run_id=run_id)
+    record = read_run_stage(repo_root, run_id)
+    if not record or record.get(SUBMITTER_FIELD, record.get("session_id")) != session_id:
+        return None
+    if generation is not None and record.get("registration_generation", generation) != generation:
+        return None
+    return _run_stage(run_id, record, include_phase=include_phase)
+
+
+def _run_stage(run_id: str, record: dict, *, include_phase: bool) -> SessionRun | None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import PHASE_FIELD, RUN_PHASES, RUN_STAGES
+
+    stage = record.get("stage")
+    if not isinstance(stage, str) or stage not in RUN_STAGES:
+        return None
+    phase = record.get(PHASE_FIELD)
+    if include_phase and stage == "staged" and isinstance(phase, str) and phase in RUN_PHASES:
+        return SessionRun(run_id, phase)
+    return SessionRun(run_id, stage, stage if stage in _TERMINAL_STAGES else None)
+
+
+def _epoch(value: object) -> float | None:
+    if type(value) in (int, float) and isfinite(value):
+        return value
+    if isinstance(value, str):
+        try:
+            stamp = datetime.fromisoformat(value)
+            return stamp.timestamp() if stamp.tzinfo is not None else None
+        except (ValueError, OverflowError, OSError):
+            pass
+    return None
+
+
+def _journal_phase(registry: Path, fire_id: str) -> str | None:
+    path = registry / "headless" / fire_id / "journal.jsonl"
+    try:
+        with path.open("rb") as journal:
+            end = journal.seek(0, 2)
+            offset = max(0, end - 128 * 1024)
+            journal.seek(offset)
+            if offset:
+                journal.readline(128 * 1024)
+            tail = journal.read(128 * 1024)
+    except OSError:
+        return None
+    for line in reversed(tail.splitlines()):
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if isinstance(event, dict) and event.get("type") == "agent":
+            label = event.get("label")
+            if isinstance(label, str):
+                prefix = label.partition(":")[0]
+                return prefix if prefix in ("review", "plan-author") else "executing"
+    return None
+
+
+def scoped_session_run_status(
+    repo_root: Path, session_id: str, generation: str, observed_at: float | None, *,
+    bound_run_id: str | None = None, only_run_id: str | None = None,
+) -> SessionRun | None:
+    """Recover the current owned fire in this repo, preferring active runs over finished runs."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
+    from coordinator_core.ops.workflow_fire import fire
+
+    try:
+        registry = fire._registry_dir(str(repo_root))
+    except (OSError, RuntimeError):
+        return None
+    if bound_run_id:
+        stage = read_run_stage(repo_root, bound_run_id) or {}
+        fire_id = stage.get("fire_id")
+        if (isinstance(fire_id, str) and safe_id(fire_id)
+                and stage.get(SUBMITTER_FIELD, stage.get("session_id")) == session_id
+                and stage.get("registration_generation") == generation
+                and stage.get("stage") in ("minted", "staged")):
+            record = fire._read_record(fire._record_path(registry, fire_id))
+            if (_owned_fire(record, fire_id, session_id) and record.get("run_id") == bound_run_id
+                    and record.get("registration_generation", generation) == generation
+                    and record.get("state") in ("pending", "running")):
+                return _project_fire(registry, record, stage)
+
+    latest: dict[str, tuple[tuple[float, str], dict, dict]] = {}
+    for path in registry.glob("*.json"):
+        try:
+            record = fire._read_record(path)
+        except UnicodeError:
+            continue
+        if not safe_id(path.stem) or not _owned_fire(record, path.stem, session_id):
+            continue
+        run_id = record.get("run_id")
+        if not isinstance(run_id, str) or not safe_id(run_id) or record.get("state") not in ("pending", "running", "exited"):
+            continue
+        if only_run_id is not None and run_id != only_run_id:
+            continue
+        started = _epoch(record.get("started_at")) or _epoch(record.get("reserved_at"))
+        key = (started or 0, path.stem)
+        if run_id in latest and latest[run_id][0] >= key:
+            continue
+        fire_root = record.get("repo_root")
+        root = Path(fire_root) if isinstance(fire_root, str) and Path(fire_root).is_absolute() else repo_root
+        stage = read_run_stage(root, run_id) or {}
+        submitter = stage.get(SUBMITTER_FIELD, stage.get("session_id"))
+        if submitter and submitter != session_id:
+            continue
+        token_source = record
+        if "registration_generation" not in record and stage.get("fire_id") == path.stem:
+            token_source = stage
+        if "registration_generation" in token_source and token_source["registration_generation"] != generation:
+            continue
+        if "registration_generation" not in token_source:
+            # Legacy timestamps have second precision. Ambiguous overlap cannot prove ownership.
+            original = _epoch(stage.get("started_at"))
+            if observed_at is None or started is None or original is None or min(started, original) < int(observed_at) + 1:
+                continue
+        latest[run_id] = (key, record, stage)
+
+    if not latest:
+        return None
+    _, record, stage = max(
+        latest.values(), key=lambda item: (item[1]["state"] != "exited", item[0])
+    )
+    return _project_fire(registry, record, stage)
+
+
+def _owned_fire(record: dict | None, fire_id: str, session_id: str) -> bool:
+    return (isinstance(record, dict) and record.get("executor") == "headless"
+            and record.get("caller_session_id") == session_id and record.get("fire_id") == fire_id)
+
+
+def _project_fire(registry: Path, record: dict, stage: dict) -> SessionRun:
+    fire_id = record["fire_id"]
+    run_id, state = record["run_id"], record["state"]
+    exit_code = record.get("exit_code")
+    exit_code = exit_code if type(exit_code) is int else None
+    outcome = record.get("outcome")
+    if state == "exited" and (outcome == "failed" or exit_code not in (None, 0)):
+        return SessionRun(run_id, state, "failed", fire_id, exit_code)
+    if stage.get("fire_id") == fire_id:
+        current = _run_stage(run_id, stage, include_phase=True)
+        if current is not None and (state != "exited" or current.terminal_outcome is not None):
+            return SessionRun(run_id, current.stage, current.terminal_outcome, fire_id, exit_code)
+    if state == "exited":
+        return SessionRun(run_id, state, outcome if outcome in ("clean", "unknown") else "unknown", fire_id, exit_code)
+    phase = _journal_phase(registry, fire_id) if state == "running" else None
+    return SessionRun(run_id, phase or state, fire_id=fire_id)
 
 
 def open_runs_for_session(repo_root: Path, session_id: str) -> list[dict]:

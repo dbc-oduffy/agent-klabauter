@@ -26,7 +26,7 @@ Coverage:
 Fixture approach: real on-disk Markdown files with YAML frontmatter in a tmp_path
 directory — matches the production ``state/handoffs/*.md`` shape.
 
-Spec backlink: pln-claude-klabauter-fork-provenance-creatio-01c09f § C2
+Spec backlink: pln-agent-klabauter-fork-provenance-creatio-01c09f § C2
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ def _make_git_repo(root: Path) -> Path:
         creationflags=_NO_WIN,
     )
     subprocess.run(
-        ["git", "config", "user.email", "handoff-match-test@claude-klabauter.test"],
+        ["git", "config", "user.email", "handoff-match-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True,

@@ -36,7 +36,7 @@ pytestmark = [
 
 _TODAY = date(2026, 7, 16)
 
-#: claude-klabauter repo root, resolved without a subprocess call:
+#: agent-klabauter repo root, resolved without a subprocess call:
 #: tests/test_handoff_gate_aging.py -> tests -> coordinator_core -> repo root.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 

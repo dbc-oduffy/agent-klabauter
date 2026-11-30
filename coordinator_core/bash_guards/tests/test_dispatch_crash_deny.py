@@ -16,7 +16,7 @@ hand-deliver its own bug report.
 Fix: the message is rewritten to be actionable WITHOUT Bash -- it states
 plainly that this is a guard bug (not a policy verdict on the command), and
 names a next step a human/PM can carry out from their OWN shell (open the
-guard file under `coordinator_core/bash_guards/` in claude-klabauter, fix it,
+guard file under `coordinator_core/bash_guards/` in agent-klabauter, fix it,
 re-run) rather than one that depends on the disabled tool.
 
 Message-only fix: the fail-closed behavior itself (denying every Bash

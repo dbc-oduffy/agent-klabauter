@@ -635,7 +635,7 @@ def push_outstanding(
     the push itself, plus `push_with_retry`'s 66.4ms / 6 local half),
     falling to ~80ms / ~3.5 once AC4b lands -- comfortable against the
     500ms brightline for a synchronous caller. A detach, measured against
-    `auto_push`'s own detached-vs-sync seam (claude-klabauter-59's job-object
+    `auto_push`'s own detached-vs-sync seam (agent-klabauter-59's job-object
     measurement, K=12), costs +130.2ms CPU and +6.8 procs to save 64.1ms of
     ONE session's wall -- under DR-344 (process time, never wall clock) at
     the 50-70-session load norm, that spends CPU everyone shares to buy
@@ -804,7 +804,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC 'push.outstanding' handler -- the cadence-surface entry point.
 
     This is the ONLY way the cadence surfaces reach `push_outstanding()`. Four
-    of the six live in the coordinator-content-repo repo and can call claude-klabauter solely through
+    of the six live in the coordinator-content-repo repo and can call agent-klabauter solely through
     the op registry, so an unregistered primitive is unreachable by every
     caller this plan exists to serve.
 

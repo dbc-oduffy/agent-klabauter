@@ -60,8 +60,8 @@ def mod():
 
 _RECEIVER = {
     "kind": "receiver",
-    "id": "repos.claude_klabauter",
-    "repo_key": "repos.claude_klabauter",
+    "id": "repos.agent_klabauter",
+    "repo_key": "repos.agent_klabauter",
     "repo_path": "/home/user/klabauter",
     "target_inbox": "/home/user/klabauter/state/cross-repo/inbox",
     "resolved": True,
@@ -80,7 +80,7 @@ def test_unaddressable_helper_excludes_registered_and_mirror_paths(mod):
         return [
             "/home/user/klabauter",
             "/home/user/oss-mirror",
-            "/home/user/claude-klabauter",
+            "/home/user/agent-klabauter",
         ]
 
     orig = discover_mod.discover_repo_paths
@@ -90,7 +90,7 @@ def test_unaddressable_helper_excludes_registered_and_mirror_paths(mod):
     finally:
         discover_mod.discover_repo_paths = orig
 
-    assert result == ["/home/user/claude-klabauter"]
+    assert result == ["/home/user/agent-klabauter"]
 
 
 def test_render_receiver_listing_surfaces_unaddressable_repo(mod, monkeypatch):
@@ -101,7 +101,7 @@ def test_render_receiver_listing_surfaces_unaddressable_repo(mod, monkeypatch):
     monkeypatch.setattr(
         discover_mod,
         "discover_repo_paths",
-        lambda: ["/home/user/klabauter", "/home/user/claude-klabauter"],
+        lambda: ["/home/user/klabauter", "/home/user/agent-klabauter"],
     )
 
     candidates = [
@@ -116,7 +116,7 @@ def test_render_receiver_listing_surfaces_unaddressable_repo(mod, monkeypatch):
 
     output = mod._render_receiver_listing(candidates)
 
-    assert "/home/user/claude-klabauter" in output
+    assert "/home/user/agent-klabauter" in output
     assert "no addressable key" in output.lower()
 
 

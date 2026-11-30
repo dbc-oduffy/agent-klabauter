@@ -12,31 +12,31 @@ drop-in directory is refused by name, loud, and never launched — see
 Dual-anchor discovery (2026-07-22, closes the plugin_root-coupling defect):
   DoE deleted its entire `coordinator/bin/install-health/` drop-in directory
   (the trio: `ensure-python3-exe-shim.sh`, `check-windows-ssh-binary.sh`,
-  plus the claude-klabauter-live-root sourced-lib `coordinator-claude-klabauter-root.sh`) under a
+  plus the agent-klabauter-live-root sourced-lib `coordinator-agent-klabauter-root.sh`) under a
   PM kill-first ruling — cross-repo/inbox/2026-07-22-claude-central-em-
   install-health-trio-deleted-kill-first.md. The drop-in directory now
-  lives (if at all) under claude-klabauter's OWN tree
-  (`<claude_klabauter_root>/coordinator/bin/install-health/`), alongside the
-  orchestrator itself (`<claude_klabauter_root>/coordinator/bin/install-health-run.py`,
+  lives (if at all) under agent-klabauter's OWN tree
+  (`<agent_klabauter_root>/coordinator/bin/install-health/`), alongside the
+  orchestrator itself (`<agent_klabauter_root>/coordinator/bin/install-health-run.py`,
   a thin CLI trampoline over this module). Resolving EITHER off
   `CLAUDE_PLUGIN_ROOT`/`plugin_root` (the DoE-side invoking-harness root)
   was therefore silently wrong the moment DoE's directory was gone — the
   glob would look in a directory that no longer exists on that side at all,
-  even for a still-live claude-klabauter-owned drop-in.
+  even for a still-live agent-klabauter-owned drop-in.
 
   Fix: `plugin_root` remains the anchor ONLY for the top-level trust gate
   (`_trusted_root`, below) — that check validates the invoking harness root
   itself, a DoE-side concept unrelated to where leg content lives. Every
-  claude-klabauter-side surface (the drop-in directory, and the `seed-skill-overrides`
+  agent-klabauter-side surface (the drop-in directory, and the `seed-skill-overrides`
   helper lookup) instead resolves off `coordinator_engine_root()`
-  (`coordinator_core.engine_root`) — the canonical claude-klabauter-live-root resolver
+  (`coordinator_core.engine_root`) — the canonical agent-klabauter-live-root resolver
   (env var -> settings-home pointer file -> machine-local registry -> raise,
   never silent). This is the same dual-anchor split already applied
   elsewhere in this port (e.g. `coordinator_core.install.substrate`'s
   `_write_agent_forwarder` cmd-twin source repoint).
 
-Native leg registry (`_NATIVE_LEGS`) — no globbing for claude-klabauter-owned legs:
-  All six claude-klabauter-owned legs (`ensure_python3_exe_shim`,
+Native leg registry (`_NATIVE_LEGS`) — no globbing for agent-klabauter-owned legs:
+  All six agent-klabauter-owned legs (`ensure_python3_exe_shim`,
   `check_windows_ssh_binary`, `seed_skill_overrides`,
   `check_bareword_path_provisioning`, `check_door_provenance`,
   `check_launch_chain_intact`) run UNCONDITIONALLY in `main()`,
@@ -48,22 +48,22 @@ Native leg registry (`_NATIVE_LEGS`) — no globbing for claude-klabauter-owned 
   `seed-skill-overrides` whose `.sh` sibling still existed) into one
   registry once `seed-skill-overrides`' own `.sh` sibling ALSO stopped being
   a reliable discovery anchor for the same directionality reason (DoE-side
-  glob's own drop-in directory is gone; claude-klabauter's own copy under
+  glob's own drop-in directory is gone; agent-klabauter's own copy under
   `coordinator/bin/install-health/` is a static artifact, not something a
   process needs to glob to find its OWN already-known native module).
   `check_bareword_path_provisioning` (added
   `docs/plans/2026-07-25-posix-bareword-path-provisioning.md` C3) has no
-  `.sh`-drop-in ancestor at all — it is a claude-klabauter-native addition to this
+  `.sh`-drop-in ancestor at all — it is a agent-klabauter-native addition to this
   same registry, not a port. Nothing about any of the four legs' execution
   depends on a directory's contents, a basename match, or a subprocess/
   interpreter resolution ever again — the class of bug this closes (a
-  sibling repo's routine housekeeping silently disabling a claude-klabauter-owned
+  sibling repo's routine housekeeping silently disabling a agent-klabauter-owned
   health check) is structurally impossible to repeat for any of them.
 
   A hypothetical FUTURE foreign drop-in with no native peer is onboarded by
   adding a `DeclaredLaunch` row to `_NATIVE_LEGS` — its argv is stated there,
   never inferred from a file already sitting in the drop-in directory. Any
-  `.sh`/`.py` file in `<claude_klabauter_root>/coordinator/bin/install-health/` whose
+  `.sh`/`.py` file in `<agent_klabauter_root>/coordinator/bin/install-health/` whose
   stem is not a declared leg name, and whose path is not a declared
   `DeclaredLaunch.script`/`nt_launcher`, is refused by name (loud, not
   launched, not counted as a failure) — see `_run_legs`.
@@ -78,7 +78,7 @@ fail-loud (exit 1), matching the original script's
 own `--mode=fail-loud` call — install-health-run.sh is a REQUIRED install
 step (`coordinator/scripts/install-maximalist.py` calls it via `run_required`),
 not an advisory hook. `coordinator_engine_root()` failing to resolve is likewise fail-loud
-(exit 1) — every leg below needs a resolved claude-klabauter root to run correctly
+(exit 1) — every leg below needs a resolved agent-klabauter root to run correctly
 (the seed-skill-overrides helper lookup and the residual glob directory both
 live under it), so an unresolvable root cannot be silently downgraded to
 "no legs ran."
@@ -145,19 +145,19 @@ class DeclaredLaunch:
                     f"DeclaredLaunch.interpreter_flags entries must start with '-'; got {flag!r}"
                 )
 
-    def argv(self, claude_klabauter_root: str) -> List[str]:
+    def argv(self, agent_klabauter_root: str) -> List[str]:
         if _is_windows() and self.nt_launcher is not None:
-            return [os.path.join(claude_klabauter_root, self.nt_launcher)]
+            return [os.path.join(agent_klabauter_root, self.nt_launcher)]
         return [
             sys.executable,
             *self.interpreter_flags,
-            os.path.join(claude_klabauter_root, self.script),
+            os.path.join(agent_klabauter_root, self.script),
         ]
 
 
-# Ordered list of (display_name, entrypoint) for every claude-klabauter-owned
+# Ordered list of (display_name, entrypoint) for every agent-klabauter-owned
 # install-health leg. `entrypoint` is one of two declared kinds: a callable
-# ``(plugin_root, claude_klabauter_root) -> int`` (in-process, as every leg below is
+# ``(plugin_root, agent_klabauter_root) -> int`` (in-process, as every leg below is
 # today), or a `DeclaredLaunch` (out-of-process, its complete argv stated
 # rather than inferred). Every leg runs UNCONDITIONALLY in `main()` below —
 # no dependency on any file existing in a drop-in directory, and no
@@ -165,25 +165,25 @@ class DeclaredLaunch:
 # is used only for log/failure messages — it is NOT looked up anywhere.
 _LegEntrypoint = Union[Callable[[str, str], int], DeclaredLaunch]
 _NATIVE_LEGS: List[Tuple[str, _LegEntrypoint]] = [
-    ("ensure-python3-exe-shim", lambda plugin_root, claude_klabauter_root: ensure_python3_exe_shim.main([])),
-    ("check-windows-ssh-binary", lambda plugin_root, claude_klabauter_root: check_windows_ssh_binary.main([])),
+    ("ensure-python3-exe-shim", lambda plugin_root, agent_klabauter_root: ensure_python3_exe_shim.main([])),
+    ("check-windows-ssh-binary", lambda plugin_root, agent_klabauter_root: check_windows_ssh_binary.main([])),
     (
         "seed-skill-overrides",
-        lambda plugin_root, claude_klabauter_root: seed_skill_overrides.main(
-            [], plugin_root=plugin_root, helper_root=os.path.join(claude_klabauter_root, "coordinator")
+        lambda plugin_root, agent_klabauter_root: seed_skill_overrides.main(
+            [], plugin_root=plugin_root, helper_root=os.path.join(agent_klabauter_root, "coordinator")
         ),
     ),
     (
         "check-bareword-path-provisioning",
-        lambda plugin_root, claude_klabauter_root: check_bareword_path_provisioning(plugin_root, claude_klabauter_root),
+        lambda plugin_root, agent_klabauter_root: check_bareword_path_provisioning(plugin_root, agent_klabauter_root),
     ),
     (
         "check-door-provenance",
-        lambda plugin_root, claude_klabauter_root: check_door_provenance(plugin_root, claude_klabauter_root),
+        lambda plugin_root, agent_klabauter_root: check_door_provenance(plugin_root, agent_klabauter_root),
     ),
     (
         "check-door-route",
-        lambda plugin_root, claude_klabauter_root: check_door_route(plugin_root, claude_klabauter_root),
+        lambda plugin_root, agent_klabauter_root: check_door_route(plugin_root, agent_klabauter_root),
     ),
     # LAST, DELIBERATELY. Every leg above can change what this one reads --
     # the door legs most of all -- so it runs after them and reports on the
@@ -191,7 +191,7 @@ _NATIVE_LEGS: List[Tuple[str, _LegEntrypoint]] = [
     # intermediate state.
     (
         "check-launch-chain-intact",
-        lambda plugin_root, claude_klabauter_root: check_launch_chain_intact(plugin_root, claude_klabauter_root),
+        lambda plugin_root, agent_klabauter_root: check_launch_chain_intact(plugin_root, agent_klabauter_root),
     ),
 ]
 
@@ -200,7 +200,7 @@ _DROP_IN_LEG_EXTENSIONS = (".sh", ".py")
 _BIN_DST_KNOWN_FORWARDER = "machine-local"
 
 
-def check_bareword_path_provisioning(plugin_root: str, claude_klabauter_root: str) -> int:
+def check_bareword_path_provisioning(plugin_root: str, agent_klabauter_root: str) -> int:
     """Native install-health leg asserting the C1 ``settings-home/bin``
     PATH-provisioning write actually took effect on disk.
 
@@ -241,7 +241,7 @@ def check_bareword_path_provisioning(plugin_root: str, claude_klabauter_root: st
     `_windows_health_steps`'s job, unchanged by this leg) — an explicit
     ``os.name == "nt"`` no-op, never a spurious failure.
     """
-    del plugin_root, claude_klabauter_root
+    del plugin_root, agent_klabauter_root
 
     if os.name == "nt":
         print(
@@ -295,7 +295,7 @@ def check_bareword_path_provisioning(plugin_root: str, claude_klabauter_root: st
     return 1 if failures else 0
 
 
-def check_door_provenance(plugin_root: str, claude_klabauter_root: str) -> int:
+def check_door_provenance(plugin_root: str, agent_klabauter_root: str) -> int:
     """Native install-health leg asserting the installed door's provenance
     sidecar still describes the binary sitting beside it.
 
@@ -334,7 +334,7 @@ def check_door_provenance(plugin_root: str, claude_klabauter_root: str) -> int:
     verdict above compares against that prebuilt, so a stale one passes
     them all, and a Windows box is the only place it can be rebuilt.
     """
-    del plugin_root, claude_klabauter_root
+    del plugin_root, agent_klabauter_root
 
     rc = _report_installed_verdict(
         door_install.verify_installed_provenance(settings_home() / "bin")
@@ -358,7 +358,7 @@ def _report_prebuilt_currency() -> int:
         file=sys.stderr,
     )
     print(
-        "[door-provenance] remediation: in a claude-klabauter checkout on this box, run "
+        "[door-provenance] remediation: in a agent-klabauter checkout on this box, run "
         "`python coordinator_core/warm/door/build.py <published-engine-root>`, "
         "commit door.exe and door.exe.provenance.json, publish, then "
         "`python scripts/setup.py`",
@@ -400,7 +400,7 @@ _DOOR_ROUTE_OP = "ping"
 _DOOR_ROUTE_TIMEOUT_SECS = 5.0
 
 
-def check_door_route(plugin_root: str, claude_klabauter_root: str) -> int:
+def check_door_route(plugin_root: str, agent_klabauter_root: str) -> int:
     """Native install-health leg asking WHICH PATH SERVED the invocation,
     not merely whether the door answered.
 
@@ -515,7 +515,7 @@ def check_door_route(plugin_root: str, claude_klabauter_root: str) -> int:
     print(f"[door-route] NOTE: route={route} (observational -- see hardlink-set audit below for the verdict)")
 
     try:
-        expected = expected_forwarders(Path(claude_klabauter_root))
+        expected = expected_forwarders(Path(agent_klabauter_root))
         audit = door_install.audit_installed_image_currency(
             bin_dst, _names_the_installer_gives_an_image(expected.keys(), bin_dst)
         )
@@ -556,7 +556,7 @@ _LAUNCH_CHAIN_SOURCE = "claude-author.py"
 _LAUNCH_CHAIN_FORWARD = f'exec_cli("{_LAUNCH_CHAIN_SOURCE}")'
 
 
-def check_launch_chain_intact(plugin_root: str, claude_klabauter_root: str) -> int:
+def check_launch_chain_intact(plugin_root: str, agent_klabauter_root: str) -> int:
     """Native install-health leg asserting the install did not just break the
     way a session is started.
 
@@ -596,7 +596,7 @@ def check_launch_chain_intact(plugin_root: str, claude_klabauter_root: str) -> i
     body = launcher.read_bytes()
     if _LAUNCH_CHAIN_FORWARD.encode("utf-8") in body:
         try:
-            body = (Path(claude_klabauter_root) / "coordinator" / "bin" / _LAUNCH_CHAIN_SOURCE).read_bytes()
+            body = (Path(agent_klabauter_root) / "coordinator" / "bin" / _LAUNCH_CHAIN_SOURCE).read_bytes()
         except OSError:
             body = b""
     if body.startswith(door_install.NATIVE_IMAGE_MAGIC):
@@ -657,7 +657,7 @@ def main(argv: List[str], script_path: Optional[str] = None) -> int:
         return 1
 
     try:
-        claude_klabauter_root = coordinator_engine_root()
+        agent_klabauter_root = coordinator_engine_root()
     except RuntimeError as exc:
         print(f"ERROR: install-health-run.py: {exc}", file=sys.stderr)
         return 1
@@ -668,14 +668,14 @@ def main(argv: List[str], script_path: Optional[str] = None) -> int:
     # the identical env-var signal the DoE doc block's own `export CHECK_ONLY=1` /
     # `export CHECK_ONLY=` used to set, just scoped to this run.
     with env_overlay({"CHECK_ONLY": "1" if check_only else ""}):
-        return _run_legs(plugin_root, claude_klabauter_root, script_path)
+        return _run_legs(plugin_root, agent_klabauter_root, script_path)
 
 
-def _run_legs(plugin_root: str, claude_klabauter_root: str, script_path: Optional[str]) -> int:
+def _run_legs(plugin_root: str, agent_klabauter_root: str, script_path: Optional[str]) -> int:
     failures = 0
 
     # Every leg runs UNCONDITIONALLY here, in declared order, regardless of
-    # whether bin/install-health/ exists under claude_klabauter_root at all. The trust
+    # whether bin/install-health/ exists under agent_klabauter_root at all. The trust
     # gate above has already validated plugin_root before this point, which
     # is what preserves ensure-python3-exe-shim's ordering constraint (its
     # bash oracle sourced coordinator-trusted-root-guard.sh before doing
@@ -689,7 +689,7 @@ def _run_legs(plugin_root: str, claude_klabauter_root: str, script_path: Optiona
                 declared_scripts.add(entrypoint.nt_launcher)
             try:
                 rc = subprocess.call(
-                    [*entrypoint.argv(claude_klabauter_root)], **no_console_passthrough_kwargs()
+                    [*entrypoint.argv(agent_klabauter_root)], **no_console_passthrough_kwargs()
                 )
             except OSError as exc:
                 print(f"[install-health] FAIL: {leg_name} {exc}", file=sys.stderr)
@@ -701,7 +701,7 @@ def _run_legs(plugin_root: str, claude_klabauter_root: str, script_path: Optiona
             continue
 
         try:
-            rc = entrypoint(plugin_root, claude_klabauter_root)
+            rc = entrypoint(plugin_root, agent_klabauter_root)
         except Exception as exc:  # pragma: no cover - defensive parity with the OSError branch above
             print(f"[install-health] FAIL: {leg_name} raised: {exc}", file=sys.stderr)
             failures += 1
@@ -710,7 +710,7 @@ def _run_legs(plugin_root: str, claude_klabauter_root: str, script_path: Optiona
             print(f"[install-health] FAIL: {leg_name} exit={rc}", file=sys.stderr)
             failures += 1
 
-    health_dir = os.path.join(claude_klabauter_root, "coordinator", "bin", "install-health")
+    health_dir = os.path.join(agent_klabauter_root, "coordinator", "bin", "install-health")
 
     declared_names = frozenset(name for name, _ in _NATIVE_LEGS)
 
@@ -724,7 +724,7 @@ def _run_legs(plugin_root: str, claude_klabauter_root: str, script_path: Optiona
                 continue
             if stem in declared_names:
                 continue
-            if entry.path in declared_scripts or os.path.relpath(entry.path, claude_klabauter_root) in declared_scripts:
+            if entry.path in declared_scripts or os.path.relpath(entry.path, agent_klabauter_root) in declared_scripts:
                 continue
             print(
                 f"[install-health] REFUSED: {basename} is not a declared leg -- "

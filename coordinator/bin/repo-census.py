@@ -9,7 +9,7 @@ Purpose: subsumes the three shell pipelines (language census via `find | sed |
 sort | uniq`, per-language import-edge extraction via `grep`, cross-reference
 counting via `grep -rl | wc -l`) that coordinator-content-repo's `pipelines/deep-research/
 repo-research-internals.md` § Phase 1.5 formerly spelled out as copy-paste shell
-shapes for the deep-research Pipeline B EM to retype. Ops belong in the claude-klabauter
+shapes for the deep-research Pipeline B EM to retype. Ops belong in the agent-klabauter
 engine, not in instruction-surface fences — see coordinator-content-repo's
 coordinator/docs/wiki/coordinator-tripwires.md (greppable token
 NO-MULTI-LINE-SHELL-FENCE / SKILLS-CARRY-NO-CODE) and
@@ -19,7 +19,7 @@ original citation's other nested section, "Build For Someone Else's Machine",
 is dropped here deliberately — it was unrelated nesting, not a lost pointer).
 
 Unlike most `coordinator/bin/` entrypoints, repo-census does NOT operate on
-THIS repo (or any repo claude-klabauter "owns") — its target is an arbitrary repository
+THIS repo (or any repo agent-klabauter "owns") — its target is an arbitrary repository
 this tool has never seen before, supplied as a positional argument, used by
 the deep-research repo pipeline to scope specialist deep-reads on repos we do
 not own. There is no dependency on `coordinator_core` (no trampoline) — this

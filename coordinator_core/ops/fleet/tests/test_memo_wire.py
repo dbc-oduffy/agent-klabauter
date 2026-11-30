@@ -54,11 +54,11 @@ def _make_claude_home(tmp_path: Path, repos: dict[str, Path], local_text: str | 
 @pytest.fixture
 def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     receiver = _make_repo(tmp_path, "project-rag")
-    mirror = _make_repo(tmp_path, "claude-klabauter")
+    mirror = _make_repo(tmp_path, "agent-klabauter")
     no_checkout = tmp_path / "project-gone"
     home = _make_claude_home(
         tmp_path,
-        {"project_rag": receiver, "claude_klabauter": mirror, "project_gone": no_checkout},
+        {"project_rag": receiver, "agent_klabauter": mirror, "project_gone": no_checkout},
     )
     monkeypatch.setenv("CLAUDE_HOME", str(home))
     return {"receiver": receiver, "mirror": mirror, "tmp": tmp_path}
@@ -110,7 +110,7 @@ def test_unknown_receiver_without_suggestion(registry) -> None:
 
 
 def test_mirror_refused(registry) -> None:
-    refusal = resolve_receiver("claude-klabauter-em")
+    refusal = resolve_receiver("agent-klabauter-em")
     assert isinstance(refusal, WireRefusal)
     assert "resolves to a publish mirror, which has no inbox." in refusal.message
 
@@ -259,9 +259,9 @@ def test_delivered_filename_pattern() -> None:
 
 # mirror-only box -------------------------------------------------------
 
-_KLABAUTER_EM = "claude-klabauter-em"
+_KLABAUTER_EM = "agent-klabauter-em"
 _CONTENT_ROOT_EM = "content-root-em"
-_MIRROR_OWNER_EM = "claude-klabauter-em"
+_MIRROR_OWNER_EM = "agent-klabauter-em"
 
 
 def _mirror_only_box(
@@ -278,11 +278,11 @@ def _mirror_only_box(
     sits under tmp_path."""
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.delenv("MACHINE_LOCAL_IMPL", raising=False)
-    mirror = _make_repo(tmp_path, "claude-klabauter")
+    mirror = _make_repo(tmp_path, "agent-klabauter")
     if marked:
         (mirror / "PUBLISH_MIRROR").write_text("m\n", encoding="utf-8")
     gem = home_root if home_root is not None else _make_repo(tmp_path, "gem-box")
-    repos = {"claude_klabauter": mirror, **(extra_repos or {})}
+    repos = {"agent_klabauter": mirror, **(extra_repos or {})}
     claude_home = _make_claude_home(tmp_path, repos)
     machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
     local = machine_local / "registry.local.toml"
@@ -293,7 +293,7 @@ def _mirror_only_box(
     )
     if declared:
         (machine_local / "registry.toml").write_text(
-            "schema = 1\n\n[publish.mirrors.claude_klabauter]\n"
+            "schema = 1\n\n[publish.mirrors.agent_klabauter]\n"
             f'owner = "{_MIRROR_OWNER_EM}"\npath = {json.dumps(str(mirror))}\n',
             encoding="utf-8",
         )
@@ -335,8 +335,8 @@ def test_mirror_only_box_known_receivers_resolve_to_the_gem_home(
 def test_mirror_only_box_registered_owner_is_not_diverted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    owner = _make_repo(tmp_path, "claude-klabauter")
-    box = _mirror_only_box(tmp_path, monkeypatch, extra_repos={"claude_klabauter": owner})
+    owner = _make_repo(tmp_path, "agent-klabauter")
+    box = _mirror_only_box(tmp_path, monkeypatch, extra_repos={"agent_klabauter": owner})
     for receiver in (_KLABAUTER_EM, _MIRROR_OWNER_EM):
         target = _resolve(receiver, tmp_path)
         assert isinstance(target, DeliveryTarget), receiver

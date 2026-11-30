@@ -1499,7 +1499,7 @@ def test_consumed_handoff_completeness_leg_a_indeterminate_when_heading_present_
 # ---------------------------------------------------------------------------
 # Leg A, kind: session-handoff — cross-repo/inbox/2026-08-03-coordinator-content-repo-em-
 # wsc-leg-a-session-handoff-kind-blind.md: that kind never carries its own
-# `## Acceptance criteria` (0/34 in coordinator-content-repo's corpus, 0/22 in claude-klabauter's),
+# `## Acceptance criteria` (0/34 in coordinator-content-repo's corpus, 0/22 in agent-klabauter's),
 # so leg A joins its `deliverable_id` frontmatter to the governing plan's own
 # `deliverable_id` instead — the retired `plan:` frontmatter pointer's
 # replacement, per PM ruling R2 (docs/plans/2026-08-04-terminal-state-

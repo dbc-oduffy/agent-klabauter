@@ -812,10 +812,10 @@ class TestBtPython3InvocationLeavesTheAdvisoryHotPath:
             assert key_before != key_after
 
     def test_half_b_cache_key_folds_the_resolved_machine_local_impl(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from coordinator_core import _claude_klabauter_root
+        from coordinator_core import _agent_klabauter_root
         from coordinator_core.bash_guards import _rewrite_support
 
-        monkeypatch.setattr(_claude_klabauter_root, "_machine_local_impl", lambda: "/nonexistent/impl-A.py")
+        monkeypatch.setattr(_agent_klabauter_root, "_machine_local_impl", lambda: "/nonexistent/impl-A.py")
         key = _rewrite_support._bt_python3_invocation_cache_key()
         assert key is not None and key[0] == "/nonexistent/impl-A.py"
 

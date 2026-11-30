@@ -26,7 +26,7 @@ _ROOT_VARS = ("COORDINATOR_SETTINGS_HOME", "CLAUDE_HOME", "CLAUDE_CONFIG_DIR")
 
 
 def _load_setup():
-    spec = importlib.util.spec_from_file_location("_claude_klabauter_setup_f42_falsifier", _SETUP_PY)
+    spec = importlib.util.spec_from_file_location("_agent_klabauter_setup_f42_falsifier", _SETUP_PY)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

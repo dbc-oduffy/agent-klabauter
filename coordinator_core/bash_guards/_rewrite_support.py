@@ -214,7 +214,7 @@ _GIT_GLOBAL_OPT_NO_ARG_SIMPLE = frozenset(
 
 def _bt_python3_invocation_cache_path() -> str:
     """On-disk location for `_bt_python3_invocation`'s cross-process cache.
-    Prefers claude-klabauter's own `state/cache/` (this repo's disk-truth substrate,
+    Prefers agent-klabauter's own `state/cache/` (this repo's disk-truth substrate,
     never `~/.claude` -- a plane this repo owns none of, see CLAUDE.md
     § What this repo is); falls back to the OS temp dir if `state/` cannot
     be created (read-only checkout, permissions), matching the fail-open
@@ -249,7 +249,7 @@ def _bt_python3_invocation_cache_key() -> Optional[List[Any]]:
     Returns ``None`` (never cache) on `_machine_local_impl` import failure -- the same
     condition `_bt_python3_invocation` itself falls open to `"python3"` on."""
     try:
-        from coordinator_core._claude_klabauter_root import _machine_local_impl
+        from coordinator_core._agent_klabauter_root import _machine_local_impl
     except ImportError:
         return None
     impl = _machine_local_impl()

@@ -1,7 +1,7 @@
 # coordinator → touch-record.jsonl v1 producer contract (STABLE CONSUMER SURFACE)
 
 > **What this is.** The producer-side contract of the per-claimant touched-files record
-> (`touch-record.jsonl`) that claude-klabauter's `coordinator_core.session.touch_record` writes. External
+> (`touch-record.jsonl`) that agent-klabauter's `coordinator_core.session.touch_record` writes. External
 > consumers (example-cockpit-repo's per-EM activity view, DoE tooling) may read these files directly
 > from disk; this file declares which parts of the line shape they may rely on.
 >

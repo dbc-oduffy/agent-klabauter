@@ -279,6 +279,91 @@ def test_clean_overlay_leg_argv_still_refuses_a_non_py_target(repo, monkeypatch,
     assert not v.allowed and v.leg == "scope"
 
 
+def _entry_denial(repo, tool_name, command):
+    from coordinator_core.bash_guards import check_test_suite_invocation as guard
+
+    payload = {
+        "tool_name": tool_name,
+        "tool_input": {"command": command},
+        "cwd": str(repo),
+        "agent_type": adm.TEST_RUNNER_TYPE,
+        "agent_id": "agent-1",
+        "session_id": SESSION,
+    }
+    result = guard.check(payload)
+    text = str(result) if result is not None else ""
+    return text if getattr(result, "verdict_kind", "") == "deny" else None
+
+
+_DRIVE = "D" + ":"
+_DRIVE_TEST = _DRIVE + "\\proj\\tests\\test_a.py"
+
+
+@pytest.mark.parametrize("tool_name", ["Bash", "PowerShell"])
+@pytest.mark.parametrize(
+    "flag",
+    ["", "--basetemp=" + _DRIVE + "\\bt ", "--junitxml=" + _DRIVE + "\\r.xml ", "--rootdir=" + _DRIVE + "\\proj "],
+    ids=["bare", "basetemp-eq", "junitxml-eq", "rootdir-eq"],
+)
+def test_entry_admits_backslash_drive_letter_test_file(repo, monkeypatch, tool_name, flag):
+    _touched(monkeypatch, [])
+    command = "python -m pytest %s%s" % (flag, _DRIVE_TEST)
+    assert _entry_denial(repo, tool_name, command) is None
+
+
+@pytest.mark.parametrize("tool_name", ["Bash", "PowerShell"])
+def test_entry_still_refuses_a_non_file_target_and_names_it(repo, monkeypatch, tool_name):
+    _touched(monkeypatch, [])
+    denial = _entry_denial(repo, tool_name, "python -m pytest --basetemp=" + _DRIVE + "\\bt notes.txt")
+    assert denial is not None and "notes.txt" in denial
+
+
+def test_entry_still_refuses_a_stray_colon_target(repo, monkeypatch):
+    _touched(monkeypatch, [])
+    denial = _entry_denial(repo, "PowerShell", "python -m pytest : %s" % _DRIVE_TEST)
+    assert denial is not None and "not :" in denial
+
+
+def test_powershell_tokenizer_keeps_bare_drive_target_whole_and_splits_flag_value():
+    from coordinator_core.bash_guards import check_test_suite_invocation as guard
+    from coordinator_core.bash_guards._heavy_command_class import _pytest_targets
+
+    ps = guard._Dialect.POWERSHELL
+    bare = guard._segment_argvs("python -m pytest " + _DRIVE_TEST, ps)[0]
+    assert len([t for t in bare if t.endswith(".py")]) == 1 and ":" not in bare
+    flagged = guard._segment_argvs("python -m pytest --basetemp=" + _DRIVE + "\\bt " + _DRIVE_TEST, ps)[0]
+    assert ":" in flagged
+    assert len(_pytest_targets(flagged[3:])) == 1
+
+
+_SPLIT_DRIVE_CASES = [
+    (["--basetemp", "F", ":", "/scratch/bt"], "space-flag-fwd"),
+    (["--basetemp", "F", ":", "\\scratch\\bt"], "space-flag-back"),
+    (["--basetemp=F", ":", "/scratch/bt"], "eq-flag-fwd"),
+    (["F", ":", "\\scratch\\t_x.py"], "bare-drive-target"),
+]
+
+
+@pytest.mark.parametrize("prefix", [c[0] for c in _SPLIT_DRIVE_CASES], ids=[c[1] for c in _SPLIT_DRIVE_CASES])
+def test_split_drive_path_tokens_are_rejoined_not_targets(prefix):
+    from coordinator_core.bash_guards._heavy_command_class import _pytest_targets
+
+    args = prefix + [_DRIVE_TEST]
+    targets = _pytest_targets(args)
+    assert ":" not in targets and "F" not in targets
+    if prefix[0] == "F":
+        assert targets == ["F" + ":" + "\\scratch\\t_x.py", _DRIVE_TEST]
+    else:
+        assert targets == [_DRIVE_TEST]
+
+
+def test_split_drive_rejoin_leaves_a_genuine_stray_colon_a_target():
+    from coordinator_core.bash_guards._heavy_command_class import _pytest_targets
+
+    assert ":" in _pytest_targets(["--basetemp", "F", ":", _DRIVE_TEST])
+    assert ":" in _pytest_targets([":", _DRIVE_TEST])
+
+
 def test_clean_overlay_leg_argv_still_refuses_a_bare_run(repo, monkeypatch):
     _touched(monkeypatch, [TOUCHED])
     v = adm.test_run_verdict(_payload(adm.TEST_RUNNER_TYPE), [_leg_argv(repo, [])], str(repo), is_subagent=True)

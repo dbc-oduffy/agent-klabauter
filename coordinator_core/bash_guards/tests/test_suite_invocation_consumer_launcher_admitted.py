@@ -1,4 +1,4 @@
-"""In a repo that is not claude-klabauter, a workflow leg's scoped launcher command and its file-scoped fallback
+"""In a repo that is not agent-klabauter, a workflow leg's scoped launcher command and its file-scoped fallback
 reach no suite-guard deny; broad shapes stay denied."""
 
 from __future__ import annotations

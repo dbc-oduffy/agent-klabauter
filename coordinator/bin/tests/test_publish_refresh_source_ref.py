@@ -1,4 +1,4 @@
-"""dest-refresh checks a peer publish against the round's pin for the source root, never claude-klabauter's commit for another repo."""
+"""dest-refresh checks a peer publish against the round's pin for the source root, never agent-klabauter's commit for another repo."""
 from __future__ import annotations
 
 import importlib.util
@@ -20,7 +20,7 @@ def _load_publish_module():
 
 publish = _load_publish_module()
 
-ENGINE_TREE = str(Path("/repos/claude-klabauter"))
+ENGINE_TREE = str(Path("/repos/agent-klabauter"))
 DOE = str(Path("/repos/doe"))
 
 
@@ -35,11 +35,11 @@ def test_a_foreign_source_root_gets_its_own_round_pin(toplevels):
     assert publish._refresh_source_ref(Path(DOE), {DOE: "d" * 40, ENGINE_TREE: "m" * 40}) == "d" * 40
 
 
-def test_the_claude_klabauter_root_gets_the_commit_override(toplevels):
+def test_the_agent_klabauter_root_gets_the_commit_override(toplevels):
     assert publish._refresh_source_ref(Path(ENGINE_TREE), {}) == "m" * 40
 
 
-def test_an_unpinned_foreign_root_falls_back_to_head_never_the_claude_klabauter_commit(toplevels):
+def test_an_unpinned_foreign_root_falls_back_to_head_never_the_agent_klabauter_commit(toplevels):
     assert publish._refresh_source_ref(Path(DOE), {}) == "HEAD"
 
 

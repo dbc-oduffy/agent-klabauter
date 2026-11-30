@@ -2007,7 +2007,7 @@ def _read_agent_touch_record_as_legacy_lines(sink_path: "Path | str") -> Tuple[L
     claimed nothing" -- it means "this dir predates the migration and this seam
     cannot speak for it." `reap_orphaned_agent_dirs` fails closed on exactly
     that shape (its R3a rail), because its action is ``rm -rf``. Verified
-    2026-08-27 on the claude-klabauter corpus: 0 legacy-only agent dirs, and across the
+    2026-08-27 on the agent-klabauter corpus: 0 legacy-only agent dirs, and across the
     123 dirs carrying both records, 0 live TOUCH claims present in
     ``touched.txt`` and absent from the jsonl -- the 1,257 legacy-only lines
     are all RELEASE events, which are correctly dropped here.
@@ -5447,7 +5447,7 @@ def _drop_owned_agent_dirs(sid: str, sdir: str, base: str) -> None:
     dropped here. That path belongs to
     ``coordinator_core.ops.session.reap._reap_stale_agents``'s cadence
     sub-reap (registered again since 2026-08-25 — the memo
-    ``2026-08-14-claude-klabauter-em-session-reaper-lost-its-caller.md`` was
+    ``2026-08-14-agent-klabauter-em-session-reaper-lost-its-caller.md`` was
     actioned, and the caller is coordinator-content-repo's ``sweep-boot.py`` leg) and
     to ``coordinator_core.ops.reap_orphaned_agent_dirs``'s four-rail orphan
     sweep. Do not read this function's presence as full coverage.

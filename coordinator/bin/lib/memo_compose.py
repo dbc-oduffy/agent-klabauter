@@ -131,7 +131,7 @@ def compose_frontmatter(
                  readers apply an 'ask' default for unlabelled memos).
         scoped_to: Optional nested {artifact, version|sha, seam} mapping —
                  same shape `_build_scoped_to` (cross-repo-memo) assembles
-                 and claude-klabauter's memo.send op composes into engine-delivered
+                 and agent-klabauter's memo.send op composes into engine-delivered
                  memos. Rendered AFTER kind:/supersedes:, mirroring
                  memo_send.py's field order. Omitted entirely when None or
                  empty (no `scoped_to:` line at all) — never emitted as a

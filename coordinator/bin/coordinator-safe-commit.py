@@ -6,7 +6,7 @@ Port of the bash `coordinator-safe-commit` (Phase 3, scoped-safety-commits
 plan) onto `coordinator_core.session` (core/liveness/scope/claims), in-process
 imported via the `cc_invoke.resolve_engine_root` seam (self-location-first —
 engine-root env (COORDINATOR_ENGINE_ROOT, or its legacy spelling
-CLAUDE_KLABAUTER_ROOT) -> walk-up to this script's own enclosing checkout -> the
+AGENT_KLABAUTER_ROOT) -> walk-up to this script's own enclosing checkout -> the
 pointer-file/registry ladder) — the DR-047
 Python-caller-shape ruling (the Director of Engineering, 2026-07-22; see
 docs/plans/2026-07-22-coordinator-session-family-repoint-and-delete.md
@@ -323,7 +323,7 @@ class MissingSeparatorError(UsageError):
 
 
 def _import_session():
-    """Resolve claude-klabauter root (cc_invoke.require_engine_on_path seam, wrapping
+    """Resolve agent-klabauter root (cc_invoke.require_engine_on_path seam, wrapping
     resolve_engine_root's ladder, DR-047) and import the four
     coordinator_core.session submodules this port needs.
     Mirrors the refresh-queries.py in-process-import precedent."""
@@ -869,7 +869,7 @@ def _holder_context(
 
     A bare `sid[:8]` is not an address, and worse, it is stale by default: a
     session RE-POINTS its id while keeping its name (measured 2026-08-31 by
-    claude-klabauter-ad: six re-points across five of twelve peers in one
+    agent-klabauter-ad: six re-points across five of twelve peers in one
     shift, one session twice). So the sid printed here can name a session
     that no longer exists under it, and attributing on one produced a
     three-hop misattribution that reached a peer's execution wave as a false
@@ -1739,7 +1739,7 @@ def _reconcile_after_indeterminate(
     # the commit landed; absence cannot distinguish "did not happen" from "has
     # not happened yet", because the engine may still be inside its own budget
     # writing it. Reporting absence as "a retry is safe" is an INSTRUCTION, and
-    # it is wrong exactly when the hazard is real -- claude-klabauter-15 followed
+    # it is wrong exactly when the hazard is real -- agent-klabauter-15 followed
     # it at ~20:20 against a commit that had in fact landed (455cbdf53), and
     # only escaped a duplicate because the retry found the pathspec clean.
     # See state/lessons/2026-08-26-a-reconcile-that-runs-too-soon-says-retry-
@@ -3657,7 +3657,7 @@ def do_scoped(
         # INDEX and could silently absorb a concurrent sibling's staged
         # file (coordinator-content-repo 726925b2). Scope COMPUTATION above (my_scope,
         # orphan_claimed_paths) is unchanged; only the write mechanism is
-        # repointed. sys.path already carries claude_klabauter_root at this point
+        # repointed. sys.path already carries agent_klabauter_root at this point
         # (main() runs _import_session() before dispatching to do_scoped).
         from coordinator_core.ops.ceremony import git_native  # noqa: PLC0415
 
@@ -3897,7 +3897,7 @@ def do_scope_from(args: "Args", session_id: str, cs_core, cs_liveness, cs_scope,
         # file (coordinator-content-repo 726925b2) -- the same horn do_scoped's no-orphan
         # sibling branch was closed against. Scope COMPUTATION above
         # (my_scope) is unchanged; only the write mechanism is repointed.
-        # sys.path already carries claude_klabauter_root at this point (main() runs
+        # sys.path already carries agent_klabauter_root at this point (main() runs
         # _import_session() before dispatching to do_scope_from).
         from coordinator_core.ops.ceremony import git_native  # noqa: PLC0415
 

@@ -175,7 +175,7 @@ def _drive_cmd_round(monkeypatch, repos, *, dest_root, extra=()):
         return 0
 
     monkeypatch.setattr(_mod, "_cmd_round_default", fake_default)
-    argv = ["claude-klabauter", *extra]
+    argv = ["agent-klabauter", *extra]
     if dest_root is not None:
         argv += ["--dest-root", str(dest_root)]
     return _mod._cmd_round(_mod._build_parser().parse_args(argv)), seen
@@ -205,7 +205,7 @@ def test_cmd_round_refusal_returns_usage_and_never_reaches_the_round(monkeypatch
     monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda root: str(repos.live))
     monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r: str(repos.live))
     monkeypatch.setattr(_mod, "_resolve_dest", lambda t, r: repos.live_dest)
-    args = _mod._build_parser().parse_args(["claude-klabauter", "--dest-root", str(repos.live)])
+    args = _mod._build_parser().parse_args(["agent-klabauter", "--dest-root", str(repos.live)])
     assert _mod._cmd_round(args) == _mod._EXIT_USAGE
     assert reached == []
 
@@ -220,9 +220,9 @@ def _capture_publish_argv(monkeypatch, tmp_path, dest, override):
     monkeypatch.setattr(_mod, "_run", fake_run)
     monkeypatch.setattr(_mod, "_round_held_lock", lambda *a, **k: contextlib.nullcontext(),
                         raising=False)
-    args = _mod._build_parser().parse_args(["claude-klabauter", "--no-publish"])
+    args = _mod._build_parser().parse_args(["agent-klabauter", "--no-publish"])
     kwargs = {"override": override} if override is not None else {}
-    _mod._cmd_round_default(args, "claude-klabauter", str(tmp_path), str(tmp_path), dest,
+    _mod._cmd_round_default(args, "agent-klabauter", str(tmp_path), str(tmp_path), dest,
                             tmp_path, **kwargs)
     return next(c for c in cmds if str(_mod._PUBLISH) in c)
 

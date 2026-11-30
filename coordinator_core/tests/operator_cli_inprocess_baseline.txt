@@ -149,7 +149,7 @@ coordinator/bin/query-commit-closures.py
 # (`sections/goals.py:collect`, `rollups.collect`) that has NO registered op
 # behind it, so there is no op name for `run_op_main` to route to. Both
 # deliberately reuse `op_trampoline.resolve_repo_root_or_exit()` /
-# `resolve_claude_klabauter_root_or_exit()` only, per their own module docstrings,
+# `resolve_agent_klabauter_root_or_exit()` only, per their own module docstrings,
 # which cite this exact reasoning and this exact sibling file.
 coordinator/bin/query-completion-receipts.py
 coordinator/bin/query-completion-rollups.py

@@ -55,7 +55,7 @@ def test_delivery_path_equals_wire_target(sender_and_receiver) -> None:
     today = delivered[0][: len("YYYY-MM-DD")]
     target = resolve_delivery_target(
         "example-retrieval-repo-em", sender_worktree=sender_repo,
-        from_id="claude-klabauter-engine", topic="wire-topic", today=today,
+        from_id="agent-klabauter-engine", topic="wire-topic", today=today,
     )
     assert isinstance(target, DeliveryTarget)
     assert target.filename == delivered[0]
@@ -67,7 +67,7 @@ def test_empty_slug_from_is_a_setup_error_and_writes_nothing(sender_and_receiver
     draft = _write_draft(sender_repo, "punct-from-topic")
     draft.write_text(
         draft.read_text(encoding="utf-8").replace(
-            'from: "claude-klabauter-engine"', 'from: "!!!"'
+            'from: "agent-klabauter-engine"', 'from: "!!!"'
         ),
         encoding="utf-8", newline="\n",
     )

@@ -22,7 +22,7 @@ hook = load('unimatrix-codex-hook-sessionstart')
 router = load('unimatrix-peer-router')
 SID = '01a1b63b-acfb-78d1-86f2-a74ad6ca4572'
 OTHER = '01a1b63c-040a-76f2-a9b9-929d9a0d0098'
-CLI_ROOT = {SID: {'id': SID, 'cwd': '/work/claude-klabauter', 'source': 'cli',
+CLI_ROOT = {SID: {'id': SID, 'cwd': '/work/agent-klabauter', 'source': 'cli',
                   'thread_source': 'user', 'agent_path': None}}
 # Router construction reads the live Codex DB; routing tests pin roots so the host's DB never decides.
 CLI_ROOTS = {**CLI_ROOT, **{OTHER: {**CLI_ROOT[SID], 'id': OTHER}}}
@@ -30,7 +30,7 @@ CLI_ROOTS = {**CLI_ROOT, **{OTHER: {**CLI_ROOT[SID], 'id': OTHER}}}
 
 def address(**updates):
     return {'schema_version': 1, 'provider': 'codex', 'session_id': SID,
-            'address_version': 1, 'name': 'claude-klabauter-codex-machine-a-27', 'box': 'Machine-a', **updates}
+            'address_version': 1, 'name': 'agent-klabauter-codex-machine-a-27', 'box': 'Machine-a', **updates}
 
 
 def write_binding(directory, row):
@@ -51,8 +51,8 @@ def test_projection_preserves_engine_alias_and_remote_source_box():
 @pytest.mark.parametrize('updates', [
     {'schema_version': True}, {'schema_version': 2}, {'provider': 'claude'},
     {'session_id': OTHER}, {'session_id': SID.upper()}, {'address_version': True},
-    {'address_version': 2}, {'name': '../escape'}, {'name': 'claude-klabauter-codex-machine-a-0'},
-    {'name': 'claude-klabauter-codex-machine-a-9223372036854775808'}, {'box': ''},
+    {'address_version': 2}, {'name': '../escape'}, {'name': 'agent-klabauter-codex-machine-a-0'},
+    {'name': 'agent-klabauter-codex-machine-a-9223372036854775808'}, {'box': ''},
 ])
 def test_malformed_claimed_owned_address_is_refused(updates):
     with pytest.raises(pc.PeerConfigError):
@@ -96,7 +96,7 @@ def test_engine_cannot_change_owned_alias_on_resume(tmp_path):
     hook.register_peer(peers, address()['name'], 'codex', SID, address=address())
     before = peers.read_bytes()
     with pytest.raises(ValueError, match='immutable'):
-        hook.register_peer(peers, 'new-name', 'codex', SID, address=address(name='claude-klabauter-codex-machine-a-29'))
+        hook.register_peer(peers, 'new-name', 'codex', SID, address=address(name='agent-klabauter-codex-machine-a-29'))
     assert peers.read_bytes() == before
 
 

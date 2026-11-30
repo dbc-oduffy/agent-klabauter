@@ -54,7 +54,7 @@ for _p in (str(_BIN_DIR / "lib"),):
 
 # `claude-machine-local.{sh,ps1}` are DoE-owned templates
 # (coordinator-content-repo/coordinator/templates/bin/) -- they are NOT vendored into
-# claude-klabauter's own tree (same D5-shaped split as canonical-structure.yaml; see
+# agent-klabauter's own tree (same D5-shaped split as canonical-structure.yaml; see
 # coordinator_core/install/scaffold_structure.py module docstring). A prior
 # `Path(__file__).../ "templates" / "bin"` resolution here assumed a
 # monorepo layout that never held on this checkout -- resolve via

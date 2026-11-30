@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# archive-stamp-cli — CLI trampoline over claude-klabauter
+# archive-stamp-cli — CLI trampoline over agent-klabauter
 # coordinator_core.archive_stamp (handoff/memo/plan lifecycle frontmatter
 # writes). Direct-import variant (template-variant #1, per
 # tasks/2026-07-16-clean-slate-recon/r1-doe-port-template.md § 1): a plain
@@ -92,7 +92,7 @@
 # node/content-root resolution step of its own).
 # A missing/unresolvable the engine root (this trampoline's own transport failure,
 # distinct from any mapped function's business exit code) exits 3 — the
-# dedicated code below, since that failure means "the claude-klabauter engine could not
+# dedicated code below, since that failure means "the agent-klabauter engine could not
 # be reached," never silently degraded to 0.
 from __future__ import annotations
 """archive-stamp-cli — see the # comment block above for the RAG-bait purpose
@@ -111,7 +111,7 @@ def _import_module():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     import coordinator_core.archive_stamp as _mod
 
     return _mod
@@ -515,7 +515,7 @@ def _resolve_prose(
     emits its own verb-specific "required" refusal and usage line unchanged.
 
     Delegates to `coordinator_core.argv_fidelity` (imported lazily: this file
-    must answer `--help` and a usage error without a resolvable CLAUDE_KLABAUTER_ROOT, so
+    must answer `--help` and a usage error without a resolvable AGENT_KLABAUTER_ROOT, so
     nothing engine-side may be imported at module scope). `refuse_newline_argv`
     runs FIRST -- a newline-bearing inline value is refused on its own terms,
     naming the file sibling, rather than surfacing as some downstream mutual-
@@ -666,7 +666,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     # After the help early-returns (a help request must still answer), before the
-    # engine import (a usage error must not need a resolvable CLAUDE_KLABAUTER_ROOT).
+    # engine import (a usage error must not need a resolvable AGENT_KLABAUTER_ROOT).
     _bad_flag = _reject_unknown_flags(subcmd, rest)
     if _bad_flag is not None:
         return _bad_flag
@@ -674,7 +674,7 @@ def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
     except RuntimeError as exc:
-        print(f"archive-stamp-cli: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"archive-stamp-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(f"archive-stamp-cli: coordinator_core.archive_stamp not importable: {exc}", file=sys.stderr)
@@ -688,7 +688,7 @@ def main(argv: list[str]) -> int:
         # fixed 2nd positional slot. The prior positional-only match silently dropped
         # the fallback flag when --sha preceded it (`stamp-shipped-in <path> --sha
         # <sha> --allow-branch-tip-fallback`) — a detect-then-silently-drop footgun.
-        # --sha is a claude-klabauter-added capability (commit 3103ea3e) with no bash oracle
+        # --sha is a agent-klabauter-added capability (commit 3103ea3e) with no bash oracle
         # equivalent (coordinator-archive-stamp.sh, retired 2026-07-19 BIG_PORT); both
         # flags are now scanned independently of position/order.
         allow_fallback = "--allow-branch-tip-fallback" in rest[1:]

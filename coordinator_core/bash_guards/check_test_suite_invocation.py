@@ -249,7 +249,7 @@ Negative spec for the public API -- what it deliberately does NOT do:
   - It does NOT self-apply the ``position`` label as an allow/deny policy.
     ``position`` is advisory metadata describing where a match sits
     (fenced code, inline code, negated/quoted, imperative instruction, or
-    undeterminable) -- claude-klabauter classifies, the CALLING guard decides what a
+    undeterminable) -- agent-klabauter classifies, the CALLING guard decides what a
     given position means for its own allow/deny policy. A brief that quotes
     the whole deny-list under a "delete this from the agent" instruction
     must still classify every match; the caller, not this module, decides
@@ -336,7 +336,7 @@ test``/``run-script test``, and the ``pnpm``/``yarn`` equivalents) as
 unscoped regardless of trailing args; ``bun test`` keeps routing through
 ``_classify_js_runner`` because it invokes bun's own built-in runner with
 no forwarding layer to lose args across. This is NOT a new DR-088 ruling
-(no "R10") -- DR-088's Tier-T definition is unchanged, only claude-klabauter's scope
+(no "R10") -- DR-088's Tier-T definition is unchanged, only agent-klabauter's scope
 DERIVATION for this one shape changed. Same class as R9 (a run that NAMES
 narrow scope but COVERS wide scope), in its arg-forwarding variant. Spec
 backlink: cross-repo/inbox/2026-07-30-example-cockpit-repo-em-tier-u-guard-
@@ -390,7 +390,7 @@ configured ``testpaths``, zero collection required). Same class as the
 2026-07-30 pnpm and 2026-08-03 R9 corrections above (a run that NAMES narrow
 scope but COVERS wide scope), in its selection-flag variant -- NOT a new
 DR-088 ruling ("R10"); DR-088's Tier-T definition is unchanged, only
-Claude-klabauter's scope DERIVATION for this shape changed. Spec backlink:
+Agent-klabauter's scope DERIVATION for this shape changed. Spec backlink:
 cross-repo/inbox/2026-08-14-example-retrieval-repo-em-em-level-expensive-command-guard-
 question.md
 
@@ -1515,7 +1515,7 @@ def _classify_pytest(args: Sequence[str], testpaths: Sequence[str],
     Same class as the 2026-07-30 pnpm arg-forwarding and 2026-08-03 R9
     unexpanded-glob corrections above (a run that NAMES narrow scope but
     COVERS wide scope) -- NOT a new DR-088 ruling ("R10"). DR-088's Tier-T
-    definition is unchanged; only claude-klabauter's scope DERIVATION for this one
+    definition is unchanged; only agent-klabauter's scope DERIVATION for this one
     shape (a name-pattern/selection flag alongside a testpaths-root
     positional) changed. See the dated docstring entry below for the
     incident and spec backlink.
@@ -1786,7 +1786,7 @@ def _classify_package_manager(base: str, args: Sequence[str],
     Tier T and both ran unscoped. This is the same class as DR-088's R9 --
     a run that NAMES a narrow scope but COVERS a wide one -- in its
     arg-forwarding variant; DR-088's Tier-T definition is unchanged, only
-    claude-klabauter's scope DERIVATION for this shape changed. Not a new DR-088
+    agent-klabauter's scope DERIVATION for this shape changed. Not a new DR-088
     ruling; do not read this as "R10".
 
     Negative spec: resolving ``package.json``'s ``scripts.<name>`` and
@@ -3294,13 +3294,13 @@ def _pytest_directory_args(segments_argv: Sequence[Sequence[str]],
       would -- narrowing the runner-facing grammar of the argument does not
       change what it is scoped to. Widening the file carve-out to its glob
       form is the consistent reading, not a new exception.
-    Hot-path cost, measured 2026-08-03 on claude-klabauter at ~4.2k files rather than
+    Hot-path cost, measured 2026-08-03 on agent-klabauter at ~4.2k files rather than
     reasoned about: the ``any()`` short-circuits on the first directory match,
     so the realistic patterns cost ~0ms (``coordinator_core/*/tests`` and
     ``**/tests`` both hit immediately). The worst case is a ``**`` pattern
     matching NOTHING -- nothing to short-circuit on, so the generator is drained
     and the whole tree is walked: ~62ms here. That is affordable for a
-    ``PreToolUse`` guard on this repo and the walk is bounded by claude-klabauter's own
+    ``PreToolUse`` guard on this repo and the walk is bounded by agent-klabauter's own
     size (the guard is inert outside it). A future reader porting this leg to a
     substantially larger tree should re-measure before assuming it still holds
     -- this note exists so that check is possible without re-deriving the cost

@@ -114,7 +114,7 @@ at all, not to re-derive the existing one with a different recipe.
 
 Spec backlink: coordinator-content-repo coordinator/skills/execute-plan/SKILL.md § Phase 4,
 docs/plans/2026-07-27-plan-line-item-resolution-model.md § C7 (AC7/AC8/AC9),
-docs/plans/2026-08-03-klabauter-rows-relocate-into-claude-klabauter.md § C5/C6
+docs/plans/2026-08-03-klabauter-rows-relocate-into-agent-klabauter.md § C5/C6
 (disposition_ref evidence), docs/plans/2026-08-20-the-close-ceremony-stops-
 paying-for-the-join.md § C3 (deletes the commit-subject/Deliverable-Id join,
 the cross-repo sibling scan, and the AC8 auto-resolve consumer described
@@ -448,7 +448,7 @@ def _plan_execution_authorized_sha(plan_text: str) -> Optional[str]:
 #: not-shipped, never a guess.
 #: Widened (Defect fix, false-positive-stamp incident) to tolerate a
 #: trailing suffix after the heading text itself -- a real corpus heading
-#: (`## Dispatch Ledger — claude-klabauter [M] slice`) never matched the old
+#: (`## Dispatch Ledger — agent-klabauter [M] slice`) never matched the old
 #: exact-line anchor, so that plan's ABSENT-spine, present-ledger case fell
 #: all the way through to `_determine_shipped`'s no-evidence branch instead
 #: of being read by `_dispatch_ledger_delivered`. Matches only the heading

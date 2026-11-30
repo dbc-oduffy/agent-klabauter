@@ -40,7 +40,7 @@ THREE DETECTION LEGS, ONE JUDGMENT LEG -- not four legs of the same kind
     ``judgment_required: true``, ``surfaces_as: "judgment_point"``). This
     module implements ONLY its ``mechanical_floor`` (fleet-stable role-word
     term list) -- a stakeholder is frequently a peer TEAM ("coordinate with
-    claude-klabauter-em") rather than a role word, and resolving who is
+    agent-klabauter-em") rather than a role word, and resolving who is
     actually on the hook takes fleet knowledge no term list holds. A floor
     match surfaces as a ``judgment_point`` candidate, never a decided
     yes/no; reporting this leg "done" from the floor alone closes a

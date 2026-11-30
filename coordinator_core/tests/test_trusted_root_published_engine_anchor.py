@@ -1,4 +1,4 @@
-"""The stamped published engine root (registry repos.claude_klabauter) is a trust anchor."""
+"""The stamped published engine root (registry repos.agent_klabauter) is a trust anchor."""
 from __future__ import annotations
 
 from coordinator_core import trusted_root_guard as g
@@ -27,7 +27,7 @@ def _mirror(tmp_path, stamp: str | None = "sha:abc\n"):
 def _klabauter_env(tmp_path, m) -> dict[str, str]:
     return _env(
         tmp_path,
-        ["[repos]", f'claude_klabauter = "{m.as_posix()}"', "[engine]", 'target = "claude-klabauter"'],
+        ["[repos]", f'agent_klabauter = "{m.as_posix()}"', "[engine]", 'target = "agent-klabauter"'],
     )
 
 
@@ -64,12 +64,12 @@ def test_traversal_under_mirror_still_rejected(tmp_path: Path) -> None:
 
 
 def test_pure_klabauter_registry_trusts_stamped_mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Pure klabauter install: no claude_klabauter keys, no .claude-klabauter-live-root. Self-location
+    # Pure klabauter install: no agent_klabauter keys, no .agent-klabauter-live-root. Self-location
     # is neutralised so the anchor under test is the only thing that can answer.
     monkeypatch.setattr(g, "_self_located_engine_root", lambda: "")
     m = _mirror(tmp_path)
     env = _klabauter_env(tmp_path, m)
-    assert g._claude_klabauter_root(env) == ""
+    assert g._agent_klabauter_root(env) == ""
     assert g.is_trusted(str(m / "coordinator"), env=env) is True
 
 

@@ -45,7 +45,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "gate-liveness-test@claude-klabauter.test")
+    _git("config", "user.email", "gate-liveness-test@agent-klabauter.test")
     _git("config", "user.name", "Gate Liveness Test")
     _git("config", "commit.gpgsign", "false")
     (repo / "docs" / "plans").mkdir(parents=True, exist_ok=True)
@@ -74,8 +74,8 @@ def _write_discharge_memo(
     *,
     evidence: str = "inline",
     landed_at: str = "2026-08-21",
-    from_id: str = "claude-klabauter-em",
-    name: str = "2026-08-21-claude-klabauter-em-discharge.md",
+    from_id: str = "agent-klabauter-em",
+    name: str = "2026-08-21-agent-klabauter-em-discharge.md",
     omit_evidence: bool = False,
 ) -> Path:
     memo_dir = tmp_path / "cross-repo" / "inbox"
@@ -111,7 +111,7 @@ _ROWS_ONE_GATE = textwrap.dedent(
       change_kind: code-edit
       surface: s
       external_gate:
-        - owner_repo: claude-klabauter
+        - owner_repo: agent-klabauter
           condition: something must land
           closure_key:
             kind: deliverable
@@ -200,7 +200,7 @@ class TestApplyFlip:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c
                   cleared: true
                   closure_key:
@@ -228,7 +228,7 @@ class TestNeverFlipsHoldsOrUndetermined:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c
             """
         )
@@ -263,7 +263,7 @@ class TestCitationRefusal:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c
                   closure_key:
                     kind: deliverable
@@ -273,7 +273,7 @@ class TestCitationRefusal:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c2
                   closure_key:
                     kind: deliverable

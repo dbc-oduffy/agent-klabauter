@@ -18,7 +18,7 @@ Tests:
   7. Schema-doc-not-runtime-parsed (the Staff Engineer F0 guard): deleting the wiki file from
      a tmpdir does not break a valid write invocation.
   8. --id flag rejected (id field dropped in D2 — filename is the handle).
-  9a. --queue-scope central writes to CLAUDE_KLABAUTER_ROOT, not cwd.
+  9a. --queue-scope central writes to AGENT_KLABAUTER_ROOT, not cwd.
   9b. Project scope (default) still writes cwd-relative.
   10. --queue-scope central rejected for non-improvement-queue schemas.
   11. Unified shape: --status closed accepted; --status resolved rejected for debt.
@@ -591,7 +591,7 @@ def test_schema_doc_not_runtime_parsed() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 7b — schema-load fails loud (rewired: bad CLAUDE_KLABAUTER_ROOT, not COORDINATOR_SCHEMAS_DIR)
+# Test 7b — schema-load fails loud (rewired: bad AGENT_KLABAUTER_ROOT, not COORDINATOR_SCHEMAS_DIR)
 # ---------------------------------------------------------------------------
 
 def test_schema_load_fails_loud_via_env_override() -> None:
@@ -604,33 +604,33 @@ def test_schema_load_fails_loud_via_env_override() -> None:
     successor coordinator_core/frontmatter/schema_cli.py does NOT support that
     override (documented negative-spec, see coordinator/tests/test_schema_cli.py
     and coordinator_core/frontmatter/schema_cli.py:55). An unresolvable
-    CLAUDE_KLABAUTER_ROOT is schema.describe/schema.validate's own fail-loud trigger
+    AGENT_KLABAUTER_ROOT is schema.describe/schema.validate's own fail-loud trigger
     instead (_schema_cli_no_legacy: "no legacy fallback exists") — mirrors the
     sibling rewire in coordinator/tests/test_lesson_promote_node_enum.py::
     test_schema_load_failure_fails_loud.
     """
-    name = "Test 7b — bad CLAUDE_KLABAUTER_ROOT: native schema seam unreachable → fail loud"
-    with _engine_root_tmpdir() as bad_claude_klabauter_root, \
+    name = "Test 7b — bad AGENT_KLABAUTER_ROOT: native schema seam unreachable → fail loud"
+    with _engine_root_tmpdir() as bad_agent_klabauter_root, \
          tempfile.TemporaryDirectory() as tmpdir:
-        _populate_engine_root_minus_invoke(bad_claude_klabauter_root)
+        _populate_engine_root_minus_invoke(bad_agent_klabauter_root)
         result = _run_cli(
             _debt_backlog_required_args(),
             env={
                 "QUEUE_APPEND_OUTPUT_ROOT": tmpdir,
-                "COORDINATOR_ENGINE_ROOT": bad_claude_klabauter_root,
+                "COORDINATOR_ENGINE_ROOT": bad_agent_klabauter_root,
                 **_seam_absence_env(tmpdir),
             },
             cwd=tmpdir,
         )
 
     if result.returncode == 0:
-        raise AssertionError(f"{name}: " + ("expected non-zero exit when CLAUDE_KLABAUTER_ROOT has no coordinator_core; got 0"))
+        raise AssertionError(f"{name}: " + ("expected non-zero exit when AGENT_KLABAUTER_ROOT has no coordinator_core; got 0"))
         return
 
     combined = result.stdout + result.stderr
     if not any(
         token in combined
-        for token in ("schema", "debt-backlog", bad_claude_klabauter_root, "remediation", "Remediation")
+        for token in ("schema", "debt-backlog", bad_agent_klabauter_root, "remediation", "Remediation")
     ):
         raise AssertionError(f"{name}: " + (f"stderr does not contain a remediation message. stderr: {result.stderr!r}"))
         return
@@ -672,7 +672,7 @@ def test_id_flag_rejected_as_unknown() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 9 — central queue_scope writes to CLAUDE_KLABAUTER_ROOT, not cwd
+# Test 9 — central queue_scope writes to AGENT_KLABAUTER_ROOT, not cwd
 # ---------------------------------------------------------------------------
 
 def _improvement_queue_required_args(extra: list[str] | None = None) -> list[str]:
@@ -691,13 +691,13 @@ def _improvement_queue_required_args(extra: list[str] | None = None) -> list[str
     return args
 
 
-def _seed_symlinked_claude_klabauter_root(fake_root: str) -> None:
+def _seed_symlinked_agent_klabauter_root(fake_root: str) -> None:
     """Build a fake_root/coordinator_core that is genuinely self-located AND
     genuinely stamped, symlinking in THIS checkout's real package otherwise.
 
     Post de-node-cutover (480ad8f8 / W0.5 Option B+C), schema.describe/schema.validate
     have NO legacy fallback — cc_invoke.route() checks seam presence against the exact
-    same CLAUDE_KLABAUTER_ROOT the CLI uses for central-scope output routing, so a CLAUDE_KLABAUTER_ROOT
+    same AGENT_KLABAUTER_ROOT the CLI uses for central-scope output routing, so a AGENT_KLABAUTER_ROOT
     that is merely "present but empty" (the pre-cutover test-isolation trick) now makes
     ANY write fail loud at the schema step, before the central-routing behavior this
     test targets is ever reached. Symlinking the real coordinator_core in gives the
@@ -729,15 +729,15 @@ def _seed_symlinked_claude_klabauter_root(fake_root: str) -> None:
         fh.write("test-fixture-stamp\n")
 
 
-def test_central_scope_writes_to_claude_klabauter_root() -> None:
-    """With CLAUDE_KLABAUTER_ROOT set (no QUEUE_APPEND_OUTPUT_ROOT), --queue-scope central must write
-    to <CLAUDE_KLABAUTER_ROOT>/state/improvement-queue/, even when cwd is a different tmpdir.
+def test_central_scope_writes_to_agent_klabauter_root() -> None:
+    """With AGENT_KLABAUTER_ROOT set (no QUEUE_APPEND_OUTPUT_ROOT), --queue-scope central must write
+    to <AGENT_KLABAUTER_ROOT>/state/improvement-queue/, even when cwd is a different tmpdir.
 
     This is the load-bearing invariant: a session in a sibling repo must not write central
     entries into the sibling's state/improvement-queue/ — they must always land in
-    claude-klabauter's own state/ tree.
+    agent-klabauter's own state/ tree.
 
-    Central state routes to _claude_klabauter_root() unconditionally, per
+    Central state routes to _agent_klabauter_root() unconditionally, per
     coordinator-content-repo coordinator/docs/wiki/hook-best-practices/state-placement-law.md § Taxonomy "Central/global state" (governing law:
     coordinator-content-repo coordinator/docs/wiki/state-placement-law.md:36). The
     [coordinator-content-repo] docs/plans/2026-07-06-gate2-w23-state-seam-caller-switch.md plan's
@@ -746,16 +746,16 @@ def test_central_scope_writes_to_claude_klabauter_root() -> None:
     disk proof the flip never took effect on the production path — see
     _output_path()'s own negative-spec docstring.
 
-    Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § AC1 / AC13
+    Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § AC1 / AC13
     Negative-spec: this branch does NOT route to the content root or CLAUDE_HOME — both were
-    superseded by the unconditional CLAUDE_KLABAUTER_ROOT route above.
+    superseded by the unconditional AGENT_KLABAUTER_ROOT route above.
 
     Rewired (de-node cutover, 480ad8f8 / W0.5 Option B+C, 2026-07-19): schema.describe/
     schema.validate now hard-require the native coordinator_core.invoke seam with no
-    legacy fallback, checked against the SAME CLAUDE_KLABAUTER_ROOT this test uses to redirect
-    central-scope output — a bare empty CLAUDE_KLABAUTER_ROOT (the pre-cutover isolation trick)
+    legacy fallback, checked against the SAME AGENT_KLABAUTER_ROOT this test uses to redirect
+    central-scope output — a bare empty AGENT_KLABAUTER_ROOT (the pre-cutover isolation trick)
     now makes the CLI fail loud at the schema step before any write is attempted. Fixed
-    by symlinking the real coordinator_core into CLAUDE_KLABAUTER_ROOT (_seed_symlinked_claude_klabauter_root)
+    by symlinking the real coordinator_core into AGENT_KLABAUTER_ROOT (_seed_symlinked_agent_klabauter_root)
     and running sibling_cwd as a real git repo (the native queue.append op's routing-key
     resolution requires one). This also closes the coverage caveat a prior review raised
     here: with a working seam, `_cc_route("queue.append", ...)` now takes the LIVE
@@ -763,16 +763,16 @@ def test_central_scope_writes_to_claude_klabauter_root() -> None:
     local `_output_path`/`legacy_fn()` — so this test now exercises the exact transport
     selection point a native-seam routing regression would need to break.
     """
-    name = "Test 9a — --queue-scope central writes to CLAUDE_KLABAUTER_ROOT, not cwd"
-    with _engine_root_tmpdir() as claude_klabauter_root_dir, \
+    name = "Test 9a — --queue-scope central writes to AGENT_KLABAUTER_ROOT, not cwd"
+    with _engine_root_tmpdir() as agent_klabauter_root_dir, \
          tempfile.TemporaryDirectory() as sibling_cwd:
-        _seed_symlinked_claude_klabauter_root(claude_klabauter_root_dir)
+        _seed_symlinked_agent_klabauter_root(agent_klabauter_root_dir)
         init = subprocess.run(["git", "init", sibling_cwd], capture_output=True, text=True)
         if init.returncode != 0:
             raise AssertionError(f"{name}: " + (f"git init failed: {init.stderr!r}"))
             return
         env = {
-            "COORDINATOR_ENGINE_ROOT": claude_klabauter_root_dir,
+            "COORDINATOR_ENGINE_ROOT": agent_klabauter_root_dir,
         }
         # Do NOT set QUEUE_APPEND_OUTPUT_ROOT — that would override the central redirect.
 
@@ -785,15 +785,15 @@ def test_central_scope_writes_to_claude_klabauter_root() -> None:
             raise AssertionError(f"{name}: " + (f"CLI exited {result.returncode}: {result.stderr!r}"))
             return
 
-        # Entry must be under CLAUDE_KLABAUTER_ROOT, not under sibling_cwd.
-        expected_dir = os.path.join(claude_klabauter_root_dir, "state", "improvement-queue")
+        # Entry must be under AGENT_KLABAUTER_ROOT, not under sibling_cwd.
+        expected_dir = os.path.join(agent_klabauter_root_dir, "state", "improvement-queue")
         if not os.path.isdir(expected_dir):
-            raise AssertionError(f"{name}: " + (f"expected output dir not created under CLAUDE_KLABAUTER_ROOT: {expected_dir}"))
+            raise AssertionError(f"{name}: " + (f"expected output dir not created under AGENT_KLABAUTER_ROOT: {expected_dir}"))
             return
 
         yaml_files = [f for f in os.listdir(expected_dir) if f.endswith(".yaml")]
         if len(yaml_files) != 1:
-            raise AssertionError(f"{name}: " + (f"expected 1 YAML in CLAUDE_KLABAUTER_ROOT; found {len(yaml_files)}: {yaml_files}"))
+            raise AssertionError(f"{name}: " + (f"expected 1 YAML in AGENT_KLABAUTER_ROOT; found {len(yaml_files)}: {yaml_files}"))
             return
 
         sibling_queue_dir = os.path.join(sibling_cwd, "state", "improvement-queue")
@@ -827,25 +827,25 @@ def test_project_scope_still_writes_cwd_relative() -> None:
     Ensure the central-scope redirect does NOT affect the default project-scope path.
 
     Rewired (de-node cutover): schema.describe/schema.validate's native seam resolves
-    CLAUDE_KLABAUTER_ROOT via the SAME CLAUDE_HOME-derived settings-home ladder this test
+    AGENT_KLABAUTER_ROOT via the SAME CLAUDE_HOME-derived settings-home ladder this test
     deliberately points at an empty claude_home_dir (to prove CLAUDE_HOME is unused for
     OUTPUT routing) — with no legacy fallback, that empty-settings-home also starves the
-    schema seam itself, unrelated to the output-path invariant under test. CLAUDE_KLABAUTER_ROOT is
+    schema seam itself, unrelated to the output-path invariant under test. AGENT_KLABAUTER_ROOT is
     now set explicitly (rung 1, highest precedence) via a symlinked real coordinator_core
     so the schema seam resolves independently of CLAUDE_HOME, leaving the CLAUDE_HOME/
     output-path assertion below unchanged.
     """
     name = "Test 9b — project scope (default) still writes cwd-relative (regression guard)"
     with tempfile.TemporaryDirectory() as claude_home_dir, \
-         _engine_root_tmpdir() as fake_claude_klabauter_root, \
+         _engine_root_tmpdir() as fake_agent_klabauter_root, \
          tempfile.TemporaryDirectory() as project_cwd:
         # Set CLAUDE_HOME to a different dir to confirm it is NOT used for project scope.
-        _seed_symlinked_claude_klabauter_root(fake_claude_klabauter_root)
+        _seed_symlinked_agent_klabauter_root(fake_agent_klabauter_root)
         init = subprocess.run(["git", "init", project_cwd], capture_output=True, text=True)
         if init.returncode != 0:
             raise AssertionError(f"{name}: " + (f"git init failed: {init.stderr!r}"))
             return
-        env = {"CLAUDE_HOME": claude_home_dir, "COORDINATOR_ENGINE_ROOT": fake_claude_klabauter_root}
+        env = {"CLAUDE_HOME": claude_home_dir, "COORDINATOR_ENGINE_ROOT": fake_agent_klabauter_root}
         if _CONTENT_ROOT_FOR_TESTS:
             env["REPO_DOE_CLAUDE"] = _CONTENT_ROOT_FOR_TESTS
 
@@ -1852,12 +1852,12 @@ _DROP_EDITABLE_FINDER_SRC = (
 
 
 def _seam_absence_env(tmp_holder: str) -> dict[str, str]:
-    """Env overlay that lets `CLAUDE_KLABAUTER_ROOT` actually govern `coordinator_core`
+    """Env overlay that lets `AGENT_KLABAUTER_ROOT` actually govern `coordinator_core`
     resolution in a spawned child.
 
     A seam-ABSENCE test needs `coordinator_core.invoke` to be genuinely
     unimportable from the root under test. On a box where `coordinator_core`
-    is pip-installed EDITABLE, that is not achievable by `CLAUDE_KLABAUTER_ROOT` or
+    is pip-installed EDITABLE, that is not achievable by `AGENT_KLABAUTER_ROOT` or
     `sys.path` alone: setuptools' editable install registers a
     `sys.meta_path` finder pinning the package to one hard-coded tree, and
     `sys.meta_path` is consulted BEFORE `sys.path`. So every child resolves
@@ -1891,14 +1891,14 @@ def _populate_engine_root_minus_invoke(root: str) -> None:
     every top-level entry EXCEPT `invoke`/`invoke.py`.
 
     require_engine_on_path (repo_identity.py's module-level side effect)
-    front-inserts CLAUDE_KLABAUTER_ROOT at sys.path[0] before the real repo root is ever
+    front-inserts AGENT_KLABAUTER_ROOT at sys.path[0] before the real repo root is ever
     consulted, so a bare empty `root` (no coordinator_core at all) makes
     `coordinator_core.git`/`coordinator_core.pickup_assemble` unimportable --
     a spurious ModuleNotFoundError unrelated to whatever "seam absent"
     scenario the test is modeling. Symlinking everything but `invoke` gives
     those always-needed imports a real target while still leaving
     `coordinator_core.invoke` genuinely absent (find_spec-visible seam
-    absence), which is the property these "seam absent"/"bad CLAUDE_KLABAUTER_ROOT"
+    absence), which is the property these "seam absent"/"bad AGENT_KLABAUTER_ROOT"
     tests are actually asserting on.
     """
     coord_dir = os.path.join(root, "coordinator_core")
@@ -1918,17 +1918,17 @@ def _make_fake_coordinator_core(tmpdir: str, mode: str = "success", out_path: st
     mode (applies to any op OTHER than schema.describe/schema.validate — see below —
     i.e. in practice "queue.append", the op these routing tests actually exercise):
           "success" -> returns {out_path: <out_path>} in a JSON-RPC envelope.
-          "skipped" -> returns {skipped: true, reason: "test-claude-klabauter-live-root-unresolvable"}.
+          "skipped" -> returns {skipped: true, reason: "test-agent-klabauter-live-root-unresolvable"}.
           "capture" -> writes params+env to tmpdir/captured.json and returns success.
 
-    Returns tmpdir (the CLAUDE_KLABAUTER_ROOT value that makes the fake seam present).
+    Returns tmpdir (the AGENT_KLABAUTER_ROOT value that makes the fake seam present).
 
     schema.describe/schema.validate are handled UNCONDITIONALLY (regardless of mode),
     always accepting: schema.validate always returns {"ok": true, "errors": []} and
     stashes the passed fields to disk; schema.describe reads that stash back and
     returns {"required": [], "optional": <stashed field names>, "enums": {}} — enough
     for the CLI's own _validate()/_build_yaml() (which route BOTH ops through this same
-    fake CLAUDE_KLABAUTER_ROOT) to accept and emit every field, without hardcoding any real
+    fake AGENT_KLABAUTER_ROOT) to accept and emit every field, without hardcoding any real
     schema's shape. Rewired (de-node cutover, 480ad8f8 / W0.5 Option B+C): schema ops
     now hard-require the native seam with no legacy fallback — this fake previously
     only modeled the single op each test cared about (typically queue.append), and any
@@ -1944,7 +1944,7 @@ def _make_fake_coordinator_core(tmpdir: str, mode: str = "success", out_path: st
     os.makedirs(coord_dir, exist_ok=True)
 
     # require_engine_on_path (repo_identity.py's module-level side effect) front-
-    # inserts CLAUDE_KLABAUTER_ROOT (= tmpdir here) at sys.path[0] before the real repo
+    # inserts AGENT_KLABAUTER_ROOT (= tmpdir here) at sys.path[0] before the real repo
     # root, so this fake `coordinator_core` package becomes the ONE regular
     # package Python resolves for every `coordinator_core.*` import in the
     # spawned CLI -- real coordinator_core on PYTHONPATH included. Symlink
@@ -2011,7 +2011,7 @@ def _make_fake_coordinator_core(tmpdir: str, mode: str = "success", out_path: st
             "import json, sys\n"
             "if __name__ == '__main__':\n"
             + _indent(schema_op_preamble)
-            + "    result = {'skipped': True, 'reason': 'test-claude-klabauter-live-root-unresolvable'}\n"
+            + "    result = {'skipped': True, 'reason': 'test-agent-klabauter-live-root-unresolvable'}\n"
             "    print(json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': result}))\n"
             "    sys.exit(0)\n"
         )
@@ -2051,18 +2051,18 @@ def test_routing_seam_absent_uses_legacy() -> None:
     back to a legacy write.
 
     Rewired (de-node cutover, 480ad8f8 / W0.5 Option B+C, 2026-07-19): this test
-    originally asserted that a CLAUDE_KLABAUTER_ROOT with no coordinator_core.invoke made
+    originally asserted that a AGENT_KLABAUTER_ROOT with no coordinator_core.invoke made
     the OUTER queue.append routing gate fall back to legacy_fn(), which then
     validated and wrote the YAML itself via a CLIENT-SIDE schema.describe/
     schema.validate call. That assumption no longer holds: legacy_fn()'s own
     _validate()/_build_yaml() route their schema.describe/schema.validate calls
-    through the exact same CLAUDE_KLABAUTER_ROOT-keyed seam check the outer gate uses —
+    through the exact same AGENT_KLABAUTER_ROOT-keyed seam check the outer gate uses —
     and schema ops have had NO legacy fallback since schema-cli.js was deleted
-    (_schema_cli_no_legacy: "no legacy fallback exists"). So a CLAUDE_KLABAUTER_ROOT with
+    (_schema_cli_no_legacy: "no legacy fallback exists"). So a AGENT_KLABAUTER_ROOT with
     truly no coordinator_core now fails BEFORE legacy_fn ever reaches a write —
     there is no longer any environment shape where "outer op seam-absent" and
     "schema op seam-present" can diverge, since both resolve against the same
-    CLAUDE_KLABAUTER_ROOT. This is empirically confirmed (not merely inferred): the same
+    AGENT_KLABAUTER_ROOT. This is empirically confirmed (not merely inferred): the same
     CLI invocation that used to reach `_write_out_path_excl` now exits 1 at the
     schema.validate step, naming the missing native seam. The correct assertion
     for total seam absence is now "fails loud, writes nothing" — verified below.
@@ -2073,7 +2073,7 @@ def test_routing_seam_absent_uses_legacy() -> None:
     Spec backlink: coordinator-content-repo:pln-strang-08-arm-the-doe-queue-fa-36567b § C2
     """
     name = "Test R1 — routing: total seam absence -> fails loud, no write (State-1, post de-node cutover)"
-    with _engine_root_tmpdir() as claude_klabauter_dir, \
+    with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as git_root:
         init = subprocess.run(
             ["git", "init", git_root], capture_output=True, text=True,
@@ -2082,18 +2082,18 @@ def test_routing_seam_absent_uses_legacy() -> None:
             raise AssertionError(f"{name}: " + (f"git init failed: {init.stderr!r}"))
             return
 
-        # claude_klabauter_dir has no coordinator_core.invoke -> seam absent for EVERY op,
+        # agent_klabauter_dir has no coordinator_core.invoke -> seam absent for EVERY op,
         # including the schema.describe/schema.validate calls legacy_fn's own
         # _validate()/_build_yaml() make — which now have no legacy fallback either.
         # (coordinator_core's other submodules ARE populated, real-symlinked, so
         # repo_identity.py's own module-level `coordinator_core.git` import doesn't
         # 404 before the CLI ever reaches the seam-absence path under test.)
         # Do NOT set QUEUE_APPEND_OUTPUT_ROOT so the live routing gate is exercised.
-        _populate_engine_root_minus_invoke(claude_klabauter_dir)
+        _populate_engine_root_minus_invoke(agent_klabauter_dir)
         result = _run_cli(
             _debt_backlog_required_args(),
             env={
-                "COORDINATOR_ENGINE_ROOT": claude_klabauter_dir,
+                "COORDINATOR_ENGINE_ROOT": agent_klabauter_dir,
                 "CLAUDE_CODE_SESSION_ID": "",
                 **_seam_absence_env(git_root),
             },
@@ -2116,7 +2116,7 @@ def test_routing_seam_absent_uses_legacy() -> None:
 
 
 def test_routing_seam_present_uses_native() -> None:
-    """State-2: when CLAUDE_KLABAUTER_ROOT points at a dir with a fake coordinator_core.invoke,
+    """State-2: when AGENT_KLABAUTER_ROOT points at a dir with a fake coordinator_core.invoke,
     the routing gate takes the native path, printing the fake out_path to stdout.
 
     Does NOT set QUEUE_APPEND_OUTPUT_ROOT (routing tests exercise the live routing gate,
@@ -2125,7 +2125,7 @@ def test_routing_seam_present_uses_native() -> None:
     Spec backlink: coordinator-content-repo:pln-strang-08-arm-the-doe-queue-fa-36567b § C2
     """
     name = "Test R2 — routing: seam-present -> native path, stdout = result out_path (State-2)"
-    with _engine_root_tmpdir() as claude_klabauter_dir, \
+    with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as git_root:
         init = subprocess.run(
             ["git", "init", git_root], capture_output=True, text=True,
@@ -2135,12 +2135,12 @@ def test_routing_seam_present_uses_native() -> None:
             return
 
         fake_out_path = os.path.join(git_root, "state", "debt-backlog", "2026-01-01-test.yaml")
-        _make_fake_coordinator_core(claude_klabauter_dir, mode="success", out_path=fake_out_path)
+        _make_fake_coordinator_core(agent_klabauter_dir, mode="success", out_path=fake_out_path)
 
         result = _run_cli(
             _debt_backlog_required_args(),
             env={
-                "COORDINATOR_ENGINE_ROOT": claude_klabauter_dir,
+                "COORDINATOR_ENGINE_ROOT": agent_klabauter_dir,
                 "CLAUDE_CODE_SESSION_ID": "",
             },
             cwd=git_root,
@@ -2166,7 +2166,7 @@ def test_grep_gate_legacy_fn_present() -> None:
         raise AssertionError(f"{name}: " + ("source does not contain 'def legacy_fn' — legacy body may have been removed"))
         return
 
-    for marker in ("_validate(schema_name, fields)", "_build_yaml(schema_name, fields)", "_ClaudeKlabauterUnresolvable"):
+    for marker in ("_validate(schema_name, fields)", "_build_yaml(schema_name, fields)", "_AgentKlabauterUnresolvable"):
         if marker not in source:
             raise AssertionError(f"{name}: " + (f"source missing legacy_fn landmark {marker!r}"))
             return
@@ -2174,7 +2174,7 @@ def test_grep_gate_legacy_fn_present() -> None:
 
 def test_native_provenance_parity() -> None:
     name = "Test R4 — AC11: native path receives CLI-resolved from_repo and session_id"
-    with _engine_root_tmpdir() as claude_klabauter_dir, \
+    with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as git_root:
         init = subprocess.run(
             ["git", "init", git_root], capture_output=True, text=True,
@@ -2184,7 +2184,7 @@ def test_native_provenance_parity() -> None:
             return
 
         fake_out_path = os.path.join(git_root, "fake-entry.yaml")
-        _make_fake_coordinator_core(claude_klabauter_dir, mode="capture", out_path=fake_out_path)
+        _make_fake_coordinator_core(agent_klabauter_dir, mode="capture", out_path=fake_out_path)
 
         expected_from_repo = "test-repo-em"
         expected_session_id = "test-session-r4-abc123"
@@ -2192,7 +2192,7 @@ def test_native_provenance_parity() -> None:
         result = _run_cli(
             _debt_backlog_required_args() + ["--created-by-agent", "test-agent-em"],
             env={
-                "COORDINATOR_ENGINE_ROOT": claude_klabauter_dir,
+                "COORDINATOR_ENGINE_ROOT": agent_klabauter_dir,
                 "CLAUDE_CODE_SESSION_ID": expected_session_id,
             },
             cwd=git_root,
@@ -2201,7 +2201,7 @@ def test_native_provenance_parity() -> None:
             raise AssertionError(f"{name}: " + (f"CLI exited {result.returncode}: {result.stderr!r}"))
             return
 
-        capture_path = os.path.join(claude_klabauter_dir, "captured.json")
+        capture_path = os.path.join(agent_klabauter_dir, "captured.json")
         if not os.path.isfile(capture_path):
             raise AssertionError(f"{name}: " + (f"capture file not written by fake op at {capture_path}"))
             return
@@ -2220,7 +2220,7 @@ def test_native_provenance_parity() -> None:
         if got_session != expected_session_id:
             raise AssertionError(f"{name}: " + (f"session_id in op params: expected {expected_session_id!r}, "
                 f"got {got_session!r}. Session provenance must be passed as op param "
-                f"(param-first as of claude-klabauter a9f0a9e — not via os.environ mutation)."))
+                f"(param-first as of agent-klabauter a9f0a9e — not via os.environ mutation)."))
             return
 
         expected_created_by_agent = "test-agent-em"
@@ -2234,7 +2234,7 @@ def test_native_provenance_parity() -> None:
 
 def test_native_queue_scope_param_threading() -> None:
     name = "Test R4b — AC11: --queue-scope central appears in native op params"
-    with _engine_root_tmpdir() as claude_klabauter_dir, \
+    with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as git_root:
         init = subprocess.run(
             ["git", "init", git_root], capture_output=True, text=True,
@@ -2244,12 +2244,12 @@ def test_native_queue_scope_param_threading() -> None:
             return
 
         fake_out_path = os.path.join(git_root, "fake-entry.yaml")
-        _make_fake_coordinator_core(claude_klabauter_dir, mode="capture", out_path=fake_out_path)
+        _make_fake_coordinator_core(agent_klabauter_dir, mode="capture", out_path=fake_out_path)
 
         result = _run_cli(
             _improvement_queue_required_args(["--queue-scope", "central"]),
             env={
-                "COORDINATOR_ENGINE_ROOT": claude_klabauter_dir,
+                "COORDINATOR_ENGINE_ROOT": agent_klabauter_dir,
                 "CLAUDE_CODE_SESSION_ID": "",
             },
             cwd=git_root,
@@ -2258,7 +2258,7 @@ def test_native_queue_scope_param_threading() -> None:
             raise AssertionError(f"{name}: " + (f"CLI exited {result.returncode}: {result.stderr!r}"))
             return
 
-        capture_path = os.path.join(claude_klabauter_dir, "captured.json")
+        capture_path = os.path.join(agent_klabauter_dir, "captured.json")
         if not os.path.isfile(capture_path):
             raise AssertionError(f"{name}: " + (f"capture file not written by fake op at {capture_path}"))
             return
@@ -2276,7 +2276,7 @@ def test_native_queue_scope_param_threading() -> None:
 
 def test_skipped_envelope_emits_warn_no_path() -> None:
     name = "Test R5 — AC12: skipped envelope -> WARN to stderr, no path to stdout"
-    with _engine_root_tmpdir() as claude_klabauter_dir, \
+    with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as git_root:
         init = subprocess.run(
             ["git", "init", git_root], capture_output=True, text=True,
@@ -2285,12 +2285,12 @@ def test_skipped_envelope_emits_warn_no_path() -> None:
             raise AssertionError(f"{name}: " + (f"git init failed: {init.stderr!r}"))
             return
 
-        _make_fake_coordinator_core(claude_klabauter_dir, mode="skipped", out_path="")
+        _make_fake_coordinator_core(agent_klabauter_dir, mode="skipped", out_path="")
 
         result = _run_cli(
             _debt_backlog_required_args(),
             env={
-                "COORDINATOR_ENGINE_ROOT": claude_klabauter_dir,
+                "COORDINATOR_ENGINE_ROOT": agent_klabauter_dir,
                 "CLAUDE_CODE_SESSION_ID": "",
             },
             cwd=git_root,
@@ -2305,7 +2305,7 @@ def test_skipped_envelope_emits_warn_no_path() -> None:
 
         # WARN must appear in stderr.
         # Require warn: unconditionally (case-insensitive). The prior
-        # disjunction (warn: OR CLAUDE_KLABAUTER_ROOT) would pass on any error mentioning CLAUDE_KLABAUTER_ROOT without
+        # disjunction (warn: OR AGENT_KLABAUTER_ROOT) would pass on any error mentioning AGENT_KLABAUTER_ROOT without
         # a WARN line present, defeating the AC12 assertion. AC12 requires the legacy WARN message
         # parity — warn: must always be present on the skipped path.
         combined = result.stdout + result.stderr
@@ -2319,7 +2319,7 @@ def test_skipped_envelope_emits_warn_no_path() -> None:
 # ---------------------------------------------------------------------------
 
 def test_output_root_bypass_skips_native() -> None:
-    """When QUEUE_APPEND_OUTPUT_ROOT is set AND CLAUDE_KLABAUTER_ROOT points at a capture-mode fake,
+    """When QUEUE_APPEND_OUTPUT_ROOT is set AND AGENT_KLABAUTER_ROOT points at a capture-mode fake,
     the early-exit bypass must fire BEFORE the routing gate so the native path is NOT
     taken. The YAML must land under QUEUE_APPEND_OUTPUT_ROOT, and captured.json must
     NOT be written.
@@ -2331,7 +2331,7 @@ def test_output_root_bypass_skips_native() -> None:
     """
     # QUEUE_APPEND_OUTPUT_ROOT bypass has no seam-present test.
     name = "Test R6 — QUEUE_APPEND_OUTPUT_ROOT bypass skips native path when seam present"
-    with _engine_root_tmpdir() as claude_klabauter_dir, \
+    with _engine_root_tmpdir() as agent_klabauter_dir, \
          tempfile.TemporaryDirectory() as output_root, \
          tempfile.TemporaryDirectory() as git_root:
         init = subprocess.run(
@@ -2342,12 +2342,12 @@ def test_output_root_bypass_skips_native() -> None:
             return
 
         fake_out_path = os.path.join(git_root, "fake-entry.yaml")
-        _make_fake_coordinator_core(claude_klabauter_dir, mode="capture", out_path=fake_out_path)
+        _make_fake_coordinator_core(agent_klabauter_dir, mode="capture", out_path=fake_out_path)
 
         result = _run_cli(
             _debt_backlog_required_args(),
             env={
-                "COORDINATOR_ENGINE_ROOT": claude_klabauter_dir,
+                "COORDINATOR_ENGINE_ROOT": agent_klabauter_dir,
                 "QUEUE_APPEND_OUTPUT_ROOT": output_root,
                 "CLAUDE_CODE_SESSION_ID": "",
             },
@@ -2357,7 +2357,7 @@ def test_output_root_bypass_skips_native() -> None:
             raise AssertionError(f"{name}: " + (f"CLI exited {result.returncode}: {result.stderr!r}"))
             return
 
-        capture_path = os.path.join(claude_klabauter_dir, "captured.json")
+        capture_path = os.path.join(agent_klabauter_dir, "captured.json")
         if os.path.isfile(capture_path):
             raise AssertionError(f"{name}: " + ("captured.json was written (native path taken) despite QUEUE_APPEND_OUTPUT_ROOT "
                 "being set. The bypass must fire before the routing gate."))

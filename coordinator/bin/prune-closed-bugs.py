@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     act_exit = act_result.get("exit_code", 0) if isinstance(act_result, dict) else 0
     if act_exit == 2:
         print(
-            f"prune-closed-bugs.py: WARN: fleet.prune_closed_bugs partial (exit_code=2, acted={count}) -- check claude-klabauter logs",
+            f"prune-closed-bugs.py: WARN: fleet.prune_closed_bugs partial (exit_code=2, acted={count}) -- check agent-klabauter logs",
             file=sys.stderr,
         )
     elif act_exit not in (0, None):

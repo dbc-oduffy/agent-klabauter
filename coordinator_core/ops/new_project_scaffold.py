@@ -29,10 +29,10 @@ lookup.
 Exit-code contract (matches the bash oracle's own documented table):
     0  Scaffold created successfully.
     1  Pre-flight failure (occupied dir, bad args, missing DoE-side siblings), a
-       pnpm smoke-step failure, or a claude-klabauter-link resolution failure (machine-local
+       pnpm smoke-step failure, or a agent-klabauter-link resolution failure (machine-local
        registry lookup). A dedicated transport-failure code is NOT used here — this
        module has no registered op / engine-root-import seam of its own (it does not
-       shell back into claude-klabauter), and the ONE claude-klabauter-adjacent lookup it performs
+       shell back into agent-klabauter), and the ONE agent-klabauter-adjacent lookup it performs
        (machine-local, to locate the DoE clone) shares exit 1 with pre-flight failure,
        consistent with the established precedent in
        coordinator_core.ops.render_template_tree (same collision, same rationale:
@@ -96,7 +96,7 @@ from coordinator_core.win_portability import no_console_creationflags
 _CREATIONFLAGS = no_console_creationflags()
 
 # writes only into a brand-new project dir under COORDINATOR_PROJECTS_ROOT or
-# $HOME/Code_Projects, always a fresh separate repo outside claude-klabauter's own tree
+# $HOME/Code_Projects, always a fresh separate repo outside agent-klabauter's own tree
 GENERATES = []
 
 _PROG = "new-project-scaffold.sh"

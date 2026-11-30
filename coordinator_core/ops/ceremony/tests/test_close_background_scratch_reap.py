@@ -139,9 +139,9 @@ def test_run_with_no_scratch_is_not_applicable(tmp_path):
 
 
 def test_close_leg_sweeps_dead_pid_claims_and_keeps_live_ones(tmp_path):
-    live = run_scratch_mod.claim("claude-klabauter", "land", "y", "scratch")
-    dead = run_scratch_mod.claim("claude-klabauter", "land", "x", "scratch", pid=DEAD_PID)
-    dead_build = run_scratch_mod.claim("claude-klabauter", "clone", "z", "build", pid=DEAD_PID)
+    live = run_scratch_mod.claim("agent-klabauter", "land", "y", "scratch")
+    dead = run_scratch_mod.claim("agent-klabauter", "land", "x", "scratch", pid=DEAD_PID)
+    dead_build = run_scratch_mod.claim("agent-klabauter", "clone", "z", "build", pid=DEAD_PID)
 
     result = _run(tmp_path)
 
@@ -151,7 +151,7 @@ def test_close_leg_sweeps_dead_pid_claims_and_keeps_live_ones(tmp_path):
 
 
 def test_close_leg_prunes_complete_builds_beyond_keep_two(tmp_path):
-    paths = [run_scratch_mod.claim("claude-klabauter", "clone", f"b{i}", "build") for i in range(3)]
+    paths = [run_scratch_mod.claim("agent-klabauter", "clone", f"b{i}", "build") for i in range(3)]
     for path in paths:
         run_scratch_mod.finish(path, keep=99)
 
@@ -162,7 +162,7 @@ def test_close_leg_prunes_complete_builds_beyond_keep_two(tmp_path):
 
 
 def test_close_leg_with_only_live_claims_stays_not_applicable(tmp_path):
-    live = run_scratch_mod.claim("claude-klabauter", "land", "y", "scratch")
+    live = run_scratch_mod.claim("agent-klabauter", "land", "y", "scratch")
 
     assert _run(tmp_path).status == "not-applicable"
     assert live.is_dir()

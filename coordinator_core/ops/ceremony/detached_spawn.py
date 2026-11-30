@@ -219,7 +219,7 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None) -> dict:
     the engine) for its non-`coordinator_core` modules, and remains the child's cwd/argument.
     The `PathFinder`-before-editable-finder reasoning below holds for the engine root.
 
-    Mirrors `auto_push._respawn_env`'s `_claude_klabauter_package_root()` injection -- the SAME
+    Mirrors `auto_push._respawn_env`'s `_agent_klabauter_package_root()` injection -- the SAME
     defect class, the SAME proven fix. That precedent's own docstring names it exactly:
     "Both respawn call sites launch the child by resolved ABSOLUTE SCRIPT PATH, never
     `-m` ... Running the script directly puts only `<pkg>/hooks/` on `sys.path[0]`, so
@@ -259,7 +259,7 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None) -> dict:
     otherwise inherit 0 for their whole lifetime (confirmed live: PID 17188
     carried both `COORDINATOR_WARM_BOOT_WAIT_SECS=0` and `CLAUDE_PLUGIN_ROOT`,
     the latter set by the harness only for hook processes). Scrub here, not
-    at the setter -- `_hook_boot.py` lives in a repo claude-klabauter does not own, and
+    at the setter -- `_hook_boot.py` lives in a repo agent-klabauter does not own, and
     this function's parent-dies/child-persists boundary is where the value
     stops being true.
 
@@ -295,10 +295,14 @@ def spawn_detached(
     args: Sequence[str] | None = None,
     env_extra: "dict | None" = None,
     site_free: bool = False,
+    stderr_path: "str | os.PathLike | None" = None,
 ) -> bool:
     """Spawn `script_path` as a detached child process, fully disowned from the parent's
     stdio, on both POSIX and Windows -- the shared shape C17's other chunks (C2/C5/C14)
     reuse instead of hand-copying `auto_push.spawn_detached_push`'s Popen block.
+
+    `stderr_path`, when given, receives the child's stderr (file truncated per spawn) so a
+    death before the child's own guard leaves a tail; an unopenable path falls back to DEVNULL.
 
     Respawns by the RESOLVED ABSOLUTE interpreter path against `script_path` (never `-m`),
     matching the proven precedent: a module-relative import can silently fail to resolve
@@ -390,6 +394,15 @@ def spawn_detached(
         for key in dict.fromkeys((paths["purelib"], paths["platlib"])):
             child_env["PYTHONPATH"] += os.pathsep + key
 
+    stderr_target: object = subprocess.DEVNULL
+    stderr_fh = None
+    if stderr_path is not None:
+        try:
+            Path(stderr_path).parent.mkdir(parents=True, exist_ok=True)
+            stderr_fh = open(stderr_path, "wb")
+            stderr_target = stderr_fh
+        except OSError:
+            stderr_fh = None
     try:
         subprocess.Popen(
             argv,
@@ -397,13 +410,16 @@ def spawn_detached(
             env=child_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=stderr_target,
             close_fds=True,
             **popen_kwargs,
         )
     except Exception as exc:  # noqa: BLE001 -- helper contract is "never raise into caller"
         _log_spawn_failure(repo_root, script_path, args, exc)
         return False
+    finally:
+        if stderr_fh is not None:
+            stderr_fh.close()
     return True
 
 

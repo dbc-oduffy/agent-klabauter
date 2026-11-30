@@ -13,7 +13,7 @@ this module deliberately does NOT reopen (see
     Porting it would require this engine to resolve the DoE repo root and
     read DoE working-data (``state/audits/2026-07-27-doctrine-envelope-
     classification.md``) at hook time -- inverting the coordinator-claude
-    depends-on-claude-klabauter direction the tri-plane split establishes.
+    depends-on-agent-klabauter direction the tri-plane split establishes.
   - The byte budget's SOFT (exit-1) half does NOT port and does NOT become
     a model-facing advisory. It stays exactly as-is -- stderr to the user
     terminal only -- in the residual DoE hook. This engine surfaces at most
@@ -26,7 +26,7 @@ ledger check, and the soft-limit warning. Both continue to run there,
 unchanged, exactly as before this port.
 
 Thresholds and the governed-surface discriminant are consumed from
-``coordinator_core.claude_md_budget`` -- the claude-klabauter-owned SSOT this repo
+``coordinator_core.claude_md_budget`` -- the agent-klabauter-owned SSOT this repo
 already defines (this module's own package, not a cross-repo import) --
 rather than re-declaring local literals.
 

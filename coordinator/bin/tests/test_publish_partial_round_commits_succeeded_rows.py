@@ -34,7 +34,7 @@ def _init_git_repo(root: Path) -> None:
         return
     root.mkdir(parents=True, exist_ok=True)
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "publish-partial-round-test@claude-klabauter.test")
+    _git(root, "config", "user.email", "publish-partial-round-test@agent-klabauter.test")
     _git(root, "config", "user.name", "Publish Partial Round Test")
     _git(root, "config", "commit.gpgsign", "false")
     keeper = root / ".gitkeep"
@@ -73,7 +73,7 @@ def _wire_common_fakes(monkeypatch, tmp_path, rows):
         publish, "load_targets", lambda setup_dir, target_filter=None, **_: list(rows)
     )
 
-    class _FakeClaudeKlabauter:
+    class _FakeAgentKlabauter:
         def resolve_target(self, store, name):
             raise KeyError(name)
 
@@ -83,8 +83,8 @@ def _wire_common_fakes(monkeypatch, tmp_path, rows):
         def enumerate_gate_entrypoints(self, repo_root):
             return ()
 
-    monkeypatch.setattr(publish, "_import_claude_klabauter_percolate", lambda: _FakeClaudeKlabauter())
-    monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_claude_klabauter, path: {})
+    monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _FakeAgentKlabauter())
+    monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
     monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp_path / "store.yaml")
     monkeypatch.setattr(publish, "resolve_percolate_identity_path", lambda setup_dir: tmp_path / "id")
     monkeypatch.setattr(publish, "check_identity_file_present", lambda path, setup_dir: tmp_path / "id")

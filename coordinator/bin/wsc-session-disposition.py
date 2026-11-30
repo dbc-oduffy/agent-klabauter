@@ -71,10 +71,10 @@
 #
 # Spec backlinks (rationale for individual corner cases, preserved from the
 # ported bash — see SKILL.md Step 0 for the full inline commentary):
-#   cross-repo/inbox/2026-07-21-claude-klabauter-em-wsc-chain-terminal-detection-fails-open.md
-#   cross-repo/inbox/2026-07-22-claude-klabauter-em-dr084-skill-layer-raw-frontmatter-reads-break.md
-#   cross-repo/inbox/2026-07-23-claude-klabauter-em-liveness-primitive-landed.md
-#   cross-repo/inbox/2026-07-23-claude-klabauter-em-wsc-step0-fails-open-crash-recovery.md
+#   cross-repo/inbox/2026-07-21-agent-klabauter-em-wsc-chain-terminal-detection-fails-open.md
+#   cross-repo/inbox/2026-07-22-agent-klabauter-em-dr084-skill-layer-raw-frontmatter-reads-break.md
+#   cross-repo/inbox/2026-07-23-agent-klabauter-em-liveness-primitive-landed.md
+#   cross-repo/inbox/2026-07-23-agent-klabauter-em-wsc-step0-fails-open-crash-recovery.md
 #   DR-084 remainder baton: state/handoffs/2026-07-22_152437_dr084-skill-layer-dual-read.md
 #   (coordinator-content-repo repo; these inbox/state paths do not resolve in this repo —
 #   quoted here only as provenance, not as a live citation).
@@ -863,7 +863,7 @@ def find_session_claim_cli() -> Path | None:
     directory, Path(__file__)-relative — no cwd dependence) first; fall back
     to the settings-home install shim (`${COORDINATOR_SETTINGS_HOME:-
     ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}/bin`) for callers
-    invoking an installed copy of this CLI from outside the claude-klabauter repo,
+    invoking an installed copy of this CLI from outside the agent-klabauter repo,
     mirroring the ported bash's resolution order."""
     sibling = Path(__file__).resolve().parent / "session-claim-cli.py"
     if sibling.is_file():

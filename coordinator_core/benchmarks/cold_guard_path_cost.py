@@ -215,7 +215,7 @@ def run(repo_root: Path, door: Path, k: int, samples: int, measure: Measure = me
     try:
         root = parent / "clone"
         isolated_clone.clone_engine(repo_root, root, entrypoint="coordinator-invoke")
-        shim = Path("coordinator") / "lib" / "resolve-claude-klabauter"
+        shim = Path("coordinator") / "lib" / "resolve-agent-klabauter"
         isolated_clone._link_tree(repo_root / shim, root / shim)
         root = root.resolve()
         runtime, settings = parent / "runtime", parent / "settings"

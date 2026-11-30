@@ -49,8 +49,8 @@
       },
       "gates": {
         "repo_identity": {
-          "message": "repo-identity: sid=cda40ff5-343b-5d8c-b7fd-69236100f63e session_root=None resolved_root=/home/user/claude-klabauter verdict=UNRESOLVED — no registry record for this session (registry holds 1 file(s), 0 parsed)",
-          "resolved_root": "/home/user/claude-klabauter",
+          "message": "repo-identity: sid=cda40ff5-343b-5d8c-b7fd-69236100f63e session_root=None resolved_root=/home/user/agent-klabauter verdict=UNRESOLVED — no registry record for this session (registry holds 1 file(s), 0 parsed)",
+          "resolved_root": "/home/user/agent-klabauter",
           "session_root": null,
           "sid": "cda40ff5-343b-5d8c-b7fd-69236100f63e",
           "verdict": "UNRESOLVED"
@@ -98,8 +98,8 @@
       },
       "gates": {
         "repo_identity": {
-          "message": "repo-identity: sid=cda40ff5-343b-5d8c-b7fd-69236100f63e session_root=None resolved_root=/home/user/claude-klabauter verdict=UNRESOLVED — no registry record for this session (registry holds 1 file(s), 0 parsed)",
-          "resolved_root": "/home/user/claude-klabauter",
+          "message": "repo-identity: sid=cda40ff5-343b-5d8c-b7fd-69236100f63e session_root=None resolved_root=/home/user/agent-klabauter verdict=UNRESOLVED — no registry record for this session (registry holds 1 file(s), 0 parsed)",
+          "resolved_root": "/home/user/agent-klabauter",
           "session_root": null,
           "sid": "cda40ff5-343b-5d8c-b7fd-69236100f63e",
           "verdict": "UNRESOLVED"
@@ -165,8 +165,8 @@
       },
       "gates": {
         "repo_identity": {
-          "message": "repo-identity: sid=cda40ff5-343b-5d8c-b7fd-69236100f63e session_root=None resolved_root=/home/user/claude-klabauter verdict=UNRESOLVED — no registry record for this session (registry holds 1 file(s), 0 parsed)",
-          "resolved_root": "/home/user/claude-klabauter",
+          "message": "repo-identity: sid=cda40ff5-343b-5d8c-b7fd-69236100f63e session_root=None resolved_root=/home/user/agent-klabauter verdict=UNRESOLVED — no registry record for this session (registry holds 1 file(s), 0 parsed)",
+          "resolved_root": "/home/user/agent-klabauter",
           "session_root": null,
           "sid": "cda40ff5-343b-5d8c-b7fd-69236100f63e",
           "verdict": "UNRESOLVED"

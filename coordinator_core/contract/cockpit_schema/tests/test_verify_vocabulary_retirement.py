@@ -4,7 +4,7 @@ handoff-lifecycle vocabulary narrow (2026-07-22, C7).
 
 Modelled on ``test_verify_superseded_retirement.py`` (the 2026-06-26
 ``superseded``-status retirement guard) — same shape, different axis: this
-locks the NARROWED enums in claude-klabauter's own vendored frontmatter schema pair
+locks the NARROWED enums in agent-klabauter's own vendored frontmatter schema pair
 (``coordinator_core/frontmatter/schemas/handoff{,-archived}.schema.json``,
 re-vendored at C7) and corpus-scans the live+archived handoff tree for
 stragglers still carrying the retired vocabulary.
@@ -59,7 +59,7 @@ _ARCHIVED_STATUS_ENUM = ["open", "claimed", "consumed", "superseded"]
 _DEPLOYMENT_STATE_ENUM = [
     "awaiting_gate", "ready_to_fire", "in_flight", "shipped", "continued", "closed",
 ]
-# Version FLOOR, not an equality pin. Claude-klabauter re-vendors this schema pair from
+# Version FLOOR, not an equality pin. Agent-klabauter re-vendors this schema pair from
 # DoE rather than authoring it, so an equality pin goes red on every upstream
 # re-vendor whether or not the vocabulary actually regressed — a standing
 # false positive by construction (it fired three times between C7 and
@@ -148,7 +148,7 @@ def test_schema_pair_versions_at_or_past_the_c7_floor():
 
     Negative-spec: deliberately NOT an equality pin on either schema. The two
     versions have drifted independently since C7 (4.0.0 live, 2.3.0 archived)
-    and will keep drifting — claude-klabauter re-vendors this pair from DoE rather than
+    and will keep drifting — agent-klabauter re-vendors this pair from DoE rather than
     authoring it. See _MIN_SCHEMA_VERSION for why the floor is the assertion
     that carries signal and the equality pin was the one that did not.
     """

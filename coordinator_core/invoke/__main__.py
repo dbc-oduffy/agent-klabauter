@@ -49,7 +49,7 @@ Invocation:
                          stdout and exit 0. No
                          <op> required. Lets an external caller (e.g. DoE's
                          cc_invoke, which applies a flat 10s cap) read
-                         claude-klabauter's real per-op dispatch-timeout budgets instead
+                         agent-klabauter's real per-op dispatch-timeout budgets instead
                          of guessing. Every ceremony op is projected
                          EXPLICITLY at its resolved wall deadline (the
                          dispatch backstop, `ipc._timeout_for`);
@@ -81,7 +81,7 @@ Exit codes:
         envelope) printed to stderr.
     2 — JSON-RPC error result printed to stdout, error.code ==
         coordinator_core.ipc.STRUCTURAL_PIN_ERROR — the op handler raised a
-        structurally-wedged contract-pin error (e.g. ContractPinError: claude-klabauter's own
+        structurally-wedged contract-pin error (e.g. ContractPinError: agent-klabauter's own
         CONTRACT_VERSION disagrees with the vendored cockpit-contract bundle). Distinct
         from exit 1 because this class of failure is NOT transient: it recurs on every
         subsequent invocation until the pin is remediated (re-vendor, or bump
@@ -1369,7 +1369,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
     else:
         repo_root = None
 
-    # 5. Op registration is now LAZY (F6 / claude-klabauter-windows-portability § C4):
+    # 5. Op registration is now LAZY (F6 / agent-klabauter-windows-portability § C4):
     #    dispatch_message's registry-MISS path (ipc.py::_lazy_import_and_lookup)
     #    imports only the dispatched op's owning module on first lookup, instead
     #    of eagerly importing all ~55 op modules here (Windows cold-compile tax
@@ -1460,7 +1460,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
     #     warm/cold answer through it first, and skipping the `warm.client`
     #     import entirely when it says off, avoids paying that tax on the
     #     COORDINATOR_WARM=0 path — the same defect class
-    #     claude-klabauter-44 fixed for `detached_spawn`, through a different
+    #     agent-klabauter-44 fixed for `detached_spawn`, through a different
     #     door. Behaviourally identical to before: `try_warm_dispatch`
     #     itself would have returned None on this same disabled check, so
     #     `response` still resolves to None either way; only the import
@@ -1782,7 +1782,7 @@ def main() -> None:
     `invoke.from_argv` op), so there is exactly one place that can diverge
     from the plain `python -m coordinator_core.invoke` CLI contract.
     """
-    # Lazy op registration (F6 / claude-klabauter-windows-portability § C4) is
+    # Lazy op registration (F6 / agent-klabauter-windows-portability § C4) is
     # unconditional as of 2026-08-22 (the import-path-costs-nothing sprint):
     # coordinator_core.ops never eagerly imports its op modules at
     # package-init time, flag or no flag, so this process no longer needs to

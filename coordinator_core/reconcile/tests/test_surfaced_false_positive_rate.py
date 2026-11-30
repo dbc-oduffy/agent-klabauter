@@ -1,7 +1,7 @@
 """
 coordinator_core.reconcile.tests.test_surfaced_false_positive_rate -- C5 oracle
 fixture (docs/plans/2026-08-25-reconcile-open-comes-back-under-the-bar.md,
-Claude-klabauter).
+Agent-klabauter).
 
 Discharges AC7: "The audit's 25-row oracle is a fixture in this repo, with each
 row's expected verdict, so the false-positive rate is measurable here rather

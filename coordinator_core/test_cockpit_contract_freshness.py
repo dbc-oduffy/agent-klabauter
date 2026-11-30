@@ -23,7 +23,7 @@ against a real DoE clone or origin.
 
 Spec backlink: coordinator-content-repo ceremony Step 10 Final Summary line (2026-07-25 ask)
 
-Run: cd /Users/example-operator/X/claude-klabauter && python3 -m pytest coordinator_core/test_cockpit_contract_freshness.py -q
+Run: cd /Users/example-operator/X/agent-klabauter && python3 -m pytest coordinator_core/test_cockpit_contract_freshness.py -q
 """
 from __future__ import annotations
 

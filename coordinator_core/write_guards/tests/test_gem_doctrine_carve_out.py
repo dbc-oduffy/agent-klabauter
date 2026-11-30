@@ -69,7 +69,7 @@ def test_misses(roots, tmp_path):
         roots["cfg"] / "CLAUDE.md",
         roots["content"] / "coordinator/templates/global-doctrine/CLAUDE.md",
         roots["content"] / "global-doctrine",
-        tmp_path / "claude-klabauter/coordinator_core/x.py",
+        tmp_path / "agent-klabauter/coordinator_core/x.py",
         tmp_path / "klabauter/coordinator/skills/x.md",
     ]
     for m in misses:

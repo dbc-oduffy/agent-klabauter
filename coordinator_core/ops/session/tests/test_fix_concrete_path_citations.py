@@ -24,7 +24,7 @@ Coverage:
       injected registry-key lister, longest-match_name-first (so
       `example-retrieval-repo-ue-addon` is tried before the strict-prefix `example-retrieval-repo`).
   (g) A family name that is a normalized PREFIX of an unrelated folder (e.g.
-      `claude-klabauter` inside `claude-klabauter-backup-2026`) never matches --
+      `agent-klabauter` inside `agent-klabauter-backup-2026`) never matches --
       a family match must fill an entire path segment, not merely appear as
       a substring.
   (h) `apply=False` (the CLI default) never writes to disk, and its reported
@@ -102,7 +102,7 @@ from coordinator_core.ops.session.fix_concrete_path_citations import (
 
 
 def _fake_machine_local():
-    return ["repos.claude_klabauter", "repos.project_rag", "repos.project_rag_ue_addon"]
+    return ["repos.agent_klabauter", "repos.project_rag", "repos.project_rag_ue_addon"]
 
 
 def test_discover_families_longest_match_first_and_config_families() -> None:
@@ -126,18 +126,18 @@ def _list_files(files):
 def test_substitute_for_mapped_repo_family(tmp_path: Path) -> None:
     target = tmp_path / "doc.md"
     target.write_text(
-        "see /Users/example-operator/X/claude-klabauter/coordinator/foo.py for details\n",  # abs-path-ok: synthetic test fixture
+        "see /Users/example-operator/X/agent-klabauter/coordinator/foo.py for details\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     result = sweep(tmp_path, _FAMILIES, apply=True, list_files=_list_files(["doc.md"]))
     subs = [f for f in result.findings if f.outcome == SUBSTITUTE]
     assert len(subs) == 1
-    assert subs[0].replacement == "claude-klabauter:coordinator/foo.py"
-    assert "claude-klabauter:coordinator/foo.py" in target.read_text(encoding="utf-8")
+    assert subs[0].replacement == "agent-klabauter:coordinator/foo.py"
+    assert "agent-klabauter:coordinator/foo.py" in target.read_text(encoding="utf-8")
 
 
 def test_marker_line_untouched() -> None:
-    tmp = "line: C:\\claude-klabauter\\coordinator foreign-path-ok: documented incident evidence\n"  # abs-path-ok: synthetic test fixture
+    tmp = "line: C:\\agent-klabauter\\coordinator foreign-path-ok: documented incident evidence\n"  # abs-path-ok: synthetic test fixture
     # Exercised directly against the lower-level hit scan/classifier rather
     # than through sweep()+a real file, mirroring how
     # test_guard_concrete_path_citations exercises detect_in_text directly.
@@ -164,7 +164,7 @@ def test_report_only_for_test_and_code_files_even_when_mapped(tmp_path: Path) ->
     (tmp_path / "tests").mkdir()
     target = tmp_path / "tests" / "test_thing.py"
     target.write_text(
-        "PATH = '/Users/example-operator/X/claude-klabauter/coordinator'\n",  # abs-path-ok: synthetic test fixture
+        "PATH = '/Users/example-operator/X/agent-klabauter/coordinator'\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     before = target.read_bytes()
@@ -194,7 +194,7 @@ def test_report_only_for_recorded_content_even_when_mapped(
     target = tmp_path / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
-        "-see /Users/example-operator/X/claude-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
+        "-see /Users/example-operator/X/agent-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     before = target.read_bytes()
@@ -215,14 +215,14 @@ def test_authored_markdown_with_same_content_still_substitutes(tmp_path: Path) -
     target = tmp_path / "docs" / "note.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
-        "-see /Users/example-operator/X/claude-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
+        "-see /Users/example-operator/X/agent-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     result = sweep(tmp_path, _FAMILIES, apply=True, list_files=_list_files(["docs/note.md"]))
     subs = [f for f in result.findings if f.outcome == SUBSTITUTE]
     assert len(subs) == 1
-    assert subs[0].replacement == "claude-klabauter:coordinator/foo.py"
-    assert "claude-klabauter:coordinator/foo.py" in target.read_text(encoding="utf-8")
+    assert subs[0].replacement == "agent-klabauter:coordinator/foo.py"
+    assert "agent-klabauter:coordinator/foo.py" in target.read_text(encoding="utf-8")
 
 
 def test_recorded_content_prefix_matches_a_nested_checkout(tmp_path: Path) -> None:
@@ -232,7 +232,7 @@ def test_recorded_content_prefix_matches_a_nested_checkout(tmp_path: Path) -> No
     target = tmp_path / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
-        "recorded: /Users/example-operator/X/claude-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
+        "recorded: /Users/example-operator/X/agent-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     before = target.read_bytes()
@@ -242,7 +242,7 @@ def test_recorded_content_prefix_matches_a_nested_checkout(tmp_path: Path) -> No
 
 
 def test_branch_precedence_marker_beats_recorded_content() -> None:
-    line = "recorded /Users/example-operator/X/claude-klabauter/coordinator abs-path-ok: adjudicated\n"  # abs-path-ok: synthetic test fixture
+    line = "recorded /Users/example-operator/X/agent-klabauter/coordinator abs-path-ok: adjudicated\n"  # abs-path-ok: synthetic test fixture
     hits = _raw_hits_in_text(line, "state/review-trail/x.md")
     assert hits
     findings = [classify(h, line, _FAMILIES) for h in hits]
@@ -253,7 +253,7 @@ def test_apply_preserves_crlf_and_is_idempotent(tmp_path: Path) -> None:
     target = tmp_path / "dirty.md"
     target.write_bytes(
         b"line one\r\n"
-        b"some path /Users/example-operator/X/claude-klabauter/coordinator here\r\n"  # abs-path-ok: synthetic test fixture
+        b"some path /Users/example-operator/X/agent-klabauter/coordinator here\r\n"  # abs-path-ok: synthetic test fixture
     )
     files = _list_files(["dirty.md"])
 
@@ -272,19 +272,19 @@ def test_apply_preserves_crlf_and_is_idempotent(tmp_path: Path) -> None:
 def test_only_family_restricts_apply(tmp_path: Path) -> None:
     target = tmp_path / "doc.md"
     target.write_text(
-        "a: /Users/example-operator/X/claude-klabauter/coordinator/foo\n"  # abs-path-ok: synthetic test fixture
+        "a: /Users/example-operator/X/agent-klabauter/coordinator/foo\n"  # abs-path-ok: synthetic test fixture
         "b: C:\\example-retrieval-repo\\addon\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     result = sweep(
         tmp_path,
         _FAMILIES,
-        only_family="repo_claude_klabauter",
+        only_family="repo_agent_klabauter",
         apply=True,
         list_files=_list_files(["doc.md"]),
     )
     text = target.read_text(encoding="utf-8")
-    assert "claude-klabauter:coordinator/foo" in text
+    assert "agent-klabauter:coordinator/foo" in text
     assert "C:\\example-retrieval-repo\\addon" in text  # abs-path-ok: synthetic test fixture -- unmodified because --only excluded it
 
 
@@ -296,13 +296,13 @@ def test_only_family_restricts_apply(tmp_path: Path) -> None:
 def test_family_match_requires_full_segment_not_prefix_substring(tmp_path: Path) -> None:
     target = tmp_path / "doc.md"
     target.write_text(
-        "backup lives at /Users/example-operator/X/claude-klabauter-backup-2026/notes.md\n",  # abs-path-ok: synthetic test fixture
+        "backup lives at /Users/example-operator/X/agent-klabauter-backup-2026/notes.md\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     before = target.read_bytes()
     result = sweep(tmp_path, _FAMILIES, apply=True, list_files=_list_files(["doc.md"]))
-    # "claude-klabauter" is a normalized substring of "claude-klabauter-backup-2026"
-    # but not an EQUAL path segment -- must not match the claude-klabauter
+    # "agent-klabauter" is a normalized substring of "agent-klabauter-backup-2026"
+    # but not an EQUAL path segment -- must not match the agent-klabauter
     # family and must not be rewritten.
     assert all(f.outcome == REPORT_ONLY for f in result.findings)
     assert result.files_rewritten == []
@@ -332,7 +332,7 @@ def test_family_match_still_finds_the_real_segment_elsewhere_in_token(tmp_path: 
 
 
 def test_dry_run_writes_nothing_and_matches_what_apply_would_do(tmp_path: Path) -> None:
-    content = "see /Users/example-operator/X/claude-klabauter/coordinator/foo.py for details\n"  # abs-path-ok: synthetic test fixture
+    content = "see /Users/example-operator/X/agent-klabauter/coordinator/foo.py for details\n"  # abs-path-ok: synthetic test fixture
 
     dry_dir = tmp_path / "dry"
     dry_dir.mkdir()
@@ -353,7 +353,7 @@ def test_dry_run_writes_nothing_and_matches_what_apply_would_do(tmp_path: Path) 
     dry_subs = [f for f in dry.findings if f.outcome == SUBSTITUTE]
     applied_subs = [f for f in applied.findings if f.outcome == SUBSTITUTE]
     assert len(dry_subs) == len(applied_subs) == 1
-    assert dry_subs[0].replacement == applied_subs[0].replacement == "claude-klabauter:coordinator/foo.py"
+    assert dry_subs[0].replacement == applied_subs[0].replacement == "agent-klabauter:coordinator/foo.py"
 
 
 # ---------------------------------------------------------------------------
@@ -365,12 +365,12 @@ def test_dry_run_writes_nothing_and_matches_what_apply_would_do(tmp_path: Path) 
 def test_marker_with_reason_both_spellings_exempt_via_sweep(tmp_path: Path) -> None:
     abs_target = tmp_path / "abs.md"
     abs_target.write_text(
-        "path /Users/example-operator/X/claude-klabauter/coordinator/foo.py abs-path-ok: documented incident evidence\n",  # abs-path-ok: synthetic test fixture
+        "path /Users/example-operator/X/agent-klabauter/coordinator/foo.py abs-path-ok: documented incident evidence\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     foreign_target = tmp_path / "foreign.md"
     foreign_target.write_text(
-        "path /Users/example-operator/X/claude-klabauter/coordinator/foo.py foreign-path-ok: documented incident evidence\n",  # abs-path-ok: synthetic test fixture
+        "path /Users/example-operator/X/agent-klabauter/coordinator/foo.py foreign-path-ok: documented incident evidence\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     before_abs = abs_target.read_bytes()
@@ -392,7 +392,7 @@ def test_bare_marker_does_not_exempt(tmp_path: Path) -> None:
     # The fixture STRING content (not the surrounding python source line)
     # is what sweep() reads from disk -- it ends in a bare "abs-path-ok:"
     # with no reason text, which must NOT exempt it.
-    content = "path here: /Users/example-operator/X/claude-klabauter/coordinator/foo.py abs-path-ok:\n"  # abs-path-ok: synthetic test fixture -- bare marker in fixture text must not exempt
+    content = "path here: /Users/example-operator/X/agent-klabauter/coordinator/foo.py abs-path-ok:\n"  # abs-path-ok: synthetic test fixture -- bare marker in fixture text must not exempt
 
     dry_dir = tmp_path / "dry"
     dry_dir.mkdir()
@@ -423,7 +423,7 @@ def test_marker_for_live_doctrine_incident_evidence(tmp_path: Path) -> None:
     wiki_dir.mkdir(parents=True)
     target = wiki_dir / "some-incident.md"
     target.write_text(
-        "the corrupted path was /Users/example-operator/X/claude-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
+        "the corrupted path was /Users/example-operator/X/agent-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     before = target.read_bytes()
@@ -444,7 +444,7 @@ def test_substitute_for_live_doctrine_without_incident_words(tmp_path: Path) -> 
     wiki_dir.mkdir(parents=True)
     target = wiki_dir / "some-reference.md"
     target.write_text(
-        "see /Users/example-operator/X/claude-klabauter/coordinator/foo.py for details\n",  # abs-path-ok: synthetic test fixture
+        "see /Users/example-operator/X/agent-klabauter/coordinator/foo.py for details\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     result = sweep(
@@ -455,7 +455,7 @@ def test_substitute_for_live_doctrine_without_incident_words(tmp_path: Path) -> 
     )
     subs = [f for f in result.findings if f.outcome == SUBSTITUTE]
     assert len(subs) == 1
-    assert subs[0].replacement == "claude-klabauter:coordinator/foo.py"
+    assert subs[0].replacement == "agent-klabauter:coordinator/foo.py"
 
 
 # ---------------------------------------------------------------------------
@@ -464,7 +464,7 @@ def test_substitute_for_live_doctrine_without_incident_words(tmp_path: Path) -> 
 
 
 def test_branch_precedence_test_file_beats_code_extension() -> None:
-    line = "PATH = '/Users/example-operator/X/claude-klabauter/coordinator'\n"  # abs-path-ok: synthetic test fixture
+    line = "PATH = '/Users/example-operator/X/agent-klabauter/coordinator'\n"  # abs-path-ok: synthetic test fixture
     hits = _raw_hits_in_text(line, "test_thing.py")
     assert hits
     findings = [classify(h, line, _FAMILIES) for h in hits]
@@ -473,7 +473,7 @@ def test_branch_precedence_test_file_beats_code_extension() -> None:
 
 
 def test_branch_precedence_marker_beats_test_file() -> None:
-    line = "PATH = '/Users/example-operator/X/claude-klabauter/coordinator' abs-path-ok: synthetic test fixture\n"  # abs-path-ok: synthetic test fixture
+    line = "PATH = '/Users/example-operator/X/agent-klabauter/coordinator' abs-path-ok: synthetic test fixture\n"  # abs-path-ok: synthetic test fixture
     hits = _raw_hits_in_text(line, "test_thing.py")
     assert hits
     findings = [classify(h, line, _FAMILIES) for h in hits]
@@ -482,7 +482,7 @@ def test_branch_precedence_marker_beats_test_file() -> None:
 
 
 def test_branch_precedence_code_extension_beats_live_doctrine_incident() -> None:
-    line = "path: /Users/example-operator/X/claude-klabauter/coordinator  # a corrupted path\n"  # abs-path-ok: synthetic test fixture
+    line = "path: /Users/example-operator/X/agent-klabauter/coordinator  # a corrupted path\n"  # abs-path-ok: synthetic test fixture
     hits = _raw_hits_in_text(line, "coordinator/skills/foo.yaml")
     assert hits
     findings = [classify(h, line, _FAMILIES) for h in hits]
@@ -491,7 +491,7 @@ def test_branch_precedence_code_extension_beats_live_doctrine_incident() -> None
 
 
 def test_branch_precedence_marker_beats_live_doctrine_incident() -> None:
-    line = "the corrupted path was /Users/example-operator/X/claude-klabauter/coordinator abs-path-ok: documented incident evidence\n"  # abs-path-ok: synthetic test fixture
+    line = "the corrupted path was /Users/example-operator/X/agent-klabauter/coordinator abs-path-ok: documented incident evidence\n"  # abs-path-ok: synthetic test fixture
     hits = _raw_hits_in_text(line, "coordinator/docs/wiki/incident.md")
     assert hits
     findings = [classify(h, line, _FAMILIES) for h in hits]
@@ -500,7 +500,7 @@ def test_branch_precedence_marker_beats_live_doctrine_incident() -> None:
 
 
 def test_branch_precedence_test_file_beats_live_doctrine_incident() -> None:
-    line = "the corrupted path was /Users/example-operator/X/claude-klabauter/coordinator\n"  # abs-path-ok: synthetic test fixture
+    line = "the corrupted path was /Users/example-operator/X/agent-klabauter/coordinator\n"  # abs-path-ok: synthetic test fixture
     hits = _raw_hits_in_text(line, "coordinator/docs/wiki/tests/incident.md")
     assert hits
     findings = [classify(h, line, _FAMILIES) for h in hits]
@@ -573,7 +573,7 @@ def test_config_family_replacement_keeps_the_trailing_subpath(tmp_path: Path) ->
 def test_idempotency_drive_letter_and_mixed_separator_shapes(tmp_path: Path) -> None:
     target = tmp_path / "note.md"
     target.write_text(
-        "drive form: C:\\claude-klabauter\\coordinator\\foo.py\n"  # abs-path-ok: synthetic test fixture
+        "drive form: C:\\agent-klabauter\\coordinator\\foo.py\n"  # abs-path-ok: synthetic test fixture
         "mixed form: C:\\example-retrieval-repo/addon\\bits\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
@@ -625,14 +625,14 @@ def test_idempotency_single_letter_short_name_does_not_relex_as_drive_letter(
 
 def test_detection_parity_with_guard() -> None:
     fixture_lines = [
-        "see /Users/example-operator/X/claude-klabauter/coordinator/foo.py for details",  # abs-path-ok: synthetic test fixture
+        "see /Users/example-operator/X/agent-klabauter/coordinator/foo.py for details",  # abs-path-ok: synthetic test fixture
         "see /Users/<username>/project for a placeholder segment",  # abs-path-ok: synthetic test fixture -- placeholder segment must not flag
-        "root at C:\\claude-klabauter\\coordinator",  # abs-path-ok: synthetic test fixture
+        "root at C:\\agent-klabauter\\coordinator",  # abs-path-ok: synthetic test fixture
         "installed at C:\\Program Files\\Vendor\\tool.exe",  # abs-path-ok: synthetic test fixture -- well-known root must not flag
         "example root C:\\some-project\\...\\coordinator",  # abs-path-ok: synthetic test fixture -- ellipsis segment must not flag
         r"share \\fileserver\share is documentation",  # abs-path-ok: synthetic test fixture -- placeholder host must not flag
         r"share \\buildbox\artifacts is a real host",  # abs-path-ok: synthetic test fixture
-        "mixed C:\\Users/example-operator\\claude-klabauter here",  # abs-path-ok: synthetic test fixture
+        "mixed C:\\Users/example-operator\\agent-klabauter here",  # abs-path-ok: synthetic test fixture
         "plain https://example.com/not-a-drive-letter",  # abs-path-ok: synthetic test fixture -- URL scheme must not flag as drive-letter
         "nothing offending on this line at all",
     ]
@@ -643,7 +643,7 @@ def test_detection_parity_with_guard() -> None:
 
 
 def test_detection_parity_marked_exemption() -> None:
-    marked_line = "see /Users/example-operator/X/claude-klabauter/coordinator/foo.py abs-path-ok: documented incident evidence"  # abs-path-ok: synthetic test fixture
+    marked_line = "see /Users/example-operator/X/agent-klabauter/coordinator/foo.py abs-path-ok: documented incident evidence"  # abs-path-ok: synthetic test fixture
     assert guard_mod.detect_in_text(marked_line, "parity.md") == []
     hits = _raw_hits_in_text(marked_line, "parity.md")
     assert hits
@@ -750,9 +750,9 @@ def test_fenced_hit_is_report_only(tmp_path: Path) -> None:
     """AC1 -- the gap itself, end to end through sweep()."""
     target = tmp_path / "note.md"
     target.write_text(
-        "authored /Users/example-operator/X/claude-klabauter/coordinator/a.py here\n"  # abs-path-ok: synthetic test fixture
+        "authored /Users/example-operator/X/agent-klabauter/coordinator/a.py here\n"  # abs-path-ok: synthetic test fixture
         + BT * 3 + "console\n"
-        "$ cd /Users/example-operator/X/claude-klabauter/coordinator\n"  # abs-path-ok: synthetic test fixture
+        "$ cd /Users/example-operator/X/agent-klabauter/coordinator\n"  # abs-path-ok: synthetic test fixture
         + BT * 3 + "\n",
         encoding="utf-8",
     )
@@ -767,7 +767,7 @@ def test_fenced_hit_is_report_only(tmp_path: Path) -> None:
     assert subs[0].hit.line == 1
     assert len(fenced_reports) == 1, "the transcript line is report-only, not rewritten"
     assert fenced_reports[0].hit.line == 3
-    assert b"$ cd /Users/example-operator/X/claude-klabauter/coordinator" in target.read_bytes()
+    assert b"$ cd /Users/example-operator/X/agent-klabauter/coordinator" in target.read_bytes()
     assert before != target.read_bytes(), "line 1 was still fixed"
 
 
@@ -782,13 +782,13 @@ def test_inline_code_span_still_substitutes(tmp_path: Path) -> None:
     """
     target = tmp_path / "note.md"
     target.write_text(
-        "see " + BT + "/Users/" + "example-operator/X/claude-klabauter/coordinator/a.py" + BT + " here\n",  # abs-path-ok: synthetic test fixture
+        "see " + BT + "/Users/" + "example-operator/X/agent-klabauter/coordinator/a.py" + BT + " here\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     result = sweep(tmp_path, _FAMILIES, apply=True, list_files=_list_files(["note.md"]))
     subs = [f for f in result.findings if f.outcome == SUBSTITUTE]
     assert len(subs) == 1
-    assert "claude-klabauter:coordinator/a.py" in target.read_text(encoding="utf-8")
+    assert "agent-klabauter:coordinator/a.py" in target.read_text(encoding="utf-8")
 
 
 def test_front_matter_is_not_a_fence(tmp_path: Path) -> None:
@@ -799,7 +799,7 @@ def test_front_matter_is_not_a_fence(tmp_path: Path) -> None:
         "---\n"
         "title: a plan\n"
         "scope:\n"
-        "  - /Users/example-operator/X/claude-klabauter/coordinator/a.py\n"  # abs-path-ok: synthetic test fixture
+        "  - /Users/example-operator/X/agent-klabauter/coordinator/a.py\n"  # abs-path-ok: synthetic test fixture
         "---\n"
         "body\n",
         encoding="utf-8",
@@ -807,7 +807,7 @@ def test_front_matter_is_not_a_fence(tmp_path: Path) -> None:
     result = sweep(tmp_path, _FAMILIES, apply=True, list_files=_list_files(["plan.md"]))
     subs = [f for f in result.findings if f.outcome == SUBSTITUTE]
     assert len(subs) == 1
-    assert "claude-klabauter:coordinator/a.py" in target.read_text(encoding="utf-8")
+    assert "agent-klabauter:coordinator/a.py" in target.read_text(encoding="utf-8")
 
 
 def test_python_triple_quote_is_not_a_fence(tmp_path: Path) -> None:
@@ -817,7 +817,7 @@ def test_python_triple_quote_is_not_a_fence(tmp_path: Path) -> None:
     target = tmp_path / "mod.py"
     target.write_text(
         'x = """\n'
-        "/Users/example-operator/X/claude-klabauter/coordinator/a.py\n"  # abs-path-ok: synthetic test fixture
+        "/Users/example-operator/X/agent-klabauter/coordinator/a.py\n"  # abs-path-ok: synthetic test fixture
         '"""\n',
         encoding="utf-8",
     )
@@ -870,9 +870,9 @@ def test_fence_beats_live_doctrine_incident_marker(tmp_path: Path) -> None:
     wiki_dir.mkdir(parents=True)
     target = wiki_dir / "some-incident.md"
     target.write_text(
-        "the corrupted path was /Users/example-operator/X/claude-klabauter/coordinator/a.py\n"  # abs-path-ok: synthetic test fixture
+        "the corrupted path was /Users/example-operator/X/agent-klabauter/coordinator/a.py\n"  # abs-path-ok: synthetic test fixture
         + BT * 3 + "\n"
-        "the corrupted path was /Users/example-operator/X/claude-klabauter/coordinator/b.py\n"  # abs-path-ok: synthetic test fixture
+        "the corrupted path was /Users/example-operator/X/agent-klabauter/coordinator/b.py\n"  # abs-path-ok: synthetic test fixture
         + BT * 3 + "\n",
         encoding="utf-8",
     )
@@ -898,9 +898,9 @@ def test_fenced_carve_out_survives_crlf(tmp_path: Path) -> None:
     """
     target = tmp_path / "note.md"
     body = (
-        "authored /Users/example-operator/X/claude-klabauter/coordinator/a.py\r\n"  # abs-path-ok: synthetic test fixture
+        "authored /Users/example-operator/X/agent-klabauter/coordinator/a.py\r\n"  # abs-path-ok: synthetic test fixture
         + BT * 3 + "\r\n"
-        "/Users/example-operator/X/claude-klabauter/coordinator/b.py\r\n"  # abs-path-ok: synthetic test fixture
+        "/Users/example-operator/X/agent-klabauter/coordinator/b.py\r\n"  # abs-path-ok: synthetic test fixture
         + BT * 3 + "\r\n"
     )
     with open(target, "w", encoding="utf-8", newline="") as fh:
@@ -925,9 +925,9 @@ def test_fenced_carve_out_is_idempotent(tmp_path: Path) -> None:
     """AC8 -- a second --apply pass rewrites nothing."""
     target = tmp_path / "note.md"
     target.write_text(
-        "authored /Users/example-operator/X/claude-klabauter/coordinator/a.py\n"  # abs-path-ok: synthetic test fixture
+        "authored /Users/example-operator/X/agent-klabauter/coordinator/a.py\n"  # abs-path-ok: synthetic test fixture
         + BT * 3 + "\n"
-        "/Users/example-operator/X/claude-klabauter/coordinator/b.py\n"  # abs-path-ok: synthetic test fixture
+        "/Users/example-operator/X/agent-klabauter/coordinator/b.py\n"  # abs-path-ok: synthetic test fixture
         + BT * 3 + "\n",
         encoding="utf-8",
     )
@@ -973,7 +973,7 @@ def test_only_known_family_id_does_not_error(tmp_path: Path, monkeypatch, capsys
         "sweep",
         lambda *a, **k: fix_mod.SweepResult(findings=[], files_rewritten=[], files_matched=[]),
     )
-    exit_code = fix_mod.main(["--root", str(tmp_path), "--only", "repo_claude_klabauter"])
+    exit_code = fix_mod.main(["--root", str(tmp_path), "--only", "repo_agent_klabauter"])
     assert exit_code == 0
     captured = capsys.readouterr()
     assert "unknown --only" not in captured.err
@@ -1005,8 +1005,8 @@ def test_default_registry_keys_never_spawns_a_subprocess(monkeypatch, tmp_path: 
 
 def test_default_registry_keys_reads_registry_toml(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / "registry.toml").write_text(
-        '[repos]\nclaude_klabauter = "/some/where"\n\n'  # abs-path-ok: synthetic test fixture
-        '[publish.mirrors.claude_klabauter]\npath = "/else/where"\n',  # abs-path-ok: synthetic test fixture
+        '[repos]\nagent_klabauter = "/some/where"\n\n'  # abs-path-ok: synthetic test fixture
+        '[publish.mirrors.agent_klabauter]\npath = "/else/where"\n',  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     (tmp_path / "registry.local.toml").write_text(
@@ -1015,15 +1015,15 @@ def test_default_registry_keys_reads_registry_toml(monkeypatch, tmp_path: Path) 
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path))
     keys = _default_registry_keys()
-    assert "repos.claude_klabauter" in keys
+    assert "repos.agent_klabauter" in keys
     assert "repos.demo_tool" in keys
-    assert "publish.mirrors.claude_klabauter.path" in keys
+    assert "publish.mirrors.agent_klabauter.path" in keys
     assert len(keys) == len(set(keys))
 
     ids = {f.id for f in discover_families(keys=_default_registry_keys)}
-    assert "repo_claude_klabauter" in ids
+    assert "repo_agent_klabauter" in ids
     assert "repo_demo_tool" in ids
-    assert "publish_mirror_claude_klabauter" in ids
+    assert "publish_mirror_agent_klabauter" in ids
 
 
 def test_default_registry_keys_degrades_to_empty_on_malformed_registry(
@@ -1046,12 +1046,12 @@ def test_explicit_path_sweeps_untracked_file(tmp_path: Path, monkeypatch, capsys
     monkeypatch.setattr(fix_mod, "discover_families", lambda: list(_FAMILIES))
     target = tmp_path / "doc.md"
     target.write_text(
-        "see /Users/example-operator/X/claude-klabauter/coordinator/foo.py for details\n",  # abs-path-ok: synthetic test fixture
+        "see /Users/example-operator/X/agent-klabauter/coordinator/foo.py for details\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     exit_code = fix_mod.main(["--apply", str(target)])
     assert exit_code == 0
-    assert "claude-klabauter:coordinator/foo.py" in target.read_text(encoding="utf-8")
+    assert "agent-klabauter:coordinator/foo.py" in target.read_text(encoding="utf-8")
 
 
 def test_explicit_path_outside_any_git_repo_uses_parent_as_root(
@@ -1061,12 +1061,12 @@ def test_explicit_path_outside_any_git_repo_uses_parent_as_root(
     monkeypatch.setattr(fix_mod, "_git_toplevel_for", lambda _cwd: None)
     target = tmp_path / "doc.md"
     target.write_text(
-        "see /Users/example-operator/X/claude-klabauter/coordinator/foo.py for details\n",  # abs-path-ok: synthetic test fixture
+        "see /Users/example-operator/X/agent-klabauter/coordinator/foo.py for details\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     exit_code = fix_mod.main(["--apply", str(target)])
     assert exit_code == 0
-    assert "claude-klabauter:coordinator/foo.py" in target.read_text(encoding="utf-8")
+    assert "agent-klabauter:coordinator/foo.py" in target.read_text(encoding="utf-8")
 
 
 def test_explicit_nonexistent_path_exits_2(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -1099,7 +1099,7 @@ def test_explicit_path_grouping_preserves_recorded_content_classification(
     recorded = tmp_path / "state" / "review-trail" / "diffs" / "write-guards.patch"
     recorded.parent.mkdir(parents=True)
     recorded.write_text(
-        "-see /Users/example-operator/X/claude-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
+        "-see /Users/example-operator/X/agent-klabauter/coordinator/foo.py\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     before = recorded.read_bytes()
@@ -1140,15 +1140,15 @@ def test_apply_preserves_closing_parenthesis_around_citation(tmp_path: Path) -> 
     the rewrite silently ate the paren."""
     target = tmp_path / "doc.md"
     target.write_text(
-        "see the fixture (/Users/example-operator/X/claude-klabauter/coordinator/foo.py) for details\n",  # abs-path-ok: synthetic test fixture
+        "see the fixture (/Users/example-operator/X/agent-klabauter/coordinator/foo.py) for details\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     result = sweep(tmp_path, _FAMILIES, apply=True, list_files=_list_files(["doc.md"]))
     subs = [f for f in result.findings if f.outcome == SUBSTITUTE]
     assert len(subs) == 1
-    assert subs[0].replacement == "claude-klabauter:coordinator/foo.py"
+    assert subs[0].replacement == "agent-klabauter:coordinator/foo.py"
     text = target.read_text(encoding="utf-8")
-    assert "(claude-klabauter:coordinator/foo.py)" in text
+    assert "(agent-klabauter:coordinator/foo.py)" in text
 
 
 def test_apply_preserves_trailing_comma_and_period_around_citation(tmp_path: Path) -> None:
@@ -1156,15 +1156,15 @@ def test_apply_preserves_trailing_comma_and_period_around_citation(tmp_path: Pat
     (end-of-sentence) keeps that punctuation after `--apply`."""
     target = tmp_path / "doc.md"
     target.write_text(
-        "first see /Users/example-operator/X/claude-klabauter/coordinator/foo.py, then stop.\n",  # abs-path-ok: synthetic test fixture
+        "first see /Users/example-operator/X/agent-klabauter/coordinator/foo.py, then stop.\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     result = sweep(tmp_path, _FAMILIES, apply=True, list_files=_list_files(["doc.md"]))
     subs = [f for f in result.findings if f.outcome == SUBSTITUTE]
     assert len(subs) == 1
-    assert subs[0].replacement == "claude-klabauter:coordinator/foo.py"
+    assert subs[0].replacement == "agent-klabauter:coordinator/foo.py"
     text = target.read_text(encoding="utf-8")
-    assert "claude-klabauter:coordinator/foo.py, then stop." in text
+    assert "agent-klabauter:coordinator/foo.py, then stop." in text
 
 
 _ADMISSION_LEDGER = """# test ledger

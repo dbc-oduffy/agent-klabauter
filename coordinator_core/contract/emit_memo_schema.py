@@ -1,6 +1,6 @@
 """
 emit_memo_schema — generates cross-repo-memo.schema.json + archived-memo.schema.json
-as JSON Schema PROJECTIONS of claude-klabauter's own cross-repo-memo SSOT, mirroring the
+as JSON Schema PROJECTIONS of agent-klabauter's own cross-repo-memo SSOT, mirroring the
 `coordinator_core.contract.cockpit_schema.emit_schema.emit_schemas(out_dir=...)`
 precedent that is the SOLE canonical regeneration path for DoE's frozen
 Cockpit-contract JSON.
@@ -8,7 +8,7 @@ Cockpit-contract JSON.
 Ownership context (Decision-0, RATIFIED 2026-07-24): DR-210 previously held the
 two memo schema JSONs DoE-side permanently ("contract, not implementation").
 The 2026-07-24 DoE proposal reverses that, but the reversal is one of
-BEHAVIOR-ownership, not a hand-authored-file relocation — claude-klabauter's engine
+BEHAVIOR-ownership, not a hand-authored-file relocation — agent-klabauter's engine
 never consumed the DoE JSON for validation in the first place (memos are
 validated cross-field-only, no schema file — see
 `coordinator_core.frontmatter.schema_validate.validate_memo_cross_fields`);
@@ -153,7 +153,7 @@ MEMO_SCHEMA_BUMP_NOTE = (
     "valid, and no backfill is performed (absent means UNKNOWN, never 'still "
     "open'). "
     "1.6.0 -> 1.7.0 (gate-closure-signal-contract, cross-repo/inbox/"
-    "2026-08-21-claude-klabauter-em-gate-closure-signal-contract.md, ruled by "
+    "2026-08-21-agent-klabauter-em-gate-closure-signal-contract.md, ruled by "
     "eng-director state/subagent-share/f6ed9dc2-6fc9-4804-9952-27e684f5f573/"
     "coordinatoreng-director-ceecede2.md) declares the optional `discharges` "
     "object — our half of the two-part contract whose receiving half landed "
@@ -271,7 +271,7 @@ _SUPERSEDES_DESCRIPTION = (
 
 _TO_REPO_CROSS_REPO_MEMO_DESCRIPTION = (
     "OPTIONAL machine-local registry key of the receiver repo, in "
-    "`repos.<key>` form (e.g. Repos.claude_klabauter, "
+    "`repos.<key>` form (e.g. Repos.agent_klabauter, "
     "repos.project_rag — the same key family used fleet-wide for "
     "sibling-repo resolution). `to:` remains the human-readable addressee "
     "and all its existing aliases stay valid; `to_repo` disambiguates "
@@ -280,12 +280,12 @@ _TO_REPO_CROSS_REPO_MEMO_DESCRIPTION = (
     "eight of them), so a reader cannot verify by inspection that a memo "
     "landed in the right repo, whereas `to_repo` is machine-checkable "
     "without already knowing the alias mapping. Absent on the entire "
-    "pre-2026-07-24 corpus and not yet emitted by claude-klabauter's memo_send — "
+    "pre-2026-07-24 corpus and not yet emitted by agent-klabauter's memo_send — "
     "always optional, never required, a receiver-repo-local extension "
     "consumed by coordinator_core/write_guards/"
     "validate_frontmatter_schema_{advisory,deny}.py's routing-mismatch "
     "check.Adopted per cross-repo/inbox/2026-07-24-"
-    "claude-klabauter-em-central-id-canonical-order.md \"Not asked for, "
+    "agent-klabauter-em-central-id-canonical-order.md \"Not asked for, "
     "deliberately\" (PM-ratified)."
 )
 
@@ -306,14 +306,14 @@ _SUPERSEDED_BY_ARCHIVED_MEMO_DESCRIPTION = (
 
 _TO_REPO_ARCHIVED_MEMO_DESCRIPTION = (
     "OPTIONAL machine-local registry key of the receiver repo, in "
-    "`repos.<key>` form (e.g. Repos.claude_klabauter, "
+    "`repos.<key>` form (e.g. Repos.agent_klabauter, "
     "repos.project_rag). Sibling of the cross-repo-memo schema's "
     "`to_repo` field, carried through to archival so a memo bearing it "
     "still validates after `git mv` to cross-repo/archive/. `to:` "
     "remains the human-readable addressee; `to_repo` disambiguates, it "
     "does not replace. Never required — historical archived memos "
     "predate this field and must keep validating. A receiver-repo-local "
-    "extension, not (yet) emitted by claude-klabauter's memo_send."
+    "extension, not (yet) emitted by agent-klabauter's memo_send."
 )
 
 _CAMPAIGN_ID_DESCRIPTION = (
@@ -368,7 +368,7 @@ _SUPERSEDED_AT_DESCRIPTION = (
 
 _DISCHARGES_DESCRIPTION = (
     "OPTIONAL — our half of the gate-closure-signal-contract (cross-repo/"
-    "inbox/2026-08-21-claude-klabauter-em-gate-closure-signal-contract.md, "
+    "inbox/2026-08-21-agent-klabauter-em-gate-closure-signal-contract.md, "
     "ruled by eng-director state/subagent-share/f6ed9dc2-6fc9-4804-9952-"
     "27e684f5f573/coordinatoreng-director-ceecede2.md). Stamped on an "
     "ORDINARY cross-repo memo by the discharging repo — no `kind: "
@@ -502,7 +502,7 @@ def _build_cross_repo_memo_schema() -> dict[str, Any]:
 
     Field set + cross-field-rule pointers mirror
     `coordinator_core.frontmatter.schema_validate._MEMO_CROSS_FIELD_RULES`
-    (the claude-klabauter-native SSOT, ported from DoE's now-superseded
+    (the agent-klabauter-native SSOT, ported from DoE's now-superseded
     `bin/lib/schema.js` CROSS_FIELD_RULES['cross-repo-memo']). `required`
     lists only the base structural fields memo_send.py's
     `_self_validate_frontmatter_fields` enforces unconditionally
@@ -522,7 +522,7 @@ def _build_cross_repo_memo_schema() -> dict[str, Any]:
         "description": (
             "Cross-repo memo — single-surface delivery artifact written by the "
             "sender to the receiver's cross-repo/inbox/. GENERATED PROJECTION, "
-            "not hand-vendored: claude-klabauter owns the behavioral SSOT "
+            "not hand-vendored: agent-klabauter owns the behavioral SSOT "
             "(coordinator_core.frontmatter.schema_validate._MEMO_CROSS_FIELD_RULES "
             "for lifecycle cross-field rules; coordinator_core.ops.fleet.memo_send "
             "for the send-time required-field/kind/summary gate). Cross-field "
@@ -949,7 +949,7 @@ def main(argv: list[str] | None = None) -> None:
         prog="coordinator-emit-memo-schema",
         description=(
             "Emit cross-repo-memo.schema.json + archived-memo.schema.json as "
-            "generated projections of claude-klabauter's memo SSOT. See "
+            "generated projections of agent-klabauter's memo SSOT. See "
             "coordinator_core.contract.emit_memo_schema's module docstring."
         ),
     )

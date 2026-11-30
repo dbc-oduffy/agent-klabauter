@@ -19,8 +19,8 @@ from __future__ import annotations
 from coordinator_core.bash_guards import _write_bump_message as message
 from coordinator_core.bash_guards._message_size import MESSAGE_PROSE_CAP_BYTES, measure_envelope
 
-_SESSION_REPO = "claude-klabauter"
-_BUILD_OUTPUT_TARGET = "claude-klabauter/.next/standalone"
+_SESSION_REPO = "agent-klabauter"
+_BUILD_OUTPUT_TARGET = "agent-klabauter/.next/standalone"
 _SESSION_ID = "751ab9de-9319-4d63-b174-36145a4a3045"
 _SANDBOX_ROOT = "state/subagent-share/751ab9de-9319-4d63-b174-36145a4a3045"
 _BACKLOG_ENTRY = (

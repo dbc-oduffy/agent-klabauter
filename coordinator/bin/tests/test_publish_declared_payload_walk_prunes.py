@@ -156,7 +156,7 @@ def test_over_declaring_silently_disables_removals(tmp_path):
     """The failure mode is INERTNESS, and it is silent — which is why it gets
     a test naming the consequence rather than only the prune.
 
-    MEASURED 2026-08-26 on `claude-klabauter`, from this session's own
+    MEASURED 2026-08-26 on `agent-klabauter`, from this session's own
     defect: the walk shipped pruning only `.git`/`__pycache__`/staging, so a
     flat-mirror row whose `dest_dir` is the mirror root descended into
     `.fleet-env/` — the fleet virtualenv, 2.7GB and 26,405 files.

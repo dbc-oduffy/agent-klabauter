@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# chunk-commits — CLI trampoline over claude-klabauter's `ceremony.chunk_commits` op
+# chunk-commits — CLI trampoline over agent-klabauter's `ceremony.chunk_commits` op
 # (coordinator_core/ops/ceremony/chunk_commits.py): answers "did chunk <id>
 # of plan <path> commit?" as a nameable, invocable-by-name command.
 #
@@ -59,7 +59,7 @@ _EXIT_TRANSPORT_FAIL = 3
 _USAGE = (
     "usage: chunk-commits [--json] <plan-path> <chunk-id>\n"
     "\n"
-    "Queries claude-klabauter's ceremony.chunk_commits op for the commits of chunk\n"
+    "Queries agent-klabauter's ceremony.chunk_commits op for the commits of chunk\n"
     "<chunk-id> in plan <plan-path>, scoped to the plan's own add-commit..HEAD\n"
     "(never a caller-widenable range — see the op's own docstring). Returns a\n"
     "LIST of commits, not a boolean: an empty list (exit 0) means the chunk\n"
@@ -99,13 +99,13 @@ def _parse_args(argv: list[str]) -> tuple[str, str, bool]:
 
 
 def _legacy_absent() -> None:
-    """State-1 (claude-klabauter seam absent) has no bash predecessor to fall back to —
+    """State-1 (agent-klabauter seam absent) has no bash predecessor to fall back to —
     this CLI is native-only from birth. Raising here lets `route()` wrap the
     failure in its own four-rung engine-root remediation message rather than
     this file re-deriving one."""
     raise RuntimeError(
         "chunk-commits has no legacy fallback: it is a thin trampoline over "
-        "claude-klabauter's %s op and needs the coordinator_core seam present." % _OP
+        "agent-klabauter's %s op and needs the coordinator_core seam present." % _OP
     )
 
 

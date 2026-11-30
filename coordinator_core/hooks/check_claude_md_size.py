@@ -10,7 +10,7 @@ source's own docstring names a 2026-07-29 EM-ratified decision
 `coordinator_core.write_guards.check_claude_md_size`'s own module docstring)
 that the C7 admission-gate ledger check and the soft-warn leg would stay
 DoE-resident PERMANENTLY -- porting them was judged to invert the
-coordinator-claude-depends-on-claude-klabauter direction the tri-plane split
+coordinator-claude-depends-on-agent-klabauter direction the tri-plane split
 establishes, since the check needed to resolve a DoE repo root and read
 DoE-resident working data at hook time.
 
@@ -34,9 +34,9 @@ sibling guard this row lands. The pure `evaluate()` core returns
 `(Message, channel)` or `None` (silent allow), built from
 `coordinator_core.hooks.claude_md_ledger` (already landed, this same chunk)
 for the admission-gate predicate and `coordinator_core.claude_md_budget`
-(already landed, the claude-klabauter-owned SSOT) for the size discriminant and
+(already landed, the agent-klabauter-owned SSOT) for the size discriminant and
 thresholds -- no local fallback copy of either: unlike the DoE source (which
-degrades to a local approximation when the claude-klabauter engine is unresolvable
+degrades to a local approximation when the agent-klabauter engine is unresolvable
 because IT runs outside this engine's own process), this module IS the
 engine -- `coordinator_core.claude_md_budget` and
 `coordinator_core.hooks.claude_md_ledger` are always importable siblings,

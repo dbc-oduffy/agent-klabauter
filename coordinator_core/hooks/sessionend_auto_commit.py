@@ -4,7 +4,7 @@ DEREGISTERED.
 
 Purpose: warm-door counterpart of coordinator-content-repo's
 `coordinator/hooks/scripts/sessionend-auto-commit.py`. That script is itself
-DEREGISTERED (2026-08-27 PM ruling, relayed by claude-klabauter-em: "commits
+DEREGISTERED (2026-08-27 PM ruling, relayed by agent-klabauter-em: "commits
 are for EMs and when they choose to commit") — kept on disk, unregistered,
 so re-arming is one hooks.json entry rather than a rewrite. This module
 mirrors that state: it is landed (nothing in DoE's tree should still hold

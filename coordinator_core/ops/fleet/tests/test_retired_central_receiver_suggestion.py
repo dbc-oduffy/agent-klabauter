@@ -43,7 +43,7 @@ def repos():
     a fuzzy fallthrough has somewhere to land)."""
     return {
         R.convention_repo_key("coordinator-content-repo-em"): "/x/coordinator-content-repo",
-        "repos.claude_klabauter": "/x/claude-klabauter",
+        "repos.agent_klabauter": "/x/agent-klabauter",
     }
 
 
@@ -121,7 +121,7 @@ def test_a_retired_id_is_not_a_central_receiver_id():
 
 
 def test_an_ordinary_typo_still_gets_the_fuzzy_suggestion(repos):
-    assert R.suggest_nearest_receiver("claude-klabauter-em", repos) == "claude-klabauter-em"
+    assert R.suggest_nearest_receiver("agent-klabauter-em", repos) == "agent-klabauter-em"
 
 
 def test_an_unregistered_successor_falls_through_rather_than_being_suggested(

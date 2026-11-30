@@ -82,7 +82,7 @@ operates on:
       `MERGE_SHA=<sha>`, `PR=<number>` and `MERGED_NOW=<true|false>`. On a refusal the first
       output line is the reason. `active-branch-guard` is not called.
 
-Spec backlink: docs/plans/2026-07-21-doe-skill-bash-to-claude-klabauter-python-port.md [DEAD-CITATION: plan file never committed to this repo]
+Spec backlink: docs/plans/2026-07-21-doe-skill-bash-to-agent-klabauter-python-port.md [DEAD-CITATION: plan file never committed to this repo]
   (M3 chunk MTM-2 — merging-to-main review-coverage gate / PR body / active-
   branch merge guard). Source: coordinator-content-repo
   coordinator/skills/merging-to-main/SKILL.md §§ Step 1.5, Step 1.65, Step 4.

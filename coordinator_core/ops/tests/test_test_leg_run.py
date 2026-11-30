@@ -534,7 +534,7 @@ def test_engine_root_refuses_with_a_named_remedy_when_nothing_resolves(tmp_path,
 
     monkeypatch.setattr(pyresolve, "_machine_local_get", lambda key: None)
     monkeypatch.setattr(pyresolve, "__file__", str(tmp_path / "pyresolve.py"))
-    with pytest.raises(RuntimeError, match="machine-local set repos.claude_klabauter"):
+    with pytest.raises(RuntimeError, match="machine-local set repos.agent_klabauter"):
         pyresolve.engine_root({"COORDINATOR_ENGINE_ROOT": ""})
 
 
@@ -1062,7 +1062,7 @@ def test_missing_measurement_never_earns_passing_test_receipt(dirty_repo, tmp_pa
     assert code != 0 and result["status"] == "error" and result["tests_run"] == 0
 
 
-def test_engine_root_never_reads_the_claude_klabauter_registry_key(tmp_path, monkeypatch):
+def test_engine_root_never_reads_the_agent_klabauter_registry_key(tmp_path, monkeypatch):
     from coordinator_core import pyresolve
 
     asked = []
@@ -1070,7 +1070,7 @@ def test_engine_root_never_reads_the_claude_klabauter_registry_key(tmp_path, mon
     monkeypatch.setattr(pyresolve, "__file__", str(tmp_path / "pyresolve.py"))
     with pytest.raises(RuntimeError):
         pyresolve.engine_root({"COORDINATOR_ENGINE_ROOT": ""})
-    assert asked == ["repos.claude_klabauter"]
+    assert asked == ["repos.agent_klabauter"]
 
 
 def test_a_later_leg_that_edits_a_recorded_failing_tests_file_is_flagged_not_refused(repo, tmp_path):

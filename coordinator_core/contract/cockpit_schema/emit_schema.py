@@ -93,7 +93,7 @@ from coordinator_core.frontmatter.baton_class import baton_class
 # nothing else in this file changes for this chunk.
 #
 # Declared EMPTY, and the emptiness is the accurate answer rather than a stub:
-# this emitter writes no artifact claude-klabauter tracks. Its real destination is always
+# this emitter writes no artifact agent-klabauter tracks. Its real destination is always
 # a caller-supplied directory in a tree it does not own -- DoE's
 # `coordinator/cockpit-contract/schema/` via `--out-dir`, or another consumer's
 # via `COCKPIT_SCHEMA_OUT_DIR` (see `assert_no_orphaned_schema`'s own
@@ -140,7 +140,7 @@ GENERATES_EXTERNAL = True
 # ---------------------------------------------------------------------------
 # MINOR bump 3.3.0 -> 3.4.0 (C6a): adds four DERIVED HandoffSummary fields
 # (pm_priority/pm_priority_origin/pm_priority_source_id/suggested_priority)
-# and rides the already-landed owner-casing clause amendment (claude-klabauter
+# and rides the already-landed owner-casing clause amendment (agent-klabauter
 # 4a73368b, coordinator-content-repo 39a65721), which shipped without its own bump so it
 # would ride this one. MINOR, not MAJOR, is deliberate: example-cockpit-repo's
 # checkSchemaVersion() hard-throws on a MAJOR mismatch in either direction
@@ -229,8 +229,8 @@ GENERATES_EXTERNAL = True
 # MINOR classification and the two D9 conditions (required/always-present, and
 # scan_errors items pinned to string) on 2026-08-11, discharged the D21 consumer
 # census (cockpit and rag both pass), and specified the D39 source-first release
-# sequence: claude-klabauter widens and regenerates into DoE's schema/ out-dir, DoE
-# commits the bundle and advances the release tag, claude-klabauter re-vendors, and only
+# sequence: agent-klabauter widens and regenerates into DoE's schema/ out-dir, DoE
+# commits the bundle and advances the release tag, agent-klabauter re-vendors, and only
 # then does the emitter begin populating the keys.
 # 3.11.0 -> 3.12.0 (producer-axis) adds the `producer` record to
 # HandoffSummary: a two-axis provenance object carrying `op_identity`
@@ -257,9 +257,9 @@ GENERATES_EXTERNAL = True
 # coordinator-content-repo-em when they went to run their C6b regen; reported to us by memo
 # rather than worked around, and this bump is the discharge.
 #
-# D39 source-first release sequence, unchanged from 3.11.0: claude-klabauter widens and
+# D39 source-first release sequence, unchanged from 3.11.0: agent-klabauter widens and
 # regenerates into DoE's schema/ out-dir, DoE commits the bundle and advances
-# the release tag, claude-klabauter re-vendors, and only then does the emitter's output
+# the release tag, agent-klabauter re-vendors, and only then does the emitter's output
 # reach a validator that knows the shape. Between this bump and that
 # re-vendor the local desync guard is EXPECTED to trip — that interim red is
 # the handshake holding, not a regression to chase.
@@ -281,7 +281,7 @@ GENERATES_EXTERNAL = True
 # never-optional.
 #
 # claude-central-em warned BEFORE this edit, not after — cross-repo/inbox/
-# 2026-08-20-claude-klabauter-em-cockpit-schema-additive-minor-bump-for-the-human-axis.md
+# 2026-08-20-agent-klabauter-em-cockpit-schema-additive-minor-bump-for-the-human-axis.md
 # (their tree, committed 1c30106). CLAUDE.md names this module DoE's sole
 # regeneration path for their frozen schema; that heads-up is the discharge of the
 # "warn before, not after" obligation this bump owed.
@@ -308,7 +308,7 @@ GENERATES_EXTERNAL = True
 # Ships the derivation a consumer vendoring only the emitted contract
 # (example-cockpit-repo) previously had no way to compute — see
 # cross-repo/inbox/2026-08-21-example-cockpit-repo-em-vendored-contract-lacks-x-baton-class-mapping.md.
-# claude-klabauter's own vendored copy under `ops/emit/_vendor/cockpit-contract/` is
+# agent-klabauter's own vendored copy under `ops/emit/_vendor/cockpit-contract/` is
 # NOT refreshed by this bump (C2 leaves that open) — the refresh script pulls
 # from DoE's tagged release, which does not carry this change until
 # claude-central-em regens + re-tags (the not-yet-sent C3 memo).
@@ -335,8 +335,8 @@ GENERATES_EXTERNAL = True
 # an ordinary patch before a major depends on it.
 #
 # DoE's version-pin gate firing on the shape hash is that gate working, not a
-# red. Same D39 source-first sequence as every bump above: claude-klabauter regenerates,
-# DoE commits the bundle and advances the release tag, claude-klabauter re-vendors.
+# red. Same D39 source-first sequence as every bump above: agent-klabauter regenerates,
+# DoE commits the bundle and advances the release tag, agent-klabauter re-vendors.
 # Spec backlinks: docs/decisions/DR-353-cockpit-contract-4-0-0-is-an-em-call-not-a-pm-gate.md,
 #   docs/decisions/DR-351-the-emission-is-deleted-not-halted.md,
 #   cross-repo/inbox/2026-08-23-example-cockpit-repo-em-file-attributions-is-dropped-your-deliberation-rests-on-a-superseded-record.md
@@ -356,8 +356,8 @@ GENERATES_EXTERNAL = True
 #
 # Shape decided by DoE, bytes produced here, per DR-060 — DoE retired its own
 # emitter and kept the committed artifact plus the version-bump gate, so this
-# is the first exercise of the "DoE decides the shape, claude-klabauter's engine produces
-# it" split. Claude-klabauter's own vendored copy under
+# is the first exercise of the "DoE decides the shape, agent-klabauter's engine produces
+# it" split. Agent-klabauter's own vendored copy under
 # `coordinator_core/ops/emit/_vendor/cockpit-contract/` is NOT refreshed by
 # this bump, same as every bump above: it pulls from DoE's tagged release.
 # Spec backlinks: coordinator-content-repo docs/decisions/DR-192-cockpit-competitor-summary-category-gains-first-party.md,
@@ -454,8 +454,8 @@ GENERATES_EXTERNAL = True
 # a per-row quarantine (unlike the 4.0.0 -> 4.1.0 enum widen above, where the
 # strict reader's failure mode was silent row loss).
 #
-# Same D39 source-first sequence as every bump above: claude-klabauter regenerates, DoE
-# commits the bundle and advances the release tag, claude-klabauter re-vendors. Coordinator-content-repo
+# Same D39 source-first sequence as every bump above: agent-klabauter regenerates, DoE
+# commits the bundle and advances the release tag, agent-klabauter re-vendors. Coordinator-content-repo
 # and example-cockpit-repo warned by memo BEFORE this edit ships, not after.
 #
 # `fact_window` (FactWindow | None) on DayRollup and WeekRollup (entities/
@@ -511,13 +511,13 @@ GENERATES_EXTERNAL = True
 # key cockpit's CompletionReceipt reader (cockpit 2eed6f241) is keyed on. Additive:
 # not in `required[]`, no existing entity or field changed. Expected red window:
 # `ops/emit/tests/test_vendor_pin_version_consistency.py` until DoE regenerates
-# the bundle and claude-klabauter re-vendors.
+# the bundle and agent-klabauter re-vendors.
 #
 # MINOR bump 4.11.0 -> 4.12.0: CrossRepoMemoSummary.kind widens from a closed enum to
 # `anyOf: [enum(ask|consult|fyi|friction|bug|proposal|notice|reply), string]`. Readers
 # built against the closed enum reject rows of any other kind. Expected red window:
 # `ops/emit/tests/test_vendor_pin_version_consistency.py`, and any emit path reaching
-# `validate.assert_version_consistency`, until DoE regenerates the bundle and claude-klabauter
+# `validate.assert_version_consistency`, until DoE regenerates the bundle and agent-klabauter
 # re-vendors.
 #
 # MINOR bump 4.12.0 -> 4.13.0: CrossRepoMemoSummary.status widens from a closed enum to
@@ -525,7 +525,7 @@ GENERATES_EXTERNAL = True
 # Readers built against the closed enum reject rows of any other status. Expected red
 # window: `ops/emit/tests/test_vendor_pin_version_consistency.py`, and any emit path
 # reaching `validate.assert_version_consistency`, until DoE regenerates the bundle and
-# claude-klabauter re-vendors.
+# agent-klabauter re-vendors.
 #
 # MINOR bump 4.13.0 -> 4.14.0: `closed` joins PlanStatus and InitiativeStatus as a terminal
 # member. Additive enum widen only: no key removed, renamed or retyped, and no value valid
@@ -543,7 +543,7 @@ GENERATES_EXTERNAL = True
 # Verdicts and rulings get no envelope key; they are served through `records.query`.
 # Pure addition: no existing entity or field changed. Expected red window:
 # `ops/emit/tests/test_vendor_pin_version_consistency.py` and
-# `test_committed_emit_drift.py` until DoE regenerates the bundle at 4.16.0 and claude-klabauter
+# `test_committed_emit_drift.py` until DoE regenerates the bundle at 4.16.0 and agent-klabauter
 # re-vendors.
 CONTRACT_VERSION = "4.16.0"
 
@@ -1245,12 +1245,12 @@ def _schema_out_dir(out_dir: str | os.PathLike[str] | None = None) -> Path:
     # Was 4 levels of ".."
     # (Path(__file__).parent / .. / .. / .. / .. / "schema"), which from
     # coordinator_core/contract/cockpit_schema/ resolves to the PARENT of the
-    # claude-klabauter repo, silently writing every *.schema.json + bundle
+    # agent-klabauter repo, silently writing every *.schema.json + bundle
     # outside the repo entirely. The docstring's "byte-identical to the TS
     # original" claim doesn't hold post-port: emit-schema.ts lived at
     # cockpit-contract/scripts/ (1 level below the cockpit-contract root, 1
     # ".." to its sibling schema/ dir); this module lives 3 levels below the
-    # claude-klabauter repo root (coordinator_core/contract/cockpit_schema/), so
+    # agent-klabauter repo root (coordinator_core/contract/cockpit_schema/), so
     # the equivalent depth is 3 "..", landing at <repo-root>/schema — inside
     # the repo, sibling to coordinator_core/.
     return (Path(__file__).parent / ".." / ".." / ".." / "schema").resolve()

@@ -94,7 +94,7 @@ Source: retired coordinator/hooks/scripts/guard-settings-integrity.sh
 
 from __future__ import annotations
 
-GENERATES = []  # writes settings.json/.settings-last-good.json/.settings-clobbered.bak/known-good backups under the operator's ~/.claude config dir, never a tracked path in claude-klabauter's own tree
+GENERATES = []  # writes settings.json/.settings-last-good.json/.settings-clobbered.bak/known-good backups under the operator's ~/.claude config dir, never a tracked path in agent-klabauter's own tree
 
 import sys
 
@@ -623,7 +623,7 @@ def _banner_unreachable_plugins(keys: list[str], settings_data: dict | None = No
 # drift".
 #
 # Contract seam: `_PLUGIN_GATING_CONTRACT_PATH` is the ONE thing a future
-# repointer needs to touch. It currently names a claude-klabauter-local JSON file
+# repointer needs to touch. It currently names a agent-klabauter-local JSON file
 # (`plugin_gating_contract.json`, this directory) because writing into
 # coordinator-content-repo's tree from here would be a cross-repo write this module must
 # not make. The finding suggests the contract eventually live beside DoE's

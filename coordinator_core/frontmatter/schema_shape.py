@@ -1,8 +1,8 @@
-"""coordinator_core.frontmatter.schema_shape -- claude-klabauter's own semantic
+"""coordinator_core.frontmatter.schema_shape -- agent-klabauter's own semantic
 shape-hash over a vendored JSON Schema, so a change to what a schema
 VALIDATES can be detected independently of what it SAYS.
 
-Why this exists: claude-klabauter vendors DoE's schemas under
+Why this exists: agent-klabauter vendors DoE's schemas under
 `coordinator_core/frontmatter/schemas/`, and a local edit that widens one of
 them (an `enum` entry, a new `$defs` sub-schema, a changed `required` set) can
 land while `x-schema-version` stays put. It has happened on
@@ -16,11 +16,11 @@ NEGATIVE SPEC -- what this is NOT:
   - NOT a byte hash of the file. A byte hash trips on reindentation, key
     reordering, and a typo fix in a `description`, so a gate built on one
     would demand an `x-schema-version` bump for edits that change no
-    validator's behaviour -- and on a schema DoE and claude-klabauter hold
+    validator's behaviour -- and on a schema DoE and agent-klabauter hold
     byte-identically, a spurious bump costs a whole re-vendor round trip.
     Hence the annotation strip and the sorted-key canonical serialization.
 
-  - NOT a cross-repo comparison. Three gates already compare claude-klabauter's copy to
+  - NOT a cross-repo comparison. Three gates already compare agent-klabauter's copy to
     DoE's (`schema_drift_watch.scan_vendored_schema_drift`,
     `schema_validate.check_schema_drift`, and schema_validate's consumer-ahead
     version gate) and all three read GREEN at the instant of the bad edit,
@@ -31,7 +31,7 @@ NEGATIVE SPEC -- what this is NOT:
   - NOT an `x-*` prefix glob. The authoring annotations stripped here are a
     NAMED allowlist (`x-bump-class`, `x-bump-note`). Several `x-` keys are
     read by code across the repo boundary -- `x-baton-class` on
-    `handoff.schema.json` is consumed by claude-klabauter's cockpit-contract summaries
+    `handoff.schema.json` is consumed by agent-klabauter's cockpit-contract summaries
     seam -- so a prefix glob would silently absorb a code-consumed key and go
     blind to a real change in it.
 

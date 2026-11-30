@@ -51,9 +51,9 @@ Coverage:
       scope-"none" wire path end-to-end for this op the same way (f) does
       for cartography.tree.
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e
                 docs/plans/2026-07-12-distill-ceremony-mechanical-substrate-joint-design.md § C5
-                docs/plans/2026-07-12-workflow-skeleton-stamper-claude-klabauter-engine.md § C2
+                docs/plans/2026-07-12-workflow-skeleton-stamper-agent-klabauter-engine.md § C2
 """
 
 from __future__ import annotations
@@ -393,7 +393,7 @@ def test_cartography_tree_dispatch_message_smoke(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "cartography-test@claude-klabauter.test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    subprocess.run(["git", "config", "user.email", "cartography-test@agent-klabauter.test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     subprocess.run(["git", "config", "user.name", "Cartography Test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     (repo / "mod.py").write_text("x = 1\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())

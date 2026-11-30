@@ -597,7 +597,7 @@ def test_annotated_root_read_entry_names_the_owed_root(run, tmp_path):
 
 
 def test_cockpit_r1_shape_gated_withheld_with_annotated_klabauter_root(run):
-    owed = "E:/claude-klabauter"  # abs-path-ok: fixture data reproducing the reported verdict
+    owed = "E:/agent-klabauter"  # abs-path-ok: fixture data reproducing the reported verdict
     verdict = _verdict(
         ("R1", "not_met", {"withheld_by": "C2", "root_read": [owed + " (engine repo, owed)"]}),
         ("R2", "met"), ("R3", "met"),

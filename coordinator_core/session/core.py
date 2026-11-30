@@ -215,7 +215,7 @@ def git_root(cwd: Optional[str] = None) -> str:
     return show_toplevel(cwd) or ""
 
 
-#: Shape test for the MSYS/MinGW drive-mount spelling (`/x/claude-klabauter`)
+#: Shape test for the MSYS/MinGW drive-mount spelling (`/x/agent-klabauter`)
 #: Git-for-Windows' bash hands tools as `$PWD`. Deliberately a LOCAL regex and
 #: not a call into the translator itself: importing
 #: `bash_guards._write_bump_sink_shapes` costs a measured 15.6ms of process
@@ -230,9 +230,9 @@ def _normalize_cwd(cwd: Optional[str]) -> Optional[str]:
     """A caller-supplied ``cwd`` in MSYS/MinGW drive-mount spelling rendered
     as a native Windows path, or the input unchanged.
 
-    A session launched from Git Bash has a POSIX cwd (``/x/claude-klabauter``).
-    ``Path("/x/claude-klabauter").resolve()`` on Windows anchors that to the
-    CURRENT process drive and yields ``C:\\x\\claude-klabauter`` — a path that  # abs-path-ok: illustrative example shape, not a machine-specific citation
+    A session launched from Git Bash has a POSIX cwd (``/x/agent-klabauter``).
+    ``Path("/x/agent-klabauter").resolve()`` on Windows anchors that to the
+    CURRENT process drive and yields ``C:\\x\\agent-klabauter`` — a path that  # abs-path-ok: illustrative example shape, not a machine-specific citation
     exists nowhere, so the ``.git`` walk behind ``git_common_dir`` finds
     nothing and ``sessions_dir()`` answers ``""``. Every registry lookup
     layered on it then reports an empty hub, which reads identically to "this
@@ -670,7 +670,7 @@ def _win_create_time_epoch(pid_int: int) -> Optional[int]:
             "fallback without it — collapsing this into 'dead' would "
             "risk wrongful claim takeover across every session on this "
             "host. Install it (`pip install psutil` / `pip install -e .` "
-            "from the coordinator_core project root) or re-run claude-klabauter's "
+            "from the coordinator_core project root) or re-run agent-klabauter's "
             "setup (scripts/setup.py) to provision the engine venv."
         )
     try:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""workweek-complete-reverse-drift-gate.py — CLI trampoline over claude-klabauter
+"""workweek-complete-reverse-drift-gate.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.workweek_reverse_drift_gate.
 
 /workweek-complete Step 4g blocking merge gate for copy_install plugin
@@ -16,7 +16,7 @@ own 0/1 business contract verbatim (see that module's docstring for the full
 rc semantics, incl. the COORDINATOR_OVERRIDE_REVERSE_DRIFT=1 escape hatch). A
 missing/unresolvable engine root (this trampoline's OWN transport failure,
 distinct from the ported module's business exit code) exits 1 — a fail-loud
-gate feeder must never let a claude-klabauter-link outage silently pass a merge gate.
+gate feeder must never let a agent-klabauter-link outage silently pass a merge gate.
 
 Port source: coordinator/commands/workweek-complete.md § Step 4g (coordinator-content-repo),
 the per-plugin execution loop with 3-way rc branching.
@@ -27,16 +27,16 @@ from __future__ import annotations
 import os
 import sys
 
-def _prepare_claude_klabauter_root() -> None:
+def _prepare_agent_klabauter_root() -> None:
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
 
 
 def main(argv: "list[str] | None" = None) -> int:
     try:
-        _prepare_claude_klabauter_root()
+        _prepare_agent_klabauter_root()
     except RuntimeError as exc:
         print(
             f"workweek-complete-reverse-drift-gate: engine-root resolution failed: {exc}",

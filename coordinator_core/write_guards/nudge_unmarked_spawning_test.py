@@ -37,7 +37,7 @@ dependency of every matching write on this box) for "is that spawn
 covered by a marker."
 
 REGISTERED-MARKER GATE (Item 27,
-docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md § R27): the
+docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md § R27): the
 offer names `@pytest.mark.spawns_process` unconditionally, which is
 wrong for a consumer repo that never registered that marker -- pytest
 runs an unregistered custom marker under `--strict-markers` as a hard

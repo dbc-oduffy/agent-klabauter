@@ -73,8 +73,8 @@ _GLOB_EXAMPLES = {
     "land_pull_test_*": "land_pull_test_ab12cd34",
     "c[0-9]-census-fixture-*": "c1-census-fixture-ab12cd34",
     "hook-census-fixture-*": "hook-census-fixture-ab12cd34",
-    "claude-klabauter-throwaway-tree-*": "claude-klabauter-throwaway-tree-ab12cd34",
-    "claude-klabauter-publish-materialize-*": "claude-klabauter-publish-materialize-ab12cd34",
+    "agent-klabauter-throwaway-tree-*": "agent-klabauter-throwaway-tree-ab12cd34",
+    "agent-klabauter-publish-materialize-*": "agent-klabauter-publish-materialize-ab12cd34",
 }
 
 

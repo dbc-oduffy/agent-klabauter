@@ -156,10 +156,10 @@ _PROSE_SHA = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
 #: Fleet repo names a prose ref may qualify a sha with, each to its canonical name.
 _REPO_ALIASES = {
     "coordinator-content-repo": "coordinator-content-repo",
-    "claude-klabauter": "claude-klabauter",
-    "claude-klabauter": "claude-klabauter",
-    "claude-klabauter": "claude-klabauter",
-    "klabauter": "claude-klabauter",
+    "agent-klabauter": "agent-klabauter",
+    "agent-klabauter": "agent-klabauter",
+    "agent-klabauter": "agent-klabauter",
+    "klabauter": "agent-klabauter",
     "project-rag": "project-rag",
     "coordinator-claude": "coordinator-claude",
 }

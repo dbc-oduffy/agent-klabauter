@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/fanout-manifest.v1.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/fanout-manifest.v1.schema.json",
   "x-schema-version": "1.0.0",
   "title": "Cloud fan-out manifest v1",
   "description": "Declares one cloud fan-out job: the parent session and its channel, the transport, the shared create_session parameters, and the workers to spawn. Consumed by fanout.compose, fanout.census and fanout.reconcile. No field removes a member of the standard child roster.",

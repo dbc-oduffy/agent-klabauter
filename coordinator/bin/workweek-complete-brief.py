@@ -34,7 +34,7 @@ Exit code and stdout/stderr are exactly
 `coordinator_core.workweek_complete.brief.main`'s.
 
 Spec backlink: coordinator-content-repo coordinator/commands/workweek-complete.md § Step 0.95
-Spec backlink: claude-klabauter coordinator_core/workweek_complete/brief.py
+Spec backlink: agent-klabauter coordinator_core/workweek_complete/brief.py
 
 Negative-spec: does NOT parse or reinterpret argv itself — `brief.main`
 today accepts none (mirrors `workday_complete.brief`'s CLI shape); this

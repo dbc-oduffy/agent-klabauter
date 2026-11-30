@@ -8,7 +8,7 @@ from coordinator_core.install import authoring_checkout_freshness as acf
 
 
 def _lag(branch="work/x/day", main_sha="b" * 40, ahead=0, behind=3):
-    return acf.CheckoutLag("repos.claude-klabauter", "/r", branch, "a" * 40, main_sha, ahead, behind)
+    return acf.CheckoutLag("repos.agent-klabauter", "/r", branch, "a" * 40, main_sha, ahead, behind)
 
 
 def test_current_when_not_behind_even_if_dirty_or_ahead():
@@ -85,7 +85,7 @@ def test_action_always_in_table(lag, overlap, runs):
 def test_roster_excludes_klabauter_and_sorts():
     reg = {
         "repos.zeta": "/z",
-        "repos.claude_klabauter": "/k",
+        "repos.agent_klabauter": "/k",
         "repos.alpha": "/a",
     }
     assert acf.authoring_roster(reg) == [("repos.alpha", "/a"), ("repos.zeta", "/z")]

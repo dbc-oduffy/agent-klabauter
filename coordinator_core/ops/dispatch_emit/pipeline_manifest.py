@@ -6,8 +6,8 @@ into one PipelineEmitRefused before raising. No spawn, no glob: the manifest and
 stages name are the only reads.
 
 Constructs beyond the vendored schema: stage `halts_unless_nonempty: <array field>` and
-`halts_unless_count: {fields: [..], equals: inputs.<list>}` (claude-klabauter-side, both need an inline
-object schema on an un-fanned stage); stage `requires_output: <stage id>` (claude-klabauter-side, names an
+`halts_unless_count: {fields: [..], equals: inputs.<list>}` (agent-klabauter-side, both need an inline
+object schema on an un-fanned stage); stage `requires_output: <stage id>` (agent-klabauter-side, names an
 un-fanned dependency whose output file must exist before this stage dispatches);
 `${CLAUDE_PLUGIN_ROOT}` in a template is bound to the
 content root at load.
@@ -66,8 +66,8 @@ _LIST_KINDS = ("strings", "roster")
 _MODELS = ("haiku", "sonnet", "opus")
 _EFFORTS = ("low", "medium", "high")
 _WHEN_KEYS = {"flag", "return", "nonempty", "equals"}
-_CLAUDE_KLABAUTER_STAGE_KEYS = {"halts_unless_nonempty", "halts_unless_count", "requires_output"}
-_STAGE_KEYS = set(_SCHEMA["$defs"]["stage"]["properties"]) | _CLAUDE_KLABAUTER_STAGE_KEYS
+_AGENT_KLABAUTER_STAGE_KEYS = {"halts_unless_nonempty", "halts_unless_count", "requires_output"}
+_STAGE_KEYS = set(_SCHEMA["$defs"]["stage"]["properties"]) | _AGENT_KLABAUTER_STAGE_KEYS
 _PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"
 _STAGE_REQUIRED = ("id", "template", "output")
 _SCOPE_RANK = {SCOPE_PRE: 0, SCOPE_SUBJECT: 1, SCOPE_POST: 2}

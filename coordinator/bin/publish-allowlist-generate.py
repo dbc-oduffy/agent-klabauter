@@ -10,7 +10,7 @@ including the warm engine's own operator stop hatch) because nothing forced
 every git-tracked top-level name under a row's source dir to be CLASSIFIED —
 admitted or denied — before the file was hand-edited. This script closes that
 gap for both mirror rows (the toplevel row and
-`claude-klabauter-coordinator-bin`):
+`agent-klabauter-coordinator-bin`):
 it reads `setup/publish-allowlist-declarations.yaml`'s `deny` list for a row
 and regenerates the row's field-7 CSV as `sorted(tracked - deny)` followed by
 the row's EXISTING `!`-prefixed narrow exclusions carried over verbatim (this
@@ -47,7 +47,7 @@ only, hard-erroring (never merely warning) if either is missing:
 Both sit under an already-admitted directory (`frontmatter`, `contract`)
 precisely because AC9 requires directory-granular emission for the seven
 sibling-visible names — a future edit that narrows either directory entry to
-individual files could silently drop these two with a green claude-klabauter suite and
+individual files could silently drop these two with a green agent-klabauter suite and
 a broken box; this assertion is what turns that drop into a hard failure
 here instead.
 
@@ -155,8 +155,8 @@ UNSTAMPED_BY_DESIGN = ["setup/publish-targets.portable"]
 
 #: `(row_name, source_subdir)` — the two rows this script derives field 7 for.
 _ROWS: List[Tuple[str, str]] = [
-    ("claude-klabauter", "coordinator_core"),
-    ("claude-klabauter-coordinator-bin", "coordinator/bin"),
+    ("agent-klabauter", "coordinator_core"),
+    ("agent-klabauter-coordinator-bin", "coordinator/bin"),
 ]
 
 #: Field index of the allowlist CSV in a `publish-targets.portable` row —
@@ -186,7 +186,7 @@ _CONTRACT_ROOTS: List[Tuple[str, str]] = [
 #: from the engine row's own `deny` at runtime, never duplicated here — two
 #: spellings of "which packages are denied" is exactly the drift this file exists
 #: to remove.
-_BIN_ROW_NAME = "claude-klabauter-coordinator-bin"
+_BIN_ROW_NAME = "agent-klabauter-coordinator-bin"
 _BIN_SOURCE_SUBDIR = "coordinator/bin"
 
 
@@ -517,7 +517,7 @@ def derive_bin_deny(rows: Dict) -> List[str]:
     is not the question; how often it hits is."""
     denied_packages = {
         (entry["name"] if isinstance(entry, dict) else entry).removesuffix(".py")
-        for entry in (rows["claude-klabauter"].get("deny") or [])
+        for entry in (rows["agent-klabauter"].get("deny") or [])
     }
 
     core_files = _git_ls_files("coordinator_core")
@@ -586,7 +586,7 @@ def _assert_bin_deny_covers_derived(rows: Dict) -> List[str]:
     # neither production row. NOT a fail-open: both rows are present in the
     # real declarations file, and their absence there hard-errors in
     # `_row_declarations` before reaching here.
-    if _BIN_ROW_NAME not in rows or "claude-klabauter" not in rows:
+    if _BIN_ROW_NAME not in rows or "agent-klabauter" not in rows:
         return []
 
     derived = derive_bin_deny(rows)
@@ -646,7 +646,7 @@ def _derive_row(
             f"(renamed/removed upstream), remove or update it: {stale}"
         )
 
-    if row_name == "claude-klabauter":
+    if row_name == "agent-klabauter":
         for contract_path, owning_root in _CONTRACT_ROOTS:
             # Restated for the inverted polarity: under an enumeration this
             # asked "is the parent admitted?"; now admission is the default, so
@@ -806,7 +806,7 @@ def main(argv=None) -> int:
             print(
                 "  Remedy: add the named entries to "
                 "setup/publish-allowlist-declarations.yaml's "
-                "'claude-klabauter-coordinator-bin.deny' list, with the rationale "
+                "'agent-klabauter-coordinator-bin.deny' list, with the rationale "
                 "at the point of enforcement.",
                 file=sys.stderr,
             )

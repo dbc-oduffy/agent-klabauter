@@ -192,7 +192,7 @@ The receipt is a property of emitting, not of one repo's wrapper:
     ``json.dumps(..., indent=2, sort_keys=True) + "\\n"`` serialisation. A
     receipt differing by one key reads as tampering to that hook, which is
     worse than no receipt at all. The shape is REIMPLEMENTED here, never
-    imported: claude-klabauter must not depend on a DoE path. Before this op wrote it,
+    imported: agent-klabauter must not depend on a DoE path. Before this op wrote it,
     provenance depended on WHICH route emitted — a script emitted through the
     registered op was indistinguishable from a hand-authored one.
 

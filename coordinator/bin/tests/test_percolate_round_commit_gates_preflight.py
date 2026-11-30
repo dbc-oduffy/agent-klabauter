@@ -87,7 +87,7 @@ def test_the_destination_repo_cache_is_written_and_a_repeat_run_agrees(tmp_path)
     _git(dest, "init", "-q")
 
     first = _mod._commit_gates_preflight_refusal(str(src), sha, out=io.StringIO(), dest=str(dest / "sub"))
-    cache_dir = dest / ".git" / "claude-klabauter-gate-result"
+    cache_dir = dest / ".git" / "agent-klabauter-gate-result"
     assert cache_dir.exists() and any(cache_dir.rglob("*"))
     second = _mod._commit_gates_preflight_refusal(str(src), sha, out=io.StringIO(), dest=str(dest / "sub"))
 

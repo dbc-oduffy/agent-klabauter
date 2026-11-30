@@ -104,7 +104,7 @@ def _probe_fresh_repo_noop(params: dict, repo_root=None) -> dict:
     originating worktree. Derives the main-worktree root via
     main_worktree_root(repo_root) before probing — a linked worktree's .git is a
     file, so probing repo_root directly would look in the wrong place. Fails
-    loud when repo_root is None (no silent fallback to claude-klabauter's own tree).
+    loud when repo_root is None (no silent fallback to agent-klabauter's own tree).
     """
     if repo_root is None:
         raise ValueError(

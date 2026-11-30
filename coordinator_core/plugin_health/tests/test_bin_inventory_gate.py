@@ -11,21 +11,21 @@ from coordinator_core.plugin_health import bin_inventory_gate as big
 
 def _write_inventory(path: Path, names: list) -> None:
     path.write_text(
-        json.dumps({"schema": "claude-klabauter-bin-inventory/v1", "entries": names}),
+        json.dumps({"schema": "agent-klabauter-bin-inventory/v1", "entries": names}),
         encoding="utf-8",
     )
 
 
 def _write_ledger(path: Path, entries: list) -> None:
-    path.write_text(json.dumps({"schema": "claude-klabauter-relocation-ledger/v1", "entries": entries}), encoding="utf-8")
+    path.write_text(json.dumps({"schema": "agent-klabauter-relocation-ledger/v1", "entries": entries}), encoding="utf-8")
 
 
 def _moved_entry(**overrides) -> dict:
     base = {
         "disposition": "moved",
-        "old_repo": "claude_klabauter",
+        "old_repo": "agent_klabauter",
         "old_path": "coordinator/bin/gone-tool.py",
-        "new_repo": "claude_klabauter",
+        "new_repo": "agent_klabauter",
         "new_path": "coordinator/bin/renamed-tool.py",
         "new_runtime": "python3.11+",
         "forwarder": "none",
@@ -40,7 +40,7 @@ def _moved_entry(**overrides) -> dict:
 def _retired_entry(**overrides) -> dict:
     base = {
         "disposition": "retired",
-        "old_repo": "claude_klabauter",
+        "old_repo": "agent_klabauter",
         "old_path": "coordinator/bin/gone-tool.py",
         "reason": "test fixture retirement",
         "retired_at": "2026-07-27",
@@ -161,7 +161,7 @@ def test_gate_fails_loud_when_agent_bin_empty_scan(tmp_path: Path) -> None:
     ledger_path = tmp_path / "ledger.json"
     _write_ledger(ledger_path, [])
 
-    # coordinator_claude_klabauter_root() resolves this checkout's own real root in
+    # coordinator_agent_klabauter_root() resolves this checkout's own real root in
     # this test process (there is no way to force it to fail without
     # mutating process-wide env/registry state a parallel test run may also
     # depend on), so this asserts the CONTRACT via the explicit-override
@@ -196,11 +196,11 @@ def test_extra_oracle_dirs_widen_live_scan(tmp_path: Path) -> None:
     coordinator_lib = tmp_path / "coordinator" / "lib"
     repo_root_bin.mkdir(parents=True)
     coordinator_lib.mkdir(parents=True)
-    (repo_root_bin / "claude-klabauter-doctor-probe.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    (repo_root_bin / "agent-klabauter-doctor-probe.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
     (coordinator_lib / "resolve-coordinator-clone.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
 
     inventory_path = tmp_path / "inventory.json"
-    _write_inventory(inventory_path, ["still-here", "claude-klabauter-doctor-probe", "resolve-coordinator-clone"])
+    _write_inventory(inventory_path, ["still-here", "agent-klabauter-doctor-probe", "resolve-coordinator-clone"])
     ledger_path = tmp_path / "ledger.json"
     _write_ledger(ledger_path, [])
 
@@ -217,7 +217,7 @@ def test_extra_oracle_dirs_widen_live_scan(tmp_path: Path) -> None:
 def test_extra_oracle_dirs_not_auto_populated_when_agent_bin_overridden(tmp_path: Path) -> None:
     agent_bin = _make_agent_bin(tmp_path, ["still-here"])
     inventory_path = tmp_path / "inventory.json"
-    _write_inventory(inventory_path, ["still-here", "claude-klabauter-doctor-probe"])
+    _write_inventory(inventory_path, ["still-here", "agent-klabauter-doctor-probe"])
     ledger_path = tmp_path / "ledger.json"
     _write_ledger(ledger_path, [])
 
@@ -225,7 +225,7 @@ def test_extra_oracle_dirs_not_auto_populated_when_agent_bin_overridden(tmp_path
         agent_bin=agent_bin, inventory_path=inventory_path, ledger_path=ledger_path
     )
     assert result.ok is False
-    assert result.disappeared == ["claude-klabauter-doctor-probe"]
+    assert result.disappeared == ["agent-klabauter-doctor-probe"]
 
 
 def test_generated_windows_siblings_not_inventoried_as_independent_oracles(tmp_path: Path) -> None:
@@ -273,14 +273,14 @@ def test_known_old_path_extensions_parity_with_fleet_reachability() -> None:
 def test_external_old_repo_entry_does_not_dispose_future_disappearance(tmp_path: Path) -> None:
     """Regression for the
     "vaccination" bug: a ledger entry recording a DIFFERENT repo's
-    relocation INTO claude-klabauter (`old_repo` != claude-klabauter's own self id) must NOT
+    relocation INTO agent-klabauter (`old_repo` != agent-klabauter's own self id) must NOT
     silently explain away a later, unrelated disappearance of a
-    same-stemmed oracle FROM claude-klabauter's own tree. This is the exact shape of
+    same-stemmed oracle FROM agent-klabauter's own tree. This is the exact shape of
     the one production `docs/install/relocation-ledger.json` entry
     (`old_repo: "coordinator-claude (coordinator-content-repo)"`), which records a
-    coordinator-content-repo -> claude-klabauter adoption, not a claude-klabauter-internal move -- so its
+    coordinator-content-repo -> agent-klabauter adoption, not a agent-klabauter-internal move -- so its
     stem must never dispose an unrelated future disappearance of
-    `validate-install-contract` from claude-klabauter's own tree."""
+    `validate-install-contract` from agent-klabauter's own tree."""
     agent_bin = _make_agent_bin(tmp_path, ["still-here"])
     inventory_path = tmp_path / "inventory.json"
     _write_inventory(inventory_path, ["still-here", "validate-install-contract"])
@@ -291,7 +291,7 @@ def test_external_old_repo_entry_does_not_dispose_future_disappearance(tmp_path:
             _moved_entry(
                 old_repo="coordinator-claude (coordinator-content-repo)",
                 old_path="bin/validate-install-contract.sh",
-                new_repo="claude_klabauter",
+                new_repo="agent_klabauter",
                 new_path="coordinator/bin/validate-install-contract.py",
             )
         ],
@@ -304,7 +304,7 @@ def test_external_old_repo_entry_does_not_dispose_future_disappearance(tmp_path:
     assert result.disappeared == ["validate-install-contract"]
 
 
-@pytest.mark.real_home  # live-tree oracle: resolves the real CLAUDE_KLABAUTER_ROOT via the machine-local
+@pytest.mark.real_home  # live-tree oracle: resolves the real AGENT_KLABAUTER_ROOT via the machine-local
 def test_real_tracked_inventory_passes_gate() -> None:
     result = big.check_bin_inventory_gate()
     assert result.ok, result.lines + result.disappeared

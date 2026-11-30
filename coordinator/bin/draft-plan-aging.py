@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# draft-plan-aging.sh — CLI trampoline over claude-klabauter
+# draft-plan-aging.sh — CLI trampoline over agent-klabauter
 # coordinator_core.ops.draft_plan_aging (mechanized draft-plan staleness
 # detector: status:draft + age>=14d + no real-work commit on scope + no
 # active baton in state/handoffs/).
@@ -35,10 +35,10 @@
 #       code owned by coordinator_core.ops.draft_plan_aging
 #
 # Transport-failure exit code (this trampoline's own — NEVER returned by the
-# claude-klabauter op itself, so it can never collide with the op's 0/1/2 business
+# agent-klabauter op itself, so it can never collide with the op's 0/1/2 business
 # codes above; per porter-brief addendum § 3b, this is a fail-loud
 # gate/validator script whose callers (workday-start, workweek-start) branch
-# on 0/1/2, so claude-klabauter-link failure gets a DEDICATED code rather than reusing
+# on 0/1/2, so agent-klabauter-link failure gets a DEDICATED code rather than reusing
 # business code 2 or silently degrading to 0 — mirrors
 # verify-dist-publish-repo-sync.py's identical resolution):
 #   3 — engine-root resolution failed, or coordinator_core.ops.draft_plan_aging
@@ -57,7 +57,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-# verify-dist-publish-repo-sync.py — CLI trampoline over claude-klabauter
+# verify-dist-publish-repo-sync.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.verify_dist_publish_repo_sync. Byte-identity check
 # between Claude Central dist/ source-of-truth and the coordinator-claude
 # publish repo, for the two flat-mirror targets (toplevel + docs).
 #
-# Finish-strangler port (DR-059, DoE owns contract, claude-klabauter owns engine): the
+# Finish-strangler port (DR-059, DoE owns contract, agent-klabauter owns engine): the
 # bash comparison/reporting logic has been fully ported to
 # coordinator_core/ops/verify_dist_publish_repo_sync.py (co-located pytest:
 # test_verify_dist_publish_repo_sync.py). This file is now a thin DoE-side
-# (contract) trampoline over that claude-klabauter (engine) module, mirroring the
+# (contract) trampoline over that agent-klabauter (engine) module, mirroring the
 # direct-import template-variant #1 shape (no @register_op, plain in-process
 # import + call — a byte-identity gate is not IPC-shaped work).
 #
@@ -51,7 +51,7 @@
 #   MISSING   <rel-path>   — file absent in publish repo (a NEW source file not yet published)
 #   IGNORED   <rel-path>   — excluded by .percolate-ignore
 #
-# Exit codes (business codes returned by the claude-klabauter op — parity-critical,
+# Exit codes (business codes returned by the agent-klabauter op — parity-critical,
 # unchanged from the pre-port bash oracle):
 #   0 — all verified files are byte-identical
 #   1 — one or more MISMATCH or MISSING files detected, OR publish-repo-root
@@ -61,9 +61,9 @@
 #       OR CLAUDE_PLUGIN_ROOT could not be resolved
 #
 # Transport-failure exit code (this trampoline's own — NEVER returned by the
-# claude-klabauter op itself, so it can never collide with the op's 0/1/2 business
+# agent-klabauter op itself, so it can never collide with the op's 0/1/2 business
 # codes above; per porter-brief addendum § 3b, this is a fail-loud
-# gate/validator script, so claude-klabauter-link failure gets a dedicated code
+# gate/validator script, so agent-klabauter-link failure gets a dedicated code
 # rather than silently degrading to 0):
 #   3 — engine-root resolution failed, or coordinator_core.ops.
 #       verify_dist_publish_repo_sync was not importable
@@ -86,16 +86,16 @@ def _plugin_root() -> str:
     This does NOT derive from this script's own __file__ location. That
     used to be correct when this executable lived in the content repo
     (coordinator/bin/.. IS the plugin root there), but this file has since
-    migrated to claude-klabauter (b644d5a9 there, 8a28a6ca here) while
+    migrated to agent-klabauter (b644d5a9 there, 8a28a6ca here) while
     coordinator/dist/publish-repo-{toplevel,docs}/ stayed put in
-    the content repo — self-location now resolves to <claude-klabauter>/coordinator, which
+    the content repo — self-location now resolves to <agent-klabauter>/coordinator, which
     has no dist/ at all, silently producing spurious MISSING/ERROR lines
     over a tree that never existed instead of a loud failure. Content_root()
     is the correct authority for "where is the content repo,"
     independent of where THIS script happens to run from. A future reader
     must not "restore" __file__-based resolution to regain the old bash
     oracle's SCRIPT_DIR/.. shape — that is precisely what caused this
-    break. The claude-klabauter op cannot derive this itself — it does not live in
+    break. The agent-klabauter op cannot derive this itself — it does not live in
     the content tree — so the trampoline resolves and forwards it via the
     environment.
 
@@ -129,7 +129,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

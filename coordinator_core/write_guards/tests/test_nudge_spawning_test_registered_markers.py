@@ -1,6 +1,6 @@
 """Behavioral tests for the registered-marker gate in
 coordinator_core.write_guards.nudge_unmarked_spawning_test (Item 27,
-docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md § R27).
+docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md § R27).
 
 Covers:
   1. A consumer repo with no `markers` list registered anywhere (no
@@ -13,9 +13,9 @@ Covers:
      `pyproject.toml` gets the offer.
   4. The same, registered via an ini-shaped `pytest.ini` `[pytest]
      markers` instead of pyproject.toml.
-  5. This repo (claude-klabauter), which registers `spawns_process` in its own
+  5. This repo (agent-klabauter), which registers `spawns_process` in its own
      `pyproject.toml`, gets the offer with no monkeypatching of repo
-     resolution at all (`..._claude_klabauter_corpus.py`).
+     resolution at all (`..._agent_klabauter_corpus.py`).
 
 Grep anchors: THE-SPAWNING-TEST-NUDGE-OFFERS-ONLY-REGISTERED-MARKERS, R27
 """

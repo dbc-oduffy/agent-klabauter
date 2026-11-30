@@ -1,5 +1,5 @@
 """
-Regression tests for IBMFR-R04 (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-
+Regression tests for IBMFR-R04 (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-
 fixes-fyi-rest.md § R04; state/cross-repo/archive/2026-09-12-market-
 intelligence-em-unclaim-refuses-awaiting-gate-and-created-paths-have-no-
 claimant.md, Gap 1).

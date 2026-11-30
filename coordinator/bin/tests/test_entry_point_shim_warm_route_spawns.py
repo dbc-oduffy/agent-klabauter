@@ -137,7 +137,7 @@ def test_runtime_import_closure_gate_can_actually_fail(tmp_path):
 #
 # Spec backlink: state/lessons/2026-08-30-run-target-in-process-still-loads-
 # the-published-engine.yaml -- `entry_point_shim._import_engine_module`
-# resolves via `cc_invoke._resolve_claude_klabauter_root()`'s pointer/registry ladder,
+# resolves via `cc_invoke._resolve_agent_klabauter_root()`'s pointer/registry ladder,
 # which has no self-location rung and so returns the PUBLISHED MIRROR by
 # default. `COORDINATOR_ENGINE_ROOT` is the one rung that outranks it
 # (engine_bootstrap.py `_resolve_engine_root` rung 1). This pins that
@@ -158,7 +158,7 @@ _ENGINE_ROOT_OVERRIDE_PROBE = textwrap.dedent(
     sys.path.insert(0, {lib_dir!r})
     import entry_point_shim
     mod = entry_point_shim._import_engine_module("coordinator_core.pickup_assemble")
-    resolved_root = entry_point_shim._cc_invoke_resolve_claude_klabauter_root()()
+    resolved_root = entry_point_shim._cc_invoke_resolve_agent_klabauter_root()()
     print(json.dumps({{"module_file": mod.__file__, "resolved_root": resolved_root}}))
     """
 )
@@ -184,7 +184,7 @@ def _probe_engine_root_override(cwd: Path, env: dict) -> dict:
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 def test_import_engine_module_honours_coordinator_engine_root(tmp_path):
-    """`_import_engine_module` (and, via the same `_cc_invoke_resolve_claude_klabauter_root()`
+    """`_import_engine_module` (and, via the same `_cc_invoke_resolve_agent_klabauter_root()`
     primitive, `_merge_assemble_dispatch`'s identical ladder call) must bind
     the engine named by `COORDINATOR_ENGINE_ROOT`, not whatever the pointer-
     file/registry ladder would otherwise answer.
@@ -199,7 +199,7 @@ def test_import_engine_module_honours_coordinator_engine_root(tmp_path):
     scratch_cwd = tmp_path / "outside_checkout"
     scratch_cwd.mkdir()
 
-    # PM ruling 2026-11-05: no rung returns a claude-klabauter tree -- the env
+    # PM ruling 2026-11-05: no rung returns a agent-klabauter tree -- the env
     # override answers only for an engine root carrying a non-empty
     # `coordinator_core/_engine_stamp`, and this checkout is unstamped. So the
     # override target is a stamped COPY of the engine package, never _REPO_ROOT.
@@ -212,8 +212,8 @@ def test_import_engine_module_honours_coordinator_engine_root(tmp_path):
     )
     # The gate loads the resolver shim from the candidate's own tree.
     shutil.copytree(
-        _REPO_ROOT / "coordinator" / "lib" / "resolve-claude-klabauter",
-        stamped_root / "coordinator" / "lib" / "resolve-claude-klabauter",
+        _REPO_ROOT / "coordinator" / "lib" / "resolve-agent-klabauter",
+        stamped_root / "coordinator" / "lib" / "resolve-agent-klabauter",
         ignore=shutil.ignore_patterns("__pycache__", "tests", "test_*.py"),
     )
     (stamped_core / "_engine_stamp").write_bytes(b"test-stamp\n")

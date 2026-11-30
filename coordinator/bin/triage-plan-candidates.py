@@ -42,7 +42,7 @@ NEGATIVE-SPEC -- what this tool is NOT:
 PATH RESOLUTION -- ENGINE CLASS. This script now lives inside the engine
 checkout (`coordinator/bin/`), so `coordinator_core` is a sibling package
 resolved through the ordinary `coordinator/bin/lib/cc_invoke.py` bootstrap --
-no more `_engine_root`/`resolve_claude_klabauter_root` seam import from a DoE-side
+no more `_engine_root`/`resolve_agent_klabauter_root` seam import from a DoE-side
 `coordinator/hooks/scripts/_engine_root.py` (`docs/plans/2026-09-18-doe-holds-no-scripts.md`
 § Path resolution).
 
@@ -95,9 +95,9 @@ class RepoFacts:
     TWO SPAWNS, NEVER PER-ITEM. The first cut asked git per declared write
     path (`git log -1 -- <path>`) and per plan (`git log --grep`), which is
     hundreds of process creations across a plan corpus and the exact
-    per-item-spawn shape `claude-klabauter`'s amplification gate exists to
+    per-item-spawn shape `agent-klabauter`'s amplification gate exists to
     refuse -- process creation is the cost, not the query. It also did not
-    finish inside two minutes on claude-klabauter's corpus.
+    finish inside two minutes on agent-klabauter's corpus.
 
     Both questions answer from bulk reads instead:
 
@@ -167,7 +167,7 @@ def _scaffold_residue(plan_text: str) -> list[str]:
     correctly refuses to verify a placeholder, the wave dies before any write,
     and the whole dispatch is spent.
 
-    Measured 2026-09-17: two of the three plans `claude-klabauter` reported as
+    Measured 2026-09-17: two of the three plans `agent-klabauter` reported as
     genuine candidates were this, and both halted exactly here.
 
     The remedy differs from every other verdict, which is why it gets its own:
@@ -183,7 +183,7 @@ def _classify(slug_hits: int, declared: int, present: int, committed: int) -> st
     them are on disk. `unmeasured` means the rows declared no writes at all,
     so the writes leg had nothing to read and this plan's state is unknown,
     not clean. Collapsing the two is how a triage filter sends you straight
-    back into the void waves it exists to prevent -- on `claude-klabauter` the
+    back into the void waves it exists to prevent -- on `agent-klabauter` the
     first cut did exactly that, and 41 of 75 "candidates" were really
     unmeasured.
 

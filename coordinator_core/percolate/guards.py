@@ -2,7 +2,7 @@
 
 Answers "did the percolation run land in the state the consumer's store asserts it
 should" -- pre-ci asserts and post-rsync verify checks are the SAME declarative
-check-spec shape (§ docs/plans/2026-07-10-percolation-engine-claude-klabauter.md § Transform-kind
+check-spec shape (§ docs/plans/2026-07-10-percolation-engine-agent-klabauter.md § Transform-kind
 taxonomy, `guard` row, A13/A17-A20). Guards run at post-rsync and pre-ci today only --
 `engine.py`'s `run_pre_rsync` phase function does not thread `run_guards_for_section`
 (its sole responsibility is the preserve-destination-native backup leg), so a
@@ -79,7 +79,7 @@ check for an `'info'` guard (so its finding is real, not skipped) but forces the
 `GuardResult.ok` to `True` regardless of what the check computed, preserving the check's
 `message`. This is deliberately fail-safe AT THIS BOUNDARY, not by convention at every
 consumer: the engine never computes `all(r.ok)` itself (§ below) -- gating lives in
-whichever consumer reads the wire -- and claude-klabauter cannot force every such consumer to
+whichever consumer reads the wire -- and agent-klabauter cannot force every such consumer to
 special-case `severity` before folding a result into its own pass/fail. Forcing `ok=True`
 here means a naive `all(r.ok for r in results)` consumer is safe by construction; an
 `'info'` guard can never flip its gate. A consumer that wants the advisory reads
@@ -135,7 +135,7 @@ pattern, and override-env name a check operates on is a runtime argument sourced
 `guardEntry` in store data; this module supplies only the generic check mechanics and the
 single discovery routine dependency.
 
-Spec backlink: pln-percolation-engine-for-claude-klabauter--30c51f § Transform-kind
+Spec backlink: pln-percolation-engine-for-agent-klabauter--30c51f § Transform-kind
 taxonomy (`guard` row, A13/A17-A20), § Store schema (`guardEntry`), chunk C11
 (v3-amend c8366f2e: rename-manifest seam; v3-amend 652add0c: file-count-delta
 effective-count note; v3-amend ca592759: leak-check per-target hook-set member).
@@ -1213,8 +1213,8 @@ def check_bin_script_self_name_matches_basename(target_root: str | Path, params:
 
     Bug: state/bug-backlog/2026-08-26-two-depersonalize-rows-disagree-about-on-6206b36eac92.yaml
     -- two `base.depersonalize` rows both matched inside one source literal
-    (a root-pointer generator script): the FILENAME rename took the shorter `claude-klabauter -> claude-
-    klabauter` row, the CONTENT rewrite took a longer `claude-klabauter-live-root -> claude-klabauter-live-
+    (a root-pointer generator script): the FILENAME rename took the shorter `agent-klabauter -> agent-
+    klabauter` row, the CONTENT rewrite took a longer `agent-klabauter-live-root -> agent-klabauter-live-
     root` row, so the published file's OWN docstring header named a script the basename
     rename never produced. Fixed for that one collision by a precedence row (§
     `codename_provenance_seed.py`); this guard is the durable half -- it fails the SAME way

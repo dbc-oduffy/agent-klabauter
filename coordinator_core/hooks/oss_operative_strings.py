@@ -27,7 +27,7 @@ under (see `_resolve_mcp_topology_path` below). `_engine_sibling_record`'s
 it is a runtime `sys.path` import, not a `Path(__file__)`-relative one, so
 it resolves correctly when a DoE-resident caller (which still has its own
 `coordinator/hooks/scripts/` on `sys.path`) imports this module, and
-degrades to `{}` here in claude-klabauter's own process, where no `_oss_payload`
+degrades to `{}` here in agent-klabauter's own process, where no `_oss_payload`
 module exists — exactly the fail-open contract the original docstring
 already specified.
 
@@ -41,13 +41,13 @@ curatable, and are computed here rather than hand-listed — see
     its prefix exempt automatically — no edit here.
   - An env-var or dotted/hyphenated registry-key IDENTIFIER TOKEN that has a
     sibling repo's name embedded as one of its `_`/`.`-delimited components
-    (`CLAUDE_KLABAUTER_ROOT`, `REPO_PROJECT_MAKIMA`, `repos.claude_klabauter`,
+    (`AGENT_KLABAUTER_ROOT`, `REPO_PROJECT_MAKIMA`, `repos.agent_klabauter`,
     `plugin.mirrors.project-makima.source_path`) is operative regardless of
     which specific token it is — this is ONE SHAPE RULE
     (`is_identifier_shape_operative`), not four entries, and it covers every
     future sibling name with no per-name edit either.
   - A MINTED STABLE ARTIFACT ID whose slug carries a sibling repo's name as a
-    `-`-delimited component (`pln-claude-klabauter-driven-ceremony-redesig-c7fe9a`) is
+    `-`-delimited component (`pln-agent-klabauter-driven-ceremony-redesig-c7fe9a`) is
     a citation of a private DOCUMENT, not a mention of a private REPO. It is
     the same class as the `docs/plans/<slug>.md § Cn` path form the shape
     rule above already exempts incidentally — a path's `.md` supplies the dot
@@ -113,7 +113,7 @@ from typing import Iterable, Optional
 def _resolve_mcp_topology_path() -> Optional[Path]:
     """Locate `mcp-topology.yaml` under the coordinator-claude plugin's
     CONTENT root — a doctrine/harness-discovery surface this module (now
-    engine-plane, in claude-klabauter) does not ship, mirroring
+    engine-plane, in agent-klabauter) does not ship, mirroring
     `cater_subagent_start._resolve_role_append_snippet_path`'s own
     plugin-root probe for a different artifact rather than the retired
     `Path(__file__).resolve().parents[3]`-relative walk this module used
@@ -178,7 +178,7 @@ def _engine_sibling_record() -> dict:
     module's own docstring's arrival note. It resolves when a DoE-resident
     caller (which still has its own `coordinator/hooks/scripts/` on
     `sys.path`) imports this module, and fails open to `{}` when this
-    module runs in claude-klabauter's own process, where no `_oss_payload` module
+    module runs in agent-klabauter's own process, where no `_oss_payload` module
     exists."""
     try:
         import _oss_payload  # local import: avoids a hard import-time dependency
@@ -273,10 +273,10 @@ SIBLING_REPO_NAMES: tuple = tuple(
 #: a separate changelog no one re-reads.
 IRREDUCIBLE_LITERALS: tuple = (
     (
-        "claude-klabauter",
+        "agent-klabauter",
         "coordinator/hooks/scripts/_engine_root.py",
         112,
-        "the `_CLAUDE_KLABAUTER_SIBLING_DIR_NAME` constant — the ONE site this "
+        "the `_AGENT_KLABAUTER_SIBLING_DIR_NAME` constant — the ONE site this "
         "dirname is written, read by the rung-3 sibling-directory "
         "auto-discovery fallback (`repo_root.parent / <it>`). There is "
         "nothing to substitute it with, because it IS the string that path "
@@ -284,7 +284,7 @@ IRREDUCIBLE_LITERALS: tuple = (
         "about that string. Was pinned at :158 against an inline literal in "
         "rung 3 until DR-129 added the (since-deleted) engine-snapshot rung "
         "and hoisted the literal to a shared constant; the rename to "
-        "`_CLAUDE_KLABAUTER_SIBLING_DIR_NAME` on the snapshot rung's deletion "
+        "`_AGENT_KLABAUTER_SIBLING_DIR_NAME` on the snapshot rung's deletion "
         "2026-08-05 narrowed the entry back to its original single "
         "operative site.",
     ),
@@ -308,7 +308,7 @@ def _strip_trailing_sentence_period(token: str) -> str:
     arrives here carrying the sentence's period and reads as dotted SHAPE
     with no dotted CONTENT. Stripping it is what keeps the shape rule from
     exempting the single most natural place for an attribution defect to
-    occur. A dot with an actual component after it (`claude_klabauter.module`)
+    occur. A dot with an actual component after it (`agent_klabauter.module`)
     is not trailing and is untouched."""
     return token.rstrip(".")
 
@@ -384,7 +384,7 @@ def is_identifier_shape_operative(token: str, sibling_names: Iterable = SIBLING_
     detector calls for both:
 
       - an env var, or a dotted/hyphenated registry key
-        (`CLAUDE_KLABAUTER_ROOT`, `REPO_PROJECT_MAKIMA`, `repos.claude_klabauter`,
+        (`AGENT_KLABAUTER_ROOT`, `REPO_PROJECT_MAKIMA`, `repos.agent_klabauter`,
         `plugin.mirrors.project-makima.source_path`);
       - a minted stable artifact id — see `is_stable_artifact_id`.
 
@@ -410,7 +410,7 @@ def is_identifier_shape_operative(token: str, sibling_names: Iterable = SIBLING_
         # not do.
         #
         # A hyphen-only multi-segment token (e.g. a hypothetical
-        # `mirrors-claude-klabauter-path`) also falls into this branch and
+        # `mirrors-agent-klabauter-path`) also falls into this branch and
         # returns False, even though it is structurally the same
         # multi-segment shape this rule targets. No registry key in this
         # repo is hyphen-only-delimited today (dotted keys are the shape

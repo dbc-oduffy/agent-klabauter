@@ -1,7 +1,7 @@
 """The warm client must not drag the op registry in at import time.
 
 Spec backlink: docs/plans/2026-08-16-one-engine-for-the-whole-box.md § C15.
-Found by claude-klabauter-44, 2026-08-19.
+Found by agent-klabauter-44, 2026-08-19.
 
 WHAT THIS PROTECTS. `invoke/__main__.py` imports `warm.client`
 unconditionally, ahead of its warm/cold branch — so anything this module

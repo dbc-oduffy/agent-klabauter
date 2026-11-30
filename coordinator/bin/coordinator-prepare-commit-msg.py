@@ -43,7 +43,7 @@ Behaviour:
      staged artifact carries its own ``deliverable_id`` frontmatter — see
      ``_resolve_deliverable_id_from_paths`` below for the multi-baton-session
      defect this closes (2026-08-04 cross-repo memo, example-market-data-repo-em
-     -> claude-klabauter-em, defect 2) and why it wins over every tier below.
+     -> agent-klabauter-em, defect 2) and why it wins over every tier below.
      Fails SOFT on the hot path: staged-set derivation errors (not a repo,
      git unavailable, timeout, empty stage) and a multi-artifact commit
      whose artifacts name different deliverables both degrade to "tier 0 has
@@ -89,9 +89,9 @@ Behaviour:
      the git-dir of whichever repo was ``cwd`` when ``/pickup`` ran — almost
      always coordinator-content-repo, since EM sessions operate from there (coordinator-content-repo
      ``CLAUDE.md`` § "Who you are when working in coordinator-content-repo"). A commit
-     landed DIRECTLY into claude-klabauter under the standing cross-repo
+     landed DIRECTLY into agent-klabauter under the standing cross-repo
      write grant (coordinator-content-repo ``CLAUDE.md`` § "Cross-repo write discipline")
-     runs this SAME hook script but with ``git_dir`` pointed at claude-klabauter's own
+     runs this SAME hook script but with ``git_dir`` pointed at agent-klabauter's own
      ``.git``, which never receives that write — so step 4's lookup always
      misses for a cross-repo commit, not merely on rare occasion. When step 4
      resolves nothing, re-resolve against coordinator-content-repo's own git-dir, located
@@ -101,7 +101,7 @@ Behaviour:
      most). Same omit-rather-than-guess contract: no match there either →
      Deliverable-Id stays omitted.
      Spec: cross-repo dispatch 2026-07-27 (`Deliverable-Id trailer never
-     lands on cross-repo claude-klabauter commits` investigation).
+     lands on cross-repo agent-klabauter commits` investigation).
   3b. Scope-match tier + ambiguity gate (C4, importing C2's landed seam,
      2026-08-10): between tier 0 (artifact-first) and step 4
      (session-shape.json pickup) below, resolve this session's held plan
@@ -121,9 +121,9 @@ Behaviour:
      (op registration is lazy, unconditionally, so the eager ~161-module
      sweep never fires), so this import is as cheap on the hot commit-hook
      path as the pre-existing claimed-plan import in step 4b below. Lazily
-     imported the same way, via ``_ensure_claude_klabauter_on_syspath()`` /
+     imported the same way, via ``_ensure_agent_klabauter_on_syspath()`` /
      ``cc_invoke.require_colocated_engine_on_path`` (self-location-first,
-     wrapping ``resolve_colocated_claude_klabauter_root``).
+     wrapping ``resolve_colocated_agent_klabauter_root``).
      Mirrored-pair maintenance note (module docstring, above): this tier is
      the ONE exception to "hand-mirrored, changed in both by hand" — C2's
      scope-match tier and ambiguity predicate are IMPORTED here verbatim, so
@@ -179,7 +179,7 @@ subprocess, and never rewrites the message.
 
 Spec backlink: docs/plans/2026-07-19-debash-coordinator-windows.md § git-hook-installers-port
 Prior spec: docs/plans/2026-06-15-brightline-session-scope-fix.md § C1
-Spec: cross-repo/inbox/2026-07-21-claude-klabauter-em-claude-klabauter-session-id-leak-fix-reply.md (residual B(i))
+Spec: cross-repo/inbox/2026-07-21-agent-klabauter-em-agent-klabauter-session-id-leak-fix-reply.md (residual B(i))
 Deliverable-Id spec: coordinator-content-repo coordinator/schemas/handoff.schema.json (deliverable_id field);
     coordinator_core/ops/session/record_pickup.py (write side).
 """
@@ -248,12 +248,12 @@ def _resolve_git_dir() -> str:
 
     DELIBERATE TWIN OF ``coordinator_core.git.git_dir.resolve_git_dir``, kept
     rather than collapsed (2026-08-21, EM, on the peer reuse finding relayed
-    by claude-klabauter-3a). That function resolves the same per-worktree
+    by agent-klabauter-3a). That function resolves the same per-worktree
     git-dir in-process and handles the same ``.git``-is-a-FILE case, and
     "default to reusing" would ordinarily settle it. It does not here, for a
     structural reason, not a stylistic one: **this call is the FIRST thing
     ``main()`` does, and on a non-coordinator commit the hook returns 0 two
-    lines later having imported no engine at all.** ``_ensure_claude_klabauter_on_
+    lines later having imported no engine at all.** ``_ensure_agent_klabauter_on_
     syspath`` (and with it any ``coordinator_core`` import) is reached only
     on the deliverable-id path, far below. Importing the engine here to save
     ~40 lines would put an engine import on EVERY commit in EVERY repo
@@ -435,14 +435,14 @@ def _resolve_staged_paths(timeout: float = 10.0) -> "list | None":
     strictly worse than a missing trailer.
 
     Never raises. A genuinely empty stage returns ``[]``; a derivation
-    failure (unresolvable claude-klabauter checkout, git unavailable, spawn error,
+    failure (unresolvable agent-klabauter checkout, git unavailable, spawn error,
     timeout, non-zero exit) returns ``None`` after one stderr advisory; the
     commit proceeds without a tier-0 Deliverable-Id.
 
     This function does not itself import ``coordinator_core`` — see
     ``_no_console_creationflags()``'s docstring for why the console-
     suppression path in this file stays engine-free. The bootstrap call here
-    instead pre-flights ``_ensure_claude_klabauter_on_syspath()`` — the same self-
+    instead pre-flights ``_ensure_agent_klabauter_on_syspath()`` — the same self-
     location bootstrap every ``coordinator_core`` import in this file already
     uses — on behalf of the downstream ``_resolve_deliverable_id()`` engine
     imports the caller is about to attempt with these paths: git spawns this
@@ -455,11 +455,11 @@ def _resolve_staged_paths(timeout: float = 10.0) -> "list | None":
     tier-0 ambiguity (``_resolve_deliverable_id``) — a silently empty tier-0
     lookup here previously masqueraded as "nothing staged" indefinitely.
     """
-    claude_klabauter_root = _ensure_claude_klabauter_on_syspath()
-    if not claude_klabauter_root:
+    agent_klabauter_root = _ensure_agent_klabauter_on_syspath()
+    if not agent_klabauter_root:
         sys.stderr.write(
             "coordinator-prepare-commit-msg: could not resolve the colocated "
-            "claude-klabauter checkout for coordinator_core.win_portability; staged-path "
+            "agent-klabauter checkout for coordinator_core.win_portability; staged-path "
             "derivation (tier-0 Deliverable-Id resolution) skipped for this "
             "commit.\n"
         )
@@ -480,7 +480,7 @@ def _resolve_staged_paths(timeout: float = 10.0) -> "list | None":
         return None
 
 
-def _ensure_claude_klabauter_on_syspath() -> str:
+def _ensure_agent_klabauter_on_syspath() -> str:
     try:
         lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
         if lib_dir not in sys.path:
@@ -534,8 +534,8 @@ def _resolve_deliverable_id_from_paths(
     if not paths:
         return ""
 
-    claude_klabauter_root = _ensure_claude_klabauter_on_syspath()
-    if not claude_klabauter_root:
+    agent_klabauter_root = _ensure_agent_klabauter_on_syspath()
+    if not agent_klabauter_root:
         return ""
     try:
         from coordinator_core.frontmatter.primitives import (
@@ -588,8 +588,8 @@ def _resolve_deliverable_id_from_paths(
 
 
 def _list_held_plan_claims(cwd: str) -> list:
-    claude_klabauter_root = _ensure_claude_klabauter_on_syspath()
-    if not claude_klabauter_root:
+    agent_klabauter_root = _ensure_agent_klabauter_on_syspath()
+    if not agent_klabauter_root:
         return []
     try:
         from coordinator_core.session.claimed_plan import list_held_plan_claims
@@ -605,15 +605,15 @@ def _resolve_deliverable_id_from_scope_match(cwd: str, paths: list, claims: list
     -- step 3b of the module docstring. IMPORTED, not re-mirrored: verified
     live (C4) to trigger zero ``coordinator_core.ops`` module imports, so
     this costs no more than the pre-existing claimed-plan import below. That
-    zero-import property depends on ``_ensure_claude_klabauter_on_syspath()`` (called
+    zero-import property depends on ``_ensure_agent_klabauter_on_syspath()`` (called
     just below) having already imported ``cc_invoke`` -- see the module
     docstring's ORDERING DEPENDENCY note under step 3b before reordering
     this call relative to that bootstrap.
-    Never raises -- an unresolvable claude-klabauter root, an import failure, or any
+    Never raises -- an unresolvable agent-klabauter root, an import failure, or any
     exception from the callee all degrade to ``""`` (tier abstains, caller
     falls through)."""
-    claude_klabauter_root = _ensure_claude_klabauter_on_syspath()
-    if not claude_klabauter_root:
+    agent_klabauter_root = _ensure_agent_klabauter_on_syspath()
+    if not agent_klabauter_root:
         return ""
     try:
         from coordinator_core.git.commit_trailers import (
@@ -633,8 +633,8 @@ def _resolve_deliverable_id_from_live_run(cwd: str, session_id: str, paths: list
     degrades to ``""`` (tier abstains, ladder continues)."""
     if not paths or not session_id:
         return ""
-    claude_klabauter_root = _ensure_claude_klabauter_on_syspath()
-    if not claude_klabauter_root:
+    agent_klabauter_root = _ensure_agent_klabauter_on_syspath()
+    if not agent_klabauter_root:
         return ""
     try:
         from coordinator_core.git.commit_trailers import (
@@ -658,8 +658,8 @@ def _session_holds_multiple_plan_claims(claims: list) -> bool:
     errored."""
     if not claims:
         return False
-    claude_klabauter_root = _ensure_claude_klabauter_on_syspath()
-    if not claude_klabauter_root:
+    agent_klabauter_root = _ensure_agent_klabauter_on_syspath()
+    if not agent_klabauter_root:
         return False
     try:
         from coordinator_core.git.commit_trailers import (
@@ -677,14 +677,14 @@ def _session_holds_multiple_held_pickups(git_dir: str, session_id: str) -> bool:
     (DD1, F2) -- the PICKUP ambiguity-gate predicate, mirrored the same way
     ``_session_holds_multiple_plan_claims`` above already is (IMPORTED, not
     hand-rolled -- same zero-``coordinator_core.ops``-import property, same
-    ``_ensure_claude_klabauter_on_syspath()`` bootstrap). Any import/lookup failure
+    ``_ensure_agent_klabauter_on_syspath()`` bootstrap). Any import/lookup failure
     degrades to ``False`` -- the SAFE direction is to NOT gate (fall through
     to the pickup tier, today's behaviour), never to silently omit a
     resolvable trailer because the ambiguity check itself errored."""
     if not git_dir or not session_id:
         return False
-    claude_klabauter_root = _ensure_claude_klabauter_on_syspath()
-    if not claude_klabauter_root:
+    agent_klabauter_root = _ensure_agent_klabauter_on_syspath()
+    if not agent_klabauter_root:
         return False
     try:
         from coordinator_core.git.commit_trailers import (
@@ -744,8 +744,8 @@ def _resolve_deliverable_id(git_dir: str, session_id: str, paths: "list | None" 
     the session-keyed tiers below), then ``git_dir`` (the common
     single-baton case — a commit landed in the
     same repo ``/pickup`` ran in), then coordinator-content-repo's own git-dir (the
-    cross-repo case — a commit landed directly into claude-klabauter under the
-    standing DoE→claude-klabauter write grant), then the session's claimed PLAN (the
+    cross-repo case — a commit landed directly into agent-klabauter under the
+    standing DoE→agent-klabauter write grant), then the session's claimed PLAN (the
     same-session plan-execute-without-a-handoff case — see
     ``_resolve_deliverable_id_from_claimed_plan``). Never fabricates a
     value; every lookup in the cascade is omit-rather-than-guess.
@@ -1015,7 +1015,7 @@ def _engine_trailer_args(commit_msg_file: str, git_dir: str) -> "list | None":
     commit routes share -- plus the hook-only `Operator:` trailer. `None`
     when the engine cannot be imported, so the caller falls back to the
     mirrored ladder."""
-    if not _ensure_claude_klabauter_on_syspath():
+    if not _ensure_agent_klabauter_on_syspath():
         return None
     try:
         from coordinator_core.git.commit_trailers import compute_missing_trailer_args

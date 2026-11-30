@@ -16,7 +16,7 @@ IDS = tuple(f"r{i}" for i in range(61))
 
 
 def test_charge_covers_the_measured_batched_run() -> None:
-    # claude-klabauter 20261114T173532Z: 10 rows, one batch-40 batch, verify-routing batched, 17 calls.
+    # agent-klabauter 20261114T173532Z: 10 rows, one batch-40 batch, verify-routing batched, 17 calls.
     assert 17 <= run_agent_calls(10, 40) <= 18
 
 

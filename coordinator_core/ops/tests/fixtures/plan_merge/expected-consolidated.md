@@ -107,7 +107,7 @@ second session for the signal to reach.
 | `S5` condition (a)'s named test | the peer signals its half with a named test scoped to its ownership | one named test over every guard in the package. **The named-test requirement stands** — a test, not a report, so the signal cannot rot. |
 | `S3C`'s per-band staged capture | capture this band before conversion, the peer's band after their `M10` settles | same ordering, one population. Capture after `M10`, before `S4`. |
 | `S4`'s cross-band ask | a concretely specified first-wave ask the peer could accept, decline, or counter-propose | nothing is asked. The "what if the peer declines" open dependency is closed. |
-| the Director of Engineering's jurisdiction ruling — do not use the claude-klabauter grant to convert the peer's guards | authority existed, jurisdiction did not | **satisfied, not overridden.** The ruling was against splitting one guard's ownership down the middle; end-to-end by-guard ownership includes the message. One owner ⇒ no split. The grant remains the authority these commits land under, as in waves 1–2. |
+| the Director of Engineering's jurisdiction ruling — do not use the agent-klabauter grant to convert the peer's guards | authority existed, jurisdiction did not | **satisfied, not overridden.** The ruling was against splitting one guard's ownership down the middle; end-to-end by-guard ownership includes the message. One owner ⇒ no split. The grant remains the authority these commits land under, as in waves 1–2. |
 | `commit_tripwires.py` function-list split; `dispatch_checks.py` extraction-as-resolution | mixed-file ownership agreements | moot. Both files convert whole. |
 
 ### Sections not carried across
@@ -352,7 +352,7 @@ author's memory. After this plan, it is the type.
 <!-- Review: coordinator:plan-coverage-checker — T5 covered-by-design (no explicit slate citation): TA1's "no bare-string refusal envelope" and TA5's "never empty — carries an escalation route" jointly discharge the rung-D failure mode this row names. -->
 | T6 | Gate population is guards (~25 triggers, 33 alternatives); ladder population is 94 messages. A per-guard grade samples ~1/4 of the population and is silent on the rest | the Staff Engineer review F7 |
 | T7 | Prose extraction produced a false-DEAD class once already (backticked shape names, Python API references read as executables) | the Director of Engineering review F4 |
-| T8 | A false harness-capability claim shipped live in `guard_grep_via_bash` while the gate reported green over it | the Staff Engineer review F3; fixed in claude-klabauter `6f3ae246` |
+| T8 | A false harness-capability claim shipped live in `guard_grep_via_bash` while the gate reported green over it | the Staff Engineer review F3; fixed in agent-klabauter `6f3ae246` |
 | T9 | `env` and `export` are both absent from `coordinator:code-reviewer`'s allowlist; the confining guard ships no hatch — no override in the package is typeable by that class | the Staff Engineer review F12, verified against `coordinator/subagent-sandbox-policy.yaml` |
 | T10 | `probe_override` sets the variable in the gate's own process, so it certifies readability and never reachability | verified at `_alternative_liveness.py` `probe_override` |
 | T11 | Rung is a property of a (message, caller class) pair, not of a message | the Staff Engineer review F13 |
@@ -368,7 +368,7 @@ author's memory. After this plan, it is the type.
 | TA1 | A guard cannot emit a caller-facing refusal except by constructing an alternative record; free-string emission is removed from the guard-facing API, not merely discouraged | no guard module constructs a refusal envelope from a bare string; asserted by introspection over the package | mechanical | pending realization |
 <!-- prior-art-check (2026-07-29): TA1/TA8's completeness argument — whole-package introspection proving no unconverted site remains, not a per-site review — is backed by `state/lessons/2026-07-29-closing-one-shape-of-a-bypass-is-not-closing-the-class.yaml` (universal scope): "Closing one shape of a bypass reads as closing the class — enumerate the class, then attack every member... unless N was enumerated." -->
 <!-- Review: the Director of Engineering (eng-director) — F4 (major, cited again at TA8 below): the same lesson class applies to the named-exception-set problem — an uncapped exception list is the allowlist-degeneration shape that lesson family names. -->
-<!-- Review: the Director of Engineering (eng-director) — F1 (critical): the guard-facing `check()` contract returns the harness's own nested envelope (`{"hookSpecificOutput": {...}}`), with the caller text a free string. So long as `check()` returns a dict, a guard can hand-build the envelope directly and bypass the record; "asserted by introspection over the package" is a heuristic over our own Python, the same class of artifact as the prose extractor TA3 deletes. Verified 2026-07-29 at claude-klabauter `coordinator_core/bash_guards/block_worktree_creation.py:437-443` (envelope literal unchanged at that line range) and `coordinator_core/write_guards/INTERFACE.md:34` (fidelity rule 2, "Preserve every permissionDecisionReason / advisory string BYTE-FOR-BYTE" — still present, still unamended, and it directly contradicts TA1's premise unless narrowed in the same change). -->
+<!-- Review: the Director of Engineering (eng-director) — F1 (critical): the guard-facing `check()` contract returns the harness's own nested envelope (`{"hookSpecificOutput": {...}}`), with the caller text a free string. So long as `check()` returns a dict, a guard can hand-build the envelope directly and bypass the record; "asserted by introspection over the package" is a heuristic over our own Python, the same class of artifact as the prose extractor TA3 deletes. Verified 2026-07-29 at agent-klabauter `coordinator_core/bash_guards/block_worktree_creation.py:437-443` (envelope literal unchanged at that line range) and `coordinator_core/write_guards/INTERFACE.md:34` (fidelity rule 2, "Preserve every permissionDecisionReason / advisory string BYTE-FOR-BYTE" — still present, still unamended, and it directly contradicts TA1's premise unless narrowed in the same change). -->
 <!-- Review: the Director of Engineering (eng-director) — F3 (major): "type-level" overclaims — Python's type system cannot express this invariant, it is a runtime check on the construction path. Restated as a construction-time invariant, with an explicit statement of what it does and does not catch (bare override vs. degenerate companion). See also S1's body for the corresponding "load-bearing row" correction. -->
 | TA2 | The record has no field in which a bare override can be the sole actionable content — an override is a distinct, optional, EM-audience field that cannot stand as the primary alternative | construction-time invariant, not type-level: nothing in Python's type system expresses "this field may not be the only one populated"; a frozen dataclass raises in `__post_init__` when `override` is populated and no other actionable member is, on every construction unconditionally, with a test asserting the failure. This catches the BARE-override shape; it does not catch a degenerate companion (e.g. boilerplate stuffed into `escalation` alongside the override) — that shape is caught by TA9's differential render, not by this invariant. | mechanical | pending realization |
 | TA3 | Rung is computed from the record, never parsed from rendered text; the prose extractor is deleted, not retained as a fallback | no extraction path remains in the rung computation; asserted by absence plus a test that a record with adversarial prose in its free-text fields still grades on structure | mechanical | pending realization |
@@ -377,7 +377,7 @@ author's memory. After this plan, it is the type.
 | TA6 | An alternative is graded reachable only if expressible under the receiving caller class's `bash_policy` entry; `coordinator:code-reviewer` receiving an `env`-prefixed alternative fails | reachability probe resolving the policy table against the OR-resolved effective caller class (T13), with the verified `env`/`export` absence as a fixture | mechanical | pending realization |
 | TA7 | A capability claim in a record is a reference to a capability oracle, not a sentence — a claim naming a capability that the oracle does not report fails at construction | test planting the exact `guard_grep_via_bash` false-capability defect and asserting it cannot be constructed | mechanical | pending realization |
 <!-- Review: the Director of Engineering (eng-director) — F6 (major): TA7 as written depends on a capability oracle that
-did not exist at review time -- `probe_harness_capability` (claude-klabauter
+did not exist at review time -- `probe_harness_capability` (agent-klabauter
 _alternative_liveness.py:979) returns UNVERIFIABLE unconditionally by deliberate design, and the
 structured oracle TA7 needs was filed as an ask in
 state/audits/2026-07-29-rewrite-path-api-asks.md rather than built. The Director of Engineering's recommendation was to
@@ -446,7 +446,7 @@ aspirational. -->
 
 Verified against disk and git at authoring time, not carried from either handoff.
 
-- **The claude-klabauter working tree is clean across `coordinator_core/bash_guards/`.** Both
+- **The agent-klabauter working tree is clean across `coordinator_core/bash_guards/`.** Both
   handoffs park scope around a peer's uncommitted work in `dispatch_checks.py`,
   `guard_multiprobe_banner.py`, and `_alternative_liveness.py`. That work has landed. The
   "parked pending transfer" reason is spent.
@@ -500,7 +500,7 @@ converts a serialization into a fan-out at zero extra cost.
 **F3 — `DoC-C5`'s revert already happened, and the merged shape must schedule the *restore*, not
 the handover.** DoC-C5 captured finished, tested promotions to the two confinement modules as a
 diff and then reverted them (`git checkout --` on four paths) so a peer would inherit a clean
-tree. The audit says plainly: *"None of it is in claude-klabauter's working tree anymore. This
+tree. The audit says plainly: *"None of it is in agent-klabauter's working tree anymore. This
 document is the only surviving record."* Under one execution shape there is no peer and no tree to
 keep clean — that revert was pure waste, and leaving the row as written strands working code in a
 markdown fence. **The merged shape re-applies the captured diff** (row M9, folded into M8). Cheap:
@@ -560,7 +560,7 @@ executed under it.
 
 ## The wave shape
 
-All code lands in one shared claude-klabauter working tree. No worktrees. Parallelism is bounded
+All code lands in one shared agent-klabauter working tree. No worktrees. Parallelism is bounded
 by **file-scope disjointness**, and every wave below is a set of lanes with pairwise-disjoint
 file scopes. Agents edit only; the EM commits per lane with a path-limited commit.
 
@@ -575,7 +575,7 @@ from.
 | α | **M1** — three-band chain split + two guard extractions | `dispatch.py`, `dispatch_checks.py` *(extraction only)*, new `guard_offer_git_c.py`, new `guard_head_tail_rewrite.py`, delete `tests/test_hard_denies_precede_rewrites.py` | CBS-C1 + DoC-C9 + F9 widening |
 | β | **M2** — tokenizer: resolve-once entry point, `find_git_segment`, classified wrapper table | `_command_tokenizer.py` | CBS-C2 *(tokenizer half)* + CBS-C5 *(API half)* + CBS-C3 *(table half)* |
 | γ | **M3** — drop the head/tail fork without recognizing the upstream generator | `guard_plumbing_and_loops.py` | DoC-C11 |
-| δ | **M4** — re-derive the grep guard's target class over the 69,329-command corpus; return verdict (a) rewrite here / (b) belongs in the peer's answerer / (c) row dies | coordinator-content-repo `state/audits/` only — **read-only on claude-klabauter** | DoC-C10 |
+| δ | **M4** — re-derive the grep guard's target class over the 69,329-command corpus; return verdict (a) rewrite here / (b) belongs in the peer's answerer / (c) row dies | coordinator-content-repo `state/audits/` only — **read-only on agent-klabauter** | DoC-C10 |
 
 M1 is the longest lane and sets the wave. M4 is in a different repo and cannot collide with
 anything.
@@ -649,7 +649,7 @@ costume. The escalation route is mandatory.
   satisfy it (§ Reconcile ask 1). A band assignment that cannot satisfy the gate is a finding, not
   a reason to weaken the gate.
 - **The override-unreachability boundary holds**, pinned by
-  `tests/test_override_unreachability_boundary.py` (claude-klabauter) and
+  `tests/test_override_unreachability_boundary.py` (agent-klabauter) and
   `coordinator/tests/test_bash_guard_hook_stays_per_event.py` (coordinator-content-repo). CBS AC-9.
 - **Before trusting any run of the liveness gate**, run `git status --porcelain` scoped to
   `_alternative_liveness.py` and its test file. That module has previously produced four different
@@ -688,7 +688,7 @@ the amendments.
 - id: M1
   title: Split the chain into three bands and extract check_offer_git_c and check_head_tail_plumbing_rewrite into their own modules
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch.py
   disposition_ref: 061134b1
   disposition: coded
   queue_scope: project
@@ -720,7 +720,7 @@ the amendments.
     plans' ratified scope. It removes two waves from the critical path by giving
     DoC-C2 its own file. If the PM declines it, drop it and M7 folds back into M5.
 
-    CONSOLIDATION: **LANDED** (claude-klabauter `061134b1`, with `M0`). Stamped `coded`
+    CONSOLIDATION: **LANDED** (agent-klabauter `061134b1`, with `M0`). Stamped `coded`
     during consolidation -- the row shipped with no disposition, so it read as pending.
     Verified on disk rather than taken from the handoff: `dispatch.py` carries the `band` field,
     `guard_offer_git_c.py` and `guard_head_tail_rewrite.py` both exist as extracted modules,
@@ -729,7 +729,7 @@ the amendments.
 - id: M2
   title: Extend _command_tokenizer.py with the resolve-once entry point, find_git_segment, and the classified wrapper table
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/_command_tokenizer.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/_command_tokenizer.py
   disposition_ref: 2e6820d4
   disposition: coded
   queue_scope: project
@@ -760,13 +760,13 @@ the amendments.
     Reported here, consumed by nobody in this plan -- that is intentional, and
     makes the fail-direction question decidable later without another refactor.
 
-    CONSOLIDATION: **LANDED** (claude-klabauter `2e6820d4`, with `M3`). Stamped `coded`
+    CONSOLIDATION: **LANDED** (agent-klabauter `2e6820d4`, with `M3`). Stamped `coded`
     during consolidation. Verified on disk: `find_git_segment` is defined at
     `_command_tokenizer.py:921`.
 - id: M3
   title: Drop the head/tail fork without needing to recognize the upstream generator
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_plumbing_and_loops.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_plumbing_and_loops.py
   disposition_ref: 2e6820d4
   disposition: coded
   queue_scope: project
@@ -775,7 +775,7 @@ the amendments.
     Wave 1, lane gamma. DoC-C11 unchanged. Self-contained to one module; no
     dependency on any other wave-1 lane.
 
-    CONSOLIDATION: **LANDED** (claude-klabauter `2e6820d4`, with `M2`). Stamped `coded`
+    CONSOLIDATION: **LANDED** (agent-klabauter `2e6820d4`, with `M2`). Stamped `coded`
     during consolidation.
     Carry forward one correction the landing produced, because it bounds what the liveness gate
     can prove: this row's alternative was described as removing the head/tail fork. It does not
@@ -796,7 +796,7 @@ the amendments.
     Wave 1, lane delta. DoC-C10's measurement precondition, run as its own row
     because its outcome decides whether M10 carries a grep row at all.
 
-    Read-only on claude-klabauter. Re-derive (grep-shaped traffic) MINUS (what
+    Read-only on agent-klabauter. Re-derive (grep-shaped traffic) MINUS (what
     search.answer already answers). The numbers exist: the answerer's docstring
     states 14.65% coverage against the rewrite's 1.068%. Return one of:
     (a) the residue is worth a rewrite in this guard;
@@ -814,7 +814,7 @@ the amendments.
 - id: M5
   title: Thread resolve-once through evaluate_payload_json and migrate cohort A's seven legacy guards
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch_checks.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch_checks.py
   queue_scope: project
   deferred: false
   body: |
@@ -842,7 +842,7 @@ the amendments.
 - id: M6
   title: Consume find_git_segment so prefix1 and git_prefix derive from one walk
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_offer_git_c.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_offer_git_c.py
   queue_scope: project
   deferred: false
   body: |
@@ -858,7 +858,7 @@ the amendments.
 - id: M7
   title: Short-circuit the head slice, bound the tail slice, and stop eating shell redirections as path operands
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_head_tail_rewrite.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_head_tail_rewrite.py
   queue_scope: project
   deferred: false
   body: |
@@ -880,7 +880,7 @@ the amendments.
 - id: M8
   title: Delete the five hand-maintained wrapper-walk copies, and restore the reverted ladder-tail promotions
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   queue_scope: project
   deferred: false
   body: |
@@ -902,7 +902,7 @@ the amendments.
 - id: M10
   title: Execute the ladder promotions on the three advisory guard modules
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_grep_via_bash.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_grep_via_bash.py
   queue_scope: project
   deferred: false
   pm_approved: true
@@ -916,7 +916,7 @@ the amendments.
     (1959a8266, 232be2ee1) -- this executes cold from it.
 
     The stale "there is no harness-native zero-fork search" claim in the grep
-    guard's own message was already corrected (claude-klabauter 6f3ae246), so the
+    guard's own message was already corrected (agent-klabauter 6f3ae246), so the
     blocking reason this row originally carried is discharged.
 
     Consumes M4's verdict, WHICH IS IN: **(c) -- the row dies.** M4 landed
@@ -982,7 +982,7 @@ the amendments.
 - id: M11
   title: Address the override line to the EM only — a subagent gets an escalation route, never a switch to flip
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   queue_scope: project
   deferred: true
   pm_approved: true
@@ -1037,7 +1037,7 @@ the amendments.
 - id: M12
   title: Build the rung ratchet — regression prevention only; it does NOT discharge the ladder
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   disposition_detail: |
     CUT by PM ruling 2026-07-29 (merge finding F6 accepted). Its own retirement condition was
     the typed seam landing, and the seam is now rows S0-S6 of this same plan -- its per-guard
@@ -1081,7 +1081,7 @@ the amendments.
 - id: M14
   title: Extend M1's extraction to the rest of dispatch_checks.py's advisory tail
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch_checks.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch_checks.py
   disposition_detail: |
     STRUCK during consolidation 2026-07-29. Its stated rationale was preventing two concurrent
     sessions colliding in dispatch_checks.py -- making ownership of every function answerable by
@@ -1141,7 +1141,7 @@ the amendments.
 - id: M14S
   title: Delete M1's deferred-import shim in dispatch_checks.py and repoint its importers
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch_checks.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch_checks.py
   queue_scope: project
   deferred: false
   body: |
@@ -1171,7 +1171,7 @@ the amendments.
 - id: M15
   title: Convert this session's guard modules' message construction to the AlternativeRecord type
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   queue_scope: project
   deferred: false
   pm_approved: false
@@ -1247,7 +1247,7 @@ the amendments.
 - id: M13
   title: code-reviewer pass over the combined merged diff
   change_kind: verification
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   queue_scope: project
   deferred: false
   body: |
@@ -1290,7 +1290,7 @@ the amendments.
     guard_grep_via_bash falsely denied, per T8/state/audits/2026-07-29-
     search-capability-roster-truth.md).
 
-    `probe_harness_capability` (claude-klabauter
+    `probe_harness_capability` (agent-klabauter
     coordinator_core/bash_guards/_alternative_liveness.py:979) currently
     returns UNVERIFIABLE unconditionally, by deliberate design (its own
     docstring: a prior revision keyed a substring match against a prose
@@ -1467,7 +1467,7 @@ the amendments.
     envelope directly and bypass the record entirely -- TA1's "asserted by
     introspection over the package" is then a grep over our own Python, the
     same class of artifact as the prose extractor TA3 deletes. Verified
-    2026-07-29 at claude-klabauter
+    2026-07-29 at agent-klabauter
     coordinator_core/bash_guards/block_worktree_creation.py:437-443 (one of
     18 envelope-construction sites in the package).
     Narrow the guard-facing return type to AlternativeRecord | None. The
@@ -1619,7 +1619,7 @@ the amendments.
     the differential-render obligation (TA9-shape) those conversions
     inherit, so the confinement-band session can accept, decline, or
     counter-propose in one round-trip. Coordinator-content-repo's standing direct-commit
-    grant into claude-klabauter would technically permit converting the
+    grant into agent-klabauter would technically permit converting the
     confinement band's guards unilaterally; do NOT use it that way here --
     the by-guard cut is PM-ratified and end-to-end ownership includes the
     message, so unilateral conversion would be the split-a-guard-down-the-
@@ -1729,7 +1729,7 @@ the amendments.
         can accept, decline, or counter-propose in one round-trip," and "What happens if the
         peer band declines is an open dependency." There is no counterparty; nothing is asked,
         nothing can be declined, and that open dependency is closed by consolidation.
-      - The prohibition "coordinator-content-repo's standing direct-commit grant into claude-klabauter would
+      - The prohibition "coordinator-content-repo's standing direct-commit grant into agent-klabauter would
         technically permit converting the confinement band's guards unilaterally; do NOT use
         it that way here." the Director of Engineering's ruling was against splitting one guard's ownership down the
         middle -- end-to-end by-guard ownership includes the message. With a single owner there
@@ -1878,7 +1878,7 @@ the amendments.
     one argument.
     Follow-on check (the Director of Engineering/eng-director review, F8, major): record whether the
     DoE-side hook scripts (coordinator/hooks/scripts/) can import from
-    claude-klabauter at hook runtime. If they can, they are a named follow-on
+    agent-klabauter at hook runtime. If they can, they are a named follow-on
     population for the record type; if they cannot, that is a fleet-shaped
     gap worth stating in this same wiki edit rather than discovering later.
     Percolation check before writing: this wiki page must stand alone for a

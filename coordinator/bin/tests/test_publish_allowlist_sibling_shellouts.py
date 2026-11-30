@@ -4,9 +4,9 @@
 Purpose: regression guard for the class of defect behind the 2026-08-16
 `check-pcli-drift-gate.py` incident — `workweek-complete-drift-guards.py`
 `_sibling("check-pcli-drift-gate.py")`-shells out to a callee CLI that was
-absent from the `claude-klabauter-coordinator-bin` row's allowlist in
+absent from the `agent-klabauter-coordinator-bin` row's allowlist in
 `setup/publish-targets.portable`, so the callee never reached the
-Claude-klabauter mirror. A caller that DOES ship a `_sibling(...)` reference
+Agent-klabauter mirror. A caller that DOES ship a `_sibling(...)` reference
 to a callee that does NOT ship is a permanent exit-2 cannot-run on whatever
 ceremony gate the caller backs, discovered only downstream in a sibling
 repo's ceremony (example-retrieval-repo-em, example-cockpit-repo-em, example-store-repo-em all hit
@@ -38,7 +38,7 @@ _BIN_DIR = _TESTS_DIR.parent
 _REPO_ROOT = _BIN_DIR.parent.parent
 _TARGETS_FILE = _REPO_ROOT / "setup" / "publish-targets.portable"
 
-_ROW_NAME = "claude-klabauter-coordinator-bin"
+_ROW_NAME = "agent-klabauter-coordinator-bin"
 
 _SIBLING_CALL_RE = re.compile(r'(?<![A-Za-z0-9])_sibling\(\s*["\']([^"\']+)["\']\s*\)')
 
@@ -141,7 +141,7 @@ def test_known_sibling_call_sites_are_all_allowlisted() -> None:
 
 def test_every_published_callers_sibling_refs_are_allowlisted() -> None:
     """The actual guard: for every bin file that IS allowlisted by the
-    claude-klabauter-coordinator-bin row and DOES shell out via
+    agent-klabauter-coordinator-bin row and DOES shell out via
     `_sibling(...)`, every referenced callee name must ALSO be allowlisted
     by that same row — otherwise the callee is stranded out of the mirror
     while the caller that depends on it ships."""

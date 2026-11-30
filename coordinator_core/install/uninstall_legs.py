@@ -79,7 +79,7 @@ from coordinator_core.hooks import platform_localize
 # resolves its targets from CLAUDE_HOME/COORDINATOR_SETTINGS_HOME env
 # overrides per this module's own docstring ("Every leg resolves its
 # filesystem/registry targets from environment overrides...NEVER a
-# hardcoded real-user path") -- the operator's home tree, not claude-klabauter's own.
+# hardcoded real-user path") -- the operator's home tree, not agent-klabauter's own.
 GENERATES = []
 
 
@@ -884,7 +884,7 @@ def uninstall_remove_shim() -> bool:
             # fails closed either way: false negative re-strips a hand-edited block,
             # false positive refuses and prints manual-removal instructions.
             # foreign-identity: NOT-REACHABLE — basis: DELIBERATE INVOCATION, not true
-            # unreachability. Uninstall CLI (the operator runs the claude-klabauter uninstaller
+            # unreachability. Uninstall CLI (the operator runs the agent-klabauter uninstaller
             # deliberately to strip the shim); a third-repo session cannot hit this
             # ambiently, but an operator CAN reach it by running the uninstall command
             # (audit row 7, uninstall_legs.py:882-883).
@@ -958,7 +958,7 @@ def uninstall_remove_shim() -> bool:
 
     # ---- (e) F2 (docs/plans/2026-07-25-posix-bareword-path-provisioning.md
     # C1): strip every rc-guard block coordinator_core.install.shell_rc_guard
-    # may have written -- CLAUDE_KLABAUTER_CLONE (single file, same resolver the
+    # may have written -- AGENT_KLABAUTER_CLONE (single file, same resolver the
     # writer uses), and the claude-CLI / settings-home-bin PATH blocks
     # (every applicable login-profile + interactive-rc file). Uses the SAME
     # sentinel-marker derivation and file-list helpers the writer uses
@@ -973,12 +973,12 @@ def uninstall_remove_shim() -> bool:
     # SAME home substrate.py's writer resolves as `install_base` for the
     # CLAUDE_CLI_PATH / SETTINGS_HOME_BIN legs -- must match here or this
     # leg strips the wrong user's dotfiles under a CLAUDE_HOME override
-    # (e.g. test isolation). CLAUDE_KLABAUTER_CLONE's `_resolve_rc_path()` stays
+    # (e.g. test isolation). AGENT_KLABAUTER_CLONE's `_resolve_rc_path()` stays
     # keyed on literal `$HOME` only, matching the writer's own legacy
     # single-file resolver (never CLAUDE_HOME-aware, by the writer's own
     # design -- see shell_rc_guard.py's module docstring).
     for sentinel_id, candidate_files in (
-        # CLAUDE_KLABAUTER_CLONE deliberately
+        # AGENT_KLABAUTER_CLONE deliberately
         # stays keyed on literal `$HOME` (`_resolve_rc_path()`, never
         # `CLAUDE_HOME`-aware) here, matching the writer's own legacy
         # single-file resolver, while the other two legs below resolve
@@ -997,7 +997,7 @@ def uninstall_remove_shim() -> bool:
         # future change to `_resolve_rc_path()` that returns something
         # real-but-wrong on native Windows would have no platform check here
         # to catch it before the strip runs.
-        ("CLAUDE_KLABAUTER_CLONE", [_resolve_rc_path()]),
+        ("AGENT_KLABAUTER_CLONE", [_resolve_rc_path()]),
         ("CLAUDE_CLI_PATH", applicable_rc_files(Path(claude_home))),
         ("SETTINGS_HOME_BIN", applicable_rc_files(Path(claude_home))),
     ):
@@ -1505,11 +1505,11 @@ def uninstall_remove_substrate(
             "coordinator-settings-home.cmd", "coordinator-settings-home.ps1",
             "claude_machine_local.py", "claude-machine-local.sh", "claude-machine-local.ps1",
             "resolve-coordinator-clone.cmd",
-            # _resolve_claude_klabauter.py: the shared resolve-claude-klabauter-bin ladder module
+            # _resolve_agent_klabauter.py: the shared resolve-agent-klabauter-bin ladder module
             # installed once alongside every agent-helper forwarder (see
             # coordinator_core.install.substrate._install_bin_resolvers'
             # rm_family) — must be swept the same as the forwarders it backs.
-            "_resolve_claude_klabauter.py",
+            "_resolve_agent_klabauter.py",
             # hook-sitepackages.txt: the site-packages pointer
             # ensure_coordinator_venv publishes for a sibling repo's hook
             # bootstrap (2026-08-10-interpreter-surface-four-asks.md chunk
@@ -1524,14 +1524,14 @@ def uninstall_remove_substrate(
         # (_derive_agent_helper_names), rather than a second hardcoded
         # literal list, so the two can't drift apart again the way the
         # machine-local/claude-home family did (see module-header regression
-        # note above this leg's test). Best-effort: a claude-klabauter checkout that
+        # note above this leg's test). Best-effort: a agent-klabauter checkout that
         # is already gone/broken must not abort the rest of uninstall — an
         # empty derived set just means this sub-leg is a no-op.
         try:
-            _claude_klabauter_root_str, _resolution_class = coordinator_engine_root_with_class()
-            if not _claude_klabauter_root_str:
+            _agent_klabauter_root_str, _resolution_class = coordinator_engine_root_with_class()
+            if not _agent_klabauter_root_str:
                 raise RuntimeError("unresolved engine root")
-            agent_bin = Path(_claude_klabauter_root_str) / "coordinator" / "bin"
+            agent_bin = Path(_agent_klabauter_root_str) / "coordinator" / "bin"
             derived_names = _derive_agent_helper_names(agent_bin)
         except RuntimeError:
             derived_names = ()
@@ -2244,12 +2244,12 @@ this dispatch's own framing).
 
 `_uninstall_remove_navi_role`'s target (`<claude-home>/.claude/agents/
 navi.md`) is deliberately NOT declared here either, and the reason is worth
-stating because it inverts what a reader expects: claude-klabauter removes that file
+stating because it inverts what a reader expects: agent-klabauter removes that file
 but never writes it — DoE's install step renders it. This manifest describes
-what INSTALL puts on a machine, and no claude-klabauter writer puts that one there, so
+what INSTALL puts on a machine, and no agent-klabauter writer puts that one there, so
 there is nothing for this repo to declare. It cannot reach the install
 receipt for the same reason (`receipt.py` derives entries from
-`WriteSurfaceDeclaration`s discovered under claude-klabauter's own scan roots), so no
+`WriteSurfaceDeclaration`s discovered under agent-klabauter's own scan roots), so no
 `--dry-run` disposition names it; the live leg reports in prose instead. A
 declaration for it belongs to whoever writes it, or to nobody.
 

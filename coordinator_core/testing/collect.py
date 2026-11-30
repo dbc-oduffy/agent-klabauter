@@ -1,6 +1,6 @@
 """
 coordinator_core.testing.collect — pure discovery/classification engine for
-Claude-klabauter's cross-repo full-test runner.
+Agent-klabauter's cross-repo full-test runner.
 
 Purpose: walks a repo tree, classifies every file into one of four test-family
 conventions via exact-basename globs (DEC-3..6), and excludes bundled-venv/
@@ -8,7 +8,7 @@ site-packages subtrees in-place during the walk (DEC-2). Read-only — no
 subprocess invocation (that lives in `run.py`, C2).
 
 Port source: none — net-new (DR-059 harness authoring).
-Spec backlink: pln-claude-klabauter-python-full-test-runner-f8ca5a § C1 (DEC-2..6)
+Spec backlink: pln-agent-klabauter-python-full-test-runner-f8ca5a § C1 (DEC-2..6)
 
 Negative-spec:
     - Does NOT filter excluded directories via a path glob or a post-collection

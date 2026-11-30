@@ -59,11 +59,11 @@ Output path precedence:
     1. ``QUEUE_APPEND_OUTPUT_ROOT`` env var (test isolation), in-process route only
        -- a warm server's inherited copy is deliberately ignored
        (``_output_root_override``).
-    2. ``queue_scope == "central"`` → claude-klabauter repo root via ``CLAUDE_KLABAUTER_ROOT`` env or
-       ``machine-local get repos.claude_klabauter``; raises ``_ClaudeKlabauterUnresolvable``
+    2. ``queue_scope == "central"`` → agent-klabauter repo root via ``AGENT_KLABAUTER_ROOT`` env or
+       ``machine-local get repos.agent_klabauter``; raises ``_AgentKlabauterUnresolvable``
        when unresolvable (caller degrades gracefully, WARN+skip exit 0).
     3. Project scope: ``main_worktree_root(caller_repo_root)``; meta-repo
-       (caller_worktree == ~/.claude) re-routes to claude-klabauter root.
+       (caller_worktree == ~/.claude) re-routes to agent-klabauter root.
 
 MUTATING op: writes coordinator substrate ONLY (per-entry YAML in one of five named
 state/ subdirs). NEVER writes into rag's relational store (dual-write ban, DR-208 /
@@ -133,7 +133,7 @@ from typing import Optional
 # already-hand-composed document, never to construct it.
 import yaml
 
-from coordinator_core._claude_klabauter_root import _claude_home
+from coordinator_core._agent_klabauter_root import _claude_home
 from coordinator_core.machine_resolver import registry_get
 from coordinator_core.frontmatter import schema_validate
 from coordinator_core.frontmatter.yaml_load import SAFE_LOADER
@@ -309,7 +309,7 @@ def _is_swept_tmp_root(path: str) -> bool:
 class _StaleIsolationRoot(RuntimeError):
     """Raised when QUEUE_APPEND_OUTPUT_ROOT names a swept temp-dir override
     (see `_output_root_override`). Never caught for graceful degradation --
-    unlike `_ClaudeKlabauterUnresolvable`, a stale isolation root is not a normal
+    unlike `_AgentKlabauterUnresolvable`, a stale isolation root is not a normal
     "engine unregistered" state; it means this process's environment cannot
     be trusted for THIS write, and the caller must fail loud.
     """
@@ -324,11 +324,11 @@ class _ForeignIsolationRoot(RuntimeError):
     """
 
 
-class _ClaudeKlabauterUnresolvable(RuntimeError):
-    """Raised when CLAUDE_KLABAUTER_ROOT cannot be resolved via env var or machine-local registry.
+class _AgentKlabauterUnresolvable(RuntimeError):
+    """Raised when AGENT_KLABAUTER_ROOT cannot be resolved via env var or machine-local registry.
 
     Callers catch this and degrade gracefully (WARN+skip, exit 0) per AC6.
-    Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § AC13
+    Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § AC13
     """
 
 
@@ -356,7 +356,7 @@ def _output_dir_for_schema(schema_name: str) -> str:
     Replaces the former hardcoded _SCHEMA_OUTPUT_DIRS table (removed) — the engine now
     consumes DoE's schema contract (schema-cli --describe applies_to) rather than keeping a
     private hand-copy that drifted from it (2026-07-11 cross-repo-commitment gap). Adding a
-    new queue schema in DoE now propagates here for free — zero recurring claude-klabauter work.
+    new queue schema in DoE now propagates here for free — zero recurring agent-klabauter work.
 
     applies_to shape is a uniform ``state/<dir>/*.yaml`` glob; the output dir is its dirname.
     Raises ValueError when describe fails (surfacing the underlying cause) or applies_to
@@ -641,14 +641,14 @@ def _validate_workstream_identifier(param_name: str, value: str) -> None:
         )
 
 
-def _claude_klabauter_root() -> Optional[str]:
-    """Resolve the claude-klabauter repo root.
+def _agent_klabauter_root() -> Optional[str]:
+    """Resolve the agent-klabauter repo root.
 
     Resolution chain:
         1. ``COORDINATOR_ENGINE_ROOT`` env var (via the accessor) — trusted
            as-is, but ONLY when this process is the one the caller ran in
            (see below).
-        2. registry ``repos.claude_klabauter`` (in-process read).
+        2. registry ``repos.agent_klabauter`` (in-process read).
         3. Returns None when unresolvable; callers degrade gracefully (WARN+skip).
 
     The engine-root env var is a property of a CALLING process, same as
@@ -663,7 +663,7 @@ def _claude_klabauter_root() -> Optional[str]:
     through to the machine-local registry lookup instead (correct in both routes,
     since it resolves the true repo root rather than a caller-scoped override).
 
-    Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § AC13
+    Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § AC13
     """
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if (
@@ -675,14 +675,14 @@ def _claude_klabauter_root() -> Optional[str]:
     source_root = _engine_source_root()
     if source_root:
         return source_root
-    val = registry_get("repos.claude_klabauter")
+    val = registry_get("repos.agent_klabauter")
     return _refuse_published_mirror(val) if val else None
 
 
 def _refuse_published_mirror(root: str) -> str:
     if not _is_published_engine_mirror(root):
         return root
-    raise _ClaudeKlabauterUnresolvable(
+    raise _AgentKlabauterUnresolvable(
         f"queue-append resolved its target repo to the PUBLISHED engine mirror "
         f"('{root}'), not a live working tree — refusing to write a queue entry "
         f"into a build artifact, where it would be gitignored and lost. "
@@ -691,13 +691,13 @@ def _refuse_published_mirror(root: str) -> str:
     )
 
 
-def _claude_klabauter_root_unresolved_detail() -> str:
-    """Diagnostic detail for a `_claude_klabauter_root()` miss (F12, staff-eng review
+def _agent_klabauter_root_unresolved_detail() -> str:
+    """Diagnostic detail for a `_agent_klabauter_root()` miss (F12, staff-eng review
     2026-08-20) -- names the missing registry key explicitly, and
     distinguishes "genuinely unset" from "COORDINATOR_ENGINE_ROOT is set but
     discarded under warm serving" (the latter reads as a silent no-write
     otherwise: the env var IS present, just not the current caller's, per
-    `_claude_klabauter_root`'s own docstring on the warm-server hazard).
+    `_agent_klabauter_root`'s own docstring on the warm-server hazard).
 
     No fallback rung is added here -- a wrong root writing into a stranger's
     tree is worse than a skipped write (accepted as-is; direction-class per
@@ -706,18 +706,18 @@ def _claude_klabauter_root_unresolved_detail() -> str:
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if override and op_latency.execution_route() != op_latency.IN_PROCESS:
         return (
-            f"repos.claude_klabauter not set in machine-local registry; "
+            f"repos.agent_klabauter not set in machine-local registry; "
             f"COORDINATOR_ENGINE_ROOT env var IS set ({override!r}) but discarded "
             f"under warm serving "
             f"(execution_route={op_latency.execution_route()!r} != IN_PROCESS) -- a "
             "warm-served process inherits its SPAWNER's environment, not the "
             "current caller's, so trusting it here risks writing into a stranger's "
-            "tree. Register the key: machine-local set repos.claude_klabauter "
-            "/path/to/claude-klabauter"
+            "tree. Register the key: machine-local set repos.agent_klabauter "
+            "/path/to/agent-klabauter"
         )
     if not override:
-        return "repos.claude_klabauter not set in machine-local registry and COORDINATOR_ENGINE_ROOT env var not set"
-    return "repos.claude_klabauter not set in machine-local registry"
+        return "repos.agent_klabauter not set in machine-local registry and COORDINATOR_ENGINE_ROOT env var not set"
+    return "repos.agent_klabauter not set in machine-local registry"
 
 
 def _same_path(a: str, b: str) -> bool:
@@ -741,13 +741,13 @@ def _output_path(
     Precedence (mirrors coordinator-queue-append._output_path):
         1. ``QUEUE_APPEND_OUTPUT_ROOT`` env override (test isolation) -- honoured
            ONLY on the in-process route; see ``_output_root_override``.
-        2. ``queue_scope == "central"`` → claude-klabauter root. Raises ``_ClaudeKlabauterUnresolvable``
-           when CLAUDE_KLABAUTER_ROOT cannot be resolved — caller degrades gracefully.
+        2. ``queue_scope == "central"`` → agent-klabauter root. Raises ``_AgentKlabauterUnresolvable``
+           when AGENT_KLABAUTER_ROOT cannot be resolved — caller degrades gracefully.
         3. Project scope → ``caller_worktree``:
-           - ``caller_worktree == ~/.claude`` (meta-repo) → route to claude-klabauter root.
+           - ``caller_worktree == ~/.claude`` (meta-repo) → route to agent-klabauter root.
            - Other worktree → use worktree directly.
            - ``caller_worktree is None`` (op not in _OP_KEY_SCOPE yet) → fall back to
-             CLAUDE_KLABAUTER_ROOT or raise _ClaudeKlabauterUnresolvable (no cwd fallback in daemon context).
+             AGENT_KLABAUTER_ROOT or raise _AgentKlabauterUnresolvable (no cwd fallback in daemon context).
 
     Filename keying (C4, docs/plans/2026-08-03-queue-append-workstream-store-schemas.md):
         - ``workstream`` (definition): ``<workstream_id>.yaml`` — no date, no digest.
@@ -785,32 +785,32 @@ def _output_path(
                 f"queue.append: central queue_scope only valid for improvement-queue or lessons, "
                 f"got {schema_name!r}"
             )
-        claude_klabauter_root = _claude_klabauter_root()
-        if claude_klabauter_root is None:
-            raise _ClaudeKlabauterUnresolvable(_claude_klabauter_root_unresolved_detail())
-        base = os.path.join(claude_klabauter_root, output_dir)
+        agent_klabauter_root = _agent_klabauter_root()
+        if agent_klabauter_root is None:
+            raise _AgentKlabauterUnresolvable(_agent_klabauter_root_unresolved_detail())
+        base = os.path.join(agent_klabauter_root, output_dir)
     elif caller_worktree is not None:
         home = _claude_home()
         if _same_path(str(caller_worktree), home):
-            claude_klabauter_root = _claude_klabauter_root()
-            if claude_klabauter_root is None:
-                raise _ClaudeKlabauterUnresolvable(
-                    "cannot route meta-repo per-repo state to claude-klabauter: "
-                    + _claude_klabauter_root_unresolved_detail()
+            agent_klabauter_root = _agent_klabauter_root()
+            if agent_klabauter_root is None:
+                raise _AgentKlabauterUnresolvable(
+                    "cannot route meta-repo per-repo state to agent-klabauter: "
+                    + _agent_klabauter_root_unresolved_detail()
                 )
-            base = os.path.join(claude_klabauter_root, output_dir)
+            base = os.path.join(agent_klabauter_root, output_dir)
         else:
             base = os.path.join(str(caller_worktree), output_dir)
     else:
         # caller_worktree is None — _OP_KEY_SCOPE entry may be missing; fallback
-        # to claude-klabauter root (daemon context has no meaningful cwd anchor).
-        claude_klabauter_root = _claude_klabauter_root()
-        if claude_klabauter_root is None:
-            raise _ClaudeKlabauterUnresolvable(
+        # to agent-klabauter root (daemon context has no meaningful cwd anchor).
+        agent_klabauter_root = _agent_klabauter_root()
+        if agent_klabauter_root is None:
+            raise _AgentKlabauterUnresolvable(
                 "caller_worktree not provided; cannot resolve output path: "
-                + _claude_klabauter_root_unresolved_detail()
+                + _agent_klabauter_root_unresolved_detail()
             )
-        base = os.path.join(claude_klabauter_root, output_dir)
+        base = os.path.join(agent_klabauter_root, output_dir)
 
     if schema_name == "workstream":
         filename = f"{workstream_id}.yaml"
@@ -1056,7 +1056,7 @@ def prepare_queue_entry(
     Raises:
         ValueError — invalid schema, missing required field, invalid enum value.
         RuntimeError — schema-cli.js unreachable or infra error.
-        _ClaudeKlabauterUnresolvable — central scope and CLAUDE_KLABAUTER_ROOT unresolvable (caller
+        _AgentKlabauterUnresolvable — central scope and AGENT_KLABAUTER_ROOT unresolvable (caller
             catches and degrades gracefully).
     """
     _output_dir_for_schema(schema)
@@ -1325,7 +1325,7 @@ def _queue_append_handler(
     Returns:
         {out_path: str, schema: str, slug: str, title: str}
 
-    On ``_ClaudeKlabauterUnresolvable``: logs WARN, returns ``{skipped: true, reason: "..."}``
+    On ``_AgentKlabauterUnresolvable``: logs WARN, returns ``{skipped: true, reason: "..."}``
     (exit 0 parity — graceful degrade per AC6).
     """
     caller_worktree: Optional[Path] = None
@@ -1417,12 +1417,12 @@ def _queue_append_handler(
             session_id=session_id,
             **schema_fields,
         )
-    except _ClaudeKlabauterUnresolvable as exc:
+    except _AgentKlabauterUnresolvable as exc:
         # AC6: graceful-degrade on unresolvable COORDINATOR_ENGINE_ROOT — WARN + skip, exit 0.
         logger.warning(
             "queue.append: COORDINATOR_ENGINE_ROOT unresolvable — skipping write: %s. "
             "Remediation: set COORDINATOR_ENGINE_ROOT or run "
-            "'machine-local set repos.claude_klabauter /path/to/claude-klabauter'.",
+            "'machine-local set repos.agent_klabauter /path/to/agent-klabauter'.",
             exc,
         )
         return {"skipped": True, "reason": str(exc)}

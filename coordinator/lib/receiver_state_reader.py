@@ -1,14 +1,14 @@
-"""Read a peer session's receiver-state verdict, as written by claude-klabauter's sensor.
+"""Read a peer session's receiver-state verdict, as written by agent-klabauter's sensor.
 
 PURPOSE. This is the DoE-side reader for `receiver-state.json` (roadmap `gem-01`,
 baton `gem-11` AC5, executable spec `archive/handoffs/2026-08/2026-08-14_120000_roadmap-gem-03.md`).
-It answers exactly one question for exactly one peer: **what did claude-klabauter's own
+It answers exactly one question for exactly one peer: **what did agent-klabauter's own
 verdict ladder last say about that session?** It is Arm A of the carrier choice
 made in `gem-11` -- see `docs/decisions/DR-group-em-read-pass-carrier.md` for
 the full ladder vocabulary, the arm-choice measurement, and why Arm A won.
 
 THE CARRIER -- `.coordinator-local/coordinator-sessions/<session_id>/receiver-state.json`
-(the session hub, outside `.git`), written by claude-klabauter's `coordinator_core.session.receiver_state` module
+(the session hub, outside `.git`), written by agent-klabauter's `coordinator_core.session.receiver_state` module
 (`write_receiver_state`). See the DR above for the vocabulary and the
 measurement backing this choice.
 

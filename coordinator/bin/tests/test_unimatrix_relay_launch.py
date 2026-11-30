@@ -17,7 +17,7 @@ def load():
 
 
 @pytest.mark.parametrize("cmd", [
-    "launch claude_klabauter", "wake group-em", "launch", "wake", "launch a b", "launch ../x",
+    "launch agent_klabauter", "wake group-em", "launch", "wake", "launch a b", "launch ../x",
 ])
 def test_parse_refuses_launch_and_wake(cmd):
     assert load().parse_mode(cmd) is None

@@ -1,22 +1,22 @@
 """
-coordinator_core.ops.install_shell_init_guard_seam — rc-eval seam (claude-klabauter-resident;
-install step invoked from DoE's install.md) for claude-klabauter's stdout-emitter shell-init resource-cap guard (DR-047 split).
+coordinator_core.ops.install_shell_init_guard_seam — rc-eval seam (agent-klabauter-resident;
+install step invoked from DoE's install.md) for agent-klabauter's stdout-emitter shell-init resource-cap guard (DR-047 split).
 
 Port source: coordinator/commands/install.md (coordinator-content-repo repo) Step 3.5b.1,
 the two literal bash fences at lines 932 and 950 of the source doc.
 
-Purpose (unchanged from the doc): resolve `claude-klabauter`'s root
+Purpose (unchanged from the doc): resolve `agent-klabauter`'s root
 (`REPO_PROJECT_MAKIMA` env override, then `machine-local get
-Repos.claude_klabauter`), and — only if `<claude_klabauter_root>/bin/shell-init-guard.py`
+Repos.agent_klabauter`), and — only if `<agent_klabauter_root>/bin/shell-init-guard.py`
 exists and is readable — write an idempotent, sentinel-guarded block into
 the operator's interactive rc (selected from the SHELL env var: zsh picks
 .zshrc, bash picks .bashrc, same selection idiom as install.md's other
 rc-writing steps) that
-`eval`s the guard's stdout at shell start. A machine without claude-klabauter
+`eval`s the guard's stdout at shell start. A machine without agent-klabauter
 checked out is a graceful no-op, not a failure — there is simply no guard to
 source.
 
-The resolved claude-klabauter path is BAKED into the written block at install time,
+The resolved agent-klabauter path is BAKED into the written block at install time,
 not re-resolved via `machine-local` at eval time (a cold terminal lacks it
 on PATH) — same principle as the `claude-author`/`claude()` shim blocks.
 
@@ -32,11 +32,11 @@ Negative-spec:
     - Does NOT itself invoke/import `shell-init-guard.py` — only checks that
       the file is present and readable, and bakes its path into the written
       rc snippet;
-      the guard's own stdout-emitter logic is claude-klabauter-resident and entirely
-      out of scope for this seam (DR-047: claude-klabauter owns the engine, DoE owns
+      the guard's own stdout-emitter logic is agent-klabauter-resident and entirely
+      out of scope for this seam (DR-047: agent-klabauter owns the engine, DoE owns
       the rc-eval seam that sources it).
     - Does NOT gate on the guard script's execute bit, at install time or in
-      the emitted rc block. Claude-klabauter's `bin/` is a pure-Python shop invoked
+      the emitted rc block. Agent-klabauter's `bin/` is a pure-Python shop invoked
       through `python3 <path>`: every file there is committed 100644, and a
       mode bit does not survive a Windows checkout at all. Readability is the
       condition that actually decides whether `python3` can run the guard
@@ -125,12 +125,12 @@ def _running_engine_root() -> str:
     """The engine tree this module executes from, when it carries the guard.
 
     Outranks the registry so an install run from a published engine bakes that
-    engine's guard, not whichever clone `repos.claude_klabauter` still names."""
+    engine's guard, not whichever clone `repos.agent_klabauter` still names."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     return root if os.path.isfile(os.path.join(root, "bin", "shell-init-guard.py")) else ""
 
 
-def resolve_claude_klabauter_clone() -> str:
+def resolve_agent_klabauter_clone() -> str:
     """Tier 1: REPO_PROJECT_MAKIMA env. Tier 2: the running engine tree.
     Tier 3: the direct-registry reader
     (`machine_resolver.registry_get`) -- no `machine-local` CLI subprocess.
@@ -140,7 +140,7 @@ def resolve_claude_klabauter_clone() -> str:
     isolated every test from the operator's real `REPO_PROJECT_MAKIMA`
     resolution via an explicit env override; it now additionally seeds a
     scratch machine-local registry FILE so the one test that relies on
-    tier-2 falling through (`test_graceful_skip_when_claude_klabauter_not_resolvable`)
+    tier-2 falling through (`test_graceful_skip_when_agent_klabauter_not_resolvable`)
     cannot read the operator's REAL registry either."""
     env_override = os.environ.get("REPO_PROJECT_MAKIMA", "")
     if env_override:
@@ -148,7 +148,7 @@ def resolve_claude_klabauter_clone() -> str:
     running = _running_engine_root()
     if running:
         return running
-    value = _machine_resolver.registry_get("repos.claude_klabauter")
+    value = _machine_resolver.registry_get("repos.agent_klabauter")
     return value or ""
 
 
@@ -198,9 +198,9 @@ def _existing_block(rc_path: str) -> Optional[str]:
 def _render_block(guard_src: str) -> str:
     return (
         f"{SENTINEL}\n"
-        "# Graceful no-op if claude-klabauter absent or python3 missing: the -f check + eval's 2>/dev/null +\n"
+        "# Graceful no-op if agent-klabauter absent or python3 missing: the -f check + eval's 2>/dev/null +\n"
         "# the emitter's own fail-open behavior combine to make this safe to source unconditionally.\n"
-        "# -f, not -x: the guard is interpreter-invoked and ships 100644 like the rest of claude-klabauter's bin/.\n"
+        "# -f, not -x: the guard is interpreter-invoked and ships 100644 like the rest of agent-klabauter's bin/.\n"
         f'_cc_fsize_guard="{guard_src}"\n'
         'if [ -f "$_cc_fsize_guard" ]; then eval "$(python3 "$_cc_fsize_guard" 2>/dev/null)"; fi\n'
         "unset _cc_fsize_guard\n"
@@ -233,13 +233,13 @@ def main(argv: List[str]) -> int:
         else:
             i += 1
 
-    claude_klabauter_clone = resolve_claude_klabauter_clone()
-    guard_src = os.path.join(claude_klabauter_clone, "bin", "shell-init-guard.py") if claude_klabauter_clone else ""
+    agent_klabauter_clone = resolve_agent_klabauter_clone()
+    guard_src = os.path.join(agent_klabauter_clone, "bin", "shell-init-guard.py") if agent_klabauter_clone else ""
 
-    if not claude_klabauter_clone:
+    if not agent_klabauter_clone:
         print(
-            "shell_init_guard: skipped (claude-klabauter not registered — "
-            "set REPO_PROJECT_MAKIMA or machine-local repos.claude_klabauter)"
+            "shell_init_guard: skipped (agent-klabauter not registered — "
+            "set REPO_PROJECT_MAKIMA or machine-local repos.agent_klabauter)"
         )
         return 0
 

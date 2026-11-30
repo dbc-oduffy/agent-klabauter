@@ -1,6 +1,6 @@
 """
 Tests for `mint_rows` keeping every `depends_on` edge on write-overlap
-(plan row IBMFR-R24, `docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md`).
+(plan row IBMFR-R24, `docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md`).
 
 `mint_rows` used to drop a `deps`-named edge whenever the two rows' `writes`
 sets intersected, on the rationale that `pathspec`/`wave_map.py`'s own

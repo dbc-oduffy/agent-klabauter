@@ -13,14 +13,14 @@ plan's C2 directed the schema half to be authored HERE. That was wrong.
 VENDORED copy of coordinator-content-repo's `coordinator/schemas/handoff.schema.json`;
 `schema_validate.check_schema_drift` is a byte-for-byte tamper-check against
 DoE HEAD, so a local edit here reads as corruption, not as authorship. The
-`dlv-` pattern is DoE's to land and claude-klabauter's to re-vendor. Only the
-coverage.py half (C3) was ever claude-klabauter-owned, and it stands on its own merits:
+`dlv-` pattern is DoE's to land and agent-klabauter's to re-vendor. Only the
+coverage.py half (C3) was ever agent-klabauter-owned, and it stands on its own merits:
 `_DELIVERABLE_ID_RE` did not admit `.`, which misclassified a live
 Example-retrieval-repo-ue-addon id in a guard whose whole job is avoiding a false COVERED.
 
 NEGATIVE SPEC: this file does NOT exercise end-to-end frontmatter
 validation (schema_validate.py's public entry points) for the
-placeholder-rejection case. Claude-klabauter's own validator does not yet ENFORCE
+placeholder-rejection case. Agent-klabauter's own validator does not yet ENFORCE
 `pattern` at all as of this plan (see the plan's § Sequencing dependency —
 a peer session is landing `pattern` support in
 coordinator_core/frontmatter/schema_validate.py concurrently, uncommitted
@@ -54,7 +54,7 @@ def _load_schema_pattern() -> str | None:
     """The vendored schema's `deliverable_id` pattern, or None if absent.
 
     `handoff.schema.json` is a VENDORED copy of coordinator-content-repo's
-    `coordinator/schemas/handoff.schema.json` — claude-klabauter does not author it
+    `coordinator/schemas/handoff.schema.json` — agent-klabauter does not author it
     (`schema_validate.check_schema_drift` is a byte-for-byte tamper-check
     against DoE HEAD, and a local edit here fails it as corruption). The
     `dlv-` pattern is therefore DoE's to land; this repo picks it up on the
@@ -76,7 +76,7 @@ _PENDING_REVENDOR = pytest.mark.skipif(
     _load_schema_pattern() is None,
     reason=(
         "deliverable_id carries no pattern in the vendored handoff.schema.json yet — "
-        "coordinator-content-repo authors it (memo 2026-08-05-claude-klabauter-em-dlv-pattern-taking-it-"
+        "coordinator-content-repo authors it (memo 2026-08-05-agent-klabauter-em-dlv-pattern-taking-it-"
         "but-23-of-your-ids-would-strand.md); this pin activates on re-vendor."
     ),
 )
@@ -86,7 +86,7 @@ CASE_TABLE = [
     ("dlv-placeholder-replace-with-one-line-spinof-4de80c", False),
     ("dlv-sat-02", True),
     ("dlv-computed-skills-B8-review-ci", True),
-    ("dlv-handoff-spinoff-hardening-claude-klabauter-accommo-11603c", True),
+    ("dlv-handoff-spinoff-hardening-agent-klabauter-accommo-11603c", True),
     ("dlv-agent-fleet-G6-example-game-repo-pattern-carry", True),
     ("dlv-first-class-consumer-install-5.8-dogfood-2d336d", True),
     ("dlv-ac-6-pickup-brief-remaining-230ms-is-an--978c46", True),

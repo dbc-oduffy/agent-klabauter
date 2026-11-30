@@ -1,7 +1,7 @@
 """
 coordinator_core.ops.strategic_generate — JSON-RPC "strategic.generate" operation.
 
-Purpose: the claude-klabauter engine op that generates the machine-derivable subset of a repo's strategic
+Purpose: the agent-klabauter engine op that generates the machine-derivable subset of a repo's strategic
 self-description draft — Track A (version_highlights[]) and Track B (competitors[] deltas) —
 and writes it to `<target_root>/state/strategic/self-description.draft.yaml`. This is a
 generator only: it never authors or touches the human-ratified canonical
@@ -42,7 +42,7 @@ competitor_deltas both return [] unconditionally) so a wire-level dispatch smoke
 producing a valid (empty-tracks) draft file. C2/C3 land the real Track A/B derivation logic; C4
 hardens draft_writer. See each helper module's docstring for its own stub/hardening split.
 
-Spec backlink: pln-claude-klabauter-generation-leg-machine--127c81 § C1
+Spec backlink: pln-agent-klabauter-generation-leg-machine--127c81 § C1
 """
 
 from __future__ import annotations

@@ -141,7 +141,7 @@ def test_fleet_session_files_older_than_a_week_are_reaped(tmp_path):
 
 
 def test_publish_engine_keeps_newest_two_and_drops_old(tmp_path):
-    engine = tmp_path / "coordinator" / "_fleet" / "claude-klabauter-publish-engine"
+    engine = tmp_path / "coordinator" / "_fleet" / "agent-klabauter-publish-engine"
     shas = [f"{i:040x}" for i in range(12)]
     for i, sha in enumerate(shas):  # i=0 newest, all older than the surplus grace
         _touch(engine / sha, NOW - 3 * 3600 - i * 60, is_dir=True)
@@ -213,7 +213,7 @@ def test_coordinator_root_budget_reads_the_settings_key():
 
 
 def test_publish_engine_surplus_inside_grace_is_kept(tmp_path):
-    engine = tmp_path / "coordinator" / "_fleet" / "claude-klabauter-publish-engine"
+    engine = tmp_path / "coordinator" / "_fleet" / "agent-klabauter-publish-engine"
     for i in range(10):
         _touch(engine / f"{i:040x}", NOW - 60 - i, is_dir=True)
     _coord(tmp_path)
@@ -222,9 +222,9 @@ def test_publish_engine_surplus_inside_grace_is_kept(tmp_path):
 
 def test_fleet_cache_dirs_age_out_after_a_day(tmp_path):
     fleet = tmp_path / "coordinator" / "_fleet"
-    old_inject = _touch(fleet / "claude-klabauter-publish-inject-ab", NOW - 2 * DAY, is_dir=True)
+    old_inject = _touch(fleet / "agent-klabauter-publish-inject-ab", NOW - 2 * DAY, is_dir=True)
     old_tmp = _touch(fleet / "tmpabcd1234", NOW - 2 * DAY, is_dir=True)
-    young_inject = _touch(fleet / "claude-klabauter-publish-inject-cd", NOW - 3600, is_dir=True)
+    young_inject = _touch(fleet / "agent-klabauter-publish-inject-cd", NOW - 3600, is_dir=True)
     unrelated = _touch(fleet / "tmp-not-a-mkdtemp", NOW - 9 * DAY, is_dir=True)
     _coord(tmp_path)
     assert not old_inject.exists() and not old_tmp.exists()

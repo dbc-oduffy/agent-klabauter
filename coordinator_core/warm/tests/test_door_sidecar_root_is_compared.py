@@ -93,6 +93,48 @@ def test_foreign_sidecar_root_is_foreign_and_goes_cold(
 
 
 @posix_only
+@pytest.mark.parametrize("exists", [False, True])
+def test_stale_pointer_is_named_and_never_waits_on_a_respawn(
+    stub: list, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, exists: bool
+) -> None:
+    import os
+
+    from coordinator_core.invoke.warm_miss import settle_warm_miss
+
+    _land_sidecar(str(client._engine_clone_root()))
+    pointer = Path(os.environ["COORDINATOR_SETTINGS_HOME"]) / "machine-local" / ".agent-klabauter-root"
+    pointer.parent.mkdir(parents=True)
+    stale = tmp_path / "other-checkout"
+    if exists:
+        stale.mkdir()
+    pointer.write_text(f"{stale}\n")
+    monkeypatch.setattr("coordinator_core.ipc.is_unstamped_dispatch_allowed", lambda: False)
+    monkeypatch.setattr(client, "_cold_reason", None)
+
+    assert client.try_warm_dispatch(_MSG) is None
+    assert client._cold_bucket_for_row() == client.COLD_BUCKET_FOREIGN_ROOT
+    monkeypatch.setattr(client, "try_warm_dispatch", lambda *a, **k: pytest.fail("must not poll"))
+    assert settle_warm_miss(_MSG) is None
+
+    err = capsys.readouterr().err
+    assert str(pointer) in err and str(stale) in err
+    assert ("does not exist" in err) is not exists
+    assert "respawn" not in err and "ENGINE UNREACHABLE" not in err
+    assert stub == []
+
+
+@posix_only
+def test_a_later_call_clears_the_foreign_reason(stub: list, tmp_path: Path) -> None:
+    _land_sidecar(str(tmp_path / "gone"))
+    assert client.try_warm_dispatch(_MSG) is None
+    assert client.last_foreign_root_reason()
+    sidecar = client._settings_home() / "bin" / "door.engine-root.txt"
+    sidecar.write_text(str(client._engine_clone_root()))
+    client.try_warm_dispatch(_MSG)
+    assert client.last_foreign_root_reason() is None
+
+
+@posix_only
 def test_matching_sidecar_root_still_reaches_the_server(stub: list) -> None:
     _land_sidecar(str(client._engine_clone_root()))
     assert client._configured_root_is_foreign() is False

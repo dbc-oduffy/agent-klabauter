@@ -26,6 +26,18 @@ def test_addresses_cap_eight_and_missing_empty():
     assert fa.box_addresses("b", _reader({})) == []
 
 
+def test_tcp_connect_hands_the_address_unsplit_to_the_resolver(monkeypatch):
+    seen = []
+
+    def refuse(host, port, *a, **k):
+        seen.append(host)
+        raise OSError("no route")
+
+    monkeypatch.setattr(fa.socket, "getaddrinfo", refuse)
+    assert fa.tcp_connect("fe80::1%4", 22, 0.1) is False
+    assert seen and set(seen) == {"fe80::1%4"}
+
+
 def test_pinned_hostkey():
     assert fa.pinned_hostkey("b", _reader({"unimatrix.hostkey.b": " SHA256:abc "})) == "SHA256:abc"
     assert fa.pinned_hostkey("b", _reader({})) is None

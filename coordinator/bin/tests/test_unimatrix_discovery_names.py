@@ -43,7 +43,7 @@ def engine_addresses(monkeypatch):
     """Discovery admits only Codex threads with an engine address; each fixture id gets one."""
     def read(directory, ident, box):
         return {"schema_version": 1, "provider": "codex", "session_id": ident,
-                "address_version": 1, "name": f"claude-klabauter-codex-test-{ident}", "box": box}
+                "address_version": 1, "name": f"agent-klabauter-codex-test-{ident}", "box": box}
     monkeypatch.setattr(router._contract(), "read_codex_address", read)
 
 
@@ -53,7 +53,7 @@ def test_sqlite_metadata_enriches_live_names_without_duplicating_fixed_targets(t
     for ident in ("configured", "live", "other", "stale"):
         (locks / f"{ident}.lock").touch()
     _database(tmp_path / "state_5.sqlite", [
-        ("configured", "/work/claude-klabauter"),
+        ("configured", "/work/agent-klabauter"),
         ("live", "/work/coordinator-content-repo"),
         ("other", "/work/coordinator-content-repo"),
         ("stale", "/work/old-project"),
@@ -85,12 +85,12 @@ def test_subagent_writer_locks_are_not_independently_messageable_peers(tmp_path,
     locks = tmp_path / "thread-writer-locks"
     locks.mkdir()
     records = [
-        ("root", "/work/claude-klabauter", '"cli"', "user", None),
-        ("source-child", "/work/claude-klabauter", json.dumps({"subagent": {
+        ("root", "/work/agent-klabauter", '"cli"', "user", None),
+        ("source-child", "/work/agent-klabauter", json.dumps({"subagent": {
             "thread_spawn": {"parent_thread_id": "root"}}}), None, None),
-        ("source-kind-child", "/work/claude-klabauter", None, "subagent", None),
-        ("path-child", "/work/claude-klabauter", None, None, "/root/reviewer"),
-        ("root-path", "/work/claude-klabauter", '"cli"', None, "/root"),
+        ("source-kind-child", "/work/agent-klabauter", None, "subagent", None),
+        ("path-child", "/work/agent-klabauter", None, None, "/root/reviewer"),
+        ("root-path", "/work/agent-klabauter", '"cli"', None, "/root"),
     ]
     connection = sqlite3.connect(tmp_path / "state_5.sqlite")
     try:
@@ -114,7 +114,7 @@ def test_agy_leg_metadata_wins_over_presence_for_the_same_conversation(tmp_path,
     legs.mkdir()
     presence.mkdir()
     (legs / "conversation.json").write_text(json.dumps({
-        "conversation": "conversation", "pid": os.getpid(), "cwd": "/work/claude-klabauter",
+        "conversation": "conversation", "pid": os.getpid(), "cwd": "/work/agent-klabauter",
         "procStart": router._roster().proc_start(os.getpid())}))
     (presence / "conversation.lock").touch()
     monkeypatch.setattr(router, "lock_held", lambda path: True)
@@ -123,8 +123,8 @@ def test_agy_leg_metadata_wins_over_presence_for_the_same_conversation(tmp_path,
     peers = list(roster._live_discovered().values())
     assert len(peers) == 1
     assert peers[0]["target"] == "conversation"
-    assert peers[0]["cwd"] == "/work/claude-klabauter"
-    assert peers[0]["name"].startswith("agy-claude-klabauter-")
+    assert peers[0]["cwd"] == "/work/agent-klabauter"
+    assert peers[0]["name"].startswith("agy-agent-klabauter-")
 
 
 def test_database_versions_are_numeric(tmp_path):
@@ -134,19 +134,19 @@ def test_database_versions_are_numeric(tmp_path):
 
 
 def test_repository_root_names_sessions_started_in_subdirectories(tmp_path):
-    repo = tmp_path / "claude-klabauter"
+    repo = tmp_path / "agent-klabauter"
     (repo / ".git").mkdir(parents=True)
     nested = repo / "Plugins" / "Feature"
     nested.mkdir(parents=True)
-    assert router.readable_peer_name("codex", "thread", str(nested)).startswith("codex-claude-klabauter-")
+    assert router.readable_peer_name("codex", "thread", str(nested)).startswith("codex-agent-klabauter-")
 
 
 def test_repository_root_accepts_worktree_git_files(tmp_path):
-    repo = tmp_path / "claude-klabauter-fix"
+    repo = tmp_path / "agent-klabauter-fix"
     nested = repo / "coordinator" / "bin"
     nested.mkdir(parents=True)
     (repo / ".git").write_text("gitdir: /some/primary/.git/worktrees/fix\n")
-    assert router.readable_peer_name("codex", "thread", str(nested)).startswith("codex-claude-klabauter-fix-")
+    assert router.readable_peer_name("codex", "thread", str(nested)).startswith("codex-agent-klabauter-fix-")
 
 
 def test_malformed_cwd_metadata_does_not_break_discovery():

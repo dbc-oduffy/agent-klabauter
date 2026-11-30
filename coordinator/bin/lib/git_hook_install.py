@@ -140,14 +140,14 @@ def _resolve_machine_local_bin(bin_dir: str) -> Optional[str]:
 #: Why a cache and not just a hoist: the reads are loop-invariant but the loop
 #: is a FLEET WALK, and the call sites are scattered across body generation
 #: (`_shim_body`, `_append_block`) and resolution (`_resolve_coord_bin`,
-#: `_resolve_claude_klabauter_bin_sh`) rather than gathered at the top. Hoisting would
+#: `_resolve_agent_klabauter_bin_sh`) rather than gathered at the top. Hoisting would
 #: mean threading a resolved value through two public entrypoints and every
 #: body-template helper; caching the one primitive they all funnel through
 #: covers present and future callers alike.
 #:
 #: Measured 2026-08-31, `_read_hook_currency` over 19 registered repos:
 #: 36 spawns, 1.906s process time. One `machine-local get` is 0.606s wall /
-#: 0.172s cpu, and 35 of the 36 asked for `repos.claude_klabauter` — the same
+#: 0.172s cpu, and 35 of the 36 asked for `repos.agent_klabauter` — the same
 #: key, the same answer, 35 times. This is what kept `orient-assemble brief`
 #: over the door's 40s ceiling; removing the fleet REPAIR did not touch it,
 #: because the cost was always the walk rather than the write.
@@ -261,19 +261,19 @@ def _resolve_coord_bin(
             (`$HOME/.coordinator-claude-settings/machine-local/.coordinator-content-root`, DR-072),
             falling back to `$HOME/.claude/.coordinator-content-root`, then the
             pre-rename pointer names — → `<content>/coordinator/bin/<script_name>`.
-    Rung 3: `machine-local get repos.claude_klabauter` →
-            `<claude_klabauter>/coordinator/bin/<script_name>` — the executable
+    Rung 3: `machine-local get repos.agent_klabauter` →
+            `<agent_klabauter>/coordinator/bin/<script_name>` — the executable
             surface's actual current home on a migrated machine.
     Rung 4: the published engine mirror, resolved via
             `coordinator_core.engine_root.published_engine_mirror_path()` —
-            the same shim-backed seam `resolve_claude_klabauter_root_with_class()`
-            uses (`coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py ::
+            the same shim-backed seam `resolve_agent_klabauter_root_with_class()`
+            uses (`coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py ::
             _resolve_published_engine`), rather than a hand-rolled
             env-then-registry read. Validates directory existence,
             `<root>/coordinator_core` presence, and a valid engine build
             stamp (C5: "no stamp, no engine") — strictly more than the
             prior hand-rolled rung validated
-            (code-review 2026-09-17-codereview-sliceD-claude-klabauter-hook-resolution.md,
+            (code-review 2026-09-17-codereview-sliceD-agent-klabauter-hook-resolution.md,
             F1/F2) → `<klabauter>/coordinator/bin/<script_name>`. This is
             the DISPATCH axis (DR-326: "which engine should execute?"),
             which defaults to the published mirror by ruling — see this
@@ -285,9 +285,9 @@ def _resolve_coord_bin(
 
     RUNG 4 EXISTS BECAUSE RUNGS 1-3 ALL NAME AUTHORING TREES. This repo
     is where the executable surface is *authored*; the published
-    `claude-klabauter` mirror is the resolved engine root on every box, and in
+    `agent-klabauter` mirror is the resolved engine root on every box, and in
     an ephemeral container it is the ONLY one of the four present — there is no
-    doctrine clone, no content-root pointer, no `repos.claude_klabauter`, and
+    doctrine clone, no content-root pointer, no `repos.agent_klabauter`, and
     `$HOME/.claude/plugins/` is never populated because the plugin is resolved
     via `--plugin-dir`. Without this rung the ladder exhausts to a rung-5 path
     that does not exist, `_ensure_hook` finds no target and skips fail-open, and
@@ -301,7 +301,7 @@ def _resolve_coord_bin(
     shim that exists, and here none was ever installed.
 
     DR-326 axis note. DR-326 splits "where is the engine repo?" (the
-    LOCATOR axis, deliberately live-tree-only — `resolve_claude_klabauter_bin_dir()`
+    LOCATOR axis, deliberately live-tree-only — `resolve_agent_klabauter_bin_dir()`
     is the function that answers it and correctly stays un-flipped) from
     "which engine should execute?" (the DISPATCH axis, which DR-326 rules
     defaults to the published engine mirror rather than the authoring tree
@@ -356,9 +356,9 @@ def _resolve_coord_bin(
                 if _helper_present(cand_bin, script_name):
                     return cand_bin
 
-    claude_klabauter_root = _registry_value(bin_dir, "repos.claude_klabauter", registry)
-    if claude_klabauter_root:
-        cand_bin = os.path.join(claude_klabauter_root, "coordinator", "bin")
+    agent_klabauter_root = _registry_value(bin_dir, "repos.agent_klabauter", registry)
+    if agent_klabauter_root:
+        cand_bin = os.path.join(agent_klabauter_root, "coordinator", "bin")
         if _helper_present(cand_bin, script_name):
             return cand_bin
 
@@ -381,13 +381,13 @@ def _resolve_coord_bin(
     return os.path.join(home, _MARKETPLACE_SUFFIX)
 
 
-def _resolve_claude_klabauter_bin_sh(
+def _resolve_agent_klabauter_bin_sh(
     bin_dir: str, script_name: str, registry: Optional[Mapping[str, object]] = None
 ) -> Optional[str]:
-    claude_klabauter_root = _registry_value(bin_dir, "repos.claude_klabauter", registry)
-    if not claude_klabauter_root:
+    agent_klabauter_root = _registry_value(bin_dir, "repos.agent_klabauter", registry)
+    if not agent_klabauter_root:
         return None
-    return _sh_path(os.path.join(claude_klabauter_root, "coordinator", "bin", script_name))
+    return _sh_path(os.path.join(agent_klabauter_root, "coordinator", "bin", script_name))
 
 
 def _resolve_klabauter_bin_sh(script_name: str) -> Optional[str]:
@@ -589,7 +589,7 @@ def _shim_body(
     a prior break-class defect caused by two copies of that ladder disagreeing.
     A THIRD copy, hand-written into shell -- the one language that cannot import
     the source of truth -- was proposed and correctly REFUSED by
-    claude-klabauter-59 on 2026-08-25. This is not that: the caller passes
+    agent-klabauter-59 on 2026-08-25. This is not that: the caller passes
     `SESSION_ENV_PRECEDENCE` itself, so the emitted line is a projection of the
     constant regenerated at every install, never a second statement of it. Only
     MEMBERSHIP is projected, never the ladder's precedence logic, because a
@@ -643,7 +643,7 @@ def _shim_body(
     coord_bin_sh = _sh_path(coord_bin)
     # Settings-home forwarder rung: `${COORDINATOR_SETTINGS_HOME:-...}/bin/<name>`
     # shell-doc-ok: that rung is the generated forwarder's own parameter expansion.
-    # is a generated forwarder that calls `_resolve_claude_klabauter.exec_cli("<name>")`,
+    # is a generated forwarder that calls `_resolve_agent_klabauter.exec_cli("<name>")`,
     # and `exec_cli` itself probes `<target>.py` when the bare name is absent —
     # so one rung here resolves correctly across a bin/ rename without a
     # second `.py`-suffixed probe line. Placed FIRST, ahead of the baked
@@ -658,16 +658,16 @@ def _shim_body(
         '${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/'
         f'{script_name}'
     )
-    claude_klabauter_cand = (
-        _resolve_claude_klabauter_bin_sh(bin_dir, script_name, **_seam(registry))
+    agent_klabauter_cand = (
+        _resolve_agent_klabauter_bin_sh(bin_dir, script_name, **_seam(registry))
         if bin_dir
         else None
     )
     klabauter_cand = _resolve_klabauter_bin_sh(script_name)
-    claude_klabauter_probe = (
-        f'_have_py "$SCRIPT" || SCRIPT="{claude_klabauter_cand}"\n'
-        f'_have_py "$SCRIPT" || SCRIPT="{claude_klabauter_cand}.py"\n'
-        if claude_klabauter_cand
+    agent_klabauter_probe = (
+        f'_have_py "$SCRIPT" || SCRIPT="{agent_klabauter_cand}"\n'
+        f'_have_py "$SCRIPT" || SCRIPT="{agent_klabauter_cand}.py"\n'
+        if agent_klabauter_cand
         else ""
     ) + (
         f'_have_py "$SCRIPT" || SCRIPT="{klabauter_cand}"\n'
@@ -769,12 +769,12 @@ def _shim_body(
         f'SCRIPT="$_dr/coordinator/bin/{script_name}"; '
         f'[ -n "$_dr" ] && ! _have_py "$SCRIPT" && _have_py "$_dr/coordinator/bin/{script_name}.py" && '
         f'SCRIPT="$_dr/coordinator/bin/{script_name}.py"; }}\n'
-        f"{claude_klabauter_probe}"
+        f"{agent_klabauter_probe}"
         f'_have_py "$SCRIPT" || SCRIPT="{fallback}"\n'
         f'_have_py "$SCRIPT" || SCRIPT="{fallback}.py"\n'
         '_have_py "$SCRIPT" || { echo "[coordinator] WARNING: hook installed but '
         f'{script_name} not found (looked in settings-home forwarder, baked path, '
-        'content-root pointer, machine-local repos.claude_klabauter, and marketplace) — commits '
+        'content-root pointer, machine-local repos.agent_klabauter, and marketplace) — commits '
         'are NOT being auto-pushed / annotated by this hook" 1>&2; exit 0; }\n'
         # A hook that resolved past rung 1 works today and is one rename from
         # silence: the only terminal signal is the not-found WARNING above, after
@@ -833,15 +833,15 @@ def _append_block(
         '${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/'
         f'{script_name}'
     )
-    claude_klabauter_cand = (
-        _resolve_claude_klabauter_bin_sh(bin_dir, script_name, **_seam(registry))
+    agent_klabauter_cand = (
+        _resolve_agent_klabauter_bin_sh(bin_dir, script_name, **_seam(registry))
         if bin_dir
         else None
     )
     klabauter_cand = _resolve_klabauter_bin_sh(script_name)
-    claude_klabauter_probe = (
-        f'_have_py "$_T" || _T="{claude_klabauter_cand}"; _have_py "$_T" || _T="{claude_klabauter_cand}.py"; '
-        if claude_klabauter_cand
+    agent_klabauter_probe = (
+        f'_have_py "$_T" || _T="{agent_klabauter_cand}"; _have_py "$_T" || _T="{agent_klabauter_cand}.py"; '
+        if agent_klabauter_cand
         else ""
     ) + (
         f'_have_py "$_T" || _T="{klabauter_cand}"; _have_py "$_T" || _T="{klabauter_cand}.py"; '
@@ -880,12 +880,12 @@ def _append_block(
         f'_T="$_dr/coordinator/bin/{script_name}"; '
         f'[ -n "$_dr" ] && ! _have_py "$_T" && _have_py "$_dr/coordinator/bin/{script_name}.py" && '
         f'_T="$_dr/coordinator/bin/{script_name}.py"; }}; '
-        f"{claude_klabauter_probe}"
+        f"{agent_klabauter_probe}"
         f'_have_py "$_T" || _T="{fallback}"; '
         f'_have_py "$_T" || _T="{fallback}.py"; '
         f'_have_py "$_T" || echo "[coordinator] WARNING: hook installed but {script_name} '
         'not found (looked in settings-home forwarder, baked path, content-root pointer, '
-        'machine-local repos.claude_klabauter, and marketplace) — commits are NOT being '
+        'machine-local repos.agent_klabauter, and marketplace) — commits are NOT being '
         'auto-pushed / annotated by this hook" 1>&2; '
         '[ -n "$_PY" ] || echo "[coordinator] WARNING: hook installed but no '
         'python3/python/py interpreter found on PATH — commits are NOT being '
@@ -1388,7 +1388,7 @@ def _resolve_git_hooks_dir(root: str) -> Optional[str]:
     ".git", "hooks", ...)` cannot see through. `_classify_target` used to
     treat that shape as `missing` (an `isdir` check on `.git` fails on a
     file), silently EXCLUDING such a repo from the fleet enumeration
-    entirely — one of the three candidate causes named for claude-klabauter
+    entirely — one of the three candidate causes named for agent-klabauter
     coordinator-content-repo#85 row 9 ("a repo skipped by the fleet enumeration").
 
     Hooks are not per-worktree: git stores them in the repository's COMMON

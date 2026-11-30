@@ -13,15 +13,15 @@ def _tree(root: Path, family: str, module: str) -> Path:
 
 
 def test_pre_rename_spelling(tmp_path: Path) -> None:
-    root = _tree(tmp_path, "resolve-claude-klabauter", "_resolve_claude_klabauter")
-    assert substrate.rm_family_names(root) == ("_resolve_claude_klabauter.py",)
+    root = _tree(tmp_path, "resolve-agent-klabauter", "_resolve_agent_klabauter")
+    assert substrate.rm_family_names(root) == ("_resolve_agent_klabauter.py",)
 
 
 def test_renamed_spelling_is_not_the_hardcoded_name(tmp_path: Path) -> None:
     root = _tree(tmp_path, "resolve-klabauter", "_resolve_klabauter")
     names = substrate.rm_family_names(root)
     assert names == ("_resolve_klabauter.py",)
-    assert "_resolve_claude_klabauter.py" not in names
+    assert "_resolve_agent_klabauter.py" not in names
 
 
 def test_not_found_returns_empty_and_message_names_root(tmp_path: Path) -> None:
@@ -45,7 +45,7 @@ def test_static_family_names_carry_derived_shim_not_constant(tmp_path: Path, mon
     monkeypatch.setattr(substrate, "_load_bin_templates_manifest", lambda r: _StubManifest())
     names = substrate._static_bin_family_names(root)
     assert "_resolve_klabauter.py" in names
-    assert "_resolve_claude_klabauter.py" not in names
+    assert "_resolve_agent_klabauter.py" not in names
 
 
 def test_settings_home_shim_member_uses_renamed_engine_shim(tmp_path: Path) -> None:
@@ -66,7 +66,7 @@ def test_settings_home_shim_member_absent_when_published_name_not_installed(tmp_
     root = _tree(tmp_path / "engine", "resolve-klabauter", "_resolve_klabauter")
     sh = tmp_path / "sh"
     (sh / "bin").mkdir(parents=True)
-    (sh / "bin" / "_resolve_claude_klabauter.py").write_text("x")
+    (sh / "bin" / "_resolve_agent_klabauter.py").write_text("x")
     (member,) = resolver_shim_members(sh, root)
     assert not member.present
 

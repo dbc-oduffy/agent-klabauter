@@ -24,7 +24,7 @@ mode-gated stdin read. Every invocation of `cross-repo-memo` hung. Two
 independent defects produced that, and this file pins both:
 
   1. `substrate._install_bin_resolvers` fed the native door leg
-     `claude_klabauter_root_resolved`, the live claude-klabauter checkout, which carries no
+     `agent_klabauter_root_resolved`, the live agent-klabauter checkout, which carries no
      engine stamp and never will. `_write_native_door_forwarder` rejected
      it for every name and fell through to the Python forwarder, so no
      `.exe` was ever written or refreshed. See `_door_engine_root`.
@@ -188,7 +188,7 @@ def test_report_goes_red_only_when_an_image_diverges(tmp_path, prebuilt_bytes, m
     )
 
 
-def test_door_leg_never_installs_from_the_live_claude_klabauter_checkout(monkeypatch):
+def test_door_leg_never_installs_from_the_live_agent_klabauter_checkout(monkeypatch):
     from coordinator_core.install import engine_root_for_install
 
     published = Path("/published/engine")

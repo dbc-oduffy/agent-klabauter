@@ -12,11 +12,11 @@ These tests assert the BEHAVIOUR and never the name of the anchor constant
 `_posture.py` carries -- a rename on their side (e.g. Coordinator-content-repo 4026b4250,
 `_FAIL_OPEN_POSTURE` -> `_MOST_CAUTIOUS_POSTURE`) does not need an edit here.
 
-Why it lives in claude-klabauter's tree and not DoE's: this baton's anti-scope forbids
+Why it lives in agent-klabauter's tree and not DoE's: this baton's anti-scope forbids
 authoring in `coordinator-content-repo`, and the assertion does not need to. It resolves the
 sibling root through the `content_root` ladder (~39ms, no
 spawn on a registered box) and loads the module by path -- the same
-import-by-path shape claude-klabauter already uses for `frontmatter/schema_validate.py`.
+import-by-path shape agent-klabauter already uses for `frontmatter/schema_validate.py`.
 It SKIPS rather than fails when the sibling is unresolvable, because an
 unresolvable peer checkout is an environment fact, not a defect in their code.
 `_posture.py` is not ours to edit, so if this pin ever goes red the disposition

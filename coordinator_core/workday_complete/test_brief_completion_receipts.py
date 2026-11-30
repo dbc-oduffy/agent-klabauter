@@ -77,7 +77,7 @@ def test_gate_present_on_real_brief(monkeypatch):
     monkeypatch.setattr(
         wc_brief,
         "resolve_operator_config",
-        lambda env=None: {"settings_home": "", "claude_klabauter_bin": "", "claude_klabauter_root": "", "content_root": ""},
+        lambda env=None: {"settings_home": "", "agent_klabauter_bin": "", "agent_klabauter_root": "", "content_root": ""},
     )
     monkeypatch.setattr(
         wc_brief,

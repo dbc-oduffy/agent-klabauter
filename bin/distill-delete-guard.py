@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deprecated location — forwards to coordinator/bin/distill-delete-guard.py.
 
-DEC-3 (2026-07-23 claude-klabauter-driven-ceremony-redesign): the distill CLIs relocated to
+DEC-3 (2026-07-23 agent-klabauter-driven-ceremony-redesign): the distill CLIs relocated to
 coordinator/bin/ conventions (discoverability + Windows .cmd twins). This forwarder
 keeps `bin/distill-delete-guard.py` working for one release while DoE's PIPELINE.md
 is repointed (M1); delete once that repoint lands.

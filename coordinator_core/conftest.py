@@ -341,9 +341,9 @@ _REAL_SETTINGS_HOME = _capture_real_settings_home()
 
 
 def _flatten_registry_for_seed(table: dict, prefix: str = "") -> dict:
-    """Flatten a parsed registry TOML into dotted keys (`repos.claude_klabauter`
+    """Flatten a parsed registry TOML into dotted keys (`repos.agent_klabauter`
     from either a nested `[repos]` table or a quoted top-level dotted key),
-    mirroring the read shape `coordinator/lib/resolve-claude-klabauter::_registry_value`
+    mirroring the read shape `coordinator/lib/resolve-agent-klabauter::_registry_value`
     uses. Used only to seed the quarantine's machine-local registry."""
     flat: dict = {}
     for key, value in table.items():
@@ -772,11 +772,11 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
     # Seed the quarantined machine-local registry the same way a real
     # installation does, READ-ONLY from the real settings home (same capture-
     # before-quarantine discipline as `_REAL_CONTENT_ROOT` above): copy the
-    # real `repos.claude_klabauter` engine registration into the quarantine's
+    # real `repos.agent_klabauter` engine registration into the quarantine's
     # `machine-local/registry.local.toml`. Without it, the HOME quarantine
     # makes the box look UNINSTALLED — `coordinator_engine_root_with_class()`
-    # (engine_root.py, wrapping coordinator/lib/resolve-claude-klabauter) falls through
-    # the empty registry rung and refuses per PM ruling 2026-11-05 (a claude-klabauter
+    # (engine_root.py, wrapping coordinator/lib/resolve-agent-klabauter) falls through
+    # the empty registry rung and refuses per PM ruling 2026-11-05 (a agent-klabauter
     # tree is never an engine root; only a stamped root qualifies) — so the
     # install-substrate tests measure a refusal instead of the mechanism they
     # name. Only the single registration key is carried, and only when the
@@ -795,7 +795,7 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
                 _real_flat = _flatten_registry_for_seed(_tomllib.load(_fh))
         except (OSError, ValueError, ImportError):
             _real_flat = {}
-        _seed_engine = _real_flat.get("repos.claude_klabauter", "")
+        _seed_engine = _real_flat.get("repos.agent_klabauter", "")
         _seed_root = Path(_seed_engine) if _seed_engine else None
         if _seed_root and _seed_root.is_dir() and (_seed_root / "coordinator_core").is_dir():
             try:
@@ -809,10 +809,10 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
                 _registry_seed.parent.mkdir(parents=True, exist_ok=True)
                 _registry_seed.write_text(
                     '# Seeded by the root conftest HOME-quarantine: mirrors the one\n'
-                    '# real-install engine registration (repos.claude_klabauter) so the\n'
+                    '# real-install engine registration (repos.agent_klabauter) so the\n'
                     '# quarantined box does not look uninstalled to the engine-root\n'
                     '# resolution ladder. Never written back to the real tree.\n'
-                    f'"repos.claude_klabauter" = {json.dumps(str(_seed_root))}\n',
+                    f'"repos.agent_klabauter" = {json.dumps(str(_seed_root))}\n',
                     encoding="utf-8",
                 )
 
@@ -1009,7 +1009,7 @@ def _fail_on_environ_leak(request: pytest.FixtureRequest):
     Restoring would make the suite green and hide the defect, which is precisely how the
     original leak survived: production resolvers were exporting env vars as a side effect
     of being CALLED, and every downstream failure pointed at an innocent victim test (a
-    ``CLAUDE_KLABAUTER_ROOT`` resolution error three files away) rather than the resolver that
+    ``AGENT_KLABAUTER_ROOT`` resolution error three files away) rather than the resolver that
     dirtied the environment. The signal IS the deliverable here. This fixture names the
     offending test in its own failure, so the report points at the cause not the casualty.
 
@@ -1317,7 +1317,7 @@ def _no_live_state_corpus_writes(request: pytest.FixtureRequest):
                 f"{request.node.nodeid} -- a write-root rung was not neutralized. "
                 f"Set the seam's isolation root (QUEUE_APPEND_OUTPUT_ROOT / "
                 f"LESSON_PROMOTE_OUTBOX_ROOT, dir must EXIST), strip "
-                f"REPO_DOE_CLAUDE / CLAUDE_KLABAUTER_ROOT, and run the child cold -- a "
+                f"REPO_DOE_CLAUDE / AGENT_KLABAUTER_ROOT, and run the child cold -- a "
                 f"warm-served CLI never receives any of them.",
                 pytrace=False,
             )
@@ -2106,7 +2106,7 @@ def default_basetemp_to_temp_layout(config) -> None:
     chosen = str(root / ("%d-%s" % (os.getpid(), os.urandom(3).hex())))
     config.option.basetemp = chosen
     setattr(config, _CHOSEN_BASETEMP_ATTR, Path(chosen))
-    config._claude_klabauter_default_basetemp = chosen
+    config._agent_klabauter_default_basetemp = chosen
     # tmpdir's pytest_configure may already have built its factory from the empty option.
     factory = getattr(config, "_tmp_path_factory", None)
     if factory is not None and getattr(factory, "_given_basetemp", None) is None:
@@ -2200,7 +2200,7 @@ def _managed_temp_left_by(seen: "dict | None", name: str) -> str:
 
 def _reap_default_basetemp(session: pytest.Session, exitstatus) -> None:
     """Remove a basetemp this module minted, on exit 0/5. A leftover is renamed into ``.reap``."""
-    chosen = getattr(session.config, "_claude_klabauter_default_basetemp", None)
+    chosen = getattr(session.config, "_agent_klabauter_default_basetemp", None)
     if not chosen or int(exitstatus) not in (0, 5):
         return
     path = Path(chosen)

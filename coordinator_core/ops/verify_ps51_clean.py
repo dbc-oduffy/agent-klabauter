@@ -252,7 +252,7 @@ def main(argv: List[str]) -> int:
            or if powershell.exe is absent (SKIP — Windows-only check);
            1 if any file has an unexpected 5.1 parse error (genuine FAIL);
            2 if called with no arguments (usage error);
-           3 if the claude-klabauter-link import that reached this module failed transport-
+           3 if the agent-klabauter-link import that reached this module failed transport-
              side — dedicated code, does NOT collide with 1 (business FAIL) or
              2 (CLI-usage error). Set by the DoE-side trampoline, not here (this
              module has no transport seam of its own — see trampoline comment).

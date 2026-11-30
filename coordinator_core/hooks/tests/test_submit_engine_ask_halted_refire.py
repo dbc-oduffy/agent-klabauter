@@ -109,7 +109,7 @@ def _halted_repo(root: Path, tag: str) -> Halted:
 
 @pytest.fixture(scope="module")
 def engine_root(tmp_path_factory):
-    """A stamped copy of this checkout's engine: the claude-klabauter-shaped repo the door resolves."""
+    """A stamped copy of this checkout's engine: the agent-klabauter-shaped repo the door resolves."""
     dest = tmp_path_factory.mktemp("engine")
     skip = shutil.ignore_patterns("tests", "ceremony_tests", "__pycache__", "scratch", ".git", "*.pyc")
     for rel in ("coordinator_core", "coordinator/bin", "coordinator/lib"):

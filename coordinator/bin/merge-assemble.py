@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# merge-assemble — CLI trampoline over claude-klabauter
+# merge-assemble — CLI trampoline over agent-klabauter
 # coordinator_core.merge_assemble (the computed-skill assembler for
 # `/merge-to-main`'s branch/release-tag/PR ceremony). Direct-import variant
 # (template-variant #1, mirrors coordinator/bin/pickup-assemble): a plain

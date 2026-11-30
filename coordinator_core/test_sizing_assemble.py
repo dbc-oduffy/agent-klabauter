@@ -29,7 +29,7 @@ property test asserting `route()`'s output is identical between `read` and
 well_trodden_step_change`, and the combined appetite_exceeded +
 pm-decision branch).
 
-Run: cd /Users/example-operator/X/claude-klabauter && python3 -m pytest coordinator_core/test_sizing_assemble.py -q
+Run: cd /Users/example-operator/X/agent-klabauter && python3 -m pytest coordinator_core/test_sizing_assemble.py -q
 """
 from __future__ import annotations
 
@@ -1148,7 +1148,7 @@ def test_write_guard_validate_frontmatter_schema_deny_accepts_real_xxl_sizing_ob
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # AC7 write-guard leg -- the 2026-08-06 vendoring inversion moved the
-    # duty to validate against the claude-klabauter-side write path
+    # duty to validate against the agent-klabauter-side write path
     # (validate_frontmatter_schema_deny), not just the validator leg above.
     pytest.importorskip("yaml")
     from coordinator_core.testing.content_root import content_root_and_present
@@ -1212,7 +1212,7 @@ def test_sizing_object_schema_version_and_bump_class() -> None:
     # an unequal version otherwise goes silent: it does not. DoE's
     # `test_vendored_schema_matches_doe_source` asserts version equality HARD
     # (coordinator/tests/test_vendored_schema_version_parity.py, the
-    # doe_version == claude_klabauter_version assert) and only reaches the shape-hash
+    # doe_version == agent_klabauter_version assert) and only reaches the shape-hash
     # compare once that passes; its only skips are an unresolvable sibling and
     # an unvendored schema. BOTH stagger directions are red, not one red and
     # one quiet — and it reads our COMMITTED HEAD, so their red clears when we
@@ -1240,9 +1240,9 @@ def test_sizing_object_schema_version_and_bump_class() -> None:
     # nowhere to go — `superseded_ruling` is rejected as an additional
     # property, so the supersession ended up in a trailing comment (reported by
     # example-retrieval-repo, 2026-09-11, from a live plan-blitz run).
-    # Moved 1.22.0 -> 1.23.0 (C1, claude-klabauter-ahead pin,
+    # Moved 1.22.0 -> 1.23.0 (C1, agent-klabauter-ahead pin,
     # pln-sizing-engine-carries-exit-cri-af770b): folds DoE's 1.22.0 leaves in
-    # verbatim, DROPS claude-klabauter's own R7-era additions (`first-person` leaves
+    # verbatim, DROPS agent-klabauter's own R7-era additions (`first-person` leaves
     # `route.enum`, `repo_span` is deleted), and adds `exit_criterion` /
     # `interaction_mode` plus the appended `exit_criterion_pending` detent --
     # see the vendored schema's own x-bump-note.
@@ -1259,7 +1259,7 @@ def test_sizing_object_schema_version_and_bump_class() -> None:
     # Moved 1.32.0 -> 1.32.1 (2026-10-09): DoE 4b379a656 drops the `x-bump-class` the
     # 1.32.0 reconcile re-added; no shape change. The absence pin below held.
     # Moved 1.31.0 -> 1.32.0 (2026-10-09): reconciles DoE's 1.31.0 (optional
-    # `requirement_register`) with the claude-klabauter-first 1.31.0 below. Additive.
+    # `requirement_register`) with the agent-klabauter-first 1.31.0 below. Additive.
     # Moved 1.30.0 -> 1.31.0 (2026-10-09): fourth `exit_criterion.accepted` arm,
     # `source: engine-size-rule`. Additive.
     # Moved 1.26.0 -> 1.30.0 (2026-10-08): 1.27.0 adds optional `goal_id` (the goal a
@@ -1275,13 +1275,13 @@ def test_sizing_object_schema_version_and_bump_class() -> None:
     # Moved 1.40.0 -> 1.41.0: DoE a09fbe88d6, `research.question_mode` and `research.question_targets`.
     # Moved 1.41.0 -> 1.42.0 on two DoE lines (38c370f1a5 `research.seeds`; 12069c34ba `initiatives`, `bundle`).
     # Moved 1.42.0 -> 1.43.0: DoE e6fe40b3cc reconciles both 1.42.0 lines.
-    # Moved 1.43.0 -> 1.44.0: claude-klabauter-first optional `design_route`; DoE landed the same bytes at 91f02d8ae1.
-    # Moved 1.44.0 -> 1.45.0: claude-klabauter-first `xxl_infra_check_owed` detent; DoE copy pending.
+    # Moved 1.43.0 -> 1.44.0: agent-klabauter-first optional `design_route`; DoE landed the same bytes at 91f02d8ae1.
+    # Moved 1.44.0 -> 1.45.0: agent-klabauter-first `xxl_infra_check_owed` detent; DoE copy pending.
     # Moved 1.45.0 -> 1.46.0: optional `tie_break`; 1.46.0 -> 1.47.0: `fan_out` joins `xl_exit`.
     # Moved 1.47.0 -> 1.48.0: optional `provenance`; 1.48.0 -> 1.49.0: optional `writes` (DoE 8e14712c0c).
-    # Moved 1.49.0 -> 1.50.0: claude-klabauter-first optional `research.notebooklm_need`.
-    # Moved 1.50.0 -> 1.51.0: claude-klabauter-first enum-value-additive; `research` joins the route enums.
-    # Moved 1.51.0 -> 1.52.0: claude-klabauter-first nested-field-additive; optional `requirement_register.rows[].wired_evidence`.
+    # Moved 1.49.0 -> 1.50.0: agent-klabauter-first optional `research.notebooklm_need`.
+    # Moved 1.50.0 -> 1.51.0: agent-klabauter-first enum-value-additive; `research` joins the route enums.
+    # Moved 1.51.0 -> 1.52.0: agent-klabauter-first nested-field-additive; optional `requirement_register.rows[].wired_evidence`.
     assert schema["x-schema-version"] == "1.52.0"
     # NEGATIVE SPEC: `x-bump-class` is asserted ABSENT, not equal to
     # `nested-field-additive` — and absent is the PERMANENT answer for this
@@ -1300,7 +1300,7 @@ def test_sizing_object_schema_version_and_bump_class() -> None:
     # the key would mean reverting `9f4c0c17b`, which coordinator-content-repo-em has stated
     # they will not do (memo
     # 2026-08-13-coordinator-content-repo-em-bump-class-deliberately-absent.md).
-    # Re-introduced at 1.45.0 by the claude-klabauter-first enum-value-additive bump; 1.52.0 is nested-field-additive.
+    # Re-introduced at 1.45.0 by the agent-klabauter-first enum-value-additive bump; 1.52.0 is nested-field-additive.
     assert schema["x-bump-class"] == "nested-field-additive"
 
 
@@ -1385,7 +1385,7 @@ def test_vendored_schema_widened_enums_order_exact() -> None:
         "exit_criterion_pending",
         # 1.42.0: DoE 12069c34ba, the bundle detent.
         "bundle",
-        # 1.45.0: claude-klabauter-first, the XXL infra-check detent.
+        # 1.45.0: agent-klabauter-first, the XXL infra-check detent.
         "xxl_infra_check_owed",
     ]
 

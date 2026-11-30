@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""review-findings-ledger.py — CLI trampoline over claude-klabauter's
+"""review-findings-ledger.py — CLI trampoline over agent-klabauter's
 coordinator_core.ops.review_findings_ledger.
 
 Replaces append-integrator-dispositions.py (coordinator-content-repo
@@ -43,7 +43,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"review-findings-ledger.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"review-findings-ledger.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return EXIT_TRANSPORT_FAILURE
     except ImportError as exc:
         print(

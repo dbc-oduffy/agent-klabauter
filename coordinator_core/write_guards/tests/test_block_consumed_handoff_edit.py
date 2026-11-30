@@ -613,9 +613,9 @@ class TestDocsWikiCitationsLive:
             + _DOCS_WIKI_CITATION_RE.findall(close_reason)
         )
 
-        claude_klabauter_root = Path(__file__).resolve().parents[3]
+        agent_klabauter_root = Path(__file__).resolve().parents[3]
         for rel in cited:
-            assert (claude_klabauter_root / rel).is_file(), f"dead citation: {rel}"
+            assert (agent_klabauter_root / rel).is_file(), f"dead citation: {rel}"
 
 
 def _ac_body(criteria: str, kind: str | None = None) -> str:

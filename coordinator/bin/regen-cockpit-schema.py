@@ -2,25 +2,25 @@
 """regen-cockpit-schema.py — Regenerate the canonical cockpit-contract schema.
 
 Purpose: thin, discoverable entrypoint that regenerates
-coordinator/cockpit-contract/schema/*.json by invoking claude-klabauter's Python
-emitter. Claude-klabauter (claude-klabauter) owns the emitter ENGINE
+coordinator/cockpit-contract/schema/*.json by invoking agent-klabauter's Python
+emitter. Agent-klabauter (agent-klabauter) owns the emitter ENGINE
 (coordinator_core.contract.cockpit_schema.emit_schema) — this DoE-side
 script is only a wrapper that resolves the sibling repo's SOURCE tree,
 trampolines the CURRENT interpreter (sys.executable) into it by setting
-CLAUDE_KLABAUTER_ROOT and prepending claude_klabauter_root to PYTHONPATH, and spawns the
-emitter under it. It does NOT resolve or depend on claude-klabauter's private
-virtual environment in any form — per claude-klabauter's cross-repo boundary memo
+AGENT_KLABAUTER_ROOT and prepending agent_klabauter_root to PYTHONPATH, and spawns the
+emitter under it. It does NOT resolve or depend on agent-klabauter's private
+virtual environment in any form — per agent-klabauter's cross-repo boundary memo
 (2026-07-21), that environment's contents, location, and existence are
-Claude-klabauter-internal, may change without notice, and are not a supported
+Agent-klabauter-internal, may change without notice, and are not a supported
 consumption channel for any other repo. The supported contract is:
-reach claude-klabauter's SOURCE tree, under an interpreter that satisfies
-Claude-klabauter's declared requirements (pydantic>=2, psutil>=5.9). This script
+reach agent-klabauter's SOURCE tree, under an interpreter that satisfies
+Agent-klabauter's declared requirements (pydantic>=2, psutil>=5.9). This script
 fails loud with remediation when that requirement isn't met rather than
 silently leaving the schema stale.
 
 Windows de-bash campaign (Category C — inline `python -m` veneer): this
 replaces the former bash forwarder (regen-cockpit-schema.sh, DoE 23d34a4c,
-2026-07-19, which shelled out to a claude-klabauter-resident interpreter via
+2026-07-19, which shelled out to a agent-klabauter-resident interpreter via
 `set -euo pipefail` plumbing). No shell is spawned anywhere in this module —
 the emitter is invoked directly via subprocess.run() with an argv list, never
 through a shell string.
@@ -37,20 +37,20 @@ reference, or spawn any interpreter from a sibling repo's private virtual
 environment — that environment is not a supported consumption channel
 (2026-07-21 cross-repo boundary; this repo's own retired-venv ruling,
 2026-07-21, applies equally). Does NOT fall back to a DoE-resident emitter
-— a source-trampoline into claude-klabauter's SOURCE tree, run under an interpreter
-satisfying claude-klabauter's declared requirements, is a hard prerequisite; there is
+— a source-trampoline into agent-klabauter's SOURCE tree, run under an interpreter
+satisfying agent-klabauter's declared requirements, is a hard prerequisite; there is
 no legacy path to strangle back to (Category C never had a bash-fallback
 leg, unlike the Category-B strangler facades). Does NOT, and must NOT ever,
 execute `git push` against origin — not now, and not as a "convenience"
-added later. Per claude-klabauter's emitter-ownership scope (DR-060), this module
+added later. Per agent-klabauter's emitter-ownership scope (DR-060), this module
 authors and regenerates the schema BYTES; it has no relationship to pushing
 a release tag. A push added here would silently hand this script a publish
 responsibility it was never scoped to hold. The only guard that ever
 enforced this invariant (asserting `git push` never appears in this regen
-script) migrated into claude-klabauter's tree with `b644d5a9`; nothing on DoE's side
+script) migrated into agent-klabauter's tree with `b644d5a9`; nothing on DoE's side
 has watched this seam since, which is precisely why a future reader must
-resist the temptation to "just add a push here." DoE asked claude-klabauter to take
-on the publish step directly (2026-07-25); claude-klabauter declined on engineering
+resist the temptation to "just add a push here." DoE asked agent-klabauter to take
+on the publish step directly (2026-07-25); agent-klabauter declined on engineering
 grounds, and DoE agreed to a push-triggered GitHub Action in its own repo
 instead — ratified 2026-07-25, not yet built as of that date (see the
 tag-advance section below for the current build status).
@@ -59,14 +59,14 @@ Tag-advance re-homing (AC8, docs/plans/2026-07-04-doe-emission-conformance-fixtu
 coordinator/docs/wiki/emission-conformance-contract.md § Dedicated-Ref Freshness
 Protocol): the `cockpit-contract-release` local tag advance used to live in the
 now-deleted `gen-emission-conformance.sh` (removed 2026-07-08, commit 454bc0ab,
-when conformance ownership moved to claude-klabauter). The advance rode along as
+when conformance ownership moved to agent-klabauter). The advance rode along as
 collateral and was never re-homed — this is the ONLY entrypoint that regenerates
 the schema, so it is the correct new home. `--advance-ref` is opt-in and NEVER
 the default: a bare drift-check run of this script (no flag) must not touch the
 tag, or it would spuriously advance the release ref on every no-op invocation
 (AC8 violation). The tag is advanced locally only — `git tag -f`, never pushed to
 origin — and only when the regen actually changed the schema output. The origin
-push is DoE's surface, not claude-klabauter's, and this script deliberately does not own
+push is DoE's surface, not agent-klabauter's, and this script deliberately does not own
 it and never will (see the module-level Negative-spec above for why staying
 push-free is a governance requirement, not a gap). The release ref's publish
 mechanism is DoE's `.github/scripts/publish_cockpit_contract.py`, which
@@ -79,11 +79,11 @@ publish is an operator-run script, not an automatic one. Verify before relying
 on this: the presence of a workflow file under coordinator-content-repo's `.github/workflows/`
 is the ground truth, not this docstring's age. Until it is automated, the origin tag can
 sit stale relative to the local `git tag -f` advance below, and any reader
-pinned to the origin ref — claude-klabauter's own freshness probe
+pinned to the origin ref — agent-klabauter's own freshness probe
 (`coordinator_core/ops/emit/doe_drift.py`) and the default re-vendor path
-(`bin/claude-klabauter-revendor-cockpit-contract.py`, which defaults to
+(`bin/agent-klabauter-revendor-cockpit-contract.py`, which defaults to
 `refs/tags/cockpit-contract-release`) — may read an OLD contract version
-until DoE's side lands and starts running the Action. Claude-klabauter performs no
+until DoE's side lands and starts running the Action. Agent-klabauter performs no
 cross-repo remote write, here or anywhere else, and this script's no-push
 invariant is unconditional regardless of what DoE's own publish mechanism is
 or whether it has shipped yet. (This module previously claimed the push
@@ -119,7 +119,7 @@ import sys
 _BIN_DIR = os.path.dirname(os.path.abspath(__file__))
 
 def _bootstrap_imports() -> None:
-    global cc_invoke, claude_klabauter_root, _DoeUnresolvable, content_root
+    global cc_invoke, agent_klabauter_root, _DoeUnresolvable, content_root
     global no_console_creationflags
 
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
@@ -127,7 +127,7 @@ def _bootstrap_imports() -> None:
 
     cc_invoke.ensure_engine_on_path(__file__)
 
-    from cli_shared import claude_klabauter_root
+    from cli_shared import agent_klabauter_root
     from coordinator_registry import _DoeUnresolvable, content_root
     from coordinator_core.win_portability import no_console_creationflags
 
@@ -143,8 +143,8 @@ def _resolve_content_root() -> str:
     correct while this executable lived in coordinator-content-repo (SCRIPT_DIR/../.. IS
     the content root there — the old `git rev-parse --show-toplevel` with
     cwd=_BIN_DIR mirrored the retired bash oracle exactly), but this file
-    has since migrated to claude-klabauter. Self-location now resolves to the
-    claude-klabauter repo root, which has no `coordinator/cockpit-contract/schema/`
+    has since migrated to agent-klabauter. Self-location now resolves to the
+    agent-klabauter repo root, which has no `coordinator/cockpit-contract/schema/`
     at all — silently composing a nonexistent out_dir for DoE's 30 frozen
     schema files instead of failing loud. This is the sole regeneration
     path DoE's D13/D21 release gate depends on, so a silent wrong-root
@@ -176,18 +176,18 @@ def _resolve_content_root() -> str:
 def _build_trampoline_env(mak_root: str) -> dict[str, str]:
     """Build the subprocess env for a source-trampoline spawn into the engine repo.
 
-    Passes os.environ through, sets CLAUDE_KLABAUTER_ROOT, and prepends mak_root to
+    Passes os.environ through, sets AGENT_KLABAUTER_ROOT, and prepends mak_root to
     PYTHONPATH only if not already present (idempotency fence). Mirrors
     `_build_subprocess_env()` in `coordinator/bin/lib/cc_invoke.py` — this is
     the same sanctioned source-trampoline pattern, not a fresh convention.
     This reaches the engine repo's SOURCE tree only; it never resolves or spawns
     an engine-resident interpreter (see module docstring).
 
-    C11: also sets `COORDINATOR_ENGINE_ROOT` alongside `CLAUDE_KLABAUTER_ROOT` (same
+    C11: also sets `COORDINATOR_ENGINE_ROOT` alongside `AGENT_KLABAUTER_ROOT` (same
     dual-write rename-window shape `_build_subprocess_env()` now uses), so a
     child reading either name resolves correctly during the rename window.
     """
-    env: dict[str, str] = {**os.environ, "CLAUDE_KLABAUTER_ROOT": mak_root, "COORDINATOR_ENGINE_ROOT": mak_root}
+    env: dict[str, str] = {**os.environ, "AGENT_KLABAUTER_ROOT": mak_root, "COORDINATOR_ENGINE_ROOT": mak_root}
     existing_pp = env.get("PYTHONPATH", "")
     _sep = os.pathsep
     if f"{_sep}{mak_root}{_sep}" not in f"{_sep}{existing_pp}{_sep}":
@@ -300,8 +300,8 @@ def _advance_release_tag(repo_root: str, out_dir: str) -> None:
 
     Local only. Does NOT push, and must NEVER push — see the module-level
     Negative-spec: under DR-060, publishing this tag to origin is DoE's
-    initiative, not claude-klabauter's, and this function adding a push would silently
-    transfer the publish button to claude-klabauter's tree. Today the origin push is an
+    initiative, not agent-klabauter's, and this function adding a push would silently
+    transfer the publish button to agent-klabauter's tree. Today the origin push is an
     operator-run step performed in the coordinator-content-repo clone, via
     `.github/scripts/publish_cockpit_contract.py` — NOT a bare
     `git push origin refs/tags/cockpit-contract-release`, which advances the
@@ -335,7 +335,7 @@ def _advance_release_tag(repo_root: str, out_dir: str) -> None:
     )
     print(
         "  NOT pushed — publishing this tag to origin is DoE's step to take, not "
-        "claude-klabauter's. Until DoE performs it (or their own automated publish step "
+        "agent-klabauter's. Until DoE performs it (or their own automated publish step "
         "lands), the origin tag stays stale. In the coordinator doctrine repo clone:"
     )
     print(f"    git -C {repo_root} push origin refs/tags/{_RELEASE_TAG}")
@@ -371,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = _resolve_content_root()
 
-    mak_root = claude_klabauter_root()
+    mak_root = agent_klabauter_root()
     if not mak_root or not os.path.isdir(mak_root):
         # foreign-identity: NOT-REACHABLE — basis: DELIBERATE INVOCATION, not true
         # unreachability. Schema-regen maintenance CLI (Usage: `python
@@ -380,10 +380,10 @@ def main(argv: list[str] | None = None) -> int:
         # by typing the command — matching the audit's row 9/16 precedent for
         # deliberately-invoked maintenance ops.
         print("ERROR: could not resolve the engine checkout path.", file=sys.stderr)
-        print("  This script regenerates the cockpit-contract schema via claude-klabauter's Python emitter.", file=sys.stderr)
+        print("  This script regenerates the cockpit-contract schema via agent-klabauter's Python emitter.", file=sys.stderr)
         print("  Prerequisite: a local checkout of the engine, registered as machine-local key", file=sys.stderr)
-        print("  'repos.claude_klabauter' (run: machine-local set repos.claude_klabauter <path>),", file=sys.stderr)
-        print("  or exported as CLAUDE_KLABAUTER_ROOT=<path>.", file=sys.stderr)
+        print("  'repos.agent_klabauter' (run: machine-local set repos.agent_klabauter <path>),", file=sys.stderr)
+        print("  or exported as AGENT_KLABAUTER_ROOT=<path>.", file=sys.stderr)
         return 2
 
     trampoline_env = _build_trampoline_env(mak_root)
@@ -397,9 +397,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     if probe.returncode != 0:
         print(f"ERROR: emitter module {_EMITTER_MODULE} not importable", file=sys.stderr)
-        print(f"  from this interpreter ({sys.executable}) via claude-klabauter's source tree ({mak_root}).", file=sys.stderr)
-        print("  Prerequisite: the interpreter running this script must satisfy claude-klabauter's declared", file=sys.stderr)
-        print("  requirements (pydantic>=2, psutil>=5.9). Provision one per claude-klabauter's own setup docs", file=sys.stderr)
+        print(f"  from this interpreter ({sys.executable}) via agent-klabauter's source tree ({mak_root}).", file=sys.stderr)
+        print("  Prerequisite: the interpreter running this script must satisfy agent-klabauter's declared", file=sys.stderr)
+        print("  requirements (pydantic>=2, psutil>=5.9). Provision one per agent-klabauter's own setup docs", file=sys.stderr)
         print(f"  ({mak_root}/scripts/setup.sh or setup.ps1), then re-run this script under it.", file=sys.stderr)
         return 2
 
@@ -407,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
     from coordinator_data_root import content_root_or_private
 
     out_dir = os.path.join(content_root_or_private(repo_root), "cockpit-contract", "schema")
-    print(f"Regenerating cockpit-contract schema via claude-klabauter emitter ({sys.executable})...")
+    print(f"Regenerating cockpit-contract schema via agent-klabauter emitter ({sys.executable})...")
     env = dict(trampoline_env)
     env["COCKPIT_SCHEMA_OUT_DIR"] = out_dir
     result = subprocess.run(
@@ -417,10 +417,10 @@ def main(argv: list[str] | None = None) -> int:
         capture_output=True,
         text=True,
     )
-    # Success-path stdout/stderr from the claude-klabauter emitter subprocess is not
+    # Success-path stdout/stderr from the agent-klabauter emitter subprocess is not
     # relayed here — this script prints its own "Done." summary below, and
     # no test/wiki contract in this repo asserts on the emitter's own
-    # success-path output. `_EMITTER_MODULE` is a claude-klabauter source
+    # success-path output. `_EMITTER_MODULE` is a agent-klabauter source
     # module outside this repo; if it turns out to emit load-bearing
     # progress output on success, switch this to unconditional relay.
     # (Review: code-reviewer — Finding 6, 2026-07-22.)

@@ -12,15 +12,27 @@ def _holds(directory: Path, pattern: str) -> bool:
         return False
 
 
-def declares_unreal_engine(repo_root) -> bool:
-    """True when `coordinator_core.ue_project_detection.declared_ue` reads `repo_root` as Unreal Engine.
+def _frontmatter_closed(path: Path) -> bool:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return bool(lines) and lines[0].strip() == "---" and any(ln.strip() == "---" for ln in lines[1:])
 
-    No declaration or any read failure is False: an unreadable declaration never owes the signal.
+
+def declares_unreal_engine(repo_root) -> bool:
+    """True when `repo_root`'s winning coordinator.local.md declaration is Unreal Engine.
+
+    UE is `project_type: unreal-engine` or a `project_subtypes` entry of `unreal`/`unreal-engine`;
+    a bare `project_type: unreal` is not the enum value. No declaration, an unclosed frontmatter
+    block, or any read failure is False: an unreadable declaration never owes the signal.
     """
     try:
-        from coordinator_core.ue_project_detection import declared_ue
+        from coordinator_core.ue_project_detection import UE_DECLARED_VALUES, declared_project
 
-        return declared_ue(repo_root) is True
+        found = declared_project(repo_root)
+        if found is None or not _frontmatter_closed(found.source_file):
+            return False
+        return found.project_type == "unreal-engine" or any(
+            v in UE_DECLARED_VALUES for v in found.project_subtypes
+        )
     except Exception:
         return False
 

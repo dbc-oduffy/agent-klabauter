@@ -1,7 +1,7 @@
 """
 coordinator_core.plugin_health.tests.test_p12_scaffold_target — P-12 retirement.
 
-Spec: docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md (IBMDT-C2, item 27)
+Spec: docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md (IBMDT-C2, item 27)
 
 Doctor probe P-12 (`coordinator_core/plugin_health/sentinel.py::probe_p12`) used to
 report amber whenever the Claude home's project canonical-structure entries

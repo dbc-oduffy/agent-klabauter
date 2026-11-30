@@ -4,7 +4,7 @@ Sibling to `test_precommit_trampoline_engine_axis.py`, same axis defect, other
 cause. That file guards the modules publish RENAMES; this one guards the
 packages publish REFUSES TO SHIP AT ALL. In both, a `coordinator/bin` CLI
 resolves its engine on the DISPATCH axis -- "which engine executes on this box",
-answered by `_resolve_claude_klabauter_root()`, whose own docstring says it "reaches the
+answered by `_resolve_agent_klabauter_root()`, whose own docstring says it "reaches the
 published mirror through the pointer-file/registry rung" -- and then imports a
 `coordinator_core` name that the mirror, correctly, does not contain.
 
@@ -63,7 +63,7 @@ import cc_invoke  # noqa: E402  (import after path setup)
 
 _DECLARATIONS = _REPO_ROOT / "setup" / "publish-allowlist-declarations.yaml"
 
-_ENGINE_ROW = "claude-klabauter"
+_ENGINE_ROW = "agent-klabauter"
 
 _DISPATCH_SEAM = "require_dispatch_engine_on_path"
 _COLOCATED_SEAM = "require_colocated_engine_on_path"
@@ -224,9 +224,9 @@ def test_the_three_measured_clis_resolve_a_root_holding_their_imports(cli_name: 
     source = script.read_text(encoding="utf-8", errors="replace")
 
     if _calls_seam(source, _COLOCATED_SEAM):
-        root = Path(cc_invoke.resolve_colocated_claude_klabauter_root(str(script)))
+        root = Path(cc_invoke.resolve_colocated_agent_klabauter_root(str(script)))
     elif _calls_seam(source, _DISPATCH_SEAM):
-        root = Path(cc_invoke._resolve_claude_klabauter_root())
+        root = Path(cc_invoke._resolve_agent_klabauter_root())
     else:  # pragma: no cover - a third axis would need its own reasoning here
         pytest.fail(
             f"{cli_name} resolves its engine root through neither known seam; this "

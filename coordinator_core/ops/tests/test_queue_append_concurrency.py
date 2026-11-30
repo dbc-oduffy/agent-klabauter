@@ -46,7 +46,7 @@ pytestmark = [
 # ---------------------------------------------------------------------------
 
 _TEST_DATE = "2026-01-15"
-_TEST_FROM_REPO = "claude-klabauter-em"
+_TEST_FROM_REPO = "agent-klabauter-em"
 
 _SCHEMA_OUTPUT_DIRS: dict[str, str] = {
     "debt-backlog": "state/debt-backlog",
@@ -81,7 +81,7 @@ class TestDistinctEntriesSurvive:
 
     def test_two_distinct_bodies_yield_two_files_both_present(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         kwargs = _base_kwargs()
         result_a = append_queue_entry(body="Entry A body — first writer.", **kwargs)
@@ -135,7 +135,7 @@ class TestIdenticalReRunDedups:
 
     def test_identical_entry_twice_yields_one_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         kwargs = _base_kwargs()
         result_1 = append_queue_entry(body="Identical re-run body.", **kwargs)
@@ -173,7 +173,7 @@ class TestDigestNormalizationOrder:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(tmp_path))
-        monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+        monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
         kwargs = _base_kwargs()
         # Literal two-character backslash-n sequence in the body string.

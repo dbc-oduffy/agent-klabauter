@@ -96,7 +96,7 @@ def _memo(
     distill_fate=None,
 ) -> str:
     """Render a minimal memo file (frontmatter + body) for fixture writes."""
-    lines = ["---", f'title: "{title}"', "from: \"sibling-em\"", "to: \"claude-klabauter-em\""]
+    lines = ["---", f'title: "{title}"', "from: \"sibling-em\"", "to: \"agent-klabauter-em\""]
     if distill_fate is not None:
         lines.append(f"distill_fate: {distill_fate}")
     if decision is not None:
@@ -545,13 +545,13 @@ def golden_corpus(tmp_path):
         "m08-dr733-partial-scope-ratified",
         title="DR-733 partial scope carve ratified",
         decision="partial",
-        decision_note="DR-733 scope carve is ratified for the claude-klabauter half; boundary settled.",
+        decision_note="DR-733 scope carve is ratified for the agent-klabauter half; boundary settled.",
     )
     # m09: declined, no boundary keyword -> NOT promoted.
     _write_memo(
         archive_dir,
         "m09-declined-out-of-scope",
-        title="Declined out of claude-klabauter scope",
+        title="Declined out of agent-klabauter scope",
         decision="declined",
         decision_note="Out of scope; forwarded elsewhere for handling.",
     )

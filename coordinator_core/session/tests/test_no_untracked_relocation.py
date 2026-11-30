@@ -208,7 +208,7 @@ _ALLOWED: Dict[Tuple[str, str, str, str, str, int], str] = {
         "docstring says the claim store records a SLUG, never a location, and "
         "resolves the path fresh from disk each call, so no claim anywhere "
         "names a location to go stale. Corrected 2026-09-01 by "
-        "claude-klabauter-c0 after a review-integrator caught it; a "
+        "agent-klabauter-c0 after a review-integrator caught it; a "
         "code-reviewer had endorsed the wrong reason. Recorded rather than "
         "silently rewritten because an allow-list entry is only as good as "
         "its reason -- a plausible wrong one is what makes the next reader "
@@ -599,7 +599,7 @@ _ALLOWED: Dict[Tuple[str, str, str, str, str, int], str] = {
     ("coordinator_core", "ops/dispatch_emit/tests/test_requirements_ledger_archived_sizing.py", "test_archived_only_sizing_resolves_and_read_ledger_returns_rows", "Path.replace", "(repo / REL).replace(archived)", 1): _TMP_FIXTURE_REASON,
     ("coordinator_core", "ops/dispatch_emit/tests/test_requirements_ledger_archived_sizing.py", "test_ledger_gate_over_an_archived_sizing_is_not_unreadable", "Path.replace", "(repo / REL).replace(archived)", 1): _TMP_FIXTURE_REASON,
     ("coordinator_core", "ops/dispatch_emit/tests/test_requirements_ledger_archived_sizing.py", "test_mutate_register_on_archived_sizing_writes_the_archive_only", "Path.replace", "(repo / REL).replace(archived)", 1): _TMP_FIXTURE_REASON,
-    ("bin", "publish.py", "_export_engine_at_ref", "os.replace", "os.replace(staging, dest)", 1): "publishes a freshly extracted `git archive` tree from an mkdtemp staging dir to its sha-keyed cache dir, both under the system temp `claude-klabauter-publish-engine/` -- outside the worktree, so no touch-claim can name either end",
+    ("bin", "publish.py", "_export_engine_at_ref", "os.replace", "os.replace(staging, dest)", 1): "publishes a freshly extracted `git archive` tree from an mkdtemp staging dir to its sha-keyed cache dir, both under the system temp `agent-klabauter-publish-engine/` -- outside the worktree, so no touch-claim can name either end",
     ("coordinator_core", "ops/_app_session_build_guard.py", "acquire_tree_lock", "os.rename", "os.rename(path, aside)", 1): "sets a dead holder's validate-lock file aside to a unique `.stale-<pid>-<rand>` sibling and unlinks it, so exactly one reclaimer wins; engine lock bookkeeping under the handle dir, never a T-claimed work path",
     ("coordinator_core", "ops/fleet/memo_sent_records.py", "migrate_legacy_ledgers", "os.replace", "os.replace(src, dst)", 1): "retires the legacy sent-memo ledgers into `retired-ledgers/` under the machinery outbox directory (gitignored, machine-written); never a session-touched work path, and a one-shot idempotent migration with no session id in scope",
     ("coordinator_core", "ops/ceremony/tests/test_close_background.py", "_cascade_repo", "Path.rename", "path.rename(dest)", 1): _TMP_FIXTURE_REASON,
@@ -630,7 +630,7 @@ _ALLOWED: Dict[Tuple[str, str, str, str, str, int], str] = {
     ("coordinator_core", "remote_engine/background.py", "run_child", "os.replace", "os.replace(_params_path(key), claim)", 1): "claims a queued remote-engine params file by renaming it to a .claimed sibling so exactly one child runs it; queue state, never a T-claimed work path",
 
     # --- 2026-11-15: sites that landed 2026-11-13..15 without an entry. Each read at its own call site. ---
-    ("bin", "lib/commit_clone.py", "materialise_commit_clone", "os.replace", "os.replace(staging, dest)", 1): "publishes a freshly built shared clone from a mkdtemp staging sibling to its sha-keyed cache entry, both under the managed tempdir `claude-klabauter-commit-clone/` -- outside the worktree, so no touch-claim can name either end",
+    ("bin", "lib/commit_clone.py", "materialise_commit_clone", "os.replace", "os.replace(staging, dest)", 1): "publishes a freshly built shared clone from a mkdtemp staging sibling to its sha-keyed cache entry, both under the managed tempdir `agent-klabauter-commit-clone/` -- outside the worktree, so no touch-claim can name either end",
     ("coordinator_core", "benchmarks/live_root_swap_spike.py", "_swap_scenario", "os.rename", "os.rename(old, new)", 1): "benchmark rotates the package dir inside a throwaway root the spike builds under gitignored `scratch/live-root-swap-spike/` to time a live-root swap; never the live worktree's tracked paths or a claimable work path (35e1943787)",
     ("coordinator_core", "codex_runner/codex_spawn_env.py", "_isolate_codex_home", "os.replace", "os.replace(part, dst)", 1): "atomic `.part` -> final publish of a codex config file into the isolated per-spawn codex home; temp source never claimed, destination is machine-local spawn state outside any T-claimable work path (320702b1f8)",
     ("coordinator_core", "gem_inbox_apply.py", "apply_manifest", "os.replace", "os.replace(src, dst)", 1): "applies the manifest's `moves`: closed-out inbox memos relocated to their archive homes by a one-shot CLI with no session_id in scope; the paths are listed in the manifest's one scoped commit pathspec, and the run's own writes are declared via declare_write -- same closed-out-artifact reasoning as ops/fleet/memo_reconcile_outbox (5e480be2fc)",

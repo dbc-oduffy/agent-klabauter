@@ -10,7 +10,7 @@ same duplication shape that let 456 call sites miss a caller sweep on
 ``os.path.exists`` guard turned the miss into a silent ``None``. On this
 machine ``~/.claude/bin/`` holds no ``_machine_local.py`` while the
 settings-home copy is present, so all six silently resolved
-``repos.claude_klabauter`` to ``None`` and degraded — a live, not theoretical,
+``repos.agent_klabauter`` to ``None`` and degraded — a live, not theoretical,
 break of DR-210 Amendment 2026-07-24 ("coordinator resolves nothing through
 ``~/.claude/bin``").
 

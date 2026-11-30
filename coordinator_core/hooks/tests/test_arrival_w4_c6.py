@@ -19,7 +19,7 @@ doctrine-asset YAML through the plugin content root / content-root pointer
 rather than a `Path(__file__)`-relative walk (this module no longer sits
 three directories under a DoE-repo root), and the dynamic, sys.path-driven
 `_oss_payload` import in `_engine_sibling_record` still degrades correctly
-when only coordinator-content-repo's own tree — not claude-klabauter's — carries that module.
+when only coordinator-content-repo's own tree — not agent-klabauter's — carries that module.
 """
 
 from __future__ import annotations
@@ -103,7 +103,7 @@ def test_pinned_unreachable_names_always_present():
 def test_engine_sibling_arm_fails_open_without_oss_payload(monkeypatch):
     monkeypatch.setitem(sys.modules, "_oss_payload", None)
     record = ops._sibling_repo_record()
-    assert "claude-klabauter" not in record
+    assert "agent-klabauter" not in record
     assert set(record) == {"coordinator-content-repo", "DoE"}
 
 
@@ -123,7 +123,7 @@ def test_engine_sibling_arm_resolves_when_oss_payload_importable(monkeypatch):
 def test_irreducible_literals_nonempty_and_scoped():
     assert ops.IRREDUCIBLE_LITERALS
     literal, file_, line, reason = ops.IRREDUCIBLE_LITERALS[0]
-    assert literal == "claude-klabauter"
+    assert literal == "agent-klabauter"
     assert file_.endswith("_engine_root.py")
     assert isinstance(line, int) and line > 0
     assert reason

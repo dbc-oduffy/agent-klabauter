@@ -29,7 +29,7 @@ git common dir exactly as `tracker.fold_observed_set` derives it — never a
 holder or peer repo's root. Writes land ONLY in the local repo's own
 sovereign-tracker event store, never cross-tree. Authorized by DR-241
 Invariant 5 (confinement to "the consuming repo's own tree, and never
-Claude-klabauter's tree on a different repo's behalf (DEC-11)").
+Agent-klabauter's tree on a different repo's behalf (DEC-11)").
 
 DR-241 D2 five-bound COMPLIANCE (not a fresh affirmation — this op's own
 handler code against bounds already ratified; DR-241 Invariant 2: "Partial
@@ -67,7 +67,7 @@ compliance is not compliance"):
   affirmed referencer (see the allowlist guard in
   `coordinator_core/tests/` covering DR-241's sanctioned referencer set).
   Per-repo, not fleet-wide (DEC-11): see WRITE BOUND above — no
-  `write_root_for` call, no cross-repo write, no claude-klabauter-tree default.
+  `write_root_for` call, no cross-repo write, no agent-klabauter-tree default.
 
 All five bounds plus confinement and per-repo hold — Invariant 2's "all
 five, not a partial subset" is satisfied for this op's own handler code.

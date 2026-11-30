@@ -1,5 +1,5 @@
 """AST ratchet: no test fixture builds a child-process environment that PINS
-the retired `CLAUDE_KLABAUTER_ROOT` engine-root var.
+the retired `AGENT_KLABAUTER_ROOT` engine-root var.
 
 WHY A SECOND RATCHET, NOT A LEG ON THE FIRST. Its sibling
 `test_no_direct_retired_root_env_reads.py` governs modules that READ the
@@ -13,15 +13,15 @@ passing while asserting nothing about its own stub, or failed with a message
 ("no coordinator source found") that reads as unrelated to the rename that
 caused it. Twelve-plus files sat in that state for days, filed as
 assumed-pre-existing red rather than as one cause with one fix —
-state/bug-backlog/2026-08-25-fixture-env-dicts-still-pin-the-retired-claude-klabauter-live-root.yaml.
+state/bug-backlog/2026-08-25-fixture-env-dicts-still-pin-the-retired-agent-klabauter-live-root.yaml.
 
 THE SHAPE, NOT THE SUBSTRING. Three write forms are matched, each requiring a
 string constant EQUAL to a governed name (never a substring — the same
 exact-equality property the sibling's docstring establishes, so prose,
 docstrings and assertion messages that merely mention the name never trip):
-  Form 1 -- a dict literal key: `env = {"CLAUDE_KLABAUTER_ROOT": root}`.
-  Form 2 -- a subscript assignment: `env["CLAUDE_KLABAUTER_ROOT"] = root`.
-  Form 3 -- a setenv call: `monkeypatch.setenv("CLAUDE_KLABAUTER_ROOT", root)`.
+  Form 1 -- a dict literal key: `env = {"AGENT_KLABAUTER_ROOT": root}`.
+  Form 2 -- a subscript assignment: `env["AGENT_KLABAUTER_ROOT"] = root`.
+  Form 3 -- a setenv call: `monkeypatch.setenv("AGENT_KLABAUTER_ROOT", root)`.
 
 Form 3 was NOT matched when this ratchet first landed, on the theory that an
 in-process env mutation is a different population from a dispatch env handed
@@ -45,7 +45,7 @@ second rung still consults it. Renaming their pins would delete the coverage,
 not fix it. Every entry below carries the one-line reason, the way the
 sibling ratchet's own `EXCLUDED_PATHS` does.
 
-Spec backlink: state/bug-backlog/2026-08-25-fixture-env-dicts-still-pin-the-retired-claude-klabauter-live-root.yaml § fix (2)
+Spec backlink: state/bug-backlog/2026-08-25-fixture-env-dicts-still-pin-the-retired-agent-klabauter-live-root.yaml § fix (2)
 """
 
 from __future__ import annotations
@@ -167,7 +167,7 @@ def _env_dict_writes(path: Path, names: frozenset) -> list[tuple]:
             # `setenv` only — `delenv` of a retired name is hygiene and stays.
             hits.append((node.lineno, node.args[0].value, "setenv call"))
         if isinstance(node, ast.Call):
-            # Fourth shape: `dict(os.environ, CLAUDE_KLABAUTER_ROOT=root)`. A keyword
+            # Fourth shape: `dict(os.environ, AGENT_KLABAUTER_ROOT=root)`. A keyword
             # argument is neither a dict literal key nor a subscript, so the
             # three shapes above walked straight past it — and this is a
             # perfectly ordinary way to build a child env, not an exotic one.
@@ -190,7 +190,7 @@ def test_no_fixture_pins_a_retired_engine_root_var():
     nothing: the gate stopped reading it at C14. Set COORDINATOR_ENGINE_ROOT
     instead — and if the pinned root is a synthetic stub, give it a gate entry
     point too (coordinator_core.testing.fake_engine_root), or the candidate is
-    rejected as "not a valid claude-klabauter checkout" rather than honoured.
+    rejected as "not a valid agent-klabauter checkout" rather than honoured.
     """
     offenders: list[str] = []
     for path in _test_modules():
@@ -216,11 +216,11 @@ def test_the_detector_actually_fires(tmp_path):
     probe.write_text(
         textwrap.dedent(
             """\
-            env = {"CLAUDE_KLABAUTER_ROOT": root}
-            env["CLAUDE_KLABAUTER_ROOT"] = root
-            monkeypatch.setenv("CLAUDE_KLABAUTER_ROOT", root)
-            monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
-            msg = "verify CLAUDE_KLABAUTER_ROOT is unset"
+            env = {"AGENT_KLABAUTER_ROOT": root}
+            env["AGENT_KLABAUTER_ROOT"] = root
+            monkeypatch.setenv("AGENT_KLABAUTER_ROOT", root)
+            monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
+            msg = "verify AGENT_KLABAUTER_ROOT is unset"
             """
         ),
         encoding="utf-8",

@@ -12,7 +12,7 @@ re-deriving a path from `__file__`, a registry read, or a pointer-file read
 itself:
 
   - `coordinator_core.engine_root.published_engine_mirror_path()` — the
-    published branch. Resolves the registered `repos.claude_klabauter` key
+    published branch. Resolves the registered `repos.agent_klabauter` key
     directly from the machine-local registry (no subprocess, no pointer-file
     read), confirms `<root>/coordinator_core` exists, and requires a valid
     engine build stamp before returning anything. Its own docstring states
@@ -39,12 +39,12 @@ Three typed outcomes, none raising:
     back empty/unstamped. Carries a runnable remediation string.
 
 NEGATIVE SPEC:
-  - Never returns the live claude-klabauter checkout as an engine root answer.
+  - Never returns the live agent-klabauter checkout as an engine root answer.
   - Never invents a path.
   - Never reads `$LOCALAPPDATA`, `~/.cache`, or any literal — settings-home
     comes from `coordinator_core._settings_home.settings_home()` (reached
     only indirectly, through the two composed resolvers above).
-  - Never reads `.claude-klabauter-root`/`.claude-klabauter-live-root` pointer files
+  - Never reads `.agent-klabauter-root`/`.agent-klabauter-live-root` pointer files
     directly, and never shells out to `machine-local` — those are exactly
     the second-ladder regression this module's F3 finding closes.
   - Imports of `coordinator_core.engine_root` and `coordinator_core.warm.
@@ -79,7 +79,7 @@ _REMEDIATION = (
     "engine_root_for_install: no published engine root found on this "
     "machine, and this process is not itself a stamped engine root.\n"
     "  Remediate (choose one):\n"
-    "    machine-local set repos.claude_klabauter /path/to/published/engine\n"
+    "    machine-local set repos.agent_klabauter /path/to/published/engine\n"
     "    Re-run the publish step to produce and register a stamped engine "
     "build.\n"
     "  Reference: coordinator_core/engine_root.py :: published_engine_mirror_path()"

@@ -171,7 +171,7 @@ def test_closure_key_falls_back_to_plan_id_without_a_deliverable_id() -> None:
 MEMO = ".coordinator-local/memo-outbox/engine-asks.md"
 MEMO_SIZING = {
     "intent": "Ask the engine",
-    "exit_criterion": {"statement": "the engine-asks memo is sent to claude-klabauter-em."},
+    "exit_criterion": {"statement": "the engine-asks memo is sent to agent-klabauter-em."},
 }
 
 
@@ -192,7 +192,7 @@ def test_memo_draft_splits_into_memo_send_row_with_receiver_from_exit_criterion(
     by_id = {r.id: r for r in rows}
     assert list(by_id["X1"].writes) == ["a/ev.yaml", "h/handoff.md"]
     assert list(by_id["M1"].writes) == [MEMO]
-    assert to["M1"] == "claude-klabauter-em" and to["X1"] is None
+    assert to["M1"] == "agent-klabauter-em" and to["X1"] is None
 
 
 def test_sizing_memo_to_wins_over_draft_and_criterion(tmp_path: Path) -> None:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-verify-snippet-sync — CONSOLIDATED CLI trampoline over claude-klabauter
+verify-snippet-sync — CONSOLIDATED CLI trampoline over agent-klabauter
 coordinator_core.snippet_sync.verify, replacing the 7 retired
 `verify-<name>-sync.sh` scripts (reviewer-calibration, docs-checker-consumption,
 plan-coverage-check-consumption, prior-art-check-consumption,
@@ -94,9 +94,9 @@ def _resolve_plugin_root() -> Path:
     root inside it, either layout (coordinator_data_root.content_root_for).
 
     This does NOT derive from this script's own __file__ location. b644d5a9
-    migrated this executable to claude-klabauter while snippets/ (and every
+    migrated this executable to agent-klabauter while snippets/ (and every
     registry-driven consumer prompt) stayed in coordinator-content-repo — self-location
-    now resolves to <claude-klabauter>/coordinator, which has no snippets/ at all. Do
+    now resolves to <agent-klabauter>/coordinator, which has no snippets/ at all. Do
     not "restore" __file__-based resolution to regain parity with the
     pre-migration layout — that parity is exactly what caused the break
     once this file moved repos.
@@ -145,7 +145,7 @@ def main(argv: "list[str] | None" = None) -> int:
     from cc_invoke import require_dispatch_engine_on_path
 
     try:
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
         print(f"verify-snippet-sync: engine-root resolution failed: {exc}", file=sys.stderr)
         return 1

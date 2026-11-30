@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# backlog-grind-assemble — CLI trampoline over claude-klabauter
+# backlog-grind-assemble — CLI trampoline over agent-klabauter
 # coordinator_core.backlog_grind_assemble (the cadence-parameterized
 # computed-skill assembler replacing the five duplicated backlog-grind
 # spines: bug-blitz, mise-en-place, bug-sweep, debt-triage, dogfood).

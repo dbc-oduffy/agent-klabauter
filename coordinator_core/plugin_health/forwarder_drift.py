@@ -7,7 +7,7 @@ uniform contract.
 
 Purpose: install-substrate's `_derive_agent_helper_target_map`
 (coordinator_core/install/substrate.py) computes the installed-forwarder name
-set from a LIVE scan of claude-klabauter's own `coordinator/bin/` directory, but only at
+set from a LIVE scan of agent-klabauter's own `coordinator/bin/` directory, but only at
 INSTALL TIME. Nothing re-runs that scan between install runs — a CLI landing
 in (or removed from) `coordinator/bin/` produces no signal until the next full
 install. The 2026-07-23 incident: `gen-settings-hooks` and
@@ -41,10 +41,10 @@ uniformly WARN-only; see the Contract block and CITED-VS-UNCITED SPLIT below
 for the two-population split this docstring now records.
 
 Contract:
-  - Never raises, in either population. Any resolution failure (claude-klabauter root
+  - Never raises, in either population. Any resolution failure (agent-klabauter root
     unresolvable) is a clean SKIP (`skipped=True`, `ok=True`), never a fail
-    — that persona (an OSS consumer with no claude-klabauter checkout, or any repo/
-    machine where repos.claude_klabauter isn't registered) legitimately has
+    — that persona (an OSS consumer with no agent-klabauter checkout, or any repo/
+    machine where repos.agent_klabauter isn't registered) legitimately has
     nothing to compare. AC6: the CITED-population fail-loud path below fires
     ONLY on a positively-computed non-empty `cited_missing` set — never on
     "could not determine".
@@ -120,7 +120,7 @@ surface actually tells an agent to invoke it:
   snippets,pipelines}/**/*.md` (excluding `tests/`/`fixtures/` segments,
   same five trees and same exemption as
   `coordinator/hooks/scripts/_prompt_surface_citations.py::PROMPT_SURFACE_DIRS`
-  in that repo). Re-derived here, not imported: claude-klabauter must not depend on
+  in that repo). Re-derived here, not imported: agent-klabauter must not depend on
   coordinator-content-repo's test tree (a sibling repo that may not even be checked out
   on this machine — see below), so `_ENTRYPOINT_RE` and the five-tree scan
   are a deliberate, small, standalone copy of the shape
@@ -202,12 +202,12 @@ Resolution ladder (in order, first hit wins — see individual resolvers):
      coordinator_core._settings_home.settings_home(), the same bootstrap-safe
      resolver install-substrate itself uses) for the settings-home bin/; the
      same env pair, unmodified, for the ~/.claude/bin compat mirror.
-  3. CLAUDE_KLABAUTER_ROOT env var / machine-local registry (`repos.claude_klabauter`)
+  3. AGENT_KLABAUTER_ROOT env var / machine-local registry (`repos.agent_klabauter`)
      — via coordinator_core.engine_root.coordinator_engine_root(), for the
      coordinator/bin/ scan root.
   4. Unresolvable at any required rung -> clean skip, never a fail.
 
-Spec backlink: cross-repo/inbox/2026-07-23-claude-central-em-claude-klabauter-pickup-assemble-heads-up.md
+Spec backlink: cross-repo/inbox/2026-07-23-claude-central-em-agent-klabauter-pickup-assemble-heads-up.md
 """
 
 from __future__ import annotations
@@ -262,7 +262,7 @@ _REMEDY = (
 # Corrected 2026-08-14 (percolate-push memo — 10 real forwarders, including
 # percolate-push, sat undetected because the prior wording ("expected
 # transient state between installs") assumes something re-installs on a
-# cadence; a machine running the engine straight out of claude-klabauter's own live
+# cadence; a machine running the engine straight out of agent-klabauter's own live
 # working tree (this fleet's dev-box default — see CLAUDE.md's Load norm)
 # never does, so on THAT machine the same drift is not transient at all, it
 # is permanent until an operator runs the remedy by hand. The severity split
@@ -322,7 +322,7 @@ _DOE_EXEMPT_PATH_SEGMENTS = frozenset({"tests", "fixtures"})
 class ForwarderDriftResult:
     """ok=True -> no drift (or a clean skip); ok=False -> drift detected in at
     least one checked location. `skipped=True` means no comparison was
-    possible at all (claude-klabauter root unresolvable) — distinct from a clean
+    possible at all (agent-klabauter root unresolvable) — distinct from a clean
     zero-drift result, though both carry ok=True. `lines` are [ok]/[warn]/
     [skip] stdout-shaped messages in emission order; `stderr_lines` is always
     empty today (kept for shape-parity with plugin_health.drift.DriftResult
@@ -788,9 +788,9 @@ def check_forwarder_drift(
             skipped=True,
             lines=[
                 _ADVISORY_LINE,
-                f"[skip] {_PROG}: claude-klabauter root (or its coordinator/bin/) unresolvable — "
-                "nothing to compare (expected on an OSS consumer install with no claude-klabauter "
-                "checkout, or a machine with no repos.claude_klabauter registered)",
+                f"[skip] {_PROG}: agent-klabauter root (or its coordinator/bin/) unresolvable — "
+                "nothing to compare (expected on an OSS consumer install with no agent-klabauter "
+                "checkout, or a machine with no repos.agent_klabauter registered)",
             ],
         )
 
@@ -877,7 +877,7 @@ async def _plugin_health_forwarder_drift(params: dict, repo_root=None) -> dict:
     """JSON-RPC "plugin_health.forwarder_drift" handler.
 
     Params: none today. `repo_root` is accepted for handler-signature parity
-    but IGNORED — this op inspects the operator's OWN settings-home/claude-klabauter
+    but IGNORED — this op inspects the operator's OWN settings-home/agent-klabauter
     install state, not the caller's repo (same "none"-scope class as
     plugin_health.drift / engine.drift).
 

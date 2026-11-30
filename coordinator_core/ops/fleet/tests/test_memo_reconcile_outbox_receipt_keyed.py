@@ -3,7 +3,7 @@ Tests for the R16 correction to coordinator_core.ops.fleet.memo_reconcile_outbox
 `_classify` keys "delivered" on the already-computed receipt check (a local
 `sent/<name>` copy), never on `status != draft` alone.
 
-Spec: docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md, row R16
+Spec: docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md, row R16
 ("Item 16: memo_reconcile_outbox classifies delivered from the receipt
 check, not status").
 

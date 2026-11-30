@@ -1,7 +1,7 @@
 # Unix shebang — was generator-owned by gen-launcher-shim.py --ensure-unix; that mode was retired 2026-07-28 (POSIX-EXEC-ASSUMPTION-GUARD, PM ruling) and no longer regenerates this line.
 """review-coverage-core.py — shared coverage-computation core for review-trail gates.
 
-CLI trampoline over claude-klabauter coordinator_core.ops.review_coverage_core (direct-import,
+CLI trampoline over agent-klabauter coordinator_core.ops.review_coverage_core (direct-import,
 no @register_op — a plain in-process module call, not a JSON-RPC op). Provides the
 reusable primitives consumed by review-trail coverage consumers: SAFE_RANGE
 argument-injection validation, JSON-OR-JSONL dual-shape trail-record parsing, per-record
@@ -16,7 +16,7 @@ seam detection.
 # consumers — SAFE_RANGE argument-injection validator, JSON-OR-JSONL dual-shape
 # trail-record parser, per-record `git rev-list <sha_range>` resolution, and the
 # canonical verdict filter (pending excluded; ok/warn/blocked/waived/absent
-# included). CLI trampoline over claude-klabauter
+# included). CLI trampoline over agent-klabauter
 # coordinator_core.ops.review_coverage_core, direct-import (template-variant #1,
 # no @register_op — this is a plain-module in-process call, not a JSON-RPC op).
 #
@@ -62,13 +62,13 @@ seam detection.
 # Divergence from the pre-port bash oracle: the --reviewed-set batched
 # `git rev-list <range1> <range2> ...` optimization is NOT reproduced — it was
 # a confirmed, tracked, open defect (state/bug-backlog/
-# 2026-07-03-review-coverage-core-batch-git-rev-list.yaml, claude-klabauter) that
+# 2026-07-03-review-coverage-core-batch-git-rev-list.yaml, agent-klabauter) that
 # under-counted reviewed_set whenever two trail records had adjacent/touching
 # sha_ranges. Fixed forward per that ticket's own proposed fix (per-range
 # independent resolution) — see coordinator_core.ops.review_coverage_core
-# module docstring (claude-klabauter) for the full account.
+# module docstring (agent-klabauter) for the full account.
 #
-# Cross-platform: relies on the claude-klabauter Python engine for all logic; this file
+# Cross-platform: relies on the agent-klabauter Python engine for all logic; this file
 # is pure CLI-argument passthrough.
 #
 # Spec backlink: docs/plans/2026-06-23-chain-end-review-coverage-gate.md § C2
@@ -86,7 +86,7 @@ from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.review_coverage_core import main as _op_main
     return _op_main
 
@@ -95,7 +95,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"review-coverage-core.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"review-coverage-core.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(2)
     except ImportError as exc:
         print(

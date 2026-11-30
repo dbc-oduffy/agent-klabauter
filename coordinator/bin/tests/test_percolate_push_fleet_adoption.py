@@ -1,5 +1,5 @@
 """Fleet adoption call site of `percolate-push.py::_cmd_push`: the block prints
-after a candidate claude-klabauter push, never changes the exit code, and runs
+after a candidate agent-klabauter push, never changes the exit code, and runs
 only after the publish slot is released.
 
 Run: python -m pytest coordinator/bin/tests/test_percolate_push_fleet_adoption.py -q
@@ -34,7 +34,7 @@ _mod = _load_module()
 
 
 def _args(**over):
-    base = dict(target="claude-klabauter", percolate_root=None, promote=False, open_only=False)
+    base = dict(target="agent-klabauter", percolate_root=None, promote=False, open_only=False)
     base.update(over)
     return SimpleNamespace(**base)
 

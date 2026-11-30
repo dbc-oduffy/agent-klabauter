@@ -47,7 +47,7 @@ Subcommands (argv[1] selects):
       Partition decisions still fire on the cheap session-scoped brightline
       (`decide_review_scale` row 4) — only the chain-wide view is gone.
 
-Spec backlink: docs/plans/2026-07-21-doe-skill-bash-to-claude-klabauter-python-port.md [DEAD-CITATION: plan file never committed to this repo]
+Spec backlink: docs/plans/2026-07-21-doe-skill-bash-to-agent-klabauter-python-port.md [DEAD-CITATION: plan file never committed to this repo]
   (M3 chunk WSC-2). Source: coordinator-content-repo
   coordinator/skills/workstream-complete/SKILL.md §§ Step 2.4 "Plan-claim
   guard", Step 2.9 "Coverage gate (chain-end path)" + "Marker write".
@@ -66,12 +66,12 @@ from pathlib import Path
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-_CLAUDE_KLABAUTER_REPO_ROOT = Path(_SCRIPT_DIR).resolve().parents[1]
+_AGENT_KLABAUTER_REPO_ROOT = Path(_SCRIPT_DIR).resolve().parents[1]
 
 
 def _ensure_repo_root_on_path() -> None:
-    if str(_CLAUDE_KLABAUTER_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_CLAUDE_KLABAUTER_REPO_ROOT))
+    if str(_AGENT_KLABAUTER_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_AGENT_KLABAUTER_REPO_ROOT))
 
 
 #: The .cmd launcher's own basename — used by `recover_windows_argv` to locate

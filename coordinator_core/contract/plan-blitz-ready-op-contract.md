@@ -9,13 +9,13 @@
 - **Producer:** DoE `plan-blitz.mjs`, through three legs: `readinessStep` (run by the last plan
   reviewer), the prep-gate repair loop, and the judgment resolver when no premise re-check follows
   it (coordinator-content-repo refs `c85667bd2f`, `2631754f78`).
-- **Consumer:** claude-klabauter `coordinator_core/ops/dispatch_emit/ask_compose.py`, through
-  `ask_plan_blitz.wrap_stage`. Claude-klabauter's op is `dispatch.ask_stage`.
+- **Consumer:** agent-klabauter `coordinator_core/ops/dispatch_emit/ask_compose.py`, through
+  `ask_plan_blitz.wrap_stage`. Agent-klabauter's op is `dispatch.ask_stage`.
 
 ## 2. Arg shape
 
 `args.readyOp = {op: string, params: object}`, optional. `op` is an engine op name; `params` is
-the op's params without `plan_path`. Claude-klabauter sends `op: 'dispatch.ask_stage'` with
+the op's params without `plan_path`. Agent-klabauter sends `op: 'dispatch.ask_stage'` with
 `{run_id, writes, cross_repo_approved, session_id, commit_sizing_path?}`. The key is omitted when
 the plan is already staged and in a `stop_after` script, which never stages.
 
@@ -35,7 +35,7 @@ Never for a pulled, replan or judgment plan.
 ## 4. Where the reply lands
 
 The reply is returned verbatim as `readyOpReply` on that plan's entry in `ready`, and nowhere else:
-never on a pulled, replan or judgment entry. plan-blitz never interprets the reply. Claude-klabauter adopts
+never on a pulled, replan or judgment entry. plan-blitz never interprets the reply. Agent-klabauter adopts
 the reply's `manifest_handle` as the stage manifest when the sidecar it names is whole, and only then.
 The engine leaves `scratch/stage-readers/<sha256>.js` beside every handle; the script reads it with
 `workflow({scriptPath})` and checks the text's length and sha256 against the handle before parsing
@@ -57,7 +57,7 @@ manifest must be:
 A ready made by a premise re-check keeps the `did not run` error and carries no reply: that is the
 case the `blitz-stage-read` fallback handles (`ask_compose.py :: blitz_stage_read`).
 
-When the reply is absent and the op did not run (no error, or the `did not run` error), claude-klabauter composes
+When the reply is absent and the op did not run (no error, or the `did not run` error), agent-klabauter composes
 one conditional haiku leg, `blitz-stage-read`: it runs the stage op and returns the op's reply as
 `stage_reply`, which is adopted by the rule above. A reply that is present but carries neither a
 refusal nor a handle halts with `stage manifest relay is not whole: manifest_handle`, and a stage leg
@@ -68,5 +68,5 @@ that puts a caller-supplied reply schema on `readyOpReply` removes the leg.
 ## 5. Absent arg and old plan-blitz
 
 Absent `args.readyOp`, plan-blitz behaves as before. A plan-blitz that predates this contract
-ignores the arg and attaches no `readyOpReply`; claude-klabauter then runs its fallback stage agent
+ignores the arg and attaches no `readyOpReply`; agent-klabauter then runs its fallback stage agent
 unchanged.

@@ -7,7 +7,7 @@ from repo history. Signal readers, in priority order:
   1. **Tagged repo** — `git tag` present -> the most recent tag's annotation body (when the
      tag is annotated) followed by `git log <last-tag>..HEAD` subjects for the highlight
      window; label/date derive from the most recent tag (and its commit date).
-  2. **Tag-less repo (claude-klabauter's own path — 0 git tags verified)** — read
+  2. **Tag-less repo (agent-klabauter's own path — 0 git tags verified)** — read
      `state/week-changelog/*.md` (pre-summarized daily/weekly bullets, the PREFERRED source)
      over a bounded recent window (most recent N daily files); label/date derive from the
      window. There is no existing week-changelog READER to reuse —
@@ -31,7 +31,7 @@ Never crashes on a repo with no history signal at all — degrades to a typed []
 result (AC2), not a silent/ambiguous empty pass on a repo that DOES have changelog data (i.e. []
 is returned only when genuinely no signal exists across all three readers).
 
-Spec backlink: pln-claude-klabauter-generation-leg-machine--127c81 § C2
+Spec backlink: pln-agent-klabauter-generation-leg-machine--127c81 § C2
 """
 
 from __future__ import annotations

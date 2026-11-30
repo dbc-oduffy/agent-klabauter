@@ -57,7 +57,7 @@ def test_tuple_is_the_closed_list():
 
 
 def test_session_repo_scratch_nested_clone_is_sanctioned(world):
-    clone = world["repo"] / "scratch" / "claude-klabauter-pub"
+    clone = world["repo"] / "scratch" / "agent-klabauter-pub"
     (clone / ".git").mkdir(parents=True)
     assert _dest(world, clone, target_gitdir=clone / ".git") == "session-repo-scratch"
 

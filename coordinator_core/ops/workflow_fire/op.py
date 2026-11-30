@@ -12,7 +12,7 @@ mapping library exceptions to the JSON-RPC error contract other ops in
 this family use (``ValueError`` for a missing/invalid param, matching
 ``dispatch_emit.op``'s convention).
 
-Spec backlink: docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md
+Spec backlink: docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md
 § C4
 
 Wire params -- workflow.fire:
@@ -54,8 +54,7 @@ Wire params -- workflow.fire:
                                       defaults to ``"claude"`` (resolved via
                                       PATH, same as the interactive shim).
     concurrency_cap (int, optional) -- live-fire refusal threshold;
-                                      defaults to
-                                      ``fire.DEFAULT_CONCURRENCY_CAP``.
+                                      omitting it admits any number of fires.
     run_id (str, optional)        -- the run this fire drives; stored on the
                                       record so ``workflow.fire_status``
                                       reports ``outcome: not_landed`` for a

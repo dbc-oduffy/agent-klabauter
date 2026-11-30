@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/targeted-test-run-record.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/targeted-test-run-record.schema.json",
   "title": "targeted-test-run record",
   "description": "One <row-id>.tests.json record written by the targeted-test-run CLI: what verify actually ran for a row, and its outcome. exit_code is null when no test process started (nothing-to-run, refused, no-runner). Types: coordinator_core/bug_blitz/contract.py.",
   "type": "object",

@@ -21,7 +21,7 @@ _SCHEMA_PATH = Path(__file__).resolve().parent.parent.parent / "contract" / "fan
 SCHEMA_ID = "fanout-manifest.v1"
 
 # Repo names every child carries; the schema has no field that removes one.
-STANDARD_CHILD_ROSTER = ("project-rag", "coordinator-claude", "claude-klabauter")
+STANDARD_CHILD_ROSTER = ("project-rag", "coordinator-claude", "agent-klabauter")
 
 # The one place a correction lands when a live create_session call shows a key mismatch.
 CREATE_SESSION_ARG_KEYS = (

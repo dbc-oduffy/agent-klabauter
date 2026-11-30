@@ -18,7 +18,7 @@ equally per this plan's own C11 body): MUTATING. Unlike `tracker.render_status`
 this is not even the conservative-by-construction case — this op's own
 handler body appends a transition event via `tracker_completion_policy.
 emit_code_complete_assert` -> `tracker_transitions.emit_transition` -> `_emit`,
-a real write. This op is also the live claude-klabauter-internal consumer AC4 asked
+a real write. This op is also the live agent-klabauter-internal consumer AC4 asked
 after: registering it creates the first real caller chain into
 `tracker_completion_policy` where none existed before.
 

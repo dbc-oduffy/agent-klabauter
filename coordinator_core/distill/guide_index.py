@@ -214,7 +214,7 @@ def relevant_guides_for_batches(
 
 
 # --- example-retrieval-repo ranking (optional, read-only) ----------------------------------------------
-# example-retrieval-repo is downstream of claude-klabauter: its absence is the normal case. Everything below reads
+# example-retrieval-repo is downstream of agent-klabauter: its absence is the normal case. Everything below reads
 # its graph.db through sqlite in read-only mode and never writes the store; any refusal or
 # sqlite error degrades to the lexical ranking above.
 

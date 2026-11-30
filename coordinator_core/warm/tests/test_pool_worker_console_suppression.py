@@ -57,7 +57,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core import _claude_klabauter_root
+from coordinator_core import _agent_klabauter_root
 from coordinator_core.telemetry import spawn_counter
 from coordinator_core.warm import server
 
@@ -187,63 +187,63 @@ def test_a_real_worker_opens_no_visible_window(tmp_path: Path, parent: str) -> N
 
 
 def test_seeded_lookup_spawns_nothing(monkeypatch) -> None:
-    _claude_klabauter_root.clear_machine_local_cache()
+    _agent_klabauter_root.clear_machine_local_cache()
     monkeypatch.setenv(
-        _claude_klabauter_root.MACHINE_LOCAL_SEED_ENV, json.dumps({"repos.claude_klabauter": "/seeded/klabauter"})
+        _agent_klabauter_root.MACHINE_LOCAL_SEED_ENV, json.dumps({"repos.agent_klabauter": "/seeded/klabauter"})
     )
     monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(Path(__file__)))  # exists; would spawn if consulted
     before = spawn_counter.spawn_count()
     calls: list[object] = []
-    monkeypatch.setattr(_claude_klabauter_root.subprocess, "run", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(_agent_klabauter_root.subprocess, "run", lambda *a, **k: calls.append(a))
 
-    assert _claude_klabauter_root._machine_local_get("repos.claude_klabauter") == "/seeded/klabauter"
+    assert _agent_klabauter_root._machine_local_get("repos.agent_klabauter") == "/seeded/klabauter"
     assert calls == []
     assert spawn_counter.spawn_count() == before
 
 
 def test_seed_miss_still_spawns_once_and_memoizes(monkeypatch, tmp_path: Path) -> None:
-    _claude_klabauter_root.clear_machine_local_cache()
+    _agent_klabauter_root.clear_machine_local_cache()
     impl = tmp_path / "_machine_local.py"
     impl.write_text("print('from-spawn')\n")
     monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(impl))
-    monkeypatch.setenv(_claude_klabauter_root.MACHINE_LOCAL_SEED_ENV, json.dumps({"other.key": "x"}))
+    monkeypatch.setenv(_agent_klabauter_root.MACHINE_LOCAL_SEED_ENV, json.dumps({"other.key": "x"}))
     before = spawn_counter.spawn_count()
 
-    assert _claude_klabauter_root._machine_local_get("repos.claude_klabauter") == "from-spawn"
-    assert _claude_klabauter_root._machine_local_get("repos.claude_klabauter") == "from-spawn"
+    assert _agent_klabauter_root._machine_local_get("repos.agent_klabauter") == "from-spawn"
+    assert _agent_klabauter_root._machine_local_get("repos.agent_klabauter") == "from-spawn"
     assert spawn_counter.spawn_count() - before == 1
-    _claude_klabauter_root.clear_machine_local_cache()
+    _agent_klabauter_root.clear_machine_local_cache()
 
 
-@pytest.mark.parametrize("raw", ["not json", "[1]", '{"repos.claude_klabauter": ""}'])
+@pytest.mark.parametrize("raw", ["not json", "[1]", '{"repos.agent_klabauter": ""}'])
 def test_malformed_seed_falls_through(monkeypatch, tmp_path: Path, raw: str) -> None:
-    _claude_klabauter_root.clear_machine_local_cache()
+    _agent_klabauter_root.clear_machine_local_cache()
     impl = tmp_path / "_machine_local.py"
     impl.write_text("print('from-spawn')\n")
     monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(impl))
-    monkeypatch.setenv(_claude_klabauter_root.MACHINE_LOCAL_SEED_ENV, raw)
-    assert _claude_klabauter_root._machine_local_get("repos.claude_klabauter") == "from-spawn"
-    _claude_klabauter_root.clear_machine_local_cache()
+    monkeypatch.setenv(_agent_klabauter_root.MACHINE_LOCAL_SEED_ENV, raw)
+    assert _agent_klabauter_root._machine_local_get("repos.agent_klabauter") == "from-spawn"
+    _agent_klabauter_root.clear_machine_local_cache()
 
 
 def test_seed_worker_environment_exports_lookup_and_git_non_interactive(monkeypatch, tmp_path: Path) -> None:
-    _claude_klabauter_root.clear_machine_local_cache()
+    _agent_klabauter_root.clear_machine_local_cache()
     impl = tmp_path / "_machine_local.py"
     impl.write_text("print('/the/klabauter')\n")
     monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(impl))
-    for name in (_claude_klabauter_root.MACHINE_LOCAL_SEED_ENV, "GIT_TERMINAL_PROMPT"):
+    for name in (_agent_klabauter_root.MACHINE_LOCAL_SEED_ENV, "GIT_TERMINAL_PROMPT"):
         monkeypatch.setenv(name, "x")  # registers the restore
         monkeypatch.delenv(name)
     monkeypatch.setenv("GCM_INTERACTIVE", "always")
 
     server._seed_worker_environment()
 
-    assert json.loads(os.environ[_claude_klabauter_root.MACHINE_LOCAL_SEED_ENV]) == {
-        "repos.claude_klabauter": "/the/klabauter"
+    assert json.loads(os.environ[_agent_klabauter_root.MACHINE_LOCAL_SEED_ENV]) == {
+        "repos.agent_klabauter": "/the/klabauter"
     }
     assert os.environ["GIT_TERMINAL_PROMPT"] == "0"
     assert os.environ["GCM_INTERACTIVE"] == "always", "an operator's own setting is kept"
-    _claude_klabauter_root.clear_machine_local_cache()
+    _agent_klabauter_root.clear_machine_local_cache()
 
 
 def test_suppression_is_a_no_op_off_windows(monkeypatch) -> None:

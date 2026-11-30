@@ -210,6 +210,7 @@ from coordinator_core.ipc import (
 from coordinator_core.telemetry import op_latency
 from coordinator_core.telemetry import spawn_counter as _spawn_counter
 from coordinator_core.warm import (
+    boot_death,
     breadcrumb,
     caller_context,
     dispatch_fence,
@@ -858,6 +859,47 @@ class _FrameError(Exception):
 
 def _engine_clone_root() -> Path:
     return current_engine_clone()
+
+
+_boot_stage = "import"
+_boot_served = False
+_boot_death_recorded = False
+
+
+def _boot_death_record_path(engine_root: Optional[Path] = None) -> Optional[Path]:
+    """The client-named record path, else the svc dir under `engine_root` (or the engine clone);
+    None when neither resolves."""
+    named = os.environ.get(boot_death.BOOT_DEATH_PATH_ENV)
+    if named:
+        return Path(named)
+    try:
+        root = engine_root if engine_root is not None else _engine_clone_root()
+        return boot_death.boot_death_path(breadcrumb.svc_dir(root))
+    except Exception:  # noqa: BLE001 -- engine-root resolution is the failure being recorded
+        return None
+
+
+def _note_boot_death(stage: str, reason: str, exit_code: Optional[int]) -> None:
+    """Record at most one boot death, and none once the server has served. Never raises."""
+    global _boot_death_recorded
+    if _boot_served or _boot_death_recorded:
+        return
+    _boot_death_recorded = True
+    path = _boot_death_record_path()
+    if path is not None:
+        boot_death.record_boot_death(
+            path, stage=stage, reason=reason, exit_code=exit_code, pid=os.getpid()
+        )
+
+
+def _note_boot_served(engine_root: Optional[Path]) -> None:
+    global _boot_served
+    if _boot_served:
+        return
+    _boot_served = True
+    path = _boot_death_record_path(engine_root)
+    if path is not None:
+        boot_death.record_served(path)
 
 
 def engine_root_divergence_message(stamped_root: Path) -> Optional[str]:
@@ -3814,7 +3856,7 @@ def _worker_stack_path(stall_dir, pid: int) -> Path:
 
 
 def _worker_stack_event_name(pid: int) -> str:
-    return f"Local\\claude-klabauter-warm-worker-stacks-{pid}"
+    return f"Local\\agent-klabauter-warm-worker-stacks-{pid}"
 
 
 def _worker_stack_event_loop(fh, handle) -> None:
@@ -4279,15 +4321,15 @@ def _suppress_pool_worker_consoles() -> None:
 
 def _seed_worker_environment() -> None:
     """Export what every pool worker would otherwise rediscover into
-    `os.environ`, before the pool spawns: the `repos.claude_klabauter`
+    `os.environ`, before the pool spawns: the `repos.agent_klabauter`
     machine-local lookup (one bounded spawn here replaces one per fresh
     worker) and git's non-interactive credential mapping, which hook-dispatched
     work inherits so a credential prompt never opens a window. An already-set
     git variable is left alone."""
-    from coordinator_core._claude_klabauter_root import seed_machine_local
+    from coordinator_core._agent_klabauter_root import seed_machine_local
     from coordinator_core.git.run import _NON_INTERACTIVE_CREDENTIALS
 
-    seed_machine_local("repos.claude_klabauter")
+    seed_machine_local("repos.agent_klabauter")
     for name, value in _NON_INTERACTIVE_CREDENTIALS.items():
         os.environ.setdefault(name, value)
 
@@ -7315,6 +7357,7 @@ class _ServerContext:
             self._idle_tick()
 
     def _record_accept_ready(self) -> None:
+        _note_boot_served(self.engine_root)
         if self.spawn_epoch is None:
             return
         try:
@@ -7843,9 +7886,12 @@ def main() -> int:
     would have before this guard existed -- per PM ruling, this must die
     audibly, not survive as a degraded no-op.
     """
+    global _boot_stage
+    _boot_stage = "engine-root-resolution"
     divergence = engine_root_divergence_message(_engine_clone_root())
     if divergence is not None:
         print(f"[warm-server] {divergence}", file=sys.stderr)
+        _note_boot_death("engine-root-divergence", divergence, 2)
         try:
             from coordinator_core.ops.ceremony.detached_spawn import record_child_failure
 
@@ -7855,6 +7901,7 @@ def main() -> int:
         except Exception:  # noqa: BLE001 -- the failure record must not mask the refusal
             pass
         return 2
+    _boot_stage = "run-guarded"
     try:
         return _run_guarded()
     except Exception as exc:  # noqa: BLE001 -- log, then re-raise; see docstring's STEP 0
@@ -8242,11 +8289,22 @@ def _prewarm_emit_chain() -> None:
 def _process_entry() -> int:
     """Spawned-process entry: drop every inherited test-only variable, then boot. Kept out
     of `main()` so an in-process call from a test never rewrites the test's environment."""
-    scrub_test_env()
-    from coordinator_core.spawn_policy import windowless  # noqa: PLC0415 -- console-less root: every child spawns hidden
+    global _boot_stage
+    try:
+        _boot_stage = "scrub-test-env"
+        scrub_test_env()
+        _boot_stage = "windowless-install"
+        from coordinator_core.spawn_policy import windowless  # noqa: PLC0415 -- console-less root: every child spawns hidden
 
-    windowless.install()
-    return main()
+        windowless.install()
+        _boot_stage = "main"
+        code = main()
+    except Exception as exc:  # noqa: BLE001 -- record, then die audibly
+        _note_boot_death(_boot_stage, f"{type(exc).__name__}: {exc}", 1)
+        raise
+    if code:
+        _note_boot_death(_boot_stage, f"main returned {code}", code)
+    return code
 
 
 if __name__ == "__main__":

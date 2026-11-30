@@ -175,7 +175,7 @@ class ScaffoldSelfValidationTest(unittest.TestCase):
             _cli._assert_scaffold_content_valid(content, out_path, repo_root)
 
     def test_no_schema_doc_type_is_a_noop(self):
-        """A doc type with no schema in claude-klabauter's own vendored corpus (e.g.
+        """A doc type with no schema in agent-klabauter's own vendored corpus (e.g.
         `memo`, whose out_path is a bare `<date>-<slug>.md` at repo root --
         no schema's `applies_to` glob matches an extensionless-directory
         path, and no `memo.schema.json` exists in the corpus at all) must

@@ -232,7 +232,7 @@ def build_tier_u_grant_flow(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build the (judgment_point, directive) pair for one Tier-U
     (full-suite) authorization ask, consuming the EXISTING
-    `tier-u-grant-cli` (claude-klabauter `coordinator/bin/tier-u-grant-cli`
+    `tier-u-grant-cli` (agent-klabauter `coordinator/bin/tier-u-grant-cli`
     — re-confirmed live on disk at authoring time: 6,406 b, `.cmd` twin
     present) by name only.
 

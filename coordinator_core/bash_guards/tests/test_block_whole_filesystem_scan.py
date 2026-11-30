@@ -41,7 +41,7 @@ DENY = [
 ]
 
 ALLOW = [
-    "find C:/claude-klabauter -name x",
+    "find C:/agent-klabauter -name x",
     "find . -name x",
     "find /x/foo -name x",
     "find . -path /x/y",

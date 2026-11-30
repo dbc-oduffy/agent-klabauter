@@ -484,7 +484,7 @@ def producer_set(
     produces and depends on being silently corrupted into an
     indistinguishable "ordinary command name" on disk.
 
-    Spec backlink: state/sizings/2026-08-12-producer-axis-claude-klabauter-engine-half.yaml
+    Spec backlink: state/sizings/2026-08-12-producer-axis-agent-klabauter-engine-half.yaml
     Spec backlink (cross-repo contract): coordinator-content-repo
         docs/plans/2026-08-12-producer-axis-on-the-baton-contract.md D6
     """

@@ -20,7 +20,7 @@ Coverage:
   (d) A `.gitignore`-excluded file stays excluded even with the arm on
       (`--exclude-standard` semantics).
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e § C2;
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e § C2;
 state/dispatch-briefs/2026-08-21-engine-half-of-the-roadmap-sprint-spine-split/C6.md
 """
 
@@ -59,7 +59,7 @@ def git_repo_with_untracked(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "cartography-test@claude-klabauter.test")
+    _git("config", "user.email", "cartography-test@agent-klabauter.test")
     _git("config", "user.name", "Cartography Test")
     _git("config", "commit.gpgsign", "false")
 
@@ -120,7 +120,7 @@ def test_list_untracked_files_empty_when_tree_clean(tmp_path):
         subprocess.run(["git", *args], cwd=str(root), capture_output=True, check=True, **no_console_creationflags())
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "cartography-test@claude-klabauter.test")
+    _git("config", "user.email", "cartography-test@agent-klabauter.test")
     _git("config", "user.name", "Cartography Test")
     _git("config", "commit.gpgsign", "false")
     (root / "README.md").write_text("root\n", encoding="utf-8")

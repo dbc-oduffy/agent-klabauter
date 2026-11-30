@@ -7,7 +7,7 @@ from coordinator_core.ops.dispatch_emit import research_emit as re_
 from coordinator_core.ops.dispatch_emit.research_emit import PipelineEmitRefused
 
 PARENT_ASK = "Synthesize the whole parent run corpus on talk practices 1-13"
-SLICE_INTENT = "Which talk practices beyond the DIRECTORY.md ratchet should claude-klabauter incorporate?"
+SLICE_INTENT = "Which talk practices beyond the DIRECTORY.md ratchet should agent-klabauter incorporate?"
 QUESTIONS = ["What does the Staff Engineer conclude per practice?", "What does Angelique conclude per practice?"]
 
 

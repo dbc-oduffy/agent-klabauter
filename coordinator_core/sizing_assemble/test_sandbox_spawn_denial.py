@@ -231,7 +231,7 @@ def _load_cli(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.syspath_prepend(str(_SIZING_ASSEMBLE.parent / "lib"))
     import cc_invoke
 
-    # claude-klabauter is never an engine to the ladder; the harness runs this checkout's code as the engine.
+    # agent-klabauter is never an engine to the ladder; the harness runs this checkout's code as the engine.
     monkeypatch.setattr(cc_invoke, "_resolve_engine_root", lambda *a, **k: str(_REPO))
     spec = importlib.util.spec_from_file_location("sizing_assemble_bin_under_denial", _SIZING_ASSEMBLE)
     mod = importlib.util.module_from_spec(spec)

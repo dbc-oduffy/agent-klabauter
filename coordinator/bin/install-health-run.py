@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-install-health-run.py — CLI trampoline over claude-klabauter coordinator_core.ops.install_health_run.
+install-health-run.py — CLI trampoline over agent-klabauter coordinator_core.ops.install_health_run.
 
 Finish-strangler port: the bash orchestrator (iterate bin/install-health/*.sh
 in lexicographic order, run each via `bash <script>`, continue past
@@ -11,9 +11,9 @@ trust-core (coordinator/lib/coordinator-trusted-root-guard.sh, retired
 bd8cc0e9, 2026-07-22). This port
 covers the orchestrator, not its sub-scripts — but the sub-scripts
 themselves are no longer uniformly bash: 2026-07-22 killed the two
-Claude-klabauter-owned bash drop-ins (ensure-python3-exe-shim.sh,
-check-windows-ssh-binary.sh; see cross-repo memo to claude-klabauter for the
-functional specs claude-klabauter needs to reimplement natively) and
+Agent-klabauter-owned bash drop-ins (ensure-python3-exe-shim.sh,
+check-windows-ssh-binary.sh; see cross-repo memo to agent-klabauter for the
+functional specs agent-klabauter needs to reimplement natively) and
 seed-skill-overrides.sh is already a python3 trampoline. The ported
 orchestrator's `*.sh` glob matches any drop-in by extension regardless of
 its interpreter, so this is not a wiring change.
@@ -45,7 +45,7 @@ def _import_main():
         sys.path.insert(0, lib_dir)
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import recording_declared_writes
     from coordinator_core.ops.install_health_run import main as _op_main
     return _op_main, recording_declared_writes
@@ -55,7 +55,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main, recording_declared_writes = _import_main()
     except RuntimeError as exc:
-        print(f"install-health-run.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"install-health-run.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(f"install-health-run.py: coordinator_core.ops.install_health_run not importable: {exc}", file=sys.stderr)

@@ -81,7 +81,7 @@ def assert_unpinned_child_loads_core_from_checkout(
     out, proc = _run_probe(tmp_path, env)
     root = checkout_root()
     if may_refuse_without_published_engine and len(out) < 2:
-        assert proc.returncode != 0 and "no published claude-klabauter engine" in proc.stderr, (
+        assert proc.returncode != 0 and "no published agent-klabauter engine" in proc.stderr, (
             f"probe neither resolved nor refused loudly (rc={proc.returncode}): {proc.stderr[-800:]}"
         )
         assert all(is_under(p, root) for p in out.values()), f"child loaded roots outside the checkout: {out}"

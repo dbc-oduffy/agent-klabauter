@@ -32,17 +32,17 @@ Public surface (pinned contract):
     def resolve_engine_dirty() -> bool | None: ...
     def resolve_engine_source_head(engine_dir: Path | None = None) -> SourceHead: ...
     def engine_identity(engine_dir: Path | None = None) -> EngineIdentity: ...
-    MIN_KNOWN_GOOD_SHA: str   # a claude-klabauter commit, checked against the source-head
+    MIN_KNOWN_GOOD_SHA: str   # a agent-klabauter commit, checked against the source-head
 
-`resolve_engine_source_head` names the CLAUDE-KLABAUTER commit the running engine is built
+`resolve_engine_source_head` names the AGENT-KLABAUTER commit the running engine is built
 from: HEAD for a source tree, the publish commit's `Percolate-Source-Head`
 trailer (else its `[source-head <sha>]` subject stamp) for a mirror, detected by
 the `PUBLISH_MIRROR` marker at the repo root. Negative-spec: zero spawns; never
 raises; `engine_dir` defaults to `Path(__file__)`, never the caller's
-`repo_root`; the mirror's own HEAD is not a claude-klabauter sha and is never returned as
+`repo_root`; the mirror's own HEAD is not a agent-klabauter sha and is never returned as
 `sha`.
 
-Spec backlink: pln-claude-klabauter-engine-version-surface--c130a8
+Spec backlink: pln-agent-klabauter-engine-version-surface--c130a8
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ def _read_stamp_file(root: Path) -> str | None:
 
 
 def resolve_engine_source_head(engine_dir: Path | None = None) -> SourceHead:
-    """The claude-klabauter commit the engine at `engine_dir` is built from.
+    """The agent-klabauter commit the engine at `engine_dir` is built from.
 
     `basis` is "source-tree" (`sha` == HEAD), "mirror-stamp" (`sha` from the
     HEAD commit's publish stamp), or, when HEAD is unstamped, "merge-parent"

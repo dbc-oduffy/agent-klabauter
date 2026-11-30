@@ -98,7 +98,7 @@ Negative-spec:
 
 Spec backlink: docs/problems/2026-08-21-the-over-budget-timeout-hitlist.md § G7
 Decision backlink: docs/decisions/DR-349-one-budget-governs-every-constructed-op.md
-Decision backlink: docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md
+Decision backlink: docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md
 """
 
 from __future__ import annotations
@@ -480,6 +480,7 @@ def run_git(
     env: Optional[Mapping[str, str]] = None,
     input: Optional[bytes] = None,
     binary: bool = False,
+    wall_cap: Optional[float] = None,
 ) -> GitResult:
     """Run `git <args>` under this seam's bound and return a `GitResult`.
 
@@ -553,6 +554,8 @@ def run_git(
     which is precisely the difference `ops/eol/repair.py` reads `cat-file
     --batch` to measure. `stdout` stays populated (decoded, `replace`) in
     binary mode too, so an error path can still print something readable.
+
+    An explicit wall_cap shortens the wall-clock timeout to the caller's remaining budget.
 
     Never raises for a git-side failure -- see the module's negative spec.
     Raises `TypeError` immediately if `input` is passed as `str`: that is a
@@ -629,6 +632,8 @@ def run_git(
     if fed_input is not None:
         mode_kwargs["stdin"] = subprocess.PIPE
     wall = _wall_bound(timeout, remote)
+    if wall_cap is not None:
+        wall = min(wall, float(wall_cap))
     job = _open_charging_job()
     spawn_flags = _console_flags(args)
     if job is not None:

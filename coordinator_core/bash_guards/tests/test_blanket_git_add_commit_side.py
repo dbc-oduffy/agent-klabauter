@@ -1,6 +1,6 @@
 """Tests for the C6 COMMIT-side branch in
 ``coordinator_core.bash_guards.dispatch_checks.check_blanket_git_add``
-(Items 28 and 16.6, `docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-
+(Items 28 and 16.6, `docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-
 thread.md`, row C6).
 
 The ADD-side of this guard already denies a blanket/root pathspec (``.``,

@@ -125,7 +125,7 @@ from typing import Optional
 
 def _require_engine_on_path() -> None:
     """The engine root must be on sys.path before a `coordinator_core` import:
-    this file is also published into the claude-klabauter mirror, where
+    this file is also published into the agent-klabauter mirror, where
     coordinator_core is NOT pip-installed and the interpreter's sys.path[0] is
     this bin/ directory, not the checkout root. Same bootstrap as
     coordinator/bin/coordinator-lesson-add (9b979ee5f)."""

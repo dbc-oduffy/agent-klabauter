@@ -113,6 +113,17 @@ def test_a_caller_contributor_mode_is_replaced_never_stacked(extra):
     assert "on" not in argv
 
 
+@pytest.mark.parametrize("extra", [
+    ["exec", "--json"],
+    ["exec", "--contributor-mode=on", "--json"],
+    ["--contributor-mode", "on", "exec", "--json"],
+])
+def test_exec_precedes_contributor_mode(extra):
+    assert mc.interactive_argv("muse", extra) == [
+        "muse", "exec", "--contributor-mode", "off", "--json",
+    ]
+
+
 def test_args_after_double_dash_are_the_callers_untouched():
     argv = mc.interactive_argv("muse", ["--", "--contributor-mode", "on"])
     assert argv == ["muse", "--contributor-mode", "off", "--", "--contributor-mode", "on"]

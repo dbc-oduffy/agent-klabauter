@@ -8,11 +8,11 @@ Covers every acceptance criterion from strang-02:
 
   AC_Q-a-band:
     - ``contract_version`` bump alone → NO fail-loud (version-band gate, not equality).
-    - ``min_supported_contract_version`` past claude-klabauter's pin → DOES fail-loud.
+    - ``min_supported_contract_version`` past agent-klabauter's pin → DOES fail-loud.
 
   AC_Q-b:
     - Fixture read from ``coordinator/cockpit-contract/conformance/emission-conformance.json``
-      in the DoE local clone at ``repos.content_root``; NOT co-vendored in claude-klabauter's _vendor/.
+      in the DoE local clone at ``repos.content_root``; NOT co-vendored in agent-klabauter's _vendor/.
 
   AC_NORMALIZER:
     - Live run with runtime-varying provenance matches the normalized golden via _normalize.

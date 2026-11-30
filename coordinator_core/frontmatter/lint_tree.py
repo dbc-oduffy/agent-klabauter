@@ -33,7 +33,7 @@ from coordinator_core.session.record_homes import home_dir
 
 _LIVE_HANDOFFS = Path(home_dir("", "handoffs")).as_posix()
 
-_STORE_NAME = 'claude-klabauter-lint-tree.json'
+_STORE_NAME = 'agent-klabauter-lint-tree.json'
 _STORE_VERSION = 1
 _ROADMAP_ENV = 'COORDINATOR_OVERRIDE_ROADMAP_GRAPH_FIELDS'
 _CORE = Path(__file__).resolve().parent.parent

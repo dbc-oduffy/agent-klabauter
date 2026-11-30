@@ -1417,9 +1417,9 @@ def test_publish_targets_ship_every_unimatrix_script_and_test() -> None:
     if not targets.exists():
         pytest.skip("publish targets are not part of the released plugin")
     row = next((l for l in targets.read_text(encoding="utf-8").splitlines()
-                if l.startswith("claude-klabauter-coordinator-bin|mirror|")), None)
+                if l.startswith("agent-klabauter-coordinator-bin|mirror|")), None)
     if row is None:
-        pytest.skip("publish-targets.portable has no claude-klabauter-coordinator-bin|mirror row")
+        pytest.skip("publish-targets.portable has no agent-klabauter-coordinator-bin|mirror row")
     listed = row.split("|")[-1].split(",")
     assert not [e for e in listed if e.startswith("!") and "unimatrix" in e]
     for p in BIN.glob("unimatrix-*.py"):

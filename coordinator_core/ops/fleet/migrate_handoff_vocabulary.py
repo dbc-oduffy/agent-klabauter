@@ -11,10 +11,10 @@ a pre-flight scan confirms zero surviving old tokens. This op IS that migration:
 mechanically re-expresses ``state/handoffs/**``, ``archive/handoffs/**``, and the
 hidden ``state/handoffs/.archive/`` (a P4 landmine named in the plan's execution
 notes — outside every glob, harmless under dual-read, fatal once tolerance
-retires) against an arbitrary ``repo_root`` — claude-klabauter's own or a consumer repo's
+retires) against an arbitrary ``repo_root`` — agent-klabauter's own or a consumer repo's
 (example-retrieval-repo, example-cockpit-repo).
 
-Mapping (mirrors claude-klabauter's own C5+C8 live-data migration, ``e2cf1a08``, byte-for-byte
+Mapping (mirrors agent-klabauter's own C5+C8 live-data migration, ``e2cf1a08``, byte-for-byte
 — that commit's per-record decisions ARE the specification, not a template to
 reinterpret):
   - ``status: active`` → ``open``; ``status: consumed`` → ``claimed``.
@@ -33,7 +33,7 @@ reinterpret):
     ``origin_handoff`` reverse lineage edge (``coordinator_core.dag.referenced_by``
     — the exact mechanism ``e2cf1a08``'s commit message names, "succession child
     found via reverse lineage edge"); (2) else this record's OWN
-    ``superseded_by`` field (foreign-corpus tolerance only — NOT a claude-klabauter
+    ``superseded_by`` field (foreign-corpus tolerance only — NOT a agent-klabauter
     handoff-schema field), resolved to exactly one on-disk corpus path; (3) else
     a ``deliverable_id`` JOIN — see ``_resolve_deliverable_id_successor`` — for
     the one shape neither of the first two rungs can see: a ``kind:
@@ -100,7 +100,7 @@ cleanly.
 
 Spec backlink: pln-handoff-lifecycle-vocabulary-o-22ada6 § C7
 Fix commit (dual-read restoration this migration retires): 9d00b459
-Live-data migration oracle (claude-klabauter's own corpus, same mapping): e2cf1a08
+Live-data migration oracle (agent-klabauter's own corpus, same mapping): e2cf1a08
 
 Negative-spec:
     - Reads ``status``/``deployment_state`` comment-aware (a trailing ``# ...``
@@ -161,7 +161,7 @@ Negative-spec:
       lines.
     - Does NOT assume ``os.getcwd()`` or a repo boundary — ``repo_root`` is always
       an explicit parameter; this op runs inside consumer-repo trees, not just
-      claude-klabauter's own.
+      agent-klabauter's own.
 """
 from __future__ import annotations
 
@@ -363,11 +363,11 @@ def _resolve_superseded_by(
     """Fallback successor lookup: this record's OWN ``superseded_by`` field,
     resolved against the on-disk corpus.
 
-    ``superseded_by`` is NOT a claude-klabauter handoff-schema field — it lives only on
+    ``superseded_by`` is NOT a agent-klabauter handoff-schema field — it lives only on
     the memo schema (``coordinator_core/frontmatter/schema_validate.py``
     ~:1258-1270). This rung exists purely as tolerance for foreign-corpus
     shapes encountered when this op runs against a CONSUMER tree (example-retrieval-repo
-    et al.), never as an endorsement of ``superseded_by`` on claude-klabauter's own
+    et al.), never as an endorsement of ``superseded_by`` on agent-klabauter's own
     handoffs. Mirrors a sibling-repo lesson: example-retrieval-repo's own migrator
     mis-closed records by treating reverse-lineage as the only succession
     channel — a record can carry positive succession proof reachable ONLY via
@@ -838,7 +838,7 @@ def _discharge_continued_archival(
         record BOTH re-expressing old vocabulary AND naming a live
         `forked_from` child — a narrow intersection empirically empty on
         every corpus this op has run against to date (module docstring's
-        "zero abandoned/superseded records remain" on claude-klabauter's own tree).
+        "zero abandoned/superseded records remain" on agent-klabauter's own tree).
         The guard-safe batch above absorbs the common case; only this rare
         residual is unbatched, and it is reported via `retained` below so a
         receiving EM can see the count rather than infer it.

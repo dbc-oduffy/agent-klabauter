@@ -62,7 +62,7 @@ def _rewrite_origin(clone: Path, bare: Path) -> None:
 def bare_with_clones(
     tmp_path_factory,
     dest: Path,
-    names: Sequence[str] = ("claude-klabauter", "peer"),
+    names: Sequence[str] = ("agent-klabauter", "peer"),
     bare_name: str = "remote.git",
 ) -> tuple[Path, ...]:
     """Return (bare, *clones) under `dest`, copied from one session-built bare plus clones.

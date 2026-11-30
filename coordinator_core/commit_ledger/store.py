@@ -52,7 +52,7 @@ Consequences for a caller, in the order they bite:
     entry is, so an unledgered sha has no weight rather than a zero weight.
 
 **"Silently" is a property of reading this store ALONE, and is escapable.**
-Amendment from claude-klabauter-37, 2026-08-26, who was scoping exactly this
+Amendment from agent-klabauter-37, 2026-08-26, who was scoping exactly this
 substitution and corrected an over-broad first draft of this block.
 ``oracle.py`` DOES carry a degrade signal this store does not —
 ``OracleReport.resolved`` plus ``_pending(reason)``. It is not sufficient on
@@ -65,7 +65,7 @@ What would make it self-checking is a DENOMINATOR. A caller that already
 knows this session's sha set from some other source can compare: a ledger
 holding entries for fewer shas than that set names KNOWS it is incomplete,
 without needing to detect the specific missing commit. That converts a silent
-undercount into a loud one. Costed by claude-klabauter-37 as roughly one git
+undercount into a loud one. Costed by agent-klabauter-37 as roughly one git
 spawn (the trailer walk ``workstream_complete.brief()`` already pays for)
 rather than zero — an honest failure mode at non-zero price, which is a
 different trade than this block's "do not" and may well be the right one.

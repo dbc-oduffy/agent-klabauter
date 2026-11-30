@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-emit-artifact-shape-contract — CLI trampoline over claude-klabauter
+emit-artifact-shape-contract — CLI trampoline over agent-klabauter
 coordinator_core.ops.emit_artifact_shape_contract.
 
 Emits `artifact-shape-contract/artifact-shape-contract.schema.json` — a stable,
@@ -11,17 +11,17 @@ cross-type liveness mapping as first-class contract data.
 Finish-strangler port: the JS implementation (schema-registry -> JSON Schema
 translation, LIVENESS_MAPPING + ProvenanceEnvelope sub-shape contract data, emit/CLI
 wiring) has been fully ported to coordinator_core/ops/emit_artifact_shape_contract.py
-(claude-klabauter), with independent parity coverage in the co-located pytest
+(agent-klabauter), with independent parity coverage in the co-located pytest
 (coordinator_core/ops/test_emit_artifact_shape_contract.py — including a live
 structural-parity run against this trampoline's own JS predecessor). This file is now
-a thin DoE-side (contract) trampoline over that claude-klabauter (engine) module, per DR-047
-(DoE owns contract/generator, claude-klabauter owns engine).
+a thin DoE-side (contract) trampoline over that agent-klabauter (engine) module, per DR-047
+(DoE owns contract/generator, agent-klabauter owns engine).
 
 Unlike coordinator-auto-push (whose ported module is a HOT per-commit path that reads
-only claude-klabauter-resident state), this op reads DoE-side input (coordinator/schemas/) and
+only agent-klabauter-resident state), this op reads DoE-side input (coordinator/schemas/) and
 writes a DoE-side output (coordinator/artifact-shape-contract/ by default) — the ported
 module has no way to locate those on its own, since schemas/ lives in THIS repo, not
-Claude-klabauter. This trampoline resolves its own coordinator root and hands it to the claude-klabauter
+Agent-klabauter. This trampoline resolves its own coordinator root and hands it to the agent-klabauter
 module via the EMIT_ARTIFACT_SHAPE_CONTRACT_COORDINATOR_ROOT env var (module docstring
 has the full contract). ARTIFACT_CONTRACT_OUT_DIR (output-dir override) is passed through
 unchanged — same literal env var name the JS oracle already used, so existing test
@@ -31,9 +31,9 @@ Coordinator-root resolution does NOT derive from this script's own __file__ loca
 (dirname(dirname(__file__))). That mirrored the JS oracle's `COORDINATOR =
 path.join(__dirname, '..')` correctly while this executable lived in coordinator-content-repo
 (coordinator/bin/.. IS the coordinator root there) — but this file has since migrated to
-Claude-klabauter (see BACKGROUND above) while coordinator/schemas/ and
+Agent-klabauter (see BACKGROUND above) while coordinator/schemas/ and
 coordinator/artifact-shape-contract/ stayed in coordinator-content-repo. Self-location now resolves to
-<claude-klabauter>/coordinator, which has neither directory, so the op module would fail with a
+<agent-klabauter>/coordinator, which has neither directory, so the op module would fail with a
 misleading "schemas/ not found" instead of a clear root-resolution error. Resolution now
 goes through CLAUDE_PLUGIN_ROOT (env override, wins verbatim if set) else
 coordinator_registry.content_root() + "/coordinator" (fail loud via sys.exit(2) if
@@ -61,7 +61,7 @@ exactly; see that module's docstring for the full contract):
       (e.g. ProvenanceEnvelope) collides with a registered schema name.
   2 — DEDICATED transport/config-failure code, distinct from both business codes above:
       engine-root resolution failed, coordinator_core.ops.emit_artifact_shape_contract
-      not importable, or (raised inside the claude-klabauter module) the coordinator root's
+      not importable, or (raised inside the agent-klabauter module) the coordinator root's
       schemas/ directory could not be found.
 
 Spec backlink: docs/plans/2026-07-15-bash-to-naked-python-engine-migration.md, BIG_PORT
@@ -88,7 +88,7 @@ def _resolve_coordinator_root() -> str:
 
     Does NOT derive from this script's own __file__ location — see this module's
     docstring § coordinator root resolution for why self-location broke when this
-    executable migrated to claude-klabauter while schemas/ and artifact-shape-contract/
+    executable migrated to agent-klabauter while schemas/ and artifact-shape-contract/
     stayed in coordinator-content-repo.
 
     Fails loud (sys.exit(2), the same DEDICATED transport/config-failure code used for
@@ -121,7 +121,7 @@ def _import_runner():
     """Resolve the engine root, put it on sys.path, and import the DR-276 op runner.
 
     Reuses cc_invoke's battle-tested engine-root resolution ladder (env var ->
-    settings-home pointer file -> coordinator-claude-klabauter-root.sh) rather than
+    settings-home pointer file -> coordinator-agent-klabauter-root.sh) rather than
     re-deriving it — this is a plain in-process import, not an RPC invoke, so
     cc_invoke's subprocess-spawn transport (cc_invoke()/route()) is deliberately
     NOT used here (variant-#1 direct-import trampoline — see
@@ -135,7 +135,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -184,7 +184,7 @@ def _assert_resolved_engine_is_this_source() -> "str | None":
     been applied.
 
     regen-cockpit-schema.py avoids this class of failure entirely by
-    trampolining into claude-klabauter's source tree via CLAUDE_KLABAUTER_ROOT/PYTHONPATH rather
+    trampolining into agent-klabauter's source tree via AGENT_KLABAUTER_ROOT/PYTHONPATH rather
     than the published mirror; this trampoline instead resolves via
     require_dispatch_engine_on_path() (see _import_runner()) and so needs
     this explicit post-resolution check.
@@ -219,7 +219,7 @@ def _assert_resolved_engine_is_this_source() -> "str | None":
         f"(CONTRACT_VERSION={resolved_version!r})\n"
         "emitting from the resolved tree would publish its stale content and "
         "OSS-sanitized spec references with a zero exit.\n"
-        "re-run with CLAUDE_KLABAUTER_ROOT / COORDINATOR_ENGINE_ROOT / REPO_PROJECT_MAKIMA "
+        "re-run with AGENT_KLABAUTER_ROOT / COORDINATOR_ENGINE_ROOT / REPO_PROJECT_MAKIMA "
         "pointed at this repo, or publish the engine first."
     )
 
@@ -238,7 +238,7 @@ def main(argv: "list[str] | None" = None) -> int:
         return 2
 
     # This is DoE-side data (schemas/ input, artifact-shape-contract/ output) that
-    # the claude-klabauter module has no way to locate on its own; hand it over via env var
+    # the agent-klabauter module has no way to locate on its own; hand it over via env var
     # (see module docstring, and _resolve_coordinator_root()'s own docstring, for
     # why this is NOT derived from this script's own __file__ location).
     mismatch = _assert_resolved_engine_is_this_source()

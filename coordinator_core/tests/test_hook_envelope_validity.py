@@ -22,7 +22,7 @@ construction sites resolvable in their own repo and names 3 they cannot
 reach -- `dispatch_from_hook` (coordinator_core.ipc), `evaluate_payload_json`
 (coordinator_core.bash_guards.dispatch), and `check`
 (coordinator_core.hooks.block_unenumerated_agent_type) -- because those
-three are built in claude-klabauter, a SIBLING repo from DoE's vantage point.
+three are built in agent-klabauter, a SIBLING repo from DoE's vantage point.
 From here they are not a boundary, they are just more source: this file
 validates every envelope construction site under `coordinator_core/
 bash_guards/`, `coordinator_core/write_guards/`, `coordinator_core/hooks/`
@@ -354,7 +354,7 @@ def _all_literal_problems() -> list[str]:
 def test_every_resolvable_envelope_literal_is_legal() -> None:
     """Covers every `check()`/handler whose envelope is a dict literal built
     inline -- the census population DoE's file cannot reach because these
-    sites live in claude-klabauter."""
+    sites live in agent-klabauter."""
     problems = _all_literal_problems()
     assert not problems, (
         "hook envelope literal(s) are malformed; on 2.1.250 a deny the harness cannot "

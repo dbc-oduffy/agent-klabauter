@@ -1,8 +1,8 @@
 r"""Every percolate commit subject names the SOURCE commit its bytes were cut from.
 
 The publish seam had a currency signal for neither party. A mirror consumer
-executing `C:\claude-klabauter` could not tell whether a fix it had been told
-was committed in `claude-klabauter` was live for it, and the publisher could not
+executing `C:\agent-klabauter` could not tell whether a fix it had been told
+was committed in `agent-klabauter` was live for it, and the publisher could not
 tell that "committed" would be read as "live" (example-retrieval-repo-ue-addon-em,
 2026-08-31: fix `40abe011d` stayed live as a crash for a mirror consumer whose
 only available currency check was a hand-rolled grep for the fix's own source
@@ -205,7 +205,7 @@ def test_commit_published_dests_stamps_the_round_pinned_sha_not_live_head(
     live_sha = "9999999999998888888888887777777777777666"
     monkeypatch.setattr(git_state, "head_sha", lambda _repo: live_sha)
 
-    repo_root = tmp_path / "claude-klabauter"
+    repo_root = tmp_path / "agent-klabauter"
     dest_dir = repo_root / "coordinator_core"
     dest_dir.mkdir(parents=True)
 
@@ -225,9 +225,9 @@ def test_commit_published_dests_stamps_the_round_pinned_sha_not_live_head(
     round_pinned_shas = {str(publish._REPO_ROOT): pinned_sha}
     ok = publish._commit_published_dests(
         {repo_root: {dest_dir}},
-        succeeded_row_names=["claude-klabauter"],
+        succeeded_row_names=["agent-klabauter"],
         round_pinned_shas=round_pinned_shas,
-        rows_feeding_root={repo_root: frozenset({"claude-klabauter"})},
+        rows_feeding_root={repo_root: frozenset({"agent-klabauter"})},
     )
     assert ok is True
 
@@ -297,9 +297,9 @@ def test_the_stamp_has_exactly_one_definition():
 
 
 def test_stamp_names_the_committing_roots_source_not_the_engine(monkeypatch):
-    """A DoE-sourced root must stamp DoE's pin: the engine key names claude-klabauter."""
+    """A DoE-sourced root must stamp DoE's pin: the engine key names agent-klabauter."""
     engine_tree, doe = "a" * 40, "b" * 40
-    monkeypatch.setattr(publish, "_engine_toplevel_key", lambda: "/claude-klabauter")
-    pins = {"/claude-klabauter": engine_tree, "/doe": doe}
+    monkeypatch.setattr(publish, "_engine_toplevel_key", lambda: "/agent-klabauter")
+    pins = {"/agent-klabauter": engine_tree, "/doe": doe}
     assert publish._source_sha_suffix(pins, source_head=doe) == f" [source-head {doe[:12]}]"
     assert publish._source_sha_suffix(pins) == f" [source-head {engine_tree[:12]}]"

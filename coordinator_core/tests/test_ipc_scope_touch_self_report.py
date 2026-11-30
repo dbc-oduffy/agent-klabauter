@@ -543,7 +543,7 @@ def test_real_queue_append_write_lands_in_compute_offer_safe_paths(tmp_path, mon
     assert "queue.append" in _REGISTRY, "import guard: queue.append not registered"
     repo = _make_repo(tmp_path)
     monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(repo))
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.setenv("CLAUDE_SESSION_ID", "sid-13")
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)

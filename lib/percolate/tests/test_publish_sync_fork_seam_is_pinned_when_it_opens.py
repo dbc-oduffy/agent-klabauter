@@ -1,11 +1,11 @@
 """The `_import_publish_sync` fork seam must be pinned BEHAVIOURALLY the day it opens.
 
 `coordinator/bin/publish.py :: _resolve_publish_sync_module_path` is keyed on
-the SOURCE REPO's `setup/` directory. Claude-klabauter has no `setup/publish_sync.py`
-today, so a claude-klabauter-rooted run resolves straight to the engine module
+the SOURCE REPO's `setup/` directory. Agent-klabauter has no `setup/publish_sync.py`
+today, so a agent-klabauter-rooted run resolves straight to the engine module
 (`coordinator/lib/percolate/publish_sync.py`) and gets whatever the engine
 implements for free. `_import_publish_sync`'s own docstring already names the
-expiry -- "claude-klabauter has no `setup/` directory of its own BEFORE THIS PLAN'S C1
+expiry -- "agent-klabauter has no `setup/` directory of its own BEFORE THIS PLAN'S C1
 LANDS ONE".
 
 WHY THIS GUARD EXISTS, measured on the sibling repo 2026-08-26 rather than
@@ -64,7 +64,7 @@ the SUBJECT or the ASSERTION; this one is a flaw in how the check ADDRESSES its
 subject -- the locator resolves nowhere, so both sides read the same nothing and
 agree.
 
-Claude-Klabauter's own `state/lessons/2026-08-26-a-green-test-can-be-pinning-nothing-
+Agent-Klabauter's own `state/lessons/2026-08-26-a-green-test-can-be-pinning-nothing-
 mutat-4bd02ab3daa0.yaml` names two sibling shapes (the subject moved out from
 under a still-true assertion; the guard was never pinned at all) and does NOT
 name the derived-locator one -- the tripwire page above is its home, cited here
@@ -101,13 +101,13 @@ def _pin_exists() -> bool:
     return False
 
 
-def test_a_claude_klabauter_side_publish_sync_fork_arrives_with_a_behavioural_pin():
+def test_a_agent_klabauter_side_publish_sync_fork_arrives_with_a_behavioural_pin():
     if not _FORK_CANDIDATE.exists():
         return
 
     assert _pin_exists(), (
         f"{_FORK_CANDIDATE.relative_to(_REPO_ROOT)} now exists, so it -- not the engine "
-        "module -- is what `_import_publish_sync` loads for a claude-klabauter-rooted run, and it "
+        "module -- is what `_import_publish_sync` loads for a agent-klabauter-rooted run, and it "
         "can fork from `coordinator/lib/percolate/publish_sync.py` without any signature "
         "changing. Land a behavioural parity pin in this directory alongside it, "
         "declaring itself with the marker string "

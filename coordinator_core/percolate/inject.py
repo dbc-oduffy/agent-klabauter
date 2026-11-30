@@ -1,7 +1,7 @@
 """Delete-sync survival: post-delete content injection + destination-native preservation.
 
 Two co-located but architecturally distinct operations (§ docs/plans/
-2026-07-10-percolation-engine-claude-klabauter.md § Transform-kind taxonomy, `inject` /
+2026-07-10-percolation-engine-agent-klabauter.md § Transform-kind taxonomy, `inject` /
 `preserve-destination-native` rows; § Phase model, class (c) and the paired-op carve-out):
 
   - `inject`: a post-sync **class (c)** hook. Copies source-analog-less content INTO the

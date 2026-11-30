@@ -3,7 +3,7 @@
 The op's refusal envelope carries no reason field by contract; the reason rides
 a side channel (child stderr cold, the `_stderr` frame field warm). These tests
 drive the real CLI against an isolated registry and sender repo under tmp_path, dispatching
-to the stamped published engine (a claude-klabauter tree is never an engine root).
+to the stamped published engine (a agent-klabauter tree is never an engine root).
 """
 
 from __future__ import annotations

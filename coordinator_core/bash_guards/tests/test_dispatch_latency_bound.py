@@ -847,7 +847,7 @@ class TestDispatchSubprocessSpawnCount:
        and measuring a non-repo artifact rather than the guard chain. See
        the `_REPO_ROOT` assertion at module load.
     3. Reset `engine.reset_resolve_git_root_cache()` before each measured
-       dispatch. Claude-klabauter is spawn-per-call with no resident daemon, so
+       dispatch. Agent-klabauter is spawn-per-call with no resident daemon, so
        production always starts cold; a warm cache under-counts and hides
        the exact regression this bound exists to catch. See
        `_SpawnCountCounter.measure`.

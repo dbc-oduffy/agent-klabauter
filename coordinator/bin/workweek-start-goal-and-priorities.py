@@ -7,7 +7,7 @@ Self-contained, self-resolving (Path(__file__)-relative — never cwd-dependent)
 naked-Python CLI, co-located with (and shelling out to) its sibling bin/
 CLIs — coordinator-doc-new, append-goal-event.py, coordinator-current-branch.py,
 coordinator-ceremony-hook.py — via Path(__file__).parent, so it needs NO
-resolve-claude-klabauter-bin ladder of its own (that ladder stays on the DoE-side calling
+resolve-agent-klabauter-bin ladder of its own (that ladder stays on the DoE-side calling
 fence, whose job is to locate THIS script; once invoked, this script already
 knows where its own siblings live).
 
@@ -32,8 +32,8 @@ DoE-side bash fence it replaces):
                             workweek-start, non-blocking on failure.
 
 NEGATIVE SPEC — do NOT port here (stays on the DoE-side calling fence, per the
-M3 C-WWS dispatch brief): the resolve-claude-klabauter-bin resolver block, the
-_cc_trusted/_cc_root guard preamble, the _cc_claude_klabauter CLAUDE_KLABAUTER_ROOT resolution
+M3 C-WWS dispatch brief): the resolve-agent-klabauter-bin resolver block, the
+_cc_trusted/_cc_root guard preamble, the _cc_agent_klabauter AGENT_KLABAUTER_ROOT resolution
 ladder, or any thin single-CLI-invocation fence. Those are D1/D2's concern.
 
 Spec backlink: coordinator-content-repo coordinator/commands/workweek-start.md §§ Step 5,
@@ -75,7 +75,7 @@ MUTATES = [
 def _no_console_passthrough_kw() -> dict:
     """Local twin of `coordinator_core.win_portability.no_console_passthrough_kwargs`.
 
-    DELIBERATE DUPLICATION, same reason as `_resolve_claude_klabauter._is_executable`:
+    DELIBERATE DUPLICATION, same reason as `_resolve_agent_klabauter._is_executable`:
     this script imports stdlib + yaml only and must keep running without
     coordinator_core importable. Keep the two in sync by hand.
 

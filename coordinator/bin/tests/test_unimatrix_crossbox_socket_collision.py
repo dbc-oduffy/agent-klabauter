@@ -31,7 +31,7 @@ def test_two_boxes_same_far_socket_receive_distinct_local_endpoints(tmp_path, mo
     monkeypatch.setattr(roster, "_is_win", lambda platform=None: True)
     for remote, far_pid in [("user@192.168.0.175", 80954), ("user@192.168.0.116", 62725)]:
         cfg = SimpleNamespace(remote=remote, key="key", tunnel_remote=None, log=str(tmp_path / "log"))
-        row = {"entry": {"pid": far_pid, "name": "codex-claude-klabauter", "messagingSocketPath": FAR}, "key": "a" * 32}
+        row = {"entry": {"pid": far_pid, "name": "codex-agent-klabauter", "messagingSocketPath": FAR}, "key": "a" * 32}
         roster.mirror(row, cfg, lambda *a: None)
     one, two = [json.loads((tmp_path / f"{pid}.json").read_text()) for pid in [31337, 31338]]
     assert one["messagingSocketPath"] != two["messagingSocketPath"]

@@ -5,16 +5,16 @@ vendored DoE schema set.
 Purpose: aggregate `check_schema_drift_advisory` across every schema vendored under
 `coordinator_core/frontmatter/schemas/` into ONE non-gating verdict a cadence surface
 can act on ("has DoE moved since our pin?"). This is the wiring that closes the
-2026-07-22 class defect: the advisory existed but had zero callers, so claude-klabauter's
+2026-07-22 class defect: the advisory existed but had zero callers, so agent-klabauter's
 vendored `improvement-queue.schema.json` sat ~12h behind DoE and the divergence was
 only discovered when a sibling repo's CLI rejected a value valid on their surface.
 
-Cadence seam: the `claude-klabauter.schema.vendor_drift` doctor probe
-(`bin/claude-klabauter-doctor-probe.py`, manifest entry in `bin/doctor-probes.toml`). That probe
+Cadence seam: the `agent-klabauter.schema.vendor_drift` doctor probe
+(`bin/agent-klabauter-doctor-probe.py`, manifest entry in `bin/doctor-probes.toml`). That probe
 runs in the `--triage` set, whose envelope writes `state/doctor-last-run.json`, which
 DoE's `/workday-start` already reads via
-`coordinator_core.ops.check_claude_klabauter_doctor_sentinel`. Drift therefore surfaces daily
-with NO change to any DoE-owned surface — claude-klabauter owns its probe manifest
+`coordinator_core.ops.check_agent_klabauter_doctor_sentinel`. Drift therefore surfaces daily
+with NO change to any DoE-owned surface — agent-klabauter owns its probe manifest
 (`bin/doctor-probes.toml`) and its probe script; the consumer contract is the existing
 sentinel JSON.
 
@@ -39,9 +39,9 @@ additive-only across versions — existing keys never change shape or get remove
 new keys only ever get added (see the `local_version`/`doe_version` keys on
 `drifted[]` entries, added by this same ratification, as the worked example).
 
-Why TWO surfaces exist (this function AND the `claude-klabauter.schema.vendor_drift` sentinel
+Why TWO surfaces exist (this function AND the `agent-klabauter.schema.vendor_drift` sentinel
 key below) rather than just one: the sentinel is written on a DAILY cadence
-(`--triage`/full doctor runs only — see `bin/claude-klabauter-doctor-probe.py`'s
+(`--triage`/full doctor runs only — see `bin/agent-klabauter-doctor-probe.py`'s
 `_write_doctor_sentinel`), so it is stale-by-construction the moment any commit lands
 between doctor runs. That staleness is fine for a daily nudge; it is NOT fine for a
 commit-time gate, which needs a same-commit-or-newer verdict. A commit-time gate
@@ -57,7 +57,7 @@ Negative-spec:
     clone yields INDETERMINATE, never MATCH — and never DRIFT either (indeterminacy
     is not evidence of divergence).
   - Does NOT re-vendor, write, or mutate anything — read-only probe. Re-vendoring is
-    the operator's call (see `bin/claude-klabauter-revendor-handoff-schema.py` for that half).
+    the operator's call (see `bin/agent-klabauter-revendor-handoff-schema.py` for that half).
   - Does NOT replace the GATING tamper-check `check_schema_drift(..., ref=...)`. That
     one pins against a ref and raises by design; this one is the advisory HEAD signal.
     Keeping them structurally separate is deliberate — do not merge them.
@@ -66,7 +66,7 @@ Negative-spec:
     set (naked-Python runtime convention; git is the consumer, not bash).
 
 Spec backlink: CLAUDE.md § Architecture (vendored-schema/DoE boundary);
-               docs/wiki/claude-klabauter-install-doctor-system.md § Probe clusters.
+               docs/wiki/agent-klabauter-install-doctor-system.md § Probe clusters.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ from coordinator_core.git_scope import foreign_repo_unusable_reason, scoped_cat_
 from coordinator_core.machine_resolver import registry_get
 from coordinator_core.warm.engine_root import is_engine_root
 
-# Directory holding claude-klabauter's vendored copies of DoE's canonical schemas.
+# Directory holding agent-klabauter's vendored copies of DoE's canonical schemas.
 VENDORED_SCHEMAS_DIR = Path(__file__).resolve().parent / "schemas"
 
 # corrected: this is a hand-written parallel
@@ -232,8 +232,8 @@ DOE_SCHEMAS_SUBPATH = Path("coordinator") / "schemas"
 # cross-repo-memo.schema.json and archived-memo.schema.json are OUT OF SCOPE
 # for this watch by construction, not by omission. This module's whole
 # premise is "has DoE moved since our pin?" — a comparison that only makes
-# sense for a file claude-klabauter VENDORS FROM DoE. Those two memo schemas are now
-# the reverse: claude-klabauter generates them from its own SSOT
+# sense for a file agent-klabauter VENDORS FROM DoE. Those two memo schemas are now
+# the reverse: agent-klabauter generates them from its own SSOT
 # (coordinator_core.contract.emit_memo_schema.emit_schemas) and DoE
 # CONSUMES the emission, exactly like the cockpit-contract JSON. Comparing
 # them against a DoE `git show` ref would ask "has the consumer moved since
@@ -281,8 +281,8 @@ def vendored_schema_paths(schemas_dir: Optional[Path] = None) -> list[Path]:
 
 # Vendored-source coverage set — a PARALLEL, equally-globbed comparison to the
 # JSON-schema one above (see this module's docstring, "durability gap" addendum,
-# 2026-08-19 — the six pinned test vectors in person_resolver keep claude-klabauter's
-# derivation in sync with claude-klabauter's OWN prior run, never with cockpit's; this is
+# 2026-08-19 — the six pinned test vectors in person_resolver keep agent-klabauter's
+# derivation in sync with agent-klabauter's OWN prior run, never with cockpit's; this is
 # the drift watch that closes that gap). `*.vendor.ts` is deliberately DISK-GLOB
 # derived, same coverage-by-construction posture as `vendored_schema_paths` — a
 # newly vendored `<x>.vendor.ts` file gains watch coverage the moment it lands,
@@ -333,7 +333,7 @@ def _vendor_body_without_header(text: str) -> str:
     """Strip the leading `//`-comment header block, leaving the mirrored body.
 
     The header (cockpit-source-path, cockpit-source-pin, and any accompanying
-    `//` prose) is a claude-klabauter-local annotation absent from cockpit's own file, so
+    `//` prose) is a agent-klabauter-local annotation absent from cockpit's own file, so
     it must not itself register as drift. Strips every contiguous leading line
     that starts with `//`; the first line that does not (cockpit's real content
     always starts with `/**` or `import` for the file this row watches) ends the
@@ -582,11 +582,11 @@ def resolve_doe_repo_path() -> Optional[Path]:
       - Never raises, and never returns a path lacking `coordinator/schemas/` — a
         wrong-but-present path would produce a wall of false indeterminates.
       - Does NOT walk `Path(__file__).resolve().parents[N]` to guess a flat-sibling
-        `<claude-klabauter repo root>/../coordinator-content-repo` layout. A prior rung 3 did exactly that
-        and was retired 2026-07-22: it hardcoded both claude-klabauter's checkout depth from
+        `<agent-klabauter repo root>/../coordinator-content-repo` layout. A prior rung 3 did exactly that
+        and was retired 2026-07-22: it hardcoded both agent-klabauter's checkout depth from
         this file AND a flat-sibling directory layout, so it silently reported "DoE
         clone not present" on any machine where coordinator-content-repo isn't checked out next
-        to claude-klabauter — the antipattern `coordinator_core/tests/test_no_hardcoded_paths.py`
+        to agent-klabauter — the antipattern `coordinator_core/tests/test_no_hardcoded_paths.py`
         now gates against fleet-wide. `read_content_root()`'s registry rung
         already subsumes the case that depth-walk existed for (a coordinator-content-repo clone
         present but not yet pointer-configured) — once `repos.content_root` or its

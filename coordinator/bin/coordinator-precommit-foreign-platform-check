@@ -92,9 +92,9 @@ _OVERRIDE_ENV = "COORDINATOR_OVERRIDE_PRECOMMIT_PLATFORM_PATHS"
 def _override_doc_pointer() -> str:
     """SSOT doc-pointer display string, imported lazily -- this script's
     early-exit legs (override-already-set skip, above) fire before
-    `_resolve_claude_klabauter_root()`'s sys.path insert has necessarily run, so this
+    `_resolve_agent_klabauter_root()`'s sys.path insert has necessarily run, so this
     resolves its own path independent of that ordering. Never hand-copy the
-    "claude-klabauter <path>" string here (B6/B8, see
+    "agent-klabauter <path>" string here (B6/B8, see
     docs/wiki/guard-messaging.md § Register)."""
     root = os.path.abspath(os.path.join(_BIN_DIR, "..", ".."))
     if root not in sys.path:
@@ -107,9 +107,9 @@ def _override_doc_pointer() -> str:
 def _git_out(args: list, cwd: str = None) -> str:
     """Stdout of `git <args>`, or "" on any failure -- including an engine
     that cannot be imported, the same fail-open as `_import_engine`."""
-    claude_klabauter_root = os.path.abspath(os.path.join(_BIN_DIR, "..", ".."))
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
+    agent_klabauter_root = os.path.abspath(os.path.join(_BIN_DIR, "..", ".."))
+    if agent_klabauter_root not in sys.path:
+        sys.path.insert(0, agent_klabauter_root)
     try:
         from coordinator_core.git.run import run_git
     except Exception:  # noqa: BLE001 -- fail-open, never blocks git
@@ -142,8 +142,8 @@ def _canon(path: str) -> str:
         return path
 
 
-def _resolve_claude_klabauter_root() -> str:
-    """This script already runs FROM inside claude-klabauter's own coordinator/bin/,
+def _resolve_agent_klabauter_root() -> str:
+    """This script already runs FROM inside agent-klabauter's own coordinator/bin/,
     so `coordinator_core` is importable via a parents-walk sys.path insert —
     no cross-repo resolution needed, unlike the DoE-side hook stub."""
     return os.path.abspath(os.path.join(_BIN_DIR, "..", ".."))
@@ -179,9 +179,9 @@ def main() -> int:
     if "settings.json" not in staged_files and not prose_files:
         return 0
 
-    claude_klabauter_root = _resolve_claude_klabauter_root()
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
+    agent_klabauter_root = _resolve_agent_klabauter_root()
+    if agent_klabauter_root not in sys.path:
+        sys.path.insert(0, agent_klabauter_root)
 
     exit_code = 0
 

@@ -7,10 +7,10 @@ registry each land via their own install step, with
 no single verified statement that the settings home is complete. This module
 is that statement: it enumerates what a correct settings home contains and
 checks presence, not intent, so ``scripts/setup.py``'s report line and the
-``claude-klabauter.settings_home.complete`` doctor probe (bin/claude-klabauter-doctor-probe.py)
+``agent-klabauter.settings_home.complete`` doctor probe (bin/agent-klabauter-doctor-probe.py)
 share one oracle instead of two that can drift apart.
 
-A forwarder COUNTS only when its body is the one this claude-klabauter root's
+A forwarder COUNTS only when its body is the one this agent-klabauter root's
 installer writes (`forwarder_body_is_ours`) OR, for exactly the
 `coordinator-invoke` slot, when the native warm-engine door has legitimately
 claimed that bare name instead (`_is_door_owned_forwarder_slot`) OR, for a
@@ -20,7 +20,7 @@ trampoline, when the installed bytes are this root's source file's bytes
 why these are distinct, verified states and not a suppression of the check. Settings-home `bin/` is one directory every
 engine root on the box installs into: a run rooted at the published mirror
 lands its own forwarder set there, prunes the names its tree does not carry,
-and leaves bodies importing `_resolve_claude_klabauter`. An existence-only
+and leaves bodies importing `_resolve_agent_klabauter`. An existence-only
 count reports that state green -- it was green on machine-b on 2026-08-22
 while four names were absent and the other 390 resolved through a different
 root's shim.
@@ -34,11 +34,11 @@ Input, not invention -- state precedence explicitly. Coordinator-content-repo
   ``coordinator-whoami/`` (retired here: absent passes, present is residue),
   ``.coordinator-venv/``, ``settings-manifest.md``.
   Presence is checked for all six; ``.coordinator-venv/`` is DEMANDED only
-  while a machine-local interpreter pin still names it -- claude-klabauter installs it
+  while a machine-local interpreter pin still names it -- agent-klabauter installs it
   only under ``--allow-venv-fallback``. See ``_FIXED_MEMBERS``.
 DoE's declaration is authoritative for those six members' PURPOSE; this
 module only checks their PRESENCE. It is additive-only -- it appends the one
-member claude-klabauter itself is responsible for installing
+member agent-klabauter itself is responsible for installing
 (``.percolate-identity``, `scripts/setup.py :: install_percolate_identity`)
 and never redefines what DoE already named. If DoE's declaration and this
 list ever disagree about a shared path, DoE's wins -- this module asserts no
@@ -86,7 +86,7 @@ from coordinator_core.install.substrate import (
 from coordinator_core.machine_resolver import registry_get
 
 # (label, relative_path, kind, source, required) -- the DoE-declared top-level
-# shape plus claude-klabauter's one additive member. kind is "dir" or "file".
+# shape plus agent-klabauter's one additive member. kind is "dir" or "file".
 #
 # The `required` column is the DECLARED baseline. One member overrides it at
 # check time: `.coordinator-venv`, whose requirement is CONDITIONAL on whether
@@ -108,7 +108,7 @@ from coordinator_core.machine_resolver import registry_get
 #
 # DoE's inventory row still names the member unconditionally; that is DoE's
 # surface to reconcile, and this file asserts no competing definition of its
-# PURPOSE -- only when claude-klabauter's own completeness check has grounds to demand it.
+# PURPOSE -- only when agent-klabauter's own completeness check has grounds to demand it.
 #: Settings-home-relative path of the break-glass venv. Named once: the
 #: conditional-requirement predicate and the inventory row must not drift.
 _VENV_REL = ".coordinator-venv"
@@ -153,7 +153,7 @@ _FIXED_MEMBERS: tuple[tuple[str, str, str, str, bool], ...] = (
         "coordinator-whoami",
         "dir",
         "DoE machine-local-registry.md §4e settings-home inventory "
-        "(retired claude-klabauter-side; see scripts/setup.py module docstring)",
+        "(retired agent-klabauter-side; see scripts/setup.py module docstring)",
         False,
     ),
     (
@@ -161,7 +161,7 @@ _FIXED_MEMBERS: tuple[tuple[str, str, str, str, bool], ...] = (
         _VENV_REL,
         "dir",
         "DoE machine-local-registry.md §4e settings-home inventory; "
-        "claude-klabauter INSTALL.md § Dependency provisioning item 5 (--allow-venv-fallback)",
+        "agent-klabauter INSTALL.md § Dependency provisioning item 5 (--allow-venv-fallback)",
         False,
     ),
     (
@@ -175,7 +175,7 @@ _FIXED_MEMBERS: tuple[tuple[str, str, str, str, bool], ...] = (
         ".percolate-identity (publish-audit settings; only needed to publish, a consumer box skips it)",
         ".percolate-identity",
         "file",
-        "claude-klabauter scripts/setup.py :: install_percolate_identity (additive, not a DoE member)",
+        "agent-klabauter scripts/setup.py :: install_percolate_identity (additive, not a DoE member)",
         True,
     ),
 )
@@ -249,7 +249,7 @@ class SettingsHomeReport:
         )
 
 
-_RM_SHIM_SOURCE = "claude-klabauter coordinator_core/install/substrate.py :: _install_bin_resolvers, rm_family"
+_RM_SHIM_SOURCE = "agent-klabauter coordinator_core/install/substrate.py :: _install_bin_resolvers, rm_family"
 
 
 def resolver_shim_members(
@@ -260,7 +260,7 @@ def resolver_shim_members(
     absent member carrying the reason, never a guessed name. An unresolved root
     yields none: the question is unanswerable, and the install check reports the
     missing engine root itself. `engine_root` is the registered engine, never the
-    claude-klabauter tree."""
+    agent-klabauter tree."""
     if engine_root is None:
         return []
     names = rm_family_names(engine_root)
@@ -288,7 +288,7 @@ def resolver_shim_members(
     ]
 
 
-def expected_forwarders(claude_klabauter_root: Path) -> dict[str, str]:
+def expected_forwarders(agent_klabauter_root: Path) -> dict[str, str]:
     """The live-derived installed-name -> on-disk-target map, straight from
     the same function `_install_bin_resolvers` uses. Not a hand-list --
     see module docstring.
@@ -299,18 +299,18 @@ def expected_forwarders(claude_klabauter_root: Path) -> dict[str, str]:
     caller (`install_bin_forwarders`) runs it inside a subprocess whose
     stdout is printed conditionally, so that's harmless there; this module's
     own caller, `_run_probe_settings_home_complete`
-    (bin/claude-klabauter-doctor-probe.py), emits a pure-JSON envelope on stdout by
+    (bin/agent-klabauter-doctor-probe.py), emits a pure-JSON envelope on stdout by
     contract -- an unswallowed print here would corrupt that JSON. Swallow
     it at the call site rather than changing the shared derivation
     function's behavior for its other, JSON-agnostic caller.
     """
-    agent_bin = claude_klabauter_root / "coordinator" / "bin"
+    agent_bin = agent_klabauter_root / "coordinator" / "bin"
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         return _derive_agent_helper_target_map(agent_bin)
 
 
 def forwarder_body_is_ours(path: Path, target: str) -> bool:
-    """True iff `path` holds the forwarder THIS claude-klabauter root's installer
+    """True iff `path` holds the forwarder THIS agent-klabauter root's installer
     writes for `target` -- the marker line every generated body carries
     (`substrate._AGENT_FORWARDER_MARKER`, interpolated from the same
     constant `_write_agent_forwarder` emits, so the two cannot drift) plus
@@ -319,7 +319,7 @@ def forwarder_body_is_ours(path: Path, target: str) -> bool:
     Existence alone is not the post-condition. A settings-home `bin/` is a
     single directory that every engine root on the box installs into, and a
     forwarder written from a DIFFERENT root imports that root's resolution
-    shim (`_resolve_claude_klabauter` rather than `_resolve_claude_klabauter`) or
+    shim (`_resolve_agent_klabauter` rather than `_resolve_agent_klabauter`) or
     execs a renamed target -- a file that exists, satisfies an
     existence-only count, and rc=1s on invocation.
     """
@@ -331,7 +331,7 @@ def forwarder_body_is_ours(path: Path, target: str) -> bool:
 
 
 def _byte_copied_body_matches_source(
-    installed_name: str, path: Path, claude_klabauter_root: Path
+    installed_name: str, path: Path, agent_klabauter_root: Path
 ) -> bool:
     """True iff `installed_name` is a BYTE-COPIED bin member
     (`substrate.BYTE_COPIED_BIN_SOURCES`) and the installed file's bytes are
@@ -361,13 +361,13 @@ def _byte_copied_body_matches_source(
         return False
     try:
         if installed_name == "claude-author":
-            # Judged against the registered engine's wrapper, never the claude-klabauter
+            # Judged against the registered engine's wrapper, never the agent-klabauter
             # tree when an engine is registered.
             from coordinator_core.install._shared import claude_author_wrapper_source
 
-            source = claude_author_wrapper_source(claude_klabauter_root)
+            source = claude_author_wrapper_source(agent_klabauter_root)
         else:
-            source = claude_klabauter_root.joinpath(*rel)
+            source = agent_klabauter_root.joinpath(*rel)
         return source.read_bytes() == path.read_bytes()
     except OSError:
         return False
@@ -514,7 +514,7 @@ def _publish_config_applies() -> bool:
         return True
 
 
-def check_settings_home(settings_home_path: Path, claude_klabauter_root: Path) -> SettingsHomeReport:
+def check_settings_home(settings_home_path: Path, agent_klabauter_root: Path) -> SettingsHomeReport:
     """Stat the settings home and report what is actually there.
 
     Mutation-test contract: this must fail when the settings home stops
@@ -565,7 +565,7 @@ def check_settings_home(settings_home_path: Path, claude_klabauter_root: Path) -
     report.members.extend(resolver_shim_members(settings_home_path, resolved_engine_root.root))
 
     try:
-        expected = expected_forwarders(claude_klabauter_root)
+        expected = expected_forwarders(agent_klabauter_root)
     except OSError as exc:
         report.forwarder_derivation_error = str(exc)
         return report
@@ -646,7 +646,7 @@ def check_settings_home(settings_home_path: Path, claude_klabauter_root: Path) -
             continue
         if forwarder_body_is_ours(path, target):
             present_count += 1
-        elif _byte_copied_body_matches_source(installed_name, path, claude_klabauter_root):
+        elif _byte_copied_body_matches_source(installed_name, path, agent_klabauter_root):
             byte_copied.append(installed_name)
             present_count += 1
         else:
@@ -676,7 +676,7 @@ def format_report_lines(report: SettingsHomeReport) -> list[str]:
     """Human-readable PASS/FAIL lines for the `scripts/setup.py` report step.
 
     An absent OPTIONAL member renders SKIP, not FAIL -- it is enumerated
-    because DoE named the namespace, not demanded because claude-klabauter installs it.
+    because DoE named the namespace, not demanded because agent-klabauter installs it.
     """
     lines: list[str] = []
     for m in report.members:

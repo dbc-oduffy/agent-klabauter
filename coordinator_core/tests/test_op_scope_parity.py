@@ -47,7 +47,7 @@ def test_deliverable_rollup_is_common_dir_scoped():
     main-worktree-rooted state/, so dispatch must supply the worktree common_dir. A missing
     keying entry silently degrades it to central-scope (repo_root=None → empty for every
     deliverable); the command-type smoke caught exactly that regression at execute time.
-    Spec: docs/plans/2026-07-06-claude-klabauter-deliverable-spine-factsupply-op.md § C2/C3."""
+    Spec: docs/plans/2026-07-06-agent-klabauter-deliverable-spine-factsupply-op.md § C2/C3."""
     assert _OP_KEY_SCOPE.get("deliverable.rollup") == "common_dir"
     assert "deliverable.rollup" in WORKTREE_SCOPED_OPS
 

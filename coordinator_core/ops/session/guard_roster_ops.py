@@ -13,7 +13,7 @@ bookkeeping, not advisory) — so exactly one of the six names below is
 carrier-delivered. Of the rest, `suggest_sonnet_research` and
 `nudge_named_agent_report_delivery` have their own separate live
 registrations; `nudge_foreground_agent_dispatch`'s DoE script is fully
-deregistered and its logic now runs as a pure-Python port with no claude-klabauter call
+deregistered and its logic now runs as a pure-Python port with no agent-klabauter call
 at all; `nudge_em_code_dispatch` has zero registrations under any name;
 `nudge_unauthorized_handoff`'s logic is reached by direct function import
 (`nudge_unauthorized_handoff.advisory_text(...)`), bypassing the RPC op key
@@ -41,14 +41,14 @@ See also: docs/reference/hook-delivery-manifest.md § Natural emitter source
 ("postuse-advisory-dispatch.py ... resolves into coordinator_core.hooks,
 whose ops register by import-time side effect with no listing API").
 
-Scope of "the advisory op set" (read from claude-klabauter's tree, not asserted from
+Scope of "the advisory op set" (read from agent-klabauter's tree, not asserted from
 outside it): `coordinator_core/hooks/__init__.py`'s own module docstring
 names exactly six ops under "Advisory hook ops ported from ~/.claude
 advisory/nudge command hooks (pcore-04, D4)" —
 nudge_foreground_agent_dispatch, suggest_sonnet_research,
 nudge_em_code_dispatch, nudge_unauthorized_handoff,
 postuse_advisory_dispatch, nudge_named_agent_report_delivery. That prose
-grouping is the only boundary claude-klabauter's tree draws between "advisory" and
+grouping is the only boundary agent-klabauter's tree draws between "advisory" and
 the package's other two populations — bookkeeping ops that write
 `.coordinator-local/coordinator-sessions/`, and the zero-tool-use/arrival-check detection
 ops — there is no data structure encoding it anywhere in this tree, only

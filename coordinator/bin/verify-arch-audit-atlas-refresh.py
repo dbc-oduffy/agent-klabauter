@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# verify-arch-audit-atlas-refresh.py — CLI trampoline over claude-klabauter
+# verify-arch-audit-atlas-refresh.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.verify_arch_audit_atlas_refresh.
 #
 # Pre-commit gate helper for /architecture-audit Step 6.5. Verifies that the
@@ -25,7 +25,7 @@
 # Exit code: always 0 (informational — caller decides whether to abort),
 # INCLUDING on a engine-root resolution or import (transport) failure — this
 # is a never-block-shaped gate (mirrors the bash oracle's own always-exit-0
-# contract), so a claude-klabauter-link failure degrades to a stdout `FAIL:` line
+# contract), so a agent-klabauter-link failure degrades to a stdout `FAIL:` line
 # (fail-safe — visible to the operator, not silently rubber-stamped as
 # PASS) rather than a distinct exit code no caller was ever wired to handle.
 #
@@ -64,7 +64,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -80,7 +80,7 @@ def main(argv: "list[str] | None" = None) -> int:
         )
         print(
             "FAIL: /architecture-audit Step 6.5 atlas-refresh gate could not run "
-            "(claude-klabauter-link resolution failed) — treat as gate-not-satisfied and retry."
+            "(agent-klabauter-link resolution failed) — treat as gate-not-satisfied and retry."
         )
         return 0
     except ImportError as exc:
@@ -90,7 +90,7 @@ def main(argv: "list[str] | None" = None) -> int:
         )
         print(
             "FAIL: /architecture-audit Step 6.5 atlas-refresh gate could not run "
-            "(claude-klabauter-link import failed) — treat as gate-not-satisfied and retry."
+            "(agent-klabauter-link import failed) — treat as gate-not-satisfied and retry."
         )
         return 0
 
@@ -103,7 +103,7 @@ def main(argv: "list[str] | None" = None) -> int:
         )
         print(
             "FAIL: /architecture-audit Step 6.5 atlas-refresh gate could not run "
-            "(claude-klabauter-link import failed) — treat as gate-not-satisfied and retry."
+            "(agent-klabauter-link import failed) — treat as gate-not-satisfied and retry."
         )
         return 0
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 _USAGE_TEXT = """
-reassess-goal-krs — CLI trampoline over claude-klabauter coordinator_core.goals.reassess_krs.
+reassess-goal-krs — CLI trampoline over agent-klabauter coordinator_core.goals.reassess_krs.
 
 Weekly KR re-assessment for per-repo state/goals/*.yaml goal artifacts. For each
 active goal, parses the key_results[] YAML list block and correlates each KR's

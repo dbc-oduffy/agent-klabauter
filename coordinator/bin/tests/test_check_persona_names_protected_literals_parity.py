@@ -1,8 +1,8 @@
 """Pin: the mirror identity gate's PROTECTED_LITERALS list agrees with the store.
 
-The checker (`dist/mirror-native/claude-klabauter/.github/scripts/check-persona-names.py`)
+The checker (`dist/mirror-native/agent-klabauter/.github/scripts/check-persona-names.py`)
 cannot import `setup/percolate-hooks/percolate-store.yaml` directly -- it must run
-standalone against a published mirror with no `claude-klabauter` sibling guaranteed
+standalone against a published mirror with no `agent-klabauter` sibling guaranteed
 present -- so its `PROTECTED_LITERALS` tuple is a hand-carried copy of the store's
 `base.protected_literals`. This test is the parity mechanism that stops the two from
 silently drifting apart (the same role `_repo.py`'s `SKIP_DIR_NAMES` docstring names
@@ -17,7 +17,7 @@ import yaml
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 _CHECKER_PATH = (
-    _REPO_ROOT / "dist" / "mirror-native" / "claude-klabauter" / ".github" / "scripts"
+    _REPO_ROOT / "dist" / "mirror-native" / "agent-klabauter" / ".github" / "scripts"
     / "check-persona-names.py"
 )
 _STORE_PATH = _REPO_ROOT / "setup" / "percolate-hooks" / "percolate-store.yaml"

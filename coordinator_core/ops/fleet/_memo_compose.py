@@ -96,15 +96,15 @@ def _resolve_engine_sender_id(root: Optional[str] = None) -> str:
     probe (`_resolve_repo_root()`) for a genuinely rootless caller (e.g.
     memo.list's preview, which has no `repo_root` param at all).
 
-    Replaces the old `_ENGINE_ACTOR_ID = "claude-klabauter-engine"` literal (deleted
+    Replaces the old `_ENGINE_ACTOR_ID = "agent-klabauter-engine"` literal (deleted
     2026-09-12, DoE `e267d18336`). That literal was justified in this
     module's history by a "DoE Ask-1 concurrence: consumers key on the file
     at the path, not on the writing process — an engine actor-id in from: is
     sufficient" — coordinator-content-repo-bc WITHDREW that concurrence at `e267d18336`.
-    The publish transform rewrites repo names as a CONTENT rewrite (`claude-klabauter`
-    -> `claude-klabauter`), so a literal constant is rewritable by the same
+    The publish transform rewrites repo names as a CONTENT rewrite (`agent-klabauter`
+    -> `agent-klabauter`), so a literal constant is rewritable by the same
     transform regardless of what string it holds — the published engine
-    shipped memos signed `claude-klabauter-engine`, a wire identity no
+    shipped memos signed `agent-klabauter-engine`, a wire identity no
     receiver table knows, observed landing unreplyable in real inboxes. The
     fix is not a better constant; it is resolving to a REGISTERED RECEIVER,
     which `cross-repo-memo --list-receivers` can mechanically check.
@@ -116,8 +116,8 @@ def _resolve_engine_sender_id(root: Optional[str] = None) -> str:
       2. If that root is a registered publish-target mirror
          (`_publish_mirror_path_match`), resolve to the mirror's declared
          `.owner` — the receiver table's own answer for this exact case:
-         `claude-klabauter-em` (a mirror, not a receiver) is owned by
-         `claude-klabauter-em`, so a published-mirror engine resolves to the
+         `agent-klabauter-em` (a mirror, not a receiver) is owned by
+         `agent-klabauter-em`, so a published-mirror engine resolves to the
          OWNER, never the mirror's own unaddressable alias.
       3. Otherwise, the ordinary repo-root -> EM-id resolution
          (`coordinator_core.machine_resolver.em_id_for_root`), against the

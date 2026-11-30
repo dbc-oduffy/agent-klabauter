@@ -223,7 +223,7 @@ class TestFiveQuestionsDocCitationResolvesInConsumerRepos:
         )
         reason = _deny_reason(result)
         assert "queue-admission-five-questions.md" in reason
-        assert "claude-klabauter engine repo" in reason
+        assert "agent-klabauter engine repo" in reason
 
 
 class TestBlockScalarJustificationIsNotTrivial:

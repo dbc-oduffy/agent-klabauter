@@ -59,14 +59,14 @@ def test_files_differ_true_when_dst_missing(tmp_path):
 
 def test_requested_names_comma_split_selects_exact_names():
     class FakeArgs:
-        target = "claude-klabauter,claude-klabauter-bin"
+        target = "agent-klabauter,agent-klabauter-bin"
 
     args = FakeArgs()
     requested_names = (
         [n.strip() for n in args.target.split(",") if n.strip()] if args.target else []
     )
-    assert requested_names == ["claude-klabauter", "claude-klabauter-bin"]
-    assert "claude-klabauter-lib" not in requested_names
+    assert requested_names == ["agent-klabauter", "agent-klabauter-bin"]
+    assert "agent-klabauter-lib" not in requested_names
 
 
 def test_requested_names_empty_means_unfiltered():
@@ -91,7 +91,7 @@ def test_delta_flags_still_parse_as_no_ops():
 def test_compute_delta_invalidation_signature_changes_on_store_edit(tmp_path):
     store_path = tmp_path / "percolate-store.yaml"
     store_path.write_text("schema_version: '1.0.0'\n", encoding="utf-8")
-    engine_ctx = publish.PercolateEngineContext(engine_claude_klabauter=None, store=None)
+    engine_ctx = publish.PercolateEngineContext(engine_agent_klabauter=None, store=None)
     sig1 = publish.compute_delta_invalidation_signature(store_path, engine_ctx)
     store_path.write_text("schema_version: '1.0.0'\nextra: true\n", encoding="utf-8")
     sig2 = publish.compute_delta_invalidation_signature(store_path, engine_ctx)
@@ -101,7 +101,7 @@ def test_compute_delta_invalidation_signature_changes_on_store_edit(tmp_path):
 def test_compute_delta_invalidation_signature_stable_when_nothing_changes(tmp_path):
     store_path = tmp_path / "percolate-store.yaml"
     store_path.write_text("schema_version: '1.0.0'\n", encoding="utf-8")
-    engine_ctx = publish.PercolateEngineContext(engine_claude_klabauter=None, store=None)
+    engine_ctx = publish.PercolateEngineContext(engine_agent_klabauter=None, store=None)
     sig1 = publish.compute_delta_invalidation_signature(store_path, engine_ctx)
     sig2 = publish.compute_delta_invalidation_signature(store_path, engine_ctx)
     assert sig1 == sig2
@@ -128,7 +128,7 @@ def _fake_engine(tmp_path):
     # Compiled under the entry's own filename so `inspect.getfile` resolves to it, with no import.
     exec(compile("def run_percolate():\n    return None\n", str(entry), "exec"), namespace)
     module = types.SimpleNamespace(run_percolate=namespace["run_percolate"])
-    return core, publish.PercolateEngineContext(engine_claude_klabauter=module, store=None)
+    return core, publish.PercolateEngineContext(engine_agent_klabauter=module, store=None)
 
 
 def test_signature_ignores_an_op_outside_the_transform_import_closure(tmp_path):

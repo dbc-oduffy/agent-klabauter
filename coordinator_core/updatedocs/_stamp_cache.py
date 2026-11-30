@@ -6,7 +6,7 @@ Purpose: a detector reads a file's frontmatter head only when its (size, mtime_n
 moved since the verdict was stored. Stats come from the directory listing
 (`os.scandir`), which on Windows costs no syscall per file.
 
-Invariants: the cache lives at `<repo>/.git/claude-klabauter-updatedocs-<name>.json`; a repo
+Invariants: the cache lives at `<repo>/.git/agent-klabauter-updatedocs-<name>.json`; a repo
 without a `.git` directory has no cache. A corrupt, unreadable or foreign file reads
 as empty and a failed write is ignored. Every entry set is stamped with the size and
 mtime of the code files that produce the verdicts, so editing the detector, the
@@ -46,7 +46,7 @@ class StampCache:
         git_dir = os.path.join(str(repo_root), ".git")
         if not os.path.isdir(git_dir):
             return
-        self._path = os.path.join(git_dir, f"claude-klabauter-updatedocs-{name}.json")
+        self._path = os.path.join(git_dir, f"agent-klabauter-updatedocs-{name}.json")
         try:
             with open(self._path, encoding="utf-8") as f:
                 data = json.load(f)

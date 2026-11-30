@@ -17,7 +17,7 @@ had just read. Every failure mode that example carries is a copying failure:
 This module makes the fire a QUERY over the frozen report rather than an assembly step.
 It derives every per-baton field from the engine's own answer, splits the wave into
 fires at the documented cap, and emits one standalone `.mjs` per fire — bound through
-Claude-klabauter's `workflow.bind_args`, never composed here. The EM's remaining act is one
+Agent-klabauter's `workflow.bind_args`, never composed here. The EM's remaining act is one
 `Workflow({scriptPath})` per emitted file, with NO args.
 
 WHAT IT DOES NOT DO. It does not read `blocked_by`, derive a wave, decide candidacy, or
@@ -465,7 +465,7 @@ def _report_predates_a_landing(
     frozen after that landing cannot propose a baton the landing did not hand forward.
     An mtime comparison would rest the same refusal on filesystem metadata that a
     checkout or a sync rewrites without anyone writing the thing it stands for —
-    claude-klabauter-1e's correction to the first-proposed fix, and the reason this reads
+    agent-klabauter-1e's correction to the first-proposed fix, and the reason this reads
     a declaration instead.
 
     Returns the refusal text, or "" when nothing is wrong or nothing can be decided.
@@ -821,7 +821,7 @@ def _bind(
     args: dict,
     live_engine_tree: bool = False,
 ) -> str:
-    """Compose the standalone script through claude-klabauter's `workflow.bind_args`, IN-PROCESS.
+    """Compose the standalone script through agent-klabauter's `workflow.bind_args`, IN-PROCESS.
 
     Delegated, never reimplemented: the binding rule (where the literal goes, which
     sources are refused) is engine-owned, and a second composer here is how the two
@@ -1917,7 +1917,7 @@ def main(argv=None) -> int:
         print(
             "  WARNING: non-POSIX host with no settings home. The injected CLI literals "
             "carry no environment prefix (`VAR=x cmd` is not a command here), so "
-            "`review-findings-ledger` may fail CLAUDE_KLABAUTER_ROOT resolution inside a "
+            "`review-findings-ledger` may fail AGENT_KLABAUTER_ROOT resolution inside a "
             "dispatched agent, where its diagnostic is not read. Resolve the CLIs "
             "explicitly with --provision-sidecar-cli.",
             file=sys.stderr,

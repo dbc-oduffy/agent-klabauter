@@ -15,7 +15,7 @@ ADAPTATION (class 1): DoE's `_plugin_root()` resolved via `_engine_root.
 _find_plugin_root` — a `.claude-plugin/`-marker ancestor scan from this
 file's own `__file__`, correct there because that script's `__file__` lived
 inside the doctrine plugin tree. That scan has no analogue here: this op's
-own `__file__` resolves inside the ENGINE (claude-klabauter), never inside the
+own `__file__` resolves inside the ENGINE (agent-klabauter), never inside the
 doctrine plugin DoE ships. `CLAUDE_PLUGIN_ROOT`-anchored resolution is used
 instead — the same substitution `bin_impl_drift.py`'s W4-C4 arrival already
 made for the identical displacement (the harness sets this env var for the

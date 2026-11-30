@@ -51,7 +51,7 @@ using them on a registry that has not declared the bump is mis-declared, and
 silently honouring them would defeat the fail-loud forward-compat contract the
 version field exists for.
 
-Enforcement of all of the above is claude-klabauter-resident by DoE's own declaration —
+Enforcement of all of the above is agent-klabauter-resident by DoE's own declaration —
 `registry.toml`'s header states the shape only and names this reader as the
 place the checks live.
 
@@ -97,7 +97,7 @@ divergences as DATA, not per-script code branches — see snippet_sync.verify):
                       HTML `<!-- BEGIN X -->` form) sitting INSIDE ``` fenced
                       code blocks — an HTML comment cannot live inside a bash
                       fence, so in-fence copies carry shell-comment sentinels
-                      instead (default false; resolve-claude-klabauter-bin ONLY). See
+                      instead (default false; resolve-agent-klabauter-bin ONLY). See
                       snippet_sync.verify for the full dialect semantics.
 
 Negative-spec: this module does filesystem reads (registry.toml, file-exists

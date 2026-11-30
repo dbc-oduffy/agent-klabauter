@@ -1,7 +1,7 @@
 """
 coordinator_core.workday_complete.cockpit_contract_freshness — computes the
 `gates.cockpit_contract_freshness` OBSERVABILITY row `brief.py` emits on
-EVERY `/workday-complete` run, in every repo (not just claude-klabauter's).
+EVERY `/workday-complete` run, in every repo (not just agent-klabauter's).
 
 Purpose: DoE's ceremony Step 10 Final Summary line surfaces whether the
 `cockpit-contract-release` tag (the published pin every repo re-vendors from)
@@ -55,9 +55,9 @@ branch the DoE clone happened to be checked out to):
       never-exiting, zero-network-until-resolved probe may inherit. This
       module reuses `read_content_root()` instead — bootstrap-safe (no
       subprocess) by its own module contract.
-    - Does NOT read claude-klabauter's own
+    - Does NOT read agent-klabauter's own
       `coordinator_core/contract/cockpit_schema/emit_schema.py` literal for
-      any version number — that is what claude-klabauter emits NEXT, not what DoE has
+      any version number — that is what agent-klabauter emits NEXT, not what DoE has
       published. Both `published.contract_version` and
       `candidate.contract_version` are read from the DoE clone's own git
       history via `git show <sha>:coordinator/cockpit-contract/schema/

@@ -2,7 +2,7 @@
 """
 generate-tested-platforms — derive `tested_platforms` from platform-outcome records.
 
-MECHANISM (DR-047: DoE owns the generator; claude-klabauter owns the confirming engine — that
+MECHANISM (DR-047: DoE owns the generator; agent-klabauter owns the confirming engine — that
 half is C3b, out of scope here). `tested_platforms` is a DERIVED field: this script
 reads `state/platform-outcomes/<platform>/<machine>/<surface>.yaml` records (C1's
 schema — coordinator/schemas/platform-outcome.schema.json) and computes the set of
@@ -52,10 +52,10 @@ Windows-clean: no shell-out except a single `git rev-parse HEAD` (guarded via
 `coordinator_core.win_portability.no_console_creationflags()`, a no-op off Windows), no
 expanduser("~")/HOME dependency — repo root defaults to `__file__`-derived (this
 script's own location) but is overridable via `--repo-root` to probe a target repo
-other than claude-klabauter's own checkout; manifest/records paths are then derived from
+other than agent-klabauter's own checkout; manifest/records paths are then derived from
 whichever repo_root is in effect. `coordinator_core` itself is always imported off
 this script's own location, never off `--repo-root`, since `coordinator_core` lives
-in claude-klabauter's checkout regardless of which repo is being probed.
+in agent-klabauter's checkout regardless of which repo is being probed.
 
 Spec backlink: coordinator-content-repo:pln-platform-verified-is-a-distinc-a076aa § C3a1
 """
