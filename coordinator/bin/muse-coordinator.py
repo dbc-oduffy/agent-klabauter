@@ -243,14 +243,23 @@ def _muse_session_facts(session_id: str) -> tuple[str | None, float | None, floa
                 if isinstance(row, dict) and row.get("model_id") == model:
                     limit, cost = row.get("context_limit"), row.get("cost")
         pct = 100.0 * latest_prompt / limit if latest_prompt is not None and type(limit) is int and limit > 0 else None
-        usd = None
+        # Muse's catalog prices no model (cost is null), so fall back to the public rate card:
+        # Meta Model API lists muse-wonder-1.0 at $4 input / $20 output / $0.20 cached per Mtok
+        # (2026-11-30); cache writes bill at the input rate.
+        fallback = {"muse-wonder-1.0": (4.0, 20.0, 0.20, 4.0)}
+        rates = None
         if isinstance(cost, dict):
             rates = [cost.get(k) for k in ("input_per_million", "output_per_million",
                                             "cache_read_per_million", "cache_write_per_million")]
-            counts = [totals.get(k) for k in ("input_tokens", "output_tokens",
-                                               "cache_read_tokens", "cache_write_tokens")]
-            if all(type(v) in (int, float) for v in rates) and all(type(v) is int for v in counts):
-                usd = sum(c * r for c, r in zip(counts, rates)) / 1_000_000
+        if rates is None or not all(type(v) in (int, float) for v in rates):
+            rates = list(fallback.get(model, ()))
+        usd = None
+        # input_tokens includes cache reads, so price only the uncached remainder as input.
+        counts = [max(totals.get("input_tokens", 0) - totals.get("cache_read_tokens", 0), 0),
+                  totals.get("output_tokens"), totals.get("cache_read_tokens"),
+                  totals.get("cache_write_tokens")]
+        if len(rates) == 4 and all(type(v) is int for v in counts):
+            usd = sum(c * r for c, r in zip(counts, rates)) / 1_000_000
         return model, pct, usd
     except Exception:
         return None, None, None
