@@ -304,7 +304,7 @@ def test_the_saved_workflow_follows_the_run_through_this_checkouts_follower_to_i
     script = him.workflow_script()
     assert script.startswith("// coordinator-managed:") and 'name: "coordinator-engine-run"' in script
     assert "args.engine_run_id" in script and "args.native_session_id" in script and '"unknown"' in script
-    assert "export default async function workflow()" in script and "Agent.start" in script
+    assert "export default async function workflow(host)" in script and "host.agent" in script and "Agent.start" not in script and "Phase.create" not in script
     assert "terminal_outcome" in script and "followed_to_end" in script
     follow = json.loads(script.split("const FOLLOW = ", 1)[1].split(";\n", 1)[0])
     assert follow == him.follow_command() and follow.endswith(him.FOLLOW_RUN_FLAG)
@@ -336,23 +336,19 @@ def test_the_saved_workflow_runs_to_the_terminal_outcome_in_a_stubbed_workflow_r
     harness = tmp_path / "run.mjs"
     harness.write_text(
         "const stages = ['minted', 'staged', 'landed'];\n"
-        "const commands = [], logs = [];\n"
+        "const commands = [];\n"
         "globalThis.args = { engine_run_id: 'run-1', native_session_id: 'sess-1' };\n"
-        "globalThis.log = (m) => logs.push(m);\n"
-        "globalThis.WorkflowCommandError = class extends Error {};\n"
-        "globalThis.Phase = { create: async () => ({ log: (m) => logs.push(m) }) };\n"
-        "globalThis.Agent = { start: async (o) => { commands.push(o.input); const s = stages.shift();\n"
-        "  return { latestAttempt: { result: async () => ({ data: { run_id: 'run-1', stage: s, terminal: s === 'landed' ? 'landed' : '' } }) } }; } };\n"
+        "const host = { agent: async (o) => { commands.push(o.input); const s = stages.shift();\n"
+        "  return { data: { run_id: 'run-1', stage: s, terminal: s === 'landed' ? 'landed' : '' } }; } };\n"
         f"const mod = await import({json.dumps(path.as_uri())});\n"
-        "const out = await mod.default();\n"
-        "console.log(JSON.stringify({ out, commands, logs }));\n", encoding="utf-8")
+        "const out = await mod.default(host);\n"
+        "console.log(JSON.stringify({ out, commands }));\n", encoding="utf-8")
     run = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     seen = json.loads(run.stdout)
     assert seen["out"] == {"engine_run_id": "run-1", "stages": ["minted", "staged", "landed"],
-                           "terminal_outcome": "landed", "followed_to_end": True}
+                           "terminal_outcome": "landed", "followed_to_end": True, "refusal": None}
     assert [c.split("sess-1 run-1 ")[1].split("\n")[0] for c in seen["commands"]] == ["-", "minted", "staged"]
-    assert "terminal landed" in seen["logs"] and "stage staged" in seen["logs"]
 
 
 def test_a_follower_that_returns_nothing_ends_the_workflow_without_claiming_completion(tmp_path: Path) -> None:
@@ -366,16 +362,14 @@ def test_a_follower_that_returns_nothing_ends_the_workflow_without_claiming_comp
     path.write_text(him.workflow_script(), encoding="utf-8")
     harness = tmp_path / "run.mjs"
     harness.write_text(
-        "globalThis.args = {};\nglobalThis.log = () => {};\n"
-        "globalThis.WorkflowCommandError = class extends Error {};\n"
-        "globalThis.Phase = { create: async () => ({ log: () => {} }) };\n"
-        "globalThis.Agent = { start: async () => ({ latestAttempt: { result: async () => ({ data: null }) } }) };\n"
+        "globalThis.args = {};\n"
+        "const host = { agent: async () => ({ data: null }) };\n"
         f"const mod = await import({json.dumps(path.as_uri())});\n"
-        "console.log(JSON.stringify(await mod.default()));\n", encoding="utf-8")
+        "console.log(JSON.stringify(await mod.default(host)));\n", encoding="utf-8")
     run = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == {"engine_run_id": "unknown", "stages": [], "terminal_outcome": None,
-                                      "followed_to_end": False}
+                                      "followed_to_end": False, "refusal": "follower returned no stage"}
 
 
 def test_the_saved_workflow_lands_where_muse_reads_it_not_under_muse_home(tmp_path: Path) -> None:

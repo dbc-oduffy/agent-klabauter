@@ -226,8 +226,14 @@ def test_the_row_shows_the_registered_address_and_reproducible_dollars(tmp_path,
     store = _store(tmp_path)
     store.publish(registered_session_owner(SID), run=SessionRun("run-77", "running"),
                   usage=(_usage(i=M, o=M),))
-    assert mc.status_row(SID, store) == "repo-muse-ab-1 · ~$18.00 · run run-77 running"
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$18.00 · run run-77 running"
     assert mc.status_row(SID, store) == mc.status_row(SID, store)
+
+
+def test_the_row_shows_model_context_gauge_and_estimated_cost_from_native_facts(tmp_path, monkeypatch):
+    _registry(monkeypatch, {SID: _row()})
+    row = mc.status_row(SID, _store(tmp_path), facts=lambda sid: ("muse-wonder-1.0", 54.0, 117.41))
+    assert row == "repo-muse-ab-1 · muse-wonder-1.0 · \u25b0\u25b0\u25b0\u25b1\u25b1 54% ctx · ~$117.41"
 
 
 def test_a_terminal_outcome_replaces_the_stage_in_the_row(tmp_path, monkeypatch):
@@ -238,29 +244,29 @@ def test_a_terminal_outcome_replaces_the_stage_in_the_row(tmp_path, monkeypatch)
     store = _store(tmp_path)
     store.publish(registered_session_owner(SID), run=SessionRun("run-77", "done", terminal_outcome="landed"),
                   usage=(_usage(),))
-    assert mc.status_row(SID, store) == "repo-muse-ab-1 · ~$0.00 · run run-77 landed"
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$0.00 · run run-77 landed"
 
 
 def test_without_the_muse_provider_the_address_and_dollars_show_unknown(tmp_path, monkeypatch):
     from coordinator_core.session import external_registry
 
     monkeypatch.setattr(external_registry, "PROVIDERS", ("codex", "agy", "grok", "mistral"))
-    assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown"
+    assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown · unknown"
 
 
 def test_a_registered_session_without_a_status_record_shows_its_registered_name(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: _row()})
-    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown"
+    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown"
 
 
 def test_a_registration_without_a_versioned_address_still_shows_unknown(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: {**_row(), "address_version": 0}})
-    assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown"
+    assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown · unknown"
 
 
 def test_another_uuid_never_borrows_a_registered_address(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: _row()})
-    assert mc.status_row("01a229a1-22f3-7ae3-9268-af9da81f4449", _store(tmp_path)) == "unknown · unknown"
+    assert mc.status_row("01a229a1-22f3-7ae3-9268-af9da81f4449", _store(tmp_path)) == "unknown · unknown · unknown"
 
 
 def test_status_row_flag_prints_the_row_and_never_resolves_a_binary(monkeypatch, capsys):
@@ -297,7 +303,7 @@ def test_a_row_for_this_process_birth_shows_its_registered_address(tmp_path, mon
     _registry_row(tmp_path, monkeypatch, start_epoch=None)
     store = _store(tmp_path)
     store.publish(registered_session_owner(SID), usage=(_usage(i=M),))
-    assert mc.status_row(SID, store) == "repo-muse-ab-1 · ~$3.00"
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$3.00"
 
 
 def test_a_stale_address_with_the_wrong_birth_shows_unknown(tmp_path, monkeypatch):
@@ -308,7 +314,7 @@ def test_a_stale_address_with_the_wrong_birth_shows_unknown(tmp_path, monkeypatc
     store.publish(SessionOwner(SID, "gen-1", "repo-muse-ab-1"), usage=(_usage(i=M),))
     path = tmp_path / "settings" / "host-sessions" / "muse" / f"{SID}.json"
     path.write_text(json.dumps({**json.loads(path.read_text()), "start_epoch": 1_000_000}))
-    assert mc.status_row(SID, store) == "unknown · unknown"
+    assert mc.status_row(SID, store) == "unknown · unknown · unknown"
 
 
 WF_NAME = "coordinator-engine-run"
@@ -425,7 +431,7 @@ def test_an_unsafe_session_id_never_reaches_a_path_or_the_engine(tmp_path, bad):
         assert _hook(event, _hook_payload(session_id=bad), tmp_path, submit,
                      lookup=lambda sid: {"name": "x", "address_version": 1}) is None
     assert submit.calls == [] and not (tmp_path / "corr").exists() and not (tmp_path / "escape").exists()
-    assert mc.status_row(bad, object()) == "unknown · unknown"
+    assert mc.status_row(bad, object()) == "unknown · unknown · unknown"
 
 
 def test_a_safe_id_is_matched_in_full_and_a_dot_only_name_is_refused():
@@ -595,17 +601,17 @@ def _pipe_row(tmp_path, monkeypatch, *, lookups, sizes, lines, **kw):
     return reason, out.decode()
 
 
-def test_the_row_paints_the_last_line_reversed_between_cursor_save_and_restore(tmp_path, monkeypatch):
+def test_the_row_paints_plainly_on_a_reserved_last_line_between_cursor_save_and_restore(tmp_path, monkeypatch):
     _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}], sizes=[(80, 24)], lines=["repo-muse-ab-1 · ~$1.00"],
                        iterations=1)
-    assert out == "\x1b7\x1b[24;1H\x1b[2K\x1b[7mrepo-muse-ab-1 · ~$1.00\x1b[0m\x1b8"
+    assert out == "\x1b7\x1b[1;23r\x1b[24;1H\x1b[2Krepo-muse-ab-1 · ~$1.00\x1b8" and "\x1b[7m" not in out
 
 
 def test_an_unchanged_line_is_not_repainted_but_a_change_or_a_resize_is(tmp_path, monkeypatch):
     _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}] * 4, sizes=[(80, 24), (80, 24), (80, 24), (60, 10)],
                        lines=["a", "a", "b", "b"], iterations=4)
     assert out.count("\x1b7") == 3
-    assert "\x1b[24;1H\x1b[2K\x1b[7ma" in out and "\x1b[24;1H\x1b[2K\x1b[7mb" in out and "\x1b[10;1H\x1b[2K\x1b[7mb" in out
+    assert "\x1b[24;1H\x1b[2Ka" in out and "\x1b[24;1H\x1b[2Kb" in out and "\x1b[10;1H\x1b[2Kb" in out
 
 
 def test_the_row_is_repainted_on_its_interval_so_a_host_repaint_is_undone(tmp_path, monkeypatch):
@@ -616,14 +622,14 @@ def test_the_row_is_repainted_on_its_interval_so_a_host_repaint_is_undone(tmp_pa
 
 def test_a_line_wider_than_the_terminal_is_cut_to_fit(tmp_path, monkeypatch):
     _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}], sizes=[(10, 5)], lines=["0123456789ABCDEF"], iterations=1)
-    assert "\x1b[7m012345678\x1b[0m" in out
+    assert "\x1b[2K012345678\x1b8" in out
 
 
 def test_the_row_ends_and_is_cleared_once_the_registration_is_gone(tmp_path, monkeypatch):
     reason, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}, None, None], sizes=[(80, 24)] * 4,
                             lines=["a", "a", "a"], iterations=10)
     assert reason == "ended"
-    assert out.endswith("\x1b7\x1b[24;1H\x1b[2K\x1b8")
+    assert out.endswith("\x1b7\x1b[r\x1b[24;1H\x1b[2K\x1b8")
 
 
 def test_a_session_that_never_registers_ends_after_the_grace(tmp_path, monkeypatch):
@@ -666,8 +672,8 @@ def test_the_follower_renders_the_same_text_as_the_status_row_flag(tmp_path, mon
     os.close(w)
     painted = os.read(r, 65536).decode()
     os.close(r)
-    assert mc.status_row(SID, store) == "repo-muse-ab-1 · ~$18.00 · run run-77 staged"
-    assert f"\x1b[7m{mc.status_row(SID, store)}\x1b[0m" in painted
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$18.00 · run run-77 staged"
+    assert mc.status_row(SID, store) in painted and "\x1b[7m" not in painted
 
 
 def test_the_session_start_hook_starts_one_follower_per_session(tmp_path):

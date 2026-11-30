@@ -204,8 +204,65 @@ def _registered_name(session_id: str) -> str:
         return UNKNOWN
 
 
-def status_row(session_id: str, store=None) -> str:
-    """`address · ~$usd[ · run <engine run id> <stage>]` for one exact native session UUID; any field
+def _muse_session_facts(session_id: str) -> tuple[str | None, float | None, float | None]:
+    """(model, context % of the model's context limit, estimated USD) from Muse's own session log.
+
+    Muse publishes no SessionStatus usage for itself, so the follower reads the native log:
+    the newest `model_completed` event's `estimated_prompt_tokens` over the model catalog's
+    `context_limit` is the context gauge, and its summed usage priced by the catalog's `cost`
+    (when the catalog prices the model at all) is the estimated spend. Unobserved is None.
+    """
+    try:
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+        logs = sorted((data_home / "muse" / "sessions").glob(f"*/*/*/{session_id}/session.jsonl"))
+        if not logs:
+            return None, None, None
+        model, latest_prompt, totals = None, None, {}
+        for line in logs[-1].read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                event = (json.loads(line).get("payload") or {}).get("event") or {}
+            except ValueError:
+                continue
+            if event.get("kind") != "model_completed":
+                continue
+            model = event.get("model") or model
+            if type(event.get("estimated_prompt_tokens")) is int:
+                latest_prompt = event["estimated_prompt_tokens"]
+            for key, value in (event.get("usage") or {}).items():
+                if type(value) is int:
+                    totals[key] = totals.get(key, 0) + value
+        if model is None:
+            return None, None, None
+        limit, cost = None, None
+        for catalog in (data_home / "muse" / "model-catalog").glob("*.json"):
+            try:
+                rows = json.loads(catalog.read_text(encoding="utf-8")).get("rows") or []
+            except (OSError, ValueError):
+                continue
+            for row in rows:
+                if isinstance(row, dict) and row.get("model_id") == model:
+                    limit, cost = row.get("context_limit"), row.get("cost")
+        pct = 100.0 * latest_prompt / limit if latest_prompt is not None and type(limit) is int and limit > 0 else None
+        usd = None
+        if isinstance(cost, dict):
+            rates = [cost.get(k) for k in ("input_per_million", "output_per_million",
+                                            "cache_read_per_million", "cache_write_per_million")]
+            counts = [totals.get(k) for k in ("input_tokens", "output_tokens",
+                                               "cache_read_tokens", "cache_write_tokens")]
+            if all(type(v) in (int, float) for v in rates) and all(type(v) is int for v in counts):
+                usd = sum(c * r for c, r in zip(counts, rates)) / 1_000_000
+        return model, pct, usd
+    except Exception:
+        return None, None, None
+
+
+def _gauge(pct: float) -> str:
+    filled = max(0, min(5, round(pct / 20)))
+    return "▰" * filled + "▱" * (5 - filled) + f" {pct:.0f}% ctx"
+
+
+def status_row(session_id: str, store=None, facts=None) -> str:
+    """`address · [model ·] gauge · ~$usd[ · run <engine run id> <stage>]` for one exact native session UUID; any field
     that is not observed prints `unknown`, and the registry's absence of the UUID prints `unknown` for the address."""
     status = None
     try:
@@ -223,7 +280,14 @@ def status_row(session_id: str, store=None) -> str:
         status = None
     address = status.owner.alias if status is not None and status.owner.alias else _registered_name(session_id)
     usd = usage_usd(status.usage) if status is not None else None
-    cells = [address, UNKNOWN if usd is None else f"~${usd:.2f}"]
+    model, pct, log_usd = (facts or _muse_session_facts)(session_id) if _safe_id(session_id) else (None, None, None)
+    if usd is None:
+        usd = log_usd
+    cells = [address]
+    if model:
+        cells.append(model)
+    cells.append(UNKNOWN if pct is None else _gauge(pct))
+    cells.append(UNKNOWN if usd is None else f"~${usd:.2f}")
     if status is not None and status.run is not None:
         cells.append(f"run {status.run.run_id} {status.run.terminal_outcome or status.run.stage}")
     return " · ".join(cells)
@@ -437,13 +501,17 @@ def follow_run(session_id: str, run_id: str, after: str, *, store=None, sleep=ti
 
 
 def paint_row(fd: int, line: str, rows: int, cols: int) -> None:
-    """Draw `line` reversed on the terminal's last row between a cursor save and restore."""
+    """Draw `line` plainly on a row reserved from the host: the scroll region is shrunk to
+    rows 1..rows-1 so host output scrolls above this line instead of the line replacing
+    the host's own last row. No reverse video — the row keeps the terminal's default styling."""
     text = line[: max(cols - 1, 0)]
-    os.write(fd, f"\x1b7\x1b[{rows};1H\x1b[2K\x1b[7m{text}\x1b[0m\x1b8".encode("utf-8"))
+    reserve = f"\x1b[1;{rows - 1}r" if rows >= 2 else ""
+    os.write(fd, f"\x1b7{reserve}\x1b[{rows};1H\x1b[2K{text}\x1b8".encode("utf-8"))
 
 
 def clear_row(fd: int, rows: int) -> None:
-    os.write(fd, f"\x1b7\x1b[{rows};1H\x1b[2K\x1b8".encode("utf-8"))
+    """Clear the reserved row and hand the full scroll region back to the host."""
+    os.write(fd, f"\x1b7\x1b[r\x1b[{rows};1H\x1b[2K\x1b8".encode("utf-8"))
 
 
 def row_follow(session_id: str, fd: int, *, store=None, lookup=None, size=None, sleep=time.sleep,

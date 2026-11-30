@@ -67,9 +67,11 @@ FOLLOW_RUN_FLAG = "--follow-run"
 ROW_HOOK_FLAG = "--status-row-start"
 ROW_HOOK_EVENT = "SessionStart"
 
-# external-constraint: muse 1.4.25 workflow API v2 scripts have no shell, fetch or sleep and must start
-# at least one Agent; the child agent is the only process that can read the engine's run state, so it
-# runs one `--follow-run` command per step and submits the JSON that command prints.
+# external-constraint: a muse launch selects the workflow API v1 host profile by default, and a
+# v2-only script (Agent.start/Phase.create) is refused at launch with workflow_api_profile_mismatch,
+# so this script uses the v1 module shape: `workflow(host)` and `host.agent`. A v1 child agent is
+# still the only process that can read the engine's run state, so it runs one `--follow-run`
+# command per step and submits the JSON that command prints.
 _WORKFLOW_TEMPLATE = """\
 // coordinator-managed: follows the engine run bound to this launch by the muse-coordinator workflow hook
 export const meta = {
@@ -84,20 +86,9 @@ const SCHEMA = {
   required: ["run_id", "stage", "terminal"],
   properties: { run_id: { type: "string" }, stage: { type: "string" }, terminal: { type: "string" } },
 };
-export default async function workflow() {
+export default async function workflow(host) {
   const run = typeof args.engine_run_id === "string" && SAFE.test(args.engine_run_id) ? args.engine_run_id : "unknown";
   const session = typeof args.native_session_id === "string" && SAFE.test(args.native_session_id) ? args.native_session_id : "unknown";
-  let phase = null;
-  for (const options of [{ key: "engine-run" }, { title: "Engine run " + run }]) {
-    try {
-      phase = await Phase.create(options);
-      break;
-    } catch (error) {
-      if (!(error instanceof WorkflowCommandError)) throw error;
-    }
-  }
-  const note = (message) => (phase ? phase.log(message) : log(message));
-  note("coordinator engine run " + run);
   const stages = [];
   let after = "-";
   let terminal = "";
@@ -106,35 +97,26 @@ export default async function workflow() {
     const command = FOLLOW + " " + session + " " + run + " " + after;
     let seen = null;
     try {
-      const options = {
-        name: "follow-" + step,
+      const result = await host.agent({
+        label: "follow-" + step,
         input: "Call the bash tool once with exactly this command and no other tool: " + command +
           "\\nThen submit_result with the JSON line it printed (run_id, stage, terminal) and nothing else.",
         schema: SCHEMA,
-      };
-      if (phase) options.phase = phase;
-      const agent = await Agent.start(options);
-      const result = await agent.latestAttempt.result();
+      });
       seen = result && result.data ? result.data : null;
     } catch (error) {
-      if (!(error instanceof WorkflowCommandError)) throw error;
-      refusal = error.code + ": " + error.message;
+      refusal = String(error && error.message ? error.message : error);
       break;
     }
     if (!seen || typeof seen.stage !== "string" || !SAFE.test(seen.stage)) {
       refusal = "follower returned no stage";
       break;
     }
-    if (seen.stage !== after) {
-      stages.push(seen.stage);
-      note("stage " + seen.stage);
-    }
+    if (seen.stage !== after) stages.push(seen.stage);
     after = seen.stage;
     terminal = typeof seen.terminal === "string" ? seen.terminal : "";
   }
-  if (terminal !== "") note("terminal " + terminal);
-  else if (refusal !== "") note("not followed to the end: " + refusal);
-  return { engine_run_id: run, stages, terminal_outcome: terminal || null, followed_to_end: terminal !== "" };
+  return { engine_run_id: run, stages, terminal_outcome: terminal || null, followed_to_end: terminal !== "", refusal: refusal || null };
 }
 """
 
