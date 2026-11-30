@@ -15,6 +15,7 @@ from _unimatrix.paths import box_id, is_ip_literal, local_box, safe_alias
 VENDORS = ("codex", "agy", "grok", "mistral", "muse")
 VENDOR_FIELD = "unimatrixVendor"
 BOX_FIELD = "unimatrixBox"
+FAR_LIVE_AT_FIELD = "unimatrixFarLiveAt"
 PROVENANCE_FIELDS = ("peer", "vendor", "target", "router_pid", "msg_id")
 
 _RE_CACHE = {}
@@ -288,7 +289,7 @@ def split_by_box(rows, local_box_name, self_name=None):
 
 
 __all__ = [
-    "BOX_FIELD", "PROVENANCE_FIELDS", "PeerConfigError", "VENDOR_FIELD", "VENDORS",
+    "BOX_FIELD", "FAR_LIVE_AT_FIELD", "PROVENANCE_FIELDS", "PeerConfigError", "VENDOR_FIELD", "VENDORS",
     "agent_row", "box_id", "build_frame", "holds_receiver", "inbound_box", "intended_receiver",
     "is_ip_literal", "label", "load_peers", "local_box", "mirror_addresses", "owned_codex_address",
     "parse_inbound", "projected_addresses", "read_codex_address", "role_of",

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -135,3 +136,161 @@ def test_run_with_clean_declared_paths_adopts_no_foreign_dirt(repo):
     stray = [p for p in PEERS if (repo / p).read_text(encoding="utf-8") != "v1\n"]
     assert 0 < len(stray) <= rp.MAX_ADOPTED_UNDECLARED
     assert rp.undeclared_edits_for_run(repo, RUN, OWN, SESSION) == []
+
+
+PRED = "ask-20261130T000845-d25a5c"
+PEER = "ask-20261130T100001-bbbbbb"
+PRED_NAMES = (
+    "engine-identity.jsonl", "halted.json", "notes.jsonl", "run-baton.json",
+    "run-outcome.json", "run-stage.json", "run.json", "write_prints.json",
+)
+PRED_RECORDS = [f"state/warp/{PRED}/{n}" for n in PRED_NAMES]
+OWN_STATE = "state/audits/c3-own.json"
+OWN_RECORD = f"state/warp/{RUN}/withheld-note.json"
+SHARED = "pkg/shared.py"
+BIG = "pkg/big.py"
+OWN_LINE, PEER_LINE = "x_50 = 'OWN'", "x_110 = 'PEER'"
+
+
+class _Found(dict):
+    recorded_kind = None
+
+
+def _body(**edits: str) -> str:
+    rows = [f"x_{i} = {i}" for i in range(1, 201)]
+    for line, text in edits.items():
+        rows[int(line.split("_")[1]) - 1] = text
+    return "\n".join(rows) + "\n"
+
+
+def _record_text(name: str, version: int) -> str:
+    if version == 1:
+        return '{"status": "superseded"}\n' if name.endswith(".json") else '{"n": 0}\n'
+    if name.endswith(".jsonl"):
+        return "".join(json.dumps({"n": i}) + "\n" for i in range(75))
+    return json.dumps({"status": "superseded", "pad": list(range(75))}, indent=1) + "\n"
+
+
+def _blob(repo: Path, text: str) -> str:
+    return subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"], cwd=str(repo), input=text.encode("utf-8"), capture_output=True,
+        check=True, **no_console_creationflags(),
+    ).stdout.decode().strip()
+
+
+def _print(repo: Path, run: str, path: str, text: str, at: float) -> None:
+    sha = _blob(repo, text)
+    rdir = record_dir(repo, run)
+    rdir.mkdir(parents=True, exist_ok=True)
+    with (rdir / "print_log.jsonl").open("a", encoding="utf-8", newline="\n") as log:
+        log.write(json.dumps({"path": path, "sha": sha, "at": at, "window_start": at - 1}) + "\n")
+    (rdir / "write_prints.json").write_text(json.dumps({path: sha}), encoding="utf-8")
+
+
+def _manifest(repo: Path, run: str, declared: list) -> None:
+    rdir = record_dir(repo, run)
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "manifest.json").write_text(json.dumps({"review_declared_paths": declared}), encoding="utf-8")
+
+
+def _sha(repo: Path, rel: str) -> str:
+    import hashlib
+
+    return hashlib.sha256((repo / rel).read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def halted_repo(tmp_path, monkeypatch):
+    from coordinator_core.ops import warp_run_deliverable
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.session import claim_index, liveness
+
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "t@example.com")
+    _git(tmp_path, "config", "user.name", "T")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    files = {
+        SHARED: _body(), BIG: "".join(f"b_{i} = {i}\n" for i in range(600)),
+        OWN_STATE: '{"v": 1}\n', OWN_RECORD: '{"v": 1}\n', "docs/plans/p.md": "---\nplan_id: pln-test-1\n---\n\n# p\n",
+        **{rel: _record_text(rel, 1) for rel in PRED_RECORDS},
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "init")
+    _manifest(tmp_path, RUN, [SHARED, OWN_STATE])
+    withheld = {rel: "halt-record-only" for rel in PRED_RECORDS} | {OWN_RECORD: "halt-record-only"}
+    (record_dir(tmp_path, RUN) / "halted.json").write_text(
+        json.dumps({"status": "halted", "run_artifacts": {"withheld": withheld}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(claim_index, "lookup", lambda paths, **kw: _Found({p: [] for p in paths}))
+    monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: False)
+    monkeypatch.setattr(liveness, "session_abandoned", lambda sid, cwd=None: False)
+    monkeypatch.setattr(warp_run_deliverable, "live_run_write_claims", lambda *a, **kw: {})
+    monkeypatch.setattr(run_token, "is_live", lambda root, rid: rid == PEER)
+    time.sleep(0.05)
+    tree = _body(x_50=OWN_LINE, x_110=PEER_LINE)
+    _print(tmp_path, PEER, SHARED, _body(x_110=PEER_LINE), 100.0)
+    _print(tmp_path, RUN, SHARED, tree, 201.0)
+    (tmp_path / SHARED).write_text(tree, encoding="utf-8")
+    (tmp_path / OWN_STATE).write_text('{"v": 2, "owned": true}\n', encoding="utf-8")
+    (tmp_path / OWN_RECORD).write_text('{"v": 2}\n', encoding="utf-8")
+    for rel in PRED_RECORDS:
+        (tmp_path / rel).write_text(_record_text(rel, 2), encoding="utf-8")
+    return tmp_path
+
+
+def _frozen(reply: dict) -> str:
+    return "".join(Path(s["diff_path"]).read_text(encoding="utf-8") for s in reply["slices"])
+
+
+def _section(diff: str, rel: str) -> str:
+    return next((s for s in re.split(r"(?m)^(?=diff --git )", diff) if s.startswith(f"diff --git a/{rel} b/")), "")
+
+
+def test_predecessor_records_a_halt_withheld_never_enter_the_frozen_review(halted_repo):
+    before = {rel: _sha(halted_repo, rel) for rel in PRED_RECORDS}
+    expected_state = _git(halted_repo, "diff", "HEAD", "--", OWN_STATE)
+
+    reply = _prep(halted_repo)
+
+    assert reply["error"] is None, reply
+    whole = Path(reply["whole_diff_path"]).read_text(encoding="utf-8")
+    for rel in PRED_RECORDS:
+        assert f"a/{rel} " not in whole and rel not in _frozen(reply) and rel not in reply["foreign_claims"], rel
+    assert _section(whole, OWN_STATE).split("@@", 1)[1:] == expected_state.split("@@", 1)[1:] != []
+    assert f"+{OWN_LINE}" in whole and PEER_LINE not in whole
+    assert [h for h in reply["shared_hunks"] if h["path"] == SHARED] == [
+        {"path": SHARED, "owner": PEER, "outcome": "narrowed"}
+    ]
+    assert {rel: _sha(halted_repo, rel) for rel in PRED_RECORDS} == before
+
+
+def test_partitioned_review_keeps_every_owned_slice_and_adds_no_predecessor_slice(halted_repo):
+    (halted_repo / BIG).write_text("".join(f"b_{i} = {i + 1}\n" for i in range(600)), encoding="utf-8")
+    _manifest(halted_repo, RUN, [SHARED, OWN_STATE, BIG])
+
+    reply = _prep(halted_repo)
+
+    assert reply["error"] is None, reply
+    assert reply["verdict"] == "PARTITION-MANDATORY"
+    sliced = sorted(f for s in reply["slices"] for f in s["files"])
+    assert sliced == sorted([BIG, SHARED, OWN_STATE, OWN_RECORD])
+    assert not [f for f in sliced if f.startswith(f"state/warp/{PRED}/")]
+
+
+def test_a_predecessor_record_the_run_manifest_declares_stays_frozen(halted_repo):
+    _manifest(halted_repo, RUN, [SHARED, OWN_STATE, PRED_RECORDS[1]])
+
+    reply = _prep(halted_repo)
+
+    whole = Path(reply["whole_diff_path"]).read_text(encoding="utf-8")
+    assert f"diff --git a/{PRED_RECORDS[1]} b/" in whole
+    assert not [rel for rel in PRED_RECORDS if rel != PRED_RECORDS[1] and f"a/{rel} " in whole]
+
+
+def test_the_runs_own_withheld_record_is_not_a_predecessor_record(halted_repo):
+    reply = _prep(halted_repo)
+
+    assert f"diff --git a/{OWN_RECORD} b/" in Path(reply["whole_diff_path"]).read_text(encoding="utf-8")

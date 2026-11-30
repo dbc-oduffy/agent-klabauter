@@ -128,7 +128,10 @@ def test_codex_queue_fallback_without_unix_streams(monkeypatch):
         "codex_windows_adapter", Path(__file__).resolve().parents[1] / "unimatrix-peer-codex.py")
     codex = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(codex)
-    monkeypatch.delattr(asyncio, "open_unix_connection", raising=False)
+    async def unconnectable(*a, **k):
+        raise OSError("unix sockets are unavailable")
+
+    monkeypatch.setattr(asyncio, "open_unix_connection", unconnectable, raising=False)
     calls = []
 
     async def queue(thread, text, timeout, *, on_queued=None, on_echoed=None, sock=None):

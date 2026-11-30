@@ -1256,8 +1256,7 @@ _COMMIT_SCHEMA = _obj(
         "awaiting": {"type": ["object", "null"]},
     },
 )
-# A ledger-unmet commit refusal a refire reproduces routes to the landed close, never a refire; spelling
-# matches halt_refire's `_emptyPrepLandedExit`.
+# A ledger-unmet commit refusal a refire reproduces routes to the landed close, never a refire.
 _REFIRE_FUTILE_EXIT_JS = (
     "if (_commit?.refire_futile === true && _halted && typeof _halted === 'object') { _halted.next_action = { "
     f"kind: {json.dumps(_halt_refire.EXIT_KIND)}, route: {json.dumps(_halt_refire.ROUTE_LANDED)}, "
@@ -4720,6 +4719,19 @@ def _single_exit_review(blocks: list[str]) -> str:
     )
 
 
+_UNWRITTEN_ROWS_INCOMPLETE_JS = (
+    f"  if (_halted && typeof _halted === 'object' && String(_halted.halted ?? '').startsWith({json.dumps(NO_SLICES_HALT)}) "
+    "&& !_alreadyDelivered && !_metBySkipped && _halted.prep && !_halted.prep.error && (_halted.prep.product_files ?? 0) === 0 "
+    "&& !(Array.isArray(_halted.prep.slices) ? _halted.prep.slices : []).some((s) => (s?.files ?? []).length)) {\n"
+    f"    for (const r of (_manifest?.rows ?? []).filter((x) => x.agent_type !== {json.dumps(REVIEWER_AGENT_TYPE)} "
+    "&& !x.kept_from && (x.writes ?? []).length)) {\n"
+    "      if (_incompleteChunks.includes(r.id) || _notStarted.includes(r.id)) continue;\n"
+    "      _incompleteChunks.push(r.id);\n"
+    "      _chunkReason[r.id] = 'wrote no declared path: review prep froze an empty diff and no at-HEAD proof stands';\n"
+    "    }\n"
+    "  }"
+)
+
 #: The executor's own DONE line, as the delivery notes carry it (`<row>: DONE (... already delivered at HEAD by commit <sha>)`).
 _ALREADY_DELIVERED_RE = r"/\bDONE[^|]{0,120}?already delivered[^|]{0,80}?\bcommit\s+([0-9a-f]{4,40})\b/i"
 #: One executor note reporting the work already at HEAD with no commit named (`<row>: DONE (nothing changed)`).
@@ -8104,6 +8116,7 @@ def compose_ask_script(
         + review_text + "\n  _footprintReviewed = true;\n  }"
     )
     b.append("  }")
+    b.append(_UNWRITTEN_ROWS_INCOMPLETE_JS)
     b.append(_stage_rag_gate_js("review"))
     b.append(
         "  if (_reviewSeed.length && Array.isArray(_reviewWave)) { const _rerun = new Set(_reviewWave.filter(Boolean).map((w) => w.slice_id)); "

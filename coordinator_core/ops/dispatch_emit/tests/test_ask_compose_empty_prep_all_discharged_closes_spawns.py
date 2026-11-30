@@ -96,10 +96,9 @@ def _next_action(halted: dict) -> dict:
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 @_node
-def test_empty_prep_halt_never_names_an_identical_refire() -> None:
+def test_empty_prep_halt_without_at_head_proof_routes_to_a_refire() -> None:
     na = _next_action({"halted": NO_SLICES_HALT + " (prep verdict: none)", "prep": {**_EMPTY_PREP, "verdict": None}})
-    assert hr.is_exit_next_action(na) and na["route"] == hr.ROUTE_LANDED
-    assert na["call"].startswith("dispatch.record_halted_run_landed") and "run-1" in na["call"]
+    assert na["kind"] == hr.REFIRE_KIND and not hr.is_exit_next_action(na)
 
 
 @pytest.mark.spawns_process

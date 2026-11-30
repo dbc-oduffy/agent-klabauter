@@ -45,6 +45,8 @@ dependencies = [
     # validate_array + _validate_scoped_emission_per_repo) -- a language-neutral
     # JSON Schema check with no Node runtime prerequisite.
     "jsonschema>=4",
+    # markdown-it-py parses research answers in coordinator_core/ops/research_close.py.
+    "markdown-it-py>=3,<5",
     # PyYAML is imported unconditionally across dozens of non-test modules --
     # the reconcile policy loader, commitments recheck, LoE thresholds, the
     # subagent-sandbox engine and percolate store among them.

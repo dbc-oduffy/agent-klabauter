@@ -1581,6 +1581,7 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
 
 
 KEPT_HUNKS_DRIFTED = "kept-hunks-drifted"
+FOREIGN_DRIFT_OWNER = "unclaimed"
 
 
 def _kept_review_paths(
@@ -1589,12 +1590,13 @@ def _kept_review_paths(
     record: Path,
     resume_snap: Optional[resume_snapshot.Snapshot],
     declared: Sequence[str],
-) -> tuple[str, ...]:
-    """The sorted post-checkpoint paths a halted run recorded (this run's record dir, and the resumed
-    run's when it differs) whose bytes still equal the record and no staged row declares.
+    plan: str,
+) -> tuple[tuple[str, ...], bool]:
+    """Return undeclared kept-review paths and whether the owned plan's audited repin was verified.
     Raises AskStageError `kept-hunks-drifted` naming each recorded path whose bytes moved, except a path
-    another run claims (`kept_work.shared_drift`): that drift is noted in `notes.jsonl`, the path is left
-    on disk untouched and out of the kept-review chunk.
+    with a live owner, a sole halted peer outside known checkpoint write scope, or a path the
+    checkpoint manifests establish as foreign. That drift is noted in `notes.jsonl` and the path
+    stays untouched and out of the kept-review chunk.
     Trap: reads kept.json directly, never `snap.kept` -- a record holding only `post_checkpoint` keeps no row."""
     dirs = [record]
     kin: list[str] = []
@@ -1603,24 +1605,72 @@ def _kept_review_paths(
         kin.append(resume_snap.kept_run)
     owned = {kept_work._norm(p) for p in declared}
     holding: set[str] = set()
-    drifted: dict[str, str] = {}
+    drifted: dict[str, list[tuple[Path, str]]] = {}
     for rdir in dirs:
         held, moved = kept_work.kept_post_checkpoint(root, rdir)
         holding.update(held)
         recorded = kept_work.read(rdir)[kept_work.POST_CHECKPOINT_KEY]
-        drifted.update({p: recorded.get(p, "") for p in moved})
+        for path in moved:
+            drifted.setdefault(path, []).append((rdir, recorded.get(path, "")))
     holding -= owned
+    plan_drift = drifted.pop(plan, [])
+    repinned = len(plan_drift) == 1 and kept_work.audited_register_repin(root, plan, *plan_drift[0])
+    if repinned and plan not in owned:
+        holding.add(plan)
     for p in owned:
         drifted.pop(p, None)
-    shared = kept_work.shared_drift(root, drifted, run_id, kin) if drifted else {}
-    if shared:
-        _record_shared_kept_drift(record, run_id, shared)
-        for p in shared:
-            drifted.pop(p, None)
     if drifted:
-        named = "; ".join(f"{p} (recorded {b})" for p, b in sorted(drifted.items()))
+        sources = dict.fromkeys(rdir for entries in drifted.values() for rdir, _ in entries)
+        ledger = requirements_ledger
+        links = (ledger.RESUMED_FROM_FIELD, ledger.CHAIN_PARENT_FIELD)
+        prior = dict.fromkeys(
+            rid
+            for source in tuple(sources)
+            for rid, _ in ledger._linked_runs(root, source.name, ledger.read_run(source) or {}, links)
+        )
+        lineage = dict.fromkeys([*sources, *(record_dir(root, rid) for rid in prior)])
+        checkpoint_writes: set[str] = set()
+        known_scope = True
+        damaged_scope = False
+        try:
+            for directory in lineage:
+                scope = kept_work.manifest_paths((directory,))
+                if scope is not None:
+                    checkpoint_writes.update(scope)
+                    continue
+                known_scope = False
+                try:
+                    (directory / "manifest.json").lstat()
+                except FileNotFoundError:
+                    continue
+                damaged_scope = True
+                break
+        except (OSError, kept_work.WideningEvidenceError):
+            damaged_scope = True
+        if damaged_scope:
+            checkpoint_writes = {key for p in drifted if (key := kept_work._norm(p))}
+            known_scope = False
+        shared = kept_work.shared_drift(
+            root, drifted, run_id, (*kin, *prior), checkpoint_writes=checkpoint_writes,
+        )
+        if known_scope:
+            for p in drifted:
+                if kept_work._norm(p) not in checkpoint_writes:
+                    shared.setdefault(p, FOREIGN_DRIFT_OWNER)
+        if shared:
+            _record_shared_kept_drift(record, run_id, shared)
+            for p in shared:
+                drifted.pop(p)
+                holding.discard(p)
+    if plan_drift and not repinned and plan not in owned:
+        drifted[plan] = plan_drift
+    if drifted:
+        named = "; ".join(
+            f"{p} (recorded {', '.join(blob for _, blob in sources)})"
+            for p, sources in sorted(drifted.items())
+        )
         raise AskStageError(f"{KEPT_HUNKS_DRIFTED}: recorded post-checkpoint hunks changed since the halt: {named}. Restore the recorded bytes (or land them), then re-fire.")
-    return tuple(sorted(holding))
+    return tuple(sorted(holding)), repinned
 
 
 def _record_shared_kept_drift(record: Path, run_id: str, shared: Mapping[str, str]) -> None:
@@ -2421,7 +2471,7 @@ def stage(
         )
     # The docs stage writes only these; terminal_commit holds them to the chunk test code rows get.
     chunks.append(ChunkCommit(id=DOCS_CHUNK_ID, title="run docs", paths=docs))
-    kept_review = _kept_review_paths(root, run_id, record, resume_snap, declared)
+    kept_review, repinned_plan = _kept_review_paths(root, run_id, record, resume_snap, declared, plan_posix)
     if kept_review:
         chunks.append(ChunkCommit(id=KEPT_REVIEW_CHUNK_ID, title="kept post-checkpoint hunks", paths=kept_review))
     carried_sizing = sizing_rel or commit_sizing_rel
@@ -2470,6 +2520,8 @@ def stage(
         served = rr.spine_claimants(raw_by_id.values())
         ledger_item_ids = tuple(i for i in ledger_item_ids if i in served or i not in stage_claimed)
     review_declared = _reviewable(_dedupe_preserve_order(review_paths), root)
+    if repinned_plan:
+        review_declared = (*review_declared, plan_posix)
     review_code = review_floor.code_paths(review_declared)
     if ledger_resume and only_rows is not None:
         # A resume's landed rows stay out of the declared set but still owe the review floor.
@@ -3235,7 +3287,7 @@ def _checkout_convert(root: Path, rel: str, data: bytes) -> Optional[bytes]:
             toks = line.split("#", 1)[0].split()
             if len(toks) > 1 and _attributes_pattern_matches(toks[0], sub):
                 for tok in toks[1:]:
-                    if tok == "text=auto":
+                    if tok == "text=auto" or tok.startswith("working-tree-encoding="):
                         return None
                     if tok.startswith("eol="):
                         eol = tok[4:]

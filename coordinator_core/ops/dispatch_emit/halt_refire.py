@@ -380,10 +380,6 @@ def _exit_route_js(run_id_js: str) -> str:
             "  };",
             "  const _causeUnchangedByRefire = () => [_halted.blitz, _halted.blitz && _halted.blitz.regate].some((_b) =>",
             f"    _b && Array.isArray(_b.agentIncidents) && _b.agentIncidents.some((_i) => _i && _i.kind === {j(ROSTER_UNREADABLE_KIND)}));",
-            "  const _emptyPrepLandedExit = () => ({",
-            f"    kind: {j(EXIT_KIND)}, route: {j(ROUTE_LANDED)},",
-            f"    call: 'dispatch.record_halted_run_landed {{run_id: ' + {run_id_js} + ', sha: <landing sha>}}',",
-            "    reason: 'Review prep froze an empty diff with no error: the product is already at HEAD. A refire reproduces the halt; record the run landed.' });",
             "  const _rosterExit = () => ({",
             f"    kind: {j(EXIT_KIND)}, route: {j(ROUTE_REVISE)},",
             f"    call: 'workflow.revise {{run_id: ' + {run_id_js} + ', note: <name the plan_review roster fix>}}',",
@@ -482,12 +478,6 @@ def refire_next_action_js(
             "  }",
             "  if (_causeUnchangedByRefire()) {",
             f"    if (!(_halted.next_action && _halted.next_action.kind === {j(EXIT_KIND)})) _halted['next_action'] = _rosterExit();",
-            "    return;",
-            "  }",
-            f"  if (String(_halted.halted ?? '').startsWith({j(NO_SLICES_HALT_PREFIX)}) && _halted.prep && !_halted.prep.error && "
-            "(_halted.prep.product_files ?? 0) === 0 && "
-            "!(Array.isArray(_halted.prep.slices) ? _halted.prep.slices : []).some((_s) => (_s?.files ?? []).length)) {",
-            f"    if (!(_halted.next_action && _halted.next_action.kind === {j(EXIT_KIND)})) _halted['next_action'] = _emptyPrepLandedExit();",
             "    return;",
             "  }",
             f"  let _hk = {kind_js};",

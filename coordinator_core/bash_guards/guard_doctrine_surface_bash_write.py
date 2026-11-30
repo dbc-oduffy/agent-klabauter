@@ -2613,6 +2613,52 @@ def _is_fetch_to_ungoverned_file_shape(
     return not _has_write_marker_for_point3(head, identifiers_lower) and not _has_indirection_marker(head)
 
 
+_GIT_WORD_RE = re.compile(r"(?<![\w.-])git(?![\w-])")
+_SUBST_PLACEHOLDER_RE = re.compile(r"\$s(?!\w)")
+_GIT_SUBST_READ_SUBCOMMANDS = frozenset({
+    "ls-tree", "show", "log", "diff", "ls-files", "rev-parse", "cat-file", "blame",
+    "status", "rev-list", "merge-base", "show-ref",
+})
+_GIT_SUBST_GLOBAL_FLAGS = frozenset({
+    "--no-pager", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs",
+})
+#: trap: git accepts unique abbreviations (``--outp``), so a spelling that is a prefix of one
+#: of these, or extends one, is refused.
+_GIT_SUBST_PROGRAM_OPTIONS = (
+    "output", "ext-diff", "textconv", "filters", "paginate",
+    "open-files-in-pager", "exec-path", "config-env", "config",
+)
+
+
+def _is_git_substitution_read(words: "list[str]") -> bool:
+    """True for a read-only git stage of a ``$( )`` body."""
+    if not words or words[0] != "git":
+        return False
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word == "-C" and i + 1 < len(words):
+            i += 2
+        elif word in _GIT_SUBST_GLOBAL_FLAGS:
+            i += 1
+        else:
+            break
+    if i >= len(words) or words[i] not in _GIT_SUBST_READ_SUBCOMMANDS:
+        return False
+    for word in words[i + 1:]:
+        if word == "--":
+            return True
+        if not word.startswith("--"):
+            continue
+        name = word[2:].partition("=")[0]
+        if any(
+            opt.startswith(name) or name.startswith(opt)
+            for opt in _GIT_SUBST_PROGRAM_OPTIONS
+        ):
+            return False
+    return True
+
+
 class _SinkClassifier:
     """Sink-based read-only judgement. ``command_ok`` is True only when every
     write sink of every segment resolves to a literal path and none lands on a
@@ -2703,7 +2749,9 @@ class _SinkClassifier:
                 if not span.endswith(")"):
                     return None
                 inners.append(span[2:-1])
-                out.append("x")
+                # invariant: a git-derived value names a path nobody resolved, so the placeholder
+                # must fail sink_ok and command-position checks; other substitutions keep "x".
+                out.append("$s" if _GIT_WORD_RE.search(span) else "x")
                 i += consumed
                 continue
             out.append(ch)
@@ -2746,6 +2794,7 @@ class _SinkClassifier:
             words = shlex.split(text)
         except ValueError:
             return False
+        env_prefixed = bool(words) and bool(_ASSIGN_RE.match(words[0]))
         while words and _ASSIGN_RE.match(words[0]):
             words = words[1:]
         while words and words[0].lower() in _SINK_LEADING_KEYWORDS:
@@ -2771,7 +2820,13 @@ class _SinkClassifier:
                 self.sink_ok(o) for o in _output_operands(words)
             )
         if prog == "git":
-            return not self.has_substitution and _is_git_read_shape(text)
+            if self.has_substitution:
+                return (
+                    not env_prefixed
+                    and not any(w == "x" or _SUBST_PLACEHOLDER_RE.search(w) for w in words)
+                    and _is_git_substitution_read(words)
+                )
+            return _is_git_read_shape(text)
         if prog in ("awk", "gawk", "mawk"):
             return not any(
                 any(ch in w for ch in ">|") or "system(" in w or "getline" in w or "inplace" in w

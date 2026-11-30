@@ -219,6 +219,67 @@ CLASS_DENY = [
 ]
 
 
+_LS = "git -C r ls-tree --name-only HEAD CLAUDE.md"
+GIT_SUBST_ALLOW = [
+    f'echo "$({_LS})"',
+    f"echo \"$({_LS} | tr '\\n' ' ')\"",
+    f'for r in a b; do echo "$(git -C $r ls-tree --name-only $ref AGENTS.md CLAUDE.md | tr \'\\n\' \' \')"; done',
+    f'ls; git -C r status >/dev/null 2>&1 && echo "$({_LS})"',
+    f'git -C r rev-parse HEAD >/dev/null 2>&1 && echo "$({_LS} 2>/dev/null)"',
+    'echo "$(git -C r show HEAD:CLAUDE.md)"',
+    'echo "$(git -C r log -1 --format=%H -- CLAUDE.md)"',
+    'echo "$(git -C r diff HEAD --stat -- CLAUDE.md)"',
+    'echo "$(git -C r ls-files CLAUDE.md)"',
+    'echo "$(git -C r rev-parse HEAD:CLAUDE.md)"',
+    'echo "$(git -C r cat-file -p HEAD:CLAUDE.md)"',
+    'echo "$(git -C r show HEAD:CLAUDE.md | head -3)"',
+    _LS,
+    f"{_LS} | tr '\\n' ' '",
+    f"for r in a b; do {_LS}; done",
+]
+GIT_SUBST_DENY = [
+    "echo x > CLAUDE.md",
+    'echo "$(git -C r show HEAD:CLAUDE.md)" > CLAUDE.md',
+    'echo "$(git -C r ls-tree HEAD CLAUDE.md | tee CLAUDE.md)"',
+    'echo "$(git -C r ls-tree HEAD CLAUDE.md > CLAUDE.md)"',
+    'echo "$(git -C r ls-tree HEAD CLAUDE.md >> CLAUDE.md)"',
+    'echo "$(git -C r ls-tree HEAD CLAUDE.md | sort -o CLAUDE.md)"',
+    'echo "$(git -C r ls-tree HEAD CLAUDE.md | sed -i s/a/b/ CLAUDE.md)"',
+    'echo "$(git -C r diff --output=CLAUDE.md)"',
+    'echo "$(git -C r diff --output CLAUDE.md)"',
+    'echo "$(git -C r diff --outp=CLAUDE.md)"',
+    'echo "$(git -C r diff --o CLAUDE.md)"',
+    'echo "$(git -C r log --output=CLAUDE.md)"',
+    'echo "$(git -c diff.external=x diff CLAUDE.md)"',
+    'echo "$(git -C r -c core.pager=x log CLAUDE.md)"',
+    'echo "$(git --config-env=a=b diff CLAUDE.md)"',
+    'echo "$(git -C r diff --ext-diff CLAUDE.md)"',
+    'echo "$(git -C r diff --ext CLAUDE.md)"',
+    'echo "$(git -C r show --textconv HEAD:CLAUDE.md)"',
+    'echo "$(git -C r cat-file --filters HEAD:CLAUDE.md)"',
+    'echo "$(git -C r grep -O x CLAUDE.md)"',
+    'echo "$(git -C r grep --open-files-in-pager=x CLAUDE.md)"',
+    'echo "$(git --paginate -C r log CLAUDE.md)"',
+    'echo "$(git -p -C r log CLAUDE.md)"',
+    'echo "$(GIT_EXTERNAL_DIFF=x git -C r diff CLAUDE.md)"',
+    'echo "$(GIT_PAGER=x git -C r log CLAUDE.md)"',
+    'echo "$(git -C r commit -m x CLAUDE.md)"',
+    'echo "$(git -C r add CLAUDE.md)"',
+    'echo "$(git -C r tag CLAUDE.md)"',
+    'echo "$(git -C r notes add CLAUDE.md)"',
+    'echo "$(git -C r checkout HEAD -- CLAUDE.md)"',
+    'echo "$(git -C r restore CLAUDE.md)"',
+    'echo "`git -C r ls-tree HEAD CLAUDE.md`"',
+    'eval "$(git -C r show HEAD:CLAUDE.md)"',
+    'sh -c "$(git -C r show HEAD:CLAUDE.md)"',
+    '$(git -C r show HEAD:CLAUDE.md)',
+    'tee "$(git -C r ls-tree --name-only HEAD CLAUDE.md)" </dev/null',
+    'cp x "$(git -C r ls-tree --name-only HEAD CLAUDE.md)"',
+    'echo hi > "$(git -C r ls-tree --name-only HEAD CLAUDE.md)"',
+    'git -C r show "$(git -C r ls-tree --name-only HEAD CLAUDE.md)" > CLAUDE.md',
+]
+
+
 @pytest.fixture(autouse=True)
 def _gate_default(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("MACHINE_LOCAL_COORDINATOR_FEATURE_DOCTRINE_EDIT_GATE", raising=False)
@@ -259,4 +320,14 @@ def test_class_read_only_command_is_allowed(cmd: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("cmd", CLASS_DENY)
 def test_class_write_sink_on_the_surface_still_denies(cmd: str, tmp_path: Path) -> None:
+    assert _verdict(cmd, "Bash", tmp_path) is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", GIT_SUBST_ALLOW)
+def test_read_only_git_substitution_is_allowed(cmd: str, tmp_path: Path) -> None:
+    assert _verdict(cmd, "Bash", tmp_path) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", GIT_SUBST_DENY)
+def test_write_capable_or_executed_git_substitution_still_denies(cmd: str, tmp_path: Path) -> None:
     assert _verdict(cmd, "Bash", tmp_path) is not None, cmd

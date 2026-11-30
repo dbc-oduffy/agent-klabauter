@@ -190,7 +190,8 @@ def test_a_non_exit_failure_registering_one_name_is_reported_and_the_process_liv
 def test_mux_entries_are_visible_to_entries_with_their_own_key(host, monkeypatch: pytest.MonkeyPatch) -> None:
     sess, _ = host
     monkeypatch.setattr(relay, "_liveness", lambda: type("L", (), {
-        "entry_live": staticmethod(lambda d: True), "supervisor_live": staticmethod(lambda d: True)}))
+        "entry_live": staticmethod(lambda d: True), "supervisor_live": staticmethod(lambda d: True),
+        "claude_worker": staticmethod(lambda d: False)}))
     monkeypatch.setattr(relay, "codex_holder_dead", lambda d, h: False)
     pid = os.getpid()
     for n in ("a", "b"):

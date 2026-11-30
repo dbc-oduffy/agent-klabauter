@@ -1720,6 +1720,43 @@ def declared_paths_and_held(
     return list(ordered), held
 
 
+def _predecessor_records(repo_root: Path, run_id: str, paths: Sequence[str]) -> set:
+    """Those of ``paths`` under another run's record directory (``state/warp/<other>/``) that nothing the run
+    itself declared names: a halt withholds a predecessor's records as ``halt-record-only`` and the write set
+    carries them, but the run owns none of them. Owned means named by the manifest's ``review_declared_paths``,
+    the leg footprint's ``writes`` or a credited or EM-performed plan row's ``writes``, exactly or by a
+    directory entry. Unreadable declaration evidence leaves a path in: it is never dropped unverified."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import LEG_FOOTPRINT_FILE, RECORD_DIR_ROOT, record_dir
+
+    root = str(RECORD_DIR_ROOT).rstrip("/")
+    own = f"{root}/{run_id}/"
+    candidates = [p for p in paths if p.startswith(f"{root}/") and not p.startswith(own)]
+    if not candidates:
+        return set()
+    try:
+        base = record_dir(repo_root, run_id)
+        manifest, _cause = _read_manifest(base)
+        footprint, _cause = _read_run_record(base / LEG_FOOTPRINT_FILE)
+        if manifest is None:
+            return set()
+        declared = [*(manifest.get("review_declared_paths") or []), *((footprint or {}).get("writes") or [])]
+
+        def unowned(rows: Sequence[str]) -> List[str]:
+            named = [d.replace("\\", "/").rstrip("/") for d in rows if isinstance(d, str) and d]
+            return [p for p in candidates if not any(p == d or p.startswith(d + "/") for d in named)]
+
+        left = unowned(declared)
+        if left:
+            from coordinator_core.ops.dispatch_emit import run_write_set as rws
+
+            sizing_rel = rws._sizing_rel(base)
+            credited, em = rws._plan_row_writes(repo_root, base, manifest, sizing_rel, with_em=True)
+            left = [p for p in left if p in unowned([*credited, *em])]
+        return set(left)
+    except Exception:  # noqa: BLE001 -- no verified evidence of what the run declared: nothing is dropped
+        return set()
+
+
 def declared_paths_for_run(repo_root: Path, run_id: str, *, leg: bool = False, own_session: str = "") -> List[str]:
     """``declared_paths_and_held``'s paths minus those a live peer holds: the landing-side view.
     Raises ValueError naming each peer-held path and holder when none survive."""
@@ -1870,6 +1907,12 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             return _fail(f"{REVIEW_PREP_BUSY_PREFIX} {exc}; re-run the same call")
         except ValueError as exc:
             return _fail(str(exc))
+        foreign_records = _predecessor_records(repo_root, run_id, paths)
+        if foreign_records:
+            paths = [p for p in paths if p not in foreign_records]
+            held_by_peer = {p: v for p, v in held_by_peer.items() if p not in foreign_records}
+            if not paths:
+                return _fail(f"run {run_id!r} has no reviewable paths (every declared path is a predecessor run record)")
         with review_prep_legs.leg("handler.undeclared_edits"):
             undeclared = undeclared_edits_for_run(repo_root, run_id, paths, str(params.get("session_id") or ""))
         paths = [*paths, *undeclared]

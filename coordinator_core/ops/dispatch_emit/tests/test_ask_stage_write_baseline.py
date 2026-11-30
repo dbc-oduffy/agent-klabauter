@@ -259,13 +259,26 @@ def test_env_injected_autocrlf_takes_the_spawn_path(tmp_path: Path, git_spawns, 
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_filter_and_text_auto_paths_share_one_spawn_and_never_refuse(tmp_path: Path, git_spawns) -> None:
-    root, base, _ = _real_repo(tmp_path, attrs="f.txt filter=nothing\ng.txt text=auto\n")
-    assert ask_stage._run_base_blobs(root, base, ["f.txt", "g.txt"]) == {
-        "f.txt": blob_sha(b"a\nb\n"),
-        "g.txt": blob_sha(b"a\nb\n"),
+@pytest.mark.parametrize("autocrlf", ["false", "true"])
+def test_filter_and_text_auto_paths_share_one_spawn_and_never_refuse(
+    tmp_path: Path, git_spawns, autocrlf: str,
+) -> None:
+    root, base, git = _real_repo(tmp_path, attrs="f.txt filter=nothing\ng.txt text=auto\n")
+    git("config", "core.autocrlf", autocrlf)
+    paths = ["f.txt", "g.txt"]
+    expected = {
+        path: blob_sha(subprocess.run(
+            ["git", "cat-file", "--filters", f"{base}:{path}"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout)
+        for path in paths
     }
-    assert len(git_spawns) == 1
+    assert git_spawns == []
+    assert ask_stage._run_base_blobs(root, base, paths) == expected
+    assert git_spawns == [["cat-file", "--batch", "--filters"]]
 
 
 def test_refire_whose_run_base_cannot_be_read_refuses_by_name(tmp_path: Path) -> None:
@@ -344,6 +357,36 @@ def test_stage_of_a_halted_run_keeps_the_prior_baseline(tmp_path: Path, base_rep
     m = stage(tmp_path, run_id="r3", sizing_rel=SIZING_REL, writes=["pkg/a.py", "pkg/new.py"])
     assert m.write_baseline["pkg/a.py"] == "0" * 40
     assert m.write_baseline["pkg/new.py"] is None
+
+
+@pytest.mark.parametrize("damaged", ["source", "prior"])
+def test_refire_refuses_owned_drift_with_a_damaged_manifest(tmp_path: Path, damaged: str) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_stage_kept_review_hunks import (
+        HUNKS, KEPT_RUN, _halt_holding, _plan, _record, _stage,
+    )
+
+    _plan(tmp_path)
+    recorded = _record(tmp_path, KEPT_RUN)
+    source = ask_stage.record_dir(tmp_path, KEPT_RUN)
+    prior = ask_stage.record_dir(tmp_path, "older-run")
+    prior.mkdir(parents=True)
+    (prior / "run.json").write_text("{}", encoding="utf-8")
+    damaged_record = source if damaged == "source" else prior
+    (damaged_record / "manifest.json").write_text('{"rows": null}', encoding="utf-8")
+    (source / "run.json").write_text('{"resumed_from": "older-run"}', encoding="utf-8")
+
+    owned = HUNKS[1]
+    _halt_holding(tmp_path, "halted-peer", owned)
+    halted_withheld_index.add_run(tmp_path, "halted-peer", [owned])
+    changed = b"unexplained owned edit\n"
+    (tmp_path / owned).write_bytes(changed)
+
+    reply = _stage(tmp_path)
+
+    assert reply["error"].startswith("kept-hunks-drifted:")
+    assert f"{owned} (recorded {recorded[owned]})" in reply["error"]
+    assert (tmp_path / owned).read_bytes() == changed
 
 
 @pytest.mark.spawns_process
