@@ -27,7 +27,7 @@ UNKNOWN = "unknown"
 SAFE_ID = re.compile(r"[A-Za-z0-9._-]+")
 FOLLOW_WAIT_SECONDS = 90.0
 ROW_POLL_SECONDS = 1.0
-ROW_REPAINT_SECONDS = 5.0
+ROW_REPAINT_SECONDS = 1.0
 ROW_REGISTRATION_GRACE_SECONDS = 30.0
 
 
@@ -267,7 +267,7 @@ def _muse_session_facts(session_id: str) -> tuple[str | None, float | None, floa
 
 def _gauge(pct: float) -> str:
     filled = max(0, min(5, round(pct / 20)))
-    return "▰" * filled + "▱" * (5 - filled) + f" {pct:.0f}% ctx"
+    return "█" * filled + "░" * (5 - filled) + f" {pct:.0f}% ctx"
 
 
 def status_row(session_id: str, store=None, facts=None) -> str:
@@ -510,17 +510,18 @@ def follow_run(session_id: str, run_id: str, after: str, *, store=None, sleep=ti
 
 
 def paint_row(fd: int, line: str, rows: int, cols: int) -> None:
-    """Draw `line` plainly on a row reserved from the host: the scroll region is shrunk to
-    rows 1..rows-1 so host output scrolls above this line instead of the line replacing
-    the host's own last row. No reverse video — the row keeps the terminal's default styling."""
-    text = line[: max(cols - 1, 0)]
-    reserve = f"\x1b[1;{rows - 1}r" if rows >= 2 else ""
-    os.write(fd, f"\x1b7{reserve}\x1b[{rows};1H\x1b[2K{text}\x1b8".encode("utf-8"))
+    """Draw `line` as a styled bar on the terminal's last row. Under the shim's pty proxy
+    Muse's terminal is one row shorter, so this row is the bar's alone: the scroll region
+    is never touched and the host never paints here (no flicker, no footer theft)."""
+    width = max(cols - 1, 0)
+    text = ("▌ " + line)[:width].ljust(width)
+    os.write(fd, f"\x1b7\x1b[{max(rows, 1)};1H\x1b[48;5;236m\x1b[38;5;43m▌ "
+                 f"\x1b[38;5;252m{text[2:]}\x1b[0m\x1b8".encode("utf-8"))
 
 
 def clear_row(fd: int, rows: int) -> None:
-    """Clear the reserved row and hand the full scroll region back to the host."""
-    os.write(fd, f"\x1b7\x1b[r\x1b[{rows};1H\x1b[2K\x1b8".encode("utf-8"))
+    """Clear the status bar on the terminal's last row."""
+    os.write(fd, f"\x1b7\x1b[{max(rows, 1)};1H\x1b[2K\x1b8".encode("utf-8"))
 
 
 def row_follow(session_id: str, fd: int, *, store=None, lookup=None, size=None, sleep=time.sleep,
@@ -732,6 +733,89 @@ def _run_follower(session_id: str, directory: Optional[Path] = None, host_pid: O
     return 0
 
 
+def run_pty(command: list[str]) -> Optional[int]:
+    """Run `command` on a pty one row shorter than the real terminal, relaying I/O and resizes.
+
+    The coordinator status bar then owns the physical last row outright: Muse's footer sits at
+    the bottom of its own (shorter) terminal and no painter ever fights it. Returns the child's
+    exit code, or None when this launch is not an interactive terminal launch to proxy."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return None
+    import fcntl
+    import pty
+    import select
+    import shutil
+    import signal
+    import struct
+    import termios
+    import tty
+
+    stdin_fd, stdout_fd = sys.stdin.fileno(), sys.stdout.fileno()
+
+    def set_child_size() -> None:
+        size = shutil.get_terminal_size()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", max(size.lines - 1, 1), size.columns, 0, 0))
+
+    master = slave = None
+    proc = None
+    saved = None
+    old_winch = None
+    try:
+        master, slave = pty.openpty()
+        set_child_size()
+        saved = termios.tcgetattr(stdin_fd)
+        proc = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+        os.close(slave)
+        slave = None
+        tty.setraw(stdin_fd)
+        resized = []
+        old_winch = signal.signal(signal.SIGWINCH, lambda *_: resized.append(1))
+        while proc.poll() is None:
+            if resized:
+                resized.clear()
+                size = shutil.get_terminal_size()
+                fcntl.ioctl(master, termios.TIOCSWINSZ,
+                            struct.pack("HHHH", max(size.lines - 1, 1), size.columns, 0, 0))
+                proc.send_signal(signal.SIGWINCH)
+            ready, _, _ = select.select([stdin_fd, master], [], [], 0.1)
+            for fd in ready:
+                try:
+                    data = os.read(fd, 65536)
+                except OSError:
+                    data = b""
+                if fd == master:
+                    if data:
+                        os.write(stdout_fd, data)
+                elif data:
+                    os.write(master, data)
+        try:
+            while True:
+                data = os.read(master, 65536)
+                if not data:
+                    break
+                os.write(stdout_fd, data)
+        except OSError:
+            pass
+        code = proc.wait()
+        return code if code >= 0 else 128 - code
+    except (OSError, ValueError):
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+        return None
+    finally:
+        if old_winch is not None:
+            signal.signal(signal.SIGWINCH, old_winch)
+        if saved is not None:
+            termios.tcsetattr(stdin_fd, termios.TCSADRAIN, saved)
+        for fd in (master, slave):
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
 def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] = None,
          platform: Optional[str] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
@@ -784,6 +868,9 @@ def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] 
         print(notice, file=sys.stderr)
     if plat == "win32":
         return subprocess.call(command)
+    proxied = run_pty(command)
+    if proxied is not None:
+        return proxied
     os.execv(command[0], command)
     return 0
 

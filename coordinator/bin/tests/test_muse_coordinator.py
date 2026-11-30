@@ -233,7 +233,7 @@ def test_the_row_shows_the_registered_address_and_reproducible_dollars(tmp_path,
 def test_the_row_shows_model_context_gauge_and_estimated_cost_from_native_facts(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: _row()})
     row = mc.status_row(SID, _store(tmp_path), facts=lambda sid: ("muse-wonder-1.0", 54.0, 117.41))
-    assert row == "repo-muse-ab-1 · muse-wonder-1.0 · \u25b0\u25b0\u25b0\u25b1\u25b1 54% ctx · ~$117.41"
+    assert row == "repo-muse-ab-1 · muse-wonder-1.0 · ███░░ 54% ctx · ~$117.41"
 
 
 def test_a_terminal_outcome_replaces_the_stage_in_the_row(tmp_path, monkeypatch):
@@ -274,6 +274,10 @@ def test_status_row_flag_prints_the_row_and_never_resolves_a_binary(monkeypatch,
     monkeypatch.setattr(mc, "status_row", lambda sid: f"row for {sid}")
     assert mc.main([mc.STATUS_ROW_FLAG, SID], {}, "linux") == 0
     assert capsys.readouterr().out.strip() == f"row for {SID}"
+
+
+def test_run_pty_declines_a_non_terminal_launch():
+    assert mc.run_pty(["/bin/true"]) is None
 
 
 def test_status_row_flag_with_extra_arguments_is_still_a_launch(tmp_path, capsys):
@@ -601,17 +605,18 @@ def _pipe_row(tmp_path, monkeypatch, *, lookups, sizes, lines, **kw):
     return reason, out.decode()
 
 
-def test_the_row_paints_plainly_on_a_reserved_last_line_between_cursor_save_and_restore(tmp_path, monkeypatch):
+def test_the_row_paints_as_a_styled_bar_above_the_footer_between_cursor_save_and_restore(tmp_path, monkeypatch):
     _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}], sizes=[(80, 24)], lines=["repo-muse-ab-1 · ~$1.00"],
                        iterations=1)
-    assert out == "\x1b7\x1b[1;23r\x1b[24;1H\x1b[2Krepo-muse-ab-1 · ~$1.00\x1b8" and "\x1b[7m" not in out
+    assert out == ("\x1b7\x1b[24;1H\x1b[48;5;236m\x1b[38;5;43m▌ \x1b[38;5;252m"
+                   + "repo-muse-ab-1 · ~$1.00".ljust(77) + "\x1b[0m\x1b8") and "\x1b[7m" not in out
 
 
 def test_an_unchanged_line_is_not_repainted_but_a_change_or_a_resize_is(tmp_path, monkeypatch):
     _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}] * 4, sizes=[(80, 24), (80, 24), (80, 24), (60, 10)],
                        lines=["a", "a", "b", "b"], iterations=4)
     assert out.count("\x1b7") == 3
-    assert "\x1b[24;1H\x1b[2Ka" in out and "\x1b[24;1H\x1b[2Kb" in out and "\x1b[10;1H\x1b[2Kb" in out
+    assert "\x1b[24;1H" in out and "\x1b[10;1H" in out and "b" in out
 
 
 def test_the_row_is_repainted_on_its_interval_so_a_host_repaint_is_undone(tmp_path, monkeypatch):
@@ -622,14 +627,14 @@ def test_the_row_is_repainted_on_its_interval_so_a_host_repaint_is_undone(tmp_pa
 
 def test_a_line_wider_than_the_terminal_is_cut_to_fit(tmp_path, monkeypatch):
     _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}], sizes=[(10, 5)], lines=["0123456789ABCDEF"], iterations=1)
-    assert "\x1b[2K012345678\x1b8" in out
+    assert "\x1b[5;1H" in out and "012345" in out and "89ABCDEF" not in out
 
 
 def test_the_row_ends_and_is_cleared_once_the_registration_is_gone(tmp_path, monkeypatch):
     reason, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}, None, None], sizes=[(80, 24)] * 4,
                             lines=["a", "a", "a"], iterations=10)
     assert reason == "ended"
-    assert out.endswith("\x1b7\x1b[r\x1b[24;1H\x1b[2K\x1b8")
+    assert out.endswith("\x1b7\x1b[24;1H\x1b[2K\x1b8")
 
 
 def test_a_session_that_never_registers_ends_after_the_grace(tmp_path, monkeypatch):
@@ -674,6 +679,19 @@ def test_the_follower_renders_the_same_text_as_the_status_row_flag(tmp_path, mon
     os.close(r)
     assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$18.00 · run run-77 staged"
     assert mc.status_row(SID, store) in painted and "\x1b[7m" not in painted
+
+
+def test_paint_row_owns_the_last_row_and_never_touches_the_scroll_region():
+    import os
+
+    r, w = os.pipe()
+    mc.paint_row(w, "alias · model · █░░░░ 10% ctx · ~$1.00", 30, 80)
+    os.close(w)
+    painted = os.read(r, 65536).decode()
+    os.close(r)
+    assert "\x1b[30;1H" in painted
+    assert "\x1b[1;29r" not in painted and "\x1b[7m" not in painted
+    assert "alias · model · █░░░░ 10% ctx · ~$1.00" in painted
 
 
 def test_the_session_start_hook_starts_one_follower_per_session(tmp_path):
