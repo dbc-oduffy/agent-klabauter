@@ -24,6 +24,7 @@ from coordinator_core.ops.sizing_acceptance import lacks_human_acceptance
 
 EM_DUTY = "Confirm from the evidence that the stated task succeeded; the run ending does not establish it."
 NOT_HELD = "not held"
+PATH_WITHHELD = "<path withheld>"
 NOTHING_RAN = "nothing recorded as run"
 NOTHING_UNCHECKED = "nothing recorded as not checked"
 UNACCEPTED = " [unaccepted]"
@@ -53,6 +54,15 @@ def _bounded(text: object, cap: int, root: Optional[Union[str, os.PathLike]] = N
         chunks.append(" ".join(group))
     out = " ".join(scrub_detail(chunk, root) for chunk in chunks)
     return out if len(out) <= cap else out[: cap - 3].rstrip() + "..."
+
+
+def _hygienic(text: str) -> str:
+    """*text* unchanged when it passes ``check_path_hygiene``; ``PATH_WITHHELD`` when it does not."""
+    try:
+        check_path_hygiene(text)
+    except ValueError:
+        return PATH_WITHHELD
+    return text
 
 
 def _sizing_doc(sizing_text: Optional[str]) -> Mapping[str, Any]:
@@ -114,9 +124,8 @@ def build_validation(
         "ran": _items(ran, NOTHING_RAN, root),
         "not_checked": _items(not_checked, NOTHING_UNCHECKED, root),
     }
-    for value in block.values():
-        for text in value if isinstance(value, list) else [value]:
-            check_path_hygiene(text)
+    for key, value in block.items():
+        block[key] = [_hygienic(t) for t in value] if isinstance(value, list) else _hygienic(value)
     return block
 
 

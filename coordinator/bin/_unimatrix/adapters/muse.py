@@ -510,7 +510,7 @@ def handle_hook(payload, emit, identity=None) -> None:
     hint = _session_hint(os.environ)
     if (not canonical_session_uuid(sid) or (sid != hint and
             (sys.platform != "win32" or "MUSE_SESSION_ID" in os.environ or "MUSE_THREAD_ID" in os.environ))
-            or event not in ("SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse")):
+            or event not in ("SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse", "PreLLMCall")):
         return
     record = _native_record(sid)
     pid = _registered_pid(record, sid)
@@ -551,7 +551,8 @@ def handle_hook(payload, emit, identity=None) -> None:
         claim = None
         matching = []
         # invariant: UserPromptSubmit fires once per user turn; a message queued mid-turn arrives on PostToolUse.
-        if event in ("UserPromptSubmit", "PostToolUse") and queue.is_file():
+        # A goal-snooze expiry starts a turn with no UserPromptSubmit; its first hook is PreLLMCall, whose additionalContext reaches the model (docs/research/muse-comms/2026-12-01-goal-snooze-wake-probe/synthesis.md).
+        if event in ("UserPromptSubmit", "PostToolUse", "PreLLMCall") and queue.is_file():
             messages, unparseable = [], []
             for line in queue.read_bytes().splitlines():
                 try:

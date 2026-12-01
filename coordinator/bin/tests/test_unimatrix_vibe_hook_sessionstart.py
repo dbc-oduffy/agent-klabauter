@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ spec = importlib.util.spec_from_file_location("vibe_ss", BIN / "unimatrix-vibe-h
 hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
 
+REAL_START_COMPANION = hook.start_companion
 THREAD = "1f0e6d2e-8a41-4c66-9b2e-000000000001"
 ADDRESS = {"schema_version": 1, "provider": "mistral", "session_id": THREAD, "address_version": 1,
            "name": "repo-mistral-um01-7", "box": "um01"}
@@ -27,6 +29,9 @@ PAYLOAD = {"session_id": THREAD, "cwd": "/nowhere", "source": "startup",
 def _isolated_settings_home(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.delenv("COORDINATOR_AGENT_WORKER", raising=False)
+    monkeypatch.delenv(hook.BAR_OWNED_ENV, raising=False)
+    monkeypatch.setattr(hook, "start_companion", lambda *a, **k: "stubbed")
+    monkeypatch.setattr(hook, "STARTED", time.monotonic())
 
 
 def first_row(peers_file):
@@ -532,3 +537,156 @@ def test_preagent_renders_the_same_blocks_as_session_start(tmp_path):
     queued = out["hook_specific_output"]["additional_context"]
     _queue_two()
     assert hook.drain_context(PAYLOAD) == queued
+
+
+class _Proc:
+    pid = os.getpid()
+
+
+def _spawns(tmp_path, payload=PAYLOAD, **kw):
+    calls = []
+
+    def popen(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return _Proc()
+
+    result = REAL_START_COMPANION(payload, owner_pid=4242, directory=tmp_path / "follow", popen=popen, **kw)
+    return result, calls
+
+
+def test_session_start_detaches_the_companion_follower_for_the_session(tmp_path):
+    result, calls = _spawns(tmp_path)
+    assert result == "started" and len(calls) == 1
+    argv, kwargs = calls[0]
+    assert argv[0] == sys.executable and argv[1].endswith("vibe-status-companion.py")
+    assert argv[2:] == ["--owner-pid", "4242", "--follow-tty"]
+    assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["stdout"] == subprocess.DEVNULL
+    assert (tmp_path / "follow" / f"{THREAD}.tty-follower.pid").read_text() == str(os.getpid())
+
+
+def test_a_live_follower_for_the_session_is_not_started_twice(tmp_path):
+    assert _spawns(tmp_path)[0] == "started"
+    result, calls = _spawns(tmp_path)
+    assert result == "running" and calls == []
+
+
+def test_a_dead_followers_marker_is_replaced(tmp_path):
+    (tmp_path / "follow").mkdir()
+    (tmp_path / "follow" / f"{THREAD}.tty-follower.pid").write_text("999999999")
+    result, calls = _spawns(tmp_path)
+    assert result == "started" and len(calls) == 1
+
+
+def test_the_bar_owned_terminal_gets_no_second_follower(tmp_path, monkeypatch):
+    monkeypatch.setenv(hook.BAR_OWNED_ENV, "1")
+    result, calls = _spawns(tmp_path)
+    assert result == "bar-owned" and calls == []
+
+
+@pytest.mark.parametrize("payload", [{"session_id": THREAD, "agent_id": "a"}, {"session_id": THREAD, "parent_session_id": "p"}, {}])
+def test_a_subagent_or_sessionless_payload_starts_nothing(tmp_path, payload):
+    result, calls = _spawns(tmp_path, payload)
+    assert result in ("subagent", "no-session") and calls == []
+
+
+def test_a_spawn_failure_is_logged_and_never_raised(tmp_path, monkeypatch):
+    logged = []
+    monkeypatch.setattr(hook, "log_error", logged.append)
+
+    def boom(argv, **kwargs):
+        raise OSError("no exec")
+
+    assert REAL_START_COMPANION(PAYLOAD, owner_pid=1, directory=tmp_path / "f", popen=boom) is None
+    assert len(logged) == 1
+
+
+def test_main_starts_the_companion_after_the_session_registers(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(hook, "run", lambda payload, engine_root=None: None)
+    monkeypatch.setattr(hook, "start_companion", lambda payload: seen.append(payload["session_id"]))
+    monkeypatch.setattr(sys, "argv", ["hook"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": THREAD})))
+    assert hook.main() == 0 and seen == [THREAD]
+
+
+def test_the_pre_agent_status_row_never_starts_a_companion(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(hook, "start_companion", lambda payload: seen.append(1))
+    monkeypatch.setattr(hook, "status_only", lambda payload, root: None)
+    monkeypatch.setattr(sys, "argv", ["hook", "--status"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": THREAD})))
+    assert hook.main() == 0 and seen == []
+
+
+def _rows(peers_file):
+    data = json.loads(Path(peers_file).read_text())
+    return data.get("peers") if isinstance(data, dict) else data
+
+
+def test_a_retained_address_binds_the_name_before_the_engine_is_loaded(tmp_path, monkeypatch, engine_allocator):
+    root, registry, _ = engine_allocator
+    write_address(registry)
+    peers = tmp_path / "peers.json"
+    seen = []
+    monkeypatch.setattr(hook, "allocate_engine_address",
+                        lambda payload, engine_root: seen.append(peers.exists() and first_row(peers)["name"]))
+    hook.run({**PAYLOAD, "cwd": str(tmp_path)}, peers, registry, engine_root=str(root))
+    assert seen == [ADDRESS["name"]]
+
+
+def test_a_hook_killed_in_the_slow_steps_leaves_the_intended_name_bound(tmp_path, monkeypatch, engine_allocator):
+    root, registry, _ = engine_allocator
+    peers = tmp_path / "peers.json"
+
+    def killed(*_a, **_k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(hook, "_with_status", killed)
+    monkeypatch.setattr(hook, "drain_context", killed)
+    with pytest.raises(KeyboardInterrupt):
+        hook.run({**PAYLOAD, "cwd": str(tmp_path)}, peers, registry, engine_root=str(root))
+    assert [r["name"] for r in _rows(peers)] == [ADDRESS["name"]]
+
+
+def test_past_the_optional_step_deadline_the_status_line_and_drain_are_skipped(tmp_path, monkeypatch):
+    registry = tmp_path / "bindings"
+    write_address(registry)
+    monkeypatch.setattr(hook, "codex_holder", lambda: {}, raising=False)
+    monkeypatch.setattr(hook, "past_deadline", lambda now=None: True)
+    monkeypatch.setattr(hook, "status_line_for", lambda *a, **k: pytest.fail("status ran past the deadline"))
+    monkeypatch.setattr(hook, "drain_context", lambda *a, **k: pytest.fail("drain ran past the deadline"))
+    out = hook.run(PAYLOAD, tmp_path / "peers.json", registry)
+    assert "bound to Vibe session" in out["system_message"]
+
+
+def test_the_deadline_is_half_the_installed_hook_timeout():
+    assert not hook.past_deadline(hook.STARTED + 1) and hook.past_deadline(hook.STARTED + 6)
+
+
+def test_a_rebind_keeps_the_fallback_name_as_an_alias_on_one_row(tmp_path, monkeypatch):
+    monkeypatch.setattr(hook, "codex_holder", lambda: {}, raising=False)
+    registry = tmp_path / "bindings"
+    write_address(registry)
+    peers = tmp_path / "peers.json"
+    fallback = f"vibe-{THREAD}"
+    peers.write_text(json.dumps([{"name": fallback, "vendor": "mistral", "target": THREAD},
+                                 {"name": "other", "vendor": "mistral", "target": "other-session"}]))
+    hook.run(PAYLOAD, peers, registry)
+    mine = [r for r in _rows(peers) if r["target"] == THREAD]
+    assert [r["name"] for r in mine] == [ADDRESS["name"]] and mine[0]["aliases"] == [fallback]
+    assert [r["name"] for r in _rows(peers)].count("other") == 1
+    hook.run(PAYLOAD, peers, registry)
+    mine = [r for r in _rows(peers) if r["target"] == THREAD]
+    assert len(mine) == 1 and mine[0]["aliases"] == [fallback]
+
+
+def test_a_name_another_session_owns_is_never_taken_as_an_alias(tmp_path, monkeypatch):
+    monkeypatch.setattr(hook, "codex_holder", lambda: {}, raising=False)
+    registry = tmp_path / "bindings"
+    write_address(registry)
+    peers = tmp_path / "peers.json"
+    peers.write_text(json.dumps([{"name": "old-mine", "vendor": "mistral", "target": THREAD},
+                                 {"name": "someone", "vendor": "mistral", "target": "other", "aliases": ["old-mine"]}]))
+    hook.run(PAYLOAD, peers, registry)
+    mine = next(r for r in _rows(peers) if r["target"] == THREAD)
+    assert "aliases" not in mine

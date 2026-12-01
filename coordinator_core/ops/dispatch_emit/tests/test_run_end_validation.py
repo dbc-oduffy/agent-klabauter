@@ -96,3 +96,29 @@ def test_render_line_tolerates_older_or_malformed_blocks(block: object) -> None:
     line = rev.render_line(block)
     assert "Task: not held" in line and "Criterion: not held" in line
     assert "Ran: not held" in line and "Not checked: not held" in line
+
+
+def test_bare_drive_token_in_intent_is_prose_not_a_path() -> None:
+    text = "schema: sizing-object\nintent: \"which drive, E: or F:, holds the stores\"\n"
+    block = rev.build_validation(text, ran=["checked E: today"])
+    assert "E:" in block["stated_task"] and "F:" in block["stated_task"]
+    assert block["ran"] == ["checked E: today"]
+
+
+@pytest.mark.parametrize("path", ["E:/x/y", "E:\\x\\y", "/abs/x", "E:rel", "a\\b"])  # abs-path-ok: refusal fixtures
+def test_real_paths_still_never_reach_the_block(path: str) -> None:
+    text = f"schema: sizing-object\nintent: 'see {path} now'\n"
+    block = rev.build_validation(text, ran=[path])
+    for value in block.values():
+        for item in value if isinstance(value, list) else [value]:
+            check_path_hygiene(item)
+    assert path not in block["stated_task"] and path not in block["ran"][0]
+
+
+def test_hygiene_miss_in_a_block_is_withheld_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rev, "scrub_detail", lambda text, root=None: text)
+    text = "schema: sizing-object\nintent: 'see /abs/x now'\n"  # abs-path-ok: refusal fixture
+    block = rev.build_validation(text, ran=["wrote /abs/y"])  # abs-path-ok: refusal fixture
+    assert block["stated_task"] == rev.PATH_WITHHELD
+    assert block["ran"] == [rev.PATH_WITHHELD]
+    check_path_hygiene(rev.render_line(block))

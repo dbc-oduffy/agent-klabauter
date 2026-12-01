@@ -61,7 +61,7 @@ STATUSES: frozenset[str] = frozenset(
     {"ran", "discharged", "not-applicable", "queued", "failed", "session-bound"}
 )
 
-_DRIVE = re.compile(r"^[A-Za-z]:")
+_DRIVE = re.compile(r"^[A-Za-z]:\S")
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 DETAIL_CAP = 160
 _TOKEN_EDGES = "\"'()[]{}<>,;`"
@@ -75,7 +75,8 @@ def _unhygienic_token(text: str) -> Optional[str]:
     return None
 
 
-_PATHISH = re.compile(r"[A-Za-z]:[\\/]\S*|\S*\\\S*|(?<!\w)/\S+")
+#: invariant: every token _unhygienic_token flags matches here, so scrub_detail output passes check_path_hygiene.
+_PATHISH = re.compile(r"""[A-Za-z]:[\\/]\S*|(?<!\w)[A-Za-z]:[^\s"'()\[\]{},;`<>]\S*|\S*\\\S*|(?<!\w)/\S+""")
 
 
 def scrub_detail(text: str, root: Optional[Union[str, os.PathLike]] = None) -> str:

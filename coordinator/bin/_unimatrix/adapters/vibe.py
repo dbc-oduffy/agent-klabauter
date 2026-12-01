@@ -11,6 +11,7 @@ try:
     import fcntl
 except ImportError:  # Windows: the spool is locked through msvcrt on a sidecar file
     fcntl = None
+import asyncio
 import contextlib
 import json
 import os
@@ -26,7 +27,7 @@ from _unimatrix.protocol import canonical_session_uuid
 
 SPOOL_MAX_BYTES = 1 << 20
 NT_LOCK_TIMEOUT_SECS = 15
-RECEIPT = "[unimatrix-peer-vibe] written to the spool of session {sid}: delivered at its next turn."
+RECEIPT = "[unimatrix-peer-vibe] written to the spool of session {sid}: queued, unread."
 
 
 def own_session(env=None) -> str | None:
@@ -141,15 +142,22 @@ def root_live(sid) -> bool:
 
 async def deliver_root(peer, text) -> str | dict:
     """Queue only to a live Vibe root, returning a spool receipt to the router."""
-    import asyncio
     sid = peer["target"]
     if not root_live(sid):
         return f"delivery failed: Vibe root {sid!r} is not live"
     receipt = await asyncio.to_thread(spool_append, sid, text, from_=peer.get("source_name"))
     if receipt["written"]:
-        await asyncio.to_thread(wake, sid)
+        await asyncio.to_thread(_wake_quietly, sid)
         return {"queued": True, "msg_id": receipt["msg_id"]}
     return f"delivery failed: {receipt['reason']}"
+
+
+def _wake_quietly(sid) -> None:
+    """Best-effort wake: the message is already spooled, so a wake fault must not fail the send."""
+    try:
+        wake(sid)
+    except Exception:
+        pass
 
 
 WAKE_PROMPT = ("Unimatrix: messages are waiting for you. Read them, then answer each sender with "
@@ -332,7 +340,8 @@ def spool_append(session_id, text, from_=None, settings_home=None) -> dict:
     if not isinstance(text, str) or not text.strip():
         return {"written": False, "reason": "empty"}
     path = spool_path(session_id, settings_home)
-    line = (json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    msg_id = str(uuid.uuid4())
+    line = (json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "id": msg_id,
                         "from": from_ or "unknown", "text": text}, ensure_ascii=False) + "\n").encode()
     path.parent.mkdir(parents=True, exist_ok=True)
     with _spool_lock(path):
@@ -343,7 +352,7 @@ def spool_append(session_id, text, from_=None, settings_home=None) -> dict:
             size -= len(lines[0])
             lines.pop(0)
         _rewrite(path, lines)
-    return {"written": True, "msg_id": str(uuid.uuid4())}
+    return {"written": True, "msg_id": msg_id}
 
 
 def drain(session_id, settings_home=None) -> list[dict]:
@@ -378,8 +387,9 @@ def _journal_append(session_id, recs, settings_home=None) -> None:
     if not recs:
         return
     drained_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    blob = "".join(json.dumps({"ts": r.get("ts"), "drained_at": drained_at, "from": r.get("from") or "unknown",
-                               "text": r["text"]}, ensure_ascii=False) + "\n" for r in recs).encode("utf-8")
+    blob = "".join(json.dumps({"ts": r.get("ts"), "id": r.get("id"), "drained_at": drained_at,
+                               "from": r.get("from") or "unknown", "text": r["text"]},
+                              ensure_ascii=False) + "\n" for r in recs).encode("utf-8")
     try:
         fd = os.open(journal_path(session_id, settings_home),
                      os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
@@ -421,6 +431,38 @@ def spool_depth(session_id, settings_home=None) -> int | None:
     return data.count(b"\n")
 
 
+def message_status(msg_id, settings_home=None) -> dict:
+    """Delivery state of one spooled message id, from file reads only (no spawn).
+
+    Returns {"state": "queued", "session": sid} while a spool line carries the id,
+    {"state": "drained", "session": sid, "drained_at": ts} once a journal row does, and
+    {"state": "not found"} otherwise. A drained row wins over a queued line."""
+    if not isinstance(msg_id, str) or not msg_id.strip():
+        return {"state": "not found"}
+    leg = _leg_dir(settings_home)
+    queued = None
+    try:
+        spools = sorted(leg.glob("*.queue.jsonl"))
+        journals = sorted(leg.glob("*.drained.jsonl"))
+    except OSError:
+        return {"state": "not found"}
+    for path in journals:
+        sid = path.name.removesuffix(".drained.jsonl")
+        for row in journal_rows(sid, settings_home):
+            if row.get("id") == msg_id:
+                return {"state": "drained", "session": sid, "drained_at": row.get("drained_at")}
+    for path in spools:
+        sid = path.name.removesuffix(".queue.jsonl")
+        for line in _read_lines(path):
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("id") == msg_id:
+                queued = {"state": "queued", "session": sid}
+    return queued or {"state": "not found"}
+
+
 def log_hook_error(hook, exc, settings_home=None) -> None:
     """Append a row to unimatrix/vibe-hook-errors.jsonl and write one stderr line; never raises."""
     line = f"[unimatrix] {hook}: {type(exc).__name__}: {exc}".replace("\n", " ")
@@ -457,6 +499,8 @@ class VibeAdapter:
         result = spool_append(sid, text, from_=kwargs.get("from_"))
         if not result.get("written"):
             return f"delivery failed: {result.get('reason')}"
+        if root_live(sid):
+            await asyncio.to_thread(_wake_quietly, sid)
         return RECEIPT.format(sid=sid)
 
     def owned_endpoints(self, state_root=None) -> set[str]:

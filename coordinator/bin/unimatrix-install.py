@@ -1764,10 +1764,11 @@ def seed_muse_hooks(path, dest, *, uninstall=False, check=False, interpreter=Non
             MUSE_DRAIN, "--settings-home", str(settings_home().resolve()))}]}
         guard = {"matcher": MUSE_TOOL_MATCHER, "hooks": [{"type": "command", "command": muse_command(
             GUARD_SCRIPT, "--host", "muse")}]}
-        wanted_by_event = {"SessionStart": drain, "UserPromptSubmit": drain, "PostToolUse": drain, "SessionEnd": drain,
-                           "PreToolUse": guard}
+        wanted_by_event = {"SessionStart": drain, "UserPromptSubmit": drain, "PostToolUse": drain, "PreLLMCall": drain,
+                           "SessionEnd": drain, "PreToolUse": guard}
     else:
-        wanted_by_event = dict.fromkeys(("SessionStart", "UserPromptSubmit", "PostToolUse", "SessionEnd", "PreToolUse"))
+        wanted_by_event = dict.fromkeys(("SessionStart", "UserPromptSubmit", "PostToolUse", "PreLLMCall", "SessionEnd",
+                                         "PreToolUse"))
     for event, wanted in wanted_by_event.items():
         groups = hooks.get(event, [])
         if not isinstance(groups, list):
@@ -4920,6 +4921,8 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     restart_failed = False
     if authorized_keys is None and hooks_path is None:
         authorized_keys = Path.home() / ".ssh" / "authorized_keys"
+        if sys.platform == "win32":
+            authorized_keys = _sibling("unimatrix-relay.py").effective_authorized_keys(authorized_keys)[0]
     if authorized_keys is not None:
         try:
             rewrote = rewrite_forced_interpreters(authorized_keys, forced_command_interpreter())

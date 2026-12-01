@@ -30,10 +30,12 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
@@ -41,6 +43,13 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 VENDOR = "mistral"
 HOOK = "unimatrix-vibe-hook-sessionstart"
+STARTED = time.monotonic()
+OPTIONAL_STEP_DEADLINE_S = 5.0
+
+
+def past_deadline(now=None) -> bool:
+    """True once this hook process has spent OPTIONAL_STEP_DEADLINE_S, half the installed 10s hook timeout; the status line and the drain skip then, and the pre_agent row drains next turn."""
+    return (time.monotonic() if now is None else now) - STARTED > OPTIONAL_STEP_DEADLINE_S
 
 
 def load_sibling(name) -> "ModuleType":
@@ -129,13 +138,29 @@ def run(payload, peers_file=None, registry_dir=None, engine_root=None, engine_er
     if pointer:
         return _with_drained({"decision": "allow", "hook_specific_output": {"additional_context": pointer}}, payload)
     failure = engine_error
+    bound = None
     if isinstance(payload, dict):
         if payload.get("agent_id") or payload.get("parent_session_id"):
             return None
         if engine_root:
+            if _has_retained_address(payload, registry_dir):
+                bound = _register(payload, peers_file, registry_dir, failure)
             failure = allocate_engine_address(payload, engine_root) or failure
-    out = _with_status(_register(payload, peers_file, registry_dir, failure), payload, engine_root)
-    return _with_drained(out, payload)
+    out = bound if bound is not None else _register(payload, peers_file, registry_dir, failure)
+    out = _with_status(out, payload, engine_root) if not past_deadline() else out
+    return _with_drained(out, payload) if not past_deadline() else out
+
+
+def _has_retained_address(payload, registry_dir=None) -> bool:
+    """True when the engine already holds a readable Mistral binding for the payload's session, so the name can bind before the slow engine import."""
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not session.strip():
+        return False
+    try:
+        folder = Path(registry_dir) if registry_dir else settings_home_here() / "host-sessions" / VENDOR
+        return read_mistral_address(folder, session) is not None
+    except Exception:
+        return False
 
 
 def drain_context(payload) -> "str | None":
@@ -225,6 +250,31 @@ def _identity(name, degraded=None) -> dict:
     return {"additional_context": identity_context(name, degraded)}
 
 
+def _with_prior_names_as_aliases(codex_hook, name, session) -> "Callable[[list], str]":
+    """A name callable for register_peer: under the peers lock it moves the session's other names onto the `name` row as aliases.
+
+    invariant: register_peer drops a same-target row of another name, so the alias must be on the row before it runs.
+    """
+    def choose(rows) -> str:
+        mine = [r for r in rows if isinstance(r, dict) and r.get("vendor") == VENDOR and r.get("target") == session]
+        prior = [r for r in mine if r.get("name") != name]
+        if not prior:
+            return name
+        owned_elsewhere = {n for r in rows if isinstance(r, dict) and r not in mine
+                           for n in (r.get("name"), *r.get("aliases", []))}
+        safe = codex_hook._peer_contract().safe_alias
+        held = next((r for r in mine if r.get("name") == name), None)
+        if held is None:
+            held = {"name": name, "vendor": VENDOR, "target": session}
+            rows.append(held)
+        names = [*held.get("aliases", []), *(n for r in prior for n in (r.get("name"), *r.get("aliases", [])))]
+        aliases = list(dict.fromkeys(n for n in names if n != name and n not in owned_elsewhere and safe(n)))
+        if aliases:
+            held["aliases"] = aliases
+        return name
+    return choose
+
+
 def _register(payload, peers_file=None, registry_dir=None, failure=None) -> "dict | None":
     """Register the payload's session; return the hook's stdout object, or None when nothing applies."""
     session = payload.get("session_id") if isinstance(payload, dict) else None
@@ -242,11 +292,72 @@ def _register(payload, peers_file=None, registry_dir=None, failure=None) -> "dic
                 "system_message": f"{HOOK}: degraded: Unbound: Vibe session {session} is unbound: no engine address{reason}",
                 "hook_specific_output": _identity(f"vibe-{session}", failure or "no engine address")}
     name = address["name"]
-    status = codex_hook.register_peer(peers_file, name, VENDOR, session,
-                                      holder=codex_hook.codex_holder())
+    status = codex_hook.register_peer(peers_file, _with_prior_names_as_aliases(codex_hook, name, session), VENDOR,
+                                      session, holder=codex_hook.codex_holder())
     return {"decision": "allow",
             "system_message": f"unimatrix: peer {name} bound to Vibe session {session} ({status})",
             "hook_specific_output": _identity(name)}
+
+
+BAR_OWNED_ENV = "COORDINATOR_STATUS_BAR_OWNED"
+
+
+def start_companion(payload, owner_pid=None, directory=None, popen=None) -> "str | None":
+    """Detach the companion's terminal follower for a root session: "started", or why not; never waits, never raises."""
+    if os.environ.get(BAR_OWNED_ENV):
+        return "bar-owned"
+    if not isinstance(payload, dict) or payload.get("agent_id") or payload.get("parent_session_id"):
+        return "subagent"
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not session.strip():
+        return "no-session"
+    try:
+        import subprocess
+        directory = Path(directory) if directory else settings_home_here() / "unimatrix" / "vibe-follow"
+        marker = directory / f"{session}.tty-follower.pid"
+        from _unimatrix.proc import pid_alive
+        directory.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            try:
+                fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                try:
+                    held = int(marker.read_text(encoding="utf-8").strip())
+                except (OSError, ValueError):
+                    held = None
+                if held is not None and pid_alive(held):
+                    return "running"
+                try:
+                    marker.unlink()
+                except FileNotFoundError:
+                    pass
+                continue
+            with os.fdopen(fd, "w", encoding="utf-8") as claim:
+                claim.write(str(os.getpid()))
+            break
+        else:
+            return "running"
+        owner = owner_pid if owner_pid is not None else os.getppid()
+        kwargs: dict = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # popup-intentional-last-resort: the follower shares Vibe's console
+        else:
+            kwargs["start_new_session"] = True
+        try:
+            proc = (popen or subprocess.Popen)(
+                [sys.executable, str(HERE / "vibe-status-companion.py"), "--owner-pid", str(owner), "--follow-tty"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                close_fds=True, **kwargs)
+        except BaseException:
+            marker.unlink(missing_ok=True)
+            raise
+        staged = marker.with_name(marker.name + ".tmp")
+        staged.write_text(str(proc.pid), encoding="utf-8")
+        os.replace(staged, marker)
+        return "started"
+    except Exception as exc:
+        log_error(exc)
+        return None
 
 
 def main() -> int:
@@ -263,7 +374,9 @@ def main() -> int:
         else:
             out = run(payload, engine_root=root, **({"engine_error": root_error} if root_error else {}))
         if out:
-            print(json.dumps(out))
+            print(json.dumps(out), flush=True)
+        if "--status" not in argv:
+            start_companion(payload)
     except BaseException as exc:  # a hook must never break the session (and Vibe cannot block anyway)
         log_error(exc)
         try:

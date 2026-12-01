@@ -672,3 +672,18 @@ def test_a_bare_slash_in_prose_is_not_a_path_and_survives_scrub():
     rc.check_path_hygiene(out)
     assert " / " in out and "<path>" in out
     LegResult("failed", out)
+
+
+@pytest.mark.parametrize("prose", ["which drive, E: or F:, holds it", "on E: only", "(E:)"])
+def test_a_bare_drive_token_in_prose_is_not_a_path(prose: str) -> None:
+    out = rc.scrub_detail(prose)
+    assert out == " ".join(prose.split())
+    rc.check_path_hygiene(out)
+    LegResult("ran", out)
+
+
+@pytest.mark.parametrize("path", ["E:/x", "E:\\x", "E:x", "see E:x here"])  # abs-path-ok: refusal fixtures
+def test_a_drive_with_anything_after_it_is_still_a_path(path: str) -> None:
+    with pytest.raises(ValueError):
+        rc.check_path_hygiene(path)
+    rc.check_path_hygiene(rc.scrub_detail(path))
