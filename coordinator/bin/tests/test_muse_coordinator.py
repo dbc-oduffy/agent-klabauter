@@ -349,6 +349,15 @@ def _hook(event, payload, tmp_path, submit, lookup=None, store=None):
                             lookup=lookup or _lookup(), store=store or _store(tmp_path))
 
 
+def test_a_workflow_launch_with_json_string_args_still_submits(tmp_path):
+    submit = _Submit()
+    payload = _hook_payload()
+    payload["tool_input"] = {"name": WF_NAME, "args": json.dumps({"ask": "do the thing"})}
+    out = _hook("PreToolUse", payload, tmp_path, submit)["hookSpecificOutput"]
+    assert submit.calls and submit.calls[0]["ask"] == "do the thing"
+    assert out["updatedInput"]["args"]["engine_run_id"] == "run-engine-1"
+
+
 def test_a_workflow_launch_submits_one_engine_ask_as_the_registered_session_and_passes_the_run_id_on(tmp_path):
     submit = _Submit()
     out = _hook("PreToolUse", _hook_payload(), tmp_path, submit)["hookSpecificOutput"]

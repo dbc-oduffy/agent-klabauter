@@ -342,6 +342,11 @@ def engine_submit(params: dict) -> dict:
 
 def _workflow_args(tool_input: dict) -> dict:
     args = tool_input.get("args", tool_input.get("arguments"))
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return {}
     return args if isinstance(args, dict) else {}
 
 
