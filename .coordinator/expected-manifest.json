@@ -2955,9 +2955,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "9f8259d966df5e228904de792abe50022559f11e",
-    "coordinator_core/_engine_source_head": "87165582df2ea32ccdce685a0890be2690994233",
-    "coordinator_core/_engine_stamp": "d828618c5508234d75f239c05eb7baaa98a747af",
+    "coordinator_core/_engine_published_at": "b21cbaa3357444bbbd732fcaf5481d3bcef5ad7b",
+    "coordinator_core/_engine_source_head": "2b43fdee8f565eaafd41a1c09f3add87b227c4d1",
+    "coordinator_core/_engine_stamp": "2b1f08775d1fb1b4cd82eb246aee65763f5e42ab",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -9794,7 +9794,7 @@
     "coordinator_core/ops/dispatch_emit/tests/test_unclaimed_dirt_own_executor_hunk_attributed.py": "39f119e42ab0ab35ebe5f99717766f5d52762af9",
     "coordinator_core/ops/dispatch_emit/tests/test_unclaimed_dirt_stage.py": "b3d0140c5e372475185bb60417569df1830d14c9",
     "coordinator_core/ops/dispatch_emit/tests/test_unexecuted_plan_rows_block_landing.py": "948f8f2cc6b7ea4dcf13d0b911a9bcef58ee5cbf",
-    "coordinator_core/ops/dispatch_emit/tests/test_unlanded_ask.py": "fd79246e7bb1c5a1cd645f93c12bcf54572fab92",
+    "coordinator_core/ops/dispatch_emit/tests/test_unlanded_ask.py": "e27c9dbad5c8cdb76878e86176b4d64cbd25ab9c",
     "coordinator_core/ops/dispatch_emit/tests/test_unlanded_ask_ledger.py": "d4a2f5a27f4e571c81b0c17b1ba114674d5eb56a",
     "coordinator_core/ops/dispatch_emit/tests/test_unlanded_row_ledger_reads_partial.py": "0f79fb37a351c00805ab9f2751befd1f69ed6b4a",
     "coordinator_core/ops/dispatch_emit/tests/test_unlanded_row_ledger_reads_partial_spawns.py": "c57ceaf3a405b55ad01c0c8b6d863c4c36fed177",
@@ -9871,7 +9871,7 @@
     "coordinator_core/ops/dispatch_emit/ue_route_source.py": "767efb58477c0391fc8383616a60ffcb52c90b4c",
     "coordinator_core/ops/dispatch_emit/unclaimed_dirt_stage.py": "53420445024c0b7583c4134a2346ee7d70ab74e3",
     "coordinator_core/ops/dispatch_emit/unexecuted_plan_rows.py": "5ea37534d0a26ab593fb67105a5bb4d2741758b4",
-    "coordinator_core/ops/dispatch_emit/unlanded_ask.py": "442857cff68cf951a21e903cacbc4aff3c848e67",
+    "coordinator_core/ops/dispatch_emit/unlanded_ask.py": "0844c2b6150ca8af50531abb1014e5171b1b0683",
     "coordinator_core/ops/dispatch_emit/unlanded_ask_ledger.py": "0dfc41630f3e58776faf97610ed0946e453d3bbb",
     "coordinator_core/ops/dispatch_emit/upstream_behind.py": "9da029d72814c529fdf1c0ad16760c807ff2bc81",
     "coordinator_core/ops/dispatch_emit/usage_limit_halt.py": "c344783d52ecba6b531ac324f51fbf5f120bb535",
@@ -14722,5 +14722,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "aafb7a1326d322f7ba41cae9b734935cb1409000"
+  "source_head": "a29d610014c913efbca370f570136460bae24432"
 }

@@ -618,7 +618,7 @@ def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
 def _notify(repo: _Repo, now: float) -> list:
     """Hand each unsent notice to its recipient and stamp the recipient that took it. The submitter gets a halt
     notice and a wake, the chain owner a wake; when neither takes it, one live session in the run's repo is woken
-    (`em_at`). invariant: the Group EM gets a line only once every EM wake was tried and no live session took one (PM: an EM's undone work is that EM's notice, never the Group EM's). Returns the actions."""
+    (`em_at`). invariant: the Group EM gets a line only once every EM wake was tried and no live session took one (PM: an EM's undone work is that EM's notice, never the Group EM's). invariant: a "holding for" reminder (`hold`) never reaches the box-wide Group EM; with no live session in the run's repo it stays pending and is retried each tick. Returns the actions."""
     from coordinator_core.ask_spool import notice
     from coordinator_core.ops.dispatch_emit.halt_split_tree import send_live_gem
 
@@ -661,15 +661,22 @@ def _notify(repo: _Repo, now: float) -> list:
                 if live_ems is None:
                     live_ems = _live_repo_ems(repo.root)
                 skip = {entry.get("ses"), entry.get("own")}
-                target = next((sid for sid in live_ems if sid not in skip), None)
-                sent = _wake(target, entry) if target else False
+                sent: Optional[bool] = False
+                for target in (sid for sid in live_ems if sid not in skip):
+                    sent = _wake(target, entry)
+                    if sent is not False:
+                        break
                 if sent is None:
+                    continue
+                if not sent and entry.get("hold"):
                     continue
                 entry["em_at"] = now if sent else -1.0
                 repo.touch_state()
             if any(v > 0 for v in em_legs + [entry.get("em_at") or -1.0]):
                 entry["gem"] = -1.0
                 repo.touch_state()
+                continue
+            if entry.get("hold"):
                 continue
             if len(pending_gem) < GEM_LINES_PER_TICK and not (old and old_taken >= OLD_LINES_PER_TICK):
                 old_taken += 1 if old else 0
@@ -712,6 +719,8 @@ def _due(entry: dict, now: float) -> bool:
         return False
     if entry.get("own") and entry.get("own_at") is None:
         return False
+    if entry.get("hold") and entry.get("gem") is None:
+        return False
     last = _last_sent(entry)
     return last > 0.0 and now - last >= REMIND_EVERY_S
 
@@ -737,12 +746,33 @@ def _submitter(repo: _Repo, run_id: str) -> Optional[str]:
     return max(earlier)[2] if earlier else None
 
 
+def _cwd_key(path: object) -> str:
+    """`path` as a comparable key: forward slashes, no trailing slash, case-folded when it opens with a drive letter."""
+    text = str(path or "").replace("\\", "/").rstrip("/")
+    return text.casefold() if re.match(r"^[A-Za-z]:", text) else text
+
+
+def _in_repo(cwd: object, root: Path) -> bool:
+    """True when `cwd` is `root` or under it; a Windows drive-letter and a posix spelling of one repo compare alike."""
+    key = _cwd_key(cwd)
+    if not key:
+        return False
+    bases = {_cwd_key(root)}
+    try:
+        bases.add(_cwd_key(Path(root).resolve()))
+    except OSError:
+        pass
+    return any(base and (key == base or key.startswith(base + "/")) for base in bases)
+
+
 def _live_repo_ems(root: Path) -> list:
-    """Session ids of the live sessions in `root`'s repo, sorted; `[]` when the roster cannot be read."""
+    """Session ids of the live sessions whose cwd is in `root`'s repo, sorted; `[]` when the roster cannot be read."""
     try:
         from coordinator_core.group_em.read_pass import fetch_live_agents
 
-        return sorted({str(r["sessionId"]) for r in fetch_live_agents(str(root)) if r.get("sessionId")})
+        return sorted(
+            {str(r["sessionId"]) for r in fetch_live_agents(str(root)) if r.get("sessionId") and _in_repo(r.get("cwd"), root)}
+        )
     except Exception:  # noqa: BLE001 -- an unreadable roster leaves the Group EM as the fallback
         return []
 
@@ -819,6 +849,7 @@ def _rearm(repo: _Repo, entry: dict, now: float) -> None:
     waited = _ago(now - float(entry.get("since") or entry.get("ended") or now))
     entry["line"] = f"{holder}Reminder {count}, unresolved for {waited}: {base} Resume: {entry.get('call')}"
     entry["rem"] = count
+    entry["hold"] = not to_submitter
     entry["last"] = _last_sent(entry)
     entry["wake"] = entry["own_at"] = entry["em_at"] = None
     entry["sub"], entry["gem"] = (None, -1.0) if to_submitter else (-1.0, None)

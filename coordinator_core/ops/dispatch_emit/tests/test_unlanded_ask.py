@@ -7,6 +7,7 @@ import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
@@ -796,7 +797,7 @@ def test_an_unread_notice_is_not_duplicated_and_the_reminder_goes_to_the_group_e
     unlanded_ask.tick(repo, now + REMIND + 120)
 
     assert len(_read(repo, "sess-1")) == 1
-    assert len(gem) == 1 and "sess-1" in gem[0] and "has not read" in gem[0] and "Reminder 1" in gem[0]
+    assert gem == [] and _state_entry(repo)["gem"] is None
 
 
 def test_a_gone_submitter_is_replaced_by_the_group_em_naming_it(repo, gem, live, ended) -> None:
@@ -808,7 +809,9 @@ def test_a_gone_submitter_is_replaced_by_the_group_em_naming_it(repo, gem, live,
     unlanded_ask.tick(repo, now + REMIND + 120)
 
     assert _read(repo, "sess-1") == []
-    assert len(gem) == 2 and "holding for session sess-1, which is gone" in gem[1]
+    assert len(gem) == 1 and "holding for" not in gem[0]
+    entry = _state_entry(repo)
+    assert "holding for session sess-1, which is gone" in entry["line"] and entry["gem"] is None and entry["hold"]
 
 
 def test_an_unrecorded_submitter_is_replaced_by_the_group_em(repo, gem, live) -> None:
@@ -818,7 +821,7 @@ def test_an_unrecorded_submitter_is_replaced_by_the_group_em(repo, gem, live) ->
 
     unlanded_ask.tick(repo, now + REMIND + 120)
 
-    assert len(gem) == 2 and "holding for session unknown" in gem[1]
+    assert len(gem) == 1 and "holding for session unknown" in _state_entry(repo)["line"]
 
 
 def test_an_engine_fired_run_reaches_the_original_submitter(repo, gem, live) -> None:
@@ -834,6 +837,8 @@ def test_an_engine_fired_run_reaches_the_original_submitter(repo, gem, live) -> 
 
 
 def test_group_em_reminders_go_least_recently_sent_first(repo, gem, live, monkeypatch, ended) -> None:
+    monkeypatch.setattr(unlanded_ask, "_live_repo_ems", lambda root: ["repo-em"])
+    monkeypatch.setattr(unlanded_ask, "_wake", lambda target, entry: gem.append(entry["line"]) or True)
     now = _now()
     for name in ("s1", "s2"):
         (repo / f"state/sizings/2026-11/{name}.yaml").write_text("status: routed\n", encoding="utf-8")
@@ -1274,3 +1279,80 @@ def test_with_no_live_em_in_the_repo_the_group_em_gets_the_line(repo, mail, monk
     assert len(sent) == 1 and run in sent[0]
     ((entry,),) = [list(_state(repo).values())]
     assert entry["em_at"] == -1.0 and entry["gem"] == now
+
+
+# --- gone-session reminders stay in the run's repo --------------------------------------------------------------
+
+_REAL_LIVE_REPO_EMS: "Callable[[Path], list]" = unlanded_ask._live_repo_ems
+
+
+def _state_entry(root: Path) -> dict:
+    ((entry,),) = [list(_state(root).values())]
+    return entry
+
+
+def _roster(monkeypatch: pytest.MonkeyPatch, rows: list) -> None:
+    from coordinator_core.group_em import read_pass
+
+    monkeypatch.setattr(unlanded_ask, "_live_repo_ems", _REAL_LIVE_REPO_EMS)
+    monkeypatch.setattr(read_pass, "fetch_live_agents", lambda root, **kw: [dict(r, status="idle", name=r["sessionId"]) for r in rows])
+
+
+def _idle_tick(repo: Path, now: float) -> None:
+    stranded_wait.on_idle_tick([str(repo)], now)
+
+
+def test_the_idle_tick_sends_a_gone_session_reminder_to_the_same_repo_session_only(repo, gem, live, mail, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import completion
+
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: target == "sess-1")
+    _roster(monkeypatch, [
+        {"sessionId": "repo-em", "cwd": str(repo / "sub")},
+        {"sessionId": "preview-3b", "cwd": "/elsewhere/player-preview"},
+    ])
+    now = _now()
+    _spent_run(repo, now)
+    _idle_tick(repo, now)
+    mail.clear()
+    gem.clear()
+
+    _idle_tick(repo, now + REMIND + 120)
+
+    assert [to for to, _ in mail] == ["repo-em"] and "holding for session sess-1, which is gone" in mail[0][1]
+    assert gem == [] and _state_entry(repo)["gem"] == -1.0
+
+
+def test_with_no_same_repo_session_a_gone_session_reminder_reaches_no_foreign_session_and_stays_pending(repo, gem, live, mail, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import completion
+
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: target == "sess-1")
+    _roster(monkeypatch, [{"sessionId": "preview-3b", "cwd": "/elsewhere/player-preview"}])
+    now = _now()
+    _spent_run(repo, now)
+    _idle_tick(repo, now)
+    mail.clear()
+    gem.clear()
+
+    _idle_tick(repo, now + REMIND + 120)
+    _idle_tick(repo, now + REMIND + 240)
+
+    assert mail == [] and gem == []
+    entry = _state_entry(repo)
+    assert entry["gem"] is None and entry["rem"] == 1
+
+    _roster(monkeypatch, [{"sessionId": "repo-em", "cwd": str(repo)}])
+    _idle_tick(repo, now + REMIND + 360)
+
+    assert [to for to, _ in mail] == ["repo-em"] and gem == []
+
+
+def test_a_roster_row_with_a_foreign_cwd_is_not_a_repo_em(monkeypatch) -> None:
+    _roster(monkeypatch, [
+        {"sessionId": "a", "cwd": "D:\\agent-klabauter\\sub"},
+        {"sessionId": "b", "cwd": "d:/Project-Agent-Klabauter"},
+        {"sessionId": "c", "cwd": "D:/agent-klabauter-other"},
+        {"sessionId": "d", "cwd": "E:/agent-klabauter"},
+        {"sessionId": "e", "cwd": None},
+    ])
+
+    assert unlanded_ask._live_repo_ems(Path("D:/agent-klabauter")) == ["a", "b"]
