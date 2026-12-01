@@ -14,6 +14,7 @@ from coordinator_core.ops.dispatch_emit.ask_compose import (
     compose_ask_script,
 )
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_engine_assemble import _prelude
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -61,6 +62,8 @@ def _drive(first: dict, replies: list[dict], tmp_path) -> dict:
         "const _runId = 'run-1', REPO_ROOT = '/r', _SESSION_ID = null, _crossRepoApproved = false;\n"
         "const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => ''; const _briefPrecedenceTail = '';\n"
         "const phase = () => {};\n"
+        + _prelude(_compose())
+        + "\nlet _ragBlock = '';\n"
         f"const _replies = {json.dumps([first, *replies])};\n"
         "const _calls = [];\n"
         "const agent = async (p, o) => { _calls.push({ prompt: String(p), label: o.label }); return _replies.shift(); };\n"

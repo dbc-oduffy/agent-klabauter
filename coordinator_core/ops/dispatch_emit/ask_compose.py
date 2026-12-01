@@ -147,7 +147,9 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_ROOM,
     HALT_SPLIT,
     HALT_TOUCHPOINT,
+    HALT_EXEC_REFUSED,
     NO_PLAN_HAND_OFF_FLAG,
+    OP_SIZING_ASSEMBLE_SCOUTED,
     OP_ASK_GATE,
     OP_ASK_STAGE,
     OP_LATE_ROWS,
@@ -446,6 +448,12 @@ def _check_stage_asset(name: str, text: Optional[str]) -> None:
 SCOUT_DID_NOT_ASSEMBLE_REASON = (
     "scout did not run sizing-assemble (no exit_code returned after one re-dispatch); "
     "the gate, plan, stage, execute and review phases were skipped"
+)
+#: Scout clause: a refused or unrun exec is reported as such, never as an invented exit_code.
+SCOUT_EXEC_STATUS_CLAUSE = (
+    "Return exec_status ran when the command executed. When the harness refused it or you did not run it, "
+    "return exec_status refused or not_run and the denial text verbatim as exec_refusal, and return no "
+    "exit_code: exit_code is only ever the command's own exit status. "
 )
 SCOUT_DID_NOT_ASSEMBLE_RETRY = (
     "\n\nYour previous reply carried no exit_code: you did not run sizing-assemble. Run it as your "
@@ -750,6 +758,9 @@ _DOCS_CHECKER_AGENT_TYPE = "coordinator:docs-checker"
 _OP_DOCS_CHECK_RAG_GATE = "dispatch.docs_check_rag_gate"
 #: Named by string: the op registers in `stage_rag_gate_op`, which composition never imports.
 _OP_STAGE_RAG_GATE = "dispatch.stage_rag_gate"
+_RAG_HEALTH_UNREADABLE = "project-rag health unreadable"
+_UE_UNCITED_LOG = "ue edits without a project-rag citation: "
+
 _STAGE_RAG_NEXT_ACTIONS = {
     HALT_PROJECT_RAG_UNUSED: "a gated agent made no project-rag call; every sizing, plan, research and review agent must call it at least once",
     HALT_PROJECT_RAG_CADENCE: "a gated agent called project-rag below the UE cadence; its calls must recur through the work",
@@ -909,7 +920,7 @@ def _project_health_push_js(repo_root: Any) -> str:
             "source": _rag_health.SOURCE,
             "verdict": "health_unreadable",
             "lanes": [],
-            "reason": f"example-retrieval-repo health unreadable: {type(exc).__name__}: {exc}",
+            "reason": f"{_RAG_HEALTH_UNREADABLE}: {type(exc).__name__}: {exc}",
             "stale_since": None,
             "next_action": _rag_health.NEXT_ACTION,
         }
@@ -1089,7 +1100,7 @@ def _run_rag_use_fold_js() -> str:
         f"    try {{ const _ru = await engineOp({_lit(_OP_RUN_RAG_USE)}, {{ run_id: _runId, session_id: _SESSION_ID, repo_root: REPO_ROOT }}); "
         "_runRagUse = (_ru && typeof _ru.rag_use === 'object') ? _ru.rag_use : null;\n"
         "      _ueUncited = (_ru && Array.isArray(_ru.ue_uncited_edits)) ? _ru.ue_uncited_edits : null;\n"
-        "      if (_ueUncited && _ueUncited.length) log('ue edits without a example-retrieval-repo citation: ' + _ueUncited.length + ' (' + _ueUncited.map((u) => String(u.path) + ' [' + String(u.label) + ': ' + String(u.reason) + ']').join('; ') + ')');\n"
+        f"      if (_ueUncited && _ueUncited.length) log({_lit(_UE_UNCITED_LOG)} + _ueUncited.length + ' (' + _ueUncited.map((u) => String(u.path) + ' [' + String(u.label) + ': ' + String(u.reason) + ']').join('; ') + ')');\n"
         f"      const _ueHb = (_ru && _ru.halted_by && typeof _ru.halted_by === 'object' && {json.dumps(list(_UE_RETRIEVAL_CAUSES))}.includes(_ru.halted_by.halted)) ? _ru.halted_by : null;\n"
         "      if (_ueHb && !_halted) _halted = { ..._ueHb, reason: 'ue retrieval: ' + _ueHb.halted, goal_unmet: true, run_id: _runId, sizing: _sizingRel }; }\n"
         "    catch (e) { log('run rag use threw: ' + String((e && e.message) ?? e)); }\n"
@@ -6566,6 +6577,7 @@ def compose_ask_script(
         scout_closing_tail = (
             "\n\nReturn its exit code as exit_code, its stdout verbatim as stdout and its stderr as "
             "stderr. Do not edit or repair it, and retry it only as the -32004 clause below says. "
+            + SCOUT_EXEC_STATUS_CLAUSE
             + sizing_assemble_reconcile_clause(sizing_write_rel)
             + " (2) Only when exit_code is 0, run the next command "
             "with <name> filled as above and <your writes> replaced by the JSON array you return as writes:\n\n"
@@ -6615,6 +6627,7 @@ def compose_ask_script(
         host_closing_tail = (
             "\n\nReturn its exit code as exit_code, its stdout verbatim as stdout and its stderr as stderr. "
             "Do not edit or repair it, and retry it only as the -32004 clause below says. "
+            + SCOUT_EXEC_STATUS_CLAUSE
             + sizing_assemble_reconcile_clause(sizing_write_rel)
             + " Return the sizing_path, writes and gated arrays. Return sizing_present true only after "
             "confirming the sizing file exists. Return assembly evidence only; the host owns all gate "
@@ -6698,7 +6711,11 @@ def compose_ask_script(
         # Worker-owned runs may also supply a gate reply; host-owned runs cannot use it as proof.
         # A non-zero exit selects the reword or failed-exit path.
         b.append(
-            "  const _assembleProven = (r) => !!r && Number.isInteger(r.exit_code) && (r.exit_code !== 0 "
+            "  const _execRan = (r) => !!r && (r.exec_status === undefined || r.exec_status === null || r.exec_status === 'ran');\n"
+            "  const _execDeclined = (r) => !!r && (r.exec_status === 'refused' || r.exec_status === 'not_run');"
+        )
+        b.append(
+            "  const _assembleProven = (r) => !!r && _execRan(r) && Number.isInteger(r.exit_code) && (r.exit_code !== 0 "
             f"|| !!_parseDecision(r.stdout) || r.sizing_present === true || (!{_HOST_GATE_OWNER_JS} && (typeof r.arm === 'string' "
             "|| !!(r.halt && typeof r.halt === 'object'))));"
         )
@@ -6709,6 +6726,31 @@ def compose_ask_script(
         )
         b.append(
             f"  const _scoutedFirst = await {_agent(scout_prompt, host_prompt_expr=host_scout_prompt, label='size', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_ASK_SCOUT_STAGED_SCHEMA if fold_stage else _ASK_SCOUT_SCHEMA, run_id=run_id, stage_as='scout', stager=stager)};"
+        )
+        # Trap: the engine op is the fallback when the scout's own exec is unproven or declined; only the op's
+        # observed exit_code may reach a halt as a tool exit, and an op failure halts exec_refused, never a scout exit.
+        _engine_extra = ""
+        if baton and baton.get("deliverable_id"):
+            _engine_extra += f", deliverable_id: {_lit(baton['deliverable_id'])}"
+        if relayed:
+            _engine_extra += f", relayed_ask_file: {_lit(record_abs + '/' + RELAYED_ASK_FILE)}"
+        b.append("  let _execHalt = null;")
+        b.append("  let _engineAsm = null;")
+        b.append(
+            "  if (!_assembleProven(_scoutedFirst) && _scoutHasValues(_scoutedFirst) && typeof engineOp === 'function') {\n"
+            "    try {\n"
+            f"      const _er = await engineOp({_lit(OP_SIZING_ASSEMBLE_SCOUTED)}, {{ fields: {{ ..._scoutedFirst }}, "
+            f"write: _sizingPathFor(_scoutedFirst).slice(REPO_ROOT.length + 1), run_id: _runId{_engine_extra} }});\n"
+            "      if (!_er || typeof _er !== 'object' || !Number.isInteger(_er.exit_code)) "
+            "throw new Error('sizing.assemble_scouted returned no observed exit_code');\n"
+            "      _engineAsm = _er;\n"
+            "    } catch (_e) { _execHalt = { op_error: String((_e && _e.message) || _e) }; }\n"
+            "  }"
+        )
+        b.append(
+            "  const _engineMerge = (r) => ({ ..._scoutedFirst, exit_code: r.exit_code, stdout: String(r.stdout ?? ''), "
+            "stderr: String(r.stderr ?? ''), sizing_present: r.sizing_present === true, exec_status: 'ran', "
+            "...(r.decision && typeof r.decision.route === 'string' ? { route: r.decision.route } : {}) });"
         )
         # One re-dispatch whenever assemble is unproven. With a full sizing in hand the retry carries
         # the engine-built command over those values; otherwise the scout is told to run it itself.
@@ -6725,13 +6767,13 @@ def compose_ask_script(
             host_closing_tail,
         )
         b.append(
-            "  " + ("" if launcher_child else "const ") + "_scouted = _assembleProven(_scoutedFirst) ? _scoutedFirst : { ..._scoutedFirst, ...(await "
+            "  " + ("" if launcher_child else "const ") + "_scouted = _engineAsm ? _engineMerge(_engineAsm) : (_assembleProven(_scoutedFirst) || _execDeclined(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(await "
             f"{_agent(scout_prompt + ' + (_scoutHasValues(_scoutedFirst) ? (' + values_retry + ') : ' + _lit(SCOUT_DID_NOT_ASSEMBLE_RETRY) + ')', host_prompt_expr=host_scout_prompt + ' + (_scoutHasValues(_scoutedFirst) ? (' + host_values_retry + ') : ' + _lit(SCOUT_DID_NOT_ASSEMBLE_RETRY) + ')', label='size-retry', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_ASK_SCOUT_STAGED_SCHEMA if fold_stage else _ASK_SCOUT_SCHEMA, run_id=run_id, stage_as='scout', stager=stager)}) }};"
         )
-        b.append("  const _scoutAssembled = Number.isInteger(_scouted.exit_code);")
+        b.append("  const _scoutAssembled = _execRan(_scouted) && Number.isInteger(_scouted.exit_code);")
         # Captured before the reword path mutates `_scouted`: a folded manifest or falsifier is
         # valid only for the criterion and sizing the scout's own gate reply judged.
-        b.append(f"  {'' if launcher_child else 'const '}_scoutClean = _scouted.exit_code === 0 && !_scouted.halt && !!_scouted.arm;")
+        b.append(f"  {'' if launcher_child else 'const '}_scoutClean = _execRan(_scouted) && _scouted.exit_code === 0 && !_scouted.halt && !!_scouted.arm;")
         b.append(
             "  _writes = [...new Set([...(Array.isArray(_scouted.writes) ? _scouted.writes : [])"
             + "".join(f", {json.dumps(w)}" for w in writes if isinstance(w, str) and w.strip())
@@ -6797,7 +6839,7 @@ def compose_ask_script(
             "  const _asmOut = String(_scouted.stderr ?? '') + '\\n' + String(_scouted.stdout ?? '');"
         )
         b.append(
-            f"  if (_scouted.exit_code !== 0 && _asmOut.includes({_lit(EXIT_CRITERION_REFUSAL_HEAD)}) "
+            f"  if (_execRan(_scouted) && _scouted.exit_code !== 0 && _asmOut.includes({_lit(EXIT_CRITERION_REFUSAL_HEAD)}) "
             f"&& _asmOut.includes({_lit(REMEDIATION_MARKER)})) {{"
         )
         b.append("    const _asmFields = { ..._scouted, exit_criterion: '<your reworded exit_criterion>' };")
@@ -6829,7 +6871,18 @@ def compose_ask_script(
         b.append("  let _decision = null;")
         b.append("  _decision = _parseDecision(_scouted.stdout);")
         b.append(
-            "  if (!_scoutAssembled) { _halted = { halted: "
+            "  if (_execHalt || _execDeclined(_scouted)) { _halted = { halted: "
+            f"{_lit(HALT_EXEC_REFUSED)}, reason: _execHalt "
+            "? 'sizing-assemble exec was refused and the engine fallback failed; no exit code was observed; "
+            "the gate, plan, stage, execute and review phases were skipped' "
+            ": 'the scout could not run sizing-assemble (exec ' + _scouted.exec_status + '); no exit code was observed; "
+            "the gate, plan, stage, execute and review phases were skipped', "
+            "detail: [_scoutedFirst.exec_refusal, _scouted.exec_refusal, _execHalt && _execHalt.op_error]"
+            ".map((s) => String(s ?? '').trim()).filter((s, i, a) => s && a.indexOf(s) === i).join('\\n').slice(0, 600), "
+            "run_id: _runId }; }"
+        )
+        b.append(
+            "  else if (!_scoutAssembled) { _halted = { halted: "
             f"{_lit(HALT_REFUSAL)}, reason: {_lit(SCOUT_DID_NOT_ASSEMBLE_REASON)}, "
             "detail: [_scouted.stderr, _scouted.stdout].map((s) => String(s ?? '').trim())"
             ".filter((s) => s).join('\\n').slice(0, 600), run_id: _runId }; }"

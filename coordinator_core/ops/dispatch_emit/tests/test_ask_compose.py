@@ -761,7 +761,7 @@ def test_a_scout_reply_without_exit_code_is_redispatched_once_then_halts_distinc
     assert script.count("label: 'size-retry'") == 1
     assert "you did not run sizing-assemble" in script
     assert script.index("label: 'size-retry'") < script.index("if (!_scoutAssembled) { _halted")
-    assert "_assembleProven(_scoutedFirst) ? _scoutedFirst : { ..._scoutedFirst, ...(await " in script
+    assert "(_assembleProven(_scoutedFirst) || _execDeclined(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(await " in script
     assert "_scoutHasValues(_scoutedFirst) ? (" in script
     assert script.index("const _assembleProven") < script.index("label: 'size-retry'")
     assert "if (!_scoutAssembled) { _halted" in script
@@ -784,9 +784,9 @@ def test_a_null_scout_result_is_unproven_not_a_throw():
     decls = [
         line.strip()
         for line in script.splitlines()
-        if line.strip().startswith(("const _assembleProven = ", "const _scoutHasValues = ", "const _slugOf = "))
+        if line.strip().startswith(("const _execRan = ", "const _assembleProven = ", "const _scoutHasValues = ", "const _slugOf = "))
     ]
-    assert len(decls) == 3
+    assert len(decls) == 4
     prog = (
         "const _parseDecision = () => null; " + " ".join(decls)
         + " console.log(JSON.stringify([_assembleProven(null), _scoutHasValues(null), _assembleProven({exit_code: 1}),"

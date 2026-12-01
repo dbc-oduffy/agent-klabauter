@@ -4974,7 +4974,10 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         except (ValueError, OSError) as exc:
             print(f"REFUSE: {exc}; Muse hooks not installed", file=out)
             return 4
-    unupgraded = installed_freshness(source_bin, dest, engine_root) if stale_copies else []
+    try:
+        unupgraded = installed_freshness(source_bin, dest, engine_root) if stale_copies else []
+    except (OSError, ValueError, PipeCapabilityRefused) as exc:
+        unupgraded = [("installed copies", f"could not be re-checked after the upgrade: {exc}")]
     for path, reason in unupgraded:
         print(f"REFUSE: {path}: {reason}; this installer cannot upgrade that copy, replace it from the engine source", file=out)
     if want_agy:
@@ -5156,7 +5159,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             print("host enrolment: not run (settings paths overridden)", file=out)
         else:
             rc = _enroll_hosts(out, engine_root, dest, args.plugin_root, set(read_skipped_hosts(dest)), enroll_host)
-    return ROUTER_RESTART_REFUSED_RC if restart_failed else (rc or 4 if unupgraded else rc)
+    return ROUTER_RESTART_REFUSED_RC if restart_failed else ((rc or 4) if unupgraded else rc)
 
 
 def _seed_standing_doctrine(out, want_codex, want_agy, codex_rp, agy_rp, codex_sd, agy_sj,

@@ -104,6 +104,7 @@ class RefreshResult:
     pending_abort: bool = False
     subsumed: tuple = ()
     refresh_head: Optional[str] = None
+    deferred_to_roll: bool = False
 
 
 def _git(repo_root: Path, args: List[str], *, remote: bool = False) -> GitResult:
@@ -748,6 +749,11 @@ def fast_forward_dest(result: RefreshResult, *, out: TextIO, err: TextIO) -> Ref
     repo_root, branch, upstream = result.repo_root, result.branch, result.upstream
     ahead, behind = result.ahead, result.behind
 
+    if result.pending_abort or result.subsumed or behind:
+        refusal = live_engine_refusal(repo_root)
+        if refusal is not None:
+            return replace(result, ok=False, reason=refusal, deferred_to_roll=True)
+
     if result.pending_abort:
         refusal = _abort_own_peer_merge(repo_root, upstream, out=out)
         if refusal is not None:
@@ -855,6 +861,54 @@ def _handover_held(repo_root: Path) -> bool:
         return True
 
 
+DEFERRED_TO_ROLL = "deferred to roll"
+
+
+def _hold_live(repo_root: Path) -> bool:
+    """Whether a publish marker or handover-pending hold is positively read live; unreadable reads False."""
+    try:
+        from coordinator_core.warm import breadcrumb
+
+        return bool(
+            breadcrumb.publish_marker_held(breadcrumb.svc_dir(repo_root))
+            or breadcrumb.handover_pending_held(repo_root)
+        )
+    except Exception:  # noqa: BLE001 -- fail closed: an unreadable hold grants nothing
+        return False
+
+
+def live_engine_refusal(repo_root: Path) -> Optional[str]:
+    """The reason `repo_root` must not be fast-forwarded, or None when it may be.
+
+    None for a non-engine root, and for the running engine checkout while the
+    publish handover hold is positively live. A running engine is the clone this
+    interpreter runs from or one whose warm breadcrumb file exists. Spawns nothing.
+
+    TRAP: fails closed -- an unreadable breadcrumb or engine check reads as live,
+    and `_handover_held` is not reused because it reads an unreadable hold as held.
+    """
+    root = Path(repo_root)
+    cause = ""
+    try:
+        from coordinator_core.warm import breadcrumb
+        from coordinator_core.warm.engine_root import current_engine_clone, is_engine_root
+
+        if not is_engine_root(root):
+            return None
+        live = root.resolve() == current_engine_clone().resolve()
+        if not live:
+            live = breadcrumb.breadcrumb_path(root).exists()
+    except Exception as exc:  # noqa: BLE001 -- fail closed: treat as the live engine
+        live, cause = True, " (live check unreadable: {0})".format(exc)
+    if not live or _hold_live(root):
+        return None
+    return (
+        "{0} is the running engine checkout; fast-forward {1} (publish handover){2}. "
+        "Fix: run python3 coordinator/bin/publish.py, which holds the publish handover "
+        "and moves the engine".format(root, DEFERRED_TO_ROLL, cause)
+    )
+
+
 def _put_back(repo_root: Path, saved: "dict[str, Optional[bytes]]") -> None:
     """Atomically rewrite each saved path to its original bytes; best effort, never raises."""
     for rel, data in saved.items():
@@ -937,6 +991,9 @@ def fast_forward_consumer(repo_root: Path, *, ignore_dirty: Sequence[str] = ()) 
                 repo_root, branch, upstream, ahead, behind))
         if not behind:
             return result(True)
+        refusal = live_engine_refusal(repo_root)
+        if refusal is not None:
+            return replace(result(False, refusal), deferred_to_roll=True)
         saved: "dict[str, Optional[bytes]]" = {}
         if ignored_dirty:
             if _handover_held(repo_root):

@@ -236,26 +236,27 @@ def test_scout_schema_carries_the_closing_act_fields_as_optional() -> None:
         "manifest", "falsifier",
     ):
         assert field in props, field
-    assert c.ASK_SCOUT_SCHEMA["required"] == [*c.SCOUT_SCHEMA["required"], "exit_code"]
-    assert "exit_code" in c.ASK_SCOUT_SCHEMA["required"]
-    assert "exit_code" not in c.SCOUT_SCHEMA["required"]
+    assert c.ASK_SCOUT_SCHEMA["required"] == list(c.SCOUT_SCHEMA["required"])
     assert "exit_code" not in c.SCOUT_SCHEMA["properties"]
     assert not {"manifest", "falsifier"} & set(c.SCOUT_SCHEMA["properties"])
 
 
-def test_ask_scout_schema_requires_integer_exit_code() -> None:
-    assert c.ASK_SCOUT_SCHEMA["required"] == [*c.SCOUT_SCHEMA["required"], "exit_code"]
+def test_ask_scout_schema_admits_a_refused_exec_without_an_exit_code() -> None:
+    assert "exit_code" not in c.ASK_SCOUT_SCHEMA["required"]
     assert c.ASK_SCOUT_SCHEMA["properties"]["exit_code"] == {"type": "integer"}
-    assert "exit_code" not in c.SCOUT_SCHEMA["required"]
+    assert c.ASK_SCOUT_SCHEMA["properties"]["exec_status"]["enum"] == list(c.EXEC_STATUSES)
     jsonschema = pytest.importorskip("jsonschema")
     reply = {
         "tshirt": "S", "intent": "i", "name": "n", "premise_provenance": "read",
         "premise_evidence": "e", "exit_criterion": "x", "writes": [], "exit_code": 0,
     }
     jsonschema.validate(reply, c.ASK_SCOUT_SCHEMA)
-    del reply["exit_code"]
+    refused = {k: v for k, v in reply.items() if k != "exit_code"}
+    jsonschema.validate({**refused, "exec_status": "refused", "exec_refusal": "denied"}, c.ASK_SCOUT_SCHEMA)
     with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(reply, c.ASK_SCOUT_SCHEMA)
+        jsonschema.validate({**reply, "exit_code": "126"}, c.ASK_SCOUT_SCHEMA)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({**refused, "exec_status": "maybe"}, c.ASK_SCOUT_SCHEMA)
 
 
 def test_shim_commands_name_settings_home() -> None:

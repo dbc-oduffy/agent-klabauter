@@ -5801,6 +5801,21 @@ def _fresh_box(monkeypatch, tmp_path):
     return dest, vibe_home / "hooks.toml", vibe_home
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the row command is split with POSIX quoting")
+def test_generated_vibe_row_exits_zero_on_a_missing_script_and_passes_a_present_one_through(tmp_path):
+    dest = tmp_path / "vibe-dest"
+    dest.mkdir()
+    shutil.copy2(_SRC.with_name(ui.VIBE_BOOT), dest / ui.VIBE_BOOT)
+    rows = tomllib.loads(ui._vibe_generated_hooks(dest, interpreter=sys.executable))["hooks"]
+    start = next(row for row in rows if row["name"] == "unimatrix-session-start")["command"]
+    missing = subprocess.run(shlex.split(start), capture_output=True, text=True)
+    assert missing.returncode == 0
+    assert missing.stderr.count("\n") == 1 and "is missing; hook skipped" in missing.stderr
+    (dest / ui.VIBE_SESSIONSTART_SCRIPT).write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+    present = subprocess.run(shlex.split(start), capture_output=True, text=True)
+    assert present.returncode == 3 and present.stderr == ""
+
+
 def _stale_lines(out):
     return [line for line in out.splitlines() if line.startswith("STALE: ")]
 
@@ -5851,6 +5866,28 @@ def test_install_upgrades_what_it_ships_and_refuses_the_copies_it_does_not(monke
     rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
     assert rc == 0
     assert sorted(line.split(": ")[1] for line in _stale_lines(out)) == sorted([str(stale["installer"]), str(stale["launcher"])])
+
+
+def test_install_refusal_names_the_uncopyable_launcher_and_a_failed_recheck_still_exits_4(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    launcher_lines = [line for line in out.splitlines() if line.startswith(f"REFUSE: {stale['launcher']}:")]
+    assert rc == 4 and len(launcher_lines) == 1 and "cannot upgrade that copy" in launcher_lines[0], out
+
+    real, calls = ui.installed_freshness, []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise OSError("disk went away")
+        return real(*args, **kwargs)
+
+    (dest / "unimatrix-bridge.py").write_text("# pre-mistral\n", encoding="utf-8")
+    monkeypatch.setattr(ui, "installed_freshness", flaky)
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert len(calls) == 2 and rc == 4, out
+    assert "REFUSE: installed copies: could not be re-checked after the upgrade: disk went away" in out
 
 
 def test_an_unreadable_launcher_stamp_or_sidecar_is_not_reported_stale(monkeypatch, tmp_path):

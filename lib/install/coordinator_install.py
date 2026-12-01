@@ -1601,7 +1601,13 @@ def _engine_root() -> tuple[bool, str]:
     own_root = _bundled_engine_root()
     if own_root is not None:
         return True, str(own_root)
-    rc, out = run(_py(str(plugin_root() / "hooks" / "scripts" / "_engine_root.py")), timeout=60, stdout_only=True)
+    registered = str(_registry_flat().get("repos.agent_klabauter") or "").strip()
+    if registered and (Path(registered) / "coordinator_core").is_dir():
+        return True, registered
+    resolver = plugin_root() / "hooks" / "scripts" / "_engine_root.py"
+    if not resolver.is_file():
+        return False, registered
+    rc, out = run(_py(str(resolver)), timeout=60, stdout_only=True)
     root = out.splitlines()[-1].strip() if out.strip() else ""
     return (rc == 0 and bool(root) and Path(root).is_dir()), root
 

@@ -2615,8 +2615,23 @@ class Router:
                 ok = os.path.exists(m.leg_endpoint(p["target"]))
             if p.get("vendor") == "agy" and p.get("target") in orphaned:
                 ok = False
+            if p.get("vendor") == "mistral":
+                ok = self._vibe_root_ready(p.get("target"))
             ready[name] = ok
         return ready
+
+    @staticmethod
+    def _vibe_root_ready(sid) -> bool:
+        """A Vibe root is ready when its active lock is live and its spool can be appended to (no spawn)."""
+        vibe = _core_module("adapters.vibe")
+        if not vibe.root_live(sid):
+            return False
+        try:
+            path = vibe.spool_path(sid)
+        except (OSError, ValueError):
+            return False
+        probe = path if path.exists() else next((a for a in path.parents if a.exists()), None)
+        return probe is not None and os.access(probe, os.W_OK)
 
     @staticmethod
     def _orphaned_agy_targets() -> set:
@@ -2667,6 +2682,7 @@ class Router:
         contract = _contract()
         box = contract.local_box()
         rows = [{"name": n, "box": box, "vendor": self.peers[n]["vendor"], "this_box": True,
+                 **({"target": self.peers[n]["target"]} if self.peers[n]["vendor"] == "mistral" and self.peers[n].get("target") else {}),
                  **({"stale": True} if n not in daemon_ready and self.peer_stale(n) else {})} if n in self.peers
                 else {"name": n, "box": box, "vendor": "agy", "this_box": True, "leg_mode": "pending"}
                 if n in self.pending_legs

@@ -336,6 +336,16 @@ WIRE_CONSTANT_SITES: tuple = (
         "project-rag",
     ),
     (
+        "coordinator_core/ops/dispatch_emit/ask_compose.py",
+        "_RAG_HEALTH_UNREADABLE",
+        "project-rag",
+    ),
+    (
+        "coordinator_core/ops/dispatch_emit/ask_compose.py",
+        "_UE_UNCITED_LOG",
+        "project-rag",
+    ),
+    (
         "coordinator_core/ops/dispatch_emit/pipeline_compose.py",
         "_RAG_PREFETCH_TASK",
         "project-rag",

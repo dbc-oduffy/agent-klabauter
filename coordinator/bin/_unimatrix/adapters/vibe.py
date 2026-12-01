@@ -134,11 +134,16 @@ def live_sender(env=None, *, parent_of=None):
     return None
 
 
+def root_live(sid) -> bool:
+    """True when `sid` is a canonical session uuid with a live, presence-held Vibe active lock."""
+    return bool(canonical_session_uuid(sid) and _active_pid(_active_dir() / f"{sid}.lock.json", sid))
+
+
 async def deliver_root(peer, text) -> str | dict:
     """Queue only to a live Vibe root, returning a spool receipt to the router."""
     import asyncio
     sid = peer["target"]
-    if not canonical_session_uuid(sid) or not _active_pid(_active_dir() / f"{sid}.lock.json", sid):
+    if not root_live(sid):
         return f"delivery failed: Vibe root {sid!r} is not live"
     receipt = await asyncio.to_thread(spool_append, sid, text, from_=peer.get("source_name"))
     if receipt["written"]:

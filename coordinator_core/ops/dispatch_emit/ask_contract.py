@@ -498,6 +498,14 @@ SIZING_SCOUT_AGENT_TYPE = "coordinator:sizing-scout"
 NO_PLAN_HAND_OFF_FLAG = "--no-plan-hand-off"
 #: Marks a sizing-assemble write as a warp run's own; it takes no session XS lane.
 WARP_RUN_FLAG = "--warp-run"
+#: Engine op that runs sizing-assemble in-process from the scout's fields.
+OP_SIZING_ASSEMBLE_SCOUTED = "sizing.assemble_scouted"
+#: Halt kind of a scout whose sizing-assemble exec the harness refused.
+HALT_EXEC_REFUSED = "exec_refused"
+#: Scout `exec_status` values.
+EXEC_STATUSES = ("ran", "refused", "not_run")
+
+
 def settings_bin_cmd(cli: str) -> str:
     """The quoted settings-home launcher spelling for `cli`, resolved at call time."""
     return f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/{cli}"'
@@ -509,6 +517,8 @@ def __getattr__(name: str) -> str:
     if name == "SIZING_ASSEMBLE_CMD":
         return settings_bin_cmd("sizing-assemble")
     raise AttributeError(name)
+
+
 #: The sizing scout's return fields; every scout prompt concatenates this one passage.
 SCOUT_RETURN_CLAUSE = (
     "Return its inputs: tshirt (XS|S|M|L|XL|XXL), intent (one sentence), "
@@ -554,7 +564,7 @@ SCOUT_SCHEMA = {
 #: dispatch.ask_gate). Separate so the grind scout's embedded schema stays byte-identical.
 ASK_SCOUT_SCHEMA = {
     **SCOUT_SCHEMA,
-    "required": [*SCOUT_SCHEMA["required"], "exit_code"],
+    "required": list(SCOUT_SCHEMA["required"]),
     "properties": {
         **SCOUT_SCHEMA["properties"],
         "scout_evidence": {
@@ -578,6 +588,12 @@ ASK_SCOUT_SCHEMA = {
             "description": "Scout's size probe: collapse toward smaller or raise toward larger; omit when none.",
         },
         "exit_code": {"type": "integer"},
+        "exec_status": {
+            "type": "string",
+            "enum": list(EXEC_STATUSES),
+            "description": "ran when sizing-assemble executed; refused when the harness denied the exec; not_run otherwise.",
+        },
+        "exec_refusal": {"type": "string", "description": "The harness's verbatim denial text when exec_status is refused."},
         "stdout": _STR,
         "stderr": _STR,
         "arm": {"type": ["string", "null"]},
@@ -774,6 +790,75 @@ def design_route_assemble_flags_js(scouted: str, quote: str) -> str:
     d = f"{scouted}.design_route"
     routes = ", ".join(f"'{r}'" for r in DESIGN_ROUTES)
     return f" + ([{routes}].includes({d}) ? ' --design-route ' + {quote}({d}) : '')"
+
+
+def scout_assemble_argv(
+    scouted: Mapping[str, Any],
+    *,
+    write_path: str,
+    run_id: str,
+    deliverable_id: str = "",
+    relayed_ask_file: str = "",
+) -> list[str]:
+    """The sizing-assemble argv (no program name) the scout's return fills.
+
+    Mirrors the JS flag builders flag for flag and in order: the scout, research,
+    design-route and acceptance-rows flags, then `--write`, `--warp-run`, `--json`,
+    `NO_PLAN_HAND_OFF_FLAG` and, when given, `--relayed-ask-file`.
+    """
+    g = scouted.get
+    argv = [
+        "--tshirt", str(g("tshirt")),
+        "--intent", str(g("intent")),
+        "--name", str(g("name")),
+        "--premise-provenance", str(g("premise_provenance")),
+        "--premise-evidence", str(g("premise_evidence")),
+        "--exit-criterion", str(g("exit_criterion")),
+    ]
+    if deliverable_id:
+        argv += ["--deliverable-id", deliverable_id]
+    if g("jtbd_unclear") is True:
+        argv.append("--jtbd-unclear")
+    if g("well_trodden_step_change") is True:
+        argv.append("--well-trodden-step-change")
+    for field_name, flag, values in (
+        ("precedent", "--precedent", ("shipped-before", "novel")),
+        ("boundary_in_notch", "--boundary-in-notch", ("yes", "no")),
+        ("probe_signal", "--probe-signal", ("collapse", "raise")),
+    ):
+        if g(field_name) in values:
+            argv += [flag, str(g(field_name))]
+    evidence = g("scout_evidence")
+    if isinstance(evidence, list):
+        for item in evidence:
+            if isinstance(item, str) and item.strip() != "":
+                argv += ["--scout-evidence", item]
+    research = g("research")
+    if isinstance(research, Mapping):
+        argv += ["--research-class", str(research.get("class"))]
+        if research.get("appetite"):
+            argv += ["--research-appetite", str(research["appetite"])]
+        for key, flag in (("sources", "--research-source"),):
+            for v in research.get(key) or []:
+                argv += [flag, str(v)]
+        if research.get("depth"):
+            argv += ["--research-depth", str(research["depth"])]
+        for key, flag in (
+            ("targets", "--research-target"),
+            ("seeds", "--research-seed"),
+            ("questions", "--research-question"),
+        ):
+            for v in research.get(key) or []:
+                argv += [flag, str(v)]
+    if g("design_route") in DESIGN_ROUTES:
+        argv += ["--design-route", str(g("design_route"))]
+    rows = g("acceptance_rows")
+    if isinstance(rows, list) and rows:
+        argv += ["--acceptance-rows-json", json.dumps(rows, separators=(",", ":"))]
+    argv += ["--write", write_path, WARP_RUN_FLAG, run_id, "--json", NO_PLAN_HAND_OFF_FLAG]
+    if relayed_ask_file:
+        argv += ["--relayed-ask-file", relayed_ask_file]
+    return argv
 
 
 #: Scout prompt passage: when to return `design_route`. Appended to the ask scout's prompt.

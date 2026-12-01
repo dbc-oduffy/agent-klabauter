@@ -2235,6 +2235,17 @@ def test_list_agents_has_one_row_per_reachable_name_with_box_and_vendor(box):
     run(go())
 
 
+def test_list_agents_carries_a_mistral_peer_target_and_no_other_vendor_target(box):
+    sid = "11111111-2222-3333-4444-555555555555"
+    peers = [{"name": "vibe-row", "vendor": "mistral", "target": sid},
+             {"name": "codex-a", "vendor": "codex", "target": THR_1}]
+    r = make_router(box, echo_adapters(), peers=peers)
+    _, rows = r.roster_rows("cli", {"vibe-row": True, "codex-a": True})
+    by = {a["name"]: a for a in rows}
+    assert by["vibe-row"]["target"] == sid
+    assert "target" not in by["codex-a"]
+
+
 class ReplyServer:
     """A session-socket stand-in that reads one frame, then writes `reply` (or nothing)."""
 
@@ -3809,6 +3820,25 @@ def test_roster_ready_for_live_agy_but_not_holderless_codex(tmp_path, monkeypatc
     finally:
         held.close()
     assert ready["agy-dead"] is True and ready["codex-new"] is False and ready["codex-dead"] is False
+
+
+def test_mistral_peer_is_ready_only_for_a_live_vibe_root(tmp_path, monkeypatch, request):
+    live, dead = "937387b3-0000-4000-8000-0000000000a1", "937387b3-0000-4000-8000-0000000000a2"
+    active = tmp_path / "vibe" / "logs" / "session" / "active"
+    active.mkdir(parents=True)
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path / "vibe"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    for sid, pid in ((live, os.getpid()), (dead, DEAD_AGY_PID)):
+        (active / f"{sid}.lock.json").write_text(json.dumps({"session_id": sid, "process_id": pid}), encoding="utf-8")
+    held = (active / f"{live}.lock").open("a+b")
+    request.addfinalizer(held.close)
+    assert pr._core_module("transport").lock_file(held)
+    peers = [{"name": "vibe-live", "vendor": "mistral", "target": live},
+             {"name": "vibe-dead", "vendor": "mistral", "target": dead},
+             {"name": "loc-leg", "vendor": "mistral", "target": "loc-leg-1"}]
+    (tmp_path / "sessions").mkdir()
+    r = pr.Router(peers, sessions_dir=tmp_path / "sessions", state_dir=tmp_path / "state", adapters={})
+    assert r.peer_readiness() == {"vibe-live": True, "vibe-dead": False, "loc-leg": False}
 
 
 def test_code_digest_equals_the_installers_router_closure_digest():

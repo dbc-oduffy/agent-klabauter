@@ -767,3 +767,126 @@ def test_local_main_fast_forward_failure_names_stderr_line_and_the_local_remote(
     assert "Could not resolve host" in warning
     assert "(remote: .)" in warning
     assert "SSH agent" not in warning
+
+
+@pytest.fixture()
+def live_engine(origin_and_clone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    from coordinator_core.warm import engine_root as er
+
+    origin, clone = origin_and_clone
+    stamp = clone / "coordinator_core" / er.ENGINE_STAMP_FILENAME
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text("sha:abc\n", encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "rt"))
+    monkeypatch.setattr(er, "current_engine_clone", lambda: clone)
+    return origin, clone
+
+
+def test_live_engine_root_is_not_fast_forwarded(live_engine) -> None:
+    origin, clone = live_engine
+    _peer_lands(origin, "peer")
+    before = _git(clone, "rev-parse", "HEAD")
+    result = fast_forward_consumer(clone)
+    assert not result.ok and not result.fast_forwarded and result.deferred_to_roll
+    assert dest_refresh.DEFERRED_TO_ROLL in result.reason
+    assert _git(clone, "rev-parse", "HEAD") == before
+    assert not (clone / "peer").exists()
+
+
+def test_live_engine_root_refusal_precedes_the_ignored_dirt_restore(live_engine) -> None:
+    origin, clone = live_engine
+    _peer_lands(origin, "peer")
+    (clone / "candidate-seed").write_text("local patch", encoding="utf-8")
+    result = fast_forward_consumer(clone, ignore_dirty=("candidate-seed",))
+    assert not result.ok and dest_refresh.DEFERRED_TO_ROLL in result.reason
+    assert (clone / "candidate-seed").read_bytes() == b"local patch"
+
+
+def test_live_engine_root_moves_inside_the_publish_hold(live_engine) -> None:
+    from coordinator_core.warm import breadcrumb
+
+    origin, clone = live_engine
+    _peer_lands(origin, "peer")
+    with breadcrumb.hold_publish_marker(clone, holder="test"):
+        assert dest_refresh.live_engine_refusal(clone) is None
+        result = fast_forward_consumer(clone)
+    assert result.ok and result.fast_forwarded
+    assert (clone / "peer").exists()
+    _peer_lands(origin, "peer-2")
+    assert dest_refresh.live_engine_refusal(clone) is not None
+
+
+def test_fast_forward_dest_refuses_a_live_engine_root_without_the_hold(live_engine) -> None:
+    from coordinator_core.warm import breadcrumb
+
+    origin, clone = live_engine
+    _peer_lands(origin, "peer")
+    before = _git(clone, "rev-parse", "HEAD")
+    out, err = _capture()
+    fetched = fetch_dest_upstream(clone, out=out, err=err)
+    refused = fast_forward_dest(fetched, out=out, err=err)
+    assert not refused.ok and dest_refresh.DEFERRED_TO_ROLL in refused.reason
+    assert _git(clone, "rev-parse", "HEAD") == before
+    with breadcrumb.hold_publish_marker(clone, holder="test"):
+        moved = fast_forward_dest(fetched, out=out, err=err)
+    assert moved.ok and moved.fast_forwarded
+    assert (clone / "peer").exists()
+
+
+def test_a_level_live_engine_root_is_not_refused(live_engine) -> None:
+    _, clone = live_engine
+    out, err = _capture()
+    result = refresh_dest_from_origin(clone, out=out, err=err)
+    assert result.ok and not result.fast_forwarded
+
+
+def test_a_breadcrumb_marks_an_engine_root_live_and_an_unreadable_hold_does_not_lift_it(
+    live_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.warm import breadcrumb, engine_root as er
+
+    _, clone = live_engine
+    monkeypatch.setattr(er, "current_engine_clone", lambda: clone / "elsewhere")
+    assert dest_refresh.live_engine_refusal(clone) is None
+    crumb = breadcrumb.breadcrumb_path(clone)
+    crumb.parent.mkdir(parents=True)
+    crumb.write_text("not json", encoding="utf-8")
+    assert dest_refresh.DEFERRED_TO_ROLL in (dest_refresh.live_engine_refusal(clone) or "")
+    monkeypatch.setattr(breadcrumb, "publish_marker_held", lambda svc: (_ for _ in ()).throw(OSError("boom")))
+    assert dest_refresh.DEFERRED_TO_ROLL in (dest_refresh.live_engine_refusal(clone) or "")
+
+
+def test_a_non_engine_root_is_never_refused(origin_and_clone) -> None:
+    _, clone = origin_and_clone
+    assert dest_refresh.live_engine_refusal(clone) is None
+
+
+def test_an_unimportable_coordinator_core_fails_closed_as_a_live_engine(live_engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+
+    _, clone = live_engine
+    real = builtins.__import__
+
+    def deny(name, *a, **k):
+        if name.startswith("coordinator_core"):
+            raise ImportError(name)
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", deny)
+    reason = dest_refresh.live_engine_refusal(clone) or ""
+    assert dest_refresh.DEFERRED_TO_ROLL in reason and "unreadable" in reason
+    assert dest_refresh._hold_live(clone) is False
+
+
+import dataclasses
+
+
+def test_a_live_engine_with_a_pending_peer_merge_is_refused_before_the_abort(live_engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    origin, clone = live_engine
+    _peer_lands(origin, "peer")
+    out, err = _capture()
+    fetched = fetch_dest_upstream(clone, out=out, err=err)
+    called = []
+    monkeypatch.setattr(dest_refresh, "_abort_own_peer_merge", lambda *a, **k: called.append(1))
+    refused = fast_forward_dest(dataclasses.replace(fetched, pending_abort=True), out=out, err=err)
+    assert not refused.ok and refused.deferred_to_roll and not called
