@@ -142,12 +142,27 @@ def test_table_has_every_family_column_on_every_tier():
 
 
 def test_resolve_exact_cells_and_never_astra():
-    from coordinator_core.agent_pipe.model_tiers import PROVIDER_TIER_MODELS, resolve
+    from coordinator_core.agent_pipe.model_tiers import resolve
     assert resolve("codex", 3) == (3, "gpt-6.2-sol")
     assert resolve("codex", 1) == (1, "gpt-6-luna")
     assert resolve("claude", 5) == (5, "mythos")
-    for family, cells in PROVIDER_TIER_MODELS.items():
-        assert not any(cell and "astra" in cell for cell in cells.values()), family
+    for family in FAMILIES:
+        for n in range(1, 6):
+            cell = model_tiers._TABLE["tiers"][str(n)][family]
+            assert not (cell and "astra" in cell), (family, n)
+
+
+def test_compat_view_symbols_are_gone():
+    for name in ("PROVIDER_TIER_MODELS", "_live_cells", "_BASIS_FAMILY"):
+        assert not hasattr(model_tiers, name), name
+
+
+def test_unknown_family_is_refused_from_the_table_columns():
+    import pytest
+    with pytest.raises(ValueError):
+        model_tiers.resolve("nonesuch", 2)
+    assert model_tier("claude", "sonnet") == "unknown"
+    assert model_tier("nonesuch", "x") == "unknown"
 
 
 def test_null_cell_walks_down_and_stamps_tier_used():

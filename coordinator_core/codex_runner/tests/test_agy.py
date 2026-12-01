@@ -386,3 +386,20 @@ def test_oversize_artifact_is_refused(env, monkeypatch: pytest.MonkeyPatch) -> N
     mp.setattr(agy, "MAX_ARTIFACT_CHARS", 5)
     res = agy.review_run(req, run_dir, lambda pid: None)
     assert res.status == "failed" and "too large" in res.error
+
+
+def test_build_argv_starts_with_the_kept_flags_and_ends_with_the_schema() -> None:
+    kept = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "-p=",
+            "--mode", "plan", "--sandbox"]
+    assert agy.build_argv(["agy"])[: len(kept)] == kept
+    assert agy.build_argv(["agy"], Path("s.json"))[-2:] == ["--json-schema", "s.json"]
+
+
+def test_omitted_tier_resolves_fallback_tier_and_agy_model_is_the_named_bypass() -> None:
+    from coordinator_core.agent_pipe.model_tiers import resolve
+    from coordinator_core.codex_runner import workflow
+
+    assert workflow._agy_model({}) == resolve("agy", 2)[1]
+    assert workflow._agy_model({"agyModel": "gemini-x"}) == "gemini-x"
+    with pytest.raises(workflow.AgentFailed):
+        workflow._agy_model({"agyModel": " "})

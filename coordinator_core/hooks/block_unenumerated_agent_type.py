@@ -840,6 +840,18 @@ def _declared_pin_value(raw: Any, order: Dict[str, int]) -> Optional[str]:
     return value
 
 
+def _declared_model_value(fm: dict, order: Dict[str, int]) -> Optional[str]:
+    """The model pin one frontmatter declares: a present `tier:` resolves through the
+    claude column of the tier table (a malformed tier takes the fallback tier); with no
+    `tier:` the `model:` value is read by `_declared_pin_value` (`inherit` stays unpinned).
+    A resolved alias outside `order` (fable, mythos) is no pin."""
+    if fm.get("tier") is not None:
+        from coordinator_core.agent_pipe.model_tiers import resolve
+
+        return _declared_pin_value(resolve("claude", fm["tier"])[1], order)
+    return _declared_pin_value(fm.get("model"), order)
+
+
 def resolve_model_pins(
     *, content_root: Any = _UNSET, home: Any = _UNSET
 ) -> Tuple[Optional[Dict[str, Dict[str, str]]], Optional[str]]:
@@ -940,7 +952,7 @@ def resolve_model_pins(
     for source in (plugin_scanned, scanned):
         for key, (fm, md_path) in source.items():
             entry: Dict[str, str] = {}
-            model = _declared_pin_value(fm.get("model"), _MODEL_ORDER)
+            model = _declared_model_value(fm, _MODEL_ORDER)
             if model is not None:
                 entry["model"] = model
             effort = _declared_pin_value(fm.get("effort"), _EFFORT_ORDER)
@@ -996,7 +1008,7 @@ def declared_model_pin(frontmatter: dict) -> Optional[str]:
     `inherit` or unrankable value (the same rule `resolve_model_pins` applies)."""
     from coordinator_core.hooks.enforce_agent_model_pin import _MODEL_ORDER
 
-    return _declared_pin_value(frontmatter.get("model"), _MODEL_ORDER)
+    return _declared_model_value(frontmatter, _MODEL_ORDER)
 
 
 def _plugin_definition_candidates(plugins_root: Path, plugin: str, stem: str) -> "list[Path]":

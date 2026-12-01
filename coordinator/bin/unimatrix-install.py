@@ -228,7 +228,8 @@ MUSE_DRAIN = "unimatrix-muse-hook-drain.py"
 VIBE_DRAIN = "unimatrix-vibe-hook-preagent-drain.py"
 VIBE_SESSIONSTART_SCRIPT = "unimatrix-vibe-hook-sessionstart.py"
 VIBE_WAKE_SCRIPT = "unimatrix-peer-vibe.py"
-OPTIONAL_SCRIPTS = ("unimatrix-send.py", MUSE_DRAIN, VIBE_DRAIN, VIBE_WAKE_SCRIPT)
+VIBE_BOOT = "unimatrix-vibe-hook-boot.py"
+OPTIONAL_SCRIPTS = ("unimatrix-send.py", MUSE_DRAIN, VIBE_DRAIN, VIBE_WAKE_SCRIPT, VIBE_BOOT)
 SEND_SCRIPT = "unimatrix-send.py"
 
 PEER_DOCTRINE_TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "unimatrix" / "peer-doctrine.md"
@@ -437,6 +438,58 @@ def refresh_installed_copy(src_dir, dest, say, router_live=None, restart_router=
     if (router_live or router_is_live)(dest) and (digest_before != router_closure_digest(dest) or router_runs_stale_code(dest)):
         router = (restart_router or restart_installed_router)(dest, say) or {}
     return {"copied": copied, "router": router}
+
+
+INSTALLER_NAME = "unimatrix-install.py"
+LAUNCHER_PROVENANCE_SUFFIX = ".provenance.json"
+
+
+def _launcher_stamp_stale(engine_root) -> "str | None":
+    """Why the installed coordinator-invoke launcher was built from other than `engine_root`'s stamp; None when it
+    matches or either stamp is unreadable. The reference is the source tree's stamp, never the launcher's own sidecar."""
+    try:
+        want = (Path(engine_root) / "coordinator_core" / "_engine_stamp").read_text(encoding="utf-8").strip()
+        record = json.loads(Path(invoke_launcher_path() + LAUNCHER_PROVENANCE_SUFFIX).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    have = record.get("engine_stamp") if isinstance(record, dict) else None
+    if not want or not have or have == want:
+        return None
+    return f"launcher built from engine stamp {str(have)[:12]}, source ships {want[:12]}"
+
+
+def installed_freshness(src_dir, dest, engine_root=None, interpreter=None) -> list:
+    """Every installed copy that differs from what this installer ships, as [(path, reason)]; writes nothing.
+    Covers the vendored scripts under `dest` (a `dest` that does not exist yet has nothing stale), a copy of this
+    installer beside them or under the Vibe home, the Vibe user hooks.toml's stale register-session row, the plugin
+    hooks.toml against the generated rows, and the launcher's engine stamp against `engine_root`'s.
+    Raises what install_scripts raises for an unusable `src_dir`."""
+    stale, src_dir, dest = [], Path(src_dir), Path(dest)
+    if dest.is_dir():
+        install_scripts(src_dir, dest, lambda p: stale.append(
+            (str(p), "differs from source" if Path(p).exists() else "missing")), check=True)
+    registry = _load_host_registry()
+    own = src_dir / INSTALLER_NAME
+    if own.is_file():
+        for copy in (dest / INSTALLER_NAME, registry.home(registry.spec("mistral")) / "coordinator" / INSTALLER_NAME):
+            if copy.is_file() and copy.read_bytes() != own.read_bytes():
+                stale.append((str(copy), f"installer copy differs from {own}"))
+    if _vibe_stale_state(True) == "updated":
+        stale.append((str(_vibe_user_hooks_path()),
+                      f"row {VIBE_STALE_ROW} runs {VIBE_STALE_SCRIPT}, which this install no longer ships"))
+    hook = vibe_plugin_root() / "ai.mistral.vibe" / "hooks.toml"
+    if hook.is_file():
+        try:
+            want = _vibe_generated_hooks(dest, engine_root, interpreter or _hook_interpreter(True)) \
+                + _vibe_split_hooks(hook, hook.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            want = None
+        if want is not None and _vibe_state(hook, want) != "present":
+            stale.append((str(hook), "plugin hooks differ from the rows this installer generates"))
+    reason = _launcher_stamp_stale(engine_root) if engine_root else None
+    if reason:
+        stale.append((invoke_launcher_path(), reason))
+    return stale
 
 
 class PipeCapabilityRefused(Exception):
@@ -2788,10 +2841,16 @@ def vibe_registration_root(engine_root) -> "str | None":
 
 def _vibe_generated_hooks(dest, engine_root=None, interpreter=None) -> str:
     interpreter = interpreter or _hook_interpreter()
-    pre_agent = json.dumps(_hook_command(dest, VIBE_DRAIN, interpreter=interpreter), ensure_ascii=False)
-    start = json.dumps(_hook_command(dest, VIBE_SESSIONSTART_SCRIPT, interpreter=interpreter), ensure_ascii=False)
-    status = json.dumps(_hook_command(dest, VIBE_SESSIONSTART_SCRIPT, "--status", interpreter=interpreter), ensure_ascii=False)
-    guard = json.dumps(_hook_command(dest, GUARD_SCRIPT, "--host", "mistral", interpreter=interpreter), ensure_ascii=False)
+
+    def booted(script, *args) -> str:
+        """invariant: every generated row runs through VIBE_BOOT, which exits 0 when the script is absent."""
+        return json.dumps(_hook_command(dest, VIBE_BOOT, Path(dest) / script, *args, interpreter=interpreter),
+                          ensure_ascii=False)
+
+    pre_agent = booted(VIBE_DRAIN)
+    start = booted(VIBE_SESSIONSTART_SCRIPT)
+    status = booted(VIBE_SESSIONSTART_SCRIPT, "--status")
+    guard = booted(GUARD_SCRIPT, "--host", "mistral")
     return (f'{VIBE_HOOKS_MARKER}\n[[hooks]]\nname = "unimatrix-receive"\ntype = "pre_agent"\ncommand = {pre_agent}\n\n'
             f'[[hooks]]\nname = "unimatrix-session-start"\ntype = "session_start"\ncommand = {start}\n\n'
             f'[[hooks]]\nname = "unimatrix-status"\ntype = "pre_agent"\ncommand = {status}\n\n'
@@ -2903,7 +2962,7 @@ def seed_vibe_receive_plugin(dest, *, uninstall=False, engine_root=None, check=F
                     directory.rmdir()
         return "removed"
     if not check:
-        for script in (VIBE_DRAIN, VIBE_SESSIONSTART_SCRIPT):
+        for script in (VIBE_BOOT, VIBE_DRAIN, VIBE_SESSIONSTART_SCRIPT):
             if not (Path(dest) / script).is_file():
                 raise ValueError(f"Vibe receive hook {script} missing from {dest}")
     text = _vibe_generated_hooks(Path(dest), engine_root, interpreter or _hook_interpreter(check)) + tail
@@ -2924,8 +2983,9 @@ def _receiver_refusals(dest, source_bin, engine_root, want_vibe, muse_path) -> l
     refusals = []
     if want_vibe:
         try:
-            if not (Path(source_bin) / VIBE_DRAIN).is_file():
-                raise ValueError(f"Vibe receive hook missing from engine source: {VIBE_DRAIN}")
+            for script in (VIBE_BOOT, VIBE_DRAIN):
+                if not (Path(source_bin) / script).is_file():
+                    raise ValueError(f"Vibe receive hook missing from engine source: {script}")
             seed_vibe_receive_plugin(dest, engine_root=engine_root, check=True)
         except (OSError, ValueError) as exc:
             refusals.append(f"REFUSE: {exc}; Vibe receive plugin not installed")
@@ -4504,7 +4564,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
                     "membership stays unimatrix-pair.py request/approve")
     ap.add_argument("--skip-hosts", metavar="A,B", help="with --enroll-device: hosts to leave out; replaces the recorded skips "
                     "(none given keeps them; `--skip-hosts ''` clears them; --enroll-runtime of a host clears its skip)")
-    ap.add_argument("--check", action="store_true", help="read-only drift report with --enroll-runtime or --enroll-device; with --install, only the Vibe/Muse receiver refusals")
+    ap.add_argument("--check", action="store_true", help="read-only drift report with --enroll-runtime or --enroll-device; with --install, the Vibe/Muse receiver refusals and one STALE line per installed copy that differs from the source")
     ap.add_argument("--uninstall", action="store_true", help="remove everything --install seeded for Codex and agy")
     ap.add_argument("--refresh-hooks", action="store_true", help="re-render an already-installed Grok hook to the current emitter output "
                     "(session-start and adoption trigger; creates nothing, no script copy, no Claude gate)")
@@ -4831,6 +4891,16 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     if refusals:
         print("\n".join(refusals), file=out)
         return 4
+    try:
+        stale_copies = installed_freshness(source_bin, dest, engine_root)
+    except FileNotFoundError as exc:
+        print(f"REFUSE: {exc}", file=out)
+        return 3
+    except PipeCapabilityRefused as exc:
+        print(f"REFUSE: {exc}", file=out)
+        return 5
+    for path, reason in stale_copies:
+        print(f"STALE: {path}: {reason}", file=out)
     if args.check:
         print("receivers: no refusal; nothing written (--check)", file=out)
         return 0
@@ -4887,6 +4957,14 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         except (OSError, ValueError) as exc:
             print(f"REFUSE: {exc}; Vibe receive plugin not installed", file=out)
             return 4
+    elif stale_copies:
+        try:
+            if any(path == str(_vibe_user_hooks_path()) for path, _ in stale_copies):
+                print(f"Vibe user hooks {_vibe_stale_state(False)} in {_vibe_user_hooks_path()}", file=out)
+            if (vibe_plugin_root() / "ai.mistral.vibe" / "hooks.toml").is_file():
+                print(f"Vibe receive plugin {seed_vibe_receive_plugin(dest, engine_root=engine_root)} in {vibe_plugin_root()}", file=out)
+        except (OSError, ValueError) as exc:
+            print(f"WARN: installed Vibe hooks not upgraded: {exc}", file=out)
     if hosts and "muse" in hosts:
         muse_path = Path(hooks_path).with_name("muse-settings.json") if hooks_path else muse_settings_path()
         try:
@@ -4896,6 +4974,9 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         except (ValueError, OSError) as exc:
             print(f"REFUSE: {exc}; Muse hooks not installed", file=out)
             return 4
+    unupgraded = installed_freshness(source_bin, dest, engine_root) if stale_copies else []
+    for path, reason in unupgraded:
+        print(f"REFUSE: {path}: {reason}; this installer cannot upgrade that copy, replace it from the engine source", file=out)
     if want_agy:
         try:
             res = seed_agy_hook(hp, dest, engine_root)
@@ -5075,7 +5156,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             print("host enrolment: not run (settings paths overridden)", file=out)
         else:
             rc = _enroll_hosts(out, engine_root, dest, args.plugin_root, set(read_skipped_hosts(dest)), enroll_host)
-    return ROUTER_RESTART_REFUSED_RC if restart_failed else rc
+    return ROUTER_RESTART_REFUSED_RC if restart_failed else (rc or 4 if unupgraded else rc)
 
 
 def _seed_standing_doctrine(out, want_codex, want_agy, codex_rp, agy_rp, codex_sd, agy_sj,

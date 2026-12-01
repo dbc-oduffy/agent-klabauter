@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -274,7 +275,7 @@ def receive_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     dest = tmp_path / "installed-bin"
     dest.mkdir()
-    for name in (_installer.VIBE_DRAIN, _installer.VIBE_SESSIONSTART_SCRIPT):
+    for name in (_installer.VIBE_BOOT, _installer.VIBE_DRAIN, _installer.VIBE_SESSIONSTART_SCRIPT):
         (dest / name).write_text("# script\n", encoding="utf-8")
     return profile, dest, tmp_path / "settings" / "unimatrix" / "vibe-legs"
 
@@ -333,3 +334,45 @@ def test_check_mode_reports_the_stale_row_and_missing_spool_without_writing(rece
 def test_the_peer_vibe_wake_script_is_installed_beside_the_drain() -> None:
     assert _installer.VIBE_WAKE_SCRIPT in _installer.OPTIONAL_SCRIPTS
     assert (_BIN / _installer.VIBE_WAKE_SCRIPT).is_file()
+
+
+def _generated_argvs(dest: Path) -> list[list[str]]:
+    text = _installer._vibe_generated_hooks(dest, interpreter=sys.executable)
+    return [shlex.split(row["command"]) for row in tomllib.loads(text)["hooks"]]
+
+
+def test_every_generated_vibe_row_runs_its_script_through_the_boot(tmp_path: Path) -> None:
+    argvs = _generated_argvs(tmp_path)
+    assert len(argvs) == len(_installer.VIBE_HOOK_ROWS)
+    for argv in argvs:
+        assert Path(argv[1]).name == _installer.VIBE_BOOT
+        assert Path(argv[2]).parent == tmp_path
+
+
+def test_a_generated_row_whose_script_is_absent_exits_0_with_one_stderr_line(tmp_path: Path) -> None:
+    for argv in _generated_argvs(tmp_path):
+        argv[1] = str(_BIN / _installer.VIBE_BOOT)
+        res = subprocess.run(argv, input=b"{}", capture_output=True, timeout=30)
+        assert res.returncode == 0 and res.stdout == b""
+        assert len(res.stderr.decode().splitlines()) == 1 and "missing" in res.stderr.decode()
+
+
+def test_the_boot_runs_a_present_script_passing_stdin_args_and_exit_status(tmp_path: Path) -> None:
+    script = tmp_path / "target.py"
+    script.write_text("import sys\nsys.stdout.write(sys.stdin.read() + '|' + ','.join(sys.argv[1:]))\nsys.exit(3)\n",
+                      encoding="utf-8")
+    boot = _BIN / _installer.VIBE_BOOT
+    res = subprocess.run([sys.executable, str(boot), str(script), "--a", "b"], input=b"in", capture_output=True, timeout=30)
+    assert res.returncode == 3 and res.stdout == b"in|--a,b"
+
+
+def test_install_scripts_copies_the_boot(tmp_path: Path) -> None:
+    assert _installer.VIBE_BOOT in _installer.OPTIONAL_SCRIPTS
+    src = tmp_path / "src"
+    src.mkdir()
+    for name in _installer.VENDORED_SCRIPTS:
+        (src / name).write_text("# stub\n", encoding="utf-8")
+    (src / _installer.VIBE_BOOT).write_text("# boot\n", encoding="utf-8")
+    dest = tmp_path / "dest"
+    assert _installer.VIBE_BOOT in _installer.install_scripts(src, dest)
+    assert (dest / _installer.VIBE_BOOT).read_text(encoding="utf-8") == "# boot\n"

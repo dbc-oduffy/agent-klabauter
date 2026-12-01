@@ -40,10 +40,6 @@ FALLBACK_TIER: int = _TABLE["fallback_tier"]
 LAUNCH_TIERS: dict[str, int] = dict(_TABLE["launch_tiers"])
 AGENT_TIERS: dict[str, int] = dict(_TABLE["agent_tiers"])
 TIER_NUMBERS: tuple[int, ...] = tuple(sorted(int(n) for n in _TABLE["tiers"]))
-PROVIDER_TIER_MODELS: dict[str, dict[str, str | None]] = {
-    family: {name: _TABLE["tiers"][str(n)][family] for name, n in zip(TIERS, TIER_NUMBERS)}
-    for family in _TABLE["tiers"]["1"] if family != "claude"
-}
 CLAUDE_ALIASES: dict[int, str] = {n: _TABLE["tiers"][str(n)]["claude"] for n in TIER_NUMBERS}
 MODEL_SOURCES: dict[str, str] = {k: v for k, v in _TABLE["sources"].items() if k != "claude"}
 
@@ -69,16 +65,6 @@ _EXPLICIT_STANDARD = frozenset({
     ("muse", "muse-wonder-1.0"),
 })
 _EXPLICIT_FRONTIER = frozenset({("codex", "gpt-6-astra"), ("codex", "gpt-6.2-astra"), ("agy", "gemini-4-argon"), ("agy", "gemini-4-argon-high"), ("grok", "grok-4.7")})
-
-
-def _live_cells(family: str) -> dict[str, str | None]:
-    """Tier-name -> model for `family`, read from the table at call time so one table answers every path."""
-    if family not in PROVIDER_TIER_MODELS:
-        return {}
-    return {name: _TABLE["tiers"][str(n)][family] for name, n in zip(TIERS, TIER_NUMBERS)}
-
-
-_BASIS_FAMILY = "claude"
 
 
 class ModelSlotBlocked(LookupError):
@@ -107,8 +93,8 @@ def resolve(family: str, tier: object) -> tuple[int, str]:
     the family and the returned tier_used is the one actually answered. Raises ModelSlotBlocked
     when no cell at or below the tier is populated and ValueError for an unknown family.
     """
-    if family != _BASIS_FAMILY and family not in PROVIDER_TIER_MODELS:
-        raise ValueError(f"unknown family {family!r}; known: {sorted([_BASIS_FAMILY, *PROVIDER_TIER_MODELS])}")
+    if family not in _TABLE["tiers"]["1"]:
+        raise ValueError(f"unknown family {family!r}; known: {sorted(_TABLE['tiers']['1'])}")
     requested = _coerce_tier(tier)
     for n in sorted((t for t in TIER_NUMBERS if t <= requested), reverse=True):
         cell = _TABLE["tiers"][str(n)][family]
@@ -190,10 +176,12 @@ def model_tier(provider: str, model: str) -> str:
         return "frontier"
     if key in _EXPLICIT_STANDARD:
         return "standard"
-    roles = _live_cells(key[0])
-    if roles.get("opus") == key[1]:
+    if key[0] == "claude" or key[0] not in _TABLE["tiers"]["1"]:
+        return "unknown"
+    opus_tier = _CLAUDE_ALIAS_TIERS["opus"]
+    if _TABLE["tiers"][str(opus_tier)][key[0]] == key[1]:
         return "frontier"
-    for role, mapped in roles.items():
-        if mapped and mapped == key[1]:
-            return "frontier" if role == "opus" else "standard"
+    for n in TIER_NUMBERS:
+        if _TABLE["tiers"][str(n)][key[0]] == key[1]:
+            return "standard"
     return "unknown"

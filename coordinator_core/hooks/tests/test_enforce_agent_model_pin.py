@@ -210,6 +210,46 @@ def test_resolve_model_pins_reads_model_and_effort_from_frontmatter(tmp_path: Pa
     assert "coordinator:unpinned-agent" not in pins
 
 
+def _write_tier_agent_md(content_root: Path, name: str, frontmatter_lines: "list[str]") -> None:
+    agents_dir = content_root / "coordinator" / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    body = "---\n" + "\n".join([f"name: {name}", *frontmatter_lines]) + "\n---\nbody\n"
+    (agents_dir / f"{name}.md").write_text(body, encoding="utf-8")
+
+
+def test_resolve_model_pins_tier_overrides_stale_model_alias(tmp_path: Path) -> None:
+    content_root = tmp_path / "coordinator-content-repo"
+    _write_tier_agent_md(content_root, "tiered", ["tier: 3", "model: sonnet"])
+    _write_tier_agent_md(content_root, "alias-only", ["model: haiku"])
+    _write_tier_agent_md(content_root, "inherit-only", ["model: inherit"])
+    _write_tier_agent_md(content_root, "inherit-tiered", ["tier: 1", "model: inherit"])
+    _write_tier_agent_md(content_root, "bad-tier", ["tier: 9", "model: opus"])
+    _write_tier_agent_md(content_root, "top-tier", ["tier: 5", "model: opus"])
+
+    pins, reason = unenumerated_mod.resolve_model_pins(content_root=str(content_root))
+    assert reason is None and pins is not None
+    assert pins["coordinator:tiered"]["model"] == "opus"
+    assert pins["coordinator:alias-only"]["model"] == "haiku"
+    assert "coordinator:inherit-only" not in pins
+    assert pins["coordinator:inherit-tiered"]["model"] == "haiku"
+    assert pins["coordinator:bad-tier"]["model"] == "sonnet"
+    assert "coordinator:top-tier" not in pins
+
+
+def test_tier_pin_drives_the_guard_verdict_both_sides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    content_root = tmp_path / "coordinator-content-repo"
+    _write_tier_agent_md(content_root, "tier-one", ["tier: 1", "model: opus"])
+    _write_tier_agent_md(content_root, "tier-three", ["tier: 3", "model: sonnet"])
+    pins, _ = unenumerated_mod.resolve_model_pins(content_root=str(content_root))
+    _patch_pins(monkeypatch, pins)
+
+    assert mod.check(_agent_payload("coordinator:tier-three", model="opus")) is None
+    over = mod.check(_agent_payload("coordinator:tier-one", model="opus"))
+    assert over is not None
+    reason = over["hookSpecificOutput"]["additionalContext"]
+    assert "haiku" in reason and "opus" in reason
+
+
 def test_resolve_model_pins_fails_closed_on_missing_agents_dir(tmp_path: Path) -> None:
     content_root = tmp_path / "coordinator-content-repo"
     pins, reason = unenumerated_mod.resolve_model_pins(content_root=str(content_root))

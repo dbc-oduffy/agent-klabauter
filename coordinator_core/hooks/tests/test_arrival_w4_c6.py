@@ -43,9 +43,13 @@ def test_module_is_not_in_eager_hook_modules():
     assert "coordinator_core.hooks.oss_operative_strings" not in _EAGER_HOOK_MODULES
 
 
-def test_import_is_fast():
+def test_import_is_fast(monkeypatch):
+    import coordinator_core.hooks as hooks_pkg
+
     mod_name = "coordinator_core.hooks.oss_operative_strings"
-    sys.modules.pop(mod_name, None)
+    # invariant: restore the original module object; importers holding it (wire_literals._oss) must see later patches.
+    monkeypatch.delitem(sys.modules, mod_name, raising=False)
+    monkeypatch.delattr(hooks_pkg, "oss_operative_strings", raising=False)
     start = time.process_time()
     import coordinator_core.hooks.oss_operative_strings  # noqa: F401
 

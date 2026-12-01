@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.agent_pipe.start_context import reduction, reduction_env
 from coordinator_core.codex_runner import workflow
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -47,7 +48,9 @@ def test_muse_argv_and_reply(tmp_path, stub):
     assert _run(tmp_path, "muse", box=box) == "PONG"
     call, = seen
     prompt = str(tmp_path / "art" / "prompt.txt")
-    assert call["argv"] == ["/bin/muse", "exec", "--json", "--contributor-mode", "off", "--prompt-file", prompt]
+    assert call["argv"] == ["/bin/muse", "exec", "--json", "--contributor-mode", "off", "--prompt-file", prompt,
+                            *reduction("muse", "code"), "--model", "muse-wonder-1.0"]
+    assert "--disable-web-tools" in call["argv"]
     assert "--yolo" not in call["argv"]
     assert call["stdin"] == ""
     receipt = json.loads((tmp_path / "art/process.json").read_text(encoding="utf-8"))
@@ -63,8 +66,41 @@ def test_vibe_argv_and_last_assistant_reply(tmp_path, stub):
     assert reply == "\n".join(b["text"] for b in last["content"] if b["type"] == "text")
     call, = seen
     prompt = str(tmp_path / "art" / "prompt.txt")
-    assert call["argv"] == ["/bin/vibe", "--prompt-file", prompt, "--output", "streaming", "--auto-approve", "--trust"]
+    assert call["argv"] == ["/bin/vibe", "--prompt-file", prompt, "--output", "streaming", "--auto-approve", "--trust",
+                            *reduction("mistral", "code"), "--model", "mistral-large-4"]
+    assert "--enabled-tools" in call["argv"]
     assert call["stdin"] == ""
+
+
+@pytest.mark.parametrize("backend", ["muse", "mistral"])
+@pytest.mark.parametrize("agent_type,profile", [
+    ("coordinator:op-relay", "relay"), ("coordinator:code-reviewer", "read"), ("coordinator:executor", "code"), (None, "code"),
+])
+def test_stage_argv_and_env_follow_the_profile_table(tmp_path, stub, backend, agent_type, profile):
+    seen, box = stub
+    _run(tmp_path, backend, {"agentType": agent_type} if agent_type else {}, box=box)
+    call = seen[-1]
+    expected = list(reduction(backend, profile))
+    assert expected and call["argv"][-len(expected) - 2:-2] == expected
+    assert call["argv"][-2] == "--model"
+    assert all(call["env"].get(k) == v for k, v in reduction_env(backend, profile))
+
+
+def test_stage_argv_loses_its_reduction_when_the_table_entry_is_removed(tmp_path, stub, monkeypatch):
+    from coordinator_core.agent_pipe import start_context
+
+    seen, box = stub
+    monkeypatch.setitem(start_context._ARGV, ("muse", "code"), ())
+    _run(tmp_path, "muse", box=box)
+    assert "--disable-web-tools" not in seen[-1]["argv"]
+
+
+def test_vibe_relay_env_disables_mcp_and_code_does_not(tmp_path, stub):
+    seen, box = stub
+    _run(tmp_path, "mistral", {"agentType": "coordinator:op-relay"}, box=box)
+    assert seen[-1]["env"]["VIBE_ENABLE_MCP"] == "false"
+    _run(tmp_path, "mistral", box=box)
+    assert seen[-1]["env"].get("VIBE_ENABLE_MCP") != "false"
 
 
 def test_tier_maps_to_native_model_and_effort_flags(tmp_path, stub):
@@ -83,17 +119,20 @@ def test_tier_maps_to_native_model_and_effort_flags(tmp_path, stub):
     assert receipt["requested_model"] == "mistral-large-4"
 
 
-def test_omitted_tier_and_effort_stay_with_the_cli(tmp_path, stub):
+@pytest.mark.parametrize("backend,fallback", [("muse", "muse-wonder-1.0"), ("mistral", "mistral-large-4")])
+def test_omitted_tier_runs_fallback_tier_and_omitted_effort_stays_with_the_cli(tmp_path, stub, backend, fallback):
     seen, box = stub
-    for backend in ("muse", "mistral"):
-        _run(tmp_path, backend, box=box)
-        argv = seen[-1]["argv"]
-        assert "--model" not in argv and "--reasoning-effort" not in argv and "--thinking" not in argv
+    _run(tmp_path, backend, box=box)
+    argv = seen[-1]["argv"]
+    assert argv[argv.index("--model") + 1] == fallback
+    assert "--reasoning-effort" not in argv and "--thinking" not in argv
+    receipt = json.loads((tmp_path / "art/process.json").read_text(encoding="utf-8"))
+    assert receipt["resolved_tier"] == 2 and receipt["resolved_model"] == fallback
 
 
 @pytest.mark.parametrize("backend,options,match", [
-    ("muse", {"model": "fable"}, "no verified muse model mapping"),
-    ("mistral", {"model": "fable"}, "no verified mistral model mapping"),
+    ("muse", {"model": "bogus"}, "explicit known Workflow tier"),
+    ("mistral", {"model": "bogus"}, "explicit known Workflow tier"),
     ("muse", {"effort": "turbo"}, "muse reasoning effort"),
     ("mistral", {"effort": "Not Valid"}, "thinking level"),
 ])

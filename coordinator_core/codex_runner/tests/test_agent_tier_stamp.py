@@ -15,7 +15,7 @@ def _save(tmp_path, backend, options, stdout=""):
     return workflow._save_process(tmp_path, SimpleNamespace(pid=1, returncode=0), backend, options, None)
 
 
-@pytest.mark.parametrize("backend", ["codex", "grok", "claude"])
+@pytest.mark.parametrize("backend", ["codex", "grok", "claude", "agy", "muse", "mistral"])
 def test_receipt_carries_the_resolved_tier_and_model(tmp_path, backend):
     receipt = _save(tmp_path, backend, {"tier": 3})
     assert (receipt["resolved_tier"], receipt["resolved_model"]) == resolve(backend, 3)
@@ -23,7 +23,7 @@ def test_receipt_carries_the_resolved_tier_and_model(tmp_path, backend):
     assert json.loads((tmp_path / "process.json").read_text())["resolved_model"] == resolve(backend, 3)[1]
 
 
-@pytest.mark.parametrize("backend", ["codex", "grok", "claude"])
+@pytest.mark.parametrize("backend", ["codex", "grok", "claude", "agy", "muse", "mistral"])
 def test_a_missing_tier_stamps_the_fallback_tier(tmp_path, backend):
     receipt = _save(tmp_path, backend, {})
     assert (receipt["resolved_tier"], receipt["resolved_model"]) == resolve(backend, None)
@@ -36,7 +36,7 @@ def test_resolve_down_stamps_the_tier_actually_used(tmp_path):
     assert receipt["resolved_model"] == resolve("grok", 3)[1]
 
 
-@pytest.mark.parametrize("backend,key", [("codex", "codexModel"), ("grok", "grokModel")])
+@pytest.mark.parametrize("backend,key", [("codex", "codexModel"), ("grok", "grokModel"), ("agy", "agyModel")])
 def test_explicit_model_is_the_named_bypass_with_a_null_tier(tmp_path, backend, key):
     receipt = _save(tmp_path, backend, {key: "gpt-6.2-astra", "tier": 3})
     assert receipt["resolved_tier"] is None
@@ -44,7 +44,7 @@ def test_explicit_model_is_the_named_bypass_with_a_null_tier(tmp_path, backend, 
 
 
 def test_a_backend_the_table_does_not_route_here_stamps_null(tmp_path):
-    receipt = _save(tmp_path, "agy", {"tier": 3})
+    receipt = _save(tmp_path, "deepseek", {"tier": 3})
     assert receipt["resolved_tier"] is None and receipt["resolved_model"] is None
 
 
@@ -63,6 +63,8 @@ def _receipt(backend, resolved, observed):
     ("claude", "sonnet", "claude-sonnet-5-5"),
     ("codex", "gpt-6.2-sol", None),
     ("grok", None, "grok-4.7"),
+    ("agy", "gemini-4-carbon", "gemini-4-carbon"),
+    ("muse", "muse-wonder-1.0", None),
 ])
 def test_matching_unobserved_or_unresolved_models_do_not_halt(backend, resolved, observed):
     workflow._halt_on_model_mismatch(_receipt(backend, resolved, observed))
@@ -72,6 +74,8 @@ def test_matching_unobserved_or_unresolved_models_do_not_halt(backend, resolved,
     ("codex", "gpt-6.2-sol", "gpt-6.2-astra"),
     ("grok", "grok-4.7", "grok-4.6"),
     ("claude", "sonnet", "claude-opus-5"),
+    ("agy", "gemini-4-carbon", "gemini-4-neon"),
+    ("mistral", "mistral-large-4", "deepseek-v4-1-flash-1017"),
 ])
 def test_a_differing_observed_model_halts_naming_both(backend, resolved, observed):
     with pytest.raises(workflow.AgentFailed) as caught:
@@ -125,3 +129,10 @@ def test_run_agent_without_a_startup_event_stamps_null_and_completes(tmp_path, s
 def test_run_agent_with_a_matching_startup_event_completes(tmp_path, spawn_claude):
     spawn_claude("claude-sonnet-5-5")
     assert _run(tmp_path, {"tier": 2}) == "ok"
+
+
+def test_claude_model_accepts_a_column_alias_and_refuses_a_full_id():
+    tier, model = workflow._resolve_launch("claude", {"model": "sonnet"})
+    assert (tier, model) == resolve("claude", workflow._TIER_OF_ALIAS["sonnet"])
+    with pytest.raises(workflow.AgentFailed, match="explicit known Workflow tier"):
+        workflow._resolve_launch("claude", {"model": "claude-opus-4-1"})

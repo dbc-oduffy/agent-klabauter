@@ -39,3 +39,48 @@ def test_scoped_argv_roots_round_trip_as_a_toml_string_array() -> None:
 def test_scoped_argv_refuses_no_roots() -> None:
     with pytest.raises(ValueError):
         codex_scoped_stage_argv(["codex"], [])
+
+
+_PROFILE_AGENT = {"relay": "coordinator:op-relay", "read": "coordinator:code-reviewer", "code": "coordinator:executor"}
+
+
+@pytest.mark.parametrize("profile", ["relay", "read", "code"])
+def test_grok_stage_argv_is_exactly_the_kept_flags_plus_the_table_entry(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, profile: str,
+) -> None:
+    from coordinator_core.agent_pipe import start_context
+    from coordinator_core.codex_runner import workflow
+
+    monkeypatch.setattr(workflow, "resolve_grok", lambda: ["/bin/grok-x"])
+    agent = _PROFILE_AGENT[profile]
+    table = list(start_context.reduction("grok", profile))
+    assert table
+    argv = workflow._family_argv("grok", tmp_path, agent, model="m", effort="low")
+    allows = [flag for i, tok in enumerate(argv) if tok == "--allow" for flag in ("--allow", argv[i + 1])]
+    assert argv == [
+        "/bin/grok-x", "--prompt-file", str(tmp_path / "prompt.txt"), "--output-format", "json",
+        "--permission-mode", "acceptEdits" if profile == "relay" else "bypassPermissions", *allows,
+        "--no-subagents", "--no-auto-update", *table, "--model", "m", "--reasoning-effort", "low",
+    ]
+    from coordinator_core.codex_runner import grok
+
+    assert allows and not set(grok.FORBIDDEN_FLAGS) & set(argv)
+    monkeypatch.setitem(start_context._ARGV, ("grok", profile), ())
+    assert workflow._family_argv("grok", tmp_path, agent, model="m", effort="low") != argv
+
+
+@pytest.mark.parametrize("profile", ["relay", "read", "code"])
+def test_agy_stage_argv_is_exactly_the_kept_flags_plus_the_table_entry(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, profile: str,
+) -> None:
+    from coordinator_core.agent_pipe import start_context
+    from coordinator_core.codex_runner import workflow
+
+    monkeypatch.setattr(workflow, "resolve_agy", lambda: ["/bin/agy-x"])
+    agent = _PROFILE_AGENT[profile]
+    kept = ["/bin/agy-x", "--input-format", "stream-json", "--output-format", "stream-json", "-p=",
+            "--dangerously-skip-permissions", "--model", "m", "--effort", "low", "--log-file", str(tmp_path / "agy.log")]
+    assert workflow._family_argv("agy", tmp_path, agent, model="m", effort="low") == [
+        *kept, *start_context.reduction("agy", profile)]
+    monkeypatch.setitem(start_context._ARGV, ("agy", profile), ("--probe-flag", "v"))
+    assert workflow._family_argv("agy", tmp_path, agent, model="m", effort="low") == [*kept, "--probe-flag", "v"]

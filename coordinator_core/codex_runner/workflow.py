@@ -712,8 +712,8 @@ def _persona(agent_type: str | None) -> str:
 
 
 _TIER_OF_ALIAS = {alias: number for number, alias in CLAUDE_ALIASES.items()}
-_TIER_RESOLVED_BACKENDS = ("codex", "grok", "claude")
-_EXPLICIT_MODEL_KEY = {"codex": "codexModel", "grok": "grokModel"}
+_TIER_RESOLVED_BACKENDS = ("codex", "grok", "claude", "agy", "muse", "mistral")
+_EXPLICIT_MODEL_KEY = {"codex": "codexModel", "grok": "grokModel", "agy": "agyModel"}
 
 
 def _requested_tier(options: dict) -> int | None:
@@ -1299,18 +1299,8 @@ def _operation_allow(options: dict) -> list[str]:
             for flag in ("--allowedTools", f"Bash({word} {op_id}:*)")]
 
 
-def _agy_model(options: dict) -> str | None:
-    """Native Agy id for a Workflow tier, or an explicit agyModel. Omitted tier keeps the CLI default."""
-    explicit = options.get("agyModel")
-    if explicit is not None:
-        if not isinstance(explicit, str) or not explicit.strip():
-            raise AgentFailed("agyModel must be a non-empty native model ID")
-        return explicit
-    tier = options.get("model")
-    if tier is None:
-        return None
-    if not isinstance(tier, str) or not tier.strip():
-        raise AgentFailed("model must be an explicit known Workflow tier")
+def _agy_model(options: dict) -> str:
+    """Native Agy id from the numbered tier table, or an explicit agyModel."""
     return _resolve_launch("agy", options)[1]
 
 
@@ -1349,13 +1339,8 @@ def _muse_event_model(lines: list[str]) -> str | None:
     return None
 
 
-def _mapped_model(family: str, options: dict) -> str | None:
-    """Native model for a Workflow tier of muse or mistral; omitted tier keeps the CLI default."""
-    tier = options.get("model")
-    if tier is None:
-        return None
-    if not isinstance(tier, str) or not tier.strip():
-        raise AgentFailed("model must be an explicit known Workflow tier")
+def _mapped_model(family: str, options: dict) -> str:
+    """Native model for muse or mistral from the numbered tier table; an omitted tier runs the fallback tier."""
     return _resolve_launch(family, options)[1]
 
 

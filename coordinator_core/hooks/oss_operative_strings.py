@@ -298,6 +298,35 @@ WIRE_CONSTANT_SITES: tuple = (
         "RAG_MANDATE",
         "project-rag",
     ),
+    *(
+        ("coordinator_core/ops/dispatch_emit/rag_use.py", constant, "project_rag")
+        for constant in (
+            "HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED",
+            "HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE",
+            "HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING",
+            "HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED",
+        )
+    ),
+    (
+        "coordinator_core/ops/dispatch_emit/rag_health.py",
+        "NEXT_ACTION",
+        "project-rag",
+    ),
+    (
+        "coordinator_core/ops/dispatch_emit/ask_compose.py",
+        "_STAGE_RAG_NEXT_ACTIONS",
+        "project-rag",
+    ),
+    (
+        "coordinator_core/ops/dispatch_emit/pipeline_compose.py",
+        "_RAG_PREFETCH_TASK",
+        "project-rag",
+    ),
+    *(
+        ("coordinator_core/ops/dispatch_emit/halt_remedy_class.py", constant, literal)
+        for constant in ("HALT_REMEDY", "IRREVERSIBLE_KINDS")
+        for literal in ("project_rag", "project-rag")
+    ),
 )
 
 

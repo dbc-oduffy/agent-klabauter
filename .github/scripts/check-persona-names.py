@@ -320,6 +320,29 @@ WIRE_CONSTANT_SITES: tuple = (
         "RAG_MANDATE",
         "project-rag",
     ),
+    ("coordinator_core/ops/dispatch_emit/rag_use.py", "HALT_PROJECT_RAG_UNUSED", "project_rag"),
+    ("coordinator_core/ops/dispatch_emit/rag_use.py", "HALT_PROJECT_RAG_CADENCE", "project_rag"),
+    ("coordinator_core/ops/dispatch_emit/rag_use.py", "HALT_PROJECT_RAG_NOT_SERVING", "project_rag"),
+    ("coordinator_core/ops/dispatch_emit/rag_use.py", "HALT_PROJECT_RAG_OUTAGE_REPORTED", "project_rag"),
+    (
+        "coordinator_core/ops/dispatch_emit/rag_health.py",
+        "NEXT_ACTION",
+        "project-rag",
+    ),
+    (
+        "coordinator_core/ops/dispatch_emit/ask_compose.py",
+        "_STAGE_RAG_NEXT_ACTIONS",
+        "project-rag",
+    ),
+    (
+        "coordinator_core/ops/dispatch_emit/pipeline_compose.py",
+        "_RAG_PREFETCH_TASK",
+        "project-rag",
+    ),
+    ("coordinator_core/ops/dispatch_emit/halt_remedy_class.py", "HALT_REMEDY", "project_rag"),
+    ("coordinator_core/ops/dispatch_emit/halt_remedy_class.py", "HALT_REMEDY", "project-rag"),
+    ("coordinator_core/ops/dispatch_emit/halt_remedy_class.py", "IRREVERSIBLE_KINDS", "project_rag"),
+    ("coordinator_core/ops/dispatch_emit/halt_remedy_class.py", "IRREVERSIBLE_KINDS", "project-rag"),
 )
 
 # Bare MCP server names: a string token whose whole value is one of these is a wire

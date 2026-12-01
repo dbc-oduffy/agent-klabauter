@@ -219,7 +219,8 @@ def test_mistral_install_and_uninstall_preserve_user_hooks(tmp_path, monkeypatch
     original = b'[[hooks]]\r\nname="mine"\r\ntype="pre_agent"\r\ncommand="true"\r\n'
     user_hooks.write_bytes(original)
     source = _engine_bin(tmp_path)
-    shutil.copy2(_SRC.with_name(ui.VIBE_DRAIN), source / ui.VIBE_DRAIN)
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT):
+        shutil.copy2(_SRC.with_name(name), source / name)
     dest = tmp_path / "installed scripts"
     args = ["--install", "--hosts", "mistral"]
     for expected in ("created", "present"):
@@ -230,16 +231,17 @@ def test_mistral_install_and_uninstall_preserve_user_hooks(tmp_path, monkeypatch
     assert manifest["$schema"] == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
     hooks = tomllib.loads((plugin / "ai.mistral.vibe" / "hooks.toml").read_text())["hooks"]
     pin = ui.forced_command_interpreter()
-    assert hooks == [{"name": "unimatrix-receive", "type": "pre_agent",
-                      "command": ui._hook_command(dest, ui.VIBE_DRAIN, interpreter=pin)},
+    def booted(script, *args):
+        return ui._hook_command(dest, ui.VIBE_BOOT, dest / script, *args, interpreter=pin)
+
+    assert hooks == [{"name": "unimatrix-receive", "type": "pre_agent", "command": booted(ui.VIBE_DRAIN)},
                      {"name": "unimatrix-session-start", "type": "session_start",
-                      "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, interpreter=pin)},
+                      "command": booted(ui.VIBE_SESSIONSTART_SCRIPT)},
                      {"name": "unimatrix-status", "type": "pre_agent",
-                      "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status", interpreter=pin)},
-                     {"name": "unimatrix-receive-tool", "type": "post_tool",
-                      "command": ui._hook_command(dest, ui.VIBE_DRAIN, interpreter=pin)},
+                      "command": booted(ui.VIBE_SESSIONSTART_SCRIPT, "--status")},
+                     {"name": "unimatrix-receive-tool", "type": "post_tool", "command": booted(ui.VIBE_DRAIN)},
                      {"name": "unimatrix-guard", "type": "pre_tool", "match": ui.VIBE_TOOL_MATCHER,
-                      "command": ui._hook_command(dest, ui.GUARD_SCRIPT, "--host", "mistral", interpreter=pin)}]
+                      "command": booted(ui.GUARD_SCRIPT, "--host", "mistral")}]
     assert not any("--engine-root" in row["command"] for row in hooks)
     assert all("strict" not in row for row in hooks)
     assert (dest / "vibe-status-companion.py").is_file()
@@ -5642,7 +5644,7 @@ def test_a_skipped_host_never_reaches_a_native_registration(monkeypatch, native_
 def _vibe_dest(tmp_path):
     dest = tmp_path / "vibe-dest"
     dest.mkdir()
-    for name in (ui.VIBE_DRAIN, ui.VIBE_SESSIONSTART_SCRIPT):
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT, ui.VIBE_SESSIONSTART_SCRIPT):
         (dest / name).write_text("# script\n", encoding="utf-8")
     return dest
 
@@ -5689,7 +5691,7 @@ def test_vibe_plugin_upgrades_the_two_row_block_to_the_status_row_keeping_person
     assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "present"
     rows = tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
     assert [row["name"] for row in rows] == [*ui.VIBE_HOOK_ROWS, "mine"]
-    assert rows[2]["command"] == ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status",
+    assert rows[2]["command"] == ui._hook_command(dest, ui.VIBE_BOOT, dest / ui.VIBE_SESSIONSTART_SCRIPT, "--status",
                                                   interpreter=ui.forced_command_interpreter())
     assert ui.seed_vibe_receive_plugin(None, uninstall=True) == "removed"
     assert hooks.read_text(encoding="utf-8") == personal.lstrip("\n")
@@ -5756,7 +5758,7 @@ def test_vibe_plugin_refuses_foreign_rows_and_an_unverified_engine_gets_no_argv(
 
 def test_foreign_vibe_manifest_and_malformed_muse_hooks_refuse_alike_in_check_and_apply(tmp_path, monkeypatch):
     source = _engine_bin(tmp_path)
-    for name in (ui.VIBE_DRAIN, ui.MUSE_DRAIN):
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT, ui.MUSE_DRAIN):
         shutil.copy2(_SRC.with_name(name), source / name)
     manifest = ui.vibe_plugin_root() / "plugin.json"
     manifest.parent.mkdir(parents=True)
@@ -5777,10 +5779,110 @@ def test_foreign_vibe_manifest_and_malformed_muse_hooks_refuse_alike_in_check_an
 
 def test_install_check_with_clean_receivers_writes_nothing(tmp_path):
     source = _engine_bin(tmp_path)
-    shutil.copy2(_SRC.with_name(ui.VIBE_DRAIN), source / ui.VIBE_DRAIN)
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT):
+        shutil.copy2(_SRC.with_name(name), source / name)
     dest = tmp_path / "clean-dest"
     rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
     assert rc == 0 and "nothing written" in out and not dest.exists() and not ui.vibe_plugin_root().exists()
+
+
+def _fresh_box(monkeypatch, tmp_path):
+    """A settings home holding a current mistral install of the fixture engine: (dest, user hooks path, vibe home)."""
+    _home(monkeypatch, tmp_path)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    source = _engine_bin(tmp_path)
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT):
+        shutil.copy2(_SRC.with_name(name), source / name)
+    (source / ui.INSTALLER_NAME).write_text("# installer v2\n", encoding="utf-8")
+    dest = tmp_path / "installed"
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and "STALE" not in out and "REFUSE" not in out, out
+    vibe_home = Path(os.environ["VIBE_HOME"])
+    return dest, vibe_home / "hooks.toml", vibe_home
+
+
+def _stale_lines(out):
+    return [line for line in out.splitlines() if line.startswith("STALE: ")]
+
+
+def _age_the_install(tmp_path, dest, user_hooks, vibe_home):
+    """The five stale shapes: an old script, an old installer copy, a legacy plugin hooks.toml, the register-session row, an old launcher."""
+    (dest / "unimatrix-bridge.py").write_text("# pre-mistral\n", encoding="utf-8")
+    old_installer = vibe_home / "coordinator" / ui.INSTALLER_NAME
+    old_installer.parent.mkdir(parents=True)
+    old_installer.write_text("# installer v1\n", encoding="utf-8")
+    hooks = _vibe_hooks_file()
+    legacy = json.dumps(ui._hook_command(dest, ui.VIBE_DRAIN))
+    hooks.write_text(f'{ui.VIBE_HOOKS_MARKER}\n[[hooks]]\nname = "unimatrix-receive"\ntype = "pre_agent"\ncommand = {legacy}\n',
+                     encoding="utf-8")
+    user_hooks.write_text(f'[[hooks]]\nname = "{ui.VIBE_STALE_ROW}"\ntype = "session_start"\n'
+                          f'command = "python /gone/{ui.VIBE_STALE_SCRIPT}"\n', encoding="utf-8")
+    launcher = Path(ui.invoke_launcher_path())
+    launcher.parent.mkdir(parents=True)
+    Path(str(launcher) + ui.LAUNCHER_PROVENANCE_SUFFIX).write_text(
+        json.dumps({"engine_stamp": "sha:7cb084f0b94e4257480a15ffe08a6622f955b4fb"}), encoding="utf-8")
+    return {"script": dest / "unimatrix-bridge.py", "installer": old_installer, "plugin": hooks,
+            "user hooks": user_hooks, "launcher": launcher}
+
+
+def test_install_check_reports_each_stale_copy_and_writes_nothing(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
+    before = {name: path.read_bytes() for name, path in stale.items() if name != "launcher"}
+    rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
+    lines = _stale_lines(out)
+    assert rc == 0 and len(lines) == len(stale), out
+    for name, path in stale.items():
+        assert sum(line.startswith(f"STALE: {path}:") for line in lines) == 1, (name, out)
+    assert {name: path.read_bytes() for name, path in stale.items() if name != "launcher"} == before
+
+
+def test_install_upgrades_what_it_ships_and_refuses_the_copies_it_does_not(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    refused = [line for line in out.splitlines() if line.startswith("REFUSE: ")]
+    assert rc == 4 and len(refused) == 2, out
+    assert any(str(stale["installer"]) in line for line in refused) and any(str(stale["launcher"]) in line for line in refused)
+    assert (dest / "unimatrix-bridge.py").read_bytes() == (_engine_bin(tmp_path) / "unimatrix-bridge.py").read_bytes()
+    assert ui.VIBE_STALE_ROW not in user_hooks.read_text(encoding="utf-8")
+    rows = tomllib.loads(stale["plugin"].read_text(encoding="utf-8"))["hooks"]
+    assert [row["name"] for row in rows] == list(ui.VIBE_HOOK_ROWS)
+    rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
+    assert rc == 0
+    assert sorted(line.split(": ")[1] for line in _stale_lines(out)) == sorted([str(stale["installer"]), str(stale["launcher"])])
+
+
+def test_an_unreadable_launcher_stamp_or_sidecar_is_not_reported_stale(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
+    engine = tmp_path / "engine_under_test"
+    (engine / "coordinator_core").mkdir(parents=True)
+    assert ui._launcher_stamp_stale(engine) is None
+    (engine / "coordinator_core" / "_engine_stamp").write_text("sha:new\n", encoding="utf-8")
+    assert "sha:new"[:12] in ui._launcher_stamp_stale(engine)
+    Path(str(stale["launcher"]) + ui.LAUNCHER_PROVENANCE_SUFFIX).unlink()
+    assert ui._launcher_stamp_stale(engine) is None
+
+
+def test_a_current_install_reports_no_stale_copy(monkeypatch, tmp_path):
+    dest, _, _ = _fresh_box(monkeypatch, tmp_path)
+    rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and not _stale_lines(out)
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and "REFUSE" not in out and "STALE" not in out
+
+
+def test_the_register_session_row_is_repaired_when_mistral_is_not_selected(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    personal = '[[hooks]]\nname = "mine"\ntype = "pre_agent"\ncommand = "true"\n'
+    user_hooks.write_text(f'[[hooks]]\nname = "{ui.VIBE_STALE_ROW}"\ntype = "session_start"\n'
+                          f'command = "python /gone/{ui.VIBE_STALE_SCRIPT}"\n\n{personal}', encoding="utf-8")
+    rc, out = _run(["--install", "--hosts", "codex", "--check"], None, dest, tmp_path / "agy.json")
+    assert len(_stale_lines(out)) == 1 and str(user_hooks) in out and ui.VIBE_STALE_ROW in user_hooks.read_text(encoding="utf-8")
+    rc, out = _run(["--install", "--hosts", "codex"], None, dest, tmp_path / "agy.json")
+    assert "REFUSE: " + str(user_hooks) not in out
+    assert user_hooks.read_text(encoding="utf-8").strip() == personal.strip()
 
 
 @pytest.mark.parametrize("inherited", [True, False])
@@ -5913,7 +6015,7 @@ def test_installed_vibe_session_start_hooks_through_the_installed_parser(tmp_pat
 
 def _slot_box(monkeypatch, tmp_path, host):
     source = _stub_src(monkeypatch, tmp_path)
-    for name in (ui.VIBE_DRAIN, ui.MUSE_DRAIN):
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT, ui.MUSE_DRAIN):
         shutil.copy2(_SRC.with_name(name), source / name)
     home = _home(monkeypatch, tmp_path)
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
@@ -5972,7 +6074,7 @@ def test_hosts_not_named_get_no_new_doctrine_slot(monkeypatch, tmp_path):
 
 def test_overridden_hooks_path_puts_the_new_slots_and_live_copy_beside_it(monkeypatch, tmp_path):
     source = _stub_src(monkeypatch, tmp_path)
-    for name in (ui.VIBE_DRAIN, ui.MUSE_DRAIN):
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT, ui.MUSE_DRAIN):
         shutil.copy2(_SRC.with_name(name), source / name)
     home = _home(monkeypatch, tmp_path)
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
