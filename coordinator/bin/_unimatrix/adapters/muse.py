@@ -161,10 +161,53 @@ def _preserve(queue, suffix):
     return destination
 
 
-def _retire(path):
+def _custody_dir() -> Path:
+    """Custody files are never reaped here; `.stranded` has no automatic consumer."""
+    evidence = _legs() / "custody"
+    evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return evidence
+
+
+def _write_custody(msg_id, state, row) -> Path:
+    """invariant: the caller holds `_lock(sid)` for the session that owns `msg_id`."""
+    destination = _custody_dir() / f"{msg_id}.{state}"
+    _replace_bytes(destination, json.dumps(row, ensure_ascii=False).encode())
+    return destination
+
+
+def _move_custody(msg_id, old, new, row) -> None:
+    """Advance a custody record; a failed fallback write is dropped, so the record may stay in `old`."""
+    try:
+        os.replace(_custody_dir() / f"{msg_id}.{old}", _custody_dir() / f"{msg_id}.{new}")
+    except FileNotFoundError:
+        try:
+            _write_custody(msg_id, new, row)
+        except OSError:
+            pass
+
+
+def _msg_id(message) -> "str | None":
+    mid = message.get("id") if isinstance(message, dict) else None
+    return mid if isinstance(mid, str) and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", mid) else None
+
+
+def _retire_queue(queue) -> None:
+    rows = []
+    for line in queue.read_bytes().splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            pass
+    _preserve(queue, "retired")
+    for row in rows:
+        if _msg_id(row):
+            _move_custody(_msg_id(row), "queued", "retired", row)
+
+
+def _retire(path) -> None:
     queue = path.with_suffix(".queue")
     if queue.is_file():
-        _preserve(queue, "retired")
+        _retire_queue(queue)
     path.unlink(missing_ok=True)
 
 
@@ -312,7 +355,7 @@ def _replace_bytes(path, data):
             name.unlink(missing_ok=True)
 
 
-def _enqueue(peer, text):
+def _enqueue(peer, text) -> "str | dict":
     sid = peer.get("target")
     if not canonical_session_uuid(sid) or not isinstance(text, str) or not text.strip():
         return "delivery failed: Muse requires an exact session UUID and nonempty message"
@@ -337,7 +380,11 @@ def _enqueue(peer, text):
         if len(previous) + len(line) > SPOOL_MAX_BYTES:
             return "delivery failed: Muse next-turn queue is full"
         _replace_bytes(queue, previous + line)
-    return {"queued": True, "msg_id": mid}
+        try:
+            custody = _write_custody(mid, "queued", json.loads(line))
+        except OSError:
+            return {"queued": True, "msg_id": mid, "delivers_on": "next-prompt"}
+    return {"queued": True, "msg_id": mid, "custody": str(custody), "delivers_on": "next-prompt"}
 
 
 async def deliver(peer, text):
@@ -347,7 +394,63 @@ async def deliver(peer, text):
         return f"delivery failed: Muse queue receipt unavailable: {exc}"
 
 
+def _write_leg(sid, pid, birth, record, windows_tui=False) -> bool:
+    """Write the enrollment row for a verified root; the caller holds `_lock(sid)` and has found no live owner."""
+    if (not windows_tui and not _verified_root(sid, pid)) or proc.proc_start(pid) != birth:
+        return False
+    path = _legs() / f"{sid}.json"
+    queue = path.with_suffix(".queue")
+    if queue.exists():
+        _retire_queue(queue)
+    row = {"session_id": sid, "pid": pid, "proc_start": birth, "native_record": str(record)}
+    if windows_tui:
+        row.pop("native_record")
+        row["owner_source"] = "muse-tui-lock"
+    _replace_bytes(path, json.dumps(row).encode())
+    return True
+
+
+def _sid_for_pid(pid) -> "str | None":
+    """The one native session whose record names `pid` and was written after that process began, else None."""
+    import psutil
+
+    try:
+        floor = psutil.Process(pid).create_time() - 1
+        records = (_data_home() / "muse" / "runtime" / "muse" / "sessions").glob("*.json")
+        found = [p.stem for p in records
+                 if canonical_session_uuid(p.stem) and p.stat().st_mtime >= floor
+                 and _registered_pid(p, p.stem) == pid]
+    except (OSError, ValueError, psutil.Error):
+        return None
+    return found[0] if len(found) == 1 else None
+
+
+def enroll_launched(pid, parent_of=None) -> "str | None":
+    """Enroll the root a launcher spawned as `pid` without waiting for a hook; returns its session id, else None.
+
+    invariant: `pid` must be a direct child of this process and pass the native-record and `_verified_root` checks.
+    """
+    if type(pid) is not int or pid <= 0 or (parent_of or proc.parent_pid)(pid) != os.getpid():
+        return None
+    sid = _sid_for_pid(pid)
+    if not sid:
+        return None
+    try:
+        birth = proc.proc_start(pid)
+    except OSError:
+        return None
+    if not birth:
+        return None
+    _legs().mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _lock(sid):
+        owner = _owner(sid)
+        if owner:
+            return sid if owner["pid"] == pid and owner["proc_start"] == birth else None
+        return sid if _write_leg(sid, pid, birth, _native_record(sid)) else None
+
+
 def handle_hook(payload, emit, identity=None) -> None:
+    """Enroll, retire or drain the root named by a Muse hook payload; `emit` receives the hook output."""
     if not isinstance(payload, dict):
         return
     sid = payload.get("session_id")
@@ -379,16 +482,8 @@ def handle_hook(payload, emit, identity=None) -> None:
             if owner:
                 _retire(path)
             return
-        if not owner:
-            if (not windows_tui and not _verified_root(sid, pid)) or proc.proc_start(pid) != birth:
-                return
-            if queue.exists():
-                _preserve(queue, "retired")
-            row = {"session_id": sid, "pid": pid, "proc_start": birth, "native_record": str(record)}
-            if windows_tui:
-                row.pop("native_record")
-                row["owner_source"] = "muse-tui-lock"
-            _replace_bytes(path, json.dumps(row).encode())
+        if not owner and not _write_leg(sid, pid, birth, record, windows_tui):
+            return
         parts = []
         row = _read(path)
         if identity and event in ("SessionStart", "UserPromptSubmit") and not row.get("announced"):
@@ -397,14 +492,34 @@ def handle_hook(payload, emit, identity=None) -> None:
             if text:
                 parts.append(text)
         claim = None
+        matching = []
         if event == "UserPromptSubmit" and queue.is_file():
-            messages = [json.loads(line) for line in queue.read_bytes().splitlines()]
-            if messages and not any(not isinstance(m, dict) or m.get("pid") != pid or m.get("proc_start") != birth
-                                    or not isinstance(m.get("text"), str) for m in messages):
+            messages, unparseable = [], []
+            for line in queue.read_bytes().splitlines():
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    message = None
+                if isinstance(message, dict):
+                    messages.append(message)
+                elif line.strip():
+                    unparseable.append(line)
+            if messages or unparseable:
                 claim = _preserve(queue, "claimed")
-                parts.extend(f"[unimatrix from {m['from']}] {m['text']}" for m in messages)
+                if unparseable:
+                    _replace_bytes(claim.parent / f"{sid}.{uuid.uuid4()}.unparseable", b"\n".join(unparseable) + b"\n")
+                for m in messages:
+                    if (isinstance(m, dict) and m.get("pid") == pid and m.get("proc_start") == birth
+                            and isinstance(m.get("text"), str)):
+                        matching.append(m)
+                    elif _msg_id(m):
+                        _move_custody(_msg_id(m), "queued", "stranded", m)
+                parts.extend(f"[unimatrix from {m['from']}] {m['text']}" for m in matching)
         if parts:
             emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": "\n\n".join(parts)}})
+        for m in matching:
+            if _msg_id(m):
+                _move_custody(_msg_id(m), "queued", "delivered", m)
         if claim:
             claim.unlink()
 

@@ -828,6 +828,44 @@ def _guarded(probe: str, fn: Callable[[], Any], default: Any) -> Any:
         return default
 
 
+_UNLANDED_NAMED = 10
+
+
+def _unlanded_points(root: Path) -> list[dict[str, Any]]:
+    """One point listing PM asks whose newest run ended with no landed commit and no live successor.
+
+    Names at most `_UNLANDED_NAMED` asks, newest first, plus the total; empty when the ledger is.
+    """
+    from coordinator_core.ops.dispatch_emit import unlanded_ask_ledger
+
+    asks = unlanded_ask_ledger.open_asks(root)
+    if not asks:
+        return []
+    asks = sorted(asks, key=lambda e: e["ended"], reverse=True)
+    lines = []
+    for e in asks[:_UNLANDED_NAMED]:
+        cause = str(e.get("cause", "")).replace("|", "–")
+        call = str(e.get("call", "")).replace("|", "–")
+        lines.append(f"{e.get('run', e['stem'])} ({cause}) resume: {call}")
+    total = len(asks)
+    more = f" (+{total - _UNLANDED_NAMED} more not shown)" if total > _UNLANDED_NAMED else ""
+    detail = "; ".join(lines)
+    return [
+        build_judgment_point(
+            None,
+            id="j-unlanded-asks",
+            question=f"{total} PM ask(s) ended with no landed commit and no live run: resume or close each.",
+            dispositions=[
+                build_disposition("accept"),
+                build_disposition("decline"),
+                build_disposition("surface_to_pm"),
+            ],
+            evidence=f"{detail}{more}",
+            reason="recommendation-forbidden",
+        )
+    ]
+
+
 def _register_stall_points(root: Path) -> list[dict[str, Any]]:
     """Week only: the requirement-register stall point, empty when nothing has stalled."""
     from coordinator_core.ops.requirement_register import stall_judgment_point, stall_report
@@ -853,6 +891,7 @@ def collect(cadence: str, *, repo_root: Path) -> ReaderResult:
     directives += reap
 
     points += _guarded("em-environment", lambda: _em_environment_points(dict(os.environ)), [])
+    points += _guarded("unlanded-asks", lambda: _unlanded_points(root), [])
     if cadence != "session":
         points += _guarded("memos", lambda: _memo_points(root), [])
         points += _guarded("register-stall", lambda: _register_stall_points(root), [])

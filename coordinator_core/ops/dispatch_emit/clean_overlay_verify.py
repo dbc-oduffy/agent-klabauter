@@ -1957,11 +1957,29 @@ def _check_overlay_imports(root: Path, overlay: Sequence[str], *, run_id: str = 
                 raise OwnDeltaMissing(run_id, target, module)
             raise CoTenantDependency(rel, target, module, "not in HEAD", module=module, missing="module")
         have = defined.setdefault(target, _defined_names(data))
+        if "__getattr__" in have:
+            # trap: a module-level __getattr__ serves names no static read sees (ask_contract.SIZING_ASSEMBLE_CMD).
+            continue
         for name in names:
-            if name not in have and modules.get(f"{module}.{name}") is None and not _clean_submodule(root, module, name, changed):
+            if (
+                name not in have
+                and modules.get(f"{module}.{name}") is None
+                and not _clean_submodule(root, module, name, changed)
+                and not _declared_submodule(module, name, declared)
+            ):
                 if target in own:
                     raise OwnDeltaMissing(run_id, target, name)
                 raise CoTenantDependency(rel, target, name, "absent at HEAD", module=module, missing="symbol")
+
+
+def _declared_submodule(package: str, name: str, declared: Collection[str]) -> bool:
+    """`from package import name` where `name` is a submodule the run itself declares: the export carries the
+    run's own bytes for it, so the dirty package `__init__` never had to define it.
+
+    Trap: without this, a run that edits a submodule while a peer dirties the package `__init__` halted
+    co_tenant_dependency on its own file (6b81b0: `from coordinator_core.hooks import platform_localize`)."""
+    stem = package.replace(".", "/") + "/" + name
+    return f"{stem}.py" in declared or f"{stem}/__init__.py" in declared
 
 
 def _clean_submodule(root: Path, package: str, name: str, changed: Collection[str]) -> bool:

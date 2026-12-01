@@ -37,7 +37,7 @@ from pathlib import Path
 #: Mirrors the disposition probe's own criterion set — any one of these
 #: appearing in a guard MESSAGE a session working in an unrelated repo would
 #: see is the exact defect this plan closes.
-_CRITERION_MARKERS = ("agent-klabauter", "agent-klabauter", "coordinator-content-repo", "content-engine")
+_CRITERION_MARKERS = ("agent-klabauter", "agent-klabauter", "DoE-claude", "content-engine")
 
 
 def test_display_form_names_no_repo() -> None:

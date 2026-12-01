@@ -236,7 +236,7 @@ def test_resolve_roster_unions_all_three_sources(content_root: Path, plugin_home
 def test_repo_style_plugin_leg_alone(tmp_path: Path) -> None:
     home = tmp_path / "home"
     _write_agent_md(
-        home / ".claude" / "plugins" / "example-game-workbench-repo" / "example-game-repo-control" / "agents" / "ue-asset-author.md",
+        home / ".claude" / "plugins" / "example-game-workbench-repo" / "holodeck-control" / "agents" / "ue-asset-author.md",
         "ue-asset-author",
     )
     names = mod._repo_style_plugin_roster(home / ".claude" / "plugins")

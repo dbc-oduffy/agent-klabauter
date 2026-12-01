@@ -215,7 +215,7 @@ def _engine_sibling_record() -> dict:
 #: forms only from a record entry's own declared `short_forms`, never from
 #: another entry's name.
 _PINNED_UNREACHABLE_RECORD: dict = {
-    "coordinator-content-repo": {
+    "DoE-claude": {
         "is_engine_sibling": False,
         "oss_reachable": False,
         "short_forms": (),
@@ -287,6 +287,21 @@ IRREDUCIBLE_LITERALS: tuple = (
         "`_AGENT_KLABAUTER_SIBLING_DIR_NAME` on the snapshot rung's deletion "
         "2026-08-05 narrowed the entry back to its original single "
         "operative site.",
+    ),
+)
+
+#: Contract: rows of `(rel_path, constant_name, literal)`; `literal` inside the string
+#: literals of module-level `constant_name` in `rel_path` is a wire value.
+WIRE_CONSTANT_SITES: tuple = (
+    (
+        "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py",
+        "BLOCKED_REPOS",
+        "example-game-workbench-repo",
+    ),
+    (
+        "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py",
+        "RAG_MANDATE",
+        "project-rag",
     ),
 )
 

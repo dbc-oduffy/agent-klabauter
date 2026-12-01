@@ -21,7 +21,7 @@ _PROCESS_TIME_BUDGET_S = 0.5
 
 @pytest.fixture
 def healthy_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    root = tmp_path / "coordinator-content-repo"
+    root = tmp_path / "DoE-claude"
     scripts = root / "coordinator" / "hooks" / "scripts"
     scripts.mkdir(parents=True)
     (scripts / "real.py").write_text("import sys\nsys.exit(0)\n")

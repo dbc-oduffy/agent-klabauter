@@ -1148,7 +1148,8 @@ def note_halt_landing(
 ) -> None:
     """Record the landed halted-run record commit (`landed`: sha, paths, halted kind) beside the
     token without spending it: the live record stays, so the resumed run's product commit can
-    still redeem. Writes nothing when the token no longer matches the live record. A write past
+    still redeem. Writes nothing when the token no longer matches the live record. The halt frees the stages
+    parked behind the run (`_wake_stage_waiters`). A write past
     `HALT_WRITE_DEADLINE_MS` raises `HaltWriteIndeterminate` when `raise_on_stall`, else is left running."""
     if not _well_formed(run_id, token, script_path):
         return
@@ -1166,7 +1167,8 @@ def note_halt_landing(
             target, json.dumps(receipt, sort_keys=True).encode("utf-8"), HALT_WRITE_DEADLINE_MS, preserve_mode=False
         )
     except OSError:  # the commit already landed; a missing receipt only costs the repeat-call answer
-        return
+        stalled = None
+    _wake_stage_waiters(repo_root, str(run_id))
     if stalled is halt_resume_record.STALLED and raise_on_stall:
         raise HaltWriteIndeterminate(str(target), landed, started=admitted)
 
@@ -1227,12 +1229,41 @@ def _wake_stage_waiters(repo_root: Path, ended_run_id: str) -> None:
     except Exception:  # noqa: BLE001 -- a wake must never fail the blocker's own removal
         log.warning("stage wake after %s ended failed", ended_run_id, exc_info=True)
         return
+    _resume_woken(repo_root, waiters, ended_run_id)
+
+
+def _resume_woken(repo_root: Path, waiters: list, ended_run_id: Optional[str]) -> None:
+    import logging
+
+    log = logging.getLogger(__name__)
     for waiter in waiters:
         try:
-            sha = _landed_sha(repo_root, ended_run_id) if waiter.get("resume_action") == "close_landed" else None
+            sha = None
+            if waiter.get("resume_action") == "close_landed":
+                landed_run = ended_run_id or next(
+                    (b["ref"] for b in waiter.get("typed_blockers") or () if b.get("kind") == "run_landed"), None
+                )
+                sha = _landed_sha(repo_root, landed_run) if landed_run else None
             _resume_stage_waiter(repo_root, waiter, sha=sha)
         except Exception:  # noqa: BLE001
             log.warning("stage resume of %s after %s ended failed", waiter.get("run_id"), ended_run_id, exc_info=True)
+
+
+def sweep_terminal_waiters(repo_root: Path) -> list[dict]:
+    """Start and resume every parked stage whose blockers already read terminal-cleared
+    (`stage_wait.sweep_terminal`); returns the started waiters. Spool only, like `_wake_stage_waiters`;
+    never raises: a failure is a logged advisory and an empty list."""
+    import logging
+
+    try:
+        from coordinator_core.ops.dispatch_emit import stage_wait
+
+        waiters = stage_wait.sweep_terminal(repo_root)
+    except Exception:  # noqa: BLE001 -- a sweep must never fail its caller
+        logging.getLogger(__name__).warning("stage-wait terminal sweep failed", exc_info=True)
+        return []
+    _resume_woken(repo_root, waiters, None)
+    return waiters
 
 
 def _landed_sha(repo_root: Path, run_id: str) -> Optional[str]:

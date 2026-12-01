@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 _FORBIDDEN_SUBSTRINGS = (
-    "coordinator-content-repo",
+    "DoE-claude",
     "coordinator-content-repo",
     "cockpit",
     "example-fleet",

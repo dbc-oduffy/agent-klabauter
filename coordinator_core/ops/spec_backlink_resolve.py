@@ -95,7 +95,7 @@ logger = logging.getLogger(__name__)
 _PLN_PREFIX = "pln-"
 _DLV_PREFIX = "dlv-"
 
-_PEER_REPO_DEFAULT = "coordinator-content-repo"
+_PEER_REPO_DEFAULT = "DoE-claude"
 
 
 def peer_repo_name() -> str:

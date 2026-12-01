@@ -875,6 +875,15 @@ def test_rag_corpus_down_marker_carries_the_restore_message_in_a_refire_envelope
     assert "next_action" not in other
 
 
+def test_judge_missing_marker_carries_a_judge_leg_refire_envelope(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T010000-aaaaaa")
+    data = json.loads(hr.write_halt_marker(d, halted="judge_missing", sizing_rel=SIZING).read_text())
+    assert data["next_action"]["kind"] == "refire"
+    assert "re-run the judge leg" in data["next_action"]["detail"]
+    bare = json.loads(hr.write_halt_marker(_dir(tmp_path, "20261016T020000-bbbbbb"), halted="judge_missing", sizing_rel=None).read_text())
+    assert "next_action" not in bare
+
+
 def test_citation_unbacked_marker_names_the_unbacked_citations_through_its_reason(tmp_path: Path) -> None:
     reason = "docs-check citations the run does not back: [rag: project_symbol FooBar]"
     d = _dir(tmp_path, "20261016T010000-aaaaaa")
@@ -1040,3 +1049,34 @@ def test_halt_marker_reads_a_non_object_leg_as_no_leg(tmp_path: Path) -> None:
     written = json.loads(hr.write_halt_marker(d, halted="criterion_not_met", sizing_rel=SIZING).read_text())
     assert written["test_leg"] == NO_LEG_STAMP
     assert hr.HALT_FIXTURE_EDITS_FIELD not in written
+
+
+def test_stage_wait_park_records_its_blockers_a_reason_and_a_refire_envelope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import stage_wait
+    from coordinator_core.ops.dispatch_emit.halt_refire import is_refire_next_action
+
+    monkeypatch.setattr(stage_wait, "read", lambda root, run_id: {"blockers": ["warp-b-20261016T000000-bbbbbb"], "started": False})
+    d = _dir(tmp_path, "20261016T010000-aaaaaa")
+    written = json.loads(hr.write_halt_marker(d, halted="parked", sizing_rel=SIZING, next_action="engine resumes later").read_text())
+    assert written[hr.HALT_WAITS_ON_FIELD] == ["warp-b-20261016T000000-bbbbbb"]
+    assert "warp-b-20261016T000000-bbbbbb" in written["reason"]
+    assert is_refire_next_action(written["next_action"])
+    assert written["next_action"]["detail"] == "engine resumes later"
+
+
+def test_stop_after_park_waits_on_the_plan_stop_and_a_started_wait_record_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    monkeypatch.setattr(stage_wait, "read", lambda root, run_id: {"blockers": ["warp-b-20261016T000000-bbbbbb"], "started": True})
+    d = _dir(tmp_path, "20261016T010000-aaaaaa")
+    written = json.loads(hr.write_halt_marker(d, halted="parked", sizing_rel=SIZING, plan_rel="docs/plans/p.md", reason="mine").read_text())
+    assert written[hr.HALT_WAITS_ON_FIELD] == {"stop_after": "plan"}
+    assert written["reason"] == "mine"
+    assert "docs/plans/p.md" in written["next_action"]["detail"]
+
+
+def test_a_non_parked_halt_carries_neither_waits_on_nor_a_synthesized_next_action(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T010000-aaaaaa")
+    written = json.loads(hr.write_halt_marker(d, halted="criterion_not_met", sizing_rel=SIZING).read_text())
+    assert hr.HALT_WAITS_ON_FIELD not in written
+    assert "next_action" not in written

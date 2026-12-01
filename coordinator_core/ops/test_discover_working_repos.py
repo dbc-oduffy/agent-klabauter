@@ -278,8 +278,8 @@ class TestFsProbePath:
 
 class TestTierAGreedyDecode:
     def test_resolves_hyphenated_dir_name_against_real_fixture_tree(self, tmp_path: Path):
-        (tmp_path / "coordinator-content-repo").mkdir()
-        out = _tier_a_greedy_decode("coordinator-content-repo", "X", str(tmp_path))
+        (tmp_path / "DoE-claude").mkdir()
+        out = _tier_a_greedy_decode("DoE-claude", "X", str(tmp_path))
         assert out == "C:\\coordinator-content-repo"
 
     def test_resolves_hyphenated_segment(self, tmp_path: Path):
@@ -353,8 +353,8 @@ class TestTierAExcludeRegex:
 
 class TestSortUnique:
     def test_matches_locale_collation_not_ordinal(self):
-        out = _sort_unique(["coordinator-content-repo", "example-store-repo", "example-sim-repo-md"])
-        assert set(out) == {"coordinator-content-repo", "example-store-repo", "example-sim-repo-md"}
+        out = _sort_unique(["DoE-claude", "example-store-repo", "example-sim-repo-md"])
+        assert set(out) == {"DoE-claude", "example-store-repo", "example-sim-repo-md"}
         assert len(out) == 3
 
     def test_dedups(self):

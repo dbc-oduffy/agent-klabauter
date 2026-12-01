@@ -136,6 +136,106 @@ def test_failed_queue_replacement_keeps_earlier_receipt(root, monkeypatch):
     assert output[0]["hookSpecificOutput"]["additionalContext"] == "[unimatrix from codex.box] first"
 
 
+def test_a_queued_send_leaves_a_queued_custody_record_and_names_it(root):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    reply = send(root)
+    record = muse._legs() / "custody" / f"{reply['msg_id']}.queued"
+    assert record.is_file() and reply["custody"] == str(record) and reply["delivers_on"] == "next-prompt"
+    assert "pending" not in reply and json.loads(record.read_text())["text"] == "nonce"
+
+
+def test_mid_turn_send_keeps_queued_custody(root, monkeypatch):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    mid = "d9003228-a2c5-4a49-9eec-cd2c2f0a2b8f"
+    monkeypatch.setattr(muse.uuid, "uuid4", lambda: uuid.UUID(mid))
+    reply = send(root, "sent while the leg is replying")
+    custody = muse._legs() / "custody"
+    queued = custody / f"{mid}.queued"
+    assert reply["queued"] is True and reply["msg_id"] == mid and reply["custody"] == str(queued)
+    assert queued.is_file() and not (custody / f"{mid}.delivered").exists()
+    assert (muse._legs() / f"{sid}.queue").is_file()
+    out = hook(root, "UserPromptSubmit")
+    assert "sent while the leg is replying" in out[0]["hookSpecificOutput"]["additionalContext"]
+    assert (custody / f"{mid}.delivered").is_file() and not queued.exists()
+
+
+def test_a_drain_renames_queued_to_delivered_and_keeps_the_delivered_record(root):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    mid = send(root)["msg_id"]
+    custody = muse._legs() / "custody"
+    assert hook(root, "UserPromptSubmit")
+    assert (custody / f"{mid}.delivered").is_file() and not (custody / f"{mid}.queued").exists()
+    assert not list(custody.glob("*.claimed"))
+
+
+def test_a_mismatched_owner_line_is_stranded_and_the_matching_line_still_delivers(root):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    stale = send(root, "stale")["msg_id"]
+    good = send(root, "good")["msg_id"]
+    queue = muse._legs() / f"{sid}.queue"
+    lines = [json.loads(line) for line in queue.read_bytes().splitlines()]
+    lines[0]["proc_start"] = "someone-else"
+    queue.write_bytes(b"".join(json.dumps(m).encode() + b"\n" for m in lines))
+    out = hook(root, "UserPromptSubmit")
+    assert out[0]["hookSpecificOutput"]["additionalContext"] == "[unimatrix from codex.box] good"
+    custody = muse._legs() / "custody"
+    assert (custody / f"{stale}.stranded").is_file() and not (custody / f"{stale}.queued").exists()
+    assert (custody / f"{good}.delivered").is_file() and not queue.exists()
+    assert not hook(root, "UserPromptSubmit")
+
+
+def test_a_malformed_queue_line_is_kept_unparseable_and_the_matching_line_still_delivers(root):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    good = send(root, "good")["msg_id"]
+    queue = muse._legs() / f"{sid}.queue"
+    queue.write_bytes(b"{not json\n" + queue.read_bytes())
+    out = hook(root, "UserPromptSubmit")
+    assert out[0]["hookSpecificOutput"]["additionalContext"] == "[unimatrix from codex.box] good"
+    custody = muse._legs() / "custody"
+    kept = list(custody.glob(f"{sid}.*.unparseable"))
+    assert len(kept) == 1 and kept[0].read_bytes() == b"{not json\n"
+    assert (custody / f"{good}.delivered").is_file() and not queue.exists()
+    assert not hook(root, "UserPromptSubmit")
+
+
+def test_retiring_a_queue_turns_each_queued_record_into_retired(root):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    mid = send(root)["msg_id"]
+    hook(root, "SessionEnd")
+    custody = muse._legs() / "custody"
+    assert (custody / f"{mid}.retired").is_file() and not list(custody.glob("*.queued"))
+
+
+def test_a_custody_write_failure_after_the_queue_commits_still_reports_queued(root, monkeypatch):
+    muse, *_ = root
+    hook(root, "SessionStart")
+
+    def fail_custody(*args):
+        raise OSError("custody write failure")
+
+    monkeypatch.setattr(muse, "_write_custody", fail_custody)
+    reply = send(root, "kept")
+    assert reply["queued"] is True and "custody" not in reply and reply["delivers_on"] == "next-prompt"
+    output = hook(root, "UserPromptSubmit")
+    assert output[0]["hookSpecificOutput"]["additionalContext"] == "[unimatrix from codex.box] kept"
+
+
+def test_a_non_uuid_row_id_gets_no_custody_record_on_retire(root):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    queue = muse._legs() / f"{sid}.queue"
+    queue.write_bytes(json.dumps({"id": "not-a-uuid", "text": "x"}).encode() + b"\n")
+    assert muse._msg_id({"id": "not-a-uuid"}) is None
+    muse._retire_queue(queue)
+    assert not [path for path in (muse._legs() / "custody").glob("*") if not path.name.startswith(sid)]
+
+
 REGISTERED = "repo-muse-um01-3"
 
 

@@ -40,7 +40,7 @@ def test_unresolved_central_id_note_never_names_content_root(monkeypatch: pytest
 
     note = candidate["note"]
     assert note is not None
-    assert "coordinator-content-repo" not in note
+    assert "DoE-claude" not in note
     assert "coordinator-content-repo" not in note.lower()
 
 

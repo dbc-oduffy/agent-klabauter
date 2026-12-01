@@ -1553,7 +1553,7 @@ def test_ac4_registered_repo_destination_still_bumps(tmp_path, monkeypatch):
 
 
 def test_target_is_lessons_outbox_write_helper_path_shape(tmp_path):
-    content_root = str(tmp_path / "coordinator-content-repo")
+    content_root = str(tmp_path / "DoE-claude")
     from coordinator_core.bash_guards._out_of_repo_allowlist import is_lessons_outbox_write
 
     assert is_lessons_outbox_write(

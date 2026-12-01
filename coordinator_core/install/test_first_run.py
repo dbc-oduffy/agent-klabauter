@@ -112,7 +112,7 @@ def _oracle_derive_key(repo_base: str) -> str:
     "repo_base",
     [
         "agent-klabauter",
-        "coordinator-content-repo",
+        "DoE-claude",
         "example_retrieval_repo-ue-addon",
         "My.Weird--Repo!!Name",
         "_leading_underscore",

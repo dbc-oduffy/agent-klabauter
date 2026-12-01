@@ -59,6 +59,11 @@ pytestmark = [
 # Every hand-rolled trampoline fixed by the 2026-08-14 publish-round chunk,
 # relative to coordinator/bin/, invoked as `python3 <file> --help`.
 _SWEPT_HELP_ENTRYPOINTS = (
+    "claude-coordinator.py",
+    "unimatrix-peer-vibe.py",
+    "unimatrix-vibe-hook-preagent-drain.py",
+    "unimatrix-vibe-hook-sessionstart.py",
+    "vibe-status-companion.py",
     "codex-coordinator.py",
     "coordinator-codex.py",
     "box-launch-windowless.py",
@@ -179,6 +184,8 @@ _SEPARATELY_TESTED_ENTRYPOINTS = frozenset({
 # this already-large legacy population. Verifying/fixing any one of these is
 # a separate, scoped follow-up, not this guard's job.
 _LEGACY_UNVERIFIED_ENTRYPOINTS = frozenset({
+    "muse-coordinator.py",  # trap: --help execs the installed muse CLI; box-dependent
+    "vibe-coordinator.py",  # trap: --help execs the installed vibe CLI; box-dependent
     "baseline-export.py",  # --help rejected: demands -- runner argv first
     "coordinator-ensure-hooks-fleet.py",  # --help exits 0 with no stdout
     "statusline.py",  # harness status-line renderer: reads stdin JSON, has no --help surface

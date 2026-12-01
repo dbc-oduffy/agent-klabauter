@@ -73,7 +73,7 @@ def test_session_in_active_sessions_prints_roster_name(tmp_path: Path, monkeypat
     peers(tmp_path, monkeypatch, [])
     home = tmp_path / "grokhome"
     home.mkdir()
-    repo = tmp_path / "coordinator-content-repo"
+    repo = tmp_path / "DoE-claude"
     (repo / ".git").mkdir(parents=True)
     sid = "01a1c2d6-f3c4-7340-92bd-257341b50f06"
     (home / "active_sessions.json").write_text(json.dumps(

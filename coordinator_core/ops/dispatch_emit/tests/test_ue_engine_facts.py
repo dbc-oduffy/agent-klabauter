@@ -158,7 +158,7 @@ def test_raising_detector_yields_empty(tmp_path, monkeypatch):
 def test_example_game_repo_installed_reads_plugins_and_mcp_names(tmp_path):
     assert rag_use.example_game_repo_installed(tmp_path, plugin_roots=[], mcp_names=["Example-Game-Repo-Control"])
     assert not rag_use.example_game_repo_installed(tmp_path, plugin_roots=[], mcp_names=["project-rag"])
-    root = tmp_path / "example-game-repo-control"
+    root = tmp_path / "holodeck-control"
     root.mkdir()
     assert rag_use.example_game_repo_installed(tmp_path, plugin_roots=[root], mcp_names=[])
     assert not rag_use.example_game_repo_installed(tmp_path, plugin_roots=[tmp_path / "other"], mcp_names=[])

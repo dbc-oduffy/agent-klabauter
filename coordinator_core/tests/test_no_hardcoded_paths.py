@@ -181,7 +181,7 @@ _SCAN_ROOT = _REPO_ROOT / "coordinator_core"
 # set (DEC-4 names coordinator-content-repo and agent-klabauter; .claude is the third anchor
 # CLAUDE.md § Runtime conventions and trusted_root_guard.py both treat as a
 # trust/resolution boundary).
-_SIBLING_REPO_TOKENS = {"coordinator-content-repo", "agent-klabauter", "project-rag", ".claude"}
+_SIBLING_REPO_TOKENS = {"DoE-claude", "agent-klabauter", "project-rag", ".claude"}
 
 _DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
@@ -755,7 +755,7 @@ def test_gate_detects_a_planted_parents_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_parents_sibling.py")
     assert lineno == 4
-    assert detail == "coordinator-content-repo"
+    assert detail == "DoE-claude"
 
 
 def test_gate_detects_a_planted_split_statement_sibling_shellout(tmp_path):
@@ -779,7 +779,7 @@ def test_gate_detects_a_planted_split_statement_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_split_taint.py")
     assert lineno == 5
-    assert detail == "coordinator-content-repo"
+    assert detail == "DoE-claude"
 
 
 def test_gate_detects_a_planted_dirname_join_sibling_shellout(tmp_path):
@@ -803,7 +803,7 @@ def test_gate_detects_a_planted_dirname_join_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_dirname_join.py")
     assert lineno == 5
-    assert detail == "coordinator-content-repo"
+    assert detail == "DoE-claude"
 
 
 def test_gate_detects_a_planted_single_expression_dirname_join_str_segments(tmp_path):
@@ -833,7 +833,7 @@ def test_gate_detects_a_planted_single_expression_dirname_join_str_segments(tmp_
     assert len(matches) == 1
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_dirname_join_str_segments.py")
-    assert detail == "coordinator-content-repo"
+    assert detail == "DoE-claude"
 
 
 def test_gate_detects_a_planted_multi_hop_taint_sibling_shellout(tmp_path):
@@ -863,7 +863,7 @@ def test_gate_detects_a_planted_multi_hop_taint_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_multi_hop_taint.py")
     assert lineno == 6
-    assert detail == "coordinator-content-repo"
+    assert detail == "DoE-claude"
 
 
 def test_gate_detects_a_planted_root_anchored_literal(tmp_path):

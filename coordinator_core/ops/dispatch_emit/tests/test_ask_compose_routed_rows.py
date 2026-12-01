@@ -24,7 +24,7 @@ _TABLE = {
     "default_agent_type": "coordinator:executor",
     "work_classes": [
         {"id": "ue", "match": {"keywords": ["unreal"]}, "agent_type": "ue:python",
-         "required_tools": ["mcp__example_game_repo-control__*"], "on_mismatch": "redirect"},
+         "required_tools": ["mcp__holodeck-control__*"], "on_mismatch": "redirect"},
     ],
 }
 

@@ -2167,7 +2167,7 @@ class TestQueueDeferralDenyIsAgentKlabauterScoped:
         }
 
     def test_a_sibling_repos_ceremony_park_is_not_denied(self, tmp_path, monkeypatch):
-        sibling = tmp_path / "coordinator-content-repo"
+        sibling = tmp_path / "DoE-claude"
         (sibling / "state" / "debt-backlog").mkdir(parents=True)
         monkeypatch.setattr(guard, "read_content_root", lambda: str(sibling))
         monkeypatch.setattr(advisory_guard, "read_content_root", lambda: str(sibling))
@@ -2175,7 +2175,7 @@ class TestQueueDeferralDenyIsAgentKlabauterScoped:
 
     def test_the_same_payload_is_denied_in_our_own_tree(self, tmp_path, monkeypatch):
         """The other half — scoping must not have disabled the rule at home."""
-        sibling = tmp_path / "coordinator-content-repo"
+        sibling = tmp_path / "DoE-claude"
         (sibling / "state" / "debt-backlog").mkdir(parents=True)
         monkeypatch.setattr(guard, "read_content_root", lambda: str(sibling))
         result = guard.check(self._payload(Path.cwd()))
@@ -2183,7 +2183,7 @@ class TestQueueDeferralDenyIsAgentKlabauterScoped:
         assert "case_against" in _assert_deny_shape(result)
 
     def test_evaluator_declines_on_a_doe_owned_root(self, tmp_path, monkeypatch):
-        sibling = tmp_path / "coordinator-content-repo"
+        sibling = tmp_path / "DoE-claude"
         sibling.mkdir(parents=True)
         monkeypatch.setattr(guard, "read_content_root", lambda: str(sibling))
         fm = {"status": "deferred", "pm_approved": True, "deferred_by": "/debt-triage x",

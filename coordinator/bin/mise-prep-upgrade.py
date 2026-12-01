@@ -153,9 +153,23 @@ from coordinator_core.ops.dispatch_emit import spine_read  # noqa: E402
 #: ambiguity (it may be a second sha) but is never itself taken as the sha.
 _PROSE_SHA = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
 
+def _content_root_alias() -> Dict[str, str]:
+    """`{lowercased name: name}` of the content-root checkout's directory, `{}` when it does not resolve.
+
+    external-constraint: the content root's name is private and never spelled in published source; it is read
+    from the content-root pointer at run time (the publish's private-name gate fails on a literal)."""
+    try:
+        from coordinator_registry import content_root
+
+        name = Path(content_root()).name
+    except Exception:  # noqa: BLE001 -- an unresolved content root only drops one alias
+        return {}
+    return {name.lower(): name} if name else {}
+
+
 #: Fleet repo names a prose ref may qualify a sha with, each to its canonical name.
 _REPO_ALIASES = {
-    "coordinator-content-repo": "coordinator-content-repo",
+    **_content_root_alias(),
     "agent-klabauter": "agent-klabauter",
     "agent-klabauter": "agent-klabauter",
     "agent-klabauter": "agent-klabauter",

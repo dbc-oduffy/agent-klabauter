@@ -31,7 +31,7 @@ def test_gen_settings_hooks_remediation_does_not_name_content_root(tmp_path: Pat
     else:
         raise AssertionError("expected GenSettingsHooksError for a nonexistent coordinator root")
 
-    assert "coordinator-content-repo" not in message
+    assert "DoE-claude" not in message
     assert "coordinator-claude repo is cloned" in message
 
 

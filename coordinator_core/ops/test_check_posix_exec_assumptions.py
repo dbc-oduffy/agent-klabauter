@@ -2083,7 +2083,7 @@ def test_migrated_m8_snapshot_entries_are_still_excluded_after_migration(tmp_pat
     entries were deleted from EXEMPTIONS in favour of one prefix. The class
     they named must still be invisible -- migrating a carve-out must not
     quietly re-expose what it covered."""
-    repo = _repo_with_preserved_tree(tmp_path, "coordinator-content-repo", _DOE_PREFIX)
+    repo = _repo_with_preserved_tree(tmp_path, "DoE-claude", _DOE_PREFIX)
     for name in (
         "block_subagent_commit.py",
         "block_subagent_destructive_action.py",
@@ -2126,7 +2126,7 @@ def _repo_with_mirrored_bin(tmp_path: Path, dir_name: str) -> Path:
 
 
 def test_doe_scan_skips_the_mirrored_agent_klabauter_bin_but_still_sees_its_own_code(tmp_path: Path) -> None:
-    repo = _repo_with_mirrored_bin(tmp_path, "coordinator-content-repo")
+    repo = _repo_with_mirrored_bin(tmp_path, "DoE-claude")
 
     result = scan(repo)
 

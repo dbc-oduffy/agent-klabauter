@@ -675,3 +675,38 @@ def test_orphan_census_reads_no_plan_frontmatter_beyond_the_index(tmp_path, monk
 
     assert read == []
     assert out[0]["detail"].count("P1 authorized_orphan") == 5
+
+
+def _ledger(root: Path, entries: dict) -> None:
+    path = root / ".coordinator-local" / "unlanded-ask" / "state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"notified": entries, "settled": {}}), encoding="utf-8")
+
+
+def _ask(n: int) -> tuple[str, dict]:
+    return f"stem{n}|k", {"run": f"run-{n}", "cause": "halted", "ended": 1000 + n, "call": f"resume --run run-{n}"}
+
+
+def test_unlanded_asks_point_names_each_run_and_resume_call_at_session(tmp_path):
+    root = _repo(tmp_path)
+    _ledger(root, dict([_ask(1), _ask(2)]))
+    point = _by_id(_collect(root, "session").judgment_points)["j-unlanded-asks"]
+    for n in (1, 2):
+        assert f"run-{n}" in point["evidence"] and f"resume --run run-{n}" in point["evidence"]
+    assert point["evidence"].index("run-2") < point["evidence"].index("run-1")
+
+
+def test_unlanded_asks_point_is_absent_on_an_empty_or_missing_ledger(tmp_path):
+    root = _repo(tmp_path)
+    assert "j-unlanded-asks" not in _by_id(_collect(root, "session").judgment_points)
+    _ledger(root, {})
+    assert "j-unlanded-asks" not in _by_id(_collect(root, "session").judgment_points)
+
+
+def test_unlanded_asks_point_caps_at_ten_and_counts_the_total(tmp_path):
+    root = _repo(tmp_path)
+    _ledger(root, dict(_ask(n) for n in range(1, 14)))
+    point = _by_id(_collect(root, "week").judgment_points)["j-unlanded-asks"]
+    assert point["question"].startswith("13 PM ask")
+    assert "run-13" in point["evidence"] and "run-4 " in point["evidence"] + " "
+    assert "run-3 " not in point["evidence"] + " " and "+3 more" in point["evidence"]

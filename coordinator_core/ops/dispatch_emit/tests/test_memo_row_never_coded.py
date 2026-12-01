@@ -57,7 +57,7 @@ def test_receipted_memo_row_closes_delivered_elsewhere(tmp_path):
         f"disposition_ref: {_OUTBOX}/sent/topic.md",
     ):
         assert line in new
-    assert "coordinator-content-repo" in new
+    assert "DoE-claude" in new
     assert check_plan_tasks_source(new) is None
 
 

@@ -876,7 +876,6 @@ _RESOLVER_FAMILY_BY_FILE = {
     "sizing-link-baton.py": frozenset({"env_first"}),
     "agent-worker-launch.py": frozenset({"env_first"}),
     "agy-coordinator.py": frozenset({"env_first"}),
-    "box-saturation-contain.py": frozenset({"env_first"}),
     "break_glass.py": frozenset({"env_first"}),
     "census-recheck.py": frozenset({"env_first"}),
     "codex-exec-windows.py": frozenset({"env_first"}),
@@ -885,12 +884,18 @@ _RESOLVER_FAMILY_BY_FILE = {
     "coordinator-resolve-validation-cmd.py": frozenset({"env_first"}),
     "general-work-root.py": frozenset({"env_first"}),
     "lib/emit-lesson-summaries.py": frozenset({"env_first"}),
-    "lib/file_cache_trim.py": frozenset({"env_first"}),
     "red-set-report.py": frozenset({"env_first"}),
     "setup-chain-walker.py": frozenset({"env_first"}),
     "tests/test_unimatrix_install.py": frozenset({"env_first"}),
     "unimatrix-agy-hook-sessionstart.py": frozenset({"self_location"}),
     "unimatrix-doctor.py": frozenset({"env_first"}),
+    "check-project-type.py": frozenset({"env_first"}),
+    "publish-repo-bundle-at-ceremony.py": frozenset({"env_first"}),
+    "setup-verify.py": frozenset({"env_first"}),
+    "unimatrix-codex-hook-sessionstart.py": frozenset({"env_first"}),
+    "unimatrix-vibe-hook-sessionstart.py": frozenset({"env_first"}),
+    "vibe-coordinator.py": frozenset({"env_first"}),
+    "vibe-status-companion.py": frozenset({"env_first"}),
 }
 
 

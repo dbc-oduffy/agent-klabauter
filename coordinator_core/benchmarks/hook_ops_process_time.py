@@ -120,7 +120,7 @@ def _write_route_table(root: Path) -> None:
         "editor_python": {
             "preferred_agent_type": "example-game-repo",
             "level": "warn",
-            "tool_names": ["mcp__example_game_repo-control__execute_python_code"],
+            "tool_names": ["mcp__holodeck-control__execute_python_code"],
             "bash_patterns": [r"UnrealEditor\S*\s.*-ExecutePythonScript", r"\bpython\S*\s.*unreal_editor_cmd"],
         },
     }

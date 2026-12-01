@@ -265,17 +265,17 @@ def test_installed_plugin_names_scan_once_then_rescan_on_manifest_change(tmp_pat
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
     monkeypatch.delenv(pro.PLUGIN_ROOTS_ENV, raising=False)
     rag_use._PLUGIN_CACHE.clear()
-    manifest = _install_plugin(tmp_path, "example-game-repo-control")
+    manifest = _install_plugin(tmp_path, "holodeck-control")
     calls = []
     real = pro.installed_plugin_roots
     monkeypatch.setattr(pro, "installed_plugin_roots", lambda *a, **k: calls.append(1) or real(*a, **k))
 
-    assert "example-game-repo-control" in rag_use._installed_plugin_names()
-    assert "example-game-repo-control" in rag_use._installed_plugin_names()
+    assert "holodeck-control" in rag_use._installed_plugin_names()
+    assert "holodeck-control" in rag_use._installed_plugin_names()
     assert len(calls) == 1
 
     _install_plugin(tmp_path, "other-plugin")
     os.utime(manifest, ns=(1, manifest.stat().st_mtime_ns + 10_000_000))
     names = rag_use._installed_plugin_names()
-    assert "other-plugin" in names and "example-game-repo-control" not in names
+    assert "other-plugin" in names and "holodeck-control" not in names
     assert len(calls) == 2

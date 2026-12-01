@@ -163,7 +163,8 @@ from coordinator_core.percolate.prune_dead_registrations import (
     strip_payload_prefix,
 )
 from coordinator_core.percolate import guard_cache
-from coordinator_core.percolate.protect import mask_protected_literals
+from coordinator_core.percolate.protect import mask_protected_literals, mask_spans
+from coordinator_core.percolate.wire_literals import spans_for
 from coordinator_core.percolate.rewrite_basename import RenameManifest
 from coordinator_core.percolate.surface import STRUCTURAL_NEVER_PUBLISHED_PREFIXES, iter_surface_files
 from coordinator_core.wire_paths import rel_id
@@ -468,13 +469,15 @@ def check_no_residual_pattern(
             # Nothing to mask and no line to drop: the masked text IS this text, and it is clean.
             clean_memo.record_clean(data)
             continue
-        masked_content, _ = mask_protected_literals(content, protected_literals, rel)
+        wire_spans = spans_for(rel, content)
+        masked_content, _ = mask_spans(content, wire_spans)
+        masked_content, _ = mask_protected_literals(masked_content, protected_literals, rel)
         if line_allow_marker:
             masked_content = '\n'.join(
                 '' if line_allow_marker in line else line for line in masked_content.split('\n')
             )
         if not pattern.search(masked_content):
-            if not path_scoped:
+            if not path_scoped and not wire_spans:
                 clean_memo.record_clean(data)
         else:
             content_hits.append(rel)

@@ -185,7 +185,7 @@ class PreflightOracleError(Exception):
 
 
 FLEET_REPO_KEYS: Dict[str, str] = {
-    "coordinator-content-repo": "content_root",
+    "DoE-claude": "content_root",
     "agent-klabauter": "agent_klabauter",
     "project-rag": "project_rag",
     "cockpit": "example_cockpit_repo",

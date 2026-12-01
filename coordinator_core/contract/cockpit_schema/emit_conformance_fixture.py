@@ -257,7 +257,7 @@ def resolve_doe_clone(explicit: Optional[str] = None) -> Path:
     env = os.environ.get("REPO_CONTENT_ROOT")
     if env:
         return Path(env).resolve()
-    sibling = Path(__file__).resolve().parents[3].parent / "coordinator-content-repo"
+    sibling = Path(__file__).resolve().parents[3].parent / "DoE-claude"
     return sibling.resolve()
 
 

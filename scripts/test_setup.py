@@ -1880,7 +1880,7 @@ def test_dead_content_root_is_skipped_with_advisory_and_falls_through(setup_mod,
     b = tmp_path / "b"
     b.mkdir()
     _add_source_evidence(b)
-    dead = tmp_path / "gone" / "coordinator-content-repo"
+    dead = tmp_path / "gone" / "DoE-claude"
     repo, _ = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
         {"engine.working_repos.content_root": str(dead),
@@ -4297,7 +4297,7 @@ def test_a_source_key_pointed_at_the_published_mirror_does_not_count(setup_mod, 
 
 def test_channel_is_candidate_with_the_doe_source_tree(setup_mod, monkeypatch, tmp_path):
     _no_engine_source(monkeypatch)
-    doe = tmp_path / "coordinator-content-repo"
+    doe = tmp_path / "DoE-claude"
     (doe / "coordinator" / "cockpit-contract").mkdir(parents=True)
     assert "DoE source tree" in setup_mod._authoring_tree_on_box(doe)
 

@@ -128,7 +128,7 @@ def test_owner_mismatch_refuses_bytes_unchanged(tmp_path):
     plan = _seed_plan(repo, "p.md", _ONE)
     before = plan.read_bytes()
 
-    result = _call(repo, plan, owner_repo="coordinator-content-repo")
+    result = _call(repo, plan, owner_repo="DoE-claude")
 
     assert result["exit_code"] != 0
     assert "no external_gate matches" in str(result)

@@ -198,7 +198,7 @@ def _run_doctor(checkout: Path, *args: str) -> subprocess.CompletedProcess:
 
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
-    root = tmp_path / "coordinator-content-repo"
+    root = tmp_path / "DoE-claude"
     (root / "coordinator" / "hooks" / "scripts").mkdir(parents=True)
     return root
 

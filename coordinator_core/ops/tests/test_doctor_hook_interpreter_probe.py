@@ -33,7 +33,7 @@ def _write_hooks_json(checkout: Path, command: str) -> None:
 
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
-    root = tmp_path / "coordinator-content-repo"
+    root = tmp_path / "DoE-claude"
     (root / "coordinator" / "hooks").mkdir(parents=True)
     return root
 

@@ -88,7 +88,7 @@ external_gate:
 
 def _call(repo: Path, plan: Path, **extra) -> dict:
     params = {"verb": "clear-gate", "plan_path": str(plan), "id": "C1",
-              "owner_repo": "coordinator-content-repo", "evidence": "DoE commit abc1234 landed the flip"}
+              "owner_repo": "DoE-claude", "evidence": "DoE commit abc1234 landed the flip"}
     params.update(extra)
     return asyncio.run(_handler(params, repo_root=repo / ".git"))
 

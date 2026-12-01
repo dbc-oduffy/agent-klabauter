@@ -214,7 +214,7 @@ def test_all_citations_backed_across_run_is_ok(env):
         _tool_use("m1", RAG, {"name": "AActor"}),
         _text("m2", "AActor exists [rag: project_cpp_symbol AActor] and [live: inspect L_Main]."),
     ])
-    call.peer([_tool_use("p1", "mcp__example_game_repo-control__inspect", {"target": "L_Main"})])
+    call.peer([_tool_use("p1", "mcp__holodeck-control__inspect", {"target": "L_Main"})])
     out = call()
     assert out["verdict"] == "ok"
     assert out["unbacked"] == []

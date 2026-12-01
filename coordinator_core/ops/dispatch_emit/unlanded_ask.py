@@ -7,12 +7,14 @@ halt marker `halted`, a run-stage `halted` with no marker, or a non-terminal run
 
 A candidate is refired through the held queue (`pending_oracle.spool_refire(queued=True)`) while the sizing's one
 `refire_budget` allows it. A spent budget, an uncleared `external_gate` on the plan, or a run bound to no sizing is
-messaged once per (sizing, run, cause) to the submitting session and the live Group EM; a plan whose gate then
-clears is refired without drawing the budget.
+messaged once per (sizing, run, cause) to the submitting session, the baton's chain owner (`authoring_session`) and
+the live Group EM; a plan whose gate then clears is refired without drawing the budget. A refire is itself noticed
+(cause `refired`). The submitter and chain owner are woken through the bridge mailbox (entry stamps `wake`, `own_at`);
+the Group EM leg is best-effort.
 
-A notice repeats every `REMIND_EVERY_S` after its last send while its run is still its sizing's newest ended run,
-until the run is refired, landed or closed, its sizing stops, or a later run or spool entry exists; the stop
-checks run again before each repeat. A run held by an un-started `stage_wait` record or an open `pending_oracle`
+A notice repeats every `REMIND_EVERY_S` after its last send, through the mailbox again, until the run is landed or
+closed, its sizing stops, or a later run of the sizing is live; a spool entry or a later ended run does not stop it,
+and the stop checks run again before each repeat. A run held by an un-started `stage_wait` record or an open `pending_oracle`
 flag for longer than `REMIND_EVERY_S` is reminded under cause `stage-wait` or `flag`, never refired. The
 recipient of a repeat is the submitting session (else the newest earlier run's of the sizing); a gone or
 non-reading submitter's goes to the live Group EM naming it. A halted run whose work is landed at HEAD and
@@ -20,7 +22,8 @@ whose open non-`em_run` rows are all delivered is reminded under cause `landed-n
 (`landed_work`, shared with `stranded_wait`).
 
 State lives under `.coordinator-local/unlanded-ask/`: `runs.json` (stat-cached run summaries) and `state.json`
-(per-sizing refire stamps, gate waits, settled runs, notice stamps). File reads only, no git, no spawn; at most
+(per-sizing refire stamps, gate waits, settled runs, landed ask stems, notice stamps). File reads only, except one
+bounded `git log` per tick when HEAD or the set of notified stems changed (`_settle_landed_stems`); at most
 `SCAN_BUDGET` uncached run dirs are read per tick.
 
 Negative-spec:
@@ -38,6 +41,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -46,6 +50,8 @@ from typing import Optional
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_DIR
+from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_FILE as _STATE_FILE
 
 SOURCE = "unlanded-ask"
 
@@ -66,11 +72,15 @@ GEM_LINES_PER_TICK = 20
 OLD_LINES_PER_TICK = 3
 
 #: Seconds after a notice's last send before it is due again.
-REMIND_EVERY_S = 7200.0
+REMIND_EVERY_S = 1800.0
 
-STATE_DIR = ".coordinator-local/unlanded-ask"
+#: Bridge mailbox sends per tick, of which at most `OLD_LINES_PER_TICK` name a run past `OLD_AFTER_S`.
+WAKES_PER_TICK = 20
+
 _RUNS_FILE = "runs.json"
-_STATE_FILE = "state.json"
+_WAKE_OK = frozenset({"delivered", "handed-off", "queued"})
+_SESSION_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_AUTHORING = re.compile(r"^authoring_session:\s*[\"']?([^\"'\s#]+)", re.MULTILINE)
 
 _STAGE_FILE = "run-stage.json"
 _HALTED_FILE = "halted.json"
@@ -145,6 +155,8 @@ class _Repo:
         self.sizings: dict = state.get("sizings") or {}
         self.notified: dict = state.get("notified") or {}
         self.settled: dict = state.get("settled") or {}
+        self.landed: dict = state.get("landed") or {}
+        self.landed_scan: dict = state.get("landed_scan") or {}
         self._dirty_runs = False
         self._dirty_state = False
 
@@ -166,7 +178,13 @@ class _Repo:
                 atomic_write_bytes(
                     self.dir / _STATE_FILE,
                     json.dumps(
-                        {"sizings": self.sizings, "notified": self.notified, "settled": self.settled},
+                        {
+                            "sizings": self.sizings,
+                            "notified": self.notified,
+                            "settled": self.settled,
+                            "landed": self.landed,
+                            "landed_scan": self.landed_scan,
+                        },
                         separators=(",", ":"),
                     ).encode("utf-8"),
                     preserve_mode=False,
@@ -425,6 +443,86 @@ def _head(root: Path) -> Optional[str]:
     return head_sha(root)
 
 
+_STEM_TAG = re.compile(r"(?:^|-)([0-9a-f]{6})(?=-|$)")
+_HEX6 = re.compile(r"(?<![0-9a-f])[0-9a-f]{6}(?![0-9a-f])")
+_LANDED_LOG_TIMEOUT_S = 30.0
+
+
+def _landed_log(root: Path, since: Optional[float], after: Optional[str] = None) -> Optional[list]:
+    """`(sha, subject, body)` for every commit since epoch `since`, or reachable from HEAD and not from `after`,
+    newest first; None when git cannot answer."""
+    from coordinator_core.win_portability import no_console_creationflags
+
+    window = [f"{after}..HEAD"] if after else [f"--since=@{int(since or 0)}"]
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "--no-optional-locks", "log", *window, "--format=%x1e%H%x1f%s%x1f%b"],
+            capture_output=True, timeout=_LANDED_LOG_TIMEOUT_S, check=False, **no_console_creationflags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    rows = []
+    for chunk in done.stdout.decode("utf-8", "replace").split("\x1e"):
+        parts = chunk.split("\x1f", 2)
+        if len(parts) == 3:
+            rows.append((parts[0].strip(), parts[1], parts[2]))
+    return rows
+
+
+def _settle_landed_stems(repo: _Repo) -> None:
+    """Record in `repo.landed` every notified ask stem whose 6-hex tag a landed commit names: in its subject (a
+    hand-landed commit) or anywhere in a body carrying `Lands-Chunks:`. 'checkpoint' and 'warp: record halted'
+    commits never count. One `git log` per tick, skipped while HEAD and the stem set match the last scan.
+
+    invariant: only commits since the last scanned HEAD are read unless a stem is new to the scan; a full
+    window back to the oldest open ask costs ~600ms process time on this repo's history (the 500ms brightline)."""
+    tags: dict = {}
+    ended_of: dict = {}
+    for key, entry in repo.notified.items():
+        stem = key.split("|", 1)[0]
+        if stem not in repo.landed:
+            for tag in _STEM_TAG.findall(stem):
+                tags.setdefault(tag, set()).add(stem)
+            if isinstance(entry, dict) and isinstance(entry.get("ended"), (int, float)) and not isinstance(entry.get("ended"), bool):
+                ended_of[stem] = min(float(entry["ended"]), ended_of.get(stem, float("inf")))
+    head = _head(repo.root)
+    if not tags or not head:
+        return
+    scan = {"head": head, "stems": sorted(s for group in tags.values() for s in group)}
+    if repo.landed_scan == scan:
+        return
+    prev_head = repo.landed_scan.get("head") if isinstance(repo.landed_scan.get("head"), str) else None
+    fresh = set(scan["stems"]) - set(repo.landed_scan.get("stems") or ())
+    if prev_head and not fresh:
+        if prev_head == head:
+            repo.landed_scan = scan
+            repo.touch_state()
+            return
+        rows = _landed_log(repo.root, None, after=prev_head)
+    else:
+        ended = [ended_of[s] for s in (fresh if prev_head else scan["stems"]) if s in ended_of]
+        if not ended and not prev_head:
+            return
+        rows = _landed_log(repo.root, min(ended) - 86400.0) if ended else []
+        if rows is not None and prev_head and prev_head != head:
+            since_prev = _landed_log(repo.root, None, after=prev_head)
+            seen = {r[0] for r in rows}
+            rows = None if since_prev is None else rows + [r for r in since_prev if r[0] not in seen]
+    if rows is None:
+        return
+    for sha, subject, body in rows:
+        if "checkpoint" in subject.lower() or subject.lstrip().lower().startswith("warp: record halted"):
+            continue
+        text = subject + "\n" + body if "Lands-Chunks:" in body else subject
+        for tag in set(_HEX6.findall(text)) & tags.keys():
+            for stem in tags[tag]:
+                repo.landed.setdefault(stem, sha[:12])
+    repo.landed_scan = scan
+    repo.touch_state()
+
+
 def _open_plan_rows(root: Path, plan_rel: str) -> Optional[list]:
     """The plan's open rows that are not `em_run`, None when the plan or its task spine is unreadable."""
     try:
@@ -524,6 +622,7 @@ def _notify(repo: _Repo, now: float) -> list:
     actions: list = []
     pending_gem = []
     old_taken = 0
+    wakes = old_wakes = 0
     for key, entry in sorted(repo.notified.items(), key=lambda kv: (_last_sent(kv[1]), kv[1].get("ended", 0.0))):
         if entry.get("sub") is None:
             session = entry.get("ses")
@@ -533,8 +632,24 @@ def _notify(repo: _Repo, now: float) -> list:
             elif notice.append_halt_notice(str(repo.root), session, entry["run"], entry["halted"], entry["line"]):
                 entry["sub"] = now
                 repo.touch_state()
+        old = now - float(entry.get("ended", now)) > OLD_AFTER_S
+        legs = [("wake", entry.get("ses"))]
+        if entry.get("own"):
+            legs.append(("own_at", entry["own"] if entry["own"] != entry.get("ses") else None))
+        for stamp, target in legs:
+            if entry.get(stamp) is not None:
+                continue
+            if not target:
+                entry[stamp] = -1.0
+                repo.touch_state()
+            elif wakes < WAKES_PER_TICK and not (old and old_wakes >= OLD_LINES_PER_TICK):
+                wakes += 1
+                old_wakes += 1 if old else 0
+                sent = _wake(str(target), entry)
+                if sent is not None:
+                    entry[stamp] = now if sent else -1.0
+                    repo.touch_state()
         if entry.get("gem") is None:
-            old = now - float(entry.get("ended", now)) > OLD_AFTER_S
             if len(pending_gem) < GEM_LINES_PER_TICK and not (old and old_taken >= OLD_LINES_PER_TICK):
                 old_taken += 1 if old else 0
                 pending_gem.append(key)
@@ -546,13 +661,35 @@ def _notify(repo: _Repo, now: float) -> list:
     return actions
 
 
+def _wake(target: str, entry: dict) -> Optional[bool]:
+    """One bridge mailbox message to `target` naming the run and its resume call. True when delivered, False when the
+    session has ended (nothing to wake), None when delivery failed and the next tick retries. Never raises."""
+    try:
+        from coordinator_core.agent_pipe import bridge
+        from coordinator_core.ops.workflow_fire import completion, notify
+
+        if completion.recipient_ended(target):
+            return False
+        line = str(entry["line"])
+        text = line if "Resume:" in line else f"{line}\nResume: {entry.get('call')}"
+        return True if bridge.route(bridge.make_message(notify.FROM_IDENTITY, target, text)).status in _WAKE_OK else None
+    except Exception:  # noqa: BLE001 -- the ledger entry is the truth; an undelivered wake is retried next tick
+        return None
+
+
 def _last_sent(entry: dict) -> float:
-    return max(0.0, float(entry.get("sub") or 0.0), float(entry.get("gem") or 0.0), float(entry.get("last") or 0.0))
+    return max(
+        0.0, float(entry.get("sub") or 0.0), float(entry.get("gem") or 0.0), float(entry.get("last") or 0.0),
+        float(entry.get("wake") or 0.0), float(entry.get("own_at") or 0.0),
+    )
 
 
 def _due(entry: dict, now: float) -> bool:
-    """True when both recipients of the entry's last round were handled and `REMIND_EVERY_S` has passed."""
-    if entry.get("sub") is None or entry.get("gem") is None:
+    """True when the submitter's spool notice and mailbox wake (and the chain owner's, when one is recorded) of the
+    entry's last round were handled and `REMIND_EVERY_S` has passed. The Group EM leg is best-effort and never gates."""
+    if entry.get("sub") is None or entry.get("wake") is None:
+        return False
+    if entry.get("own") and entry.get("own_at") is None:
         return False
     last = _last_sent(entry)
     return last > 0.0 and now - last >= REMIND_EVERY_S
@@ -600,12 +737,37 @@ def _enqueue_notice(
 ) -> None:
     if key in repo.notified:
         return
+    submitter = _submitter(repo, run_id)
+    owner = _chain_owner(repo.root, summary.get("sz"))
     repo.notified[key] = {
-        "run": run_id, "cause": cause, "halted": halted, "line": line, "ses": _submitter(repo, run_id),
+        "run": run_id, "cause": cause, "halted": halted, "line": line, "ses": submitter,
+        "own": owner if owner != submitter else None, "wake": None, "own_at": None,
         "ended": _ended_at(summary), "sub": None, "gem": None, "since": since or _ended_at(summary),
         "call": _resume_call(summary.get("sz"), run_id), "rem": 0,
     }
     repo.touch_state()
+
+
+def _chain_owner(root: Path, sizing: Optional[str]) -> Optional[str]:
+    """The `authoring_session` of the newest handoff whose `sizing_object` is `sizing`, None when there is none, it
+    names no session, or the baton index is unreadable."""
+    if not sizing:
+        return None
+    try:
+        from coordinator_core import baton_index
+
+        rows = sorted(
+            ((row.created, rel) for rel, row in baton_index.load(root).handoffs.items() if _norm(row.sizing_object or "") == sizing),
+            reverse=True,
+        )
+        for _, rel in rows:
+            head = (Path(root) / rel).read_text(encoding="utf-8")[:4096]
+            found = _AUTHORING.search(head)
+            if found and _SESSION_TOKEN.match(found.group(1)) and found.group(1) not in _ENGINE_SESSIONS:
+                return found.group(1)
+    except Exception:  # noqa: BLE001 -- an unreadable baton leaves the submitter leg as the only wake
+        return None
+    return None
 
 
 def _rearm(repo: _Repo, entry: dict, now: float) -> None:
@@ -627,6 +789,7 @@ def _rearm(repo: _Repo, entry: dict, now: float) -> None:
     entry["line"] = f"{holder}Reminder {count}, unresolved for {waited}: {base} Resume: {entry.get('call')}"
     entry["rem"] = count
     entry["last"] = _last_sent(entry)
+    entry["wake"] = entry["own_at"] = None
     entry["sub"], entry["gem"] = (None, -1.0) if to_submitter else (-1.0, None)
     repo.touch_state()
 
@@ -652,6 +815,8 @@ def _cause_open(
     info = _sizing_info(main, sizing) if sizing else None
     if info is None:
         return False
+    if cause == "refired":
+        return True
     if cause == "budget-spent":
         return refire_budget.spent(main, sizing, int(earlier.get(sizing or f"run:{run_id}", 0)))
     if cause == "gate":
@@ -664,12 +829,33 @@ def _cause_open(
     return False
 
 
-def _remind(
-    repo: _Repo, main: Path, now: float, newest: dict, earlier: dict, sizings_spooled: set, flags: dict, tokens: list
-) -> None:
-    """Re-arm each sent notice that is due while its run is still its sizing's newest ended run and its cause holds;
-    drop the entry once the run is refired, landed, closed, superseded by a later run or spool entry, or live again.
-    The stop checks are the ones the first notice passed, run again."""
+def _successor_live(repo: _Repo, main: Path, run_id: str, summary: dict, now: float, tokens: list) -> bool:
+    """True when a later run of the sizing is live (a token, a live stage or owner, or activity inside the quiet
+    window) or has landed; an outstanding spool entry or a later ended run does not count."""
+    from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
+
+    sizing = summary.get("sz")
+    if not sizing:
+        return False
+    mine = (_stamp_of(run_id), run_id)
+    for rid, other in repo.runs.items():
+        if rid == run_id or other.get("sz") != sizing or (_stamp_of(rid), rid) <= mine:
+            continue
+        if other.get("st") in _LANDED_STAGES:
+            return True
+        if other.get("st") is None or _ended_kind(other) is None:
+            continue
+        if now - float(other.get("act") or 0.0) <= _quiet_after() and other.get("hs") != "halted" and other.get("st") != "halted":
+            return True
+        if _live_token(main, rid, other, now, tokens) or run_stage_live(main, rid) or run_owner_holds(main, rid):
+            return True
+    return False
+
+
+def _remind(repo: _Repo, main: Path, now: float, earlier: dict, flags: dict, tokens: list) -> None:
+    """Re-arm each sent notice that is due until its run is refired, landed, closed or live again, or a later run of
+    its sizing is live; the entry's own cause is checked again before each repeat. A spool entry or a later ended
+    run does not stop the repeat."""
     from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
 
     due = sorted(((k, e) for k, e in repo.notified.items() if _due(e, now)), key=lambda kv: _last_sent(kv[1]))
@@ -679,7 +865,7 @@ def _remind(
         if summary is None:
             continue
         sizing = summary.get("sz")
-        keep = newest.get(sizing or f"run:{run_id}") == run_id and _ended_kind(summary) is not None
+        keep = _ended_kind(summary) is not None
         if keep and repo.settled.get(run_id):
             keep = False
         stop = _fresh_stop(main, run_id, summary) if keep else None
@@ -691,8 +877,8 @@ def _remind(
             if info is not None and info["status"] in _STOP_SIZINGS:
                 repo.settled[run_id] = f"sizing-{info['status']}"
                 keep = False
-            elif sizing in sizings_spooled:
-                keep = False
+        if keep and _successor_live(repo, main, run_id, summary, now, tokens):
+            keep = False
         if keep and _live_token(main, run_id, summary, now, tokens):
             keep = False
         if keep and _ended_kind(summary) == "quiet" and (run_stage_live(main, run_id) or run_owner_holds(main, run_id)):
@@ -738,6 +924,7 @@ def _tick(root: Path, now: float) -> list:
     new_landed_window()
     actions: list = _notify(repo, now)
     _scan(repo, now)
+    _settle_landed_stems(repo)
     newest, earlier = _group(repo)
 
     cands = []
@@ -754,7 +941,7 @@ def _tick(root: Path, now: float) -> list:
     sizings_spooled, ours_outstanding = _spooled(main)
     flags = {f["run_id"]: f for f in pending_oracle.open_flags(main) if isinstance(f.get("run_id"), str)}
     tokens = run_token.held_records(main)
-    _remind(repo, main, now, newest, earlier, sizings_spooled, flags, tokens)
+    _remind(repo, main, now, earlier, flags, tokens)
     old_taken = False
     evaluated = 0
     for ended, run_id, gkey, kind in cands:
@@ -851,6 +1038,12 @@ def _tick(root: Path, now: float) -> list:
         if made:
             for stale in [k for k, e in repo.notified.items() if e.get("run") == run_id]:
                 del repo.notified[stale]
+            line = (
+                f"ask {stem} run {run_id} ended without landing ({text}); the engine refired it (attempt {attempt}). "
+                "Instead: confirm the new run is live."
+            )
+            _enqueue_notice(repo, f"{stem}|{run_id}|refired", stem, run_id, "refired", "unlanded_ask_refired", line, summary)
+            repo.notified[f"{stem}|{run_id}|refired"]["gem"] = -1.0
             sizings_spooled.add(sizing)
             old_taken = old_taken or old
             ours_outstanding = ours_outstanding or old

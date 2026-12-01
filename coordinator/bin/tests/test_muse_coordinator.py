@@ -318,13 +318,120 @@ def _muse_index(tmp_path, monkeypatch, name):
     conn.close()
 
 
-def test_the_row_shows_muses_own_name_when_it_has_one_and_the_address_otherwise(tmp_path, monkeypatch):
+def test_the_row_shows_the_registered_address_and_muses_own_name_only_without_one(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: _row()})
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     _muse_index(tmp_path, monkeypatch, "swift-auriga")
-    assert mc.status_row(SID, _store(tmp_path)) == "swift-auriga · unknown · unknown"
+    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown"
     (tmp_path / "xdg" / "muse" / "session-index.db").unlink()
     assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown"
+
+
+def test_the_row_falls_back_to_muses_own_name_when_nothing_is_registered(tmp_path, monkeypatch):
+    _registry(monkeypatch, {})
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    _muse_index(tmp_path, monkeypatch, "swift-auriga")
+    assert mc.status_row(SID, _store(tmp_path)) == "swift-auriga · unknown · unknown"
+
+
+def _launched_root(tmp_path, monkeypatch, listed=True):
+    """A real child process standing in for muse, its native record and a stubbed `muse sessions --json`."""
+    import subprocess as sp
+    import uuid
+
+    sys.path.insert(0, str(BIN.parent))
+    from _unimatrix.adapters import muse
+
+    sid = str(uuid.uuid4())
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "native"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "coord"))
+    child = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    record = muse._native_record(sid)
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"schema_version": 1, "session_id": sid, "target_eligibility": "message_capable",
+                                  "process_generation_hint": f"pid={child.pid}"}))
+    rows = [{"sessionId": sid, "openedBy": "tui"}] if listed else []
+    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setattr(muse.subprocess, "run", lambda argv, **k: sp.CompletedProcess(argv, 0, json.dumps({"sessions": rows})))
+    return muse, sid, child
+
+
+def test_a_launched_root_joins_the_roster_before_any_hook_has_fired(tmp_path, monkeypatch):
+    muse, sid, child = _launched_root(tmp_path, monkeypatch)
+    try:
+        assert muse.discover_peers() == []
+        assert muse.enroll_launched(child.pid) == sid
+        assert [row["target"] for row in muse.discover_peers()] == [sid]
+        assert muse.enroll_launched(child.pid) == sid
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_launched_root_that_muse_does_not_list_never_enrolls(tmp_path, monkeypatch):
+    muse, sid, child = _launched_root(tmp_path, monkeypatch, listed=False)
+    try:
+        assert muse.enroll_launched(child.pid) is None
+        assert muse.discover_peers() == []
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_pid_that_is_not_this_launchers_child_never_enrolls(tmp_path, monkeypatch):
+    muse, sid, child = _launched_root(tmp_path, monkeypatch)
+    try:
+        assert muse.enroll_launched(child.pid, parent_of=lambda pid: 1) is None
+        assert muse.discover_peers() == []
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_enrollment_at_start_registers_the_session_so_the_bar_shows_its_address(tmp_path, monkeypatch):
+    muse, sid, child = _launched_root(tmp_path, monkeypatch)
+    registered = []
+    try:
+        assert mc.enroll_at_start(child.pid, register=lambda s, p: registered.append((s, p)), sleep=lambda s: None) == sid
+        assert registered == [(sid, child.pid)] and [row["target"] for row in muse.discover_peers()] == [sid]
+        _registry(monkeypatch, {sid: _row()})
+        assert mc.status_row(sid, _store(tmp_path), facts=lambda s: (None, None, None)).startswith("repo-muse-ab-1 · ")
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_launched_root_is_registered_with_provider_muse_and_the_launched_process_as_host(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    from coordinator_core.session import external_registry
+
+    calls = []
+    monkeypatch.setattr(external_registry, "register_current",
+                        lambda payload, *a, **k: calls.append((payload, k)) or {})
+    child = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        mc._register_launched(SID, child.pid)
+    finally:
+        child.kill()
+        child.wait()
+    assert len(calls) == 1
+    payload, kwargs = calls[0]
+    assert payload["provider"] == "muse" and payload["session_id"] == SID
+    assert payload["hook_event_name"] == "SessionStart" and kwargs["host_process"].pid == child.pid
+
+
+def test_enrollment_at_start_gives_up_when_the_child_is_gone_or_never_listed(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mc, "_pid_exists", lambda pid: False)
+    assert mc.enroll_at_start(4242, enroll=lambda pid: calls.append(pid), register=lambda s, p: pytest.fail("registered"),
+                              sleep=lambda s: None, attempts=3) is None
+    assert calls == [4242]
+    calls.clear()
+    monkeypatch.setattr(mc, "_pid_exists", lambda pid: True)
+    assert mc.enroll_at_start(4242, enroll=lambda pid: calls.append(pid), register=lambda s, p: pytest.fail("registered"),
+                              sleep=lambda s: None, attempts=3) is None
+    assert calls == [4242] * 3
 
 
 def test_the_row_reads_model_context_and_cost_from_the_session_log_and_only_new_lines(tmp_path, monkeypatch):
@@ -1111,6 +1218,67 @@ def test_the_follower_is_not_started_under_the_relay_on_posix_but_is_on_win32(tm
     monkeypatch.delenv(mc.pty_bar.OWNED_ENV)
     assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="linux", alive=never) is True
     assert spawned == [SID, SID]
+
+
+def test_no_follower_starts_under_the_relay_even_when_the_hook_env_lacks_the_ownership_mark(tmp_path, monkeypatch):
+    import psutil
+
+    monkeypatch.delenv(mc.pty_bar.OWNED_ENV, raising=False)
+    spawned = []
+    never = lambda pidfile, sid: False
+    parent = psutil.Process().parent()
+    launch = lambda: mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="linux", alive=never)
+    assert launch() is True
+    mc._relay_marker(parent.pid, tmp_path).write_text(repr(parent.create_time() + 5))
+    assert launch() is True
+    mc._relay_marker(parent.pid, tmp_path).write_text(repr(parent.create_time()))
+    assert launch() is False
+    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="win32", alive=never) is True
+    assert spawned == [SID, SID, SID]
+
+
+def test_the_launch_marks_the_relay_child_and_clears_the_mark_on_exit(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    child = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    seen = []
+
+    def relay(command, line_for, on_start=None, **k):
+        on_start(child)
+        seen.append(mc._relay_marker(child.pid).exists())
+        return 0
+
+    try:
+        _posix_launch(tmp_path, monkeypatch, relay)
+        assert mc.main([], {"HOME": str(tmp_path), "PATH": ""}, "linux") == 0
+        assert seen == [True] and not mc._relay_marker(child.pid).exists()
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_session_start_payload_alone_produces_a_roster_row(tmp_path, monkeypatch):
+    import uuid
+
+    sys.path.insert(0, str(BIN.parent))
+    from _unimatrix.adapters import muse
+
+    sid = str(uuid.uuid4())
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "native"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "coord"))
+    monkeypatch.setenv("MUSE_SESSION_ID", sid)
+    monkeypatch.setenv("MUSE_THREAD_ID", sid)
+    record = muse._native_record(sid)
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"schema_version": 1, "session_id": sid, "target_eligibility": "message_capable",
+                                  "process_generation_hint": f"pid={os.getpid()}"}))
+    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setattr(muse.subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(
+        argv, 0, json.dumps({"sessions": [{"sessionId": sid, "openedBy": "tui"}]})))
+    assert muse.discover_peers() == []
+    muse.handle_hook({"hook_event_name": "SessionStart", "session_id": sid}, lambda out: None)
+    assert [row["target"] for row in muse.discover_peers()] == [sid]
 
 
 def test_a_missing_unimatrix_package_does_not_stop_the_module_loading(monkeypatch):

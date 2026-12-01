@@ -38,7 +38,7 @@ from typing import Any, Iterator
 
 from coordinator_core.contract.emit_memo_schema import emit_schemas
 
-_CODENAMES = ("coordinator-content-repo", "project-rag", "cockpit", "example-fleet", "example-game-repo")
+_CODENAMES = ("DoE-claude", "project-rag", "cockpit", "example-fleet", "example-game-repo")
 _NAVIGATION_PATTERN = re.compile(
     r"\b(see|read|check|visit)\b[^.]{0,60}(" + "|".join(_CODENAMES) + r")",
     re.IGNORECASE,
@@ -80,7 +80,7 @@ class TestDescriptionsDoNotDirectReadersToUnreachableRepos:
         `repos.project_rag`) are functional identifiers, not prose mentions,
         and are exempted below via `test_functional_repo_keys_still_present`
         rather than here."""
-        redaction_tokens = ("coordinator-content-repo", "project-rag", "cockpit", "example-fleet", "example-game-repo")
+        redaction_tokens = ("DoE-claude", "project-rag", "cockpit", "example-fleet", "example-game-repo")
         emitted = emit_schemas(out_dir=tmp_path)
         for name, schema in emitted.items():
             for description in _iter_descriptions(schema):

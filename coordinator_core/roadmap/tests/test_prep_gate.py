@@ -654,7 +654,7 @@ def test_a_row_naming_a_sibling_repo_without_a_gate_is_not_prepped(tmp_path):
     report = _gate(tmp_path, _external_plan(tmp_path))
     deps = report["classes"]["EXTERNAL_DEPS"]
     assert deps["kind"] == "external-dep-undeclared"
-    assert "coordinator-content-repo" in deps["detail"]
+    assert "DoE-claude" in deps["detail"]
     assert report["verdict"] == pg.NOT_PREPPED
 
 
@@ -903,7 +903,7 @@ def test_the_repo_s_own_name_is_never_a_sibling(tmp_path):
     own = tmp_path / "agent-klabauter"
     own.mkdir()
     assert "agent-klabauter" not in pg.fleet_siblings(own)
-    assert "coordinator-content-repo" in pg.fleet_siblings(own)
+    assert "DoE-claude" in pg.fleet_siblings(own)
 
 
 def _plan_with(root: Path, spine: str, slug: str) -> Path:
@@ -924,10 +924,10 @@ def test_the_fleet_list_carries_every_name_including_the_doctrine_repo(tmp_path)
     repo drops it and standing anywhere else keeps it. The read-side twin now
     carries the same eight, which is what makes the two halves return the same
     verdict on a corpus that is neither of them."""
-    assert "coordinator-content-repo" in pg.FLEET_REPOS
-    doctrine = tmp_path / "coordinator-content-repo"
+    assert "DoE-claude" in pg.FLEET_REPOS
+    doctrine = tmp_path / "DoE-claude"
     doctrine.mkdir()
-    assert "coordinator-content-repo" not in pg.fleet_siblings(doctrine)
+    assert "DoE-claude" not in pg.fleet_siblings(doctrine)
     assert "agent-klabauter" in pg.fleet_siblings(doctrine)
 
 
@@ -937,7 +937,7 @@ def test_the_repo_s_own_name_is_subtracted_case_insensitively(tmp_path):
     lower-case clone as a cross-repo dependency."""
     own = tmp_path / "coordinator-content-repo"
     own.mkdir()
-    assert "coordinator-content-repo" not in pg.fleet_siblings(own)
+    assert "DoE-claude" not in pg.fleet_siblings(own)
 
 
 def test_a_sibling_named_in_a_different_case_is_still_caught(tmp_path):

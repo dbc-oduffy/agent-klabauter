@@ -778,7 +778,12 @@ def _native_receipt(peer, reply):
     if isinstance(reply, dict) and isinstance(reply.get("msg_id"), str) and reply["msg_id"].strip():
         for state in ("queued", "written"):
             if reply.get(state) is True and reply.get("ok") is not False:
-                return {"ok": True, state: True, "msg_id": reply["msg_id"]}
+                receipt = {"ok": True, state: True, "msg_id": reply["msg_id"]}
+                if state == "queued":
+                    for key in ("custody", "delivers_on"):
+                        if isinstance(reply.get(key), str) and reply[key].strip():
+                            receipt[key] = reply[key]
+                return receipt
     reason = reply if not_delivered(reply) else f"delivery to {peer} returned no native receipt"
     return {"ok": False, "error": reason}
 

@@ -291,7 +291,7 @@ def test_published_mirror_stand_down_names_the_evidence_and_the_remedy(tmp_path)
 
 
 def test_authoring_root_still_runs_the_comparison(tmp_path, monkeypatch):
-    root = tmp_path / "coordinator-content-repo"
+    root = tmp_path / "DoE-claude"
     _write_schema(root / "schemas", "handoff.yaml", "state/handoffs/*.yaml")
     (root / _DEV_REPO_SENTINEL).write_text("", encoding="utf-8")
     monkeypatch.setattr(vsrs, "_type_recognised", lambda *a, **kw: True)

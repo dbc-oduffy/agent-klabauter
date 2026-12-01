@@ -57,7 +57,7 @@ def test_flag_clears_fixture_gate_end_to_end(tmp_path):
 
     rc, out, _ = _run(
         ["--id", "C1", "--plan", str(plan), "--clear-gate",
-         "--owner-repo", "coordinator-content-repo", "--evidence", "DoE commit abc1234 landed"],
+         "--owner-repo", "DoE-claude", "--evidence", "DoE commit abc1234 landed"],
         route,
     )
 

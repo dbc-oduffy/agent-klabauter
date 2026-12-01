@@ -70,7 +70,7 @@ def test_data_root_colocated_hit(tmp_path, monkeypatch) -> None:
 def test_data_root_doe_resident_fallback(tmp_path, monkeypatch) -> None:
     colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
-    content_root_dir = tmp_path / "coordinator-content-repo"
+    content_root_dir = tmp_path / "DoE-claude"
     (content_root_dir / "coordinator" / "snippets").mkdir(parents=True)
 
     monkeypatch.setattr(cdr, "_colocated_root", lambda: colocated_miss)
@@ -106,7 +106,7 @@ def test_data_root_fail_loud_when_neither_rung_resolves(tmp_path, monkeypatch) -
 def test_data_root_fail_loud_doe_candidate_missing(tmp_path, monkeypatch) -> None:
     colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
-    content_root_dir = tmp_path / "coordinator-content-repo"
+    content_root_dir = tmp_path / "DoE-claude"
     content_root_dir.mkdir()
 
     monkeypatch.setattr(cdr, "_colocated_root", lambda: colocated_miss)

@@ -18,7 +18,7 @@ from pathlib import Path
 
 UE = "example-game-repo-control:ue-editor"
 UE_TRIAGE = "example-game-repo-control:ue-triage"
-MCP = "mcp__example_game_repo-control__"
+MCP = "mcp__holodeck-control__"
 
 
 def _agent_md(name, tools=None, model: str = "sonnet") -> str:
@@ -35,7 +35,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (content / "agents" / "executor.md").write_text(
         _agent_md("executor", "Read, Edit, Write, Bash"), encoding="utf-8"
     )
-    plug = tmp_path / "home" / ".claude" / "plugins" / "example-game-repo-control" / "agents"
+    plug = tmp_path / "home" / ".claude" / "plugins" / "holodeck-control" / "agents"
     plug.mkdir(parents=True)
     (plug / "ue-editor.md").write_text(_agent_md("ue-editor", f"Read, {MCP}inspect"), encoding="utf-8")
     (plug / "ue-triage.md").write_text(_agent_md("ue-triage", "Read", model="haiku"), encoding="utf-8")

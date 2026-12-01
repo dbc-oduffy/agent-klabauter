@@ -240,7 +240,7 @@ def test_this_repo_is_always_a_root_and_a_missing_doe_is_a_skip(monkeypatch):
 
     roots, skips = guard.resolve_roots()
     assert [label for label, _ in roots] == ["agent-klabauter"]
-    assert any("coordinator-content-repo" in skip for skip in skips)
+    assert any("DoE-claude" in skip for skip in skips)
 
 
 def test_explicit_extra_root_is_scanned_and_a_bad_one_is_a_skip(tmp_path):

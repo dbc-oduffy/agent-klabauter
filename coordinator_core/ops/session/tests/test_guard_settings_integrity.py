@@ -423,7 +423,7 @@ def test_non_live_migrated_rung_does_not_shadow_live_legacy(tmp_path, monkeypatc
     (settings_home / "machine-local").mkdir(parents=True)
     (settings_home / "machine-local" / ".coordinator-content-root").write_text(migrated_body, encoding="utf-8")
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
-    doe = tmp_path / "coordinator-content-repo"
+    doe = tmp_path / "DoE-claude"
     (doe / "coordinator").mkdir(parents=True)
     (config_dir / ".coordinator-content-root").write_text(str(doe) + "\n", encoding="utf-8")
 

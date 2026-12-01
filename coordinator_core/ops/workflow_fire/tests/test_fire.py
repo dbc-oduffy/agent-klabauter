@@ -964,7 +964,7 @@ def _patch_content_root(monkeypatch, root):
 
 
 def test_native_plugin_dir_resolves_the_private_authoring_tree(tmp_path, monkeypatch):
-    root = tmp_path / "coordinator-content-repo"
+    root = tmp_path / "DoE-claude"
     (root / "coordinator").mkdir(parents=True)
     _patch_content_root(monkeypatch, root)
     assert fire._native_plugin_dir() == str(root / "coordinator")

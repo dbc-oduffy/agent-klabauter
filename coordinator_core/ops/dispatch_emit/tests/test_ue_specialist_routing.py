@@ -15,7 +15,7 @@ from coordinator_core.ops.dispatch_emit.wave_map import WaveRow
 
 FIXTURE = Path(__file__).parent / "fixtures" / "example_game_repo_route_table.json"
 SPECIALIST = "example-game-repo-control:ue-python-executor"
-MCP = "mcp__example_game_repo-control__"
+MCP = "mcp__holodeck-control__"
 
 
 def _agent_md(name, tools, model: str = "sonnet") -> str:
@@ -40,9 +40,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _agent_md("executor", "Read, Edit, Write, Bash"), encoding="utf-8"
     )
     home = tmp_path / "home"
-    plugin = home / ".claude" / "plugins" / "example-game-repo-control"
+    plugin = home / ".claude" / "plugins" / "holodeck-control"
     (plugin / ".claude-plugin").mkdir(parents=True)
-    (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "example-game-repo-control"}), encoding="utf-8")
+    (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "holodeck-control"}), encoding="utf-8")
     (plugin / "routing").mkdir()
     shutil.copyfile(FIXTURE, plugin / "routing" / "ue-job-shapes.json")
     (plugin / "agents").mkdir()

@@ -39,7 +39,7 @@ def _table() -> dict:
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A UE repo plus an installed example-game-repo plugin dir with a manifest and a one-agent roster."""
-    plugin = tmp_path / "plugins" / "example-game-repo-control"
+    plugin = tmp_path / "plugins" / "holodeck-control"
     (plugin / "routing").mkdir(parents=True)
     (plugin / "agents").mkdir()
     (plugin / "agents" / "ue-metahuman.md").write_text("x", encoding="utf-8")

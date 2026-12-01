@@ -137,6 +137,26 @@ def parked_next_action(plan_rel: str | None) -> str:
     return f"{_PARKED_NEXT_ACTION_HEAD}{plan_rel or _PARKED_NEXT_ACTION_NO_PLAN}{_PARKED_NEXT_ACTION_TAIL}"
 
 
+#: Halt-record field of a parked halt: the blocker run ids a stage-wait park waits on (a list), or
+#: `{stop_after: plan}` for a PM-requested stop that nothing resumes by itself.
+HALT_WAITS_ON_FIELD = "waits_on"
+_STAGE_WAIT_DETAIL = "The engine resumes this run when {blockers} ends (run_token._wake_stage_waiters spools the refire); no manual refire."
+
+
+def parked_waits_on_reason(waits_on: object) -> str:
+    """The `reason` of a parked halt whose marker was written without one, named by what it waits on."""
+    if isinstance(waits_on, list) and waits_on:
+        return "parked: stage-wait: writes overlap live run " + ", ".join(str(b) for b in waits_on) + "; parked until it lands"
+    return "parked after plan: stop_after=plan"
+
+
+def parked_waits_on_detail(waits_on: object, plan_rel: str | None) -> str:
+    """The human `detail` of a parked refire envelope: a stage-wait names its blockers, a stop-after park names the plan."""
+    if isinstance(waits_on, list) and waits_on:
+        return _STAGE_WAIT_DETAIL.format(blockers=", ".join(str(b) for b in waits_on))
+    return parked_next_action(plan_rel)
+
+
 def parked_next_action_js(plan_expr: str) -> str:
     """A JS expression rendering `parked_next_action` over the runtime variable `plan_expr`."""
     return (
@@ -1469,7 +1489,7 @@ def write_run_outcome(repo_root: Path, run_id: str, outcome: dict[str, Any]) -> 
     kept = {k: outcome[k] for k in RUN_OUTCOME_KEYS if k in outcome}
     if _criterion_status(kept["inline_review"]) not in _JUDGE_VERDICTS:
         stored = _criterion_of(_read_json_object(path) or {})
-        if stored.get("authored_by") == ENGINE_JUDGE_AUTHOR and stored.get("status") in _JUDGE_VERDICTS:
+        if stored.get("authored_by") == ENGINE_JUDGE_AUTHOR and stored.get("status") in _ENGINE_RECORDED_STATUSES:
             kept["inline_review"] = {**kept["inline_review"], "criterion": stored}
     atomic_write_bytes(path, (json.dumps(kept, indent=2) + "\n").encode("utf-8"))
     return path
@@ -1479,6 +1499,11 @@ def write_run_outcome(repo_root: Path, run_id: str, outcome: dict[str, Any]) -> 
 #: `completion_gate.JUDGE_AGENT` so `completion_blockers` still blocks it.
 ENGINE_JUDGE_AUTHOR = "engine:judge-coverage"
 _JUDGE_VERDICTS = ("met", "not_met")
+#: Criterion status of a run that concluded with no judge verdict: an engine gap, never a refusal of the ask.
+JUDGE_MISSING_STATUS = "engine_judge_missing"
+#: Halt kind of a conclusion that stopped for `JUDGE_MISSING_STATUS`; its refire re-runs the judge leg.
+HALT_JUDGE_MISSING = "judge_missing"
+_ENGINE_RECORDED_STATUSES = (*_JUDGE_VERDICTS, JUDGE_MISSING_STATUS)
 
 
 def _criterion_of(outcome: Mapping) -> dict[str, Any]:
@@ -1491,19 +1516,31 @@ def _criterion_status(review: Any) -> Any:
     return _criterion_of({"inline_review": review}).get("status")
 
 
+def judge_missing_refire_next_action(*, run_id: str, sizing_rel: str) -> dict:
+    """The refire envelope of a `HALT_JUDGE_MISSING` halt: one engine-ask refire that re-runs the judge leg, work kept."""
+    return refire_next_action_for(
+        HALT_JUDGE_MISSING, run_id=run_id, sizing_rel=sizing_rel,
+        detail="no exit-criterion judge verdict at conclusion (engine gap, not a refusal of the ask); "
+        "re-fire to re-run the judge leg, the work is kept",
+    )
+
+
 def record_terminal_judge_at(record_path: Path) -> bool:
-    """Record `inline_review.criterion.status` not_met in `<record_path>/run-outcome.json` when it is
-    not already met or not_met; True when written. One read, at most one write, no subprocess."""
+    """Record `inline_review.criterion.status` `JUDGE_MISSING_STATUS` in `<record_path>/run-outcome.json`
+    when it is not already met, not_met or that status; True when written. One read, at most one write,
+    no subprocess."""
     path = Path(record_path) / RUN_OUTCOME_FILE
     data = _read_json_object(path) or {}
     old = _criterion_of(data)
-    if old.get("status") in _JUDGE_VERDICTS:
+    if old.get("status") in _JUDGE_VERDICTS or (
+        old.get("status") == JUDGE_MISSING_STATUS and old.get("authored_by") == ENGINE_JUDGE_AUTHOR
+    ):
         return False
     kept = {k: data[k] for k in RUN_OUTCOME_KEYS if k in data}
     review = dict(kept["inline_review"]) if isinstance(kept.get("inline_review"), dict) else {}
     review["criterion"] = {
         **old,
-        "status": "not_met",
+        "status": JUDGE_MISSING_STATUS,
         "authored_by": ENGINE_JUDGE_AUTHOR,
         "reason": "no exit-criterion judge verdict at conclusion",
         "prior_status": old.get("status"),

@@ -29,7 +29,10 @@ from coordinator_core.git import call_io_scope
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_BLOCKING_FIELD, HALT_BLOCKING_ITEMS_FIELD, HALT_HELD_ROWS_FIELD, HALT_LIVE_BREAKAGE_FIELD, HALT_PLAN_FIELD,
-    HALT_RAG_CORPUS_DOWN, RECORD_DIR_ROOT, RUN_DIR_ROOT, record_terminal_judge_at, refire_next_action_for, stamp_run_stage_at,
+    HALT_JUDGE_MISSING, HALT_RAG_CORPUS_DOWN, RECORD_DIR_ROOT, RUN_DIR_ROOT, judge_missing_refire_next_action,
+    record_terminal_judge_at, refire_next_action_for, stamp_run_stage_at,
+    HALT_PARKED, HALT_WAITS_ON_FIELD, STOP_AFTER_KEY, STOP_AFTER_PLAN, parked_next_action, parked_waits_on_detail,
+    parked_waits_on_reason,
 )
 from coordinator_core.ops.dispatch_emit.rag_use import RESTORE_MESSAGE
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
@@ -499,8 +502,13 @@ def write_halt_marker(
     held_rows: Optional[list] = None,
     refused_paths: Optional[list] = None,
     marker_only: bool = False,
+    waits_on: object = None,
 ) -> Path:
     """Write the `halted` marker into `record_dir` (created if absent); return its path.
+
+    A `parked` halt always lands `reason`, `waits_on` (blocker run ids, else `{stop_after: plan}`) and a refire
+    `next_action` carrying the human text as `detail`; a given `reason` or `waits_on` is kept. Only a stage-wait
+    park (blockers) is resumed by the engine: a `stop_after` park's envelope is recorded, never spooled.
 
     `marker_only` stops after the marker: no `run-stage.json` stamp and no resume build, so a halt of a run
     that may still be live leaves every other file of the run untouched.
@@ -529,9 +537,20 @@ def write_halt_marker(
         if entries:
             payload[HALT_REFUSED_PATHS_FIELD] = entries
     accepted = next_action is not None and (is_refire_next_action(next_action) or is_exit_next_action(next_action))
+    if halted == HALT_PARKED:
+        waits_on = waits_on if waits_on else _parked_waits_on(Path(record_dir))
+        payload[HALT_WAITS_ON_FIELD] = waits_on
+        if not reason:
+            payload[HALT_REASON_FIELD] = parked_waits_on_reason(waits_on)
+        if not accepted and sizing_rel:
+            next_action, accepted = _parked_envelope(Path(record_dir), _norm(sizing_rel), plan_rel, waits_on, next_action), True
     if not accepted and halted == HALT_RAG_CORPUS_DOWN and sizing_rel:
         next_action, accepted = refire_next_action_for(
             halted, run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel), detail=RESTORE_MESSAGE
+        ), True
+    if not accepted and halted == HALT_JUDGE_MISSING and sizing_rel:
+        next_action, accepted = judge_missing_refire_next_action(
+            run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel)
         ), True
     if accepted:
         payload[HALT_NEXT_ACTION_FIELD] = next_action
@@ -557,6 +576,30 @@ def write_halt_marker(
     if sizing_rel:
         _schedule_resume_build(Path(record_dir))
     return target
+
+
+def _parked_waits_on(record_dir: Path) -> "list | dict":
+    """The blockers of the run's unstarted stage-wait record, else `{stop_after: plan}`."""
+    root = _target_root(record_dir)
+    try:
+        from coordinator_core.ops.dispatch_emit import stage_wait
+
+        record = stage_wait.read(root, record_dir.name) if root is not None else None
+        blockers = sorted({b["ref"] for b in stage_wait.typed_blockers(record)}) if record and not record.get("started") else []
+    except Exception:  # noqa: BLE001 -- an unreadable wait record reads as the stop-after park
+        blockers = []
+    return blockers or {STOP_AFTER_KEY: STOP_AFTER_PLAN}
+
+
+def _parked_envelope(record_dir: Path, sizing_rel: str, plan_rel: Optional[str], waits_on: object, given: object) -> dict:
+    """The refire envelope of a parked halt; a given string `next_action` is its detail when the envelope accepts it."""
+    for detail in (given if isinstance(given, str) and given.strip() else None, parked_waits_on_detail(waits_on, plan_rel)):
+        if detail is None:
+            continue
+        envelope = refire_next_action_for(HALT_PARKED, run_id=record_dir.name, sizing_rel=sizing_rel, detail=detail)
+        if is_refire_next_action(envelope):
+            return envelope
+    return refire_next_action_for(HALT_PARKED, run_id=record_dir.name, sizing_rel=sizing_rel, detail=parked_next_action(plan_rel))
 
 
 def _earliest_run_base(record_dir: Path, given: Optional[str]) -> Optional[str]:

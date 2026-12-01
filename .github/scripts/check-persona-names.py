@@ -60,9 +60,11 @@ EXIT CONTRACT
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 import sys
+import tokenize
 
 sys.dont_write_bytecode = True  # never litter the published tree with a __pycache__
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -302,6 +304,155 @@ PROTECTED_LITERAL_RE = re.compile(
 )
 
 
+# Rows of `(rel_path, constant_name, literal)`: `literal` inside the string literals of
+# module-level `constant_name` in `rel_path` is a wire value, not prose. Carried verbatim
+# from `coordinator_core/hooks/oss_operative_strings.py::WIRE_CONSTANT_SITES` (this file
+# cannot import it); pinned by
+# `coordinator/bin/tests/test_check_persona_names_wire_literal_spans_parity.py`.
+WIRE_CONSTANT_SITES: tuple = (
+    (
+        "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py",
+        "BLOCKED_REPOS",
+        "claude-unreal-holodeck",
+    ),
+    (
+        "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py",
+        "RAG_MANDATE",
+        "project-rag",
+    ),
+)
+
+# Bare MCP server names: a string token whose whole value is one of these is a wire
+# value (the publish transform keeps it, `wire_literals.spans_for`). Carried verbatim
+# because this file cannot read the MCP topology; pinned by
+# `coordinator/bin/tests/test_check_persona_names_wire_literal_spans_parity.py`.
+WIRE_SERVER_NAMES = frozenset({
+    "holodeck-control",
+    "project-rag",
+})
+
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+_MCP_TOOL_PREFIX = re.compile(r"mcp__[\w:.-]+?__")
+_FSTRING_MIDDLE = getattr(tokenize, "FSTRING_MIDDLE", None)
+
+
+class _WireSpans:
+    """Wire-value literal spans of one `.py` file, built on the first query.
+
+    A finding is covered only when it sits inside a string token (never a comment or
+    docstring) and one of these holds: the token's whole value is exactly the matched
+    name or a carried WIRE_SERVER_NAMES entry; the match lies inside the `<name>` of an `mcp__<name>__` occurrence; the match lies
+    inside a carried WIRE_CONSTANT_SITES literal within its named module-level constant.
+    A file that does not tokenize or parse, or whose line splitting disagrees between
+    `str.splitlines` and the parser, covers nothing.
+    """
+
+    def __init__(self, rel: str, text: str) -> None:
+        self._rel = rel
+        self._text = text
+        self._built = False
+        self._starts: list[int] = []
+        self._tokens: list[tuple[int, int, bool, str | None]] = []
+        self._site_literals: list[tuple[int, int]] = []
+
+    def _build(self) -> None:
+        self._built = True
+        text = self._text
+        if not self._rel.endswith(".py"):
+            return
+        lines = text.splitlines(keepends=True)
+        if len(lines) != len(_LINE_BREAK.split(text)) - (1 if text.endswith(("\n", "\r")) else 0):
+            return
+        starts = [0]
+        for line in lines:
+            starts.append(starts[-1] + len(line))
+        try:
+            tree = ast.parse(text)
+            toks = list(tokenize.generate_tokens(iter(lines).__next__))
+        except (SyntaxError, tokenize.TokenError, ValueError, StopIteration):
+            return
+
+        def offset(lineno: int, col: int, as_bytes: bool) -> int:
+            line = lines[lineno - 1] if lineno <= len(lines) else ""
+            if as_bytes:
+                col = len(line.encode("utf-8")[:col].decode("utf-8", "ignore"))
+            return starts[lineno - 1] + col
+
+        def node_range(node: ast.AST) -> tuple[int, int]:
+            return (
+                offset(node.lineno, node.col_offset, True),
+                offset(node.end_lineno, node.end_col_offset, True),
+            )
+
+        docstrings: list[tuple[int, int]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                first = node.body[0] if node.body else None
+                if (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    docstrings.append(node_range(first))
+
+        sites = [(c, lit) for p, c, lit in WIRE_CONSTANT_SITES if p == self._rel]
+        constants = {c for c, _ in sites}
+        site_ranges: dict[str, list[tuple[int, int]]] = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                names = [node.target.id]
+            else:
+                continue
+            if node.value is None:
+                continue
+            for name in names:
+                if name in constants:
+                    site_ranges.setdefault(name, []).append(node_range(node.value))
+
+        for tok in toks:
+            if tok.type != tokenize.STRING and tok.type != _FSTRING_MIDDLE:
+                continue
+            lo = offset(tok.start[0], tok.start[1], False)
+            hi = offset(tok.end[0], tok.end[1], False)
+            if any(d0 <= lo and hi <= d1 for d0, d1 in docstrings):
+                continue
+            value: str | None = None
+            if tok.type == tokenize.STRING:
+                try:
+                    parsed = ast.literal_eval(text[lo:hi])
+                except (ValueError, SyntaxError):
+                    parsed = None
+                value = parsed if isinstance(parsed, str) else None
+            self._tokens.append((lo, hi, tok.type == tokenize.STRING, value))
+            for constant, literal in sites:
+                if any(r0 <= lo and hi <= r1 for r0, r1 in site_ranges.get(constant, [])):
+                    pos = text.find(literal, lo, hi)
+                    while pos != -1:
+                        self._site_literals.append((pos, pos + len(literal)))
+                        pos = text.find(literal, pos + len(literal), hi)
+        self._starts = starts
+
+    def covers(self, line_num: int, start: int, end: int, matched: str) -> bool:
+        if not self._built:
+            self._build()
+        if not self._tokens or line_num > len(self._starts) - 1:
+            return False
+        base = self._starts[line_num - 1]
+        a, b = base + start, base + end
+        if any(s <= a and b <= e for s, e in self._site_literals):
+            return True
+        for lo, hi, _, value in self._tokens:
+            if not (lo <= a and b <= hi):
+                continue
+            if value is not None and (value == matched or (value in WIRE_SERVER_NAMES and matched in value)):
+                return True
+            if any(m.start() <= a and b <= m.end() for m in _MCP_TOOL_PREFIX.finditer(self._text, lo, hi)):
+                return True
+        return False
+
+
 def permitted_spans(text: str, path: str) -> list[tuple[int, int]]:
     spans = [m.span(1) for m in HANDLE_URL_RE.finditer(text)]
     spans += [m.span(1) for m in HANDLE_SLUG_RE.finditer(text)]
@@ -370,7 +521,7 @@ def _union_prefilter() -> "re.Pattern[str] | None":
 _ANY_BANNED_PREFILTER: "re.Pattern[str] | None" = _union_prefilter()
 
 
-def findings_in(text: str, path: str) -> list[tuple[str, str]]:
+def findings_in(text: str, path: str, wire=None) -> list[tuple[str, str]]:
     """Return [(label, matched_text)] for every banned token not inside a permitted span.
 
     ``permitted_spans`` is computed LAZILY, on the first ban match only. It runs
@@ -393,6 +544,8 @@ def findings_in(text: str, path: str) -> list[tuple[str, str]]:
                 allowed = permitted_spans(text, path)
             start, end = match.span()
             if any(a <= start and end <= b for a, b in allowed):
+                continue
+            if wire is not None and wire(start, end, match.group(0)):
                 continue
             found.append((label, match.group(0)))
     return found
@@ -430,13 +583,18 @@ def main() -> int:
         if text is None:
             continue
         scanned += 1
+        wire_spans = _WireSpans(rel, text)
 
         for line_num, line in enumerate(text.splitlines(), 1):
             if NOQA_RE.search(line):
                 continue
             if f"{rel}:{line_num}" in line_exempt:
                 continue
-            for label, matched in findings_in(line, rel):
+            for label, matched in findings_in(
+                line,
+                rel,
+                lambda s, e, m, n=line_num: wire_spans.covers(n, s, e, m),
+            ):
                 excerpt = line.strip()
                 if len(excerpt) > 120:
                     excerpt = excerpt[:117] + "..."

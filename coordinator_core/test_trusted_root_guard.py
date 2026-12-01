@@ -42,9 +42,9 @@ def test_untrusted_outside_any_anchor() -> None:
 def test_trusted_under_content_root_sentinel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path
     (home / ".claude").mkdir()
-    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "coordinator-content-repo") + "\n")
+    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "DoE-claude") + "\n")
     env = {"HOME": str(home)}
-    assert is_trusted(str(tmp_path / "coordinator-content-repo" / "coordinator"), env=env)
+    assert is_trusted(str(tmp_path / "DoE-claude" / "coordinator"), env=env)
 
 
 def test_content_root_itself_is_trusted(tmp_path: Path) -> None:
@@ -60,9 +60,9 @@ def test_content_root_itself_is_trusted(tmp_path: Path) -> None:
 def test_content_root_trailing_slash_normalized(tmp_path: Path) -> None:
     home = tmp_path
     (home / ".claude").mkdir()
-    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "coordinator-content-repo") + "/\n")
+    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "DoE-claude") + "/\n")
     env = {"HOME": str(home)}
-    assert is_trusted(str(tmp_path / "coordinator-content-repo" / "coordinator"), env=env)
+    assert is_trusted(str(tmp_path / "DoE-claude" / "coordinator"), env=env)
 
 
 @pytest.mark.skipif(
@@ -76,10 +76,10 @@ def test_content_root_trailing_slash_normalized(tmp_path: Path) -> None:
 def test_content_root_only_single_trailing_slash_stripped(tmp_path: Path) -> None:
     home = tmp_path
     (home / ".claude").mkdir()
-    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "coordinator-content-repo") + "//\n")
+    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "DoE-claude") + "//\n")
     env = {"HOME": str(home)}
-    assert not is_trusted(str(tmp_path / "coordinator-content-repo" / "coordinator"), env=env)
-    assert is_trusted(str(tmp_path / "coordinator-content-repo") + "//coordinator", env=env)
+    assert not is_trusted(str(tmp_path / "DoE-claude" / "coordinator"), env=env)
+    assert is_trusted(str(tmp_path / "DoE-claude") + "//coordinator", env=env)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows path-spelling normalization")
@@ -94,7 +94,7 @@ def test_windows_separator_and_case_normalization(tmp_path: Path) -> None:
     """
     home = tmp_path
     (home / ".claude").mkdir()
-    doe = tmp_path / "coordinator-content-repo"
+    doe = tmp_path / "DoE-claude"
     (home / ".claude" / ".coordinator-content-root").write_text(str(doe).replace("\\", "/") + "\n")
     env = {"HOME": str(home)}
 
@@ -111,7 +111,7 @@ def test_windows_backslash_traversal_is_rejected(tmp_path: Path) -> None:
 
 def test_missing_content_root_sentinel_is_not_an_error(tmp_path: Path) -> None:
     env = {"HOME": str(tmp_path)}
-    assert not is_trusted(str(tmp_path / "coordinator-content-repo"), env=env)
+    assert not is_trusted(str(tmp_path / "DoE-claude"), env=env)
 
 
 def test_registry_content_root_ranks_above_content_root_file_mirrors(tmp_path: Path) -> None:
@@ -300,7 +300,7 @@ def test_content_root_durable_rung_resolves_with_only_userprofile_set(tmp_path: 
     `is_trusted` reject a legitimately trusted clone."""
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True)
-    content_root = tmp_path / "coordinator-content-repo"
+    content_root = tmp_path / "DoE-claude"
     (settings_home_dir / "machine-local" / ".coordinator-content-root").write_text(str(content_root) + "\n")
     env = {"USERPROFILE": str(tmp_path / "home"), "COORDINATOR_SETTINGS_HOME": str(settings_home_dir)}
 
@@ -367,7 +367,7 @@ def test_fail_loud_diagnostics_show_empty_anchor_and_caveat_override(capsys: pyt
     regression."""
     env = {"COORDINATOR_SETTINGS_HOME": str(tmp_path / "settings-home")}
     with pytest.raises(UntrustedRootError):
-        coordinator_trusted_root_guard(mode="fail-loud", root=str(tmp_path / "coordinator-content-repo" / "coordinator"), env=env)
+        coordinator_trusted_root_guard(mode="fail-loud", root=str(tmp_path / "DoE-claude" / "coordinator"), env=env)
     err = capsys.readouterr().err
     assert "EMPTY" in err
     assert "home:" in err
@@ -383,7 +383,7 @@ def test_fail_loud_diagnostics_show_resolved_anchors_when_present(capsys: pytest
     (home / ".claude").mkdir(parents=True)
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True)
-    content_root = tmp_path / "coordinator-content-repo"
+    content_root = tmp_path / "DoE-claude"
     (settings_home_dir / "machine-local" / ".coordinator-content-root").write_text(str(content_root) + "\n")
     agent_klabauter_root = tmp_path / "agent-klabauter"
     (settings_home_dir / "machine-local" / "registry.local.toml").write_text(
@@ -394,7 +394,7 @@ def test_fail_loud_diagnostics_show_resolved_anchors_when_present(capsys: pytest
     with pytest.raises(UntrustedRootError):
         coordinator_trusted_root_guard(mode="fail-loud", root="/tmp/evil", env=env)
     err = capsys.readouterr().err
-    assert "coordinator-content-repo" in err
+    assert "DoE-claude" in err
     assert "at least one anchor above resolved EMPTY" not in err
 
 

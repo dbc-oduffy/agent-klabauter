@@ -10,7 +10,7 @@ import pytest
 from coordinator_core.hooks import guard_editor_python_direct as g
 from pathlib import Path
 
-UE_TOOL = "mcp__example_game_repo-control__execute_python_code"
+UE_TOOL = "mcp__holodeck-control__execute_python_code"
 UE_CMD = "UnrealEditor-Cmd.exe proj.uproject -run=pythonscript -script=x.py"
 
 

@@ -117,7 +117,7 @@ class TestAnnotateDenyDoesNotNameACodename:
     def test_no_content_root_codename(self) -> None:
         out = self._fire()
         reason = out["hookSpecificOutput"]["permissionDecisionReason"]
-        assert "coordinator-content-repo" not in reason
+        assert "DoE-claude" not in reason
 
     def test_no_placeholder_codename(self) -> None:
         out = self._fire()
@@ -139,7 +139,7 @@ class TestAnnotateDenyDoesNotNameACodename:
         reason_without_checkout = out_without_checkout["hookSpecificOutput"]["permissionDecisionReason"]
 
         assert reason_with_checkout == reason_without_checkout
-        assert "coordinator-content-repo" not in reason_with_checkout
+        assert "DoE-claude" not in reason_with_checkout
         assert reason_with_checkout.startswith("denied: reason")
 
 

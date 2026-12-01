@@ -69,7 +69,7 @@ def test_agy_register_lookup_snapshot_harness_and_unregister(tmp_path: Path, mon
     monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
     monkeypatch.setattr(harness_registry, "registry_dir", lambda: None)
 
-    cwd = tmp_path / "coordinator-content-repo"
+    cwd = tmp_path / "DoE-claude"
     cwd.mkdir()
 
     # Register Agy with router-provided name

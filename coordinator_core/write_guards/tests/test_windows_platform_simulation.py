@@ -125,7 +125,7 @@ def test_settings_guard_denies_windows_drive_letter_backslash_form(monkeypatch):
     )
     assert result is not None
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "Users" in reason and "me" in reason and "coordinator-content-repo" in reason
+    assert "Users" in reason and "me" in reason and "DoE-claude" in reason
 
 
 def test_settings_guard_denies_posix_home_path_when_simulated_windows(monkeypatch):

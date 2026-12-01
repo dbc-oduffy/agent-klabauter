@@ -532,7 +532,11 @@ def main(argv=None) -> int:
         print(LEGEND)
         print("Send with unimatrix-send.py --to <listed-name> <message>.")
     elif resp.get("queued") is True:
-        print(f"queued for {a.to}: {resp.get('msg_id') or 'awaiting consumption'}")
+        note = ""
+        if resp.get("delivers_on") == "next-prompt":
+            path = resp.get("custody") if isinstance(resp.get("custody"), str) and resp["custody"] else ""
+            note = f" (delivers on the leg's next prompt; custody {path or 'not written'})"
+        print(f"queued for {a.to}: {resp.get('msg_id') or 'awaiting consumption'}{note}")
     elif resp.get("held") is True:
         print(f"held for {a.to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}")
     elif resp.get("user_message_chunk") is True:

@@ -35,6 +35,10 @@ def attest(session_id, holder=None) -> dict:
     cannot be imported or read is "unknown", never "none"."""
     if holder is None:
         try:
+            import lib  # noqa: F401 - puts coordinator/bin/lib on sys.path
+            from cc_invoke import require_dispatch_engine_on_path
+
+            require_dispatch_engine_on_path()
             from coordinator_core.group_em import nomination
             holder = nomination.box_holder()
         except Exception:  # noqa: BLE001 - any read fault is "could not verify", not "no role"

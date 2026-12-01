@@ -49,6 +49,21 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+@pytest.fixture(autouse=True)
+def mail(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Every bridge send as `(to, text)`; delivery succeeds, no session has ended, no baton names an owner."""
+    from types import SimpleNamespace
+
+    from coordinator_core.agent_pipe import bridge
+    from coordinator_core.ops.workflow_fire import completion
+
+    sent: list = []
+    monkeypatch.setattr(bridge, "route", lambda msg: sent.append((msg.to_identity, msg.content)) or SimpleNamespace(status="delivered"))
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: False)
+    monkeypatch.setattr(unlanded_ask, "_chain_owner", lambda root, sizing: None)
+    return sent
+
+
 @pytest.fixture
 def gem(monkeypatch: pytest.MonkeyPatch) -> list:
     sent: list = []
@@ -650,7 +665,7 @@ def _spool(root: Path, run: str, now: float) -> None:
     assert pending_oracle.spool_refire(root, run, SIZING, 1, source="stranded-wait", charge=False) is True
 
 
-@pytest.mark.parametrize("stop", [_land, _close, _later_run, _ship, _spool], ids=["landed", "closed", "later-run", "sizing-shipped", "refired"])
+@pytest.mark.parametrize("stop", [_land, _close, _later_run, _ship], ids=["landed", "closed", "later-run", "sizing-shipped"])
 def test_a_reminder_stops_once_the_run_or_its_sizing_is_settled(repo, gem, live, stop) -> None:
     now = _now()
     live.add("sess-1")
@@ -830,7 +845,7 @@ def test_a_repeat_costs_no_spawn_and_no_second_notice_before_it_is_due(repo, gem
     _read(repo, "sess-1")
 
     for step in range(1, 10):
-        assert unlanded_ask.tick(repo, now + step * 600) == []
+        assert unlanded_ask.tick(repo, now + step * 150) == []
 
     assert _read(repo, "sess-1") == [] and len(gem) == 1
 
@@ -919,3 +934,262 @@ def test_at_most_one_uncached_landed_verdict_is_read_per_tick(repo, gem, monkeyp
     assert len(calls) == 1
     unlanded_ask.tick(repo, now + 120)
     assert len(calls) == 2
+
+
+def _state(root: Path) -> dict:
+    return json.loads((root / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())["notified"]
+
+
+def test_remind_interval_is_thirty_minutes() -> None:
+    assert unlanded_ask.REMIND_EVERY_S == 1800.0
+
+
+def test_a_halted_runs_live_submitter_is_woken_through_the_mailbox_on_the_first_tick(repo, gem, live, mail) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = _spent_run(repo, now)
+
+    unlanded_ask.tick(repo, now)
+
+    ((to, text),) = mail
+    assert to == "sess-1" and run in text and "Resume: " in text and "resume_run_id" in text
+    assert len(_read(repo, "sess-1")) == 1
+
+
+def test_a_delivered_wake_stamps_its_epoch_and_a_failed_one_is_retried(repo, gem, live, mail, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from coordinator_core.agent_pipe import bridge
+
+    now = _now()
+    live.add("sess-1")
+    _spent_run(repo, now)
+    monkeypatch.setattr(bridge, "route", lambda msg: mail.append((msg.to_identity, msg.content)) or SimpleNamespace(status="unroutable"))
+
+    unlanded_ask.tick(repo, now)
+    ((entry,),) = [list(_state(repo).values())]
+    assert entry["wake"] is None and len(mail) == 1
+
+    monkeypatch.setattr(bridge, "route", lambda msg: mail.append((msg.to_identity, msg.content)) or SimpleNamespace(status="delivered"))
+    unlanded_ask.tick(repo, now + 120)
+
+    ((entry,),) = [list(_state(repo).values())]
+    assert entry["wake"] == now + 120 and len(mail) == 2
+
+
+def test_an_ended_submitter_is_not_sent_a_mailbox_message(repo, gem, live, mail, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import completion
+
+    now = _now()
+    _spent_run(repo, now)
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: True)
+
+    unlanded_ask.tick(repo, now)
+
+    assert mail == []
+    ((entry,),) = [list(_state(repo).values())]
+    assert entry["wake"] == -1.0
+
+
+def test_the_chain_owner_is_woken_too_keyed_own_and_skipped_when_it_is_the_submitter(repo, gem, live, mail, monkeypatch) -> None:
+    now = _now()
+    live.add("sess-1")
+    monkeypatch.setattr(unlanded_ask, "_chain_owner", lambda root, sizing: "baton-owner")
+    run = _spent_run(repo, now)
+
+    unlanded_ask.tick(repo, now)
+
+    assert sorted(to for to, _ in mail) == ["baton-owner", "sess-1"]
+    assert all(run in text for _, text in mail)
+    ((entry,),) = [list(_state(repo).values())]
+    assert entry["own"] == "baton-owner" and entry["own_at"] == now
+
+
+def test_an_owner_equal_to_the_submitter_is_not_recorded(repo, gem, live, mail, monkeypatch) -> None:
+    now = _now()
+    monkeypatch.setattr(unlanded_ask, "_chain_owner", lambda root, sizing: "sess-1")
+    _spent_run(repo, now)
+
+    unlanded_ask.tick(repo, now)
+
+    assert [to for to, _ in mail] == ["sess-1"]
+    ((entry,),) = [list(_state(repo).values())]
+    assert entry["own"] is None
+
+
+def test_chain_owner_is_the_authoring_session_of_the_handoff_for_the_sizing(repo, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from coordinator_core import baton_index
+
+    monkeypatch.undo()
+    other = "docs/handoffs/2026-11-30-other.md"
+    mine = "docs/handoffs/2026-11-30-mine.md"
+    for rel, session in ((other, "someone-else"), (mine, "baton-owner")):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(f"---\nauthoring_session: {session}\n---\nbody\n", encoding="utf-8")
+    handoffs = {
+        other: SimpleNamespace(created="2026-11-30", sizing_object="state/sizings/other.yaml"),
+        mine: SimpleNamespace(created="2026-11-30", sizing_object=SIZING),
+    }
+    monkeypatch.setattr(baton_index, "load", lambda root: SimpleNamespace(handoffs=handoffs))
+
+    assert unlanded_ask._chain_owner(repo, SIZING) == "baton-owner"
+    assert unlanded_ask._chain_owner(repo, "state/sizings/none.yaml") is None
+    assert unlanded_ask._chain_owner(repo, None) is None
+
+
+def test_a_refired_run_still_produces_a_refired_notice_that_wakes_the_submitter(repo, gem, live, mail) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"})
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [a["action"] for a in acts][0] == "refire"
+    ((key, entry),) = _state(repo).items()
+    assert key.endswith(f"|{run}|refired") and entry["cause"] == "refired"
+    assert [to for to, _ in mail] == ["sess-1"] and "refired" in mail[0][1] and run in mail[0][1]
+
+
+def test_a_nag_survives_a_spool_entry_and_a_later_ended_run_until_a_successor_is_live(repo, gem, live, mail) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+    _spool(repo, run, now)
+    later = f"ask-{_stamp(now + 60, 'bbbbbb')}"
+    _run(repo, later, now=now + 60, quiet=0.0, stage="halted", marker={"status": "halted", "halted": "x"})
+    mail.clear()
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    assert any(to == "sess-1" and "Reminder 1" in text and run in text for to, text in mail)
+
+    (repo / "state" / "warp" / later / "run-stage.json").write_text(
+        json.dumps({"stage": "executing", "last_activity_at": _iso(now + 2 * REMIND), "session_id": "sess-1"}), encoding="utf-8"
+    )
+    os.utime(repo / "state" / "warp" / later, (now + 2 * REMIND, now + 2 * REMIND))
+    mail.clear()
+    unlanded_ask.tick(repo, now + 2 * REMIND + 240)
+    unlanded_ask.tick(repo, now + 4 * REMIND)
+
+    assert not any(run in text for _, text in mail)
+    assert run not in {e["run"] for e in _state(repo).values()}
+
+
+def test_with_no_live_group_em_a_sent_entry_still_comes_due_and_resends_the_wake(repo, live, mail, monkeypatch) -> None:
+    now = _now()
+    live.add("sess-1")
+    monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: False)
+    run = _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+    ((entry,),) = [list(_state(repo).values())]
+    assert entry["gem"] is None and entry["wake"] == now
+
+    assert unlanded_ask.tick(repo, now + REMIND - 300) == []
+    assert len(mail) == 1
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    assert [to for to, _ in mail] == ["sess-1", "sess-1"]
+    assert "Reminder 1" in mail[1][1] and run in mail[1][1]
+    ((entry,),) = [list(_state(repo).values())]
+    assert entry["wake"] == now + REMIND + 120
+
+
+def _seed_notified(repo: Path, now: float, stems: list, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(unlanded_ask, "_notify", lambda repo_, now_: [])
+    d = repo / ".coordinator-local" / "unlanded-ask"
+    d.mkdir(parents=True, exist_ok=True)
+    notified = {
+        f"{stem}|run-{stem}|halted": {"run": f"run-{stem}", "cause": "halted", "ended": now - 3600.0, "call": "c"}
+        for stem in stems
+    }
+    (d / "state.json").write_text(json.dumps({"sizings": {}, "notified": notified, "settled": {}}), encoding="utf-8")
+
+
+def _landed_commits(monkeypatch: pytest.MonkeyPatch, rows: list) -> list:
+    calls: list = []
+    monkeypatch.setattr(unlanded_ask, "_head", lambda root: "b" * 40)
+    monkeypatch.setattr(unlanded_ask, "_landed_log", lambda root, since, after=None: calls.append(after or since) or list(rows))
+    return calls
+
+
+def test_a_hand_landed_stem_is_settled_and_open_asks_drops_it(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import unlanded_ask_ledger
+
+    now = _now()
+    stems = ["2026-12-01-hand-landed-07b71f", "2026-12-01-lands-chunks-229f16", "2026-12-01-checkpointed-111111",
+             "2026-12-01-halted-record-222222", "2026-12-01-still-open-333333"]
+    _seed_notified(repo, now, stems, monkeypatch)
+    calls = _landed_commits(monkeypatch, [
+        ("a" * 40, "feat(dispatch-emit): UE repos owe the belt (07b71f)", "plain body"),
+        ("c" * 40, "fix: something", "Plan: x\nLands-Chunks: C1\nstem warp-2026-12-01-lands-chunks-229f16-2026"),
+        ("d" * 40, "checkpoint: wave 1 (111111)", "Lands-Chunks: C1"),
+        ("e" * 40, "warp: record halted ask-x-222222 run artifacts", "Lands-Chunks: C1"),
+        ("f" * 40, "docs: unrelated", "mentions 333333 in a body with no Lands-Chunks"),
+    ])
+
+    unlanded_ask.tick(repo, now)
+
+    assert [e["stem"] for e in unlanded_ask_ledger.open_asks(repo)] == [
+        "2026-12-01-checkpointed-111111", "2026-12-01-halted-record-222222", "2026-12-01-still-open-333333",
+    ]
+    saved = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
+    assert set(saved["landed"]) == {"2026-12-01-hand-landed-07b71f", "2026-12-01-lands-chunks-229f16"}
+    assert len(calls) == 1 and calls[0] < now - 3600.0
+
+
+def test_the_landed_lookup_is_one_git_log_per_head_and_stem_set(repo, monkeypatch) -> None:
+    now = _now()
+    _seed_notified(repo, now, ["2026-12-01-a-aaaaa1", "2026-12-01-b-bbbbb2"], monkeypatch)
+    calls = _landed_commits(monkeypatch, [])
+
+    unlanded_ask.tick(repo, now)
+    unlanded_ask.tick(repo, now + 120)
+    unlanded_ask.reset()
+    unlanded_ask.tick(repo, now + 240)
+
+    assert len(calls) == 1
+    monkeypatch.setattr(unlanded_ask, "_head", lambda root: "c" * 40)
+    unlanded_ask.tick(repo, now + 360)
+    assert len(calls) == 2 and calls[1] == "b" * 40
+
+
+def test_a_new_stem_scans_its_window_and_the_commits_since_the_last_head(repo, monkeypatch) -> None:
+    now = _now()
+    _seed_notified(repo, now, ["2026-12-01-a-aaaaa1"], monkeypatch)
+    calls = _landed_commits(monkeypatch, [])
+    unlanded_ask.tick(repo, now)
+    state_path = repo / ".coordinator-local" / "unlanded-ask" / "state.json"
+    saved = json.loads(state_path.read_text())
+    saved["notified"]["2026-12-01-b-bbbbb2|run-b|halted"] = {"run": "run-b", "cause": "halted", "ended": now - 60.0, "call": "c"}
+    state_path.write_text(json.dumps(saved))
+    unlanded_ask.reset()
+    monkeypatch.setattr(unlanded_ask, "_head", lambda root: "c" * 40)
+    unlanded_ask.tick(repo, now + 120)
+    assert calls[1:] == [now - 60.0 - 86400.0, "b" * 40]
+
+
+def test_a_date_hex_slug_stem_is_settled_by_its_mid_stem_tag(repo, monkeypatch) -> None:
+    now = _now()
+    _seed_notified(repo, now, ["2026-10-24-8d3c12-1-revise-widen-writes", "2026-10-24-541dab-2-refusal-force-arg"], monkeypatch)
+    _landed_commits(monkeypatch, [("a" * 40, "fix(x): revise widen writes (8d3c12)", "")])
+
+    unlanded_ask.tick(repo, now)
+
+    saved = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
+    assert set(saved["landed"]) == {"2026-10-24-8d3c12-1-revise-widen-writes"}
+
+
+def test_a_failed_git_log_settles_nothing_and_is_retried(repo, monkeypatch) -> None:
+    now = _now()
+    _seed_notified(repo, now, ["2026-12-01-a-aaaaa1"], monkeypatch)
+    monkeypatch.setattr(unlanded_ask, "_head", lambda root: "b" * 40)
+    monkeypatch.setattr(unlanded_ask, "_landed_log", lambda root, since, after=None: None)
+
+    unlanded_ask.tick(repo, now)
+
+    saved = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
+    assert not saved.get("landed") and not saved.get("landed_scan")

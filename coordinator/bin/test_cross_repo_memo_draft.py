@@ -89,7 +89,7 @@ def _sibling_content_root_probe() -> str:
         agent_klabauter_root = parent
     else:
         return ""
-    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "coordinator-content-repo")
+    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "DoE-claude")
     manifest = os.path.join(
         candidate, "coordinator", "schemas", "coordinator-registry.manifest.json"
     )
@@ -978,7 +978,7 @@ _KNOWN_FOR_FOLD = ["coordinator-content-repo-em", "example-retrieval-repo-em", "
 
 def test_repo_name_folds_to_canonical_receiver_id() -> None:
     mod = _load_dispatcher_module()
-    for spelled in ("coordinator-content-repo", "content_root", "COORDINATOR-CONTENT-REPO", "project-rag"):
+    for spelled in ("DoE-claude", "content_root", "COORDINATOR-CONTENT-REPO", "project-rag"):
         got = mod._canonical_receiver_for(spelled, _KNOWN_FOR_FOLD)
         want = "coordinator-content-repo-em" if spelled.lower().startswith("doe") else "example-retrieval-repo-em"
         assert got == want, f"{spelled!r} -> {got!r}, want {want!r}"
@@ -1002,7 +1002,7 @@ def test_unresolved_error_names_canonical_id() -> None:
     mod._is_central_receiver = lambda to: False
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf):
-        rc = mod._print_receiver_unresolved_error("coordinator-content-repo")
+        rc = mod._print_receiver_unresolved_error("DoE-claude")
     assert rc == 1
     assert "'coordinator-content-repo-em'" in buf.getvalue() and "Did you mean" in buf.getvalue()
     buf = io.StringIO()

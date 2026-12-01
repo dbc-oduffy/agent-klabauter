@@ -187,7 +187,7 @@ def two_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A DoE root and an unrelated session repo, with the pointer resolved to
     the former and `_git_root()` to the latter. Clears the module's
     per-process content-root memo before and after."""
-    doe = tmp_path / "coordinator-content-repo"
+    doe = tmp_path / "DoE-claude"
     (doe / "coordinator" / "snippets").mkdir(parents=True)
     (doe / "global-doctrine").mkdir(parents=True)
     (doe / ".git").mkdir()

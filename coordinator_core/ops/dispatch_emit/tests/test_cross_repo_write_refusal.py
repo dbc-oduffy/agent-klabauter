@@ -43,7 +43,7 @@ def test_no_repo_root_is_noop() -> None:
 
 
 def test_sibling_write_on_local_asks_pm(tmp_path: Path) -> None:
-    repo_root = tmp_path / "coordinator-content-repo"
+    repo_root = tmp_path / "DoE-claude"
     repo_root.mkdir()
     _make_sibling_repo(tmp_path, "agent-klabauter")
     rows = [
@@ -64,7 +64,7 @@ def test_sibling_write_on_local_asks_pm(tmp_path: Path) -> None:
 
 
 def test_writes_under_prefix_also_checked(tmp_path: Path) -> None:
-    repo_root = tmp_path / "coordinator-content-repo"
+    repo_root = tmp_path / "DoE-claude"
     repo_root.mkdir()
     _make_sibling_repo(tmp_path, "sibling-repo")
     rows = [_row("R1", UNDECLARED, writes_under=["sibling-repo/state/"])]
@@ -74,14 +74,14 @@ def test_writes_under_prefix_also_checked(tmp_path: Path) -> None:
 
 
 def test_write_under_own_repo_is_fine(tmp_path: Path) -> None:
-    repo_root = tmp_path / "coordinator-content-repo"
+    repo_root = tmp_path / "DoE-claude"
     repo_root.mkdir()
     rows = [_row("C1", ["coordinator/bin/foo.py"])]
     check_cross_repo_writes(rows, repo_root)  # does not raise
 
 
 def test_absolute_and_escaping_paths_refused_and_names_each(tmp_path: Path) -> None:
-    repo_root = tmp_path / "coordinator-content-repo"
+    repo_root = tmp_path / "DoE-claude"
     repo_root.mkdir()
     rows = [
         _row("A", ["C:\\elsewhere\\a.md"]),  # abs-path-ok: drive-letter fixture for the predicate
@@ -103,7 +103,7 @@ def test_session_scratchpad_write_is_not_a_cross_repo_touch(tmp_path: Path, monk
     pad = temp / "claude" / "E--proj" / "sess-1" / "scratchpad"
     pad.mkdir(parents=True)
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
-    repo_root = tmp_path / "coordinator-content-repo"
+    repo_root = tmp_path / "DoE-claude"
     repo_root.mkdir()
     _make_sibling_repo(tmp_path, "agent-klabauter")
     inside = (pad / "out.md").as_posix()
@@ -152,14 +152,14 @@ def test_paths_outside_repo_root_preserves_input_order(tmp_path: Path) -> None:
 
 
 def test_no_sibling_dir_on_disk_is_fine(tmp_path: Path) -> None:
-    repo_root = tmp_path / "coordinator-content-repo"
+    repo_root = tmp_path / "DoE-claude"
     repo_root.mkdir()
     rows = [_row("M5a", ["agent-klabauter/coordinator_core/x.py"])]
     check_cross_repo_writes(rows, repo_root)  # no such dir on disk -> no-op
 
 
 def test_sibling_write_proceeds_in_cloud_or_when_approved(tmp_path: Path) -> None:
-    repo_root = tmp_path / "coordinator-content-repo"
+    repo_root = tmp_path / "DoE-claude"
     repo_root.mkdir()
     _make_sibling_repo(tmp_path, "agent-klabauter")
     rows = [_row("M5a", ["agent-klabauter/a.py", "../agent-klabauter/b.py"])]
@@ -168,7 +168,7 @@ def test_sibling_write_proceeds_in_cloud_or_when_approved(tmp_path: Path) -> Non
 
 
 def test_unreachable_write_refused_even_in_cloud(tmp_path: Path) -> None:
-    repo_root = tmp_path / "coordinator-content-repo"
+    repo_root = tmp_path / "DoE-claude"
     repo_root.mkdir()
     with pytest.raises(CrossRepoWriteError) as excinfo:
         check_cross_repo_writes([_row("B", ["/opt/other/b.md"])], repo_root, env=CLOUD)
@@ -176,7 +176,7 @@ def test_unreachable_write_refused_even_in_cloud(tmp_path: Path) -> None:
 
 
 def test_split_sibling_paths_buckets_per_repo(tmp_path: Path) -> None:
-    repo_root = tmp_path / "coordinator-content-repo"
+    repo_root = tmp_path / "DoE-claude"
     repo_root.mkdir()
     peer = _make_sibling_repo(tmp_path, "peer")
     home, siblings = split_sibling_paths(
@@ -187,7 +187,7 @@ def test_split_sibling_paths_buckets_per_repo(tmp_path: Path) -> None:
 
 
 def test_absolute_write_in_distant_checkout_asks_pm_records_grant_and_splits(tmp_path: Path) -> None:
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     repo_root.mkdir(parents=True)
     distant = tmp_path / "elsewhere" / "deep" / "ue-project"
     (distant / ".git").mkdir(parents=True)
@@ -210,7 +210,7 @@ def test_absolute_write_in_distant_checkout_asks_pm_records_grant_and_splits(tmp
 
 
 def test_absolute_write_in_no_checkout_stays_unreachable_and_own_repo_is_home(tmp_path: Path) -> None:
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     (repo_root / ".git").mkdir(parents=True)
     plain = tmp_path / "plain" / "dir"
     plain.mkdir(parents=True)
@@ -228,7 +228,7 @@ def test_absolute_write_in_distant_provisioned_checkout_still_refused(tmp_path: 
     from coordinator_core.ops import sibling_repo_provision_contract as contract
     from coordinator_core.ops.dispatch_emit import cross_repo_write_refusal as mod
 
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     repo_root.mkdir(parents=True)
     distant = tmp_path / "elsewhere" / "pub-target"
     (distant / ".git").mkdir(parents=True)
@@ -249,7 +249,7 @@ def _audit_row(row_id: str, audit_writes):
 
 
 def test_audit_write_field_records_a_grant_without_asking_the_pm(tmp_path: Path) -> None:
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     repo_root.mkdir(parents=True)
     sibling = _make_sibling_repo(tmp_path / "elsewhere", "audited")
     target = (sibling / "docs" / "audit" / "findings.md").as_posix()
@@ -261,7 +261,7 @@ def test_audit_write_field_records_a_grant_without_asking_the_pm(tmp_path: Path)
 
 
 def test_audit_write_field_without_session_records_nothing(tmp_path: Path) -> None:
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     repo_root.mkdir(parents=True)
     sibling = _make_sibling_repo(tmp_path / "elsewhere", "audited")
     check_cross_repo_writes([_audit_row("A", [(sibling / "a.md").as_posix()])], repo_root, env=LOCAL)
@@ -269,7 +269,7 @@ def test_audit_write_field_without_session_records_nothing(tmp_path: Path) -> No
 
 
 def test_audit_write_field_still_refuses_a_path_under_no_checkout(tmp_path: Path) -> None:
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     repo_root.mkdir(parents=True)
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -284,7 +284,7 @@ def test_audit_write_field_still_refuses_a_path_under_no_checkout(tmp_path: Path
 def test_audit_write_field_still_refuses_a_provisioned_publish_target(tmp_path: Path, monkeypatch) -> None:
     from coordinator_core.ops.dispatch_emit import cross_repo_write_refusal as mod
 
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     repo_root.mkdir(parents=True)
     sibling = _make_sibling_repo(tmp_path / "elsewhere", "pub-target")
     monkeypatch.setattr(mod, "provisioned_target_of", lambda path, root: "pub-target")
@@ -295,7 +295,7 @@ def test_audit_write_field_still_refuses_a_provisioned_publish_target(tmp_path: 
 
 
 def test_audit_write_field_path_in_the_run_repo_is_skipped(tmp_path: Path) -> None:
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     (repo_root / ".git").mkdir(parents=True)
     check_cross_repo_writes(
         [_audit_row("A", [(repo_root / "docs" / "a.md").as_posix()])], repo_root, env=LOCAL, session_id="s1"
@@ -330,7 +330,7 @@ title: fixture
 
 
 def test_parsed_plan_row_audit_field_reaches_the_grant_ledger(tmp_path: Path) -> None:
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     (repo_root / ".git").mkdir(parents=True)
     sibling = _make_sibling_repo(tmp_path / "elsewhere", "audited")
     target = (sibling / "docs" / "findings.md").as_posix()
@@ -344,7 +344,7 @@ def test_parsed_plan_row_audit_field_reaches_the_grant_ledger(tmp_path: Path) ->
 
 
 def test_parsed_plan_row_without_raw_by_id_records_nothing(tmp_path: Path) -> None:
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     (repo_root / ".git").mkdir(parents=True)
     sibling = _make_sibling_repo(tmp_path / "elsewhere", "audited")
     parse = _parsed_plan(repo_root, f"['{(sibling / 'f.md').as_posix()}']")
@@ -353,7 +353,7 @@ def test_parsed_plan_row_without_raw_by_id_records_nothing(tmp_path: Path) -> No
 
 
 def test_parsed_plan_row_audit_field_not_a_list_is_refused(tmp_path: Path) -> None:
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     (repo_root / ".git").mkdir(parents=True)
     parse = _parsed_plan(repo_root, "'just/a/string.md'")
     with pytest.raises(CrossRepoWriteError):
@@ -363,7 +363,7 @@ def test_parsed_plan_row_audit_field_not_a_list_is_refused(tmp_path: Path) -> No
 
 
 def test_checkout_probe_is_bounded(tmp_path: Path) -> None:
-    repo_root = tmp_path / "work" / "coordinator-content-repo"
+    repo_root = tmp_path / "work" / "DoE-claude"
     repo_root.mkdir(parents=True)
     far = tmp_path / "far"
     (far / ".git").mkdir(parents=True)

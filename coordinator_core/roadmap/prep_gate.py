@@ -227,7 +227,7 @@ FLEET_REPOS = (
     "example-game-workbench-repo",
     "example-cockpit-repo",
     "example-market-data-repo",
-    "coordinator-content-repo",
+    "DoE-claude",
     "example-retrieval-repo-ue-addon",
 )
 

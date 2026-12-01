@@ -99,7 +99,7 @@ from coordinator_core.reconcile.handoff_corpus import (  # noqa: E402
 )
 
 REPO_KEYS: Tuple[Tuple[str, str], ...] = (
-    ("repos.content_root", "coordinator-content-repo"),
+    ("repos.content_root", "DoE-claude"),
     ("repos.agent_klabauter", "agent-klabauter"),
     ("repos.project_opticon", "example-cockpit-repo"),
     ("repos.project_rag", "project-rag"),

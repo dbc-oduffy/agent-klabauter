@@ -330,8 +330,9 @@ def status_row(session_id: str, store=None, facts=None) -> str:
         status = store.read(session_id)
     except Exception:
         status = None
-    address = _display_name(session_id) or (
-        status.owner.alias if status is not None and status.owner.alias else _registered_name(session_id))
+    address = status.owner.alias if status is not None and status.owner.alias else _registered_name(session_id)
+    if address == UNKNOWN:
+        address = _display_name(session_id) or address
     usd = usage_usd(status.usage) if status is not None else None
     model, pct, log_usd = (facts or _muse_session_facts)(session_id) if _safe_id(session_id) else (None, None, None)
     if usd is None:
@@ -351,6 +352,52 @@ def _engine_root() -> str:
     if root not in sys.path:
         sys.path.insert(0, root)
     return root
+
+
+ENROLL_ATTEMPTS = 180
+_ENROLLING: set = set()
+
+
+def _register_launched(session_id: str, pid: int) -> None:
+    """Write the registry row for the root this launcher spawned as `pid`, as the SessionStart hook would."""
+    import psutil
+
+    _engine_root()
+    from coordinator_core.session import external_registry
+
+    external_registry.register_current(
+        {"session_id": session_id, "cwd": os.getcwd(), "provider": "muse", "hook_event_name": "SessionStart"},
+        host_process=psutil.Process(pid))
+
+
+def enroll_at_start(pid: int, *, enroll=None, register=None, sleep=time.sleep, attempts: int = ENROLL_ATTEMPTS) -> Optional[str]:
+    """Enroll and register the root spawned as `pid` once its native record exists; the session id, or None."""
+    if enroll is None:
+        from _unimatrix.adapters import muse
+
+        enroll = muse.enroll_launched
+    for _ in range(attempts):
+        try:
+            session_id = enroll(pid)
+            if session_id:
+                (register or _register_launched)(session_id, pid)
+                return session_id
+            if not _pid_exists(pid):
+                return None
+        except Exception:
+            return None
+        sleep(1.0)
+    return None
+
+
+def _launched_line(pid: int) -> str:
+    """The relay's status line for the muse child `pid`; the first call starts its one background enrollment."""
+    if pid not in _ENROLLING:
+        _ENROLLING.add(pid)
+        import threading
+
+        threading.Thread(target=enroll_at_start, args=(pid,), daemon=True, name="muse-enroll").start()
+    return status_bar_line.line_for_pid("muse", pid, render=status_row)
 
 
 def engine_submit(params: dict) -> dict:
@@ -620,6 +667,48 @@ def _follower_alive(pidfile: Path, session_id: str) -> bool:
         return False
 
 
+def _relay_marker(pid: int, directory: Optional[Path] = None) -> Path:
+    return _row_pidfile("relay", directory).with_name(f"relay-{pid}.born")
+
+
+def _mark_relay(child) -> None:
+    """Record that the relay owns the row for the process tree under `child`; the hook's env may not carry OWNED_ENV."""
+    import psutil
+
+    try:
+        marker = _relay_marker(child.pid)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(repr(psutil.Process(child.pid).create_time()))
+    except Exception:
+        pass
+
+
+def _unmark_relay(pid: int) -> None:
+    try:
+        _relay_marker(pid).unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _under_relay(directory: Optional[Path] = None, ancestors=None) -> bool:
+    """True when a launcher's relay owns the row for a process above this one (a marker whose recorded start matches)."""
+    try:
+        if ancestors is None:
+            import psutil
+
+            ancestors = psutil.Process().parents()
+        for ancestor in ancestors:
+            try:
+                recorded = float(_relay_marker(ancestor.pid, directory).read_text())
+            except (OSError, ValueError):
+                continue
+            if abs(recorded - ancestor.create_time()) < 0.01:
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def _pid_exists(pid: int) -> bool:
     """invariant: used only when psutil is absent, so the pid is unverified; a live pid counts as the follower."""
     if sys.platform != "win32":
@@ -725,13 +814,14 @@ def _open_terminal() -> int:
 
 
 def start_row(payload: dict, *, directory: Optional[Path] = None, spawn=None, platform: Optional[str] = None,
-              alive=None) -> bool:
+              alive=None, ancestors=None) -> bool:
     """SessionStart hook body: start the one persistent row follower for this session; False when one is
     already running, the payload has no usable session id, or on POSIX the shim's relay owns the row. win32 is built but unqualified on a live console."""
     session_id = payload.get("session_id")
     if not _safe_id(session_id):
         return False
-    if (sys.platform if platform is None else platform) != "win32" and pty_bar is not None and os.environ.get(pty_bar.OWNED_ENV):
+    if (sys.platform if platform is None else platform) != "win32" and pty_bar is not None and (
+            os.environ.get(pty_bar.OWNED_ENV) or _under_relay(directory, ancestors)):
         return False
     if (alive or _follower_alive)(_row_pidfile(session_id, directory), session_id):
         return False
@@ -818,8 +908,13 @@ def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] 
         return subprocess.call(command)
     if pty_bar is not None:
         pty_bar.drop_owned()
-        proxied = pty_bar.run_with_bar(
-            command, lambda pid: status_bar_line.line_for_pid("muse", pid, render=status_row))
+        started = []
+        try:
+            proxied = pty_bar.run_with_bar(command, _launched_line,
+                                           on_start=lambda child: (started.append(child.pid), _mark_relay(child)))
+        finally:
+            for pid in started:
+                _unmark_relay(pid)
         if proxied is not None:
             return proxied
     os.execv(command[0], command)

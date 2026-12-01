@@ -5049,12 +5049,12 @@ _ROUTE_TABLE_UE = {
             "match": {"keywords": ["unreal"]},
             "agent_type": "example-game-repo-control:ue-editor",
             "triage_agent_type": "example-game-repo-control:ue-triage",
-            "required_tools": ["mcp__example_game_repo-control__"],
+            "required_tools": ["mcp__holodeck-control__"],
             "on_mismatch": "refuse",
         }
     ],
     "agent_tool_ranges": {
-        "example-game-repo-control:ue-editor": ["mcp__example_game_repo-control__execute_python_code"],
+        "example-game-repo-control:ue-editor": ["mcp__holodeck-control__execute_python_code"],
         "example-game-repo-control:ue-triage": ["Read"],
         "coordinator:executor": ["Read", "Edit", "Write", "Bash"],
     },
@@ -5116,7 +5116,7 @@ def _fire_guard_editor_python_direct_with(tool_name: str) -> Optional[Dict[str, 
     table["editor_python"] = {
         "preferred_agent_type": "example-game-repo-control:ue-python",
         "level": "warn",
-        "tool_names": ["mcp__example_game_repo-control__execute_python_code"],
+        "tool_names": ["mcp__holodeck-control__execute_python_code"],
     }
 
     def _fire(scratch: str) -> Optional[Dict[str, Any]]:
@@ -5127,7 +5127,7 @@ def _fire_guard_editor_python_direct_with(tool_name: str) -> Optional[Dict[str, 
 
 
 def _fire_guard_editor_python_direct() -> Optional[Dict[str, Any]]:
-    return _fire_guard_editor_python_direct_with("mcp__example_game_repo-control__execute_python_code")
+    return _fire_guard_editor_python_direct_with("mcp__holodeck-control__execute_python_code")
 
 
 def _fire_guard_editor_python_direct_control() -> Optional[Dict[str, Any]]:
@@ -5488,17 +5488,17 @@ _ROUTE_ADMISSION_TABLE = {
             "id": "ue-editor",
             "match": {"keywords": ["unreal"]},
             "agent_type": "example-game-repo-control:ue-editor",
-            "required_tools": ["mcp__example_game_repo-control__"],
+            "required_tools": ["mcp__holodeck-control__"],
             "on_mismatch": "refuse",
         }
     ],
     "agent_tool_ranges": {
-        "example-game-repo-control:ue-editor": ["mcp__example_game_repo-control__execute_python_code"],
+        "example-game-repo-control:ue-editor": ["mcp__holodeck-control__execute_python_code"],
         "coordinator:executor": ["Read", "Edit", "Write", "Bash"],
     },
     "brief_lint": {"prescribed_method_patterns": [r"\bue_\w+_job\.py\b"], "level": "warn"},
     "editor_python": {
-        "tool_names": ["mcp__example_game_repo-control__execute_python_code"],
+        "tool_names": ["mcp__holodeck-control__execute_python_code"],
         "preferred_agent_type": "example-game-repo-control:ue-python",
         "level": "warn",
     },
@@ -5622,7 +5622,7 @@ def _fire_guard_editor_python_direct() -> Optional[Dict[str, Any]]:
         "guard-message-corpus-gepd-",
         _hook_guard_editor_python_direct,
         lambda cwd: {
-            "tool_name": "mcp__example_game_repo-control__execute_python_code",
+            "tool_name": "mcp__holodeck-control__execute_python_code",
             "tool_input": {},
             "cwd": cwd,
         },
@@ -5635,7 +5635,7 @@ def _fire_guard_editor_python_direct_control() -> Optional[Dict[str, Any]]:
         "guard-message-corpus-gepd-ctrl-",
         _hook_guard_editor_python_direct,
         lambda cwd: {
-            "tool_name": "mcp__example_game_repo-control__execute_python_code",
+            "tool_name": "mcp__holodeck-control__execute_python_code",
             "tool_input": {},
             "cwd": cwd,
             "agent_id": "sub-1",

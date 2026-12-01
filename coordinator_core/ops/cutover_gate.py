@@ -1074,7 +1074,7 @@ def resolve_cutover_schema(
 #: doesn't silently fail to match. Extra unused aliases are harmless — derive()
 #: (C4a::_scan_repos) only consults the aliases a record's gate_source.repos[]
 #: actually names.
-_DOCTRINE_ROOT_ALIASES: tuple[str, ...] = ("coordinator-content-repo", "coordinator-content-repo", "content_root")
+_DOCTRINE_ROOT_ALIASES: tuple[str, ...] = ("coordinator-content-repo", "DoE-claude", "content_root")
 _AGENT_KLABAUTER_ROOT_ALIASES: tuple[str, ...] = ("agent-klabauter", "agent_klabauter", "agent-klabauter")
 
 

@@ -107,7 +107,7 @@ def _row(agent_type):
 
 
 def test_emit_qualifies_a_bare_type_naming_one_installed_plugin_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _home_with_plugins(tmp_path, monkeypatch, "example-game-repo-control")
+    _home_with_plugins(tmp_path, monkeypatch, "holodeck-control")
     script = _emit_bare_row(tmp_path, monkeypatch, _STEM)
     assert f"example-game-repo-control:{_STEM}" in script
 
@@ -124,7 +124,7 @@ def test_emit_refuses_an_unknown_bare_type_by_name(tmp_path: Path, monkeypatch: 
 def test_emit_refuses_an_ambiguous_bare_type_naming_every_candidate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.dispatch_emit.emit import UnresolvableBareAgentTypeError
 
-    _home_with_plugins(tmp_path, monkeypatch, "example-game-repo-control", "example-game-repo")
+    _home_with_plugins(tmp_path, monkeypatch, "holodeck-control", "example-game-repo")
     with pytest.raises(UnresolvableBareAgentTypeError) as exc:
         _emit_bare_row(tmp_path, monkeypatch, _STEM)
     msg = str(exc.value)
@@ -134,7 +134,7 @@ def test_emit_refuses_an_ambiguous_bare_type_naming_every_candidate(tmp_path: Pa
 def test_row_agent_type_leaves_qualified_and_builtin_types_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.dispatch_emit import emit
 
-    _home_with_plugins(tmp_path, monkeypatch, "example-game-repo-control", "example-game-repo")
+    _home_with_plugins(tmp_path, monkeypatch, "holodeck-control", "example-game-repo")
     for kept in (f"example-game-repo:{_STEM}", "general-purpose", "Explore", "coordinator:executor"):
         assert emit._row_agent_type(_row(kept)) == kept
 
@@ -143,7 +143,7 @@ def test_refusal_is_a_routing_error_so_prep_gate_reports_the_row(tmp_path: Path,
     from coordinator_core.ops.dispatch_emit import emit
     from coordinator_core.roadmap.prep_gate import _unroutable_rows
 
-    _home_with_plugins(tmp_path, monkeypatch, "example-game-repo-control")
+    _home_with_plugins(tmp_path, monkeypatch, "holodeck-control")
     assert emit.UnresolvableBareAgentTypeError in emit.ROW_ROUTING_ERRORS
     ids, first = _unroutable_rows([[_row("no-such-agent")]])
     assert ids == ["C1"] and "no-such-agent" in str(first)
@@ -155,7 +155,7 @@ def test_qualified_type_in_the_full_roster_but_not_the_plugin_leg_passes(tmp_pat
     from coordinator_core.hooks import block_unenumerated_agent_type as hook
     from coordinator_core.ops.dispatch_emit import emit
 
-    _home_with_plugins(tmp_path, monkeypatch, "example-game-repo-control")
+    _home_with_plugins(tmp_path, monkeypatch, "holodeck-control")
     only_in_agents = "coordinator:agents-dir-only"
     monkeypatch.setattr(hook, "resolve_roster", lambda: (frozenset({only_in_agents}), None))
     assert emit._row_agent_type(_row(only_in_agents)) == only_in_agents

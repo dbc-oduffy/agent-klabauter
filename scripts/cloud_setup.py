@@ -2935,7 +2935,7 @@ def _defer_rag_install(argv: list[str], report: Report) -> None:
 HISTORY_DEEPEN_DAYS = 180
 #: Mounted checkouts fetched to FULL history instead: other repos' tests pin SHAs in these
 #: (agent-klabauter's schema-drift tests pin coordinator-content-repo SHAs older than any date bound would keep).
-FULL_HISTORY_CHECKOUTS = frozenset({"coordinator-content-repo"})
+FULL_HISTORY_CHECKOUTS = frozenset({"DoE-claude"})
 HISTORY_DEEPEN_LOG = Path("/root/history-deepen.log")
 
 

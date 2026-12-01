@@ -16,7 +16,7 @@
       "id": "local-pathspec-narrow",
       "command_form": "pathspec",
       "shape": {"staged_modified": 5},
-      "shape_source": "this repo (claude-klabauter) as the Mac door-miss repo: the clone keeps its own ~88k-path index and full history (58692 commits; history depth is not varied)",
+      "shape_source": "this repo (agent-klabauter) as the Mac door-miss repo: the clone keeps its own ~88k-path index and full history (58692 commits; history depth is not varied)",
       "unknown_fields": ["command_form of the 08:34:26Z call", "staged width of the 08:34:26Z call", "dirty-tree size", "rename/deletion mix"],
       "baseline": {"validate_commit_process_ms": 434.0, "validate_commit_cold_process_ms": 434.5, "validate_commit_spawns": 0, "total_process_ms": 461.5}
     },

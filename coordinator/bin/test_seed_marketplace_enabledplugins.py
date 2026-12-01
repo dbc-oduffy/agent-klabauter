@@ -372,7 +372,7 @@ def test_nested_manifest_example_game_repo_shape() -> None:
         os.makedirs(repo_a)
         _write_manifest(
             repo_a,
-            [{"name": "example-game-repo"}, {"name": "example-game-repo-control"}, {"name": "game-dev"}],
+            [{"name": "example-game-repo"}, {"name": "holodeck-control"}, {"name": "game-dev"}],
             "example-game-workbench-repo",
             nested=True,
         )

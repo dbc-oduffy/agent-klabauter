@@ -372,3 +372,40 @@ def test_a_peer_shared_untracked_path_takes_the_recorded_blob_when_its_hunks_can
 
     assert new_rel in paths
     assert overrides[new_rel] == new_bytes
+
+
+def _peer_dirty_package(tmp_path, head_init: bytes, dirty_init: bytes):
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "__init__.py").write_bytes(head_init)
+    (root / "src" / "sub.py").write_bytes(b"A = 1\n")
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    (root / "src" / "__init__.py").write_bytes(dirty_init)
+    (root / "tests").mkdir()
+    return root
+
+
+def test_a_declared_own_submodule_under_a_peer_dirty_package_init_raises_nothing(tmp_path):
+    root = _peer_dirty_package(tmp_path, b"", b"PEER = 1\n")
+    (root / "src" / "sub.py").write_bytes(b"A = 1\nB = 2\n")
+    (root / TEST).write_text("from src import sub\n\n\ndef test_p():\n    assert sub.B == 2\n", encoding="utf-8")
+
+    cov._check_overlay_imports(root, [TEST, "src/sub.py"], run_id=RUN)
+
+
+def test_a_name_served_by_a_module_getattr_at_head_raises_nothing(tmp_path):
+    head = b"def __getattr__(name):\n    if name == 'DYN':\n        return 1\n    raise AttributeError(name)\n"
+    root = _peer_dirty_package(tmp_path, head, head + b"PEER = 1\n")
+    (root / TEST).write_text("from src import DYN\n\n\ndef test_p():\n    assert DYN == 1\n", encoding="utf-8")
+
+    cov._check_overlay_imports(root, [TEST], run_id=RUN)
+
+
+def test_a_name_missing_at_head_from_a_peer_dirty_package_init_still_raises(tmp_path):
+    root = _peer_dirty_package(tmp_path, b"", b"PEER = 1\n")
+    (root / TEST).write_text("from src import PEER\n\n\ndef test_p():\n    assert PEER == 1\n", encoding="utf-8")
+
+    with pytest.raises(cov.CoTenantDependency):
+        cov._check_overlay_imports(root, [TEST], run_id=RUN)

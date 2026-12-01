@@ -24,7 +24,7 @@ from coordinator_core.hooks import ue_knowledge_distrust as mod
 from pathlib import Path
 
 _FORBIDDEN_SUBSTRINGS = (
-    "coordinator-content-repo",
+    "DoE-claude",
     "coordinator-content-repo",
     "cockpit",
     "example-fleet",

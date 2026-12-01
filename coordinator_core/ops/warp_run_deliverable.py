@@ -369,6 +369,8 @@ def _withheld_paths(root: Path, run_id: str) -> set:
 #: died or was stopped before the ledger advanced it, and it holds nothing against a peer.
 MINTED_STALE_SECONDS = 1800
 ABANDONED_AT_MINTED = "abandoned_at_minted"
+#: Record-dir file marking a run's one abandon retry (its spool id); present in a lineage means it is spent.
+ABANDON_RETRY_FILE = "abandon-retry.json"
 #: A run at stage `staged` with no live session and no activity this long (hours) holds nothing.
 STAGED_STALE_SECONDS = 4 * 3600
 ABANDONED_AT_STAGED = "abandoned_at_staged"
@@ -657,13 +659,93 @@ def _past_wall_timeout(root: Path, run_id: str, now: Optional[float] = None) -> 
 
 
 def _halt_abandoned(root: Path, run_id: str, stage_name: str = "minted") -> None:
-    """`_halt_run` for a run stale at `minted` or `staged`."""
+    """`_halt_run` for a run stale at `minted` or `staged`. A minted halt carries a refire `next_action` and,
+    on the first abandonment of its sizing in the run lineage, spools one engine-ask refire (`_spool_retry`)."""
     staged = stage_name == "staged"
     bound = STAGED_STALE_SECONDS if staged else MINTED_STALE_SECONDS
-    _halt_run(
-        root, run_id, ABANDONED_AT_STAGED if staged else ABANDONED_AT_MINTED,
-        f"abandoned: stuck at stage {stage_name} for over {bound}s with no activity",
+    reason = f"abandoned: stuck at stage {stage_name} for over {bound}s with no activity"
+    if staged:
+        _halt_run(root, run_id, ABANDONED_AT_STAGED, reason)
+        return
+    sizing = record_sizing_rel(root, run_id)
+    next_action = None
+    if sizing:
+        from coordinator_core.ops.dispatch_emit.ask_contract import refire_next_action_for
+
+        next_action = refire_next_action_for(
+            ABANDONED_AT_MINTED, run_id=run_id, sizing_rel=sizing,
+            detail=f"{reason}; the engine refires it once on its own, else refire to resume",
+        )
+    if _halt_run(root, run_id, ABANDONED_AT_MINTED, reason, next_action=next_action) and sizing:
+        _spool_retry(root, run_id, sizing)
+
+
+def _retry_spent(root: Path, run_id: str) -> bool:
+    """True when this run or a `resumed_from` ancestor already carries `ABANDON_RETRY_FILE`: its sizing's one
+    retry of the lineage is used."""
+    seen: set = set()
+    cur: Optional[str] = run_id
+    for _ in range(16):
+        if not (isinstance(cur, str) and safe_id(cur)) or cur in seen:
+            return False
+        seen.add(cur)
+        if (record_dir(root, cur) / ABANDON_RETRY_FILE).exists():
+            return True
+        cur = _run_json(root, cur).get("resumed_from")
+    return False
+
+
+def retry_pending(root: Path, run_id: str) -> bool:
+    """True when the run's abandon retry was spooled and its spool entry is still queued or claimed."""
+    from coordinator_core.ask_spool import record
+
+    data = _read_json(record_dir(root, run_id) / ABANDON_RETRY_FILE)
+    spool_id = data.get("spool_id")
+    if not isinstance(spool_id, str) or not spool_id:
+        return False
+    return any(
+        os.path.exists(record.entry_path(str(root), spool_id, suffix))
+        for suffix in (record.PENDING_SUFFIX, record.CLAIMED_SUFFIX)
     )
+
+
+def _spool_retry(root: Path, run_id: str, sizing_rel: str) -> bool:
+    """Spool one engine-ask refire of the abandoned run, once per sizing per run lineage; True when spooled.
+    Records `ABANDON_RETRY_FILE` first so a second abandonment of the run or its descendant never spools again.
+    Best effort: a failure leaves the halt marker's refire `next_action` as the way forward."""
+    import time
+
+    try:
+        if _retry_spent(root, run_id):
+            return False
+        from coordinator_core.ask_spool import record as spool
+        from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG, read_run_stage
+
+        session = (read_run_stage(root, run_id) or {}).get("session_id")
+        session = session if isinstance(session, str) and session else "abandon-retry"
+        payload = {
+            "tool_name": "Workflow",
+            "tool_input": {
+                "name": "coordinator:engine-ask",
+                "args": {"sizing": sizing_rel, RESUME_RUN_ID_ARG: run_id, "repo": str(Path(root).resolve())},
+            },
+        }
+        tool_use_id = f"abandon-retry-{run_id}"
+        payload.update(session_id=session, tool_use_id=tool_use_id)
+        spool_id, created = spool.spool_ask(
+            str(root), json.dumps(payload, sort_keys=True).encode("utf-8"), session_id=session,
+            tool_use_id=tool_use_id, reason="abandoned at minted: one retry",
+        )
+        rdir = record_dir(root, run_id)
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / ABANDON_RETRY_FILE).write_text(
+            json.dumps({"spool_id": spool_id, "sizing_rel": sizing_rel, "spooled_at": time.time()}),
+            encoding="utf-8",
+        )
+        return created
+    except Exception:  # noqa: BLE001 -- the halt record's next_action still names the refire
+        logging.getLogger(__name__).warning("run %s: abandon retry not spooled", run_id)
+        return False
 
 
 def _halt_wall_timeout(root: Path, run_id: str, elapsed: float) -> None:
@@ -675,10 +757,10 @@ def _halt_wall_timeout(root: Path, run_id: str, elapsed: float) -> None:
     )
 
 
-def _halt_run(root: Path, run_id: str, halted: str, reason: str) -> None:
-    """Record the terminal `halted` outcome `halted` with `reason`, so `_halted` sees it and the firing
-    EM finds a halt record, and append a halt notice for the run's session. Best effort: a failed write
-    leaves the run merely released."""
+def _halt_run(root: Path, run_id: str, halted: str, reason: str, next_action: Optional[dict] = None) -> bool:
+    """Record the terminal `halted` outcome `halted` with `reason` (and a refire `next_action` when given), so
+    `_halted` sees it and the firing EM finds a halt record, and append a halt notice for the run's session.
+    Best effort: a failed write leaves the run merely released and returns False."""
     from coordinator_core.ops.dispatch_emit import halted_run
 
     try:
@@ -687,10 +769,11 @@ def _halt_run(root: Path, run_id: str, halted: str, reason: str) -> None:
             halted=halted,
             sizing_rel=record_sizing_rel(root, run_id) or None,
             reason=reason,
+            next_action=next_action,
         )
     except Exception:  # noqa: BLE001 -- the release does not depend on the record
         logging.getLogger(__name__).warning("run %s: %s halt record not written", run_id, halted)
-        return
+        return False
     try:
         from coordinator_core.ask_spool import notice
         from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
@@ -700,6 +783,7 @@ def _halt_run(root: Path, run_id: str, halted: str, reason: str) -> None:
             notice.append_halt_notice(str(root), sid, run_id, halted, reason)
     except Exception:  # noqa: BLE001 -- the release does not depend on the notice
         logging.getLogger(__name__).warning("run %s: %s halt notice not written", run_id, halted)
+    return True
 
 
 def _live_peer_run(

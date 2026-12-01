@@ -74,7 +74,7 @@ def _sibling_content_root_probe() -> str:
         agent_klabauter_root = parent
     else:
         return ""
-    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "coordinator-content-repo")
+    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "DoE-claude")
     manifest = os.path.join(
         candidate, "coordinator", "schemas", "coordinator-registry.manifest.json"
     )

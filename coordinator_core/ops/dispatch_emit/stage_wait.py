@@ -312,6 +312,11 @@ def _wake_one(root: Path, path: Path, ended_run_id: str) -> Optional[dict]:
     cleared = [b for b in hit if b["kind"] == "run_end" or _landed_cleared(root, ended_run_id)]
     if not cleared:
         return None
+    return _drop_cleared(root, path, record, typed, cleared)
+
+
+def _drop_cleared(root: Path, path: Path, record: dict, typed: list, cleared: list) -> Optional[dict]:
+    """Remove `cleared` from the record's blockers; start the record when none are left and return it."""
     left = [b for b in typed if not any(b is c for c in cleared)]
     record["typed_blockers"] = left
     record["blockers"] = sorted({b["ref"] for b in left})
@@ -325,6 +330,48 @@ def _wake_one(root: Path, path: Path, ended_run_id: str) -> Optional[dict]:
     record["started_at"] = time.time()
     _write_quiet(path, record)
     return record
+
+
+def sweep_terminal(root: Path) -> list[dict]:
+    """Start every un-started waiter whose blockers `blocker_check.evaluate` already reads `cleared`.
+
+    Covers a blocker that ended with no wake call (its record gone before the waiter parked, or removed by a
+    path that never woke). Only a `cleared` verdict drops a blocker; `live`, `dead` and `pending` stay for
+    `stranded_wait`. Returns the started waiters, each once; stat/json reads and record writes only, no
+    drain, spawn or sleep. Never raises for a bad record: it is skipped."""
+    directory = _wait_dir(root)
+    if directory is None:
+        return []
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
+    except OSError:
+        return []
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    woken: list[dict] = []
+    for name in names:
+        path = directory / name
+        with _lock, _record_lock(path):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(record, dict) or record.get("started"):
+                continue
+            typed = typed_blockers(record)
+            cleared = []
+            for blocker in typed:
+                try:
+                    if blocker_check.evaluate(Path(root), blocker).cleared:
+                        cleared.append(blocker)
+                except Exception:  # noqa: BLE001 -- an unreadable blocker stays parked
+                    continue
+            if not cleared:
+                continue
+            started = _drop_cleared(root, path, record, typed, cleared)
+        if started is not None:
+            woken.append(started)
+    return woken
 
 
 def _write_quiet(path: Path, record: dict) -> None:

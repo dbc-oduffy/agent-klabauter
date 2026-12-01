@@ -811,7 +811,7 @@ def _pointer_home(tmp_path, monkeypatch, content_root) -> str:
 def test_pointer_rung_resolves_the_private_authoring_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.bootstrap_repo import _content_root_rungs_2_to_4
 
-    content_root = tmp_path / "coordinator-content-repo"
+    content_root = tmp_path / "DoE-claude"
     (content_root / "coordinator").mkdir(parents=True)
     claude_home = _pointer_home(tmp_path, monkeypatch, content_root)
 

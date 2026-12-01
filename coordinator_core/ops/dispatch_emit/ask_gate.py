@@ -2513,23 +2513,36 @@ def _staged_without_token(root: Path, run_id: str) -> bool:
     return isinstance(stage, dict) and stage.get("stage") == "staged"
 
 
+#: Upper bound on `retire_token_spent_halt` passes over one sizing's halted runs; each pass retires at least one or stops.
+_RETIRE_SPENT_HALT_MAX_PASSES = 32
+
+
 def retire_token_spent_halt(root: Path, sizing_rel: str) -> Optional[str]:
     """Mark `resumed` the halted run of `sizing_rel` whose run token is spent (`token_retired`), so
     the next emit takes a fresh run id and script. Returns the retired run id, else None.
 
     Without this a refire re-emits the same id, the gate refuses the same way, and the refusal's own
-    remedy loops.
+    remedy loops. Every halted candidate is checked, not only the newest: an older spent halt would
+    otherwise surface on the next refire. A halted run whose token is unspent keeps its id.
     """
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-    from coordinator_core.ops.dispatch_emit.halted_run import halted_ask_run_for, halted_run_for, mark_resumed
+    from coordinator_core.ops.dispatch_emit.halted_run import _halted_asks, halted_run_for, mark_resumed
 
-    for run_id in (halted_run_for(root, sizing_rel), halted_ask_run_for(root, sizing_rel)):
-        if not run_id:
-            continue
-        rd = record_dir(root, run_id)
-        if token_retired(root, run_id) and mark_resumed(rd):
-            return run_id
-    return None
+    first: Optional[str] = None
+    seen: set = set()
+    for _ in range(_RETIRE_SPENT_HALT_MAX_PASSES):
+        warp = halted_run_for(root, sizing_rel)
+        progressed = False
+        for run_id in ([warp] if warp else []) + list(_halted_asks(root, sizing_rel)):
+            if run_id in seen:
+                continue
+            seen.add(run_id)
+            if token_retired(root, run_id) and mark_resumed(record_dir(root, run_id)):
+                first = first or run_id
+                progressed = True
+        if not progressed:
+            break
+    return first
 
 
 def _clear_resume_snapshot(root: Path, run_id: str) -> None:

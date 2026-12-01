@@ -20,6 +20,9 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from coordinator_core._settings_home import default_settings_home
+from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED, HALT_WAITS_ON_FIELD
+from coordinator_core.ops.dispatch_emit.halt_refire import is_exit_next_action, is_refire_next_action
 from coordinator_core.ops.dispatch_emit.halt_remedy_class import HALT_REMEDY
 from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE
 from coordinator_core.ops.dispatch_emit.run_hold import HELD_FILE, read_hold
@@ -145,8 +148,27 @@ def _cause(marker: dict, stage: str) -> tuple:
     return CAUSE_OTHER, kind
 
 
+def silent_gaps(marker: dict) -> list:
+    """The record fields a still-halted `halted.json` lacks: `reason`, `next_action` (not an accepted refire or
+    exit envelope) and, for a parked halt, `waits_on`. Empty for a non-halted or empty marker."""
+    if not marker or marker.get("status") != "halted":
+        return []
+    gaps: list = []
+    reason = marker.get("reason")
+    if not (isinstance(reason, str) and reason.strip()):
+        gaps.append("reason")
+    na = marker.get("next_action")
+    if not (is_refire_next_action(na) or is_exit_next_action(na)):
+        gaps.append("next_action")
+    if marker.get("halted") == HALT_PARKED and not marker.get(HALT_WAITS_ON_FIELD):
+        gaps.append(HALT_WAITS_ON_FIELD)
+    return gaps
+
+
 def _scan(run_dir: Any) -> Optional[tuple]:
-    """`(cause, kind, status, stage, green, signals, hold)` for a member dir, None for a non-member.
+    """`(cause, kind, status, stage, green, signals, hold, gaps)` for a member dir, None for a non-member.
+
+    `gaps` is `silent_gaps` of the run's `halted.json` (empty for a held, resolved or marker-less run).
 
     A run dir holding a readable `held.json` is cause `held` and member regardless of its halt or stage;
     `hold` is its `HeldRun`, else None.
@@ -155,7 +177,7 @@ def _scan(run_dir: Any) -> Optional[tuple]:
     """
     hold = read_hold(Path(run_dir))
     if hold is not None:
-        return CAUSE_HELD, "", "", "", False, [], hold
+        return CAUSE_HELD, "", "", "", False, [], hold, []
     raw = _read_bytes(os.path.join(run_dir, HALTED_FILE))
     marker = _decode(raw)
     stage = None
@@ -165,7 +187,8 @@ def _scan(run_dir: Any) -> Optional[tuple]:
             return None
     status = marker.get("status") if isinstance(marker.get("status"), str) else ""
     if marker and status and status != "halted":
-        return CAUSE_RESOLVED, marker.get("halted") or "", status, stage or "", False, [], None
+        return CAUSE_RESOLVED, marker.get("halted") or "", status, stage or "", False, [], None, []
+    gaps = silent_gaps(marker)
     kind = marker.get("halted") if isinstance(marker.get("halted"), str) else ""
     cause = None
     text = _text(marker)
@@ -178,9 +201,9 @@ def _scan(run_dir: Any) -> Optional[tuple]:
     if cause is None:
         cause = kind or (stage if stage in ABANDONED_STAGES else CAUSE_OTHER)
     if cause in NEVER_GREEN_CAUSES:
-        return cause, kind, status, stage or "", False, [], None
+        return cause, kind, status, stage or "", False, [], None, gaps
     green, signals = _green(run_dir)
-    return cause, kind, status, stage or "", green, signals, None
+    return cause, kind, status, stage or "", green, signals, None, gaps
 
 
 def classify(run_dir: Any) -> dict:
@@ -232,12 +255,15 @@ def is_member(run_dir: Path) -> bool:
 
 
 def census(warp_root: Any) -> dict:
-    """`{population, rows: [{cause, runs, green}], held, handled, unreadable}` over every member dir of `warp_root`.
+    """`{population, rows: [{cause, runs, green}], held, handled, silent_halts, unreadable}` over every member dir of `warp_root`.
 
-    `held` lists `{run_id, holder_session, release_condition}` per held run, sorted by run id."""
+    `held` lists `{run_id, holder_session, release_condition}` per held run, sorted by run id.
+    `silent_halts` lists `{run_id, halted, missing}` per still-halted run whose record lacks a reason, an accepted
+    next_action or (parked) waits_on, sorted by run id."""
     root = Path(warp_root)
     rows: dict = {}
     held: list = []
+    silent: list = []
     population = 0
     try:
         with os.scandir(root) as it:
@@ -252,18 +278,20 @@ def census(warp_root: Any) -> dict:
         if scanned[6] is not None:
             held.append({"run_id": entry.name, "holder_session": scanned[6].holder_session,
                          "release_condition": scanned[6].release_condition})
+        if scanned[7]:
+            silent.append({"run_id": entry.name, "halted": scanned[1], "missing": scanned[7]})
         row = rows.setdefault(cause, {"cause": cause, "runs": 0, "green": 0})
         row["runs"] += 1
         row["green"] += 1 if green else 0
         population += 1
     ordered = sorted(rows.values(), key=lambda r: (-r["green"], -r["runs"], r["cause"]))
     return {"population": population, "rows": ordered, "held": sorted(held, key=lambda h: h["run_id"]),
-            "handled": sorted(HANDLED_CAUSES)}
+            "handled": sorted(HANDLED_CAUSES), "silent_halts": sorted(silent, key=lambda s: s["run_id"])}
 
 
 def settings_home() -> Path:
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(override) if override else Path.home() / ".coordinator-claude-settings"
+    return Path(override) if override else default_settings_home(Path.home())
 
 
 def mini_warp_root(home: Optional[Path] = None) -> Optional[str]:

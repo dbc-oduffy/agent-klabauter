@@ -15,7 +15,7 @@ _STEM = "ue-metahuman-likeness-specialist"
 @pytest.fixture
 def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "home"
-    agents = home / ".claude" / "plugins" / "example-game-repo-control" / "agents"
+    agents = home / ".claude" / "plugins" / "holodeck-control" / "agents"
     agents.mkdir(parents=True)
     (agents / f"{_STEM}.md").write_text("---\nname: x\nmodel: sonnet\n---\nb\n", encoding="utf-8")
     from coordinator_core.hooks import block_unenumerated_agent_type as hook

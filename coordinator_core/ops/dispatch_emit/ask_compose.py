@@ -92,6 +92,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_GAP_RULE,
     HALT_REVIEW_BLOCKED,
     HALT_DEPENDENTS_UNSTARTED,
+    HALT_JUDGE_MISSING,
     HALT_NO_DISPATCHABLE_EXECUTOR,
     LEG_REFUSAL_HEAD,
     LATE_ROWS_FIELD,
@@ -8004,7 +8005,8 @@ def compose_ask_script(
         f"  if (_parked && !_halted) _halted = _parked ==={_lit(_STAGE_WAIT_PARKED)} ? {{ halted: {_lit(HALT_PARKED)}, "
         "reason: 'parked: stage-wait: writes overlap live run ' + (_parkedWaiting?.blockers ?? []).join(', ') "
         "+ '; parked until it lands', "
-        "plan: _planRel, sizing: _sizingRel, run_id: _runId, next_action: 'The engine resumes this run when ' "
+        "plan: _planRel, sizing: _sizingRel, run_id: _runId, waits_on: (_parkedWaiting?.blockers ?? []).slice().sort(), "
+        "next_action: 'The engine resumes this run when ' "
         "+ ((_parkedWaiting?.blockers ?? []).join(', ') || 'the blocking run') + ' lands'"
         " + (_parkedWaiting?.deadline ? ' (deadline ' + _parkedWaiting.deadline + ')' : '') "
         "+ ' (run_token._wake_stage_waiters spools the refire); no manual refire. Check: dispatch.stage_wait_status {\"run_id\": \"' + _runId + '\"}.' "
@@ -8014,7 +8016,8 @@ def compose_ask_script(
         "reason: 'parked after plan: stop_after=plan marker ' + (_parkSource && _parkSource.run_id "
         "? (_parkSource.inherited ? 'inherited from run ' + _parkSource.run_id : 'on this run (' + _parkSource.run_id + ')') "
         "+ ', from ' + (_parkSource.from || 'no recorded sender') : 'of unreported source'), "
-        f"plan: _planRel, sizing: _sizingRel, run_id: _runId, next_action: {parked_next_action_js('_planRel')} }};"
+        f"plan: _planRel, sizing: _sizingRel, run_id: _runId, waits_on: {{ stop_after: 'plan' }}, "
+        f"next_action: {parked_next_action_js('_planRel')} }};"
     )
     b.append(
         "  let _stageHalt = _stageRefusal ? 'stage refused: ' + _stageRefusal : "
@@ -9133,9 +9136,12 @@ def compose_ask_script(
     )
     # An end that is not closeable and carries no halt would return with neither a commit nor a
     # halted_by; it halts here so the halt-record commit lands the run record.
+    judge_missing_kind = (
+        f"!({_fv} && ['met', 'not_met'].includes({_fv}.status)) ? {_lit(HALT_JUDGE_MISSING)} : " if judged else ""
+    )
     unclosable_kind = (
         f"_criterionOpen ? {_lit(HALT_CRITERION_NOT_MET)} : " if judged else ""
-    ) + f"(_deliveryVerdict && _deliveryVerdict.verdict === 'FAIL') ? {_lit(HALT_DELIVERY_FAIL)} : {_lit(HALT_NOT_CLOSEABLE)}"
+    ) + f"(_deliveryVerdict && _deliveryVerdict.verdict === 'FAIL') ? {_lit(HALT_DELIVERY_FAIL)} : {judge_missing_kind}{_lit(HALT_NOT_CLOSEABLE)}"
     b.append(
         "  if (!_closeable && !_halted && !(_commit && _commit.committed === true)) { "
         f"_halted = {{ halted: {unclosable_kind}, reason: _reviseAndRefire.reason, "

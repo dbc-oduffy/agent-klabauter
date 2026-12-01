@@ -366,6 +366,39 @@ def test_list_never_calls_a_mirror_only_route_ready(monkeypatch: pytest.MonkeyPa
     assert rc == 0 and rows == {"p": "ready", "m": "mirror-only", "live": "session"}
 
 
+def test_queued_muse_send_prints_pending_condition_and_custody_path(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m9", "custody": "/c/m9.queued",
+                               "delivers_on": "next-prompt"}, ["--to", "muse-leg", "ping"])
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == (
+        "queued for muse-leg: m9 (delivers on the leg's next prompt; custody /c/m9.queued)")
+
+
+def test_queued_muse_send_without_custody_string_prints_custody_not_written(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m9", "delivers_on": "next-prompt"},
+                 ["--to", "muse-leg", "ping"])
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == (
+        "queued for muse-leg: m9 (delivers on the leg's next prompt; custody not written)")
+
+
+def test_queued_non_muse_send_keeps_bare_line_even_with_a_custody_key(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m1", "custody": "/x"}, ["--to", "agy-local", "ping"])
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == "queued for agy-local: m1"
+
+
+def test_native_receipt_keeps_custody_on_queued_and_drops_other_keys() -> None:
+    router_spec = importlib.util.spec_from_file_location("unimatrix_peer_router_receipt_t", Path(__file__).resolve().parents[1] / "unimatrix-peer-router.py")
+    pr = importlib.util.module_from_spec(router_spec)
+    router_spec.loader.exec_module(pr)
+    muse = {"queued": True, "msg_id": "m9", "custody": "/c/m9.queued", "delivers_on": "next-prompt", "extra": 1}
+    assert pr._native_receipt("muse-leg", muse) == {"ok": True, "queued": True, "msg_id": "m9",
+                                                    "custody": "/c/m9.queued", "delivers_on": "next-prompt"}
+    assert pr._native_receipt("agy", {"queued": True, "msg_id": "m1", "custody": 5}) == {"ok": True, "queued": True, "msg_id": "m1"}
+    assert pr._native_receipt("grok", {"written": True, "msg_id": "w", "custody": "/x"}) == {"ok": True, "written": True, "msg_id": "w"}
+
+
 def test_list_offers_no_dead_agy_or_codex_peer_from_the_routers_own_roster(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     import json
     import os

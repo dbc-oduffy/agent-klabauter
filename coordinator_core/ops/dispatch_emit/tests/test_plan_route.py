@@ -325,7 +325,7 @@ def test_clear_gate_after_approval_still_emits(tmp_path):
     )
     repo, plan = _repo(tmp_path, stamp_approved_body_sha(text))
     params = {"verb": "clear-gate", "plan_path": str(plan), "id": "C1",
-              "owner_repo": "coordinator-content-repo", "evidence": "DoE commit abc1234 landed"}
+              "owner_repo": "DoE-claude", "evidence": "DoE commit abc1234 landed"}
     result = asyncio.run(_handler(params, repo_root=repo / ".git"))
     assert result["exit_code"] == 0 and result["applied"] is True, result
     _git(repo, "add", "-A")
