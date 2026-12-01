@@ -246,10 +246,30 @@ def test_publish_local_writes_fs_source(tmp_path):
 
 def test_published_snapshot_carries_role(tmp_path):
     d = _primary(tmp_path)
-    rows = [_row("m1", role="em"), _row("m2", role="worker_leg")]
+    rows = [_row("m1", role="em"), _row("m2", role="other")]
     assert rr.publish_local(d, rows, now=NOW, local_id="box-me") is True
     raw = json.loads(rr.snapshot_path(d, "box-me").read_text(encoding="utf-8"))
-    assert {s["session_id"]: s["role"] for s in raw["sessions"]} == {"m1": "em", "m2": "worker_leg"}
+    assert {s["session_id"]: s["role"] for s in raw["sessions"]} == {"m1": "em", "m2": "other"}
+
+
+def test_publish_drops_subagent_and_worker_leg_rows(tmp_path):
+    d = _primary(tmp_path)
+    rows = [_row("m1", role="em"), _row("m2", role="subagent"), _row("m3", role="worker_leg"), _row("m4")]
+    assert rr.publish_local(d, rows, now=NOW, local_id="box-me") is True
+    raw = json.loads(rr.snapshot_path(d, "box-me").read_text(encoding="utf-8"))
+    assert sorted(s["session_id"] for s in raw["sessions"]) == ["m1", "m4"]
+
+
+def test_prior_subagent_row_never_becomes_ended(tmp_path):
+    d = _primary(tmp_path)
+    path = rr.snapshot_path(d, "box-me")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    prior = {"box_id": "box-me", "fetched_at": NOW - 60, "ok": True, "ended": [],
+             "sessions": [_row("sub1", role="subagent", pid=999999999)]}
+    path.write_text(json.dumps(prior), encoding="utf-8")
+    assert rr.publish_local(d, [_row("m1", role="em")], now=NOW, local_id="box-me") is True
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["ended"] == [] and not raw.get("pending_end")
 
 
 def test_publish_local_skips_unidentified_box(tmp_path):

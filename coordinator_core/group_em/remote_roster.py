@@ -144,6 +144,8 @@ def _judge_departures(prior: Optional[dict], current_ids: set, now: float) -> tu
     }
     candidates: dict = {}
     for row in _trim(prior.get("sessions"), _PUBLISHED_FIELDS):
+        if not is_top_level_row(row):
+            continue
         candidates[row["session_id"]] = (row.get("pid"), row.get("cwd"), now)
     for e in _pending_entries(prior.get("pending_end")):
         candidates[e["session_id"]] = (e["pid"], e["cwd"], e["first_absent_at"])
@@ -159,6 +161,14 @@ def _judge_departures(prior: Optional[dict], current_ids: set, now: float) -> tu
                 {"session_id": sid, "pid": pid, "cwd": cwd, "first_absent_at": first_absent}
             )
     return list(ended.values()), pending
+
+
+NON_SESSION_ROLES = ("subagent", "worker_leg")
+
+
+def is_top_level_row(row: object) -> bool:
+    """False for a row whose ``role`` is a subagent or worker leg; a row without a role is top-level."""
+    return not (isinstance(row, dict) and row.get("role") in NON_SESSION_ROLES)
 
 
 def _trim(rows: object, fields: tuple = _FIELDS) -> list:
@@ -291,7 +301,7 @@ def publish_local(
             from coordinator_core.session import peer_roster
 
             sessions = [dataclasses.asdict(r) for r in peer_roster.build_roster(box_wide=True)]
-        current = _trim(sessions, _PUBLISHED_FIELDS)
+        current = _trim([s for s in sessions if is_top_level_row(s)], _PUBLISHED_FIELDS)
         ended, pending = _judge_departures(
             _raw(snapshot_path(directory, box_id)), {s["session_id"] for s in current}, when
         )

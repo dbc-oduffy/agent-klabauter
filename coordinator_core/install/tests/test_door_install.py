@@ -396,6 +396,31 @@ def test_verify_installed_provenance_ok(tmp_path: Path) -> None:
     assert verdict.status == "ok", verdict
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX door currency is source-fingerprint based")
+@pytest.mark.parametrize("env_set_record", ["missing", "old-hash", "current"])
+def test_posix_door_env_set_header_drift_reads_stale(tmp_path: Path, env_set_record: str) -> None:
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    door_bytes = b"\x7fELF built from an older env-set header"
+    sources = dict(door_install._current_source_fingerprint())
+    assert "door_env_set.h" in sources
+    if env_set_record == "missing":
+        del sources["door_env_set.h"]
+    elif env_set_record == "old-hash":
+        sources["door_env_set.h"] = "f68bf60a" + "0" * 56
+    (bin_dst / door_install.DOOR_INSTALLED_NAME).write_bytes(door_bytes)
+    door_install.installed_provenance_path(bin_dst).write_text(
+        json.dumps({"image_sha256": hashlib.sha256(door_bytes).hexdigest(), "sources": sources}),
+        encoding="utf-8",
+    )
+    verdict = door_install.verify_installed_provenance(bin_dst)
+    if env_set_record == "current":
+        assert verdict.status == "ok", verdict
+    else:
+        assert verdict.status == "stale", verdict
+        assert "door_env_set.h" in verdict.detail
+
+
 def _write_prebuilt_record(tmp_path, monkeypatch, record) -> None:
     path = tmp_path / "door.exe.provenance.json"
     path.write_text(json.dumps(record), encoding="utf-8")

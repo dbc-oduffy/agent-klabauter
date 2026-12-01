@@ -299,6 +299,8 @@ def remote_peer_rows(snapshot: Mapping[str, Mapping[str, Any]]) -> list[dict[str
         if not entry.get("reachable"):
             continue
         for session in entry.get("sessions") or []:
+            if not remote_roster.is_top_level_row(session):
+                continue
             sid = session.get("session_id")
             try:
                 key = remote_identity.peer_key(box_id, sid)

@@ -125,6 +125,17 @@ def test_nameless_remote_session_has_no_box_labelled_name() -> None:
     assert row["name"] is None and row["nameAtBox"] is None
 
 
+def test_remote_peer_rows_keep_only_top_level_sessions() -> None:
+    sessions = [
+        {"session_id": "e1", "status": "idle", "role": "em"},
+        {"session_id": "s1", "status": "idle", "role": "subagent"},
+        {"session_id": "w1", "status": "busy", "role": "worker_leg"},
+        {"session_id": "n1", "status": "idle"},
+    ]
+    rows = read_pass.remote_peer_rows({"boxB": {"reachable": True, "sessions": sessions}})
+    assert sorted(r["sessionId"] for r in rows) == ["e1", "n1"]
+
+
 def test_remote_row_without_a_session_id_is_skipped() -> None:
     snap = {"boxB": {"reachable": True, "sessions": [{"session_id": "", "status": "busy"}, {"status": "busy"}]}}
     assert read_pass.remote_peer_rows(snap) == []

@@ -50,7 +50,7 @@ Verified live on this box (2026-08-21), not assumed:
     hazard, and removing it uniformly (not just under `sys.platform ==
     "win32"`) is simpler than adding a platform branch to a one-line
     unlink for a file this module already knows the exact name of.
-  - `~/.coordinator-claude-settings/bin` sits EARLIER on PATH than
+  - `~/.agent-coordinator-settings/bin` sits EARLIER on PATH than
     `<interpreter>/Scripts`, where the pip/editable-install
     `coordinator-invoke.exe` console-script entrypoint already lives
     (`docs/install/agent-install-manifest.json`'s own
@@ -143,7 +143,11 @@ import time
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
-from coordinator_core._settings_home import FORBID_REAL_SETTINGS_HOME_ENV
+from coordinator_core._settings_home import (
+    FORBID_REAL_SETTINGS_HOME_ENV,
+    LEGACY_SETTINGS_DIR_NAME,
+    SETTINGS_DIR_NAME,
+)
 from coordinator_core.install.engine_root_for_install import is_scratch_engine_root
 from coordinator_core.warm.door import build as door_build
 from coordinator_core.warm.engine_root import is_engine_root
@@ -234,6 +238,7 @@ class ScratchEngineRootRefused(DoorInstallError):
 
 
 _FORBID_REAL_SETTINGS_HOME_ENV = FORBID_REAL_SETTINGS_HOME_ENV
+_SETTINGS_DIR_NAMES = (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)
 
 
 def _under_test_or_sandbox() -> bool:
@@ -254,14 +259,15 @@ def _real_settings_homes() -> "list[str]":
         try:
             import pwd
 
-            homes.append(str(Path(pwd.getpwuid(os.getuid()).pw_dir) / ".coordinator-claude-settings"))
+            account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            homes.extend(str(account_home / n) for n in _SETTINGS_DIR_NAMES)
         except (KeyError, ImportError, OSError):
             pass
     elif not forbidden:
         # No account-home database on Windows; a quarantined run names the live home through
         # the forbid env above, so only an unquarantined run falls back to the profile.
         try:
-            homes.append(str(Path.home() / ".coordinator-claude-settings"))
+            homes.extend(str(Path.home() / n) for n in _SETTINGS_DIR_NAMES)
         except (RuntimeError, KeyError):
             pass
     return [os.path.normcase(os.path.realpath(h)) for h in homes]
@@ -370,7 +376,7 @@ def _current_source_fingerprint() -> "dict[str, str]":
 
     return {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in (*build_posix._SOURCES, build_posix._HEADER)
+        for path in (*build_posix._SOURCES, build_posix._HEADER, build_posix._ENV_SET_HEADER)
     }
 
 
