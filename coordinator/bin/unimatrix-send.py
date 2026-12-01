@@ -22,6 +22,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -201,11 +202,14 @@ def _reached_note(resp):
     return f" (reached {reached} on {box})" if isinstance(box, str) and box else f" (reached {reached})"
 
 
+_MUSE_ROUTE = re.compile(r"muse-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.|$)", re.IGNORECASE)
+
+
 def _muse_target(resp) -> bool:
-    """True when the reply carries a Muse delivery state or vendor, or names a `muse-` session, so its receipt is worded by delivery state."""
+    """True when the reply carries a Muse delivery state or vendor, or names a `muse-<session uuid>` route, so its receipt is worded by delivery state."""
     named = (resp.get("reached"), resp.get("resolved_to"))
     return (resp.get("delivery_state") is not None or resp.get("vendor") == "muse"
-            or any(isinstance(n, str) and n.startswith("muse-") for n in named))
+            or any(isinstance(n, str) and _MUSE_ROUTE.match(n) for n in named))
 
 
 def _muse_state(resp) -> str:

@@ -504,7 +504,7 @@ def handle_hook(payload, emit, identity=None) -> None:
     hint = _session_hint(os.environ)
     if (not canonical_session_uuid(sid) or (sid != hint and
             (sys.platform != "win32" or "MUSE_SESSION_ID" in os.environ or "MUSE_THREAD_ID" in os.environ))
-            or event not in ("SessionStart", "SessionEnd", "UserPromptSubmit")):
+            or event not in ("SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse")):
         return
     record = _native_record(sid)
     pid = _registered_pid(record, sid)
@@ -544,7 +544,8 @@ def handle_hook(payload, emit, identity=None) -> None:
                 parts.append(text)
         claim = None
         matching = []
-        if event == "UserPromptSubmit" and queue.is_file():
+        # invariant: UserPromptSubmit fires once per user turn; a message queued mid-turn arrives on PostToolUse.
+        if event in ("UserPromptSubmit", "PostToolUse") and queue.is_file():
             messages, unparseable = [], []
             for line in queue.read_bytes().splitlines():
                 try:

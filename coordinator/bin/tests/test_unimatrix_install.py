@@ -329,7 +329,8 @@ def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, lay
     guard = {"matcher": ui.MUSE_TOOL_MATCHER, "hooks": [{"type": "command", "command": guard_command}]}
     assert "--engine-root" not in guard_command and str(engine) not in guard_command
     assert installed["hooks"] == {"SessionStart": [wanted], "UserPromptSubmit": [foreign, wanted],
-                                  "SessionEnd": [wanted], "PreToolUse": [guard], "Stop": [foreign]}
+                                  "PostToolUse": [wanted], "SessionEnd": [wanted], "PreToolUse": [guard],
+                                  "Stop": [foreign]}
     stamp = path.stat().st_mtime_ns
     main(args)
     assert path.stat().st_mtime_ns == stamp

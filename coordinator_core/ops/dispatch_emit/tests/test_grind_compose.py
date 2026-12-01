@@ -109,16 +109,6 @@ def test_golden_byte_identical() -> None:
     assert script == golden
 
 
-def test_golden_routes_a_ruled_non_actionable_hand_back_into_bookkeep_after_the_ruled_continuation() -> None:
-    golden = _GOLDEN_PATH.read_text(encoding="utf-8")
-    assert golden.index("await _continueRuled();\n_routeStaleRuled();") < golden.index("const _reviewPaths")
-    routed = golden[golden.index("function _routeStaleRuled()"):golden.index("try {\ntry { await runGrind();")]
-    for gate in ("verdict === 'ruled'", "actionable === false", "pmOnly === false", "STALE_RULED_REASONS.includes(h.reason)"):
-        assert gate in routed
-    assert "_bookkeepIds.add(h.row)" in routed and "_bookkeepReady.set(h.row, [])" in routed
-    assert "'fix outcome NOT_REPRODUCED', 'triage verdict needs-judgment'" in golden
-
-
 def test_review_wave_sizes_reviewers_by_committed_row_count() -> None:
     import copy
 

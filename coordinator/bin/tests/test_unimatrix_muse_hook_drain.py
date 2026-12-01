@@ -161,6 +161,15 @@ def test_mid_turn_send_keeps_queued_custody(root, monkeypatch):
     assert (custody / f"{mid}.delivered").is_file() and not queued.exists()
 
 
+def test_a_message_queued_mid_turn_arrives_on_the_next_post_tool_use(root):
+    assert not hook(root, "SessionStart")
+    assert not hook(root, "UserPromptSubmit")
+    assert send(root, "mid-turn")["queued"]
+    assert hook(root, "PostToolUse") == [{"hookSpecificOutput": {
+        "hookEventName": "PostToolUse", "additionalContext": "[unimatrix from codex.box] mid-turn"}}]
+    assert not hook(root, "PostToolUse")
+
+
 def test_a_drain_renames_queued_to_delivered_and_keeps_the_delivered_record(root):
     muse, sid, *_ = root
     hook(root, "SessionStart")
@@ -322,6 +331,25 @@ def test_session_end_and_an_unenrolled_root_register_nothing(root, engine, monke
     announce(root, engine, "SessionEnd")
     assert not engine[2]
     monkeypatch.setenv("MUSE_THREAD_ID", str(uuid.uuid4()))
+    assert announce(root, engine, "SessionStart") == [] and not engine[2]
+
+
+def test_session_start_without_a_native_record_registers_and_announces_but_writes_no_leg(root, engine):
+    muse, sid, path, *_ = root
+    path.unlink()
+    (out,) = announce(root, engine, "SessionStart")
+    assert REGISTERED in out["hookSpecificOutput"]["additionalContext"]
+    assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert len(engine[2]) == 1 and engine[2][0]["session_id"] == sid
+    assert not (muse._legs() / f"{sid}.json").exists() and not (muse._legs() / f"{sid}.queue").exists()
+
+
+def test_a_missing_native_record_registers_only_on_session_start_for_the_root(root, engine, monkeypatch):
+    muse, sid, path, *_ = root
+    path.unlink()
+    assert announce(root, engine, "UserPromptSubmit") == [] and announce(root, engine, "SessionEnd") == []
+    assert not engine[2]
+    monkeypatch.setenv("MUSE_SESSION_ID", str(uuid.uuid4()))
     assert announce(root, engine, "SessionStart") == [] and not engine[2]
 
 
