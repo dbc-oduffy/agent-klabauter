@@ -134,3 +134,41 @@ def test_a_base_exception_at_import_does_not_kill_the_probe(tmp_path: Path) -> N
     (root / "coordinator_core" / "boom.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
 
     assert _mod._engine_import_failures(str(root), ["coordinator_core/boom.py"]) is None
+
+
+def test_a_dep_the_engine_resolves_from_engine_site_is_not_a_missing_module(tmp_path: Path) -> None:
+    root = _tree(tmp_path, provider_has_def=True)
+    site = tmp_path / "engine-site"
+    site.mkdir()
+    (site / "onlyonsite.py").write_text("X = 1\n", encoding="utf-8")
+    (root / "coordinator_core/install").mkdir()
+    (root / "coordinator_core/install/__init__.py").write_text("", encoding="utf-8")
+    (root / "coordinator_core/install/engine_interpreter.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "def stamp():\n    return tuple(sys.version_info[:2])\n"
+        f"def engine_site_dir():\n    return Path({str(site)!r})\n",
+        encoding="utf-8",
+    )
+    (root / _PKG / "needs_site.py").write_text("import onlyonsite\n", encoding="utf-8")
+
+    assert _mod._engine_import_failures(str(root), [f"{_PKG}/needs_site.py"]) is None
+
+
+def test_engine_site_is_skipped_when_its_stamp_names_another_interpreter(tmp_path: Path) -> None:
+    root = _tree(tmp_path, provider_has_def=True)
+    site = tmp_path / "engine-site"
+    site.mkdir()
+    (site / "onlyonsite.py").write_text("X = 1\n", encoding="utf-8")
+    (root / "coordinator_core/install").mkdir()
+    (root / "coordinator_core/install/__init__.py").write_text("", encoding="utf-8")
+    (root / "coordinator_core/install/engine_interpreter.py").write_text(
+        "from pathlib import Path\n"
+        "def stamp():\n    return (2, 7)\n"
+        f"def engine_site_dir():\n    return Path({str(site)!r})\n",
+        encoding="utf-8",
+    )
+    (root / _PKG / "needs_site.py").write_text("import onlyonsite\n", encoding="utf-8")
+
+    failure = _mod._engine_import_failures(str(root), [f"{_PKG}/needs_site.py"])
+
+    assert failure and "onlyonsite" in failure
