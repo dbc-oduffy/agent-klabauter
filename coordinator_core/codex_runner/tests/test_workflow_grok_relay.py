@@ -82,7 +82,9 @@ def test_grok_stage_rejects_an_unknown_effort(tmp_path, stub):
         )
 
 
-def test_grok_stage_leaves_model_and_effort_to_the_cli_when_omitted(tmp_path, stub):
+def test_grok_stage_takes_the_tier_table_model_when_omitted(tmp_path, stub):
+    from coordinator_core.agent_pipe.model_tiers import FALLBACK_TIER, resolve
+
     seen, box = stub
     box["STUB_ENVELOPE"] = json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"})
     workflow.run_agent(
@@ -90,7 +92,7 @@ def test_grok_stage_leaves_model_and_effort_to_the_cli_when_omitted(tmp_path, st
         repo_root=tmp_path, artifact_dir=tmp_path / "art", backend="grok", parent_session_id="sid",
     )
     argv, = seen
-    assert "--model" not in argv and "--reasoning-effort" not in argv
+    assert argv[argv.index("--model") + 1] == resolve("grok", FALLBACK_TIER)[1]
 
 
 def test_grok_sizing_uses_native_progress_and_reads_terminal_result(tmp_path, stub):
@@ -99,14 +101,14 @@ def test_grok_sizing_uses_native_progress_and_reads_terminal_result(tmp_path, st
         {"type": "available_commands", "commands": []},
         {"type": "text", "data": '{"a":'},
         {"type": "text", "data": " 1}"},
-        {"type": "end", "stopReason": "end_turn", "modelUsage": {"grok-build": {"modelCalls": 1}}},
+        {"type": "end", "stopReason": "end_turn", "modelUsage": {"grok-4.7-build-fast": {"modelCalls": 1}}},
     ))
 
     assert _run(tmp_path, "coordinator:sizing-scout") == {"a": 1}
     argv, = seen
     assert argv[argv.index("--output-format") + 1] == "streaming-json"
     receipt = json.loads((tmp_path / "art/process.json").read_text(encoding="utf-8"))
-    assert receipt["model"] == "grok-build"
+    assert receipt["model"] == "grok-4.7-build-fast"
 
 
 def test_grok_sizing_never_accepts_a_partial_stream_as_a_result(tmp_path, stub):

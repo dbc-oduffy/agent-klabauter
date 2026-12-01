@@ -88,6 +88,27 @@ def test_no_policy_or_a_policy_after_the_terminator_keeps_the_bypass_default(ext
     assert argv[4:] == extra
 
 
+@pytest.mark.parametrize("extra", [["resume", "--last"], ["--yolo", "resume", "--last"], [BYPASS, "resume"]])
+def test_resume_carries_no_bypass_and_no_model(extra):
+    argv = cc.interactive_argv("codex", extra, resuming=True)
+    assert BYPASS not in argv and "--yolo" not in argv
+    assert "--model" not in argv and "-m" not in argv
+    assert argv == ["codex", "-c", CONCURRENCY, *[a for a in extra if a not in (BYPASS, "--yolo")]]
+
+
+def test_a_fresh_launch_still_leads_with_bypass_when_not_resuming():
+    assert cc.interactive_argv("codex", ["--cd", "/w"], resuming=False)[1] == BYPASS
+
+
+def test_main_resume_hands_the_launcher_no_bypass_and_no_model(monkeypatch):
+    calls = _launcher(monkeypatch, nt=True)
+    cc.main(["resume", "--last"])
+    (argv, _), = calls["call"]
+    assert BYPASS not in argv and "--model" not in argv
+    assert argv[-2:] == ["resume", "--last"]
+    assert EXPECTED_ENV not in os.environ
+
+
 def test_strip_coordinator_drops_only_that_flag():
     assert cc.strip_coordinator(["--coordinator", "--cd", "/w", "--coordinator"]) == ["--cd", "/w"]
 
@@ -111,7 +132,7 @@ def _launcher(monkeypatch, *, nt: bool):
 
 
 def test_main_on_windows_inherits_the_console_with_one_model_and_the_env_set(monkeypatch):
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import resolve
 
     calls = _launcher(monkeypatch, nt=True)
     tty = types.SimpleNamespace(isatty=lambda: True, write=len, flush=lambda: None)
@@ -124,8 +145,8 @@ def test_main_on_windows_inherits_the_console_with_one_model_and_the_env_set(mon
     assert argv.count(BYPASS) == 1 and "--coordinator" not in argv
     assert argv[2:4] == ["-c", CONCURRENCY]
     assert argv.count("--model") == 1
-    assert argv[argv.index("--model") + 1] == model_for_role("codex", "em")
-    assert os.environ[EXPECTED_ENV] == model_for_role("codex", "em")
+    assert argv[argv.index("--model") + 1] == resolve("codex", 3)[1]
+    assert os.environ[EXPECTED_ENV] == resolve("codex", 3)[1]
     assert "timeout" not in kw and "creationflags" not in kw
     assert "stdout" not in kw and "stderr" not in kw and "stdin" not in kw
 
@@ -140,7 +161,7 @@ def test_main_on_windows_with_a_policy_and_a_subcommand_puts_the_model_before_it
 
 
 def test_main_on_posix_execs_codex_with_one_model_and_the_env_set(monkeypatch):
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import resolve
 
     calls = _launcher(monkeypatch, nt=False)
     cc.main(["--yolo"])
@@ -149,7 +170,7 @@ def test_main_on_posix_execs_codex_with_one_model_and_the_env_set(monkeypatch):
     assert path == "codex-bin"
     assert argv[:2] == ["codex-bin", BYPASS]
     assert argv.count("--model") == 1
-    assert os.environ[EXPECTED_ENV] == model_for_role("codex", "em")
+    assert os.environ[EXPECTED_ENV] == resolve("codex", 3)[1]
 
 
 def test_a_callers_own_model_is_not_doubled_and_clears_the_verifier_env(monkeypatch):

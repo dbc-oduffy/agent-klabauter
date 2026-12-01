@@ -81,6 +81,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import signal
 import sys
 import tempfile
 import threading
@@ -175,6 +176,8 @@ SPAWN_DEBOUNCE_SECS = breadcrumb.SPAWN_DEBOUNCE_SECS
 
 # `warm.server._IDLE_WATCHDOG_POLL_SECS` -- both ask "has this generation
 _SKEW_WATCHDOG_POLL_SECS = 5.0
+
+_ORPHAN_NO_CLIENT_SECS = 600.0
 
 # file itself (mirrors `warm.client.SERVER_ENTRY_SCRIPT` / `warm.server`'s
 ENTRY_SCRIPT = "coordinator_core/warm/supervisor.py"
@@ -888,6 +891,54 @@ class _ServerContext:
         self._ladder_gone = (
             idle.make_ladder_gone(Path(engine_root)) if engine_root is not None else None
         )
+        self._boot_ppid = os.getppid()
+        self._boot_root_inode = self._root_inode()
+        self._is_cache_entry = self._root_is_cache_entry()
+        self.last_admit_monotonic = time.monotonic()
+
+    def _root_inode(self) -> Optional[int]:
+        if self.engine_root is None:
+            return None
+        try:
+            return os.stat(self.engine_root).st_ino or None
+        except OSError:
+            return None
+
+    def _root_is_cache_entry(self) -> bool:
+        """True when the root is a baseline-cache entry; computed once at boot."""
+        if self.engine_root is None:
+            return False
+        try:
+            from coordinator_core.testing import baseline_cache
+
+            root = Path(self.engine_root)
+            return root.parent.name == baseline_cache.CACHE_DIRNAME and bool(
+                baseline_cache._SHA_RE.fullmatch(root.name)
+            )
+        except Exception:  # noqa: BLE001 -- an unreadable predicate must not stop boot
+            return False
+
+    def _root_is_gone(self) -> bool:
+        """True when the engine root is missing or its inode changed, or cwd no longer resolves."""
+        if self.engine_root is not None:
+            try:
+                inode = os.stat(self.engine_root).st_ino
+            except FileNotFoundError:
+                return True
+            except OSError:
+                inode = None
+            if inode and self._boot_root_inode and inode != self._boot_root_inode:
+                return True
+        try:
+            os.getcwd()
+        except OSError:
+            return True
+        return False
+
+    def _orphaned_with_no_clients(self) -> bool:
+        if not self._is_cache_entry or self.in_flight() != 0:
+            return False
+        return time.monotonic() - self.last_admit_monotonic >= _ORPHAN_NO_CLIENT_SECS
 
     def _compute_engine_token(self) -> Optional[str]:
         """This transport's own trust proof, SELF-STAMPED rather than read off a
@@ -972,6 +1023,12 @@ class _ServerContext:
         elif self._ladder_gone is not None and self._ladder_gone():
             idle.write_ladder_gone_tombstone(Path(self.engine_root))
             self.record_exit(telemetry.EXIT_REASON_IDLE_DEMOTION)
+            self.stop()
+        elif self._root_is_gone():
+            self.record_exit(telemetry.EXIT_REASON_DEGRADED, "root-gone")
+            self.stop()
+        elif self._orphaned_with_no_clients():
+            self.record_exit(telemetry.EXIT_REASON_IDLE_DEMOTION, "orphan-no-clients")
             self.stop()
 
     def _skew_watchdog_loop(self) -> None:
@@ -1211,6 +1268,7 @@ def _make_handler(ctx: "_ServerContext"):
 
             _park_while_handover_pending(ctx)
             ctx.in_flight.enter()
+            ctx.last_admit_monotonic = time.monotonic()
             released = False
 
             def _release_once() -> None:
@@ -1433,6 +1491,19 @@ def main() -> int:
         _release_election_handle(handle)
         raise
     httpd.RequestHandlerClass = _make_handler(ctx)
+
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        def _retire() -> None:
+            ctx.record_exit(telemetry.EXIT_REASON_OPERATOR_STOP, "sigterm")
+            ctx.stop()
+
+        threading.Thread(target=_retire, daemon=True, name="warm-http-sigterm-stop").start()
+
+    # trap: a detached spawn can leave SIGTERM at SIG_IGN, so install unconditionally.
+    try:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    except (ValueError, OSError):
+        pass
 
     port = httpd.server_address[1]
 

@@ -431,6 +431,18 @@ def test_end_of_run_report_with_findings_is_ok_and_returns_them(tmp_path):
     assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
 
 
+def test_end_of_run_verdicts_inside_headings_are_read(tmp_path):
+    _report(tmp_path, "game-dev", "## 1. Corpus basis used: PASS\n### 2. Thin topic settled as fact: FINDING\n## MISS\n")
+    out = _run(tmp_path, [_provider()], slot="end-of-run")
+    assert out["verdict"] == "ok" and [f["kind"] for f in out["findings"]] == ["FINDING", "MISS"]
+
+
+def test_an_unruled_report_names_its_first_line(tmp_path):
+    _report(tmp_path, "game-dev", "\n# Alignment report\nprose\n")
+    out = _run(tmp_path, [_provider()], slot="end-of-run")
+    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED and "first line: '# Alignment report'" in out["message"]
+
+
 @pytest.mark.parametrize("text", [None, "", "  \n", "prose with no rubric word\n", "pass miss finding in lowercase\n", "the aligner does not PASS this run\n", "note: this would MISS nothing\n", "Note: MISS in the middle\n"])
 def test_end_of_run_absent_empty_or_unruled_report_is_output_malformed(tmp_path, text):
     if text is not None:

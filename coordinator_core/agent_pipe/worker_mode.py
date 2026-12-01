@@ -29,8 +29,9 @@ from coordinator_core.agent_pipe.model_tiers import (
     GROK_EXECUTE_EFFORT,
     MUSE_EXECUTE_EFFORT,
     ModelSlotBlocked,
-    model_for_role,
+    model_for_agent,
 )
+from coordinator_core.agent_pipe.start_context import reduction
 
 WORKER_ENV = "COORDINATOR_AGENT_WORKER"
 
@@ -56,8 +57,12 @@ def lock_and_gitdir_add_dir_argv(repo=None) -> list[str]:
     return argv
 
 
+# invariant: muse's --disable-web-tools exists on `muse exec` only and vibe's --enabled-tools is headless-only, so the interactive argv takes neither.
+_HEADLESS_ONLY_REDUCTION = frozenset({"muse", "mistral"})
+
+
 class _WorkerArgv(Mapping):
-    """WORKER_ARGV view: static agent flags, the executor model resolved through model_for_role, and the codex writable roots, all on each read.
+    """WORKER_ARGV view: static agent flags, the executor model resolved through model_for_agent, and the codex writable roots, all on each read.
 
     Reading an agent whose executor slot is unverified (None) raises ModelSlotBlocked; membership and iteration never do.
     """
@@ -76,10 +81,11 @@ class _WorkerArgv(Mapping):
 
     def __getitem__(self, agent: str) -> tuple[str, ...]:
         flags = self._STATIC[agent]
-        argv = (*flags, "--model", model_for_role(agent, "executor"), *self._TAIL.get(agent, ()))
+        cut = () if agent in _HEADLESS_ONLY_REDUCTION else reduction(agent, "code")
+        argv = (*flags, "--model", model_for_agent(agent, "coordinator:executor"), *self._TAIL.get(agent, ()))
         if agent != "codex":
-            return argv
-        return (*argv, *settings_home_add_dir_argv(), *lock_and_gitdir_add_dir_argv())
+            return (*argv, *cut)
+        return (*argv, *settings_home_add_dir_argv(), *lock_and_gitdir_add_dir_argv(), *cut)
 
     def __contains__(self, agent: object) -> bool:
         return agent in self._STATIC
@@ -163,7 +169,7 @@ def preflight(
     if start_dir is not None and is_engine_repo(start_dir):
         return Preflight(False, "worker target is the agent-klabauter engine repo: workers do not land engine changes")
     try:
-        model_for_role(agent, "executor")
+        model_for_agent(agent, "coordinator:executor")
     except ModelSlotBlocked as exc:
         return Preflight(False, str(exc))
     try:

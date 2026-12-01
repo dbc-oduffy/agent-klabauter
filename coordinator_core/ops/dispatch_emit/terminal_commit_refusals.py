@@ -924,6 +924,21 @@ def _missing_run_outcome(params: object) -> Optional[dict]:
     )
 
 
+_DRIFT_PREFIX = "measured-rev-drift: "
+
+
+def _reason_without_own_touched(reason: str, run_dir: Path, worktree_root: Path) -> Optional[str]:
+    """`reason` (a ``measured-rev-drift: a, b`` one) minus the paths `drift_attribution.own_touched`
+    clears; None when none is left. A live-overlap clause is kept verbatim with the paths it names."""
+    from coordinator_core.ops.dispatch_emit import drift_attribution, measured_rev
+
+    head, marker, tail = reason[len(_DRIFT_PREFIX):].partition(measured_rev.LIVE_OVERLAP_MARKER)
+    paths = [p for p in head.split(", ") if p]
+    own = set(drift_attribution.own_touched(worktree_root, run_dir, paths))
+    left = [p for p in paths if p not in own]
+    return _DRIFT_PREFIX + ", ".join(left) + marker + tail if left else None
+
+
 def _measured_rev_drift_refusal(
     run_dir: Path, worktree_root: Path, verdict: dict, ledger: object, inline_review: object = None,
     resume_ledger: object = None,
@@ -969,6 +984,10 @@ def _measured_rev_drift_refusal(
         return None
     if fresh != reason:
         reason = detail = fresh
+    if test_leg_failure(inline_review) is not None and reason.startswith(_DRIFT_PREFIX):
+        reason = detail = _reason_without_own_touched(reason, run_dir, worktree_root)
+        if reason is None:
+            return None
     infra = test_infra_refusal(reason, inline_review)
     if infra is not None:
         return infra
@@ -1211,3 +1230,60 @@ def _unclaimed_refusal(recorded_pc: dict, unclaimed: list) -> dict:
         refused="own-post-checkpoint-hunks-unclaimed",
         paths=unclaimed,
     )
+
+
+def refusal_record_commit(worktree_root: Path, repo_root: Path, params: dict, reply: dict) -> dict:
+    """One record-only `commit_v2` of a refused run's owed record paths: `{record_commit: {sha (the tip when commit_v2 split the paths in two), paths}}` or `{record_commit: {error}}`, `{}` when none owed."""
+    run_id = params.get("run_id") if isinstance(params, dict) else None
+    if not isinstance(run_id, str) or not run_id:
+        return {}
+    from coordinator_core import dispatch_abandon
+    from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set
+    from coordinator_core.warm.entry_seam import OpUnavailableError
+
+    try:
+        if not record_dir(worktree_root, run_id).is_dir():
+            return {}
+        owed = run_record_set(worktree_root, run_id)
+        paths = [*owed.untracked, *owed.dirty_tracked]
+        if not paths:
+            return {}
+        supplied: dict = {}
+        refused, foreign = hrc._peer_hunks_excluded(worktree_root, run_id, list(owed.dirty_tracked), supplied)
+        paths = [p for p in paths if p not in refused]
+        if not paths:
+            return {"record_commit": {"error": "every owed record path holds a peer hunk", "withheld": sorted(refused)}}
+        left = dispatch_abandon.remaining()
+        if left is not None and left - dispatch_abandon.REPLY_MARGIN_SECS <= 0:
+            return {"record_commit": {"error": f"ceremony.commit_v2 step not started: {left:.1f}s left before the dispatch deadline"}}
+        commit_params: dict = {
+            "paths": paths,
+            "message": f"warp run {run_id}: record of refused terminal ({reply.get('refused')})",
+            "carry_stopped_runs": False,
+        }
+        if supplied:
+            commit_params["supplied_blobs"] = supplied
+        session_id = params.get("session_id")
+        from coordinator_core.git.commit_trailers import _UUID_RE
+
+        if isinstance(session_id, str) and _UUID_RE.fullmatch(session_id):
+            commit_params["session_id"] = session_id
+        landed = hrc._commit_v2_retrying_ref_cas(worktree_root, repo_root, commit_params)
+    except OpUnavailableError:
+        return {"record_commit": {"error": "ceremony.commit_v2 is not registered"}}
+    except Exception as exc:  # noqa: BLE001 -- the refusal stands whatever the record commit does
+        return {"record_commit": {"error": f"{type(exc).__name__}: {exc}"}}
+    if not isinstance(landed, dict) or not landed.get("committed"):
+        why = landed.get("error") or landed.get("refused") if isinstance(landed, dict) else repr(landed)
+        return {"record_commit": {"error": str(why or "ceremony.commit_v2 committed nothing")}}
+    process_sha = landed.get("process_sha")
+    out: dict = {"sha": process_sha or landed.get("sha"), "paths": sorted(paths)}
+    if process_sha:
+        out["shas"] = [landed.get("sha"), process_sha]
+    for key, value in foreign.items():
+        out.setdefault(key, value)
+    if refused:
+        out["withheld"] = sorted(refused)
+    return {"record_commit": out}

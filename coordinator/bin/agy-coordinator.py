@@ -40,12 +40,12 @@ def _plan_flags(extra: list[str]) -> list[str]:
         import cc_invoke
 
         cc_invoke.ensure_engine_on_path(__file__)
-        from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, model_for_role
+        from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, LAUNCH_TIERS, resolve
     except Exception:
         return []
     flags: list[str] = []
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
-        flags += ["--model", model_for_role("agy", "em")]
+        flags += ["--model", resolve("agy", LAUNCH_TIERS["em"])[1]]
     if not any(a == "--effort" or a.startswith("--effort=") for a in extra):
         flags += ["--effort", AGY_EM_EFFORT]
     return flags

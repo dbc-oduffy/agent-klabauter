@@ -13,13 +13,13 @@ spec.loader.exec_module(ac)
 
 
 def test_interactive_argv_skips_permissions_and_sets_em_defaults():
-    from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, resolve
 
     argv = ac.interactive_argv("agy", ["--add-dir", "/tmp/work"])
     assert argv[:2] == ["agy", "--dangerously-skip-permissions"]
     assert "-p" not in argv and "-r" not in argv
     assert argv[-2:] == ["--add-dir", "/tmp/work"]
-    assert argv[argv.index("--model") + 1] == model_for_role("agy", "em")
+    assert argv[argv.index("--model") + 1] == resolve("agy", 3)[1]
     assert argv[argv.index("--effort") + 1] == AGY_EM_EFFORT
 
 
@@ -53,13 +53,13 @@ def test_explicit_mode_or_sandbox_passes_through_without_the_bypass_flag(extra):
 
 
 def test_headless_argv_is_one_turn_without_resume():
-    from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, resolve
 
     argv = ac.headless_argv("agy", "hello", ["--add-dir", "/work"])
     assert "--dangerously-skip-permissions" in argv
     assert argv[argv.index("-p") + 1] == "hello"
     assert argv[argv.index("--output-format") + 1] == "json"
-    assert argv[argv.index("--model") + 1] == model_for_role("agy", "em")
+    assert argv[argv.index("--model") + 1] == resolve("agy", 3)[1]
     assert argv[argv.index("--effort") + 1] == AGY_EM_EFFORT
     assert argv[-2:] == ["--add-dir", "/work"]
     assert "-r" not in argv and "--conversation" not in argv

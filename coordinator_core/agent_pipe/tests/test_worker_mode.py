@@ -3,6 +3,7 @@ import pytest
 
 from coordinator_core._settings_home import settings_home
 from coordinator_core.agent_pipe import worker_mode as wm
+from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.ops.dispatch_emit import admission
 from pathlib import Path
 
@@ -27,35 +28,52 @@ def _busy() -> dict[str, float]:
 
 def test_argv_table_covers_the_worker_clis_with_a_source_each() -> None:
     assert set(wm.WORKER_ARGV) == {"codex", "grok", "agy", "mistral", "muse"} == set(wm.WORKER_ARGV_SOURCE)
-    from coordinator_core.agent_pipe.model_tiers import GROK_EXECUTE_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import GROK_EXECUTE_EFFORT, model_for_agent
 
     assert wm.WORKER_ARGV["codex"] == (
         "--sandbox", "workspace-write", "--ask-for-approval", "never",
-        "--model", model_for_role("codex", "executor"), "--add-dir", str(settings_home()),
-        *wm.lock_and_gitdir_add_dir_argv(),
+        "--model", model_for_agent("codex", "coordinator:executor"), "--add-dir", str(settings_home()),
+        *wm.lock_and_gitdir_add_dir_argv(), *reduction("codex", "code"),
     )
     assert wm.WORKER_ARGV["codex"][5] == "gpt-6.2-sol"
     assert "danger-full-access" not in wm.WORKER_ARGV["codex"]
     assert wm.WORKER_ARGV["grok"] == (
-        "--always-approve", "--model", model_for_role("grok", "executor"),
-        "--reasoning-effort", GROK_EXECUTE_EFFORT,
+        "--always-approve", "--model", model_for_agent("grok", "coordinator:executor"),
+        "--reasoning-effort", GROK_EXECUTE_EFFORT, *reduction("grok", "code"),
     )
+    assert reduction("grok", "code") and reduction("codex", "code")
+
+
+def test_worker_argv_drops_the_reduction_when_the_table_call_is_removed(monkeypatch) -> None:
+    monkeypatch.setattr(wm, "reduction", lambda family, profile: ())
+    assert "--disable-web-search" not in wm.WORKER_ARGV["grok"]
+    assert "--disable" not in wm.WORKER_ARGV["codex"]
+
+
+def test_agy_worker_argv_applies_the_table_entry_which_is_empty() -> None:
+    assert reduction("agy", "code") == ()
+    assert wm.WORKER_ARGV["agy"][0] == "--dangerously-skip-permissions"
+
+
+def test_interactive_muse_and_vibe_take_no_headless_only_flag() -> None:
+    assert not set(reduction("muse", "code")) & set(wm.WORKER_ARGV["muse"])
+    assert not set(reduction("mistral", "code")) & set(wm.WORKER_ARGV["mistral"])
 
 
 def test_mistral_worker_argv_carries_the_executor_model_and_no_add_dir() -> None:
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import model_for_agent
 
     argv = wm.WORKER_ARGV["mistral"]
-    assert argv == ("--auto-approve", "--model", model_for_role("mistral", "executor"))
+    assert argv == ("--auto-approve", "--model", model_for_agent("mistral", "coordinator:executor"))
     assert "--add-dir" not in argv
     assert "mistral" in wm.WORKER_ARGV_SOURCE["mistral"]
 
 
 def test_muse_worker_argv_is_unattended_with_the_executor_model_and_effort() -> None:
-    from coordinator_core.agent_pipe.model_tiers import MUSE_EXECUTE_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import MUSE_EXECUTE_EFFORT, model_for_agent
 
     argv = wm.WORKER_ARGV["muse"]
-    assert argv == ("--model", model_for_role("muse", "executor"), "--reasoning-effort", MUSE_EXECUTE_EFFORT)
+    assert argv == ("--model", model_for_agent("muse", "coordinator:executor"), "--reasoning-effort", MUSE_EXECUTE_EFFORT)
     assert "--yolo" not in argv
     assert "--add-dir" not in argv
     assert wm.worker_branch("muse", "box", "2026-11-30").endswith("/worker-muse-2026-11-30")
@@ -73,9 +91,10 @@ def test_agy_worker_argv_raises_blocked_naming_the_slot_and_never_runs_another_t
     from coordinator_core.agent_pipe import model_tiers
     from coordinator_core.agent_pipe.model_tiers import ModelSlotBlocked
 
-    monkeypatch.setitem(model_tiers.PROVIDER_TIER_MODELS["agy"], "sonnet", None)
+    for tier in ("1", "2"):
+        monkeypatch.setitem(model_tiers._TABLE["tiers"][tier], "agy", None)
     assert "agy" in wm.WORKER_ARGV
-    with pytest.raises(ModelSlotBlocked, match="agy has no verified sonnet slot for role executor"):
+    with pytest.raises(ModelSlotBlocked, match="agy has no verified 2 slot"):
         wm.WORKER_ARGV["agy"]
 
 
@@ -144,9 +163,10 @@ def test_agy_executor_is_blocked_naming_the_slot_and_never_falls_back(configured
     from coordinator_core.agent_pipe import model_tiers
 
     assert wm.preflight("agy", read_load=_quiet, box_holder=lambda: None).ok
-    monkeypatch.setitem(model_tiers.PROVIDER_TIER_MODELS["agy"], "sonnet", None)
+    for tier in ("1", "2"):
+        monkeypatch.setitem(model_tiers._TABLE["tiers"][tier], "agy", None)
     r = wm.preflight("agy", read_load=_quiet, box_holder=lambda: None)
-    assert not r.ok and "BLOCKED" in r.reason and "agy" in r.reason and "sonnet" in r.reason
+    assert not r.ok and "BLOCKED" in r.reason and "agy" in r.reason
     assert wm.preflight("grok", read_load=_quiet, box_holder=lambda: None).ok
 
 

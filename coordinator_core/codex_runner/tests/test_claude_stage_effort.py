@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from coordinator_core.agent_pipe.model_tiers import model_for_tier
+from coordinator_core.agent_pipe.model_tiers import resolve
 from coordinator_core.codex_runner import workflow
 
 
@@ -42,6 +42,18 @@ def test_haiku_low_stage_passes_model_and_effort(tmp_path, stub):
     assert argv[argv.index("--effort") + 1] == "low"
 
 
+def test_omitted_model_resolves_to_the_fallback_tier_alias(tmp_path, stub):
+    _run(tmp_path, {})
+    argv, = stub
+    assert argv[argv.index("--model") + 1] == "sonnet"
+
+
+def test_options_tier_selects_the_claude_column_alias(tmp_path, stub):
+    _run(tmp_path, {"tier": 3, "model": "haiku"})
+    argv, = stub
+    assert argv[argv.index("--model") + 1] == "opus"
+
+
 def test_omitted_effort_adds_no_flag(tmp_path, stub):
     _run(tmp_path, {"model": "haiku"})
     argv, = stub
@@ -65,7 +77,7 @@ def test_grok_haiku_low_argv(tmp_path, monkeypatch):
     options = {"model": "haiku", "effort": "low"}
     argv = workflow._family_argv("grok", tmp_path, model=workflow._grok_model(options),
                                  effort=workflow._grok_effort(options))
-    assert argv[argv.index("--model") + 1] == model_for_tier("grok", "haiku")
+    assert argv[argv.index("--model") + 1] == resolve("grok", 1)[1]
     assert argv[argv.index("--reasoning-effort") + 1] == "low"
 
 
@@ -74,7 +86,7 @@ def test_agy_haiku_low_argv(tmp_path, monkeypatch):
     options = {"model": "haiku", "effort": "low"}
     argv = workflow._family_argv("agy", tmp_path, model=workflow._agy_model(options),
                                  effort=workflow._agy_effort(options))
-    assert argv[argv.index("--model") + 1] == model_for_tier("agy", "haiku")
+    assert argv[argv.index("--model") + 1] == resolve("agy", 1)[1]
     assert argv[argv.index("--effort") + 1] == "low"
 
 

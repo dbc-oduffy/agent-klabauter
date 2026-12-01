@@ -188,8 +188,44 @@ def test_a_gate_reply_with_no_verdict_is_a_halt_never_a_pass(tmp_path: Path) -> 
     provs = [_prov("alpha")]
     for gate in ({}, None, "text"):
         out = _run(tmp_path, _pre(provs), _stubs(gate), pre=provs)
-        assert out["halted"]["cause"] == "output_malformed", gate
+        assert out["halted"]["cause"] == "gate_failed", gate
         assert out["basis"] == ""
+
+
+_PROSE = "coordinator-invoke dispatch.research_belt_gate ran once (PowerShell, no reconcile needed) with params {\"slot\": \"pre-planning\"}"
+
+
+@needs_node
+def test_relay_prose_without_a_verdict_halts_relay_unparseable_quoting_the_relay_never_the_provider(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    replies = {"pre-planning:alpha": {"value": "DONE provider wrote corpus-basis"}}
+    for bad in (_PROSE, {"stdout": _PROSE}, {"verdict": _PROSE}, {"foo": "bar"}, {"verdict": "see " + json.dumps({"slot": "pre-planning"})}):
+        out = _run(tmp_path, _pre(provs), _stubs(bad, replies, engine_op=False), pre=provs)
+        halted = out["halted"]
+        assert halted["cause"] == "relay_unparseable", bad
+        assert "ran once" in halted["reason"] or "foo" in halted["reason"] or "slot" in halted["reason"], bad
+        assert "provider reply" not in halted["reason"] and "DONE provider" not in halted["reason"], bad
+        assert all(f["cause"] != "output_malformed" for f in halted["failures"]), bad
+
+
+@needs_node
+def test_a_throwing_gate_halts_gate_failed_and_quotes_no_provider_reply(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    replies = {"pre-planning:alpha": {"value": "DONE provider wrote corpus-basis"}}
+    stubs = _stubs(replies=replies).replace("return _gate; };", "throw new Error('engineOp unavailable'); };")
+    out = _run(tmp_path, _pre(provs), stubs, pre=provs)
+    halted = out["halted"]
+    assert halted["cause"] == "gate_failed"
+    assert "engineOp unavailable" in halted["reason"]
+    assert "provider reply" not in halted["reason"] and "DONE provider" not in halted["reason"]
+
+
+@needs_node
+def test_a_gate_refusal_naming_a_plugin_still_attributes_to_that_plugin(tmp_path: Path) -> None:
+    provs = [_prov("alpha"), _prov("beta", "other")]
+    gate = {"verdict": "halt", "cause": "output_malformed", "plugin": "beta", "reason": "bad json"}
+    out = _run(tmp_path, _pre(provs), _stubs(gate, engine_op=False), pre=provs)
+    assert (out["halted"]["plugin"], out["halted"]["cause"]) == ("beta", "output_malformed")
 
 
 @needs_node
@@ -277,6 +313,7 @@ def test_without_engine_op_one_op_relay_agent_runs_the_gate(tmp_path: Path) -> N
     relays = [c for c in out["calls"] if c["kind"] == "agent" and c["opts"]["label"] == "research-belt-gate"]
     assert len(relays) == 1 and relays[0]["opts"]["agentType"] == "coordinator:op-relay"
     assert f"coordinator-invoke {legs.OP_RESEARCH_BELT_GATE}" in relays[0]["prompt"]
+    assert f" --repo '{REPO}'" in relays[0]["prompt"]
     assert out["halted"] is None and out["basis"]
 
 

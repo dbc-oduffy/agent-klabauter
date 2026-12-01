@@ -1,5 +1,13 @@
 """Routing choices do not fabricate higher tiers or Terra quality classification."""
-from coordinator_core.agent_pipe.model_tiers import model_for_tier, model_tier
+from coordinator_core.agent_pipe import model_tiers
+from coordinator_core.agent_pipe.model_tiers import model_tier
+
+_NUMBER = {"haiku": 1, "sonnet": 2, "opus": 3, "fable": 4, "mythos": 5}
+
+
+def model_for_tier(family, name):
+    """The family's table cell at a tier, None when the cell is unpopulated."""
+    return model_tiers._TABLE["tiers"][str(_NUMBER[name])][family]
 
 
 def test_catalogued_codex_roles_and_unknown_terra():
@@ -35,12 +43,12 @@ def test_documented_alias_and_deepseek_operational_roles():
 
 def test_muse_row_routes_every_role_to_the_one_run_verified_id():
     from coordinator_core.agent_pipe.model_tiers import (
-        MODEL_SOURCES, MUSE_EFFORTS, MUSE_EM_EFFORT, MUSE_EXECUTE_EFFORT, model_for_role, model_tier,
+        MODEL_SOURCES, MUSE_EFFORTS, MUSE_EM_EFFORT, MUSE_EXECUTE_EFFORT, model_tier,
     )
     assert MUSE_EFFORTS == {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
     assert (MUSE_EM_EFFORT, MUSE_EXECUTE_EFFORT) == ("high", "medium")
-    for role in ("executor", "reviewer", "planner", "em", "scout"):
-        assert model_for_role("muse", role) == "muse-wonder-1.0"
+    for tier in (1, 2, 3):
+        assert model_tiers.resolve("muse", tier) == (tier, "muse-wonder-1.0")
     for tier in ("haiku", "sonnet", "opus"):
         assert model_for_tier("muse", tier) == "muse-wonder-1.0"
     for tier in ("fable", "mythos"):
@@ -50,68 +58,51 @@ def test_muse_row_routes_every_role_to_the_one_run_verified_id():
     assert model_tier("muse", "muse-spark-1.3") == "unknown"
 
 
-def test_executor_is_each_familys_sonnet_slot():
-    from coordinator_core.agent_pipe.model_tiers import ROLE_TIERS, model_for_role
-    assert ROLE_TIERS["executor"] == "sonnet"
-    for family in ("codex", "grok", "mistral", "deepseek"):
-        assert model_for_role(family, "executor") == model_for_tier(family, "sonnet")
-    assert model_for_role("codex", "executor") == "gpt-6.2-sol"
-    assert model_for_role("claude", "executor") == "sonnet"
+def test_default_tier_is_the_sonnet_equivalent_for_every_family():
+    for family in ("claude", "codex", "grok", "agy", "mistral", "muse", "deepseek"):
+        assert model_tiers.model_for_agent(family, "x", "") == model_tiers.resolve(family, 2)[1]
+    assert model_tiers.model_for_agent("codex", "x", "") == "gpt-6.2-sol"
+    assert model_tiers.model_for_agent("claude", "x", "") == "sonnet"
 
 
-def test_planner_and_scout_roles_follow_opus_and_haiku_slots():
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+def test_scout_and_planner_definitions_follow_tiers_one_and_three():
     for family in ("codex", "grok", "agy"):
-        assert model_for_role(family, "planner") == model_for_tier(family, "opus")
-        assert model_for_role(family, "scout") == model_for_tier(family, "haiku")
-    assert model_for_role("grok", "scout") == "grok-4.5"
+        assert model_tiers.model_for_agent(family, "x", "---\ntier: 3\n---\n") == model_for_tier(family, "opus")
+        assert model_tiers.model_for_agent(family, "x", "---\ntier: 1\n---\n") == model_for_tier(family, "haiku")
+    assert model_tiers.model_for_agent("grok", "x", "---\ntier: 1\n---\n") == "grok-4.5"
 
 
-def test_reviewer_and_em_follow_opus_slot():
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
-    for role in ("reviewer", "em"):
-        assert model_for_role("grok", role) == "grok-4.7"
-        assert model_for_role("codex", role) == "gpt-6.2-sol"
-        assert model_for_role("claude", role) == "opus"
-
-
-def test_codex_opus_tier_roles_resolve_to_sol_and_attribute_frontier():
-    from coordinator_core.agent_pipe.model_tiers import MODEL_SOURCES, model_for_role
-    for role in ("reviewer", "planner", "em", "executor"):
-        model = model_for_role("codex", role)
-        assert model == "gpt-6.2-sol"
-        assert model_tier("codex", model) == "frontier"
-    assert model_for_role("codex", "scout") == "gpt-6-luna"
+def test_em_launch_and_codex_tier_three_resolve_to_sol_and_attribute_frontier():
+    for family, model in (("grok", "grok-4.7"), ("codex", "gpt-6.2-sol"), ("claude", "opus")):
+        assert model_tiers.model_for_agent(family, "em") == model
+    model = model_tiers.resolve("codex", 3)[1]
+    assert model == "gpt-6.2-sol"
+    assert model_tier("codex", model) == "frontier"
+    assert model_tiers.resolve("codex", 1)[1] == "gpt-6-luna"
     assert model_tier("codex", "gpt-6.1-sol") == "standard"
-    assert "gpt-6.2-astra" in MODEL_SOURCES["codex"] and "explicit name only" in MODEL_SOURCES["codex"]
+    assert "gpt-6.2-astra" in model_tiers.MODEL_SOURCES["codex"] and "explicit name only" in model_tiers.MODEL_SOURCES["codex"]
+
+
+def test_reviewer_tier_is_the_same_with_or_without_a_readable_definition(monkeypatch):
+    sonnet_def = "---\nmodel: sonnet\n---\n"
+    for definition in (None, "", sonnet_def):
+        monkeypatch.setattr(model_tiers, "_read_definition", lambda agent_type, d=definition: d)
+        assert model_tiers.model_for_agent("grok", "coordinator:code-reviewer") == "grok-4.7"
+        assert model_tiers.model_for_agent("codex", "coordinator:code-reviewer") == "gpt-6.2-sol"
+        assert model_tiers.model_for_agent("agy", "coordinator:code-reviewer") == "gemini-4-carbon"
+        assert model_tiers.model_for_agent("grok", "coordinator:executor") == "grok-4.7-build-fast"
+    assert model_tiers.model_for_agent("grok", "coordinator:code-reviewer", "---\ntier: 1\n---\n") == "grok-4.5"
+
+
+def test_retired_role_symbols_are_gone():
+    for name in ("ROLE_TIERS", "BASIS_FAMILY", "model_for_role", "model_for_tier"):
+        assert not hasattr(model_tiers, name), name
 
 
 def test_agy_executor_is_the_verified_neon_slot():
-    from coordinator_core.agent_pipe.model_tiers import MODEL_SOURCES, model_for_role
-    assert model_for_role("agy", "executor") == "gemini-4-neon"
-    assert "gemini-4-neon" in MODEL_SOURCES["agy"]
-    assert "antigravity.google/docs/cli/headless" in MODEL_SOURCES["agy"]
-
-
-def test_unverified_executor_slot_blocked_naming_slot_without_fallback(monkeypatch):
-    import pytest
-    from coordinator_core.agent_pipe import model_tiers
-    from coordinator_core.agent_pipe.model_tiers import ModelSlotBlocked, model_for_role
-    monkeypatch.setitem(model_tiers.PROVIDER_TIER_MODELS["agy"], "sonnet", None)
-    with pytest.raises(ModelSlotBlocked) as exc:
-        model_for_role("agy", "executor")
-    assert "BLOCKED" in str(exc.value) and "agy" in str(exc.value) and "sonnet" in str(exc.value)
-    assert (exc.value.family, exc.value.tier) == ("agy", "sonnet")
-    assert model_for_role("agy", "reviewer") == "gemini-4-carbon"
-
-
-def test_unknown_role_or_family_is_a_value_error():
-    import pytest
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
-    with pytest.raises(ValueError):
-        model_for_role("codex", "janitor")
-    with pytest.raises(ValueError):
-        model_for_role("nope", "executor")
+    assert model_tiers.model_for_agent("agy", "coordinator:executor", "---\nmodel: sonnet\n---\n") == "gemini-4-neon"
+    assert "gemini-4-neon" in model_tiers.MODEL_SOURCES["agy"]
+    assert "antigravity.google/docs/cli/headless" in model_tiers.MODEL_SOURCES["agy"]
 
 
 def test_current_mistral_routing_avoids_deprecated_medium():
@@ -132,3 +123,102 @@ def test_catalogued_agy_gemini4_roles_and_legacy_attribution():
     assert model_tier("agy", "gemini-4-hydrogen") == "standard"
     assert model_tier("agy", "gemini-4-argon") == "frontier"
     assert model_tier("agy", "gemini-3.8-flash") == "standard"
+
+
+FAMILIES = ("claude", "codex", "grok", "agy", "mistral", "muse", "deepseek")
+
+
+def test_table_has_every_family_column_on_every_tier():
+    import json
+    from pathlib import Path
+    from coordinator_core.agent_pipe import model_tiers
+    table = json.loads((Path(model_tiers.__file__).with_name("model-tiers.json")).read_text(encoding="utf-8"))
+    assert sorted(table["tiers"]) == ["1", "2", "3", "4", "5"]
+    assert (table["fallback_tier"], table["launch_tiers"], table["agent_tiers"]) == (2, {"em": 3}, {"code-reviewer": 3})
+    for row in table["tiers"].values():
+        assert sorted(row) == sorted(FAMILIES)
+    assert [table["tiers"][str(n)]["claude"] for n in range(1, 6)] == ["haiku", "sonnet", "opus", "fable", "mythos"]
+    assert set(table["sources"]) == set(FAMILIES)
+
+
+def test_resolve_exact_cells_and_never_astra():
+    from coordinator_core.agent_pipe.model_tiers import PROVIDER_TIER_MODELS, resolve
+    assert resolve("codex", 3) == (3, "gpt-6.2-sol")
+    assert resolve("codex", 1) == (1, "gpt-6-luna")
+    assert resolve("claude", 5) == (5, "mythos")
+    for family, cells in PROVIDER_TIER_MODELS.items():
+        assert not any(cell and "astra" in cell for cell in cells.values()), family
+
+
+def test_null_cell_walks_down_and_stamps_tier_used():
+    from coordinator_core.agent_pipe.model_tiers import resolve
+    assert resolve("grok", 5) == (3, "grok-4.7")
+    assert resolve("codex", 4) == (3, "gpt-6.2-sol")
+    assert resolve("claude", 4) == (4, "fable")
+
+
+def test_absent_or_unknown_tier_uses_fallback_for_every_family():
+    from coordinator_core.agent_pipe.model_tiers import resolve
+    for family in FAMILIES:
+        expected = resolve(family, 2)
+        assert expected[0] == 2
+        for bad in (None, 0, 9, -1, "x", True, 2.5, ""):
+            assert resolve(family, bad) == expected, (family, bad)
+    assert resolve("codex", "3") == (3, "gpt-6.2-sol")
+
+
+def test_resolve_blocks_when_no_cell_at_or_below_tier(monkeypatch):
+    import pytest
+    from coordinator_core.agent_pipe import model_tiers
+    monkeypatch.setitem(model_tiers._TABLE["tiers"]["1"], "agy", None)
+    monkeypatch.setitem(model_tiers._TABLE["tiers"]["2"], "agy", None)
+    with pytest.raises(model_tiers.ModelSlotBlocked) as exc:
+        model_tiers.resolve("agy", 2)
+    assert (exc.value.family, exc.value.tier) == ("agy", 2)
+    assert model_tiers.resolve("agy", 3) == (3, "gemini-4-carbon")
+
+
+def test_resolve_unknown_family_is_a_value_error():
+    import pytest
+    from coordinator_core.agent_pipe.model_tiers import resolve
+    with pytest.raises(ValueError):
+        resolve("nope", 2)
+
+
+def test_tier_of_definition_precedence_and_malformed_inputs():
+    from coordinator_core.agent_pipe.model_tiers import tier_of_definition
+    assert tier_of_definition("---\nname: x\ntier: 4\nmodel: haiku\n---\nbody\n") == 4
+    assert tier_of_definition("---\nname: x\ntier: '3'  # note\n---\n") == 3
+    assert tier_of_definition("---\nmodel: opus\n---\n") == 3
+    assert tier_of_definition("---\nmodel: Haiku\n---\n") == 1
+    assert tier_of_definition("---\nmodel: fable\n---\n") == 4
+    for text in ("---\ntier: 9\n---\n", "---\ntier: x\n---\n", "---\ntier: 9\nmodel: opus\n---\n",
+                 "---\nname: x\n---\n", "---\nmodel: gpt-6\n---\n", "no frontmatter\ntier: 5\n", "", "---\ntier: 5\n"):
+        assert tier_of_definition(text) == 2, text
+    assert tier_of_definition(None) == 2
+
+
+def test_model_for_agent_uses_definition_launch_tier_and_fallback():
+    from coordinator_core.agent_pipe.model_tiers import model_for_agent
+    opus_def = "---\nmodel: opus\n---\n"
+    assert model_for_agent("codex", "x", opus_def) == "gpt-6.2-sol"
+    assert model_for_agent("grok", "x", "---\ntier: 1\n---\n") == "grok-4.5"
+    assert model_for_agent("grok", "x", "---\ntier: 5\n---\n") == "grok-4.7"
+    assert model_for_agent("grok", "em") == "grok-4.7"
+    assert model_for_agent("claude", "em") == "opus"
+    assert model_for_agent("claude", "x", "") == "sonnet"
+
+
+def test_model_for_agent_reads_the_real_definition_or_falls_back(monkeypatch):
+    from coordinator_core.agent_pipe import model_tiers
+    monkeypatch.setattr(model_tiers, "_read_definition", lambda agent_type: "---\nmodel: haiku\n---\n")
+    assert model_tiers.model_for_agent("claude", "coordinator:scout") == "haiku"
+    monkeypatch.setattr(model_tiers, "_read_definition", lambda agent_type: None)
+    assert model_tiers.model_for_agent("claude", "coordinator:missing") == "sonnet"
+
+
+def test_model_tier_and_agent_follow_the_one_table(monkeypatch):
+    from coordinator_core.agent_pipe import model_tiers
+    monkeypatch.setitem(model_tiers._TABLE["tiers"]["3"], "agy", "gemini-test-opus")
+    assert model_tiers.model_for_agent("agy", "x", "---\ntier: 3\n---\n") == "gemini-test-opus"
+    assert model_tiers.model_tier("agy", "gemini-test-opus") == "frontier"

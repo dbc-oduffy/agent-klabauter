@@ -16,7 +16,7 @@ def test_no_model_names_engine_route_and_worker_tier_without_deny(host, tool):
     out = tool_policy.evaluate(_call(host, tool))
     text = out["additionalContext"]
     assert "engine_ask.submit" in text
-    assert model_tiers.model_for_tier(host, "sonnet") in text
+    assert model_tiers.model_for_agent(host, "coordinator:executor") in text
     assert "permissionDecision" not in out
 
 
@@ -24,17 +24,18 @@ def test_no_model_names_engine_route_and_worker_tier_without_deny(host, tool):
 def test_explicit_model_keeps_the_engine_steer_but_names_no_model(host, tool):
     out = tool_policy.evaluate(_call(host, tool, model="chosen-model-x"))
     assert "engine_ask.submit" in out["additionalContext"]
-    assert model_tiers.model_for_tier(host, "sonnet") not in out["additionalContext"]
+    assert model_tiers.model_for_agent(host, "coordinator:executor") not in out["additionalContext"]
 
 
 @pytest.mark.parametrize("host", ["codex", "mistral", "muse"])
 def test_worker_model_comes_from_the_tier_table(host, monkeypatch):
-    monkeypatch.setitem(model_tiers.PROVIDER_TIER_MODELS, host, {**model_tiers.PROVIDER_TIER_MODELS[host], "sonnet": "tier-table-sentinel"})
+    monkeypatch.setitem(model_tiers._TABLE["tiers"]["2"], host, "tier-table-sentinel")
     assert "tier-table-sentinel" in tool_policy.evaluate(_call(host, "spawn_agent"))["additionalContext"]
 
 
 def test_unfilled_worker_slot_still_steers_without_inventing_a_model(monkeypatch):
-    monkeypatch.setitem(model_tiers.PROVIDER_TIER_MODELS, "codex", {**model_tiers.PROVIDER_TIER_MODELS["codex"], "sonnet": None})
+    for tier in ("1", "2"):
+        monkeypatch.setitem(model_tiers._TABLE["tiers"][tier], "codex", None)
     text = tool_policy.evaluate(_call("codex", "spawn_agent"))["additionalContext"]
     assert "engine_ask.submit" in text and "worker tier" not in text
 

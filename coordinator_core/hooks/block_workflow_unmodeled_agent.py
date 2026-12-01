@@ -57,6 +57,7 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from coordinator_core._hook_envelope import no_advisory, payload_of, rewrite_input
+from coordinator_core.agent_pipe.model_tiers import CLAUDE_ALIASES, FALLBACK_TIER, resolve, tier_of_definition
 from coordinator_core.ipc import register_op
 
 GUARD_NAME = "block-workflow-unmodeled-agent"
@@ -503,30 +504,41 @@ def _scan_agent_call_options(buf: str, mask: "bytearray") -> "list[dict]":
 #: Name of the function every `agent()` call routes its options through.
 AGENT_TIER_FN = "__agentTier"
 #: Model of an `agent()` call whose agentType names no definition (or names none).
-DEFAULT_AGENT_MODEL = "sonnet"
+def _resolve_claude(tier: object) -> "tuple[int, str]":
+    return resolve("claude", tier)
+
+
+DEFAULT_AGENT_TIER, DEFAULT_AGENT_MODEL = _resolve_claude(FALLBACK_TIER)
 #: PM-held key whose value names the one model every agent gets.
 FORCED_MODEL_KEY = "COORDINATOR_OVERRIDE_WORKFLOW_MODEL_GUARD"
 FORCEABLE_MODELS = frozenset({"haiku", "sonnet", "opus"})
 _TIER_FN_LINE = re.compile(r"\nfunction " + re.escape(AGENT_TIER_FN) + r"\(o\)\{[^\n]*\}\n")
+_CLAUDE_ALIAS_TIER = {alias: n for n, alias in CLAUDE_ALIASES.items()}
 
 
-def agent_tier_table() -> "dict[str, str]":
-    """`{"coordinator:<type>": model}` from each agent definition's frontmatter `model:`, the one tier source."""
+def agent_tier_table() -> "dict[str, dict[str, object]]":
+    """`{"coordinator:<type>": {"tier": N, "model": alias}}` from each agent definition, resolved through the claude column."""
     agents = _agents_dir()
-    table: "dict[str, str]" = {}
+    table: "dict[str, dict[str, object]]" = {}
     for path in sorted(agents.glob("*.md")) if agents is not None else ():
-        tier = _definition_tier(path)
-        if tier:
-            table[f"{_COORDINATOR_AGENT_TYPE_PREFIX}{path.stem}"] = tier
+        try:
+            text = path.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        tier, model = _resolve_claude(tier_of_definition(text))
+        table[f"{_COORDINATOR_AGENT_TYPE_PREFIX}{path.stem}"] = {"tier": tier, "model": model}
     return table
 
 
-def pin_agent_tiers(script: str, table: "dict[str, str]", forced: "str | None" = None) -> "tuple[str, int]":
+def pin_agent_tiers(
+    script: str, table: "dict[str, dict[str, object]]", forced: "str | None" = None
+) -> "tuple[str, int]":
     """``script`` with every `agent()` call's options routed through `__agentTier`, and the count wrapped.
 
-    invariant: an agent's model is its agentType's definition tier, else sonnet; any `model:` the
-    script passes is overwritten, so neither a literal, a runtime expression nor the session model picks it.
-    ``forced`` (the PM key's value) replaces any emitted tier function with one returning that model.
+    invariant: an agent's tier and model are its agentType's definition entry, else the fallback tier;
+    any `model:` the script passes is overwritten, so neither a literal, a runtime expression nor the
+    session model picks it. ``forced`` (the PM key's value) replaces any emitted tier function with one
+    returning that model and its claude-column tier.
     """
     string_mask, comment_mask = _scan_masks(script)
     mask = bytearray((int.from_bytes(string_mask, "big") | int.from_bytes(comment_mask, "big")).to_bytes(len(script), "big"))
@@ -551,10 +563,12 @@ def pin_agent_tiers(script: str, table: "dict[str, str]", forced: "str | None" =
         script = script[:at] + text + script[at:]
     head = f"\nfunction {AGENT_TIER_FN}(o){{const t=(o&&typeof o==='object')?o:{{}};"
     if forced is not None:
-        script = _TIER_FN_LINE.sub("\n", script) + f"{head}return {{...t,model:'{forced}'}};}}\n"
+        forced_tier = _CLAUDE_ALIAS_TIER.get(forced, DEFAULT_AGENT_TIER)
+        script = _TIER_FN_LINE.sub("\n", script) + f"{head}return {{...t,model:'{forced}',tier:{forced_tier}}};}}\n"
     elif f"function {AGENT_TIER_FN}(" not in script:
         tiers = json.dumps(table, sort_keys=True)
-        script += f"{head}return {{...t,model:({tiers})[t.agentType]??'{DEFAULT_AGENT_MODEL}'}};}}\n"
+        fallback = json.dumps({"tier": DEFAULT_AGENT_TIER, "model": DEFAULT_AGENT_MODEL}, sort_keys=True)
+        script += f"{head}const e=({tiers})[t.agentType]??{fallback};return {{...t,model:e.model,tier:e.tier}};}}\n"
     return script, wrapped
 
 

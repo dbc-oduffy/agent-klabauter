@@ -10,7 +10,8 @@ No login probe runs outside this detached worker.
 """
 from __future__ import annotations
 
-from coordinator_core.agent_pipe.model_tiers import model_for_role
+from coordinator_core.agent_pipe.model_tiers import model_for_agent
+from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.identity_env import provider_identity_env
 
 import json
@@ -92,14 +93,14 @@ def build_argv(
 ) -> list[str]:
     """The grok spawn argv: one-shot streaming-json in read-only tool allowlist; auto-approve flags are refused.
 
-    `model` None selects the reviewer-role id (this argv is read-only). A caller that already chose a model passes it once.
+    `model` None selects the code-reviewer agent's tier model (this argv is read-only). A caller that already chose a model passes it once.
     """
-    chosen = model_for_role("grok", "reviewer") if model is None else model
+    chosen = model_for_agent("grok", "coordinator:code-reviewer") if model is None else model
     argv = [
         *prefix, "-p", prompt,
         "--output-format", "streaming-json",
         "--tools", "Read,Grep",
-        "--no-subagents", "--no-plan", "--no-auto-update",
+        "--no-subagents", "--no-plan", "--no-auto-update", *reduction("grok", "read"),
         "--max-turns", str(max_turns),
         "-s", session_id or str(uuid.uuid4()),
     ]

@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 import jsonschema
 
+from coordinator_core.agent_pipe.start_context import profile_for, reduction, reduction_env
 from coordinator_core.codex_runner.agy import AgyUnavailable, resolve_agy
 from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
 from coordinator_core.codex_runner.capture_provider import captured_usage, spawn_collector
@@ -49,7 +50,8 @@ from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.agent_pipe.agy import family_stage_argv
 from coordinator_core.agent_pipe.mistral import MistralAdapter
 from coordinator_core.agent_pipe.model_tiers import (
-    AGY_EFFORTS, CLAUDE_EFFORTS, GROK_EFFORTS, MUSE_EFFORTS, model_for_tier,
+    AGY_EFFORTS, CLAUDE_ALIASES, CLAUDE_EFFORTS, GROK_EFFORTS, MUSE_EFFORTS, ModelSlotBlocked,
+    resolve,
 )
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
 from coordinator_core.ops.workflow_fire.headless_agents import fill_omitted_nullable, unwrap_rpc_envelope
@@ -709,21 +711,75 @@ def _persona(agent_type: str | None) -> str:
     raise AgentFailed(f"agent definition missing: {agent_type}")
 
 
-def _codex_model(options: dict) -> str | None:
-    explicit = options.get("codexModel")
+_TIER_OF_ALIAS = {alias: number for number, alias in CLAUDE_ALIASES.items()}
+_TIER_RESOLVED_BACKENDS = ("codex", "grok", "claude")
+_EXPLICIT_MODEL_KEY = {"codex": "codexModel", "grok": "grokModel"}
+
+
+def _requested_tier(options: dict) -> int | None:
+    """options.tier (an int), else the tier of the claude-column alias in options.model; None when neither is set."""
+    tier = options.get("tier")
+    if tier is not None:
+        if isinstance(tier, bool) or not isinstance(tier, int):
+            raise AgentFailed(f"tier must be an integer tier number, got {tier!r}")
+        return tier
+    alias = options.get("model")
+    if alias is None:
+        return None
+    if not isinstance(alias, str) or alias.strip() not in _TIER_OF_ALIAS:
+        raise AgentFailed(f"model must be an explicit known Workflow tier, got {alias!r}")
+    return _TIER_OF_ALIAS[alias.strip()]
+
+
+def _resolve_launch(family: str, options: dict) -> tuple[int | None, str]:
+    """(resolved_tier, model) for a codex, grok or claude launch.
+
+    An explicit codexModel or grokModel is the named bypass: resolved_tier is None and the model is
+    the id asked for. Otherwise the tier comes from _requested_tier and the model from the numbered
+    table via resolve(); an absent tier is the table's fallback tier, a null cell resolves down.
+    """
+    key = _EXPLICIT_MODEL_KEY.get(family)
+    explicit = options.get(key) if key else None
     if explicit is not None:
         if not isinstance(explicit, str) or not explicit.strip():
-            raise AgentFailed("codexModel must be a non-empty native model ID")
-        return explicit
-    tier = options.get("model")
-    if tier is None:
-        return None
-    if not isinstance(tier, str) or not tier.strip():
-        raise AgentFailed("model must be an explicit known Workflow tier")
-    model = model_for_tier("codex", tier)
-    if not model:
-        raise AgentFailed(f"no verified Codex model mapping for Workflow tier {tier!r}")
-    return model
+            raise AgentFailed(f"{key} must be a non-empty native model ID")
+        return None, explicit
+    try:
+        return resolve(family, _requested_tier(options))
+    except ModelSlotBlocked as exc:
+        raise AgentFailed(str(exc)) from exc
+
+
+def _resolved_stamp(backend: str, options: dict) -> tuple[int | None, str | None]:
+    """The (resolved_tier, resolved_model) a receipt records; (None, None) for a backend the table does not route here."""
+    if backend not in _TIER_RESOLVED_BACKENDS:
+        return None, None
+    try:
+        return _resolve_launch(backend, options)
+    except AgentFailed:
+        return None, None
+
+
+def _model_matches(backend: str, resolved: str, observed: str) -> bool:
+    """Observed model equals the resolved id; a claude alias also matches the full id that contains it."""
+    if observed == resolved:
+        return True
+    return backend == "claude" and resolved.lower() in observed.lower()
+
+
+def _halt_on_model_mismatch(receipt: dict) -> None:
+    """Raise AgentFailed when the spawn observably ran a model other than the table-resolved one; an unobserved model, or an explicit codexModel/grokModel bypass (resolved_tier None), never halts."""
+    resolved, observed = receipt.get("resolved_model"), receipt.get("observed_model")
+    if receipt.get("resolved_tier") is None or not resolved or not observed or _model_matches(receipt.get("backend"), resolved, observed):
+        return
+    raise AgentFailed(
+        f"{receipt.get('backend')} agent ran model {observed!r} but the tier table resolved "
+        f"{resolved!r} (tier {receipt.get('resolved_tier')})"
+    )
+
+
+def _codex_model(options: dict) -> str:
+    return _resolve_launch("codex", options)[1]
 
 
 def _codex_effort(options: dict, model: str | None, env: dict) -> str | None:
@@ -752,22 +808,9 @@ def _codex_effort(options: dict, model: str | None, env: dict) -> str | None:
     return effort
 
 
-def _grok_model(options: dict) -> str | None:
-    """Native Grok id for a Workflow tier, or an explicit grokModel. Omitted tier keeps the CLI default."""
-    explicit = options.get("grokModel")
-    if explicit is not None:
-        if not isinstance(explicit, str) or not explicit.strip():
-            raise AgentFailed("grokModel must be a non-empty native model ID")
-        return explicit
-    tier = options.get("model")
-    if tier is None:
-        return None
-    if not isinstance(tier, str) or not tier.strip():
-        raise AgentFailed("model must be an explicit known Workflow tier")
-    model = model_for_tier("grok", tier)
-    if not model:
-        raise AgentFailed(f"no verified Grok model mapping for Workflow tier {tier!r}")
-    return model
+def _grok_model(options: dict) -> str:
+    """Native Grok id from the numbered tier table, or an explicit grokModel."""
+    return _resolve_launch("grok", options)[1]
 
 
 def _grok_effort(options: dict) -> str | None:
@@ -1268,10 +1311,7 @@ def _agy_model(options: dict) -> str | None:
         return None
     if not isinstance(tier, str) or not tier.strip():
         raise AgentFailed("model must be an explicit known Workflow tier")
-    model = model_for_tier("agy", tier)
-    if not model:
-        raise AgentFailed(f"no verified Agy model mapping for Workflow tier {tier!r}")
-    return model
+    return _resolve_launch("agy", options)[1]
 
 
 def _agy_effort(options: dict) -> str | None:
@@ -1316,10 +1356,7 @@ def _mapped_model(family: str, options: dict) -> str | None:
         return None
     if not isinstance(tier, str) or not tier.strip():
         raise AgentFailed("model must be an explicit known Workflow tier")
-    model = model_for_tier(family, tier)
-    if not model:
-        raise AgentFailed(f"no verified {family} model mapping for Workflow tier {tier!r}")
-    return model
+    return _resolve_launch(family, options)[1]
 
 
 def _muse_effort(options: dict) -> str | None:
@@ -1355,15 +1392,15 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
     matching Codex's separation of model and effort. A grok stage with a Workflow tier gets that
     tier's native model and, when set, its reasoning effort. Omitted model and effort stay with the
     CLI. Stages stay single-agent. A grok op-relay or commit-stage child gets only a
-    coordinator-invoke allow rule.
+    coordinator-invoke allow rule. Every arm appends start_context.reduction(family, profile_for(agent_type)).
     """
     try:
         if backend == "grok":
             # acceptEdits still prompts for a shell command, and a headless run cannot
             # ask. A general stage therefore uses bypassPermissions. An invoke-only
             # child keeps one coordinator-invoke rule: the absolute launcher on POSIX,
-            # because the prompt rewrite expands ${COORDINATOR_SETTINGS_HOME:-...}/bin/<cli>
-            # and a bare-name rule does not match that path.
+            # because the prompt rewrite expands the settings-home default into the
+            # bin directory's cli path, and a bare-name rule does not match that path.
             if agent_type in _INVOKE_ONLY_AGENT_TYPES:
                 permission_mode = "acceptEdits"
                 if os.name == "nt":
@@ -1383,7 +1420,7 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
             argv = [*resolve_grok(), "--prompt-file", str(artifact_dir / "prompt.txt"),
                     "--output-format", output_format, "--permission-mode", permission_mode,
                     *[flag for rule in allows for flag in ("--allow", rule)],
-                    "--no-subagents", "--no-auto-update"]
+                    "--no-subagents", "--no-auto-update", *reduction("grok", profile_for(agent_type))]
             if model:
                 argv += ["--model", model]
             if effort:
@@ -1391,7 +1428,7 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
             return argv
         if backend == "muse":
             argv = [*_resolve_family_cli("muse"), "exec", "--json", "--contributor-mode", "off",
-                    "--prompt-file", str(artifact_dir / "prompt.txt")]
+                    "--prompt-file", str(artifact_dir / "prompt.txt"), *reduction("muse", profile_for(agent_type))]
             if model:
                 argv += ["--model", model]
             if effort:
@@ -1399,7 +1436,8 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
             return argv
         if backend == "mistral":
             argv = [*_resolve_family_cli("mistral"), "--prompt-file", str(artifact_dir / "prompt.txt"),
-                    "--output", "streaming", "--auto-approve", "--trust"]
+                    "--output", "streaming", "--auto-approve", "--trust",
+                    *reduction("mistral", profile_for(agent_type))]
             if model:
                 argv += ["--model", model]
             if effort:
@@ -1407,12 +1445,12 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
             return argv
         if backend != "agy":
             raise AgentFailed(f"unknown family backend: {backend}")
-        return family_stage_argv(
+        return [*family_stage_argv(
             resolve_agy(),
             log_file=str(artifact_dir / _AGY_LOG_NAME),
             model=model,
             effort=effort,
-        )
+        ), *reduction("agy", profile_for(agent_type))]
     except (GrokUnavailable, AgyUnavailable) as exc:
         raise AgentFailed(f"{backend} executable unavailable: {exc}") from exc
 
@@ -1552,6 +1590,12 @@ def _save_process(artifact_dir: Path, proc, backend: str, options: dict, request
         **_event_provenance(artifact_dir / "stdout.jsonl", backend),
     }
     _join_startup_model(receipt)
+    resolved_tier, resolved_model = _resolved_stamp(backend, options)
+    observed = receipt.get("model")
+    receipt.update(
+        resolved_tier=resolved_tier, resolved_model=resolved_model,
+        observed_model=observed.strip() if isinstance(observed, str) and observed.strip() not in ("", "unknown") else None,
+    )
     if pending_capture:
         receipt['canonical_usage'] = {'status': 'incomplete', 'reason': 'provider collector still draining'}
     elif provider_trace is not None:
@@ -1772,6 +1816,20 @@ def _restricted_worker_argv(native_cli, policy_file, repo_root, last, *, commit_
     ]
 
 
+_LENGTH_RULES = {"maxLength", "minLength", "maxItems", "minItems", "maxProperties", "minProperties"}
+
+
+def _reply_diagnostic(exc: BaseException) -> str:
+    """Bounded diagnostic; a schema violation leads with field path, rule, limit and actual length so the offending value cannot push them out."""
+    if not isinstance(exc, jsonschema.ValidationError):
+        return str(exc)[:400]
+    path = "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in exc.absolute_path).lstrip(".") or "<root>"
+    head = f"field {path} violates {exc.validator} {json.dumps(exc.validator_value, default=str)[:80]}"
+    if exc.validator in _LENGTH_RULES and hasattr(exc.instance, "__len__"):
+        head += f" (actual length {len(exc.instance)})"
+    return f"{head}: {exc.message}"[:400]
+
+
 def run_agent(
     prompt: str,
     options: dict[str, Any] | None,
@@ -1948,7 +2006,8 @@ def run_agent(
                 commit_worker=options.get("agentType") == _COMMIT_AGENT_TYPE, overlay_verifier=overlay_verifier,
             )
         else:
-            argv = codex_family_stage_argv(native_cli, "--ephemeral", "-o", str(last))
+            argv = codex_family_stage_argv(
+                native_cli, "--ephemeral", "-o", str(last), *reduction("codex", profile_for(options.get("agentType"))))
         capture_root = os.environ.get("COORDINATOR_PROVIDER_EVIDENCE_DIR")
         if capture_root:
             selected_policy = os.environ.get("COORDINATOR_CODEX_WORKER_POLICY_FILE") if _gate_reask else (
@@ -1990,8 +2049,8 @@ def run_agent(
         argv = [executable, "-p", "--output-format", "json"]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
-        if options.get("model"):
-            argv += ["--model", str(options["model"])]
+        claude_model = _resolve_launch("claude", options)[1]
+        argv += ["--model", claude_model]
         if claude_effort is not None:
             argv += ["--effort", claude_effort]
         argv += _operation_allow(options)
@@ -2002,6 +2061,7 @@ def run_agent(
         family_effort = {"agy": _agy_effort, "grok": _grok_effort,
                          "muse": _muse_effort, "mistral": _mistral_effort}[backend](options)
         argv = _family_argv(backend, artifact_dir, options.get("agentType"), family_model, family_effort)
+        env.update(reduction_env(backend, profile_for(options.get("agentType"))))
     else:
         raise AgentFailed(f"unknown agent backend: {backend}")
     stdin_text = full_prompt
@@ -2050,7 +2110,8 @@ def run_agent(
     finally:
         if backend == "codex":
             writeback_codex_auth(env)
-    requested_model = model if backend == "codex" else (family_model if backend in _FAMILY_BACKENDS and family_model is not None else options.get("model"))
+    requested_model = (model if backend == "codex" else claude_model if backend == "claude"
+                       else family_model if backend in _FAMILY_BACKENDS and family_model is not None else options.get("model"))
     receipt = _save_process(artifact_dir, proc, backend, options, requested_model,
                   broker_root_session_id=parent_session_id, broker_request_id=request_id,
                   broker_fire_id=fire_id, usage_owner_session_id=usage_owner_session_id, provider_trace=provider_trace)
@@ -2060,6 +2121,7 @@ def run_agent(
             f"{backend} agent exited {proc.returncode}; see {artifact_dir / 'stderr.txt'} "
             f"and {artifact_dir / 'stdout.jsonl'}"
         )
+    _halt_on_model_mismatch(receipt)
     text = None
     try:
         if backend == "claude":
@@ -2094,8 +2156,8 @@ def run_agent(
             jsonschema.validate(value, schema)
     except (OSError, ValueError, KeyError, jsonschema.ValidationError) as exc:
         if not codex_structured_reply or _gate_reask:
-            raise AgentFailed(f"{backend} returned no schema-valid result: {exc}") from exc
-        diagnostic = (exc.message if isinstance(exc, jsonschema.ValidationError) else str(exc))[:400]
+            raise AgentFailed(f"{backend} returned no schema-valid result: {_reply_diagnostic(exc)}") from exc
+        diagnostic = _reply_diagnostic(exc)
         raw_path = None
         if text:
             # last.txt is unlinked on a reused directory; the journal needs a path that outlives it.

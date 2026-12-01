@@ -55,12 +55,12 @@ def _grok_head(platform="linux", settings_home=None, *, model=True, effort=True)
     suffix = ".exe" if platform == "win32" else ""
     workers = [a for n in ("sizing-assemble", "coordinator-doc-new")
                for a in ("--allow", f"Bash({bin_dir / (n + suffix)}:*)")]
-    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, resolve
 
     body = ["--permission-mode", "auto",
             *[a for op in _GROK_OPS for a in ("--allow", f"Bash({exe} {op}:*)")], *workers]
     if model:
-        body += ["--model", model_for_role("grok", "em")]
+        body += ["--model", resolve("grok", 3)[1]]
     if effort:
         body += ["--reasoning-effort", GROK_EM_EFFORT]
     return body

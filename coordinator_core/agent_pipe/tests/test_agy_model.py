@@ -30,8 +30,9 @@ def test_no_model_blocks_on_an_unverified_slot(monkeypatch: pytest.MonkeyPatch) 
     from coordinator_core.agent_pipe import model_tiers
 
     monkeypatch.delenv(MODEL_ENV, raising=False)
-    monkeypatch.setitem(model_tiers.PROVIDER_TIER_MODELS["agy"], "sonnet", None)
-    with pytest.raises(ModelSlotBlocked, match="agy has no verified sonnet slot"):
+    for tier in ("1", "2"):
+        monkeypatch.setitem(model_tiers._TABLE["tiers"][tier], "agy", None)
+    with pytest.raises(ModelSlotBlocked, match="agy has no verified 2 slot"):
         job_argv("p")
 
 
@@ -54,6 +55,11 @@ def test_never_bypasses_permissions(monkeypatch: pytest.MonkeyPatch) -> None:
     allow = settings["permissions"]["allow"]
     assert allow == [f"command({c} *)" for c in DEFAULT_ALLOW_COMMANDS]
     assert not {"command(python *)", "command(python3 *)", "command(git *)", "command(nohup *)"} & set(allow)
+
+
+def test_job_argv_carries_the_agy_table_entry_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("coordinator_core.agent_pipe.agy.reduction", lambda family, profile: ("--probe-flag",))
+    assert job_argv("p", model="m").count("--probe-flag") == 1
 
 
 def test_adapter_fresh_spawn_is_job_argv(monkeypatch: pytest.MonkeyPatch) -> None:

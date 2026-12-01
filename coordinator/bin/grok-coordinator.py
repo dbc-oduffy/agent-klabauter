@@ -95,12 +95,12 @@ def _plan_flags(options: dict[str, str | None]) -> list[str]:
     if catalogue.is_file() and str(root) not in sys.path:
         sys.path.insert(0, str(root))
     try:
-        from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, model_for_role
+        from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, LAUNCH_TIERS, resolve
     except Exception:
         return []
     flags: list[str] = []
     if options.keys().isdisjoint({"--model", "-m"}):
-        flags += ["--model", model_for_role("grok", "em")]
+        flags += ["--model", resolve("grok", LAUNCH_TIERS["em"])[1]]
     if options.keys().isdisjoint({"--reasoning-effort", "--effort"}):
         flags += ["--reasoning-effort", GROK_EM_EFFORT]
     return flags
@@ -453,9 +453,18 @@ def _run_with_status_bar(mod, argv: list[str], enroll: bool) -> int | None:
             watchers.append(watcher)
             watcher.start()
 
+    def roster_name(session_id: str) -> str:
+        """The name the roster lists for this session: the adapter's peer_name over the cwd of its active_sessions row; "" when no row."""
+        rows = json.loads((Path(mod.grok_home()) / "active_sessions.json").read_text(encoding="utf-8"))
+        for row in rows if isinstance(rows, list) else ():
+            if isinstance(row, dict) and row.get("session_id") == session_id and isinstance(row.get("cwd"), str) and row["cwd"]:
+                return mod.peer_name(session_id, row["cwd"])
+        return ""
+
     pty_bar.drop_owned()
     try:
-        return pty_bar.run_with_bar(argv, lambda pid: status_bar_line.line_for_pid("grok", pid), on_start=on_start)
+        return pty_bar.run_with_bar(
+            argv, lambda pid: status_bar_line.line_for_pid("grok", pid, render=roster_name), on_start=on_start)
     finally:
         stop.set()
         for watcher in watchers:

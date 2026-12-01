@@ -66,9 +66,9 @@ def _catalog_serves(alias: str) -> bool:
 
 
 def _plan_model_flags() -> list[str]:
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, resolve
 
-    engine_id = model_for_role("mistral", "em")
+    engine_id = resolve("mistral", LAUNCH_TIERS["em"])[1]
     alias = ENGINE_ID_TO_VIBE_ALIAS.get(engine_id, engine_id)
     if _catalog_serves(alias):
         return ["--model", alias]

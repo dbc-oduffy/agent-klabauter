@@ -219,6 +219,34 @@ def _sweep_dead(root: Path) -> None:
                     (root / name).unlink()
 
 
+_SUPERVISOR_STOP_DEADLINE_SECS = 5.0
+
+
+def _read_supervisor_record(entry: Path) -> dict | None:
+    """The warm supervisor discovery record for `entry`; it is keyed by root path, so read it BEFORE the rename."""
+    try:
+        from coordinator_core.warm import supervisor
+
+        return supervisor.read_discovery(entry)
+    except Exception:  # noqa: BLE001 -- eviction never fails on a missing or unreadable record
+        return None
+
+
+def _stop_supervisor(record: dict | None) -> None:
+    """Stop the record's process through pair_stop's pid-identity and terminate ladder; best-effort."""
+    try:
+        from coordinator_core.warm import pair_stop
+
+        identity = pair_stop._record_pid(record)
+        if identity is None or identity[0] == os.getpid():
+            return
+        pid, epoch = identity
+        pair_stop._terminate_pid(pid)
+        pair_stop._wait_for_pid_gone(pid, epoch, deadline_secs=_SUPERVISOR_STOP_DEADLINE_SECS)
+    except Exception:  # noqa: BLE001 -- eviction never fails on a supervisor that will not stop
+        return
+
+
 def _evict_one(root: Path, sha: str, ignore_pid: int | None = None, *, into: Path | None = None) -> bool:
     """Rename the entry aside, then re-check leases: a run that leased after the first check wins.
 
@@ -226,6 +254,7 @@ def _evict_one(root: Path, sha: str, ignore_pid: int | None = None, *, into: Pat
     """
     entry = root / sha
     aside = into if into is not None else root / f"{sha}.evicting-{os.getpid()}"
+    supervisor_record = _read_supervisor_record(entry)
     try:
         _replace_retry(entry, aside)
     except OSError:
@@ -236,6 +265,7 @@ def _evict_one(root: Path, sha: str, ignore_pid: int | None = None, *, into: Pat
         except OSError:
             _unseal_and_remove(aside)
         return False
+    _stop_supervisor(supervisor_record)
     if into is None:
         _unseal_and_remove(aside)
     for suffix in (".used", ".dirs"):

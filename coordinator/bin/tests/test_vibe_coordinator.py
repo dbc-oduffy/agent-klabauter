@@ -32,21 +32,21 @@ def _write_catalog(home, models, stamp=1):
 
 
 def _em_alias():
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import resolve
 
-    engine_id = model_for_role("mistral", "em")
+    engine_id = resolve("mistral", 3)[1]
     return vc.ENGINE_ID_TO_VIBE_ALIAS.get(engine_id, engine_id)
 
 
 def test_engine_tier_models_map_to_the_host_map_vibe_tiers():
-    from coordinator_core.agent_pipe.model_tiers import PROVIDER_TIER_MODELS
+    from coordinator_core.agent_pipe.model_tiers import resolve
 
     host_map = json.loads((BIN.parent / "unimatrix-host-map.json").read_text(encoding="utf-8"))
     tiers = next(v for k, v in _walk(host_map) if k == "vibe" and "tiers" in v)["tiers"]
-    engine = PROVIDER_TIER_MODELS["mistral"]
-    for tier in ("haiku", "sonnet", "opus"):
-        assert vc.ENGINE_ID_TO_VIBE_ALIAS.get(engine[tier], engine[tier]) == tiers[tier]
-    assert engine["fable"] is None and engine["mythos"] is None
+    for number, tier in ((1, "haiku"), (2, "sonnet"), (3, "opus")):
+        engine_id = resolve("mistral", number)[1]
+        assert vc.ENGINE_ID_TO_VIBE_ALIAS.get(engine_id, engine_id) == tiers[tier]
+    assert resolve("mistral", 4) == resolve("mistral", 5) == (3, resolve("mistral", 3)[1])
 
 
 def _walk(obj):

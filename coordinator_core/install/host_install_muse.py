@@ -38,7 +38,7 @@ from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDec
 SETTINGS_FILE = "settings.json"
 LOCK_FILE = "settings.json.lock"
 
-_MODEL = model_tiers.PROVIDER_TIER_MODELS["muse"]["sonnet"] or "muse-wonder-1.0"
+_MODEL = model_tiers.model_for_agent("muse", "coordinator:executor")
 
 # external-constraint: segment names are the muse 1.4.25 settings keys. "auto" is the on value of the
 # two run modes. Muse has no per-role effort key: reasoning_effort is the session default and

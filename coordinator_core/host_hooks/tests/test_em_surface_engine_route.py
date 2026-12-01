@@ -29,7 +29,7 @@ def test_em_session_start_names_engine_route_and_worker_model(plugin_root, tmp_p
     text = _text(plugin_root, tmp_path, provider)
     assert text.startswith("BASE em")
     assert "coordinator-invoke engine_ask.submit" in text
-    assert f"model={model_tiers.model_for_role(family, 'executor')}" in text
+    assert f"model={model_tiers.model_for_agent(family, 'coordinator:executor')}" in text
 
 
 def test_codex_worker_default_is_sol_and_names_no_astra(plugin_root, tmp_path):
@@ -46,7 +46,8 @@ def test_non_em_and_subagent_start_carry_no_steer(plugin_root, tmp_path, provide
 
 
 def test_unverified_worker_slot_still_steers_to_engine_without_inventing_a_model(monkeypatch):
-    monkeypatch.setitem(model_tiers.PROVIDER_TIER_MODELS, "muse", dict.fromkeys(model_tiers.TIERS))
+    for tier in model_tiers.TIER_NUMBERS:
+        monkeypatch.setitem(model_tiers._TABLE["tiers"][str(tier)], "muse", None)
     text = session_context.engine_dispatch_steer("muse")
     assert "engine_ask.submit" in text and "model=" not in text
 

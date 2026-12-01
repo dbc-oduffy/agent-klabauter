@@ -28,7 +28,7 @@ def _engine_steer(host: Any, args: Any) -> list[str]:
     has_model = isinstance(args, dict) and bool(args.get("model"))
     if not has_model:
         try:
-            text += f" This spawn sets no model; pass model `{model_tiers.model_for_role(host, 'executor')}` (worker tier) so the child does not inherit the EM's."
+            text += f" This spawn sets no model; pass model `{model_tiers.model_for_agent(host, 'coordinator:executor')}` (worker tier) so the child does not inherit the EM's."
         except model_tiers.ModelSlotBlocked:
             pass
     return [text]

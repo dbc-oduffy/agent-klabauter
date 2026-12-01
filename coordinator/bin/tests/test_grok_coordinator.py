@@ -18,13 +18,13 @@ spec.loader.exec_module(gc)
 
 
 def test_interactive_argv_skips_permissions_and_does_not_resume():
-    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, resolve
 
     argv = gc.interactive_argv("grok", ["--cwd", "/tmp/work"])
     assert argv[:2] == ["grok", "--dangerously-skip-permissions"]
     assert "-p" not in argv and "-r" not in argv
     assert argv[-2:] == ["--cwd", "/tmp/work"]
-    assert argv[argv.index("--model") + 1] == model_for_role("grok", "em")
+    assert argv[argv.index("--model") + 1] == resolve("grok", 3)[1]
     assert argv[argv.index("--reasoning-effort") + 1] == GROK_EM_EFFORT
 
 
@@ -35,13 +35,13 @@ def test_interactive_argv_keeps_a_caller_model():
 
 
 def test_headless_argv_is_one_turn_without_resume():
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import resolve
 
     argv = gc.headless_argv("grok", "/work", "hello")
     assert "--dangerously-skip-permissions" in argv
     assert argv[argv.index("-p") + 1] == "hello"
     assert argv[argv.index("--cwd") + 1] == "/work"
-    assert argv[argv.index("--model") + 1] == model_for_role("grok", "em")
+    assert argv[argv.index("--model") + 1] == resolve("grok", 3)[1]
     assert "-r" not in argv and "--fork-session" not in argv
 
 
@@ -528,3 +528,41 @@ def test_windows_launch_never_calls_run_with_bar(monkeypatch, tmp_path):
 def test_a_missing_unimatrix_package_keeps_the_plain_launch(monkeypatch):
     monkeypatch.setitem(sys.modules, "_unimatrix", None)
     assert gc._run_with_status_bar(object(), ["grok"], False) is None
+
+
+def test_the_bar_paints_the_name_the_roster_lists_not_the_registry_address(monkeypatch, tmp_path):
+    from _unimatrix import pty_bar, status_bar_line as sbl
+    adapter = gc.load_grok_adapter()
+    home, repo = tmp_path / "grokhome", tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    nested = repo / "sub" / "deep"
+    nested.mkdir(parents=True)
+    sid = "0123abcd-4567-89ef-0123-456789abcdef"
+    home.mkdir()
+    (home / "active_sessions.json").write_text(
+        json.dumps([{"session_id": sid, "cwd": str(nested), "pid": os.getpid()}]), encoding="utf-8")
+    row = {"session_id": sid, "provider": "grok", "pid": os.getpid(), "name": "loc-14", "observed_at": 1.0}
+    registry = type("R", (), {"snapshot": lambda self: {sid: row}, "lookup": lambda self, s: row})()
+    monkeypatch.setattr(sbl, "_registry", lambda: registry)
+    monkeypatch.setattr(sbl, "_lines", {})
+    monkeypatch.setattr(sbl, "_matched", {})
+    monkeypatch.setattr(sbl, "_workflow_token", lambda s: None)
+    monkeypatch.setattr(adapter, "grok_home", lambda: home)
+    monkeypatch.setattr(adapter, "coordinator_worker", lambda: False)
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+
+    def fake_run(command, line_for, *, env=None, on_start=None):
+        seen["line_for"] = line_for
+        return 0
+
+    monkeypatch.setattr(gc.os, "name", "posix")
+    monkeypatch.setattr(pty_bar, "run_with_bar", fake_run)
+    assert gc._run_with_status_bar(adapter, ["grok"], False) == 0
+
+    roster = adapter.discover_peers(home=home)
+    assert [p["target"] for p in roster] == [sid]
+    line = seen["line_for"](os.getpid())
+    assert roster[0]["name"] in line
+    assert "loc-14" not in line, line
+    assert roster[0]["name"].startswith("grok-repo-0123abcd-on-")

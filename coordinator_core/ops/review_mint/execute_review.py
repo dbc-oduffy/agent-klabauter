@@ -38,6 +38,8 @@ from coordinator_core.ops.review_mint.wave_not_run import (
     not_run_entry_js as _not_run_entry_js,
 )
 from coordinator_core.ops.dispatch_emit.ask_contract import GAP_TITLE_PREFIX
+from coordinator_core.ops.dispatch_emit.clean_overlay_verify import TEST_INFRA_RETRY_LIMIT
+from coordinator_core.ops.dispatch_emit.land_run import TEST_LEG_AGENT_TYPE
 from coordinator_core.ops.dispatch_emit.interpreter_pin import interpreter_clause
 from coordinator_core.ops.dispatch_emit.record_paths import record_prefix_js_regex
 from coordinator_core.ops.dispatch_emit.landing_targeted_tests import REVERIFY_INDETERMINATE
@@ -280,6 +282,23 @@ def _degrading(call: str, on_error: str = "") -> str:
         + "return null; } })()"
     )
     return f"() => {wrapped}" if call.startswith("() => ") else wrapped
+
+
+def _retry_null_test_leg(line: str, slot_js: str) -> str:
+    """The test-leg thunk ``line`` rewritten to re-run itself up to ``TEST_INFRA_RETRY_LIMIT`` times
+    while it resolves null and recorded no not-run entry for ``slot_js`` (a rejection or a skipped
+    gate already did), so the retry completes inside the wave before its join."""
+    return (
+        f"() => (async () => {{ const _go = {line}; let _r = await _go(); "
+        f"for (let _t = 0; _t < {TEST_INFRA_RETRY_LIMIT} && !_r && "
+        f"!{WAVE_NOT_RUN_VAR}.some(n => n.slot === {slot_js}); _t++) _r = await _go(); return _r; }})()"
+    )
+
+
+def _retry_suffix() -> str:
+    """The not-run reason suffix naming how many re-dispatches a null test-leg slot had (derived from the bound)."""
+    n = TEST_INFRA_RETRY_LIMIT
+    return f" after {n} {'retry' if n == 1 else 'retries'}"
 
 
 _OP_CARRIER_PROMISE_JS = "_opCarrierReplies"
@@ -2372,6 +2391,8 @@ def compose_execute_review(
                     + ", null)"
                 )
                 op_line = f"() => ({gate} ? ({op_line})() : {skipped})"
+            if agent.agent_type == TEST_LEG_AGENT_TYPE:
+                op_line = _retry_null_test_leg(op_line, slot_js)
             item_lines.append(f"    {op_line}")
             continue
         role_note = (
@@ -2582,7 +2603,10 @@ def compose_execute_review(
                 + _not_run_entry_js(
                     str(slot),
                     a.agent_type,
-                    _js_string_literal(_WAVE_NO_REVIEW) + _drop_note_js(f"_reviewWave.length + {slot}"),
+                    _js_string_literal(
+                        _WAVE_NO_REVIEW + (_retry_suffix() if a.agent_type == TEST_LEG_AGENT_TYPE else "")
+                    )
+                    + _drop_note_js(f"_reviewWave.length + {slot}"),
                 )
                 + " }"
             )

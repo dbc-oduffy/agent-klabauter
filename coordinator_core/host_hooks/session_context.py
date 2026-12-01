@@ -44,21 +44,40 @@ def family_of(payload, family=None) -> str | None:
 
 def engine_dispatch_steer(family: str | None) -> str:
     """EM session-start steer: dispatch goes through the engine; a native child is given the family's worker-tier model."""
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import model_for_agent
     text = ("Dispatch goes through the engine: submit work with `coordinator-invoke engine_ask.submit "
             "--params-file <file>` (the engine-ask skill), not native spawn_agent.")
     if not family:
         return text + " A native child you must spawn is passed an explicit worker-tier `model`; never leave it unset, which inherits this EM's model."
     try:
-        model = model_for_role(family, "executor")
+        model = model_for_agent(family, "coordinator:executor")
     except (LookupError, ValueError):
         return text
     return text + f" A native child you must spawn is passed model={model} (worker tier); never leave `model` unset, which inherits this EM's model."
 
 
+_RETAINED_ROLES = ("worker", "reviewer", "workflow-agent")
+
+
+def retained_role(payload, env, role: str) -> str:
+    """`role` unless classify said unknown for a session whose registry row retains a non-em worker role.
+
+    An explicit env role or worker marker always wins; a row never yields `em`.
+    """
+    if role != "unknown" or env.get("COORDINATOR_AGENT_ROLE") or env.get("COORDINATOR_AGENT_WORKER"):
+        return role
+    sid = payload.get("session_id")
+    if not isinstance(sid, str):
+        return role
+    from coordinator_core.session import external_registry
+    row = external_registry.lookup(sid)
+    kept = row.get("role") if isinstance(row, dict) and row.get("session_id") == sid else None
+    return kept if kept in _RETAINED_ROLES else role
+
+
 def context(payload, env, *, plugin_root=None, observed=None, probe=None, family=None) -> dict:
     """Build one native hook envelope without changing registration or parent role."""
-    role = classify(payload, env, **(native_launch() if observed is None else observed))
+    role = retained_role(payload, env, classify(payload, env, **(native_launch() if observed is None else observed)))
     adapter = load_adapter(plugin_root)
     route = None
     if adapter.is_unreal(payload):

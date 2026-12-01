@@ -125,7 +125,8 @@ const _beltUnwrap = (v) => {
   }
   return null;
 };
-const _beltOpCmd = (op, p) => 'coordinator-invoke ' + op + " '" + String(JSON.stringify(p)).replace(/'/g, "'\\''") + "'";
+const _beltQ = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
+const _beltOpCmd = (op, p) => 'coordinator-invoke ' + op + ' ' + _beltQ(JSON.stringify(p)) + ' --repo ' + _beltQ(REPO_ROOT);
 async function _beltGate(params, phase) {
   if (typeof engineOp === 'function') return await engineOp(__OP__, params);
   const r = await agent(__RELAY_HEAD__ + _beltOpCmd(__OP__, params) + __RELAY_TAIL__ + (typeof _beltSidecar === 'string' ? _beltSidecar : ''),
@@ -136,8 +137,8 @@ async function _beltGate(params, phase) {
 }
 const _beltRead = (raw) => {
   const gate = _beltUnwrap(raw);
-  if (gate !== null) return gate;
-  return typeof engineOp === 'function' ? raw : { relay_unparseable: true, raw };
+  if (typeof engineOp === 'function') return gate !== null ? gate : raw;
+  return gate !== null && typeof gate.verdict === 'string' && gate.verdict ? gate : { relay_unparseable: true, raw };
 };
 const _beltSafe = (id) => String(id).split('/').join('__');
 const _beltResearchPrompt = (c, dir) => __RESEARCH_HEAD__ + 'repo_root: ' + REPO_ROOT + '\n'
@@ -188,13 +189,13 @@ async function _beltLeg(slot, providers, promptOf, opts) {
       gate = _beltRead(await _beltGate(params, opts.phase));
       if (slot === 'pre-planning' && gate && gate.verdict === 'research_leg') gate = await _beltResearch(gate, params, opts);
     }
-    catch (e) { failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate threw: ' + _beltQuote(e), 'output_malformed', texts[__LEAD__.plugin]) }); }
+    catch (e) { failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'gate_failed', reason: 'the research-belt gate threw: ' + _beltQuote(e) }); }
     if (gate !== null || !failures.length) {
       const verdict = gate && typeof gate === 'object' ? gate.verdict : null;
       if (gate && gate.relay_unparseable) {
         failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'relay_unparseable', reason: 'the op-relay reply could not be read as the gate verdict: ' + _beltQuote(gate.raw) });
       } else if (typeof verdict !== 'string' || !verdict) {
-        failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate returned no verdict: ' + _beltQuote(gate), 'output_malformed', texts[__LEAD__.plugin]) });
+        failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'gate_failed', reason: 'the research-belt gate returned no verdict: ' + _beltQuote(gate) });
       } else if (verdict !== 'ok') {
         const cause = _BELT_CAUSES.includes(gate.cause) ? gate.cause : 'output_malformed';
         const hit = ran.find((p) => p.plugin === gate.plugin) ?? __LEAD__;

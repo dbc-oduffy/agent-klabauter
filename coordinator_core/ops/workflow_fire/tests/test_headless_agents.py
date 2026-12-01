@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.agent_pipe import model_tiers
 from coordinator_core.codex_runner import review
 from coordinator_core.codex_runner import workflow as agents
 from coordinator_core.ops.workflow_fire import headless_agents
@@ -80,8 +81,11 @@ def test_codex_schema_prompt_label_and_environment(tmp_path: Path, monkeypatch: 
     assert "--dangerously-bypass-approvals-and-sandbox" in wire["argv"] and "--sandbox" not in wire["argv"]
     assert not any("default_permissions" in arg or "permissions.coordinator_workflow" in arg for arg in wire["argv"])
     assert "--output-schema" in wire["argv"]
-    assert wire["argv"][wire["argv"].index("--model") + 1] == agents.model_for_tier("codex", "sonnet")
+    assert wire["argv"][wire["argv"].index("--model") + 1] == model_tiers.resolve("codex", 2)[1]
     assert wire["argv"][-1] == "-"
+    from coordinator_core.agent_pipe.start_context import reduction
+    keep = list(reduction("codex", "code"))
+    assert keep and all(tok in wire["argv"] for tok in keep) and wire["argv"].index("--disable") < wire["argv"].index("--model")
     assert all(key not in wire["env"] for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_RUNNER_ALLOW_API_KEY", "CODEX_THREAD_ID"))
     assert wire["env"]["COORDINATOR_PARENT_SESSION_ID"] == "01a1b63b-acfb-78d1-86f2-a74ad6ca4572"
     assert "COORDINATOR_WARM" not in wire["env"]
@@ -388,16 +392,25 @@ def test_fire_token_is_never_minted_when_absent(tmp_path: Path, monkeypatch: pyt
     assert agents.FIRE_TOKEN_ENV not in json.loads(capture.read_text())["env"]
 
 
-@pytest.mark.parametrize("tier", ["haiku", "sonnet", "opus"])
-def test_tier_model_reuses_shared_catalogue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier) -> None:
+@pytest.mark.parametrize("tier,number", [("haiku", 1), ("sonnet", 2), ("opus", 3)])
+def test_tier_model_reuses_shared_catalogue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier, number) -> None:
     capture = fake_cli(tmp_path, monkeypatch)
-    monkeypatch.setattr(agents, "model_for_tier", lambda provider, requested: f"catalogue-{provider}-{requested}")
     agents.run_agent("x", {"model": tier}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
     argv = json.loads(capture.read_text())["argv"]
-    assert argv[argv.index("--model") + 1] == f"catalogue-codex-{tier}"
+    assert argv[argv.index("--model") + 1] == model_tiers.resolve("codex", number)[1]
 
 
-@pytest.mark.parametrize("tier", ["fable", "mythos", "unknown", "", 8])
+@pytest.mark.parametrize("tier,number", [("fable", 3), ("mythos", 3)])
+def test_tier_with_a_null_codex_cell_resolves_down_within_the_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier, number
+) -> None:
+    capture = fake_cli(tmp_path, monkeypatch)
+    agents.run_agent("x", {"model": tier}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
+    argv = json.loads(capture.read_text())["argv"]
+    assert argv[argv.index("--model") + 1] == model_tiers.resolve("codex", number)[1]
+
+
+@pytest.mark.parametrize("tier", ["unknown", "", 8])
 def test_explicit_unmapped_tier_fails_before_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier) -> None:
     capture = fake_cli(tmp_path, monkeypatch)
     with pytest.raises(agents.AgentFailed, match="mapping|tier"):
@@ -405,13 +418,14 @@ def test_explicit_unmapped_tier_fails_before_spawn(tmp_path: Path, monkeypatch: 
     assert not capture.exists()
 
 
-def test_explicit_native_model_wins_and_absent_model_keeps_cli_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_explicit_native_model_wins_and_absent_model_takes_the_fallback_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     capture = fake_cli(tmp_path, monkeypatch)
     agents.run_agent("x", {"model": "unknown", "codexModel": "native-explicit"}, repo_root=tmp_path, artifact_dir=tmp_path / "explicit")
     argv = json.loads(capture.read_text())["argv"]
     assert argv[argv.index("--model") + 1] == "native-explicit"
     agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "default")
-    assert "--model" not in json.loads(capture.read_text())["argv"]
+    argv = json.loads(capture.read_text())["argv"]
+    assert argv[argv.index("--model") + 1] == model_tiers.resolve("codex", None)[1]
 
 
 def test_explicit_effort_catalogue_validation_and_native_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -436,11 +450,11 @@ def test_process_provenance_uses_native_thread_and_observed_usage(tmp_path: Path
         {"type": "turn.completed", "usage": {"input_tokens": 7, "cached_input_tokens": 1, "cache_write_input_tokens": 0, "output_tokens": 2}},
     ]
     fake_cli(tmp_path, monkeypatch, events=events)
-    agents.run_agent("x", {"codexModel": "requested-model", "effort": "low"}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
+    agents.run_agent("x", {"codexModel": "observed-model", "effort": "low"}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
     process = json.loads((tmp_path / "agent/process.json").read_text())
     assert process["native_thread_id"] == native
     assert process["model"] == "observed-model" and process["effort"] == "high"
-    assert process["requested_model"] == "requested-model" and process["requested_effort"] == "low"
+    assert process["requested_model"] == "observed-model" and process["requested_effort"] == "low"
     assert process["usage"] == {"input_tokens": 17, "cached_input_tokens": 5, "cache_write_input_tokens": 2, "output_tokens": 5}
     assert len(process["usage_events"]) == 2
     assert "parent_thread_id" not in process

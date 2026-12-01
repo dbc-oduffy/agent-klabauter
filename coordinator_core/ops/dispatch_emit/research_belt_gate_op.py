@@ -39,7 +39,8 @@ _PRODUCER = re.compile(r"^[a-z0-9-]+:[a-z0-9-]+$")
 _FRONT = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.S)
 _HEADING = re.compile(r"^##[ \t]+(\S.*?)[ \t]*$", re.M)
 _FENCE = re.compile(r"```ya?ml\r?\n(.*?)```", re.S)
-_RUBRIC = re.compile(r"^\s*(?:(?:[-*]|\d+[.)])\s*(?:[^:\n]*:\s*)?)?(PASS|FINDING|MISS)\b")
+_RUBRIC = re.compile(
+    r"^\s*(?:#{1,6}\s+(?:\d+[.)]\s*)?(?:[^:\n]*:\s*)?|(?:[-*]|\d+[.)])\s*(?:[^:\n]*:\s*)?)?(PASS|FINDING|MISS)\b")
 _FINDING_KEYS = ("topic", "tool", "query", "cite", "summary")
 _THIN_KEYS = ("topic", "owner", "note")
 
@@ -445,7 +446,9 @@ def _end_of_run(run_dir: Path, providers: list[dict], root: Path, *, binding: bo
         text = (raw or b"").decode("utf-8", errors="replace")
         rubric = [(m.group(1), line.strip()) for line in text.splitlines() if (m := _RUBRIC.search(line))]
         if not rubric:
-            why = "is missing" if raw is None else "is empty" if not text.strip() else "holds no PASS, FINDING or MISS line"
+            first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+            why = ("is missing" if raw is None else "is empty" if not text.strip()
+                   else f"holds no PASS, FINDING or MISS line; first line: {first[:160]!r}")
             return _halt(ac.BELT_CAUSE_OUTPUT_MALFORMED, plugin, f"{plugin}: report {path.relative_to(root).as_posix()} {why}")
         findings += [{"plugin": plugin, "kind": kind, "text": line} for kind, line in rubric if kind != "PASS"]
     if binding and findings:

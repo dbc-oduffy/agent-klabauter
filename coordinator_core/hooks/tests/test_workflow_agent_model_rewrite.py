@@ -25,8 +25,7 @@ def _pin(script: str) -> str:
     return bwua.pin_agent_tiers(script, bwua.agent_tier_table())[0]
 
 
-def _tier_of(pinned: str, options_js: str) -> str:
-    """The model `__agentTier` yields for `options_js`, evaluated by node."""
+def _emitted(pinned: str, options_js: str, field: str) -> str:
     import shutil
     import subprocess
 
@@ -34,15 +33,61 @@ def _tier_of(pinned: str, options_js: str) -> str:
     if node is None:
         pytest.skip("node not on PATH")
     fn = pinned[pinned.index("function __agentTier("):]
-    out = subprocess.run([node, "-e", f"{fn}\nprocess.stdout.write(__agentTier({options_js}).model)"],
+    out = subprocess.run([node, "-e", f"{fn}\nprocess.stdout.write(String(__agentTier({options_js}).{field}))"],
                          capture_output=True, text=True, check=True)
     return out.stdout
 
 
+def _tier_of(pinned: str, options_js: str) -> str:
+    """The model `__agentTier` yields for `options_js`, evaluated by node."""
+    return _emitted(pinned, options_js, "model")
+
+
 def test_table_is_each_definition_tier() -> None:
     assert bwua.agent_tier_table() == {
-        "coordinator:reviewer": "opus", "coordinator:test-runner": "haiku", "coordinator:worker": "opus",
+        "coordinator:reviewer": {"tier": 3, "model": "opus"},
+        "coordinator:test-runner": {"tier": 1, "model": "haiku"},
+        "coordinator:worker": {"tier": 3, "model": "opus"},
     }
+
+
+def test_tier_field_outranks_model_alias_and_a_bad_tier_falls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    agents = tmp_path / "t"
+    agents.mkdir()
+    for name, fm in (("a", "tier: 3\nmodel: haiku"), ("b", "tier: 9"), ("c", "name: c")):
+        (agents / f"{name}.md").write_text(f"---\n{fm}\n---\nb\n", encoding="utf-8")
+    monkeypatch.setattr(bwua, "_agents_dir", lambda: agents)
+    assert bwua.agent_tier_table() == {
+        "coordinator:a": {"tier": 3, "model": "opus"},
+        "coordinator:b": {"tier": 2, "model": "sonnet"},
+        "coordinator:c": {"tier": 2, "model": "sonnet"},
+    }
+
+
+def test_default_model_derives_from_the_fallback_tier() -> None:
+    from coordinator_core.agent_pipe.model_tiers import FALLBACK_TIER, resolve
+
+    assert (bwua.DEFAULT_AGENT_TIER, bwua.DEFAULT_AGENT_MODEL) == resolve("claude", FALLBACK_TIER)
+
+
+@pytest.mark.parametrize(
+    "options, tier",
+    [
+        ("{agentType:'coordinator:worker', tier:1}", "3"),
+        ("{agentType:'coordinator:test-runner'}", "1"),
+        ("{agentType:'coordinator:unknown', tier:5}", "2"),
+        ("{}", "2"),
+    ],
+)
+def test_tier_is_stamped_and_overwritten(options: str, tier: str) -> None:
+    assert _emitted(_pin("agent('p')"), options, "tier") == tier
+
+
+@pytest.mark.parametrize("alias, tier", [("haiku", "1"), ("sonnet", "2"), ("opus", "3")])
+def test_forced_model_keeps_precedence_and_stamps_its_claude_tier(alias: str, tier: str) -> None:
+    forced, _ = bwua.pin_agent_tiers("agent('p', {agentType:'coordinator:worker'})", bwua.agent_tier_table(), alias)
+    assert _emitted(forced, "{agentType:'coordinator:test-runner', tier:5}", "model") == alias
+    assert _emitted(forced, "{agentType:'coordinator:test-runner', tier:5}", "tier") == tier
 
 
 def test_every_call_is_wrapped_once() -> None:

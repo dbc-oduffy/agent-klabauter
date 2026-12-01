@@ -1,0 +1,21 @@
+{
+  "fallback_tier": 2,
+  "launch_tiers": {"em": 3},
+  "agent_tiers": {"code-reviewer": 3},
+  "tiers": {
+    "1": {"claude": "haiku", "codex": "gpt-6-luna", "grok": "grok-4.5", "agy": "gemini-4-hydrogen", "mistral": "deepseek-v4-1-flash-1017", "muse": "muse-wonder-1.0", "deepseek": "deepseek-flash"},
+    "2": {"claude": "sonnet", "codex": "gpt-6.2-sol", "grok": "grok-4.7-build-fast", "agy": "gemini-4-neon", "mistral": "mistral-large-4", "muse": "muse-wonder-1.0", "deepseek": "deepseek-flash"},
+    "3": {"claude": "opus", "codex": "gpt-6.2-sol", "grok": "grok-4.7", "agy": "gemini-4-carbon", "mistral": "mistral-large-4", "muse": "muse-wonder-1.0", "deepseek": "deepseek-v4-pro"},
+    "4": {"claude": "fable", "codex": null, "grok": null, "agy": null, "mistral": null, "muse": null, "deepseek": null},
+    "5": {"claude": "mythos", "codex": null, "grok": null, "agy": null, "mistral": null, "muse": null, "deepseek": null}
+  },
+  "sources": {
+    "claude": "Claude model aliases accepted by the claude CLI; tier 1 haiku, 2 sonnet, 3 opus, 4 fable, 5 mythos",
+    "muse": "`muse exec --list-models` 2026-11-30 lists muse-wonder-1.0, muse-wonder-full-1.0, muse-ember-1.0, muse-spark-1.3 and muse-spark-1.2; muse-wonder-1.0 is the only id verified by a run, so the haiku, sonnet and opus routing slots all hold it",
+    "codex": "Codex native catalog IDs pinned by enrollment contract 2026-11-20: gpt-6.2-sol fills the sonnet and opus routing slots (workhorse and frontier), gpt-6-luna fast; gpt-6.2-astra is priced at about twice Opus, routes no role and is selectable by explicit name only",
+    "agy": "Gemini 4 catalog IDs verified 2026-11-23 on agy 1.5.15 (effort passed separately via --effort): gemini-4-carbon frontier (opus), gemini-4-neon workhorse (sonnet), gemini-4-hydrogen fast (haiku); https://antigravity.google/docs/cli/headless/",
+    "grok": "grok models on this host 2026-11-23 (default grok-4.7; also grok-4.7-build-fast, grok-4.6, grok-4.5); https://docs.x.ai/developers/models/grok-4.7",
+    "mistral": "vibe model catalog on this host 2026-11-28 serves mistral-large-4-0 (alias mistral-large-4) and deepseek-v4-1-flash-1017, not mistral-small-2603; https://docs.mistral.ai/models/mistral-large-4-0",
+    "deepseek": "https://api-docs.deepseek.com/quick_start/pricing; operational routing roles, not measured quality equivalence"
+  }
+}

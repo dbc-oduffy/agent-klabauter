@@ -131,10 +131,10 @@ def _grok_launch_args(extra, environ, platform) -> list[str]:
     for rule in rules:
         if rule not in extra:
             head += ["--allow", rule]
-    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, LAUNCH_TIERS, resolve
 
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
-        head += ["--model", model_for_role("grok", "em")]
+        head += ["--model", resolve("grok", LAUNCH_TIERS["em"])[1]]
     if not any(a in ("--reasoning-effort", "--effort") or a.startswith("--reasoning-effort=")
                or a.startswith("--effort=") for a in extra):
         head += ["--reasoning-effort", GROK_EM_EFFORT]
@@ -206,12 +206,12 @@ def _mistral_launch_args(extra: list[str], environ) -> list[str]:
     if catalogue.is_file() and str(root) not in _sys.path:
         _sys.path.insert(0, str(root))
     try:
-        from coordinator_core.agent_pipe.model_tiers import MISTRAL_EM_EFFORT, model_for_role
+        from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, MISTRAL_EM_EFFORT, resolve
     except Exception:
         return []
     flags: list[str] = []
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
-        flags += ["--model", model_for_role("mistral", "em")]
+        flags += ["--model", resolve("mistral", LAUNCH_TIERS["em"])[1]]
     if not any(a == "--thinking" or a.startswith("--thinking=") for a in extra):
         flags += ["--thinking", MISTRAL_EM_EFFORT]
     return flags
@@ -226,16 +226,16 @@ def _muse_launch_args(extra: list[str], environ) -> list[str]:
     if catalogue.is_file() and str(root) not in _sys.path:
         _sys.path.insert(0, str(root))
     try:
-        from coordinator_core.agent_pipe.model_tiers import MUSE_EM_EFFORT, model_for_role
+        from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, MUSE_EM_EFFORT, resolve
     except Exception:
-        MUSE_EM_EFFORT = model_for_role = None
+        MUSE_EM_EFFORT = LAUNCH_TIERS = resolve = None
     flags: list[str] = ["exec"]
     if not any(a == "--contributor-mode" or a.startswith("--contributor-mode=") for a in extra):
         flags += ["--contributor-mode", "off"]
-    if model_for_role is None:
+    if resolve is None:
         return flags
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
-        flags += ["--model", model_for_role("muse", "em")]
+        flags += ["--model", resolve("muse", LAUNCH_TIERS["em"])[1]]
     if not any(a == "--reasoning-effort" or a.startswith("--reasoning-effort=") for a in extra):
         flags += ["--reasoning-effort", MUSE_EM_EFFORT]
     return flags
@@ -449,7 +449,21 @@ def _run_agy_guarded(cmd, env, spawn_captured):
     return code, []
 
 
-def exit_check(session_id, cwd=None, *, open_runs=None):
+def _exit_check_failure_text(session_id, exc) -> str:
+    """One-line `engine_failure.message` for an exit check that could not run; plain words when the helper is unimportable."""
+    effect = f"The exit check failed for session {session_id}; the session is held open."
+    try:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import is_engine_failure, message
+
+        if not is_engine_failure(exc):
+            return f"headless-em-launch: exit check failed for session {session_id}: {exc}"
+        return " ".join(message("headless-em-launch", exc, effect=effect).split())
+    except ImportError:
+        return f"headless-em-launch: exit check failed for session {session_id}; the coordinator engine is unavailable."
+
+
+def exit_check(session_id, cwd=None, *, open_runs=None) -> int:
     """0 when every run this session fired is landed or halted, else EXIT_OPEN_RUNS.
 
     Prints one stderr line per open run. A check that cannot run is not a clean exit: it prints one
@@ -462,7 +476,7 @@ def exit_check(session_id, cwd=None, *, open_runs=None):
         start = cwd or os.getcwd()
         runs = open_runs(Path(show_toplevel(start) or start), session_id)
     except (RuntimeError, OSError, ImportError) as exc:
-        print(f"headless-em-launch: exit check failed for session {session_id}: {exc}", file=sys.stderr)
+        print(_exit_check_failure_text(session_id, exc), file=sys.stderr)
         return EXIT_OPEN_RUNS
     for run in runs:
         print(f"headless-em-launch: run {run['run_id']} is {run['stage']}; wait: coordinator-invoke "

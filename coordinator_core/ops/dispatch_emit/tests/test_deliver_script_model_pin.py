@@ -12,7 +12,7 @@ def test_deliver_script_pins_every_agent_call(tmp_path, monkeypatch):
     monkeypatch.setattr(bwua, "_agents_dir", lambda: tmp_path)
     out = deliver_script("await agent('p', {model:'opus'})\n")
     assert "agent('p', __agentTier({model:'opus'}))" in out
-    assert '{"coordinator:staff-eng": "opus"}' in out
+    assert '{"coordinator:staff-eng": {"model": "opus", "tier": 3}}' in out
     assert deliver_script(out) == out
 
 

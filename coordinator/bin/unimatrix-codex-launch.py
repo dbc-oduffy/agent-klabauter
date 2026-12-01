@@ -157,8 +157,17 @@ def interactive_terminal() -> bool:
         return False
 
 
-def select_model(args):
-    """Select the codex em-role model (Sol) for standard EM launches; explicit native model overrides remain caller-owned."""
+def is_resume(args) -> bool:
+    """True when the first positional is `resume`: the launch reopens a stored thread."""
+    return first_positional(args) == "resume"
+
+
+def select_model(args) -> tuple[list[str], str | None]:
+    """Select the codex em-role model (Sol) for standard EM launches; explicit native model overrides remain caller-owned.
+
+    external-constraint: `resume` gets no model and no expectation; codex exits on an override when resuming."""
+    if is_resume(args):
+        return args, None
     option_end = args.index("--") if "--" in args else len(args)
     for i, arg in enumerate(args[:option_end]):
         if arg == "--model" or arg.startswith("--model=") or (arg.startswith("-m") and not arg.startswith("--")):
@@ -168,9 +177,9 @@ def select_model(args):
                 return args, None
         if arg.startswith("--config=") and arg[len("--config="):].split("=", 1)[0].strip() == "model":
             return args, None
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, resolve
 
-    model = model_for_role("codex", "em")
+    model = resolve("codex", LAUNCH_TIERS["em"])[1]
     insert_at = 0
     while insert_at < option_end and args[insert_at].startswith("-"):
         insert_at += 2 if args[insert_at] in _VALUE_OPTIONS else 1
@@ -222,7 +231,7 @@ def main(argv=None) -> int:
     if any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
         os.execv(codex, [codex, *args])
         return 0
-    if expected:
+    if expected or is_resume(args):
         cmd = [codex, *args]
         reason = embedded_reason(args)
         if reason is None and interactive_terminal():

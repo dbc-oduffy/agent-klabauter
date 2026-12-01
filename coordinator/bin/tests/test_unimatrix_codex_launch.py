@@ -65,7 +65,6 @@ def test_attached_short_model_is_the_callers_model(args):
 
 @pytest.mark.parametrize("args, expected", [
     (["exec", "hi"], lambda m: ["--model", m, "exec", "hi"]),
-    (["resume", "--last"], lambda m: ["--model", m, "resume", "--last"]),
     (["-c", "a=b", "exec"], lambda m: ["-c", "a=b", "--model", m, "exec"]),
     (["--dangerously-bypass-approvals-and-sandbox", "-c", "a=b", "--cd", "/w", "exec", "x"],
      lambda m: ["--dangerously-bypass-approvals-and-sandbox", "-c", "a=b", "--cd", "/w", "--model", m, "exec", "x"]),
@@ -74,11 +73,42 @@ def test_attached_short_model_is_the_callers_model(args):
     (["-c"], lambda m: ["-c", "--model", m]),
 ])
 def test_default_model_lands_before_the_first_positional_and_never_splits_an_option(tmp_path, monkeypatch, args, expected):
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import resolve
 
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    em = model_for_role("codex", "em")
+    em = resolve("codex", 3)[1]
     assert launch.select_model(args) == (expected(em), em)
+
+
+@pytest.mark.parametrize("args", [["resume", "--last"], ["-c", "a=b", "resume", "--last"], ["resume", "abc"],
+                                  ["--cd", "/w", "resume"]])
+def test_resume_carries_no_model_insertion_and_no_expectation(args):
+    assert launch.select_model(args) == (args, None)
+
+
+@pytest.mark.parametrize("args", [["fork", "--last"], ["a prompt"], ["--", "resume"], ["exec", "resume"], []])
+def test_only_a_resume_subcommand_skips_the_model(tmp_path, monkeypatch, args):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    out, expected = launch.select_model(args)
+    assert expected == "gpt-6.2-sol" and out.count("--model") == 1
+
+
+def test_resume_main_attaches_privately_with_no_model_arg_and_clears_the_expectation(monkeypatch, capsys):
+    from coordinator_core.codex_status import session_server
+
+    monkeypatch.setenv("COORDINATOR_CODEX_EXPECTED_MODEL", "stale")
+    monkeypatch.setattr(launch.shutil, "which", lambda n: "/bin/codex")
+    monkeypatch.setattr(launch.os, "name", "posix")
+    monkeypatch.setattr(launch, "interactive_terminal", lambda: True)
+    monkeypatch.setattr(launch, "ensure_daemon", lambda *a, **k: pytest.fail("shared daemon is never used"))
+    starts, execed = [], []
+    monkeypatch.setattr(session_server, "start", lambda codex, pid, env, ready: starts.append(env) or PRIVATE_SOCK)
+    monkeypatch.setattr(launch.os, "execv", lambda p, argv: execed.append(argv))
+    launch.main(["resume", "--last"])
+    assert execed == [["/bin/codex", "--remote", f"unix://{PRIVATE_SOCK}", "resume", "--last"]]
+    assert "COORDINATOR_CODEX_EXPECTED_MODEL" not in os.environ
+    assert "COORDINATOR_CODEX_EXPECTED_MODEL" not in starts[0]
+    assert "requested" not in capsys.readouterr().err
 
 
 class _Stream:
@@ -390,9 +420,9 @@ SOCK = "/home/u/.codex/app-server-control/app-server-control.sock"  # abs-path-o
 
 
 def test_standard_launch_model_is_the_codex_em_role_model_not_a_literal():
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import resolve
 
-    em = model_for_role("codex", "em")
+    em = resolve("codex", 3)[1]
     assert not hasattr(launch, "STANDARD_MODEL")
     assert launch.select_model(["--", "x"]) == (["--model", em, "--", "x"], em)
     assert launch.select_model(["-m", "mine"]) == (["-m", "mine"], None)
@@ -592,6 +622,15 @@ def test_resume_from_another_checkout_keeps_the_engine_name(tmp_path):
     hook.run({"session_id": T1, "cwd": _checkout(tmp_path, "claude-unreal-holodeck")},
              peers_file=pf, registry_dir=reg)
     assert _names(pf) == {T1: "agent-klabauter-codex-box-4"}
+
+
+def test_a_resumed_thread_keeps_its_name_by_thread_id_not_launch_order_or_cwd(tmp_path):
+    pf = tmp_path / "peers.json"
+    cwd = _checkout(tmp_path, "w")
+    for i, t in enumerate((T1, T2), start=1):
+        hook.run({"session_id": t, "cwd": cwd}, peers_file=pf, registry_dir=_bind(tmp_path, t, f"w-codex-box-{i}"))
+    hook.run({"session_id": T1, "cwd": cwd, "source": "resume"}, peers_file=pf, registry_dir=tmp_path / "bindings")
+    assert _names(pf) == {T1: "w-codex-box-1", T2: "w-codex-box-2"}
 
 
 def test_unparseable_peers_file_is_left_untouched(tmp_path):
