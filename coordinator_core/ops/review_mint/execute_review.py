@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.ops.review_mint.post_exec_tail import ReviewGroup, group_slice_prefix
 from coordinator_core.ops.review_mint.roster import (
     _TSHIRT_ORDER,
@@ -63,20 +64,7 @@ from coordinator_core.verify_coverage.contract import VERDICTS as COVERAGE_VERDI
 
 _DELIVERY_VERIFIER_AGENT_TYPE = "coordinator:delivery-verifier"
 
-#: `coordinator:delivery-verifier` is registered by a plugin file
-#: (`coordinator/agents/delivery-verifier.md`) that a running host may not
-#: have reloaded yet -- unlike the executor/enricher/test roster
-#: (`dispatch_emit.emit._HOST_NATIVE_AGENT_TYPE_ROSTER`), there is no signal
-#: this module can read to confirm the host's roster is current, so this
-#: type degrades to the harness's universal `general-purpose` built-in
-#: UNCONDITIONALLY -- never guessed live from `agent_type_host`, which only
-#: tells us the host resolves `coordinator:*` at all, not that this
-#: particular, newly-added one is loaded. The role that `agentType` would
-#: have carried is folded into the prompt instead, so `general-purpose`
-#: still knows what it is being asked to do. DELETE-WHEN: the host roster
-#: exposes a readable currency signal -- then route this type through
-#: `_HOST_NATIVE_AGENT_TYPE_ROSTER` like the rest and drop both constants.
-_DELIVERY_VERIFIER_HOST_NATIVE_TYPE = "general-purpose"
+_DELIVERY_VERIFIER_RUN_TYPE = "coordinator:code-reviewer"
 
 #: Block-local JS slot the in-wave delivery paths write their null reason into; the block publishes
 #: it as `_deliveryNotRun` after the wave. Never a `let _deliveryNotRun` in the block:
@@ -90,23 +78,6 @@ _DELIVERY_VERIFIER_ROLE_PREAMBLE = (
     "actually delivers what the plan/brief promised (not just that it "
     "compiles or passes tests) before this wave's verdict is integrated."
 )
-
-
-_HOST_NATIVE_REVIEW_TYPE = "general-purpose"
-
-
-def _host_native(agent_type: str, host_degraded: bool) -> Tuple[str, str]:
-    """``(emitted agentType, role preamble)`` for a review-stage agent. On a
-    host that cannot resolve ``coordinator:*`` the stage runs as
-    ``general-purpose`` with its role folded into the prompt, so the review
-    wave still runs; otherwise the type is emitted unchanged."""
-    if not host_degraded or not agent_type.startswith("coordinator:"):
-        return agent_type, ""
-    return (
-        _HOST_NATIVE_REVIEW_TYPE,
-        f"You are acting as the {agent_type.split(':', 1)[1]} agent for this review stage: "
-        "perform that role's duties and return the structured result below.\n\n",
-    )
 
 
 def _resolve_schema_refs(schema, stage_schemas: Dict[str, dict], *, _seen=None):
@@ -162,7 +133,39 @@ def _schema_literal(name: str, stage_schemas: Dict[str, dict]) -> str:
             f"not found in the injected stage_schemas (known: {sorted(stage_schemas)!r})"
         )
     resolved = _resolve_schema_refs(schema, stage_schemas)
+    _widen_requirement_rows(resolved)
     return json.dumps(resolved, sort_keys=True)
+
+
+_REQUIREMENT_ID_DESCRIPTION = (
+    "The requirement register or ledger id of the item (e.g. `R1`), in place of copying its text."
+)
+
+
+def _widen_requirement_rows(node) -> None:
+    """In place: every brief-conformance row (an object holding `brief_item` and `requirement`)
+    takes those two texts at any length, may carry `requirement_id` instead of them, and no
+    longer requires either. Overlays the DoE schema, which this repo does not own."""
+    if isinstance(node, list):
+        for item in node:
+            _widen_requirement_rows(item)
+        return
+    if not isinstance(node, dict):
+        return
+    props = node.get("properties")
+    if isinstance(props, dict) and "brief_item" in props and "requirement" in props:
+        for key in ("brief_item", "requirement"):
+            if isinstance(props[key], dict):
+                props[key].pop("maxLength", None)
+        props.setdefault(
+            "requirement_id",
+            {"type": "string", "maxLength": 100, "description": _REQUIREMENT_ID_DESCRIPTION},
+        )
+        if isinstance(node.get("required"), list):
+            node["required"] = [k for k in node["required"] if k not in ("brief_item", "requirement")]
+        node.setdefault("anyOf", [{"required": ["brief_item"]}, {"required": ["requirement_id"]}])
+    for value in node.values():
+        _widen_requirement_rows(value)
 
 
 def _agent_opts_for(agent: ReviewAgent, *, emitted_agent_type: str = None) -> Dict[str, Dict[str, str]]:
@@ -182,11 +185,6 @@ def _agent_opts_for(agent: ReviewAgent, *, emitted_agent_type: str = None) -> Di
         entry["effort"] = _SIGNAL_PERSONA_EFFORT
     key = emitted_agent_type if emitted_agent_type is not None else agent.agent_type
     return {key: entry} if entry else {}
-
-
-#: A review-wave op entry runs as one verbatim `coordinator-invoke` through this floor-tier relay.
-_OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
-_OP_RELAY_MODEL = "haiku"
 
 
 def _prompt_literal(prompt: str) -> str:
@@ -211,8 +209,10 @@ _BRIEF_CONFORMANCE_CLAUSE = (
     "Brief conformance: the plan's `## PM brief` section and its `prime_exit_criterion.statement` "
     "are the one plan text you must open, whatever else is off limits. For each verbatim item "
     "your diff bears on, add one row to your sidecar's frontmatter `brief_conformance:` list "
-    "({brief_item, requirement, file_line, verified_how, status: met|partial|unmet}) and return "
-    "the same rows as brief_conformance. An item with no evidence in your diff is `unmet`, never "
+    "({requirement_id or brief_item, file_line, verified_how, status: met|partial|unmet}) and return "
+    "the same rows as brief_conformance. Cite the item's ledger id (e.g. `R1`) as requirement_id "
+    "when it has one; otherwise quote it verbatim, in full, as brief_item. Every row carries one "
+    "of the two. An item with no evidence in your diff is `unmet`, never "
     "omitted. "
     f"A spine row titled \"{GAP_TITLE_PREFIX}...\" names a gap to close, not a requirement: its "
     "requirement is that the gap no longer holds, and a diff or test that asserts the gap's state "
@@ -282,12 +282,92 @@ def _degrading(call: str, on_error: str = "") -> str:
     return f"() => {wrapped}" if call.startswith("() => ") else wrapped
 
 
-def _direct_or_relayed_op(op: str, plan_path: str, run_base_sha: str, relay_call: str) -> str:
-    """``() => ...`` running a deterministic engine op for the review wave.
+_OP_CARRIER_PROMISE_JS = "_opCarrierReplies"
+_OP_CARRIER_RESOLVE_JS = "_opCarrierDone"
+_OP_CARRIER_SPENT_JS = "_opCarrierSpent"
+_DIRECT_RUN_JS = "(typeof engineOp === 'function' && engineOp.directRun)"
 
-    A direct run (`engineOp.directRun`) calls the op in-process: no LLM reads its reply. Any other
-    runner relays it through an agent, whose null or off-schema reply gets one re-relay, and every
-    unusable reply is logged (it is otherwise indistinguishable from "returned no review")."""
+_OP_CARRIER_DECL_JS = (
+    f"  let {_OP_CARRIER_RESOLVE_JS}; let {_OP_CARRIER_SPENT_JS} = false; "
+    f"const {_OP_CARRIER_PROMISE_JS} = new Promise(res => {{ {_OP_CARRIER_RESOLVE_JS} = res; }});"
+)
+
+
+def _op_command(op: str, plan_path: str, run_base_sha: str) -> str:
+    """The verbatim ``coordinator-invoke`` line for a review-wave op entry."""
+    op_params = json.dumps({"plan_path": plan_path, "run_base_sha": run_base_sha})
+    # trap: json.dumps escapes the compose-time marker delimiter to a literal `\u0001`, which
+    # `prompt_literal` cannot splice, so the sha would reach the agent as marker text.
+    op_params = op_params.replace(json.dumps(run_base_sha)[1:-1], run_base_sha).replace("'", "'\\''")
+    return f"coordinator-invoke {op} '{op_params}' --bare"
+
+
+def _op_fold_clause_js(commands: List[str]) -> str:
+    """A JS string expression prefixing ``commands`` onto the carrier agent's prompt; empty under a
+    direct run, where the ops are called in-process and no agent reads their replies, and on a retry of
+    the carrier; a first reply that was null or carried no `op_replies` leaves the ops unrun (their thunks
+    log the unusable reply and return null)."""
+    text = (
+        "Before the review, run each engine command below exactly, once, and return each bare JSON "
+        "reply as `op_replies`, an object keyed by the op name (the word after `coordinator-invoke`), "
+        "beside your review. Run nothing else for them.\n"
+        + "\n".join(commands)
+        + "\n\n"
+    )
+    return (
+        f"({_DIRECT_RUN_JS} || {_OP_CARRIER_SPENT_JS} ? '' : ({_OP_CARRIER_SPENT_JS} = true, {prompt_literal(text)}))"
+    )
+
+
+def _with_op_replies(schema_literal: str) -> str:
+    """``schema_literal`` with an optional top-level ``op_replies`` object the carrier fills."""
+    schema = json.loads(schema_literal)
+    schema.setdefault("properties", {})["op_replies"] = {"type": "object"}
+    return json.dumps(schema, sort_keys=True)
+
+
+def _carry_op_replies(line: str) -> str:
+    """The carrier thunk ``line`` rewritten to hand its ``op_replies`` to the op entries' thunks.
+
+    Resolves on every exit (a rejection, a skipped gate) so no op thunk waits forever, and strips
+    the field so it never reaches the review consumers."""
+    return (
+        "() => (async () => { let _o = null; try { _o = await (" + line + ")(); return _o; } finally { "
+        f"{_OP_CARRIER_RESOLVE_JS}(_o && _o.op_replies ? _o.op_replies : null); "
+        "if (_o && typeof _o === 'object') delete _o.op_replies; } })()"
+    )
+
+
+def _direct_or_folded_op(op: str, plan_path: str, run_base_sha: str) -> str:
+    """``() => ...`` yielding a deterministic engine op's reply for the review wave.
+
+    A direct run (`engineOp.directRun`) calls the op in-process. Any other runner reads the reply
+    from the carrier agent's `op_replies` (the op command rides that agent's prompt); an unusable
+    reply is logged (it is otherwise indistinguishable from "returned no review")."""
+    params = (
+        f"{{ plan_path: {_js_string_literal(plan_path)}, "
+        f"run_base_sha: {prompt_literal(run_base_sha)} }}"
+    )
+    label = _js_string_literal(f"{op} folded reply unusable: ")
+    return (
+        f"() => ({_DIRECT_RUN_JS} "
+        f"? engineOp({_js_string_literal(op)}, {params}) "
+        f": {_OP_CARRIER_PROMISE_JS}.then(m => {{ const _r = m ? m[{_js_string_literal(op)}] ?? null : null; "
+        "if (!_r || typeof _r.verdict !== 'string') { "
+        f"log({label} + JSON.stringify(_r)); }} return _r; }}))"
+    )
+
+
+#: An op entry with no whole-diff judgment agent to carry it runs as one verbatim `coordinator-invoke` through this floor relay.
+_OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
+_OP_RELAY_MODEL = "haiku"
+
+
+def _direct_or_relayed_op(op: str, plan_path: str, run_base_sha: str, relay_call: str) -> str:
+    """``() => ...`` running a deterministic engine op through its own relay leg.
+
+    A direct run calls the op in-process. Any other runner relays it through an agent, whose null or
+    off-schema reply gets one re-relay; every unusable reply is logged."""
     params = (
         f"{{ plan_path: {_js_string_literal(plan_path)}, "
         f"run_base_sha: {prompt_literal(run_base_sha)} }}"
@@ -295,7 +375,7 @@ def _direct_or_relayed_op(op: str, plan_path: str, run_base_sha: str, relay_call
     relay = relay_call[len("() => "):] if relay_call.startswith("() => ") else relay_call
     label = _js_string_literal(f"{op} relay reply unusable: ")
     return (
-        "() => (typeof engineOp === 'function' && engineOp.directRun "
+        f"() => ({_DIRECT_RUN_JS} "
         f"? engineOp({_js_string_literal(op)}, {params}) "
         ": (async () => { const _relay = () => " + relay + "; let _r = null; "
         "try { _r = await _relay(); } catch (e) { _r = { error: String(e && e.message || e) }; } "
@@ -305,6 +385,8 @@ def _direct_or_relayed_op(op: str, plan_path: str, run_base_sha: str, relay_call
         f"log({label} + JSON.stringify(_r)); }} }} return _r; }})())"
     )
 
+
+_RECORD_REJECTION_JS = "_reviewRejects[_at] = String(e && e.message || e);"
 
 #: Emitted once per wave block that fans a ratio-bearing slice agent: splits `slices` into
 #: `min(slices, ceil(rows / maxRows))` (at least one) contiguous groups, sizes differing by at most one.
@@ -696,6 +778,23 @@ _PREP_BUSY_RETRIES = 5
 _PREP_INDETERMINATE_RETRIES = 2
 PREP_BUSY_HALT = "review.prep stayed busy after retries"
 REVIEW_REJECTED_HALT = "review agents rejected"
+_REVIEW_REJECTED_REFUSAL = (
+    "Every review-wave agent call was rejected, so nothing was reviewed. The halt text carries each "
+    "rejection. Re-run the review wave."
+)
+
+#: Opens `_PREP_FROM_WAVE_JS`: a wave whose every agent resolved null with at least one recorded
+#: rejection halts under its own cause, never as a prep that returned no slices.
+_REVIEW_REJECTED_JS = (
+    f"  const _rejectedMsgs = [...new Set([..._reviewRejects.filter(m => m), "
+    f"...{WAVE_NOT_RUN_VAR}.filter(n => String(n.reason).startsWith({_js_string_literal(_WAVE_REJECTED)}))"
+    f".map(n => String(n.reason).slice({len(_WAVE_REJECTED)}))])];\n"
+    f"  if (!_waveRaw.some(r => r) && _rejectedMsgs.length) {{ "
+    f"return {{ halted: {_js_string_literal(REVIEW_REJECTED_HALT)} + ' (' + _rejectedMsgs.length + "
+    "' distinct of ' + _waveRaw.length + ' wave agents): ' + _rejectedMsgs.slice(0, 3).join(' | '), "
+    f"reason: {_js_string_literal(_REVIEW_REJECTED_REFUSAL)}, "
+    "prep: null, wave: null, integration: null }; }\n"
+)
 PREP_MALFORMED_HALT = "review.prep reply carried a non-array slices"
 
 #: Total prep asks (first plus re-asks) for a reply with a null error, an empty slices array and
@@ -960,7 +1059,7 @@ def _wave_prep_instruction(
     reply_file = f"{reply_stem}{'-g<group_index>' if grouped else ''}.review-prep-reply.json"
     return (
         f"First, run this run's review prep as ONE engine call, never your own freeze, grouping or "
-        f"claim check: `\"${{COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}}/bin/coordinator-invoke\" "
+        f"claim check: `\"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke\" "
         f"review.prep '{{{mode_args},\"base\":\"{base_ref}\","
         f"{prefix_key}{paths_key},"
         f"\"plan_path\":\"<plan_path>\"{group_args}}}'{repo_pin}`, its command word exactly as written "
@@ -1190,22 +1289,17 @@ def _test_leg_clause(
     base_ref: str, export_path: str, json_path: str, repo_root: Optional[str] = None, *, shell: Optional[str] = None,
     run_id: Optional[str] = None,
 ) -> str:
-    """Step 2's single engine command running the pytest targets, base measure included; the base
-    arguments are omitted when the base is the unset placeholder. ``repo_root`` pins the leg to the run's
+    """Step 2's single engine command running the pytest targets in the live tree; no base is measured and
+    ``base_ref`` and ``export_path`` are unused. ``repo_root`` pins the leg to the run's
     repo: the bound engine command starts in the agent's cwd, which for a consumer-repo run can be the
     engine clone, whose tree lacks the targets. ``shell`` defaults to the host's native shell. ``run_id`` names the run
-    to the leg: its `--out` sits under `scratch/`, so without it the leg cannot find the run record and the mirror
-    overlays none of the run's own source, leaving its new tests unable to import what they test."""
+    to the leg: its `--out` sits under `scratch/`, so without it the leg cannot find the run record."""
     from coordinator_core.ops.dispatch_emit.engine_command import engine_module_command
 
     shell = shell or ("powershell" if os.name == "nt" else "bash")
     from coordinator_core.ops.test_leg_run import TEST_LEG_MINUTES_BUDGET
 
-    base = (
-        ""
-        if base_ref == "run_base_sha"
-        else f"--base-sha {base_ref} --head-sha HEAD --base-export-out {export_path} "
-    )
+    base = ""
     if repo_root:
         base += f'--repo-root "{Path(repo_root).as_posix()}" '
     if run_id:
@@ -1226,15 +1320,9 @@ def _test_leg_clause(
 
 
 def _base_export_file(run_key: str, run_id: str, prep_slice_id: str) -> str:
-    """Run-scoped scratch file the base-sha baseline_export output is saved to for ``base_export_path``."""
+    """Run-scoped scratch file name the headless re-verify seam still resolves; the prompt no longer writes it."""
     token = re.sub(r"[^A-Za-z0-9._-]", "_", run_key or run_id or prep_slice_id) or "run"
     return f"scratch/reverify-base-export-{token}.txt"
-
-
-def _export_failing_file(run_key: str, run_id: str, prep_slice_id: str) -> str:
-    """Run-scoped scratch file the clean-export rerun output is saved to for ``export_failing_path``."""
-    token = re.sub(r"[^A-Za-z0-9._-]", "_", run_key or run_id or prep_slice_id) or "run"
-    return f"scratch/reverify-export-{token}.txt"
 
 
 def guard_file_cap() -> int:
@@ -1244,53 +1332,17 @@ def guard_file_cap() -> int:
     return _SCOPED_PYTEST_MAX_FILES
 
 
-def _export_rerun_clause(run_id: str, repo_root: Optional[str], export_failing_path: str) -> str:
-    """Prompt step re-running the failing ids ONCE in the run's clean export (HEAD plus its declared paths),
-    saving the output to ``export_failing_path``. Empty without a run id, so the prompt stays unchanged."""
-    if not run_id or not export_failing_path:
-        return ""
-    from coordinator_core.ops.dispatch_emit.engine_command import OVERLAY_VERIFY_MODULE, engine_module_command
-
-    root = repo_root or "."
-    command = engine_module_command(
-        OVERLAY_VERIFY_MODULE, root, f"--export-run --run-id {run_id} --repo-root {Path(root).as_posix()} --",
-        portable=True,
-    )
-    return (
-        "First re-run the failing ids ONCE in the run's clean export, never the whole re-verify: "
-        f"`{command} python -m pytest -rf <the failing ids above>`, its combined output saved to "
-        f"`{export_failing_path}` (create `scratch/` first if absent; run it once). "
-        f"A command names at most {guard_file_cap()} distinct test files: for ids in more files, run one such "
-        f"command per group of at most {guard_file_cap()} files (ids of one file stay together, no flag added), "
-        "appending each group's output to that file. "
-        "An id that passes there is peer dirt in the shared tree, not a failure of this run. "
-    )
-
-
 def _base_measure_clause(
-    base_ref: str, owned_red_path: str = "", export_path: str = "", export_rerun: str = ""
+    base_ref: str, owned_red_path: str = "", export_path: str = ""
 ) -> str:
-    """Prompt step reading ``failing_at_base`` from step 2's test_leg_run JSON (its ``pre_existing``),
-    validated against ``export_path``, which the same command wrote (revert calls pass it as
-    ``base_export_path``). ``export_rerun`` (the clean-export rerun step) leads the clause. Empty-set
-    fallback when the base is the unset placeholder.
+    """Prompt step for ``failing_at_base`` and ``passed_at_base``: both are empty, nothing is measured at
+    the run base. ``base_ref`` and ``export_path`` are unused.
 
     Its id placeholder must differ from step 4's "<all failing node ids>", which must appear exactly once."""
-    owned = export_rerun + _owned_red_clause(owned_red_path)
-    if base_ref == "run_base_sha":
-        return (
-            "The run base is unset: pass `\"failing_at_base\":[]` on every revert call. "
-            "Return `passed_alone` from step 2's JSON. Return `passed_at_base` [] (the base is unset). "
-            + owned
-        )
-    return owned + (
-        "Step 2's command already measured the failing ids at the run base: run nothing more for it. "
-        "`failing_at_base` is the JSON's `pre_existing`, valid only when the "
-        f"trailing JSON line of `{export_path}` has `baseline_export` `export` \"ok\" and `runner_exit` 0, 1 or 4; "
-        "any other result or a missing file: `failing_at_base` is `[]`. "
-        "Return `passed_at_base` from the JSON's `passed_at_base` key, under the same "
-        "validity; otherwise `[]`. An id absent from the base is never in it: "
-        "absence at base is not a pass. "
+    return (
+        "Nothing is measured at the run base and no tree is copied: pass `\"failing_at_base\":[]` on every "
+        "revert call. Return `passed_alone` from step 2's JSON. Return `passed_at_base` []. "
+        + _owned_red_clause(owned_red_path)
     )
 
 
@@ -1338,11 +1390,11 @@ def _reverify_phase(
     foreign reds on a wave that applied nothing. ``deferred`` binds the un-awaited promise
     ``_reviewReverifyP`` instead, for a caller that awaits it alongside other work; it resolves to
     the same value."""
-    agent_type, role = _host_native(_REVERIFY_AGENT_TYPE, host_degraded)
+    agent_type = _REVERIFY_AGENT_TYPE
     repo_pin = f" --repo '{repo_root}'" if repo_root else ""
     invoke = (
         "coordinator-invoke" if os.name == "nt"
-        else '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
+        else f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke"'
     )
     key_args = f',"run_key":{json.dumps(run_key)}' if run_key else ""
     if snapshot_session_id:
@@ -1351,7 +1403,7 @@ def _reverify_phase(
     run_args = f',"run_id":{json.dumps(run_id)},"plan_path":{json.dumps(plan_path)}' if run_id else ""
     sidecars_js = _REVERIFY_SIDECARS_JS
     export_path = _base_export_file(run_key, run_id, prep_slice_id)
-    base_path_arg = "" if base_ref == "run_base_sha" else f',"base_export_path":"{export_path}"'
+    base_path_arg = ""
     test_leg = _test_leg_clause(
         base_ref, export_path, _test_leg_file(run_key, run_id, prep_slice_id), repo_root,
         shell="powershell" if os.name == "nt" else "bash", run_id=run_id,
@@ -1364,9 +1416,6 @@ def _reverify_phase(
         owned_scope=" (the union of the `owned` lists)" if group_prefixes else "",
         tripwire_scope=" (the union in list order)" if group_prefixes else " in list order",
     )
-    export_failing_path = _export_failing_file(run_key, run_id, prep_slice_id) if run_id else ""
-    base_path_arg += f',"export_failing_path":"{export_failing_path}"' if export_failing_path else ""
-    export_rerun = _export_rerun_clause(run_id, repo_root, export_failing_path)
     if group_prefixes:
         prefixes = [*group_prefixes, prep_slice_id]
         list_calls = "; ".join(
@@ -1386,7 +1435,7 @@ def _reverify_phase(
             f'"base":"{base_ref}","slice_prefix":"<that prefix>"{key_args}'
         )
         prompt = (
-            f"{prompt_head}\n\n{role}"
+            f"{prompt_head}\n\n"
             "Re-verify the edits this run's review applied in place, and keep only the ones whose "
             "tests pass. Review ran for each executor group, and each slice prefix holds its own "
             "pre-review snapshot, so every engine call below is made once per prefix. Four steps, "
@@ -1424,7 +1473,7 @@ def _reverify_phase(
             f"'{{{sliced},\"probe\":\"close\"}}'{repo_pin}`, even when that run errored. If close "
             "returns an error, return it as the sidecar's finding and do not call revert for that "
             "prefix.\n"
-            f"4. {_base_measure_clause(base_ref, owned_red_path, export_path, export_rerun)}"
+            f"4. {_base_measure_clause(base_ref, owned_red_path, export_path)}"
             f"Call review.reverify in revert mode for EVERY prefix, each time with the same "
             f"failing set (all failing node ids) and the same `failing_at_base`: `{invoke} review.reverify '{{{sliced},"
             f"\"failing\":[<all failing node ids>],\"failing_before\":[<that prefix's "
@@ -1451,7 +1500,7 @@ def _reverify_phase(
         ).strip()
     else:
         prompt = (
-        f"{prompt_head}\n\n{role}"
+        f"{prompt_head}\n\n"
         "Re-verify the edits this run's review applied in place, and keep only the ones whose "
         "tests pass. Four steps, in order.\n"
         f"1. List what review changed with ONE engine call: `{invoke} review.reverify "
@@ -1484,7 +1533,7 @@ def _reverify_phase(
         f"Then ALWAYS call `{invoke} review.reverify "
         f"'{{{base_args},\"probe\":\"close\"}}'{repo_pin}`, even when that run errored. If close "
         "returns an error, return it as the sidecar's finding and do not call revert.\n"
-        f"4. {_base_measure_clause(base_ref, owned_red_path, export_path, export_rerun)}"
+        f"4. {_base_measure_clause(base_ref, owned_red_path, export_path)}"
         f"Call review.reverify in revert mode: `{invoke} review.reverify "
         f"'{{{base_args},\"failing\":[<failing node ids>],\"failing_before\":[<failing_before "
         f"ids>],\"failing_at_base\":[<failing_at_base ids>]{base_path_arg},\"failing_output\":{{<node id>:<its failing_detail message>}},\"sidecars\":[<the review_sidecars paths below>]}}'{repo_pin}` (add `session_id` "
@@ -1891,9 +1940,9 @@ def compose_execute_review(
             f"{{\"worktree\":true,\"base\":\"{base_ref}\","
             f"\"slice_prefix\":\"{prep_slice_id}\",\"paths\":[<every declared path>]}}"
         )
-    prep_type, prep_role = _host_native(review.prep.agent_type, host_degraded)
+    prep_type = review.prep.agent_type
     prep_prompt = (
-        f"{prompt_head}\n\n{prep_role}"
+        f"{prompt_head}\n\n"
         f"Freeze and characterise this run's diff for review. Freeze it with the "
         f"`freeze-review-diff` launcher on PATH (the settings-home bin; the "
         f"`review.freeze_diff` op's entrypoint -- this repo need not carry "
@@ -1910,7 +1959,7 @@ def compose_execute_review(
         f"commit foreign only when a live peer session claims the path "
         f"(`session-claim-cli who-claims-path <path>`, on the settings-home bin); "
         f"an empty list is the usual answer. Take the verdict and the slices from ONE engine call, "
-        f"never your own grouping: `\"${{COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}}/bin/coordinator-invoke\" "
+        f"never your own grouping: `\"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke\" "
         f"review.partition_slices '{partition_args}'`, its "
         f"command word exactly as written (a guard denies the prefix moved into a shell variable) -- it returns "
         f"verdict, product_paths and slices already frozen as [{{slice_id, paths, diff_path}}]. "
@@ -2042,7 +2091,7 @@ def compose_execute_review(
             paths_literal = json.dumps(list(group.paths))
             group_items: List[str] = []
             for agent in slice_agents:
-                g_type, g_role = _host_native(agent.agent_type, host_degraded)
+                g_type = agent.agent_type
                 g_bc = _brief_conformance_clause(criterion) if _is_code_reviewer(agent.agent_type) else ""
                 g_notes = _delivery_notes_expr(delivery_notes_js, agent.agent_type)
                 if agent.executor_rows_per_reviewer is None:
@@ -2054,7 +2103,7 @@ def compose_execute_review(
                     )
                 for k in range(reviewers):
                     g_prompt = (
-                        f"{prompt_head}\n\n{g_role}"
+                        f"{prompt_head}\n\n"
                         f"Review your assigned slice group of this run's diff.\n"
                         + _wave_prep_instruction(
                             wave_mode_args,
@@ -2145,7 +2194,7 @@ def compose_execute_review(
         )
 
     for agent in ([] if active_groups else slice_agents):
-        slice_type, slice_role = _host_native(agent.agent_type, host_degraded)
+        slice_type = agent.agent_type
         slice_bc = _brief_conformance_clause(criterion) if _is_code_reviewer(agent.agent_type) else ""
         notes_expr = _delivery_notes_expr(delivery_notes_js, agent.agent_type)
         if prep_in_wave:
@@ -2156,7 +2205,7 @@ def compose_execute_review(
                 )
             min_rows, max_rows = agent.executor_rows_per_reviewer
             slice_prompt = (
-                f"{prompt_head}\n\n{slice_role}"
+                f"{prompt_head}\n\n"
                 f"Review your assigned slice group of this run's diff.\n"
                 + _wave_prep_instruction(wave_mode_args, base_ref, prep_slice_id, repo_root, grouped=True, run_id=prep_run_id)
                 + f" Review exactly the slices the reply lists, and nothing else. If it lists none, "
@@ -2202,21 +2251,22 @@ def compose_execute_review(
                 )
             slice_items = (
                 f"(() => {{ const n = {count_js}; "
-                f"return Array.from({{ length: n }}, (_, i) => () => ({_degrading(grouped_call)})().then("
-                f"r => (r && typeof r === 'object' ? {{ ...r, _dispatched: {{ i, n }} }} : r))); }})()"
+                f"return Array.from({{ length: n }}, (_, i) => {{ const _at = _reviewSlotSeq++; "
+                f"return () => ({_degrading(grouped_call, _RECORD_REJECTION_JS)})().then("
+                f"r => (r && typeof r === 'object' ? {{ ...r, _dispatched: {{ i, n }} }} : r)); }}); }})()"
             )
             gate = _agent_gate(agent)
             item_lines.append(f"    ...({gate} ? {slice_items} : [])" if gate else f"    ...{slice_items}")
             continue
         base_prompt = (
-            f"{prompt_head}\n\n{slice_role}"
+            f"{prompt_head}\n\n"
             f"Review your assigned slice of this run's diff.\n"
             f"plan_path: {plan_path}\n"
             f"run_base_sha: {run_base_sha}"
             f"{slice_bc}"
         ).strip()
         lean_prompt = (
-            f"{prompt_head}\n\n{slice_role}"
+            f"{prompt_head}\n\n"
             f"Review your assigned slice of this run's diff.\n{_LEAN_READ_CLAUSE}\n"
             f"plan_path: {plan_path}\n"
             f"run_base_sha: {run_base_sha}"
@@ -2261,8 +2311,22 @@ def compose_execute_review(
         gate = _agent_gate(agent)
         item_lines.append(f"    ...({gate} ? {slice_items} : [])" if gate else f"    ...{slice_items}")
 
+    op_entries = [a for a in whole_diff_agents if a.op is not None]
+    op_carrier = next(
+        (a for a in whole_diff_agents if a.op is None and a.agent_type != _DELIVERY_VERIFIER_AGENT_TYPE), None
+    )
+    op_fold_js = (
+        _op_fold_clause_js([_op_command(a.op, plan_path, run_base_sha) for a in op_entries])
+        if op_entries and op_carrier is not None
+        else None
+    )
+    carrier_pos = None
+
     for agent_idx, agent in enumerate(whole_diff_agents):
         is_delivery_verifier = agent.agent_type == _DELIVERY_VERIFIER_AGENT_TYPE
+        is_carrier = op_fold_js is not None and agent is op_carrier
+        if is_carrier:
+            carrier_pos = len(item_lines)
         # Slice count is runtime, so a slot is recorded as a negative offset from the end of
         # `_reviewWave`; the block rewrites it to an index after the wave.
         slot_js = str(agent_idx - len(whole_diff_agents))
@@ -2276,25 +2340,22 @@ def compose_execute_review(
             else _not_run_expr(f"{_js_string_literal(_WAVE_REJECTED)} + String(e && e.message || e)") + ";"
         )
         if agent.op is not None:
-            op_params = json.dumps({"plan_path": plan_path, "run_base_sha": run_base_sha})
-            # json.dumps escapes the compose-time marker delimiter to a literal `\u0001`, which
-            # `prompt_literal` cannot splice: the relay would send the marker text as the sha.
-            op_params = op_params.replace(json.dumps(run_base_sha)[1:-1], run_base_sha).replace("'", "'\\''")
-            op_prompt = (
-                "Run this one engine command exactly and return its bare JSON reply. Run nothing else.\n"
-                f"coordinator-invoke {agent.op} '{op_params}' --bare"
-            )
-            relay_type, relay_role = _host_native(_OP_RELAY_AGENT_TYPE, host_degraded)
-            op_call = _agent_call_literal(
-                relay_type,
-                relay_role + op_prompt,
-                wave_phase,
-                schema=True,
-                as_arrow=True,
-                agent_opts={relay_type: {"model": _OP_RELAY_MODEL, "effort": "low"}},
-                schema_literal=_schema_literal(agent.schema, stage_schemas),
-            )
-            op_line = _degrading(_direct_or_relayed_op(agent.op, plan_path, run_base_sha, op_call), degrade_on_error)
+            if op_fold_js is not None:
+                op_line = _degrading(_direct_or_folded_op(agent.op, plan_path, run_base_sha), degrade_on_error)
+            else:
+                relay_call = _agent_call_literal(
+                    _OP_RELAY_AGENT_TYPE,
+                    "Run this one engine command exactly and return its bare JSON reply. Run nothing else.\n"
+                    + _op_command(agent.op, plan_path, run_base_sha),
+                    wave_phase,
+                    schema=True,
+                    as_arrow=True,
+                    agent_opts={_OP_RELAY_AGENT_TYPE: {"model": _OP_RELAY_MODEL, "effort": "low"}},
+                    schema_literal=_schema_literal(agent.schema, stage_schemas),
+                )
+                op_line = _degrading(
+                    _direct_or_relayed_op(agent.op, plan_path, run_base_sha, relay_call), degrade_on_error
+                )
             if not prep_in_wave:
                 op_line = (
                     f"() => _verifyOnly ? ({_not_run_expr(_js_string_literal(_WAVE_SKIPPED + 'verify-only'))}, null)"
@@ -2318,13 +2379,8 @@ def compose_execute_review(
             if is_delivery_verifier
             else (_brief_conformance_clause(criterion) if _is_code_reviewer(agent.agent_type) else "")
         )
-        whole_type, whole_role = (
-            (agent.agent_type, "")
-            if is_delivery_verifier
-            else _host_native(agent.agent_type, host_degraded)
-        )
         wave_prompt = (
-            f"{prompt_head}\n\n{whole_role}"
+            f"{prompt_head}\n\n"
             f"Review this run's whole diff.\n"
             + (
                 f"Read only the frozen diff named by whole_diff_path below (this run's is "
@@ -2338,19 +2394,17 @@ def compose_execute_review(
             f"{role_note}"
         ).strip()
         lean_wave_prompt = (
-            f"{prompt_head}\n\n{whole_role}"
+            f"{prompt_head}\n\n"
             f"Review this run's whole diff.\n{_LEAN_READ_CLAUSE}\n"
             f"plan_path: {plan_path}\n"
             f"run_base_sha: {run_base_sha}"
             f"{credit_note if is_delivery_verifier else ''}"
             f"{role_note}"
         ).strip()
-        emitted_agent_type = (
-            _DELIVERY_VERIFIER_HOST_NATIVE_TYPE if is_delivery_verifier else whole_type
-        )
+        emitted_agent_type = _DELIVERY_VERIFIER_RUN_TYPE if is_delivery_verifier else agent.agent_type
         if prep_in_wave:
             wave_prompt = (
-                f"{prompt_head}\n\n{whole_role}"
+                f"{prompt_head}\n\n"
                 f"Review this run's whole diff.\n"
                 + _wave_prep_instruction(wave_mode_args, base_ref, prep_slice_id, repo_root, grouped=False, run_id=prep_run_id)
                 + f" Read the frozen diff named by the reply's whole_diff_path (this run's is "
@@ -2374,17 +2428,22 @@ def compose_execute_review(
                 schema=True,
                 as_arrow=True,
                 agent_opts=_agent_opts_for(agent, emitted_agent_type=emitted_agent_type),
-                schema_literal=_wave_schema_literal(_schema_literal(agent.schema, stage_schemas)),
+                schema_literal=(
+                    _with_op_replies(_wave_schema_literal(_schema_literal(agent.schema, stage_schemas)))
+                    if is_carrier
+                    else _wave_schema_literal(_schema_literal(agent.schema, stage_schemas))
+                ),
             )
             prefix = f"() => agent({_prompt_literal(wave_prompt)}, "
             assert call.startswith(prefix)
+            fold = f"{op_fold_js} + " if is_carrier else ""
             owner = (
                 f" + {owner_repo_clause_js(owner_rows_js)}"
                 if is_delivery_verifier and owner_rows_js
                 else ""
             )
-            call = f"() => agent({_prompt_literal(wave_prompt)}{wave_tail_js}{owner}, " + call[len(prefix):]
-            call = _sc(call, "whole", emitted_agent_type)
+            call = f"() => agent({fold}{_prompt_literal(wave_prompt)}{wave_tail_js}{owner}, " + call[len(prefix):]
+            call = _sc(call, "whole", agent.agent_type)
             line = _degrading(call, degrade_on_error)
             gate = _agent_gate(agent)
             if gate:
@@ -2409,7 +2468,11 @@ def compose_execute_review(
             schema=True,
             as_arrow=True,
             agent_opts=_agent_opts_for(agent, emitted_agent_type=emitted_agent_type),
-            schema_literal=_schema_literal(agent.schema, stage_schemas),
+            schema_literal=(
+                _with_op_replies(_schema_literal(agent.schema, stage_schemas))
+                if is_carrier
+                else _schema_literal(agent.schema, stage_schemas)
+            ),
         )
         # A whole-diff agent is handed the frozen diff by path: the wave prompt
         # is composed before the prep runs, so the pointer is spliced at run
@@ -2430,8 +2493,9 @@ def compose_execute_review(
                 else ""
             )
         )
-        call = f"() => agent({_size_gated(wave_prompt, lean_wave_prompt)} + {frozen}, " + call[len(prefix):]
-        call = _sc(call, "whole", emitted_agent_type)
+        fold = f"{op_fold_js} + " if is_carrier else ""
+        call = f"() => agent({fold}{_size_gated(wave_prompt, lean_wave_prompt)} + {frozen}, " + call[len(prefix):]
+        call = _sc(call, "whole", agent.agent_type)
         degraded = _degrading(call, degrade_on_error)
         line = (
             degraded
@@ -2454,6 +2518,8 @@ def compose_execute_review(
             line = f"() => ({gate} ? ({line})() : {skipped})"
         item_lines.append(f"    {line}")
 
+    if carrier_pos is not None:
+        item_lines[carrier_pos] = "    " + _carry_op_replies(item_lines[carrier_pos].strip())
     map_lines = ",\n".join(item_lines)
 
     delivery_index = next(
@@ -2466,6 +2532,8 @@ def compose_execute_review(
     )
 
     wave_lines = [f"  phase({_js_string_literal(wave_phase)});"]
+    if carrier_pos is not None:
+        wave_lines.append(_OP_CARRIER_DECL_JS)
     if (
         not prep_in_wave
         and not active_groups
@@ -2477,6 +2545,13 @@ def compose_execute_review(
     def _drop_note_js(index_js: str) -> str:
         return f" + (_dropNote.get({index_js}) ?? '')" if prep_in_wave else ""
 
+    def _rejection_note_js(index_js: str) -> str:
+        if not prep_in_wave:
+            return ""
+        return (
+            f" + (_reviewRejects[{index_js}] ? '; ' + {_js_string_literal(_WAVE_REJECTED)} + _reviewRejects[{index_js}] : '')"
+        )
+
     tracked = [
         (i - len(whole_diff_agents), a)
         for i, a in enumerate(whole_diff_agents)
@@ -2485,6 +2560,7 @@ def compose_execute_review(
     if tracked or slice_agents:
         wave_lines.append(f"  {WAVE_NOT_RUN_VAR} = [];")
     if prep_in_wave:
+        wave_lines.insert(1, "  const _reviewRejects = [];\n  let _reviewSlotSeq = 0;")
         wave_lines.append(f"  const _waveThunks = [\n{map_lines}\n  ];")
         wave_lines.append("  const _waveRaw = await parallel(_waveThunks);")
         wave_lines.append(_WAVE_RETRY_EMPTY_JS.rstrip("\n"))
@@ -2531,12 +2607,12 @@ def compose_execute_review(
                 "i",
                 slice_types,
                 f"({empty_group} ? {_js_string_literal(_WAVE_SKIPPED + 'no slices in group')} "
-                f": {_js_string_literal(_WAVE_NO_REVIEW)}{_drop_note_js('i')})",
+                f": {_js_string_literal(_WAVE_NO_REVIEW)}{_drop_note_js('i')}{_rejection_note_js('i')})",
             )
             + " } }"
         )
     if prep_in_wave:
-        wave_lines.append(_PREP_FROM_WAVE_JS + _prep_guards_js(prep_slice_id if prep_run_id is not None else None))
+        wave_lines.append(_REVIEW_REJECTED_JS + _PREP_FROM_WAVE_JS + _prep_guards_js(prep_slice_id if prep_run_id is not None else None))
     if delivery_index is not None:
         offset_from_end = len(whole_diff_agents) - delivery_index
         wave_lines.append(
@@ -2561,14 +2637,12 @@ def compose_execute_review(
     # -- 3. integration (only when the fragment declares one stage) --------
     if review.integration is not None:
         integration_phase = FINAL_REVIEW_PHASE
-        integration_type, integration_role = _host_native(
-            review.integration.agent_type, host_degraded
-        )
+        integration_type = review.integration.agent_type
         integration_mandate = (
             f"{final_review_mandate(criterion.statement)}\n" if criterion is not None and reverify else ""
         )
         integration_prompt = (
-            f"{prompt_head}\n\n{integration_role}"
+            f"{prompt_head}\n\n"
             f"Integrate this run's review wave into one residue pass. This run's "
             f"declared paths are already registered as your session's confined-"
             f"reviewer review targets -- Edit on any of them is sanctioned, not "
@@ -3010,7 +3084,7 @@ def _criterion_judge_prompt(
             f"expected_when_true={falsifier['expected_when_true']!r}"
             + (f"; baseline_output={falsifier['baseline_output']!r}" if falsifier.get("baseline_output") else "")
         )
-    judge_type, judge_role = _host_native(review.judge.agent_type, host_degraded)
+    judge_type = review.judge.agent_type
     interpreter = (
         f"{interpreter_clause(_plan_repo_root(plan_path))} "
         "Run a falsifier under that rather than running its bare `python` verbatim. "
@@ -3018,7 +3092,7 @@ def _criterion_judge_prompt(
         f"in `failing` and each one's first error line in `{FAILING_DETAIL_FIELD}`. "
     )
     prompt = (
-        f"{prompt_head}\n\n{judge_role}{_JUDGE_PREAMBLE}{interpreter}\n"
+        f"{prompt_head}\n\n{_JUDGE_PREAMBLE}{interpreter}\n"
         f"{_tier1_clause(evidence)}\n"
         f"plan_path: {plan_path} (its sizing_object field names the sizing)\n"
         f"run_base_sha: {run_base_sha}\n"

@@ -407,24 +407,22 @@ def _roster(served: list) -> list:
 
 
 def _unlanded_pass(repos: list, now: Optional[float]) -> bool:
-    """`unlanded_ask.tick` and `baton_page.tick` over `repos`; each call is guarded so one failure stops no other."""
-    from coordinator_core import baton_page
+    """`unlanded_ask.tick` over `repos`; each call is guarded so one repo's failure stops no other."""
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
     acted = False
     for repo in repos:
-        for name, tick in (("unlanded-ask", unlanded_ask.tick), ("baton-page", baton_page.tick)):
-            try:
-                if tick(Path(repo), now):
-                    acted = True
-            except Exception:  # noqa: BLE001 -- one repo's or tick's failure must not stop the others
-                _log.warning("%s tick failed for %s", name, repo, exc_info=True)
+        try:
+            if unlanded_ask.tick(Path(repo), now):
+                acted = True
+        except Exception:  # noqa: BLE001 -- one repo's failure must not stop the others
+            _log.warning("unlanded-ask tick failed for %s", repo, exc_info=True)
     return acted
 
 
 def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
-    """Run `sweep` over each served repo, then `unlanded_ask.tick` and `baton_page.tick` over the served plus
-    recorded repos; True when any wait was acted on or either tick acted. Never raises."""
+    """Run `sweep` over each served repo, then `unlanded_ask.tick` over the served plus recorded repos; True when
+    any wait was acted on or the tick acted. Never raises."""
     served = list(repos)
     any_acted = False
     for repo in served:

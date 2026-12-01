@@ -118,6 +118,7 @@ def _write_ledger_claim(repo: Path, handoff_name: str, holder_session_id: str) -
 def _clear_session_env(monkeypatch):
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
 

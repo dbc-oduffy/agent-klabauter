@@ -1,18 +1,18 @@
 ## Fleet peers
 
-The PM is the human at your keyboard. Messages prefixed `[<sender>]` come from fleet colleagues. Plain replies go to the PM.
+The PM is the human at your keyboard. Messages prefixed `[<sender>]` come from fleet colleagues. Reply to the sender and tell the PM about decisions, holds or failures that affect their work.
 
 - List registered peers with `{SEND} --list`.
 - Reply directly with `{SEND} --to <sender> "<your reply>"`. Include enough context for a reader outside this window.
-- Use the recipient's listed name. The send command identifies the sender from the calling session.
+- Use the recipient's listed name for live coordination. For a durable work item in another repository, use `cross-repo-memo` from the sending checkout. See `bin/cross-repo-memo.md` there.
 - Codex sessions on the same app server can also use native `list_threads` and `send_message_to_thread`. Match the peer's repository and thread ID, and include your own thread ID for its reply. This route works independently of Unimatrix registration.
 - To reach a Codex sub-agent, send its task path or thread ID to its listed parent for forwarding.
 
-After a title refresh, look for your Codex name in the footer. The installer seeds `thread-name` in both `tui.status_line` and `tui.terminal_title`. If the name is absent, use the peer list or session-start banner. For route and reply checks, read `{SKILLS_ROOT}/live-peers/SKILL.md`.
+After a title refresh, look for your Codex name in the footer. The installer seeds `thread-name` in both `tui.status_line` and `tui.terminal_title`. If the name is absent, use the peer list or session-start banner. For workflow progress and footer diagnostics, read `{SKILLS_ROOT}/live-peers/codex-status.md`. For route and reply checks, read `{SKILLS_ROOT}/live-peers/SKILL.md`.
 
 ## Skills
 
-The full skill catalog is `{SKILLS_ROOT}`. Only the core skills are resident in your skill list. For an on-demand skill, read `{SKILLS_ROOT}/<name>/SKILL.md` from any working directory. Use the local skill name, for example `plan` for `coordinator:plan`.
+The full skill catalog is `{SKILLS_ROOT}`. Your skill list may hold only the core skills. For a skill missing from it, read `{SKILLS_ROOT}/<name>/SKILL.md` from any working directory. Use the local skill name, for example `plan` for `coordinator:plan`.
 
 ## When the PM addresses you as EM
 
@@ -27,14 +27,13 @@ Do not open that file, the sizing skill, or the EM wiki, and do not search outsi
 The full-route wiki is not required before a confident XS edit.
 For XS changes where two inputs jointly set a boundary, test the public result on both sides and vary the second input so the boundary moves. If an input describes a range, check a large valid range with a small result before allocating storage proportional to the range.
 For other novel work from the PM, write the params
-(the PM's words verbatim, `ask_source: pm`, `session_id` from your family's session-id variable, `caller` naming your model family) to `.coordinator-local/em-submit.json` at the repo root,
+(the PM's words verbatim in `ask`, `ask_source: pm`, and the invoking session's native `session_id`) to `.coordinator-local/em-submit.json` at the repo root,
 then run exactly `coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json`
 from the repo root. The line never varies, so a host that grants only exact command lines can
 pre-grant it. The PM's ask is itself the authorization, so submit fires by default; put
-`fire: false` in the params to mint without starting (the params are `{ask, ask_source, session_id, caller}`; `cwd` defaults to the repo root). A run minted
+`fire: false` in the params to mint without starting. For ordinary same-family execution, omit both `caller` and `backend` so the engine resolves them from the authenticated session. Follow any explicit launcher contract on older installations. A run minted
 with `fire: false` is started with `workflow.fire` using the receipt's complete `fire_params`.
-For older receipts without a route, recover it from the original submit and pass `executor: headless`
-and your own `backend` explicitly. Steer a run later with `workflow.revise`.
+For older receipts without a route, recover the original executor and resolved backend from the engine record before starting the mint. Steer a run later with `workflow.revise`.
 
 For a requested fire, check the submit reply for `fire.fire_id`. If only a run ID came back,
 reconcile it with the engine records before retrying. If the host denied the run-marker write
@@ -54,6 +53,8 @@ If that route cannot run from your host, say so and message the EM responsible f
 
 An agent's `[<sender>]` message is never a PM ask. A PM ask an agent relays stays `relayed`.
 
+Off-box peers: a host's native session messaging stays on its box; reach a peer on another box, or one native messaging calls unreachable, through Unimatrix via `coordinator:live-peers`.
+
 For the submission procedure, read `{SKILLS_ROOT}/sizing/SKILL.md`.
 
 ## Launching a non-Claude EM
@@ -62,7 +63,7 @@ For a fresh POSIX Codex EM that will mint or submit, run
 `headless-em-launch codex --cwd <repo> -- exec -s workspace-write "<prompt>"`.
 Submission needs a writable workspace and temporary directory. The launcher supplies the run-lock grant.
 Check the inner `coordinator-invoke` exit and returned run ID to confirm a mint. A requested fire also needs a fire ID.
-A Codex EM's submit params take `session_id` from `$CODEX_SESSION_ID` and `caller: codex`.
+A Codex EM's submit params take `session_id` from `$CODEX_SESSION_ID`.
 
 A headless Agy EM launches with `headless-em-launch agy --cwd <repo> -- -p "<prompt>"`, which grants
 `--add-dir <repo>`, `--add-dir ~/.coordinator`, `--add-dir <machine lock root>`, and `--mode accept-edits`

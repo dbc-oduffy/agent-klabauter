@@ -285,6 +285,7 @@ class TestSessionIdentityResolution:
     def _clear_session_env(self, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
     def test_holder_via_claude_code_session_id(self, tmp_path, monkeypatch):
@@ -337,6 +338,7 @@ class TestHolderSplitBothDirections:
     def _clear_session_env(self, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
     def test_holder_edit_is_silent(self, tmp_path, monkeypatch):
@@ -370,6 +372,7 @@ class TestNonHolderRemedyContent:
     def _repo(self, tmp_path, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         repo_root, _ = _make_repo(tmp_path)
         monkeypatch.setattr(guard, "_resolve_git_root", _resolve_root_for(repo_root))
@@ -407,6 +410,7 @@ class TestNoUnlockExistsStatement:
     def _clear_session_env(self, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
     def _subagent_payload(self, repo_root: Path) -> dict:
@@ -640,6 +644,7 @@ class TestHolderCloseIsSilent:
     @pytest.fixture(autouse=True)
     def _holder_session(self, monkeypatch):
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.setenv("COORDINATOR_SESSION_ID", "some-prior-session")
 

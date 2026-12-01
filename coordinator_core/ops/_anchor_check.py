@@ -36,6 +36,7 @@ _OPS = (">=", "<=", ">", "<")
 _NESTED_QUANTIFIER = re.compile(r"\([^)]*[+*][^)]*\)[+*{]")
 _QUANTIFIED_GROUP = re.compile(r"\(([^()]*)\)[+*{]")
 _PLAIN_BRANCH = re.compile(r"[^\\.\[\]()*+?{}^$|]+")
+_ESCAPED = re.compile(r"\\.", re.DOTALL)
 
 
 def _ambiguous_alternation(compiled: str) -> bool:
@@ -178,7 +179,8 @@ def _compile(mode: str, pattern: str) -> "re.Pattern[str]":
             out.append(ch)
         i += 1
     compiled = "".join(out)
-    if _NESTED_QUANTIFIER.search(compiled) or _ambiguous_alternation(compiled):
+    structure = _ESCAPED.sub("_", compiled)
+    if _NESTED_QUANTIFIER.search(structure) or _ambiguous_alternation(structure):
         raise _NotEvaluable("nested quantifier is not evaluable (backtracking risk)")
     try:
         return re.compile(compiled, ignore)

@@ -157,7 +157,8 @@ from coordinator_core.frontmatter.body_blocks import LocateStatus, locate_fenced
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.frontmatter.schema_validate import check_plan_tasks_source
 from coordinator_core.frontmatter.yaml_load import SAFE_LOADER
-from coordinator_core.ops.dispatch_emit import stage_family
+from coordinator_core.ops.dispatch_emit import box_requirements, stage_family
+from coordinator_core.ops.dispatch_emit.live_leg import LIVE_MEASURE_REASON, classify_live_leg
 from coordinator_core.ops.dispatch_emit.em_only_act import (
     code_deliverable,
     em_only_capability,
@@ -250,7 +251,7 @@ KNOWN_ROW_KEYS = frozenset({
     "memo_kind", "delivered_via", "case_against", "kind", "pm_approved", "pm_approved_by",
     "pm_disposition", "receipt", "blocked_on", "host", "appends", "falsifier_review_of",
     "satisfies", "verification_runs", "done_when", "disjoint_parallel", "premise_close",
-    "em_run", "family", "stage_role", "leg", "expect_partial",
+    "em_run", "family", "stage_role", "leg", "expect_partial", "box_requires",
 })
 
 def _premise_close_for(raw: dict, rows_by_id: dict, verdicts: dict, opted_in: bool) -> Optional[dict]:
@@ -1816,6 +1817,8 @@ def read_spine(
     discharges: Optional[dict] = None
     premise_state: Optional[tuple] = None
     source_memo_resolved: Optional[str] = None
+    box_flat: Optional[dict] = None
+    box_flat_read = False
     for raw in raw_rows:
         disposition = raw.get("disposition")
         deferred = raw.get("deferred") is True or bool(raw.get("deferred_until"))
@@ -1932,6 +1935,18 @@ def read_spine(
                 f"{', '.join(sorted(KNOWN_DISPOSITIONS))}). A row that shipped in "
                 "a commit is 'coded'."
             )
+        box_withhold = None
+        if box_requirements.parse(raw) is not None:
+            if not box_flat_read:
+                box_flat_read = True
+                try:
+                    box_flat = box_requirements._read_strict()
+                except Exception:  # noqa: BLE001 - check() re-reads and reports the advisory
+                    box_flat = None
+            box = box_requirements.check(raw, box_flat)
+            box_withhold = box.withhold
+            if box.advisory:
+                _LOGGER.warning("read_spine: row %r: %s", raw.get("id"), box.advisory)
         if exclusions is not None:
             _reason = None
             if disposition in NON_DISPATCHABLE_DISPOSITIONS:
@@ -1942,6 +1957,11 @@ def read_spine(
                 # Ahead of deferred/em-performed/operator: a gated row of any
                 # mode must reach the gate ledger (StageManifest.gated).
                 _reason = ("external_gate", "uncleared external_gate blocking execution")
+            elif box_withhold is not None:
+                _reason = (
+                    box_withhold[0],
+                    box_withhold[1].replace("EM STEP:", "EM STEP (%s):" % box_withhold[0], 1),
+                )
             elif deferred is True:
                 _reason = (
                     "deferred",
@@ -2021,6 +2041,12 @@ def read_spine(
                     "release it with `coordinator-invoke plan.tasks.mutate` "
                     "(verb resolve, plan_path, id, disposition coded, disposition_ref <sha>)",
                 )
+            elif em_performed and classify_live_leg(raw) is not None:
+                _reason = (
+                    LIVE_MEASURE_REASON,
+                    "live-measure leg: the run's live-measure stage restarts the serve and runs the "
+                    "measure command; it is not an EM-owned row",
+                )
             elif em_performed:
                 if raw.get("performer") == "em":
                     _lead = "EM: perform it"
@@ -2062,6 +2088,7 @@ def read_spine(
         elif (
             _has_uncleared_execution_gate(raw, tuple(frontmatter_gates.get(raw.get("id"), ())))
             or _is_operator_row(raw)
+            or box_withhold is not None
             or plan_hold is not None
         ):
             blocked_ids.add(raw.get("id"))

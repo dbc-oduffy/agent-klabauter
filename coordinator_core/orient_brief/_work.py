@@ -36,6 +36,7 @@ from coordinator_core.contract.decision_object.reader_result import (
     truncate_external_text,
 )
 from coordinator_core.lifecycle_constants import PLAN_ORPHAN_TERMINAL_STATUS
+from coordinator_core.ops.session_context import resolve_current_session_id
 from coordinator_core.session_hub_path import hub_for_common
 
 _LIST_CAP = 15
@@ -288,7 +289,7 @@ def _unfired_directives(
     found = baton_index.unfired(root, index, now or datetime.now(timezone.utc))
     if not found:
         return []
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    session = resolve_current_session_id() or ""
 
     def authored_here(rel: str) -> bool:
         read = _read_frontmatter(str(root / rel)) if session else None

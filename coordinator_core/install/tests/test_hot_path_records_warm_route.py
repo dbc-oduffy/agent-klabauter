@@ -86,7 +86,7 @@ def _capture_real_engine_root():
     REAL (un-quarantined) HOME.
 
     Same capture-before-quarantine shape as `coordinator_core/conftest.py`'s
-    own `_REAL_USER_SITE` and its real content-root capture, for the same class of
+    own `_REAL_USER_BASE` and its real content-root capture, for the same class of
     reason. `resolve_engine_root_for_install` walks a home-anchored ladder
     (`machine-local repos.agent_klabauter`, then the published-mirror probe),
     and conftest monkeypatches HOME/USERPROFILE per test -- so resolving it

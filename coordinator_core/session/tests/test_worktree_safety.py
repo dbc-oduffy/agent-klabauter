@@ -125,6 +125,7 @@ class TestHistoryRewriteVerdictUnknownFailClosed:
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         v = worktree_safety.history_rewrite_verdict(cwd=str(repo), self_session_id="")
         assert v.outcome == "unknown"
         assert v.outcome != "ok"
@@ -153,6 +154,7 @@ class TestHistoryRewriteVerdictUnknownFailClosed:
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         sentinel_dir = Path(repo) / ".coordinator-local" / "coordinator-sessions"
         sentinel_dir.mkdir(parents=True, exist_ok=True)
         (sentinel_dir / ".current-session-id").write_text("self-sid\n")
@@ -226,6 +228,7 @@ class TestBranchMutationVerdict:
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         v = worktree_safety.branch_mutation_verdict(operation=worktree_safety.UNQUALIFIED_BRANCH_CUT, cwd=str(repo), self_session_id="")
         assert v.outcome == "unknown"
         assert v.peers == (("peer-sid", None),)

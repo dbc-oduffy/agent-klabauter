@@ -102,6 +102,7 @@ def test_both_creation_doors_emit_machine_minted(tmp_path, monkeypatch):
         session_core, "sessions_dir", lambda cwd=None: str(tmp_path / HUB_NAME)
     )
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
 
@@ -166,6 +167,7 @@ def test_unresolvable_session_id_resolves_to_none_not_unresolved(monkeypatch, tm
         session_core, "sessions_dir", lambda cwd=None: str(tmp_path / HUB_NAME)
     )
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
 

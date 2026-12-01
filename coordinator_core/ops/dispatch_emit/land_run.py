@@ -2164,6 +2164,55 @@ def _halt_gap_lines(root: Path, resume: object) -> dict:
     return dict(record.remaining) if record is not None else {}
 
 
+_POST_LAND_LINE = re.compile(
+    r"\bEM\b[^.\n]*post[- ]land|post[- ]land[^.\n]*\bEM\b|\bafter the\b[^.]*\broll\b|\binstalled[- ]build\b[^.]*\blive\b|\blive\b[^.]*\binstalled[- ]build\b",
+    re.IGNORECASE,
+)
+_POST_COMMIT_LIVE_LINE = re.compile(r"\blive[- ](?:proof|measure)", re.IGNORECASE)
+
+
+def _is_post_land_gap(line: str, status: object) -> bool:
+    """True when a halt gap line is an EM post-land step: it names the EM's post-land work, a roll, or an
+    installed-build live proof, or the item is ``post_commit`` and the line is a live proof/measure."""
+    return bool(_POST_LAND_LINE.search(line)) or (status == "post_commit" and bool(_POST_COMMIT_LIVE_LINE.search(line)))
+
+
+def _post_land_gaps(resume: object, verdict: object, gap_lines: object) -> list:
+    """``[{id, gap}]`` for each blocking met/post_commit verdict row's halt gap line that is an EM post-land
+    step: discharged by landing, owed to the EM afterwards. Pure; a line the verdict closed is not listed."""
+    blocking = resume.get("blocking") if isinstance(resume, dict) else None
+    items = verdict.get("items") if isinstance(verdict, dict) else None
+    if not isinstance(blocking, list) or not isinstance(items, list) or not isinstance(gap_lines, dict):
+        return []
+    out: list = []
+    for item in items:
+        if not isinstance(item, dict) or item.get("id") not in blocking or item.get("status") not in ("met", "post_commit"):
+            continue
+        entry = gap_lines.get(str(item["id"]))
+        lines = entry.get("remaining") if isinstance(entry, dict) else entry
+        for line in lines if isinstance(lines, (list, tuple)) else ():
+            if isinstance(line, str) and line.strip() and _is_post_land_gap(line.strip(), item.get("status")):
+                out.append({"id": str(item["id"]), "gap": line.strip()})
+    return out
+
+
+def record_post_land_gaps(root: Path, run_id: str, plan_rel: Optional[str], resume: object, verdict: object) -> list:
+    """Open one owed item per EM post-land gap line through ``owed_leg_queue.write_owed_legs`` (id
+    ``<row>-post-land-<n>``, reason ``post-land-gap``, detail the gap line). Returns the written paths;
+    never raises: a failed write leaves the landing to stand."""
+    try:
+        from coordinator_core.ops.dispatch_emit import owed_leg_queue
+
+        gaps = _post_land_gaps(resume, verdict, _halt_gap_lines(root, resume))
+        owed = [
+            {"id": f"{g['id']}-post-land-{n}", "reason": "post-land-gap", "detail": g["gap"]}
+            for n, g in enumerate(gaps, 1)
+        ]
+        return owed_leg_queue.write_owed_legs(root, run_id, plan_rel or "", owed) if owed else []
+    except Exception:  # noqa: BLE001 -- the landing stands
+        return []
+
+
 def _unclosed_halt_gaps(resume: object, verdict: object, gap_lines: object, reverify: object = None) -> list:
     """``[{id, reason}]`` for each blocking row the verdict calls met or post_commit while one of its
     halt gap lines (stripped, exact) has no ``gaps_closed`` entry of the same gap with a non-empty
@@ -2197,6 +2246,7 @@ def _unclosed_halt_gaps(resume: object, verdict: object, gap_lines: object, reve
             if (
                 isinstance(line, str) and line.strip() and line.strip() not in covered
                 and line.strip().lower() not in discharged and not closed_by_reverify(line, reverify)
+                and not _is_post_land_gap(line.strip(), item.get("status"))
             ):
                 failures.append({"id": item["id"], "reason": f"{HALT_GAP_UNCLOSED_REASON}: {line.strip()}"})
                 break
@@ -2622,6 +2672,8 @@ def _ledger_gate(
     if advisory is not None and advisories is not None:
         advisories.append(advisory)
     if result["pass"]:
+        if resume_ledger is not None:
+            record_post_land_gaps(root, run_dir.name, plan_rel, resume_ledger, verdict)
         return None, ledger, [
             {**r, "reason": recovery_reasons.get(str(r["reason"])[len("withheld_by "):], r["reason"])}
             if str(r.get("reason", "")).startswith("withheld_by ") else r

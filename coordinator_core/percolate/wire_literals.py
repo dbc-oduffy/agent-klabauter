@@ -31,8 +31,8 @@ def _server_needles() -> tuple[tuple[str, ...], tuple[str, ...]]:
         _advise('no-prefixes', 'mcp_tool_prefixes() is empty; MCP tool names are not kept by this publish')
     names = {p.removeprefix('mcp__').removesuffix('__') for p in prefixes}
     return (
-        tuple(sorted((p for p in prefixes if p), key=len, reverse=True)),
-        tuple(sorted((n for n in names if n), key=len, reverse=True)),
+        tuple(sorted((p for p in prefixes if p), key=lambda s: (-len(s), s))),
+        tuple(sorted((n for n in names if n), key=lambda s: (-len(s), s))),
     )
 
 

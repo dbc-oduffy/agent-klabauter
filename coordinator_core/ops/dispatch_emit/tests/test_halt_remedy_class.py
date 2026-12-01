@@ -71,6 +71,23 @@ def test_a_null_agent_type_validates(kind: str) -> None:
     assert wd.validate_doe_digest(_digest(halted_by=h)) == []
 
 
+def test_foreign_red_is_mechanical_while_bare_review_blocked_stays_decision() -> None:
+    assert hrc.HALT_REMEDY["review_blocked-foreign_red"] == (
+        hrc.MECHANICAL,
+        "foreign-red-fix-leg-then-attribute",
+    )
+    assert hrc.is_mechanical("review_blocked-foreign_red")
+    assert hrc.HALT_REMEDY["review_blocked"] == (hrc.DECISION, None)
+    assert not hrc.is_mechanical("review_blocked")
+
+
+def test_live_leg_slot_wait_is_mechanical_and_routes_through_remedy_or_halt() -> None:
+    assert hrc.HALT_REMEDY["live-leg-slot-wait"] == (hrc.MECHANICAL, "refire-after-slot-grant")
+    assert hrc.is_mechanical("live-leg-slot-wait")
+    assert not hrc.is_irreversible("live-leg-slot-wait")
+    assert hrc.remedy_or_halt("live-leg-slot-wait", lambda n: ("remedy", n), lambda f: ("halt", f)) == ("remedy", 1)
+
+
 def test_an_unregistered_kind_is_still_refused_by_the_schema() -> None:
     assert wd.validate_doe_digest(_digest(halted_by=_halted_by("ue_invented_kind"))) != []
     assert wd.validate_doe_digest(_digest(halted_by=_halted_by(UE_KINDS[0], invented=1))) != []

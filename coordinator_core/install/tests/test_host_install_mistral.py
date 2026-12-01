@@ -15,6 +15,113 @@ def _mutation_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     # The suite sets COORDINATOR_DISABLE_MACHINE_MUTATION=1; these tests write only under tmp_path.
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
     monkeypatch.delenv("VIBE_HOME", raising=False)
+    monkeypatch.setattr(him, "_default_checkouts", lambda: [])
+
+
+def _trusted(tmp_path: Path) -> Path:
+    return tmp_path / ".vibe" / "trusted_folders.toml"
+
+
+def _seed_trusted(tmp_path: Path, text: str) -> bytes:
+    _trusted(tmp_path).parent.mkdir(exist_ok=True)
+    _trusted(tmp_path).write_bytes(text.encode())
+    return text.encode()
+
+
+ROOTS = [Path("/r/one"), Path("/r/two")]
+
+
+def test_trusted_appends_roots_and_keeps_every_prior_byte(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, '# mine\ntrusted = ["/b", "/a"]\nuntrusted = ["/c"]\n')
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_WRITTEN and r.trusted_path == _trusted(tmp_path)
+    assert _trusted(tmp_path).read_bytes() == pre.replace(b'"/a"]', b'"/a", "/r/one", "/r/two"]')
+    doc = tomllib.loads(_trusted(tmp_path).read_text())
+    assert doc["trusted"] == ["/b", "/a", "/r/one", "/r/two"] and doc["untrusted"] == ["/c"]
+    assert _trusted(tmp_path) in r.written_paths
+
+
+def test_trusted_multiline_array_gets_whole_lines_and_a_missing_comma(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, 'trusted = [\n    "/a",\n    "/b"  # last\n]\nuntrusted = []\n')
+    him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert _trusted(tmp_path).read_bytes() == (
+        b'trusted = [\n    "/a",\n    "/b",  # last\n    "/r/one",\n    "/r/two",\n]\nuntrusted = []\n'
+    )
+    assert pre.startswith(b'trusted = [\n    "/a",\n    "/b"')
+
+
+def test_trusted_repeat_is_byte_identical(tmp_path: Path) -> None:
+    _seed_trusted(tmp_path, 'trusted = ["/a"]\n')
+    him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    first = _trusted(tmp_path).read_bytes()
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_CURRENT and _trusted(tmp_path).read_bytes() == first
+
+
+def test_trusted_skips_roots_in_untrusted_and_roots_already_trusted(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, 'trusted = ["/r/two/"]\nuntrusted = ["/r/one"]\n')
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_CURRENT and _trusted(tmp_path).read_bytes() == pre
+    assert any("/r/one is in untrusted" in n for n in r.notes)
+
+
+def test_trusted_check_mode_writes_nothing(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, 'trusted = ["/a"]\n')
+    r = him.apply(tmp_path, _env(tmp_path), check=True, checkouts=ROOTS)
+    assert r.trusted == him.MCP_WOULD_WRITE and _trusted(tmp_path) in r.written_paths
+    assert _trusted(tmp_path).read_bytes() == pre
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    him.apply(fresh, _env(fresh), check=True, checkouts=ROOTS)
+    assert not (fresh / ".vibe" / "trusted_folders.toml").exists()
+
+
+def test_trusted_unparseable_file_is_left_alone_with_a_note(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, 'trusted = ["/a"\n')
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_MALFORMED and _trusted(tmp_path).read_bytes() == pre
+    assert any("not valid TOML" in n for n in r.notes)
+
+
+def test_trusted_multiline_string_array_is_left_alone(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, "trusted = ['''/a''']\n")
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_MALFORMED and _trusted(tmp_path).read_bytes() == pre
+
+
+@pytest.mark.parametrize("seed", ['trusted = "x"\n', 'untrusted = [1]\n', 'trusted = ["/a"]\nuntrusted = "y"\n'])
+def test_trusted_non_string_array_is_left_alone_with_a_note(tmp_path: Path, seed: str) -> None:
+    pre = _seed_trusted(tmp_path, seed)
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_MALFORMED and _trusted(tmp_path).read_bytes() == pre
+    assert any("not string arrays" in n for n in r.notes)
+
+
+def test_trusted_new_file_and_missing_key(tmp_path: Path) -> None:
+    him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert tomllib.loads(_trusted(tmp_path).read_text())["trusted"] == ["/r/one", "/r/two"]
+    other = tmp_path / "o"
+    other.mkdir()
+    _seed_trusted(other, "untrusted = ['/x']\n")
+    him.apply(other, _env(other), checkouts=ROOTS)
+    got = _trusted(other).read_bytes()
+    assert got.endswith(b"untrusted = ['/x']\n")
+    assert tomllib.loads(got.decode())["trusted"] == ["/r/one", "/r/two"]
+
+
+def test_trusted_backslashes_survive_toml_escaping(tmp_path: Path) -> None:
+    class Raw:
+        def __str__(self) -> str:
+            return "dir\\sub\\repo"
+
+    him.apply(tmp_path, _env(tmp_path), checkouts=[Raw()])
+    assert tomllib.loads(_trusted(tmp_path).read_text())["trusted"] == ["dir\\sub\\repo"]
+
+
+def test_trusted_default_checkouts_come_from_the_grok_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(him, "_default_checkouts", lambda: [tmp_path])
+    him.apply(tmp_path, _env(tmp_path))
+    assert tomllib.loads(_trusted(tmp_path).read_text())["trusted"] == [str(tmp_path)]
 
 
 def test_inherited_vibe_home_never_escapes_an_explicit_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

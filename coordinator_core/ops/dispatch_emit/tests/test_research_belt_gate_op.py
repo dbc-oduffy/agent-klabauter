@@ -69,13 +69,13 @@ def _run_dir(root):
     return root / "state" / "warp" / RUN
 
 
-def test_good_single_provider_is_ok_and_copies_bytes(tmp_path):
+def test_good_single_provider_is_ok_and_prefixes_its_ids(tmp_path):
     _put(tmp_path, "game-dev", found=_found(), basis=_basis())
     out = _run(tmp_path, [_provider()])
     assert out["verdict"] == "ok" and out["cause"] is None
-    assert out["decision_ids"] == ["D1"] and out["low_confidence_ids"] == [] and out["gap_ids"] == []
+    assert out["decision_ids"] == ["game-dev/D1"] and out["low_confidence_ids"] == [] and out["gap_ids"] == []
     base = _run_dir(tmp_path)
-    assert (base / "corpus-basis.md").read_bytes() == (base / "pre-planning/game-dev/corpus-basis.md").read_bytes()
+    assert list(gate._check_basis((base / "corpus-basis.md").read_bytes())["sections"]) == ["game-dev/D1"]
     assert (base / "research-found-material.json").read_bytes() == (
         base / "pre-planning/game-dev/research-found-material.json").read_bytes()
 
@@ -152,9 +152,29 @@ def test_low_confidence_or_commission_is_knowledge_gap_carrying_commissions(tmp_
     _put(tmp_path, "game-dev", found=_found(), basis=basis)
     out = _run(tmp_path, [_provider()])
     assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["plugin"] == "game-dev"
-    assert out["low_confidence_ids"] == ["D2"] and out["gap_ids"] == ["G1"] and out["commissions"][0]["decision_id"] == "D2"
-    assert out["decision_ids"] == ["D1", "D2"]
+    assert out["low_confidence_ids"] == ["game-dev/D2"] and out["gap_ids"] == ["game-dev/G1"]
+    assert out["commissions"][0]["decision_id"] == "game-dev/D2"
+    assert out["decision_ids"] == ["game-dev/D1", "game-dev/D2"]
     assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+
+
+def test_a_research_run_carries_a_gap_forward_and_halts_only_on_an_unreachable_source(tmp_path):
+    gap = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
+    prov = [_provider()]
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor" / "netphys.h").write_text("x")
+    _put(tmp_path, "game-dev", found=_found(), basis=gap.replace("suggested_sources: [b]", "suggested_sources: [vendor/netphys.h]"))
+    out = _run(tmp_path, prov, research=True)
+    assert out["verdict"] == "ok" and out["cause"] is None
+    assert out["gap_ids"] == ["game-dev/G1"] and out["commissions"][0]["question"] == "q"
+    assert (_run_dir(tmp_path) / "corpus-basis.md").is_file()
+    assert _run(tmp_path, prov)["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+    url = gap.replace("suggested_sources: [b]", "suggested_sources: ['https://example.com/spec']")
+    _put(tmp_path, "game-dev", found=_found(), basis=url)
+    assert _run(tmp_path, prov, research=True)["verdict"] == "ok"
+    _put(tmp_path, "game-dev", found=_found(), basis=gap)
+    nowhere = _run(tmp_path, prov, research=True)
+    assert nowhere["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and "no reachable source" in nowhere["message"]
 
 
 def test_cross_cutting_commission_alone_is_a_gap(tmp_path):
@@ -173,6 +193,34 @@ def test_building_run_without_any_basis_halts_but_research_run_does_not(tmp_path
     assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
 
 
+def test_a_json_only_provider_with_a_stray_free_form_basis_is_ok_and_basis_owing_one_still_halts(tmp_path):
+    only = {**_provider("example-retrieval-repo-ue-addon", ADDON), "output_contract": "json-only"}
+    _put(tmp_path, "example-retrieval-repo-ue-addon", found=_found(agent=ADDON), basis="# gap report\nverdict: free-form\n")
+    out = _run(tmp_path, [only])
+    assert out["verdict"] == "ok" and out["cause"] is None
+    assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+    assert (_run_dir(tmp_path) / "research-found-material.json").is_file()
+    owing = {**only, "output_contract": "json-and-basis"}
+    bad = _run(tmp_path, [owing])
+    assert bad["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
+    assert "corpus-basis.md" in bad["message"]
+    default = _run(tmp_path, [_provider("example-retrieval-repo-ue-addon", ADDON)])
+    assert default["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
+
+
+def test_a_json_only_provider_beside_a_basis_owing_one_leaves_the_basis_to_the_owing_one(tmp_path):
+    only = {**_provider("example-retrieval-repo-ue-addon", ADDON), "output_contract": "json-only"}
+    _put(tmp_path, "example-retrieval-repo-ue-addon", found=_found(agent=ADDON), basis="free form")
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    out = _run(tmp_path, [_provider(), only])
+    assert out["verdict"] == "ok" and out["decision_ids"] == ["game-dev/D1"]
+    base = _run_dir(tmp_path)
+    assert list(gate._check_basis((base / "corpus-basis.md").read_bytes())["sections"]) == ["game-dev/D1"]
+    _put(tmp_path, "game-dev", found=_found())
+    (base / "pre-planning/game-dev/corpus-basis.md").unlink()
+    assert _run(tmp_path, [_provider(), only])["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
+
+
 def test_two_providers_one_basis_merges_json_and_copies_basis(tmp_path):
     _put(tmp_path, "game-dev", found=_found(), basis=_basis())
     _put(tmp_path, "example-retrieval-repo-ue-addon", found=_found(agent=ADDON, findings=False, thin=True))
@@ -183,20 +231,30 @@ def test_two_providers_one_basis_merges_json_and_copies_basis(tmp_path):
     assert len(merged["findings"]) == 1 and len(merged["thin_corpus"]) == 1
     assert (_run_dir(tmp_path) / "pre-planning/game-dev/research-found-material.json").is_file()
     assert (_run_dir(tmp_path) / "pre-planning/example-retrieval-repo-ue-addon/research-found-material.json").is_file()
-    assert (_run_dir(tmp_path) / "corpus-basis.md").read_bytes() == (
-        _run_dir(tmp_path) / "pre-planning/game-dev/corpus-basis.md").read_bytes()
+    assert list(gate._check_basis((_run_dir(tmp_path) / "corpus-basis.md").read_bytes())["sections"]) == ["game-dev/D1"]
 
 
-def test_two_bases_qualify_colliding_ids_and_the_merge_validates(tmp_path):
+def test_two_bases_prefix_every_id_and_the_merge_validates(tmp_path):
     _put(tmp_path, "game-dev", found=_found(), basis=_basis(decisions=(("D1", "high"), ("D2", "med"))))
     _put(tmp_path, "other-plug", found=_found(agent="other-plug:belt"), basis=_basis(decisions=(("D1", "med"),), overall="med"))
     out = _run(tmp_path, [_provider(), _provider("other-plug", "other-plug:belt")])
     assert out["verdict"] == "ok"
-    assert out["decision_ids"] == ["game-dev/D1", "D2", "other-plug/D1"]
+    assert out["decision_ids"] == ["game-dev/D1", "game-dev/D2", "other-plug/D1"]
     text = (_run_dir(tmp_path) / "corpus-basis.md").read_bytes()
     parsed = gate._check_basis(text)
-    assert list(parsed["sections"]) == ["game-dev/D1", "D2", "other-plug/D1"]
+    assert list(parsed["sections"]) == ["game-dev/D1", "game-dev/D2", "other-plug/D1"]
     assert parsed["front"]["overall_confidence"] == "med"
+
+
+def test_gap_ids_stay_unique_across_belts_when_each_numbers_its_own_from_g1(tmp_path):
+    two = {"commissions": (("G1", "D2"),), "decisions": (("D1", "high"), ("D2", "low"))}
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis(**two))
+    _put(tmp_path, "other-plug", found=_found(agent="other-plug:belt"), basis=_basis(**two, overall="low"))
+    out = _run(tmp_path, [_provider(), _provider("other-plug", "other-plug:belt")])
+    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+    assert out["gap_ids"] == ["game-dev/G1", "other-plug/G1"]
+    assert len(set(out["gap_ids"])) == len(out["gap_ids"])
+    assert [c["decision_id"] for c in out["commissions"]] == ["game-dev/D2", "other-plug/D2"]
 
 
 def test_rerun_replaces_both_files(tmp_path):

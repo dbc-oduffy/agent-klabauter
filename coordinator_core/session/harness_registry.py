@@ -551,7 +551,9 @@ def _proc_start_to_epoch(raw) -> float | None:
     its face (it could in principle be a mis-shaped ctime/ISO value) and
     this ordering is what lets the genuine date-string shapes claim it
     first, matching how the `int` leg already refuses to treat a numeric
-    string as its own case. A float or a non-digits string always falls
+    string as its own case. An all-digit string that ISO-8601 parses (Py3.11+
+    reads it as a compact date) to an out-of-band instant is also retried as
+    a FILETIME. A float or a non-digits string always falls
     through past every FILETIME leg entirely.
 
     Raises nothing — every failure mode (non-numeric, non-date string,
@@ -572,23 +574,32 @@ def _proc_start_to_epoch(raw) -> float | None:
             try:
                 dt = datetime.fromisoformat(raw)
             except ValueError:
-                if raw.isascii() and raw.isdigit():
-                    try:
-                        epoch = int(raw) / _FILETIME_TICKS_PER_SEC - _FILETIME_EPOCH_OFFSET_SEC
-                    except (ValueError, OverflowError):
-                        return None
-                    if not _in_sanity_band(epoch):
-                        epoch = _linux_boot_ticks_to_epoch(raw)
-                else:
+                dt = None
+                if not (raw.isascii() and raw.isdigit()):
                     return None
-            else:
-                if dt.tzinfo is None:
-                    try:
+            if dt is not None:
+                try:
+                    if dt.tzinfo is None:
                         epoch = dt.replace(tzinfo=timezone.utc).timestamp()
-                    except (ValueError, OverflowError):
+                    else:
+                        epoch = dt.timestamp()
+                except (ValueError, OverflowError):
+                    epoch = None
+                    if not (raw.isascii() and raw.isdigit()):
                         return None
-                else:
-                    epoch = dt.timestamp()
+            # trap: Py3.11+ fromisoformat accepts an all-digit FILETIME as a
+            # compact date (1344-05-27), so an out-of-band ISO result retries as FILETIME.
+            if (
+                (epoch is None or not _in_sanity_band(epoch))
+                and raw.isascii()
+                and raw.isdigit()
+            ):
+                try:
+                    epoch = int(raw) / _FILETIME_TICKS_PER_SEC - _FILETIME_EPOCH_OFFSET_SEC
+                except (ValueError, OverflowError):
+                    return None
+                if not _in_sanity_band(epoch):
+                    epoch = _linux_boot_ticks_to_epoch(raw)
 
     if epoch is None:
         return None

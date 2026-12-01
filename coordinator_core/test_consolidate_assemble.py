@@ -555,6 +555,7 @@ class TestApplyDispatchTable:
     def test_no_session_id_is_transport_fail(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
         exit_code, report = consolidate_apply.apply(repo_root=tmp_path)

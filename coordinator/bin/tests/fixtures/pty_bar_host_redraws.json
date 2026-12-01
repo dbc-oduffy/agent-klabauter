@@ -1,0 +1,71 @@
+{
+  "source": "unimatrix-host-parity-proof --host <h> --json on installed agent-klabauter 5a4d86aeb, 2026-12-01; muse host_stream captured from a live muse-coordinator session on the proof's 110x140 pty (relay paints removed)",
+  "outer_rows": 110,
+  "outer_cols": 140,
+  "cause_classes": {
+    "a": "a redraw sequence OutputTracker does not mark dirty",
+    "b": "the tracker stuck non-paintable (saved or sync mode never released)",
+    "c": "the host never saw the shortened pty",
+    "d": "the bar holds the last row but paints a line that is not the roster name the proof looks for",
+    "e": "a second painter inside the host's pty draws its own bar one row above the relay's"
+  },
+  "hosts": {
+    "grok": {
+      "roster_name": "grok-agent-klabauter-01a230a0-on-mac-mini",
+      "bar_holds_last_row": true,
+      "cause_class": "d",
+      "cause": "the bar renders the registry address; the roster lists the adapter's peer_name (adapters/grok.py peer_name: grok-<repo>-<sid8>-on-<box>)",
+      "last_row": {
+        "idle": "▌agent-klabauter-grok-mac-mini-loc-14",
+        "after_turn": "▌agent-klabauter-grok-mac-mini-loc-14",
+        "after_numbered_lines": "▌agent-klabauter-grok-mac-mini-loc-14",
+        "after_pageup": "▌agent-klabauter-grok-mac-mini-loc-14",
+        "after_pagedown": "▌agent-klabauter-grok-mac-mini-loc-14"
+      }
+    },
+    "codex": {
+      "roster_name": "agent-klabauter-codex-mac-mini-loc-21",
+      "bar_holds_last_row": true,
+      "cause_class": "d",
+      "cause": "the proof's own_name resume launch exits (requested gpt-6.2-sol; Permission overrides are not supported when resuming a remote task), the proof relaunches a fresh session, and that session registers as loc-22 while proof.name stays loc-21",
+      "last_row": {
+        "idle": "▌agent-klabauter-codex-mac-mini-loc-21",
+        "after_turn": "▌agent-klabauter-codex-mac-mini-loc-22",
+        "after_numbered_lines": "▌agent-klabauter-codex-mac-mini-loc-22",
+        "after_pageup": "▌agent-klabauter-codex-mac-mini-loc-22",
+        "after_pagedown": "▌agent-klabauter-codex-mac-mini-loc-22"
+      }
+    },
+    "muse": {
+      "roster_name": "agent-klabauter-muse-mac-mini-loc-36",
+      "bar_holds_last_row": true,
+      "cause_class": "d+e",
+      "cause": "idle reads 'muse · starting' (no registry row yet); afterwards the relay paints muse's display name (status_row) not the roster address; and a muse --status-follow process inside the pty paints the same bar on row 109 (host_stream.follower_paint)",
+      "last_row": {
+        "idle": "▌muse · starting",
+        "after_turn": "▌apricot-eclipse · muse-wonder-1.0 · ░░░░░ 9% ctx · ~$0.81",
+        "after_numbered_lines": "▌apricot-eclipse · muse-wonder-1.0 · ░░░░░ 9% ctx · ~$1.16",
+        "after_pageup": "▌apricot-eclipse · muse-wonder-1.0 · ░░░░░ 9% ctx · ~$1.16",
+        "after_pagedown": "▌apricot-eclipse · muse-wonder-1.0 · ░░░░░ 9% ctx · ~$1.16"
+      }
+    },
+    "agy": {
+      "roster_name": "agy-agent-klabauter-66c31c1ddf-on-mac-mini",
+      "bar_holds_last_row": true,
+      "cause_class": "d",
+      "cause": "status_bar_line.line_for_pid('agy', pid) never finds a registry row in the launcher's pid tree, so the bar reads 'agy · starting' at every moment",
+      "last_row": {
+        "idle": "▌agy · starting",
+        "after_turn": "▌agy · starting",
+        "after_numbered_lines": "▌agy · starting",
+        "after_pageup": "▌agy · starting",
+        "after_pagedown": "▌agy · starting"
+      }
+    }
+  },
+  "muse_host_stream": {
+    "footer_scroll": "\u001b[109;1H\u001b[2K\u001b7\u001b[105;109r\u001b[105;1H\u001bM\u001b[1;109r\u001b8\u001b[105;1H\u001b[38;2;103;108;116;49m  \u001b[39m\u001b[49m\u001b[59m\u001b[0m\u001b7\u001b[1;105r\u001b[105;1H\n\n\u001b[1;109r\u001b8",
+    "follower_paint": "\u001b7\u001b[109;1H\u001b[48;5;236m\u001b[38;5;43m▌\u001b[38;5;252mproject-agent-klabauter-muse-mac-mini-loc-37 · unknown · unknown                                                                                    \u001b[0m\u001b8",
+    "turn_scroll": "\u001b[109;1H\n\n\n\n\u001b[102;1H\u001b[M\u001b[M\u001b[M\u001b[M\u001b[M\u001b[M\u001b[M\u001b[M\u001b[102;1H\u001b[J"
+  }
+}

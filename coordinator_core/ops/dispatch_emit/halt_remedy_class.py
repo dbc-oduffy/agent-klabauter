@@ -112,11 +112,12 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "nothing-executable": (DECISION, None),
     # staged_stall.halt_stalled: a staged run silent past the stall bound; a refire resumes the kept work.
     "staged_stall": (MECHANICAL, "refire-resumes-kept-work"),
+    "live-leg-slot-wait": (MECHANICAL, "refire-after-slot-grant"),
     # run_cancel: workflow.cancel stopped the run on purpose; the halted record carries the refire next_action.
     "cancelled": (MECHANICAL, "refire-resumes-kept-work"),
     # A 0-test verdict halts before commit; the cause repeats on a bare refire, so the fix is the EM's.
     "test_infra_failure": (DECISION, None),
-    HALT_BG_ISOLATION_REFUSED: (DECISION, None),
+    HALT_BG_ISOLATION_REFUSED: (MECHANICAL, "refire-from-foreground-session"),
     # The fire or stage ended without finishing: kept work stands, and a refire resumes it.
     "fire_ended": (MECHANICAL, "refire-resumes-kept-work"),
     "run_failed": (MECHANICAL, "refire-resumes-kept-work"),

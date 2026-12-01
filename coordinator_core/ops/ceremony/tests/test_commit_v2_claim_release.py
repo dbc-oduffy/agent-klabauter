@@ -25,6 +25,7 @@ def _git(args, cwd: Path) -> None:
 def _own_sid(monkeypatch, sid: str) -> None:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", sid)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
 
@@ -115,6 +116,7 @@ def test_unresolvable_sid_commit_lands_claim_retained(repo, monkeypatch):
     f.write_text("v2\n", encoding="utf-8")
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
     result = _call(repo, {"paths": [rel], "message": "update tracker"})

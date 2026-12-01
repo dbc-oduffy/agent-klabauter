@@ -1538,7 +1538,7 @@ def save_prev_parked(
     memory: Optional[dict[str, Any]] = None,
     links: Optional[dict[str, str]] = None,
     orphans: Optional[dict[str, bool]] = None,
-    balance: Optional[dict[str, float]] = None,
+    balance: Optional[dict[str, Any]] = None,
 ) -> bool:
     payload: dict[str, Any] = {"parked": dict(parked)}
     if balance is not None:
@@ -2125,42 +2125,78 @@ def _balance_rows(now: float) -> tuple[list, dict[str, list], dict[str, list], d
     return rows, ({local: waits} if waits else {}), grants, aliases
 
 
+_IDLE_BOX_LADDER_S = (15 * 60, 30 * 60, 60 * 60, 120 * 60, 240 * 60, 480 * 60)
+
+
+def _idle_box_rung(idle_s: float) -> int:
+    """Count of `_IDLE_BOX_LADDER_S` thresholds `idle_s` has crossed (0 below the first)."""
+    return sum(1 for t in _IDLE_BOX_LADDER_S if idle_s >= t)
+
+
+def _balance_record(value: Any) -> tuple[dict[str, float], dict[str, dict[str, Any]]]:
+    """``(dwell, emitted)`` from a persisted balance record; a flat old-shape ``{box: since}`` is all dwell."""
+    if not isinstance(value, dict):
+        return {}, {}
+    raw_dwell = value["dwell"] if isinstance(value.get("dwell"), dict) else value
+    raw_emitted = value.get("emitted") if isinstance(value.get("dwell"), dict) else None
+    dwell = {
+        str(k): float(v) for k, v in raw_dwell.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
+    }
+    emitted: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_emitted, dict):
+        for box, mark in raw_emitted.items():
+            rung = mark.get("rung") if isinstance(mark, dict) else None
+            busy = mark.get("busy") if isinstance(mark, dict) else None
+            if isinstance(rung, int) and not isinstance(rung, bool) and isinstance(busy, list):
+                emitted[str(box)] = {"rung": rung, "busy": sorted(str(b) for b in busy)}
+    return dwell, emitted
+
+
 def _balance_tick(
     repo_root: str,
     emit: Callable[[str], None],
-    prior_dwell: Any,
+    prior_balance: Any,
     now: Optional[float] = None,
-) -> dict[str, float]:
-    """Emit `IDLE-BOX` for a box idle 15+ minutes while another box has work; return the dwell to persist.
+) -> dict[str, Any]:
+    """Emit `IDLE-BOX` once per idle episode; return the balance record ``{dwell, emitted}`` to persist.
 
-    Advisory, never a refusal path. Reads the persisted fleet snapshot and this box's ledgers, spawns
-    nothing. Any failure returns `prior_dwell` unchanged; never raises into the tick.
+    A box idle 15+ minutes while another box has work is announced once, and again only when its idle
+    time crosses the next `_IDLE_BOX_LADDER_S` rung or its busy-box set changes. A box that stops idling
+    drops its marker, so its next episode announces afresh. Advisory, never a refusal path; spawns
+    nothing. Any failure returns the prior record unchanged; never raises into the tick.
     """
-    prior = (
-        {str(k): float(v) for k, v in prior_dwell.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
-        if isinstance(prior_dwell, dict)
-        else {}
-    )
+    try:
+        prior_dwell, prior_emitted = _balance_record(prior_balance)
+    except Exception:
+        prior_dwell, prior_emitted = {}, {}
+    fallback = {"dwell": prior_dwell, "emitted": prior_emitted}
     try:
         from coordinator_core.group_em import fleet_balance
 
         clock = time.time() if now is None else now
         rows, waits, grants, aliases = _balance_rows(clock)
-        alerts, dwell = fleet_balance.scan(rows, waits, grants, prior, clock)
+        alerts, dwell = fleet_balance.scan(rows, waits, grants, prior_dwell, clock)
+        emitted = {box: mark for box, mark in prior_emitted.items() if box in dwell}
         for alert in alerts:
-            name = aliases.get(alert["idle_box"], alert["idle_box"])
+            box = alert["idle_box"]
+            name = aliases.get(box, box)
             names = [aliases.get(b, b) for b in alert["busy_boxes"]]
             names = [n for n in names if n.lower() != name.lower()]
             if not names:
                 continue
+            mark = {"rung": _idle_box_rung(alert["idle_s"]), "busy": sorted(str(b) for b in alert["busy_boxes"])}
+            seen = emitted.get(box)
+            if seen is not None and mark["rung"] <= seen["rung"] and mark["busy"] == seen["busy"]:
+                continue
+            emitted[box] = mark
             work = ",".join(names)
             emit(
                 f"IDLE-BOX {name} idle {int(alert['idle_s'] // 60)}m while work on {work}"
                 " -- route via groupem.fleet_book"
             )
-        return dwell
+        return {"dwell": dwell, "emitted": emitted}
     except Exception:
-        return prior
+        return fallback
 
 
 def tick_once(

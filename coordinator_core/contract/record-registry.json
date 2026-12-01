@@ -317,18 +317,21 @@
       "schema_version": "1.3.0"
     },
     "decision": {
-      "field_order": ["title", "created", "edited", "status", "deciders", "superseded_by", "context", "driver", "id", "supersedes"],
+      "field_order": ["title", "created", "edited", "status", "deciders", "superseded_by", "context", "driver", "id", "topics", "enforced_by", "enforcement", "supersedes"],
       "fields": {
         "context": {"type": "string"},
         "created": {"required": true, "type": "date"},
         "deciders": {"items": "string", "required": true, "type": "array"},
         "driver": {"type": "string"},
         "edited": {"type": "date"},
+        "enforced_by": {"items": "string", "type": "array"},
+        "enforcement": {"enum": ["prose-only-owed"], "type": "string"},
         "id": {"type": "string"},
         "status": {"enum": ["proposed", "accepted", "deprecated", "superseded"], "required": true, "type": "string"},
         "superseded_by": {"type": "string"},
         "supersedes": {"type": "string"},
-        "title": {"required": true, "type": "string"}
+        "title": {"required": true, "type": "string"},
+        "topics": {"items": "string", "type": "array"}
       },
       "joins": [
         {"from_field": "superseded_by", "match": "equals", "skip_values": ["none"], "to_doc_type": "decision", "to_field": "id"},
@@ -337,7 +340,7 @@
       "path_globs": ["docs/decisions/*.md", "coordinator/docs/decisions/*.md"],
       "path_globs_source": "schema applies_to plus authored: coordinator/docs/decisions holds DR-<AREA>-NNN records",
       "schema": "coordinator_core/frontmatter/schemas/decision.schema.json",
-      "schema_version": "1.1.0"
+      "schema_version": "1.2.0"
     },
     "docs-check-sidecar": {
       "field_order": ["artifact", "checker", "claims_checked", "verified", "unverified", "incorrect", "auto_fixed", "verification_source", "created", "status", "title"],
@@ -854,7 +857,7 @@
     },
     "plan-tasks": {
       "embedded_in": "plan",
-      "field_order": ["id", "title", "change_kind", "surface", "queue_scope", "execution_mode", "deferred", "deferred_until", "performer", "signoff", "pm_approved", "body", "disposition", "delivered_via", "disposition_ref", "authorization", "acceptance", "register_rows", "depends_on", "depends_on_plan", "disposition_detail", "case_against", "kind", "receipt", "needs_slot", "expect_partial", "test_criterion", "disjoint_parallel", "em_run", "blocked_on", "writes", "writes_under", "appends", "reads", "reads_at_head", "consumes", "external_reads_ungated", "external_gate", "agent_type", "traces_to_brief", "effort", "premise_close", "agent_model"],
+      "field_order": ["id", "title", "change_kind", "surface", "queue_scope", "execution_mode", "deferred", "deferred_until", "performer", "signoff", "pm_approved", "body", "disposition", "delivered_via", "disposition_ref", "authorization", "acceptance", "register_rows", "depends_on", "depends_on_plan", "disposition_detail", "case_against", "kind", "receipt", "needs_slot", "expect_partial", "box_requires", "test_criterion", "disjoint_parallel", "em_run", "blocked_on", "writes", "writes_under", "appends", "reads", "reads_at_head", "consumes", "external_reads_ungated", "external_gate", "agent_type", "traces_to_brief", "effort", "premise_close", "agent_model"],
       "fields": {
         "acceptance": {"type": "string"},
         "agent_model": {"type": "string"},
@@ -863,6 +866,7 @@
         "authorization": {"type": "union", "variants": ["object", "string"]},
         "blocked_on": {"type": "object"},
         "body": {"type": "string"},
+        "box_requires": {"type": "object"},
         "case_against": {"type": "string"},
         "change_kind": {"enum": ["doctrine-edit", "agent-prompt-edit", "hook-edit", "script-edit", "snippet-sync-update", "wiki-new", "wiki-append", "skill-edit", "doc-edit", "test-edit", "code-edit", "config-edit", "verification"], "required": true, "type": "string"},
         "consumes": {"items": "string", "type": "array"},
@@ -904,7 +908,7 @@
       "path_globs": ["docs/plans/**/*.md"],
       "path_globs_source": "authored: a fenced block inside a plan, schema applies_to is null",
       "schema": "coordinator_core/frontmatter/schemas/plan-tasks.schema.json",
-      "schema_version": "3.25.0"
+      "schema_version": "3.26.0"
     },
     "prior-art-check": {
       "field_order": ["reviewer", "verdict", "plan", "author", "created", "status", "conflicts", "compatible", "silent", "title"],
@@ -927,7 +931,7 @@
       "path_globs": ["state/plan-sidecars/*.prior-art-check.md"],
       "path_globs_source": "schema applies_to",
       "schema": "coordinator_core/frontmatter/schemas/prior-art-check.schema.json",
-      "schema_version": "1.2.0"
+      "schema_version": "1.3.0"
     },
     "priority-intent": {
       "field_order": ["target_id", "priority", "requested_by", "requested_at", "sequence", "note"],

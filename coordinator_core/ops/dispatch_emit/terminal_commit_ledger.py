@@ -652,6 +652,10 @@ def _ledger_gate(
         )
         if drift is not None:
             return drift, ledger, []
+        if resume_ledger is not None:
+            from coordinator_core.ops.dispatch_emit.land_run import record_post_land_gaps
+
+            record_post_land_gaps(worktree_root, run_dir.name, plan_rel, resume_ledger, verdict)
         return None, ledger, [
             {**r, "reason": recovery_reasons.get(str(r["reason"])[len("withheld_by "):], r["reason"])}
             if str(r.get("reason", "")).startswith("withheld_by ") else r

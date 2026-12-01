@@ -104,3 +104,142 @@ def test_muse_without_a_muse_ancestor_is_refused(tmp_path: Path, monkeypatch: py
     cwd.mkdir()
     with pytest.raises(ValueError, match="no observed Muse ancestor"):
         registry.register_current({"session_id": SID_MUSE, "cwd": str(cwd), "provider": "muse"})
+
+
+def _live_host(name: str, argv: list[str], running: bool = True):
+    return SimpleNamespace(pid=601, name=lambda: name, cmdline=lambda: list(argv),
+                           create_time=lambda: 1700000000.0, is_running=lambda: running)
+
+
+def _unknown_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    _isolate(tmp_path, monkeypatch, [_proc("muse-bin-1.2.3", ["muse-bin-1.2.3", "-p", "task"], pid=601)])
+    rec = registry.register_current({"session_id": SID_MUSE, "cwd": str(cwd), "provider": "muse",
+                                    "hook_event_name": "SessionStart", "source": "startup"})
+    assert rec["role"] == "unknown"
+    return cwd
+
+
+def test_register_current_records_em_for_a_shimmed_interactive_muse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    _isolate(tmp_path, monkeypatch, [_proc("muse-bin-1.2.3", ["muse-bin-1.2.3", "--contributor-mode", "off"], pid=601)])
+    rec = registry.register_current({"session_id": SID_MUSE, "cwd": str(cwd), "provider": "muse",
+                                    "hook_event_name": "SessionStart", "source": "startup"})
+    assert rec["role"] == "em"
+
+
+def test_adopt_muse_session_rebinds_an_unknown_row_from_a_live_interactive_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import psutil
+
+    _unknown_row(tmp_path, monkeypatch)
+    host = _live_host("muse-bin-1.2.3", ["muse-bin-1.2.3", "--contributor-mode", "off"])
+    monkeypatch.setattr(psutil, "Process", lambda pid: host)
+    row = registry.adopt_muse_session(SID_MUSE, {})
+    assert row is not None and row["role"] == "em"
+
+
+@pytest.mark.parametrize("name,argv,running", [
+    ("muse-bin-1.2.3", ["muse-bin-1.2.3", "-p", "task"], True),
+    ("muse-bin-1.2.3", ["muse-bin-1.2.3", "exec", "task"], True),
+    ("muse-bin-1.2.3", ["muse-bin-1.2.3", "--contributor-mode", "off"], False),
+    ("bash", ["bash"], True),
+])
+def test_adopt_muse_session_leaves_a_headless_dead_or_foreign_host_unadopted(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, argv: list[str], running: bool) -> None:
+    import psutil
+
+    _unknown_row(tmp_path, monkeypatch)
+    host = _live_host(name, argv, running)
+    monkeypatch.setattr(psutil, "Process", lambda pid: host)
+    assert registry.adopt_muse_session(SID_MUSE, {}) is None
+
+
+def _ancestry(monkeypatch: pytest.MonkeyPatch, nodes: list) -> None:
+    """Make psutil.Process(<this pid>) a python leaf whose .parent() chain is `nodes`, nearest first."""
+    import psutil
+
+    leaf = SimpleNamespace(pid=900, name=lambda: "python", cmdline=lambda: ["python"], parent=lambda: None,
+                           create_time=lambda: 1700000000.0, is_running=lambda: True)
+    chain = [leaf, *nodes]
+    for here, above in zip(chain, chain[1:]):
+        here.parent = lambda above=above: above
+    monkeypatch.setattr(psutil, "Process", lambda pid=None: leaf)
+
+
+def _node(name, argv, *, pid, cwd, denied=False):
+    import psutil
+
+    def deny():
+        raise psutil.AccessDenied(pid)
+
+    return SimpleNamespace(pid=pid, name=deny if denied else (lambda: name), cmdline=deny if denied else (lambda: list(argv)),
+                           cwd=deny if denied else (lambda: cwd), create_time=lambda: 1700000000.0,
+                           is_running=lambda: True, parent=lambda: None)
+
+
+_EM_ARGV = ["muse-bin-1.4.25-R9361.1", "--contributor-mode", "off"]
+
+
+def _bootstrap_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nodes_for) -> Path:
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    _isolate(tmp_path, monkeypatch, [])
+    _ancestry(monkeypatch, nodes_for(str(cwd)))
+    return cwd
+
+
+def test_adopt_muse_session_bootstraps_a_missing_row_from_the_live_muse_ancestor(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cwd = _bootstrap_setup(tmp_path, monkeypatch, lambda c: [
+        _node("sh", ["sh"], pid=814261, cwd=c),
+        _node("systemd", [], pid=1, cwd=c, denied=True),
+        _node("muse-bin-1.4.25-R9361.1", _EM_ARGV, pid=334265, cwd=c),
+        _node("muse-coordinator", ["muse-coordinator"], pid=334253, cwd=c)])
+    row = registry.adopt_muse_session(SID_MUSE, {"MUSE_SESSION_ID": SID_MUSE})
+    assert row is not None and row["role"] == "em" and row["pid"] == 334265
+    assert row["cwd"] == str(cwd.resolve())
+    found = registry.lookup(SID_MUSE)
+    assert found is not None and found["role"] == "em"
+
+
+@pytest.mark.parametrize("argv", [["muse-bin-1.4.25", "-p", "task"], ["muse-bin-1.4.25", "exec", "task"]])
+def test_adopt_muse_session_does_not_bootstrap_from_a_headless_host(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
+    _bootstrap_setup(tmp_path, monkeypatch, lambda c: [_node("muse-bin-1.4.25", argv, pid=601, cwd=c)])
+    assert registry.adopt_muse_session(SID_MUSE, {"MUSE_SESSION_ID": SID_MUSE}) is None
+    assert registry.lookup(SID_MUSE) is None
+
+
+def test_adopt_muse_session_does_not_bootstrap_without_a_muse_ancestor(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bootstrap_setup(tmp_path, monkeypatch, lambda c: [_node("bash", ["bash"], pid=601, cwd=c)])
+    assert registry.adopt_muse_session(SID_MUSE, {"MUSE_SESSION_ID": SID_MUSE}) is None
+
+
+@pytest.mark.parametrize("env", [{}, {"MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001"}])
+def test_adopt_muse_session_does_not_bootstrap_for_a_session_id_not_carried_as_musess_own(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: dict) -> None:
+    _bootstrap_setup(tmp_path, monkeypatch, lambda c: [_node("muse-bin-1.4.25", _EM_ARGV, pid=601, cwd=c)])
+    assert registry.adopt_muse_session(SID_MUSE, env) is None
+
+
+def test_adopt_muse_session_nearest_muse_host_wins_over_an_outer_interactive_one(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bootstrap_setup(tmp_path, monkeypatch, lambda c: [
+        _node("muse-bin-1.4.25", ["muse-bin-1.4.25", "-p", "task"], pid=601, cwd=c),
+        _node("muse-bin-1.4.25", _EM_ARGV, pid=602, cwd=c)])
+    assert registry.adopt_muse_session(SID_MUSE, {"MUSE_SESSION_ID": SID_MUSE}) is None
+
+
+def test_adopt_muse_session_host_cwd_denied_binds_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import psutil
+
+    def deny():
+        raise psutil.AccessDenied(601)
+
+    host = _node("muse-bin-1.4.25", _EM_ARGV, pid=601, cwd="")
+    host.cwd = deny
+    _bootstrap_setup(tmp_path, monkeypatch, lambda c: [host])
+    assert registry.adopt_muse_session(SID_MUSE, {"MUSE_SESSION_ID": SID_MUSE}) is None

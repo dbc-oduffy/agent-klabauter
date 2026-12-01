@@ -55,6 +55,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         f.write(".coordinator-local/\n")
     monkeypatch.setenv("COORDINATOR_SESSION_ID", SID)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.chdir(r)
     # The peer-contest read answers None until a sessions dir exists.

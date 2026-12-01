@@ -2,6 +2,8 @@
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -383,6 +385,25 @@ def test_pre_agent_status_row_registers_a_session_the_start_hook_missed_and_only
     assert len(calls) == 1
     hook.status_only(PAYLOAD, str(root), registry)
     assert len(calls) == 1
+
+
+def _run_script(name, env_extra, payload):
+    env = {**os.environ, "COORDINATOR_AGENT_WORKER": "1", **env_extra}
+    done = subprocess.run([sys.executable, str(BIN / name)], input=json.dumps(payload), env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-300:]
+    return json.loads(done.stdout)
+
+
+def test_orientation_parity_the_script_delivers_the_codex_pointer_where_the_native_parser_reads_it(tmp_path):
+    env = {"COORDINATOR_SETTINGS_HOME": str(tmp_path / "settings")}
+    codex = _run_script("unimatrix-codex-hook-sessionstart.py", env, {"session_id": THREAD, "cwd": str(tmp_path)})
+    vibe = _run_script("unimatrix-vibe-hook-sessionstart.py", env, PAYLOAD)
+    pointer = codex["hookSpecificOutput"]["additionalContext"]
+    assert pointer and vibe["hook_specific_output"]["additional_context"] == pointer
+    assert "additional_context" not in vibe
+    context, _, failure = _native_parse(json.dumps(vibe))
+    assert (context, failure) == (pointer, None)
 
 
 def test_the_top_level_additional_context_is_what_the_native_parser_drops():

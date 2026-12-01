@@ -292,17 +292,8 @@ try:
 except ImportError:  # pragma: no cover - defensive, see NEGATIVE SPEC above
     pass
 
-# Captured at collection time, under the REAL (un-quarantined) HOME — before any
-# per-test fixture below has a chance to monkeypatch HOME/USERPROFILE. A test
-# process that spawns a subprocess later (many do, via `subprocess.run([sys.executable,
-# ...], env=dict(os.environ))`) inherits whatever HOME the PARENT test process had at
-# spawn time; that subprocess then computes ITS OWN user-site path fresh, based on the
-# (quarantined) HOME it inherited — so a package installed only in the real user-site
-# (e.g. jsonschema, pydantic on this machine) silently vanishes for the child, even
-# though the parent test process still sees it fine. See the fixture docstring below
-# for the concrete failure this fixes (`ModuleNotFoundError` in a HOME-quarantined
-# subprocess) and why the fix belongs here rather than in the package under test.
-_REAL_USER_SITE = site.getusersitepackages()
+# invariant: captured under the real HOME, before the per-test quarantine; see the PYTHONUSERBASE pin below.
+_REAL_USER_BASE = site.getuserbase()
 
 
 def _capture_real_settings_home() -> str:
@@ -361,7 +352,7 @@ def _capture_real_content_root() -> str:
     into a throwaway stub (see ``_build_stub_content_root`` below). The real path itself
     is never seeded into a quarantined test's content-root pointer.
 
-    Same capture-before-quarantine shape as ``_REAL_USER_SITE`` above, for the
+    Same capture-before-quarantine shape as ``_REAL_USER_BASE`` above, for the
     same class of reason. ``coordinator/bin/lib/coordinator_registry.py``
     resolves its manifest (``coordinator/schemas/coordinator-registry.manifest
     .json``, which DR-047 keeps in coordinator-content-repo while this repo owns the engine)
@@ -595,24 +586,11 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
     # which only anything reads if settings-home resolves INTO the quarantine.
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
 
-    # Preserve subprocess access to real user-site packages (2026-07-21 cluster-A fix).
-    # Quarantining HOME/USERPROFILE also, as an unintended side effect, hides whatever
-    # is installed ONLY in the real user-site directory from any subprocess a test
-    # spawns — a dependency-resolution failure, not anything about the code under test
-    # (see module-level `_REAL_USER_SITE` comment above for the exact mechanism). Fold
-    # the real user-site path into PYTHONPATH so a spawned child's `sys.path` still
-    # resolves it even though its HOME points at the throwaway quarantine dir. This is
-    # read-only import-path plumbing — it does NOT restore real-HOME file access, so it
-    # does not reopen the live-machine-config-corruption hole this fixture exists to
-    # close (see module docstring above).
-    if _REAL_USER_SITE:
-        existing_pythonpath = os.environ.get("PYTHONPATH", "")
-        pythonpath_entries = existing_pythonpath.split(os.pathsep) if existing_pythonpath else []
-        if _REAL_USER_SITE not in pythonpath_entries:
-            monkeypatch.setenv(
-                "PYTHONPATH",
-                os.pathsep.join([_REAL_USER_SITE, *pythonpath_entries]),
-            )
+    # trap: the user site derives from HOME, so a quarantined HOME hides user-site packages from every child,
+    # including engine spawns that replace PYTHONPATH. Pinning the user base keeps them importable; it restores
+    # no real-HOME file access.
+    if _REAL_USER_BASE:
+        monkeypatch.setenv("PYTHONUSERBASE", _REAL_USER_BASE)
 
     monkeypatch.setenv("GIT_AUTHOR_NAME", "coordinator-test")
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "coordinator-test@invalid")

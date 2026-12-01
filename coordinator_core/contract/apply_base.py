@@ -815,6 +815,7 @@ def execute_directives(
     ] = None,
     composition_budget: "Optional[CompositionBudget]" = None,
     assembler_name: Optional[str] = None,
+    continue_on_error: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """THE directive-execution seam, callable directly with two
     `judgment_points` lists differing only in `recommendation` content to
@@ -949,6 +950,19 @@ def execute_directives(
     EMPTY on a halted run. A caller that gates on that list's emptiness
     instead of `rc == APPLY_EXIT_HALTED_AT_JUDGMENT` will misread an
     all-declining halt as success.
+
+    `continue_on_error` (opt-in, default False = byte-identical to the
+    historical halt-on-first-failure): when True, a non-advisory handler
+    exception is recorded in the report's additive `failures` list
+    (`{"directive_id", "error"}`) and the loop CONTINUES to the remaining
+    directives instead of returning at the first failure. The run does not
+    abort, so `_run_compensators` never fires in this mode — landed work
+    stays landed. At the end, a non-empty `failures` list yields
+    `APPLY_EXIT_PARTIAL_MUTATION` with `failed_directives` alongside the
+    usual `landed`/`results` (and `unresolved_judgment_points`/
+    `declined_judgment_points` when judgment blocks also occurred). Safe
+    only for directive sets whose handlers leave no partial state on
+    failure — consolidate's absorbs abort their merge and keep the branch.
     """
     decisions, malformed_decisions = normalize_decisions(decisions or {})
     if malformed_decisions:
@@ -1044,6 +1058,7 @@ def execute_directives(
     blocked_jp_ids: set[str] = set()
     blocked_directive_ids: set[str] = set()
     advisory_failures: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
     for directive_id, handler, directive in resolved:
         if directive.get("already_satisfied"):
             results.append(DirectiveResult(directive_id, already_satisfied=True, detail=None))
@@ -1090,6 +1105,9 @@ def execute_directives(
         except Exception as exc:  # noqa: BLE001 - captured for the partial-mutation report
             if directive.get("advisory"):
                 advisory_failures.append({"directive_id": directive_id, "error": str(exc)})
+                continue
+            if continue_on_error:
+                failures.append({"directive_id": directive_id, "error": str(exc)})
                 continue
             partial_report: dict[str, Any] = {
                 "error": str(exc),
@@ -1157,6 +1175,23 @@ def execute_directives(
                 )
         if post_budget_breach is not None:
             print(f"[composition-budget] {post_budget_breach}", file=sys.stderr)
+
+    if failures:
+        unresolved, declined = classify_judgment_point_ids(blocked_jp_ids, jp_by_id, decisions)
+        partial_report: dict[str, Any] = {
+            "error": "; ".join(f"{f['directive_id']}: {f['error']}" for f in failures),
+            "failed_directives": [f["directive_id"] for f in failures],
+            "failures": failures,
+            "landed": landed,
+            "results": [r.to_report() for r in results],
+        }
+        if unresolved:
+            partial_report["unresolved_judgment_points"] = unresolved
+        if declined:
+            partial_report["declined_judgment_points"] = declined
+        if advisory_failures:
+            partial_report["advisory_failures"] = advisory_failures
+        return APPLY_EXIT_PARTIAL_MUTATION, partial_report
 
     if blocked_jp_ids:
         unresolved, declined = classify_judgment_point_ids(blocked_jp_ids, jp_by_id, decisions)

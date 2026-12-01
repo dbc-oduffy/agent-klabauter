@@ -26,13 +26,23 @@ _SCHEMA_NAME = {
 }
 _DEFAULT_MODEL = {SLOT_PRE_PLANNING: "opus", SLOT_END_OF_RUN: "sonnet"}
 
+CONTRACT_JSON_ONLY = "json-only"
+CONTRACT_JSON_AND_BASIS = "json-and-basis"
+OUTPUT_CONTRACTS = (CONTRACT_JSON_ONLY, CONTRACT_JSON_AND_BASIS)
+
+
+def owes_basis(provider: Any) -> bool:
+    """Whether a pre-planning `provider` owes `corpus-basis.md`: every declaration but an explicit json-only one does."""
+    return not (isinstance(provider, dict) and provider.get("output_contract") == CONTRACT_JSON_ONLY)
+
+
 SIZING_ORDER = ("XS", "S", "M", "L", "XL", "XXL")
 _MIN_SIZING = {SLOT_PRE_PLANNING: SIZING_ORDER, SLOT_END_OF_RUN: SIZING_ORDER[:4]}
 _TRIGGER_KINDS = ("ue-territory", "path-segment", "path-suffix", "repo-holds", "ancestor-holds")
 _UE_SUFFIXES = (".uplugin", ".uproject")
 _SELECTS = re.compile(r"^[a-z0-9-]+:[a-z0-9-]+$")
 _ALLOWED_KEYS = {
-    SLOT_PRE_PLANNING: {"schema", "schema_version", "selects", "model", "min_sizing", "research_items_any_size", "write_triggers"},
+    SLOT_PRE_PLANNING: {"schema", "schema_version", "selects", "model", "min_sizing", "research_items_any_size", "output_contract", "write_triggers"},
     SLOT_END_OF_RUN: {"schema", "schema_version", "selects", "model", "min_sizing", "aligns_against", "write_triggers"},
 }
 _REQUIRED_KEYS = {
@@ -130,6 +140,8 @@ def validate_declaration(slot: str, plugin: str, doc: Any) -> list[str]:
         errs.append(f"min_sizing {doc['min_sizing']!r} must be one of {list(_MIN_SIZING[slot])}")
     if "research_items_any_size" in doc and not isinstance(doc["research_items_any_size"], bool):
         errs.append("research_items_any_size must be a boolean")
+    if "output_contract" in doc and doc["output_contract"] not in OUTPUT_CONTRACTS:
+        errs.append(f"output_contract must be one of {list(OUTPUT_CONTRACTS)}")
     if "aligns_against" in doc and doc["aligns_against"] != "research-found-material":
         errs.append("aligns_against must be 'research-found-material'")
     if "write_triggers" in doc:
@@ -172,7 +184,9 @@ def resolve(
     name; two plugins selecting agents never collapse, and roots naming one plugin are one provider.
     A provider is `{plugin, agent_type, model, min_sizing, research_items_any_size, any_size, missing}`:
     `any_size` is true when the repo declares itself UE and a ue-territory trigger matched, and
-    `missing` when the selected agent is not installed (kept, never dropped). An invalid declaration is
+    `missing` when the selected agent is not installed (kept, never dropped). A pre-planning provider also
+    carries `output_contract` (`json-only` or `json-and-basis`) when its declaration names one; absent, it owes
+    `corpus-basis.md` as before (`owes_basis`). An invalid declaration is
     skipped into `issues`; nothing here raises. Gate on size with `size_allows`.
     """
     if slot not in DECLARATION_FILE:
@@ -222,6 +236,8 @@ def resolve(
                 "any_size": declared_ue(repo_root) is True and any(t["kind"] == "ue-territory" for t in fired),
                 "missing": missing,
             }
+            if slot == SLOT_PRE_PLANNING and "output_contract" in doc:
+                found[plugin]["output_contract"] = doc["output_contract"]
         except Exception as exc:
             issues.append(f"{plugin}: {decl.name} skipped: {type(exc).__name__}: {exc}")
     return {"providers": [found[p] for p in sorted(found)], "issues": list(dict.fromkeys(issues))}

@@ -30,6 +30,10 @@ def _engine(cwd: Path, *argv: str) -> subprocess.CompletedProcess:
     """Drive `consolidate_assemble.main` (what coordinator/bin/consolidate-assemble.py reaches)."""
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
     env.pop("COORDINATOR_OVERRIDE_BRANCH", None)
+    # Hermetic session identity: do not depend on the ambient launcher's env.
+    # COORDINATOR_AGENT_SESSION is the documented non-Claude slot, so this
+    # also exercises apply()'s native-ladder fallback in every environment.
+    env["COORDINATOR_AGENT_SESSION"] = "consolidate-test-session"
     code = "import sys; from coordinator_core.consolidate_assemble import main; sys.exit(main(sys.argv[1:]))"
     return subprocess.run(
         [sys.executable, "-c", code, *argv], cwd=str(cwd), capture_output=True, text=True,

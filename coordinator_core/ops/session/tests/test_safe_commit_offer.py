@@ -1764,6 +1764,7 @@ class TestHandler:
         repo = _make_repo(tmp_path)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         out = safe_commit_offer._handler({"cwd": str(repo)})
         assert "caller identity could not be established" in out["error"]

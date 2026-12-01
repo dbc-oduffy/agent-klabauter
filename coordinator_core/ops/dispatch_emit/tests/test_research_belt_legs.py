@@ -70,6 +70,29 @@ def _stubs(gate: dict | str = _OK_GATE, replies: dict | None = None, *, engine_o
     )
 
 
+def _run_mandatory(tmp_path: Path, body: list[str], provs: list[dict], replies: dict) -> dict:
+    script = "\n".join(
+        [
+            "(async () => {",
+            "let _halted = null; const _runId = 'r1'; const _sizingRel = 'state/sizings/s.yaml'; const REPO_ROOT = " + json.dumps(REPO) + ";",
+            "const calls = [];",
+            _stubs(replies=replies),
+            *legs.prelude_js(provs, (), mandatory=True),
+            *body,
+            "console.log(JSON.stringify({ halted: _halted, report: _beltReport, calls }));",
+            "})().catch((e) => { console.error(e); process.exit(1); });",
+        ]
+    )
+    path = tmp_path / "mandatory.js"
+    path.write_text(script, encoding="utf-8")
+    proc = subprocess.run(
+        [NODE, str(path)], capture_output=True, text=True, timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
 def _pre(provs, **kw) -> list[str]:
     return legs.pre_planning_leg_js(provs, repo_root=REPO, ask_text=ASK, **kw)
 
@@ -136,11 +159,10 @@ def test_a_missing_provider_halts_agent_missing_with_no_spawn(tmp_path: Path) ->
     "reply, fragment",
     [
         ({"value": None}, "returned no reply"),
-        ({"value": "ABSTAIN: no corpus"}, "abstained: ABSTAIN: no corpus"),
         ({"throw": "boom"}, "threw: boom"),
     ],
 )
-def test_a_null_abstain_or_throwing_agent_is_agent_failed_quoting_it(tmp_path: Path, reply: dict, fragment: str) -> None:
+def test_a_null_or_throwing_agent_is_agent_failed_quoting_it(tmp_path: Path, reply: dict, fragment: str) -> None:
     provs = [_prov("alpha")]
     out = _run(tmp_path, _pre(provs), _stubs(replies={"pre-planning:alpha": reply}), pre=provs)
     assert out["halted"]["cause"] == "agent_failed"
@@ -152,7 +174,7 @@ def test_a_null_abstain_or_throwing_agent_is_agent_failed_quoting_it(tmp_path: P
 def test_every_failure_is_reported_and_the_first_in_plugin_order_names_the_halt(tmp_path: Path) -> None:
     provs = [_prov("alpha"), _prov("beta")]
     gate = {"verdict": "halt", "cause": "output_missing", "plugin": "alpha", "reason": "alpha wrote nothing"}
-    replies = {"pre-planning:beta": {"value": "ABSTAIN"}}
+    replies = {"pre-planning:beta": {"throw": "boom"}}
     out = _run(tmp_path, _pre(provs), _stubs(gate, replies), pre=provs)
     halted = out["halted"]
     assert (halted["cause"], halted["plugin"]) == ("output_missing", "alpha")
@@ -185,11 +207,56 @@ def test_a_knowledge_gap_names_each_commission_row_the_raising_plugin_and_the_re
 
 
 @needs_node
-def test_an_abstain_halt_names_the_declaring_plugin_as_owner(tmp_path: Path) -> None:
+def test_every_provider_abstaining_is_a_recorded_skip_never_a_halt(tmp_path: Path) -> None:
+    provs = [_prov("alpha"), _prov("beta", "other")]
+    replies = {"pre-planning:alpha": {"value": "ABSTAIN: not UE research"}, "pre-planning:beta": {"value": "  abstain"}}
+    out = _run(tmp_path, _pre(provs), _stubs(replies=replies), pre=provs)
+    assert out["halted"] is None
+    assert not [c for c in out["calls"] if c["kind"] == "op"]
+    skipped = out["report"]["skipped"]
+    assert [(s["plugin"], s["slot"]) for s in skipped] == [("alpha", "pre-planning"), ("beta", "pre-planning")]
+    assert "not UE research" in skipped[0]["reason"]
+    assert out["basis"] == "" and out["found"] == ""
+
+
+@needs_node
+def test_a_mandatory_leg_whose_providers_all_abstain_does_not_call_the_gate(tmp_path: Path) -> None:
     provs = [_prov("alpha")]
-    out = _run(tmp_path, _pre(provs), _stubs(replies={"pre-planning:alpha": {"value": "ABSTAIN: not UE"}}), pre=provs)
-    action = out["halted"]["next_action"]
-    assert "alpha plugin declares" in action and "owns the fit mismatch" in action and "refire alone repeats it" in action
+    body = legs.pre_planning_leg_js(provs, repo_root=REPO, ask_text=ASK, mandatory=True)
+    script_pre = "\n".join(legs.prelude_js(provs, (), mandatory=True))
+    assert "!skipped.length" in script_pre
+    out = _run_mandatory(tmp_path, body, provs, {"pre-planning:alpha": {"value": "ABSTAIN: not UE research"}})
+    assert out["halted"] is None
+    assert not [c for c in out["calls"] if c["kind"] == "op"]
+    assert len(out["report"]["skipped"]) == 1
+
+
+@needs_node
+def test_one_abstaining_provider_is_skipped_and_the_gate_sees_only_the_succeeding_one(tmp_path: Path) -> None:
+    provs = [_prov("alpha"), _prov("beta", "other")]
+    replies = {"pre-planning:alpha": {"value": "ABSTAIN: not UE research"}}
+    out = _run(tmp_path, _pre(provs), _stubs(replies=replies), pre=provs)
+    assert out["halted"] is None
+    gated = [c for c in out["calls"] if c["kind"] == "op"][0]["params"]["providers"]
+    assert [p["plugin"] for p in gated] == ["beta"]
+    assert [s["plugin"] for s in out["report"]["skipped"]] == ["alpha"]
+    assert out["basis"]
+
+
+@needs_node
+def test_a_json_only_provider_is_never_briefed_for_corpus_basis_and_a_default_one_is(tmp_path: Path) -> None:
+    only = {**_prov("alpha", "belt"), "output_contract": "json-only"}
+    both = {**_prov("beta", "other"), "output_contract": "json-and-basis"}
+    plain = _prov("gamma", "third")
+    provs = [only, both, plain]
+    out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
+    prompts = {c["opts"]["label"]: c["prompt"] for c in out["calls"] if c["kind"] == "agent"}
+    assert "corpus-basis" not in prompts["pre-planning:alpha"]
+    assert "research-found-material.json" in prompts["pre-planning:alpha"]
+    for label in ("pre-planning:beta", "pre-planning:gamma"):
+        assert "Write corpus-basis.md at output_path" in prompts[label]
+    gated = [c for c in out["calls"] if c["kind"] == "op"][0]["params"]["providers"]
+    assert [p.get("output_contract") for p in gated] == ["json-only", "json-and-basis", None]
 
 
 @needs_node
@@ -211,6 +278,37 @@ def test_without_engine_op_one_op_relay_agent_runs_the_gate(tmp_path: Path) -> N
     assert len(relays) == 1 and relays[0]["opts"]["agentType"] == "coordinator:op-relay"
     assert f"coordinator-invoke {legs.OP_RESEARCH_BELT_GATE}" in relays[0]["prompt"]
     assert out["halted"] is None and out["basis"]
+
+
+@needs_node
+def test_a_json_rpc_envelope_from_the_relay_is_unwrapped_and_an_unreadable_reply_has_its_own_cause(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    gap = {"verdict": "research_belt", "cause": "knowledge_gap", "plugin": "alpha", "reason": "thin",
+           "commissions": [{"id": "alpha/G1", "question": "q"}]}
+    envelopes = {
+        "object": {"jsonrpc": "2.0", "id": 1, "result": _OK_GATE},
+        "string": json.dumps({"jsonrpc": "2.0", "id": 1, "result": _OK_GATE}),
+        "in_verdict": {"verdict": json.dumps({"jsonrpc": "2.0", "id": 1, "result": _OK_GATE})},
+    }
+    for name, env in envelopes.items():
+        out = _run(tmp_path, _pre(provs), _stubs(env, engine_op=False), pre=provs)
+        assert out["halted"] is None and "D1, D2" in out["basis"], name
+    wrapped = _run(tmp_path, _pre(provs), _stubs({"jsonrpc": "2.0", "id": 1, "result": gap}, engine_op=False), pre=provs)
+    assert wrapped["halted"]["cause"] == "knowledge_gap" and wrapped["halted"]["commissions"] == gap["commissions"]
+    for bad in ("not json at all", {"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "boom"}}):
+        out = _run(tmp_path, _pre(provs), _stubs(bad, engine_op=False), pre=provs)
+        assert out["halted"]["cause"] == "relay_unparseable" and out["halted"]["cause"] != "output_malformed"
+
+
+@needs_node
+def test_carried_commissions_reach_the_research_stage_prompt_as_questions(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    gate = {**_OK_GATE, "commissions": [{"id": "alpha/G1", "decision_id": "alpha/D2", "question": "how does netphysics replicate"}]}
+    out = _run(tmp_path, _pre(provs, research=True), _stubs(gate), pre=provs)
+    assert out["halted"] is None
+    assert "alpha/G1: how does netphysics replicate" in out["basis"]
+    bare = _run(tmp_path, _pre(provs, research=True), _stubs({"verdict": "ok", "commissions": [{"id": "a/G1", "question": "q1"}]}), pre=provs)
+    assert "a/G1: q1" in bare["basis"]
 
 
 @needs_node

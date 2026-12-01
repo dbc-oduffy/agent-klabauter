@@ -1200,6 +1200,7 @@ class TestSelfResolutionFromClaimLedger:
     def test_no_resolvable_session_id_raises(self, tmp_path, monkeypatch):
         _init_repo(tmp_path)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         with pytest.raises(ValueError, match="no current session id"):
@@ -2063,6 +2064,7 @@ class TestSuccessorDerivationSurvivesPredecessorArchival:
         env = dict(os.environ)
         env.pop("COORDINATOR_SESSION_ID", None)
         env.pop("CLAUDE_SESSION_ID", None)
+        env.pop("MUSE_SESSION_ID", None)
         env["CLAUDE_CODE_SESSION_ID"] = "test-session-successor-derivation"
         # Rung-1-pin AGENT_KLABAUTER_ROOT (cc_invoke._resolve_agent_klabauter_root's cheapest,
         # highest-precedence rung): this module's own autouse
@@ -3251,7 +3253,7 @@ class TestHandoffAuthorForkRegressionLandsInsideTheRepo:
     contract fails this test."""
 
     def test_author_fork_writes_handoffs_dir_inside_the_repo_not_its_parent(self, tmp_path, monkeypatch):
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
 
         repo = tmp_path / "repo"
@@ -4529,7 +4531,7 @@ class TestHandoffSupersedePredecessorEndToEnd:
         _init_repo(repo)
 
     def test_continuation_supersedes_and_archives_predecessor_in_one_transaction(self, tmp_path, monkeypatch):
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
 
@@ -4590,7 +4592,7 @@ class TestHandoffSupersedePredecessorEndToEnd:
         stamp an already-archived target IN PLACE instead. This proves the
         full `_dispatch_handoff_supersede_predecessor` composition against a
         `predecessor_path` that already lives under archive/handoffs/."""
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
 
@@ -4648,7 +4650,7 @@ class TestHandoffSupersedePredecessorEndToEnd:
         This test pins the disk-level consequence: the origin handoff a
         spinoff forks from is byte-identical before and after `brief()`+the
         directive set is computed for kind="spinoff"."""
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
 
@@ -5358,7 +5360,7 @@ class _ReplayHarness:
         self.repo = tmp_path / "repo"
         _init_repo(self.repo)
         self.monkeypatch = monkeypatch
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
 
@@ -6131,6 +6133,7 @@ class TestAdoptPriorAttemptScaffoldPathAuthorship:
         match," never coerce into a value that could coincidentally equal a
         candidate's own unset/placeholder field."""
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         self._pred(tmp_path)
@@ -6405,6 +6408,7 @@ class TestComputeDirtyTreeAttribution:
     def _clear_session_env(self, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
     def _touch_record_path(self, repo: Path, session_id: str) -> Path:
@@ -6514,6 +6518,7 @@ class TestDirtyTreeCaseCEndToEndViaBrief:
     def test_brief_emits_case_c_only_when_this_session_owns_dirty_paths(self, tmp_path, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.setenv("COORDINATOR_SESSION_ID", "sess-brief")
         _init_repo(tmp_path)
@@ -6535,6 +6540,7 @@ class TestDirtyTreeCaseCEndToEndViaBrief:
     def test_brief_omits_case_c_when_dirty_tree_is_not_this_sessions(self, tmp_path, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.setenv("COORDINATOR_SESSION_ID", "sess-brief-clean")
         _init_repo(tmp_path)
@@ -7210,7 +7216,7 @@ class TestStandaloneHandoffApplyEndToEnd:
 
         repo = tmp_path / "repo"
         _init_repo(repo)
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
 
         d1_calls: list[str] = []
@@ -7427,7 +7433,7 @@ class TestD7ApplyEndToEnd:
     and a predecessor carrying no `carried_items` at all (AC4)."""
 
     def _run(self, tmp_path, monkeypatch, predecessor_fm):
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
 

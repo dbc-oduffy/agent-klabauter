@@ -169,6 +169,8 @@ GROK_TOOL_MATCHER = ("Bash|bash|shell|run_command|run_shell_command|"
                      "run_terminal_command|run_terminal_cmd|Shell|search_replace|hashline_edit|"
                      "StrReplace|EditNotebook|Delete|write|"
                      "read_file|spawn_subagent")
+MUSE_TOOL_MATCHER = "bash|write_file|edit_file|apply_patch"
+VIBE_TOOL_MATCHER = "re:bash|write_file|edit"
 GROK_HOOKS_FILE = "coordinator.json"
 # agy shell plus every edit tool the engine agy adapter maps to a write guard
 # (coordinator_core/host_hooks/agy_adapter.py `_EDIT_TOOLS`); a tool missing here never reaches the guard.
@@ -225,7 +227,8 @@ def __getattr__(name) -> tuple:
 MUSE_DRAIN = "unimatrix-muse-hook-drain.py"
 VIBE_DRAIN = "unimatrix-vibe-hook-preagent-drain.py"
 VIBE_SESSIONSTART_SCRIPT = "unimatrix-vibe-hook-sessionstart.py"
-OPTIONAL_SCRIPTS = ("unimatrix-send.py", MUSE_DRAIN, VIBE_DRAIN)
+VIBE_WAKE_SCRIPT = "unimatrix-peer-vibe.py"
+OPTIONAL_SCRIPTS = ("unimatrix-send.py", MUSE_DRAIN, VIBE_DRAIN, VIBE_WAKE_SCRIPT)
 SEND_SCRIPT = "unimatrix-send.py"
 
 PEER_DOCTRINE_TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "unimatrix" / "peer-doctrine.md"
@@ -1174,13 +1177,21 @@ def unseed_agy_plugin(path, tree):
     return "removed"
 
 
-def register_agy_plugin(tree, plugins_json, out, *, check=False, label="agy plugin") -> "object | None":
+def _host_install_agy(engine_root=None) -> types.ModuleType:
+    """`coordinator_core.install.host_install_agy`, loaded from `engine_root` (else the resolved engine root)."""
+    root = engine_root or resolve_engine_root()[0]
+    if root:
+        return _engine_install_module(root, "host_install_agy")
+    return importlib.import_module("coordinator_core.install.host_install_agy")
+
+
+def register_agy_plugin(tree, plugins_json, out, *, check=False, label="agy plugin", engine_root=None) -> "object | None":
     """Register the staged agy tree natively; return the PluginRegistration (None for an unstaged tree under check).
 
     invariant: our plugins.json path entry exists only while the native CLI is absent (status deferred) and is
     removed once the native registration is effective, so agy never loads the tree twice.
     """
-    from coordinator_core.install import host_install_agy
+    host_install_agy = _host_install_agy(engine_root)
     tree = Path(tree)
     if check and not (tree / "plugin.json").is_file():
         print(f"{label}: not staged; nothing to register", file=out)
@@ -1198,8 +1209,8 @@ def register_agy_plugin(tree, plugins_json, out, *, check=False, label="agy plug
     return reg
 
 
-def agy_registration_effective(reg) -> bool:
-    from coordinator_core.install import host_install_agy
+def agy_registration_effective(reg, engine_root=None) -> bool:
+    host_install_agy = _host_install_agy(engine_root)
     return reg is not None and reg.status in (
         host_install_agy.PLUGIN_REGISTERED, host_install_agy.PLUGIN_UPDATED, host_install_agy.PLUGIN_CURRENT)
 
@@ -1676,7 +1687,7 @@ def muse_settings_path():
     return registry.home(registry.spec("muse")) / "settings.json"
 
 
-def seed_muse_hooks(path, dest, *, uninstall=False, check=False, interpreter=None):
+def seed_muse_hooks(path, dest, *, uninstall=False, check=False, interpreter=None) -> str:
     path, dest = Path(path), Path(dest).resolve()
     baseline = path.read_bytes() if path.exists() else None
     if baseline is None and uninstall:
@@ -1690,14 +1701,20 @@ def seed_muse_hooks(path, dest, *, uninstall=False, check=False, interpreter=Non
         raise ValueError(f"{path} has a non-object hooks value")
     if not uninstall:
         interpreter = interpreter or _hook_interpreter(check)
-        if sys.platform == "win32":
-            command = subprocess.list2cmdline([str(interpreter), str(dest / MUSE_DRAIN),
-                                               "--settings-home", str(settings_home().resolve())])
-        else:
-            command = _hook_command(dest, MUSE_DRAIN, "--settings-home", settings_home().resolve(),
-                                    interpreter=interpreter)
-        wanted = {"matcher": "", "hooks": [{"type": "command", "command": command}]}
-    for event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
+
+        def muse_command(script, *args) -> str:
+            if sys.platform == "win32":
+                return subprocess.list2cmdline([str(interpreter), str(dest / script), *args])
+            return _hook_command(dest, script, *args, interpreter=interpreter)
+
+        drain = {"matcher": "", "hooks": [{"type": "command", "command": muse_command(
+            MUSE_DRAIN, "--settings-home", str(settings_home().resolve()))}]}
+        guard = {"matcher": MUSE_TOOL_MATCHER, "hooks": [{"type": "command", "command": muse_command(
+            GUARD_SCRIPT, "--host", "muse")}]}
+        wanted_by_event = {"SessionStart": drain, "UserPromptSubmit": drain, "SessionEnd": drain, "PreToolUse": guard}
+    else:
+        wanted_by_event = dict.fromkeys(("SessionStart", "UserPromptSubmit", "SessionEnd", "PreToolUse"))
+    for event, wanted in wanted_by_event.items():
         groups = hooks.get(event, [])
         if not isinstance(groups, list):
             raise ValueError(f"{path} has a non-list hooks.{event}")
@@ -1708,7 +1725,7 @@ def seed_muse_hooks(path, dest, *, uninstall=False, check=False, interpreter=Non
             if not isinstance(handlers, list):
                 retained.append(group)
                 continue
-            other = [h for h in handlers if _owned_hook_script(h, dest, (MUSE_DRAIN,)) is None]
+            other = [h for h in handlers if _owned_hook_script(h, dest, (MUSE_DRAIN, GUARD_SCRIPT)) is None]
             if len(other) == len(handlers):
                 retained.append(group)
             else:
@@ -2739,8 +2756,9 @@ def seed_file(path, text):
 
 
 VIBE_PLUGIN_NAME = "unimatrix-receive"
-VIBE_HOOK_ROWS = ("unimatrix-receive", "unimatrix-session-start", "unimatrix-status")
-VIBE_PRIOR_ROW_SETS = (("unimatrix-receive", "unimatrix-session-start"),)
+VIBE_HOOK_ROWS = ("unimatrix-receive", "unimatrix-session-start", "unimatrix-status", "unimatrix-guard")
+VIBE_PRIOR_ROW_SETS = (("unimatrix-receive", "unimatrix-session-start"),
+                       ("unimatrix-receive", "unimatrix-session-start", "unimatrix-status"))
 VIBE_HOOKS_MARKER = "# Generated by unimatrix-install for Mistral Vibe."
 VIBE_HOOKS_END = "# End of unimatrix-install generated hooks."
 
@@ -2770,9 +2788,11 @@ def _vibe_generated_hooks(dest, engine_root=None, interpreter=None) -> str:
     pre_agent = json.dumps(_hook_command(dest, VIBE_DRAIN, interpreter=interpreter), ensure_ascii=False)
     start = json.dumps(_hook_command(dest, VIBE_SESSIONSTART_SCRIPT, interpreter=interpreter), ensure_ascii=False)
     status = json.dumps(_hook_command(dest, VIBE_SESSIONSTART_SCRIPT, "--status", interpreter=interpreter), ensure_ascii=False)
+    guard = json.dumps(_hook_command(dest, GUARD_SCRIPT, "--host", "mistral", interpreter=interpreter), ensure_ascii=False)
     return (f'{VIBE_HOOKS_MARKER}\n[[hooks]]\nname = "unimatrix-receive"\ntype = "pre_agent"\ncommand = {pre_agent}\n\n'
             f'[[hooks]]\nname = "unimatrix-session-start"\ntype = "session_start"\ncommand = {start}\n\n'
-            f'[[hooks]]\nname = "unimatrix-status"\ntype = "pre_agent"\ncommand = {status}\n'
+            f'[[hooks]]\nname = "unimatrix-status"\ntype = "pre_agent"\ncommand = {status}\n\n'
+            f'[[hooks]]\nname = "unimatrix-guard"\ntype = "pre_tool"\nmatch = "{VIBE_TOOL_MATCHER}"\ncommand = {guard}\n'
             f'{VIBE_HOOKS_END}\n')
 
 
@@ -2797,9 +2817,64 @@ def _vibe_split_hooks(hook, existing) -> str:
     return tail
 
 
+VIBE_STALE_ROW = "unimatrix-register-session"
+VIBE_STALE_SCRIPT = "vibe-register-session.py"
+
+
+def _vibe_user_hooks_path() -> Path:
+    registry = _load_host_registry()
+    return registry.home(registry.spec("mistral")) / "hooks.toml"
+
+
+def _vibe_strip_stale_rows(text) -> str:
+    """`text` without the [[hooks]] rows this installer once left pointing at a dev checkout's
+    vibe-register-session.py; every other row and table is kept byte for byte."""
+    kept = []
+    for part in re.split(r"(?m)^(?=\[\[hooks\]\][ \t]*$)", text):
+        if not part.startswith("[[hooks]]"):
+            kept.append(part)
+            continue
+        head, _, rest = part.partition("\n")
+        end = re.search(r"(?m)^\[", rest)
+        body, after = (rest, "") if end is None else (rest[:end.start()], rest[end.start():])
+        try:
+            row = tomllib.loads(head + "\n" + body)["hooks"][0]
+        except (tomllib.TOMLDecodeError, KeyError, IndexError):
+            kept.append(part)
+            continue
+        stale = row.get("name") == VIBE_STALE_ROW and VIBE_STALE_SCRIPT in str(row.get("command", ""))
+        kept.append(after if stale else part)
+    return "".join(kept)
+
+
+def _vibe_stale_state(check) -> str:
+    """Drop the stale register-session row from the user's hooks.toml (or, under `check`, only report it)."""
+    path = _vibe_user_hooks_path()
+    if not path.is_file():
+        return "present"
+    text = path.read_text(encoding="utf-8")
+    stripped = _vibe_strip_stale_rows(text)
+    if stripped == text:
+        return "present"
+    if not check:
+        path.write_text(stripped, encoding="utf-8")
+    return "updated"
+
+
+def _vibe_spool_state(check) -> str:
+    """Create `<settings home>/unimatrix/vibe-legs/`, the directory the drain hook reads the session spool from."""
+    legs = settings_home() / "unimatrix" / "vibe-legs"
+    if legs.is_dir():
+        return "present"
+    if not check:
+        legs.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return "created"
+
+
 def seed_vibe_receive_plugin(dest, *, uninstall=False, engine_root=None, check=False, interpreter=None) -> str:
-    """Install or remove the receiver plugin's pre_agent and session_start rows; `check` raises every
-    refusal and reports the outcome without writing or requiring the copied scripts."""
+    """Install or remove the receiver plugin's pre_agent and session_start rows, replace the user-level
+    session_start row that names a dev checkout, and create the vibe-legs spool directory; `check` raises
+    every refusal and reports the outcome without writing or requiring the copied scripts."""
     root = vibe_plugin_root()
     manifest = root / "plugin.json"
     hook = root / "ai.mistral.vibe" / "hooks.toml"
@@ -2831,9 +2906,13 @@ def seed_vibe_receive_plugin(dest, *, uninstall=False, engine_root=None, check=F
     manifest_text = json.dumps(metadata, indent=2) + "\n"
     state = [_vibe_state(hook, text), _vibe_state(manifest, manifest_text)]
     if check:
-        return state[0] if state[0] != "present" else state[1]
+        base = state[0] if state[0] != "present" else state[1]
+        extra = [_vibe_stale_state(True), _vibe_spool_state(True)]
+        return base if base != "present" else next((s for s in extra if s != "present"), base)
     results = [seed_file(hook, text), seed_file(manifest, manifest_text)]
-    return results[0] if results[0] != "present" or results[1] == "present" else "updated"
+    base = results[0] if results[0] != "present" or results[1] == "present" else "updated"
+    extra = [_vibe_stale_state(False), _vibe_spool_state(False)]
+    return base if base != "present" else next((s for s in extra if s != "present"), base)
 
 
 def _receiver_refusals(dest, source_bin, engine_root, want_vibe, muse_path) -> list:
@@ -3407,6 +3486,15 @@ def reap_stale_relays(dest_dir, ps=None, kill=None):
     return [s.pid for s in groups[rs.STALE]], [s.pid for s in groups[rs.MISMATCHED]], failed
 
 
+def _peer_doctrine_template(plugin_root=None, *, optional=False) -> "Path | None":
+    """The peer-doctrine template under `plugin_root` (else CLAUDE_PLUGIN_ROOT); None names the packaged template.
+
+    `optional`: a plugin root that ships no such file also yields None (the packaged template) instead of the absent path."""
+    selected = plugin_root or os.environ.get("CLAUDE_PLUGIN_ROOT")
+    template = Path(selected) / "templates" / "unimatrix" / "peer-doctrine.md" if selected else None
+    return None if optional and template is not None and not template.is_file() else template
+
+
 def render_peer_doctrine(dest_dir, template=None, skills_root=None):
     """Return the managed block: the doctrine template with {SEND}, {INVOKE} and {SKILLS_ROOT} bound.
 
@@ -3768,7 +3856,7 @@ def trust_codex_hook(hooks_path, timeout=30, *, dest_dir=None) -> tuple[bool, st
             pass
 
 
-def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=None, out=None, plugin_root=None):
+def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=None, out=None, plugin_root=None) -> int:
     """Shared strict enrollment/update: return zero only for a ready, trusted runtime.
 
     Check mode is read-only; consent must be the literal boolean True for writes.
@@ -3801,7 +3889,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
         if mcp.mcp not in ("current", "present", "would-write"):
             return 7
         plugin_root = plugin_root or os.environ.get("CLAUDE_PLUGIN_ROOT")
-        template = Path(plugin_root) / "templates" / "unimatrix" / "peer-doctrine.md" if plugin_root else None
+        template = _peer_doctrine_template(plugin_root)
         peer_block = render_peer_doctrine(dest, template, resolve_skills_root(plugin_root)[0])
         if check:
             print("Codex runtime: native trust not probed (read-only)", file=out)
@@ -3859,7 +3947,7 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
     hp = agy_hooks_path()
     pj = agy_plugins_path()
     settings = agy_settings_path()
-    from coordinator_core.install import host_install_agy
+    host_install_agy = _host_install_agy(root)
     if not host_present("agy"):
         print("Agy runtime: agy CLI absent; install Antigravity then rerun coordinator-install", file=out)
         return 7
@@ -3885,7 +3973,7 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
         if mcp.mcp not in ("current", "present", "would-write", "would-repair", "drift"):
             return 7
         if check:
-            reg = register_agy_plugin(tree, pj, out, check=True, label="Agy runtime")
+            reg = register_agy_plugin(tree, pj, out, check=True, label="Agy runtime", engine_root=root)
             return 7 if reg is not None and not reg.ok else 0
         written = host_install_agy.apply()
         if written.mcp not in ("written", "repaired", "current", "present", "drift"):
@@ -3905,11 +3993,12 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
         if not _write_agy_plugin_tree(ns, out, dest):
             print("Agy runtime: plugin tree generation failed", file=out)
             return 7
-        if not agy_registration_effective(register_agy_plugin(tree, pj, out, label="Agy runtime")):
+        if not agy_registration_effective(register_agy_plugin(tree, pj, out, label="Agy runtime", engine_root=root), root):
             print("Agy runtime: native plugin registration not effective", file=out)
             return 7
         seed_agy_sidecar(agy_sidecars_dir(), dest)
-        seed_peer_doctrine(agy_rules_path(), render_peer_doctrine(dest, None, resolve_skills_root(resolved_plugin)[0]))
+        seed_peer_doctrine(agy_rules_path(), render_peer_doctrine(
+            dest, _peer_doctrine_template(resolved_plugin, optional=True), resolve_skills_root(resolved_plugin)[0]))
         missing = _seed_standing_doctrine(
             out, False, True, None, agy_rules_path(),
             None, hp.with_name("skills.json"),
@@ -3968,7 +4057,7 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
         skills_root = resolve_skills_root(plugin_root)[0]
         if not plugin_root and skills_root is not None:
             plugin_root = str(skills_root.parent)
-        template = Path(plugin_root) / "templates" / "unimatrix" / "peer-doctrine.md" if plugin_root else None
+        template = _peer_doctrine_template(plugin_root)
         peer_block = render_peer_doctrine(dest, template, skills_root)
         if not plugin_root or not Path(plugin_root).is_dir():
             print(f"Grok runtime: plugin source missing ({plugin_root or 'no --plugin-root and no CLAUDE_PLUGIN_ROOT'}); "
@@ -4341,7 +4430,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
          codex_hooks=None, codex_trust=None, codex_rules=None, agy_rules=None, codex_exec_rule=None,
          agy_skills_json=None, codex_skills=None, agent_dir=None, schtasks=None, pair_run=None,
          router_live=None, restart_router=None, launchctl=None, relay_ps=None, relay_kill=None, authorized_keys=None,
-         openssh_run=None, sac_blocked=None, enroll_host=None, host_present_probe=None):
+         openssh_run=None, sac_blocked=None, enroll_host=None, host_present_probe=None) -> int:
     """`enroll_host` ((host, engine_root) -> rc) replaces the per-host runtime enrolment `--enroll-device` runs, which an
     overridden `hooks_path` otherwise skips; `host_present_probe` (host -> bool) replaces the PATH probe `--enroll-device --check` reads.
     `sac_blocked` (() -> bool) replaces the Smart App Control probe that gates the agy allow rule.
@@ -4882,7 +4971,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             tree = Path(args.out) if args.out else dest / AGY_PLUGIN_TREE_DIR
             if tree.is_dir():
                 try:
-                    reg = register_agy_plugin(tree, agy_pj, out)
+                    reg = register_agy_plugin(tree, agy_pj, out, engine_root=engine_root)
                     if not reg.ok:
                         missing.append("agy plugin registration")
                 except (OSError, ValueError, RuntimeError) as exc:
@@ -4905,7 +4994,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             missing.append("agy sidecar enable key")
             print(f"WARN: agy sidecar not enabled: {exc}", file=out)
     try:
-        block = render_peer_doctrine(dest, skills_root=skills_root)
+        block = render_peer_doctrine(dest, _peer_doctrine_template(args.plugin_root, optional=True), skills_root)
     except (OSError, ValueError) as exc:
         block = None
         print(f"WARN: peer doctrine not installed: {exc}", file=out)

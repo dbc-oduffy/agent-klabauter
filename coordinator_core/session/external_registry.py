@@ -605,18 +605,48 @@ def adopt_grok_session(session_id: str, env: "Mapping[str, str] | None" = None, 
         return None
 
 
-def adopt_muse_session(session_id: str, env: "Mapping[str, str] | None" = None, directory: Path | None = None) -> dict | None:
-    """Rebind a Muse session whose registration classified `unknown`, from observed evidence.
+_MUSE_ANCESTOR_HOPS = 24
 
-    The evidence is the session's own registry row: its recorded pid is still a live Muse host
-    whose argv classifies `em`. A headless or `exec` host, a dead pid or a pid reused by another
-    program leaves the row untouched. Returns the row, or None.
+
+def adopt_muse_session(session_id: str, env: "Mapping[str, str] | None" = None, directory: Path | None = None) -> dict | None:
+    """Bind a Muse session whose registration is `unknown` or never landed, from observed evidence.
+
+    Two evidence forms. With a muse row: its recorded pid is still a live Muse host whose argv
+    classifies `em`. With no row: `env` carries `MUSE_SESSION_ID` equal to the session id and the
+    nearest Muse host among this process's ancestors (at most `_MUSE_ANCESTOR_HOPS` hops; a process whose attributes
+    are denied is skipped) classifies `em`; its cwd becomes the row's. A headless or `exec` host
+    (never walking past it to an outer one), a dead pid or a pid reused by another program binds
+    nothing. Returns the row, or None.
     """
     import psutil
     try:
         from coordinator_core.session.agent_role import observed_muse_audience
         sid = _sid(session_id)
         row = lookup(sid, directory)
+        if row is None:
+            from coordinator_core.session import core
+            raw = (env or {}).get("MUSE_SESSION_ID")
+            if not raw or core.canonical_session_env_value("MUSE_SESSION_ID", raw) != sid:
+                return None
+            host, node = None, psutil.Process(os.getpid())
+            for _ in range(_MUSE_ANCESTOR_HOPS):
+                try:
+                    node = node.parent()
+                except (psutil.AccessDenied, psutil.NoSuchProcess):
+                    break
+                if node is None:
+                    break
+                if _is_muse_host(node):
+                    host = node
+                    break
+            if host is None or observed_muse_audience(host.cmdline()) != "em":
+                return None
+            cwd = host.cwd()
+            if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+                return None
+            payload = {"session_id": sid, "cwd": cwd, "provider": "muse", "hook_event_name": "SessionStart",
+                       "source": "startup"}
+            return register_current(payload, directory, env=dict(env), host_process=host)
         if not isinstance(row, dict) or row.get("session_id") != sid or row.get("provider") != "muse":
             return None
         pid, cwd = row.get("pid"), row.get("cwd")

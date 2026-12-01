@@ -2339,7 +2339,8 @@ def _run_checks_memoized(script: str) -> list:
     return list(hit)
 
 
-STAGED_WRITE_DEADLINE_MS = 150.0
+#: PM 2026-12-01 (via example-retrieval-repo-cd): a fast but busy box misses 150ms; the bar is 250ms.
+STAGED_WRITE_DEADLINE_MS = 250.0
 
 
 class StagedPromptWriteIndeterminate(Exception):

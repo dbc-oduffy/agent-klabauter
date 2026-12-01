@@ -1022,6 +1022,10 @@ def test_is_confined_findings_agent_false_for_everything_else(t):
 
 
 class TestResolveSessionId:
+    @pytest.fixture(autouse=True)
+    def _clear_muse_session_env(self, monkeypatch):
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
+
     def test_tier1_coordinator_session_id_wins(self, monkeypatch):
         monkeypatch.setenv("COORDINATOR_SESSION_ID", "tier1-sid")
         monkeypatch.setenv("CLAUDE_SESSION_ID", "tier2-sid")
@@ -1113,6 +1117,7 @@ class TestSessionEnvPrecedenceSingleSource:
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
 
     def _guard_is_holder_lookup(self):
         """Reproduce `block_consumed_handoff_edit.check`'s `is_holder`
@@ -2492,3 +2497,15 @@ def test_sessions_dir_refuses_an_unresolvable_root_rather_than_answering_empty(t
     core.reset_sessions_dir_cache()
     with pytest.raises(Exception):
         core.sessions_dir(cwd=str(tmp_path))
+
+
+def test_muse_session_id_resolves_to_a_muse_namespaced_uuid5() -> None:
+    import uuid
+
+    assert "MUSE_SESSION_ID" in core.NATIVE_SESSION_ENV_PRECEDENCE
+    assert "MUSE_SESSION_ID" in core.SESSION_ENV_PRECEDENCE
+    got = core.canonical_session_env_value("MUSE_SESSION_ID", "opaque-muse-id")
+    assert got == str(uuid.uuid5(uuid.NAMESPACE_URL, "klabauter:session:muse:opaque-muse-id"))
+    uid = "5a1c0de2-1111-4222-8333-444455556666"
+    assert core.canonical_session_env_value("MUSE_SESSION_ID", uid) == uid
+    assert core.canonical_session_env_value("GROK_SESSION_ID", "opaque-muse-id") != got

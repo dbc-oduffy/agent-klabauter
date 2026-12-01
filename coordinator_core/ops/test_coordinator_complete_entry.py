@@ -199,6 +199,7 @@ class TestWritePath:
         # exercises the fully-null LoE block.
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
         rc, out, err = _run(["--sid", "session-abcdef", "--disposition", "single-session"], cwd=repo)
@@ -425,6 +426,7 @@ class TestIdempotentPreservingRewrite:
     def _write_first_pass(self, repo, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         rc, out, _ = _run(["--sid", "session-abcdef", "--disposition", "single-session"], cwd=repo)
         assert rc == 0
@@ -1351,6 +1353,7 @@ class TestNativeSingleSessionLoe:
         repo = _make_repo(tmp_path)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         import os
 

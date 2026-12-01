@@ -9051,6 +9051,8 @@ def compose_ask_script(
             )
         )
     b.append(_run_rag_use_fold_js())
+    if in_run_commit:
+        _append_live_measure_stage(b, head=head, anchor=anchor, repo_root=repo_root, run_id=run_id)
     if judged:
         b.append(_criterion_latest_test_reconcile_js())
         b.append(f"  const _criterionOpen = !!({_fv} && {_fv}.status === 'not_met');")
@@ -10795,6 +10797,74 @@ def roadmap_commit_lines(
         "  }",
         f"  else if (!_halted && {_NO_RUN_TOKEN_COMMIT_SKIPPED_JS}",
     ]
+
+
+_LIVE_MEASURE_MODULE = "coordinator_core.ops.dispatch_emit.live_measure_stage"
+from coordinator_core.ops.dispatch_emit.live_leg import LIVE_MEASURE_REASON as _LIVE_MEASURE_REASON  # noqa: E402
+HALT_LIVE_LEG_SLOT_WAIT = "live-leg-slot-wait"
+_LIVE_MEASURE_SCHEMA = _obj(
+    ["status"], {"status": _STR, "detail": {"type": ["string", "null"]}, "halted": {"type": ["string", "null"]}}
+)
+_LIVE_MEASURE_ARGS_JS = (
+    "' run --plan ' + JSON.stringify(String(_planRel)) + ' --row ' + String(_lm.id) "
+    "+ ' --run-id ' + String(_runId) + ' --session-id ' + String(_SESSION_ID) "
+    "+ ' --repo-root ' + JSON.stringify(REPO_ROOT.replace(/\\\\/g, '/'))"
+)
+
+
+def _live_measure_call(*, head: str, anchor: str, repo_root: str, run_id: str) -> str:
+    """The `live-measure` agent call for the `_lm` owed row: runs the stage's `run` leg (slot wait, restart, measure,
+    evidence) as one backgrounded python module command and returns its reply line."""
+    base = engine_module_command(_LIVE_MEASURE_MODULE, repo_root)
+    base_ps = engine_module_command(_LIVE_MEASURE_MODULE, repo_root, shell="powershell")
+    prompt = _cat(
+        f"{head}\n\n{anchor}\n\nphase: {ASK_VERIFY_PHASE}\n\nThis is the run's live-measure leg: it waits for its "
+        "G-EM slot, restarts the serve on this tree and runs the row's measure command. Run exactly the one command "
+        "matching your worker shell, as its own call, no wrapper, no edit to it. It is a python module command, not "
+        "a coordinator-invoke op.\n\nBash:\n",
+        "js:" + json.dumps(base) + " + " + _LIVE_MEASURE_ARGS_JS,
+        "\n\nPowerShell:\n",
+        "js:" + json.dumps(base_ps) + " + " + _LIVE_MEASURE_ARGS_JS,
+        "\n\n",
+        _WAIT_CALL_CLAUSE,
+        " Its last stdout line is a JSON object: return its status, detail and halted verbatim (null where absent). "
+        "Exit 0 is met, 1 not_met, 2 slot_wait or error. Run nothing else.",
+    )
+    return _agent(
+        prompt, label="live-measure", phase=ASK_VERIFY_PHASE, agent_type=_emit._TEST_AGENT_TYPE,
+        schema=_LIVE_MEASURE_SCHEMA, effort=_MECHANICAL_EFFORT, run_id=run_id,
+        sidecar_label_js="'live-measure-' + String(_lm.id)",
+    )
+
+
+def _append_live_measure_stage(b: list[str], *, head: str, anchor: str, repo_root: str, run_id: str) -> None:
+    """The live-measure stage, ahead of the closeable read and the commit: each manifest-owed row with reason
+    `live-measure` runs its `run` leg; a slot refused or timed out halts as `live-leg-slot-wait` with a refire
+    next_action, and a row not met joins `_incompleteChunks` (a test failure, not an EM-owned leg)."""
+    call = _live_measure_call(head=head, anchor=anchor, repo_root=repo_root, run_id=run_id)
+    b.append(
+        "  if (!_halted && _manifest && !_manifest.error && _planRel) {\n"
+        "    const _liveRows = (Array.isArray(_manifest.owed) ? _manifest.owed : [])"
+        f".filter((o) => o && o.reason === {_lit(_LIVE_MEASURE_REASON)});\n"
+        "    for (const _lm of _liveRows) {\n"
+        "      if (!/^[A-Za-z0-9_.-]+$/.test(String(_lm.id)) || !/^[A-Za-z0-9_.\\/-]+$/.test(String(_planRel))) "
+        "{ log('live-measure refused: row id or plan path outside [A-Za-z0-9_./-]: ' + String(_lm.id)); "
+        "if (!_incompleteChunks.includes(_lm.id)) _incompleteChunks.push(_lm.id); continue; }\n"
+        f"      phase({_lit(ASK_VERIFY_PHASE)});\n"
+        "      let _lmr = null;\n"
+        f"      try {{ _lmr = await {call}; }} catch (e) {{ _haltOnUsageLimit(e); }}\n"
+        "      if (_halted) break;\n"
+        "      if (_lmr && _lmr.status === 'met') continue;\n"
+        "      if (_lmr && _lmr.status === 'slot_wait') {\n"
+        f"        _halted = {{ halted: {_lit(HALT_LIVE_LEG_SLOT_WAIT)}, reason: 'live-measure ' + _lm.id + ': ' + String(_lmr.detail ?? 'no G-EM slot grant'), "
+        "next_action: { kind: 'refire', op: null, params: { refire: " + _refire_js(None) + " } }, "
+        "plan: _planRel ?? null, sizing: _sizingRel ?? null, run_id: _runId };\n"
+        "        break;\n"
+        "      }\n"
+        "      if (!_incompleteChunks.includes(_lm.id)) _incompleteChunks.push(_lm.id);\n"
+        "    }\n"
+        "  }"
+    )
 
 
 _RETEST_MODULE = "coordinator_core.ops.dispatch_emit.retest_targeted"

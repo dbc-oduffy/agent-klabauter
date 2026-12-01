@@ -94,22 +94,38 @@ def test_readiness_names_a_missing_pre_planner_and_aligner(tmp_path: Path) -> No
     assert umb.readiness(repo, roots=[gone], defs=_Defs()) == ["pre-planner", "aligner", "SubagentStop guard"]
 
 
-def test_run_block_refusal_names_the_missing_parts_for_each_blocked_repo(tmp_path: Path) -> None:
-    for name in umb.BLOCKED_REPOS:
-        repo = _ue_repo(tmp_path, name)
-        msg = umb.run_block_refusal(repo, roots=[], defs=_Defs())
-        assert msg is not None and name in msg and "pre-planner" in msg and "aligner" in msg and "SubagentStop" in msg
+def _declared_repo(base: Path, name: str, front: str) -> Path:
+    repo = base / name
+    repo.mkdir()
+    (repo / "coordinator.local.md").write_text(f"---\n{front}\n---\n")
+    return repo
+
+
+def test_a_declared_ue_repo_under_any_folder_name_is_blocked_until_ready(tmp_path: Path) -> None:
+    repo = _declared_repo(tmp_path, "some-arbitrary-folder", "project_type: unreal-engine")
+    msg = umb.run_block_refusal(repo, roots=[], defs=_Defs())
+    assert msg is not None and "some-arbitrary-folder" in msg
+    assert "pre-planner" in msg and "aligner" in msg and "SubagentStop" in msg
+
+
+def test_a_non_ue_repo_under_a_formerly_listed_name_is_not_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_a, **_k):
+        raise AssertionError("readiness read for a non-UE repo")
+
+    monkeypatch.setattr(umb, "readiness", boom)
+    for name in ("player-preview", "fifa-code-git", "claude-unreal-holodeck"):
+        repo = _declared_repo(tmp_path, name, "project_type: web-app")
+        assert umb.run_block_refusal(repo, roots=[], defs=_Defs()) is None
+    assert umb.run_block_refusal(tmp_path / "agent-klabauter") is None
+
+
+def test_an_undeclared_repo_with_a_root_uproject_is_blocked(tmp_path: Path) -> None:
+    repo = _ue_repo(tmp_path, "some-other-folder")
+    msg = umb.run_block_refusal(repo, roots=[], defs=_Defs())
+    assert msg is not None and "some-other-folder" in msg and "pre-planner" in msg
 
 
 def test_run_block_lifts_when_ready(tmp_path: Path) -> None:
     repo = _ue_repo(tmp_path, "fifa-code-git")
     game = _plugin(tmp_path, "game-dev", hook=True)
     assert umb.run_block_refusal(repo, roots=[game], defs=_Defs()) is None
-
-
-def test_any_other_repo_is_unblocked_with_no_file_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(*_a, **_k):
-        raise AssertionError("read a file for an unblocked repo")
-
-    monkeypatch.setattr(umb, "readiness", boom)
-    assert umb.run_block_refusal(tmp_path / "agent-klabauter") is None

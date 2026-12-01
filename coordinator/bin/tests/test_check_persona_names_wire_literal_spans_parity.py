@@ -94,25 +94,30 @@ def test_prose_comment_and_docstring_still_fail(checker, monkeypatch, capsys, tm
     assert "Identity check FAILED" in out
 
 
+def _carry_synthetic_site(checker, monkeypatch) -> str:
+    literal = f"claude-unreal-{_DECK}"
+    monkeypatch.setattr(checker, "WIRE_CONSTANT_SITES", ((_BELT, "SYNTHETIC_SITE", literal),))
+    return literal
+
+
 def test_site_literal_passes_only_inside_its_constant(checker, monkeypatch, capsys, tmp_path):
-    ok = (
-        f'BLOCKED_REPOS = frozenset({{"claude-unreal-{_DECK}"}})\n'
-        f'RAG_MANDATE = ("{_RAG}",)\n'
-    )
+    literal = _carry_synthetic_site(checker, monkeypatch)
+    ok = f'SYNTHETIC_SITE = frozenset({{"{literal}"}})\n'
     code, out = _run(checker, monkeypatch, capsys, tmp_path, {_BELT: ok})
     assert code == 0, out
 
-    bad = f"OTHER = 'claude-unreal-{_DECK}'\nBLOCKED_REPOS = frozenset()\n"
+    bad = f"OTHER = '{literal}'\nSYNTHETIC_SITE = frozenset()\n"
     code, out = _run(checker, monkeypatch, capsys, tmp_path, {_BELT: bad})
     assert code == 1, out
 
-    bad_prose = f'BLOCKED_REPOS = frozenset({{"claude-unreal-{_DECK}"}})\n# claude-unreal-{_DECK}\n'
+    bad_prose = f'SYNTHETIC_SITE = frozenset({{"{literal}"}})\n# {literal}\n'
     code, out = _run(checker, monkeypatch, capsys, tmp_path, {_BELT: bad_prose})
     assert code == 1, out
 
 
 def test_site_path_is_exact(checker, monkeypatch, capsys, tmp_path):
-    body = f"BLOCKED_REPOS = frozenset({{'claude-unreal-{_DECK}'}})\n"
+    literal = _carry_synthetic_site(checker, monkeypatch)
+    body = f"SYNTHETIC_SITE = frozenset({{'{literal}'}})\n"
     code, out = _run(checker, monkeypatch, capsys, tmp_path, {"other/belt.py": body})
     assert code == 1, out
 

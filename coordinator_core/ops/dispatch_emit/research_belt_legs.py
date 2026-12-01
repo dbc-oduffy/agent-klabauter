@@ -21,6 +21,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     BELT_CAUSE_OUTPUT_MISSING,
     HALT_RESEARCH_BELT,
 )
+from coordinator_core.ops.dispatch_emit import research_belts as _belts
 from coordinator_core.ops.workflow_scaffold import _js_string_literal as _lit
 
 OP_RESEARCH_BELT_GATE = "dispatch.research_belt_gate"
@@ -40,7 +41,7 @@ _CAUSES = (
 _HELPERS_JS = r"""
 let _beltBasis = '';
 let _beltFound = '';
-let _beltReport = { thin: [], findings: [], issues: __ISSUES__ };
+let _beltReport = { thin: [], findings: [], skipped: [], issues: __ISSUES__ };
 const _BELT_CAUSES = __CAUSES__;
 const _BELT_CAP = __CAP__;
 const _beltQuote = (v) => String(typeof v === 'string' ? v : (v && v.message) ? v.message : JSON.stringify(v ?? null)).trim().slice(0, 400);
@@ -58,14 +59,19 @@ const _beltBound = (mark, body) => {
   return out ? mark + '\n\n' + out : '';
 };
 const _beltIds = (v) => (Array.isArray(v) ? v : []).map((x) => String(x)).filter(Boolean);
+const _beltQuestions = (reply) => (Array.isArray(reply && reply.commissions) ? reply.commissions : [])
+  .filter((c) => c && typeof c === 'object' && c.question).map((c) => String(c.id ?? '') + ': ' + String(c.question));
 const _beltBasisClause = (reply, basisPath) => {
   const ids = _beltIds(reply && reply.decision_ids);
-  if (!ids.length) return '';
+  const asks = _beltQuestions(reply);
+  const open = asks.length ? 'Open research questions the belt carried forward; answer them in your research stages: ' + asks.join('; ') + '. ' : '';
+  if (!ids.length) return open ? _beltBound(__BASIS_MARK__, open.trim()) : '';
   const low = _beltIds(reply.low_confidence_ids);
   const gaps = _beltIds(reply.gap_ids);
   return _beltBound(__BASIS_MARK__, 'The pre-planning research is at ' + basisPath + '. Decision ids: ' + ids.join(', ') + '. '
     + (low.length ? 'Low-confidence ids, ground these before you build on them: ' + low.join(', ') + '. ' : '')
     + (gaps.length ? 'Gap ids: ' + gaps.join(', ') + '. ' : '')
+    + open
     + 'Name the id each implementation choice follows; a choice with no id is a guess.');
 };
 const _beltFoundBlock = (reply, foundPath) => {
@@ -78,7 +84,6 @@ const _beltFoundBlock = (reply, foundPath) => {
 const _beltWithReply = (reason, cause, text) => (text && (cause === 'output_missing' || cause === 'output_malformed')
   ? reason + ' (provider reply: ' + _beltQuote(text) + ')' : reason);
 const _beltNextAction = (f, slot) => {
-  if (f.abstained) return 'The ' + f.plugin + ' plugin declares this ' + slot + ' agent and owns the fit mismatch it abstained on; fix its declaration or agent there, since a refire alone repeats it.';
   if (f.cause !== 'knowledge_gap') return 'Fix the ' + slot + ' research-belt agent or its output, then refire the run.';
   const rows = (Array.isArray(f.commissions) ? f.commissions : []).map((c) => {
     if (typeof c === 'string') return c;
@@ -87,17 +92,34 @@ const _beltNextAction = (f, slot) => {
   }).filter(Boolean);
   return 'The corpus cannot support this run. Commission ' + (rows.length ? rows.join('; ') : 'the research the gate names') + ' (raised by the ' + f.plugin + ' provider), then refire the run.';
 };
+const _beltUnwrap = (v) => {
+  let cur = v;
+  for (let i = 0; i < 4; i++) {
+    if (typeof cur === 'string') { try { cur = JSON.parse(cur); } catch (e) { return null; } }
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return null;
+    if (typeof cur.verdict === 'string' && /^\s*\{/.test(cur.verdict)) { cur = cur.verdict; continue; }
+    if (typeof cur.verdict !== 'string' && cur.result !== undefined && cur.result !== null) { cur = cur.result; continue; }
+    if (typeof cur.verdict !== 'string' && cur.error !== undefined) return null;
+    return cur;
+  }
+  return null;
+};
 const _beltOpCmd = (op, p) => 'coordinator-invoke ' + op + " '" + String(JSON.stringify(p)).replace(/'/g, "'\\''") + "'";
 async function _beltGate(params, phase) {
   if (typeof engineOp === 'function') return await engineOp(__OP__, params);
   const r = await agent(__RELAY_HEAD__ + _beltOpCmd(__OP__, params) + __RELAY_TAIL__ + (typeof _beltSidecar === 'string' ? _beltSidecar : ''),
     { label: 'research-belt-gate', phase, agentType: __RELAY_TYPE__, __RELAY_MODEL__, effort: __RELAY_EFFORT__, op_id: __OP__,
       schema: { type: 'object', properties: { verdict: { type: 'string' } }, additionalProperties: true } });
-  if (typeof r === 'string') { try { return JSON.parse(r); } catch (e) { return null; } }
   return r;
 }
+const _beltRead = (raw) => {
+  if (typeof engineOp === 'function') return raw;
+  const gate = _beltUnwrap(raw);
+  return gate === null ? { relay_unparseable: true, raw } : gate;
+};
 async function _beltLeg(slot, providers, promptOf, opts) {
   const failures = [];
+  const skipped = [];
   const order = providers.map((p) => p.plugin);
   const settled = await Promise.allSettled(providers.map(async (p) => {
     if (p.missing) return { p, cause: 'agent_missing', reason: p.agent_type + ' is declared by ' + p.plugin + ' but is not installed' };
@@ -109,7 +131,7 @@ async function _beltLeg(slot, providers, promptOf, opts) {
     } catch (e) { return { p, cause: 'agent_failed', reason: 'threw: ' + _beltQuote(e) }; }
     const text = typeof reply === 'string' ? reply : (reply && typeof reply.reply === 'string' ? reply.reply : (reply == null ? '' : JSON.stringify(reply)));
     if (!text.trim()) return { p, cause: 'agent_failed', reason: 'returned no reply' };
-    if (/^\s*ABSTAIN\b/i.test(text)) return { p, cause: 'agent_failed', abstained: true, reason: 'abstained: ' + _beltQuote(text) };
+    if (/^\s*ABSTAIN\b/i.test(text)) return { p, skipped: true, reason: 'abstained: ' + _beltQuote(text) };
     return { p, ok: true, text };
   }));
   const ran = [];
@@ -117,17 +139,21 @@ async function _beltLeg(slot, providers, promptOf, opts) {
   settled.forEach((s, i) => {
     const v = s.status === 'fulfilled' ? s.value : { p: providers[i], cause: 'agent_failed', reason: 'threw: ' + _beltQuote(s.reason) };
     if (v.ok) { ran.push(v.p); texts[v.p.plugin] = v.text; }
-    else failures.push({ plugin: v.p.plugin, agent_type: v.p.agent_type, cause: v.cause, reason: v.reason, abstained: !!v.abstained });
+    else if (v.skipped) skipped.push({ slot, plugin: v.p.plugin, agent_type: v.p.agent_type, reason: v.reason });
+    else failures.push({ plugin: v.p.plugin, agent_type: v.p.agent_type, cause: v.cause, reason: v.reason });
   });
+  _beltReport.skipped.push(...skipped);
   let gate = null;
   if (__GATE_ON__) {
     const params = { run_id: _runId, slot, sizing: _sizingRel, repo_root: REPO_ROOT, research: !!opts.research,
-      providers: ran.map((p) => ({ plugin: p.plugin, agent_type: p.agent_type }))__TSHIRT_PARAM__ };
-    try { gate = await _beltGate(params, opts.phase); }
+      providers: ran.map((p) => ({ plugin: p.plugin, agent_type: p.agent_type, ...(p.output_contract ? { output_contract: p.output_contract } : {}) }))__TSHIRT_PARAM__ };
+    try { gate = _beltRead(await _beltGate(params, opts.phase)); }
     catch (e) { failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate threw: ' + _beltQuote(e), 'output_malformed', texts[__LEAD__.plugin]) }); }
     if (gate !== null || !failures.length) {
       const verdict = gate && typeof gate === 'object' ? gate.verdict : null;
-      if (typeof verdict !== 'string' || !verdict) {
+      if (gate && gate.relay_unparseable) {
+        failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'relay_unparseable', reason: 'the op-relay reply could not be read as the gate verdict: ' + _beltQuote(gate.raw) });
+      } else if (typeof verdict !== 'string' || !verdict) {
         failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate returned no verdict: ' + _beltQuote(gate), 'output_malformed', texts[__LEAD__.plugin]) });
       } else if (verdict !== 'ok') {
         const cause = _BELT_CAUSES.includes(gate.cause) ? gate.cause : 'output_malformed';
@@ -166,6 +192,8 @@ def _provider_js(provider: dict) -> str:
         model_opt,
         f"missing: {'true' if provider.get('missing') else 'false'}",
     ]
+    if provider.get("output_contract") in _belts.OUTPUT_CONTRACTS:
+        parts.append(f"output_contract: {_lit(str(provider['output_contract']))}")
     return "{ " + ", ".join(parts) + " }"
 
 
@@ -187,7 +215,8 @@ def prelude_js(
     """Shared state and helpers both legs call; `[]` when neither slot has a provider.
 
     Declares `_beltBasis`, `_beltFound` (the capped clause and block the legs set), `_beltReport`
-    (`thin`, aligner `findings`, declaration `issues`) and the functions `_beltBasisClause`,
+    (`thin`, aligner `findings`, abstained-provider `skipped`, declaration `issues`; the composed
+    script returns it as `research_belt` in the run result) and the functions `_beltBasisClause`,
     `_beltFoundBlock`, `_beltGate` and `_beltLeg`. Expects the script's `_halted`, `_runId`,
     `_sizingRel`, `REPO_ROOT` and `agent`; a `_beltSidecar` string, when declared, is appended to prompts.
     With `mandatory` the prelude is emitted for empty provider lists too and `_beltLeg` calls the gate with
@@ -201,7 +230,7 @@ def prelude_js(
     relay_tail = f" {_emit._INVOKE_LITERAL_CLAUSE} {_emit._INDETERMINATE_RECONCILE_CLAUSE}"
     causes = [*_CAUSES, BELT_CAUSE_DECLARATION_MISSING, BELT_CAUSE_ALIGNMENT_FINDING] if mandatory else list(_CAUSES)
     text = (
-        _HELPERS_JS.replace("__GATE_ON__", "ran.length || (opts.mandatory && !failures.length)" if mandatory else "ran.length")
+        _HELPERS_JS.replace("__GATE_ON__", "ran.length || (opts.mandatory && !failures.length && !skipped.length)" if mandatory else "ran.length")
         .replace("__TSHIRT_PARAM__", ", tshirt: opts.tshirt ?? null" if mandatory else "")
         .replace("__LEAD__", "(ran[0] ?? { plugin: slot, agent_type: '' })" if mandatory else "ran[0]")
         .replace("__ISSUES__", json.dumps(list(dict.fromkeys(str(i) for i in issues))))
@@ -241,10 +270,12 @@ def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str) -> str:
         f"      return {_lit(head + chr(10) + chr(10))} + 'repo_root: ' + {_lit(repo_root)} + '\\n'\n"
         f"        + 'sizing (repo-relative to repo_root): ' + _sizingRel + '\\n'\n"
         f"        + 'ask: ' + {_lit(ask_text)} + '\\n'\n"
-        "        + 'output_path: ' + dir + '/corpus-basis.md\\n'\n"
+        "        + (p.output_contract === 'json-only' ? '' : 'output_path: ' + dir + '/corpus-basis.md\\n')\n"
         "        + 'output_dir: ' + dir + '\\n\\n'\n"
-        "        + 'Write corpus-basis.md at output_path and research-found-material.json inside output_dir. An agent that writes only the json '\n"
-        "        + 'writes it there and no corpus-basis.md. Reply DONE with the path you wrote, or ABSTAIN with the reason you could not.';\n"
+        "        + (p.output_contract === 'json-only'\n"
+        "          ? 'Write research-found-material.json inside output_dir. Reply DONE with the path you wrote, or ABSTAIN with the reason you could not.'\n"
+        "          : 'Write corpus-basis.md at output_path and research-found-material.json inside output_dir. An agent that writes only the json '\n"
+        "            + 'writes it there and no corpus-basis.md. Reply DONE with the path you wrote, or ABSTAIN with the reason you could not.');\n"
         "    }"
     )
 

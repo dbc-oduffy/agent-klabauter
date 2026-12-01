@@ -463,12 +463,10 @@ def test_an_unspent_budget_still_refires_and_draws_from_it(repo) -> None:
 
 @pytest.fixture
 def ticks(monkeypatch: pytest.MonkeyPatch) -> list:
-    from coordinator_core import baton_page
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
     calls: list = []
     monkeypatch.setattr(unlanded_ask, "tick", lambda root, now=None: calls.append(("unlanded", str(root))) or [])
-    monkeypatch.setattr(baton_page, "tick", lambda root, now=None: calls.append(("page", str(root))) or [])
     return calls
 
 
@@ -476,10 +474,10 @@ def _roster_file(tmp_path: Path) -> Path:
     return tmp_path / "settings" / stranded_wait.ROSTER_FILE
 
 
-def test_the_idle_tick_runs_both_ticks_per_served_repo_and_records_it(repo, tmp_path, ticks) -> None:
+def test_the_idle_tick_runs_the_unlanded_tick_per_served_repo_and_records_it(repo, tmp_path, ticks) -> None:
     stranded_wait.on_idle_tick([repo], now=1000.0)
 
-    assert ticks == [("unlanded", str(repo)), ("page", str(repo))]
+    assert ticks == [("unlanded", str(repo))]
     assert json.loads(_roster_file(tmp_path).read_text(encoding="utf-8")) == {"repos": [str(repo)]}
 
 
@@ -492,7 +490,7 @@ def test_a_recorded_repo_is_ticked_with_nothing_served_and_the_file_is_not_rewri
     assert _roster_file(tmp_path).stat().st_mtime_ns == stamp
 
     stranded_wait.on_idle_tick([], now=1002.0)
-    assert ticks[-2:] == [("unlanded", str(repo)), ("page", str(repo))]
+    assert ticks[-1:] == [("unlanded", str(repo))]
 
 
 def test_a_recorded_root_that_no_longer_exists_is_skipped(repo, tmp_path, ticks) -> None:
@@ -505,30 +503,29 @@ def test_a_recorded_root_that_no_longer_exists_is_skipped(repo, tmp_path, ticks)
     assert {root for _, root in ticks} == {str(repo)}
 
 
-def test_one_failing_tick_never_stops_the_others(repo, tmp_path, ticks, monkeypatch) -> None:
-    from coordinator_core import baton_page
+def test_one_failing_repo_never_stops_the_others(repo, tmp_path, ticks, monkeypatch) -> None:
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
     other = tmp_path / "other"
     other.mkdir()
+    seen: list = []
 
     def boom(root, now=None):
-        raise RuntimeError("unlanded failed")
+        seen.append(str(root))
+        if Path(root) == repo:
+            raise RuntimeError("unlanded failed")
+        return []
 
     monkeypatch.setattr(unlanded_ask, "tick", boom)
 
     assert stranded_wait.on_idle_tick([repo, other], now=1000.0) is False
-    assert sorted(root for _, root in ticks) == sorted([str(repo), str(other)])
-    assert {name for name, _ in ticks} == {"page"}
-
-    monkeypatch.setattr(baton_page, "tick", boom)
-    assert stranded_wait.on_idle_tick([repo], now=1001.0) is False
+    assert sorted(seen) == sorted([str(repo), str(other)])
 
 
 def test_the_idle_tick_reports_true_when_a_tick_acted(repo, ticks, monkeypatch) -> None:
-    from coordinator_core import baton_page
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
 
-    monkeypatch.setattr(baton_page, "tick", lambda root, now=None: [{"action": "page"}])
+    monkeypatch.setattr(unlanded_ask, "tick", lambda root, now=None: [{"action": "message"}])
 
     assert stranded_wait.on_idle_tick([repo], now=1000.0) is True
 

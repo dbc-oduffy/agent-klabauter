@@ -273,11 +273,33 @@ def _external_rows() -> dict:
         return {}
 
 
+def _cmdline_of(pid: int) -> Optional[List[str]]:
+    """The process argv via psutil, or None when it cannot be read (no spawn)."""
+    try:
+        import psutil
+
+        return list(psutil.Process(pid).cmdline())
+    except Exception:
+        return None
+
+
+def _is_print_process(pid: object) -> bool:
+    """True when the pid's argv carries `-p` or `--print` (a headless claude worker)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    argv = _cmdline_of(pid)
+    if not argv:
+        return False
+    return any(arg == "-p" or arg == "--print" or arg.startswith("--print=") for arg in argv[1:])
+
+
 def _role_of(sid: str, record: object, external: dict) -> str:
-    """`worker_leg` for a non-em engine binding, `subagent` for an agent_id row, else `em`."""
+    """`worker_leg` for a non-em engine binding or a claude -p/--print process, `subagent` for an agent_id row, else `em`."""
     row = external.get(sid)
     if row is None:
-        return ROLE_EM if getattr(record, "provider", "claude") == "claude" else ROLE_WORKER_LEG
+        if getattr(record, "provider", "claude") != "claude":
+            return ROLE_WORKER_LEG
+        return ROLE_WORKER_LEG if _is_print_process(getattr(record, "pid", None)) else ROLE_EM
     if row.get("agent_id"):
         return ROLE_SUBAGENT
     return ROLE_EM if row.get("role") == "em" else ROLE_WORKER_LEG

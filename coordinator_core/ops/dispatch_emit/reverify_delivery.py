@@ -33,13 +33,12 @@ from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.ops.review_mint.compose import _agent_call_literal, with_sidecar_clause
 from coordinator_core.ops.review_mint.execute_review import (
     _DELIVERY_VERIFIER_AGENT_TYPE,
-    _DELIVERY_VERIFIER_HOST_NATIVE_TYPE,
     _DELIVERY_VERIFIER_ROLE_PREAMBLE,
+    _DELIVERY_VERIFIER_RUN_TYPE,
     CRITERION_JUDGE_PHASE_TITLE,
     NEW_GATE_CORPUS_PROBE_CLAUSE,
     guard_file_cap,
     _agent_opts_for,
-    _host_native,
     _schema_literal,
     compose_criterion_judge,
     criterion_judge_parts,
@@ -80,8 +79,6 @@ def _read_criterion_status(status: object) -> object:
     """Reader view of a recorded criterion status: a legacy `indeterminate` reads as `not_met`, never a pass."""
     return "not_met" if status == _LEGACY_INDETERMINATE else status
 _TESTS_PHASE = "Tests re-run"
-#: Effort of the tests leg when a degraded host runs it as general-purpose (the roster model is dropped there).
-_DEGRADED_TESTS_EFFORT = "low"
 _TESTS_STATUSES = ("pass", "fail", "error")
 _VERIFY_PHASE = "Verify"
 
@@ -602,16 +599,16 @@ def compose_reverify_script(
         prompt += owner_repo_clause(owner_rows + engine_rows, owner_repo_roots())
     call = agent and _sidecar(
         _agent_call_literal(
-            _DELIVERY_VERIFIER_HOST_NATIVE_TYPE,
+            _DELIVERY_VERIFIER_RUN_TYPE,
             prompt,
             _PHASE,
             schema=True,
             as_arrow=False,
-            agent_opts=_agent_opts_for(agent, emitted_agent_type=_DELIVERY_VERIFIER_HOST_NATIVE_TYPE),
+            agent_opts=_agent_opts_for(agent, emitted_agent_type=_DELIVERY_VERIFIER_RUN_TYPE),
             schema_literal=_schema_literal(agent.schema, stage_schemas),
         ),
         plan_path,
-        f"delivery-{_DELIVERY_VERIFIER_HOST_NATIVE_TYPE}",
+        f"delivery-{agent.agent_type}",
     )
     judge_kwargs = dict(
         stage_schemas=stage_schemas,
@@ -632,8 +629,7 @@ def compose_reverify_script(
     tests_lines = ""
     tests_field = ""
     tests_ident: dict[str, str] = {}
-    # A degraded host runs the judge as general-purpose, which has Write: keep the two legs there.
-    verify_merge = rerun_tests and judge_call is not None and not host_degraded
+    verify_merge = rerun_tests and judge_call is not None
     scope = _select_scope(repo_root, run_base_sha, head_sha) if rerun_tests else (None, "no selection", [], "")
     judge_lines = ""
     criterion_field = ""
@@ -682,20 +678,16 @@ def compose_reverify_script(
     elif rerun_tests:
         phases.append(_js_string_literal(_TESTS_PHASE))
         tests_prompt = _tests_prompt(head_sha, plan_path, base, repo_root, write_record=True, scope=scope)
-        tests_type, tests_role = _host_native(review.prep.agent_type, host_degraded)
+        tests_type = review.prep.agent_type
         tests_ident["tests_agent_type"] = tests_type
         tests_call = _sidecar(
             _agent_call_literal(
                 tests_type,
-                tests_role + tests_prompt,
+                tests_prompt,
                 _TESTS_PHASE,
                 schema=True,
                 as_arrow=False,
-                agent_opts=(
-                    _agent_opts_for(review.prep)
-                    if tests_type == review.prep.agent_type
-                    else {tests_type: {"effort": review.prep.effort or _DEGRADED_TESTS_EFFORT}}
-                ),
+                agent_opts=_agent_opts_for(review.prep),
                 schema_literal=stage_schema_literal("test_result"),
             ),
             plan_path,

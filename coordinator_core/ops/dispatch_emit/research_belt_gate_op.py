@@ -1,7 +1,8 @@
 """`dispatch.research_belt_gate`: did each plugin-declared research-belt provider deliver valid output.
 
 In process, no spawn. A pre-planning provider owes `<run>/pre-planning/<plugin>/research-found-material.json`
-and, where it writes one, a valid `corpus-basis.md`; an end-of-run provider owes `<run>/end-of-run/<plugin>.md`.
+and, where it writes one, a valid `corpus-basis.md` (a provider whose declared
+`output_contract` is `json-only` is never read for it); an end-of-run provider owes `<run>/end-of-run/<plugin>.md`.
 On ok the pre-planning gate merges the providers' files into `<run>/corpus-basis.md` and
 `<run>/research-found-material.json`. Insufficiency is derived from fields, never from the verdict alone.
 """
@@ -34,6 +35,7 @@ _VERDICTS = ("SUFFICIENT", "INSUFFICIENT")
 _PRODUCER = re.compile(r"^[a-z0-9-]+:[a-z0-9-]+$")
 _FRONT = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.S)
 _HEADING = re.compile(r"^##[ \t]+(\S.*?)[ \t]*$", re.M)
+_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://\S+$")
 _FENCE = re.compile(r"```ya?ml\r?\n(.*?)```", re.S)
 _RUBRIC = re.compile(r"^\s*(?:(?:[-*]|\d+[.)])\s*(?:[^:\n]*:\s*)?)?(PASS|FINDING|MISS)\b")
 _FINDING_KEYS = ("topic", "tool", "query", "cite", "summary")
@@ -223,35 +225,27 @@ def _check_basis(raw: bytes) -> dict:
     return {"front": front, "sections": {d: sections[d] for d in ids}, "low": low, "commissions": commissions}
 
 
-def _qualify(plugin: str, did: str, clash: set[str]) -> str:
-    return f"{plugin}/{did}" if did in clash else did
+def _qualify(plugin: str, did: str) -> str:
+    """`did` as `<plugin>/<id>`, so two providers never share an id."""
+    return did if did.startswith(f"{plugin}/") else f"{plugin}/{did}"
 
 
 def _merge_basis(parts: list[tuple[str, dict]]) -> bytes:
-    """One corpus-basis.md from several conforming ones; ids more than one provider uses become `<plugin>/<id>`."""
-    count: dict[str, int] = {}
-    gcount: dict[str, int] = {}
-    for _, basis in parts:
-        for did in basis["sections"]:
-            count[did] = count.get(did, 0) + 1
-        for c in basis["commissions"]:
-            gcount[str(c["id"])] = gcount.get(str(c["id"]), 0) + 1
-    clash = {d for d, n in count.items() if n > 1}
-    gclash = {g for g, n in gcount.items() if n > 1}
+    """One corpus-basis.md from conforming ones; every decision and commission id becomes `<plugin>/<id>`."""
     decisions: list[dict] = []
     commissions: list[dict] = []
     body: list[str] = []
     ranks = [_CONFIDENCES.index(b["front"]["overall_confidence"]) for _, b in parts]
     for plugin, basis in parts:
         for d in basis["front"]["decisions"]:
-            decisions.append({**d, "id": _qualify(plugin, str(d["id"]), clash)})
+            decisions.append({**d, "id": _qualify(plugin, str(d["id"]))})
         for c in basis["commissions"]:
-            row = {**c, "id": _qualify(plugin, str(c["id"]), gclash)}
+            row = {**c, "id": _qualify(plugin, str(c["id"]))}
             if c.get("decision_id") is not None:
-                row["decision_id"] = _qualify(plugin, str(c["decision_id"]), clash)
+                row["decision_id"] = _qualify(plugin, str(c["decision_id"]))
             commissions.append(row)
         for did, (rest, text) in basis["sections"].items():
-            head = f"## {_qualify(plugin, did, clash)}" + (f" {rest}" if rest else "")
+            head = f"## {_qualify(plugin, did)}" + (f" {rest}" if rest else "")
             body.append(head + text.rstrip("\n") + "\n")
     front = {
         "verdict": "INSUFFICIENT" if commissions or any(d["confidence"] == "low" for d in decisions) else "SUFFICIENT",
@@ -294,29 +288,35 @@ def _pre_planning(run_dir: Path, providers: list[dict], sizing: str, research: b
             return _halt(ac.BELT_CAUSE_OUTPUT_MISSING, plugin, f"{plugin}: {FOUND_FILE} was not written under {base.relative_to(root).as_posix()}")
         try:
             found.append((plugin, _check_found(raw, str(p.get("agent_type") or ""), sizing, root), raw))
-            raw_basis = _read(base / BASIS_FILE)
+            raw_basis = _read(base / BASIS_FILE) if _belts.owes_basis(p) else None
             if raw_basis is not None:
                 basis.append((plugin, _check_basis(raw_basis), raw_basis))
         except _Bad as exc:
             return _halt(ac.BELT_CAUSE_OUTPUT_MALFORMED, plugin, f"{plugin}: {exc}")
-    if not basis and not research:
-        names = ", ".join(p["plugin"] for p in providers)
+    owing = [p for p in providers if _belts.owes_basis(p)]
+    if not basis and not research and owing:
+        names = ", ".join(p["plugin"] for p in owing)
         return _halt(ac.BELT_CAUSE_OUTPUT_MISSING, names, f"no provider ({names}) wrote {BASIS_FILE}; a building run owes at least one")
-    clash = {d for d, n in _count(b["sections"] for _, b, _ in basis).items() if n > 1}
-    gclash = {g for g, n in _count(str(c["id"]) for _, b, _ in basis for c in b["commissions"]).items() if n > 1}
     thin = [{**row, "plugin": plugin} for plugin, doc, _ in found for row in doc["thin_corpus"]]
     findings = [{**row, "plugin": plugin} for plugin, doc, _ in found for row in doc["findings"]]
-    decision_ids = [_qualify(pl, d, clash) for pl, b, _ in basis for d in b["sections"]]
-    low = [_qualify(pl, d, clash) for pl, b, _ in basis for d in b["low"]]
+    decision_ids = [_qualify(pl, d) for pl, b, _ in basis for d in b["sections"]]
+    low = [_qualify(pl, d) for pl, b, _ in basis for d in b["low"]]
     commissions = [
-        {**c, "id": _qualify(pl, str(c["id"]), gclash), "plugin": pl}
+        {**c, "id": _qualify(pl, str(c["id"])), "plugin": pl,
+         **({"decision_id": _qualify(pl, str(c["decision_id"]))} if c.get("decision_id") is not None else {})}
         for pl, b, _ in basis for c in b["commissions"]
     ]
     shared = dict(
         decision_ids=decision_ids, low_confidence_ids=low, gap_ids=[c["id"] for c in commissions],
         commissions=commissions, thin=thin, findings=findings,
     )
-    if low or commissions:
+    if (low or commissions) and research:
+        unreachable = [c["id"] for c in commissions if not _reachable(c, root)]
+        if unreachable:
+            return _halt(
+                ac.BELT_CAUSE_KNOWLEDGE_GAP, ", ".join(sorted({c["plugin"] for c in commissions if c["id"] in unreachable})),
+                f"commissions {unreachable} name no reachable source (a URL or an existing local file)", **shared)
+    elif low or commissions:
         gapped = sorted({pl for pl, b, _ in basis if b["low"] or b["commissions"]})
         return _halt(
             ac.BELT_CAUSE_KNOWLEDGE_GAP, ", ".join(gapped),
@@ -326,12 +326,23 @@ def _pre_planning(run_dir: Path, providers: list[dict], sizing: str, research: b
     return _reply(VERDICT_OK, written=written, **shared)
 
 
-def _count(groups: Any) -> dict[str, int]:
-    out: dict[str, int] = {}
-    for ids in groups:
-        for did in ids:
-            out[did] = out.get(did, 0) + 1
-    return out
+def _reachable(commission: dict, root: Path) -> bool:
+    """True when a `suggested_sources` entry of `commission` is a URL or a local file that exists (absolute, or under `root`)."""
+    sources = commission.get("suggested_sources")
+    for src in sources if isinstance(sources, list) else [sources]:
+        text = str(src.get("url") or src.get("path") or "") if isinstance(src, dict) else str(src or "")
+        text = text.strip()
+        if not text:
+            continue
+        if _URL.match(text):
+            return True
+        try:
+            path = Path(text)
+            if (path if path.is_absolute() else root / path).exists():
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 def _publish(run_dir: Path, found: list, basis: list, sizing: str, root: Path) -> list[str]:
@@ -350,7 +361,7 @@ def _publish(run_dir: Path, found: list, basis: list, sizing: str, root: Path) -
     atomic_write_bytes(run_dir / FOUND_FILE, found_bytes)
     written.append((run_dir / FOUND_FILE).relative_to(root).as_posix())
     if basis:
-        basis_bytes = basis[0][2] if len(basis) == 1 else _merge_basis([(pl, b) for pl, b, _ in basis])
+        basis_bytes = _merge_basis([(pl, b) for pl, b, _ in basis])
         atomic_write_bytes(run_dir / BASIS_FILE, basis_bytes)
         written.append((run_dir / BASIS_FILE).relative_to(root).as_posix())
     return written
@@ -409,7 +420,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     Params: ``run_id``, ``slot`` (`pre-planning` or `end-of-run`), ``providers`` (the resolver's provider
     rows), ``sizing`` (the run's sizing path; owed by pre-planning), optional ``research`` (true: the run
-    has no building step, so `corpus-basis.md` is not owed), optional ``tshirt`` (the run's size at fire
+    has no building step, so `corpus-basis.md` is not owed, and a knowledge gap is carried forward as ``commissions`` on an ok
+    reply, halting only when a commission names no reachable source), optional ``tshirt`` (the run's size at fire
     time; absent, `estimate.tshirt` of ``sizing`` is read, and an unknown size in a UE repo counts as M or above).
     In a UE repo a run at M or above owes both slots: no provider halts `declaration_missing`, and an end-of-run FINDING or MISS halts `alignment_finding`. The root is the `repo_root` argument, never a param. Returns ``{verdict:
     ok|research_belt|refused, cause, plugin, decision_ids, low_confidence_ids, gap_ids, commissions, thin,

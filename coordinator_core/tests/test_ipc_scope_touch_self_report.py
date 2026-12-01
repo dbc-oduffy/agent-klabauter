@@ -246,6 +246,7 @@ def test_no_resolvable_session_no_claim_op_still_succeeds(tmp_path, monkeypatch)
     repo = _make_repo(tmp_path)
     (repo / "written.yaml").write_text("z")
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
 

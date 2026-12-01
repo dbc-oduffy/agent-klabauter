@@ -90,6 +90,17 @@ def test_every_declaring_plugin_runs_in_each_slot_and_none_replaces_another(tmp_
     assert pre["issues"] == [] and end["issues"] == []
 
 
+def test_a_declared_output_contract_rides_the_provider_and_an_absent_one_does_not(tmp_path: Path) -> None:
+    only = _plugin(tmp_path, "only", {"pre-planning-stage.json": _pre("only", "a", output_contract="json-only")})
+    plain = _plugin(tmp_path, "plain", {"pre-planning-stage.json": _pre("plain", "a")})
+    defs = _Defs({"only:a": {"model": "opus"}, "plain:a": {"model": "opus"}})
+    out = _resolve(rb.SLOT_PRE_PLANNING, _repo(tmp_path, uproject=True), [only, plain], defs)
+    by = {p["plugin"]: p for p in out["providers"]}
+    assert by["only"]["output_contract"] == "json-only" and not rb.owes_basis(by["only"])
+    assert "output_contract" not in by["plain"] and rb.owes_basis(by["plain"])
+    assert rb.owes_basis({"output_contract": "json-and-basis"})
+
+
 def test_root_pair_naming_one_plugin_is_one_provider(tmp_path: Path) -> None:
     a = _plugin(tmp_path, "holo", {"pre-planning-stage.json": _pre("holo", "checker")}, dirname="cache")
     b = _plugin(tmp_path, "holo", {"pre-planning-stage.json": _pre("holo", "checker")}, dirname="market")
@@ -117,6 +128,7 @@ def test_no_declaration_or_no_matching_trigger_is_empty(tmp_path: Path) -> None:
         _pre("p", "agent", write_triggers=[{"kind": "path-suffix"}]),
         _pre("p", "agent", schema_version=2),
         _pre("p", "agent", research_items_any_size="yes"),
+        _pre("p", "agent", output_contract="json-and-gap-report"),
         _pre("p", "agent", model=""),
         _pre("p", "Agent"),
         "{not json",

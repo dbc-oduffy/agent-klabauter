@@ -40,3 +40,13 @@ def test_protected_literals_match_the_store():
         "setup/percolate-hooks/percolate-store.yaml base.protected_literals -- "
         "update the hand-carried copy in the checker to match."
     )
+
+
+def test_scrub_keeps_the_ue_rag_mandate():
+    from coordinator_core.ops.dispatch_emit.ue_mandatory_belt import RAG_MANDATE
+    from coordinator_core.percolate.protect import mask_protected_literals, restore_protected_literals
+
+    store = yaml.safe_load(_STORE_PATH.read_text(encoding="utf-8"))
+    masked, restore_map = mask_protected_literals(RAG_MANDATE, store["base"]["protected_literals"])
+    scrubbed = masked.replace("project-rag", "example-retrieval-repo")
+    assert "MUST use project-rag" in restore_protected_literals(scrubbed, restore_map)

@@ -476,6 +476,7 @@ def test_cli_targets_add_accepts_multiple_paths_in_one_flag(tmp_path: Path) -> N
 def test_cli_targets_add_defaults_session_id_from_hook_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / ".git").mkdir()
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "env-session-9")
 
@@ -488,6 +489,7 @@ def test_cli_targets_add_defaults_session_id_from_hook_env(tmp_path: Path, monke
 def test_cli_targets_add_without_session_id_or_env_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
     assert m.main(["--root", str(tmp_path), "targets", "--add", "x.py"]) == 2

@@ -175,10 +175,7 @@ def test_every_wave_call_carries_its_roster_model_effort_and_schema():
     _, phases = _compose()
     _, wave_block = phases[1]
     assert "agentType: 'coordinator:overengineering-reviewer', model: 'opus', effort: 'low'" in wave_block
-    # delivery-verifier degrades to general-purpose unconditionally (its
-    # plugin registration may lag a reload) -- the roster model/effort still
-    # carry through under the substituted agentType.
-    assert "agentType: 'general-purpose', model: 'sonnet', effort: 'low'" in wave_block
+    assert "agentType: 'coordinator:code-reviewer', model: 'sonnet', effort: 'low'" in wave_block
     # signal-resolved persona resolves its own model; the leg ratchet still needs a declared effort
     assert "agentType: 'coordinator:staff-eng', effort: 'medium', schema:" in wave_block
     assert json.dumps(_STAGE_SCHEMAS["whole-diff-review-result"], sort_keys=True) in wave_block
@@ -297,14 +294,12 @@ def test_schema_literal_inlines_defs_refs_self_contained():
     assert '"format": "uuid"' in wave_block
 
 
-def test_delivery_verifier_degrades_to_general_purpose_unconditionally():
-    # coordinator:delivery-verifier's plugin registration may lag a reload
-    # independent of agent_type_host -- it must never be the literal
-    # `agentType` an emitted script names.
+def test_delivery_verifier_runs_as_code_reviewer_never_general_purpose():
     _, phases = _compose()
     _, wave_block = phases[1]
-    assert "coordinator:delivery-verifier" not in wave_block
-    assert "general-purpose" in wave_block
+    assert "agentType: 'coordinator:delivery-verifier'" not in wave_block
+    assert "general-purpose" not in wave_block
+    assert "You are acting as the delivery-verifier reviewer" in wave_block
 
 
 def test_prep_prompt_names_the_worktree_freeze_not_a_committed_range():
@@ -1003,7 +998,7 @@ def test_prep_never_counts_the_runs_own_writes_as_foreign_claims():
     assert ".coordinator-local/subagent-share/" in prep_block
 
 
-def test_host_degraded_review_wave_emits_no_coordinator_agent_type_and_keeps_every_stage():
+def test_host_degraded_review_wave_is_byte_identical_and_names_no_all_tools_type():
     review = parse_execute_review(_v5_fragment(), signals={"named": ["coordinator:staff-eng"]})
     kwargs = dict(
         stage_schemas=_STAGE_SCHEMAS,
@@ -1015,12 +1010,11 @@ def test_host_degraded_review_wave_emits_no_coordinator_agent_type_and_keeps_eve
     normal = compose_execute_review(review, **kwargs)
     degraded = compose_execute_review(review, host_degraded=True, **kwargs)
 
-    assert [t for t, _ in degraded] == [t for t, _ in normal]
+    assert degraded == normal
     text = "\n".join(b for _, b in degraded)
-    assert not re.search(r"agentType:\s*['\"]coordinator:", text)
-    assert "agentType: 'general-purpose'" in text
-    assert "You are acting as the " in text
-    assert re.search(r"agentType:\s*['\"]coordinator:", "\n".join(b for _, b in normal))
+    assert "general-purpose" not in text
+    assert "You are acting as the " not in text.replace("You are acting as the delivery-verifier", "")
+    assert re.search(r"agentType:\s*['\"]coordinator:", text)
 
 
 def test_halt_names_the_prep_verdict():
@@ -1410,7 +1404,7 @@ def test_prep_in_wave_emits_no_prep_agent_and_no_prep_phase():
     phases = _in_wave()
     assert [t for t, _ in phases] == ["Review wave", "Review integration"]
     text = "\n".join(b for _, b in phases)
-    assert "Review prep" not in text and "review:coordinator:test-runner" not in text
+    assert "'Review prep'" not in text and "review:coordinator:test-runner" not in text
     assert "model: 'haiku'" not in text
 
 
@@ -1455,9 +1449,11 @@ def _run_in_wave(prep_full: dict, rows: int, *, landed=None, fail_all=False, rat
         f"const _full = {json.dumps(prep_full)}; const _failAll = {json.dumps(fail_all)};\n"
         f"const _group = (i, n) => {{ const gs = {json.dumps({str(n): [[s['id'] for s in g] for g in rp.group_slices(slices, n)] for n in range(1, 8)})}[String(n)] ?? []; "
         "const ids = gs[i] ?? []; return { ..._full, slices: _full.slices.filter(s => ids.includes(s.id)) }; };\n"
-        "const _spawned = []; let _waveNotRun = null;\n"
+        "const _spawned = []; let _waveNotRun = null; let _failFirst = typeof _failAll === 'string' && _failAll.startsWith('first-only:');\n"
         "const agent = async (p, o) => {\n"
-        "  if (_failAll) throw new Error('rejected');\n"
+        "  if (_failFirst && /group_index: 0\\n/.test(p)) { _failFirst = false; throw new Error(_failAll.slice('first-only:'.length)); }\n"
+        "  if (_failAll && !(typeof _failAll === 'string' && _failAll.startsWith('first-only:'))) "
+        "throw new Error(typeof _failAll === 'string' ? _failAll : 'rejected');\n"
         "  const m = /group_index: (\\d+)\\ngroup_count: (\\d+)/.exec(p);\n"
         "  _spawned.push(m ? [Number(m[1]), Number(m[2])] : 'whole');\n"
         "  const _r = { prep: m ? _group(Number(m[1]), Number(m[2])) : _full, review: { v: o.agentType } };\n"
@@ -1784,7 +1780,7 @@ def test_prep_in_wave_fans_out_the_ratio_reviewer_count_and_merges_every_group_b
     assert result["spawned"].count("whole") == 3
     assert [s["id"] for s in result["prep"]["slices"]] == [s["id"] for s in _SLICES]
     assert len(result["wave"]) == groups + 3
-    assert result["delivery"] == result["wave"][-1] and result["delivery"]["v"] == "general-purpose"
+    assert result["delivery"] == result["wave"][-1] and result["delivery"]["v"] == "coordinator:code-reviewer"
 
 
 def test_prep_in_wave_binds_reviewprep_from_the_first_reply_without_an_error():
@@ -1825,10 +1821,33 @@ def test_prep_in_wave_an_empty_or_refused_prep_halts_with_todays_text(prep):
     assert result["prep"]["error"] == prep["error"]
 
 
-def test_prep_in_wave_every_agent_rejecting_halts_as_a_failed_prep():
+def test_prep_in_wave_every_agent_rejecting_halts_under_its_own_cause_naming_the_rejection():
     result = _run_in_wave(_FULL, 4, fail_all=True)
-    assert result["halted"] == "review prep returned no slices (prep verdict: none)"
-    assert result["prep"] is None
+    assert result["halted"].startswith("review agents rejected (1 distinct of ")
+    assert result["halted"].endswith(": rejected")
+    assert "review prep returned no slices" not in result["halted"]
+    assert result["prep"] is None and result["wave"] is None
+
+
+def test_prep_in_wave_rejection_message_with_field_and_cap_reaches_the_halt():
+    message = "StructuredReplyInvalid: review.brief_conformance[4].file_line is longer than the 200-character cap (301)"
+    result = _run_in_wave(_FULL, 4, fail_all=message)
+    assert message in result["halted"]
+    assert not result["halted"].startswith("review prep returned no slices")
+
+
+def test_prep_in_wave_one_rejecting_slice_reviewer_names_its_message_in_its_not_run_entry():
+    patch = "(r, n) => r"
+    result = _run_in_wave(_FULL, 9, fail_all="first-only:slice cap exceeded", patch=patch)
+    assert "halted" not in result and "error" not in result
+    slice_entries = [e for e in result["notRun"] if "slice cap exceeded" in e["reason"]]
+    assert len(slice_entries) == 1 and slice_entries[0]["reason"].startswith("returned no review")
+    assert "; rejected: slice cap exceeded" in slice_entries[0]["reason"]
+
+
+def test_prep_in_wave_halt_with_no_rejection_recorded_is_still_the_no_slices_halt():
+    result = _run_in_wave({**_PREP, "slices": [], "error": None, "product_files": 3}, 4, patch="(r, n) => null", landed=_LANDED)
+    assert result["halted"].startswith("review prep returned no slices")
 
 
 def test_wave_schema_declares_prep_slices_array_of_objects_and_error_string_or_null():
@@ -1942,15 +1961,15 @@ def test_reverify_prompt_probes_pre_review_status_before_revert():
     assert '"pre_existing"' in block and '"kept"' in block
 
 
-def test_reverify_degrades_to_general_purpose_on_a_degraded_host():
+def test_reverify_keeps_its_typed_leg_on_a_degraded_host():
     review = parse_execute_review(_v5_fragment(), signals={"named": ["coordinator:staff-eng"]})
     phases = compose_execute_review(
         review, stage_schemas=_STAGE_SCHEMAS, plan_path="docs/plans/example.md",
         run_base_sha="a" * 40, declared_paths=["x.py"], reverify=True, host_degraded=True,
     )
     block = dict(phases)["Review re-verify"]
-    assert "coordinator:" not in block
-    assert "agentType: 'general-purpose'" in block
+    assert "general-purpose" not in block
+    assert "agentType: 'coordinator:test-runner'" in block
 
 
 def test_reverify_slice_key_sentinel_is_resolved():
@@ -1981,26 +2000,24 @@ def _reverify_phase_block(base_ref, group_prefixes=()):
 
 
 @pytest.mark.parametrize("prefixes", [(), ("g1", "g2")])
-def test_reverify_prompt_measures_failing_at_base_once_and_passes_it(prefixes):
+def test_reverify_prompt_runs_the_test_leg_once_in_the_live_tree_and_measures_nothing_at_base(prefixes):
     block = _reverify_phase_block("b" * 40, prefixes)
     assert block.count("coordinator_core.ops.test_leg_run") == 1
     assert "coordinator_core.ops.reverify_base_measure" not in block
-    assert "coordinator_core.testing.baseline_export --sha" not in block
-    assert "--base-sha " + "b" * 40 + " --head-sha HEAD --base-export-out " in block
+    assert "baseline_export" not in block and "--base-sha" not in block and "--base-export-out" not in block
     assert "timeout 600000" in block and "never repeat it" in block
     assert "pytest -rfE" not in block
-    assert block.count("failing_at_base") >= 3
+    assert "Nothing is measured at the run base and no tree is copied" in block
     assert block.count('failing_at_base\\":[<failing_at_base ids>]') + block.count(
         'failing_at_base":[<failing_at_base ids>]'
     ) == 1
 
 
 @pytest.mark.parametrize("prefixes", [(), ("g1", "g2")])
-def test_reverify_saves_the_base_export_and_every_revert_call_passes_its_path(prefixes):
+def test_reverify_revert_calls_carry_no_export_path_arguments(prefixes):
     block = _reverify_phase_block("b" * 40, prefixes).replace('\\"', '"')
-    path = "scratch/reverify-base-export-prep1.txt"
-    assert f"--base-export-out {path} --out scratch/reverify-test-leg-prep1.json -- <the pytest targets>`" in block
-    assert block.count(f'"base_export_path":"{path}"') == 1
+    assert "base_export_path" not in block and "export_failing_path" not in block
+    assert f"--out scratch/reverify-test-leg-prep1.json -- <the pytest targets>`" in block
     assert block.count('"failing_at_base":[<failing_at_base ids>]') == 1
 
 
@@ -2016,28 +2033,17 @@ def _reverify_run_block(base_ref, group_prefixes=(), run_id="run-x1", repo_root=
 
 @pytest.mark.parametrize("base_ref", ["b" * 40, "run_base_sha"])
 @pytest.mark.parametrize("prefixes", [(), ("g1", "g2")])
-def test_reverify_reruns_failing_ids_once_in_the_export_and_every_revert_call_passes_its_path(
-    prefixes, base_ref
-) -> None:
+def test_reverify_with_a_run_id_has_no_export_rerun_step_and_no_export_path(prefixes, base_ref) -> None:
     block = _reverify_run_block(base_ref, prefixes)
-    path = "scratch/reverify-export-run-x1.txt"
-    assert block.count("clean_overlay_verify --export-run --run-id run-x1 --repo-root /r --") == 1
-    assert f"saved to `{path}`" in block
-    assert block.count(f'"export_failing_path":"{path}"') == 1
-    assert block.index("--export-run") < block.index('"export_failing_path"')
+    assert "--export-run" not in block and "clean_overlay_verify" not in block
+    assert "export_failing_path" not in block and "clean export" not in block
+    assert block.count("--run-id run-x1") == 1
 
 
 @pytest.mark.parametrize("base_ref", ["b" * 40, "run_base_sha"])
 @pytest.mark.parametrize("prefixes", [(), ("g1", "g2")])
-def test_reverify_prompt_without_a_run_id_has_no_export_step(prefixes, base_ref) -> None:
+def test_reverify_prompt_has_no_base_run_whatever_the_base(prefixes, base_ref) -> None:
     block = _reverify_phase_block(base_ref, prefixes)
-    assert "--export-run" not in block
-    assert "export_failing_path" not in block
-
-
-@pytest.mark.parametrize("prefixes", [(), ("g1", "g2")])
-def test_reverify_prompt_omits_the_base_run_when_the_base_is_unset(prefixes) -> None:
-    block = _reverify_phase_block("run_base_sha", prefixes)
     assert "base_export_path" not in block
     assert "reverify_base_measure" not in block
     assert "baseline_export" not in block
@@ -2047,7 +2053,7 @@ def test_reverify_prompt_omits_the_base_run_when_the_base_is_unset(prefixes) -> 
 
 
 @pytest.mark.parametrize("prefixes", [(), ("g1", "g2")])
-def test_reverify_reports_passed_alone_and_passed_at_base(prefixes):
+def test_reverify_reports_passed_alone_and_an_empty_passed_at_base(prefixes):
     from coordinator_core.ops.review_mint.execute_review import _REVERIFY_SCHEMA
 
     for field in ("passed_alone", "passed_at_base"):
@@ -2055,14 +2061,11 @@ def test_reverify_reports_passed_alone_and_passed_at_base(prefixes):
         assert field not in _REVERIFY_SCHEMA["required"]
     measured = _reverify_phase_block("b" * 40, prefixes)
     assert "ALONE" not in measured and "`passed_alone`" in measured
-    assert "absence at base is not a pass" in measured
-    assert '"ok"' in measured and "`runner_exit` 0, 1 or 4" in measured
-    assert "`passed_at_base` key, under the same validity" in measured
-    assert "JSON" in measured and "`pre_existing`, valid only when" in measured
+    assert "Return `passed_at_base` []" in measured
+    assert "`pre_existing`, valid only when" not in measured and "absence at base" not in measured
     unset = _reverify_phase_block("run_base_sha", prefixes)
     assert "ALONE" not in unset and "`passed_alone`" in unset
     assert "Return `passed_at_base` []" in unset
-    assert "absence at base" not in unset
 
 
 def _run_reverify_block(reply, *, verify_only=False, applied=1, deferred=False, calls=None):
@@ -2129,8 +2132,7 @@ def test_reverify_runs_as_pinned_haiku_not_a_sonnet_override():
     assert "agentType: 'coordinator:test-runner', model: 'haiku'" in block
     assert "model: 'sonnet'" not in block
     degraded = dict(_reverify_phases(reverify=True, host_degraded=True))["Review re-verify"]
-    assert "agentType: 'general-purpose', model: 'haiku'" in degraded
-    assert "model: 'sonnet'" not in degraded
+    assert degraded == block
 
 
 def test_reverify_runs_when_the_review_applied_no_edit():
@@ -2197,3 +2199,36 @@ def test_no_slices_halt_persists_the_prep_reply_into_halted_json(tmp_path):
     assert json.loads((record_dir / "halted.json").read_text(encoding="utf-8"))["prep_reply"] is None
     hrc._stamp_prep_reply(record_dir, {"halted": "y"})
     assert "prep_reply" in json.loads((record_dir / "halted.json").read_text(encoding="utf-8"))
+
+
+def _op_wave(*, carrier: bool) -> str:
+    fragment = _v5_fragment()
+    op = {"op": "dispatch.test_leg", "per": "whole-diff", "applies": "none", "schema": "whole-diff-review-result"}
+    wave = fragment["execute_review"]["stages"][1]["agents"]
+    fragment["execute_review"]["stages"][1]["agents"] = (
+        [a for a in wave if a.get("per") == "whole-diff" and a.get("agentType") == "coordinator:overengineering-reviewer"]
+        if carrier
+        else []
+    ) + [wave[0], op]
+    review = parse_execute_review(fragment, signals={"named": []})
+    phases = compose_execute_review(
+        review, stage_schemas=_STAGE_SCHEMAS, plan_path="docs/plans/example.md", run_base_sha="a" * 40,
+        declared_paths=["x.py"], prompt_head="HEAD",
+    )
+    return "\n".join(block for _, block in phases)
+
+
+def test_an_op_entry_with_no_carrier_relays_on_its_own_leg_and_refuse_unfolded_legs_accepts_it():
+    from coordinator_core.ops.dispatch_emit import leg_register
+
+    script = _op_wave(carrier=False)
+    legs = [leg for leg in leg_register.emitted_legs(script) if leg.agent_type == "coordinator:op-relay"]
+    assert [leg.label for leg in legs] == ["review:coordinator:op-relay"]
+    for workflow in ("ask", "emit", "grind", "review"):
+        assert leg_register.refuse_unfolded_legs(workflow, script) == []
+
+
+def test_an_op_entry_with_a_judgment_carrier_folds_and_emits_no_relay_leg():
+    script = _op_wave(carrier=True)
+    assert "coordinator:op-relay" not in script
+    assert "op_replies" in script

@@ -295,11 +295,6 @@ IRREDUCIBLE_LITERALS: tuple = (
 WIRE_CONSTANT_SITES: tuple = (
     (
         "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py",
-        "BLOCKED_REPOS",
-        "claude-unreal-holodeck",
-    ),
-    (
-        "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py",
         "RAG_MANDATE",
         "project-rag",
     ),

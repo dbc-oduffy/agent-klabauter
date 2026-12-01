@@ -49,7 +49,8 @@ def test_vendored_versions() -> None:
     # 3.24 -> 3.25: vendored from DoE (d64b482ea9), adopting `test_criterion`.
     assert _version(_SIZING) == "1.57.0"
     assert _version(_HANDOFF) == "11.7.1"
-    assert _version(_PLAN_TASKS) == "3.25.0"
+    # 3.25 -> 3.26: bump authored here, adding optional row key `box_requires`.
+    assert _version(_PLAN_TASKS) == "3.26.0"
 
 
 def _find_key(node, key):

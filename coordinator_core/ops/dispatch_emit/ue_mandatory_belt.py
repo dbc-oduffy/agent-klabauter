@@ -1,4 +1,4 @@
-"""Mandatory research belts in a UE-declared repo, and the run block that holds three named repos until they are in place.
+"""Mandatory research belts in a UE-declared repo, and the run block that holds every UE repo until they are in place.
 
 `mandatory_slots` answers whether a run of a given size must carry both belts; `run_block_refusal`
 answers whether `dispatch.emit` is still refused for the repo. Pure path and JSON reads, no subprocess.
@@ -15,7 +15,6 @@ from coordinator_core.ops.dispatch_emit.plugin_review_overlay import _plugin_nam
 from coordinator_core.ue_project_detection import is_ue_repo
 
 CAUSE_DECLARATION_MISSING = BELT_CAUSE_DECLARATION_MISSING
-BLOCKED_REPOS = ("player-preview", "fifa-code-git", "claude-unreal-holodeck")
 HOOK_EVENT = "SubagentStop"
 HOOKS_FILE = Path("hooks") / "hooks.json"
 _MANDATORY_FLOOR = "M"
@@ -83,13 +82,13 @@ def readiness(repo_root: Any, *, roots: Optional[Iterable[Path]] = None, defs: A
 
 
 def run_block_refusal(repo_root: Any, *, roots: Optional[Iterable[Path]] = None, defs: Any = None) -> Optional[str]:
-    """A one-line refusal naming the missing parts for a repo in `BLOCKED_REPOS`; `None` for any other repo or once ready.
+    """A one-line refusal naming the missing parts for a UE repo (`is_ue_repo`); `None` for any other repo or once ready.
 
-    A repo outside `BLOCKED_REPOS` is decided by its root name alone, with no file read.
+    A repo that is not a UE repo never reaches `readiness`.
     """
-    name = Path(str(repo_root)).name
-    if name not in BLOCKED_REPOS:
+    if not is_ue_repo(repo_root):
         return None
+    name = Path(str(repo_root)).name
     parts = readiness(repo_root, roots=roots, defs=defs)
     if not parts:
         return None
@@ -100,7 +99,7 @@ def run_block_refusal(repo_root: Any, *, roots: Optional[Iterable[Path]] = None,
 
 
 RAG_MANDATE = (
-    "Unreal Engine repo: you MUST use example-retrieval-repo (project_symbol, project_semantic_search, the UE corpus tools) "
+    "Unreal Engine repo: you MUST use project-rag (project_symbol, project_semantic_search, the UE corpus tools) "
     "for every Unreal API or engine-behaviour fact before you rely on it; do not answer such a fact from memory."
 )
 

@@ -2308,7 +2308,10 @@ def _base_failing_body(
     finally:
         if run_holder is not None:
             run_scratch.finish(run_holder)
-    return frozenset(failing_ids(ran.stdout + ran.stderr)) & frozenset(ids)
+    text = ran.stdout + ran.stderr
+    if not completed_a_test(text):
+        return frozenset()
+    return frozenset(failing_ids(text)) & frozenset(ids)
 
 
 def _run_pytest_retrying(argv: list, dest: Path, env: dict) -> subprocess.CompletedProcess:
@@ -2663,7 +2666,7 @@ def verify(
                 from coordinator_core.ops.dispatch_emit import test_reach
 
                 infra = mirror_gap(full, dest, test_reach._tracked(root), root, owned)
-            if failed and ids and not infra and not foreign_src:
+            if failed and ids and not infra and not foreign_src and completed_a_test(full):
                 if isinstance(base_sha, str) and base_sha and base_sha != sha:
                     at_base = _base_failing(dest, mroot, root, run_id, base_sha, ids, leg)
                 left = tuple(i for i in ids if i not in at_base)
@@ -2715,7 +2718,7 @@ def verify(
             )
         return OverlayVerdict("green", tail, seeds, argv=argv, summaries=summaries)
     if failed:
-        if ids and frozenset(ids) <= at_base | at_head:
+        if ids and frozenset(ids) <= at_base | at_head and completed_a_test(full):
             where = " or ".join(
                 p for p in (f"fails at base {str(base_sha)[:12]}" if at_base else "", f"fails at HEAD {head[:12]}" if at_head else "") if p
             )
@@ -2735,7 +2738,7 @@ def verify(
             own_path = run_owned_collection_path(full, created)
         lead = f"run-owned collection failure: {own_path}" if own_path else ""
         return OverlayVerdict(
-            "red", "; ".join(p for p in (lead, setup, facts, f"{kept}{body}") if p), seeds, failing=ids, argv=argv,
+            "red", "; ".join(p for p in (lead, "no test ran" if zero else "", setup, facts, f"{kept}{body}") if p), seeds, failing=ids, argv=argv,
             summaries=summaries, cause=ZERO_RUN_TEST_INFRA if infra else ZERO_RUN_OWNED_COLLECTION if own_path else "",
         )
     if not completed_a_test(full):

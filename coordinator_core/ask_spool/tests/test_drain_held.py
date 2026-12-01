@@ -431,3 +431,76 @@ def test_a_spec_bearing_twin_with_no_verifying_grant_takes_the_callers_spec_and_
     assert queue_grant.verify(stored, hashlib.sha256(payload).hexdigest(), str(tmp_path))
     kept = _hold(tmp_path, fire=_spec(), grant=True)
     assert kept == first and _read(tmp_path, first, record.PENDING_SUFFIX)["fire"]["token"] == stored["token"]
+
+
+_RUN = "ask-20261129T211524-d9664c"
+
+
+def _hold_refire(root):
+    payload = {
+        "tool_name": "Workflow", "session_id": "pending-oracle", "tool_use_id": "tu-refire",
+        "tool_input": {"name": "ask", "args": {"resume_run_id": _RUN}},
+    }
+    (root / "scratch" / "warp" / _RUN).mkdir(parents=True, exist_ok=True)
+    return held.hold(root, payload, [BLOCKER], session_id="pending-oracle", tool_use_id="tu-refire")
+
+
+def _tick_refused(root, reason):
+    def refuse(payload):
+        return {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": reason}}
+
+    ticks = []
+    drain.held_tick([root], lambda r: ticks.append(drain.run(str(r), evaluate=refuse)))
+    assert ticks, "the held refire was never kicked"
+    return ticks[0]
+
+
+def _gem_elsewhere(monkeypatch, tmp_path):
+    from coordinator_core.group_em import gem_home
+
+    monkeypatch.setattr(drain, "_gem_session", lambda: "other-repo-sess")
+    monkeypatch.setattr(
+        gem_home, "gem_holder", lambda: {"session_id": "other-repo-sess", "repo_root": str(tmp_path.parent / "example-stats-repo"), "live": True}
+    )
+
+
+@pytest.mark.parametrize("reason", ["LockTimeout: engine busy", "the run is driven by session abc"])
+def test_a_refused_refire_notifies_no_unrelated_live_session_and_the_label_inbox_stays_empty(tmp_path, gate, monkeypatch, reason):
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    gate["state"] = blocker_check.CLEARED
+    monkeypatch.setattr(run_token, "_read_rec", lambda root, run_id, **kw: None)
+    _gem_elsewhere(monkeypatch, tmp_path)
+    _hold_refire(tmp_path)
+    _tick_refused(tmp_path, reason)
+    notices = tmp_path / ".coordinator-local" / "ask-spool" / "notices"
+    assert not notices.exists() or list(notices.iterdir()) == []
+
+
+@pytest.mark.parametrize("reason", ["LockTimeout: engine busy", "the run is driven by session abc"])
+def test_a_refused_refire_notice_is_addressed_to_the_run_owner_in_the_spools_own_repo(tmp_path, gate, monkeypatch, reason):
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    gate["state"] = blocker_check.CLEARED
+    monkeypatch.setattr(run_token, "_read_rec", lambda root, run_id, **kw: {"run_id": run_id, "session_id": "sess-owner"})
+    _gem_elsewhere(monkeypatch, tmp_path)
+    sid = _hold_refire(tmp_path)
+    counts = _tick_refused(tmp_path, reason)
+    assert counts["notified"] == 1
+    (note,) = _notices(tmp_path, "sess-owner")
+    assert note["spool_id"] == sid and note["status"] == ("withdrawn" if "driven" in reason else "failed")
+    assert _notices(tmp_path, "pending-oracle") == [] and _notices(tmp_path, "other-repo-sess") == []
+
+
+def test_a_refused_refire_with_no_owner_still_notifies_a_g_em_serving_the_spools_own_repo(tmp_path, gate, monkeypatch):
+    from coordinator_core.group_em import gem_home
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    gate["state"] = blocker_check.CLEARED
+    monkeypatch.setattr(run_token, "_read_rec", lambda root, run_id, **kw: None)
+    monkeypatch.setattr(drain, "_gem_session", lambda: "gem-sess")
+    monkeypatch.setattr(gem_home, "gem_holder", lambda: {"session_id": "gem-sess", "repo_root": str(tmp_path), "live": True})
+    sid = _hold_refire(tmp_path)
+    _tick_refused(tmp_path, "LockTimeout: engine busy")
+    (note,) = _notices(tmp_path, "gem-sess")
+    assert note["spool_id"] == sid and note["status"] == "failed"

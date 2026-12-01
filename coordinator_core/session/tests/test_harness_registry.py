@@ -108,6 +108,16 @@ class TestFiletimeConversion:
         ticks = _epoch_to_filetime_ticks(epoch)
         assert hr._proc_start_to_epoch(ticks) is None
 
+    def test_digit_string_filetime_that_iso_reads_as_compact_date(self) -> None:
+        epoch = float(int(time.time()) - 3600)
+        raw = str(_epoch_to_filetime_ticks(epoch))
+        assert len(raw) == 18
+        assert hr._proc_start_to_epoch(raw) == pytest.approx(epoch, abs=1e-3)
+
+    def test_digit_string_filetime_out_of_band_still_rejected(self) -> None:
+        epoch = time.time() - hr._SANITY_BAND_PAST_SEC - 3600
+        assert hr._proc_start_to_epoch(str(_epoch_to_filetime_ticks(epoch))) is None
+
     def test_non_numeric_rejected(self) -> None:
         assert hr._proc_start_to_epoch("not-a-number") is None
         assert hr._proc_start_to_epoch(None) is None

@@ -129,6 +129,23 @@ def test_merge_ours_does_not_refuse_machine_local_additions(share_repo):
     assert not (share_repo / ".coordinator-local").exists()
 
 
+def test_merge_ours_allows_unrelated_histories(repo):
+    # A superseded branch rooted in an unrelated history (an evac dump, a
+    # foreign import) must still be recordable as merged; without
+    # --allow-unrelated-histories git refuses and the directive fails.
+    sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "--orphan", "work/orphan")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "orphan root")
+    _git(repo, "checkout", "-q", "work/me")
+    assert _git(repo, "merge-base", "work/me", "work/orphan", check=False).returncode != 0
+
+    result = apply_mod._dispatch_merge_ours(["work/orphan", "work/orphan", sha], repo)
+
+    assert result == {"cli": "merge-ours", "superseded_by": sha}
+    assert _git(repo, "merge-base", "--is-ancestor", "work/orphan", "HEAD", check=False).returncode == 0
+    assert _git(repo, "status", "--porcelain").stdout.strip() == ""
+
+
 @pytest.fixture()
 def conflict_repo(repo: Path) -> Path:
     (repo / "a.txt").write_text("mine\n", encoding="utf-8", newline="\n")

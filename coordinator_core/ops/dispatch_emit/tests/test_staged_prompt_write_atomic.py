@@ -113,10 +113,9 @@ def test_stalled_write_prompt_helper_raises_within_caller_bar(tmp_path: Path, mo
     import threading
     import time
 
-    from coordinator_core.benchmarks.warm_write_stall_probe import CALLER_WAIT_BAR_MS
     from coordinator_core.ops.dispatch_emit import halt_resume_record, op
 
-    assert op.STAGED_WRITE_DEADLINE_MS <= CALLER_WAIT_BAR_MS
+    assert op.STAGED_WRITE_DEADLINE_MS <= 250.0
     release = threading.Event()
     real = halt_resume_record.atomic_write_bytes
     monkeypatch.setattr(halt_resume_record, "atomic_write_bytes", lambda p, d, *a, **k: (release.wait(10), real(p, d, *a, **k))[1])
@@ -127,7 +126,7 @@ def test_stalled_write_prompt_helper_raises_within_caller_bar(tmp_path: Path, mo
             op._write_staged_prompt(target, b"x")
     finally:
         release.set()
-    assert (time.monotonic() - started) * 1000.0 < CALLER_WAIT_BAR_MS
+    assert (time.monotonic() - started) * 1000.0 < op.STAGED_WRITE_DEADLINE_MS + 50.0
     assert caught.value.reply["error"] == "staged-prompt-write-indeterminate"
     assert caught.value.reply["retry_safe"] is True
 

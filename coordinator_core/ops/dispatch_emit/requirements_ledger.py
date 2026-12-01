@@ -3321,7 +3321,7 @@ class AfterPublishCommand(str):
 def owed_rows(owed: Iterable) -> dict[str, str]:
     """`judge`'s `operator` map from a manifest's owed rows: an `operator` row maps to its command, an
     `em-performed` row (a post-publish verification) to an `AfterPublishCommand`. Other reasons
-    (memo-send) are left out."""
+    (memo-send, live-measure) are left out: a live-measure row is closed by its stage's evidence."""
     out: dict[str, str] = {}
     for o in owed:
         if o.reason == "operator":

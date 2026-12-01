@@ -489,7 +489,20 @@ def _resume_owner_session(root: str, payload: bytes) -> Optional[str]:
                 return owner
     except Exception:  # noqa: BLE001 - no resolvable owner falls to the G-EM
         pass
-    return _gem_session()
+    gem = _gem_session()
+    return gem if gem and _gem_serves(root) else None
+
+
+def _gem_serves(root: str) -> bool:
+    """False when the live G-EM holder names a repo that does not contain `root`: its session is another repo's, not this spool's reader. Never raises."""
+    try:
+        from coordinator_core.group_em import gem_home
+
+        holder = gem_home.gem_holder()
+        repo = holder.get("repo_root") if holder else None
+        return not (isinstance(repo, str) and repo) or gem_home.contains(repo, root)
+    except Exception:  # noqa: BLE001 - an unknown holder keeps the G-EM route
+        return True
 
 
 def _addressed_to_reader(root: str, header: dict, payload: bytes) -> dict:
@@ -540,7 +553,7 @@ def _fail(root: str, sid: str, path: str, header: dict, payload: bytes, why: str
     counts["failed"] += 1
     if attempts == 1 or attempts % _FAILURE_NOTICE_EVERY == 0:
         fields = {"status": "failed", "attempts": attempts, "error": header["last_error"]}
-        if _notify(root, header, fields):
+        if _notify(root, _addressed_to_reader(root, header, payload), fields):
             counts["notified"] += 1
         if header.get("queued") and attempts % _FAILURE_NOTICE_EVERY == 0:
             _notify_gem(root, sid, header, fields)
@@ -555,7 +568,7 @@ def _notify_gem(root: str, sid: str, header: dict, fields: dict) -> None:
     """One notice line to the live G-EM when it is not the entry's own session; never raises."""
     try:
         gem = _gem_session()
-        if gem and gem != header.get("session_id"):
+        if gem and gem != header.get("session_id") and _gem_serves(root):
             _notify(root, {"spool_id": sid, "session_id": gem}, {**fields, "queued_session": header.get("session_id")})
     except Exception:  # noqa: BLE001 - the submitter's notice already went out
         pass

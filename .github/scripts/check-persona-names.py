@@ -279,6 +279,7 @@ PROTECTED_LITERALS = (
     "project-rag: UNINITIALIZED",
     "project-rag: STALE",
     "project-RAG indexer",
+    "MUST use project-rag",
     "repos.agent_klabauter",
     '"agent-klabauter"',
     '"direct_deps:agent-klabauter"',
@@ -314,11 +315,6 @@ PROTECTED_LITERAL_RE = re.compile(
 # cannot import it); pinned by
 # `coordinator/bin/tests/test_check_persona_names_wire_literal_spans_parity.py`.
 WIRE_CONSTANT_SITES: tuple = (
-    (
-        "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py",
-        "BLOCKED_REPOS",
-        "claude-unreal-holodeck",
-    ),
     (
         "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py",
         "RAG_MANDATE",

@@ -235,8 +235,11 @@ def test_mistral_install_and_uninstall_preserve_user_hooks(tmp_path, monkeypatch
                      {"name": "unimatrix-session-start", "type": "session_start",
                       "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, interpreter=pin)},
                      {"name": "unimatrix-status", "type": "pre_agent",
-                      "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status", interpreter=pin)}]
+                      "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status", interpreter=pin)},
+                     {"name": "unimatrix-guard", "type": "pre_tool", "match": ui.VIBE_TOOL_MATCHER,
+                      "command": ui._hook_command(dest, ui.GUARD_SCRIPT, "--host", "mistral", interpreter=pin)}]
     assert not any("--engine-root" in row["command"] for row in hooks)
+    assert all("strict" not in row for row in hooks)
     assert (dest / "vibe-status-companion.py").is_file()
     assert (dest / ui.VIBE_DRAIN).read_bytes() == (source / ui.VIBE_DRAIN).read_bytes()
     assert (dest / ui.VIBE_SESSIONSTART_SCRIPT).is_file()
@@ -320,8 +323,11 @@ def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, lay
     assert "private-nonce" in json.loads(fire("UserPromptSubmit"))["hookSpecificOutput"]["additionalContext"]
     fire("SessionEnd")
     assert not owner.exists()
+    guard_command = ui._hook_command(dest, ui.GUARD_SCRIPT, "--host", "muse", interpreter=ui.forced_command_interpreter())
+    guard = {"matcher": ui.MUSE_TOOL_MATCHER, "hooks": [{"type": "command", "command": guard_command}]}
+    assert "--engine-root" not in guard_command and str(engine) not in guard_command
     assert installed["hooks"] == {"SessionStart": [wanted], "UserPromptSubmit": [foreign, wanted],
-                                  "SessionEnd": [wanted], "Stop": [foreign]}
+                                  "SessionEnd": [wanted], "PreToolUse": [guard], "Stop": [foreign]}
     stamp = path.stat().st_mtime_ns
     main(args)
     assert path.stat().st_mtime_ns == stamp
@@ -330,6 +336,27 @@ def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, lay
     stamp = path.stat().st_mtime_ns
     main(["--uninstall", "--hosts", "muse"])
     assert path.stat().st_mtime_ns == stamp
+
+
+def test_muse_guard_group_is_written_once_beside_the_workflow_handler_and_removed_on_uninstall(tmp_path):
+    dest = tmp_path / "unimatrix"
+    dest.mkdir()
+    (dest / ui.MUSE_DRAIN).touch()
+    path = tmp_path / "settings.json"
+    workflow = {"matcher": "workflow", "hooks": [{"type": "command", "command": "muse-workflow-bind"}]}
+    original = {"hooks": {"PreToolUse": [workflow]}}
+    path.write_text(json.dumps(original))
+    assert ui.seed_muse_hooks(path, dest) == "written"
+    assert ui.seed_muse_hooks(path, dest) == "present"
+    groups = json.loads(path.read_text())["hooks"]["PreToolUse"]
+    owned = [g for g in groups if g != workflow]
+    assert groups[0] == workflow and len(owned) == 1
+    assert owned[0]["matcher"] == ui.MUSE_TOOL_MATCHER
+    command = owned[0]["hooks"][0]["command"]
+    assert ui.GUARD_SCRIPT in command and "--host muse" in command.replace("'", "")
+    assert str(dest) in command and "--engine-root" not in command
+    assert ui.seed_muse_hooks(path, dest, uninstall=True) == "removed"
+    assert json.loads(path.read_text()) == original
 
 
 def test_muse_hooks_preserve_foreign_same_name_and_reject_malformed(tmp_path):
@@ -1649,6 +1676,24 @@ def test_missing_peer_doctrine_template_flags_grok_partial(monkeypatch, tmp_path
     assert rc == 7 and "not installed: grok peer doctrine" in buf.getvalue()
 
 
+def test_shipped_peer_doctrine_template_carries_the_off_box_line_without_naming_a_family():
+    text = ui.PEER_DOCTRINE_TEMPLATE.read_text(encoding="utf-8")
+    line = next((l for l in text.splitlines() if l.startswith("Off-box peers:")), None)
+    assert line is not None and "coordinator:live-peers" in line
+    assert not any(f in line.lower() for f in ("codex", "agy", "grok"))
+
+
+def test_peer_doctrine_template_policy_strict_by_default_and_packaged_when_optional(tmp_path):
+    root = tmp_path / "plugin-without-template"
+    root.mkdir()
+    assert ui._peer_doctrine_template(root) == root / "templates" / "unimatrix" / "peer-doctrine.md"
+    assert ui._peer_doctrine_template(root, optional=True) is None
+    shipped = root / "templates" / "unimatrix" / "peer-doctrine.md"
+    shipped.parent.mkdir(parents=True)
+    shipped.write_text("x", encoding="utf-8")
+    assert ui._peer_doctrine_template(root, optional=True) == shipped
+
+
 def test_install_copies_send_script_when_present(monkeypatch, tmp_path):
     src = _stub_src(monkeypatch, tmp_path)
     _home(monkeypatch, tmp_path)
@@ -2904,6 +2949,18 @@ def test_plugin_root_seeds_doctrine_and_skills_from_outside_the_engine_tree(monk
         assert "<!-- BEGIN coordinator-doctrine" in rules.read_text(encoding="utf-8")
     assert not (home / ".gemini" / "config" / "skills.json").exists()
     assert any((home / ".agents" / "skills").glob("*.coordinator-managed"))
+
+
+def test_install_renders_the_peer_block_from_the_plugin_root_template(monkeypatch, tmp_path):
+    plugin = _engine_tree_and_plugin(monkeypatch, tmp_path)
+    template = plugin / "templates" / "unimatrix" / "peer-doctrine.md"
+    template.parent.mkdir(parents=True)
+    template.write_text("Off-box peers: from the plugin root. Send {SEND}.\n", encoding="utf-8")
+    home, rc, out = _default_install(monkeypatch, tmp_path, ("--install", "--hosts", "codex,agy", "--plugin-root", str(plugin)))
+    assert rc == 0 and "WARN" not in out
+    for rules in (home / ".codex" / "AGENTS.md", home / ".gemini" / "GEMINI.md"):
+        text = rules.read_text(encoding="utf-8")
+        assert text.count("Off-box peers: from the plugin root.") == 1 and "{SEND}" not in text
 
 
 def test_install_binds_skills_root_to_the_plugin_skills_tree_and_a_reinstall_is_byte_identical(monkeypatch, tmp_path):
@@ -5440,6 +5497,62 @@ def test_agy_enrollment_renders_the_peer_doctrine_with_the_resolved_plugins_skil
     assert Path(seen["render"][-1][2]) == other.absolute() / "skills"
 
 
+def test_agy_enrollment_renders_the_peer_block_from_the_plugin_root_template(agy_box, monkeypatch):
+    root, seen = agy_box
+    template = seen["plugin"] / "templates" / "unimatrix" / "peer-doctrine.md"
+    template.parent.mkdir(parents=True)
+    template.write_text("Off-box peers: plugin text\n", encoding="utf-8")
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    assert ui.enroll_agy_runtime(root, consent=True) == 0
+    assert seen["render"][-1][1] == template
+    other = seen["plugin"].parent / "elsewhere"
+    (other / "skills").mkdir(parents=True)
+    assert ui.enroll_agy_runtime(root, consent=True, plugin_root=other) == 0
+    assert seen["render"][-1][1] is None
+
+
+def test_agy_enrollment_writes_the_plugin_root_template_into_gemini_md(agy_box, monkeypatch):
+    root, seen = agy_box
+    monkeypatch.setattr(ui, "render_peer_doctrine", _REAL_RENDER_PEER)
+    template = seen["plugin"] / "templates" / "unimatrix" / "peer-doctrine.md"
+    template.parent.mkdir(parents=True)
+    template.write_text("Off-box peers: plugin text {SEND}\n", encoding="utf-8")
+    assert ui.enroll_agy_runtime(root, consent=True) == 0
+    text = ui.agy_rules_path().read_text(encoding="utf-8")
+    assert text.count("Off-box peers: plugin text") == 1 and "{SEND}" not in text
+
+
+def test_agy_enrollment_and_registration_load_the_engine_module_from_the_engine_root(agy_box, monkeypatch, tmp_path):
+    root, seen = agy_box
+    loaded = []
+    real = ui._engine_install_module
+    monkeypatch.setattr(ui, "_engine_install_module", lambda r, name: loaded.append((r, name)) or real(r, name))
+    assert ui.enroll_agy_runtime(root, consent=True) == 0
+    assert loaded and all(entry == (root, "host_install_agy") for entry in loaded)
+    loaded.clear()
+    ui.register_agy_plugin(seen["tree"], tmp_path / "plugins.json", io.StringIO(), check=True, engine_root=tmp_path / "eng")
+    assert loaded == [(tmp_path / "eng", "host_install_agy")]
+
+
+def test_agy_registration_imports_the_engine_when_coordinator_core_is_not_on_sys_path(monkeypatch, tmp_path):
+    engine = tmp_path / "fake-engine"
+    pkg = engine / "coordinator_core" / "install"
+    pkg.mkdir(parents=True)
+    (engine / "coordinator_core" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "host_install_agy.py").write_text(
+        "from types import SimpleNamespace\nPLUGIN_DEFERRED = 'deferred'\n"
+        "def register_plugin(tree, check=False):\n"
+        "    return SimpleNamespace(status='registered', notes=(), ok=True)\n", encoding="utf-8")
+    for name in [m for m in sys.modules if m == "coordinator_core" or m.startswith("coordinator_core.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if not (Path(p) / "coordinator_core").is_dir()])
+    monkeypatch.delitem(sys.modules, "coordinator_core.install.host_install_agy", raising=False)
+    out = io.StringIO()
+    reg = ui.register_agy_plugin(tmp_path, tmp_path / "plugins.json", out, engine_root=engine)
+    assert reg.status == "registered" and "native registration registered" in out.getvalue()
+
+
 @pytest.mark.parametrize("cli,status,rc", [(True, "registered", 0), (True, "failed", 7), (False, "deferred", 7)])
 def test_agy_enrollment_exits_7_unless_the_native_registration_is_effective(agy_box, native_plugins, cli, status, rc):
     root, seen = agy_box
@@ -5551,7 +5664,7 @@ def test_vibe_plugin_upgrades_the_legacy_single_row_and_keeps_personal_rows(tmp_
     assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "present" and hooks.read_bytes() == first
     assert ui.seed_vibe_receive_plugin(dest, engine_root=None) == "present"
     rows = tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
-    assert [row["name"] for row in rows] == ["unimatrix-receive", "unimatrix-session-start", "unimatrix-status", "mine"]
+    assert [row["name"] for row in rows] == [*ui.VIBE_HOOK_ROWS, "mine"]
     assert "--engine-root" not in rows[1]["command"] and hooks.read_text(encoding="utf-8").endswith(personal)
     assert ui.seed_vibe_receive_plugin(None, uninstall=True) == "removed"
     assert hooks.read_text(encoding="utf-8") == personal.lstrip("\n") and (ui.vibe_plugin_root() / "plugin.json").is_file()
@@ -5572,11 +5685,34 @@ def test_vibe_plugin_upgrades_the_two_row_block_to_the_status_row_keeping_person
     assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "updated"
     assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "present"
     rows = tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
-    assert [row["name"] for row in rows] == ["unimatrix-receive", "unimatrix-session-start", "unimatrix-status", "mine"]
+    assert [row["name"] for row in rows] == [*ui.VIBE_HOOK_ROWS, "mine"]
     assert rows[2]["command"] == ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status",
                                                   interpreter=ui.forced_command_interpreter())
     assert ui.seed_vibe_receive_plugin(None, uninstall=True) == "removed"
     assert hooks.read_text(encoding="utf-8") == personal.lstrip("\n")
+
+
+def test_vibe_plugin_upgrades_the_three_row_block_to_the_guard_row(tmp_path):
+    dest = _vibe_dest(tmp_path)
+    hooks = _vibe_hooks_file()
+    hooks.parent.mkdir(parents=True)
+    pin = ui.forced_command_interpreter()
+    rows = [("unimatrix-receive", "pre_agent", ui._hook_command(dest, ui.VIBE_DRAIN, interpreter=pin)),
+            ("unimatrix-session-start", "session_start", ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, interpreter=pin)),
+            ("unimatrix-status", "pre_agent", ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status", interpreter=pin))]
+    body = "\n".join(f'[[hooks]]\nname = "{n}"\ntype = "{t}"\ncommand = {json.dumps(c)}\n' for n, t, c in rows)
+    hooks.write_text(f"{ui.VIBE_HOOKS_MARKER}\n{body}{ui.VIBE_HOOKS_END}\n", encoding="utf-8")
+    assert ui.seed_vibe_receive_plugin(dest, check=True) == "updated"
+    assert ui.seed_vibe_receive_plugin(dest) == "updated"
+    assert ui.seed_vibe_receive_plugin(dest) == "present"
+    installed = tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
+    assert [row["name"] for row in installed] == list(ui.VIBE_HOOK_ROWS)
+    guard = installed[-1]
+    assert guard["type"] == "pre_tool" and guard["match"] == ui.VIBE_TOOL_MATCHER and "strict" not in guard
+    assert ui.GUARD_SCRIPT in guard["command"] and "--host mistral" in guard["command"].replace("'", "")
+    assert "--engine-root" not in guard["command"]
+    assert ui.seed_vibe_receive_plugin(None, uninstall=True) == "removed"
+    assert not hooks.exists()
 
 
 def test_vibe_plugin_reinstalls_after_an_uninstall_that_kept_personal_rows(tmp_path):

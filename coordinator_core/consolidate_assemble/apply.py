@@ -241,7 +241,10 @@ def _dispatch_merge_ours(args: list[str], repo_root: Path) -> dict[str, Any]:
     superseding sha. Never deletes."""
     ref, sha = args[1], args[2]
     _run_merge(
-        ["merge", "-s", "ours", "--no-edit", "-m", f"absorb {ref}: superseded by {sha}", ref],
+        [
+            "merge", "-s", "ours", "--no-edit", "--allow-unrelated-histories",
+            "-m", f"absorb {ref}: superseded by {sha}", ref,
+        ],
         ref,
         repo_root,
     )
@@ -324,10 +327,20 @@ def apply(
 
     resolved_sid = _resolve_explicit_session_id(session_id)
     if resolved_sid is None:
+        # Non-Claude launchers (Vibe/mistral among them) carry no Claude-slot
+        # env var; fall back to the engine's canonical ladder, which also
+        # reads the native slots (COORDINATOR_AGENT_SESSION and friends) with
+        # their vendor-namespaced canonicalization. Still fail-closed: warm
+        # with nothing carried, or cold with nothing set, resolves to "".
+        from coordinator_core.session.core import attributable_session_id
+
+        resolved_sid = attributable_session_id() or None
+    if resolved_sid is None:
         return APPLY_EXIT_TRANSPORT_FAIL, {
             "error": (
-                "no session id resolvable via --session-id or "
-                f"{'/'.join(apply_base.SESSION_ENV_READ_ORDER)} — refusing the "
+                "no session id resolvable via --session-id, "
+                f"{'/'.join(apply_base.SESSION_ENV_READ_ORDER)}, or the native "
+                "launcher slots (COORDINATOR_AGENT_SESSION etc.) — refusing the "
                 "ambient tier-4 sentinel"
             ),
         }
@@ -357,6 +370,11 @@ def apply(
                     _CLI_DISPATCH,
                     decisions=effective_decisions,
                     composition_budget=composition_budget,
+                    # Consolidation absorbs are independent: a conflicted merge
+                    # aborts and keeps its branch, so one branch's failure must
+                    # not abandon the remaining branches — collect and report
+                    # all failures at the end instead of halting at the first.
+                    continue_on_error=True,
                 )
             finally:
                 _remote_batch = None
@@ -381,6 +399,10 @@ _APPLY_HELP = """usage: {prog} apply [--session-id <id>] [--superseded <branch>=
 Recomputes the brief and executes its directives.
 
   --session-id <id>         session identity; falls back to the session env vars
+                            (COORDINATOR_SESSION_ID, CLAUDE_SESSION_ID,
+                            CLAUDE_CODE_SESSION_ID) and the native launcher slots
+                            (COORDINATOR_AGENT_SESSION etc., as set for non-Claude
+                            hosts per docs/reference/non-claude-session-identity.md)
   --superseded <branch>=<sha>  repeat the brief's flag so its merge-ours directive is recomputed
   --decisions <json>        judgment-point answers, inline JSON
   --decisions-file <path>   judgment-point answers read from a JSON file

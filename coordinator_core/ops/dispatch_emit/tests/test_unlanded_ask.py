@@ -61,7 +61,16 @@ def mail(monkeypatch: pytest.MonkeyPatch) -> list:
     monkeypatch.setattr(bridge, "route", lambda msg: sent.append((msg.to_identity, msg.content)) or SimpleNamespace(status="delivered"))
     monkeypatch.setattr(completion, "recipient_ended", lambda target: False)
     monkeypatch.setattr(unlanded_ask, "_chain_owner", lambda root, sizing: None)
+    monkeypatch.setattr(unlanded_ask, "_live_repo_ems", lambda root: [])
     return sent
+
+
+@pytest.fixture
+def ended(mail, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every EM session has ended, so no wake leg delivers and the Group EM is the only recipient left."""
+    from coordinator_core.ops.workflow_fire import completion
+
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: True)
 
 
 @pytest.fixture
@@ -216,6 +225,26 @@ def test_stop_states_are_never_refired(repo, marker, stage) -> None:
     assert unlanded_ask.tick(repo, now) == []
 
 
+def test_a_cancelled_run_is_final_never_spooled_and_never_charged(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "cancelled", "reason": "Release owner hold"})
+
+    assert unlanded_ask.tick(repo, now) == []
+    assert _entries(repo) == []
+    assert unlanded_ask.tick(repo, now + 3600) == []
+    assert _entries(repo) == []
+    assert not (repo / "state" / "warp" / run / "refire-budget.json").exists()
+
+
+def test_a_halt_that_is_not_cancelled_is_still_refired(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "cancelled_by_nobody", "reason": "x"})
+
+    assert [(a["action"], a["run_id"]) for a in unlanded_ask.tick(repo, now)] == [("refire", run)]
+
+
 def test_a_shipped_sizing_is_never_refired(repo) -> None:
     now = _now()
     (repo / SIZING).write_text("status: shipped\n", encoding="utf-8")
@@ -244,7 +273,7 @@ def test_only_the_newest_run_of_a_sizing_is_a_candidate(repo) -> None:
     assert unlanded_ask.tick(repo, now) == []
 
 
-def test_earlier_ended_runs_of_a_sizing_count_against_its_budget(repo, gem) -> None:
+def test_earlier_ended_runs_of_a_sizing_count_against_its_budget(repo, gem, ended) -> None:
     now = _now()
     for i in range(CAP):
         _run(repo, f"ask-{_stamp(now - 90000 - i * 100, f'a{i:05d}')}", now=now, quiet=90000.0 + i * 100, stage="halted", marker={"status": "halted", "halted": "x"})
@@ -359,7 +388,7 @@ def _spend(root: Path) -> None:
         refire_budget.charge(root, SIZING)
 
 
-def test_a_spent_budget_messages_the_submitter_and_the_group_em_once_per_run_and_cause(repo, gem) -> None:
+def test_a_spent_budget_messages_the_submitter_and_the_group_em_once_per_run_and_cause(repo, gem, ended) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
     _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"})
@@ -376,7 +405,7 @@ def test_a_spent_budget_messages_the_submitter_and_the_group_em_once_per_run_and
     assert run in text and "unlanded_ask_budget_spent" in text
 
 
-def test_a_later_manual_run_that_ends_is_loud_again(repo, gem) -> None:
+def test_a_later_manual_run_that_ends_is_loud_again(repo, gem, ended) -> None:
     now = _now()
     first = f"ask-{_stamp(now - 9000)}"
     _run(repo, first, now=now, quiet=9000.0, stage="halted", marker={"status": "halted", "halted": "x"})
@@ -401,7 +430,7 @@ def test_an_unknown_submitter_messages_the_group_em_alone(repo, gem) -> None:
     assert not (repo / ".coordinator-local" / "ask-spool" / "notices").exists()
 
 
-def test_a_missing_group_em_is_retried_without_repeating_the_submitters_notice(repo, monkeypatch) -> None:
+def test_a_missing_group_em_is_retried_without_repeating_the_submitters_notice(repo, monkeypatch, ended) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
     _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
@@ -419,7 +448,7 @@ def test_a_missing_group_em_is_retried_without_repeating_the_submitters_notice(r
     assert len(sent) == 2
 
 
-def test_one_group_em_send_carries_every_new_line(repo, gem) -> None:
+def test_one_group_em_send_carries_every_new_line(repo, gem, ended) -> None:
     now = _now()
     for i in range(3):
         sizing = f"state/sizings/2026-11/s{i}.yaml"
@@ -433,7 +462,7 @@ def test_one_group_em_send_carries_every_new_line(repo, gem) -> None:
     assert len(gem) == 1 and len(gem[0].splitlines()) == 3
 
 
-def test_a_run_with_no_sizing_is_messaged_never_skipped(repo, gem) -> None:
+def test_a_run_with_no_sizing_is_messaged_never_skipped(repo, gem, ended) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
     _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "minted_never_launched", "sizing_rel": None})
@@ -456,7 +485,7 @@ def _gate_plan(repo: Path, cleared: object) -> None:
     (repo / PLAN).write_text(f"# plan\n\n## Tasks\n\n```yaml plan-tasks\n{body}```\n", encoding="utf-8")
 
 
-def test_an_uncleared_gate_messages_and_waits_then_refires_without_charge_when_it_clears(repo, gem) -> None:
+def test_an_uncleared_gate_messages_and_waits_then_refires_without_charge_when_it_clears(repo, gem, ended) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
     _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
@@ -554,7 +583,7 @@ def test_state_for_a_vanished_run_dir_is_pruned_once_its_notice_was_sent(repo, g
     assert after["notified"] == {} and after["settled"] == {}
 
 
-def test_an_unsent_notice_survives_while_its_run_dir_is_gone(repo, monkeypatch) -> None:
+def test_an_unsent_notice_survives_while_its_run_dir_is_gone(repo, monkeypatch, ended) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
     monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: False)
@@ -613,7 +642,7 @@ def test_a_notice_repeats_after_the_interval_to_a_live_submitter_alone(repo, gem
 
     (line,) = _read(repo, "sess-1")
     assert line.startswith("Reminder 1, unresolved for ") and run in line and SIZING in line and "resume_run_id" in line
-    assert len(gem) == 1
+    assert gem == []
 
 
 def test_reminders_keep_coming_every_interval(repo, gem, live) -> None:
@@ -677,7 +706,7 @@ def test_a_reminder_stops_once_the_run_or_its_sizing_is_settled(repo, gem, live,
     unlanded_ask.tick(repo, now + REMIND + 120)
     unlanded_ask.tick(repo, now + 3 * REMIND)
 
-    assert _read(repo, "sess-1") == [] and len(gem) == 1
+    assert _read(repo, "sess-1") == [] and gem == []
     state = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
     assert state["notified"] == {}
 
@@ -754,19 +783,23 @@ def test_an_open_flag_is_reminded_naming_the_flag_to_resolve(repo, gem, live) ->
     assert _refires(repo) == []
 
 
-def test_an_unread_notice_is_not_duplicated_and_the_reminder_goes_to_the_group_em(repo, gem, live) -> None:
+def test_an_unread_notice_is_not_duplicated_and_the_reminder_goes_to_the_group_em(repo, gem, live, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import completion
+
     now = _now()
     live.add("sess-1")
     _spent_run(repo, now)
     unlanded_ask.tick(repo, now)
+    assert gem == []
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: True)
 
     unlanded_ask.tick(repo, now + REMIND + 120)
 
     assert len(_read(repo, "sess-1")) == 1
-    assert len(gem) == 2 and "sess-1" in gem[1] and "has not read" in gem[1] and "Reminder 1" in gem[1]
+    assert len(gem) == 1 and "sess-1" in gem[0] and "has not read" in gem[0] and "Reminder 1" in gem[0]
 
 
-def test_a_gone_submitter_is_replaced_by_the_group_em_naming_it(repo, gem, live) -> None:
+def test_a_gone_submitter_is_replaced_by_the_group_em_naming_it(repo, gem, live, ended) -> None:
     now = _now()
     _spent_run(repo, now)
     unlanded_ask.tick(repo, now)
@@ -800,7 +833,7 @@ def test_an_engine_fired_run_reaches_the_original_submitter(repo, gem, live) -> 
     assert newest in line
 
 
-def test_group_em_reminders_go_least_recently_sent_first(repo, gem, live, monkeypatch) -> None:
+def test_group_em_reminders_go_least_recently_sent_first(repo, gem, live, monkeypatch, ended) -> None:
     now = _now()
     for name in ("s1", "s2"):
         (repo / f"state/sizings/2026-11/{name}.yaml").write_text("status: routed\n", encoding="utf-8")
@@ -847,7 +880,7 @@ def test_a_repeat_costs_no_spawn_and_no_second_notice_before_it_is_due(repo, gem
     for step in range(1, 10):
         assert unlanded_ask.tick(repo, now + step * 150) == []
 
-    assert _read(repo, "sess-1") == [] and len(gem) == 1
+    assert _read(repo, "sess-1") == [] and gem == []
 
 
 # --- landed work -----------------------------------------------------------------------------------------------
@@ -876,7 +909,7 @@ def _landed_run(repo: Path, monkeypatch: pytest.MonkeyPatch, rows: list, deliver
     return run
 
 
-def test_a_landed_halted_run_with_only_em_run_rows_open_is_reminded_never_refired(repo, gem, live, monkeypatch) -> None:
+def test_a_landed_halted_run_with_only_em_run_rows_open_is_reminded_never_refired(repo, gem, live, monkeypatch, ended) -> None:
     live.add("sess-1")
     rows = [{"id": "C1", "disposition": "open", "em_run": True, "writes": ["a.py"]}, {"id": "C2", "disposition": "done", "writes": ["b.py"]}]
     run = _landed_run(repo, monkeypatch, rows, frozenset())
@@ -942,6 +975,20 @@ def _state(root: Path) -> dict:
 
 def test_remind_interval_is_thirty_minutes() -> None:
     assert unlanded_ask.REMIND_EVERY_S == 1800.0
+
+
+def test_a_delivered_em_wake_means_the_group_em_never_gets_the_line(repo, live, mail, monkeypatch) -> None:
+    sent: list = []
+    monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: sent.append(text) or True)
+    now = _now()
+    live.add("sess-1")
+    _spent_run(repo, now)
+
+    assert unlanded_ask.tick(repo, now) == []
+
+    assert sent == [] and [to for to, _ in mail] == ["sess-1"]
+    ((entry,),) = [list(_state(repo).values())]
+    assert entry["wake"] == now and entry["gem"] == -1.0
 
 
 def test_a_halted_runs_live_submitter_is_woken_through_the_mailbox_on_the_first_tick(repo, gem, live, mail) -> None:
@@ -1086,7 +1133,7 @@ def test_with_no_live_group_em_a_sent_entry_still_comes_due_and_resends_the_wake
     run = _spent_run(repo, now)
     unlanded_ask.tick(repo, now)
     ((entry,),) = [list(_state(repo).values())]
-    assert entry["gem"] is None and entry["wake"] == now
+    assert entry["gem"] == -1.0 and entry["wake"] == now
 
     assert unlanded_ask.tick(repo, now + REMIND - 300) == []
     assert len(mail) == 1
@@ -1193,3 +1240,37 @@ def test_a_failed_git_log_settles_nothing_and_is_retried(repo, monkeypatch) -> N
 
     saved = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
     assert not saved.get("landed") and not saved.get("landed_scan")
+
+
+def test_a_gone_submitter_wakes_a_live_em_in_the_repo_before_the_group_em(repo, mail, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import completion
+
+    sent: list = []
+    monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: sent.append(text) or True)
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: target == "sess-1")
+    monkeypatch.setattr(unlanded_ask, "_live_repo_ems", lambda root: ["sess-1", "repo-em"])
+    now = _now()
+    run = _spent_run(repo, now)
+
+    unlanded_ask.tick(repo, now)
+
+    assert sent == [] and [to for to, _ in mail] == ["repo-em"] and run in mail[0][1]
+    ((entry,),) = [list(_state(repo).values())]
+    assert entry["wake"] == -1.0 and entry["em_at"] == now and entry["gem"] == -1.0
+
+
+def test_with_no_live_em_in_the_repo_the_group_em_gets_the_line(repo, mail, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import completion
+
+    sent: list = []
+    monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: sent.append(text) or True)
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: True)
+    monkeypatch.setattr(unlanded_ask, "_live_repo_ems", lambda root: ["sess-1"])
+    now = _now()
+    run = _spent_run(repo, now)
+
+    unlanded_ask.tick(repo, now)
+
+    assert len(sent) == 1 and run in sent[0]
+    ((entry,),) = [list(_state(repo).values())]
+    assert entry["em_at"] == -1.0 and entry["gem"] == now

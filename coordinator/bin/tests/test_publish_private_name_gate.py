@@ -280,3 +280,219 @@ def test_the_union_reconciles_stale_dest_files_before_the_gate_scans_it(tmp_path
     )
 
     assert calls == ["reconcile", "survivors"]
+
+
+def _scoped_env(tmp_path, monkeypatch, files):
+    """A committed source row, a destination repo with a loose gate-state dir, and the gate runner."""
+    publish_mod = _q._h._load_publish_module()
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _committed_tree(src, files)
+    (dest / ".git").mkdir(parents=True)
+    state = tmp_path / "gate-state"
+    monkeypatch.setattr(publish_mod, "_gate_state_dir", lambda _git_dir: state)
+    monkeypatch.setattr(publish_mod, "_resolve_inject_src_placeholders", lambda s, r: s)
+    monkeypatch.setattr(publish_mod, "_materialize_inject_srcs", lambda s, r, p: s)
+    target = types.SimpleNamespace(name="row", source_dir=src, dest_dir=dest, allowlist="")
+    section = {"hooks": []}
+
+    def run(changed, manifest=None):
+        scopes = {"row": (changed, manifest)}
+        return publish_mod.dispatch_end_of_run_private_name_gate(
+            None, [(target, section)], [], row_scopes=scopes
+        )
+
+    return publish_mod, src, state, run
+
+
+def test_a_clean_full_pass_stamps_and_the_next_round_scans_only_the_changed_paths(tmp_path, monkeypatch, capsys):
+    publish_mod, src, state, run = _scoped_env(tmp_path, monkeypatch, {"a.txt": "clean\n", "b.txt": "clean\n"})
+
+    assert run(None) is True
+    assert "private-name: mode=full files=2" in capsys.readouterr().out
+    assert (state / "private-name-row.stamp").is_file()
+
+    (src / "b.txt").write_text(f"see {_NAME}\n", encoding="utf-8", newline="\n")
+    assert run({"a.txt"}) is True
+    assert "private-name: mode=paths files=1" in capsys.readouterr().out
+
+    assert run({"b.txt"}) is False
+    captured = capsys.readouterr()
+    assert "private-name: mode=paths files=1" in captured.out
+    assert "b.txt: 1" in captured.err
+
+
+def test_the_gate_takes_the_round_changed_set_as_a_kwarg_and_goes_to_paths_after_a_clean_pass(tmp_path, monkeypatch, capsys):
+    publish_mod, src, state, _run = _scoped_env(tmp_path, monkeypatch, {"a.txt": "clean\n", "b.txt": "clean\n"})
+    target = types.SimpleNamespace(name="row", source_dir=src, dest_dir=tmp_path / "dest", allowlist="")
+
+    def kw_run(changed):
+        return publish_mod.dispatch_end_of_run_private_name_gate(None, [(target, {"hooks": []})], [], changed=changed)
+
+    assert kw_run({"a.txt"}) is True
+    assert "private-name: mode=full files=2" in capsys.readouterr().out
+    assert kw_run({"a.txt"}) is True
+    assert "private-name: mode=paths files=1" in capsys.readouterr().out
+
+    monkeypatch.setattr(publish_mod, "_gate_rule_version", lambda _module: "a-new-rule-set")
+    assert kw_run({"a.txt"}) is True
+    assert "private-name: mode=full files=2" in capsys.readouterr().out
+
+
+def test_a_rule_set_change_forces_a_full_scan_of_that_gate(tmp_path, monkeypatch, capsys):
+    publish_mod, src, state, run = _scoped_env(tmp_path, monkeypatch, {"a.txt": "clean\n", "b.txt": "clean\n"})
+    assert run(None) is True
+    (src / "b.txt").write_text(f"see {_NAME}\n", encoding="utf-8", newline="\n")
+    capsys.readouterr()
+
+    monkeypatch.setattr(publish_mod, "_gate_rule_version", lambda _module: "a-new-rule-set")
+    assert run({"a.txt"}) is False
+    captured = capsys.readouterr()
+    assert "private-name: mode=full files=2" in captured.out
+    assert "b.txt: 1" in captured.err
+
+
+def test_a_failed_round_never_writes_the_stamp(tmp_path, monkeypatch, capsys):
+    _publish_mod, src, state, run = _scoped_env(
+        tmp_path, monkeypatch, {"a.txt": "clean\n", "b.txt": f"see {_NAME}\n"}
+    )
+
+    assert run(None) is False
+    assert not (state / "private-name-row.stamp").exists()
+    assert "mode=full" in capsys.readouterr().out
+    assert run({"a.txt"}) is False
+    assert "mode=full" in capsys.readouterr().out
+
+
+def test_a_scoped_pass_does_not_advance_the_stamp(tmp_path, monkeypatch):
+    publish_mod, _src, _state, run = _scoped_env(tmp_path, monkeypatch, {"a.txt": "clean\n"})
+    writes: "list[str]" = []
+    real_write = publish_mod._gate_stamp_write
+    monkeypatch.setattr(
+        publish_mod, "_gate_stamp_write", lambda *a, **k: (writes.append(a[1]), real_write(*a, **k))[1]
+    )
+
+    assert run(None) is True
+    assert writes == ["private-name-row"]
+    assert run({"a.txt"}) is True
+    assert writes == ["private-name-row"]
+    assert run(None) is True
+    assert writes == ["private-name-row", "private-name-row"]
+
+
+def test_a_renamed_changed_file_is_scanned_under_its_source_path(tmp_path, monkeypatch, capsys):
+    _publish_mod, src, _state, run = _scoped_env(
+        tmp_path, monkeypatch, {"a.txt": "clean\n", "old-name.txt": "clean\n"}
+    )
+    assert run(None) is True
+    (src / "old-name.txt").write_text(f"see {_NAME}\n", encoding="utf-8", newline="\n")
+    manifest = [{"old_path": "old-name.txt", "new_path": "new-name.txt", "kind": "file"}]
+    capsys.readouterr()
+
+    assert run({"new-name.txt"}, manifest) is False
+    captured = capsys.readouterr()
+    assert "private-name: mode=paths files=1" in captured.out
+    assert "old-name.txt: 1" in captured.err
+
+
+def test_the_assembled_union_scan_narrows_to_the_changed_files_after_a_clean_cold_pass(tmp_path, monkeypatch, capsys):
+    publish_mod, _src, state, _run = _scoped_env(tmp_path, monkeypatch, {"a.txt": "clean\n"})
+    dest = tmp_path / "dest"
+    union = tmp_path / "union"
+    union.mkdir()
+    (union / "a.txt").write_text("clean\n", encoding="utf-8", newline="\n")
+    (union / "b.txt").write_text("clean\n", encoding="utf-8", newline="\n")
+
+    def gate(changed, cold):
+        scopes = {union: (dest, changed, cold)}
+        return publish_mod.dispatch_end_of_run_private_name_gate(None, [], [("u", union)], union_scopes=scopes)
+
+    assert gate({union / "a.txt"}, False) is True
+    assert "assembled: mode=full" in capsys.readouterr().out
+    assert not (state / "private-name-union.stamp").exists()
+
+    assert gate(None, True) is True
+    assert (state / "private-name-union.stamp").is_file()
+    (union / "b.txt").write_text(f"see {_NAME}\n", encoding="utf-8", newline="\n")
+    capsys.readouterr()
+
+    assert gate({union / "a.txt"}, False) is True
+    assert "assembled: mode=paths" in capsys.readouterr().out
+    assert gate({union / "b.txt"}, False) is False
+
+
+def test_a_changed_path_that_maps_to_no_payload_entry_scans_in_full(tmp_path, monkeypatch, capsys):
+    _publish_mod, src, _state, run = _scoped_env(tmp_path, monkeypatch, {"a.txt": "clean\n", "b.txt": "clean\n"})
+    assert run(None) is True
+    (src / "b.txt").write_text(f"see {_NAME}\n", encoding="utf-8", newline="\n")
+    capsys.readouterr()
+
+    assert run({"a.txt", "renamed-away.txt"}) is False
+    captured = capsys.readouterr()
+    assert "private-name: mode=full files=2" in captured.out
+    assert "b.txt: 1" in captured.err
+
+
+def test_a_changed_set_holding_a_deleted_file_scans_in_full(tmp_path, monkeypatch, capsys):
+    _publish_mod, src, _state, run = _scoped_env(tmp_path, monkeypatch, {"a.txt": "clean\n", "b.txt": "clean\n"})
+    assert run(None) is True
+    capsys.readouterr()
+
+    assert run({"a.txt", "gone.txt"}) is True
+    assert "private-name: mode=full files=2" in capsys.readouterr().out
+    assert run({"a.txt"}) is True
+    assert "private-name: mode=paths files=1" in capsys.readouterr().out
+
+
+def test_a_failed_stamp_write_says_the_next_round_scans_in_full(tmp_path, monkeypatch, capsys):
+    publish_mod, _src, state, run = _scoped_env(tmp_path, monkeypatch, {"a.txt": "clean\n"})
+    state.parent.joinpath("gate-state").write_text("not a directory", encoding="utf-8")
+
+    assert run(None) is True
+    assert "could not write the private-name-row gate stamp" in capsys.readouterr().out
+
+
+def _repo_key_env(tmp_path, monkeypatch, files):
+    publish_mod, src, state, _run = _scoped_env(tmp_path, monkeypatch, files)
+    target = types.SimpleNamespace(name="row", source_dir=src, dest_dir=tmp_path / "dest", allowlist="")
+    ctx = types.SimpleNamespace(engine_agent_klabauter=object())
+
+    def run(changed):
+        return publish_mod.dispatch_end_of_run_repo_key_literal_gate(
+            ctx, [(target, {"hooks": []})], row_scopes={"row": (changed, None)}
+        )
+
+    return state, run
+
+
+def test_the_repo_key_gate_scans_only_the_changed_paths_under_a_clean_full_pass_stamp(tmp_path, monkeypatch, capsys):
+    state, run = _repo_key_env(tmp_path, monkeypatch, {"a.py": "x = 1\n", "b.py": "y = 2\n"})
+
+    assert run(None) is True
+    assert "repo-key: mode=full files=2" in capsys.readouterr().out
+    assert (state / "repo-key-row.stamp").is_file()
+
+    assert run({"a.py"}) is True
+    assert "repo-key: mode=paths files=1" in capsys.readouterr().out
+
+    assert run({"a.py", "gone.py"}) is True
+    assert "repo-key: mode=full files=2" in capsys.readouterr().out
+
+
+def test_the_private_name_rule_version_is_the_same_in_every_process():
+    import subprocess
+
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from coordinator_core.percolate import private_name_scan as s; print(s.facts_version())"
+    )
+    root = str(Path(__file__).resolve().parents[3])
+    seen = {
+        subprocess.run(
+            [sys.executable, "-c", code, root],
+            env={**__import__("os").environ, "PYTHONHASHSEED": seed},
+            capture_output=True, text=True, check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout.strip()
+        for seed in ("1", "2", "3", "4")
+    }
+    assert len(seen) == 1

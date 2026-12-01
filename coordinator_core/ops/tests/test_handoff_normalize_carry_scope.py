@@ -108,6 +108,7 @@ def _setup(tmp_path: Path, monkeypatch, *, session_id: str | None) -> Path:
         monkeypatch.setenv("CLAUDE_SESSION_ID", session_id)
     else:
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
     plan_slug = "2026-08-12-carry-scope-plan"

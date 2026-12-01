@@ -731,6 +731,42 @@ def _record_measured_rev(manifest: dict, root: Path, run_id: str, artifacts: Pat
 
 
 _EVICTED_SKIP = "evicted by this run's halt (parked out of the tree); not run"
+_RECORD_NAMING_KEYS = ("failing", "failing_detail", "measured_rev", "head_rev", "rev_gap_reason")
+
+
+def _name_failures_and_rev_gap(result: dict, measured: dict, root: Path, measured_sha: str | None) -> None:
+    """Add the failing node ids with first error lines, and the measured rev, head rev and why they differ.
+
+    Contract: a `fail`/`error` record always carries `failing` and a non-empty `failing_detail`; when the leg
+    recovered no node id, `failing_detail` says so instead of leaving counts alone."""
+    failed = result.get("status") in ("fail", "error") or bool(result.get("tests_failed"))
+    if failed:
+        ids = [i for i in measured.get("failing", []) if isinstance(i, str)]
+        detail = [d for d in measured.get("failing_detail", []) if isinstance(d, dict)]
+        if not detail:
+            detail = [{"node_id": "pytest", "message": (
+                f"no failing node id was recovered; {result.get('tests_failed', 0)} of {result.get('tests_run', 0)} "
+                f"tests failed ({result.get('summary') or 'no summary recorded'})")}]
+        result["failing"], result["failing_detail"] = ids, detail
+    from coordinator_core.git import git_state
+
+    head = git_state.head_sha(root)
+    own_tree = measured.get("own_tree")
+    mirror = own_tree.get("at") if isinstance(own_tree, dict) else None
+    rev = measured_sha or mirror or measured.get("head_sha")
+    result["measured_rev"], result["head_rev"] = rev, head
+    if rev and rev == head:
+        reason = "none: the measured rev equals HEAD"
+    elif measured_sha:
+        reason = ("the leg measures the run's pinned candidate revision (dispatch.measured_rev over the manifest's "
+                  "declared paths), which is not HEAD")
+    elif mirror:
+        reason = f"the leg ran in the own-tree mirror at {mirror[:12]}; HEAD is {(head or 'unreadable')[:12]}"
+    elif rev:
+        reason = f"the leg was stamped at {rev[:12]} when it started; HEAD has since moved to {(head or 'unreadable')[:12]}"
+    else:
+        reason = "the leg recorded no measured rev, so no gap to HEAD can be stated"
+    result["rev_gap_reason"] = reason
 
 
 def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *, run_id: str) -> dict:
@@ -787,6 +823,10 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
               "measured_at", "head_sha")
     result = {key: measured[key] for key in fields if key in measured}
     result["sidecar_path"] = output.relative_to(root).as_posix()
+    _name_failures_and_rev_gap(result, measured, root, measured_sha)
+    persisted = {**measured, **{k: result[k] for k in _RECORD_NAMING_KEYS if k in result}}
+    if persisted != measured:
+        _save(output, persisted)
     # Invariant: a declared target that did not run is a skip, never a silent pass: 19 green tests must not
     # read as covering a regression test that was parked or absent.
     unrun = [*dropped, *(t for t in measured.get("missing_targets", []) if t not in dropped)]

@@ -191,6 +191,11 @@ def test_vibe_launch_role(argv, role):
     (["muse-bin-1.4.25", "exec", "--contributor-mode", "off", "hi"], "worker"),
     (["muse-bin-1.4.25", "--model", "muse-wonder-1.0", "exec", "hi"], "worker"),
     (["muse-bin-1.4.25", "serve"], "unknown"),
+    (["muse-bin-1.4.25", "--contributor-mode", "off", "-p", "task"], "unknown"),
+    (["muse-bin-1.4.25", "--contributor-mode=off", "--print", "task"], "unknown"),
+    (["muse-bin-1.4.25", "--contributor-mode", "off", "config", "list"], "unknown"),
+    (["muse-bin-1.4.25", "--contributor-mode", "config"], "em"),
+    ([], "unknown"),
 ])
 def test_muse_launch_role(argv, role):
     assert agent_role.observed_muse_launch(argv)["native_role"] == role

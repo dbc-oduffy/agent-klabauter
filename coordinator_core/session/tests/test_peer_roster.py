@@ -33,6 +33,50 @@ def _all_pids_alive(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(peer_roster, "_process_alive", lambda pid, start_epoch: True)
 
 
+_REAL_CMDLINE_OF = peer_roster._cmdline_of
+
+
+@pytest.fixture(autouse=True)
+def _no_real_cmdline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(peer_roster, "_cmdline_of", lambda pid: None)
+
+
+class TestPrintProcessRole:
+    def _roles(self, monkeypatch: pytest.MonkeyPatch, cmdline) -> dict:
+        from coordinator_core.session import external_registry as er
+
+        monkeypatch.setattr(hr, "snapshot", lambda: {"sid": _record("c-1", "/sock/a.sock", pid=77)})
+        monkeypatch.setattr(hr, "self_record", lambda: None)
+        monkeypatch.setattr(er, "snapshot", lambda *a, **k: {})
+        monkeypatch.setattr(peer_roster, "_cmdline_of", cmdline)
+        return {r.session_id: r.role for r in peer_roster.build_roster("/repo")}
+
+    def test_dash_p_cmdline_is_worker_leg(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert self._roles(monkeypatch, lambda pid: ["claude", "-p", "do it"]) == {"sid": "worker_leg"}
+
+    def test_print_cmdline_is_worker_leg(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert self._roles(monkeypatch, lambda pid: ["claude", "--print", "x"]) == {"sid": "worker_leg"}
+
+    def test_plain_cmdline_is_em(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert self._roles(monkeypatch, lambda pid: ["claude", "--model", "opus"]) == {"sid": "em"}
+
+    def test_cmdline_read_error_is_em(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert self._roles(monkeypatch, lambda pid: None) == {"sid": "em"}
+
+    def test_real_cmdline_reader_denies_to_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import psutil
+
+        def boom(pid):
+            raise psutil.AccessDenied(pid)
+
+        monkeypatch.setattr(psutil, "Process", boom)
+        assert _REAL_CMDLINE_OF(77) is None
+
+    def test_external_row_role_stays_authoritative(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(peer_roster, "_cmdline_of", lambda pid: ["claude", "-p", "x"])
+        assert peer_roster._role_of("s", _record("c", "/s", pid=5), {"s": {"role": "em"}}) == "em"
+
+
 class TestLiveProcessFilter:
     def test_dead_pid_row_is_absent(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
