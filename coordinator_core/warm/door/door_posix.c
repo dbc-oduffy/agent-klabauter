@@ -484,18 +484,50 @@ static char *read_trimmed_file(const char *path, size_t *out_len, int *why) {
 }
 
 /* Settings home, porting the zero-spawn rungs of
- * `coordinator_core._settings_home.settings_home`: COORDINATOR_SETTINGS_HOME,
- * else <CLAUDE_HOME or HOME>/.coordinator-claude-settings. */
+ * `coordinator_core._settings_home.settings_home`: COORDINATOR_SETTINGS_HOME
+ * verbatim (an override equal to <base>/<legacy> while <base>/<new> exists is
+ * the stale default and resolves to <new>), else <CLAUDE_HOME or HOME>/<new>
+ * when it exists, else <legacy> when it exists, else <new>. No memo: a
+ * long-lived process re-resolves after a box moves. */
+#define SETTINGS_DIR_NAME ".agent-coordinator-settings"
+#define LEGACY_SETTINGS_DIR_NAME ".coordinator-claude-settings"
+
+static int settings_dir_exists(const char *base, const char *name) {
+    char p[4096];
+    struct stat st;
+    int n = snprintf(p, sizeof p, "%s/%s", base, name);
+    return n > 0 && (size_t)n < sizeof p && stat(p, &st) == 0;
+}
+
 static int settings_home_path(char *out, size_t out_size) {
+    const char *base = getenv("CLAUDE_HOME");
+    if (!base || base[0] == '\0') base = getenv("HOME");
     const char *home = getenv("COORDINATOR_SETTINGS_HOME");
     if (home && home[0] != '\0') {
+        /* Lexical compare strips trailing '/' only; the Python resolvers also collapse '//' and '/./'. */
+        size_t len = strlen(home);
+        while (len > 1 && home[len - 1] == '/') len--;
+        if (base && base[0] != '\0' && settings_dir_exists(base, SETTINGS_DIR_NAME)) {
+            char legacy[4096];
+            int ln = snprintf(legacy, sizeof legacy, "%s/%s", base, LEGACY_SETTINGS_DIR_NAME);
+            if (ln > 0 && (size_t)ln < sizeof legacy) {
+                size_t llen = (size_t)ln;
+                while (llen > 1 && legacy[llen - 1] == '/') llen--;
+                if (len == llen && memcmp(home, legacy, len) == 0) {
+                    int n = snprintf(out, out_size, "%s/%s", base, SETTINGS_DIR_NAME);
+                    return n > 0 && (size_t)n < out_size;
+                }
+            }
+        }
         int n = snprintf(out, out_size, "%s", home);
         return n > 0 && (size_t)n < out_size;
     }
-    const char *base = getenv("CLAUDE_HOME");
-    if (!base || base[0] == '\0') base = getenv("HOME");
     if (!base || base[0] == '\0') return 0;
-    int n = snprintf(out, out_size, "%s/.coordinator-claude-settings", base);
+    const char *name = SETTINGS_DIR_NAME;
+    if (!settings_dir_exists(base, SETTINGS_DIR_NAME) &&
+        settings_dir_exists(base, LEGACY_SETTINGS_DIR_NAME))
+        name = LEGACY_SETTINGS_DIR_NAME;
+    int n = snprintf(out, out_size, "%s/%s", base, name);
     return n > 0 && (size_t)n < out_size;
 }
 
@@ -978,8 +1010,8 @@ static char g_hook_op[128] = "";
 #define DOOR_SUBMIT_ASK_OP "hooks.submit_engine_ask"
 
 static int door_hook_read_deadline_ms(void) {
-    return strcmp(g_hook_op, DOOR_SUBMIT_ASK_OP) == 0 ? DOOR_HOOK_SUBMIT_READ_DEADLINE_MS
-                                                      : DOOR_HOOK_READ_DEADLINE_MS;
+    return door_hook_op_is_submit(g_hook_op) ? DOOR_HOOK_SUBMIT_READ_DEADLINE_MS
+                                             : DOOR_HOOK_READ_DEADLINE_MS;
 }
 
 _Static_assert(DOOR_HOOK_READ_DEADLINE_MS == DOOR_HOOK_PROBE_MS &&
@@ -1038,7 +1070,7 @@ static int read_hook_line(int fd, buf_t *resp) {
 static long long g_call_started_ms = 0;
 
 static int door_hook_total_left_ms(void) {
-    if (!g_door_hook_mode || strcmp(g_hook_op, DOOR_SUBMIT_ASK_OP) != 0 || !g_call_started_ms) return INT_MAX;
+    if (!g_door_hook_mode || !door_hook_op_is_submit(g_hook_op) || !g_call_started_ms) return INT_MAX;
     return remaining_ms(g_call_started_ms, DOOR_HOOK_SUBMIT_TOTAL_MS);
 }
 /* The warm-call leg in flight (connect, deliver, read; "-" before the socket is touched) and when
@@ -1302,6 +1334,23 @@ static void emit_submit_unspooled_advisory(void) {
     write_all_fd(STDOUT_FILENO, DOOR_SUBMIT_UNSPOOLED_ADVISORY, sizeof DOOR_SUBMIT_UNSPOOLED_ADVISORY - 1);
 }
 
+/* A bug-blitz submit the engine gave no answer for: the op may have minted rows, so the remedy is
+ * an identical re-submit. Static bytes, recoverable (never a deny). */
+#define DOOR_SUBMIT_BUG_BLITZ_ADVISORY \
+    "{\"systemMessage\":\"coordinator: the engine gave no answer in time for the bug-blitz submit; " \
+    "rows may be minted under state/scratch/bug-blitz - re-submit the identical call from the same session, it reuses an unfired mint, else it mints afresh.\"," \
+    "\"suppressOutput\":false,\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\"," \
+    "\"additionalContext\":\"coordinator: the engine gave no answer in time for the bug-blitz submit; " \
+    "rows may be minted under state/scratch/bug-blitz - re-submit the identical call from the same session, it reuses an unfired mint, else it mints afresh.\"}}\n"
+
+static int hook_op_is_submit_bug_blitz(void) {
+    return strcmp(g_hook_op, DOOR_HOOK_OP_SUBMIT_BUG_BLITZ) == 0;
+}
+
+static void emit_submit_bug_blitz_advisory(void) {
+    write_all_fd(STDOUT_FILENO, DOOR_SUBMIT_BUG_BLITZ_ADVISORY, sizeof DOOR_SUBMIT_BUG_BLITZ_ADVISORY - 1);
+}
+
 /* A spooled ask whose spooled envelope could not be built: heap-free allow advisory. */
 #define DOOR_SUBMIT_SPOOLED_ADVISORY \
     "{\"systemMessage\":\"coordinator: the ask was spooled; the drain mints it - do not re-submit.\"," \
@@ -1325,6 +1374,11 @@ static int emit_hook_pass_loudly(const char *reason) {
     if (!spooled && hook_op_is_submit_ask()) {
         if (have_event) free(event.data);
         emit_submit_unspooled_advisory();
+        return 0;
+    }
+    if (!spooled && hook_op_is_submit_bug_blitz()) {
+        if (have_event) free(event.data);
+        emit_submit_bug_blitz_advisory();
         return 0;
     }
     door_fail_note_t note;
@@ -1417,6 +1471,10 @@ static int door_engine_failure_allow_envelope(buf_t *out, const char *detail, co
  * an engine-ask is spooled; everything else is allowed with the one-line
  * advisory. The twin of door.c's. */
 static int emit_hook_post_delivery(const char *full_detail) {
+    if (hook_op_is_submit_bug_blitz()) {
+        emit_submit_bug_blitz_advisory();
+        return 0;
+    }
     buf_t event, out;
     const char *detail = full_detail ? full_detail : "";
     const char *event_name = NULL;
@@ -1501,6 +1559,12 @@ static int emit_post_delivery_failure(const char *detail, int argc, char **argv,
  * operation. The two messages this function can print are the genuinely
  * fatal cases: no engine it can name at all, and no interpreter it can
  * launch at all. */
+/* Ends a non-hook failure text with the log pointer; call after door_log_fail_open(detail),
+ * which is where the rung notes, paths and errno go. Hook mode prints its own text. */
+static void door_print_log_pointer(void) {
+    if (g_fail_log_path[0]) fputs("Detail: <settings-home>/state/door-fail-open.log\n", stderr);
+}
+
 /* Resolves the cold entrypoint `fall_through` spawns into `script_path`
  * (`PATH_MAX` bytes): `<engine>/coordinator/bin/<own basename>.py`, or the
  * extensionless sibling. Returns 0 on success; on failure prints the one
@@ -1527,11 +1591,28 @@ static int resolve_fallback_script(const char *engine_root, char *script_path) {
         for (int i = 0; i < 3; i++) {
             notes[i] = g_rung_note[i][0] ? g_rung_note[i] : "not consulted";
         }
+        if (g_door_hook_mode) {
+            fprintf(stderr,
+                "door: no stamped engine root: %s; %s; %s. Write the "
+                ENGINE_ROOT_SIDECAR_FILENAME " sidecar beside this executable "
+                "(coordinator_core/install/door_install.py) or set %s.\n",
+                notes[0], notes[1], notes[2], ENGINE_ROOT_ENV_OVERRIDE);
+            return 1;
+        }
+        char detail[3 * (PATH_MAX + 96) + 64];
+        snprintf(detail, sizeof detail, "no stamped engine root: %s; %s; %s",
+                 notes[0], notes[1], notes[2]);
+        door_log_fail_open(detail);
         fprintf(stderr,
-            "door: no stamped engine root: %s; %s; %s. Write the "
-            ENGINE_ROOT_SIDECAR_FILENAME " sidecar beside this executable "
-            "(coordinator_core/install/door_install.py) or set %s.\n",
-            notes[0], notes[1], notes[2], ENGINE_ROOT_ENV_OVERRIDE);
+            "door: %s did not run because the coordinator engine was not found "
+            "(looked at: " ENGINE_ROOT_ENV_OVERRIDE ", the engine-root sidecar beside "
+            "this executable and the settings-home pointer file).\n"
+            "The work did not run.\n"
+            "Run `python3 <engine repo>/scripts/setup.py` (cloud: "
+            "`python3 <engine repo>/scripts/cloud_setup.py`), or set "
+            ENGINE_ROOT_ENV_OVERRIDE " to the engine folder.\n",
+            door_entrypoint_basename());
+        door_print_log_pointer();
         return 1;
     }
     const char *root = engine_root;
@@ -1569,15 +1650,30 @@ static int resolve_fallback_script(const char *engine_root, char *script_path) {
         if (ext_ok) {
             memcpy(script_path, extensionless_path, PATH_MAX);
         } else {
+            if (g_door_hook_mode) {
+                fprintf(stderr,
+                    "door: this image is named %s, and no matching coordinator/bin "
+                    "CLI exists at %s or %s -- refusing to fall through to a "
+                    "different CLI's argument grammar rather than mis-dispatching "
+                    "silently. Remediation: install a coordinator/bin/%s.py (or "
+                    "extensionless coordinator/bin/%s) for this name, or reinstall "
+                    "the door under a name that already has one.\n",
+                    entrypoint_basename, script_path, extensionless_path,
+                    entrypoint_basename, entrypoint_basename);
+                return 1;
+            }
+            char detail[2 * PATH_MAX + 256];
+            snprintf(detail, sizeof detail,
+                     "no matching coordinator/bin CLI for image %s at %s or %s",
+                     entrypoint_basename, script_path, extensionless_path);
+            door_log_fail_open(detail);
             fprintf(stderr,
-                "door: this image is named %s, and no matching coordinator/bin "
-                "CLI exists at %s or %s -- refusing to fall through to a "
-                "different CLI's argument grammar rather than mis-dispatching "
-                "silently. Remediation: install a coordinator/bin/%s.py (or "
-                "extensionless coordinator/bin/%s) for this name, or reinstall "
-                "the door under a name that already has one.\n",
-                entrypoint_basename, script_path, extensionless_path,
+                "door: %s did not run because the engine has no CLI of that name.\n"
+                "The work did not run.\n"
+                "Install coordinator/bin/%s.py for this name, or reinstall the door "
+                "under a name that already has one.\n",
                 entrypoint_basename, entrypoint_basename);
+            door_print_log_pointer();
             return 1;
         }
     }
@@ -2023,11 +2119,16 @@ static int fall_through(int argc, char **argv, const char *engine_root) {
     if (attr_inited) posix_spawnattr_destroy(&attr);
     free(spawn_argv);
     if (rc != 0) {
-        
+        char detail[2 * PATH_MAX + 256];
+        snprintf(detail, sizeof detail, "could not launch the fallback (python=%s, script=%s): %s",
+                 PYTHON_BIN, script_path, strerror(rc));
+        door_log_fail_open(detail);
         fprintf(stderr,
-                "door: could not launch the fallback (python=%s, script=%s): "
-                "%s -- cannot fall through\n",
-                PYTHON_BIN, script_path, strerror(rc));
+                "door: %s did not run because the Python interpreter could not be started.\n"
+                "The work did not run.\n"
+                "Put python3 on PATH or reinstall the door with `python3 <engine repo>/scripts/setup.py`.\n",
+                door_entrypoint_basename());
+        door_print_log_pointer();
         return 127;
     }
 

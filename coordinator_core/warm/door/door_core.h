@@ -654,8 +654,15 @@ int door_basename_waits_by_design(const char *basename);
 #define DOOR_HOOK_PROBE_MS 500
 #define DOOR_HOOK_LIVE_READ_MS 8000
 
-/* First-read bound in ms for a hook op: LIVE for hooks.submit_engine_ask (in-line work, bound
- * unchanged), PROBE for every other op. Pure; no I/O. */
+#define DOOR_HOOK_OP_SUBMIT_ASK "hooks.submit_engine_ask"
+#define DOOR_HOOK_OP_SUBMIT_BUG_BLITZ "hooks.submit_bug_blitz"
+
+/* 1 for the hook ops that mint and emit a run in-line (hooks.submit_engine_ask,
+ * hooks.submit_bug_blitz); 0 for every other op and for NULL. Pure; no I/O. */
+int door_hook_op_is_submit(const char *op);
+
+/* First-read bound in ms for a hook op: LIVE for a submit op (in-line work), PROBE for every
+ * other op. Pure; no I/O. */
 int door_hook_first_read_ms(const char *op);
 
 /* Called once the first read expired with no line. Returns the ADDITIONAL ms to keep reading, or

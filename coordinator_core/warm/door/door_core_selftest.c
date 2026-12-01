@@ -674,6 +674,12 @@ int main(int argc, char **argv) {
     check_int("hook_plan/live_constant", DOOR_HOOK_LIVE_READ_MS, 8000);
     check_int("hook_plan/guard_first_read_is_probe", door_hook_first_read_ms("hooks.preuse_bash_dispatch"), 500);
     check_int("hook_plan/submit_first_read_is_live", door_hook_first_read_ms("hooks.submit_engine_ask"), 8000);
+    check_int("hook_plan/submit_bug_blitz_first_read_is_live", door_hook_first_read_ms("hooks.submit_bug_blitz"), 8000);
+    check_int("hook_plan/submit_bug_blitz_adds_nothing_live", door_hook_read_plan("hooks.submit_bug_blitz", 1, 1), 0);
+    check_int("hook_plan/op_is_submit_ask", door_hook_op_is_submit("hooks.submit_engine_ask"), 1);
+    check_int("hook_plan/op_is_submit_bug_blitz", door_hook_op_is_submit("hooks.submit_bug_blitz"), 1);
+    check_int("hook_plan/op_is_submit_guard_refused", door_hook_op_is_submit("hooks.preuse_bash_dispatch"), 0);
+    check_int("hook_plan/op_is_submit_null_refused", door_hook_op_is_submit(NULL), 0);
     check_int("hook_plan/null_op_first_read_is_probe", door_hook_first_read_ms(NULL), 500);
     check_int("hook_plan/guard_live_peer_extends", door_hook_read_plan("hooks.preuse_bash_dispatch", 1, 1), 7500);
     check_int("hook_plan/validate_commit_live_peer_extends", door_hook_read_plan("validate-commit", 1, 1), 7500);

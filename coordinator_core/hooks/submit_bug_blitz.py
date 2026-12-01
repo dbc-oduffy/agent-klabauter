@@ -47,6 +47,7 @@ SUBMIT_NAME = f"coordinator:{STUB_NAME}"
 PROFILE = "bug"
 QUEUE_DIR = BACKLOG_DIR
 DECISIONS_FILE = "decisions.json"
+SUBMIT_KEY_FILE = "submit-key.json"
 _ALLOWED_ARGS = frozenset({"targets", "appetite", "limit", "budget_tokens", "rulings"})
 _ARGS_SHAPE = (
     'args: {targets: "<path>"}, optional appetite, limit, budget_tokens, '
@@ -338,6 +339,129 @@ def _write_decisions(
     )
 
 
+def _submit_key(
+    session_id: str, target: str, rulings: Sequence[Any], appetite: object, limit: object, budget_tokens: object,
+    target_digest: str = "",
+) -> str:
+    """Digest of the inputs that make two submits the same submission."""
+    import hashlib
+
+    body = {
+        "session_id": session_id,
+        "target": target,
+        "target_digest": target_digest,
+        "rulings": [[r.match, r.text] for r in rulings],
+        "appetite": appetite,
+        "limit": limit,
+        "budget_tokens": budget_tokens,
+    }
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _target_digest(path: str) -> str:
+    """Digest of the target's content: a file's bytes, a directory's (relative path, size, mtime) entries; "" when
+    unreadable or no path."""
+    import hashlib
+
+    if not path:
+        return ""
+    target = Path(path)
+    try:
+        if target.is_dir():
+            entries = sorted(
+                (p.relative_to(target).as_posix(), st.st_size, st.st_mtime_ns)
+                for p in target.rglob("*")
+                if p.is_file()
+                for st in (p.stat(),)
+            )
+            return hashlib.sha256(json.dumps(entries).encode("utf-8")).hexdigest()
+        return hashlib.sha256(target.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _write_submit_key(run_dir: Path, key: str, session_id: str, stamp: str) -> None:
+    """Atomically write the run dir's submit key; best-effort, a failed write only forgoes reuse."""
+    import os
+
+    try:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        if (run_dir / SUBMIT_KEY_FILE).exists():
+            return
+        tmp = run_dir / (SUBMIT_KEY_FILE + ".tmp")
+        tmp.write_text(
+            json.dumps({"key": key, "session_id": session_id, "stamp": stamp}, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        os.replace(tmp, run_dir / SUBMIT_KEY_FILE)
+    except OSError:
+        pass
+
+
+_REUSE_SCAN_LIMIT = 64
+
+
+def _find_unfired_mint(root: Path, session_id: str, key: str) -> Optional[tuple[str, Path]]:
+    """(stamp, script) of this session's newest unfired run carrying `key`, else None.
+
+    Unfired: its run token record is still live (a fired run's record is claimed or spent) and its script
+    is on disk. A tokenless run is never reused."""
+    import time
+
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    base = root / SCRATCH_ROOT
+    try:
+        run_dirs = sorted((d for d in base.iterdir() if d.is_dir()), key=lambda d: d.name, reverse=True)
+    except OSError:
+        return None
+    run_dirs = run_dirs[:_REUSE_SCAN_LIMIT]
+    for run_dir in run_dirs:
+        try:
+            record = json.loads((run_dir / SUBMIT_KEY_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("key") != key or record.get("session_id") != session_id:
+            continue
+        script = root / blitz_script_rel(run_dir.name)
+        minted_at = run_token.minted_at(root, run_dir.name)
+        if minted_at is None or time.time() - minted_at >= run_token.TTL_SECONDS or not script.is_file():
+            continue
+        return run_dir.name, script
+    return None
+
+
+def _reuse_envelope(root: Path, stamp: str, script: Path, session_id: str) -> dict:
+    """The fire rewrite for an existing unfired run: its script, a fresh token that keeps the run's earlier
+    ones admitted, and nothing minted."""
+    fire_args = {
+        "run_stamp": stamp,
+        "script_path": str(script),
+        "profile_dir": _profile_dir(),
+        "repo_root": root.as_posix(),
+    }
+    try:
+        from coordinator_core.ops.dispatch_emit import run_token
+
+        fire_args["run_token"] = run_token.mint(
+            root, stamp, str(script), session_id=session_id or None, kind="grind", carry_prior=True
+        )
+    except (OSError, ValueError):
+        pass
+    envelope = rewrite_input(
+        "PreToolUse",
+        {"scriptPath": str(script), "args": fire_args},
+        f"Submitted to the engine as run {stamp} (reused: this identical submission was already emitted and "
+        "has not fired). It runs to one terminal commit in the background; its completion notification is "
+        "your one wake. Do not poll or verify this run meanwhile; unrelated work proceeds.",
+    )
+    hso = envelope["hookSpecificOutput"]
+    hso["permissionDecision"] = "allow"
+    hso["permissionDecisionReason"] = f"Bug blitz submission: reused run {stamp}; nothing minted this call."
+    return envelope
+
+
 def evaluate(
     payload: Mapping[str, Any],
     *,
@@ -364,7 +488,109 @@ def evaluate(
     return _durable_refusal(payload, envelope)
 
 
+_LOCK_WAIT_SECONDS = 2.0
+_LOCK_STALE_SECONDS = 120.0
+
+
+class _SessionLock:
+    """Serializes one session's submits so the find-then-mint window cannot admit two identical mints.
+
+    A directory lock; a wait past `_LOCK_WAIT_SECONDS` proceeds unlocked (fail-open), a lock older than
+    `_LOCK_STALE_SECONDS` is broken."""
+
+    def __init__(self, root: Path, session_id: str) -> None:
+        import hashlib
+
+        name = ".submit-" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16] + ".lock"
+        self._path = root / SCRATCH_ROOT / name
+        self._held = False
+
+    def __enter__(self) -> "_SessionLock":
+        import os
+        import time
+
+        deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return self
+        while True:
+            try:
+                os.mkdir(self._path)
+                self._held = True
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self._path.stat().st_mtime > _LOCK_STALE_SECONDS:
+                        grave = self._path.with_name(self._path.name + f".stale-{os.getpid()}-{time.monotonic_ns()}")
+                        os.rename(self._path, grave)
+                        os.rmdir(grave)
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() >= deadline:
+                    return self
+                time.sleep(0.02)
+            except OSError:
+                return self
+
+    def __exit__(self, *exc: object) -> None:
+        import os
+
+        if self._held:
+            try:
+                os.rmdir(self._path)
+            except OSError:
+                pass
+
+
+def _forget_unfinished_key(root: Path, stamp: str) -> None:
+    """Drop the submit key a refused submission left, and its run dir when nothing else is in it."""
+    run_dir = _run_dir(root, stamp)
+    try:
+        if any(p.name != SUBMIT_KEY_FILE for p in run_dir.iterdir()):
+            return
+        (run_dir / SUBMIT_KEY_FILE).unlink()
+        run_dir.rmdir()
+    except OSError:
+        pass
+
+
+def _is_deny(envelope: Mapping[str, Any]) -> bool:
+    hso = envelope.get("hookSpecificOutput")
+    return isinstance(hso, dict) and hso.get("permissionDecision") == "deny"
+
+
 def _evaluate(
+    payload: Mapping[str, Any],
+    *,
+    parse: Optional[ParseTargets],
+    mint: Optional[MintRows],
+    emit: Optional[EmitFn],
+    resolve: Optional[ResolveFn],
+    run_id: Optional[str],
+    continuation: Optional[Mapping[str, Any]] = None,
+) -> dict:
+    if not is_submission(payload):
+        return no_advisory()
+    session_id = payload.get("session_id")
+    root = _repo_root(payload.get("cwd")) if continuation is None and isinstance(session_id, str) and session_id else None
+    if root is None:
+        return _evaluate_locked(
+            payload, parse=parse, mint=mint, emit=emit, resolve=resolve, run_id=run_id, continuation=continuation
+        )
+    stamp = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp_owned_earlier = (_run_dir(root, stamp) / SUBMIT_KEY_FILE).exists()
+    with _SessionLock(root, str(session_id)):
+        envelope = _evaluate_locked(
+            payload, parse=parse, mint=mint, emit=emit, resolve=resolve, run_id=stamp, continuation=continuation
+        )
+    if _is_deny(envelope) and not stamp_owned_earlier:
+        _forget_unfinished_key(root, stamp)
+    return envelope
+
+
+def _evaluate_locked(
     payload: Mapping[str, Any],
     *,
     parse: Optional[ParseTargets],
@@ -412,6 +638,18 @@ def _evaluate(
     if spec.path and Path(spec.path).is_absolute():
         target_raw = Path(spec.path).as_posix()
     rulings = () if continuation is not None else args.get("rulings") or ()
+    session_id = payload.get("session_id") if isinstance(payload.get("session_id"), str) else ""
+    submit_key = ""
+    if continuation is None and session_id:
+        target_digest = _target_digest(spec.path)
+        submit_key = _submit_key(
+            session_id, target_raw, rulings, args.get("appetite"), args.get("limit"), args.get("budget_tokens"),
+            target_digest,
+        )
+        prior = _find_unfired_mint(root, session_id, submit_key)
+        if prior is not None:
+            return _reuse_envelope(root, prior[0], prior[1], session_id)
+        _write_submit_key(_run_dir(root, stamp), submit_key, session_id, stamp)
     applied: list[str] = []
     unmatched: list[str] = []
     skipped_bare = ""
@@ -460,7 +698,6 @@ def _evaluate(
         overrides["budget_tokens"] = budget_tokens
 
     out_path = str(root / blitz_script_rel(stamp))
-    session_id = payload.get("session_id") if isinstance(payload.get("session_id"), str) else ""
     params: dict = {
         "queue": [QUEUE_DIR],
         "profile": PROFILE,

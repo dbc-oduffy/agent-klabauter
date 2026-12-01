@@ -53,10 +53,13 @@ def _read(path):
         return {}
 
 
-def _registered_pid(record, sid):
+_ELIGIBILITY = {"tui": "message_capable", "exec": "launch_excluded"}
+
+
+def _registered_pid(record, sid) -> "int | None":
     row = _read(record)
     if (type(row.get("schema_version")) is not int or row["schema_version"] != 1
-            or row.get("session_id") != sid or row.get("target_eligibility") != "message_capable"
+            or row.get("session_id") != sid or row.get("target_eligibility") not in _ELIGIBILITY.values()
             or row.get("side_of") or row.get("sideOf")):
         return None
     match = re.fullmatch(r"pid=([1-9][0-9]{0,9})", str(row.get("process_generation_hint")))
@@ -325,7 +328,7 @@ def discover_peers() -> list:
     return [roster_row(sid, shown) for sid in live]
 
 
-def _verified_root(sid, pid):
+def _verified_root(sid, pid) -> bool:
     binary = shutil.which("muse")
     if not binary:
         return False
@@ -336,7 +339,10 @@ def _verified_root(sid, pid):
             return False
         rows = json.loads(result.stdout)
         matches = [r for r in rows["sessions"] if isinstance(r, dict) and r.get("sessionId") == sid]
-        return (len(matches) == 1 and not matches[0].get("sideOf") and matches[0].get("openedBy") == "tui"
+        opened = matches[0].get("openedBy") if len(matches) == 1 else None
+        # invariant: each surface pairs with its own native-record eligibility; a mismatched pair never enrolls.
+        return (opened in _ELIGIBILITY and not matches[0].get("sideOf")
+                and _read(_native_record(sid)).get("target_eligibility") == _ELIGIBILITY[opened]
                 and _registered_pid(_native_record(sid), sid) == pid)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return False

@@ -210,7 +210,10 @@ def test_default_path_six_targets_in_three_files_mint_six_rows_and_six_accounts(
 
 
 def test_second_run_reusing_rows_commits_their_new_tag(real_repo) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
     _call(real_repo, {"targets": "red-set"}, mint=None)
+    run_token.discard(real_repo, RUN_ID)
     _call(real_repo, {"targets": "red-set"}, mint=None, run_id="20261015T130000Z")
 
     assert _porcelain_state(real_repo) == []
@@ -1235,6 +1238,14 @@ def _blitz_submission(root, tmp_path, monkeypatch, cases):
     return args, rows, paths
 
 
+def _advance_mtime(path: Path) -> None:
+    """A same-size rewrite inside the seed commit's mtime tick is invisible to git's stat check; moving the mtime on makes the edit register every run."""
+    import os
+
+    stamp = path.stat()
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 5_000_000_000))
+
+
 def _collecting(failures: dict, kind: str):
     """Records an AssertionError under `kind` and lets the run continue to the end-of-test assertion."""
     import contextlib
@@ -1244,7 +1255,7 @@ def _collecting(failures: dict, kind: str):
         try:
             yield
         except AssertionError as exc:
-            failures.setdefault(kind, []).append(str(exc)[:600])
+            failures.setdefault(kind, []).append(str(exc)[:6000])
 
     return _ctx()
 
@@ -1322,6 +1333,7 @@ def test_emitted_workflow_lands_only_verified_writes_at_the_repo_root(real_repo,
             for name in touched:
                 if case != "noop":
                     (clone / name).write_bytes(b"VALUE = 1\n")
+                    _advance_mtime(clone / name)
             if case == "noop":
                 return {"outcome": "done", "touched_files": touched}
             evidence = clone / grind_rows.evidence_rel("bug", RUN_ID, row_id, "verify")

@@ -891,6 +891,28 @@ def test_list_alive_for_vibe_resolves_a_host_sessions_alias(monkeypatch, capsys,
     assert _alive_for(monkeypatch, capsys, "vibe", "vibe-ada") == "yes"
 
 
+def _mistral_list(monkeypatch, capsys, name, target=None, peers=True) -> list:
+    row = {"name": name, "box": "mac", "vendor": "mistral", "this_box": True, **({"target": target} if target else {})}
+    rc, _ = _run(monkeypatch, {"ok": True, "peers": [name] if peers else [], "reachable": [name], "agents": [row]},
+                 ["--list"])
+    assert rc == 0
+    return _rows(capsys.readouterr().out)[0]
+
+
+def test_list_shows_a_mistral_row_as_session_with_alive_by_its_target_sid(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    _vibe_lock(tmp_path, os.getpid(), True, monkeypatch)
+    row = _mistral_list(monkeypatch, capsys, "agent-klabauter-mistral-mac-mini-loc-1", target=_SID)
+    assert row[4] == "session" and row[5] == "yes"
+
+
+def test_list_reads_a_dead_loc_named_mistral_row_alive_no_and_never_ready(monkeypatch, capsys, tmp_path) -> None:
+    _vibe_lock(tmp_path, _dead_pid(), False, monkeypatch)
+    row = _mistral_list(monkeypatch, capsys, "agent-klabauter-mistral-mac-mini-loc-2", target=_SID)
+    assert row[4] == "session" and row[5] == "no"
+    assert _mistral_list(monkeypatch, capsys, "agent-klabauter-mistral-mac-mini-loc-2")[5] == "unknown"
+
+
 def _muse_leg(tmp_path: Path, pid: int, hint_pid: int) -> None:
     import json
     proc = us._core_module("proc")
@@ -963,3 +985,57 @@ def test_send_with_neither_target_nor_session_name_carries_no_as_session(monkeyp
     monkeypatch.setattr(us, "_vibe_route", lambda target: "")
     rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "x", "hi"])
     assert rc == 0 and "as_session" not in fake.reqs[0]
+
+
+def _native_muse(tmp_path: Path, pid: int) -> None:
+    """Writes a message-capable native Muse record for `_SID` naming `pid`."""
+    import json
+    native = tmp_path / "host" / "xdg" / "muse" / "runtime" / "muse" / "sessions" / f"{_SID}.json"
+    native.parent.mkdir(parents=True)
+    native.write_text(json.dumps({"schema_version": 1, "session_id": _SID, "target_eligibility": "message_capable",
+                                  "process_generation_hint": f"pid={pid}"}))
+
+
+def test_own_target_returns_the_muse_root_over_an_inherited_claude_id(tmp_path) -> None:
+    import os
+    _native_muse(tmp_path, os.getpid())
+    assert us.own_target({"CLAUDE_SESSION_ID": "claude-inherited"}, parent_of=lambda p: None) == _SID
+
+
+def test_own_target_keeps_claude_id_when_the_sessions_directory_is_missing(tmp_path) -> None:
+    assert us.own_target({"CLAUDE_SESSION_ID": "claude-inherited"}) == "claude-inherited"
+
+
+def test_own_target_keeps_claude_id_with_no_muse_ancestor(tmp_path) -> None:
+    import os
+    _native_muse(tmp_path, os.getppid())
+    assert us.own_target({"CLAUDE_SESSION_ID": "claude-inherited"}, parent_of=lambda p: None) == "claude-inherited"
+
+
+def test_own_target_keeps_claude_id_when_psutil_is_absent(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    _native_muse(tmp_path, os.getpid())
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    assert us.own_target({"CLAUDE_SESSION_ID": "claude-inherited"}, parent_of=lambda p: None) == "claude-inherited"
+
+
+def test_own_target_ignores_a_record_older_than_its_process(tmp_path) -> None:
+    import os
+    _native_muse(tmp_path, os.getpid())
+    rec = next((tmp_path / "host" / "xdg").rglob(f"{_SID}.json"))
+    os.utime(rec, (1, 1))
+    assert us.own_target({"CLAUDE_SESSION_ID": "claude-inherited"}, parent_of=lambda p: None) == "claude-inherited"
+
+
+def test_own_target_with_muse_session_id_set_still_needs_a_verified_root(tmp_path) -> None:
+    with pytest.raises(ValueError):
+        us.own_target({"MUSE_SESSION_ID": _SID, "CLAUDE_SESSION_ID": "claude-inherited"})
+
+
+def test_muse_route_is_the_roster_name_of_the_ancestor_root(monkeypatch, tmp_path) -> None:
+    import os
+    _native_muse(tmp_path, os.getpid())
+    _muse_index(tmp_path, "swift-auriga")
+    step = lambda p: None
+    assert us._muse_route(_SID, step) == us._core_module("adapters.muse").roster_row(_SID, {_SID: "swift-auriga"})["name"]
+    assert us._muse_route("other-sid", step) == ""

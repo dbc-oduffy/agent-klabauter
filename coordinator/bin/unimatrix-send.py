@@ -314,8 +314,13 @@ def _read_json(path) -> dict:
     return d if isinstance(d, dict) else {}
 
 
-def _vibe_alive(name) -> str:
+def _vibe_alive(name, target=None) -> str:
+    """ALIVE for a Vibe row: probed by the router row's target sid when it carries one, else by the name."""
     sid, ended = _host_session_id("mistral", "vibe", name)
+    if isinstance(target, str) and target:
+        sid = target
+        ended = ended or "ended_at" in _read_json(_core_module("paths").settings_home() / "host-sessions"
+                                                  / "mistral" / f"{sid}.json")
     if not sid:
         return "unknown"
     vibe = _core_module("adapters.vibe")
@@ -365,7 +370,8 @@ def _far_alive(name) -> str:
     return "yes" if entry and _core_module("protocol").far_liveness_fresh(entry) else "unknown"
 
 
-_ALIVE_PROBES = {"claude": _claude_alive, "vibe": _vibe_alive, "muse": _muse_alive}
+_ROW_TARGET_PROBE_VENDORS = ("vibe", "mistral")
+_ALIVE_PROBES = {"claude": _claude_alive, "muse": _muse_alive}
 
 
 def _alive_cell(row) -> str:
@@ -377,9 +383,13 @@ def _alive_cell(row) -> str:
         return "-"
     if vendor == "agy" and row.get("this_box") is True:
         return _agy_alive(name)
-    if vendor in _ALIVE_PROBES:
+    if vendor in _ALIVE_PROBES or vendor in _ROW_TARGET_PROBE_VENDORS:
         try:
-            return _far_alive(name) if row.get("this_box") is False else _ALIVE_PROBES[vendor](name)
+            if row.get("this_box") is False:
+                return _far_alive(name)
+            if vendor in _ROW_TARGET_PROBE_VENDORS:
+                return _vibe_alive(name, row.get("target"))
+            return _ALIVE_PROBES[vendor](name)
         except Exception:
             return "unknown"
     return "-"
@@ -456,7 +466,46 @@ def _muse_sender(env, parent_of=None) -> str:
     return ""
 
 
-def own_target(env: "_Environ[str]" = os.environ, grok=None):
+def _muse_ancestor_root(parent_of=None) -> str:
+    """The Muse session id whose registered process is the nearest ancestor of this shell, else ''.
+
+    For a Muse-descended shell with no MUSE_* var. Costs one directory read, and none when the registry is absent;
+    a record counts only when `_registered_pid` accepts it and it was written after that process began."""
+    try:
+        muse = _core_module("adapters.muse")
+        root = muse._native_record("x").parent
+        if not root.is_dir():
+            return ""
+        import psutil
+        proto = _core_module("protocol")
+        by_pid = {}
+        for rec in sorted(root.glob("*.json")):
+            if not proto.canonical_session_uuid(rec.stem):
+                continue
+            pid = muse._registered_pid(rec, rec.stem)
+            if not pid or pid in by_pid:
+                continue
+            try:
+                if rec.stat().st_mtime >= psutil.Process(pid).create_time() - 1:
+                    by_pid[pid] = rec.stem
+            except (OSError, psutil.Error):
+                continue
+        if not by_pid:
+            return ""
+        step = parent_of or muse.proc.parent_pid
+        pid = os.getpid()
+        for _ in range(24):
+            if pid in by_pid:
+                return by_pid[pid]
+            if pid is None or pid <= 1:
+                return ""
+            pid = step(pid)
+    except (OSError, ValueError, ImportError):
+        pass
+    return ""
+
+
+def own_target(env: "_Environ[str]" = os.environ, grok=None, parent_of=None) -> str:
     """Native sender session ID; the router verifies its live registry binding."""
     if env.get("MUSE_SESSION_ID") or env.get("MUSE_THREAD_ID"):
         muse = _muse_sender(env)
@@ -466,6 +515,8 @@ def own_target(env: "_Environ[str]" = os.environ, grok=None):
     vibe = _core_module("adapters.vibe").live_sender(env)
     if env.get("VIBE_SESSION_ID") and env["VIBE_SESSION_ID"] != vibe:
         raise ValueError("no matching live Vibe root owns this shell")
+    if not vibe and (ancestor := _muse_ancestor_root(parent_of)):
+        return ancestor
     return (vibe or env.get("CODEX_THREAD_ID") or env.get("ANTIGRAVITY_CONVERSATION_ID")
             or env.get("UNIMATRIX_GROK_SESSION_ID") or env.get("CLAUDE_SESSION_ID")
             or env.get("CLAUDE_CODE_SESSION_ID") or env.get("GROK_SESSION_ID")
@@ -498,6 +549,16 @@ def _vibe_route(target) -> str:
         vibe = _core_module("adapters.vibe")
         if target and vibe.live_sender() == target:
             return vibe.peer_row("mistral", "vibe", target)["name"]
+    except (OSError, ValueError, KeyError):
+        pass
+    return ""
+
+
+def _muse_route(target, parent_of=None) -> str:
+    """The roster route name of the Muse root `target` that owns this shell, else ''."""
+    try:
+        if target and (_muse_sender(os.environ, parent_of) == target or _muse_ancestor_root(parent_of) == target):
+            return _core_module("adapters.muse").roster_row(target)["name"]
     except (OSError, ValueError, KeyError):
         pass
     return ""
@@ -541,7 +602,7 @@ def main(argv=None) -> int:
             print(f"undelivered: {a.to}: {exc}", file=sys.stderr)
             return 1
         req = {"op": "send", "to": a.to, "text": " ".join(a.text), "as_target": target, "as": "cli"}
-        if me := (own_session_name() or _vibe_route(target)):
+        if me := (own_session_name() or _vibe_route(target) or _muse_route(target)):
             req["as_session"] = me
     else:
         p.error("give --to NAME and the message text, or --list")
@@ -579,6 +640,7 @@ def main(argv=None) -> int:
                       agents.get(name, {}).get("vendor", "-"),
                       "stale" if agents.get(name, {}).get("stale") is True
                       else "pending" if agents.get(name, {}).get("leg_mode") == "pending"
+                      else "session" if agents.get(name, {}).get("vendor") == "mistral"  # STATE shows the row kind; the ALIVE column carries liveness
                       else "ready" if name in peers
                       else "mirror-only" if agents.get(name, {}).get("mirror_only") is True else "session",
                       _alive_cell({"name": name, **agents.get(name, {})}),

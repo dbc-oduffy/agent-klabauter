@@ -1996,17 +1996,59 @@ static int pc_key_is(const buf_t *key, const char *name) {
 #define PC_STATE_DIR_ENV "COORDINATOR_RAG_STATE_DIR"
 #define PC_STATE_DIR_POINTER "rag-state-dir"
 
+#define PC_SETTINGS_DIR ".agent-coordinator-settings"
+#define PC_LEGACY_SETTINGS_DIR ".coordinator-claude-settings"
+
+static int pc_dir_exists(const char *base, const char *name) {
+    char p[1024];
+    struct stat st;
+    int n = snprintf(p, sizeof p, "%s/%s", base, name);
+    return n > 0 && (size_t)n < sizeof p && stat(p, &st) == 0;
+}
+
+/* Lexical equality ignoring trailing separators; on Windows also case and
+ * the separator kind. */
+static int pc_path_equal(const char *a, const char *b) {
+    size_t la = strlen(a), lb = strlen(b);
+    while (la > 1 && (a[la - 1] == '/' || a[la - 1] == '\\')) la--;
+    while (lb > 1 && (b[lb - 1] == '/' || b[lb - 1] == '\\')) lb--;
+    if (la != lb) return 0;
+    for (size_t i = 0; i < la; i++) {
+        char x = a[i], y = b[i];
+#ifdef _WIN32
+        if (x == '\\') x = '/';
+        if (y == '\\') y = '/';
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+#endif
+        if (x != y) return 0;
+    }
+    return 1;
+}
+
+/* Same rule as `coordinator_core._settings_home.settings_home`; no memo. */
 static int pc_settings_home(char *dst, size_t cap) {
+    const char *base = getenv("CLAUDE_HOME");
+    if (!base || !base[0]) base = getenv("USERPROFILE");
+    if (!base || !base[0]) base = getenv("HOME");
     const char *sh = getenv("COORDINATOR_SETTINGS_HOME");
     int n;
     if (sh && sh[0]) {
+        if (base && base[0] && pc_dir_exists(base, PC_SETTINGS_DIR)) {
+            char legacy[1024];
+            int ln = snprintf(legacy, sizeof legacy, "%s/%s", base, PC_LEGACY_SETTINGS_DIR);
+            if (ln > 0 && (size_t)ln < sizeof legacy && pc_path_equal(sh, legacy)) {
+                n = snprintf(dst, cap, "%s/%s", base, PC_SETTINGS_DIR);
+                return n > 0 && (size_t)n < cap;
+            }
+        }
         n = snprintf(dst, cap, "%s", sh);
     } else {
-        const char *home = getenv("CLAUDE_HOME");
-        if (!home || !home[0]) home = getenv("USERPROFILE");
-        if (!home || !home[0]) home = getenv("HOME");
-        if (!home || !home[0]) return 0;
-        n = snprintf(dst, cap, "%s/.coordinator-claude-settings", home);
+        if (!base || !base[0]) return 0;
+        const char *name = PC_SETTINGS_DIR;
+        if (!pc_dir_exists(base, PC_SETTINGS_DIR) && pc_dir_exists(base, PC_LEGACY_SETTINGS_DIR))
+            name = PC_LEGACY_SETTINGS_DIR;
+        n = snprintf(dst, cap, "%s/%s", base, name);
     }
     return n > 0 && (size_t)n < cap;
 }
@@ -2936,9 +2978,13 @@ out:
     return r;
 }
 
+int door_hook_op_is_submit(const char *op) {
+    return op && (strcmp(op, DOOR_HOOK_OP_SUBMIT_ASK) == 0 ||
+                  strcmp(op, DOOR_HOOK_OP_SUBMIT_BUG_BLITZ) == 0);
+}
+
 int door_hook_first_read_ms(const char *op) {
-    return (op && strcmp(op, "hooks.submit_engine_ask") == 0) ? DOOR_HOOK_LIVE_READ_MS
-                                                              : DOOR_HOOK_PROBE_MS;
+    return door_hook_op_is_submit(op) ? DOOR_HOOK_LIVE_READ_MS : DOOR_HOOK_PROBE_MS;
 }
 
 int door_hook_read_plan(const char *op, int peer_open, int engine_alive) {
