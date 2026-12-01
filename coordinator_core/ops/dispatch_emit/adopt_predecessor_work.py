@@ -1,7 +1,8 @@
 """``dispatch.adopt_predecessor_work``: a fresh-chain refire adopts the kept uncommitted work of a halted run.
 
 Params: ``run_id`` (the fresh run), ``predecessor`` (a halted or superseded run of the same sizing). Each path
-the predecessor's ``kept.json`` records is credited into the fresh run's ``manifest.json`` ``write_baseline``
+the predecessor's ``kept.json`` records, and each ``evicted.json`` path whose live blob equals its recorded own
+blob, is credited into the fresh run's ``manifest.json`` ``write_baseline``
 (set to HEAD's blob, or null when HEAD lacks it, so the live bytes read as the run's own write) only while the
 live blob carries a recorded print (``write_baseline._carries_print``); a path a foreign rewrite dropped, or that
 is absent, is refused and named. ``run.json`` then records ``adopted_from``; both writes are ``locked_rmw``.
@@ -76,19 +77,22 @@ def _predecessor_refusal(root: Path, run_id: str, predecessor: str, home: Path) 
     return None
 
 
-def _credit(root: Path, kept: dict) -> tuple[dict, dict]:
-    """``(credited {path: baseline value}, refused {path: reason})`` over the predecessor's kept prints."""
+def _credit(root: Path, kept: dict, evicted: Optional[dict] = None) -> tuple[dict, dict]:
+    """``(credited {path: baseline value}, refused {path: reason})`` over the predecessor's kept prints and its
+    ``evicted`` own blobs (``{path: blob sha}``; credited only while the live blob equals the recorded one)."""
     from coordinator_core.git.git_state import head_blobs
     from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
     from coordinator_core.ops.dispatch_emit.write_baseline import _carries_print
 
     held: list[str] = []
     refused: dict[str, str] = {}
-    for rel in sorted(kept):
+    evicted = evicted or {}
+    for rel in sorted({*kept, *evicted}):
         live = fingerprint(root, rel)
+        prints = kept.get(rel, frozenset())
         if live is None:
             refused[rel] = "absent from the worktree"
-        elif live in kept[rel] or any(_carries_print(root, rel, p, live) for p in sorted(kept[rel])):
+        elif live == evicted.get(rel) or live in prints or any(_carries_print(root, rel, p, live) for p in sorted(prints)):
             held.append(rel)
         else:
             refused[rel] = "live blob carries no recorded print (rewritten by foreign work)"
@@ -145,8 +149,9 @@ def _record_adoption(root: Path, run_json: Path, predecessor: str) -> bool:
 def adopt_predecessor_work(root: Path, run_id: str, predecessor: str) -> dict:
     """Adopt ``predecessor``'s kept work into ``run_id``; the handler's body, callable without IPC."""
     from coordinator_core.locked_write import LockTimeout, MutateAbort
-    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.ops.dispatch_emit import ask_contract, halt_tree_evict
     from coordinator_core.ops.dispatch_emit.kept_work import kept_fingerprints
+    from coordinator_core.ops.dispatch_emit.refire_inherited_scope import advise_unparsable
     from coordinator_core.session.declared_writes import declare_write
 
     if run_id == predecessor:
@@ -169,7 +174,9 @@ def adopt_predecessor_work(root: Path, run_id: str, predecessor: str) -> dict:
     prior = run.get(ADOPTED_FROM_FIELD)
     if isinstance(prior, list) and predecessor in prior:
         return reply
-    credited, refused = _credit(root, kept_fingerprints(pred_home))
+    advise_unparsable(pred_home)
+    evicted = {p: e["blob"] for p, e in halt_tree_evict._load(pred_home).items()}
+    credited, refused = _credit(root, kept_fingerprints(pred_home), evicted)
     reply[REFUSED] = refused
     if not credited:
         return reply

@@ -32,9 +32,7 @@ CONTENT_ROOT_KEY = "repos.content_root"
 POINTER_NAME = ".coordinator-content-root"
 
 # compat-fallback: names read only so pre-rename boxes keep resolving.
-_LEGACY_KEY = "repos.doe_claude"  # private-name-ok: compat-fallback
 _LEGACY_POINTER = ".coordinator-content-root"  # private-name-ok: compat-fallback
-_LEGACY_ENGINE_KEY = "engine.working_repos.doe_claude"  # private-name-ok: compat-fallback
 ENGINE_CONTENT_ROOT_KEY = "engine.working_repos.content_root"
 
 
@@ -94,7 +92,7 @@ def read_content_root() -> str:
         value = registry_get(CONTENT_ROOT_KEY) or read_pointer_files(home or None, (POINTER_NAME,))
         if value:
             return value
-        value = registry_get(_LEGACY_KEY) or read_pointer_files(home or None, (_LEGACY_POINTER,))
+        value = read_pointer_files(home or None, (_LEGACY_POINTER,))
         if value:
             return value
     if home or os.environ.get("CLAUDE_PLUGIN_ROOT"):
@@ -121,10 +119,6 @@ def _legacy_pointer_candidates(home: str) -> list[Path]:
 
 def _find_legacy_source(home: str) -> tuple[str, str, Path | None]:
     """(value, source label, legacy pointer file it came from or None); value "" when none resolves."""
-    for key in (_LEGACY_KEY, _LEGACY_ENGINE_KEY):
-        value = registry_get(key)
-        if value:
-            return value, key, None
     for candidate in _legacy_pointer_candidates(home):
         value = _read_pointer(candidate)
         if value:
@@ -133,11 +127,10 @@ def _find_legacy_source(home: str) -> tuple[str, str, Path | None]:
 
 
 def migrate_legacy_config() -> MigrationResult:
-    """Copy a legacy-named root into the content-root registry key and pointer.
+    """Copy a legacy pointer file's root into the content-root registry key and pointer.
 
-    Acts only when `repos.content_root` is absent or empty and a legacy source resolves.
-    Never deletes the legacy pointer file; `registry_set` retires the paired legacy registry
-    key. A second call is a no-op; spawns no process.
+    Acts only when `repos.content_root` is absent or empty and a legacy pointer file resolves.
+    Never deletes the legacy pointer file. A second call is a no-op; spawns no process.
     """
     home, override = _home_context()
     if not (home or override):
@@ -150,9 +143,6 @@ def migrate_legacy_config() -> MigrationResult:
     written = []
     registry_set(CONTENT_ROOT_KEY, value)
     written.append(CONTENT_ROOT_KEY)
-    if registry_get(_LEGACY_ENGINE_KEY) and not _registry_get_exact(ENGINE_CONTENT_ROOT_KEY):
-        registry_set(ENGINE_CONTENT_ROOT_KEY, value)
-        written.append(ENGINE_CONTENT_ROOT_KEY)
     pointer_dir = legacy_pointer.parent if legacy_pointer else settings_home() / "machine-local"
     pointer = pointer_dir / POINTER_NAME
     if not _read_pointer(pointer):

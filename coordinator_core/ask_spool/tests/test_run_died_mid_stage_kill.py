@@ -112,3 +112,27 @@ def test_a_killed_sibling_is_halted_died_mid_stage_and_a_live_one_is_untouched(t
                 proc.wait()
                 if proc.stdin:
                     proc.stdin.close()
+
+
+def test_a_killed_sibling_sharing_a_session_with_a_live_one_is_still_halted(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase_at
+    from coordinator_core.usage import run_locate
+
+    sessions = tmp_path / "sessions"
+    (sessions / "sess-shared").mkdir(parents=True)
+    monkeypatch.setattr(run_locate, "session_dir_for", lambda sid: sessions / sid if (sessions / sid).is_dir() else None)
+    rec_a = _record(tmp_path, SIBLING_A, "sess-shared")
+    rec_b = _record(tmp_path, SIBLING_B, "sess-shared")
+    for rec in (rec_a, rec_b):
+        assert stamp_plan_phase_at(rec)
+    now = time.time() + LATE
+    wf = sessions / "sess-shared" / "subagents" / "workflows" / "wf_b"
+    wf.mkdir(parents=True)
+    journal = wf / "journal.jsonl"
+    journal.write_text(json.dumps({"result": {"run_id": SIBLING_B}}) + "\n", encoding="utf-8")
+    os.utime(journal, (now - 30, now - 30))
+
+    drain._sweep_stalled_launcher_children(str(tmp_path), now)
+
+    assert _marker(tmp_path, SIBLING_A)["halted"] == drain.RUN_DIED_MID_STAGE
+    assert _marker(tmp_path, SIBLING_B) is None

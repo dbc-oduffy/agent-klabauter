@@ -96,11 +96,8 @@ _EXEMPT: Dict[Tuple[str, str], str] = {
         "Same `Popen` constraint as `run_git`: no `timeout=` constructor "
         "parameter. Only a numeric `timeout` arms the `threading.Timer` "
         "watchdog at `_wall_bound(timeout, remote)` that kills the child. "
-        "Callers: testing.baseline_export, objective_calibrate, "
-        "git_maintenance and bug_blitz.worker_clone. The worker_clone legs "
-        "pass `timeout=None` by design (bulk transfer, CLAUDE.md § The "
-        "brightline); its only caller, targeted_run's provision CLI, is not "
-        "reachable from dispatch."
+        "Callers: testing.baseline_export, objective_calibrate and "
+        "git_maintenance."
     ),
 }
 

@@ -32,9 +32,10 @@ import itertools
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from coordinator_core.ask_spool import notice, record
 
@@ -80,6 +81,10 @@ _REFIRE_SESSIONS = frozenset({"stranded-wait", "pending-oracle"})
 #: trap: a launcher or deferred submission names a run whose `scratch/warp` dir only the launcher Workflow writes, which a
 #: headless drain never runs, so each retry re-mints a fresh script and still finds no dir. Terminal after `FIRE_ATTEMPT_CAP`.
 _NO_RUN_DIR = "has no run dir"
+#: invariant: `<id>.fireretry` exists exactly while a minted queued entry's fire is owed; it holds `{"next_attempt_at"}` so the idle tick never reads `.minted` history.
+FIRE_RETRY_SUFFIX = ".fireretry"
+FIRE_RETRY_FIRST_S = 30.0
+FIRE_RETRY_MAX_S = 300.0
 
 Evaluate = Callable[[dict], dict]
 
@@ -365,8 +370,12 @@ def _naming_submitting_repo(payload: dict) -> dict:
     return {**payload, "tool_input": {**tool_input, "args": {**args, "repo": str(Path(disagree[0]))}}}
 
 
-def _mint(root: Path, header: dict, payload: dict, evaluate: Optional[Evaluate], taken: set) -> str:
-    """Mint through the submit hook's own emit path, into the repo the ask was submitted from; the run id, or _Refused."""
+def _mint(
+    root: Path, header: dict, payload: dict, evaluate: Optional[Evaluate], taken: set, reply_out: Optional[dict] = None
+) -> str:
+    """Mint through the submit hook's own emit path, into the repo the ask was submitted from; the run id, or _Refused.
+
+    `reply_out`, when given, receives the envelope's `script_path`, `sha256` and `fire_args` (`_reply_of`)."""
     if evaluate is None:
         from coordinator_core.hooks.submit_engine_ask import evaluate as evaluate_fn
     else:
@@ -381,6 +390,11 @@ def _mint(root: Path, header: dict, payload: dict, evaluate: Optional[Evaluate],
     run_id = (named.group(0) if named else None) or _existing_run(root, header, payload.get("tool_use_id"), taken)
     if not run_id:
         raise _Refused("the submit hook allowed the ask but named no run")
+    if reply_out is not None:
+        from coordinator_core.hooks._engine_ask_gates import _reply_of
+
+        reply = _reply_of(envelope)
+        reply_out.update({k: reply[k] for k in ("script_path", "sha256", "fire_args") if reply.get(k)})
     return run_id
 
 
@@ -454,6 +468,8 @@ def _is_unfireable(header: dict) -> bool:
     failures on an entry spooled over `UNFIREABLE_AGE_S` ago. `header` already carries this failure's `attempts` and `last_error`."""
     if _DRIVEN_BY_SESSION in str(header.get("last_error") or ""):
         return True
+    if header.get("queued"):
+        return False
     if int(header.get("no_run_dir_attempts") or 0) >= FIRE_ATTEMPT_CAP:
         return True
     old = time.time() - float(header.get("spooled_at") or 0) >= UNFIREABLE_AGE_S
@@ -496,6 +512,7 @@ def _withdraw_unfireable(root: str, sid: str, header: dict, payload: bytes, coun
     except (OSError, ValueError):
         return False
     counts["withdrawn"] += 1
+    _revoke_grant(header)
     fields = {"status": "withdrawn", "reason": "unfireable: " + str(header.get("last_error") or ""), "attempts": header["attempts"]}
     if _notify(root, _addressed_to_reader(root, header, payload), fields):
         counts["notified"] += 1
@@ -507,6 +524,8 @@ def _fail(root: str, sid: str, path: str, header: dict, payload: bytes, why: str
     attempts = int(header.get("attempts") or 0) + 1
     streak = int(header.get("no_run_dir_attempts") or 0) + 1 if _NO_RUN_DIR in why else 0
     header = {**header, "attempts": attempts, "last_error": why[:500], "no_run_dir_attempts": streak}
+    if header.get("queued"):
+        header["next_attempt_at"] = time.time() + _backoff(attempts)
     if loaded:
         try:
             _rewrite(path, header, payload)
@@ -520,8 +539,16 @@ def _fail(root: str, sid: str, path: str, header: dict, payload: bytes, why: str
         pass  # the claim stays; _reclaim_stale returns it to pending
     counts["failed"] += 1
     if attempts == 1 or attempts % _FAILURE_NOTICE_EVERY == 0:
-        if _notify(root, header, {"status": "failed", "attempts": attempts, "error": header["last_error"]}):
+        fields = {"status": "failed", "attempts": attempts, "error": header["last_error"]}
+        if _notify(root, header, fields):
             counts["notified"] += 1
+        if header.get("queued") and attempts % _FAILURE_NOTICE_EVERY == 0:
+            _notify_gem(root, sid, header, fields)
+
+
+def _backoff(failures: int) -> float:
+    """Seconds before a queued entry's next attempt after `failures` consecutive failures: 30 s doubling to 300 s."""
+    return min(FIRE_RETRY_MAX_S, FIRE_RETRY_FIRST_S * 2 ** max(0, min(failures, 16) - 1))
 
 
 def _notify_gem(root: str, sid: str, header: dict, fields: dict) -> None:
@@ -532,6 +559,88 @@ def _notify_gem(root: str, sid: str, header: dict, fields: dict) -> None:
             _notify(root, {"spool_id": sid, "session_id": gem}, {**fields, "queued_session": header.get("session_id")})
     except Exception:  # noqa: BLE001 - the submitter's notice already went out
         pass
+
+
+def _retry_path(root: str, sid: str) -> str:
+    return record.entry_path(root, sid, FIRE_RETRY_SUFFIX)
+
+
+def _owe_fire(root: str, sid: str, at: float) -> None:
+    try:
+        _write_json_file(Path(_retry_path(root, sid)), {"next_attempt_at": at})
+    except OSError:
+        pass
+
+
+def _clear_owed_fire(root: str, sid: str) -> None:
+    try:
+        os.unlink(_retry_path(root, sid))
+    except OSError:
+        pass
+
+
+def _owed_fires(root: str) -> dict:
+    """`{spool_id: next_attempt_at}` of every minted queued entry whose fire is owed; one directory listing."""
+    out: dict = {}
+    try:
+        with os.scandir(record.spool_dir(root)) as it:
+            for entry in it:
+                if entry.name.endswith(FIRE_RETRY_SUFFIX):
+                    out[entry.name[: -len(FIRE_RETRY_SUFFIX)]] = float(
+                        _read_json_file(Path(entry.path)).get("next_attempt_at") or 0.0
+                    )
+    except OSError:
+        pass
+    return out
+
+
+def _held_waiting(root: str, sid: str, now: float) -> bool:
+    """True when pending entry `sid` is queued and must stay unclaimed: its next attempt is not due, or a blocker stands."""
+    try:
+        header, _ = record.read_entry(record.entry_path(root, sid))
+    except (OSError, ValueError):
+        return False
+    if not header.get("queued"):
+        return False
+    if float(header.get("next_attempt_at") or 0.0) > now:
+        return True
+    from coordinator_core.ask_spool import held
+
+    return held.evaluate(root, {**header, "spool_id": sid}) != held.READY
+
+
+def _rehold(root: str, sid: str, path: str, header: dict, payload: bytes, release: Any) -> None:
+    """Rewrite the claimed entry once with the blockers a mint named, then return it to pending; no attempt, no notice."""
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    fields = {
+        "queued": True,
+        "typed_blockers": release.blockers,
+        "on_blocker_dead": release.on_blocker_dead or header.get("on_blocker_dead") or stage_wait.ON_BLOCKER_DEAD[0],
+        "held_at": time.time(),
+    }
+    _rewrite(path, {**header, **fields}, payload)
+    record.release(root, sid)
+
+
+def _unmint(root: str, sid: str, header: dict, payload: bytes) -> None:
+    """Return a minted queued entry that never fired to pending, minting afresh next drain: drop the run's stamp and the fire state."""
+    path = record.entry_path(root, sid, record.MINTED_SUFFIX)
+    drop = {
+        "run_id", "minted_at", "minted_here", "fired", "fire_failed", "fire_attempts", "next_attempt_at",
+        "script_path", "sha256", "fire_args", "coalesced_into", "fire_indeterminate",
+    }
+    _rewrite(path, {k: v for k, v in header.items() if k not in drop}, payload)
+    old = header.get("run_id")
+    if isinstance(old, str) and _SAFE_NAME.match(old):
+        from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+        stamp = Path(root) / RUN_DIR_ROOT / old / _SUBMISSION
+        data = _read_json_file(stamp)
+        if any([data.pop(key, None) is not None for key in ("spool_id", "tool_use_id")]):
+            _write_json_file(stamp, data)
+    _clear_owed_fire(root, sid)
+    os.rename(path, record.entry_path(root, sid))
 
 
 def _drain_remote_failover(root: Optional[Path] = None) -> None:
@@ -678,6 +787,7 @@ def _fire_cause(exc: BaseException) -> str:
         "ScriptNotFoundError": "fire_script_absent",
         "FiredDriftError": "fire_script_drifted",
         "PluginDirResolutionError": "fire_plugin_unresolved",
+        "SpawnIndeterminate": "fire_indeterminate",
     }.get(name, "fire_preflight_failed") + f": {name}: {str(exc)[:200]}"
 
 
@@ -700,45 +810,170 @@ def _fire_minted(repo_root: str, fire: Optional[Callable[[Path, str], dict]], no
     Candidates are `.minted` entries stamped `minted_here` with no `fired` and fewer than `FIRE_ATTEMPT_CAP` attempts, whose
     run is still at stage `minted` and whose script exists. `fired` is the fire id (an `already_fired` handle counts: the
     registry dedupes by digest); a failure stamps `fire_failed` (typed cause) and `fire_attempts`, which the sweep quotes in
-    the halt. A fire record that exited with `execution_started` false is a failure, not a fire. Never raises."""
+    the halt. A fire record that exited with `execution_started` false is a failure, not a fire. Never raises.
+
+    A queued entry (`queued` in its header) is owed its fire until it lands: no attempt cap, no mint-age window, retried
+    from `next_attempt_at` (`_backoff`) by any drain, and a fire that raises, refuses or returns no `fire_id` keeps it.
+    One carrying a `fire` spec fires through `op._fire_authorized` as the principal the submission recorded."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 
     root = Path(repo_root)
     try:
         with os.scandir(record.spool_dir(repo_root)) as it:
             names = [
-                e.name for e in it
+                e.name[: -len(record.MINTED_SUFFIX)] for e in it
                 if e.name.endswith(record.MINTED_SUFFIX) and now - e.stat().st_mtime <= MINTED_DISPATCH_DEADLINE_SECONDS
             ]
     except OSError:
         return
+    owed = _owed_fires(repo_root)
+    names += [sid for sid in owed if sid not in names]
     do_fire = fire or _default_fire
-    for name in names:
+    for sid in names:
         try:
-            sid = name[: -len(record.MINTED_SUFFIX)]
             path = record.entry_path(repo_root, sid, record.MINTED_SUFFIX)
-            header, payload = record.read_entry(path)
+            try:
+                header, payload = record.read_entry(path)
+            except (OSError, ValueError):
+                _clear_owed_fire(repo_root, sid)
+                raise
             run_id = header.get("run_id")
+            queued = bool(header.get("queued"))
+            spec = header.get("fire") if isinstance(header.get("fire"), dict) else None
             if not (header.get("minted_here") and isinstance(run_id, str) and _SAFE_NAME.match(run_id)):
                 continue
-            if header.get("fired") or int(header.get("fire_attempts") or 0) >= FIRE_ATTEMPT_CAP:
+            if header.get("fired") or (spec is not None and spec.get("start") is False):
+                _clear_owed_fire(repo_root, sid)
                 continue
-            if not (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").is_file():
+            if queued and float(header.get("next_attempt_at") or 0.0) > now:
                 continue
-            if notice.run_disposition(repo_root, run_id, sid) not in (None, "minted"):
+            if not queued and int(header.get("fire_attempts") or 0) >= FIRE_ATTEMPT_CAP:
+                continue
+            disposition = notice.run_disposition(repo_root, run_id, sid)
+            script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+            if queued and (
+                disposition == "halted" or not script.is_file()
+                or now - float(header.get("minted_at") or now) > _token_ttl()
+            ):
+                _unmint(repo_root, sid, header, payload)
+                continue
+            if not script.is_file():
+                continue
+            if disposition not in (None, "minted"):
+                if queued:
+                    _clear_owed_fire(repo_root, sid)
                 continue
             attempts = int(header.get("fire_attempts") or 0) + 1
             try:
-                handle = do_fire(root, run_id)
+                handle = _reconciled_fire(root, header) if header.get("fire_indeterminate") else None
+                if handle is None:
+                    handle = _fire_entry(root, header, run_id, do_fire, payload)
                 if isinstance(handle, dict) and handle.get("state") == "exited" and handle.get("execution_started") is False:
                     raise RuntimeError(f"fire {handle.get('fire_id')} exited before execution: {handle.get('startup_log_tail') or ''}"[:300])
-                header = {**header, "fired": (handle or {}).get("fire_id") or True, "fire_attempts": attempts}
-                header.pop("fire_failed", None)
+                fire_id = handle.get("fire_id") if isinstance(handle, dict) else None
+                if queued and not (isinstance(fire_id, str) and fire_id.strip()):
+                    raise RuntimeError("the fire returned no fire_id")
+                header = {**header, "fired": fire_id or True, "fire_attempts": attempts}
+                for key in ("fire_failed", "next_attempt_at", "fire_indeterminate"):
+                    header.pop(key, None)
+                _clear_owed_fire(repo_root, sid)
+                _revoke_grant(header)
             except Exception as exc:  # noqa: BLE001 - typed onto the entry; the next drain retries, the sweep quotes it
                 header = {**header, "fire_attempts": attempts, "fire_failed": _fire_cause(exc)}
+                if type(exc).__name__ == "SpawnIndeterminate":
+                    header["fire_indeterminate"] = True
+                if queued:
+                    header["next_attempt_at"] = now + _backoff(attempts)
+                    _owe_fire(repo_root, sid, header["next_attempt_at"])
+                    if attempts == 1 or attempts % _FAILURE_NOTICE_EVERY == 0:
+                        fields = {"status": "fire_failed", "run_id": run_id, "attempts": attempts, "error": header["fire_failed"]}
+                        _notify(repo_root, header, fields)
+                        _notify_gem(repo_root, sid, header, fields)
             _rewrite(path, header, payload)
         except Exception:  # noqa: BLE001 - one unreadable entry never blocks the rest
             continue
+
+
+def _revoke_grant(header: dict) -> None:
+    """Revoke the queue grant a header's `fire` spec carries; never raises."""
+    spec = header.get("fire")
+    if isinstance(spec, dict) and spec.get("token"):
+        from coordinator_core.ops.workflow_fire import queue_grant
+
+        queue_grant.revoke(spec["token"])
+
+
+def _token_ttl() -> float:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    return float(run_token.TTL_SECONDS)
+
+
+def _fire_entry(
+    root: Path, header: dict, run_id: str, do_fire: Callable[[Path, str], dict], payload: bytes = b""
+) -> dict:
+    """Fire a minted entry: through `op._fire_authorized` as the recorded principal when it carries a `fire` spec, else `do_fire`.
+
+    The principal is rebuilt only from a spec whose queue grant verifies against the stored payload, the repo and the bound
+    mint (`queue_grant.verify`); a mismatch raises and nothing launches."""
+    spec = header.get("fire")
+    if not isinstance(spec, dict):
+        return do_fire(root, run_id)
+    import hashlib
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+    from coordinator_core.ops.workflow_fire import authority, op, queue_grant
+
+    recorded = spec.get("principal")
+    if not (isinstance(recorded, dict) and recorded.get("session_id")):
+        raise ValueError("the held entry recorded no principal to fire as")
+    minted = {
+        "run_id": run_id, "script_path": header.get("script_path"), "sha256": header.get("sha256"),
+        "fire_args": header.get("fire_args"),
+    }
+    if not queue_grant.verify(spec, hashlib.sha256(payload).hexdigest(), str(root), minted):
+        raise ValueError("the held entry's queue grant does not verify: its principal, spec, payload or mint changed")
+    principal = authority.Principal(
+        str(recorded["session_id"]), str(recorded.get("role") or "unknown"), {}, bool(recorded.get("grant_verified"))
+    )
+    script = Path(header.get("script_path") or root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs")
+    params: dict = {
+        "script_path": str(script),
+        "expected": header.get("sha256") or hashlib.sha256(script.read_bytes()).hexdigest(),
+        "notify_to": spec.get("notify_to"),
+        "executor": spec.get("executor") or "headless",
+        "backend": spec.get("backend"),
+        "caller_session_id": spec.get("caller_session_id"),
+        "run_id": run_id,
+    }
+    if spec.get("private_engine") is not None:
+        params["private_engine"] = spec["private_engine"]
+    if header.get("fire_args"):
+        params["args"] = header["fire_args"]
+    return op._fire_authorized(params, root, principal)
+
+
+def _reconciled_fire(root: Path, header: dict) -> Optional[dict]:
+    """The registry record of a fire an indeterminate spawn may have made for this entry's script, else None.
+
+    A record that exited with `execution_started` false is not a launch."""
+    import hashlib
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+    from coordinator_core.ops.workflow_fire import fire as fire_registry
+
+    run_id = header.get("run_id")
+    script = Path(header.get("script_path") or root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs")
+    try:
+        digest = header.get("sha256") or hashlib.sha256(script.read_bytes()).hexdigest()
+        for found in fire_registry._list_records(fire_registry._registry_dir(str(root))):
+            if found.get("sha256") == digest and found.get("script_path") == str(script) and not (
+                found.get("state") == "exited" and found.get("execution_started") is False
+            ):
+                return found
+    except (OSError, RuntimeError):
+        return None
+    return None
 
 
 def _halt_minted_without_dispatch(
@@ -803,6 +1038,8 @@ def _sweep_minted_without_dispatch(repo_root: str, now: float) -> None:
             run_id = header.get("run_id")
             age = now - float(header.get("minted_at") or 0)
             if not (isinstance(run_id, str) and _SAFE_NAME.match(run_id)) or age < MINTED_DISPATCH_DEADLINE_SECONDS:
+                continue
+            if os.path.exists(_retry_path(repo_root, sid)):
                 continue
             if notice.run_disposition(repo_root, run_id, sid) != "minted":
                 continue
@@ -1010,6 +1247,9 @@ def _handle_never_launched(
 
     if _has_run_dir(root / RUN_DIR_ROOT / run_id):
         return
+    stamped = _read_json_file(root / RUN_DIR_ROOT / run_id / _SUBMISSION).get("spool_id")
+    if isinstance(stamped, str) and os.path.exists(_retry_path(str(root), stamped)):
+        return
     rd = record_dir(root, run_id)
     warp = ask_warp_run(root, run_id)
     if warp:
@@ -1164,6 +1404,61 @@ def _sweep_minted_never_launched(repo_root: str, now: float, fire: Optional[Call
     return counts
 
 
+_REFRESHING: set = set()
+_REFRESHING_LOCK = threading.Lock()
+
+
+def _refresh_commits_in_background(root: str) -> None:
+    """Run `held.refresh_commits` on a daemon thread, at most one per repo at a time; never raises."""
+    with _REFRESHING_LOCK:
+        if root in _REFRESHING:
+            return
+        _REFRESHING.add(root)
+
+    def work() -> None:
+        try:
+            from coordinator_core.ask_spool import held
+
+            held.refresh_commits(root)
+        except Exception:  # noqa: BLE001 - the next tick refreshes again
+            pass
+        finally:
+            with _REFRESHING_LOCK:
+                _REFRESHING.discard(root)
+
+    threading.Thread(target=work, name="held-commit-refresh", daemon=True).start()
+
+
+def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Optional[float] = None) -> bool:
+    """One idle-tick pass over each served repo's held and fire-owed entries; True while any exists (a dead-blocker hold excepted).
+
+    Spawns nothing in-thread and writes only a PM flag for a newly dead blocker set; the `commit_landed` cache is refreshed on a background thread. `kick(repo)` is called once per repo
+    holding a newly ready entry or a fire retry that is due, and drains it without a session or request. Never raises."""
+    from coordinator_core.ask_spool import held
+
+    moment = time.time() if now is None else now
+    busy = False
+    for repo in repos:
+        root = str(repo)
+        try:
+            entries = held.held_entries(root)
+            if held.commit_blockers(root, entries):
+                _refresh_commits_in_background(root)
+            due = False
+            for sid, header in entries:
+                verdict = held.evaluate(root, {**header, "spool_id": sid})
+                busy = busy or verdict != held.DEAD
+                due = due or (verdict == held.READY and float(header.get("next_attempt_at") or 0.0) <= moment)
+            for at in _owed_fires(root).values():
+                busy = True
+                due = due or at <= moment
+            if due:
+                kick(Path(root))
+        except Exception:  # noqa: BLE001 - no held-ask failure may escape the idle tick
+            continue
+    return busy
+
+
 def run(
     repo_root: str,
     *,
@@ -1193,7 +1488,10 @@ def run(
     by_ask: dict = {}  # normalized bare-ask hash -> the run this drain holds, so an identical entry joins it
     seen: set = set()
     attempted: set = set()
+    clock = time.time() if now is None else now
     for sid in itertools.chain(_pending_passes(repo_root, seen), _late_duplicates(repo_root, seen, by_key)):
+        if _held_waiting(repo_root, sid, clock):
+            continue
         path = record.claim(repo_root, sid)
         if path is None:
             continue
@@ -1203,9 +1501,14 @@ def run(
         loaded = False
         why: Optional[str] = None
         superseded: Optional[str] = None
+        reheld: Any = None
+        reply: dict = {}
         try:
             header, payload = record.read_entry(path)
             loaded = True
+            if header.get("queued") and not header.get("released"):
+                header = {**header, "released": True}
+                _rewrite(path, header, payload)
             parsed: Any = json.loads(payload)
             if not isinstance(parsed, dict):
                 raise ValueError("the spooled payload is not a JSON object")
@@ -1240,8 +1543,18 @@ def run(
                         raise RuntimeError("the superseded entry could not be withdrawn")
                 minted_now = run_id is None
                 if run_id is None and superseded is None:
-                    run_id = _mint(root, header, parsed, evaluate, taken)
-                if superseded is None and not os.path.isdir(root / RUN_DIR_ROOT / run_id):
+                    from coordinator_core.ask_spool import held
+
+                    with held.releasing(repo_root, sid) as release:
+                        try:
+                            run_id = _mint(root, header, parsed, evaluate, taken, reply if header.get("queued") else None)
+                        except _Refused:
+                            if release.blockers is None:
+                                raise
+                    if release.blockers is not None:
+                        _rehold(repo_root, sid, path, header, payload, release)
+                        reheld = release
+                if reheld is None and superseded is None and not os.path.isdir(root / RUN_DIR_ROOT / run_id):
                     raise RuntimeError(
                         f"run {run_id} {_NO_RUN_DIR}: a launcher or deferred submission starts only inside a session; "
                         "re-submit it from one"
@@ -1249,8 +1562,11 @@ def run(
         except Exception as exc:  # BaseException (a kill) leaves the claim for the stale reclaim
             _fail(repo_root, sid, path, header, payload, f"{type(exc).__name__}: {exc}", counts, loaded)
             continue
+        if reheld is not None:
+            continue
         if why or superseded:
             counts["withdrawn"] += 1
+            _revoke_grant(header)
             fields = {"status": "withdrawn", "reason": "stale: " + why} if why else {
                 "status": "withdrawn", "reason": "superseded", "run_id": superseded,
             }
@@ -1263,12 +1579,24 @@ def run(
             by_ask[ask_hash] = run_id
         stamped = {**header, "run_id": run_id, "minted_at": time.time()}
         if minted_now and not coalesced:
-            stamped["minted_here"] = True  # no session holds a launcher: the engine fires it (`_fire_minted`)
+            spec = header.get("fire") if isinstance(header.get("fire"), dict) else {}
+            stamped.update(reply)
+            if spec.get("start") is not False:
+                stamped["minted_here"] = True  # no session holds a launcher: the engine fires it (`_fire_minted`)
+                if header.get("queued"):
+                    _owe_fire(repo_root, sid, 0.0)
         if coalesced:
             stamped["coalesced_into"] = run_id
         else:
             taken.add(run_id)
             _stamp(root, run_id, sid)
+        if stamped.get("minted_here") and isinstance(stamped.get("fire"), dict):
+            from coordinator_core.ops.workflow_fire import queue_grant
+
+            queue_grant.bind(
+                str(stamped["fire"].get("token") or ""), run_id, stamped.get("script_path"), stamped.get("sha256"),
+                stamped.get("fire_args"),
+            )
         try:
             _rewrite(path, stamped, payload)
         except OSError:

@@ -8,11 +8,8 @@ Disposition: naked-Python DIRECT PORT (recipe section 2.5:
 C:/coordinator-content-repo/scratch/subagent-sandbox/bash-to-python-migration/W4a-sessionstart-recipe.md).
 
 Ported behavior, in order:
-  1. Bounded ".uproject" search: cwd-relative, maxdepth 3 (matches the bash
-     oracle's "find . -maxdepth 3 -name *.uproject -print -quit" -- NOT the
-     "find /" root-anchor hazard the repo's install-time guard blocks). Silent
-     (empty banner, no stderr) when no match -- this hook is conditional-fire
-     and near-zero-cost on non-UE repos.
+  1. `ue_project_detection.ue_evidence(cwd)`: the declaration, else a root ".uproject".
+     Silent (empty banner, no stderr) for any other repo.
   2. Per-project plugin-gating auto-bootstrap: reads "<cwd>/.claude/settings.json"
      natively (no jq subprocess) and decides one of three outcomes:
        a. explicit enabledPlugins["example-game-repo-control@example-game-workbench-repo"] == false
@@ -25,7 +22,7 @@ Ported behavior, in order:
           dependency of any kind).
        c. override already true -> no action, no message (falls through both
           branches, mirroring the bash elif chain where no branch fires).
-  3. UE PROJECT DETECTED banner -- emitted whenever a ".uproject" was found
+  3. UE PROJECT DETECTED banner -- emitted for every Unreal repo
      (unconditional on the bootstrap outcome). Held to the agent-facing
      message register (docs/wiki/guard-messaging.md, Register); no golden
      artifact pins its wording, only test_ue_knowledge_distrust_message_text.py.
@@ -53,10 +50,9 @@ import os
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from coordinator_core.ue_project_detection import SKIP_SEGMENTS, declared_ue
+from coordinator_core.ue_project_detection import root_uprojects, ue_evidence
 
 _OVERRIDE_KEY = "example-game-repo-control@example-game-workbench-repo"
-_MAX_DEPTH = 3
 
 # The full set of plugin keys claude-ue-bootstrap.sh wrote/merged to true.
 # Mirrors that script's EXPECTED_KEYS array verbatim (C5 port target).
@@ -72,38 +68,8 @@ _BOOTSTRAP_KEYS = (
 
 class DistrustResult(NamedTuple):
 
-    banner: str  # UE PROJECT DETECTED heredoc text, or "" if no .uproject found
+    banner: str  # UE PROJECT DETECTED heredoc text, or "" when not an Unreal repo
     stderr_lines: list[str]
-
-
-def _find_uproject(start_dir: str, max_depth: int = _MAX_DEPTH) -> Optional[str]:
-    start = Path(start_dir)
-
-    def _walk(dir_path: Path, depth: int) -> Optional[str]:
-        try:
-            entries = sorted(os.scandir(dir_path), key=lambda e: e.name)
-        except OSError:
-            return None
-
-        subdirs: list[os.DirEntry] = []
-        for entry in entries:
-            try:
-                is_dir = entry.is_dir(follow_symlinks=False)
-            except OSError:
-                continue
-            if not is_dir and entry.name.endswith(".uproject"):
-                return str(Path(dir_path) / entry.name)
-            if is_dir and entry.name not in SKIP_SEGMENTS:
-                subdirs.append(entry)
-
-        if depth < max_depth:
-            for sub in subdirs:
-                found = _walk(Path(dir_path) / sub.name, depth + 1)
-                if found is not None:
-                    return found
-        return None
-
-    return _walk(start, 0)
 
 
 def _read_override_value(settings_path: Path) -> tuple[bool, Optional[bool]]:
@@ -207,21 +173,18 @@ def run(cwd: str, plugin_root: str) -> DistrustResult:
     """Full ue-knowledge-distrust.sh port: detect, gate, bootstrap, banner.
 
     Args:
-      cwd: the working directory to search (bash oracle used "$(pwd)").
+      cwd: the repo root to judge (bash oracle used "$(pwd)").
       plugin_root: the DoE coordinator plugin root (bash oracle derived this
         from "${BASH_SOURCE[0]}/../.."; the DoE stub passes it explicitly --
         it owns bin/claude-ue-bootstrap.py, not agent-klabauter).
     """
     stderr_lines: list[str] = []
 
-    if declared_ue(cwd) is False:
+    evidence = ue_evidence(cwd)
+    if not evidence:
         return DistrustResult(banner="", stderr_lines=stderr_lines)
 
-    uproject = _find_uproject(cwd)
-    if uproject is None:
-        return DistrustResult(banner="", stderr_lines=stderr_lines)
-
-    project_name = Path(uproject).stem
+    project_name = Path(next(iter(root_uprojects(cwd)), Path(cwd).resolve().name)).stem
 
     settings_path = Path(cwd) / ".claude" / "settings.json"
     exists, value = _read_override_value(settings_path)

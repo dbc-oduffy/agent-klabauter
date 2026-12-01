@@ -16,7 +16,7 @@ from typing import Any, Iterator, Mapping, Optional
 
 import pytest
 
-DOE_REPO_KEY = "repos.doe_claude"
+DOE_REPO_KEY = "repos.content_root"
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "doe_parity"
 _PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"
 _SCRIPT_TIMEOUT_S = 60
@@ -30,7 +30,7 @@ def content_root() -> Path:
         try:
             from claude_machine_local import repos
 
-            root = Path(str(repos.doe_claude))
+            root = Path(str(repos.content_root))
         finally:
             sys.path.pop(0)
     except Exception:  # noqa: BLE001

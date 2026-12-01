@@ -23,6 +23,14 @@ WAITER_SIZING = "state/sizings/waiter.yaml"
 BOUND = staged_stall.STAGED_STALL_BOUND_SECS
 
 
+
+@pytest.fixture(autouse=True)
+def _no_epochs(monkeypatch: pytest.MonkeyPatch) -> None:
+    # trap: fixture `.git` dirs and session journals are born at test time, after the stamped run activity;
+    # the epoch gate would skip every run.
+    monkeypatch.setattr(staged_stall, "checkout_epoch", lambda repo_root: None)
+    monkeypatch.setattr(staged_stall, "session_epoch", lambda stage: None)
+
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))

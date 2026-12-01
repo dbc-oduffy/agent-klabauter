@@ -39,7 +39,7 @@ from coordinator_core.ops.check_posix_exec_assumptions import (  # noqa: E402
     EXEMPTIONS,
     IMPLICIT_ENCODING_CLASSES,
     PREFIX_EXCLUDABLE_CLASSES,
-    REPO_DOE_CLAUDE,
+    REPO_CONTENT_ROOT,
     REPO_PROJECT_MAKIMA,
     REPORT_ONLY_CLASSES,
     TIER_A_CLASSES,
@@ -2094,7 +2094,7 @@ def test_migrated_m8_snapshot_entries_are_still_excluded_after_migration(tmp_pat
 
     result = scan(repo)
 
-    assert repo_key_for_root(repo) == REPO_DOE_CLAUDE
+    assert repo_key_for_root(repo) == REPO_CONTENT_ROOT
     for name in (
         "block_subagent_commit.py",
         "block_subagent_destructive_action.py",
@@ -2130,8 +2130,8 @@ def test_doe_scan_skips_the_mirrored_agent_klabauter_bin_but_still_sees_its_own_
 
     result = scan(repo)
 
-    assert repo_key_for_root(repo) == REPO_DOE_CLAUDE
-    assert is_prefix_excluded("coordinator/bin/lib/mirrored.py", REPO_DOE_CLAUDE)
+    assert repo_key_for_root(repo) == REPO_CONTENT_ROOT
+    assert is_prefix_excluded("coordinator/bin/lib/mirrored.py", REPO_CONTENT_ROOT)
     assert "coordinator/bin/lib/mirrored.py" not in result["posix_mode_bits"]
     assert "coordinator/lib/live.py" in result["posix_mode_bits"]
 

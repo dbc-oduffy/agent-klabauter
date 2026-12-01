@@ -95,6 +95,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ue_project_detection import declared_ue
 
 
 _CREATIONFLAGS = no_console_creationflags()
@@ -126,7 +127,7 @@ def _is_ue_repo(root: str) -> int:
     Mirrors the bash oracle's tri-state _srd_is_ue_repo: scans for
     `*.uproject` files at depth 1 (immediate children only) -- deeper
     .uproject files are engine samples/sub-projects and do not make the root
-    a first-class UE consumer.
+    a first-class UE consumer. A declaration outranks them.
 
     # --- Tier 2 (behaviour change -- PM sign-off required) ---
     NOTE: uses `os.scandir()`, NOT `Path.glob("*.uproject")` -- `Path.glob()`'s
@@ -153,6 +154,10 @@ def _is_ue_repo(root: str) -> int:
         )
         return 2
 
+    declared = declared_ue(root)
+    if declared is False:
+        return 1
+
     try:
         with os.scandir(root) as it:
             uproject_files = [
@@ -175,7 +180,7 @@ def _is_ue_repo(root: str) -> int:
 
     count = len(uproject_files)
     if count == 0:
-        return 1
+        return 0 if declared else 1
     if count == 1:
         return 0
 

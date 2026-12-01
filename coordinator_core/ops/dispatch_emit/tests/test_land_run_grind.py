@@ -379,110 +379,79 @@ def test_land_green_rows_refuses_malformed_params(repo) -> None:
     assert out["committed"] is False and out["refused"] == "grind-params"
 
 
-@pytest.fixture
-def clone_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A clean repo plus its run clone: `(main, clone)`; main's tracked files equal HEAD."""
-    import tempfile
+def _record_images(root: Path, row_id: str, pre: dict, post: dict) -> None:
+    """Write a row's ``images.json`` over ``{path: bytes | None}`` pre and post images, blobs in the object store."""
+    import json
 
-    from coordinator_core.bug_blitz import worker_clone
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import write_object
+    from coordinator_core.ops.dispatch_emit import grind_commit_contract as contract
 
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
-    root = tmp_path / "proj"
-    root.mkdir()
-    _git(["init", "-q"], root)
-    _git(["config", "user.email", "t@example.com"], root)
-    _git(["config", "user.name", "t"], root)
-    for name in ("a.py", "b.py", "gone.py"):
-        (root / name).write_text("x = 1\n", encoding="utf-8")
-    _git(["add", "."], root)
-    _git(["commit", "-q", "-m", "seed"], root)
-    return root, worker_clone.provision(root, RUN, is_live=lambda _r, _i: False)
+    common = resolve_git_common_dir(root)
+
+    def shas(images: dict) -> dict:
+        return {p: None if b is None else write_object(common, b"blob", b) for p, b in images.items()}
+
+    target = root / contract.row_images_rel(RUN, row_id)
+    target.mkdir(parents=True, exist_ok=True)
+    (target / contract.IMAGE_RECORD_FILE).write_text(json.dumps({"pre": shas(pre), "post": shas(post)}), encoding="utf-8")
 
 
-def _clone_call(root: Path, clone: Path, rows, **extra) -> dict:
-    return _call(root, rows, grind={"work_root": str(clone)}, **extra)
-
-
-def test_clone_run_lands_the_clones_bytes_and_leaves_main_untouched_until_then(clone_repo) -> None:
-    root, clone = clone_repo
-    (clone / "a.py").write_text("x = 'fixed'\n", encoding="utf-8")
-    (clone / "new.py").write_text("y = 1\n", encoding="utf-8")
-    assert (root / "a.py").read_text(encoding="utf-8") == "x = 1\n" and not (root / "new.py").exists()
-    head = _git(["rev-parse", "HEAD"], root).strip()
-    out = _clone_call(root, clone, [_row("r1", ["a.py", "new.py"])])
+def test_peer_hunk_in_the_same_file_stays_uncommitted_and_on_disk(repo) -> None:
+    base = "".join(f"line {i}\n" for i in range(10))
+    mine = base.replace("line 0\n", "line 0 fixed\n")
+    (repo / "a.py").write_text(base, encoding="utf-8")
+    _git(["add", "a.py"], repo)
+    _git(["commit", "-q", "-m", "base"], repo)
+    peer = mine.replace("line 9\n", "line 9 peer\n")
+    write_seen_by_git(repo / "a.py", peer)
+    _record_images(repo, "r1", {"a.py": base.encode()}, {"a.py": mine.encode()})
+    out = _call(repo, [_row("r1", ["a.py"])])
     assert out["committed"] is True and out["stranded"] == []
-    assert _git(["rev-list", "--count", f"{head}..HEAD"], root).strip() == "1"
-    assert _head_files(root) == {"a.py", "new.py"}
-    assert _git(["show", "HEAD:a.py"], root) == "x = 'fixed'\n"
-    assert (root / "a.py").read_text(encoding="utf-8") == "x = 'fixed'\n"
-    assert (root / "new.py").read_text(encoding="utf-8") == "y = 1\n"
-    assert _status(root) == {}
+    assert _git(["show", "HEAD:a.py"], repo) == mine
+    assert (repo / "a.py").read_text(encoding="utf-8") == peer
+    assert _status(repo)["a.py"] == " M"
 
 
-def test_clone_run_does_not_overwrite_a_path_a_peer_dirtied_in_main(clone_repo) -> None:
-    root, clone = clone_repo
-    (clone / "a.py").write_text("x = 'fixed'\n", encoding="utf-8")
-    (clone / "b.py").write_text("x = 'fixed b'\n", encoding="utf-8")
-    write_seen_by_git(root / "b.py", "x = 'peer'\n")
-    out = _clone_call(root, clone, [_row("r1", ["a.py", "b.py"])])
-    assert out["committed"] is True
-    assert _git(["show", "HEAD:b.py"], root) == "x = 'fixed b'\n"
-    assert (root / "b.py").read_text(encoding="utf-8") == "x = 'peer'\n"
-    assert [(s["path"], s["reason"]) for s in out["stranded"]] == [("b.py", "peer-dirty-in-main")]
-    assert (root / "a.py").read_text(encoding="utf-8") == "x = 'fixed'\n"
+def test_fix_row_whose_fix_path_is_unchanged_is_held_and_the_changed_control_lands(repo) -> None:
+    _git(["checkout", "--", "a.py"], repo)
+    row = {**_row("r1", ["a.py", "b.py"]), "fix_paths": ["a.py"]}
+    head = _git(["rev-parse", "HEAD"], repo)
+    out = _call(repo, [row])
+    assert out["committed"] is False and _git(["rev-parse", "HEAD"], repo) == head
+    assert out["unlanded"] == [{"row_id": "r1", "reason": "no fix path changed; the row stays open"}]
+    write_seen_by_git(repo / "a.py", "x = 'fixed'\n")
+    out = _call(repo, [row])
+    assert out["committed"] is True and out["unlanded"] == [] and _head_files(repo) == {"a.py", "b.py"}
 
 
-def test_clone_run_lands_a_deletion_main_still_holds_clean(clone_repo) -> None:
-    root, clone = clone_repo
-    (clone / "gone.py").unlink()
-    out = _clone_call(root, clone, [_row("r1", [], deleted=["gone.py"])])
-    assert out["committed"] is True and not (root / "gone.py").exists()
-    assert "gone.py" not in _git(["ls-tree", "-r", "--name-only", "HEAD"], root).split()
+def test_fix_path_with_foreign_dirt_and_equal_images_is_held(repo) -> None:
+    _record_images(repo, "r1", {"a.py": b"x = 1\n"}, {"a.py": b"x = 1\n"})
+    row = {**_row("r1", ["a.py", "b.py"]), "fix_paths": ["a.py"]}
+    head = _git(["rev-parse", "HEAD"], repo)
+    out = _call(repo, [row])
+    assert out["committed"] is False and _git(["rev-parse", "HEAD"], repo) == head
+    assert out["unlanded"] == [{"row_id": "r1", "reason": "no fix path changed; the row stays open"}]
+    assert (repo / "a.py").read_text(encoding="utf-8") == "x = 2\n"
 
 
-def test_clone_run_holds_a_deletion_of_a_file_a_peer_dirtied_in_main(clone_repo) -> None:
-    root, clone = clone_repo
-    (clone / "gone.py").unlink()
-    write_seen_by_git(root / "gone.py", "x = 'peer'\n")
-    head = _git(["rev-parse", "HEAD"], root)
-    out = _clone_call(root, clone, [_row("r1", [], deleted=["gone.py"])])
-    assert out["committed"] is False and _git(["rev-parse", "HEAD"], root) == head
-    assert [(d["path"], d["reason"]) for d in out["dropped"]] == [("gone.py", "peer-dirty-in-main")]
-    assert (root / "gone.py").read_text(encoding="utf-8") == "x = 'peer'\n"
+def test_fix_path_with_differing_images_lands(repo) -> None:
+    _record_images(repo, "r1", {"a.py": b"x = 1\n"}, {"a.py": b"x = 2\n"})
+    out = _call(repo, [{**_row("r1", ["a.py"]), "fix_paths": ["a.py"]}])
+    assert out["committed"] is True and out["unlanded"] == [] and _head_files(repo) == {"a.py"}
 
 
-def test_clone_run_reaps_the_clone_after_the_landing_and_keeps_it_when_nothing_landed(clone_repo) -> None:
-    from coordinator_core.bug_blitz import worker_clone
-
-    root, clone = clone_repo
-    assert _clone_call(root, clone, [_row("r1", ["a.py"])])["committed"] is False
-    assert worker_clone.clone_root(root, RUN) is not None
-    (clone / "a.py").write_text("x = 'fixed'\n", encoding="utf-8")
-    assert _clone_call(root, clone, [_row("r1", ["a.py"])])["committed"] is True
-    assert worker_clone.clone_root(root, RUN) is None and not clone.exists()
-
-
-def test_clone_run_per_row_lands_each_row_then_reaps_once(clone_repo) -> None:
-    from coordinator_core.bug_blitz import worker_clone
-
-    root, clone = clone_repo
-    (clone / "a.py").write_text("x = 'a'\n", encoding="utf-8")
-    (clone / "b.py").write_text("x = 'b'\n", encoding="utf-8")
-    out = _call(root, [_row("r1", ["a.py"]), _row("r2", ["b.py"])], grind={"work_root": str(clone), "per_row": True})
-    assert [c["row_id"] for c in out["commits"]] == ["r1", "r2"]
-    assert _git(["show", "HEAD:b.py"], root) == "x = 'b'\n"
-    assert worker_clone.clone_root(root, RUN) is None
-
-
-def test_a_work_root_that_is_not_the_runs_clone_is_refused_before_any_write(clone_repo, tmp_path: Path) -> None:
-    root, clone = clone_repo
-    other = tmp_path / "elsewhere"
-    other.mkdir()
-    (other / "a.py").write_text("x = 'evil'\n", encoding="utf-8")
-    head = _git(["rev-parse", "HEAD"], root)
-    out = _call(root, [_row("r1", ["a.py"])], grind={"work_root": str(other)})
+@pytest.mark.parametrize("extra", [{}, {"per_row": True}])
+def test_a_grind_carrying_work_root_is_refused_before_the_token_redeem_or_any_write(repo, tmp_path: Path, extra) -> None:
+    token = run_token.mint(repo, RUN, "run.mjs")
+    head = _git(["rev-parse", "HEAD"], repo)
+    out = _call(
+        repo, [_row("r1", ["a.py"]), _row("r2", ["b.py"])],
+        grind={"work_root": str(tmp_path / "elsewhere"), **extra}, run_token=token,
+    )
     assert out["committed"] is False and out["refused"] == "work-root"
-    assert _git(["rev-parse", "HEAD"], root) == head and (root / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert _git(["rev-parse", "HEAD"], repo) == head and (repo / "a.py").read_text(encoding="utf-8") == "x = 2\n"
+    assert run_token.admits(repo, RUN, token, "run.mjs")
 
 
 def _fix_row(row_id, paths):
@@ -588,71 +557,10 @@ def test_resumed_per_row_run_on_a_spent_token_relands_nothing(repo) -> None:
     assert _git(["rev-parse", "HEAD"], repo) == head
 
 
-def _linked_outside(clone: Path, outside: Path) -> None:
-    outside.mkdir()
-    (outside / "secret.py").write_text("x = 'outside'\n", encoding="utf-8")
-    (clone / "link.py").symlink_to(outside / "secret.py")
-    (clone / "linkdir").symlink_to(outside, target_is_directory=True)
-
-
-@pytest.mark.skipif(not hasattr(Path, "symlink_to"), reason="symlinks unavailable")
-@pytest.mark.parametrize("escaping", ["link.py", "linkdir/secret.py"])
-def test_clone_run_drops_a_path_whose_link_resolves_outside_the_clone_and_lands_the_in_root_control(
-    clone_repo, tmp_path: Path, escaping: str,
-) -> None:
-    root, clone = clone_repo
-    outside = tmp_path / "outside"
-    try:
-        _linked_outside(clone, outside)
-    except OSError:
-        pytest.skip("symlinks not permitted")
-    (clone / "a.py").write_text("x = 'fixed'\n", encoding="utf-8")
-    out = _call(
-        root, [_row("r1", ["a.py"]), _row("r2", [escaping])],
-        grind={"work_root": str(clone), "per_row": True},
-    )
-    assert [c["row_id"] for c in out["commits"]] == ["r1"]
-    assert {(d["row_id"], d["reason"]) for d in out["dropped"]} == {("r2", land_run_grind.DROP_OUTSIDE_CLONE)}
-    assert [u["row_id"] for u in out["unlanded"]] == ["r2"]
-    assert _git(["show", "HEAD:a.py"], root) == "x = 'fixed'\n"
-    assert "outside" not in _git(["log", "-p", "--all"], root)
-    assert (outside / "secret.py").read_text(encoding="utf-8") == "x = 'outside'\n"
-
-
-def test_clone_run_drops_a_non_regular_clone_path_and_lands_the_in_root_control(clone_repo) -> None:
-    root, clone = clone_repo
-    (clone / "dir.py").mkdir()
-    (clone / "a.py").write_text("x = 'fixed'\n", encoding="utf-8")
-    out = _call(
-        root, [_row("r1", ["a.py"]), _row("r2", ["dir.py"])],
-        grind={"work_root": str(clone), "per_row": True},
-    )
-    assert [c["row_id"] for c in out["commits"]] == ["r1"]
-    assert {(d["row_id"], d["reason"]) for d in out["dropped"]} == {("r2", land_run_grind.DROP_UNREADABLE_CLONE)}
-    assert [u["row_id"] for u in out["unlanded"]] == ["r2"]
-
-
-def test_clone_run_holds_a_fixed_row_whose_fix_paths_did_not_change_and_lands_the_changed_control(clone_repo) -> None:
-    root, clone = clone_repo
-    (clone / "b.py").write_text("x = 'only the row path moved'\n", encoding="utf-8")
-    out = _call(
-        root, [{**_row("r1", ["a.py", "b.py"]), "fix_paths": ["a.py"]}],
-        grind={"work_root": str(clone), "per_row": True},
-    )
-    assert out["committed"] is False and not out.get("commits")
-    assert out["unlanded"] == [{"row_id": "r1", "reason": "no fix path changed in the worker clone; the row stays open"}]
-    (clone / "a.py").write_text("x = 'fixed'\n", encoding="utf-8")
-    out = _call(
-        root, [{**_row("r1", ["a.py", "b.py"]), "fix_paths": ["a.py"]}],
-        grind={"work_root": str(clone), "per_row": True},
-    )
-    assert [r["row_id"] for r in out["rows"]] == ["r1"] and out["unlanded"] == [] and out["committed"] is True
-
-
 @pytest.mark.parametrize("sha", ["", "   ", None])
 def test_per_row_landing_with_an_empty_receipt_sha_reports_no_commit(repo, monkeypatch: pytest.MonkeyPatch, sha) -> None:
     monkeypatch.setattr(
-        land_run_grind, "_commit_grind_rows_once",
+        land_run_grind, "commit_grind_rows",
         lambda *a, **k: {"committed": True, "sha": sha, "rows": [{"row_id": "r1", "outcome": "fixed", "sha": sha}]},
     )
     out = land_run_grind.land_green_rows(

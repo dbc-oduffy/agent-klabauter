@@ -126,9 +126,17 @@ def _without_auto_approve(extra: list[str]) -> list[str]:
     return [a for a in extra if a not in (AUTO_APPROVE, "--yolo")]
 
 
+def _resumes(extra: list[str]) -> bool:
+    return any(a in ("-c", "--continue", "--resume") or a.startswith("--resume=") for a in extra)
+
+
 def interactive_argv(binary: str, extra: list[str]) -> list[str]:
-    """Interactive launch. Extra args are the caller's."""
-    return [binary, *_permission_flags(extra), *_plan_flags(extra), *extra]
+    """Interactive launch. Extra args are the caller's.
+
+    external-constraint: Vibe refuses --model and --thinking on a resumed session.
+    """
+    plan = [] if _resumes(extra) else _plan_flags(extra)
+    return [binary, *_permission_flags(extra), *plan, *extra]
 
 
 def headless_argv(binary: str, text: str, extra: list[str] | None = None) -> list[str]:

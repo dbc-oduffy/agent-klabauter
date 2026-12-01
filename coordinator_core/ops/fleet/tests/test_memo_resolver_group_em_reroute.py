@@ -42,7 +42,7 @@ def _central(env: Path, root: Path) -> None:
     schemas.mkdir(parents=True, exist_ok=True)
     (schemas / "coordinator-registry.manifest.json").write_text(
         json.dumps({"identity": {"repoAliases": [], "redirectAliases": [],
-                                 "centralReceiverIds": ["coordinator-content-repo-em"]}}),
+                                 "centralReceiverIds": ["content-root-em"]}}),
         encoding="utf-8",
     )
     (env / "settings" / "machine-local" / ".coordinator-content-root").write_text(
@@ -75,12 +75,12 @@ def test_gem_ids_and_home_path_resolve_to_the_home_inbox(env, monkeypatch):
     _central(env, doe)
     home = _home(env)
     _no_spawn(monkeypatch)
-    assert resolve_receiver_inbox("coordinator-content-repo-em")[0] == doe / "state" / "cross-repo" / "inbox"
+    assert resolve_receiver_inbox("content-root-em")[0] == doe / "state" / "cross-repo" / "inbox"
     for rid in (*GEM_IDS, str(home)):
         inbox, root, repos = resolve_receiver_inbox(rid)
         assert inbox == home / "state" / "cross-repo" / "inbox", rid
         assert root == home, rid
-        assert "repos.doe_claude" in repos
+        assert "repos.content_root" in repos
     assert reroute_owner("group-em-em") is None
 
 
@@ -121,7 +121,7 @@ def test_ordinary_receivers_unchanged(env):
     doe.mkdir()
     _central(env, doe)
     home = _home(env)
-    inbox, root, _ = resolve_receiver_inbox("coordinator-content-repo-em")
+    inbox, root, _ = resolve_receiver_inbox("content-root-em")
     assert (inbox, root) == (home / "state" / "cross-repo" / "inbox", home)
     assert resolve_receiver_inbox("typo-nonsense-em")[:2] == (None, None)
 

@@ -204,6 +204,55 @@ def _registered_name(session_id: str) -> str:
         return UNKNOWN
 
 
+def _display_name(session_id: str) -> Optional[str]:
+    """Muse's own name for the session when the roster would show it, else None."""
+    try:
+        if not _safe_id(session_id):
+            return None
+        bin_dir = str(Path(__file__).resolve().parent)
+        if bin_dir not in sys.path:
+            sys.path.insert(0, bin_dir)
+        from _unimatrix.adapters import muse
+
+        shown = muse.display_names([*muse._live_sids(), session_id])
+        name = shown[session_id]
+        return name if name and muse.roster_row(session_id, shown)["name"] == name else None
+    except Exception:
+        return None
+
+
+_LOG_TAILS: dict = {}
+
+
+def _read_model_events(log: Path):
+    """(model, newest prompt tokens, summed usage) of one log, reading only what was appended since the last call."""
+    offset, model, prompt, totals = _LOG_TAILS.get(log, (0, None, None, {}))
+    if log.stat().st_size < offset:
+        offset, model, prompt, totals = 0, None, None, {}
+    with log.open("rb") as handle:
+        handle.seek(offset)
+        chunk = handle.read()
+    chunk = chunk[:chunk.rfind(b"\n") + 1]
+    totals = dict(totals)
+    for line in chunk.splitlines():
+        if b"model_completed" not in line:
+            continue
+        try:
+            event = (json.loads(line).get("payload") or {}).get("event") or {}
+        except (ValueError, AttributeError):
+            continue
+        if not isinstance(event, dict) or event.get("kind") != "model_completed":
+            continue
+        model = event.get("model") or model
+        if type(event.get("estimated_prompt_tokens")) is int:
+            prompt = event["estimated_prompt_tokens"]
+        for key, value in (event.get("usage") or {}).items():
+            if type(value) is int:
+                totals[key] = totals.get(key, 0) + value
+    _LOG_TAILS[log] = (offset + len(chunk), model, prompt, totals)
+    return model, prompt, totals
+
+
 def _muse_session_facts(session_id: str) -> tuple[str | None, float | None, float | None]:
     """(model, context % of the model's context limit, estimated USD) from Muse's own session log.
 
@@ -217,20 +266,7 @@ def _muse_session_facts(session_id: str) -> tuple[str | None, float | None, floa
         logs = sorted((data_home / "muse" / "sessions").glob(f"*/*/*/{session_id}/session.jsonl"))
         if not logs:
             return None, None, None
-        model, latest_prompt, totals = None, None, {}
-        for line in logs[-1].read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                event = (json.loads(line).get("payload") or {}).get("event") or {}
-            except ValueError:
-                continue
-            if event.get("kind") != "model_completed":
-                continue
-            model = event.get("model") or model
-            if type(event.get("estimated_prompt_tokens")) is int:
-                latest_prompt = event["estimated_prompt_tokens"]
-            for key, value in (event.get("usage") or {}).items():
-                if type(value) is int:
-                    totals[key] = totals.get(key, 0) + value
+        model, latest_prompt, totals = _read_model_events(logs[-1])
         if model is None:
             return None, None, None
         limit, cost = None, None
@@ -243,9 +279,7 @@ def _muse_session_facts(session_id: str) -> tuple[str | None, float | None, floa
                 if isinstance(row, dict) and row.get("model_id") == model:
                     limit, cost = row.get("context_limit"), row.get("cost")
         pct = 100.0 * latest_prompt / limit if latest_prompt is not None and type(limit) is int and limit > 0 else None
-        # Muse's catalog prices no model (cost is null), so fall back to the public rate card:
-        # Meta Model API lists muse-wonder-1.0 at $4 input / $20 output / $0.20 cached per Mtok
-        # (2026-11-30); cache writes bill at the input rate.
+        # external-constraint: Muse's catalog prices no model, so these are the published API rates (2026-11-30).
         fallback = {"muse-wonder-1.0": (4.0, 20.0, 0.20, 4.0)}
         rates = None
         if isinstance(cost, dict):
@@ -287,7 +321,8 @@ def status_row(session_id: str, store=None, facts=None) -> str:
         status = store.read(session_id)
     except Exception:
         status = None
-    address = status.owner.alias if status is not None and status.owner.alias else _registered_name(session_id)
+    address = _display_name(session_id) or (
+        status.owner.alias if status is not None and status.owner.alias else _registered_name(session_id))
     usd = usage_usd(status.usage) if status is not None else None
     model, pct, log_usd = (facts or _muse_session_facts)(session_id) if _safe_id(session_id) else (None, None, None)
     if usd is None:
@@ -342,11 +377,6 @@ def engine_submit(params: dict) -> dict:
 
 def _workflow_args(tool_input: dict) -> dict:
     args = tool_input.get("args", tool_input.get("arguments"))
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except ValueError:
-            return {}
     return args if isinstance(args, dict) else {}
 
 
@@ -738,87 +768,98 @@ def _run_follower(session_id: str, directory: Optional[Path] = None, host_pid: O
     return 0
 
 
-def run_pty(command: list[str]) -> Optional[int]:
-    """Run `command` on a pty one row shorter than the real terminal, relaying I/O and resizes.
+def _write_all(fd: int, data: bytes) -> None:
+    while data:
+        data = data[os.write(fd, data):]
 
-    The coordinator status bar then owns the physical last row outright: Muse's footer sits at
-    the bottom of its own (shorter) terminal and no painter ever fights it. Returns the child's
-    exit code, or None when this launch is not an interactive terminal launch to proxy."""
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+
+def run_pty(command: list[str]) -> Optional[int]:
+    """Run `command` on a pty one row shorter than the real terminal, relaying I/O and resizes, so the
+    status bar owns the physical last row. Returns the child's exit code, or None when nothing was started
+    because this is not an interactive terminal launch."""
+    try:
+        stdin_fd, stdout_fd = sys.stdin.fileno(), sys.stdout.fileno()
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not (os.isatty(stdin_fd) and os.isatty(stdout_fd)):
         return None
     import fcntl
     import pty
     import select
-    import shutil
     import signal
     import struct
     import termios
     import tty
 
-    stdin_fd, stdout_fd = sys.stdin.fileno(), sys.stdout.fileno()
+    def size_child() -> None:
+        size = os.get_terminal_size(stdout_fd)
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", max(size.lines - 1, 1), size.columns, 0, 0))
 
-    def set_child_size() -> None:
-        size = shutil.get_terminal_size()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ,
-                    struct.pack("HHHH", max(size.lines - 1, 1), size.columns, 0, 0))
-
-    master = slave = None
-    proc = None
-    saved = None
-    old_winch = None
     try:
-        master, slave = pty.openpty()
-        set_child_size()
         saved = termios.tcgetattr(stdin_fd)
+        master, slave = pty.openpty()
+    except (OSError, termios.error):
+        return None
+    try:
+        size_child()
         proc = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-        os.close(slave)
-        slave = None
-        tty.setraw(stdin_fd)
-        resized = []
-        old_winch = signal.signal(signal.SIGWINCH, lambda *_: resized.append(1))
-        while proc.poll() is None:
-            if resized:
-                resized.clear()
-                size = shutil.get_terminal_size()
-                fcntl.ioctl(master, termios.TIOCSWINSZ,
-                            struct.pack("HHHH", max(size.lines - 1, 1), size.columns, 0, 0))
-                proc.send_signal(signal.SIGWINCH)
-            ready, _, _ = select.select([stdin_fd, master], [], [], 0.1)
-            for fd in ready:
-                try:
-                    data = os.read(fd, 65536)
-                except OSError:
-                    data = b""
-                if fd == master:
-                    if data:
-                        os.write(stdout_fd, data)
-                elif data:
-                    os.write(master, data)
-        try:
-            while True:
-                data = os.read(master, 65536)
-                if not data:
-                    break
-                os.write(stdout_fd, data)
-        except OSError:
-            pass
-        code = proc.wait()
-        return code if code >= 0 else 128 - code
-    except (OSError, ValueError):
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
+    except OSError:
+        os.close(master)
         return None
     finally:
-        if old_winch is not None:
-            signal.signal(signal.SIGWINCH, old_winch)
-        if saved is not None:
-            termios.tcsetattr(stdin_fd, termios.TCSADRAIN, saved)
-        for fd in (master, slave):
-            if fd is not None:
+        os.close(slave)
+    resized: list = []
+    ends = (signal.SIGTERM, signal.SIGHUP)
+    old = {signal.SIGWINCH: signal.signal(signal.SIGWINCH, lambda *_: resized.append(1))}
+    for number in ends:
+        old[number] = signal.signal(number, lambda n, _frame: proc.send_signal(n))
+    sources = [stdin_fd, master]
+    try:
+        tty.setraw(stdin_fd)
+        pending = b""
+        while True:
+            ended = proc.poll() is not None
+            if resized:
+                resized.clear()
+                size_child()
+                if not ended:
+                    proc.send_signal(signal.SIGWINCH)
+            # trap: a large paste blocks on the pty while the child blocks writing, so input is sent only when it fits.
+            ready, room, _ = select.select([master] if ended else sources,
+                                           [master] if pending and not ended else [], [], 0 if ended else 0.1)
+            if room:
+                pending = pending[os.write(master, pending[:512]):]
+            if stdin_fd in ready:
+                data = os.read(stdin_fd, 65536)
+                if not data:
+                    sources.remove(stdin_fd)
+                pending += data
+            if master in ready:
                 try:
-                    os.close(fd)
+                    data = os.read(master, 65536)
                 except OSError:
-                    pass
+                    data = b""
+                if data:
+                    _write_all(stdout_fd, data)
+                elif ended or len(sources) == 0:
+                    break
+                else:
+                    proc.wait()
+            elif ended:
+                break
+    except OSError:
+        if proc.poll() is None:
+            proc.terminate()
+    finally:
+        code = proc.wait()
+        for number, handler in old.items():
+            signal.signal(number, handler)
+        try:
+            termios.tcsetattr(stdin_fd, termios.TCSADRAIN, saved)
+        except termios.error:
+            pass
+        os.close(master)
+    return code if code >= 0 else 128 - code
 
 
 def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] = None,

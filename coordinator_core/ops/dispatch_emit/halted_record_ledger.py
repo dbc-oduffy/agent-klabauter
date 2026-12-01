@@ -164,7 +164,8 @@ def _carried_returns(root: Path, record_dir: Path, returns: dict) -> dict:
 def _co_tenant_print(root: Path, run_id: str, path: str) -> Union[str, dict, None]:
     """The print of a path another run also holds uncommitted: the blob of HEAD plus only this run's
     attributed hunks, or ``{"kind": "co_tenant", "owner": <run id>}`` when no hunk is attributable to
-    this run alone (equal baselines, a path absent from HEAD, an unreadable diff). None when no peer
+    this run alone (equal baselines, a path absent from HEAD, an unreadable diff) and the run has no
+    printed blob of its own, which is returned instead of the typed entry. None when no peer
     owns the path or the owner lookup fails: the caller prints the tree's bytes. No git spawn."""
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, own_hunk_candidate, own_hunk_stage, run_hunk_claims
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -186,7 +187,7 @@ def _co_tenant_print(root: Path, run_id: str, path: str) -> Union[str, dict, Non
     try:
         diff = own_hunk_stage.read_diff(root, [path]).get(path.replace("\\", "/"))
         if diff is None:
-            return typed
+            return _latest_own() or typed
         split = run_hunk_claims.own_hunks(
             root, run_id, path, list(diff.hunks), {r: False for r in peers}, head_blob=diff.head_sha
         )

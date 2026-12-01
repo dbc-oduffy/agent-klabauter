@@ -147,12 +147,12 @@ def test_content_root_em_alias_in_central_receiver_ids() -> None:
 # ---------------------------------------------------------------------------
 # C1: codename-free manifest-bootstrap rung ladder — by import, not by reading.
 #
-# The OSS depersonalize scrub rewrites WIRE IDENTIFIERS (REPO_DOE_CLAUDE,
+# The OSS depersonalize scrub rewrites WIRE IDENTIFIERS (REPO_CONTENT_ROOT,
 # repos.content_root) into names no machine has ever set,
 # leaving the split-repo layout's manifest bootstrap with zero live rungs and
 # an import-time FileNotFoundError. These tests exercise the module in a
 # fresh subprocess (import-time behavior can't be observed by re-importing an
-# already-imported module) with REPO_DOE_CLAUDE unset, covering both
+# already-imported module) with REPO_CONTENT_ROOT unset, covering both
 # the pointer-present and pointer-unreachable cases.
 #
 # Spec backlink: pln-the-published-engine-resolves-ae0bf7 § C1
@@ -181,11 +181,11 @@ def _run_import_subprocess(env: dict) -> subprocess.CompletedProcess:
 
 
 def test_bootstrap_import_succeeds_with_pointer_present() -> None:
-    """Case (a): REPO_DOE_CLAUDE unset, real ambient pointer/registry
+    """Case (a): REPO_CONTENT_ROOT unset, real ambient pointer/registry
     state left intact — import must succeed via a codename-free rung (or the
     co-located rung, if this checkout happens to be co-located)."""
     env = dict(os.environ)
-    env.pop("REPO_DOE_CLAUDE", None)
+    env.pop("REPO_CONTENT_ROOT", None)
     result = _run_import_subprocess(env)
     assert result.returncode == 0, (
         f"expected import to succeed with pointer/registry state present; "
@@ -195,7 +195,7 @@ def test_bootstrap_import_succeeds_with_pointer_present() -> None:
 
 
 def test_bootstrap_import_falls_back_to_vendored_manifest_with_pointer_unreachable() -> None:
-    """Case (b): REPO_DOE_CLAUDE unset AND HOME/CLAUDE_HOME/
+    """Case (b): REPO_CONTENT_ROOT unset AND HOME/CLAUDE_HOME/
     COORDINATOR_SETTINGS_HOME redirected to an empty temp dir — no LIVE rung
     can resolve, proving the file rungs are load-bearing (not merely present)
     rather than accidentally passing on ambient state. Must NOT delete or
@@ -212,7 +212,7 @@ def test_bootstrap_import_falls_back_to_vendored_manifest_with_pointer_unreachab
     for the fallback rung's own dedicated coverage."""
     with tempfile.TemporaryDirectory() as _empty_home:
         env = dict(os.environ)
-        env.pop("REPO_DOE_CLAUDE", None)
+        env.pop("REPO_CONTENT_ROOT", None)
         env.pop("CLAUDE_PLUGIN_ROOT", None)
         env["HOME"] = _empty_home
         env["CLAUDE_HOME"] = _empty_home
@@ -333,7 +333,7 @@ def test_bootstrap_import_succeeds_on_payload_shaped_tree_under_oss_environment(
 # C1D: content_root() gets the same codename-free rung ladder, in-process via
 # monkeypatch (not a subprocess — content_root() runs at CALL time, not import
 # time, so isolating just its own rungs from the ambient machine's real
-# REPO_DOE_CLAUDE/registry state is enough; the module import at the
+# REPO_CONTENT_ROOT/registry state is enough; the module import at the
 # top of this file already proved import-time behavior above).
 #
 # Spec backlink: pln-the-published-engine-resolves-ae0bf7 § C1D
@@ -348,7 +348,7 @@ def _clear_content_root_env(monkeypatch) -> None:
     codename rungs' pointer/marketplace-cache/registry helpers to '' / None,
     so a test can install exactly the one rung under test.
 
-    REPO_DOE_CLAUDE now runs FIRST in
+    REPO_CONTENT_ROOT now runs FIRST in
     content_root(), ahead of the codename-free rungs, so they must be cleared
     here too (this function already did) for the codename-rung tests below
     to observe their own rung rather than short-circuiting on the reordered
@@ -358,7 +358,7 @@ def _clear_content_root_env(monkeypatch) -> None:
     that could accidentally resolve on a dev box with a real marketplace
     install; stub it like every other rung so isolation holds.
     """
-    monkeypatch.delenv("REPO_DOE_CLAUDE", raising=False)
+    monkeypatch.delenv("REPO_CONTENT_ROOT", raising=False)
     monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
     monkeypatch.setattr(reg, "_mp_content_root_pointer_rung", lambda: "")
     monkeypatch.setattr(reg, "_mp_marketplace_cache_rung", lambda: "")
@@ -453,12 +453,12 @@ def test_content_root_rejects_foreign_plugin_root_over_explicit_override(monkeyp
     CLAUDE_PLUGIN_ROOT set to a DIFFERENT plugin's root (no
     .claude-plugin/plugin.json under it, since it belongs to a foreign
     plugin's content, not the plugin root itself) must NOT be accepted, and
-    an explicit correct REPO_DOE_CLAUDE override must win instead."""
+    an explicit correct REPO_CONTENT_ROOT override must win instead."""
     with _tempfile.TemporaryDirectory() as _foreign_root, _tempfile.TemporaryDirectory() as _correct_root:
         os.makedirs(os.path.join(_correct_root, "state"), exist_ok=True)
         _clear_content_root_env(monkeypatch)
         monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", _foreign_root)
-        monkeypatch.setenv("REPO_DOE_CLAUDE", _correct_root)
+        monkeypatch.setenv("REPO_CONTENT_ROOT", _correct_root)
         assert reg.content_root() == _correct_root
 
 
@@ -495,20 +495,20 @@ def test_content_root_rejects_live_path_content_root_without_git(monkeypatch: py
 
 def test_content_root_falls_back_to_legacy_env_chain_when_codename_rungs_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_content_root_env(monkeypatch)
-    monkeypatch.setenv("REPO_DOE_CLAUDE", "/fake/coordinator-content-repo")
+    monkeypatch.setenv("REPO_CONTENT_ROOT", "/fake/coordinator-content-repo")
     assert reg.content_root() == "/fake/coordinator-content-repo"
 
 
 def test_content_root_env_override_wins_over_live_pointer_when_both_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """With a
-    live content-root pointer AND an explicit REPO_DOE_CLAUDE
+    live content-root pointer AND an explicit REPO_CONTENT_ROOT
     override both present, the explicit override must win (it is an
     operator's stated intent and cannot be present by accident); ambient
     pointer-file state must not outrank it."""
     with _tempfile.TemporaryDirectory() as _pointer_root, _tempfile.TemporaryDirectory() as _override_root:
         _clear_content_root_env(monkeypatch)
         monkeypatch.setattr(reg, "_mp_content_root_pointer_rung", lambda: _pointer_root)
-        monkeypatch.setenv("REPO_DOE_CLAUDE", _override_root)
+        monkeypatch.setenv("REPO_CONTENT_ROOT", _override_root)
         assert reg.content_root() == _override_root
 
 

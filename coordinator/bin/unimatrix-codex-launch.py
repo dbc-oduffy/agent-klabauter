@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Start a verified Sol EM directly, or attach an explicit model launch with --remote.
+"""Start a verified Sol EM on its own private app-server, or attach an explicit model launch with --remote.
 
 Using this launcher is NOT required for peer delivery. A plain `codex` TUI started without
 --remote and without a peers.json entry is reached by the router through the queue route;
 explicit model launches add live injection through the daemon's control socket
-(unimatrix-peer-codex.py), which an attached TUI renders. Standard EM launches run directly
-so their SessionStart observer inherits the expected model. An explicit --remote endpoint
-is passed through unchanged. If the daemon cannot start, an explicit model launch runs plain.
+(unimatrix-peer-codex.py), which an attached TUI renders. A standard interactive EM launch
+(no subcommand, or resume/fork) on a terminal, on POSIX, attaches to a private app-server whose
+life is the TUI's, started with the launch environment so its SessionStart observer inherits the
+expected model; it never touches the shared daemon. Windows, non-interactive subcommands, non-TTY
+streams, options codex refuses with --remote, and a failed private start run codex embedded
+(SessionStart fires at the first prompt, the session title cannot be set). An explicit --remote
+endpoint is passed through unchanged. If the daemon cannot start, an explicit model launch runs plain.
 Usage: unimatrix-codex-launch.py [codex args...]   (--help prints this text)
 
 Socket: $CODEX_APP_SERVER_SOCK, else the Codex default. A default socket is brought up with
@@ -30,6 +34,9 @@ EXPECTED_MODEL_ENV = "COORDINATOR_CODEX_EXPECTED_MODEL"
 
 import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
 from cc_invoke import ensure_engine_on_path  # noqa: E402
+
+ensure_engine_on_path(__file__)
+from coordinator_core.codex_status import session_server  # noqa: E402
 
 
 def load_sibling(name):
@@ -90,8 +97,64 @@ def tui_argv(codex, sock, args):
 _VALUE_OPTIONS = frozenset({
     "-c", "--config", "--enable", "--disable", "--remote", "--remote-auth-token-env",
     "-i", "--image", "--local-provider", "-p", "--profile", "-s", "--sandbox",
-    "-C", "--cd", "--add-dir", "-a", "--ask-for-approval",
+    "-C", "--cd", "--add-dir", "-a", "--ask-for-approval", "-m", "--model",
 })
+
+# external-constraint: codex 0.172 subcommands that do not start an interactive session (`codex --help`)
+_NON_INTERACTIVE = frozenset({
+    "agents", "exec", "e", "review", "login", "logout", "mcp", "plugin", "app-server", "remote-control",
+    "app", "completion", "update", "doctor", "sandbox", "debug", "apply", "a", "queue", "archive", "delete",
+    "migrate-rollouts", "migrate-nfs-db", "unarchive", "cloud", "exec-server", "features", "help",
+})
+# external-constraint: codex 0.172 exits with an error for these when --remote is given
+_REMOTE_REFUSED = frozenset({"--no-daemon", "--add-dir", "--oss", "--local-provider", "--worktree"})
+_WRITABLE_ROOTS_KEY = "sandbox_workspace_write.writable_roots"
+_ALWAYS_EMBEDDED = frozenset({"--help", "-h", "--version", "-V"})
+
+
+def first_positional(args) -> str | None:
+    """The first positional before `--`, skipping each option's value; None when there is none."""
+    end = args.index("--") if "--" in args else len(args)
+    i = 0
+    while i < end:
+        arg = args[i]
+        if not arg.startswith("-") or arg == "-":
+            return arg
+        i += 2 if arg in _VALUE_OPTIONS else 1
+    return None
+
+
+def _config_keys(options) -> list[str]:
+    keys = []
+    for i, arg in enumerate(options):
+        if arg in ("-c", "--config") and i + 1 < len(options):
+            keys.append(options[i + 1].split("=", 1)[0].strip())
+        elif arg.startswith("--config="):
+            keys.append(arg[len("--config="):].split("=", 1)[0].strip())
+    return keys
+
+
+def embedded_reason(args) -> str | None:
+    """None when args can attach to a private server; "" for a silent embedded launch; else the stderr notice."""
+    end = args.index("--") if "--" in args else len(args)
+    options = args[:end]
+    if any(arg in _ALWAYS_EMBEDDED for arg in options) or first_positional(args) in _NON_INTERACTIVE:
+        return ""
+    for arg in options:
+        name = arg.split("=", 1)[0]
+        if name in _REMOTE_REFUSED:
+            return f"codex refuses {name} with --remote"
+    if _WRITABLE_ROOTS_KEY in _config_keys(options):
+        return f"codex refuses {_WRITABLE_ROOTS_KEY} overrides with --remote"
+    return None
+
+
+def interactive_terminal() -> bool:
+    """True when stdin and stdout are both terminals."""
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except (ValueError, AttributeError, OSError):
+        return False
 
 
 def select_model(args):
@@ -129,8 +192,10 @@ def redirected_streams() -> dict[str, object]:
     return streams
 
 
-def main(argv=None):
+def main(argv=None) -> int:
     ensure_engine_on_path(__file__)
+    for name in (session_server.SOCK_ENV, session_server.HOST_PID_ENV):
+        os.environ.pop(name, None)
     args = list(sys.argv[1:] if argv is None else argv)
     if args in (["--help"], ["-h"]):
         print(__doc__)
@@ -154,8 +219,21 @@ def main(argv=None):
         return subprocess.call([codex, *args], env=place_installed_pwsh(dict(os.environ), os.environ, windows=True),
                                **redirected_streams())
     options = args[:args.index("--")] if "--" in args else args
-    if expected or any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
+    if any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
         os.execv(codex, [codex, *args])
+        return 0
+    if expected:
+        cmd = [codex, *args]
+        reason = embedded_reason(args)
+        if reason is None and interactive_terminal():
+            try:
+                cmd = tui_argv(codex, session_server.start(codex, os.getpid(), dict(os.environ), READY_SECONDS), args)
+            except (RuntimeError, OSError) as exc:
+                reason = f"private app-server unavailable: {exc}"
+        if reason:
+            print(f"unimatrix-codex-launch: {reason}; starting codex embedded "
+                  "(session name and roster row wait for the first prompt)", file=sys.stderr)
+        os.execv(codex, cmd)
         return 0
     pc = load_sibling("unimatrix-peer-codex")
     sock = pc.socket_path()
@@ -169,6 +247,7 @@ def main(argv=None):
     else:
         cmd = tui_argv(codex, sock, args)
     os.execv(cmd[0], cmd)
+    return 0
 
 
 if __name__ == "__main__":

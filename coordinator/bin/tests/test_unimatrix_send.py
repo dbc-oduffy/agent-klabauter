@@ -882,6 +882,25 @@ def test_list_alive_for_muse_follows_the_owner_row(monkeypatch, capsys, tmp_path
     assert _alive_for(monkeypatch, capsys, "muse", f"muse-{_SID}") == "yes"
 
 
+def _muse_index(tmp_path: Path, name: str) -> None:
+    import sqlite3
+    db = tmp_path / "host" / "xdg" / "muse" / "session-index.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE sessions (session_id, session_name, logged_session_name)")
+    conn.execute("INSERT INTO sessions VALUES (?, NULL, ?)", (_SID, name))
+    conn.commit()
+    conn.close()
+
+
+def test_list_alive_for_muse_resolves_the_name_muse_gives_the_session(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    _muse_leg(tmp_path, os.getpid(), os.getpid())
+    assert _alive_for(monkeypatch, capsys, "muse", "swift-auriga") == "unknown"
+    _muse_index(tmp_path, "swift-auriga")
+    assert _alive_for(monkeypatch, capsys, "muse", "swift-auriga") == "yes"
+    assert _alive_for(monkeypatch, capsys, "muse", "other-name") == "unknown"
+
+
 def test_list_alive_for_muse_is_no_when_its_holder_is_proven_gone(monkeypatch, capsys, tmp_path) -> None:
     dead = _dead_pid()
     _muse_leg(tmp_path, dead, dead)

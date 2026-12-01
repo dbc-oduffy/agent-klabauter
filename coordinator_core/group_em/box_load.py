@@ -265,33 +265,6 @@ def attribute(procs: list[dict], ppid_map: dict, sessions: dict) -> list[dict]:
     return out
 
 
-def next_state(prev, load5: Optional[float], cores: int, n: int = 3) -> tuple[dict, bool]:
-    """Advance the over-core streak; fire exactly once when it reaches `n`.
-
-    State is `{"count": int}`. A missing or malformed `prev` is the initial
-    state; `load5` None resets without firing; load5 <= cores re-arms.
-    """
-    count = 0
-    if isinstance(prev, dict):
-        raw = prev.get("count")
-        if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
-            count = raw
-    if load5 is None or not load5 > cores:
-        return {"count": 0}, False
-    count += 1
-    return {"count": count}, count == n
-
-
-def alarm_line(load5: float, cores: int, ticks: int, attributed: list[dict]) -> str:
-    """One `load-alarm:` line naming the top processes with their session@repo."""
-    tops = ", ".join(
-        f"{p.get('comm', '?')}({p.get('pcpu', 0)}%) "
-        f"{p.get('session', '?')}@{p.get('repo', '?')}"
-        for p in attributed
-    )
-    return f"load-alarm: load5={load5:.2f} cores={cores} for {ticks} ticks; top: {tops}"
-
-
 def top_attributed(
     n: int = 8,
     run: Callable = subprocess.run,

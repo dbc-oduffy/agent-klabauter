@@ -220,14 +220,13 @@ def plugin_root_source() -> tuple[Path, str]:
 
 
 def _manifest_bearing_content_root() -> Path | None:
-    """A registered `repos.content_root` / `repos.doe_claude` checkout that carries the install
+    """A registered `repos.content_root` checkout that carries the install
     manifest under `coordinator/`, with no dev-repo sentinel required; a publish mirror never counts."""
     flat = _registry_flat()
-    for key in ("repos.content_root", "repos.doe_claude"):
-        value = str(flat.get(key) or "").strip()
-        if value and not _is_registered_publish_mirror(Path(value)) \
-                and manifest_path(Path(value) / "coordinator").is_file():
-            return Path(value)
+    value = str(flat.get("repos.content_root") or "").strip()
+    if value and not _is_registered_publish_mirror(Path(value)) \
+            and manifest_path(Path(value) / "coordinator").is_file():
+        return Path(value)
     return None
 
 
@@ -614,8 +613,9 @@ def build_decisions(permission_mode: str | None = None) -> list[Decision]:
         Decision(
             "operator_name",
             "What name should the coordinator use for you?",
-            "The EM addresses you by it and records it in your identity file.",
-            ("<free text>",), _git_user() or None, "required",
+            "The EM addresses you by it and records it in your identity file."
+            + (f" Suggestion: {suggested} (git user.name); type it to use it." if (suggested := _git_user()) else ""),
+            ("<free text>",), _identity_operator_name(), "required",
         ),
         Decision(
             "owner_profile",
@@ -1119,7 +1119,6 @@ def unresolved_placeholders(text: str) -> list[str]:
 #: `scripts/setup.py` loads this module by path and calls the same functions.
 _DOE_EVIDENCE_REGISTRY_KEYS = (
     "repos.content_root",
-    "repos.doe_claude",  # private-name-ok: compat-fallback
     "engine.working_repos.content_root",
     "plugin.mirrors.coordinator-claude.live_path",
 )
@@ -2676,6 +2675,16 @@ def _describe_option(did: str, option: str) -> tuple[str, str]:
         value, _, label = option.partition(": ")
         return value, f"{value}: {label}"
     return option, option
+
+
+def _identity_operator_name() -> str | None:
+    """The `operator_name` an earlier install recorded in the identity file: a name already set, so not asked again."""
+    try:
+        text = (claude_dir() / "coordinator-identity.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.search(r"^operator_name:[ \t]*['\"]?([^'\"\n#]*?)['\"]?[ \t]*$", text, re.MULTILINE)
+    return (m.group(1).strip() or None) if m else None
 
 
 def _identity_posture() -> str | None:

@@ -50,7 +50,7 @@ _SESSION_ID = "11111111-2222-3333-4444-555555555555"
 PHASES = {
     "sizing_read": "_load_sizing_doc",
     "resume_route": "_resume_route",
-    "overlap_check": "_live_write_overlap_deny",
+    "overlap_check": "_live_write_overlap_hits",
     "premint": "_premint_marker",
     "emit": "_default_emit",
     "minted_run_scan": "_run_dirs",

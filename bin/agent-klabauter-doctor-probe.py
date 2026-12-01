@@ -2515,7 +2515,7 @@ def _run_probe_vendored_schema_drift(agent_klabauter_root: Path | None) -> _Prob
                 status=_INFO,
                 detail=summary,
                 remediation=(
-                    "Optional: check out the coordinator-content-repo sibling repo (or set REPO_DOE_CLAUDE) "
+                    "Optional: check out the content repo's sibling clone (or set REPO_CONTENT_ROOT) "
                     "to enable the vendored-schema drift watch on this machine."
                 ),
                 required=False,
@@ -3350,6 +3350,50 @@ def _run_probe_root_channels_reconciled(agent_klabauter_root: Path | None) -> _P
             probe=_ROOT_CHANNELS_PROBE,
             status=_INFO,
             detail=f"Unexpected error in root channel reconciliation probe: {type(exc).__name__}: {exc}",
+            remediation="Re-run the probe after investigating the error.",
+            required=False,
+            skipped=True,
+        )
+
+
+_CONTENT_ROOT_STALE_PROBE = "agent-klabauter.registry.content_root_stale"
+
+
+def _run_probe_content_root_stale(agent_klabauter_root: Path | None) -> _ProbeResult:
+    """Probe agent-klabauter.registry.content_root_stale: does this box hold only the pre-rename
+    content-root keys, or set the pre-rename environment variable?
+
+    PASS when none is held; DEGRADED with the fix line per finding otherwise. Read only:
+    an old value is reported, never honoured."""
+    try:
+        import os
+
+        from coordinator_core.content_root_stale import render, stale_findings
+        from coordinator_core.machine_resolver import _registry_get_exact
+
+        findings = stale_findings(os.environ, _registry_get_exact)
+        if not findings:
+            return _ProbeResult(
+                probe=_CONTENT_ROOT_STALE_PROBE,
+                status=_PASS,
+                detail="no pre-rename content-root key or environment variable is held.",
+                remediation="—",
+                required=False,
+                data={"findings": []},
+            )
+        return _ProbeResult(
+            probe=_CONTENT_ROOT_STALE_PROBE,
+            status=_DEGRADED,
+            detail=render(findings),
+            remediation="Run each fix line named in the detail, then re-run the doctor.",
+            required=False,
+            data={"findings": [{"kind": f.kind, "name": f.name, "fix": f.fix} for f in findings]},
+        )
+    except Exception as exc:
+        return _ProbeResult(
+            probe=_CONTENT_ROOT_STALE_PROBE,
+            status=_INFO,
+            detail=f"Unexpected error in content-root stale probe: {type(exc).__name__}: {exc}",
             remediation="Re-run the probe after investigating the error.",
             required=False,
             skipped=True,
@@ -5957,6 +6001,7 @@ def run_probes(
     _add(_ROOT_POINTER_PROBE, _run_probe_root_pointer, agent_klabauter_root)
     _add(_MACHINE_PROFILE_PROBE, _run_probe_machine_profile, agent_klabauter_root)
     _add(_ROOT_CHANNELS_PROBE, _run_probe_root_channels_reconciled, agent_klabauter_root)
+    _add(_CONTENT_ROOT_STALE_PROBE, _run_probe_content_root_stale, agent_klabauter_root)
     _add(_PUBLISH_MIRROR_CLEAN_PROBE, _run_probe_publish_mirror_clean, agent_klabauter_root)
     _add(_PUBLISH_PROVENANCE_PROBE, _run_probe_publish_provenance, agent_klabauter_root)
     _add(_ENGINE_TARGET_ROLLOUT_PROBE, _run_probe_engine_target_rollout)

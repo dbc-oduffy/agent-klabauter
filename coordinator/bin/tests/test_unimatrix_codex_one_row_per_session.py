@@ -339,7 +339,7 @@ def test_recovered_binding_is_adopted_and_resolves_to_the_exact_codex_face(tmp_p
     sessions.mkdir()
     claude_path = sessions / "claude.json"
     claude = {
-        "name": THREAD_A, "sessionId": THREAD_B, "vendor": "claude", "box": "another-box",
+        "name": THREAD_A, "sessionId": THREAD_B, "vendor": "claude", "box": box,
         "cwd": str(tmp_path),
         "procStart": router._roster().proc_start(os.getpid()),
         "pid": os.getpid(), "messagingSocketPath": "unrelated-claude-endpoint",

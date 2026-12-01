@@ -65,6 +65,20 @@ severity_if_fail = "degraded"
 remediation = "Run python3 -m coordinator_core.root_channel_reconcile to list every channel and the path it names, then correct the one that is wrong"
 
 [[probe]]
+id = "agent-klabauter.registry.content_root_stale"
+cluster = "registry"
+weight = "cheap"
+interactivity = "assert"
+fix = "none (run the machine-local set or unset line the probe prints; the old value is never honoured)"
+symptom_keywords = ["content root unresolved after rename", "old content-root key stored", "old repo environment variable set", "repos.content_root not stored", "engine.working_repos.content_root not stored"]
+
+triage = true
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_content_root_stale"
+required = false
+severity_if_fail = "degraded"
+remediation = "Run each machine-local set or unset line the probe prints, then re-run the doctor"
+
+[[probe]]
 id = "agent-klabauter.publish.mirror_clean"
 cluster = "registry"
 weight = "cheap"

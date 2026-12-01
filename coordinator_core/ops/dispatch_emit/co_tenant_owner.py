@@ -19,6 +19,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 PARKED = "co-tenant-wait"
 CAUSE_TYPED = "co_tenant_dependency"
 CAUSE_CYCLE = co_tenant_cycle.CAUSE_CYCLE
+CAUSE_OWN_DELTA = "own_delta"
 _INDEX_DEADLINE_MS = 150.0
 
 
@@ -220,8 +221,76 @@ _ACTION_TEXT = {
 }
 
 
+def _chain_run_ids(root: Path, run_id: str) -> list:
+    from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+    try:
+        kin = [*_resumed_chain(root, run_id), *run_lineage.lineage_kin(root, run_id)]
+    except Exception:  # noqa: BLE001 -- unreadable lineage: the run alone
+        kin = []
+    return [run_id, *dict.fromkeys(k for k in kin if k and k != run_id)]
+
+
+def _record_blobs(root: Path, rid: str) -> dict:
+    """`{path: frozenset(blobs)}` of `rid`'s kept.json and evicted.json; empty on any unreadable record."""
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work
+
+    out: dict = {}
+    try:
+        home = record_dir(root, rid)
+        for path, blobs in kept_work.kept_fingerprints(home).items():
+            out.setdefault(_norm(path), set()).update(blobs)
+        for path, entry in halt_tree_evict._load(home).items():
+            out.setdefault(_norm(path), set()).add(entry["blob"])
+    except Exception:  # noqa: BLE001 -- unreadable record: it names no own path
+        return {}
+    return {p: frozenset(b) for p, b in out.items()}
+
+
+def _own_chain(root: Path, run_id: str) -> dict:
+    out: dict = {}
+    for rid in _chain_run_ids(root, run_id):
+        for path, blobs in _record_blobs(root, rid).items():
+            out.setdefault(path, (rid, blobs))
+    return out
+
+
+def own_chain_paths(root: Path, run_id: str) -> dict:
+    """`{path: (run id, blob)}` over kept.json and evicted.json of `run_id` and its `resumed_from` and same-sizing
+    predecessors; the nearest run naming a path wins. A path kept under several blobs maps to the least one."""
+    return {p: (rid, min(blobs)) for p, (rid, blobs) in _own_chain(Path(root), run_id).items() if blobs}
+
+
+def _own_bytes_hold(root: Path, path: str, blobs: frozenset) -> bool:
+    """True when `path` is absent, holds a recorded blob, or holds HEAD's blob; an unreadable file or HEAD is False."""
+    from coordinator_core.git import git_state
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+    try:
+        data = (root / path).read_bytes()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    live = blob_sha(data)
+    if live in blobs:
+        return True
+    try:
+        head = git_state.head_blobs(root, [path]).get(path)
+    except Exception:  # noqa: BLE001 -- unreadable HEAD proves nothing: foreign stays the closed answer
+        return False
+    return head is not None and head[1] == live
+
+
+def _own_run_of(root: Path, run_id: str, peer: str) -> Optional[str]:
+    held = _own_chain(root, run_id).get(_norm(peer))
+    return held[0] if held and _own_bytes_hold(root, _norm(peer), held[1]) else None
+
+
 def resolve(root: Path, run_id: str, exc) -> dict:
-    """Park `run_id` behind the live owner of `exc.peer` -> `{parked: "co-tenant-wait", owner, module,
+    """An `exc.peer` in the own chain's kept or evicted set (`own_chain_paths`) whose live bytes are absent, a
+    recorded blob or HEAD's blob -> `{cause: "own_delta", owner: None, own_run, ...}` and no park. Otherwise
+    park `run_id` behind the live owner of `exc.peer` -> `{parked: "co-tenant-wait", owner, module,
     symbol, importer}`; no live owner (a halted run's record only, or none) -> `{cause:
     "co_tenant_dependency", owner: None, peer_runs: [halted or other runs naming the path], ...}` and no
     park record. An owner whose own needs lead back to `run_id` ->
@@ -231,6 +300,9 @@ def resolve(root: Path, run_id: str, exc) -> dict:
     root = Path(root)
     module = getattr(exc, "module", "") or (exc.symbol if getattr(exc, "missing", "") == "module" else "")
     named = {"module": module, "symbol": exc.symbol, "importer": exc.importer}
+    own_run = _own_run_of(root, run_id, exc.peer)
+    if own_run:
+        return {"cause": CAUSE_OWN_DELTA, "owner": None, "own_run": own_run, **named}
     for _ in range(2):
         found = owner_of(root, exc.peer, exclude_run_id=run_id, include_waiting=True)
         cycle = co_tenant_cycle.cycle_through(root, run_id, found["run_id"]) if found["run_id"] else None

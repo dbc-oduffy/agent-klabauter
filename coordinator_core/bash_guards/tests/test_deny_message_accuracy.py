@@ -223,7 +223,7 @@ class TestGrepViaBashMessageAccuracy:
             _hso(_enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True))
         )
         assert "registered ahead of this guard" not in advisory
-        assert "Explore or general-purpose subagent" in advisory
+        assert "Explore subagent" in advisory
 
 
 class TestMultiProbeBannerMessageAccuracy:

@@ -11,10 +11,10 @@ from pathlib import Path
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ue_project_detection import (
-    LOCAL_MD_RELPATHS,
+    LOCAL_MD_RELPATH,
     declared_project,
     declared_ue,
-    is_skipped_path,
+    root_uprojects,
 )
 
 CANONICAL_TYPES: frozenset[str] = frozenset({"general", "game-dev", "web-dev", "data-science"})
@@ -24,15 +24,8 @@ SEED_GENERAL: dict = {"project_type": "general"}
 
 
 def ue_markers(root: str | os.PathLike) -> list[str]:
-    """Repo-relative posix paths of every `*.uproject` at `root` or one level down, skip rule applied."""
-    base = Path(root)
-    found: list[str] = []
-    for pattern in ("*.uproject", "*/*.uproject"):
-        for hit in base.glob(pattern):
-            rel = hit.relative_to(base).as_posix()
-            if hit.is_file() and not is_skipped_path(rel):
-                found.append(rel)
-    return sorted(found, key=lambda r: (r.count("/"), r))
+    """Every `*.uproject` at `root` itself."""
+    return root_uprojects(root)
 
 
 def check_root(root: str | os.PathLike) -> dict:
@@ -51,15 +44,13 @@ def check_root(root: str | os.PathLike) -> dict:
         "repair": None,
         "applied": False,
         "after": None,
+        "wrote": None,
     }
     if ue is False and dtype is not None and dtype not in CANONICAL_TYPES:
         out.update(verdict="conflict", reason="legacy-value", hint=LEGACY_HINT)
     elif markers and ue is None:
         out.update(verdict="seedable", reason="markers-undeclared",
                    repair={"command": cmd, "writes": dict(SEED_UE)})
-    elif markers and ue is False:
-        out.update(verdict="conflict", reason="markers-declared-non-ue",
-                   hint=f"add unreal to project_subtypes in {decl.source_file if decl else root_s}")
     elif ue is None:
         out.update(verdict="missing", reason="no-markers-undeclared",
                    repair={"command": cmd, "writes": dict(SEED_GENERAL)})
@@ -69,10 +60,7 @@ def check_root(root: str | os.PathLike) -> dict:
 
 
 def seed_target(root: Path) -> Path:
-    for rel in LOCAL_MD_RELPATHS:
-        if (root / rel).is_file():
-            return root / rel
-    return root / LOCAL_MD_RELPATHS[1]
+    return root / LOCAL_MD_RELPATH
 
 
 def _splice_keys(text: str, writes: dict) -> str:
@@ -94,7 +82,7 @@ def _splice_keys(text: str, writes: dict) -> str:
 
 
 def seed(root: str | os.PathLike, writes: dict) -> Path:
-    """Insert the seed keys into the file `declared_ue` reads (undeclared repos only); returns its path."""
+    """Insert the seed keys into `<root>/coordinator.local.md` (undeclared repos only); returns its path."""
     target = seed_target(Path(root))
     text = ""
     if target.is_file():
@@ -108,7 +96,7 @@ def check_and_apply(root: str | os.PathLike, apply: bool = False) -> dict:
     """`check_root`, then seed a seedable or missing repo when `apply`; `after` holds the re-run verdict."""
     result = check_root(root)
     if apply and result["repair"] is not None:
-        seed(root, result["repair"]["writes"])
+        result["wrote"] = str(seed(root, result["repair"]["writes"]))
         result["applied"] = True
         result["after"] = check_root(root)["verdict"]
     return result

@@ -14,6 +14,7 @@ from pathlib import Path
 from _unimatrix.paths import box_id, is_ip_literal, local_box, safe_alias
 
 VENDORS = ("codex", "agy", "grok", "mistral", "muse")
+NATIVE_ALIAS_VENDORS = ("mistral", "muse")
 VENDOR_FIELD = "unimatrixVendor"
 BOX_FIELD = "unimatrixBox"
 FAR_LIVE_AT_FIELD = "unimatrixFarLiveAt"
@@ -112,8 +113,16 @@ def mirror_addresses(row):
     return addresses
 
 
-def projected_addresses(row):
-    """Extra pickable addresses only from a validated owned projection, including mirrors."""
+def projected_addresses(row) -> list:
+    """Extra pickable addresses only from a validated owned projection, including mirrors.
+
+    Muse and Vibe rows project their safe aliases plus the canonical session UUID target; a bad shape projects nothing."""
+    if isinstance(row, dict) and row.get("vendor") in NATIVE_ALIAS_VENDORS:
+        aliases = row.get("aliases", [])
+        if (canonical_session_uuid(row.get("target")) and isinstance(aliases, list)
+                and all(safe_alias(alias) for alias in aliases)):
+            return [row["target"], *aliases]
+        return []
     if not isinstance(row, dict) or row.get("vendor") != "codex":
         return []
     try:

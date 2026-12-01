@@ -132,3 +132,49 @@ def test_stamp_premise_closes_marks_wont_do_with_citation_and_is_idempotent(tmp_
     assert rows["C2"]["premise_close"] == cite
     assert rows["C1"]["disposition"] == "coded"
     assert stamp_premise_closes(plan, {"C2": cite}, tmp_path) == []
+
+
+_UNDECLARED_ROWS = (
+    "- id: C1\n  title: probe\n  change_kind: doc-edit\n  surface: docs/x/c1.md\n"
+    "  writes:\n    - docs/x/c1.md\n  disposition: coded\n  disposition_ref: abc1234\n"
+    "- id: C2\n  title: edit\n  change_kind: code-edit\n  surface: pkg/a.py\n"
+    "  depends_on:\n    - chunk: C1\n      gate_kind: epistemic-premise\n"
+)
+
+
+def _undeclared_plan(tmp_path: Path, entry) -> Path:
+    (tmp_path / ".git").mkdir(parents=True, exist_ok=True)
+    plan = tmp_path / "docs/plans/p.md"
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text(
+        f"---\ntitle: p\ncreated: 2026-12-01\n---\n\n# p\n\n## Tasks\n\n```yaml plan-tasks\n{_UNDECLARED_ROWS}```\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    if entry is not None:
+        evidence_sidecar_path(plan).write_text(yaml.safe_dump({"premises": {"C1": entry}}), encoding="utf-8", newline="\n")
+    return plan
+
+
+def _c2_writes(plan: Path):
+    return {r.id: r.writes for r in read_spine(plan, exclusions=[])}["C2"]
+
+
+def test_undeclared_row_reads_back_writes_from_recorded_yes_premise(tmp_path):
+    entry = {"verdict": "yes", "ref": "docs/x/c1.md", "recorded_at": "t", "writes": ["pkg/b.py", "pkg/a.py"]}
+    assert _c2_writes(_undeclared_plan(tmp_path, entry)) == ["pkg/a.py", "pkg/b.py"]
+
+
+def test_undeclared_row_stays_undeclared_without_recorded_writes(tmp_path):
+    from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
+
+    entry = {"verdict": "yes", "ref": "docs/x/c1.md", "recorded_at": "t"}
+    assert _c2_writes(_undeclared_plan(tmp_path, entry)) is UNDECLARED
+    assert _c2_writes(_undeclared_plan(tmp_path / "n", None)) is UNDECLARED
+
+
+def test_declared_row_keeps_its_own_writes_over_premise_writes(tmp_path):
+    plan = _undeclared_plan(tmp_path, {"verdict": "yes", "ref": "r", "recorded_at": "t", "writes": ["x.py"]})
+    text = plan.read_text(encoding="utf-8").replace("  surface: pkg/a.py\n", "  surface: pkg/a.py\n  writes: [pkg/own.py]\n")
+    plan.write_text(text, encoding="utf-8", newline="\n")
+    assert _c2_writes(plan) == ["pkg/own.py"]

@@ -23,9 +23,7 @@ Negative-spec:
       second try/except around it.
     - `repo_root` param, when present, is used VERBATIM as the filter root
       -- no path resolution, no git-root walk, no existence check. A
-      missing/non-string `repo_root` param falls back to the CALLING
-      process's own `os.getcwd()` (the current-repo default), never an
-      unfiltered dump.
+      missing/non-string `repo_root` param lists this box box-wide.
 """
 
 from __future__ import annotations
@@ -51,6 +49,7 @@ def _row_to_dict(row: "peer_roster.PeerRow") -> Dict[str, Any]:
         "messaging_available": row.messaging_available,
         "kind": row.kind,
         "pid": row.pid,
+        "send_via": row.send_via,
     }
 
 
@@ -60,25 +59,20 @@ def _session_peer_roster(params: dict, repo_root: Optional[Path] = None) -> dict
 
     Params:
         repo_root (str, optional) -- filter the roster to sessions whose
-            `cwd` is this path or a subdirectory of it. Defaults to the
-            CALLING process's own `os.getcwd()` when omitted (the
-            "current repo" view) -- pass a sibling repo's absolute path for
-            the "who is in repo X" view (e.g. the cross-repo memo case).
+            `cwd` is this path or a subdirectory of it. Omitted: this box,
+            every vendor, no cwd filter -- pass a sibling repo's absolute path
+            for the "who is in repo X" view (e.g. the cross-repo memo case).
 
     Returns:
         {"rows": [{"session_id", "address", "name", "ref", "cwd", "status",
                     "running_seconds", "is_self", "self_determination",
-                    "messaging_available"}, ...]}
+                    "messaging_available", "kind", "pid", "send_via"}, ...]}
 
-    `self_determination` and `messaging_available` are carried through
-    verbatim from `peer_roster.PeerRow`, matching what
-    `coordinator/bin/session-reachability-cli.py`'s own row serializer
-    already emits for the first of them. Both are per-row by that
-    dataclass's contract, not this veneer's choice; `messaging_available`
-    is what tells a caller that an all-`address: null` roster is an
-    unbound harness inbox rather than a set of stale or unresolvable
-    records. A row dict is the whole answer for a consumer holding only
-    the rows, so neither field is dropped here.
+    Discovery roster: local sessions of every vendor, each with the address
+    to send to and `send_via` naming the send command (`SendMessage` for a
+    Claude row, `unimatrix-send` for a router-addressed one). `messaging_available`
+    is per row and equals `address is not None`; a null address means the
+    session cannot be messaged from here.
 
     Scope "none" (op_scopes.py): this op's own `repo_root` engine kwarg is
     never resolved/injected for a "none"-scoped op -- the `repo_root` WIRE
@@ -92,6 +86,6 @@ def _session_peer_roster(params: dict, repo_root: Optional[Path] = None) -> dict
     override = params.get("repo_root") if isinstance(params, dict) else None
     target_root = override if isinstance(override, str) and override else None
 
-    rows = peer_roster.build_roster(target_root)
+    rows = peer_roster.build_roster(target_root, discovery=True)
 
     return {"rows": [_row_to_dict(row) for row in rows]}

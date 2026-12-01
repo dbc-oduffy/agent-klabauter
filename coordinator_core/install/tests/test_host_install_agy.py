@@ -121,6 +121,20 @@ def test_differing_entry_is_drift_never_overwritten(tmp_path: Path, entry) -> No
     assert cfg.read_bytes() == original
 
 
+def test_our_address_under_the_unread_url_key_moves_to_server_url(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.parent.mkdir(parents=True)
+    url = hia.expected_url(_env(tmp_path))
+    cfg.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}, "project-rag": {"url": url}}}))
+    before = cfg.read_bytes()
+    assert hia.apply(tmp_path, _env(tmp_path), check=True).mcp == hia.MCP_WOULD_REPAIR
+    assert cfg.read_bytes() == before
+    assert hia.apply(tmp_path, _env(tmp_path)).mcp == hia.MCP_REPAIRED
+    assert json.loads(cfg.read_text())["mcpServers"] == {
+        "other": {"command": "x"}, "project-rag": {"serverUrl": url}}
+    assert hia.apply(tmp_path, _env(tmp_path)).mcp == hia.MCP_CURRENT
+
+
 @pytest.mark.parametrize(
     "original",
     [b"{not json", b"[1, 2]", b'{"mcpServers": []}', b"\xff\xfe\x00"],

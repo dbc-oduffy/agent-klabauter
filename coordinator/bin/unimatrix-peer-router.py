@@ -1022,6 +1022,12 @@ ROTATE_PAUSE_HOOK = _no_pause
 MAX_GRACE_S = 3600
 
 
+def native_projection(peer) -> dict:
+    """The `target` and safe `aliases` a Muse or Vibe face publishes so far boxes resolve its alternate addresses."""
+    return {"target": peer["target"],
+            "aliases": [a for a in peer.get("aliases", []) if _contract().safe_alias(a) and a != peer.get("name")]}
+
+
 class Registration:
     """A registry entry plus its 0600 key file for one endpoint, keyed by the writing pid."""
 
@@ -1066,6 +1072,8 @@ class Registration:
             if vendor != 'codex' or address['name'] != name:
                 raise _contract().PeerConfigError('face does not match engine-owned Codex address')
             self.data.update(address, target=peer['target'], aliases=list(peer.get('aliases', [])), nameSource='engine')
+        elif vendor in NATIVE_DISCOVERY_VENDORS and isinstance(peer, dict) and peer.get('target'):
+            self.data.update(native_projection(peer))
 
     def _key_data(self) -> dict:
         return {"peerToken": self.token, ("procStartFt" if sys.platform == "win32" else "procStart"): self.data["procStart"],
@@ -1753,6 +1761,13 @@ class Router:
                  if n in self.discovered and p.get('vendor') == 'codex' and p.get('address_version') == 1}
         scans = []
         pending = {}
+        claude_cache = []
+
+        def claude_names() -> set:
+            if not claude_cache:
+                claude_cache.append(self._live_claude_names())
+            return claude_cache[0]
+
         if self.legs_dir:
             def leg_scan(tn, tt) -> list:
                 found = load_leg_peers(self.legs_dir, tn, tt, pending)
@@ -1784,6 +1799,10 @@ class Router:
                         continue
                     if 'address_version' not in peer:
                         peer = {**peer, **prior}  # default refresh cannot replace an owned address
+                if peer.get('vendor') in NATIVE_DISCOVERY_VENDORS and peer['target'] not in targets:
+                    peer = self._free_native_name(peer, fixed, live, claude_names)
+                    if peer is None:
+                        continue
                 if peer['name'] in names or peer['name'] in live:
                     self.log('ADDRESS-CONFLICT', peer['target'], peer['name'])
                     continue
@@ -1795,6 +1814,48 @@ class Router:
                 targets.add(peer["target"])
         self.pending_legs = {n: p for n, p in pending.items() if n not in live}
         return live
+
+    def _live_claude_names(self) -> set:
+        """Names of live Claude sessions on this box; mirrors and router faces are never counted."""
+        rows = self._session_rows()
+        roster = _roster()
+        return {r["name"] for r in rows
+                if isinstance(r.get("name"), str) and r.get("vendor") in (None, "claude")
+                and not any(r.get(k) for k in _MIRROR_MARKERS)
+                and isinstance(r.get("pid"), int) and roster.pid_alive(r["pid"]) and roster.listed_row(r, rows)}
+
+    def _free_native_name(self, peer, fixed, live, claude_names) -> dict | None:
+        """A discovered Muse/Vibe peer renamed to its first free alias when its name is taken; None when nothing is free.
+
+        Taken: another peer's name, alias or target, or a live Claude row's name. Aliases another holder owns are dropped."""
+        taken = set(claude_names())
+        for other in (*fixed, *live.values()):
+            taken.update((other['name'], other['target'], *other.get('aliases', [])))
+        aliases = [a for a in peer.get('aliases', []) if a not in taken and a != peer['name']]
+        if peer['name'] not in taken:
+            return peer if aliases == peer.get('aliases', []) else {**peer, 'aliases': aliases}
+        if not aliases:
+            self.log('ADDRESS-CONFLICT', peer['target'], peer['name'])
+            return None
+        self.log('ADDRESS-CONFLICT', peer['target'], peer['name'], aliases[0])
+        return {**peer, 'name': aliases[0], 'aliases': aliases[1:]}
+
+    async def _refresh_native_aliases(self, name, peer) -> None:
+        """Project a changed alias list onto the held Muse/Vibe peer and its live face, without respawning it."""
+        held = self.peers[name]
+        aliases = list(peer.get('aliases', []))
+        if (name not in self.discovered or peer.get('vendor') not in NATIVE_DISCOVERY_VENDORS
+                or held.get('vendor') != peer['vendor'] or held.get('target') != peer.get('target')
+                or held.get('aliases', []) == aliases):
+            return
+        if aliases:
+            held['aliases'] = aliases
+        else:
+            held.pop('aliases', None)
+        reg = getattr(self.faces.get(name), 'reg', None)
+        if reg is not None:
+            reg.data.update(native_projection(held))
+            reg.write()
 
     async def refresh_discovered(self) -> None:
         """Register a face for each newly live discovered peer and retire the ones whose record or lock went."""
@@ -1808,6 +1869,7 @@ class Router:
             await self._retire(name)
         for name, peer in live.items():
             if name in self.peers:
+                await self._refresh_native_aliases(name, peer)
                 continue
             if peer["vendor"] == "codex":
                 peer["tui"] = True  # a held writer lock is a TUI, so the turn goes through `codex queue`

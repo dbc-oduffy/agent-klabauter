@@ -3,6 +3,9 @@ registered name in the status row and says once when the workspace is untrusted.
 
 import importlib.util
 import json
+import sys
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -301,6 +304,52 @@ def _registry_row(tmp_path, monkeypatch, *, start_epoch, name="repo-muse-ab-1"):
     (folder / f"{SID}.json").write_text(json.dumps(row))
 
 
+def _muse_index(tmp_path, monkeypatch, name):
+    import sqlite3
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    db = tmp_path / "xdg" / "muse" / "session-index.db"
+    db.parent.mkdir(parents=True)
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE sessions (session_id, session_name, logged_session_name)")
+    conn.execute("INSERT INTO sessions VALUES (?, NULL, ?)", (SID, name))
+    conn.commit()
+    conn.close()
+
+
+def test_the_row_shows_muses_own_name_when_it_has_one_and_the_address_otherwise(tmp_path, monkeypatch):
+    _registry(monkeypatch, {SID: _row()})
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    _muse_index(tmp_path, monkeypatch, "swift-auriga")
+    assert mc.status_row(SID, _store(tmp_path)) == "swift-auriga · unknown · unknown"
+    (tmp_path / "xdg" / "muse" / "session-index.db").unlink()
+    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown"
+
+
+def test_the_row_reads_model_context_and_cost_from_the_session_log_and_only_new_lines(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    log = tmp_path / "muse" / "sessions" / "2026" / "11" / "30" / SID / "session.jsonl"
+    log.parent.mkdir(parents=True)
+    catalog = tmp_path / "muse" / "model-catalog" / "c.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text(json.dumps({"rows": [{"model_id": "muse-wonder-1.0", "context_limit": 1000, "cost": None}]}))
+
+    def event(prompt):
+        return json.dumps({"payload": {"event": {
+            "kind": "model_completed", "model": "muse-wonder-1.0", "estimated_prompt_tokens": prompt,
+            "usage": {"input_tokens": 1_500_000, "cache_read_tokens": 500_000, "output_tokens": 100_000,
+                      "cache_write_tokens": 0}}}}) + "\n"
+
+    log.write_text("not json\n" + event(100))
+    model, pct, usd = mc._muse_session_facts(SID)
+    assert (model, pct) == ("muse-wonder-1.0", 10.0) and usd == pytest.approx(6.1)
+    with log.open("a") as handle:
+        handle.write(event(400) + event(900)[:-1])
+    assert mc._muse_session_facts(SID)[1:] == (40.0, pytest.approx(12.2))
+    log.write_text(event(50))
+    assert mc._muse_session_facts(SID)[1:] == (5.0, pytest.approx(6.1))
+
+
 def test_a_row_for_this_process_birth_shows_its_registered_address(tmp_path, monkeypatch):
     from coordinator_core.tui_status.session_status import registered_session_owner
 
@@ -347,15 +396,6 @@ def _lookup(name="repo-muse-ab-1"):
 def _hook(event, payload, tmp_path, submit, lookup=None, store=None):
     return mc.workflow_hook(event, payload, submit=submit, directory=tmp_path / "corr",
                             lookup=lookup or _lookup(), store=store or _store(tmp_path))
-
-
-def test_a_workflow_launch_with_json_string_args_still_submits(tmp_path):
-    submit = _Submit()
-    payload = _hook_payload()
-    payload["tool_input"] = {"name": WF_NAME, "args": json.dumps({"ask": "do the thing"})}
-    out = _hook("PreToolUse", payload, tmp_path, submit)["hookSpecificOutput"]
-    assert submit.calls and submit.calls[0]["ask"] == "do the thing"
-    assert out["updatedInput"]["args"]["engine_run_id"] == "run-engine-1"
 
 
 def test_a_workflow_launch_submits_one_engine_ask_as_the_registered_session_and_passes_the_run_id_on(tmp_path):
@@ -931,3 +971,80 @@ def test_the_spawned_follower_carries_the_muse_pid_it_was_started_under(monkeypa
     monkeypatch.setattr(mc, "_host_pid", lambda: None)
     mc._spawn_follower(SID)
     assert popen[1][-1] == SID
+
+
+_PTY_DRIVER = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("mc", sys.argv[1])
+mc = importlib.util.module_from_spec(spec)
+sys.modules["mc"] = mc
+spec.loader.exec_module(mc)
+print("CODE", mc.run_pty([sys.executable, "-c", sys.argv[2]]), flush=True)
+"""
+
+
+def _drive_pty(child, typed=b"", until=b"CODE", limit=20.0):
+    import fcntl
+    import pty
+    import select
+    import struct
+    import termios
+    import time
+
+    master, slave = pty.openpty()
+    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    env = {k: v for k, v in os.environ.items() if k not in ("LINES", "COLUMNS")}
+    proc = subprocess.Popen([sys.executable, "-c", _PTY_DRIVER, mc.__file__, child], stdin=slave, stdout=slave,
+                            stderr=slave, env=env)
+    os.close(slave)
+    seen, end = b"", time.monotonic() + limit
+    try:
+        while time.monotonic() < end and until not in seen:
+            if select.select([master], [], [], 0.2)[0]:
+                try:
+                    seen += os.read(master, 65536)
+                except OSError:
+                    break
+            if typed and b"READY" in seen:
+                while typed:
+                    typed = typed[os.write(master, typed[:512]):]
+                    if select.select([master], [], [], 0)[0]:
+                        seen += os.read(master, 65536)
+    finally:
+        proc.kill()
+        proc.wait()
+        os.close(master)
+    return seen
+
+
+_POSIX = pytest.mark.skipif(sys.platform == "win32", reason="the pty proxy is POSIX only")
+
+
+@_POSIX
+def test_the_proxied_host_sees_one_row_fewer_and_its_exit_code_comes_back():
+    seen = _drive_pty("import os,sys; print('ROWS', os.get_terminal_size(1).lines); sys.exit(7)")
+    assert b"ROWS 23" in seen and b"CODE 7" in seen
+
+
+@_POSIX
+def test_a_large_paste_and_large_output_pass_through_whole():
+    child = ("import sys,tty; tty.setraw(0); print('READY', flush=True); n=0\n"
+             "while n < 60000:\n d=sys.stdin.buffer.raw.read(4096); n+=len(d)\n"
+             "sys.stdout.write('y'*100000); print('GOT', n, flush=True)")
+    seen = _drive_pty(child, typed=b"x" * 60000)
+    assert b"GOT 60000" in seen and seen.count(b"y") >= 100000 and b"CODE 0" in seen
+
+
+@_POSIX
+def test_a_background_process_holding_the_terminal_does_not_keep_the_launch_open():
+    child = "import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time; time.sleep(8)'])"
+    import time
+
+    began = time.monotonic()
+    seen = _drive_pty(child, limit=6.0)
+    assert b"CODE 0" in seen and time.monotonic() - began < 6.0
+
+
+def test_a_launch_without_a_terminal_is_not_proxied(monkeypatch):
+    monkeypatch.setattr(mc.subprocess, "Popen", lambda *a, **k: pytest.fail("started a child"))
+    assert mc.run_pty(["muse"]) is None

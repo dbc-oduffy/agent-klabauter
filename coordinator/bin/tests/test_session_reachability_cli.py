@@ -173,6 +173,8 @@ def _peer_row(**overrides):
         is_self=False,
         self_determination="resolved",
         messaging_available=True,
+        kind="claude",
+        send_via="SendMessage",
     )
     base.update(overrides)
     return types.SimpleNamespace(**base)
@@ -181,9 +183,10 @@ def _peer_row(**overrides):
 def test_peer_roster_happy_path(stub_import_modules, capsys):
     captured = {}
 
-    def _build_roster(repo_root, *, raise_on_failure=False):
+    def _build_roster(repo_root, *, raise_on_failure=False, discovery=False):
         captured["repo_root"] = repo_root
         captured["raise_on_failure"] = raise_on_failure
+        captured["discovery"] = discovery
         return [_peer_row()]
 
     peer_roster = types.SimpleNamespace(build_roster=_build_roster)
@@ -194,6 +197,7 @@ def test_peer_roster_happy_path(stub_import_modules, capsys):
     assert rc == 0
     assert captured["repo_root"] is None
     assert captured["raise_on_failure"] is True
+    assert captured["discovery"] is True
     payload = json.loads(capsys.readouterr().out)
     assert payload["rows"][0]["session_id"] == "peer-sid"
     assert payload["rows"][0]["is_self"] is False
@@ -202,7 +206,7 @@ def test_peer_roster_happy_path(stub_import_modules, capsys):
 def test_peer_roster_repo_flag_forwards_verbatim(stub_import_modules, capsys):
     captured = {}
 
-    def _build_roster(repo_root, *, raise_on_failure=False):
+    def _build_roster(repo_root, *, raise_on_failure=False, discovery=False):
         captured["repo_root"] = repo_root
         captured["raise_on_failure"] = raise_on_failure
         return []
@@ -225,7 +229,7 @@ def test_peer_roster_rows_carry_messaging_available(stub_import_modules, capsys)
     ]
     stub_import_modules(
         peer_roster=types.SimpleNamespace(
-            build_roster=lambda repo_root, *, raise_on_failure=False: rows
+            build_roster=lambda repo_root, *, raise_on_failure=False, discovery=False: rows
         )
     )
 
@@ -235,7 +239,7 @@ def test_peer_roster_rows_carry_messaging_available(stub_import_modules, capsys)
     assert all(r["address"] is None for r in payload["rows"])
     stub_import_modules(
         peer_roster=types.SimpleNamespace(
-            build_roster=lambda repo_root, *, raise_on_failure=False: [
+            build_roster=lambda repo_root, *, raise_on_failure=False, discovery=False: [
                 _peer_row(address=None, messaging_available=True)
             ]
         )
@@ -249,7 +253,7 @@ def test_peer_roster_rows_carry_messaging_available(stub_import_modules, capsys)
 def test_peer_roster_row_serializer_carries_every_dataclass_field(stub_import_modules, capsys):
     stub_import_modules(
         peer_roster=types.SimpleNamespace(
-            build_roster=lambda repo_root, *, raise_on_failure=False: [_peer_row()]
+            build_roster=lambda repo_root, *, raise_on_failure=False, discovery=False: [_peer_row()]
         )
     )
 
@@ -266,17 +270,20 @@ def test_peer_roster_row_serializer_carries_every_dataclass_field(stub_import_mo
         "is_self",
         "self_determination",
         "messaging_available",
+        "kind",
+        "send_via",
     }
+    assert (row["kind"], row["send_via"]) == ("claude", "SendMessage")
 
 
 def test_peer_roster_unknown_flag_exits_2(stub_import_modules):
-    stub_import_modules(peer_roster=types.SimpleNamespace(build_roster=lambda repo_root, *, raise_on_failure=False: []))
+    stub_import_modules(peer_roster=types.SimpleNamespace(build_roster=lambda repo_root, *, raise_on_failure=False, discovery=False: []))
     rc = _cli.main(["peer-roster", "--bogus"])
     assert rc == 2
 
 
 def test_peer_roster_repo_flag_missing_value_exits_2(stub_import_modules):
-    stub_import_modules(peer_roster=types.SimpleNamespace(build_roster=lambda repo_root, *, raise_on_failure=False: []))
+    stub_import_modules(peer_roster=types.SimpleNamespace(build_roster=lambda repo_root, *, raise_on_failure=False, discovery=False: []))
     rc = _cli.main(["peer-roster", "--repo"])
     assert rc == 2
 
@@ -374,7 +381,7 @@ def test_resolve_address_runtime_raise_maps_to_exit_3(stub_import_modules, capsy
 
 
 def test_peer_roster_runtime_raise_maps_to_exit_3(stub_import_modules, capsys):
-    def _raise(repo_root, *, raise_on_failure=False):
+    def _raise(repo_root, *, raise_on_failure=False, discovery=False):
         raise OSError("registry directory unreadable")
 
     peer_roster = types.SimpleNamespace(build_roster=_raise)
@@ -446,7 +453,7 @@ def test_caller_messaging_gate_is_serialized_by_the_owning_module(stub_import_mo
 
 def test_peer_roster_rows_do_not_carry_the_caller_gate(stub_import_modules, capsys):
     peer_roster = types.SimpleNamespace(
-        build_roster=lambda repo_root, *, raise_on_failure=False: [_peer_row()]
+        build_roster=lambda repo_root, *, raise_on_failure=False, discovery=False: [_peer_row()]
     )
     stub_import_modules(peer_roster=peer_roster)
 

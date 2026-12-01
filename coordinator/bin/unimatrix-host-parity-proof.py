@@ -29,7 +29,7 @@ from typing import Callable, Optional
 
 HERE = Path(__file__).resolve().parent
 CHECKS = ("roster", "own_name", "skills", "screen_name", "round_trip")
-ROWS, COLS = 40, 140
+ROWS, COLS = 110, 140
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MINIMUM_SKILLS = ("consolidate-git", "pickup", "sizing")
 
@@ -60,6 +60,7 @@ class Screen:
     def __init__(self, rows: int = ROWS, cols: int = COLS) -> None:
         self.rows, self.cols = rows, cols
         self.title = ""
+        self.bracketed_paste = False
         self.history: list[str] = []
         self._grid = [[" "] * cols for _ in range(rows)]
         self.row = self.col = 0
@@ -198,6 +199,8 @@ class Screen:
 
         self._wrap = False
         if private:
+            if final in "hl" and params[0] == "?" and 2004 in nums:
+                self.bracketed_paste = final == "h"
             return
         if final in "Hf":
             self.row, self.col = min(self.rows - 1, arg(0) - 1), min(self.cols - 1, arg(1) - 1)
@@ -469,6 +472,9 @@ def _settled_form(text: str) -> str:
     return re.sub(r"[⠀-⣿]", "*", re.sub(r"\d+", "#", text))
 
 
+_BUSY = re.compile(r"\[stop\]|esc to interrupt", re.IGNORECASE)
+
+
 class Term:
     """One pty child folded into a Screen."""
 
@@ -507,6 +513,8 @@ class Term:
         return False
 
     def type_line(self, text: str) -> None:
+        if self.screen.bracketed_paste:
+            text = f"\x1b[200~{text}\x1b[201~"
         self.backend.write(text.encode("utf-8"))
         self.sleep(0.4)
         self.backend.write(b"\r")
@@ -699,13 +707,16 @@ class Prover:
         before = term.screen.full_text().splitlines()
         term.type_line(prompt)
         term.pump(1.0)
+        if prompt[:17] in "\n".join([ln for ln in term.screen.lines() if ln.strip()][-6:]):
+            term.backend.write(b"\r")
         end = self.clock() + (limit or self.turn_limit)
         while True:
             term.settle(self.turn_quiet, max(1.0, end - self.clock()))
             full = term.screen.full_text()
             fresh = [ln for ln in new_lines(before, full.splitlines())
                      if "[parity " not in ln and _shape(ln) not in self.chrome_shapes]
-            if fresh or self.clock() >= end or not term.backend.alive():
+            busy = _BUSY.search(term.screen.text())
+            if (fresh and not busy) or self.clock() >= end or not term.backend.alive():
                 return new_lines(before, full.splitlines()), full
 
     def run(self) -> Proof:
@@ -818,7 +829,8 @@ class Prover:
         nonce = uuid.uuid4().hex[:8]
         self.ask(term, f"[parity {nonce}] Reply with the single word ready.")
         later = term.screen.lines()
-        after = chrome_lines(idle, later, proof.name, exclude) or (
+        foot = [ln for ln in later if ln.strip()][-4:]
+        after = chrome_lines(idle, later, proof.name, exclude) or names_in(foot, proof.name, exclude) or (
             [term.screen.title] if proof.name in term.screen.title else [])
         proof.set("screen_name", bool(at_idle) and bool(after),
                   f"idle={'visible' if at_idle else 'absent'}; after a turn={'visible' if after else 'absent'}"

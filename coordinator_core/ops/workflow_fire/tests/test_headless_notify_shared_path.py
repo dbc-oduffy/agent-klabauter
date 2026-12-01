@@ -107,6 +107,74 @@ def test_dead_before_terminal_write_reports_incomplete_without_claude_envelope(t
     assert "Workflow incomplete" in delivered[0].content and "driver-done" not in delivered[0].content
 
 
+VALIDATION = {"em_duty": "Confirm from the evidence that the stated task succeeded; the run ending does not establish it.",
+              "stated_task": "ship the widget", "exit_criterion": "widget test passes [unaccepted]",
+              "ran": ["leg a: ran"], "not_checked": ["leg b: queued"]}
+
+
+def _delivered_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **extra) -> str:
+    path = tmp_path / "fire.json"
+    value = record(notify_owner_released=True, **extra)
+    headless._save(path, value)
+    delivered = []
+    monkeypatch.setattr(bridge, "route", lambda msg: delivered.append(msg) or SimpleNamespace(status="queued"))
+    notify.refresh_record(path, value)
+    assert len(delivered) == 1
+    return delivered[0].content
+
+
+@pytest.mark.parametrize("extra, label", [
+    ({}, "Workflow completed"),
+    ({"exit_code": 1, "outcome": "failed"}, "Workflow failed"),
+    ({"exit_code": None, "outcome": "unknown", "landing": None}, "Workflow incomplete"),
+])
+def test_result_validation_ends_the_notice_for_clean_failed_and_incomplete(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict, label: str) -> None:
+    text = _delivered_text(tmp_path, monkeypatch, result={"validation": VALIDATION}, **extra)
+    assert label in text
+    last = text.splitlines()[-1]
+    assert last.startswith("Validation: Confirm from the evidence that the stated task succeeded")
+    assert "Task: ship the widget" in last and "widget test passes [unaccepted]" in last
+    assert "Ran: leg a: ran" in last and "Not checked: leg b: queued" in last
+
+
+def test_landing_close_validation_is_read_when_the_result_holds_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = _delivered_text(tmp_path, monkeypatch, landing={"sha": "s", "close": {"validation": VALIDATION}})
+    assert "Task: ship the widget" in text.splitlines()[-1]
+
+
+@pytest.mark.parametrize("extra", [
+    {},
+    {"result": {"validation": "garbage"}, "landing": {"close": {"validation": ["x"]}}},
+    {"result": {"validation": {"ran": 5, "not_checked": {"a": 1}, "stated_task": 7}}},
+])
+def test_missing_or_malformed_validation_reads_not_held_and_still_delivers(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict) -> None:
+    text = _delivered_text(tmp_path, monkeypatch, **extra)
+    last = text.splitlines()[-1]
+    assert last.startswith("Validation: ") and "Confirm from the evidence" in last
+    assert "Ran: not held" in last and "Not checked: not held" in last
+    assert "Workflow completed" in text
+
+
+def test_preflight_failure_keeps_its_text_without_a_validation_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = _delivered_text(tmp_path, monkeypatch, outcome="failed", exit_code=1, error="boom",
+                           outcome_basis="headless preflight failed before execution")
+    assert text == "Workflow failed before execution: fire_id=fixture error=boom"
+
+
+def test_outcome_delivered_before_the_block_existed_is_not_resent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "fire.json"
+    value = record(notify_owner_released=True, notified_at="earlier", notify_status="queued")
+    headless._save(path, value)
+    from coordinator_core.agent_pipe import notice_ledger
+    old = notify._text(value, validation=False)
+    notice_ledger._set(notice_ledger._path("fixture", notify.FROM_IDENTITY, "codex-parent"), {},
+                       notice_ledger._sha(old), notice_ledger.DELIVERED, "m1")
+    monkeypatch.setattr(bridge, "route", lambda *a: pytest.fail("resent a delivered outcome for the added block"))
+    assert notify.refresh_record(path, value) == value
+
+
 def test_shared_kernel_claim_serializes_owner_and_recovery_actors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "fire.json"
     value = record(notify_owner_released=True)

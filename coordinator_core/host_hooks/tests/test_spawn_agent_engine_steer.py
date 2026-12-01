@@ -39,6 +39,30 @@ def test_unfilled_worker_slot_still_steers_without_inventing_a_model(monkeypatch
     assert "engine_ask.submit" in text and "worker tier" not in text
 
 
+@pytest.mark.parametrize("host,tool", FAMILIES)
+def test_native_spawn_draws_no_all_tools_type_advisory(host, tool):
+    out = tool_policy.evaluate(_call(host, tool))
+    assert "all-tools" not in out["additionalContext"]
+    assert "Explore" not in out["additionalContext"]
+
+
+def test_native_spawn_still_gets_the_method_lint(tmp_path):
+    import json
+
+    (tmp_path / ".claude").mkdir()
+    table = {
+        "schema_version": 1,
+        "default_agent_type": "coordinator:executor",
+        "work_classes": [{"id": "ue", "match": {"keywords": ["unreal"]}, "agent_type": "a:b", "on_mismatch": "refuse"}],
+        "brief_lint": {"prescribed_method_patterns": [r"ue_\w+_job\.py"], "level": "warn"},
+    }
+    (tmp_path / ".claude" / "route-table.json").write_text(json.dumps(table), encoding="utf-8")
+    payload = {**_call("codex", "spawn_agent"), "cwd": str(tmp_path)}
+    payload["tool_input"]["message"] = "run ue_build_job.py"
+    text = tool_policy.evaluate(payload)["additionalContext"]
+    assert "ue_build_job.py" in text and "all-tools" not in text
+
+
 def test_claude_host_and_hostless_spawn_are_not_steered():
     assert "engine_ask.submit" not in tool_policy.evaluate(_call("claude", "Agent")).get("additionalContext", "")
     assert "engine_ask.submit" not in tool_policy.evaluate({"tool_name": "spawn_agent", "tool_input": {"message": "x"}}).get("additionalContext", "")

@@ -331,7 +331,7 @@ def test_unrecognized_argument_exits_two(capsys):
 
 def test_main_requires_plugin_root_and_doe_clone_env(monkeypatch):
     monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
-    monkeypatch.delenv("REPO_DOE_CLAUDE", raising=False)
+    monkeypatch.delenv("REPO_CONTENT_ROOT", raising=False)
     rc = maximalist.main([])
     assert rc == 1
 
@@ -1543,7 +1543,6 @@ def test_seed_agent_klabauter_argv_composed_with_key_and_derived_path(stub_env, 
 
     monkeypatch.setattr(maximalist, "_run", _recording_run)
     monkeypatch.setattr(_machine_resolver_module, "registry_get", lambda key: None)
-    monkeypatch.setattr(_machine_resolver_module, "retire_paired_content_root_key", lambda key: False)
 
     rc = maximalist.run(
         check_only=False,
@@ -2004,7 +2003,7 @@ def test_msys_mount_form_doe_clone_is_normalized_before_every_downstream_use(stu
     where it comes back as the MSYS mount form `/x/coordinator-content-repo`. Every consumer
     downstream of here is a native-Windows process that reads a leading `/x/` as
     drive-relative `C:\x\coordinator-content-repo`, so the form has to be repaired ONCE at
-    ingest — before the REPO_DOE_CLAUDE env overlay handed to child phases and
+    ingest — before the REPO_CONTENT_ROOT env overlay handed to child phases and
     before the `repos.content_root` registry seed that the trust anchor later
     reads back.
     """

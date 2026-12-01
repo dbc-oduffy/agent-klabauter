@@ -207,7 +207,7 @@ from coordinator_core.daily_branch import is_work_branch
 from coordinator_core.engine_root import coordinator_engine_root_env
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import read_ref_loose_or_packed
-from coordinator_core.git.git_state import IndexParseError, head_branch, head_sha, read_index
+from coordinator_core.git.git_state import head_branch, head_sha
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.ipc import register_op
 from coordinator_core.orientation.warm_health_signal import emit_warm_engine_health
@@ -221,7 +221,7 @@ from coordinator_core.ops.ceremony.detached_spawn import (
     read_failures_log,
     trim_failures_log,
 )
-from coordinator_core.ue_project_detection import SKIP_SEGMENTS, declared_ue, is_skipped_path
+from coordinator_core.ue_project_detection import ue_evidence
 from coordinator_core.win_portability import same_path
 from coordinator_core.telemetry import op_latency
 from coordinator_core.warm.push_cadence import PUSH_CADENCE_INTERVAL_SECS
@@ -387,38 +387,8 @@ def resolve_repo_root(cwd: Optional[Path] = None) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# *.uproject detection (bash:68-81) — preserves the intentional git-vs-find
-# exclusion-list divergence between the two branches.
+# Unreal detection
 # ---------------------------------------------------------------------------
-
-
-_UPROJECT_SCAN_SKIP = frozenset({".git", "node_modules"}) | SKIP_SEGMENTS
-
-
-def _scan_uproject(repo_root: Path, skip: frozenset) -> str:
-    """First ``*.uproject`` in *repo_root* or one directory below it, as a
-    repo-relative POSIX path, or "". Never descends further: an untracked
-    project deeper than one level is not found."""
-    try:
-        entries = sorted(os.scandir(repo_root), key=lambda e: e.name)
-    except OSError:
-        return ""
-    for e in entries:
-        if e.name.endswith(".uproject") and e.is_file():
-            return e.name
-    for e in entries:
-        if e.name in skip or not e.is_dir(follow_symlinks=False):
-            continue
-        try:
-            children = sorted(
-                n.name for n in os.scandir(e.path)
-                if n.name.endswith(".uproject") and n.is_file()
-            )
-        except OSError:
-            continue
-        if children:
-            return f"{e.name}/{children[0]}"
-    return ""
 
 
 class _GitFacts:
@@ -497,20 +467,7 @@ class _GitFacts:
 
     @cached_property
     def uproject(self) -> str:
-        if declared_ue(self.repo_root) is False:
-            return ""
-        if self.in_repo:
-            try:
-                tracked = sorted(
-                    k for k in read_index(self.repo_root)
-                    if k.endswith(".uproject") and not is_skipped_path(k)
-                )
-            except (OSError, IndexParseError):
-                tracked = []
-            if tracked:
-                return tracked[0]
-            return _scan_uproject(self.repo_root, _UPROJECT_SCAN_SKIP)
-        return _scan_uproject(self.repo_root, SKIP_SEGMENTS)
+        return ue_evidence(self.repo_root)
 
 
 def detect_uproject(repo_root: Path, facts: Optional[_GitFacts] = None) -> str:

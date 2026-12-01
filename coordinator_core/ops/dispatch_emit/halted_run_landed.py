@@ -1784,7 +1784,29 @@ def _carried_paths(root: Path, shas: list) -> set:
     return {n.strip().casefold() for n in done.stdout.splitlines() if n.strip()} if done.returncode == 0 else set()
 
 
-def _close_checkpointed(root: Path, run_id: str, shas: list, session_id: Optional[str]) -> Optional[dict]:
+def _chain_off_head_problem(
+    root: Path, run_id: str, foreign: frozenset = frozenset(), dropped: frozenset = frozenset()
+) -> Optional[str]:
+    """The refusal when a kept or evicted blob in the run's chain is not at HEAD (``land_run.chain_blobs_off_head``), else None.
+
+    A path the caller names in *foreign* or *dropped* is exempt; the refusal names that route."""
+    from coordinator_core.ops.dispatch_emit.land_run import chain_blobs_off_head
+
+    named = foreign | dropped
+    off = [p for p in chain_blobs_off_head(root, run_id) if _tree_path(p).replace("\\", "/").casefold() not in named]
+    if not off:
+        return None
+    return (
+        f"{run_id} is not at HEAD: its kept or evicted blob differs from HEAD for {', '.join(off)}; "
+        "refire the run so its successor adopts that work, or name the path under foreign=[<path>, ...] "
+        "(a peer's hunks) or dropped=[<path>, ...] (left out of the landing)"
+    )
+
+
+def _close_checkpointed(
+    root: Path, run_id: str, shas: list, session_id: Optional[str],
+    foreign: frozenset = frozenset(), dropped: frozenset = frozenset(),
+) -> Optional[dict]:
     """Close a run that has no halt record but stamped wave checkpoints still run-open, given a landing sha carrying every checkpoint path.
 
     ``None`` when the run has no run-open checkpoint (the "never ran" refusal stands). A refusal when the
@@ -1799,7 +1821,10 @@ def _close_checkpointed(root: Path, run_id: str, shas: list, session_id: Optiona
     open_bases, live = _open_run_checkpoints(root, bases)
     if not open_bases:
         return None
-    sha, problem, echo = _verify(root, run_id, shas)
+    sha, problem, echo = _verify(root, run_id, shas, None, foreign, dropped)
+    if problem:
+        return _refuse(problem)
+    problem = _chain_off_head_problem(root, run_id, foreign, dropped)
     if problem:
         return _refuse(problem)
     carried = _carried_paths(root, echo["shas"])
@@ -1871,7 +1896,7 @@ def _record_solo(
         return _refuse(f"{exc.reason}: halt marker unreadable; {run_id} is not recorded landed")
     if marker is None and in_run:
         sha, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
-        problem = problem or _in_run_unclean(root, run_id)
+        problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped) or _in_run_unclean(root, run_id)
         if problem:
             return _refuse(problem)
         return {"ok": True, "run_id": run_id, "sha": sha, "written": True, **echo, **_close_landed(root, run_id, sha, session_id)}
@@ -1883,9 +1908,10 @@ def _record_solo(
                 **_close_landed(root, run_id, landed, session_id),
             }
     if marker is None:
-        closed = _close_checkpointed(root, run_id, shas, session_id)
+        closed = _close_checkpointed(root, run_id, shas, session_id, foreign, dropped)
         if closed is None and _land_committed(record_dir):
             sha, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
+            problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped)
             if problem:
                 return _refuse(problem)
             credited = echo.get(MET_BY_FIELD)
@@ -1906,6 +1932,7 @@ def _record_solo(
         if run_token.is_live(root, run_id):
             return _refuse(f"{run_id} still holds a live run token; it has not ended, so no halt is recorded")
         _, problem, _ = _verify(root, run_id, shas, met_by, foreign, dropped)
+        problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped)
         if problem:
             return _refuse(problem)
         if not halted_run.record_unrecorded_halt(record_dir, halt):
@@ -1927,6 +1954,7 @@ def _record_solo(
     elif status != halted_run.STATUS_HALTED:
         return _refuse(f"{run_id} is {status}; only a halted or resumed run is recorded landed")
     sha, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
+    problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped)
     if problem:
         return _refuse(problem)
     oracle, refusal = _oracle_gate(root, run_id, pending or {}, met_by)
@@ -2027,6 +2055,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _refuse(f"{run_id} is {status}, not halted; only a halted run is recorded landed")
 
     sha, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
+    problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped)
     if problem:
         return _refuse(problem)
     oracle, refusal = _oracle_gate(root, run_id, pending, met_by)

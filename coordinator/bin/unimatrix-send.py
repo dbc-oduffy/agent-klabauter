@@ -306,10 +306,11 @@ def _vibe_alive(name) -> str:
 
 
 def _muse_alive(name) -> str:
+    muse = _core_module("adapters.muse")
     sid, _ = _host_session_id("muse", "muse", name)
+    sid = sid or muse.sid_for_name(name)
     if not sid:
         return "unknown"
-    muse = _core_module("adapters.muse")
     if muse._owner(sid):
         return "yes"
     leg = muse._read(muse._legs() / f"{sid}.json")

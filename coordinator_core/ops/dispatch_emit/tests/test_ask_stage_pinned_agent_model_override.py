@@ -53,8 +53,6 @@ def test_unpinned_type_keeps_its_override(repo):  # noqa: F811
 
 
 def test_haiku_origin_is_not_the_ask_compose_agent_helper_or_emit_row_opts():
-    assert ask_compose._MECHANICAL_AGENT_TYPE not in emit._AGENT_MODELS
-    assert ask_compose._RULINGS_AGENT_TYPE not in emit._AGENT_MODELS
     with pytest.raises(emit.MalformedAgentOverrideError):
         ask_compose._agent("p", label="l", phase="p", agent_type="coordinator:executor", schema={}, agent_model="haiku")
     with pytest.raises(emit.MalformedAgentOverrideError):

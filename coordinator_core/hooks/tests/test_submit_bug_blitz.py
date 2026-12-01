@@ -119,38 +119,16 @@ def test_targets_submission_emits_the_grind_and_rewrites_the_call(repo, monkeypa
     _no_grant_records(repo)
 
 
-def test_a_cone_write_failure_refuses_before_any_row_is_minted(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    minted: list = []
-
-    def _boom(run_dir, tests) -> None:
-        raise OSError("disk full")
-
-    monkeypatch.setattr(mod, "_write_cone", _boom)
-    env = _call(repo, {"targets": "red-set"}, mint=lambda *a, **k: minted.append(1) or [])
-
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
-    assert "sparse cone was not written" in _reason(env)
-    assert minted == []
-
-
-def test_decisions_name_the_run_clone_path_without_provisioning_it(repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import tempfile
-
-    from coordinator_core.bug_blitz import worker_clone
-
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+def test_fire_args_and_decisions_carry_no_work_root(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     with _count_spawns_attributed(monkeypatch) as spawns:
         env = _call(repo, {"targets": "red-set"})
-        expected = worker_clone._clones_dir(repo) / RUN_ID
 
-    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
+    updated = env["hookSpecificOutput"]["updatedInput"]
+    script = Path(updated["scriptPath"])
     decisions = json.loads((script.parent / mod.DECISIONS_FILE).read_text(encoding="utf-8"))
-    work_root = Path(decisions["work_root"])
-    assert work_root.parent.name == worker_clone.CLONES_DIRNAME and work_root.name == RUN_ID
-    assert work_root.is_relative_to(tmp_path / "scratch")
-    assert work_root == expected
-    assert not work_root.exists()
-    assert worker_clone.clone_root(repo, RUN_ID) is None
+    assert "work_root" not in updated["args"]
+    assert "work_root" not in decisions
+    assert not (script.parent / "blitz-cone.txt").exists()
     assert len(spawns) == _budget(), [s.argv for s in spawns]
 
 
@@ -1141,22 +1119,17 @@ def test_a_relative_targets_path_that_does_not_exist_is_still_refused(real_repo)
     assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
 
 
-def test_the_submission_writes_the_cone_of_the_parsed_tests_top_level_directories(real_repo) -> None:
-    from coordinator_core.bug_blitz import worker_clone
-
-    env = _submit_from(real_repo, real_repo, _red_set_file(real_repo))
+@pytest.mark.parametrize("red_set", ["nested", "root-level"])
+def test_a_submission_writes_no_cone_file_whatever_the_test_paths(real_repo, red_set) -> None:
+    if red_set == "nested":
+        target = _red_set_file(real_repo)
+    else:
+        (real_repo / "red.txt").write_text("test_root.py::test_r\n", encoding="utf-8")
+        target = "red.txt"
+    env = _submit_from(real_repo, real_repo, target)
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
     script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
-    assert worker_clone.read_cone(script.parent) == ("alpha", "beta")
-
-
-def test_a_root_level_only_submission_writes_no_cone_file(real_repo) -> None:
-    from coordinator_core.bug_blitz import worker_clone
-
-    (real_repo / "red.txt").write_text("test_root.py::test_r\n", encoding="utf-8")
-    env = _submit_from(real_repo, real_repo, "red.txt")
-    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
-    assert not (script.parent / worker_clone.CONE_FILE).exists()
+    assert not (script.parent / "blitz-cone.txt").exists()
 
 
 _BLITZ_REPLAY = r"""
@@ -1227,9 +1200,8 @@ def _replay_blitz(tmp_path, args, reply):
         pytest.fail(f"emitted workflow returned no handback: {errors.read()}")
 
 
-def _blitz_submission(root, tmp_path, monkeypatch, cases, *, preprovision=False):
+def _blitz_submission(root, tmp_path, monkeypatch, cases):
     from coordinator_core import machine_resolver
-    from coordinator_core.bug_blitz import worker_clone
 
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(machine_resolver, "registry_get",
@@ -1244,18 +1216,12 @@ def _blitz_submission(root, tmp_path, monkeypatch, cases, *, preprovision=False)
     (root / "red.txt").write_bytes("".join(f"{rel}::test_red\n" for rel in files).encode())
     _git(root, "add", ".gitattributes", "tests", "red.txt")
     _git(root, "commit", "-qm", "seed red tests")
-    if preprovision:
-        run_dir = worker_clone.run_dir(root, RUN_ID)
-        run_dir.mkdir(parents=True)
-        (run_dir / worker_clone.CONE_FILE).write_bytes(b"tests\n")
-        clone = worker_clone.provision(root, RUN_ID)
-        (clone / "tests/helper.py").write_bytes(b"pending edit\n")
     result = _submit_from(root, root, "red.txt")["hookSpecificOutput"]
     assert result["permissionDecision"] == "allow", result
     args = result["updatedInput"]["args"]
     script = Path(args["script_path"])
     decisions = json.loads((script.parent / mod.DECISIONS_FILE).read_text(encoding="utf-8"))
-    assert Path(decisions["work_root"]) == Path(args["work_root"])
+    assert "work_root" not in decisions and "work_root" not in args
     assert len(decisions["targets"]) == len(cases)
     assert all(account["disposition"] == "row" for account in decisions["targets"])
     accounts = {account["nodeid"]: account["row_id"] for account in decisions["targets"]}
@@ -1267,43 +1233,6 @@ def _blitz_submission(root, tmp_path, monkeypatch, cases, *, preprovision=False)
     assert {item["path"] for item in minted if item["created"]} == set(paths.values())
     assert set(_git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").splitlines()) == set(paths.values())
     return args, rows, paths
-
-
-def _provision_blitz(args):
-    from coordinator_core.bug_blitz import targeted_run
-
-    assert targeted_run.main([
-        "provision", "--repo", args["repo_root"], "--run-id", args["run_stamp"], "--work-root", args["work_root"],
-    ]) == 0
-    return Path(args["work_root"])
-
-
-@pytest.mark.parametrize("preprovision", [False, True], ids=["fresh", "older-clone"])
-def test_workflow_carries_settled_manifest_rows_in_the_sparse_clone_on_replay(
-    real_repo, tmp_path, monkeypatch, preprovision,
-):
-    from coordinator_core.bug_blitz import worker_clone
-
-    args, _, paths = _blitz_submission(real_repo, tmp_path, monkeypatch, ("sparse",), preprovision=preprovision)
-    expected = {rel: (real_repo / rel).read_bytes() for rel in paths.values()}
-    mint_sha = _git(real_repo, "rev-parse", "HEAD").strip()
-    expected_base = _git(real_repo, "rev-parse", "HEAD^").strip() if preprovision else mint_sha
-    clone = _provision_blitz(args)
-    fresh = {rel: (clone / rel).read_bytes() if (clone / rel).is_file() else None for rel in expected}
-    base = worker_clone.base_sha(clone)
-    pending = clone / "tests/helper.py"
-    if preprovision:
-        assert pending.read_bytes() == b"pending edit\n"
-    else:
-        pending.write_bytes(b"pending edit\n")
-    assert _provision_blitz(args) == clone
-    assert worker_clone.base_sha(clone) == base == expected_base
-    assert pending.read_bytes() == b"pending edit\n"
-    reused = {rel: (clone / rel).read_bytes() if (clone / rel).is_file() else None for rel in expected}
-    assert fresh == reused == expected, {
-        "fresh_missing": [p for p in expected if fresh[p] is None],
-        "reused_missing": [p for p in expected if reused[p] is None],
-    }
 
 
 def _collecting(failures: dict, kind: str):
@@ -1320,19 +1249,18 @@ def _collecting(failures: dict, kind: str):
     return _ctx()
 
 
-def test_emitted_workflow_lands_only_verified_clone_writes(real_repo, tmp_path, monkeypatch, capsys):
+def test_emitted_workflow_lands_only_verified_writes_at_the_repo_root(real_repo, tmp_path, monkeypatch, capsys):
     import re
 
     from coordinator_core.backlog_grind_assemble import grind_rows
-    from coordinator_core.bug_blitz import worker_clone
     from coordinator_core.ops.dispatch_emit import grind_bookkeep, land_run_grind, run_token, terminal_commit_params_channel
 
-    cases = ("relative", "declared", "widened", "external", "missing", "noop", "refuted")
+    cases = ("relative", "declared", "widened", "external", "noop", "refuted")
     args, rows, paths = _blitz_submission(real_repo, tmp_path, monkeypatch, cases)
     script = Path(args["script_path"])
     decisions_path = script.parent / mod.DECISIONS_FILE
     decisions_bytes = decisions_path.read_bytes()
-    clone = Path(args["work_root"])
+    clone = real_repo
     external = real_repo.with_name(real_repo.name + "-outside.py")
     external.write_bytes(b"untouched\n")
     schema = Path("coordinator_core/frontmatter/schemas/bug-backlog.schema.json")
@@ -1341,7 +1269,7 @@ def test_emitted_workflow_lands_only_verified_clone_writes(real_repo, tmp_path, 
     (real_repo / schema).parent.mkdir(parents=True)
     (real_repo / schema).write_bytes(schema_bytes)
     by_id = {value: case for case, value in rows.items()}
-    assert worker_clone.read_cone(script.parent) == ("tests",)
+    assert not (script.parent / "blitz-cone.txt").exists()
     manifest = {item["row_id"]: item for item in grind_rows._extract_manifest(script.read_text(encoding="utf-8"))}
     assert set(manifest) == set(by_id)
     assert all(manifest[row_id]["path"] == paths[case] for row_id, case in by_id.items())
@@ -1351,19 +1279,6 @@ def test_emitted_workflow_lands_only_verified_clone_writes(real_repo, tmp_path, 
     failures: dict[str, list] = {}
 
     def reply(label, phase, prompt):
-        if label == "work-clone":
-            assert _provision_blitz(args) == clone
-            with _collecting(failures, "clone_rows"):
-                present = {case: (clone / rel).read_bytes() if (clone / rel).is_file() else None
-                           for case, rel in paths.items()}
-                assert present == minted_bytes, [case for case in paths if present[case] != minted_bytes[case]]
-            for case, rel in paths.items():
-                (clone / rel).parent.mkdir(parents=True, exist_ok=True)
-                (clone / rel).write_bytes(minted_bytes[case])
-            (clone / schema).parent.mkdir(parents=True)
-            (clone / schema).write_bytes(schema_bytes)
-            (clone / paths["missing"]).unlink()
-            return {"exit_code": 0}
         if label == "triage":
             match = re.search(r"grind-row check --manifest .*? --batch (\S+) --repo-root", prompt)
             assert match, prompt
@@ -1375,7 +1290,7 @@ def test_emitted_workflow_lands_only_verified_clone_writes(real_repo, tmp_path, 
             report = json.loads(capsys.readouterr().out)
             selected = re.findall(r'"row_id":"([^"]+)"', prompt.split("grind-row check", 1)[0])
             with _collecting(failures, "unavailable"):
-                assert set(report.get("unavailable", ())) == {rows["missing"]}.intersection(selected), report
+                assert not report.get("unavailable"), report
             unavailable = set().union(*(report.get(key, ()) for key in ("stale", "vanished", "unavailable")))
             verdicts = []
             for row_id in selected:
@@ -1399,7 +1314,7 @@ def test_emitted_workflow_lands_only_verified_clone_writes(real_repo, tmp_path, 
             rel = f"tests/test_{case}.py"
             if case == "widened" and fix_calls.count(case) == 1:
                 return {"outcome": "NEEDS_WIDER_SCOPE", "extra_files": [(clone / "tests/helper.py").as_posix()]}
-            if case in {"external", "missing"}:
+            if case == "external":
                 failures.setdefault("fenced_row_reached_fix", []).append(case)
                 return {"outcome": "done", "touched_files": []}
             touched = [rel, "tests/helper.py"] if case == "widened" else [rel]
@@ -1407,7 +1322,6 @@ def test_emitted_workflow_lands_only_verified_clone_writes(real_repo, tmp_path, 
             for name in touched:
                 if case != "noop":
                     (clone / name).write_bytes(b"VALUE = 1\n")
-                assert (real_repo / name).read_bytes() == b"VALUE = 0\n"
             if case == "noop":
                 return {"outcome": "done", "touched_files": touched}
             evidence = clone / grind_rows.evidence_rel("bug", RUN_ID, row_id, "verify")
@@ -1448,9 +1362,9 @@ def test_emitted_workflow_lands_only_verified_clone_writes(real_repo, tmp_path, 
     landed = {item["row_id"]: item["sha"] for item in terminal["rows"]}
     committed = {item["row"]: item["sha"] for item in handback["settled"] if item["outcome"] == "committed"}
     handed_back = {item["row"] for item in handback["handed_back"]}
-    assert rows["external"] in handed_back and rows["missing"] in handed_back, handback
+    assert rows["external"] in handed_back, handback
     assert external.read_bytes() == b"untouched\n"
-    open_cases = ("external", "missing", "noop")
+    open_cases = ("external", "noop")
     for case in open_cases:
         assert (real_repo / paths[case]).read_bytes() == minted_bytes[case]
         assert (real_repo / f"tests/test_{case}.py").read_bytes() == b"VALUE = 0\n"

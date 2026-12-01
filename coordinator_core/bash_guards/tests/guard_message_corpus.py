@@ -5097,7 +5097,7 @@ def _fire_guard_brief_prescribed_method_with(prompt: str) -> Optional[Dict[str, 
     table["brief_lint"] = {"prescribed_method_patterns": [r"ue_\w+_job\.py"], "level": "warn"}
 
     def _fire(scratch: str) -> Optional[Dict[str, Any]]:
-        payload = {"tool_name": "Agent", "tool_input": {"prompt": prompt}, "cwd": scratch}
+        payload = {"tool_name": "Agent", "tool_input": {"prompt": prompt, "subagent_type": "Explore"}, "cwd": scratch}
         return _hook_guard_brief_prescribed_method.evaluate(payload)
 
     return _fire_in_route_table_repo(table, _fire)
@@ -5584,7 +5584,7 @@ def _fire_guard_brief_prescribed_method() -> Optional[Dict[str, Any]]:
         _hook_guard_brief_prescribed_method,
         lambda cwd: {
             "tool_name": "Agent",
-            "tool_input": {"prompt": "run ue_build_job.py to import the meshes"},
+            "tool_input": {"prompt": "run ue_build_job.py to import the meshes", "subagent_type": "Explore"},
             "cwd": cwd,
         },
         _ROUTE_ADMISSION_TABLE,
@@ -5594,6 +5594,19 @@ def _fire_guard_brief_prescribed_method() -> Optional[Dict[str, Any]]:
 def _fire_guard_brief_prescribed_method_control() -> Optional[Dict[str, Any]]:
     return _route_table_hook(
         "guard-message-corpus-gbpm-ctrl-",
+        _hook_guard_brief_prescribed_method,
+        lambda cwd: {
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "import the meshes into the level", "subagent_type": "Explore"},
+            "cwd": cwd,
+        },
+        _ROUTE_ADMISSION_TABLE,
+    )
+
+
+def _fire_guard_brief_all_tools_type() -> Optional[Dict[str, Any]]:
+    return _route_table_hook(
+        "guard-message-corpus-gbpm-type-",
         _hook_guard_brief_prescribed_method,
         lambda cwd: {
             "tool_name": "Agent",
@@ -7089,6 +7102,7 @@ HOOK_ROWS: List[HookRow] = [
     HookRow("guard_agent_route_admission", "control-covering-subagent-type", False, _fire_guard_agent_route_admission_control),
     HookRow("guard_brief_prescribed_method", "fire-prescribed-method", True, _fire_guard_brief_prescribed_method),
     HookRow("guard_brief_prescribed_method", "control-outcome-brief", False, _fire_guard_brief_prescribed_method_control),
+    HookRow("guard_brief_prescribed_method", "fire-all-tools-type", True, _fire_guard_brief_all_tools_type),
     HookRow("guard_editor_python_direct", "fire-em-editor-python-call", True, _fire_guard_editor_python_direct),
     HookRow("guard_editor_python_direct", "control-non-editor-tool", False, _fire_guard_editor_python_direct_control),
     HookRow("preuse_search_dispatch", "fire-first-grep", True, _fire_preuse_search_dispatch),
@@ -7196,6 +7210,7 @@ HOOK_ROWS: List[HookRow] = [
         _fire_guard_agent_route_admission_control,
     ),
     HookRow("guard_brief_prescribed_method", "fire-prescribed-script", True, _fire_guard_brief_prescribed_method),
+    HookRow("guard_brief_prescribed_method", "fire-all-tools-type", True, _fire_guard_brief_all_tools_type),
     HookRow(
         "guard_brief_prescribed_method",
         "control-outcome-brief",

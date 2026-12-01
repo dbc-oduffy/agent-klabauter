@@ -46,6 +46,9 @@ def _seed_vibe_home(home: Path, *, pid: int | None = 77, session_id: str = SID_V
 def test_is_vibe_host_accepts_shim_and_python_launcher_only_with_vibe_argv():
     assert registry._is_vibe_host(_proc("vibe", ["vibe"]))
     assert registry._is_vibe_host(_proc("vibe.exe", ["vibe.exe"]))
+    assert registry._is_vibe_host(_proc("vibe-rs", ["/x/vibe/_bin/vibe-rs", "--auto-approve"]))
+    assert not registry._is_vibe_host(_proc("python3.14", ["vibe-app-server", ""]))
+    assert not registry._is_vibe_host(_proc("vibe-coordinator", ["vibe-coordinator"]))
     python = "/Users/u/.local/share/uv/tools/mistral-vibe/bin/python"
     entry = "/Users/u/.local/share/uv/tools/mistral-vibe/bin/vibe"
     assert registry._is_vibe_host(_proc("Python", [python, entry]))
@@ -66,8 +69,7 @@ def test_adopt_vibe_session_writes_a_row_only_for_a_live_interactive_host(tmp_pa
     home = _seed_vibe_home(tmp_path / "vibe-home", cwd=cwd)
 
     def host(argv):
-        proc = _proc("Python", argv, pid=77)
-        proc.is_running = lambda: True
+        proc = _running(_proc("Python", argv, pid=77))
         monkeypatch.setattr(psutil, "Process", lambda pid: proc)
 
     python = "/tools/mistral-vibe/bin/python"
@@ -192,9 +194,18 @@ def _lock_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lock_proc, lock
              "hook_event_name": "SessionStart", "source": "startup"}, {"VIBE_HOME": str(home)})
 
 
-def _running(proc):
+def _running(proc, parents=()):
     proc.is_running = lambda: True
+    proc.parents = lambda: list(parents)
     return proc
+
+
+def test_mistral_registers_the_tui_above_the_app_server_the_lock_names(tmp_path, monkeypatch):
+    tui = _running(_proc("vibe-rs", ["/x/vibe-rs", "--auto-approve"], pid=76))
+    server = _running(_proc("python3.14", ["vibe-app-server", ""], pid=77), [tui])
+    payload, env = _lock_world(tmp_path, monkeypatch, server)
+    rec = registry.register_current(payload, env=env)
+    assert rec["pid"] == 76 and rec["role"] == "em"
 
 
 def test_mistral_registers_from_the_active_lock_when_no_ancestor_is_a_vibe_host(tmp_path, monkeypatch):

@@ -1013,13 +1013,13 @@ def test_default_manifest_path_coordinator_bin_root_override_still_wins(monkeypa
 
 def test_run_triage_end_to_end_resolves_manifest_without_content_root(monkeypatch, tmp_path):
     """End-to-end: `_run("triage", "")` must not hard-fail at the selector even
-    when the content-root ladder is entirely unresolvable (REPO_DOE_CLAUDE unset,
+    when the content-root ladder is entirely unresolvable (REPO_CONTENT_ROOT unset,
     COORDINATOR_BIN_ROOT unset, read_content_root() patched to None) and
     DOCTOR_PROBES_MANIFEST is not set -- the exact repro from the bug report
     (`python3 -m coordinator_core.plugin_health.sentinel --triage` exiting 3
     with "selector error: inconclusive: manifest not found")."""
     monkeypatch.delenv("COORDINATOR_BIN_ROOT", raising=False)
-    monkeypatch.delenv("REPO_DOE_CLAUDE", raising=False)
+    monkeypatch.delenv("REPO_CONTENT_ROOT", raising=False)
     monkeypatch.delenv("DOCTOR_PROBES_MANIFEST", raising=False)
     monkeypatch.setattr(S, "read_content_root", lambda: None)
     stdout_lines, stderr_lines, exit_code = S._run("triage", "")
@@ -1154,7 +1154,7 @@ def test_subset_mode_labels_inconclusive_probe_separately_from_failing(monkeypat
     to return inconclusive(...) directly, so this exercises `_run`'s
     rendering logic against exactly that note shape."""
     monkeypatch.delenv("COORDINATOR_BIN_ROOT", raising=False)
-    monkeypatch.delenv("REPO_DOE_CLAUDE", raising=False)
+    monkeypatch.delenv("REPO_CONTENT_ROOT", raising=False)
     monkeypatch.setattr(S, "read_content_root", lambda: None)
     monkeypatch.setenv("DOCTOR_PROBES_MANIFEST", str(
         Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "doctor-probes.toml"
@@ -1181,7 +1181,7 @@ def test_subset_mode_separates_a_genuine_failure_from_a_concurrent_inconclusive(
     pins that a genuine failure keeps its own label and does not absorb an
     unrelated inconclusive id, in either direction."""
     monkeypatch.delenv("COORDINATOR_BIN_ROOT", raising=False)
-    monkeypatch.delenv("REPO_DOE_CLAUDE", raising=False)
+    monkeypatch.delenv("REPO_CONTENT_ROOT", raising=False)
     monkeypatch.setattr(S, "read_content_root", lambda: None)
     monkeypatch.setenv("DOCTOR_PROBES_MANIFEST", str(
         Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "doctor-probes.toml"

@@ -46,15 +46,26 @@ def _live(root: Path, footprints: dict) -> None:
             live_run_index.stage(root, run_id, footprint, minted_at=1.0)
 
 
-def test_overlapping_declared_writes_are_denied_naming_run_and_path(tmp_path):
+def _overlap(root, tool_input, sizing_doc, sizing_rel=None):
+    """The live-write overlap hits, or None when there are none."""
+    return mod._live_write_overlap_hits(root, tool_input, sizing_doc, sizing_rel) or None
+
+
+def test_overlapping_declared_writes_queue_the_ask_behind_the_live_run(tmp_path):
+    from coordinator_core.ask_spool import held
+
     (tmp_path / ".git").mkdir()
     _live(tmp_path, {"run-a": {"pkg/mod.py"}})
     seen: list = []
     env = mod.evaluate(_payload(tmp_path, {"ask": "fix it", "source": "pm", "writes": ["pkg/mod.py"]}), emit=_emit_recorder(tmp_path, seen))
     hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "deny"
-    reason = hso["permissionDecisionReason"]
-    assert "run-a" in reason and "pkg/mod.py" in reason and "Resubmit when run-a lands" in reason
+    assert hso["permissionDecision"] == "allow"
+    assert hso["queued"]["blockers"] == [{"kind": "run_end", "ref": "run-a"}]
+    spool_id = hso["queued"]["spool_id"]
+    assert f"QUEUED as {spool_id} behind run-a" in hso["additionalContext"]
+    assert "Do not resubmit" in hso["additionalContext"]
+    (entry,) = held.held_entries(tmp_path)
+    assert entry[0] == spool_id and entry[1]["on_blocker_dead"] == "proceed"
     assert seen == []
 
 
@@ -89,7 +100,7 @@ def test_sizing_plan_spine_writes_are_declared_writes(tmp_path, monkeypatch):
     )
     _live(tmp_path, {"run-a": {"pkg"}})
     assert mod._declared_writes(tmp_path, {"args": {}}, {"plan": "docs/plans/p.md"}) == ["pkg/mod.py"]
-    why = mod._live_write_overlap_deny(tmp_path, {"args": {}}, {"plan": "docs/plans/p.md"})
+    why = _overlap(tmp_path, {"args": {}}, {"plan": "docs/plans/p.md"})
     assert why and "run-a" in why
 
 
@@ -115,7 +126,7 @@ def test_plan_edge_outside_docs_plans_declares_nothing(tmp_path):
 
 def test_absent_index_denies_nothing(tmp_path):
     (tmp_path / ".git").mkdir()
-    assert mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
+    assert _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
 
 
 @pytest.mark.deliberate_wall_clock(reason="bounds the hook deadline against a stalled index read; blocked time burns no CPU")
@@ -128,7 +139,7 @@ def test_stalled_index_read_denies_nothing_and_returns_within_the_deadline(tmp_p
     why = mod._bounded_call(("t",), lambda: time.sleep(1.0), deadline_ms=50.0)
     assert why is halt_resume_record.STALLED
     started = time.perf_counter()
-    assert mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
+    assert _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
     assert time.perf_counter() - started < 0.5
     rows = (tmp_path / mod.FRICTION_LOG_REL).read_text(encoding="utf-8").splitlines()
     assert len(rows) == 1 and "overlap check skipped" in rows[0]
@@ -136,7 +147,7 @@ def test_stalled_index_read_denies_nothing_and_returns_within_the_deadline(tmp_p
 
 def test_absent_index_records_no_friction_row(tmp_path):
     (tmp_path / ".git").mkdir()
-    assert mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
+    assert _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
     assert not (tmp_path / mod.FRICTION_LOG_REL).exists()
 
 
@@ -147,10 +158,10 @@ def test_a_refire_is_never_denied_by_the_halted_run_it_resumes(tmp_path, monkeyp
         "coordinator_core.ops.dispatch_emit.halted_run.halted_run_to_resume", lambda root, rel: "ask-halted"
     )
     tool_input = {"args": {"writes": ["pkg/mod.py"]}}
-    why = mod._live_write_overlap_deny(tmp_path, tool_input, {}, "state/sizings/s.yaml")
+    why = _overlap(tmp_path, tool_input, {}, "state/sizings/s.yaml")
     assert why and "run-other" in why and "ask-halted" not in why
     _live(tmp_path, {"run-other": {"x.py"}})
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, {}, "state/sizings/s.yaml") is None
+    assert _overlap(tmp_path, tool_input, {}, "state/sizings/s.yaml") is None
 
 
 def _staged_unmarked_run(root: Path, run_id: str, sizing_rel: str) -> None:
@@ -170,10 +181,10 @@ def test_a_refire_is_not_denied_by_its_own_staged_run_without_halted_json(tmp_pa
     _workflow_record(monkeypatch, own)
     _live(tmp_path, {own: {"pkg/mod.py"}, "run-other": {"x.py"}})
     tool_input = {"args": {"writes": ["pkg/mod.py"]}}
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, {}, sizing) is None
-    assert own in (mod._live_write_overlap_deny(tmp_path, tool_input, {}) or "")
+    assert _overlap(tmp_path, tool_input, {}, sizing) is None
+    assert own in (_overlap(tmp_path, tool_input, {}) or "")
     _live(tmp_path, {"run-other": {"pkg/mod.py"}})
-    why = mod._live_write_overlap_deny(tmp_path, tool_input, {}, sizing)
+    why = _overlap(tmp_path, tool_input, {}, sizing)
     assert why and "run-other" in why and own not in why
 
 
@@ -193,12 +204,12 @@ def test_a_refire_citing_another_sizing_record_of_the_deliverable_is_not_denied_
     _live(tmp_path, {own: {"pkg/mod.py"}})
     tool_input = {"args": {"writes": ["pkg/mod.py"]}}
     new_doc = {"deliverable_id": "dlv-x"}
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, new_doc, new) is None
+    assert _overlap(tmp_path, tool_input, new_doc, new) is None
     # Same pair the other way round: the newer record bound the run, the refire cites the older one.
     older_doc = {"deliverable_id": "dlv-x"}
     _staged_unmarked_run(tmp_path, "warp-2026-11-03-own-v2-20261103T100000-aaaaaa", new)
     _live(tmp_path, {"warp-2026-11-03-own-v2-20261103T100000-aaaaaa": {"pkg/mod.py"}})
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, older_doc, old) is None
+    assert _overlap(tmp_path, tool_input, older_doc, old) is None
 
 
 def _workflow_record(monkeypatch, run_id: str) -> None:
@@ -220,10 +231,10 @@ def test_a_staged_run_of_another_deliverable_with_no_workflow_holds_no_claim(tmp
     _live(tmp_path, {stale: {"pkg/mod.py"}})
     tool_input = {"args": {"writes": ["pkg/mod.py"]}}
     monkeypatch.setattr(warp_live, "_token_records", lambda root: iter([]))
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, {"deliverable_id": "dlv-x"}, new) is None
+    assert _overlap(tmp_path, tool_input, {"deliverable_id": "dlv-x"}, new) is None
     _workflow_record(monkeypatch, stale)
-    why = mod._live_write_overlap_deny(tmp_path, tool_input, {"deliverable_id": "dlv-x"}, new)
-    assert why and f"Run {stale} is live and writes" in why
+    why = _overlap(tmp_path, tool_input, {"deliverable_id": "dlv-x"}, new)
+    assert stale in why
 
 
 def test_a_staged_run_of_another_deliverable_or_a_running_one_still_denies(tmp_path, monkeypatch):
@@ -238,13 +249,13 @@ def test_a_staged_run_of_another_deliverable_or_a_running_one_still_denies(tmp_p
     _staged_unmarked_run(tmp_path, peer, other)
     _live(tmp_path, {peer: {"pkg/mod.py"}})
     _workflow_record(monkeypatch, peer)
-    why = mod._live_write_overlap_deny(tmp_path, tool_input, {"deliverable_id": "dlv-x"}, new)
+    why = _overlap(tmp_path, tool_input, {"deliverable_id": "dlv-x"}, new)
     assert why and peer in why
     mine = "warp-2026-11-02-own-20261102T190000-bbbbbb"
     _staged_unmarked_run(tmp_path, mine, old)
     (tmp_path / "state" / "warp" / mine / "run-stage.json").write_text(json.dumps({"stage": "running"}), encoding="utf-8")
     _live(tmp_path, {mine: {"pkg/mod.py"}, peer: {"x.py"}})
-    why = mod._live_write_overlap_deny(tmp_path, tool_input, {"deliverable_id": "dlv-x"}, new)
+    why = _overlap(tmp_path, tool_input, {"deliverable_id": "dlv-x"}, new)
     assert why and mine in why
 
 
@@ -257,7 +268,7 @@ def test_a_run_whose_stage_reads_halted_denies_nothing(tmp_path):
         json.dumps({"stage": "halted"}), encoding="utf-8"
     )
     _live(tmp_path, {"run-halted": {"pkg/mod.py"}})
-    assert mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
+    assert _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
 
 
 def test_a_halted_run_still_in_the_index_denies_nothing(tmp_path):
@@ -266,11 +277,11 @@ def test_a_halted_run_still_in_the_index_denies_nothing(tmp_path):
     (tmp_path / ".git").mkdir()
     _live(tmp_path, {"ask-20261029T080212-46892a": {"pkg/mod.py"}})
     tool_input = {"args": {"writes": ["pkg/mod.py"]}}
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, {})
+    assert _overlap(tmp_path, tool_input, {})
     rd = tmp_path / "state" / "warp" / "ask-20261029T080212-46892a"
     rd.mkdir(parents=True, exist_ok=True)
     (rd / "halted.json").write_text(json.dumps({"status": "halted"}), encoding="utf-8")
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, {}) is None
+    assert _overlap(tmp_path, tool_input, {}) is None
 
 
 def test_a_fanout_child_halted_in_its_sibling_status_denies_nothing(tmp_path):
@@ -285,9 +296,9 @@ def test_a_fanout_child_halted_in_its_sibling_status_denies_nothing(tmp_path):
     status = tmp_path / status_rel(run_id)
     status.parent.mkdir(parents=True)
     status.write_text(json.dumps({"status": "held"}), encoding="utf-8")
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, {})
+    assert _overlap(tmp_path, tool_input, {})
     status.write_text(json.dumps({"status": "halted"}), encoding="utf-8")
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, {}) is None
+    assert _overlap(tmp_path, tool_input, {}) is None
 
 
 def _marker(root: Path, run_id: str, status: str) -> None:
@@ -306,7 +317,7 @@ def test_every_ended_marker_including_resumed_releases(tmp_path):
     for status in ("resumed", "superseded", "closed", "halted", "landed"):
         _live(tmp_path, {run_id: {"pkg/mod.py"}})
         _marker(tmp_path, run_id, status)
-        assert mod._live_write_overlap_deny(tmp_path, tool_input, {}) is None, status
+        assert _overlap(tmp_path, tool_input, {}) is None, status
 
 
 def test_a_resumed_or_ghost_row_is_dropped_from_the_index_but_a_halted_one_stays(tmp_path):
@@ -317,7 +328,7 @@ def test_a_resumed_or_ghost_row_is_dropped_from_the_index_but_a_halted_one_stays
     live_run_index.stage(tmp_path, ghost, {"pkg/mod.py"}, minted_at=1.0)
     _marker(tmp_path, resumed, "resumed")
     _marker(tmp_path, halted, "halted")
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, {}) is None
+    assert _overlap(tmp_path, tool_input, {}) is None
     rows = live_run_index.read(tmp_path, 1000.0)
     assert resumed not in rows and ghost not in rows and halted in rows
 
@@ -325,7 +336,7 @@ def test_a_resumed_or_ghost_row_is_dropped_from_the_index_but_a_halted_one_stays
 def test_a_dir_less_ghost_row_denies_nothing(tmp_path):
     (tmp_path / ".git").mkdir()
     live_run_index.stage(tmp_path, "ask-20261103T130000-dddddd", {"pkg/mod.py"}, minted_at=1.0)
-    assert mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
+    assert _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
 
 
 def test_a_run_that_ended_on_harness_evidence_without_halted_json_denies_nothing(tmp_path, monkeypatch):
@@ -338,9 +349,9 @@ def test_a_run_that_ended_on_harness_evidence_without_halted_json_denies_nothing
     record = {"run_id": run_id, "minted_at": 1.0}
     monkeypatch.setattr(warp_live, "_token_records", lambda root: iter([record]))
     monkeypatch.setattr(warp_live, "run_ended_on_evidence", lambda root, rec: False)
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, {})
+    assert _overlap(tmp_path, tool_input, {})
     monkeypatch.setattr(warp_live, "run_ended_on_evidence", lambda root, rec: True)
-    assert mod._live_write_overlap_deny(tmp_path, tool_input, {}) is None
+    assert _overlap(tmp_path, tool_input, {}) is None
 
 
 DEAD_RUN = "warp-2026-11-02-antigravity-reply-pipe-1b4dab-20261102T151348-56719e"
@@ -378,18 +389,18 @@ def _notification(status: str, run_id: str) -> str:
 def test_a_completed_workflow_whose_result_names_the_run_denies_nothing(tmp_path, monkeypatch):
     root = _deferred_run(tmp_path, monkeypatch, _notification("completed", DEAD_RUN))
     tool_input = {"args": {"writes": ["pkg/mod.py"]}}
-    assert mod._live_write_overlap_deny(root, tool_input, {}) is None
-    assert mod._live_write_overlap_deny(root, tool_input, {}, "state/sizings/own.yaml") is None
+    assert _overlap(root, tool_input, {}) is None
+    assert _overlap(root, tool_input, {}, "state/sizings/own.yaml") is None
 
 
 def test_a_workflow_still_running_or_naming_another_run_stays_live(tmp_path, monkeypatch):
     tool_input = {"args": {"writes": ["pkg/mod.py"]}}
     root = _deferred_run(tmp_path, monkeypatch, _notification("running", DEAD_RUN))
-    assert mod._live_write_overlap_deny(root, tool_input, {})
+    assert _overlap(root, tool_input, {})
     (tmp_path / "config" / "projects" / "p" / "s1.jsonl").write_text(
         _notification("completed", "warp-2026-11-02-other-20261102T151348-aaaaaa") + "\n", encoding="utf-8"
     )
-    assert mod._live_write_overlap_deny(root, tool_input, {})
+    assert _overlap(root, tool_input, {})
 
 
 def test_a_run_with_no_token_record_and_no_marker_stays_live(tmp_path, monkeypatch):
@@ -398,7 +409,7 @@ def test_a_run_with_no_token_record_and_no_marker_stays_live(tmp_path, monkeypat
     (tmp_path / ".git").mkdir()
     _live(tmp_path, {"run-a": {"pkg/mod.py"}})
     monkeypatch.setattr(warp_live, "_token_records", lambda root: iter([]))
-    assert mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
+    assert _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
 
 
 def test_stalled_liveness_read_denies_nothing(tmp_path, monkeypatch):
@@ -448,24 +459,8 @@ def test_a_superseded_run_with_a_live_successor_still_blocks(tmp_path, monkeypat
     _stage_run(tmp_path, OLD_RUN, "staged")
     _stage_run(tmp_path, NEW_RUN, "running")
     _live(tmp_path, {OLD_RUN: {"pkg/mod.py"}})
-    why = mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
+    why = _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
     assert why and OLD_RUN in why
-
-
-def test_a_stale_orphaned_blocker_names_the_adopt_op(tmp_path, monkeypatch):
-    (tmp_path / ".git").mkdir()
-    _workflow_record(monkeypatch, OLD_RUN)
-    _stage_run(tmp_path, OLD_RUN, "staged")
-    _live(tmp_path, {OLD_RUN: {"pkg/mod.py"}})
-    why = mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
-    assert why and OLD_RUN in why and "dispatch.adopt_orphaned_run" in why
-
-
-def test_a_blocker_with_no_recorded_owner_names_no_remedy(tmp_path):
-    (tmp_path / ".git").mkdir()
-    _live(tmp_path, {"run-a": {"pkg/mod.py"}})
-    why = mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
-    assert why and "adopt_orphaned_run" not in why
 
 
 def test_the_supersession_and_orphan_preconditions_hold_for_the_staged_runs(tmp_path):
@@ -541,7 +536,7 @@ def test_an_idle_staged_parent_with_a_stale_token_and_no_workflow_allows_the_ref
     _idle_staged_parent(tmp_path, hours=15)
     _token(monkeypatch, minted_ago_hours=15, launched=False)
     _live(tmp_path, {PARENT: {"pkg/mod.py"}})
-    assert mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
+    assert _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
 
 
 def test_an_idle_staged_parent_with_a_running_workflow_still_denies(tmp_path, monkeypatch):
@@ -549,8 +544,8 @@ def test_an_idle_staged_parent_with_a_running_workflow_still_denies(tmp_path, mo
     _idle_staged_parent(tmp_path, hours=15)
     _token(monkeypatch, minted_ago_hours=15, launched=True)
     _live(tmp_path, {PARENT: {"pkg/mod.py"}})
-    why = mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
-    assert why and f"Run {PARENT} is live and writes" in why
+    why = _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
+    assert PARENT in why
 
 
 def test_a_recently_active_staged_parent_with_no_launch_yet_still_denies(tmp_path, monkeypatch):
@@ -558,7 +553,7 @@ def test_a_recently_active_staged_parent_with_no_launch_yet_still_denies(tmp_pat
     _idle_staged_parent(tmp_path, hours=0.1)
     _token(monkeypatch, minted_ago_hours=0.1, launched=False)
     _live(tmp_path, {PARENT: {"pkg/mod.py"}})
-    why = mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
+    why = _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
     assert why and PARENT in why
 
 
@@ -582,7 +577,7 @@ def test_a_dead_owner_idle_staged_run_under_the_stale_bound_with_no_workflow_all
     _owned_idle_staged_parent(tmp_path, hours=5 + 50 / 60, session="dead-session")
     _token(monkeypatch, minted_ago_hours=6, launched=False)
     _live(tmp_path, {PARENT: {"pkg/mod.py"}})
-    assert mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
+    assert _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
 
 
 def test_a_live_owner_idle_staged_run_under_the_stale_bound_still_denies(tmp_path, monkeypatch):
@@ -593,18 +588,18 @@ def test_a_live_owner_idle_staged_run_under_the_stale_bound_still_denies(tmp_pat
     _owned_idle_staged_parent(tmp_path, hours=5 + 50 / 60, session="live-session")
     _token(monkeypatch, minted_ago_hours=6, launched=False)
     _live(tmp_path, {PARENT: {"pkg/mod.py"}})
-    why = mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
+    why = _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
     assert why and PARENT in why
 
 
-def test_a_dead_owner_blocker_with_a_running_workflow_denies_and_names_the_reap_op(tmp_path, monkeypatch):
-    """A dead owner clears only a run showing no workflow; one with a launch still refuses, naming the retiring op."""
+def test_a_dead_owner_blocker_with_a_running_workflow_still_blocks(tmp_path, monkeypatch):
+    """A dead owner clears only a run showing no workflow; one with a launch still blocks."""
     (tmp_path / ".git").mkdir()
     _owned_idle_staged_parent(tmp_path, hours=5 + 50 / 60, session="dead-session")
     _token(monkeypatch, minted_ago_hours=6, launched=True)
     _live(tmp_path, {PARENT: {"pkg/mod.py"}})
-    why = mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
-    assert why and "dispatch.reap_abandoned_runs" in why
+    why = mod._live_write_overlap_hits(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
+    assert PARENT in why
 
 
 def test_the_dead_owner_idle_bound_equals_the_reapers_quiet_bound():
@@ -637,7 +632,8 @@ def _submit(root: Path):
     env = mod.evaluate(
         _payload(root, {"ask": "fix it", "source": "pm", "writes": ["pkg/mod.py"]}), emit=_emit_recorder(root, seen)
     )
-    return env["hookSpecificOutput"]["permissionDecision"], seen
+    hso = env["hookSpecificOutput"]
+    return ("queued" if "queued" in hso else hso["permissionDecision"]), seen
 
 
 def test_a_never_ran_parent_ask_with_no_workflow_does_not_block_the_refire(tmp_path):
@@ -649,7 +645,7 @@ def test_a_never_ran_parent_ask_with_no_workflow_does_not_block_the_refire(tmp_p
 def test_a_young_never_ran_parent_ask_still_denies(tmp_path):
     _never_ran_parent(tmp_path, aged=False)
     decision, seen = _submit(tmp_path)
-    assert decision == "deny" and seen == []
+    assert decision == "queued" and seen == []
 
 
 def test_a_parent_ask_with_a_live_token_record_still_denies(tmp_path, monkeypatch):
@@ -659,18 +655,18 @@ def test_a_parent_ask_with_a_live_token_record_still_denies(tmp_path, monkeypatc
     monkeypatch.setattr(warp_live, "_token_records", lambda root: iter([{"run_id": GHOST_ASK, "minted_at": 1.0}]))
     monkeypatch.setattr(warp_live, "run_ended_on_evidence", lambda root, rec: False)
     decision, seen = _submit(tmp_path)
-    assert decision == "deny" and seen == []
+    assert decision == "queued" and seen == []
 
 
 def test_a_parent_ask_with_a_stage_or_status_record_still_denies(tmp_path):
     rd = _never_ran_parent(tmp_path)
     (rd / "run-stage.json").write_text('{"stage": "minted"}', encoding="utf-8")
-    assert _submit(tmp_path)[0] == "deny"
+    assert _submit(tmp_path)[0] == "queued"
     (rd / "run-stage.json").unlink()
     scratch = tmp_path / "scratch" / "warp" / GHOST_ASK
     scratch.mkdir(parents=True)
     (scratch / "sibling-status.json").write_text('{"status": "held"}', encoding="utf-8")
-    assert _submit(tmp_path)[0] == "deny"
+    assert _submit(tmp_path)[0] == "queued"
 
 
 def _staged_owned_run(root: Path, run_id: str, session_id: str) -> None:
@@ -694,7 +690,7 @@ def test_a_staged_unhalted_dead_owner_run_is_not_denied(tmp_path, monkeypatch):
     monkeypatch.setattr(warp_live, "_owner_exited", lambda sid, minted: sid == "dead-sess")
     _live(tmp_path, {"run-a": {"pkg/mod.py"}})
     _staged_owned_run(tmp_path, "run-a", "dead-sess")
-    assert mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
+    assert _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}) is None
 
 
 def test_a_staged_unhalted_run_with_a_live_owner_is_still_denied(tmp_path, monkeypatch):
@@ -705,5 +701,5 @@ def test_a_staged_unhalted_run_with_a_live_owner_is_still_denied(tmp_path, monke
     monkeypatch.setattr(warp_live, "_owner_exited", lambda sid, minted: sid == "dead-sess")
     _live(tmp_path, {"run-a": {"pkg/mod.py"}})
     _staged_owned_run(tmp_path, "run-a", "live-sess")
-    why = mod._live_write_overlap_deny(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
+    why = _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
     assert why and "run-a" in why

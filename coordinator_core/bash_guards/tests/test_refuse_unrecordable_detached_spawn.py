@@ -167,6 +167,25 @@ def test_dispatcher_denies_an_opaque_detach_and_passes_a_literal_one(tmp_path):
     assert (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
 
 
+@pytest.mark.parametrize("command", [
+    'python3 coordinator/bin/unimatrix-send.py peer "$MSG"',
+    'python3 coordinator/bin/unimatrix-send.py peer "a & b"',
+    "cat <<'EOF' | python3 coordinator/bin/unimatrix-send.py peer -\nit's a & b\nEOF",
+    'python3 coordinator/bin/unimatrix-send.py peer "$(cat <<\'EOF\'\nit\'s a & b\nEOF\n)"',
+])
+def test_dispatcher_passes_foreground_message_data(command, tmp_path):
+    out = _dispatch(command, tmp_path)
+    reason = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+    assert guard.GUARD_NAME not in reason
+
+
+def test_dispatcher_still_denies_detach_after_a_heredoc(tmp_path):
+    out = _dispatch("cat <<'EOF'\na & b\nEOF\nnohup $CMD > out.log 2>&1 &", tmp_path)
+    spec = (out or {}).get("hookSpecificOutput", {})
+    assert spec.get("permissionDecision") == "deny"
+    assert f"`{guard.GUARD_NAME}`" in spec.get("permissionDecisionReason", "")
+
+
 def test_trailing_background_amp_after_empty_assignment_splits_stage():
     from coordinator_core.ops import _spawn_ledger as ledger
 

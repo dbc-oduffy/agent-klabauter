@@ -117,11 +117,10 @@ def test_non_unreal_repo_still_gets_other_rules(repo, tmp_path):
     assert "Intermediate/" not in text
 
 
-@pytest.mark.parametrize("name", ["Game.uproject", "Plug.uplugin"])
-def test_unreal_repo_still_gets_intermediate(repo, tmp_path, name):
+def test_unreal_repo_still_gets_intermediate(repo, tmp_path):
     tmpl = tmp_path / "tmpl-unreal"
     tmpl.write_text(UNREAL_TEMPLATE, encoding="utf-8")
-    _write(repo, name, "{}\n")
+    _write(repo, "Game.uproject", "{}\n")
     res = apply_runtime_ignore(repo, tmpl)
     assert "Intermediate/" in res.appended
     assert "Intermediate/" in (repo / ".gitignore").read_text(encoding="utf-8")

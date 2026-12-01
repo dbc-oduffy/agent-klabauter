@@ -65,9 +65,16 @@ def test_a_fresh_entry_is_untouched(tmp_path):
     assert _halts(tmp_path) == []
 
 
-def test_a_run_past_minted_is_untouched(tmp_path):
+def test_a_run_past_minted_is_never_halted_minted_without_dispatch(tmp_path):
     _, run_id = _minted_entry(tmp_path, stage="staged")
     drain.run(str(tmp_path), now=time.time() + LATE)
+    assert _marker(tmp_path, run_id)["halted"] == drain.STAGED_WITHOUT_WORKER
+    assert [h for h in _halts(tmp_path) if h["halted"] == drain.MINTED_WITHOUT_DISPATCH] == []
+
+
+def test_a_run_past_minted_inside_the_deadline_is_untouched(tmp_path):
+    _, run_id = _minted_entry(tmp_path, stage="staged")
+    drain.run(str(tmp_path), now=time.time() + 10)
     assert _marker(tmp_path, run_id) is None
     assert _halts(tmp_path) == []
 
@@ -105,8 +112,14 @@ def test_a_silent_chained_child_does_not_save_the_parent(tmp_path):
     child_dir.mkdir(parents=True)
     (child_dir / "run.json").write_text(json.dumps({"chain_parent": parent}), encoding="utf-8")
     write_run_stage(tmp_path, child, "staged")
-    drain.run(str(tmp_path), now=time.time() + 4 * 3600)
+    drain.run(str(tmp_path), now=time.time() + LATE)
     assert _marker(tmp_path, parent)["halted"] == "minted_without_dispatch"
+
+
+def test_a_halted_parent_quiet_past_the_never_launched_bound_is_closed_by_that_sweep(tmp_path):
+    _, parent = _minted_entry(tmp_path)
+    drain.run(str(tmp_path), now=time.time() + 4 * 3600)
+    assert _marker(tmp_path, parent)["halted"] == drain.MINTED_NEVER_LAUNCHED
 
 
 CHILD = "ask-20261118T092530-907bf8"
@@ -153,8 +166,11 @@ def test_a_launcher_child_inside_the_deadline_is_untouched(tmp_path):
 
 def test_a_launcher_child_past_the_lookback_window_is_untouched(tmp_path):
     _child(tmp_path)
-    drain.run(str(tmp_path), now=time.time() + drain.MINTED_SWEEP_LOOKBACK_SECONDS + 3600)
+    now = time.time() + drain.MINTED_SWEEP_LOOKBACK_SECONDS + 3600
+    drain._sweep_stalled_launcher_children(str(tmp_path), now)
     assert _marker(tmp_path, CHILD) is None
+    drain.run(str(tmp_path), now=now)
+    assert _marker(tmp_path, CHILD)["halted"] == drain.MINTED_NEVER_LAUNCHED
 
 
 def test_a_launcher_child_with_a_run_dir_is_untouched(tmp_path):
@@ -312,10 +328,10 @@ def test_a_fresh_run_that_started_its_plan_is_untouched(tmp_path, stage):
     assert _died_halts(tmp_path) == []
 
 
-def test_a_staged_run_without_plan_started_is_untouched_however_late(tmp_path):
+def test_a_staged_run_without_plan_started_is_never_halted_died_mid_stage(tmp_path):
     _died(tmp_path, stage="staged", plan_started=False)
     drain.run(str(tmp_path), now=time.time() + STAGED_LATE)
-    assert _marker(tmp_path, DIED) is None
+    assert _marker(tmp_path, DIED)["halted"] == drain.STAGED_WITHOUT_WORKER
 
 
 def test_a_run_with_a_live_run_token_is_untouched(tmp_path):

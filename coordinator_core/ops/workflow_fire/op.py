@@ -171,6 +171,20 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
         dispatch_emit.op.FiredDriftError -- if ``expected`` is supplied and
             differs from the on-disk bytes at ``script_path``.
     """
+    plan = _fire_plan(params)
+    from coordinator_core.ops.workflow_fire.authority import require_fire_authority
+
+    principal = require_fire_authority(
+        plan["script_path"], plan["expected"], cwd=str(repo_root) if repo_root is not None else None,
+        native=plan["executor"] == "headless",
+        backend=plan["backend"] or ("codex" if plan["executor"] == "headless" else "claude"),
+        submitted_session_id=params.get("caller_session_id"),
+    )
+    return _fire_authorized(params, repo_root, principal, _plan=plan)
+
+
+def _fire_plan(params: dict) -> dict:
+    """Validate `params` and resolve the fire's derived values; the checks `_workflow_fire` runs before authority."""
     notify_to = params.get("notify_to")
     if notify_to is not None and (not isinstance(notify_to, str) or not notify_to.strip()):
         raise ValueError("notify_to must be a non-empty peer name")
@@ -209,13 +223,21 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
         raise ValueError(f"a {backend} backend cannot use the Claude executor")
     if params.get("private_engine") is not None and (backend != "codex" or executor != "headless"):
         raise ValueError("a private native engine requires an explicit Codex headless executor")
-    from coordinator_core.ops.workflow_fire.authority import fire_record_caller_session_id, require_fire_authority
+    return {
+        "notify_to": notify_to, "script_path": script_path, "expected": expected, "run_id": run_id,
+        "backend": backend, "executor": executor,
+    }
 
-    principal = require_fire_authority(
-        script_path, expected, cwd=str(repo_root) if repo_root is not None else None,
-        native=executor == "headless", backend=backend or ("codex" if executor == "headless" else "claude"),
-        submitted_session_id=params.get("caller_session_id"),
-    )
+
+def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _plan: Optional[dict] = None) -> dict:
+    """The body of `_workflow_fire` after `require_fire_authority`: validate `params` (unless `_plan` carries the
+    result), then fire as `principal`. The caller owns the authority decision; the sessionless engine drain passes
+    the principal a queued submission recorded."""
+    from coordinator_core.ops.workflow_fire.authority import fire_record_caller_session_id
+
+    plan = _plan or _fire_plan(params)
+    notify_to, script_path, expected = plan["notify_to"], plan["script_path"], plan["expected"]
+    run_id, backend, executor = plan["run_id"], plan["backend"], plan["executor"]
     if executor == "headless":
         from coordinator_core.ops.workflow_fire.headless import start, validate_private_engine_config
 

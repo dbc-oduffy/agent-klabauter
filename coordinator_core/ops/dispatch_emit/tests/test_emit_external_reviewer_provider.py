@@ -45,7 +45,8 @@ def test_configured_reviewer_emits_an_op_relay_leg_on_the_mapped_model(monkeypat
     assert "python -m" not in js
     assert f"provider: 'codex', model: '{model}'" in js
     assert 'verdicts: ["SOUND", "BROKEN", "UNREVIEWABLE"]' in js
-    assert "op-relay" not in js and "agentType: 'general-purpose'" in js
+    assert "op-relay" not in js and "agentType: 'coordinator:queue-grind-op-runner'" in js
+    assert "model: 'haiku'" in js and "general-purpose" not in js
     assert "label: 'falsifier-integrity:1'" in js and "phase: 'Review'" in js
     assert js.count("await agent(") == 1
     assert "criterion: c" in js
@@ -58,6 +59,13 @@ def test_configured_reviewer_runs_through_the_engine_when_the_runner_has_engine_
     assert "engineOp('codex_runner.start', _request)" in js
     assert "engineOp('codex_runner.result', { run_id: _started.run_id })" in js
     assert js.index("engineOp('codex_runner.start'") < js.index("await agent(")
+
+
+def test_degraded_host_relay_leg_stays_general_purpose(monkeypatch):
+    monkeypatch.setenv(PROVIDER_ENV, "coordinator:falsifier-integrity-reviewer=codex")
+    js = emit._spec_thunk_js(_spec(), emit._AGENT_TYPE_HOST_DEGRADED, None, None)
+    assert "agentType: 'general-purpose'" in js
+    assert "queue-grind-op-runner" not in js
 
 
 def test_wildcard_never_routes_a_non_reviewer_type(monkeypatch):

@@ -160,7 +160,18 @@ def _resolve_engine_width_fns():
     return read_spine, build_dag
 
 
-def _compute_width(path: Path):
+def _engine_text(exc: BaseException, effect: str) -> str:
+    """One-line `engine_failure.message` for a check the engine could not serve; plain words when the helper is unimportable."""
+    try:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import message
+
+        return " ".join(message("plan-spine-check", exc, effect=effect).split())
+    except ImportError:
+        return f"plan-spine-check could not reach the coordinator engine. {effect}"
+
+
+def _compute_width(path: Path) -> "tuple[dict | None, str | None]":
     """`(width_dict, unavailable_reason)` -- never raises, so a width failure cannot fail the check.
 
     The graph is `wave_map.build_dag`'s: `max_width` = `max_concurrent_rows`, `critical_path_rows`
@@ -168,10 +179,12 @@ def _compute_width(path: Path):
     """
     try:
         read_spine, build_dag = _resolve_engine_width_fns()
-    except ImportError as exc:
-        return None, f"engine predates the width function ({exc})"
     except Exception as exc:  # noqa: BLE001 - width is advisory; report, never crash
-        return None, f"engine unreachable: {exc}"
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import message
+
+        text = message("plan-spine-check width report", exc, effect="The spine check ran; only the width report was skipped.")
+        return None, " ".join(text.split())
     try:
         dag = build_dag(read_spine(path))
     except Exception as exc:  # noqa: BLE001 - report, never crash the checker
@@ -879,7 +892,7 @@ def abs_path_findings(text: str) -> list:
 
         hits = detector.detect_in_text(text, "")
     except (ImportError, AttributeError) as exc:
-        return [{"class": "engine-drift", "detail": f"engine surface changed: {exc}"}]
+        return [{"class": "engine-drift", "detail": _engine_text(exc, "The absolute-path check was skipped.")}]
     return [
         {
             "class": "absolute-path-literal",
@@ -1159,6 +1172,23 @@ def _check_spine(path: Path, text: str, for_execution: bool) -> dict:
             and row.get("writes") is None
             and not row.get("writes_under")
         ):
+            if row.get("change_kind") == "code-edit" and not any(
+                isinstance(edge, dict) and edge.get("gate_kind") == "epistemic-premise"
+                for edge in (row.get("depends_on") or [])
+            ):
+                findings.append(
+                    {
+                        "row": label,
+                        "error": (
+                            "code-edit-writes-undeclared — no `writes` and no direct "
+                            "epistemic-premise `depends_on` edge; declare writes, or add an "
+                            "epistemic-premise edge to the row whose premise-record carries writes"
+                        ),
+                        "at": "writes",
+                        "class": "structural",
+                    }
+                )
+                continue
             finding = {
                 "row": label,
                 "error": "UNDECLARED writes — this row has no write target",

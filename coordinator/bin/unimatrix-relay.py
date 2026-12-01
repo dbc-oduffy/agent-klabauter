@@ -2632,17 +2632,154 @@ def _safe(probe):
         return None
 
 
-def probe_specs(platform=None):
-    """This box's RAM, CPU and GPU as one record; any field the OS will not give is None."""
+_TOP_CPU_N = 5
+_PS_TIMEOUT_S = 5
+_WIN_SAMPLE_GAP_S = 0.1
+_WIN_SAMPLE_REUSE_S = 5.0
+_win_last = {"at": 0.0, "value": None}
+
+
+def _win_cpu_times() -> tuple:
+    """(idle, total) 100ns ticks across all cores via GetSystemTimes."""
+    import ctypes
+    from ctypes import wintypes
+    idle, kern, user = (wintypes.FILETIME() for _ in range(3))
+    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)):
+        raise OSError("GetSystemTimes failed")
+
+    def ticks(ft) -> int:
+        return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+    return ticks(idle), ticks(kern) + ticks(user)
+
+
+def _win_proc_times() -> dict:
+    """{pid: (exe name, kernel+user 100ns ticks)} via a Toolhelp snapshot and GetProcessTimes."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    k32 = ctypes.windll.kernel32
+    k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+    out = {}
+    if snap in (None, ctypes.c_void_p(-1).value):
+        return out
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        ok = k32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(entry))
+        while ok:
+            handle = k32.OpenProcess(0x1000, False, entry.th32ProcessID)
+            if handle:
+                try:
+                    c, e, kern, user = (wintypes.FILETIME() for _ in range(4))
+                    if k32.GetProcessTimes(handle, ctypes.byref(c), ctypes.byref(e), ctypes.byref(kern), ctypes.byref(user)):
+                        used = ((kern.dwHighDateTime << 32) | kern.dwLowDateTime) + ((user.dwHighDateTime << 32) | user.dwLowDateTime)
+                        out[entry.th32ProcessID] = (entry.szExeFile, used)
+                finally:
+                    k32.CloseHandle(handle)
+            ok = k32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(snap))
+    return out
+
+
+def _win_load(cpu_times=None, proc_times=None, sleep=None, now=None) -> dict:
+    """Two samples over one short gap: {cpu_pct, top_cpu}. Reused for a few seconds so both readers share one gap."""
+    import time
+    clock = now or time.monotonic
+    if _win_last["value"] is not None and clock() - _win_last["at"] < _WIN_SAMPLE_REUSE_S:
+        return _win_last["value"]
+    cpu_times, proc_times = cpu_times or _win_cpu_times, proc_times or _win_proc_times
+    idle0, total0 = cpu_times()
+    procs0 = proc_times()
+    (sleep or time.sleep)(_WIN_SAMPLE_GAP_S)
+    idle1, total1 = cpu_times()
+    procs1 = proc_times()
+    span = total1 - total0
+    cpu_pct = round(max(0.0, min(100.0, (1 - (idle1 - idle0) / span) * 100.0)), 1) if span > 0 else None
+    cores = os.cpu_count() or 1
+    rows = []
+    for pid, (comm, used) in procs1.items():
+        before = procs0.get(pid)
+        if before and span > 0:
+            rows.append({"pid": pid, "comm": comm, "pcpu": round((used - before[1]) / span * cores * 100.0, 1),
+                         "session": None, "repo": None})
+    top = sorted(rows, key=lambda r: r["pcpu"], reverse=True)[:_TOP_CPU_N]
+    value = {"cpu_pct": cpu_pct, "top_cpu": top}
+    _win_last.update(at=clock(), value=value)
+    return value
+
+
+def _read_cpu_pct() -> float | None:
+    try:
+        from coordinator_core.group_em import capacity_probe
+    except ImportError:
+        if sys.platform == "win32":
+            return _win_load()["cpu_pct"]
+        if not hasattr(os, "getloadavg"):
+            return None
+        return round(min(os.getloadavg()[0] / (os.cpu_count() or 1), 1.0) * 100.0, 1)
+    return capacity_probe.read_cpu_pct()
+
+
+def _read_load5() -> float | None:
+    try:
+        from coordinator_core.group_em import box_load
+    except ImportError:
+        return round(os.getloadavg()[1], 2) if hasattr(os, "getloadavg") else None
+    return box_load.read_load5()
+
+
+def _ps_top_cpu(out: str) -> list:
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            rows.append({"pid": int(parts[0]), "comm": parts[3].strip(), "pcpu": float(parts[2]),
+                         "session": None, "repo": None})
+        except ValueError:
+            continue
+    return sorted(rows, key=lambda r: r["pcpu"], reverse=True)[:_TOP_CPU_N]
+
+
+def _read_top_cpu() -> list:
+    try:
+        from coordinator_core.group_em import capacity_probe
+    except ImportError:
+        if sys.platform == "win32":
+            return _win_load()["top_cpu"]
+        proc = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pcpu=,comm="], capture_output=True, text=True,
+                              timeout=_PS_TIMEOUT_S)
+        return _ps_top_cpu(proc.stdout)
+    return capacity_probe._top_cpu()
+
+
+def probe_specs(platform=None) -> dict:
+    """This box's RAM, CPU, GPU and load as one record; any field the OS will not give is None (top_cpu: [])."""
     platform = platform or sys.platform
     ram = {"win32": _ram_windows, "darwin": _ram_darwin}.get(platform, _ram_linux)
     gpu = {"win32": _gpu_windows, "darwin": _gpu_darwin}.get(platform, _gpu_linux)
     total, available = _safe(ram) or (None, None)
     return {
         "box": local_box(),
+        "os": {"win32": "Windows", "darwin": "Darwin"}.get(platform, "Linux"),
         "ram_gb": round(total / GIB, 1) if total else None,
         "ram_available_gb": round(available / GIB, 1) if available else None,
         "cpu_cores": os.cpu_count(),
+        "cpu_pct": _safe(_read_cpu_pct),
+        "load5": _safe(_read_load5),
+        "top_cpu": _safe(_read_top_cpu) or [],
         "gpu": _safe(gpu),
         "sampled_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }

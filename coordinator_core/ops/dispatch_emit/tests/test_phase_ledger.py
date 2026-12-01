@@ -45,14 +45,8 @@ def test_test_infra_failure_refire_reuses_plan_and_execute_through_resume_phases
     node = "tests/test_diag.py::test_x"
     (repo / "tests").mkdir(exist_ok=True)
     (repo / "tests" / "test_diag.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
-    contract = {
-        "halt_class": "refusal", "blocker": {"kind": "test_id", "ref": node},
-        "evidence": {"sha": "a" * 40, "locator": node}, "reproduction": ["pytest", node],
-        "clearing_action": "fix test_x", "owner_session": "s-owner",
-        "resume_trigger": {"kind": "nodes_green", "ref": node},
-    }
     record = repo / RECORD_DIR_ROOT / "ask-20261001T000000-aaaaaa"
-    halted_run.write_halt_marker(record, halted="test_infra_failure", sizing_rel=REL, plan_rel=PLAN_REL, contract=contract)
+    halted_run.write_halt_marker(record, halted="test_infra_failure", sizing_rel=REL, plan_rel=PLAN_REL)
     target = repo / "some" / "C2.py"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"print('c2')\n")

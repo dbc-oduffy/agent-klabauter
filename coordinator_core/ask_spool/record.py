@@ -220,8 +220,12 @@ def spool_ask(
     reason: str,
     op: str = OP,
     spooled_at: Optional[float] = None,
+    header_extra: Optional[dict] = None,
 ) -> tuple[str, bool]:
-    """Write one entry; return (spool_id, created). created False = already spooled."""
+    """Write one entry; return (spool_id, created). created False = already spooled.
+
+    `header_extra` keys join the header in the same atomic replace; a key the base header
+    already carries is never overridden."""
     spool_id = spool_id_for(session_id, tool_use_id, payload)
     header = {
         "spool_id": spool_id,
@@ -231,6 +235,8 @@ def spool_ask(
         "session_id": session_id,
         "repo_root": repo_root,
     }
+    for key, value in (header_extra or {}).items():
+        header.setdefault(key, value)
     body = json.dumps(header, separators=(",", ":")).encode("utf-8") + b"\n" + payload
     os.makedirs(spool_dir(repo_root), mode=DIR_MODE, exist_ok=True)
     final = entry_path(repo_root, spool_id)

@@ -46,3 +46,39 @@ def test_a_silent_command_is_stopped_as_a_stall(monkeypatch, tmp_path: Path) -> 
 def test_the_stall_window_override(monkeypatch, raw: str, want) -> None:
     monkeypatch.setenv(cov.EXPORT_RUN_STALL_ENV, raw)
     assert cov.export_run_stall_s() == (float(cov.PYTEST_STALL_S) if want is None else want)
+
+
+def _own_delta_refusal(monkeypatch, cause: str) -> None:
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    def refuse(*_args, **_kwargs):
+        raise cov.CoTenantDependency("pkg/mine.py", "pkg/peer.py", "peer_only", "absent at HEAD", module="pkg.peer", missing="symbol")
+
+    monkeypatch.setattr(cov, "_prepare_guarded", refuse)
+    monkeypatch.setattr(cov, "own_delta", lambda root, run_id, paths: (list(paths), {}))
+    monkeypatch.setattr(cov, "run_in_export", refuse)
+    monkeypatch.setattr(co_tenant_owner, "resolve", lambda root, run_id, exc: {"cause": cause, "owner": None})
+
+
+@pytest.mark.parametrize("cause, want", [("co_tenant_dependency", "co_tenant_dependency"), ("own_delta", "own_delta_missing")])
+def test_the_export_run_leg_prints_own_delta_missing_for_an_own_path(monkeypatch, tmp_path: Path, capsys, cause, want) -> None:
+    _own_delta_refusal(monkeypatch, cause)
+    record = cov.measured_rev_record_path(tmp_path, "r")
+    record.parent.mkdir(parents=True)
+    record.write_text('{"paths": ["pkg/mine.py"]}', encoding="utf-8")
+
+    code = cov.main(["--export-run", "--run-id", "r", "--repo-root", str(tmp_path), "--", sys.executable, "-c", "pass"])
+
+    err = capsys.readouterr().err
+    assert code == 2
+    assert err.startswith(want) and (cov.CO_TENANT_LINE in err) == (want == "co_tenant_dependency")
+
+
+@pytest.mark.parametrize("cause, want", [("co_tenant_dependency", "co_tenant_dependency"), ("own_delta", "own_delta_missing")])
+def test_the_overlay_verdict_maps_an_own_delta_cause_to_own_delta_missing(monkeypatch, tmp_path: Path, cause, want) -> None:
+    _own_delta_refusal(monkeypatch, cause)
+
+    verdict = cov.verify(tmp_path, "r", "0" * 40, ["tests/test_mine.py"], touched=["pkg/mine.py"])
+
+    assert verdict.verdict == "inconclusive" and verdict.cause == want
+    assert verdict.detail.startswith("own_delta_missing") == (want == "own_delta_missing")

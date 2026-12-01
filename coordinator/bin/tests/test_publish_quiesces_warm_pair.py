@@ -38,6 +38,7 @@ GATES = (
     "dispatch_end_of_run_entrypoint_gate",
     "dispatch_end_of_run_live_identifier_gate",
     "dispatch_end_of_run_repo_key_literal_gate",
+    "dispatch_end_of_run_private_name_gate",
     "dispatch_end_of_run_argv_parity_gate",
     "dispatch_end_of_run_plugin_payload_gate",
     "dispatch_end_of_run_plugin_provenance_gate",

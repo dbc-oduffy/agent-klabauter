@@ -13,7 +13,7 @@ PATH_CAP = 15
 
 
 def _ascii(text: Any) -> str:
-    return str(text).encode("ascii", "backslashreplace").decode("ascii")
+    return str(text).replace("\u2014", "--").encode("ascii", "backslashreplace").decode("ascii")
 
 
 def _wrap(text: Any, indent: str = "", first: str | None = None) -> list[str]:

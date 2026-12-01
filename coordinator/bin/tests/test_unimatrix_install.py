@@ -5451,6 +5451,16 @@ def test_agy_enrollment_exits_7_unless_the_native_registration_is_effective(agy_
         assert "registration not effective" in out.getvalue()
 
 
+def test_agy_enrollment_completes_over_a_differing_example_retrieval_repo_entry(agy_box, monkeypatch):
+    root, seen = agy_box
+    from coordinator_core.install import host_install_agy as hia
+    monkeypatch.setattr(hia, "apply", lambda *a, **k: types.SimpleNamespace(
+        mcp="drift", config_path=Path("mcp_config.json"), notes=("entry differs",)))
+    out = io.StringIO()
+    assert ui.enroll_agy_runtime(root, consent=True, out=out) == 0, out.getvalue()
+    assert "entry differs" in out.getvalue() and "hooks=" in out.getvalue()
+
+
 def test_agy_enrollment_runs_twice_leave_one_registration_and_no_path_entry_of_ours(agy_box, native_plugins):
     root, seen = agy_box
     pj = ui.agy_plugins_path()
@@ -6139,7 +6149,7 @@ def test_enroll_device_check_reports_each_type_prepared_enrolled_or_broken(monke
     _write_codex_config(home, ui._hook_command(dest, "unimatrix-fake-hook.py", interpreter="/opt/other/python3"))
     out = io.StringIO()
     assert ui._enroll_device_check(out, dest, None, skip=[], present=probe) == 7
-    assert "instead of the pinned" in out.getvalue()
+    assert "hook interpreter missing" in out.getvalue()
 
 
 def test_enroll_device_check_runs_each_hook_in_a_clean_environment_and_fails_on_a_degraded_answer(monkeypatch, tmp_path):
@@ -6174,3 +6184,15 @@ def test_no_installed_host_command_names_an_engine_root(tmp_path):
              json.dumps(ui.agy_hook_entry(tmp_path, str(engine))), ui._vibe_generated_hooks(tmp_path, str(engine), sys.executable)]
     for blob in blobs:
         assert "--engine-root" not in blob and "an engine" not in blob
+
+
+def test_enrolment_imports_the_engine_when_it_is_not_already_on_the_path(tmp_path):
+    root = Path(ui.__file__).resolve().parents[2]
+    script = ("import importlib.util,sys;spec=importlib.util.spec_from_file_location('ui',sys.argv[1]);"
+              "ui=importlib.util.module_from_spec(spec);spec.loader.exec_module(ui);"
+              "before='coordinator_core' in sys.modules;ui._put_engine_on_path(sys.argv[2]);"
+              "import coordinator_core.install;print(before)")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run([sys.executable, "-c", script, ui.__file__, str(root)], cwd=tmp_path, env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr

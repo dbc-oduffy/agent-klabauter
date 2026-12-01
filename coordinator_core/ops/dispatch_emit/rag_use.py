@@ -143,8 +143,8 @@ def probe(*, runner: Optional[Runner] = None) -> Optional[ProbeState]:
 
 
 def is_ue_repo(root: str | Path) -> bool:
-    """True when `root` declares UE or carries a UE marker (same predicate as the compose legs)."""
-    from coordinator_core.ops.dispatch_emit.ue_route_source import is_ue_repo as _is_ue_repo
+    """The shared `ue_project_detection` rule: the declaration, else a root `*.uproject`."""
+    from coordinator_core.ue_project_detection import is_ue_repo as _is_ue_repo
 
     return _is_ue_repo(root)
 
@@ -213,9 +213,9 @@ def rag_tier(
     """Enforcement tier for `repo_root`: "none" (example-retrieval-repo not installed), "rag", or "ue".
 
     Installed means an in-repo or settings-home index/dir, an installed plugin or a registered MCP
-    server named for example-retrieval-repo. "ue" means a ue-addon or example-game-repo plugin/server is installed, or
-    `is_ue_repo(repo_root)` holds on an installed box. Staleness or a broken layer never lowers the
-    tier. No subprocess; never raises (an unreadable source reads as absent).
+    server named for example-retrieval-repo, a ue-addon or example-game-repo. "ue" means `is_ue_repo(repo_root)` holds on
+    such a box: what the box has installed never makes a repo UE. Staleness or a broken layer never
+    lowers the tier. No subprocess; never raises (an unreadable source reads as absent).
     """
     try:
         root = Path(repo_root)
@@ -224,15 +224,14 @@ def rag_tier(
             from coordinator_core._settings_home import settings_home
 
             settings = settings_home()
-        ue_addon = any(("ue-addon" in n or "example-game-repo" in n) for n in every)
         installed = (
-            any("project-rag" in n for n in every)
+            any(("project-rag" in n or "ue-addon" in n or "example-game-repo" in n) for n in every)
             or (Path(settings) / "project-rag").is_dir()
             or rag_installed(root)
         )
-        if not installed and not ue_addon:
+        if not installed:
             return TIER_NONE
-        return TIER_UE if ue_addon or is_ue_repo(root) else TIER_RAG
+        return TIER_UE if is_ue_repo(root) else TIER_RAG
     except Exception:
         return TIER_NONE
 

@@ -95,7 +95,7 @@ def _fake_claude_launch_env(tmp_path: Path, **extra: str) -> dict:
         HOME=str(fake_home),
         USERPROFILE=str(fake_home),
         PATH=f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
-        REPO_DOE_CLAUDE=str(doe),
+        REPO_CONTENT_ROOT=str(doe),
         **extra,
     )
     return env

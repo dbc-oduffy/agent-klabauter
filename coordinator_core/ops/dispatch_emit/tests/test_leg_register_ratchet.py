@@ -68,8 +68,8 @@ _RUNTIME_FLOOR_MAX = 16
 #: `split` relays a verbatim printf chain plus one op, a multi-command prompt op-relay does not carry.
 _JUDGMENT_ON_MECHANICAL_TYPE: frozenset[Key] = frozenset({("grind", "triage"), ("grind", "split")})
 _OP_RELAY_TYPE = "coordinator:op-relay"
-_MECHANICAL_TYPES, _MECHANICAL_MODEL = frozenset({"general-purpose", _OP_RELAY_TYPE}), "haiku"
-_MECHANICAL_TYPE = "general-purpose"
+_MECHANICAL_TYPES, _MECHANICAL_MODEL = frozenset({"general-purpose", "coordinator:executor", _OP_RELAY_TYPE}), "haiku"
+_MECHANICAL_TYPE = "coordinator:executor"
 
 #: Floor legs whose whole prompt is one shell command and a relay; each must emit the Bash-only op-relay type.
 #: Every other floor leg stays put for a named reason: the commit guard admits only the commit agent (commit

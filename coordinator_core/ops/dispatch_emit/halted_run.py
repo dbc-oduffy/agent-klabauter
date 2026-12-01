@@ -498,8 +498,12 @@ def write_halt_marker(
     next_action: Optional[dict] = None,
     held_rows: Optional[list] = None,
     refused_paths: Optional[list] = None,
+    marker_only: bool = False,
 ) -> Path:
     """Write the `halted` marker into `record_dir` (created if absent); return its path.
+
+    `marker_only` stops after the marker: no `run-stage.json` stamp and no resume build, so a halt of a run
+    that may still be live leaves every other file of the run untouched.
 
     `plan`, the blocking key, the blocking items, the reason, the next_action, the refused paths and the base are written only when given (the base
     only when 40-hex; next_action only when `halt_refire.is_refire_next_action` or `is_exit_next_action` accepts it), so other halts' markers are unchanged.
@@ -547,6 +551,8 @@ def write_halt_marker(
     target = _write(Path(record_dir), payload)
     if splits and splits != prior:
         alert_live_gem(root, Path(record_dir).name, splits)
+    if marker_only:
+        return target
     stamp_run_stage_at(Path(record_dir), "halted")
     if sizing_rel:
         _schedule_resume_build(Path(record_dir))

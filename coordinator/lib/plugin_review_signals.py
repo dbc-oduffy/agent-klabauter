@@ -201,6 +201,21 @@ def _norm_parts(raw) -> list[str]:
     return [p for p in PurePosixPath(norm).parts if p not in ("/", ".")]
 
 
+_ENGINE_ADVISED: list[str] = []
+
+
+def _advise_engine_missing(exc: ImportError) -> None:
+    """One stderr line per process: the ue-territory trigger cannot tell, so it is left unfired."""
+    if _ENGINE_ADVISED:
+        return
+    _ENGINE_ADVISED.append(str(exc))
+    print(
+        "advisory: ue-territory trigger unresolved: coordinator_core.ue_project_detection.is_ue_repo "
+        f"not importable ({exc}); publish or refresh the engine",
+        file=sys.stderr,
+    )
+
+
 def trigger_fires(trigger: dict, writes, repo_root) -> bool:
     """Whether one write trigger matches the plan's repo-relative `writes` under `repo_root`.
 
@@ -211,7 +226,11 @@ def trigger_fires(trigger: dict, writes, repo_root) -> bool:
     kind, value = trigger.get("kind"), trigger.get("value")
     root = Path(repo_root)
     if kind == "ue-territory":
-        return ue_signal_for_writes(writes, root)
+        try:
+            return ue_signal_for_writes(writes, root)
+        except ImportError as exc:
+            _advise_engine_missing(exc)
+            return False
     if kind == "repo-holds":
         return _holds(root, value)
     for raw in writes or []:

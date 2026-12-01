@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -39,7 +40,7 @@ from typing import Callable, List, Optional, Sequence
 from dataclasses import dataclass, field
 
 from coordinator_core._settings_home import doubled_claude_home_parent
-from coordinator_core.content_root import CONTENT_ROOT_KEY, POINTER_NAME, _LEGACY_KEY, _LEGACY_POINTER
+from coordinator_core.content_root import CONTENT_ROOT_KEY, POINTER_NAME, _LEGACY_POINTER
 from coordinator_core.win_portability import leaf_spawn_creationflags
 from coordinator_core.ops import configure_git
 from coordinator_core.install import junction
@@ -890,9 +891,9 @@ def uninstall_remove_shim() -> bool:
             # (audit row 7, uninstall_legs.py:882-883).
             expected_claude_bin = f"{home}/X/coordinator-content-repo/coordinator/bin/claude-author"
             expected_repo = f"{home}/X/coordinator-content-repo"
-            expected_line = (
-                f'claude() {{ REPO_DOE_CLAUDE="{expected_repo}" command bash '
-                f'"{expected_claude_bin}" "$@"; }}'
+            expected_line_re = re.compile(
+                r'claude\(\) \{ REPO_[A-Z_]+="' + re.escape(expected_repo)
+                + r'" command bash "' + re.escape(expected_claude_bin) + r'" "\$@"; \}'
             )
 
             body_lines: List[str] = []
@@ -916,11 +917,12 @@ def uninstall_remove_shim() -> bool:
             # " ") to preserve line structure, matching awk's default
             # {print} action on each surviving line.
             body_trimmed = "\n".join(l for l in body_lines if l.strip() != "")
-            expected_trimmed = "\n".join(
-                l for l in expected_line.split("\n") if l.strip() != ""
+            expected_trimmed = (
+                f'claude() {{ REPO_<root-var>="{expected_repo}" command bash '
+                f'"{expected_claude_bin}" "$@"; }}'
             )
 
-            if body_trimmed != expected_trimmed:
+            if not expected_line_re.fullmatch(body_trimmed):
                 print(
                     f"uninstall_remove_shim: legacy block in {legacy_bashrc} has been "
                     "hand-modified — refusing to clobber.",
@@ -1423,7 +1425,6 @@ def uninstall_remove_substrate(
             "coordinator.python",
             "coordinator.whoami_src",
             CONTENT_ROOT_KEY,
-            _LEGACY_KEY,
         ):
             if not ml_set(key, "", plugin_root=plugin_root, registry_dir=ml_dir):
                 errors.append(f"failed to clear registry key {key}")
@@ -2075,7 +2076,7 @@ def orchestrate_uninstall(argv: Optional[List[str]] = None) -> int:
         return fail_loud(
             "settings.json generated hooks (surface #2)",
             "Resolve coordinator root explicitly (COORDINATOR_ROOT env, machine-local "
-            "repos.content_root, REPO_DOE_CLAUDE env, or the content-root pointer "
+            "repos.content_root, REPO_CONTENT_ROOT env, or the content-root pointer "
             "under ${CLAUDE_HOME:-$HOME}/.claude) and re-run.",
         )
 
@@ -2160,7 +2161,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # invoked directly, bypassing the coordinator-uninstall.sh wrapper that
     # normally exports it) must not silently degrade ml_set/resolve_machine_local_cli
     # to PATH-only resolution. resolve_coordinator_root() carries the same
-    # self-locating fallback chain (content root -> REPO_DOE_CLAUDE
+    # self-locating fallback chain (content root -> REPO_CONTENT_ROOT
     # env) already used elsewhere in this module for the
     # analogous CLAUDE.local.md render seam.
     plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT")

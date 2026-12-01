@@ -419,3 +419,18 @@ def test_an_agent_type_pinning_its_own_model_is_not_a_model_default(monkeypatch:
     )
     warned = [f.line for f in run_checks(script) if f.code == "agent-model-default"]
     assert warned == [3]
+
+
+def test_scaffold_placeholders_and_house_pattern_examples_name_a_narrow_agent_type() -> None:
+    from coordinator_core.hooks.support.narrow_agent_type import untyped_agent_calls
+    from coordinator_core.ops._workflow_patterns import HOUSE_PATTERNS
+    from coordinator_core.ops.workflow_scaffold import _compose_script
+
+    phases = [{"title": "One", "detail": ""}, {"title": "Two", "detail": "d"}]
+    for pattern, template in HOUSE_PATTERNS.items():
+        script = _compose_script("n", "d", phases, pattern)
+        assert untyped_agent_calls(script) == 0
+        assert script.split("// house pattern")[0].count("agentType: 'coordinator:executor'") == len(phases)
+        calls = template.count("agent(")
+        assert template.count("agentType: 'coordinator:executor'") == calls, pattern
+        assert "general-purpose" not in script

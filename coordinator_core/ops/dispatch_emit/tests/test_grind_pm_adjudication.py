@@ -87,7 +87,7 @@ def test_adjudicator_call_is_a_counted_sonnet_call_site():
 def test_adjudicate_is_one_sonnet_medium_call_for_any_number_of_hand_backs():
     block = pa.compose_adjudicate_block(agent_type_host=None)
     assert len(re.findall(r"\bagent\(", block)) == 1
-    assert "agentType: 'general-purpose'" in block
+    assert "agentType: 'coordinator:executor'" in block
     assert "model: 'sonnet'" in block and "effort: 'medium'" in block
     assert "coordinator:apm" not in block and "opus" not in block
     assert "pending.map(" in block

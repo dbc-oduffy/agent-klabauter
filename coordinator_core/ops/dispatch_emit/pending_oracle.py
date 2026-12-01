@@ -3,9 +3,9 @@
 A relayed row whose closing evidence is owned outside the run is held open, never met: an entry names an
 `owner`, a `closing_check` and a `requester_citation`. `accepted_partial` is not a state anywhere. Entry
 writes one PM-facing flag record per (run, row); the run stays halted and is refired through an ask carrying
-`resume_run_id`, never closed while a row is pending; each refusal spools that refire (`spool_refire`; the
-`MAX_AUTO_REFIRES` cap is the callers', `halted_run_landed` and `stranded_wait`, while the periodic
-`refire_closed` tick spools the one refire past it once a closing check passes).
+`resume_run_id`, never closed while a row is pending; each refusal spools that refire (`spool_refire`, which
+draws on the sizing's `refire_budget` of `MAX_AUTO_REFIRES`, while the periodic `refire_closed` tick spools the
+one refire past it once a closing check passes).
 """
 
 from __future__ import annotations
@@ -134,34 +134,66 @@ def write_pm_flag(root: Path, run_id: str, row: str, entry: Mapping[str, Any]) -
 
 def spool_refire(
     root: Path, run_id: str, sizing_rel: str, attempt: int, *, source: str = "pending-oracle", reason: str = "",
+    charge: bool = True, queued: bool = False, prior: int = 0,
 ) -> bool:
     """Spool the `engine-ask {sizing, resume_run_id}` refire of *run_id*; True when a new entry was written.
 
     Enqueue only: no drain, mint or spawn runs here; the warm server's drain mints it. *attempt* keys the
     spool id, so a repeat call for the same attempt writes nothing. *source* names the caller and prefixes the
-    spool id and session id, so two callers refiring one run never dedupe each other. Never raises."""
+    spool id, so two callers refiring one run never dedupe each other. A new entry draws one refire from the
+    sizing's `refire_budget` (seeded with *prior*); a spent budget writes nothing. `charge=False` is for a
+    refire an external event cleared. *queued* writes a held entry (session id `pending-oracle`, blocked on
+    the sizing file existing) that the idle `held_tick` drains with no session. Never raises."""
     try:
-        from coordinator_core.ask_spool import record as spool
-        from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
+        from coordinator_core.ops.dispatch_emit import refire_budget
 
-        repo = str(Path(main_worktree_root(Path(root))).resolve())
-        tool_use_id = f"{source}-{run_id}-{attempt}"
-        payload = {
-            "tool_name": "Workflow",
-            "tool_input": {
-                "name": "coordinator:engine-ask",
-                "args": {"sizing": sizing_rel, RESUME_RUN_ID_ARG: run_id, "repo": repo},
-            },
-            "session_id": source,
-            "tool_use_id": tool_use_id,
-        }
-        _, created = spool.spool_ask(
-            repo, json.dumps(payload, sort_keys=True).encode("utf-8"),
-            session_id=source, tool_use_id=tool_use_id, reason=reason or "pending-oracle: row still open",
-        )
+        if charge and not refire_budget.charge(root, sizing_rel, prior):
+            return False
+        created = False
+        try:
+            created = _spool_entry(root, run_id, sizing_rel, attempt, source=source, reason=reason, queued=queued)
+        finally:
+            if charge and not created:
+                refire_budget.refund(root, sizing_rel)
         return created
     except Exception:  # noqa: BLE001 -- the PM flag and the refusal still carry the refire ask
         return False
+
+
+def _spool_entry(
+    root: Path, run_id: str, sizing_rel: str, attempt: int, *, source: str, reason: str, queued: bool
+) -> bool:
+    """Write the refire entry; True when it is new."""
+    from coordinator_core.ask_spool import record as spool
+    from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
+
+    repo = str(Path(main_worktree_root(Path(root))).resolve())
+    tool_use_id = f"{source}-{run_id}-{attempt}"
+    session = "pending-oracle" if queued else source
+    extra = (
+        {
+            "queued": True,
+            "held_at": time.time(),
+            "typed_blockers": [{"kind": "file_state", "ref": sizing_rel, "expect": "exists"}],
+        }
+        if queued
+        else None
+    )
+    payload = {
+        "tool_name": "Workflow",
+        "tool_input": {
+            "name": "coordinator:engine-ask",
+            "args": {"sizing": sizing_rel, RESUME_RUN_ID_ARG: run_id, "repo": repo},
+        },
+        "session_id": session,
+        "tool_use_id": tool_use_id,
+    }
+    _, created = spool.spool_ask(
+        repo, json.dumps(payload, sort_keys=True).encode("utf-8"),
+        session_id=session, tool_use_id=tool_use_id, reason=reason or "pending-oracle: row still open",
+        header_extra=extra,
+    )
+    return created
 
 
 def open_flags(root: Path) -> list:
@@ -220,7 +252,7 @@ def refire_closed(root: Path) -> list:
             continue
         if not sizing:
             continue
-        spool_refire(root, run_id, sizing, MAX_AUTO_REFIRES + 1)
+        spool_refire(root, run_id, sizing, MAX_AUTO_REFIRES + 1, charge=False)
         path = flag_path(root, run_id, row)
         try:
             atomic_write_bytes(path.with_name(path.name[: -len(".json")] + _CLOSED_SUFFIX), b"closed\n")

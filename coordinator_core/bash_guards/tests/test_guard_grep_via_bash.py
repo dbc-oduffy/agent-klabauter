@@ -157,7 +157,7 @@ class TestPartialRewriteIsDeleted:
         assert "GNU-only" in ctx
         assert "one-fewer-fork" not in ctx
         assert "python3 -c" not in ctx
-        assert "Explore or general-purpose subagent" in ctx
+        assert "Explore subagent" in ctx
 
 
 class TestNoActionableAlternativeIsSilent:
@@ -258,7 +258,7 @@ class TestGnuOnlyConstructStillAdvises:
     def test_message_names_the_subagent_fallback(self) -> None:
         out = _envelope("grep -Pn TODO src/", host_is_windows=True)
         ctx = out["additionalContext"]
-        assert "Explore or general-purpose subagent" in ctx
+        assert "Explore subagent" in ctx
 
     def test_message_points_to_the_override_route_doc(self) -> None:
         """See the sibling assertion (renamed the same way, same day) in

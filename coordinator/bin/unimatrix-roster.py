@@ -1925,6 +1925,15 @@ def rename_live_mirror(pid, sock, row, cfg, say, scan=None, adopt_restart=False)
             updates["unimatrixFarName"] = name
         if d.get("name") != want:
             updates["name"] = want
+    projection_cleared = False
+    if not crossed:
+        for field in ("target", "aliases"):
+            if field in row["entry"]:
+                if d.get(field) != row["entry"][field]:
+                    updates[field] = row["entry"][field]
+            elif field in d:
+                d.pop(field)
+                projection_cleared = True
     role = _core_module("sender_role")
     far_role = row["entry"].get(role.ROLE_FIELD)
     role_dropped = False
@@ -1932,7 +1941,7 @@ def rename_live_mirror(pid, sock, row, cfg, say, scan=None, adopt_restart=False)
         role_dropped = d.pop(role.ROLE_FIELD, None) is not None
     elif d.get(role.ROLE_FIELD) != far_role:
         updates[role.ROLE_FIELD] = far_role
-    if updates or left_pending or role_dropped:
+    if updates or left_pending or role_dropped or projection_cleared:
         d.update(updates)
         write_json_atomic(path, d)
         if left_pending or set(updates) != {FAR_SEEN_FIELD}:

@@ -116,6 +116,24 @@ def append_never_launched_notice(repo_root: str, session_id: str, run_id: str, a
     return True
 
 
+def halt_notice_unread(repo_root: str, session_id: str, run_id: str) -> bool:
+    """True when the session's notice file still holds a halted line for `run_id`; reads without consuming it."""
+    if not session_id or not run_id or _UNSAFE.search(session_id) is not None:
+        return False
+    try:
+        with open(notice_path(str(repo_root), session_id), "r", encoding="utf-8") as fh:
+            for raw in fh:
+                try:
+                    obj = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict) and obj.get("status") == "halted" and obj.get("run_id") == run_id:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def consume_notices(repo_root: Optional[str], session_id: str) -> list[dict]:
     """Return and delete the session's pending notices; [] when there are none."""
     if not repo_root or not session_id:

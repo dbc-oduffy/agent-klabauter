@@ -3882,15 +3882,17 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
                 plugin_ok = False
         mcp = host_install_agy.apply(check=True)
         print(f"Agy runtime: hooks={'drift' if hooks_drift else 'current'} plugin={'current' if plugin_ok else 'drift'} mcp={mcp.mcp}", file=out)
-        if mcp.mcp not in ("current", "present", "would-write"):
+        if mcp.mcp not in ("current", "present", "would-write", "would-repair", "drift"):
             return 7
         if check:
             reg = register_agy_plugin(tree, pj, out, check=True, label="Agy runtime")
             return 7 if reg is not None and not reg.ok else 0
         written = host_install_agy.apply()
-        if written.mcp not in ("written", "current", "present"):
+        if written.mcp not in ("written", "repaired", "current", "present", "drift"):
             print(f"Agy runtime: mcp={written.mcp}", file=out)
             return 7
+        for note in getattr(written, "notes", ()):
+            print(f"Agy runtime: {note}", file=out)
         install_scripts(root / "coordinator" / "bin", dest)
         state = seed_agy_hook(hp, dest, str(root))
         print(f"Agy runtime: hooks={state}", file=out)
@@ -3917,7 +3919,7 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
             print(f"Agy runtime: incomplete: {', '.join(missing)}", file=out)
             return 7
         final = host_install_agy.apply(check=True)
-        if final.mcp != "current":
+        if final.mcp not in ("current", "drift"):
             print(f"Agy runtime: mcp={final.mcp}", file=out)
             return 7
     except (OSError, ValueError, RuntimeError) as exc:
@@ -4163,6 +4165,11 @@ def _clear_skipped_host(dest, host) -> None:
         write_skipped_hosts(dest, [h for h in current if h != host])
 
 
+def _put_engine_on_path(root) -> None:
+    if root and importlib.util.find_spec("coordinator_core") is None:
+        sys.path.insert(0, str(root))
+
+
 def _registered_foreign_hosts() -> list:
     """Every registered non-Claude host id, registry order (muse included although the engine setup list omits it)."""
     return [s.id for s in _load_host_registry().REGISTRY if s.foreign]
@@ -4174,6 +4181,7 @@ def _enroll_hosts(out, engine_root, dest, plugin_root, skip, enroll=None, record
     One host's failure never stops the rest; it is named and the result is 7. `enroll` replaces the real
     enrolment functions (host, root -> rc)."""
     enrollers = _runtime_enrollers()
+    _put_engine_on_path(engine_root)
     rc, absent, arrived = 0, [], []
     for host in _registered_foreign_hosts():
         if host in skip:
@@ -4266,20 +4274,19 @@ def _hook_runs_clean(command) -> "str | None":
     return None
 
 
-def _host_enrolment_problems(host, dest, interpreter) -> list:
+def _host_enrolment_problems(host, dest) -> list:
     """What is wrong with a detected host's installed enrolment, read from files first, then by running each hook."""
     commands = [c for path in _host_hook_configs(host, dest) for c in _config_commands(path)]
     if not commands:
         return [f"no unimatrix hook commands in {', '.join(str(p) for p in _host_hook_configs(host, dest))}"]
-    want = {str(interpreter).replace("\\", "/"), _neutral_exe(interpreter).replace("\\", "/")}
     problems = []
     for cmd in commands:
         try:
             first = shlex.split(cmd, posix=os.name != "nt")[0].strip('"').replace("\\", "/")
         except ValueError:
             first = ""
-        if first not in want:
-            problems.append(f"hook runs {first or '?'} instead of the pinned {interpreter}")
+        if not first or _interpreter_dead(first):
+            problems.append(f"hook interpreter missing: {first or '?'}")
         if "--engine-root" in cmd:
             problems.append("hook command names an engine root")
     if problems:
@@ -4310,7 +4317,6 @@ def _enroll_device_check(out, dest, agent_dir, skip=None, present=None) -> int:
           f"login agent={login_agent_state(dest, agent_dir)}", file=out)
     skipped = set(read_skipped_hosts(dest) if skip is None else skip)
     staged = read_deferred_hosts(dest)
-    interpreter = _hook_interpreter(check=True)
     rc = 0
     for host in _registered_foreign_hosts():
         if host in skipped:
@@ -4322,7 +4328,7 @@ def _enroll_device_check(out, dest, agent_dir, skip=None, present=None) -> int:
                 print(f"NOT ENROLLED: {host}: CLI absent and not staged [broken]; run unimatrix-install.py --enroll-device", file=out)
                 rc = 7
         else:
-            problems = _host_enrolment_problems(host, dest, interpreter)
+            problems = _host_enrolment_problems(host, dest)
             if problems:
                 print(f"NOT ENROLLED: {host}: {'; '.join(problems)} [broken]", file=out)
                 rc = 7
@@ -4474,6 +4480,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         if not root:
             print(f"Runtime enrollment: engine unresolved ({provenance})", file=out)
             return 7
+        _put_engine_on_path(root)
         rc = 0
         for host in dict.fromkeys(target_hosts):
             result = enroll[host](root, consent=True, check=args.check, dest_dir=dest_dir, out=out,

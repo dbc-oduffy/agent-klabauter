@@ -1,0 +1,921 @@
+"""unlanded_ask: the clock that refires, or names, the sizing of every run that ended without landing."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from coordinator_core.ask_spool import record as spool
+from coordinator_core.ops.dispatch_emit import (
+    halt_split_tree,
+    pending_oracle,
+    refire_budget,
+    run_token,
+    stage_wait,
+    stranded_wait,
+    unlanded_ask,
+)
+from coordinator_core.warm import live_runs
+
+pytestmark = pytest.mark.complete
+
+SIZING = "state/sizings/2026-11/2026-11-30-thing-aaaaaa.yaml"
+PLAN = "docs/plans/2026-11/thing.md"
+DAY = 86400.0
+CAP = pending_oracle.MAX_AUTO_REFIRES
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _stamp(epoch: float, tail: str = "aaaaaa") -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + tail
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    (root / SIZING).parent.mkdir(parents=True)
+    (root / SIZING).write_text(f"status: routed  # draft | routed | shipped\nplan: \"{PLAN}\"\n", encoding="utf-8")
+    unlanded_ask.reset()
+    return root
+
+
+@pytest.fixture
+def gem(monkeypatch: pytest.MonkeyPatch) -> list:
+    sent: list = []
+    monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: sent.append(text) or True)
+    return sent
+
+
+def _run(
+    root: Path, run_id: str, *, now: float, quiet: float = 7200.0, stage: str | None = "minted", sizing: str | None = SIZING,
+    marker: dict | None = None, session: str | None = "sess-1", plan_started: bool = False, phase: str | None = None,
+    run_dir: bool = False, extra_run: dict | None = None,
+) -> Path:
+    rd = root / "state" / "warp" / run_id
+    rd.mkdir(parents=True, exist_ok=True)
+    if stage is not None:
+        body: dict = {"stage": stage, "last_activity_at": _iso(now - quiet), "started_at": _iso(now - quiet - 60)}
+        if session:
+            body["session_id"] = session
+            body["submitter_session_id"] = session
+        if plan_started:
+            body["plan_started_at"] = _iso(now - quiet - 30)
+        if phase:
+            body["phase"] = phase
+        (rd / "run-stage.json").write_text(json.dumps(body), encoding="utf-8")
+    run = {**({"sizing_rel": sizing} if sizing else {}), **(extra_run or {})}
+    (rd / "run.json").write_text(json.dumps(run), encoding="utf-8")
+    if marker is not None:
+        (rd / "halted.json").write_text(json.dumps({"sizing_rel": sizing, **marker}), encoding="utf-8")
+    if run_dir:
+        scratch = root / "scratch" / "warp" / run_id
+        scratch.mkdir(parents=True, exist_ok=True)
+        (scratch / "brief.md").write_text("x", encoding="utf-8")
+    return rd
+
+
+def _entries(root: Path) -> list:
+    out = []
+    for sid in spool.list_pending(str(root)):
+        header, payload = spool.read_entry(spool.entry_path(str(root), sid))
+        out.append((header, json.loads(payload)))
+    return out
+
+
+def _refires(root: Path) -> list:
+    return [body["tool_input"]["args"]["resume_run_id"] for _, body in _entries(root)]
+
+
+def _now() -> float:
+    return time.time()
+
+
+def test_a_halted_run_is_refired_with_no_request_and_an_idle_spool(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "minted_without_dispatch", "reason": "never dispatched"})
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [(a["action"], a["run_id"]) for a in acts] == [("refire", run)]
+    ((header, body),) = _entries(repo)
+    assert body["tool_input"]["args"] == {"sizing": SIZING, "resume_run_id": run, "repo": str(repo.resolve())}
+    assert body["tool_use_id"] == f"unlanded-ask-{run}-1"
+    assert header["queued"] is True
+    assert header["typed_blockers"] == [{"kind": "file_state", "ref": SIZING, "expect": "exists"}]
+    assert "minted_without_dispatch" in header["reason"] and "never dispatched" in header["reason"]
+
+
+def test_a_record_dir_older_than_a_day_is_still_examined(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 40 * DAY)}"
+    rd = _run(repo, run, now=now, quiet=40 * DAY, stage="minted")
+    os.utime(rd, (now - 40 * DAY, now - 40 * DAY))
+
+    assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["refire"]
+    assert _refires(repo) == [run]
+
+
+@pytest.mark.parametrize("plan_started", [False, True], ids=["no-plan-started", "plan-started"])
+@pytest.mark.parametrize("run_dir", [False, True], ids=["no-run-dir", "run-dir"])
+def test_minted_executing_with_no_live_worker_is_refired_whatever_its_shape(repo, plan_started, run_dir) -> None:
+    now = _now()
+    run = f"warp-thing-{_stamp(now - 40 * DAY)}"
+    _run(repo, run, now=now, quiet=40 * DAY, stage="minted", phase="executing", plan_started=plan_started, run_dir=run_dir)
+
+    assert [(a["action"], a["run_id"]) for a in unlanded_ask.tick(repo, now)] == [("refire", run)]
+
+
+def test_minted_with_no_phase_is_refired(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="minted")
+
+    assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["refire"]
+
+
+def test_a_parent_whose_run_stage_records_a_warp_run_is_refired(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    rd = _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "minted_without_dispatch", "reason": "re-fire the child's ask"})
+    stage = json.loads((rd / "run-stage.json").read_text())
+    (rd / "run-stage.json").write_text(json.dumps({**stage, "warp_run": f"warp-thing-{_stamp(now - 7000)}"}))
+
+    assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["refire"]
+
+
+@pytest.mark.parametrize("plan_started", [False, True])
+@pytest.mark.parametrize("run_dir", [False, True])
+def test_a_live_token_leaves_each_shape_alone(repo, plan_started, run_dir) -> None:
+    now = _now()
+    run = f"warp-thing-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="minted", phase="executing", plan_started=plan_started, run_dir=run_dir)
+    run_token.mint(repo, run, "w.mjs", marker=True, session_id="sess-1", sizing_rel=SIZING)
+
+    assert unlanded_ask.tick(repo, now) == []
+    assert _refires(repo) == []
+
+
+def test_a_live_owner_session_leaves_a_quiet_run_alone(repo, monkeypatch) -> None:
+    now = _now()
+    run = f"warp-thing-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="minted", phase="executing")
+    monkeypatch.setattr(live_runs, "_owner_live", lambda session: True)
+
+    assert unlanded_ask.tick(repo, now) == []
+
+
+def test_a_run_quiet_for_less_than_the_token_window_is_left_alone(repo) -> None:
+    now = _now()
+    _run(repo, f"ask-{_stamp(now - 600)}", now=now, quiet=600.0, stage="minted")
+
+    assert unlanded_ask.tick(repo, now) == []
+
+
+@pytest.mark.parametrize(
+    "marker,stage",
+    [
+        ({"status": "closed", "halted": "x"}, "halted"),
+        ({"status": "superseded", "halted": "x"}, "halted"),
+        ({"status": "landed", "halted": "x"}, "halted"),
+        ({"status": "halted", "halted": "x", "retracted_at": "2026-11-01T00:00:00Z"}, "halted"),
+        (None, "landed"),
+        (None, "complete"),
+    ],
+    ids=["closed", "superseded", "landed-marker", "retracted", "landed-stage", "complete-stage"],
+)
+def test_stop_states_are_never_refired(repo, marker, stage) -> None:
+    now = _now()
+    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage=stage, marker=marker)
+
+    assert unlanded_ask.tick(repo, now) == []
+
+
+def test_a_shipped_sizing_is_never_refired(repo) -> None:
+    now = _now()
+    (repo / SIZING).write_text("status: shipped\n", encoding="utf-8")
+    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="minted")
+
+    assert unlanded_ask.tick(repo, now) == []
+
+
+def test_a_landed_outcome_is_never_refired(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+    outcome = repo / "state" / "run-evidence" / run / "outcome.json"
+    outcome.parent.mkdir(parents=True)
+    outcome.write_text(json.dumps({"state": "landed"}), encoding="utf-8")
+
+    assert unlanded_ask.tick(repo, now) == []
+
+
+def test_only_the_newest_run_of_a_sizing_is_a_candidate(repo) -> None:
+    now = _now()
+    older, newer = f"ask-{_stamp(now - 9000)}", f"ask-{_stamp(now - 100, 'bbbbbb')}"
+    _run(repo, older, now=now, quiet=9000.0, stage="halted", marker={"status": "halted", "halted": "x"})
+    _run(repo, newer, now=now, quiet=100.0, stage="executing")
+
+    assert unlanded_ask.tick(repo, now) == []
+
+
+def test_earlier_ended_runs_of_a_sizing_count_against_its_budget(repo, gem) -> None:
+    now = _now()
+    for i in range(CAP):
+        _run(repo, f"ask-{_stamp(now - 90000 - i * 100, f'a{i:05d}')}", now=now, quiet=90000.0 + i * 100, stage="halted", marker={"status": "halted", "halted": "x"})
+    newest = f"ask-{_stamp(now - 7200, 'bbbbbb')}"
+    _run(repo, newest, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert _refires(repo) == []
+    assert [a["action"] for a in acts] == ["message"] and newest in gem[0]
+
+
+def test_a_chain_parent_is_not_an_earlier_run(repo) -> None:
+    now = _now()
+    parent = f"ask-{_stamp(now - 9000)}"
+    child = f"warp-thing-{_stamp(now - 7200, 'bbbbbb')}"
+    _run(repo, parent, now=now, quiet=9000.0, stage="halted", marker={"status": "halted", "halted": "x"})
+    _run(repo, child, now=now, stage="minted", extra_run={"chain_parent": parent})
+
+    assert [(a["action"], a["run_id"]) for a in unlanded_ask.tick(repo, now)] == [("refire", child)]
+    assert refire_budget.spent(repo, SIZING) is False
+
+
+def test_an_outstanding_spool_entry_for_the_sizing_blocks_a_second_refire(repo) -> None:
+    now = _now()
+    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="minted")
+    assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["refire"]
+
+    assert unlanded_ask.tick(repo, now + 7200) == []
+    assert len(_entries(repo)) == 1
+
+
+def test_a_foreign_outstanding_entry_for_the_sizing_blocks_the_refire(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="minted")
+    assert pending_oracle.spool_refire(repo, run, SIZING, 1, source="stranded-wait") is True
+
+    assert unlanded_ask.tick(repo, now) == []
+
+
+def test_the_cooldown_holds_a_sizing_whose_entry_was_withdrawn(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="minted")
+    unlanded_ask.tick(repo, now)
+    for sid in spool.list_pending(str(repo)):
+        os.unlink(spool.entry_path(str(repo), sid))
+
+    assert unlanded_ask.tick(repo, now + 120) == []
+    assert [a["action"] for a in unlanded_ask.tick(repo, now + stranded_wait.REFIRE_COOLDOWN_S + 120)] == ["refire"]
+    assert [b["tool_use_id"] for _, b in _entries(repo)] == [f"unlanded-ask-{run}-2"]
+
+
+def test_an_unstarted_stage_wait_record_owns_the_run(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="minted")
+    stage_wait.park(repo, run, ["ask-20261123T084702-0bac9d"], [], session_id="s1", sizing_rel=SIZING, reason="co-tenant-wait")
+
+    assert unlanded_ask.tick(repo, now) == []
+
+
+def test_an_open_pending_oracle_flag_owns_the_run(repo) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+    pending_oracle.write_pm_flag(repo, run, "r1", {"owner": "o", "closing_check": {}, "requester_citation": "c"})
+
+    assert unlanded_ask.tick(repo, now) == []
+
+
+def test_the_tick_runs_at_most_once_per_minute_per_repo(repo) -> None:
+    now = _now()
+    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="minted")
+    assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["refire"]
+
+    assert unlanded_ask.tick(repo, now + 30) == []
+    unlanded_ask.reset()
+    assert unlanded_ask.tick(repo, now + 30) == []
+
+
+def test_old_runs_refire_oldest_first_one_outstanding_per_repo(repo) -> None:
+    now = _now()
+    sizings = []
+    for i, age in enumerate((50 * DAY, 40 * DAY, 30 * DAY)):
+        sizing = f"state/sizings/2026-11/s{i}.yaml"
+        (repo / sizing).write_text("status: routed\n", encoding="utf-8")
+        sizings.append(sizing)
+        _run(repo, f"ask-{_stamp(now - age, f'c{i:05d}')}", now=now, quiet=age, stage="minted", sizing=sizing)
+
+    first = unlanded_ask.tick(repo, now)
+    second = unlanded_ask.tick(repo, now + 120)
+
+    assert [a["run_id"] for a in first] == [f"ask-{_stamp(now - 50 * DAY, 'c00000')}"]
+    assert second == []
+    assert len(_entries(repo)) == 1
+
+
+def test_new_runs_are_not_paced(repo) -> None:
+    now = _now()
+    for i in range(3):
+        sizing = f"state/sizings/2026-11/s{i}.yaml"
+        (repo / sizing).write_text("status: routed\n", encoding="utf-8")
+        _run(repo, f"ask-{_stamp(now - 7200 - i, f'd{i:05d}')}", now=now, stage="minted", sizing=sizing)
+
+    assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["refire"] * 3
+
+
+def _spend(root: Path) -> None:
+    for _ in range(CAP):
+        refire_budget.charge(root, SIZING)
+
+
+def test_a_spent_budget_messages_the_submitter_and_the_group_em_once_per_run_and_cause(repo, gem) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"})
+    _spend(repo)
+
+    acts = unlanded_ask.tick(repo, now)
+    again = unlanded_ask.tick(repo, now + 120)
+
+    assert [a["action"] for a in acts] == ["message"] and again == []
+    assert _refires(repo) == []
+    assert len(gem) == 1 and run in gem[0] and "budget" in gem[0]
+    notices = (repo / ".coordinator-local" / "ask-spool" / "notices").glob("*")
+    text = "".join(p.read_text() for p in notices)
+    assert run in text and "unlanded_ask_budget_spent" in text
+
+
+def test_a_later_manual_run_that_ends_is_loud_again(repo, gem) -> None:
+    now = _now()
+    first = f"ask-{_stamp(now - 9000)}"
+    _run(repo, first, now=now, quiet=9000.0, stage="halted", marker={"status": "halted", "halted": "x"})
+    _spend(repo)
+    unlanded_ask.tick(repo, now)
+    second = f"ask-{_stamp(now - 7200, 'bbbbbb')}"
+    _run(repo, second, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+
+    unlanded_ask.tick(repo, now + 120)
+
+    assert len(gem) == 2 and second in gem[1]
+
+
+def test_an_unknown_submitter_messages_the_group_em_alone(repo, gem) -> None:
+    now = _now()
+    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="halted", marker={"status": "halted", "halted": "x"}, session=None)
+    _spend(repo)
+
+    unlanded_ask.tick(repo, now)
+
+    assert len(gem) == 1
+    assert not (repo / ".coordinator-local" / "ask-spool" / "notices").exists()
+
+
+def test_a_missing_group_em_is_retried_without_repeating_the_submitters_notice(repo, monkeypatch) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+    _spend(repo)
+    sent: list = []
+    live = {"up": False}
+    monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: sent.append(text) or live["up"])
+
+    assert unlanded_ask.tick(repo, now) == []
+    live["up"] = True
+    assert [a["action"] for a in unlanded_ask.tick(repo, now + 120)] == ["message"]
+
+    notices = list((repo / ".coordinator-local" / "ask-spool" / "notices").glob("*"))
+    assert sum(len(p.read_text().splitlines()) for p in notices) == 1
+    assert len(sent) == 2
+
+
+def test_one_group_em_send_carries_every_new_line(repo, gem) -> None:
+    now = _now()
+    for i in range(3):
+        sizing = f"state/sizings/2026-11/s{i}.yaml"
+        (repo / sizing).write_text("status: routed\n", encoding="utf-8")
+        _run(repo, f"ask-{_stamp(now - 7200 - i, f'e{i:05d}')}", now=now, stage="halted", marker={"status": "halted", "halted": "x"}, sizing=sizing)
+        for _ in range(CAP):
+            refire_budget.charge(repo, sizing)
+
+    unlanded_ask.tick(repo, now)
+
+    assert len(gem) == 1 and len(gem[0].splitlines()) == 3
+
+
+def test_a_run_with_no_sizing_is_messaged_never_skipped(repo, gem) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "minted_never_launched", "sizing_rel": None})
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [a["action"] for a in acts] == ["message"] and _refires(repo) == []
+    assert run in gem[0] and "re-submit" in gem[0]
+
+
+def _gate_plan(repo: Path, cleared: object) -> None:
+    gate = {"owner_repo": "coordinator-content-repo", "condition": "memo actioned"}
+    if cleared is not None:
+        gate["cleared"] = cleared
+    rows = [{"id": "C1", "disposition": "open", "external_gate": [gate]}]
+    import yaml
+
+    body = yaml.safe_dump(rows, sort_keys=False)
+    (repo / PLAN).parent.mkdir(parents=True, exist_ok=True)
+    (repo / PLAN).write_text(f"# plan\n\n## Tasks\n\n```yaml plan-tasks\n{body}```\n", encoding="utf-8")
+
+
+def test_an_uncleared_gate_messages_and_waits_then_refires_without_charge_when_it_clears(repo, gem) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+    _gate_plan(repo, None)
+
+    waiting = unlanded_ask.tick(repo, now)
+    idle = unlanded_ask.tick(repo, now + 120)
+
+    assert [a["action"] for a in waiting] == ["gate-wait", "message"] and idle == []
+    assert _refires(repo) == [] and "coordinator-content-repo: memo actioned" in gem[0]
+    for _ in range(CAP):
+        refire_budget.charge(repo, SIZING)
+    _gate_plan(repo, True)
+    os.utime(repo / PLAN, (now + 500, now + 500))
+
+    acts = unlanded_ask.tick(repo, now + 240 + stranded_wait.REFIRE_COOLDOWN_S)
+
+    assert [a["action"] for a in acts] == ["gate-refire"]
+    assert _refires(repo) == [run] and len(gem) == 1
+
+
+def test_a_cleared_gate_refires_as_usual(repo) -> None:
+    now = _now()
+    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+    _gate_plan(repo, True)
+
+    assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["refire"]
+
+
+def test_cached_scans_read_nothing_again_and_a_cold_start_reuses_the_cache_file(repo, monkeypatch) -> None:
+    now = _now()
+    for i in range(50):
+        _run(repo, f"ask-{_stamp(now - 100000 - i, f'f{i:05d}')}", now=now, quiet=100000.0, stage="landed", sizing=f"state/sizings/s{i}.yaml")
+    unlanded_ask.tick(repo, now)
+    unlanded_ask.reset()
+    reads: list = []
+    real = unlanded_ask._summarise
+    monkeypatch.setattr(unlanded_ask, "_summarise", lambda *a, **k: reads.append(a[1]) or real(*a, **k))
+
+    unlanded_ask.tick(repo, now + 120)
+
+    assert reads == []
+
+
+def test_at_most_the_scan_budget_of_uncached_dirs_is_read_per_tick(repo, monkeypatch) -> None:
+    now = _now()
+    total = unlanded_ask.SCAN_BUDGET + 10
+    for i in range(total):
+        _run(repo, f"ask-{_stamp(now - 100000 - i, f'g{i:05d}')}", now=now, quiet=100000.0, stage="landed", sizing=f"state/sizings/s{i}.yaml")
+    reads: list = []
+    real = unlanded_ask._summarise
+    monkeypatch.setattr(unlanded_ask, "_summarise", lambda *a, **k: reads.append(a[1]) or real(*a, **k))
+
+    unlanded_ask.tick(repo, now)
+    assert len(reads) == unlanded_ask.SCAN_BUDGET
+    unlanded_ask.tick(repo, now + 120)
+    assert len(set(reads)) == total
+
+
+def test_fifty_runs_cost_under_fifty_milliseconds_of_process_time(repo) -> None:
+    now = _now()
+    for i in range(50):
+        _run(repo, f"ask-{_stamp(now - 100000 - i, f'h{i:05d}')}", now=now, quiet=100000.0, stage="landed", sizing=f"state/sizings/s{i}.yaml")
+    unlanded_ask.tick(repo, now)
+
+    start = time.process_time()
+    unlanded_ask.tick(repo, now + 120)
+
+    assert time.process_time() - start < 0.05
+
+
+def test_tick_never_raises(repo, monkeypatch) -> None:
+    monkeypatch.setattr(unlanded_ask, "_scan", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+
+    assert unlanded_ask.tick(repo, _now()) == []
+
+
+def test_state_for_a_vanished_run_dir_is_pruned_once_its_notice_was_sent(repo, gem) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    rd = _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"})
+    _spend(repo)
+    unlanded_ask.tick(repo, now)
+    state = repo / ".coordinator-local" / "unlanded-ask" / "state.json"
+    before = json.loads(state.read_text())
+    assert before["notified"] and all(e["gem"] is not None for e in before["notified"].values())
+
+    for child in rd.iterdir():
+        child.unlink()
+    rd.rmdir()
+    unlanded_ask.reset()
+    unlanded_ask.tick(repo, now + 120)
+
+    after = json.loads(state.read_text())
+    assert after["notified"] == {} and after["settled"] == {}
+
+
+def test_an_unsent_notice_survives_while_its_run_dir_is_gone(repo, monkeypatch) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: False)
+    rd = _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"})
+    _spend(repo)
+    unlanded_ask.tick(repo, now)
+    for child in rd.iterdir():
+        child.unlink()
+    rd.rmdir()
+    unlanded_ask.reset()
+    unlanded_ask.tick(repo, now + 120)
+
+    state = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
+    assert list(state["notified"]) != []
+
+
+# --- reminders -------------------------------------------------------------------------------------------------
+
+REMIND = unlanded_ask.REMIND_EVERY_S
+
+
+@pytest.fixture
+def live(monkeypatch: pytest.MonkeyPatch) -> set:
+    from coordinator_core.session import liveness
+
+    sessions: set = set()
+    monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: sid in sessions)
+    return sessions
+
+
+def _read(root: Path, session: str) -> list:
+    """The session's pending notice lines; reading consumes them."""
+    from coordinator_core.ask_spool import notice
+
+    return [n["reason"] for n in notice.consume_notices(str(root), session)]
+
+
+def _spent_run(root: Path, now: float, *, session: str | None = "sess-1", sizing: str = SIZING, tail: str = "aaaaaa") -> str:
+    run = f"ask-{_stamp(now - 7200, tail)}"
+    _run(root, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"}, session=session, sizing=sizing)
+    for _ in range(CAP):
+        refire_budget.charge(root, sizing)
+    return run
+
+
+def test_a_notice_repeats_after_the_interval_to_a_live_submitter_alone(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+    assert len(_read(repo, "sess-1")) == 1
+
+    assert unlanded_ask.tick(repo, now + REMIND - 300) == []
+    assert _read(repo, "sess-1") == []
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    (line,) = _read(repo, "sess-1")
+    assert line.startswith("Reminder 1, unresolved for ") and run in line and SIZING in line and "resume_run_id" in line
+    assert len(gem) == 1
+
+
+def test_reminders_keep_coming_every_interval(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+    _read(repo, "sess-1")
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+    lines = _read(repo, "sess-1")
+    unlanded_ask.tick(repo, now + 2 * REMIND + 240)
+    lines += _read(repo, "sess-1")
+
+    assert [l.split(",")[0] for l in lines] == ["Reminder 1", "Reminder 2"]
+
+
+def test_reminder_state_survives_a_cold_start(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+    _read(repo, "sess-1")
+    unlanded_ask.reset()
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    assert len(_read(repo, "sess-1")) == 1
+
+
+def _land(root: Path, run: str, now: float) -> None:
+    rd = root / "state" / "warp" / run
+    (rd / "run-stage.json").write_text(json.dumps({"stage": "landed", "last_activity_at": _iso(now)}), encoding="utf-8")
+
+
+def _close(root: Path, run: str, now: float) -> None:
+    (root / "state" / "warp" / run / "halted.json").write_text(json.dumps({"sizing_rel": SIZING, "status": "closed"}), encoding="utf-8")
+
+
+def _later_run(root: Path, run: str, now: float) -> None:
+    _run(root, f"ask-{_stamp(now + REMIND, 'bbbbbb')}", now=now + REMIND + 100, quiet=100.0, stage="executing")
+
+
+def _ship(root: Path, run: str, now: float) -> None:
+    (root / SIZING).write_text("status: shipped\n", encoding="utf-8")
+
+
+def _spool(root: Path, run: str, now: float) -> None:
+    assert pending_oracle.spool_refire(root, run, SIZING, 1, source="stranded-wait", charge=False) is True
+
+
+@pytest.mark.parametrize("stop", [_land, _close, _later_run, _ship, _spool], ids=["landed", "closed", "later-run", "sizing-shipped", "refired"])
+def test_a_reminder_stops_once_the_run_or_its_sizing_is_settled(repo, gem, live, stop) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+    _read(repo, "sess-1")
+    stop(repo, run, now)
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+    unlanded_ask.tick(repo, now + 3 * REMIND)
+
+    assert _read(repo, "sess-1") == [] and len(gem) == 1
+    state = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
+    assert state["notified"] == {}
+
+
+def test_a_no_sizing_notice_repeats(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "x"})
+    unlanded_ask.tick(repo, now)
+    _read(repo, "sess-1")
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    (line,) = _read(repo, "sess-1")
+    assert "Reminder 1" in line and "no readable sizing" in line
+
+
+def test_a_gate_notice_repeats_until_the_gate_clears(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+    _gate_plan(repo, None)
+    unlanded_ask.tick(repo, now)
+    _read(repo, "sess-1")
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    (line,) = _read(repo, "sess-1")
+    assert "Reminder 1" in line and "coordinator-content-repo: memo actioned" in line
+    assert _refires(repo) == []
+
+
+def test_an_unstarted_stage_wait_is_reminded_after_the_interval_never_refired(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = f"ask-{_stamp(now - 4 * 3600)}"
+    _run(repo, run, now=now, quiet=4 * 3600.0, stage="halted", marker={"status": "halted", "halted": "x"})
+    stage_wait.park(repo, run, ["ask-20261123T084702-0bac9d"], [], session_id="s1", sizing_rel=SIZING, reason="co-tenant-wait", now=now - 3 * 3600)
+
+    unlanded_ask.tick(repo, now)
+    (first,) = _read(repo, "sess-1")
+    unlanded_ask.tick(repo, now + REMIND + 120)
+    (again,) = _read(repo, "sess-1")
+
+    assert "un-started stage wait" in first and "0bac9d" in first and "the engine resumes it" in first
+    assert "Reminder 1" in again
+    assert _refires(repo) == []
+
+
+def test_a_stage_wait_younger_than_the_interval_is_not_yet_reminded(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+    stage_wait.park(repo, run, ["ask-20261123T084702-0bac9d"], [], session_id="s1", sizing_rel=SIZING, reason="co-tenant-wait", now=now - 600)
+
+    assert unlanded_ask.tick(repo, now) == [] and _read(repo, "sess-1") == []
+
+
+def test_an_open_flag_is_reminded_naming_the_flag_to_resolve(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = f"ask-{_stamp(now - 4 * 3600)}"
+    _run(repo, run, now=now, quiet=4 * 3600.0, stage="halted", marker={"status": "halted", "halted": "x"})
+    path = pending_oracle.write_pm_flag(repo, run, "r1", {"owner": "o", "closing_check": {}, "requester_citation": "c"})
+    os.utime(path, (now - 3 * 3600, now - 3 * 3600))
+
+    unlanded_ask.tick(repo, now)
+    (first,) = _read(repo, "sess-1")
+    unlanded_ask.tick(repo, now + REMIND + 120)
+    (again,) = _read(repo, "sess-1")
+    assert f"{run}.r1" in first and "resolve it" in first and "Reminder 1" in again
+    assert _refires(repo) == []
+
+
+def test_an_unread_notice_is_not_duplicated_and_the_reminder_goes_to_the_group_em(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    assert len(_read(repo, "sess-1")) == 1
+    assert len(gem) == 2 and "sess-1" in gem[1] and "has not read" in gem[1] and "Reminder 1" in gem[1]
+
+
+def test_a_gone_submitter_is_replaced_by_the_group_em_naming_it(repo, gem, live) -> None:
+    now = _now()
+    _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+    _read(repo, "sess-1")
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    assert _read(repo, "sess-1") == []
+    assert len(gem) == 2 and "holding for session sess-1, which is gone" in gem[1]
+
+
+def test_an_unrecorded_submitter_is_replaced_by_the_group_em(repo, gem, live) -> None:
+    now = _now()
+    _spent_run(repo, now, session=None)
+    unlanded_ask.tick(repo, now)
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    assert len(gem) == 2 and "holding for session unknown" in gem[1]
+
+
+def test_an_engine_fired_run_reaches_the_original_submitter(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    _run(repo, f"ask-{_stamp(now - 90000, 'cccccc')}", now=now, quiet=90000.0, stage="halted", marker={"status": "halted", "halted": "x"}, session="sess-1")
+    newest = _spent_run(repo, now, session="pending-oracle", tail="dddddd")
+
+    unlanded_ask.tick(repo, now)
+
+    (line,) = _read(repo, "sess-1")
+    assert newest in line
+
+
+def test_group_em_reminders_go_least_recently_sent_first(repo, gem, live, monkeypatch) -> None:
+    now = _now()
+    for name in ("s1", "s2"):
+        (repo / f"state/sizings/2026-11/{name}.yaml").write_text("status: routed\n", encoding="utf-8")
+    first = _spent_run(repo, now, sizing="state/sizings/2026-11/s1.yaml", tail="a1a1a1")
+    unlanded_ask.tick(repo, now)
+    second = _spent_run(repo, now + 300, sizing="state/sizings/2026-11/s2.yaml", tail="b2b2b2")
+    unlanded_ask.tick(repo, now + 300)
+    monkeypatch.setattr(unlanded_ask, "GEM_LINES_PER_TICK", 1)
+
+    unlanded_ask.tick(repo, now + REMIND + 400)
+    unlanded_ask.tick(repo, now + REMIND + 500)
+
+    sent = [t for t in gem if "Reminder" in t]
+    assert len(sent) == 2 and first in sent[0] and second in sent[1]
+
+
+def test_a_persisted_notice_without_the_new_fields_still_repeats(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+    _read(repo, "sess-1")
+    state_path = repo / ".coordinator-local" / "unlanded-ask" / "state.json"
+    state = json.loads(state_path.read_text())
+    for entry in state["notified"].values():
+        for field in ("rem", "call", "since", "base", "last"):
+            entry.pop(field, None)
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    unlanded_ask.reset()
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    (line,) = _read(repo, "sess-1")
+    assert "Reminder 1" in line and run in line and "resume_run_id" in line
+
+
+def test_a_repeat_costs_no_spawn_and_no_second_notice_before_it_is_due(repo, gem, live) -> None:
+    now = _now()
+    live.add("sess-1")
+    _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+    _read(repo, "sess-1")
+
+    for step in range(1, 10):
+        assert unlanded_ask.tick(repo, now + step * 600) == []
+
+    assert _read(repo, "sess-1") == [] and len(gem) == 1
+
+
+# --- landed work -----------------------------------------------------------------------------------------------
+
+
+def _landed_plan(repo: Path, rows: list) -> None:
+    import yaml
+
+    body = yaml.safe_dump(rows, sort_keys=False)
+    (repo / PLAN).parent.mkdir(parents=True, exist_ok=True)
+    (repo / PLAN).write_text(f"# plan\n\n## Tasks\n\n```yaml plan-tasks\n{body}```\n", encoding="utf-8")
+
+
+def _landed_run(repo: Path, monkeypatch: pytest.MonkeyPatch, rows: list, delivered: frozenset) -> str:
+    from coordinator_core.ops.dispatch_emit import checkpoint_stamp, co_tenant_owner
+
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    rd = _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"})
+    (rd / "manifest.json").write_text("{}", encoding="utf-8")
+    _landed_plan(repo, rows)
+    monkeypatch.setattr(unlanded_ask, "_head", lambda root: "a" * 40)
+    monkeypatch.setattr(co_tenant_owner, "work_landed_at_head", lambda root, run_id: True)
+    monkeypatch.setattr(checkpoint_stamp, "rows_landed_at_head", lambda root, plan, wanted: frozenset())
+    monkeypatch.setattr(checkpoint_stamp, "rows_delivered_at_head", lambda root, plan, rest: frozenset(delivered & set(rest)))
+    return run
+
+
+def test_a_landed_halted_run_with_only_em_run_rows_open_is_reminded_never_refired(repo, gem, live, monkeypatch) -> None:
+    live.add("sess-1")
+    rows = [{"id": "C1", "disposition": "open", "em_run": True, "writes": ["a.py"]}, {"id": "C2", "disposition": "done", "writes": ["b.py"]}]
+    run = _landed_run(repo, monkeypatch, rows, frozenset())
+
+    acts = unlanded_ask.tick(repo, _now())
+
+    assert [a["action"] for a in acts] == ["message"] and _refires(repo) == []
+    assert run in gem[0] and "landed at HEAD" in gem[0]
+    state = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
+    assert [e["cause"] for e in state["notified"].values()] == ["landed-not-closed"]
+
+
+def test_a_landed_halted_run_with_a_delivered_row_open_is_not_refired(repo, gem, monkeypatch) -> None:
+    rows = [{"id": "C1", "disposition": "open", "writes": ["a.py"]}]
+    _landed_run(repo, monkeypatch, rows, frozenset({"C1"}))
+
+    unlanded_ask.tick(repo, _now())
+
+    assert _refires(repo) == []
+
+
+def test_a_landed_halted_run_with_an_undelivered_row_is_refired(repo, gem, monkeypatch) -> None:
+    rows = [{"id": "C1", "disposition": "open", "em_run": True, "writes": ["a.py"]}, {"id": "C2", "disposition": "open", "writes": ["b.py"]}]
+    run = _landed_run(repo, monkeypatch, rows, frozenset())
+
+    assert [(a["action"], a["run_id"]) for a in unlanded_ask.tick(repo, _now())] == [("refire", run)]
+
+
+def test_a_run_whose_work_is_not_landed_is_refired(repo, gem, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    rows = [{"id": "C1", "disposition": "open", "em_run": True}]
+    run = _landed_run(repo, monkeypatch, rows, frozenset())
+    monkeypatch.setattr(co_tenant_owner, "work_landed_at_head", lambda root, run_id: False)
+
+    assert [a["action"] for a in unlanded_ask.tick(repo, _now())] == ["refire"] and _refires(repo) == [run]
+
+
+def test_at_most_one_uncached_landed_verdict_is_read_per_tick(repo, gem, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    now = _now()
+    calls: list = []
+    rows = [{"id": "C1", "disposition": "open", "em_run": True}]
+    _landed_run(repo, monkeypatch, rows, frozenset())
+    for i in range(3):
+        sizing = f"state/sizings/2026-11/m{i}.yaml"
+        (repo / sizing).write_text(f'status: routed\nplan: "{PLAN}"\n', encoding="utf-8")
+        run = f"ask-{_stamp(now - 7300 - i, f'e{i:05d}')}"
+        rd = _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"}, sizing=sizing)
+        (rd / "manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(co_tenant_owner, "work_landed_at_head", lambda root, run_id: calls.append(run_id) or True)
+
+    unlanded_ask.tick(repo, now)
+    assert len(calls) == 1
+    unlanded_ask.tick(repo, now + 120)
+    assert len(calls) == 2

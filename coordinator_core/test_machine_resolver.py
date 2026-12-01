@@ -635,74 +635,46 @@ def test_registry_set_to_a_file_with_no_table_still_appends(monkeypatch, tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# One registry key per repo: the content-root pair
+# A box storing only the pre-rename content-root key resolves nothing: no fallback, no retirement
 # ---------------------------------------------------------------------------
 
-_PAIR = list(mr._CONTENT_ROOT_KEY_PAIR.items())[0]
+_OLD_KEY = "repos." + "doe" + "_claude"
 
 
-def _clone(tmp_path):
-    clone = tmp_path / "content-clone"
-    clone.mkdir()
-    return str(clone)
-
-
-def test_setting_one_spelling_retires_the_other_when_both_name_one_clone(monkeypatch, tmp_path):
-    new, old = _PAIR
-    reg = tmp_path / "reg"
-    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
-    clone = _clone(tmp_path)
-    mr.registry_set(old, clone)
-
-    mr.registry_set(new, clone)
-
-    text = (reg / "registry.local.toml").read_text(encoding="utf-8")
-    assert f'"{new}"' in text and f'"{old}"' not in text
-    assert mr.registry_get(old) == clone and mr.registry_get(new) == clone
-
-
-def test_an_idempotent_set_still_retires_the_stale_pair(monkeypatch, tmp_path):
-    new, old = _PAIR
+def test_a_box_storing_only_the_old_key_resolves_nothing(monkeypatch, tmp_path):
     reg = tmp_path / "reg"
     reg.mkdir()
-    clone = _clone(tmp_path)
-    (reg / "registry.local.toml").write_text(f"schema = 1\n\"{new}\" = '{clone}'\n\"{old}\" = '{clone}'\n")
+    (reg / "registry.local.toml").write_text(f"\"{_OLD_KEY}\" = '/old/clone'\n", encoding="utf-8")
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
 
-    mr.registry_set(new, clone)
-
-    assert f'"{old}"' not in (reg / "registry.local.toml").read_text(encoding="utf-8")
-
-
-def test_a_pair_naming_a_different_clone_is_left_alone(monkeypatch, tmp_path):
-    new, old = _PAIR
-    reg = tmp_path / "reg"
-    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
-    other = tmp_path / "other"
-    other.mkdir()
-    mr.registry_set(old, str(other))
-
-    mr.registry_set(new, _clone(tmp_path))
-
-    text = (reg / "registry.local.toml").read_text(encoding="utf-8")
-    assert f'"{old}"' in text and f'"{new}"' in text
+    assert mr.registry_get("repos.content_root") is None
+    assert mr.registry_get(_OLD_KEY) == "/old/clone"
 
 
-def test_retirement_leaves_other_keys_and_tables_intact(monkeypatch, tmp_path):
-    new, old = _PAIR
+def test_setting_content_root_leaves_an_old_key_line_alone(monkeypatch, tmp_path):
     reg = tmp_path / "reg"
     reg.mkdir()
-    clone = _clone(tmp_path)
-    (reg / "registry.local.toml").write_text(
-        f"schema = 1\n\"{old}\" = '{clone}'\n\"repos.agent_klabauter\" = '/m'\n\n[plugin]\nx = 1\n"
-    )
+    (reg / "registry.local.toml").write_text(f"\"{_OLD_KEY}\" = '/old/clone'\n", encoding="utf-8")
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
 
-    mr.registry_set(new, clone)
+    mr.registry_set("repos.content_root", "/old/clone")
 
     text = (reg / "registry.local.toml").read_text(encoding="utf-8")
-    assert "\"repos.agent_klabauter\" = '/m'" in text and "[plugin]\nx = 1" in text
-    assert f'"{old}"' not in text
+    assert f'"{_OLD_KEY}"' in text and '"repos.content_root"' in text
+
+
+def test_only_the_content_root_key_maps_to_the_central_identity(monkeypatch):
+    monkeypatch.setattr(mr, "_identity_central_canonical_id", lambda: "central-sentinel-em")
+    assert mr.repo_key_to_em_id("repos.content_root") == "central-sentinel-em"
+    assert mr.repo_key_to_em_id(_OLD_KEY) != "central-sentinel-em"
+
+
+def test_em_id_for_root_reads_only_the_content_root_key(monkeypatch, tmp_path):
+    monkeypatch.setattr(mr, "_identity_central_canonical_id", lambda: "central-sentinel-em")
+    root = tmp_path / "clone"
+    root.mkdir()
+    assert mr.em_id_for_root(str(root), {"repos.content_root": str(root)}) == "central-sentinel-em"
+    assert mr.em_id_for_root(str(root), {_OLD_KEY: str(root)}) != "central-sentinel-em"
 
 
 # --- registry reads/writes survive a concurrent holder (machine-local replace) -

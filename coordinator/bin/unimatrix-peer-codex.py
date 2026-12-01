@@ -617,11 +617,18 @@ async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_que
         remote = "unix://"
         if sys.platform != "win32" and Path(endpoint).is_absolute() and Path(endpoint) != codex_home() / CONTROL_SOCKET:
             remote += str(endpoint)
-        proc = await asyncio.to_thread(
-            subprocess.run, [codex_binary(), "--remote", remote, "queue", "--thread", thread_id, "--message", text],
-            capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        codex = codex_binary()
+        argv = [codex, "--remote", remote, "queue", "--thread", thread_id, "--message", text]
+        flags = {"capture_output": True, "text": True, "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+        proc = await asyncio.to_thread(subprocess.run, argv, **flags)
+        reason = (proc.stderr or "").strip()
+        if (proc.returncode != 0 and remote == "unix://" and sys.platform != "win32"
+                and reason.lower().startswith("error: failed to connect to remote app server")):
+            started = await asyncio.to_thread(subprocess.run, [codex, "app-server", "daemon", "start"], **flags)
+            if started.returncode == 0:
+                proc = await asyncio.to_thread(subprocess.run, argv, **flags)
+                reason = (proc.stderr or "").strip()
         if proc.returncode != 0:
-            reason = (proc.stderr or "").strip()
             message = f"codex queue failed ({proc.returncode}): {reason}"
             if (reason == "no app-server" or reason.lower().startswith("error: failed to connect to remote app server")
                     or reason.lower().startswith("error: unrecognized subcommand")):

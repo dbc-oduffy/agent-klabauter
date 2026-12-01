@@ -2,7 +2,13 @@
 coordinator_core.ops.dispatch_emit.stage_wait_status -- ``dispatch.stage_wait_status``, the read-only
 view of one parked run's typed blockers and how its wait ended or stands.
 
-Params: ``{run_id}``. Reply: ``{exit_code, applied: false, run_id, status: waiting|resumed|attention|
+Params: ``{run_id}`` xor ``{spool_id}``. A ``spool_id`` names a queued ask-spool entry and replies
+``{exit_code, applied: false, spool_id, status: held|ready|fired|attention, blockers: [{kind, ref, state}],
+held_s, run_id, fire_attempts, fire_failed, flag, on_blocker_dead}``: ``held`` while a blocker lives,
+``ready`` once the engine may release it (or has minted it and owes the launch), ``fired`` once the launch
+landed, ``attention`` for a never-clearing blocker held for the PM (``flag`` names the PM flag once written).
+A ``run_id`` reply is
+``{exit_code, applied: false, run_id, status: waiting|resumed|attention|
 expired, blockers: [{kind, ref, state}], resumed_by, session, action, sha, waited_s, flag, resume_action,
 on_blocker_dead}``. ``resumed_by`` is ``engine`` for a wake or sweep resume (``session`` null, no session
 involved) and ``pm`` for a resume after the PM answered an attention flag; ``sha`` is the landed-marker sha
@@ -12,11 +18,14 @@ wait that is not held for the PM.
 
 Negative-spec:
   - Writes no file: no wake, no sweep, no flag, no spool entry.
-  - Unknown or unsafe run id, or a run with no wait record, is a refusal, never a guess.
+  - Unknown or unsafe run id, or a run with no wait record, is a refusal, never a guess; so is a spool id
+    that is unsafe, unknown, withdrawn, or a pending entry that was never queued.
+  - A dead blocker is reported, never flagged: the PM flag is the drain's write, not this read's.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -70,9 +79,106 @@ def _flag_of(root: Path, record: dict) -> Optional[str]:
     return str(found[0]) if found else None
 
 
+def _spool_entry(base: Path, spool_id: str) -> tuple[Optional[dict], Optional[str], Optional[str]]:
+    """`(header, suffix, refusal)` of the spool entry: minted first, then pending or claimed."""
+    from coordinator_core.ask_spool import record
+
+    repo = str(base)
+    for suffix in (record.MINTED_SUFFIX, record.PENDING_SUFFIX, record.CLAIMED_SUFFIX):
+        try:
+            return record.read_entry(record.entry_path(repo, spool_id, suffix))[0], suffix, None
+        except (OSError, ValueError):
+            continue
+    if any(
+        Path(record.entry_path(repo, spool_id, s)).exists() for s in (record.WITHDRAWN_SUFFIX, record.LEGACY_WITHDRAWN_SUFFIX)
+    ):
+        return None, None, f"dispatch.stage_wait_status: spool entry {spool_id} was withdrawn"
+    return None, None, f"dispatch.stage_wait_status: no spool entry {spool_id}"
+
+
+def _spool_held_status(base: Path, spool_id: str, header: dict, blockers: list) -> tuple[str, Optional[str]]:
+    """`(held|ready|attention, flag)` of an unreleased entry, judged as `held.evaluate` does but writing no flag."""
+    from coordinator_core.ask_spool import held, record
+
+    dead = [b for b, v in blockers if v == "dead"]
+    waiting = any(v not in ("cleared", "dead") for _, v in blockers)
+    if dead and header.get("on_blocker_dead") != "proceed":
+        flag = None
+        try:
+            from coordinator_core.ops.dispatch_emit import pending_oracle
+
+            path = pending_oracle.flag_path(base, spool_id, held.FLAG_ROW)
+            marker = Path(record.entry_path(str(base), spool_id, held.FLAGGED_SUFFIX))
+            idents = held.dead_idents(dead)
+            flagged = None
+            try:
+                flagged = json.loads(marker.read_text(encoding="utf-8")).get("dead")
+            except (OSError, ValueError, AttributeError):
+                pass
+            if flagged == idents and held.flag_closed(path):
+                return ("held" if waiting else "ready"), None
+            flag = str(path) if path.exists() else None
+        except (OSError, ValueError, KeyError):
+            pass
+        return "attention", flag
+    return ("held" if waiting else "ready"), None
+
+
+def _spool_status(spool_id: str, base: Path, moment: float) -> dict:
+    """The queued entry's status: `fired` once the launch landed, `ready` when released or minted and owed its
+    launch, `held` while a blocker lives, `attention` for a never-clearing blocker held for the PM."""
+    from coordinator_core.ask_spool import record
+
+    header, suffix, refusal = _spool_entry(base, spool_id)
+    if header is None:
+        return _err(refusal or f"dispatch.stage_wait_status: no spool entry {spool_id}")
+    minted = suffix == record.MINTED_SUFFIX
+    if not minted and not header.get("queued"):
+        return _err(f"dispatch.stage_wait_status: spool entry {spool_id} was never queued behind a blocker")
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    blockers: list[dict[str, Any]] = []
+    states: list = []
+    for blocker in stage_wait.typed_blockers(header):
+        state, _ = _verdict(base, blocker)
+        blockers.append({"kind": blocker["kind"], "ref": blocker["ref"], "state": state})
+        states.append((blocker, state))
+    flag = None
+    if minted:
+        status = "fired" if header.get("fired") else "ready"
+    elif header.get("released"):
+        status = "ready"
+    else:
+        status, flag = _spool_held_status(base, spool_id, header, states)
+    held_at = header.get("held_at")
+    end = header.get("minted_at") if minted and isinstance(header.get("minted_at"), (int, float)) else moment
+    return {
+        "exit_code": 0,
+        "applied": False,
+        "spool_id": spool_id,
+        "status": status,
+        "blockers": blockers,
+        "held_s": round(max(0.0, float(end) - float(held_at)), 1) if isinstance(held_at, (int, float)) else None,
+        "run_id": header.get("run_id"),
+        "fire_attempts": int(header.get("fire_attempts") or 0),
+        "fire_failed": header.get("fire_failed"),
+        "flag": flag,
+        "on_blocker_dead": header.get("on_blocker_dead"),
+    }
+
+
 def stage_wait_status(params: dict, root: Path, now: Optional[float] = None) -> dict:
-    """Return the parked run's status, its blockers' states and the resume the engine recorded."""
+    """Return the parked run's status, its blockers' states and the resume the engine recorded.
+
+    `spool_id` (xor `run_id`) answers for a queued ask-spool entry instead."""
     run_id = params.get("run_id")
+    spool_id = params.get("spool_id")
+    if run_id is not None and spool_id is not None:
+        return _err("dispatch.stage_wait_status: give run_id or spool_id, not both")
+    if spool_id is not None:
+        if not isinstance(spool_id, str) or not spool_id or not safe_id(spool_id):
+            return _err(f"dispatch.stage_wait_status: spool_id {spool_id!r} is not a single safe path segment")
+        return _spool_status(spool_id, Path(root), time.time() if now is None else now)
     if not isinstance(run_id, str) or not run_id or not safe_id(run_id):
         return _err(f"dispatch.stage_wait_status: run_id {run_id!r} is not a single safe path segment")
     base = Path(root)

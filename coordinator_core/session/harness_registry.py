@@ -467,6 +467,32 @@ class ExternalRegistryRecord(RegistryRecord):
     unimatrix_ready: bool = False
 
 
+@dataclass(frozen=True)
+class VendorFaceRecord(RegistryRecord):
+    """A router face, far mirror or transport record; the router's columns, no verdict.
+
+    invariant: no `provider` field; `peer_roster._role_of` reads that name to find engine bindings.
+    `far` is a mirror field or another box, never the vendor alone.
+    """
+
+    vendor: str | None = None
+    box: str | None = None
+    target: str | None = None
+    aliases: tuple[str, ...] = ()
+    far: bool = False
+    transport: bool = False
+    leg_mode: str | None = None
+
+
+_FAR_FACE_KEYS = ("unimatrixRemote", "macSocketPath", "unimatrixMirror", "farPid")
+
+
+def _box_label(raw: str) -> str:
+    """First dot label, lowercased, less a trailing `-lan`: the router's `box_id` rule."""
+    label = raw.rpartition("@")[2].partition(".")[0].lower()
+    return label[:-4] if label.endswith("-lan") else label
+
+
 def _in_sanity_band(epoch: float) -> bool:
     now = time.time()
     return now - _SANITY_BAND_PAST_SEC <= epoch <= now + _SANITY_BAND_FUTURE_SEC
@@ -644,15 +670,42 @@ def _parse_one(path: Path, *, codex_faces=None) -> tuple[str, RegistryRecord] | 
         raw_waiting_for if isinstance(raw_waiting_for, str) and raw_waiting_for else None
     )
 
-    record = RegistryRecord(
-        pid=pid,
-        start_epoch=start_epoch,
-        cwd=cwd,
-        name=name,
-        messaging_socket_path=messaging_socket_path,
-        status=status,
-        waiting_for=waiting_for,
-    )
+    raw_vendor = data.get("vendor")
+    vendor = raw_vendor if isinstance(raw_vendor, str) and raw_vendor else None
+    raw_box = data.get("box")
+    box = raw_box if isinstance(raw_box, str) and raw_box else None
+    mirror_field = any(data.get(key) for key in _FAR_FACE_KEYS)
+    other_box = box is not None and _box_label(box) != _box_label(socket.gethostname())
+    if (vendor not in (None, "claude")) or mirror_field or other_box:
+        raw_target = data.get("target")
+        raw_aliases = data.get("aliases")
+        raw_leg_mode = data.get("leg_mode")
+        record = VendorFaceRecord(
+            pid=pid,
+            start_epoch=start_epoch,
+            cwd=cwd,
+            name=name,
+            messaging_socket_path=messaging_socket_path,
+            status=status,
+            waiting_for=waiting_for,
+            vendor=vendor,
+            box=box,
+            target=raw_target if isinstance(raw_target, str) and raw_target else None,
+            aliases=tuple(a for a in raw_aliases if isinstance(a, str)) if isinstance(raw_aliases, list) else (),
+            far=mirror_field or other_box,
+            transport=bool(data.get("unimatrixTransport")) or vendor == "transport",
+            leg_mode=raw_leg_mode if isinstance(raw_leg_mode, str) and raw_leg_mode else None,
+        )
+    else:
+        record = RegistryRecord(
+            pid=pid,
+            start_epoch=start_epoch,
+            cwd=cwd,
+            name=name,
+            messaging_socket_path=messaging_socket_path,
+            status=status,
+            waiting_for=waiting_for,
+        )
     if codex_faces is not None and data.get("vendor") == "codex" and data.get("nameSource") == "engine":
         codex_faces.append((data, record))
     return session_id, record

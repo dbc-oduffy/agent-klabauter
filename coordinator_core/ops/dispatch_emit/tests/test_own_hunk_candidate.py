@@ -43,3 +43,26 @@ def test_candidate_refuses_a_file_past_the_match_bound_as_coarse(tmp_path):
     res = ohc.candidate(tmp_path, "ask-20261114T100000-aaaaaa", "pkg/big.py", head, tree, declared=True)
 
     assert res["refused"] == ohc.COARSE and "bytes" not in res
+
+
+def test_one_line_edits_near_both_ends_of_a_400_line_file_split_into_two_exact_blocks():
+    head = [f"line {i:03d}".encode() for i in range(1, 401)]
+    keys = [*head]
+    keys[1], keys[398] = b"edit 002", b"edit 399"
+
+    ops = ohc.split_opcodes(head, keys)
+
+    assert [(tag, i1, i2) for tag, i1, i2, _j1, _j2 in ops] == [("replace", 1, 2), ("replace", 398, 399)]
+    assert not any(ohc.is_coarse_span(i1, i2, j1, j2) for _tag, i1, i2, j1, j2 in ops)
+
+
+def test_a_replace_past_the_bound_with_no_shared_line_is_coarse_and_a_long_pure_insert_is_not():
+    head = [f"line {i:03d}".encode() for i in range(1, 401)]
+    rewritten = [f"new {i:03d}".encode() for i in range(1, 401)]
+    grown = [*head, *(f"tail {i:03d}".encode() for i in range(300))]
+
+    (replace,) = ohc.split_opcodes(head, rewritten)
+    (insert,) = ohc.split_opcodes(head, grown)
+
+    assert ohc.is_coarse_span(*replace[1:])
+    assert insert[0] == "insert" and not ohc.is_coarse_span(*insert[1:])

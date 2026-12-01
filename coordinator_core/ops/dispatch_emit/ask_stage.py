@@ -1033,6 +1033,72 @@ def _demote_unregistered_memo_rows(
     return [r for r in rows if r.id not in root_of], new_owed
 
 
+#: `OwedRow.reason` of a code-edit row whose `writes` is still UNDECLARED once the stage reads the spine: the
+#: script re-plans its writes in the run (`ask_compose.WRITES_REPLAN_REASON` is the same literal) instead of spawning it.
+WRITES_UNDECLARED_AT_DISPATCH = "writes-undeclared-at-dispatch"
+
+_WRITES_REPLAN_KINDS = frozenset({"code-edit"})
+
+
+def _route_undeclared_writes(rows: list, owed: list) -> tuple[list, list, tuple[str, ...]]:
+    """`(rows, owed, replan_ids)`: every code-edit row whose writes is UNDECLARED and which no open row still
+    gates by an epistemic-premise edge moves to `owed` as `writes-undeclared-at-dispatch`, and each row
+    transitively behind one moves with it as `withheld_by_owed_dependency`. An UNDECLARED row held by a
+    premise row still in `rows` stays: `build_waves` holds it until that premise lands."""
+    from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
+
+    open_ids = {r.id for r in rows}
+    roots: dict[str, str] = {}
+    for row in rows:
+        if row.writes is not UNDECLARED or getattr(row, "change_kind", None) not in _WRITES_REPLAN_KINDS:
+            continue
+        if row.writes_under:
+            continue
+        gates = [
+            e.get("chunk")
+            for e in row.depends_on
+            if isinstance(e, Mapping) and e.get("gate_kind") == "epistemic-premise"
+        ]
+        open_gates = [g for g in gates if g in open_ids]
+        if open_gates:
+            continue
+        roots[row.id] = (
+            "its premise row(s) " + ", ".join(str(g) for g in gates) + " are finished and recorded no writes for it"
+            if gates
+            else "it declares no writes and no premise row derives them"
+        )
+    if not roots:
+        return rows, owed, ()
+    preds = _predecessors(list(rows))
+    behind: dict[str, str] = dict(zip(roots, roots))
+    changed = True
+    while changed:
+        changed = False
+        for row in rows:
+            if row.id in behind:
+                continue
+            hit = next((p for p in sorted(preds.get(row.id, ())) if p in behind), None)
+            if hit is not None:
+                behind[row.id] = behind[hit]
+                changed = True
+    new_owed = list(owed)
+    for row in rows:
+        root = behind.get(row.id)
+        if root is None:
+            continue
+        if row.id == root:
+            new_owed.append(OwedRow(id=row.id, reason=WRITES_UNDECLARED_AT_DISPATCH, detail=roots[root]))
+        else:
+            new_owed.append(
+                OwedRow(
+                    id=row.id,
+                    reason="withheld_by_owed_dependency",
+                    detail=f"behind row {root}, whose writes are undeclared at dispatch",
+                )
+            )
+    return [r for r in rows if r.id not in behind], new_owed, tuple(roots)
+
+
 def _declared_delete_brief_clause(run_id: str, row_id: str, writes: Sequence[str]) -> str:
     """The declared-delete marker clause for one executor brief; empty while the channel is dormant
     or when every declared write is under scratch/. Every executor brief route appends this."""
@@ -1518,28 +1584,79 @@ def _park_on_submission_blockers(
     pending = [b for b in named if _submission_blocker_pending(root, b)]
     if not pending:
         return None
-    if stage_wait.expired(root, run_id):
-        stage_wait.clear(root, run_id)
-        run_token.consume(root, run_id)
-        raise AskStageError(
-            f"submission-blocker-expired: still waiting on {', '.join(b['ref'] for b in pending)}. "
-            "Resubmit when they end."
-        )
     prior = stage_wait.read(root, run_id)
-    if prior is not None and prior.get("started"):
-        stage_wait.clear(root, run_id)
-    owner = run_token._read_rec(root, run_id) or {}
-    return stage_wait.park(
-        root, run_id, pending, writes, session_id=owner.get("session_id") or "",
+    if stage_wait.expired(root, run_id):
+        remaining, cycle_refusal = _break_wait_cycles(root, run_id, [b["ref"] for b in pending], prior)
+        if cycle_refusal:
+            stage_wait.clear(root, run_id)
+            run_token.consume(root, run_id)
+            raise AskStageError(cycle_refusal)
+        pending = [b for b in pending if b["ref"] in remaining]
+        if not pending:
+            stage_wait.clear(root, run_id)
+            return None
+    return _renew_park(
+        root, run_id, pending, writes, prior,
         last_activity=_blockers_last_activity(root, [b["ref"] for b in pending]),
         reason="submission-blocker",
     )
 
 
+def _break_wait_cycles(
+    root: Path, run_id: str, refs: Sequence[str], prior: Optional[Mapping]
+) -> tuple[list[str], Optional[str]]:
+    """Walk the waiters' records before an expired wait renews: `(refs still blocking, refusal)`.
+    A ref whose own wait leads back to `run_id` can never end, so it follows the record's
+    `on_blocker_dead`: `proceed` drops it from the returned refs; `surface` returns the refusal naming the
+    cycle and its `co_tenant_cycle.joint_remedy`, with the refs unchanged."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_cycle, stage_wait
+
+    cycles = {ref: cyc for ref in refs if (cyc := co_tenant_cycle.cycle_through(root, run_id, ref))}
+    if not cycles:
+        return list(refs), None
+    policy = (prior or {}).get("on_blocker_dead", stage_wait.ON_BLOCKER_DEAD[0])
+    if policy == "proceed":
+        return [ref for ref in refs if ref not in cycles], None
+    cycle = next(iter(cycles.values()))
+    return list(refs), (
+        f"{co_tenant_cycle.CAUSE_CYCLE}: {' -> '.join((*cycle, run_id))} wait on each other and none can end. "
+        f"Land them together: {co_tenant_cycle.joint_remedy(cycle)}"
+    )
+
+
+def _renew_park(
+    root: Path,
+    run_id: str,
+    blockers: Sequence[object],
+    writes: Sequence[str],
+    prior: Optional[Mapping],
+    *,
+    last_activity: Mapping[str, float],
+    reason: str = "",
+) -> Optional[dict]:
+    """Park `run_id` on `blockers`, keeping its run token. A started or past-deadline record is cleared
+    first so the park takes a fresh deadline and the next wake's O_EXCL claim can win; the prior record's
+    resume policy, sizing and reason carry over."""
+    from coordinator_core.ops.dispatch_emit import run_token, stage_wait
+
+    prior = prior or {}
+    if prior and (prior.get("started") or stage_wait.expired(root, run_id)):
+        stage_wait.clear(root, run_id)
+    owner = run_token._read_rec(root, run_id) or {}
+    return stage_wait.park(
+        root, run_id, blockers, writes, session_id=owner.get("session_id") or "",
+        last_activity=last_activity,
+        reason=reason or prior.get("reason") or "",
+        sizing_rel=prior.get("sizing_rel") or "",
+        resume_action=prior.get("resume_action"),
+        on_blocker_dead=prior.get("on_blocker_dead"),
+    )
+
+
 def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -> Optional[dict]:
     """Return None when no other live run's staged footprint intersects `writes`. When every
-    intersecting run is a live run of this engine (`run_token.is_live`) and this run has no expired
-    wait, park instead: keep the token and return the `stage_wait` record naming them. Otherwise raise
+    intersecting run is a live run of this engine (`run_token.is_live`), park instead: keep the token
+    and return the `stage_wait` record naming them, renewing a past-deadline wait. Otherwise raise
     AskStageError `live-run-write-overlap` naming each such run, and release this run's token so the
     refusal ends the run.
     The check and the footprint claim are one locked index mutation (`live_run_index.claim`), so two
@@ -1599,17 +1716,23 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
         for rid, paths in sorted(hits.items())
     )
     release = release_remedy(list(hits))
-    if all(run_token.is_live(root, rid) for rid in hits) and not stage_wait.expired(root, run_id):
+    if all(run_token.is_live(root, rid) for rid in hits):
         prior = stage_wait.read(root, run_id)
-        if prior is not None and prior.get("started"):
-            # A started record's marker would make the next wake's O_EXCL claim lose.
+        cycle_refusal = None
+        blockers = sorted(hits)
+        if stage_wait.expired(root, run_id):
+            blockers, cycle_refusal = _break_wait_cycles(root, run_id, blockers, prior)
+            if not blockers and not cycle_refusal:
+                stage_wait.clear(root, run_id)
+                return None
+        if cycle_refusal is None:
+            parked = _renew_park(root, run_id, blockers, writes, prior, last_activity=activity)
+            if parked is not None:
+                return parked
+        else:
             stage_wait.clear(root, run_id)
-        owner = run_token._read_rec(root, run_id) or {}
-        parked = stage_wait.park(
-            root, run_id, sorted(hits), writes, session_id=owner.get("session_id") or "", last_activity=activity
-        )
-        if parked is not None:
-            return parked
+            run_token.consume(root, run_id)
+            raise AskStageError(cycle_refusal)
     stage_wait.clear(root, run_id)
     run_token.consume(root, run_id)
     raise AskStageError(
@@ -2037,6 +2160,7 @@ def stage(
         if e.get("reason") in EM_OWNED_REASONS
     ]
     rows, owed = _demote_unregistered_memo_rows(rows, owed, raw_by_id, classify_receiver)
+    rows, owed, writes_replan_ids = _route_undeclared_writes(rows, owed)
     try:
         check_cross_repo_writes(rows, root, approved=cross_repo_approved, session_id=session_id)
     except CrossRepoWriteError as exc:
@@ -2053,12 +2177,16 @@ def stage(
     from coordinator_core.ops.dispatch_emit.memo_rows import memo_close_only
 
     blocking_drops = _criterion_blocking_drops(root, exclusions)
+    parked_on_predecessor = _park_on_predecessor_runs(root, run_id, blocking_drops, run_sizing, rows)
+    if parked_on_predecessor is not None:
+        raise parked_on_predecessor
     memo_close = memo_close_only(exclusions, raw_by_id)
     closing_ids = {c["id"] for c in memo_close}
     memo_close_run = bool(memo_close) and not gated and all(o.id in closing_ids for o in owed)
     if (
         not waves and not ledger_resume and not memo_close_run and not (pivot_kept and retired_resume)
         and not (only_rows is not None and (owed or gated))
+        and not writes_replan_ids
     ):
         named = f"; gated: {', '.join(g.id for g in gated)}" if gated else ""
         if owed:
@@ -2708,7 +2836,9 @@ def _criterion_blocking_drops(root: Path, exclusions: Sequence[Mapping]) -> list
         m = _PREDECESSOR_PLAN_RE.search(str(root_entry.get("detail") or ""))
         rel = m.group(1) if m else ""
         if rel and rel not in sizing_by_plan:
-            sizing_by_plan[rel] = _plan_sizing_object(root, rel)
+            from coordinator_core.ops.dispatch_emit.predecessor_run import plan_sizing_object
+
+            sizing_by_plan[rel] = plan_sizing_object(root, rel)
         return rel, (sizing_by_plan.get(rel) if rel else None)
 
     out: list[dict] = []
@@ -2726,19 +2856,52 @@ def _criterion_blocking_drops(root: Path, exclusions: Sequence[Mapping]) -> list
     return out
 
 
-def _plan_sizing_object(root: Path, plan_rel: str) -> Optional[str]:
-    """The `sizing_object` frontmatter value of the repo plan at `plan_rel`, or None."""
-    path = contained_path(root / plan_rel, [root])
-    if path is None or not path.is_file():
+def _park_on_predecessor_runs(
+    root: Path,
+    run_id: str,
+    blocking_drops: Sequence[Mapping],
+    sizing: Optional[Mapping],
+    rows: Sequence,
+) -> Optional[StageWaiting]:
+    """The `StageWaiting` (its `stage_wait` record parked on `run_landed` of each live or parked
+    predecessor run, or of `spool:<id>` for a predecessor whose ask is queued with no run yet) when a
+    `blocking_drops` entry's predecessor plan has such a run or ask; None when none does, so a predecessor
+    with neither keeps the drop and refusal. This run's own record and own spool entry never match."""
+    from coordinator_core.ops.dispatch_emit import predecessor_run, stage_wait
+
+    if not blocking_drops:
         return None
-    try:
-        split = split_frontmatter(path.read_text(encoding="utf-8"))
-    except OSError:
+    held = [r for r in (_held_token_records(root) or []) if r.get("run_id") != run_id]
+    waits: dict[str, list[Mapping]] = {}
+    plans: dict[str, str] = {}
+    for drop in blocking_drops:
+        plan = drop.get("predecessor_plan") or ""
+        pred = None
+        if plan:
+            pred = predecessor_run.live_predecessor_run(root, plan, held) or predecessor_run.queued_predecessor_ask(
+                root, plan, exclude_run_id=run_id
+            )
+        if pred and pred != run_id:
+            waits.setdefault(pred, []).append(drop)
+            plans[pred] = plan
+    if not waits:
         return None
-    if split is None:
+    writes = [*doc_writes(run_id, sizing), *(w for r in rows for w in r.writes)]
+    record = _renew_park(
+        root, run_id, [{"kind": "run_landed", "ref": pred} for pred in sorted(waits)], writes,
+        stage_wait.read(root, run_id),
+        last_activity=_blockers_last_activity(root, [p for p in waits if not p.startswith("spool:")]),
+        reason="depends-on-plan",
+    )
+    if record is None:
         return None
-    value = read_fm_field_unquoted(split.fm_text, "sizing_object")
-    return value if value and value != "null" else None
+    named = "; ".join(
+        f"rows {', '.join(str(d['id']) for d in waits[pred])} wait on {pred} (depends_on_plan {plans[pred]})"
+        for pred in sorted(waits)
+    )
+    return StageWaiting(
+        f"{STAGE_WAIT_PARKED}: {named}{_park_activity_note(record)}; parked until it lands.", record
+    )
 
 
 def _remaining_rows(
@@ -2774,7 +2937,11 @@ def _remaining_rows(
     for g in gated:
         _note(g.id, "gated", f"{g.reason}: {g.gate}")
     for o in owed:
-        _note(o.id, "owed", f"{o.reason}: {o.detail}" if o.detail else str(o.reason))
+        _note(
+            o.id,
+            WRITES_UNDECLARED_AT_DISPATCH if o.reason == WRITES_UNDECLARED_AT_DISPATCH else "owed",
+            f"{o.reason}: {o.detail}" if o.detail else str(o.reason),
+        )
     for e in parse_exclusions:
         reason = str(e.get("reason") or "")
         if reason and not _is_closed_exclusion(e):

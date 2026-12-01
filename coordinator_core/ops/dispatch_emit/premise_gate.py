@@ -20,6 +20,10 @@ Interface:
   ``dispatch`` reached with the verdict absent (``verdict-absent`` when opted in); ``None`` for any other ``dispatch``.
 * A recorded verdict is keyed by premise row id alone: no plan-text fingerprint is read, so a
   run's own edit to another row never voids a recorded ``yes``.
+* ``derived_writes(raw_row, rows_by_id, verdicts) -> Optional[list[str]]``: the sorted union of the
+  ``writes`` recorded on the row's finished, recorded-``yes`` epistemic-premise premises; ``None`` when
+  any such premise is open, lacks ``writes``, or no premise yields a file. Pure, no I/O. A premise
+  records ``writes`` through ``plan_tasks_mutate`` ``premise-record``.
 * ``PREMISE_RECORD_BRIEF_LINE``: the one line ask_stage appends to a premise row's brief.
 
 Decision per row, over its epistemic-premise edges only: any edge whose premise row is finished
@@ -63,7 +67,9 @@ PREMISE_RECORD_BRIEF_LINE = (
     "This row is the premise of an epistemic-premise gate: before you report done, run "
     "plan_tasks_mutate `premise-record {id, verdict: yes|no|widened, ref, added_scope}` with your verdict "
     "and its evidence ref; record `widened` (with `added_scope`, the scope the plan lacks) when the "
-    "dependents are confirmed but the evidence adds scope, never `no`."
+    "dependents are confirmed but the evidence adds scope, never `no`. When a dependent row's `writes` is "
+    "UNDECLARED, also pass `writes: [<repo-relative files the dependent edits>]` so the dependent's "
+    "files derive from your evidence."
 )
 
 Action = Literal["dispatch", "close_wont_do", "wait", "halt_em"]
@@ -174,3 +180,34 @@ def evaluate_premise_gate(
     if widened is not None:
         return GateOutcome("halt_em", widened)
     return GateOutcome("dispatch", legacy)
+
+
+def derived_writes(raw_row: dict, rows_by_id: dict, verdicts: dict) -> Optional[list]:
+    """Sorted union of ``writes`` recorded on ``raw_row``'s finished ``yes`` premises, else ``None``.
+
+    ``None`` when any epistemic-premise premise is open, is recorded anything but ``yes`` (a
+    ``widened`` one routes ``halt_em`` in ``evaluate_premise_gate``), or lacks a non-empty
+    ``writes`` list, and when the row has no premise edge. A premise row absent from
+    ``rows_by_id`` is skipped, as in ``evaluate_premise_gate``."""
+    edges = raw_row.get("depends_on") if isinstance(raw_row, dict) else None
+    union: set = set()
+    for edge in edges if isinstance(edges, list) else []:
+        if not isinstance(edge, dict) or edge.get("gate_kind") != EPISTEMIC_PREMISE:
+            continue
+        chunk = edge.get("chunk")
+        premise_row = rows_by_id.get(chunk) if isinstance(rows_by_id, dict) else None
+        if not isinstance(premise_row, dict):
+            continue
+        if (premise_row.get("disposition") or "open") == "open":
+            return None
+        entry = verdicts.get(chunk) if isinstance(verdicts, dict) else None
+        entry = entry if isinstance(entry, dict) else {}
+        if _normalise(entry.get("verdict")) != "yes":
+            return None
+        recorded = entry.get("writes")
+        if not isinstance(recorded, list) or not recorded:
+            return None
+        if not all(isinstance(w, str) and w.strip() for w in recorded):
+            return None
+        union.update(w.strip() for w in recorded)
+    return sorted(union) if union else None

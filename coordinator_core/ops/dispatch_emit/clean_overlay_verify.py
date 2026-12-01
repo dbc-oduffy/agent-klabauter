@@ -25,6 +25,7 @@ import sys
 import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Collection, ContextManager, Iterator, Mapping, Optional, Sequence
 
@@ -73,7 +74,7 @@ _ADD_BATCH = 200
 @dataclass(frozen=True)
 class OverlayVerdict:
     """`verdict` is "green" (tests ran and passed), "red" (a test failed or a test file failed to collect),
-    "pre_existing" (every failing test also fails at the base sha: lands with an advisory),
+    "pre_existing" (every failing test also fails at the base sha or at the repo's current HEAD: lands with an advisory),
     "environment_defect" (the pinned interpreter does not resolve, or a dependency the repo does not carry is
     not installed under the interpreter: the tests could not judge the candidate; lands with an advisory) or "inconclusive"
     (no mirror or no test ran: land_run refuses it unless `timed_out`). "missing" (no verdict was produced) is
@@ -714,6 +715,16 @@ class ExportError(Exception):
     """The clean mirror could not be prepared; `str(exc)` is the reason, a timeout naming its budget."""
 
 
+class ColdCause(str, Enum):
+    """Why `_prepare` fills a slot from empty instead of advancing it."""
+
+    NO_STATE = "no-state"
+    NO_CLONE = "no-clone"
+    CLOSURE_UNREADABLE = "closure-unreadable"
+    CLOSURE_TO_FULL = "closure-to-full"
+    REBUILD_AFTER_STALE = "rebuild-after-stale"
+
+
 class CoTenantDependency(ExportError):
     """A run file needs `symbol` from `peer`, which exists only in another session's uncommitted edit. Advisory and
     typed: the peer's dirt is never exported, so the run waits for the peer's commit."""
@@ -723,6 +734,9 @@ class CoTenantDependency(ExportError):
         self.module, self.missing = module, missing
         needed = symbol if missing == "module" else f"{module}.{symbol}" if module else symbol
         super().__init__(f"co_tenant_dependency: {importer} needs {needed} from {peer} ({why}; uncommitted in a peer session)")
+
+
+_CAUSE_OWN_DELTA = "own_delta"  # invariant: equals co_tenant_owner.CAUSE_OWN_DELTA; local so this file never needs that hunk
 
 
 class OwnDeltaMissing(ExportError):
@@ -835,10 +849,18 @@ def _drop(mroot: Path) -> None:
         shutil.rmtree(mroot, ignore_errors=True)
 
 
+def _slot_rank(mroot: Path) -> int:
+    """0 for a warm full slot, 1 for a warm scoped one, 2 for a cold one (no recorded commit); read from state.json."""
+    if _state_read(mroot) is None:
+        return 2
+    return 0 if _state_digest(mroot) is None else 1
+
+
 @contextmanager
 def _mirror_lock(root: Path, label: str = "clean-overlay") -> Iterator[Path]:
     """Hold one free slot's lock of the repo's mirror pool for the scope and yield that slot's mirror holder.
-    Slots are tried in order, each without waiting, so a landing takes a free warm slot; with every slot held the
+    Slots are tried warm full, warm scoped, then cold (slot number within each), each without waiting, so a full
+    request widens a scoped slot only when no warm full one is free; with every slot held the
     pass repeats every `MIRROR_POLL_S` until `MIRROR_WAIT_S` elapses and takes the first slot to free. Every
     reader of a mirror holds its slot from advance through its last read. A pool still full after the wait is an
     `ExportError`."""
@@ -849,7 +871,7 @@ def _mirror_lock(root: Path, label: str = "clean-overlay") -> Iterator[Path]:
     deadline = time.monotonic() + MIRROR_WAIT_S
     while True:
         last: Optional[LockTimeout] = None
-        for mroot in holders:
+        for mroot in sorted(holders, key=_slot_rank):
             entered = False
             try:
                 with held_lock(mroot, timeout=0, holder_label=label):
@@ -880,7 +902,7 @@ def reset_mirror(root: Path) -> None:
                 _drop(mroot)
         except LockTimeout as exc:
             raise ExportError(
-                f"clean mirror busy: slot {slot} was not free within {wait:g}s ({EXPORT_TIMEOUT_ENV} sets it): {exc}"
+                f"clean mirror busy: slot {slot} was not free within {wait:g}s ({budget_source(wait)}): {exc}"
             ) from exc
 
 
@@ -955,6 +977,16 @@ def _build(root: Path, mroot: Path, leg: LegHook, scoped: bool = False) -> Path:
 
 
 _LS_TREE_ARGV_CHARS = 16000
+_GITLINK_MODE = "160000"
+
+
+def _blob_records(stdout: str, gitlinks: bool = False) -> Iterator[tuple]:
+    """`(path, mode, oid)` of each blob record in `ls-tree -r -z` output; gitlinks are left out unless `gitlinks`."""
+    for rec in stdout.split("\0"):
+        head, tab, path = rec.partition("\t")
+        fields = head.split()
+        if tab and len(fields) == 3 and (fields[1] == "blob" or (gitlinks and fields[0] == _GITLINK_MODE)):
+            yield path, fields[0], fields[2]
 
 
 def _ls_tree(dest: Path, sha: str, paths: Sequence[str]) -> list:
@@ -976,11 +1008,7 @@ def _ls_tree(dest: Path, sha: str, paths: Sequence[str]) -> list:
         out = _run([_git_exe(), "ls-tree", "-r", "-z", sha, "--", *batch], dest, export_step_timeout_s(len(batch)))
         if out.returncode:
             raise _MirrorStale(f"ls-tree {sha[:12]} failed: {out.stderr.strip()[-_OUTPUT_TAIL:]}")
-        for rec in out.stdout.split("\0"):
-            head, tab, path = rec.partition("\t")
-            fields = head.split()
-            if tab and len(fields) == 3 and fields[1] == "blob":
-                found.append((path, fields[0], fields[2]))
+        found.extend(_blob_records(out.stdout))
     return found
 
 
@@ -992,15 +1020,20 @@ def _raw_checkout_env() -> dict:
     return {**os.environ, "GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "core.autocrlf", f"GIT_CONFIG_VALUE_{n}": "false"}
 
 
-def _stage_and_write(dest: Path, put: Sequence[tuple]) -> None:
+def _stage_and_write(dest: Path, put: Sequence[tuple], budget: Optional[float] = None, hidden: Collection[str] = ()) -> None:
     """Index `put` (`(path, mode, oid)`) by `update-index --index-info` and write them by `checkout-index`:
-    two spawns, whatever the count. A directory or file in a path's way is removed first."""
+    two spawns, whatever the count. A directory or file in a path's way is removed first. `budget` replaces the
+    per-path step budget; a `hidden` path is indexed and marked `--skip-worktree` but never written."""
     if not put:
         return
     recs = "".join(f"{mode} {oid}\t{p}\0" for p, mode, oid in put)
-    budget = export_step_timeout_s(len(put))
+    budget = export_step_timeout_s(len(put)) if budget is None else budget
     _must(_run([_git_exe(), "update-index", "-z", "--add", "--index-info"], dest, budget, stdin_text=recs))
-    names = [p for p, _, _ in put]
+    names = [p for p, _, _ in put if p not in hidden]
+    if hidden:
+        _must(_run([_git_exe(), "update-index", "-z", "--skip-worktree", "--stdin"], dest, budget, stdin_text="".join(f"{p}\0" for p, _, _ in put if p in hidden)))
+    if not names:
+        return
     for p in names:
         target = dest / p
         if target.is_dir():
@@ -1046,6 +1079,57 @@ def _extend(dest: Path, mroot: Path, sha: str, have: Optional[frozenset], want: 
     _stage_and_write(dest, listing)
     _state_write(mroot, at, have | frozenset(want))
     return len(listing)
+
+
+def _widen_to_full(dest: Path, mroot: Path, sha: str, have: frozenset) -> int:
+    """Make a scoped mirror (`have`) a full one in place: the entries of `sha` outside `have` come from one
+    whole-tree `ls-tree` and are staged by `_stage_and_write` at the flat budget, sparse-excluded paths and gitlinks
+    included in the index, the excluded ones `--skip-worktree` and unwritten. State is null until the mirror is
+    recorded full. Returns the files written."""
+    budget = export_step_timeout_s()
+    out = _run([_git_exe(), "ls-tree", "-r", "-z", sha], dest, budget)
+    if out.returncode:
+        raise _MirrorStale(f"ls-tree {sha[:12]} failed: {out.stderr.strip()[-_OUTPUT_TAIL:]}")
+    put = [r for r in _blob_records(out.stdout, gitlinks=True) if r[0] not in have]
+    at = _state_read(mroot)
+    _state_write(mroot, None)
+    _stage_and_write(dest, put, budget, frozenset(p for p, _, _ in put if p.startswith(_SPARSE_EXCLUDE)))
+    _write_sparse(dest)
+    _state_write(mroot, at, None)
+    return _written([p for p, _, _ in put])
+
+
+def _rederive_closure(dest: Path, mroot: Path) -> frozenset:
+    """Re-record a scoped mirror's closure (closure.json and the state digest) from its index. `_MirrorStale`
+    when the index does not read or lists nothing (a missing index lists nothing at exit 0)."""
+    out = _run([_git_exe(), "ls-files", "-z"], dest, export_step_timeout_s())
+    held = frozenset(p for p in out.stdout.split("\0") if p) if not out.returncode else frozenset()
+    if not held:
+        raise _MirrorStale(f"slot index unreadable: {out.stderr.strip()[-_OUTPUT_TAIL:] or 'empty listing'}")
+    _state_write(mroot, _state_read(mroot), held)
+    return held
+
+
+def _resumable(mroot: Path, dest: Path) -> bool:
+    """A full slot a killed advance left at `at: null`: no closure digest, and both `.git/index` and
+    `.git/info/sparse-checkout` present (a scoped or never-indexed slot has neither pair)."""
+    git_dir = dest / ".git"
+    return _state_digest(mroot) is None and (git_dir / "index").is_file() and (git_dir / "info" / "sparse-checkout").is_file()
+
+
+def _resume_full(dest: Path, mroot: Path, sha: str) -> int:
+    """Bring a `_resumable` slot to `sha` with one `read-tree --reset -u` (it rewrites only files whose stat
+    differs) and `clean -ffdxq`, at the flat budget, then record it full. `_MirrorStale` when git refuses. The
+    rewritten-file count is not known, so it returns 0."""
+    budget = export_step_timeout_s()
+    try:
+        (dest / ".git" / "index.lock").unlink()
+    except OSError:
+        pass
+    _must(_run([_git_exe(), "read-tree", "--reset", "-u", sha], dest, budget, env=_raw_checkout_env()))
+    _must(_run([_git_exe(), "clean", "-ffdxq"], dest, budget))
+    _state_write(mroot, sha, None)
+    return 0
 
 
 _PLAIN_MODES = ("100644", "100755")
@@ -1337,38 +1421,99 @@ def _prepare(
     use clones (leg "clone") and fills; later uses advance by `_advance` (leg "checkout", which also covers the
     overlay and reports `files_written`). A `closure` scopes the mirror to those tracked paths: a cold fill and a
     warm advance write only them, a warm mirror missing some of them gains them (`_extend`), and a full mirror
-    already holds them. `closure` None wants a full mirror, so a scoped one is rebuilt. A mirror that cannot
-    advance is rebuilt once; a failure on the fresh build is an `ExportError`."""
+    already holds them. `closure` None wants a full mirror: a warm scoped one is advanced under its own closure and
+    widened in place (`_widen_to_full`), never refilled. An unreadable closure is re-derived from the slot index
+    (`_rederive_closure`); a full slot left at `at: null` with a readable index is resumed (`_resume_full`). Each
+    repair notes `warm_repair` on the checkout leg and a timeout of it names it. A mirror that cannot advance is
+    rebuilt once; a failure on the fresh build is an `ExportError`. A cold fill notes its `ColdCause` on the
+    checkout leg (`cold_cause`) and carries it into every `ExportError` it raises, a timeout included; a timeout of
+    the warm advance names its step."""
     for rebuilt in (False, True):
-        cold = rebuilt or _state_read(mroot) is None or not (mroot / root.resolve().name / ".git").exists()
+        cause: Optional[ColdCause] = None
         have: Optional[frozenset] = None
-        if not cold:
-            try:
-                have = _mirror_closure(mroot)
-            except _MirrorStale:
-                cold = True
-            else:
-                cold = closure is None and have is not None
-        dest = _build(root, mroot, leg, scoped=closure is not None) if cold else mroot / root.resolve().name
+        repairs: list = []
+        step = "advance"
+        resume = False
         try:
-            with leg("checkout") as extra:
-                if cold:
-                    written = _fill(dest, mroot, sha, closure)
+            if rebuilt:
+                cause = ColdCause.REBUILD_AFTER_STALE
+            elif _state_read(mroot) is None:
+                if closure is None and _resumable(mroot, mroot / root.resolve().name):
+                    resume = True
+                    repairs.append(ColdCause.NO_STATE.value)
                 else:
-                    written = _advance(dest, mroot, sha, have) + _extend(dest, mroot, sha, have, closure)
-                at = sha
-                if overlay:
-                    wrote, at = _overlay(root, dest, mroot, sha, overlay, closure, overrides)
-                    written += wrote
-                _note(extra, files_written=written)
-        except _MirrorStale as exc:
-            if cold:
-                raise ExportError(f"clean mirror unusable after a rebuild: {exc}") from exc
-            _drop(mroot)
-            continue
+                    cause = ColdCause.NO_STATE
+            elif not (mroot / root.resolve().name / ".git").exists():
+                cause = ColdCause.NO_CLONE
+            else:
+                try:
+                    have = _mirror_closure(mroot)
+                except _MirrorStale:
+                    step = f"warm_repair={ColdCause.CLOSURE_UNREADABLE.value}"
+                    try:
+                        have = _rederive_closure(mroot / root.resolve().name, mroot)
+                        repairs.append(ColdCause.CLOSURE_UNREADABLE.value)
+                    except _MirrorStale:
+                        cause = ColdCause.CLOSURE_UNREADABLE
+                if cause is None and closure is None and have is not None:
+                    repairs.append(ColdCause.CLOSURE_TO_FULL.value)
+            if repairs:
+                step = f"warm_repair={','.join(repairs)}"
+            if cause is not None:
+                with _cold_named(cause):
+                    dest = _build(root, mroot, leg, scoped=closure is not None)
+            else:
+                dest = mroot / root.resolve().name
+            try:
+                with leg("checkout") as extra:
+                    if cause is not None:
+                        _note(extra, cold_cause=cause.value)
+                        with _cold_named(cause):
+                            written = _fill(dest, mroot, sha, closure)
+                    else:
+                        if repairs:
+                            _note(extra, warm_repair=",".join(repairs))
+                        if resume:
+                            written = _resume_full(dest, mroot, sha)
+                        else:
+                            written = _advance(dest, mroot, sha, have) + _extend(dest, mroot, sha, have, closure)
+                            if closure is None and have is not None:
+                                written += _widen_to_full(dest, mroot, sha, have)
+                    at = sha
+                    if overlay:
+                        wrote, at = _overlay(root, dest, mroot, sha, overlay, closure, overrides)
+                        written += wrote
+                    _note(extra, files_written=written)
+            except _MirrorStale as exc:
+                if cause is not None:
+                    raise ExportError(f"clean mirror unusable after a rebuild (cold_cause={cause.value}): {exc}") from exc
+                _drop(mroot)
+                continue
+        except subprocess.TimeoutExpired as exc:
+            raise _timeout_error(exc, cause.value if cause is not None else None, step) from exc
         _state_write(mroot, at)
         return dest
     raise AssertionError("unreachable: the second pass is cold and either returns or raises")
+
+
+@contextmanager
+def _cold_named(cause: ColdCause) -> Iterator[None]:
+    """Append `cold_cause=<cause>` to a plain `ExportError` raised inside the scope; a typed subclass or a text
+    that already names a cause passes unchanged."""
+    try:
+        yield
+    except ExportError as exc:
+        if type(exc) is not ExportError or "cold_cause=" in str(exc):
+            raise
+        raise ExportError(f"{exc} (cold_cause={cause.value})") from exc
+
+
+def _timeout_error(exc: subprocess.TimeoutExpired, cold_cause: Optional[str] = None, step: str = "") -> ExportError:
+    """A timed-out export step as the `ExportError` naming it: the cold cause of a fill, else the `step`, with
+    the budget and where that budget comes from."""
+    budget = float(exc.timeout) if isinstance(exc.timeout, (int, float)) else None
+    where = f" filling a cold slot (cold_cause={cold_cause})" if cold_cause else f" in step {step}" if step else ""
+    return ExportError(f"clean export timed out after {_timeout_text(exc)}{where} ({budget_source(budget)}): {exc}")
 
 
 def _past_head_overrides(root: Path, overlay: Sequence[str], overrides: Optional[Mapping[str, bytes]]) -> Sequence[str]:
@@ -1392,9 +1537,7 @@ def _prepare_guarded(
         _check_overlay_imports(root, _past_head_overrides(root, overlay, overrides), **({"run_id": run_id} if run_id else {}))
         return _prepare(root, mroot, sha, leg, overlay, closure, overrides)
     except subprocess.TimeoutExpired as exc:
-        raise ExportError(
-            f"clean export timed out after {_timeout_text(exc)} ({EXPORT_TIMEOUT_ENV} sets the step budget): {exc}"
-        ) from exc
+        raise _timeout_error(exc) from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise ExportError(f"clean export did not complete: {type(exc).__name__}: {exc}") from exc
 
@@ -1499,7 +1642,218 @@ def _printed_writes(root: Path, run_id: str) -> list:
     return [p for p in (run_write_prints.read(root, run_id) or {}) if p and not p.startswith("scratch/")]
 
 
+def _kept_paths(root: Path, run_id: str) -> list:
+    """The paths of the run's own landed blobs (`_run_landed_blobs`); [] with no `run_id`."""
+    if not run_id:
+        return []
+    return [p for p in _run_landed_blobs(measured_rev_record_path(root, run_id).parent) if p and not p.startswith("scratch/")]
+
+
+def _unreadable_record(home: Path) -> Optional[Path]:
+    """The first of `home`'s `kept.json` / `evicted.json` that is present but is not a JSON object, else None."""
+    for name in ("kept.json", "evicted.json"):
+        path = home / name
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return path
+        if not isinstance(doc, dict):
+            return path
+    return None
+
+
+def _own_recorded(root: Path, run_id: str) -> dict[str, tuple[str, Path]]:
+    """`{path: (own blob sha, record dir)}` of the kept and evicted blobs of the run and its `resumed_from`
+    predecessors (an evicted blob outranks a kept one). Raises `OSError` naming a present `kept.json` / `evicted.json` that does not parse: an unreadable
+    record is never an empty own set."""
+    if not run_id:
+        return {}
+    from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+    own_home = measured_rev_record_path(root, run_id).parent
+    homes = [own_home] + [measured_rev_record_path(root, pred).parent for pred in _resumed_chain(root, run_id) if safe_id(pred)]
+    out: dict[str, tuple[str, Path]] = {}
+    for home in homes:
+        bad = _unreadable_record(home)
+        if bad is not None:
+            raise OSError(f"unreadable chain record {bad}")
+        for rel, blob in {**_kept_blobs(home), **_evicted_blobs(home)}.items():
+            out.setdefault(rel, (blob, home))
+    return {p: v for p, v in out.items() if p and not p.startswith("scratch/")}
+
+
+def _recorded_bytes(root: Path, blob: str, home: Path) -> Optional[bytes]:
+    """The bytes of own blob `blob` from the record's `withheld-blobs`, else the git object store; None when neither has them."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+    try:
+        data = (home / "withheld-blobs" / blob).read_bytes()
+        if blob_sha(data) == blob:
+            return data
+    except OSError:
+        pass
+    obj = read_object(resolve_git_common_dir(root), blob)
+    return obj[1] if obj is not None and obj[0] == "blob" else None
+
+
+def _recorded_state(root: Path, recorded: Mapping[str, tuple]) -> tuple:
+    """`(live, heads)`: each recorded path's worktree blob sha (None when absent) and its HEAD `(mode, sha)` entry
+    map; `heads` is None when HEAD cannot be read, which no path then equals."""
+    from coordinator_core.git.git_state import head_blobs
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+    live: dict = {}
+    for rel in recorded:
+        try:
+            live[rel] = blob_sha((root / rel).read_bytes())
+        except OSError:
+            live[rel] = None
+    try:
+        heads: Optional[dict] = head_blobs(root, sorted(recorded))
+    except Exception as exc:  # noqa: BLE001 -- HEAD unreadable: a present worktree file counts as off-head
+        print(f"[clean-export] advisory: HEAD blobs of own recorded paths not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        heads = None
+    return live, heads
+
+
+def _chain_own_paths(root: Path, run_id: str) -> frozenset:
+    """The recorded own paths (`_own_recorded`) whose live bytes still match the record, equal HEAD, or are absent: any
+    other bytes are a foreign rewrite and no longer the run's own. Empty, with an advisory, when a record or HEAD
+    is unreadable: an unreadable record never credits a path."""
+    try:
+        recorded = _own_recorded(root, run_id)
+        if not recorded:
+            return frozenset()
+        live, heads = _recorded_state(root, recorded)
+    except Exception as exc:  # noqa: BLE001 -- no path is credited own on an unreadable record
+        print(f"[clean-export] advisory: own recorded paths not credited ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return frozenset()
+    return frozenset(
+        rel for rel, (blob, _home) in recorded.items()
+        if live[rel] is None or live[rel] == blob or (heads is not None and live[rel] == (heads.get(rel) or (0, None))[1])
+    )
+
+
+def own_recorded_overrides(
+    root: Path, run_id: str, paths: Collection[str], peer_shared: Collection[str] = (),
+) -> dict[str, bytes]:
+    """`{path: bytes}` of the recorded own blob for each of `paths` whose worktree is absent or at HEAD's bytes. A tracked
+    path in `peer_shared` is left out: its recorded blob may carry a peer's hunks, so it reaches the mirror only as
+    HEAD plus the run's own hunks. Never raises."""
+    try:
+        recorded = {p: v for p, v in _own_recorded(root, run_id).items() if p in paths}
+        if not recorded:
+            return {}
+        live, heads = _recorded_state(root, recorded)
+        out: dict[str, bytes] = {}
+        for rel, (blob, home) in recorded.items():
+            head = (heads.get(rel) or (0, None))[1] if heads is not None else None
+            if live[rel] == blob or (live[rel] is not None and (heads is None or live[rel] != head)):
+                continue
+            if rel in peer_shared and (heads is None or head is not None):
+                continue
+            data = _recorded_bytes(root, blob, home)
+            if data is not None:
+                out[rel] = data
+        return out
+    except Exception as exc:  # noqa: BLE001 -- an unreadable record leaves the worktree overlay as it was
+        print(f"[clean-export] advisory: own recorded blobs not applied ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return {}
+
+
+def _recorded_own_bytes(root: Path, run_id: str, paths: Collection[str]) -> dict[str, bytes]:
+    """`{path: bytes}` of the recorded own blob for each of `paths` (a peer-shared path whose own hunks could not be
+    split) that HEAD does not hold: a new file has no HEAD bytes to split, so its recorded blob is the run's own.
+    A tracked path is never named. Never raises."""
+    if not paths:
+        return {}
+    try:
+        from coordinator_core.git.git_state import head_blobs
+
+        recorded = {p: v for p, v in _own_recorded(root, run_id).items() if p in set(paths)}
+        if not recorded:
+            return {}
+        tracked = head_blobs(root, sorted(recorded))
+        out: dict[str, bytes] = {}
+        for rel, (blob, home) in recorded.items():
+            if rel in tracked:
+                continue
+            data = _recorded_bytes(root, blob, home)
+            if data is not None:
+                out[rel] = data
+        return out
+    except Exception as exc:  # noqa: BLE001 -- an unreadable record leaves the worktree overlay as it was
+        print(f"[clean-export] advisory: recorded own bytes of shared paths not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return {}
+
+
 _OVERLAID_NOTE_CAP = 8
+
+
+def _own_worktree_files(root: Path, run_id: str) -> list:
+    """The run's own write-set paths that are files inside the worktree; [] when the write record is unreadable."""
+    try:
+        owned = dict.fromkeys([*_own_write_set(root, run_id), *_printed_writes(root, run_id)])
+    except (OSError, ValueError):  # an unreadable write record overlays nothing; any other error is a bug and surfaces
+        return []
+    wanted = []
+    for rel in owned:
+        parts = PurePosixPath(rel).parts
+        if rel.startswith(_SPARSE_EXCLUDE) or ".." in parts or rel.startswith("/") or PureWindowsPath(rel).drive:
+            continue
+        if (root / rel).is_file():
+            wanted.append(rel)
+    return wanted
+
+
+def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
+    """`(paths, overrides)` of the run's own dirty tracked writes `sha` lacks; a peer-named path carries only its own hunks, else stays at `sha`."""
+    wanted = _own_worktree_files(root, run_id)
+    if not wanted:
+        return [], {}
+    from coordinator_core.git.git_state import head_blobs
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+    tracked = [rel for rel in wanted if rel in head_blobs(root, wanted)]
+    if not tracked:
+        return [], {}
+    try:
+        carried = {p: oid for p, _, oid in _ls_tree(root, sha, tracked)}
+    except (_MirrorStale, OSError, subprocess.SubprocessError):
+        return [], {}
+    differing = []
+    for rel in tracked:
+        try:
+            if rel in carried and blob_sha((root / rel).read_bytes()) != carried[rel]:
+                differing.append(rel)
+        except OSError:
+            continue
+    if not differing:
+        return [], {}
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, review_edits
+
+    try:
+        sibling = {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}
+    except Exception:  # noqa: BLE001 -- peers unknown: every path is split, never overlaid whole
+        sibling = set(differing)
+
+    def peer_named(rel: str) -> bool:
+        if rel in sibling:
+            return True
+        try:
+            return bool(co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id))
+        except Exception:  # noqa: BLE001 -- peers unknown: the path is split, never overlaid whole
+            return True
+
+    shared = [rel for rel in differing if peer_named(rel)]
+    split = own_hunk_overrides(root, run_id, shared)
+    paths = [rel for rel in differing if rel not in shared or rel in split]
+    overrides = {**own_recorded_overrides(root, run_id, set(paths)), **split}
+    return paths, {rel: data for rel, data in overrides.items() if rel in paths}
 
 
 def own_untracked_writes(root: Path, run_id: str, sha: str) -> list:
@@ -1575,7 +1929,12 @@ def _check_overlay_imports(root: Path, overlay: Sequence[str], *, run_id: str = 
     if not needs:
         return
     heads = _head_sources(root, {target for _, target, _, _ in needs})
-    own = _own_write_set(root, run_id)
+    try:
+        kept = _kept_paths(root, run_id)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable kept record credits no path
+        print(f"[clean-export] advisory: own kept paths not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        kept = []
+    own = _own_write_set(root, run_id) | frozenset(kept) | _chain_own_paths(root, run_id)
     defined: dict[str, set[str]] = {}
     for rel, target, module, names in needs:
         data = heads[target]
@@ -1661,13 +2020,21 @@ def _positive_env_float(name: str) -> float:
 
 
 def export_step_timeout_s(n_paths: int = 0) -> float:
-    """How long one export git step may take for `n_paths`: `COORDINATOR_EXPORT_TIMEOUT_S` when positive, else
-    `TEST_TIMEOUT_S` times the load scale plus `EXPORT_STEP_S_PER_PATH` per path. The path term carries the
-    budget where the load term is inert (Windows). Never below `TEST_TIMEOUT_S` except by the env override."""
+    """How long one export git step may take for `n_paths`: `TEST_TIMEOUT_S` times the load scale plus
+    `EXPORT_STEP_S_PER_PATH` per path, never below `TEST_TIMEOUT_S`. The path term carries the budget where the
+    load term is inert (Windows). `COORDINATOR_EXPORT_TIMEOUT_S` can only narrow it, never raise it."""
+    computed = max(float(TEST_TIMEOUT_S), TEST_TIMEOUT_S * _load_scale() + EXPORT_STEP_S_PER_PATH * max(0, n_paths))
     override = _positive_env_float(EXPORT_TIMEOUT_ENV)
-    if override:
-        return override
-    return max(float(TEST_TIMEOUT_S), TEST_TIMEOUT_S * _load_scale() + EXPORT_STEP_S_PER_PATH * max(0, n_paths))
+    return min(override, computed) if override else computed
+
+
+def budget_source(budget: Optional[float] = None) -> str:
+    """Where the export step budget `budget` came from: `COORDINATOR_EXPORT_TIMEOUT_S` only when that env is set
+    and its value is `budget`, else the computed formula."""
+    override = _positive_env_float(EXPORT_TIMEOUT_ENV)
+    if override and budget is not None and abs(budget - override) < 1e-9:
+        return f"{EXPORT_TIMEOUT_ENV}={override:g} narrows the step budget"
+    return "budget is TEST_TIMEOUT_S x load scale + per-path"
 
 
 def _timeout_text(exc: subprocess.TimeoutExpired) -> str:
@@ -1766,8 +2133,11 @@ def run_in_export(
 
     Trap: no total wall. A flat cap halted every run whose test leg is legitimately longer (example-game-repo 2da5dc needs
     ~660s); the stall watchdog fails only a command that stops making progress."""
-    owned = frozenset([*_own_write_set(root, run_id), *_printed_writes(root, run_id)])
-    paths = list(dict.fromkeys([*paths, *argv_named_untracked(root, argv, owned)]))
+    owned = frozenset([*_own_write_set(root, run_id), *_printed_writes(root, run_id), *_chain_own_paths(root, run_id)])
+    named = [p for p in argv_named_untracked(root, argv, owned) if p not in paths]
+    paths = list(dict.fromkeys([*paths, *named]))
+    if named and (extra := own_recorded_overrides(root, run_id, set(named))):
+        overrides = {**extra, **(overrides or {})}
     with clean_export(root, run_id, paths, argv=argv, overrides=overrides) as dest:
         return _run(list(argv), dest, None, env=_mirror_env(dict(os.environ), dest), stall_s=export_run_stall_s())
 
@@ -1827,6 +2197,14 @@ def _base_failing(
     yields the empty set: an unmeasured base never excuses a red. The whole re-run is one `leg("base_rerun")`."""
     with leg("base_rerun") as extra:
         return _base_failing_body(dest, mroot, root, run_id, base_sha, ids, extra)
+
+
+def _head_apart_from(root: Path, head: str, sha: str) -> bool:
+    """True when `head` is not the candidate `sha` and does not carry it as an ancestor: only then can a red at
+    `head` be foreign to the candidate. A failed ancestry probe counts as carried."""
+    if head == sha:
+        return False
+    return run_git(["merge-base", "--is-ancestor", sha, head], cwd=str(root)).returncode == 1
 
 
 RUN_HOLDER_KIND = "overlay-run"
@@ -2082,11 +2460,13 @@ def verify(
     once under `stall_retry_window()`. An importer shard that stalls twice or does not complete is a note on the
     seeds' verdict; a seeds that stall twice are "inconclusive" with `timed_out` and a detail naming both
     attempts and the last progress point. A red whose
-    every failing node id (both shards) also fails at `base_sha` (re-run in the same mirror, those ids only) is
-    "pre_existing": the run did not cause it. A test file that fails to collect is red. Never raises: a setup
+    every failing node id (both shards) also fails at `base_sha` (re-run in the same mirror, those ids only) or,
+    for the ids the base does not cover, at the repo's current HEAD (a second re-run, skipped when HEAD is the
+    candidate, carries it, or is the base; an unmeasured HEAD excuses nothing) is "pre_existing": the run did
+    not cause it. A test file that fails to collect is red. Never raises: a setup
     failure, a busy mirror, a timeout or a run that collected nothing is "inconclusive". `leg(name)` is a
     context-manager factory entered around the "clone" (cold mirror only), "checkout", "pytest" and
-    "base_rerun" legs and may yield a dict to receive `files_written` (see `overlay_verify_measure`); the
+    "base_rerun" and "head_rerun" legs and may yield a dict to receive `files_written` (see `overlay_verify_measure`); the
     default is a no-op."""
     seeds = tuple(seeds)
     if not seeds:
@@ -2106,8 +2486,11 @@ def verify(
         with _mirror_lock(root, f"clean-overlay {run_id}") as mroot:
             sha = _commit_sha(root, candidate_sha)
             own_new = own_untracked_writes(root, run_id, sha) if run_id else []
+            own_dirty, own_over = own_dirty_tracked_writes(root, run_id, sha) if run_id else ([], {})
+            own_overlay = [*own_new, *own_dirty]
             dest = _prepare_guarded(
-                root, mroot, sha, leg, own_new, _closure_for(root, [*touched, *own_new], seeds), run_id=run_id,
+                root, mroot, sha, leg, own_overlay, _closure_for(root, [*touched, *own_overlay], seeds), own_over,
+                run_id=run_id,
             )
             picked, scan_note = _with_importers(dest, seeds, touched, sha)
             extras = picked[len(seeds):]
@@ -2157,7 +2540,7 @@ def verify(
                 runs = [ran]
                 full = ran.stdout + ran.stderr
                 tail = full.strip()[-_OUTPUT_TAIL:]
-            notes = "; ".join(n for n in (_overlaid_note(own_new), scan_note, shard_note) if n)
+            notes = "; ".join(n for n in (_overlaid_note(own_overlay), scan_note, shard_note) if n)
             bad = [r for r in runs if r.returncode != 0 and not hygiene_only_exit(r.returncode, r.stdout + r.stderr)]
             if pin.source != SOURCE_KEY and any(_MODULE_MISSING in r.stdout + r.stderr for r in bad):
                 notes = "; ".join(n for n in (f"ModuleNotFoundError under an undeclared interpreter: {REMEDY}", notes) if n)
@@ -2171,10 +2554,15 @@ def verify(
                     tail = f"{cause}; {tail}"
             summaries = invocation_summaries(list(zip(("seeds", "importer shard"), (r.stdout + r.stderr for r in runs))))
             at_base: frozenset = frozenset()
+            at_head: frozenset = frozenset()
+            head = ""
             kept = kept_collection_traceback("".join(r.stdout + r.stderr for r in bad), tail)
             collected = any(collection_error(r.returncode, r.stdout + r.stderr) for r in bad)
             failed = collected or any(r.returncode == _PYTEST_FAILED for r in bad)
-            owned = frozenset([*_own_write_set(root, run_id), *_printed_writes(root, run_id)]) if bad else frozenset()
+            owned = (
+                frozenset([*_own_write_set(root, run_id), *_printed_writes(root, run_id), *_chain_own_paths(root, run_id)])
+                if bad else frozenset()
+            )
             if bad and not completed_a_test(full):
                 foreign_src = foreign_import_source(full, root, dest, owned)
             if ran.returncode == _PYTEST_NO_TESTS:
@@ -2206,12 +2594,23 @@ def verify(
                 from coordinator_core.ops.dispatch_emit import test_reach
 
                 infra = mirror_gap(full, dest, test_reach._tracked(root), root, owned)
-            if failed and ids and not infra and not foreign_src and isinstance(base_sha, str) and base_sha and base_sha != sha:
-                at_base = _base_failing(dest, mroot, root, run_id, base_sha, ids, leg)
+            if failed and ids and not infra and not foreign_src:
+                if isinstance(base_sha, str) and base_sha and base_sha != sha:
+                    at_base = _base_failing(dest, mroot, root, run_id, base_sha, ids, leg)
+                left = tuple(i for i in ids if i not in at_base)
+                if left:
+                    head = _commit_sha(root, "HEAD")
+                    if head != base_sha and _head_apart_from(root, head, sha):
+                        with leg("head_rerun") as extra:
+                            at_head = _base_failing_body(dest, mroot, root, run_id, head, left, extra)
     except CoTenantDependency as exc:
         from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
         resolved = co_tenant_owner.resolve(root, run_id, exc)
+        if resolved.get("cause") == _CAUSE_OWN_DELTA:
+            return OverlayVerdict(
+                "inconclusive", str(OwnDeltaMissing(run_id, exc.peer, exc.symbol)), seeds, argv=tuple(launched), cause="own_delta_missing",
+            )
         return OverlayVerdict(
             "inconclusive", str(exc), seeds, argv=tuple(launched), cause=resolved.get("parked") or resolved.get("cause") or "",
         )
@@ -2247,9 +2646,12 @@ def verify(
             )
         return OverlayVerdict("green", tail, seeds, argv=argv, summaries=summaries)
     if failed:
-        if ids and at_base == frozenset(ids):
+        if ids and frozenset(ids) <= at_base | at_head:
+            where = " or ".join(
+                p for p in (f"fails at base {str(base_sha)[:12]}" if at_base else "", f"fails at HEAD {head[:12]}" if at_head else "") if p
+            )
             return OverlayVerdict(
-                "pre_existing", f"every failing test also fails at base {str(base_sha)[:12]}: {', '.join(ids)}: {tail}", seeds,
+                "pre_existing", f"every failing test also {where}: {', '.join(ids)}: {tail}", seeds,
                 failing=ids, argv=argv, summaries=summaries,
             )
         setup = infra or first_setup_error(full)
@@ -2413,9 +2815,19 @@ def legacy_landing_key(measured: dict) -> str:
 
 def _run_landed_blobs(record_dir: Path) -> dict:
     """`{path: raw blob sha}` of the run's own latest bytes per path: `kept.json` chunk blobs, post-checkpoint blobs,
-    then the latest write prints (later wins), then the halt's `evicted.json` blobs for paths none recorded."""
-    from coordinator_core.ops.dispatch_emit import kept_work
+    then the latest write prints (later wins), then the halt's `evicted.json` blobs, which outrank all of them for
+    their path (the halt's newest own bytes)."""
     from coordinator_core.ops.dispatch_emit.own_hunk_candidate import printed_blobs
+
+    found = _kept_blobs(record_dir)
+    found.update(printed_blobs(record_dir))
+    found.update(_evicted_blobs(record_dir))
+    return found
+
+
+def _kept_blobs(record_dir: Path) -> dict[str, str]:
+    """`{path: raw blob sha}` of `kept.json`'s chunk blobs, then its post-checkpoint blobs (later wins)."""
+    from coordinator_core.ops.dispatch_emit import kept_work
 
     kept = kept_work.read(record_dir)
     found: dict = {}
@@ -2423,15 +2835,20 @@ def _run_landed_blobs(record_dir: Path) -> dict:
         for rel, blob in (recorded.items() if isinstance(recorded, dict) else ()):
             if isinstance(blob, str) and blob:
                 found[rel] = blob
-    found.update(printed_blobs(record_dir))
+    return found
+
+
+def _evicted_blobs(record_dir: Path) -> dict[str, str]:
+    """`{path: raw blob sha}` of `evicted.json`'s own parked blobs; `{}` when the index is absent or unreadable."""
     try:
         evicted = json.loads((record_dir / "evicted.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        evicted = {}
-    for rel, entry in (evicted.items() if isinstance(evicted, dict) else ()):
-        if rel not in found and isinstance(entry, dict) and isinstance(entry.get("blob"), str):
-            found[rel] = entry["blob"]
-    return found
+        return {}
+    return {
+        rel: entry["blob"]
+        for rel, entry in (evicted.items() if isinstance(evicted, dict) else ())
+        if isinstance(entry, dict) and isinstance(entry.get("blob"), str) and entry["blob"]
+    }
 
 
 def _same_blob_content(git_root: Path, a: object, b: object) -> bool:
@@ -2557,10 +2974,7 @@ INFLIGHT_FILE = "overlay-inflight"
 #: Path count the in-flight marker's TTL budgets for: a step of this many paths is the largest the marker must outlive.
 INFLIGHT_PATH_BOUND = 5000
 #: Load- and clock-independent upper bound (scale at its maximum), so an import under a quiet box never undercuts a later loaded step.
-INFLIGHT_TTL_S = 3 * max(
-    TEST_TIMEOUT_S * STALL_RETRY_SCALE_MAX + EXPORT_STEP_S_PER_PATH * INFLIGHT_PATH_BOUND,
-    _positive_env_float(EXPORT_TIMEOUT_ENV),
-)
+INFLIGHT_TTL_S = 3 * (TEST_TIMEOUT_S * STALL_RETRY_SCALE_MAX + EXPORT_STEP_S_PER_PATH * INFLIGHT_PATH_BOUND)
 
 
 def _inflight_path(root: Path, run_id: str) -> Path:
@@ -2588,7 +3002,7 @@ def _inflight_held(path: Path) -> bool:
     pid that is alive, or no pid yet and younger than `INFLIGHT_START_GRACE_S`. A dead pid, a pidless
     marker past the grace, and any marker older than `INFLIGHT_TTL_S` (pid reuse bound) are not held."""
     age = time.time() - path.stat().st_mtime
-    if age >= max(INFLIGHT_TTL_S, 3 * _positive_env_float(EXPORT_TIMEOUT_ENV)):
+    if age >= INFLIGHT_TTL_S:
         return False
     try:
         pid = int(path.read_text(encoding="ascii").strip() or 0)
@@ -2771,6 +3185,141 @@ def _prints_unread(root: Path, run_id: str) -> bool:
     return present and run_write_prints.read(root, run_id) is None
 
 
+def _own_blocks_of(root: Path, common: Path, path: str, head_keys: list, rids: Sequence[str]) -> dict:
+    """The run chain's own blocks of `path` against HEAD: `lineage` (kept and touched blobs), `recorded` (lineage plus
+    latest prints), `logged` (ledger prints), `spans` (`(i1, i2, block)` of each recorded blob) and `coarse` (the same
+    for each span past the match bound, recorded or logged, which proves no block), `first` (earliest
+    ledger print per block), `shas` and `unreadable` (recorded blob shas, and whether any is not a readable blob)."""
+    from coordinator_core.git import git_objects
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    lineage_shas: set = set()
+    printed_shas: set = set()
+    logged: list = []
+    for rid in rids:
+        lineage, printed = ohc._record_parts(record_dir(root, rid), path)
+        lineage_shas |= lineage
+        if printed:
+            printed_shas.add(printed)
+        logged += ohc._logged(root, common, rid, path, head_keys)
+    shas = sorted(lineage_shas | printed_shas)
+
+    def found(group) -> list:
+        return [
+            (i1, i2, (tuple(head_keys[i1:i2]), tuple(keys[j1:j2])), ohc.is_coarse_span(i1, i2, j1, j2))
+            for keys, i1, i2, j1, j2 in ohc._opcodes(root, common, path, head_keys, group)
+        ]
+
+    in_lineage = found(sorted(lineage_shas))
+    in_printed = found(sorted(printed_shas - lineage_shas))
+    spans = [span[:3] for span in in_lineage + in_printed if not span[3]]
+    coarse = [span[:3] for span in in_lineage + in_printed if span[3]] + [
+        span for _entry, held in logged for span in held if ohc.is_coarse_span(0, len(span[2][0]), 0, len(span[2][1]))
+    ]
+    lineage = {span[2] for span in in_lineage}
+    objects = [git_objects.read_object(common, sha) for sha in shas]
+    return {
+        "lineage": lineage, "recorded": lineage | {span[2] for span in in_printed}, "spans": spans, "coarse": coarse,
+        "shas": shas,
+        "logged": {span[2] for _entry, held in logged for span in held}, "first": ohc._earliest(logged, "own"),
+        "unreadable": any(obj is None or obj[0] != "blob" for obj in objects),
+        "readable": any(obj is not None and obj[0] == "blob" for obj in objects),
+    }
+
+
+def _peer_trimmed(root: Path, run_id: str, path: str, head: bytes, tree: bytes) -> Optional[bytes]:
+    """`path` as HEAD plus every worktree block not proven a peer's, in check-in form; None when no block is dropped
+    or the blocks cannot be judged (an advisory names why). A span past the match bound, and a block overlapping an
+    own span past it, keeps its worktree bytes with an advisory. A block is dropped when a peer's record names it and the
+    run's record and earlier prints do not, or the peer's earliest print provably precedes the run's; or, for a halted
+    run, when it is not in the run's own record and that record is readable or a live run holds the path. A block that
+    overlaps an own recorded block and shares one of its non-blank added lines stays whole."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, run_token
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+    from coordinator_core.ops.dispatch_emit.kept_work import checkin_form
+    from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+    lifted = checkin_form(root, path, tree)
+    if lifted is None:
+        print(f"[clean-export] advisory: {path} worktree bytes not lifted to check-in form; peer hunks not excluded", file=sys.stderr)
+        return None
+    head_keys, tree_keys = ohc._key(head), ohc._key(lifted)
+    hunks = ohc.split_opcodes(head_keys, tree_keys)
+    if not hunks:
+        return None
+    common = resolve_git_common_dir(root)
+    chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
+    own = _own_blocks_of(root, common, path, head_keys, chain)
+    dirs = {name: rdir for name, rdir in ohc._peer_dirs(root, run_id, path).items() if name not in chain}
+    peers = ohc._peer_owners(root, common, run_id, path, head_keys, dirs)
+    peer_first: dict = {}
+    for name in sorted(dirs):
+        for block, held in ohc._earliest(ohc._logged(root, common, name, path, head_keys), name).items():
+            if block not in peer_first or held["at"] < peer_first[block]["at"]:
+                peer_first[block] = held
+    halted = co_tenant_owner._halted_marker(root, run_id) is not None and not run_token.is_live(root, run_id)
+    holder = None
+    if halted and not own["readable"]:
+        try:
+            holder = co_tenant_owner.owner_of(root, path, exclude_run_id=run_id).get("run_id")
+        except Exception:  # noqa: BLE001 -- no holder known: the halted run's unreadable record keeps worktree bytes
+            holder = None
+    h_lines, t_lines = head.splitlines(True), lifted.splitlines(True)
+    out: list = []
+    pos = 0
+    dropped = 0
+    for _tag, i1, i2, j1, j2 in hunks:
+        block = (tuple(head_keys[i1:i2]), tuple(tree_keys[j1:j2]))
+        out += h_lines[pos:i1]
+        pos = i2
+        if ohc.is_coarse_span(i1, i2, j1, j2):
+            print(f"[clean-export] advisory: {path} lines {j1 + 1}-{j2} past the match bound; kept whole", file=sys.stderr)
+            out += t_lines[j1:j2]
+            continue
+        if any(ohc._touches((i1, i2, block), span) for span in own["coarse"]):
+            print(f"[clean-export] advisory: {path} lines {j1 + 1}-{j2} overlap an own span past the match bound; kept whole", file=sys.stderr)
+            out += t_lines[j1:j2]
+            continue
+        named = block in peers and not own["unreadable"]
+        by_peer = named and block not in own["recorded"] and block not in own["logged"]
+        by_order = (
+            named and not by_peer and block not in own["lineage"]
+            and ohc._order(own["first"].get(block), peer_first.get(block)) == "peer"
+        )
+        by_halt = halted and block not in own["recorded"] and (own["readable"] or bool(holder))
+        merged = any(
+            span[2] != block and ohc._touches((i1, i2, block), span)
+            and any(ln.strip() and ln in block[1] for ln in span[2][1])
+            for span in own["spans"]
+        ) if by_peer or by_order or by_halt else False
+        if (by_peer or by_order or by_halt) and not merged:
+            out += h_lines[i1:i2]
+            dropped += 1
+            continue
+        if merged:
+            print(f"[clean-export] advisory: {path} lines {j1 + 1}-{j2} merge own and peer lines; kept whole", file=sys.stderr)
+        out += t_lines[j1:j2]
+    out += h_lines[pos:]
+    return b"".join(out) if dropped else None
+
+
+def _peer_trimmed_overrides(root: Path, run_id: str, heads: Mapping[str, Optional[bytes]], paths: Sequence[str]) -> dict:
+    """`{path: bytes}` of `_peer_trimmed` for each of `paths` it trims. Never raises: an unreadable side keeps the
+    path's worktree bytes (advisory)."""
+    out: dict = {}
+    for rel in paths:
+        try:
+            trimmed = _peer_trimmed(root, run_id, rel, heads[rel] or b"", (root / rel).read_bytes())
+        except Exception as exc:  # noqa: BLE001 -- an unreadable side keeps worktree bytes
+            print(f"[clean-export] advisory: peer hunks of {rel} not excluded ({type(exc).__name__}: {exc})", file=sys.stderr)
+            continue
+        if trimmed is not None:
+            out[rel] = trimmed
+    return out
+
+
 def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     """`(paths, overrides)`: `seed` plus the run's own delta it lacks (the manifest's `review_declared_paths`
     and `_own_written`; the run's whole recorded write set `_own_write_set`, untracked new modules included, joins
@@ -2779,9 +3328,12 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     - a tracked seed or snapshot-only path the run never declared or wrote whose worktree differs from HEAD is
       overridden to its HEAD blob, a co-tenant's hunk included, unless `own_hunk_overrides` split it;
     - a path the run declared (tracked, worktree differing) or that a peer shares (`peer_hunk_runs`, halted
-      included) is overridden to HEAD plus only the run's own hunks; one it cannot split keeps its worktree
-      bytes, never HEAD;
-    - an untracked seed path the run neither declared nor snapshotted has no HEAD blob and leaves `paths`.
+      included) is overridden to HEAD plus only the run's own hunks; one claims cannot split is HEAD plus every
+      worktree block not proven a peer's (`_peer_trimmed`), and keeps its worktree bytes only where that cannot be judged;
+    - an untracked seed path the run neither declared nor snapshotted has no HEAD blob and leaves `paths`;
+    - a path the run's own or a `resumed_from` predecessor's `kept.json` / `evicted.json` records is the run's own
+      (`_own_recorded`): a worktree absent or at HEAD's bytes takes the recorded blob, a peer-shared tracked path
+      only HEAD plus the run's own hunks.
     A path only a peer declares is never added. Never raises. When an own-write source cannot be read, or all
     name no path, a path outside the delta may be the run's own: the HEAD override and the drop are skipped
     (advisory) and it keeps its worktree bytes. The mirror's git HEAD is the clone base and stays stale by
@@ -2817,6 +3369,7 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
         *manifest, *read("write set", lambda: _own_write_set(root, run_id)),
         *read("own written", lambda: _own_written(root, run_id)),
         *read("write prints", printed),
+        *read("chain kept/evicted blobs", lambda: _own_recorded(root, run_id)),
     ]
     snapshot = read("snapshot", lambda: _snapshot_scope(root, run_id))
     extra = [p for p in (*owned, *snapshot) if review_edits.norm(p) not in have]
@@ -2850,10 +3403,25 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     except Exception as exc:  # noqa: BLE001 -- HEAD unreadable: today's behaviour, no HEAD override
         print(f"[clean-export] advisory: HEAD bytes not read ({type(exc).__name__}: {exc}); shared paths split only", file=sys.stderr)
         heads = None
-    dirty = {p for p, head in (heads or {}).items() if head is not None and (root / p).read_bytes() != head}
+    def _differs(p: str, head: bytes) -> bool:
+        try:
+            return (root / p).read_bytes() != head
+        except OSError:
+            return False
+
+    dirty = {p for p, head in (heads or {}).items() if head is not None and _differs(p, head)}
     split_in = list(dict.fromkeys([*shared, *(p for p in candidates if p in declared and p in dirty)]))
     split = own_hunk_overrides(root, run_id, split_in)
     overrides = {p: split[p] for p in split_in if p in split}
+    reached = {review_edits.norm(p) for p in (*seed, *wanted)}
+    unsplit = [p for p in shared if p not in split]
+    trimmed = _peer_trimmed_overrides(
+        root, run_id, heads or {}, [p for p in unsplit if p in declared and p in dirty and (heads or {}).get(p) is not None],
+    )
+    overrides = {
+        **own_recorded_overrides(root, run_id, reached, peer_shared=shared), **_recorded_own_bytes(root, run_id, unsplit),
+        **trimmed, **overrides,
+    }
     if heads is None:
         return [*seed, *wanted], overrides
     if unread or not any(owned):
@@ -2937,6 +3505,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
             resolved = {**co_tenant_owner.resolve(root, args.run_id, exc), "peer": exc.peer}
+            if resolved.get("cause") == _CAUSE_OWN_DELTA:
+                print(str(OwnDeltaMissing(args.run_id, exc.peer, exc.symbol)), file=sys.stderr)
+                return 2
             print(f"{CO_TENANT_LINE}: {json.dumps(resolved, sort_keys=True)}", file=sys.stderr)
             return 2
         except OwnDeltaMissing as exc:

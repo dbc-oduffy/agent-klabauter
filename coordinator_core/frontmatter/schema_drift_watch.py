@@ -566,7 +566,7 @@ def resolve_doe_repo_path() -> Optional[Path]:
     """Best-effort resolution of the coordinator-content-repo sibling clone root — no subprocess.
 
     Ladder (first rung that yields a directory containing `coordinator/schemas/` wins):
-      1. REPO_DOE_CLAUDE env var — the operator/caller override honoured fleet-wide.
+      1. REPO_CONTENT_ROOT env var — the operator/caller override honoured fleet-wide.
       2. `coordinator_core.content_root.read_content_root()` — registry-first
          (`repos.content_root`), then pointer file, with its own legacy read-through
          (see that module's docstring). This already IS the reset-safe,
@@ -596,7 +596,7 @@ def resolve_doe_repo_path() -> Optional[Path]:
     """
     candidates: list[Path] = []
 
-    env_root = os.environ.get("REPO_DOE_CLAUDE", "").strip()
+    env_root = os.environ.get("REPO_CONTENT_ROOT", "").strip()
     if env_root:
         candidates.append(Path(env_root))
 
@@ -812,7 +812,7 @@ def _scan(
             "schemas_dir_degrade_reason": schemas_dir_degrade_reason,
             "summary": (
                 "No sibling schema-source clone resolved on this machine (checked "
-                "REPO_DOE_CLAUDE, the content-root pointer, REPO_EXAMPLE_COCKPIT_REPO, and the "
+                "REPO_CONTENT_ROOT, the content-root pointer, REPO_EXAMPLE_COCKPIT_REPO, and the "
                 "registry repos.project_opticon key) — vendored drift is not determinable "
                 "here."
             ),

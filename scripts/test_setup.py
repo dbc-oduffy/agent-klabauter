@@ -3067,7 +3067,7 @@ def test_fresh_install_registers_the_resolved_root_as_content_root(
         pytest.fail(f"OperatorConfigError on a fresh install: {exc}")
 
 
-def test_upgrade_install_migrates_legacy_pointer_and_key_to_content_root(
+def test_upgrade_install_migrates_legacy_pointer_to_content_root(
     setup_mod, content_root_box, tmp_path, capsys
 ):
     from coordinator_core.content_root import CONTENT_ROOT_KEY, POINTER_NAME, read_content_root
@@ -3076,11 +3076,7 @@ def test_upgrade_install_migrates_legacy_pointer_and_key_to_content_root(
 
     clone = _coordinator_claude_clone(tmp_path)
     legacy_pointer = ".coordinator-content-root"  # private-name-ok: upgrade-box fixture
-    legacy_key = "repos.doe_claude"  # private-name-ok: upgrade-box fixture
     (content_root_box / legacy_pointer).write_text(str(clone) + "\n", encoding="utf-8")
-    (content_root_box / "registry.local.toml").write_text(
-        f"\"{legacy_key}\" = '{clone}'\n", encoding="utf-8"
-    )
     assert registry_get(CONTENT_ROOT_KEY) in ("", None)
 
     setup_mod.migrate_legacy_content_root()
@@ -4519,6 +4515,7 @@ def test_skip_fleet_test_env_flag_reaches_run_check_and_needs_check(setup_mod, m
     with monkeypatch.context() as patched:
         patched.setattr(setup_mod, "run_check", lambda root, **kw: seen.append(kw) or 0)
         patched.setattr(setup_mod, "install_foreign_hosts", lambda *a, **k: 0)
+        patched.setattr(setup_mod, "check_device_enrolment", lambda *a, **k: 0)
         assert setup_mod.main(["--i-am-agent", "--check", "--skip-fleet-test-env"]) == 0
         assert setup_mod.main(["--i-am-agent", "--check"]) == 0
     assert seen == [{"skip_fleet_test_env": True}, {"skip_fleet_test_env": False}]

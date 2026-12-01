@@ -11,6 +11,7 @@ import asyncio
 import functools
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -495,7 +496,10 @@ def post_agent_mail(home, session_id, text):
 
 
 class AgentInbox:
-    """Local listener. `on_line` receives one display line per accepted message."""
+    """Local listener. `on_line` receives one display line per accepted message.
+
+    trap: `on_text` runs a whole headless turn while the sender waits 2 s, so it runs on its own
+    thread after the ack; its pending file stays until then, and a restart picks it up."""
 
     def __init__(self, home, session_id, on_line=None):
         self.root = inbox_root(home, session_id)
@@ -508,10 +512,15 @@ class AgentInbox:
         self._stop = threading.Event()
         self._sock = None
         self._thread = None
+        self._turns = queue.Queue()
 
     def start(self):
         pending = self.root / "pending"
         pending.mkdir(parents=True, exist_ok=True)
+        if self.on_text is not None:
+            for path in sorted(pending.glob("*.json")):
+                self._turns.put(path)
+            threading.Thread(target=self._run_turns, name="unimatrix-grok-turns", daemon=True).start()
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.bind(("127.0.0.1", 0))
         sock.listen(16)
@@ -538,6 +547,15 @@ class AgentInbox:
                 return
             self._accept(conn)
 
+    def _run_turns(self):
+        while (path := self._turns.get()) is not None and not self._stop.is_set():
+            try:
+                text = json.loads(path.read_text(encoding="utf-8"))["text"]
+                path.unlink()
+                self.on_text(text)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+
     def _accept(self, conn):
         with conn:
             conn.settimeout(2)
@@ -560,12 +578,13 @@ class AgentInbox:
                     return
                 shown = "UNIMATRIX-AGENT-MAIL " + text.replace("\r", " ").replace("\n", "\\n")
                 self.lines.append(shown)
-                if self.on_text is not None:
-                    self.on_text(text)
                 if self.on_line is not None:
                     self.on_line(shown)
-                path.unlink(missing_ok=True)
+                if self.on_text is None:
+                    path.unlink(missing_ok=True)
                 conn.sendall(b"ok\n")
+                if self.on_text is not None:
+                    self._turns.put(path)
             except (OSError, UnicodeError, ValueError):
                 try:
                     conn.sendall(b"no\n")
@@ -574,6 +593,7 @@ class AgentInbox:
 
     def stop(self):
         self._stop.set()
+        self._turns.put(None)
         sock, self._sock = self._sock, None
         if sock is not None:
             sock.close()

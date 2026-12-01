@@ -8,7 +8,8 @@ holds none of them twice.
 
 Contract: explicit arguments in (no hook payload, no environment-derived identity), a result dict
 out that is never empty -- `{run_id, script_path, sha256}` (plus `fire_args` when the run needs
-them) or `{refused, reason}` where `refused` is one of `REFUSAL_CODES`.
+them), `{queued, spool_id, blockers}` for a submission held behind a run or a commit, or
+`{refused, reason}` where `refused` is one of `REFUSAL_CODES`.
 """
 
 from __future__ import annotations
@@ -24,6 +25,10 @@ _RUN_ID = re.compile(r"Submitted to the engine as run (\S+?)[.:,]?(?:\s|$)")
 _DEFERRED_RUN_ID = re.compile(r"Engine submission: run (\S+?),")
 
 EvaluateFn = Callable[[Mapping[str, Any]], dict]
+
+HELD_RELEASED_KEY = "released"
+QUEUED_KEY = "queued"
+QUEUE_FIRE_KEY = "queue_fire"
 
 
 def _refused(code: str, reason: str) -> dict:
@@ -62,6 +67,9 @@ def _reply_of(envelope: Any) -> dict:
     if hso.get("permissionDecision") == "deny":
         reason = str(hso.get("permissionDecisionReason") or "").strip()
         return _refused("gate-refused", reason or "The gates refused the submission and recorded no reason.")
+    queued = hso.get(QUEUED_KEY)
+    if isinstance(queued, dict) and queued.get("spool_id"):
+        return {"queued": True, "spool_id": queued["spool_id"], "blockers": list(queued.get("blockers") or [])}
     updated = hso.get("updatedInput")
     script = updated.get("scriptPath") if isinstance(updated, dict) else None
     if not isinstance(script, str) or not script:
@@ -115,6 +123,7 @@ def submit_ask(
     require_em: bool = False,
     extras: Optional[Mapping[str, Any]] = None,
     evaluate: Optional[EvaluateFn] = None,
+    queue_fire: Optional[Mapping[str, Any]] = None,
 ) -> dict:
     """Run the submission gates for one ask or one sizing; return the run handle or a named refusal.
 
@@ -123,7 +132,11 @@ def submit_ask(
     overlap and cross-repo gates key on them. `agent_id` names a subagent caller, which only the EM
     may not be. `extras` carries the optional args the hook already accepts (em_context, context,
     brief, route_preference, em_rationale, em_size, stop_after, chatty, cross_repo_approved,
-    supersedes, writes). `evaluate` is the gate runner, by default the hook's `evaluate`."""
+    supersedes, writes, after_run). `evaluate` is the gate runner, by default the hook's `evaluate`.
+
+    `queue_fire` ({backend, executor, notify_to, caller_session_id, private_engine, start}) is how a
+    non-Claude caller launches the run: the gates store it in the held entry when the submission queues,
+    and the reply is then `{queued: True, spool_id, blockers}` in place of a run handle."""
     from coordinator_core.ops.dispatch_emit.ask_contract import ASK_SOURCES
     from coordinator_core.warp_fire import SUBMIT_WORKFLOW_NAME
 
@@ -158,6 +171,8 @@ def submit_ask(
     }
     if agent_id:
         payload["agent_id"] = agent_id
+    if queue_fire:
+        payload[QUEUE_FIRE_KEY] = dict(queue_fire)
     if evaluate is None:
         from coordinator_core.hooks.submit_engine_ask import evaluate as hook_evaluate
 

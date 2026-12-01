@@ -356,3 +356,48 @@ def test_record_launch_marks_the_session_the_stdout_names(tmp_path: Path) -> Non
     assert pg.is_resumable(tmp_path, SID)
     assert pg.record_launch(tmp_path, "{}", str(tmp_path)) is None
 
+
+
+def test_mail_is_acked_before_its_turn_runs_and_turns_run_one_at_a_time(tmp_path):
+    import threading
+    release, done, running, seen = threading.Event(), threading.Event(), [], []
+
+    def turn(text):
+        running.append(text)
+        assert len(running) == 1
+        release.wait(20)
+        seen.append(running.pop())
+        if len(seen) == 2:
+            done.set()
+
+    inbox = pg.AgentInbox(tmp_path, SID)
+    inbox.on_text = turn
+    inbox.start()
+    try:
+        assert pg.post_agent_mail(tmp_path, SID, "one")["written"] is True
+        assert pg.post_agent_mail(tmp_path, SID, "two")["written"] is True
+        assert seen == []
+        release.set()
+        assert done.wait(20)
+    finally:
+        release.set()
+        inbox.stop()
+    assert seen == ["one", "two"]
+    assert list((pg.inbox_root(tmp_path, SID) / "pending").iterdir()) == []
+
+
+def test_accepted_mail_left_by_a_stopped_listener_runs_at_the_next_start(tmp_path):
+    import threading
+    pending = pg.inbox_root(tmp_path, SID) / "pending"
+    pending.mkdir(parents=True)
+    (pending / f"{'a' * 32}.json").write_text(json.dumps({"role": "agent", "text": "left over"}), encoding="utf-8")
+    got = threading.Event()
+    seen = []
+    inbox = pg.AgentInbox(tmp_path, SID)
+    inbox.on_text = lambda text: (seen.append(text), got.set())
+    inbox.start()
+    try:
+        assert got.wait(20)
+    finally:
+        inbox.stop()
+    assert seen == ["left over"]

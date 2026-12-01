@@ -20,11 +20,11 @@ def test_missing_key_is_a_typed_refusal_naming_the_key(monkeypatch, capsys):
     monkeypatch.setattr("coordinator_core._agent_klabauter_root._machine_local_get", lambda key: None)
     with pytest.raises(bench.MissingRepoKey) as exc:
         bench.resolve_doe_repo()
-    assert exc.value.key == "repos.doe_claude"
-    assert "repos.doe_claude" in str(exc.value)
+    assert exc.value.key == "repos.content_root"
+    assert "repos.content_root" in str(exc.value)
     assert bench.main([]) == 2
     out = json.loads(capsys.readouterr().out)
-    assert out["refused"] is True and out["missing_key"] == "repos.doe_claude"
+    assert out["refused"] is True and out["missing_key"] == "repos.content_root"
 
 
 def test_key_naming_no_directory_is_refused(monkeypatch, tmp_path):
@@ -48,7 +48,7 @@ def test_baseline_mode_pins_measured_total(monkeypatch, tmp_path, capsys):
     assert bench.main(["--baseline", "--repo", str(tmp_path), "--baseline-file", str(target)]) == 0
     pinned = json.loads(target.read_text(encoding="utf-8"))
     assert pinned["base"] == fake
-    assert pinned["repo_key"] == "repos.doe_claude"
+    assert pinned["repo_key"] == "repos.content_root"
     assert pinned["bar"] == 1_000_000
     assert pinned["base_over_bar"] is False
     assert json.loads(capsys.readouterr().out)["total_tokens"] == 1234

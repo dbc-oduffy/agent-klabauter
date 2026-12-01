@@ -21,7 +21,7 @@ pytestmark = pytest.mark.complete
 CORE = Path(__file__).resolve().parents[3]
 DISPATCH_EMIT = CORE / "ops" / "dispatch_emit"
 SCAN_ROOTS = (CORE / "ops", CORE / "bash_guards")
-_NOT_A_KIND_SUFFIXES = ("_FIELD", "_FIELDS", "_TRAILER", "_UNCLOSED_REASON", "_RULE", "_PLACEHOLDER", "_ALTERNATIVE")
+_NOT_A_KIND_SUFFIXES = ("_FIELD", "_FIELDS", "_TRAILER", "_UNCLOSED_REASON", "_RULE", "_PLACEHOLDER", "_ALTERNATIVE", "_KEY", "_TEXT")
 REMEDY_CALL = "remedy_or_halt"
 
 # Pseudo-kinds have no constant: a marker is a substring of the message a site emits for that condition.
@@ -162,10 +162,21 @@ _REMEDY_CARRIED_IN_THE_RECORD = {
     ("dependents_unstarted", "ops/dispatch_emit/emit.py", "_held_halt_record_js"),
     ("parked", "ops/dispatch_emit/ask_compose.py", "blitz_stage_read"),
     ("parked", "ops/dispatch_emit/ask_contract.py", "parked_refire_next_action"),
+    ("no_dispatchable_executor", "ops/dispatch_emit/ask_compose.py", "_halt_next_action_text_helper_js"),
+    ("review_scope_empty", "ops/dispatch_emit/ask_compose.py", "_review_test_infra_halt_js"),
+    ("halt-no-cause", "ops/dispatch_emit/halted_record_commit.py", "_commit_halted_record"),
+    ("run-ended-unrecorded", "ops/dispatch_emit/halted_run.py", "_unrecorded_halt_kind"),
+    ("run_failed", "ops/dispatch_emit/failed_fire_halt.py", "commit_written_halt"),
+    ("run_failed", "ops/dispatch_emit/requirements_ledger.py", "_failed_run_refusal"),
+    ("premise_widened", "ops/dispatch_emit/halt_refire.py", "replan_halt_kind"),
+    ("premise_widened", "ops/dispatch_emit/halt_refire.py", "_replan_js"),
+    ("outside_footprint", "ops/dispatch_emit/halt_refire.py", "replan_halt_kind"),
+    ("outside_footprint", "ops/dispatch_emit/halt_refire.py", "_replan_js"),
 }
 _SAME_WORD_UNRELATED_VALUE = {
     ("refusal", "ops/dispatch_emit/land_run.py", "_land_inner"),
     ("refusal", "ops/dispatch_emit/terminal_commit.py", "_terminal_commit_inner"),
+    ("parked", "ops/dispatch_emit/clean_overlay_verify.py", "verify"),
     ("indeterminate", "ops/fleet/_findings_reap.py", "_is_tracked"),
     ("indeterminate", "ops/introspect/verify_shipped.py", "_compute_verdict"),
     ("indeterminate", "ops/introspect/verify_shipped.py", "verify_shipped"),

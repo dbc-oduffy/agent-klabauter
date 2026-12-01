@@ -3497,11 +3497,11 @@
       "_EXT"
     ],
     [
-      "coordinator_core/bug_blitz/tests/test_worker_clone_e2e.py",
+      "coordinator_core/bug_blitz/tests/test_shared_tree_e2e.py",
       "_FIXTURE_PROFILE"
     ],
     [
-      "coordinator_core/bug_blitz/tests/test_worker_clone_e2e.py",
+      "coordinator_core/bug_blitz/tests/test_shared_tree_e2e.py",
       "_TESTS"
     ],
     [

@@ -1,4 +1,4 @@
-"""dispatch.ask_stage refuses a sized run whose writes overlap a live run's staged footprint."""
+"""dispatch.ask_stage parks a sized run whose writes overlap a live run's footprint, and refuses on a dead one."""
 
 from __future__ import annotations
 
@@ -227,6 +227,7 @@ def test_refusal_prints_the_recorded_run_id_not_a_misstamped_one(repo, monkeypat
     assert parked.value.wait["blockers"] == [PEER_STAMPED]
     stage_wait.clear(repo, "mine")
     stage_wait.park(repo, "mine", [PEER_STAMPED], [], now=1.0)
+    monkeypatch.setattr(run_token, "is_live", lambda root, rid: rid != PEER_STAMPED)
     with pytest.raises(AskStageError) as err:
         stage(repo, run_id="mine", plan_rel=PLAN_REL)
     assert not isinstance(err.value, StageWaiting)
@@ -250,7 +251,7 @@ def test_unclaimed_falls_back_to_readonly_check_and_still_refuses(repo, monkeypa
     _live_peer(repo, "peer", ["pkg/b.py"], indexed=False)
     run_token.mint(repo, "mine", SCRIPT, session_id=None)
     monkeypatch.setattr(live_run_index, "claim", lambda *a, **k: None)
-    stage_wait.park(repo, "mine", ["peer"], [], now=1.0)
+    monkeypatch.setattr(run_token, "is_live", lambda root, rid: rid != "peer")
     with pytest.raises(AskStageError, match="live-run-write-overlap"):
         stage(repo, run_id="mine", plan_rel=PLAN_REL)
 
@@ -310,8 +311,32 @@ def test_any_non_engine_blocker_among_the_hits_refuses_and_consumes(repo) -> Non
     assert _waits(repo) == []
 
 
-def test_expired_wait_refuses_consumes_and_clears_the_record(repo) -> None:
+def test_expired_wait_on_a_live_blocker_renews_the_park_and_keeps_the_token(repo) -> None:
     _live_peer(repo, "peer", ["pkg/b.py"])
+    run_token.mint(repo, "mine", SCRIPT, session_id=None)
+    stage_wait.park(repo, "mine", ["peer"], [], now=1.0, on_blocker_dead="proceed")
+    with pytest.raises(StageWaiting) as parked:
+        stage(repo, run_id="mine", plan_rel=PLAN_REL)
+    assert parked.value.wait["deadline"] > 1.0 + stage_wait.STAGE_WAIT_DEADLINE_S
+    assert not stage_wait.expired(repo, "mine")
+    assert stage_wait.read(repo, "mine")["on_blocker_dead"] == "proceed"
+    assert _live(repo, "mine") and _waits(repo) == ["mine.json"]
+    run_token.discard(repo, "peer")
+    assert not _live(repo, "mine")
+    assert stage_wait.read(repo, "mine")["started"] is True
+
+
+def test_renewing_an_expired_wait_keeps_its_resume_action(repo) -> None:
+    _live_peer(repo, "peer", ["pkg/b.py"])
+    run_token.mint(repo, "mine", SCRIPT, session_id=None)
+    stage_wait.park(repo, "mine", ["peer"], [], now=1.0, resume_action="notify")
+    with pytest.raises(StageWaiting):
+        stage(repo, run_id="mine", plan_rel=PLAN_REL)
+    assert stage_wait.read(repo, "mine")["resume_action"] == "notify"
+
+
+def test_expired_wait_on_a_dead_blocker_still_refuses_and_consumes(repo) -> None:
+    _live_peer(repo, "peer", ["pkg/b.py"], tokenless=True)
     run_token.mint(repo, "mine", SCRIPT, session_id=None)
     stage_wait.park(repo, "mine", ["peer"], [], now=1.0)
     with pytest.raises(AskStageError, match="live-run-write-overlap") as err:
@@ -319,6 +344,27 @@ def test_expired_wait_refuses_consumes_and_clears_the_record(repo) -> None:
     assert not isinstance(err.value, StageWaiting)
     assert not _live(repo, "mine")
     assert _waits(repo) == []
+
+
+def test_expired_wait_that_leads_back_to_this_run_surfaces_the_cycle(repo) -> None:
+    _live_peer(repo, "peer", ["pkg/b.py"])
+    run_token.mint(repo, "mine", SCRIPT, session_id=None)
+    stage_wait.park(repo, "peer", ["mine"], [])
+    stage_wait.park(repo, "mine", ["peer"], [], now=1.0)
+    with pytest.raises(AskStageError, match="co_tenant_cycle.*dispatch.land_run") as err:
+        stage(repo, run_id="mine", plan_rel=PLAN_REL)
+    assert not isinstance(err.value, StageWaiting)
+    assert not _live(repo, "mine")
+
+
+def test_expired_wait_cycle_under_proceed_drops_the_blocker_and_stages(repo) -> None:
+    _live_peer(repo, "peer", ["pkg/b.py"])
+    run_token.mint(repo, "mine", SCRIPT, session_id=None)
+    stage_wait.park(repo, "peer", ["mine"], [])
+    stage_wait.park(repo, "mine", ["peer"], [], now=1.0, on_blocker_dead="proceed")
+    assert stage(repo, run_id="mine", plan_rel=PLAN_REL).rows
+    assert _live(repo, "mine")
+    assert stage_wait.read(repo, "mine") is None
 
 
 def test_blocker_lapsed_by_ttl_refuses_at_the_next_attempt(repo, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -58,7 +58,7 @@ def test_em_section_is_bounded_by_markers(block):
 def _doe_template():
     from coordinator_core.machine_resolver import registry_get
 
-    root = registry_get("repos.doe_claude")
+    root = registry_get("repos.content_root")
     path = Path(root) / "coordinator" / "templates" / "unimatrix" / "peer-doctrine.md" if root else None
     if path is None or not path.is_file():
         pytest.skip("no coordinator-content-repo checkout registered on this box")

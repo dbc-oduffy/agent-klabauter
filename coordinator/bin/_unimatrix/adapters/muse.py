@@ -14,8 +14,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from _unimatrix import paths, proc
-from _unimatrix.adapters.vibe import SPOOL_MAX_BYTES, _spool_lock, identity_context, peer_row
+from _unimatrix.adapters.vibe import SPOOL_MAX_BYTES, _spool_lock, identity_context, peer_row, registered_name
 from _unimatrix.protocol import canonical_session_uuid
+
+_LAST_NAME = {}
 
 
 def _legs():
@@ -173,19 +175,111 @@ def _gone(row):
     return proc.holder_proven_dead({"pid": pid, "procStart": row.get("proc_start")})
 
 
+def display_names(sids) -> dict:
+    """`{sid: Muse's own name or None}` for `sids` from the session index (read-only, one connection and query).
+
+    A lock or busy error after a good read returns the last good name for each sid, so the roster does not flap.
+    """
+    import sqlite3
+
+    sids = [s for s in dict.fromkeys(sids) if isinstance(s, str)]
+    db = _data_home() / "muse" / "session-index.db"
+    found = {}
+
+    def last_good():
+        return {s: _LAST_NAME.get(s) for s in sids}
+
+    if not sids:
+        return {}
+    if not db.is_file():
+        for s in sids:
+            _LAST_NAME.pop(s, None)
+        return {s: None for s in sids}
+    try:
+        conn = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=0.1)
+    except sqlite3.Error:
+        return last_good()
+    try:
+        marks = ",".join("?" * len(sids))
+        found = dict(conn.execute("SELECT session_id, COALESCE(NULLIF(session_name, ''), logged_session_name) "
+                                  f"FROM sessions WHERE session_id IN ({marks})", sids).fetchall())
+    except sqlite3.OperationalError as exc:
+        if "no such" in str(exc):
+            for s in sids:
+                _LAST_NAME.pop(s, None)
+            return {s: None for s in sids}
+        return last_good()
+    except sqlite3.Error:
+        return last_good()
+    finally:
+        conn.close()
+    out = {}
+    for s in sids:
+        name = found.get(s)
+        if not paths.safe_alias(name) or "." in name:
+            name = None
+        if name:
+            _LAST_NAME[s] = name
+        else:
+            _LAST_NAME.pop(s, None)
+        out[s] = name
+    return out
+
+
+def display_name(sid) -> "str | None":
+    """Muse's own name for the session from its session index, or None."""
+    return display_names([sid]).get(sid)
+
+
+def _live_sids() -> list:
+    return [p.stem for p in sorted(_legs().glob("*.json")) if canonical_session_uuid(p.stem) and _owner(p.stem)]
+
+
+def roster_row(sid, shown=None) -> dict:
+    """The roster row for `sid`: Muse's own name when it is unique among live roots and collides with no other
+    root's registry name, raw address or UUID, with the former name and the raw address kept as aliases.
+
+    `shown` maps each live sid to its display_name; omitted, it is read for every live root.
+    """
+    base = peer_row("muse", "muse", sid)
+    if shown is None:
+        shown = display_names(_live_sids())
+    name = shown[sid] if sid in shown else display_name(sid)
+    for other, other_name in shown.items():
+        if name and other != sid and (name == other_name or name in (
+                other, f"muse-{other}", registered_name("muse", other))):
+            name = None
+    if not name or name == base["name"]:
+        return base
+    aliases = [a for a in dict.fromkeys((base["name"], f"muse-{sid}")) if a != name]
+    return {"name": name, "vendor": "muse", "target": sid, "aliases": aliases}
+
+
+def sid_for_name(name) -> "str | None":
+    """The enrolled root (live or not) whose roster name or alias is `name`, else None."""
+    shown = display_names(_live_sids())
+    for path in sorted(_legs().glob("*.json")):
+        if canonical_session_uuid(path.stem):
+            row = roster_row(path.stem, shown)
+            if name == row["name"] or name in row.get("aliases", ()):
+                return path.stem
+    return None
+
+
 def discover_peers() -> list:
-    peers = []
+    live = []
     for path in sorted(_legs().glob("*.json")):
         sid = path.stem
         if not canonical_session_uuid(sid):
             continue
         if _owner(sid):
-            peers.append(peer_row("muse", "muse", sid))
+            live.append(sid)
         elif _gone(_read(path)):
             with _lock(sid):
                 if _gone(_read(path)):
                     _retire(path)
-    return peers
+    shown = display_names(live)
+    return [roster_row(sid, shown) for sid in live]
 
 
 def _verified_root(sid, pid):
@@ -337,7 +431,8 @@ def register_identity(payload, engine_root, engine_error=None) -> "str | None":
             if record.get("address_version") != 1:
                 return None
             if paths.safe_alias(record.get("name")):
-                return identity_context(record["name"])
+                name = roster_row(sid)["name"]
+                return identity_context(record["name"] if name == raw else name)
             error = f"engine row carries no routable name: {record.get('name')!r}"
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"

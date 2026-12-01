@@ -586,14 +586,42 @@ def _stale_at(root: Path, run_id: str, stage_name: str, bound: float, now: Optio
     seen = run_activity_epoch(root, run_id, current, bound)
     if seen is not None and current - seen <= bound:
         return False
-    return not _planning_agent_in_flight(stage, current, bound)
+    return not _planning_agent_in_flight(root, run_id, stage, current, bound)
 
 
-def _planning_agent_in_flight(stage: dict, now: float, bound: float) -> bool:
-    """True when a run whose Workflow started (`plan_started_at`) has an agent journal or transcript in
-    its session's workflow dirs written within `bound`. A plan-author or enrichment agent runs for tens
-    of minutes without an op call, so the run dir stays quiet while the run is live; a never-started
-    mint has no Workflow and is never spared by another workflow's journal. Runs only once the run-dir
+def run_family(root: Path, run_id: str, now: float, bound: float = STAGED_STALE_SECONDS) -> frozenset:
+    """Run ids whose progress is `run_id`'s: itself, its `resumed_from` ancestors, and its recently active
+    descendants (`_descends_from`) plus the research run an ask chained into. Cycle-safe, hop-capped; stat
+    and read calls only; never raises."""
+    members = {run_id}
+    try:
+        from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+        cur = run_id
+        for _ in range(rl.CARRIED_HOP_CAP):
+            prev = _run_json(root, cur).get(rl.RESUMED_FROM_FIELD)
+            if not (isinstance(prev, str) and safe_id(prev)) or prev in members:
+                break
+            members.add(prev)
+            cur = prev
+        sizing = _lineage_sizing(root, run_id)
+        research = _chained_research_run(root, run_id, sizing)
+        if research:
+            members.add(research)
+        recent = _recent_dir_names(Path(root) / RECORD_DIR_ROOT, now, bound) | _recent_dir_names(
+            Path(root) / RUN_DIR_ROOT, now, bound,
+        )
+        members.update(n for n in recent if safe_id(n) and n not in members and _descends_from(root, n, run_id, sizing))
+    except Exception:  # noqa: BLE001 -- a partial family still names the run's own lineage
+        pass
+    return frozenset(members)
+
+
+def _planning_agent_in_flight(root: Path, run_id: str, stage: dict, now: float, bound: float) -> bool:
+    """True when a run whose Workflow started (`plan_started_at`) has progress attributable to it or its family
+    (`staged_stall.agent_in_flight`) in its session's workflow dirs within `bound`. A plan-author or enrichment
+    agent runs for tens of minutes without an op call, so the run dir stays quiet while the run is live; a
+    never-started mint has no Workflow and is never spared by another run's journal. Runs only once the run-dir
     signals are stale; never raises."""
     from coordinator_core.ops.dispatch_emit.ask_contract import PLAN_STARTED_FIELD
 
@@ -603,7 +631,7 @@ def _planning_agent_in_flight(stage: dict, now: float, bound: float) -> bool:
     try:
         from coordinator_core.ops.dispatch_emit import staged_stall
 
-        return staged_stall.agent_in_flight(sid, now - bound)
+        return staged_stall.agent_in_flight(sid, now - bound, **staged_stall.liveness_kwargs(root, run_id, stage, now))
     except Exception:  # noqa: BLE001 -- a missing signal means the run-dir verdict stands
         return False
 

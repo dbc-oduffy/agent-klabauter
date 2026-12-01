@@ -667,6 +667,7 @@ def test_pre_existing_is_a_readable_verdict_that_is_not_red(tmp_path):
 
 def test_a_timed_out_overlay_checkout_is_named_with_its_budget_never_silent(tmp_path, monkeypatch):
     root, head = _repo(tmp_path)
+    monkeypatch.delenv(cov.EXPORT_TIMEOUT_ENV, raising=False)
 
     def slow(argv, cwd, timeout):
         raise subprocess.TimeoutExpired(argv, timeout)
@@ -674,7 +675,8 @@ def test_a_timed_out_overlay_checkout_is_named_with_its_budget_never_silent(tmp_
     monkeypatch.setattr(cov, "_run", slow)
     out = cov.verify(root, "run1", head, [READER])
     assert out.verdict == "inconclusive"
-    assert "timed out after " in out.detail and " seconds" in out.detail and cov.EXPORT_TIMEOUT_ENV in out.detail, out.detail
+    assert "timed out after " in out.detail and " seconds" in out.detail and cov.budget_source() in out.detail, out.detail
+    assert cov.EXPORT_TIMEOUT_ENV not in out.detail, out.detail
 
 
 def _clone_dests(monkeypatch):

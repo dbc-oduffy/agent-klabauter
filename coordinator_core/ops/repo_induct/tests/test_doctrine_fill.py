@@ -133,13 +133,13 @@ def test_local_md_without_frontmatter_gets_one(tmp_path):
     assert declared_project(tmp_path).project_type == "general"
 
 
-def test_dot_claude_local_md_is_the_file_extended(tmp_path):
+def test_dot_claude_local_md_is_ignored_and_the_root_file_is_created(tmp_path):
     (tmp_path / ".claude").mkdir()
-    local = tmp_path / ".claude" / "coordinator.local.md"
-    local.write_bytes(b"---\nfoo: 1\n---\n")
+    dot = tmp_path / ".claude" / "coordinator.local.md"
+    dot.write_bytes(b"---\nfoo: 1\n---\n")
     fill_doctrine(tmp_path, KEY, "general")
-    assert not (tmp_path / "coordinator.local.md").exists()
-    assert declared_project(tmp_path).source_file == local
+    assert dot.read_bytes() == b"---\nfoo: 1\n---\n"
+    assert declared_project(tmp_path).source_file == tmp_path / "coordinator.local.md"
 
 
 def test_unsafe_project_type_refused_and_nothing_declared(tmp_path):

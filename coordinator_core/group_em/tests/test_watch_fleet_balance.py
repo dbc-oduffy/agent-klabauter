@@ -206,7 +206,7 @@ def test_tick_once_runs_the_balance_check_and_carries_its_dwell(
         return {"local": 42.0}
 
     monkeypatch.setattr(watch, "poll_once", lambda *a, **k: ({}, [], {}, None))
-    for name in ("_load_alarm_tick", "_memory_tick", "_stdin_python_tick"):
+    for name in ("_saturation_tick", "_memory_tick", "_stdin_python_tick"):
         monkeypatch.setattr(watch, name, lambda *a, **k: None)
     monkeypatch.setattr(watch, "_process_census", lambda: None)
     monkeypatch.setattr(watch, "_held_runs_tick", lambda *a, **k: None)

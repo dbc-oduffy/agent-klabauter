@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from coordinator_core.bug_blitz.contract import (
@@ -313,46 +313,6 @@ def _not_run_line(accounts: list) -> str:
     return f"{len(rest)} of {len(accounts)} targets not run: {named}."
 
 
-def _work_root(root: Path, run_id: str) -> str:
-    """Where the run's worker clone lives, computed with no spawn and no disk write; "" when it has no safe path.
-    The clone is not provisioned here (a checkout would breach this hook's process budget): the fire args carry
-    this path and the composed script's first call provisions it (`targeted-test-run provision`)."""
-    from coordinator_core.bug_blitz.worker_clone import _clones_dir
-    from coordinator_core.ops._path_guard import safe_id
-
-    if not safe_id(run_id):
-        return ""
-    try:
-        return (_clones_dir(root) / run_id).as_posix()
-    except ValueError:
-        return ""
-
-
-def _cone_dirs(tests: tuple) -> list[str]:
-    """The top-level directory of each failing test file, in first-seen order without duplicates. A root-level
-    file names none (cone mode always carries root files); an absolute, climbing or option-shaped path is
-    skipped, as `worker_clone.read_cone` refuses those."""
-    out: list[str] = []
-    for test in tests:
-        rel = PurePosixPath(str(test.file).replace("\\", "/"))
-        if rel.is_absolute() or len(rel.parts) < 2 or ".." in rel.parts or ":" in rel.parts[0] or rel.parts[0].startswith("-"):
-            continue
-        if rel.parts[0] not in out:
-            out.append(rel.parts[0])
-    return out
-
-
-def _write_cone(run_dir: Path, tests: tuple) -> None:
-    """Persist the worker clone's sparse cone beside the run's script; no dirs, no file (full checkout)."""
-    from coordinator_core.bug_blitz.worker_clone import CONE_FILE
-
-    dirs = _cone_dirs(tests)
-    if not dirs:
-        return
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / CONE_FILE).write_text("\n".join(dirs) + "\n", encoding="utf-8", newline="\n")
-
-
 def _write_decisions(
     run_dir: Path,
     parsed: Optional[ParseResult],
@@ -360,10 +320,8 @@ def _write_decisions(
     target_ref: str,
     baseline_dirty: list[str],
     accounts: Optional[list] = None,
-    work_root: str = "",
 ) -> None:
     record = {
-        "work_root": work_root,
         BASELINE_DIRTY_KEY: baseline_dirty,
         "commit_authority": {"basis": "submission"},
         "suite": "not-run (targeted-runner)",
@@ -461,19 +419,11 @@ def _evaluate(
         parsed = ParseResult(tests=_carried_tests(continuation))
         minted = carried_ids
         overrides["where"] = [[["status", "==", "open"], ["tags", "contains", str(continuation.get("run_tag") or "")]]]
-        try:
-            _write_cone(_run_dir(root, stamp), parsed.tests)
-        except OSError as exc:
-            return _refuse(f"the sparse cone was not written: {exc}")
     elif spec.kind != "backlog":
         try:
             parsed = (parse or _default_parse)(spec)
             if not parsed.tests:
                 raise ValueError("no failing test parsed")
-            try:
-                _write_cone(_run_dir(root, stamp), parsed.tests)
-            except OSError as exc:
-                raise ValueError(f"the sparse cone was not written: {exc}") from exc
             minted = (mint or _default_mint)(root, stamp, parsed.tests, target_ref=target_raw)
             if rulings:
                 applied, unmatched = _apply_rulings(root, stamp, [f"{QUEUE_DIR}/{m}.yaml" for m in minted], rulings)
@@ -541,7 +491,6 @@ def _evaluate(
         mint_run_parent(root, stamp, label="bug-blitz")
     except (OSError, ValueError):
         pass  # best-effort: a missing parent record only leaves workflow.revise refusing this run id
-    work_root = _work_root(root, stamp)
     selection = _read_selection(Path(script))
     depth = int(continuation.get("depth") or 0) + 1 if continuation is not None else 0
     record = _carry_record(
@@ -558,7 +507,7 @@ def _evaluate(
     try:
         accounts = _account(Path(script), parsed, minted, carried, selection)
         _write_decisions(
-            Path(script).parent, parsed, minted, target_raw, _baseline_dirty(root, session_id), accounts, work_root,
+            Path(script).parent, parsed, minted, target_raw, _baseline_dirty(root, session_id), accounts,
         )
     except OSError as exc:
         return _refuse(f"decisions.json not written: {exc}")
@@ -569,8 +518,6 @@ def _evaluate(
         "profile_dir": params["profile_dir"],
         "repo_root": root.as_posix(),
     }
-    if work_root:
-        fire_args["work_root"] = work_root
     minted_token = False
     try:
         from coordinator_core.ops.dispatch_emit import run_token

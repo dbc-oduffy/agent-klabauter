@@ -66,15 +66,15 @@ def test_declared_rename_passes_gate(tmp_path: Path) -> None:
 
 
 def test_other_dotted_key_rename_still_fails_gate(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    (tmp_path / "mod.py").write_text('KEY = "repos.doe_claude"\n', encoding="utf-8")
+    (tmp_path / "mod.py").write_text('KEY = "repos.fixture_other"\n', encoding="utf-8")
     section = {
         "hooks": ["substitute"],
-        "substitute": [{"key": "repos.doe_claude", "value": "repos.agent_klabauter", "match_mode": "plain"}],
+        "substitute": [{"key": "repos.fixture_other", "value": "repos.agent_klabauter", "match_mode": "plain"}],
     }
     target = SimpleNamespace(name="row", source_dir=tmp_path)
     ctx = SimpleNamespace(engine_agent_klabauter=object())
     assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, section)]) is False
-    assert "repos.doe_claude" in capsys.readouterr().err
+    assert "repos.fixture_other" in capsys.readouterr().err
 
 
 def test_bare_quoted_codename_in_export_fails_and_prints_count(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

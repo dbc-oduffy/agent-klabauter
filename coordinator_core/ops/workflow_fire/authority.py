@@ -62,6 +62,33 @@ def _record_non_em_submit(session_id: str, cwd: str) -> None:
         pass
 
 
+def _resolve_em(caller: Principal) -> Principal:
+    """The caller with an unknown role re-resolved as an EM through the legacy-registry, Agy and Grok adoption paths."""
+    if caller.role == 'unknown' and _legacy_registry_em(caller):
+        caller = caller._replace(role='em')
+    if caller.role == 'unknown':
+        caller = _adopt_interactive_agy(caller)
+    if caller.role == 'unknown':
+        caller = _adopt_interactive_grok(caller)
+    return caller
+
+
+def require_queue_authority(cwd: str | None, session_id: str | None) -> Principal:
+    """The verified principal a held submission fires with later, resolved now because the drain has no caller session.
+
+    Only an EM or a launcher-granted headless EM qualifies; `session_id` is a claim that must equal the
+    invoking session. Raises ValueError naming the refusal."""
+    caller = caller_principal(cwd)
+    if session_id is not None and caller.session_id != session_id:
+        raise ValueError('The submitted session must match the actual invoking session.')
+    caller = _resolve_em(caller)
+    if caller.role == 'em':
+        return caller
+    if _grant_verified_headless_em(caller):
+        return caller._replace(grant_verified=True)
+    raise ValueError('Queueing a run requires a verified EM or a granted headless EM; caller role is ' + caller.role)
+
+
 def require_fire_authority(script_path: str, expected: str | None, *, cwd: str | None,
                            native: bool, backend: str, submitted_session_id: str | None = None) -> Principal:
     """Protect native firing and explicit worker callers; retain legacy Claude admission.
@@ -72,12 +99,7 @@ def require_fire_authority(script_path: str, expected: str | None, *, cwd: str |
     caller = caller_principal(cwd)
     if submitted_session_id is not None and caller.session_id != submitted_session_id:
         raise ValueError('The submitted session must match the actual invoking session.')
-    if caller.role == 'unknown' and _legacy_registry_em(caller):
-        caller = caller._replace(role='em')
-    if caller.role == 'unknown':
-        caller = _adopt_interactive_agy(caller)
-    if caller.role == 'unknown':
-        caller = _adopt_interactive_grok(caller)
+    caller = _resolve_em(caller)
     if caller.role == 'em':
         return caller
     if caller.role == 'workflow-agent':

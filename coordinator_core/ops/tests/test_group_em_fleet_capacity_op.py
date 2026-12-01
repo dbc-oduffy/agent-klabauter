@@ -369,7 +369,7 @@ def test_fleet_capacity_rows_carry_the_stamped_saturation_and_memory_verdicts(ho
     local = box_registry.local_box_id(home)
     row = next(b for b in _call("fleet_capacity", {"local_only": True})["boxes"] if b["box_id"] == local)
     assert row["saturated"] is True and row["mem_critical"] is True and row["paused"] == 2
-    assert row["top_cpu"] == [{"pid": 5, "comm": "find", "pct": 97.0}]
+    assert row["top_cpu"] == [{"pid": 5, "comm": "find", "pct": 97.0, "session": None, "repo": None}]
 
 
 def test_a_far_box_stamp_on_this_disk_is_never_read(home: Path, tmp_path: Path) -> None:
@@ -404,7 +404,10 @@ def test_fleet_capacity_persists_the_live_snapshot(home: Path) -> None:
     assert [r["box"] for r in rows] == [box_registry.local_box_id(home)]
 
 
-def test_fleet_capacity_lists_every_box_once_and_marks_the_unrouted_ones_unreachable(home: Path) -> None:
+def test_fleet_capacity_lists_every_box_once_and_marks_the_unrouted_ones_unreachable(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("socket.gethostname", lambda: "machine-a")
     local = box_registry.local_box_id(home)
     box_registry.register(home, {}, box_id="machine-a", transport={"kind": "ssh", "host": "u@machine-a.local"})
     (home / "state" / "box-specs.json").write_text(

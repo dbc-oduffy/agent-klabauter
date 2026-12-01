@@ -241,7 +241,7 @@ REGISTER: tuple[LegDecl, ...] = (
         "arm: the run close, in a `finally` after every stage; rows run in parallel batches so no single row agent "
         "is last, the last agent on a run with post stages is a commit leg the commit guard confines to its own "
         "type, and a throwing or agentless run still needs the sweep; absorbs the run-record op; stays on "
-        "general-purpose because its prompt runs an ordered multi-command chain, not the one command op-relay relays; "
+        "the executor type, not op-relay, because its prompt runs an ordered multi-command chain, not the one command op-relay relays; "
         "skipped when the run did not throw and every committed row was deferred to dispatch.grind_bookkeep",
     ),
     _floor("grind", "commit", _COMMIT_FLOOR + "; skipped when every queued row was deferred to dispatch.grind_bookkeep"),

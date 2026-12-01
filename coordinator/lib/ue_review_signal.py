@@ -1,8 +1,9 @@
-"""Decides whether a plan's declared writes touch Unreal Engine code, so the `unreal` review signal is owed."""
-from pathlib import Path, PurePosixPath
+"""Decides whether a repo is Unreal, and so whether its plans owe the `unreal` review signal."""
+import sys
+from pathlib import Path
 
 UNREAL_SIGNAL = "unreal"
-_UE_SUFFIXES = (".uplugin", ".uproject")
+_ENGINE_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _holds(directory: Path, pattern: str) -> bool:
@@ -12,53 +13,21 @@ def _holds(directory: Path, pattern: str) -> bool:
         return False
 
 
-def _frontmatter_closed(path: Path) -> bool:
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return bool(lines) and lines[0].strip() == "---" and any(ln.strip() == "---" for ln in lines[1:])
+def is_unreal_repo(repo_root) -> bool:
+    """The engine's one rule: the declaration decides; a root *.uproject decides when nothing is declared.
 
-
-def declares_unreal_engine(repo_root) -> bool:
-    """True when `repo_root`'s winning coordinator.local.md declaration is Unreal Engine.
-
-    UE is `project_type: unreal-engine` or a `project_subtypes` entry of `unreal`/`unreal-engine`;
-    a bare `project_type: unreal` is not the enum value. No declaration, an unclosed frontmatter
-    block, or any read failure is False: an unreadable declaration never owes the signal.
+    Raises ModuleNotFoundError when no engine is importable: "cannot tell" is never answered "not Unreal".
     """
-    try:
-        from coordinator_core.ue_project_detection import UE_DECLARED_VALUES, declared_project
+    if (_ENGINE_ROOT / "coordinator_core").is_dir() and str(_ENGINE_ROOT) not in sys.path:
+        sys.path.append(str(_ENGINE_ROOT))
+    from coordinator_core.ue_project_detection import is_ue_repo
 
-        found = declared_project(repo_root)
-        if found is None or not _frontmatter_closed(found.source_file):
-            return False
-        return found.project_type == "unreal-engine" or any(
-            v in UE_DECLARED_VALUES for v in found.project_subtypes
-        )
-    except Exception:
-        return False
+    return is_ue_repo(repo_root)
 
 
 def ue_signal_for_writes(writes, repo_root) -> bool:
-    """True when any repo-relative write is UE-plugin or .uproject territory.
+    """True when `repo_root` is an Unreal repo.
 
-    Territory is: a `Plugins` path segment (case-insensitive, `\\` normalised), a .uplugin/.uproject
-    file, an ancestor directory under `repo_root` holding a *.uplugin (catches a lowercase
-    `control/plugin` tree), a `repo_root` that itself holds a *.uproject, or a `repo_root` whose
-    UE declaration (`declared_ue`) says unreal.
+    `writes` never decides it: a `Plugins/` path or a .uplugin in another kind of repo is not Unreal work.
     """
-    root = Path(repo_root)
-    if _holds(root, "*.uproject") or declares_unreal_engine(root):
-        return True
-    for raw in writes or []:
-        norm = str(raw).replace("\\", "/")
-        parts = [p for p in PurePosixPath(norm).parts if p not in ("/", ".")]
-        if not parts:
-            continue
-        if any(p.lower() == "plugins" for p in parts):
-            return True
-        if parts[-1].lower().endswith(_UE_SUFFIXES):
-            return True
-        top = len(parts) if norm.endswith("/") else len(parts) - 1
-        for depth in range(top, 0, -1):
-            if _holds(root.joinpath(*parts[:depth]), "*.uplugin"):
-                return True
-    return False
+    return is_unreal_repo(repo_root)

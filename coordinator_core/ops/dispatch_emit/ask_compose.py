@@ -64,6 +64,7 @@ from coordinator_core.ops.dispatch_emit.reply_sidecar import (
 from coordinator_core.ops.dispatch_emit import emit as _emit
 from coordinator_core.ops.dispatch_emit.ue_engine_facts import ue_engine_facts_clause
 from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM as _CONSUMED_RETURNS_PARAM
+from coordinator_core.ops.dispatch_emit import run_end_validation as _run_end_validation
 from coordinator_core.ops.dispatch_emit.fanout_cost import AGENT_CALL_RE, GROUP_HEADER_TAIL, GROUP_MEMBER_RESULT_JS, FanoutCost, with_fanout
 from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import REVIEWER_AGENT_TYPE
 from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR, EmBrief, brief_decl_js
@@ -4300,6 +4301,110 @@ def _folded_ledger_charter(
     )
 
 
+_RUN_END_VALIDATION_JS = r"""
+  function _runEndValidation() {
+    const _C = __CONSTS__;
+    try {
+      let _r = String(REPO_ROOT).split('\\').join('/');
+      while (_r.endsWith('/')) _r = _r.slice(0, -1);
+      const _scrub = (tok) => {
+        let n = 0;
+        while (n < tok.length && '([{<"\'`'.includes(tok[n])) n++;
+        const lead = tok.slice(0, n);
+        const body = tok.slice(n).split('\\').join('/');
+        if (_r && body.startsWith(_r + '/')) return lead + body.slice(_r.length + 1);
+        const drive = body.length > 2 && body[1] === ':' && body[2] === '/';
+        if (drive || (body.length > 1 && body.startsWith('/')) || tok.includes('\\')) return lead + '<path>';
+        return tok;
+      };
+      const _clip = (v, cap) => {
+        const out = String(v ?? '').split(/\s+/).filter((w) => w).map(_scrub).join(' ');
+        return out.length <= cap ? out : out.slice(0, cap - 3).trimEnd() + '...';
+      };
+      const _list = (xs, empty) => {
+        const kept = [];
+        for (const x of xs) { const t = _clip(x, _C.itemCap); if (t && !kept.includes(t)) kept.push(t); }
+        if (!kept.length) return [empty];
+        return kept.length > _C.maxItems ? [...kept.slice(0, _C.maxItems), '+' + (kept.length - _C.maxItems) + ' more'] : kept;
+      };
+      const _ids = (xs) => (Array.isArray(xs) ? xs : [])
+        .map((x) => (x && typeof x === 'object' ? (x.id ?? x.row_id ?? x.slice_id ?? '') : x)).map(String).filter((x) => x);
+      const _held = (s) => (typeof s === 'string' && s.trim() && s.trim() !== _C.held ? s.trim() : null);
+      const _cv = _commit?.close?.validation ?? _alreadyDelivered?.close?.validation ?? null;
+      const _sc = __SCOUT__;
+      const _task = _held(_cv?.stated_task) ?? (_held(_sc?.intent) ? _clip(_sc.intent, _C.textCap) : _C.task);
+      const _crit = _held(_cv?.exit_criterion)
+        ?? (_held(_sc?.exit_criterion) ? _clip(_sc.exit_criterion, _C.textCap - _C.unaccepted.length) + _C.unaccepted : _C.criterion);
+      const _ran = [];
+      const _gap = [];
+      if (_halted) _gap.push('halted: ' + String(_halted.halted ?? _halted.kind ?? 'unknown') + (_halted.reason ? ' - ' + _halted.reason : ''));
+      if (_commit?.committed === true) _ran.push('commit landed' + (_commit.sha ? ' ' + String(_commit.sha).slice(0, 10) : ''));
+      if (_alreadyDelivered) _ran.push('already delivered' + (_alreadyDelivered.sha ? ' at ' + String(_alreadyDelivered.sha).slice(0, 10) : ''));
+      const _t = _testResult && typeof _testResult === 'object' ? _testResult : null;
+      if (_t && typeof _t.status === 'string') {
+        const _n = _t.tests_run != null ? ' (' + _t.tests_run + ' run' + (Number(_t.tests_failed) ? ', ' + _t.tests_failed + ' failed' : '') + ')' : '';
+        if (_t.status === 'pass' || _t.status === 'fail') _ran.push('tests ' + _t.status + _n);
+        else _gap.push('tests ' + _t.status + (_t.summary ? ': ' + _t.summary : ''));
+      } else if (_terminalTestsWanted) _gap.push('tests: no verdict recorded');
+      if (Array.isArray(_reviewWave) && _reviewWave.length) _ran.push('wave review: ' + _reviewWave.length + ' verdicts');
+      const _waveGap = _ids(__WAVE_NOT_RUN__);
+      if (Array.isArray(__WAVE_NOT_RUN__) && __WAVE_NOT_RUN__.length) _gap.push('wave review not run' + (_waveGap.length ? ': ' + _waveGap.join(', ') : ''));
+      if (_deliveryVerdict && _deliveryVerdict.verdict) _ran.push('delivery review: ' + _deliveryVerdict.verdict);
+      if (_deliveryNotRun) _gap.push('delivery review not run');
+      if (_reviewIntegration) _ran.push('integration review');
+      if (__INT_NOT_RUN__) _gap.push('integration review not run');
+      const _items = Array.isArray(_ledger?.items) ? _ledger.items.filter((i) => i && typeof i === 'object') : [];
+      if (_items.length) {
+        _ran.push('ledger: ' + _items.filter((i) => i.status === 'met').length + ' of ' + _items.length + ' rows met');
+        for (const i of _items) if (i.status !== 'met') _gap.push('ledger ' + String(i.id ?? '?') + ': ' + String(i.status ?? 'no status'));
+      } else if (!_halted && !_alreadyDelivered) _gap.push('ledger: no verdict recorded');
+      if (_incompleteChunks?.length) _gap.push('incomplete: ' + _ids(_incompleteChunks).join(', '));
+      if (_blockedChunks?.length) _gap.push('blocked: ' + _ids(_blockedChunks).join(', '));
+      if (_manifest && !_manifest.error) {
+        if (_manifest.gated?.length) _gap.push('withheld: ' + _ids(_manifest.gated).join(', '));
+        if (_manifest.owed?.length) _gap.push('owed: ' + _ids(_manifest.owed).join(', '));
+      }
+      for (const s of Array.isArray(_cv?.ran) ? _cv.ran : []) if (typeof s === 'string' && s !== _C.nothingRan) _ran.push(s);
+      for (const s of Array.isArray(_cv?.not_checked) ? _cv.not_checked : []) if (typeof s === 'string' && s !== _C.nothingUnchecked) _gap.push(s);
+      return { em_duty: _C.duty, stated_task: _task, exit_criterion: _crit, ran: _list(_ran, _C.nothingRan), not_checked: _list(_gap, _C.nothingUnchecked) };
+    } catch (e) {
+      return { em_duty: _C.duty, stated_task: _C.task, exit_criterion: _C.criterion, ran: [_C.nothingRan],
+        not_checked: ['validation evidence unreadable: ' + String((e && e.message) ?? e).slice(0, 80)] };
+    }
+  }
+"""
+
+
+def _run_end_validation_js(*, repo_root: str, sizing_rel: Optional[str], sized_in_run: bool) -> str:
+    """JS `function _runEndValidation()` building the return's `validation` block; never throws."""
+    text: Optional[str] = None
+    if sizing_rel:
+        try:
+            text = (Path(repo_root) / sizing_rel).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            text = None
+    held = _run_end_validation.build_validation(text, root=repo_root)
+    consts = {
+        "duty": _run_end_validation.EM_DUTY,
+        "held": _run_end_validation.NOT_HELD,
+        "nothingRan": _run_end_validation.NOTHING_RAN,
+        "nothingUnchecked": _run_end_validation.NOTHING_UNCHECKED,
+        "unaccepted": _run_end_validation.UNACCEPTED,
+        "textCap": _run_end_validation.TEXT_CAP,
+        "itemCap": _run_end_validation.ITEM_CAP,
+        "maxItems": _run_end_validation.MAX_ITEMS,
+        "task": held["stated_task"],
+        "criterion": held["exit_criterion"],
+    }
+    scout = "(typeof _scouted !== 'undefined' ? _scouted : null)" if sized_in_run else "null"
+    return (
+        _RUN_END_VALIDATION_JS.replace("__CONSTS__", json.dumps(consts))
+        .replace("__SCOUT__", scout)
+        .replace("__WAVE_NOT_RUN__", WAVE_NOT_RUN_VAR)
+        .replace("__INT_NOT_RUN__", INTEGRATION_NOT_RUN_VAR)
+    )
+
+
 def _known_arm(repo_root: str, sizing_rel: Optional[str]) -> Optional[str]:
     """The arm of an existing sizing, or None when unreadable (the gate verb owns that refusal)."""
     if not sizing_rel:
@@ -4912,6 +5017,7 @@ def _met_by_skip_fn() -> str:
         f"    const _em = {rl}?.{RESUME_LEDGER_EM_DONE_FIELD} ?? [];\n"
         f"    const _cr = {rl}?.{RESUME_LEDGER_CREDITED_FIELD} ?? [];\n"
         "    if (!_reviewPrep || _reviewPrep.error) return false;\n"
+        f"    if ({rl}?.{_ask_gate.CHAIN_KEPT_DIFFERS_KEY} !== false) return false;\n"
         "    if ((_reviewPrep.product_files ?? 0) !== 0 || "
         "(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).some((s) => (s?.files ?? []).length)) return false;\n"
         "    if (!_blk.length && !_cr.length) return false;\n"
@@ -7804,10 +7910,10 @@ def compose_ask_script(
         f"  if (_parked && !_halted) _halted = _parked ==={_lit(_STAGE_WAIT_PARKED)} ? {{ halted: {_lit(HALT_PARKED)}, "
         "reason: 'parked: stage-wait: writes overlap live run ' + (_parkedWaiting?.blockers ?? []).join(', ') "
         "+ '; parked until it lands', "
-        "plan: _planRel, sizing: _sizingRel, run_id: _runId, next_action: 'Once ' "
+        "plan: _planRel, sizing: _sizingRel, run_id: _runId, next_action: 'The engine resumes this run when ' "
         "+ ((_parkedWaiting?.blockers ?? []).join(', ') || 'the blocking run') + ' lands'"
-        f" + (_parkedWaiting?.deadline ? ' (deadline ' + _parkedWaiting.deadline + ')' : '') + ', call ' + {_refire_js(sizing_rel)} "
-        "+ ' once: this run is retired and its token is not resumable.' "
+        " + (_parkedWaiting?.deadline ? ' (deadline ' + _parkedWaiting.deadline + ')' : '') "
+        "+ ' (run_token._wake_stage_waiters spools the refire); no manual refire. Check: dispatch.stage_wait_status {\"run_id\": \"' + _runId + '\"}.' "
         "+ ((_parkedWaiting?.blockers ?? []).length ? ' A blocker known dead: ' + (_parkedWaiting.blockers).slice().sort()"
         ".map(function (b) { return 'dispatch.release_run_token {\"run_id\": \"' + b + '\"}'; }).join('; ') + '.' : '') "
         f"}} : {{ halted: {_lit(HALT_PARKED)}, "
@@ -8988,6 +9094,7 @@ def compose_ask_script(
         )
         _append_halt_record_commit(b)
     b.append("  _refireNextAction();")
+    b.append(_run_end_validation_js(repo_root=repo_root, sizing_rel=sizing_rel, sized_in_run=sized_in_run))
     b.append(
         f"  return {{ arm: _gate.arm, {DESIGN_ROUTE_KEY}: _gate?.{DESIGN_ROUTE_KEY} ?? null, {_ROUTE_VERDICT_KEY}: _gate?.{_ROUTE_VERDICT_KEY} ?? null, sizing: _sizingRel, plan: _planRel, run_id: _runId, "
         "split: _splitExit ? _splitExit.split : null, fire: _splitExit ? _splitExit.fire : "
@@ -9002,6 +9109,7 @@ def compose_ask_script(
         f"owed_next_action: {_owed_handback_js(sizing_rel)} || _haltNextActionText() || null, "
         "blocked: _blockedChunks, held_by: _heldBy, unanswered: _unansweredBriefs, "
         "stopped_by: _stoppedBy, not_started: _notStarted, halted_by: _halted, halt_commit: _haltCommit, "
+        "validation: _runEndValidation(), "
         "rag_degraded: _ragDegraded, rag_use: _runRagUse, ue_uncited_edits: _ueUncited, "
         "review: { prep: _reviewPrep, wave: _reviewWave, delivery: _deliveryVerdict, "
         "integration: _reviewIntegration, reverify: _reviewReverify, "

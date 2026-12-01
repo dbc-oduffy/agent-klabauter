@@ -6570,8 +6570,7 @@ _EXTERNALIZABLE_REVIEWER_TYPES = frozenset({
     "coordinator:falsifier-integrity-reviewer",
 })
 _REVIEWER_RUN_MODULE = "coordinator_core.agent_pipe.reviewer_run"
-_RELAY_AGENT_TYPE = "general-purpose"
-_RELAY_LEG_TIER = "sonnet"
+_RELAY_AGENT_TYPE = "coordinator:queue-grind-op-runner"
 _RELAY_HEREDOC_DELIM = "REVIEWER_BRIEF_EOF_7f3a91"
 #: Reply of `reviewer_run`; a provider failure is verdict FAILED, never a schema refusal.
 _EXTERNAL_REVIEWER_SCHEMA = json.dumps(
@@ -6608,7 +6607,8 @@ def _external_reviewer_thunk_js(
 ) -> str:
     """The engine starts the detached worker and polls its result; no op-relay leg is emitted.
 
-    A runner without `engineOp` falls back to one folded general-purpose relay leg.
+    A runner without `engineOp` falls back to one folded queue-grind-op-runner relay leg
+    (general-purpose on a degraded host).
     Start returns at spawn. Each result call is a refreshing read, and provider execution stays
     in the detached worker. JSON stdin is shell-quoted for the host, never interpolated as code.
     """
@@ -6622,8 +6622,11 @@ def _external_reviewer_thunk_js(
         + ", brief: " + _resolve_markers_plus(spec.prompt)
         + ", verdicts: " + json.dumps(_schema_verdict_enum(spec.schema)) + " }"
     )
-    relay = _js_string_literal(_degrade_agent_type(_RELAY_AGENT_TYPE, agent_type_host))
-    common = f"phase: {_js_string_literal(spec.phase)}, agentType: {relay}, {_model_opt(_RELAY_AGENT_TYPE, _RELAY_LEG_TIER)}, effort: 'low'"
+    relay_type = (
+        "general-purpose" if agent_type_host == _AGENT_TYPE_HOST_DEGRADED else _RELAY_AGENT_TYPE
+    )
+    relay = _js_string_literal(relay_type)
+    common = f"phase: {_js_string_literal(spec.phase)}, agentType: {relay}, {_model_opt(_RELAY_AGENT_TYPE)}, effort: 'low'"
     schema = '{ type: "object", properties: { status: { type: "string" }, verdict: { type: ["string", "null"] }, findings: { type: "array" }, error: { type: ["string", "null"] } }, required: ["status"] }'
     start_head = "Run these engine commands in order and return the final bare JSON reply of the second. Run nothing else.\n1. Start the review:\n"
     if windows:

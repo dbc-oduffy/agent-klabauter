@@ -201,7 +201,7 @@ def _step_detect(ctx: _Ctx) -> None:
         return
 
     names = {e.name for e in os.scandir(ctx.root)}
-    if any(n.endswith((".uplugin", ".uproject")) for n in names):
+    if any(n.endswith(".uproject") for n in names):
         derived, subs = "game-dev", ["unreal"]
     elif "package.json" in names and any(_WEB_CONFIG_RE.match(n) for n in names):
         derived, subs = "web-dev", []
@@ -225,9 +225,9 @@ def _step_detect(ctx: _Ctx) -> None:
 
 def _step_project_type(ctx: _Ctx) -> None:
     from coordinator_core import project_type_check as ptc
-    from coordinator_core.ue_project_detection import LOCAL_MD_RELPATHS
+    from coordinator_core.ue_project_detection import LOCAL_MD_RELPATH
 
-    if not any((ctx.root / rel).is_file() for rel in LOCAL_MD_RELPATHS):
+    if not (ctx.root / LOCAL_MD_RELPATH).is_file():
         return
     res = ptc.check_root(ctx.root)
     verdict = res["verdict"]

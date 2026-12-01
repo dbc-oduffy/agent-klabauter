@@ -1,4 +1,5 @@
 import pytest
+from coordinator_core.session import agent_role
 from coordinator_core.session.agent_role import classify
 SID = "00000000-0000-4000-8000-000000000001"
 BASE = {"hook_event_name":"SessionStart", "session_id":SID, "source":"startup"}
@@ -169,3 +170,27 @@ def test_native_launch_uses_observed_full_command_line(monkeypatch):
     monkeypatch.setattr(psutil,'Process',lambda pid:SimpleNamespace(parents=lambda:[host]))
     assert classify(BASE,{},**native_launch())=='em'
     assert classify(BASE,{'COORDINATOR_PARENT_SESSION_ID':SID},**native_launch())=='worker'
+
+
+@pytest.mark.parametrize("argv,role", [
+    (["vibe-rs", "--auto-approve", "--model", "mistral-large-4-0", "--thinking", "medium"], "em"),
+    (["vibe-rs", "--auto-approve", "--continue"], "em"),
+    (["vibe", "fix the build"], "em"),
+    (["vibe-rs", "--auto-approve", "-p", "hi", "--output", "json"], "unknown"),
+    (["vibe", "--prompt=hi"], "unknown"),
+    (["vibe", "mcp", "list"], "unknown"),
+    ([], "unknown"),
+])
+def test_vibe_launch_role(argv, role):
+    assert agent_role.observed_vibe_launch(argv)["native_role"] == role
+
+
+@pytest.mark.parametrize("argv,role", [
+    (["muse-bin-1.4.25", "--contributor-mode", "off"], "em"),
+    (["muse-bin-1.4.25", "--contributor-mode", "off", "resume", "--last"], "em"),
+    (["muse-bin-1.4.25", "exec", "--contributor-mode", "off", "hi"], "worker"),
+    (["muse-bin-1.4.25", "--model", "muse-wonder-1.0", "exec", "hi"], "worker"),
+    (["muse-bin-1.4.25", "serve"], "unknown"),
+])
+def test_muse_launch_role(argv, role):
+    assert agent_role.observed_muse_launch(argv)["native_role"] == role

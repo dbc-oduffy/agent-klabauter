@@ -4,6 +4,10 @@ Selection is files only (the row's failing test file, touched test files, coveri
 sources). Admission is `classify_runner_footprint` == scoped with no precision or suite hit; anything
 else is `refused` and nothing runs. An empty selection is `nothing-to-run`: there is no fallback to
 any tier. `tests/test_runner_shapes_admitted.py::ADMITTED_HEADS` pins the head table below.
+
+Tests run once, in the repo root, against the shared tree. Dirty paths a selected test can read (its
+import reach for Python, its nearest `package.json` directory for JS) are named in `foreign_holders`; a
+`--committed-head` pass over such dirt is `passed-on-foreign-uncommitted`, never `passed`.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from coordinator_core.bug_blitz.contract import (
     OUTCOME_REFUSED,
     RunnerRecord,
 )
-from coordinator_core.bug_blitz.foreign_edits import foreign_dirty, head_tree, holders_of
+from coordinator_core.bug_blitz.foreign_edits import foreign_dirty, holders_of
 from coordinator_core.git.run import run_git
 from coordinator_core.testing import spawn_depth
 from coordinator_core.win_portability import no_console_creationflags
@@ -154,9 +158,9 @@ def _js_runner(repo_root: Path) -> str:
 def head_for(repo_root: Path, files: Sequence[str]) -> tuple[str, list[str]] | None:
     """(runner label, head argv) for one same-language file group, or None when no head is admitted.
 
-    A Python group runs under the repo's pinned interpreter (`interpreter_pin`); an engine root with no pin
-    runs under the engine interpreter. A declared pin that does not resolve, and a foreign root with no
-    usable pin, admit no head.
+    A Python group runs under the repo's pinned interpreter (`interpreter_pin`); with no pin declared an engine
+    root runs under the engine interpreter and a foreign root under the interpreter `pytest_python` resolves. A
+    declared pin that does not resolve, and a foreign root with no usable interpreter, admit no head.
     """
     if all(_is_py(f) for f in files):
         from coordinator_core.ops.dispatch_emit.interpreter_pin import (
@@ -248,19 +252,8 @@ def _spawn(argv: Sequence[str], cwd: Path, timeout: int) -> tuple[int, str]:
         return _TIMEOUT_EXIT, out + f"\n[TIMEOUT] exceeded {timeout}s\n"
 
 
-def _in_clone(cwd: Path) -> bool:
-    from coordinator_core.bug_blitz.worker_clone import base_sha
-
-    return bool(base_sha(cwd))
-
-
 def _judged_sha(root: Path) -> str:
-    """Sha of the tree a run judges: a worker clone's provisioned sha (no spawn), else `root`'s HEAD; '' when unresolvable."""
-    from coordinator_core.bug_blitz.worker_clone import base_sha
-
-    sha = base_sha(root)
-    if sha:
-        return sha
+    """`root`'s HEAD sha at call time; '' when unresolvable."""
     try:
         proc = run_git(["rev-parse", "HEAD"], cwd=str(root))
     except Exception:
@@ -268,22 +261,11 @@ def _judged_sha(root: Path) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def _clone_pytest(resolved: Sequence[str], cwd: Path) -> tuple[list[str], dict[str, str]]:
-    """(argv, env) for a pytest in a worker clone: the editable install resolves `coordinator_core` to the main
-    checkout, so the clone root leads PYTHONPATH and is the pytest rootdir; outside a clone, unchanged."""
-    env = spawn_depth.child_env(os.environ)
-    argv = list(resolved)
-    if _in_clone(cwd):
-        argv[3:3] = [f"--rootdir={cwd}"]
-        env["PYTHONPATH"] = os.pathsep.join(p for p in (str(cwd), env.get("PYTHONPATH", "")) if p)
-    return argv, env
-
-
 def _spawn_pytest_capped(resolved: Sequence[str], cwd: Path, timeout: int) -> tuple[int, str]:
     """Run a pytest argv inside a capped Job Object with the depth sentinel; `close` always runs, ending the tree."""
     from coordinator_core.diagnostics import contained_run
 
-    argv, env = _clone_pytest(resolved, cwd)
+    argv, env = list(resolved), spawn_depth.child_env(os.environ)
     proc, close = contained_run.spawn_in_capped_job(
         argv,
         popen_kwargs=dict(
@@ -330,9 +312,9 @@ def run(
 ) -> RunnerRecord:
     """Select, admit and run one row's targeted tests; the returned record carries the outcome.
 
-    `committed_head` judges committed HEAD with no uncommitted overlay (the already-fixed and
-    NOT_REPRODUCED question); the default judges HEAD plus the `touched` edits. A `repo_root` that is a
-    provisioned worker clone is judged at its provisioned sha.
+    Tests run once in `repo_root`. The default excludes the row's `touched` edits from dirt; `committed_head`
+    (the already-fixed and NOT_REPRODUCED question) counts them, so a pass over any dirt in reach is
+    `passed-on-foreign-uncommitted`, and an unreadable dirt state is `no-runner`.
     """
     from coordinator_core.testing import tier_t_slots
 
@@ -388,7 +370,7 @@ def run(
         if slot is None:
             print("targeted-test-run: no Tier-T slot free within the wait", file=sys.stderr)
             return record(OUTCOME_NO_RUNNER, runner=runner, argv=flat_argv, selected=selected)
-        outcome, worst, failing, holders = _judge(repo_root, touched, plans, timeout, committed_head)
+        outcome, worst, failing, holders = _judge(repo_root, touched, plans, selected, timeout, committed_head)
     if outcome == OUTCOME_PASSED and not judged_sha:
         print("targeted-test-run: passed, but the judged sha could not be resolved; no `passed` without a base_sha", file=sys.stderr)
         return record(OUTCOME_NO_RUNNER, runner=runner, argv=flat_argv, selected=selected)
@@ -403,72 +385,106 @@ def run(
     )
 
 
-def _judge_committed(repo_root, plans, timeout):
-    """Committed-HEAD verdict: no uncommitted content of any path, the row's own files included, is judged.
+def _package_dir(repo_root: Path, rel: str) -> str:
+    """Repo-relative directory of the nearest `package.json` above `rel`; '' (the whole repo) when none."""
+    d = PurePosixPath(rel).parent
+    while d != PurePosixPath("."):
+        if (repo_root / d / "package.json").is_file():
+            return d.as_posix()
+        d = d.parent
+    return ""
 
-    A clean tree is judged in place. A dirty one is judged in a HEAD tree with no overlay; when that
-    tree cannot be built the verdict is `no-runner`, never the live tree.
+
+def _dirt_in_reach(
+    repo_root: Path, selected: Sequence[str], touched: Sequence[str], committed_head: bool
+) -> list[str] | None:
+    """Dirty paths the selected tests can read; None when `committed_head` cannot read the dirt state.
+
+    Python: `landing_reach.foreign_dirt` over `reach_paths(selected)`, `touched` excluded unless
+    `committed_head`. JS: `foreign_dirty` paths under each selected test's nearest `package.json` directory.
+    `foreign_dirt` never reports untracked paths, so `committed_head` adds each untracked dirty path that is a
+    selected test or a `.py` file beside a reach path. Where reach cannot be read the default falls back to
+    `foreign_dirty`, `committed_head` returns None.
     """
-    try:
-        status = run_git(["status", "--porcelain", "--untracked-files=all"], cwd=str(repo_root))
-        dirty = status.returncode != 0 or bool(status.stdout.strip())
-    except Exception:
-        dirty = True
-    if not dirty:
-        worst, failing = _run_plans(plans, repo_root, timeout)
-        return (OUTCOME_PASSED if worst == 0 else OUTCOME_FAILED), worst, failing, ()
-    try:
-        tree = head_tree(repo_root, ())
-    except Exception as exc:
-        print(f"targeted-test-run: HEAD tree unavailable, refusing to judge the live tree: {exc}", file=sys.stderr)
-        return OUTCOME_NO_RUNNER, None, [], ()
-    try:
-        worst, failing = _run_plans(plans, tree, timeout)
-    finally:
-        shutil.rmtree(tree, ignore_errors=True)
-    return (OUTCOME_PASSED if worst == 0 else OUTCOME_FAILED), worst, failing, ()
+    from coordinator_core.ops.dispatch_emit import landing_reach
+
+    own = [] if committed_head else [n for n in (_normalize(repo_root, t) for t in touched) if n]
+    py = [f for f in selected if _is_py(f)]
+    js = [f for f in selected if not _is_py(f)]
+    found: set[str] = set()
+    status: list[str] | None = None
+
+    def dirty(exclude: Sequence[str]) -> list[str] | None:
+        try:
+            return foreign_dirty(repo_root, exclude, strict=committed_head)
+        except Exception:
+            return None
+
+    if py:
+        try:
+            reach = landing_reach.reach_paths(repo_root, py)
+            found.update(landing_reach.foreign_dirt(repo_root, reach, own))
+            if committed_head:
+                tracked = landing_reach.tracked_paths(repo_root)
+        except Exception:
+            if committed_head:
+                return None
+            found.update(dirty(own) or ())
+        else:
+            if committed_head:
+                status = dirty(())
+                if status is None:
+                    return None
+                reach_dirs = {PurePosixPath(p).parent.as_posix() for p in reach}
+                found.update(
+                    p
+                    for p in status
+                    if p not in tracked
+                    and (p in py or (p.endswith(".py") and PurePosixPath(p).parent.as_posix() in reach_dirs))
+                )
+    if js:
+        status = dirty(own)
+        if status is None:
+            if committed_head:
+                return None
+            status = []
+        for d in {_package_dir(repo_root, f) for f in js}:
+            found.update(p for p in status if not d or p.startswith(d + "/"))
+    return sorted(found)
 
 
-def _judge(repo_root, touched, plans, timeout, committed_head: bool = False):
-    """(outcome, exit code, failing ids, foreign holders): HEAD plus the row's own edits when foreign dirt exists.
-
-    No foreign dirty path (or no HEAD tree obtainable): the live tree is judged as before. A pass at
-    HEAD-plus-own is `passed`; a fail there that passes live is `passed-on-foreign-uncommitted`.
-    """
-    if committed_head:
-        return _judge_committed(repo_root, plans, timeout)
-    foreign: list[str] = []
-    try:
-        foreign = foreign_dirty(repo_root, touched)
-    except Exception:
-        foreign = []
-    if not foreign:
-        worst, failing = _run_plans(plans, repo_root, timeout)
-        return (OUTCOME_PASSED if worst == 0 else OUTCOME_FAILED), worst, failing, ()
-    try:
-        tree = head_tree(repo_root, touched)
-    except Exception as exc:
-        print(f"targeted-test-run: HEAD tree unavailable, judging the live tree: {exc}", file=sys.stderr)
-        worst, failing = _run_plans(plans, repo_root, timeout)
-        return (OUTCOME_PASSED if worst == 0 else OUTCOME_FAILED), worst, failing, ()
-    try:
-        worst, failing = _run_plans(plans, tree, timeout)
-    finally:
-        shutil.rmtree(tree, ignore_errors=True)
-    if worst == 0:
-        return OUTCOME_PASSED, 0, failing, ()
-    live_worst, _ = _run_plans(plans, repo_root, timeout)
-    if live_worst != 0:
-        return OUTCOME_FAILED, worst, failing, ()
+def _holders(repo_root: Path, paths: Sequence[str]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    if not paths:
+        return ()
     from coordinator_core.session import core
 
-    holders = holders_of(repo_root, foreign, core.resolve_session_id(str(repo_root)))
-    return (
-        OUTCOME_FOREIGN_UNCOMMITTED,
-        worst,
-        failing,
-        tuple((p, tuple(h)) for p, h in holders.items()),
-    )
+    held = holders_of(repo_root, paths, core.resolve_session_id(str(repo_root)))
+    return tuple((p, tuple(h)) for p, h in held.items())
+
+
+def _judge(repo_root, touched, plans, selected, timeout, committed_head: bool = False) -> tuple:
+    """(outcome, exit code, failing ids, foreign holders) of one run in `repo_root`.
+
+    Dirt in reach is read before and after the run and the union is used. A failure is `failed`; a pass is
+    `passed`, except that `committed_head` over any dirt (the row's own included) is
+    `passed-on-foreign-uncommitted`. `committed_head` with an unreadable dirt state is `no-runner`.
+    """
+    before = _dirt_in_reach(repo_root, selected, touched, committed_head)
+    if before is None:
+        print("targeted-test-run: dirt state unreadable, refusing to call a committed-head pass", file=sys.stderr)
+        return OUTCOME_NO_RUNNER, None, [], ()
+    worst, failing = _run_plans(plans, repo_root, timeout)
+    after = _dirt_in_reach(repo_root, selected, touched, committed_head)
+    if after is None:
+        print("targeted-test-run: dirt state unreadable, refusing to call a committed-head pass", file=sys.stderr)
+        return OUTCOME_NO_RUNNER, None, [], ()
+    dirt = sorted({*before, *after})
+    holders = _holders(repo_root, dirt)
+    if worst != 0:
+        return OUTCOME_FAILED, worst, failing, holders
+    if committed_head and dirt:
+        return OUTCOME_FOREIGN_UNCOMMITTED, 0, failing, holders
+    return OUTCOME_PASSED, 0, failing, holders
 
 
 def _run_plans(plans, cwd: Path, timeout: int) -> tuple[int, list[str]]:
@@ -490,37 +506,11 @@ def write_record(rec: RunnerRecord, path: Path) -> None:
     path.write_text(json.dumps(rec.to_json(), indent=2) + "\n", encoding="utf-8")
 
 
-def provision_main(argv: Sequence[str]) -> int:
-    """`targeted-test-run provision --repo R --run-id ID --work-root P`: provision the run's worker clone, print
-    `{"work_root": ...}`. Exit 1, stderr naming the cause, when git fails or the clone is not at `P`."""
-    import argparse
-
-    from coordinator_core.bug_blitz import worker_clone
-
-    ap = argparse.ArgumentParser(prog="targeted-test-run provision")
-    ap.add_argument("--repo", required=True)
-    ap.add_argument("--run-id", required=True)
-    ap.add_argument("--work-root", required=True)
-    args = ap.parse_args(list(argv))
-    try:
-        clone = worker_clone.provision(args.repo, args.run_id)
-    except worker_clone.WorkerCloneError as exc:
-        print(f"targeted-test-run provision: {exc}", file=sys.stderr)
-        return 1
-    if clone.resolve() != Path(args.work_root).resolve():
-        print(f"targeted-test-run provision: clone is at {clone}, not the fire args' {args.work_root}", file=sys.stderr)
-        return 1
-    print(json.dumps({"work_root": clone.as_posix()}))
-    return 0
-
-
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI body: exit code per outcome (`contract.EXIT_CODES`), 2 for usage errors; `provision` is its own mode."""
+    """CLI body: exit code per outcome (`contract.EXIT_CODES`), 2 for usage errors."""
     import argparse
 
     raw = list(sys.argv[1:] if argv is None else argv)
-    if raw[:1] == ["provision"]:
-        return provision_main(raw[1:])
     ap = argparse.ArgumentParser(prog="targeted-test-run", description=__doc__)
     ap.add_argument("--repo", required=True)
     ap.add_argument("--row", required=True)

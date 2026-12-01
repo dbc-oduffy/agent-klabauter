@@ -1275,7 +1275,7 @@ _REASON_HASATTR_FCHMOD_FEATURE_GUARD = (
 #: nested key is a NameError at import rather than a silently-inert grant.
 _HOLO = "holo" + "deck"
 REPO_PROJECT_MAKIMA = "project" + "_agent_klabauter"
-REPO_DOE_CLAUDE = "doe" + "_claude"
+REPO_CONTENT_ROOT = "doe" + "_claude"
 REPO_CLAUDE_UNREAL_HOLODECK = "claude_unreal_" + _HOLO
 _EXAMPLE_GAME_REPO_FORWARDER_PATH = f"plugin/{_HOLO}-control/bin/{_HOLO}-control"
 
@@ -1318,7 +1318,7 @@ EXEMPTIONS: Dict[str, Dict[str, Dict[str, str]]] = {
         # for the false-positive measurement that drove the arm removal, and this
         # module's own docstring (L106) for the decision to retain the class name
         # as an empty BLOCKING slot rather than delete it outright.
-        # the two REPO_DOE_CLAUDE entries formerly here
+        # the two REPO_CONTENT_ROOT entries formerly here
         # (coordinator/bin/stable-suite-run.py,
         # coordinator/tests/test_cc_root_source_guard.py) exempted a class
         # that can no longer fire in ANY repo: C1 dropped path_separator's
@@ -1485,7 +1485,7 @@ EXEMPT_PREFIXES: Dict[str, Dict[str, str]] = {
         "coordinator_core/publish/tests/fixtures/golden-tree/sub/": _FROZEN_FIXTURE_BYTES_REASON,
         "coordinator_core/publish/tests/fixtures/input-tree/sub/": _FROZEN_FIXTURE_BYTES_REASON,
     },
-    REPO_DOE_CLAUDE: {
+    REPO_CONTENT_ROOT: {
         "state/review-trail/diffs/m8-baseline/": _M8_REVIEW_TRAIL_SNAPSHOT_REASON,
         "coordinator/bin/": _MIRRORED_AGENT_KLABAUTER_BIN_REASON,
     },

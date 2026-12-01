@@ -28,8 +28,7 @@ def _repo(base: Path, name: str, *, uproject: bool = False, local_md: str | None
     root = base / name
     root.mkdir()
     if uproject:
-        (root / "Game").mkdir()
-        (root / "Game" / "Game.uproject").write_text("{}", encoding="utf-8")
+        (root / "Game.uproject").write_text("{}", encoding="utf-8")
     if local_md is not None:
         (root / "coordinator.local.md").write_text(local_md, encoding="utf-8")
     return root
@@ -81,7 +80,7 @@ def test_json_single_root_shape(cli: ModuleType, tmp_path: Path, capsys: pytest.
     cli.main([str(_four(tmp_path)["seedable"]), "--json"])
     data = json.loads(capsys.readouterr().out)
     assert data["verdict"] == "seedable"
-    assert data["markers"] == ["Game/Game.uproject"]
+    assert data["markers"] == ["Game.uproject"]
     assert data["repair"]["writes"] == {"project_type": "game-dev", "project_subtypes": ["unreal"]}
     assert (data["applied"], data["after"]) == (False, None)
 

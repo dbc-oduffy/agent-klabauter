@@ -264,11 +264,11 @@ def _python_like_stem(stem: str) -> bool:
 
 
 def _is_vibe_host(process) -> bool:
-    """True for the Vibe CLI: the `vibe` console script, or a python-like launcher
-    whose argv names a `vibe` entry script. Never a bare python without a vibe argv element."""
+    """True for the Vibe CLI: the `vibe` console script, the `vibe-rs` binary it execs, or a python-like
+    launcher whose argv names a `vibe` entry script. Never a bare python without a vibe argv element."""
     try:
         stem = process.name().lower().removesuffix(".exe")
-        if stem == "vibe":
+        if stem in ("vibe", "vibe-rs"):
             return True
         if not _python_like_stem(stem):
             return False
@@ -276,6 +276,13 @@ def _is_vibe_host(process) -> bool:
     except Exception:
         return False
     return any(Path(str(arg).replace("\\", "/")).name.lower() in ("vibe", "vibe.exe") for arg in argv[:2])
+
+
+def _vibe_host_at(process):
+    """The nearest Vibe host at or above `process` (the active lock names the `vibe-app-server` child), else None."""
+    if not process.is_running():
+        return None
+    return next((p for p in (process, *process.parents()) if _is_vibe_host(p)), None)
 
 
 def _vibe_host_from_active_lock(sid: str, environ: "Mapping[str, str]") -> "psutil.Process | None":
@@ -288,8 +295,7 @@ def _vibe_host_from_active_lock(sid: str, environ: "Mapping[str, str]") -> "psut
         pid = row.get("process_id") if isinstance(row, dict) and row.get("session_id") == sid else None
         if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
             return None
-        process = psutil.Process(pid)
-        return process if process.is_running() and _is_vibe_host(process) else None
+        return _vibe_host_at(psutil.Process(pid))
     except (OSError, ValueError, psutil.Error):
         return None
 
@@ -432,7 +438,9 @@ def register_current(payload: dict, directory: Path | None = None, *,
         if isinstance(turn, str) and turn.strip():
             evidence["turn_id"] = turn
         record["session_start_model_evidence"] = evidence
-    from coordinator_core.session.agent_role import classify, observed_agy_launch, observed_cli_launch, observed_grok_launch
+    from coordinator_core.session.agent_role import (
+        classify, observed_agy_launch, observed_cli_launch, observed_grok_launch, observed_muse_launch,
+        observed_vibe_launch)
     try:
         argv = host.cmdline()
     except (AttributeError, psutil.Error):
@@ -444,9 +452,9 @@ def register_current(payload: dict, directory: Path | None = None, *,
         classify_payload = {**payload, "session_id": sid}
         record["role"] = classify(classify_payload, environ, **observed_grok_launch(argv))
     elif provider == "mistral":
-        record["role"] = classify(payload, environ, **observed_cli_launch(_vibe_cli_argv(argv)))
+        record["role"] = classify(payload, environ, **observed_vibe_launch(_vibe_cli_argv(argv)))
     elif provider == "muse":
-        record["role"] = classify(payload, environ, **observed_cli_launch(argv))
+        record["role"] = classify(payload, environ, **observed_muse_launch(argv))
     else:
         if argv and Path(argv[0].replace("\\", "/")).stem.lower() == "node":
             argv = argv[1:]  # the launcher script stands in for the codex binary at argv[0]
@@ -610,7 +618,7 @@ def adopt_vibe_session(session_id: str, env: "Mapping[str, str] | None" = None, 
     import psutil
     try:
         from coordinator_core.session import core
-        from coordinator_core.session.agent_role import observed_cli_audience
+        from coordinator_core.session.agent_role import observed_vibe_audience
         sid = _sid(session_id)
         home = vibe_home_dir if vibe_home_dir is not None else Path(os.environ.get("VIBE_HOME") or Path.home() / ".vibe")
         meta = json.loads((home / "logs" / "session" / "unified" / sid / "meta.json").read_text(encoding="utf-8"))
@@ -625,9 +633,8 @@ def adopt_vibe_session(session_id: str, env: "Mapping[str, str] | None" = None, 
         pid = lock.get("process_id")
         if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
             return None
-        host = psutil.Process(pid)
-        if not host.is_running() or not _is_vibe_host(host) \
-                or observed_cli_audience(_vibe_cli_argv(host.cmdline())) != "em":
+        host = _vibe_host_at(psutil.Process(pid))
+        if host is None or observed_vibe_audience(_vibe_cli_argv(host.cmdline())) != "em":
             return None
         payload = {"session_id": sid, "cwd": cwd, "provider": "mistral", "hook_event_name": "SessionStart",
                    "source": "startup"}

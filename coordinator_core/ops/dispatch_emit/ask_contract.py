@@ -953,6 +953,9 @@ RESUME_LEDGER_SINCE_HALT_SHAS_FIELD = "since_halt_shas"
 #: `resume_ledger` verdict key carrying `{row_id: full sha}` from `dispatch.record_halted_run_landed`'s `met_by`:
 #: hand commits at or after the halt, which `since_halt_shas` (checkpoint commits only) never holds.
 RESUME_LEDGER_LANDED_MET_BY_FIELD = "landed_met_by"
+#: `resume_ledger` verdict key carrying `{row_id: {command, output}}` from the marker's `met_by_wired`: the live-run
+#: proof a hand credit recorded, which the verify retry carries onto the judge item as `wired`, `command`, `observed`.
+RESUME_LEDGER_LANDED_MET_BY_WIRED_FIELD = "landed_met_by_wired"
 #: `resume_ledger` verdict key carrying `{row_id: {remaining: [str], evidence: str}}` for blocking rows.
 RESUME_LEDGER_REMAINING_FIELD = "remaining"
 #: `resume_ledger` verdict key carrying the revise note texts, oldest first.

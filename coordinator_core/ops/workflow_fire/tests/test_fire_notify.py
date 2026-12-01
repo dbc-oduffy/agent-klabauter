@@ -147,3 +147,15 @@ def test_input_record_not_mutated() -> None:
     rec = _record(notify_to="cl")
     notify_terminal(rec)
     assert "notified_at" not in rec
+
+
+def test_legacy_driver_done_notice_states_the_duty_and_points_at_fire_status() -> None:
+    roster.bind("cl", "claude", "sess-c")
+    done = notify_terminal(_record(notify_to="cl"))
+    [line] = [json.loads(x) for x in mailbox.drain("sess-c")]
+    text = line["content"]
+    assert done["notify_status"] == "delivered"
+    assert "driver-done" in text and "workflow.fire_status(f1)" in text
+    assert "Confirm from the evidence that the stated task succeeded" in text
+    assert "No run result is held here" in text
+    assert "completed" not in text.replace("not run-completed", "")

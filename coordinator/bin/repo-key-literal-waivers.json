@@ -12,37 +12,9 @@
     },
     {
       "row": "agent-klabauter",
-      "path": "content_root.py",
-      "literal": "repos.content_root",
-      "source": 1,
-      "published": 2
-    },
-    {
-      "row": "agent-klabauter",
-      "path": "content_root.py",
-      "literal": "repos.doe_claude",
-      "source": 1,
-      "published": 0
-    },
-    {
-      "row": "agent-klabauter",
       "path": "frontmatter/schema_drift_watch.py",
       "literal": "repos.project_opticon",
       "source": 1,
-      "published": 0
-    },
-    {
-      "row": "agent-klabauter",
-      "path": "machine_resolver.py",
-      "literal": "repos.content_root",
-      "source": 5,
-      "published": 7
-    },
-    {
-      "row": "agent-klabauter",
-      "path": "machine_resolver.py",
-      "literal": "repos.doe_claude",
-      "source": 2,
       "published": 0
     },
     {
@@ -91,13 +63,6 @@
       "row": "agent-klabauter",
       "path": "ops/check_posix_exec_assumptions.py",
       "literal": "claude_unreal_holodeck",
-      "source": 1,
-      "published": 0
-    },
-    {
-      "row": "agent-klabauter",
-      "path": "ops/check_posix_exec_assumptions.py",
-      "literal": "content_root",
       "source": 1,
       "published": 0
     },

@@ -1241,7 +1241,7 @@ def never_inbox_mirror_refusal(
     doctrine_em_id = _reachable_doctrine_em_id()
     if doctrine_em_id is None:
         # Naming an id that resolves to the mirror again is a bounce; say what is missing instead.
-        lead = f"no doctrine receiver resolves to a working tree on this box (register repos.doe_claude); send {engine_clause}"
+        lead = f"no doctrine receiver resolves to a working tree on this box (register repos.content_root); send {engine_clause}"
     else:
         lead = f"Send coordinator/doctrine topics to {doctrine_em_id}; {engine_clause}"
     return (

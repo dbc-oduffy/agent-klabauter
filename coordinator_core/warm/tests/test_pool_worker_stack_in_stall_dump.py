@@ -169,7 +169,7 @@ def test_worker_that_never_answers_is_named_within_the_wait(tmp_path: Path, monk
     path = server._worker_stack_path(tmp_path, 515151)
     path.parent.mkdir(parents=True)
     path.write_text("")
-    monkeypatch.setattr(server, "_signal_worker_stack", lambda pid: True)
+    monkeypatch.setattr(server, "_signal_worker_stack", lambda pid, stall_dir: True)
 
     started = time.monotonic()
     block = server._collect_worker_stacks(tmp_path, wait=0.1)

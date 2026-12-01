@@ -24,6 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from coordinator_core import baton_index
 from coordinator_core.contract.decision_object.judgment import (
     build_disposition,
     build_judgment_point,
@@ -160,39 +161,30 @@ class _Handoff:
     owns_plan: bool
     fm: bytes
     consumed: bool
+    rel: str = ""
+    title: str = ""
 
 
-def _scan_handoffs(root: Path) -> list[_Handoff]:
-    """Every handoff's routing fields, read once. A still-`open` record carrying a consumed
-    marker in its body is not actionable (REQ-W2/W3), so its body is searched for it."""
-    directory = str(root / "state" / "handoffs")
-    try:
-        names = sorted(os.listdir(directory))
-    except OSError:
-        return []
+def _scan_handoffs(root: Path, index: Optional[baton_index.Index] = None) -> list[_Handoff]:
+    """Every handoff's routing fields, flat folder and month folders, from the baton index. A
+    still-`open` record carrying a consumed marker in its body is not actionable (REQ-W2/W3);
+    the index folds that into `consumed`."""
+    index = index if index is not None else baton_index.load(root)
     rows: list[_Handoff] = []
-    for name in names:
-        if not name.endswith(".md"):
-            continue
-        read = _read_frontmatter(os.path.join(directory, name), with_body=True)
-        if read is None or not read[1]:
-            continue
-        fm, _, body = read
-        status = _value(_raw(fm, "status"))
-        state = _value(_raw(fm, "deployment_state"))
-        listable = status == "open" and state in ("ready_to_fire", "awaiting_gate")
-        consumed = listable and b"onsumed" in body and _CONSUMED_MARKER_RE.search(body) is not None
-        status_tok = _token(_raw(fm, "status"))
+    for rel in sorted(index.handoffs):
+        row = index.handoffs[rel]
         rows.append(
             _Handoff(
-                name,
-                _value(_raw(fm, "created")),
-                status,
-                state,
-                _token(_raw(fm, "deliverable_id")),
-                status_tok in ("open", "claimed"),
-                fm,
-                consumed,
+                rel.rsplit("/", 1)[-1],
+                row.created,
+                row.status,
+                row.state,
+                row.deliverable_id or None,
+                _token(row.status) in ("open", "claimed"),
+                b"",
+                row.consumed,
+                rel,
+                row.title,
             )
         )
     return rows
@@ -201,6 +193,8 @@ def _scan_handoffs(root: Path) -> list[_Handoff]:
 def _title(row: _Handoff) -> str:
     """The display title. A plain one-line scalar is read here; a quoted, folded or block title
     goes through the shipped frontmatter parser, so it renders as the listing does."""
+    if row.title:
+        return row.title
     raw = _raw(row.fm, "title")
     if raw is None:
         return row.name
@@ -228,7 +222,8 @@ def _listing(rows: list[_Handoff], command: str, *, trailing_blank: bool) -> str
     reproduces it; correcting the figure is an R0 amendment, not a P1 call.
     """
     lines = "\n".join(
-        f"- [{_title(r)}](state/handoffs/{r.name}) — {r.state or r.status or 'unknown'}" for r in rows
+        f"- [{_title(r)}]({r.rel or 'state/handoffs/' + r.name}) — {r.state or r.status or 'unknown'}"
+        for r in rows
     ).split("\n")
     if len(lines) <= _LIST_CAP:
         return "\n".join(lines)
@@ -236,8 +231,9 @@ def _listing(rows: list[_Handoff], command: str, *, trailing_blank: bool) -> str
     return "\n".join(lines[:_LIST_CAP]) + f"\n\n+{more} more — run `{command}` to see them all"
 
 
-def _live_ledger_claims(root: Path, names: list[str]) -> set[str]:
-    """Handoff basenames among `names` whose claim-ledger entry has a live holder."""
+def _live_ledger_claims(root: Path, rels: list[str]) -> set[str]:
+    """Repo-relative handoff paths among `rels` whose claim-ledger entry (keyed by basename) has a
+    live holder, resolved at the record's own path."""
     from coordinator_core.git import repo_root as repo_root_seam
 
     common = repo_root_seam.git_common_dir(str(root))
@@ -247,16 +243,15 @@ def _live_ledger_claims(root: Path, names: list[str]) -> set[str]:
         present = set(os.listdir(hub_for_common(Path(common)) / "handoff-claims"))
     except OSError:
         return set()
-    contested = [n for n in names if n in present]
+    contested = [rel for rel in rels if rel.rsplit("/", 1)[-1] in present]
     if not contested:
         return set()
     from coordinator_core.claim_state import resolve_claim_state
 
     return {
-        name
-        for name in contested
-        if resolve_claim_state(root / "state" / "handoffs" / name, common_dir=Path(common)).source
-        == "ledger"
+        rel
+        for rel in contested
+        if resolve_claim_state(root / rel, common_dir=Path(common)).source == "ledger"
     }
 
 
@@ -269,8 +264,8 @@ def _handoff_directives(root: Path, rows: list[_Handoff]) -> list[dict[str, Any]
     gated = [r for r in rows if r.status == "open" and r.state == "awaiting_gate" and not r.consumed]
 
     if ready:
-        claimed = _live_ledger_claims(root, [r.name for r in ready])
-        ready = sorted((r for r in ready if r.name not in claimed), key=lambda r: r.created, reverse=True)
+        claimed = _live_ledger_claims(root, [r.rel for r in ready])
+        ready = sorted((r for r in ready if r.rel not in claimed), key=lambda r: r.created, reverse=True)
     if ready:
         command = "workday-start-handoff-triage ready"
         out.append(_directive("d-handoff-triage-ready", "workday-start-handoff-triage", ["ready"], _listing(ready, command, trailing_blank=True)))
@@ -284,6 +279,32 @@ def _handoff_directives(root: Path, rows: list[_Handoff]) -> list[dict[str, Any]
             detail += "\n--- awaiting_gate, older than 6d ---\n" + _listing(stale, command, trailing_blank=True)
         out.append(_directive("d-handoff-triage-awaiting-gate", "workday-start-handoff-triage", ["awaiting-gate"], detail))
     return out
+
+
+def _unfired_directives(
+    root: Path, index: baton_index.Index, now: Optional[datetime] = None
+) -> list[dict[str, Any]]:
+    """invariant: one line per unfired baton, never capped (PM ruling); the REQ-C12 byte bound excludes this directive."""
+    found = baton_index.unfired(root, index, now or datetime.now(timezone.utc))
+    if not found:
+        return []
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+
+    def authored_here(rel: str) -> bool:
+        read = _read_frontmatter(str(root / rel)) if session else None
+        return read is not None and _token(_raw(read[0], "authoring_session")) == session
+
+    own = [u for u in found if authored_here(u.rel)]
+    rest = [u for u in found if u not in own]
+    lines = [
+        f"- {'(yours) ' if u in own else ''}[{' '.join(truncate_external_text(u.title).split())}]({u.rel})"
+        f" — reviewed and ready, unfired since {u.first_ready_at or u.created}; plan {u.plan}"
+        f"{'; OVERDUE for the Group EM page' if u.overdue else ''}"
+        for u in own + rest
+    ]
+    return [
+        _directive("d-unfired-reviewed-batons", "workday-start-handoff-triage", ["ready"], "\n".join(lines))
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -305,48 +326,36 @@ def _plan_created(token: Optional[str]) -> Optional[date]:
         return None
 
 
-def _plan_directives(root: Path, handoffs: list[_Handoff], today: date) -> list[dict[str, Any]]:
-    """REQ-W4: the tiered orphan census over `docs/plans` — P1 authorized orphans one line each,
-    the P3 parked count, the legacy-unjoinable count, and unrecognized-status plans. A plan is
-    owned when an `open`/`claimed` handoff carries its `deliverable_id`. Each plan's frontmatter
-    is read once.
+def _plan_directives(
+    root: Path, handoffs: list[_Handoff], today: date, index: Optional[baton_index.Index] = None
+) -> list[dict[str, Any]]:
+    """REQ-W4: the tiered orphan census over `docs/plans` and its month folders — P1 authorized
+    orphans one line each, the P3 parked count, the legacy-unjoinable count, and
+    unrecognized-status plans. A plan is owned when an `open`/`claimed` handoff carries its
+    `deliverable_id`. A plan the index reads as terminal is skipped unread.
     """
-    plans_dir = str(root / "docs" / "plans")
-    try:
-        names = sorted(n for n in os.listdir(plans_dir) if n.endswith(".md"))
-    except OSError:
-        return []
-    name_set = frozenset(names)
+    index = index if index is not None else baton_index.load(root)
     owners = {h.deliverable for h in handoffs if h.owns_plan and h.deliverable}
 
     authorized: list[tuple[str, str]] = []
     unrecognized: list[tuple[str, Optional[str]]] = []
     parked = legacy = 0
 
-    for name in names:
-        path = os.path.join(plans_dir, name)
-        read = _read_frontmatter(path)
-        if read is None:
-            continue
-        fm, closed, _ = read
-        status_raw = _raw(fm, "status")
-        if not closed or _is_plan_sidecar(name, name_set):
-            continue
-        status = _token(status_raw)
+    for rel in sorted(index.plans):
+        row = index.plans[rel]
+        status = row.status
         if status in PLAN_ORPHAN_TERMINAL_STATUS:
             continue
-        rel = f"docs/plans/{name}"
         if status not in _KNOWN_NON_TERMINAL_PLAN_STATUSES:
             unrecognized.append((rel, status))
-        deliverable = _token(_raw(fm, "deliverable_id"))
-        if deliverable and deliverable in owners:
+        if row.deliverable_id and row.deliverable_id in owners:
             continue
-        created = _plan_created(_token(_raw(fm, "created")))
+        created = _plan_created(row.created or None)
         if created is not None and created < _CARRY_OBSERVABILITY_FIX_LANDED_ON:
             legacy += 1
             continue
-        authority = _token(_raw(fm, "execution_authorized_by"))
-        if authority not in (None, "", "null"):
+        authority = row.authorized_by
+        if authority not in ("", "null"):
             authorized.append((rel, authority))
             continue
         if ((today - created).days if created is not None else _ORPHAN_AGE_DAYS) >= _ORPHAN_AGE_DAYS:
@@ -355,8 +364,10 @@ def _plan_directives(root: Path, handoffs: list[_Handoff], today: date) -> list[
     out: list[dict[str, Any]] = []
     tiers = [
         f"P1 authorized_orphan: {rel} (execution_authorized_by={truncate_external_text(by)})"
-        for rel, by in authorized
+        for rel, by in authorized[:_LIST_CAP]
     ]
+    if len(authorized) > _LIST_CAP:
+        tiers.append(f"P1 authorized_orphan: +{len(authorized) - _LIST_CAP} more")
     if parked:
         tiers.append(f"P3 parked: {parked} unowned plan(s), no authorization, age >= {_ORPHAN_AGE_DAYS}d")
     if legacy:
@@ -832,8 +843,11 @@ def collect(cadence: str, *, repo_root: Path) -> ReaderResult:
 
     directives += _guarded("addon-health", _addon_health_directives, [])
     directives += _guarded("rag-staleness", _rag_directive, [])
-    handoffs = _guarded("handoffs", lambda: _scan_handoffs(root), [])
-    directives += _guarded("plans", lambda: _plan_directives(root, handoffs, date.today()), [])
+    index = _guarded("baton-index", lambda: baton_index.load(root), None)
+    handoffs = _guarded("handoffs", lambda: _scan_handoffs(root, index), [])
+    if index is not None:
+        directives += _guarded("unfired-batons", lambda: _unfired_directives(root, index), [])
+    directives += _guarded("plans", lambda: _plan_directives(root, handoffs, date.today(), index), [])
     directives += _guarded("handoff-triage", lambda: _handoff_directives(root, handoffs), [])
     reap, dirty_points = _guarded("worktrees", lambda: _worktree_entries(root), ([], []))
     directives += reap

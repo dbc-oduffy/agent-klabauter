@@ -71,6 +71,15 @@ def test_end_event_wakes_only_waiters_naming_it(repo) -> None:
     assert stage_wait.read(repo, "w2")["started"] is False
 
 
+def test_park_keeps_a_commit_landed_blocker_and_a_wake_never_clears_it(repo) -> None:
+    blocker = {"kind": "commit_landed", "ref": "docs/a.md", "base": "a" * 40}
+    rec = stage_wait.park(repo, "w1", [blocker, "b1"], [])
+    assert {"kind": "commit_landed", "ref": "docs/a.md", "base": "a" * 40} in rec["typed_blockers"]
+    assert stage_wait.wake_on_end(repo, "b1") == []
+    assert stage_wait.wake_on_end(repo, "docs/a.md") == []
+    assert [b["kind"] for b in stage_wait.read(repo, "w1")["typed_blockers"]] == ["commit_landed"]
+
+
 def test_expired_reports_deadline(repo) -> None:
     assert stage_wait.expired(repo, "nobody") is False
     stage_wait.park(repo, "waiter", ["b1"], [], now=1000.0)
@@ -232,7 +241,9 @@ def test_run_landed_without_evaluator_stays_parked(repo) -> None:
 
 
 def test_kind_and_action_constants_are_exported() -> None:
-    assert stage_wait.BLOCKER_KINDS == ("run_end", "run_landed", "file_state", "oracle_check", "remote_run")
+    assert stage_wait.BLOCKER_KINDS == (
+        "run_end", "run_landed", "file_state", "oracle_check", "remote_run", "commit_landed",
+    )
     assert stage_wait.RESUME_ACTIONS == ("refire", "close_landed", "notify")
     assert stage_wait.ON_BLOCKER_DEAD == ("surface", "proceed")
 

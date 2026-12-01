@@ -651,7 +651,7 @@ def test_queue_resolves_package_native_with_stripped_path(
 
     def run(argv, **kwargs):
         calls.append(argv)
-        return type("Result", (), {"returncode": 0})()
+        return type("Result", (), {"returncode": 0, "stderr": ""})()
 
     monkeypatch.setattr(pcx.subprocess, "run", run)
     message = "space ; $(echo unsafe) & 'quoted'"

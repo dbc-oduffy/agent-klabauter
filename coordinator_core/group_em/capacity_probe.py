@@ -273,10 +273,39 @@ def _slot_holder(name: str, jobs: list) -> Optional[str]:
     return None
 
 
+_WIN_PREV: dict = {}
+_WIN_COLD_GAP_S = 0.25
+_NO_ROW_LIMIT = 10 ** 6
+
+
+def _attributed_top(rows: list, ppid_map: dict) -> list:
+    """Top `TOP_N` rows by pcpu as `{pid, comm, pcpu, session, repo}`; never raises."""
+    try:
+        top = sorted(rows, key=lambda r: r["pcpu"], reverse=True)[:TOP_N]
+        slim = [{"pid": r["pid"], "comm": r["comm"], "pcpu": r["pcpu"]} for r in top]
+        return box_load.attribute(slim, ppid_map, box_load.read_sessions())
+    except Exception:
+        return []
+
+
+def _windows_top_cpu() -> list:
+    """Spawn-free Windows top CPU from a module-held previous sample; a cold start waits one short gap."""
+    global _WIN_PREV
+    rows, state = box_load.windows_top_processes(_WIN_PREV, _NO_ROW_LIMIT)
+    if not rows and not _WIN_PREV:
+        time.sleep(_WIN_COLD_GAP_S)
+        rows, state = box_load.windows_top_processes(state, _NO_ROW_LIMIT)
+    _WIN_PREV = state
+    return _attributed_top(rows, {r["pid"]: r.get("ppid") for r in rows})
+
+
 def _top_cpu() -> list:
-    return [
-        {"pid": p["pid"], "comm": p["comm"], "pcpu": p["pcpu"]} for p in box_load.top_processes(TOP_N)
-    ]
+    try:
+        if gpu_sample.host_system() == "Windows":
+            return _windows_top_cpu()
+        return _posix_top_cpu(_posix_ps())
+    except Exception:
+        return []
 
 
 def _windows_top_ram() -> list:
@@ -322,27 +351,26 @@ def _windows_top_ram() -> list:
 
 
 def _posix_ps() -> list:
-    """Every process as ``{pid, comm, pcpu, rss_mb}`` from one ``ps`` spawn; ``[]`` on failure."""
-    done = subprocess.run(["ps", "-A", "-o", "pid=,rss=,pcpu=,comm="], stdout=subprocess.PIPE,
+    """Every process as ``{pid, ppid, comm, pcpu, rss_mb}`` from one ``ps`` spawn; ``[]`` on failure."""
+    done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,pcpu=,comm="], stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, timeout=_SPAWN_TIMEOUT_S)
     if done.returncode != 0:
         return []
     rows = []
     for line in done.stdout.decode("utf-8", "replace").splitlines():
-        parts = line.split(None, 3)
-        if len(parts) == 4 and parts[0].isdigit() and parts[1].isdigit():
+        parts = line.split(None, 4)
+        if len(parts) == 5 and parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit():
             try:
-                pcpu = float(parts[2])
+                pcpu = float(parts[3])
             except ValueError:
                 continue
-            rows.append({"pid": int(parts[0]), "comm": parts[3].strip(), "pcpu": pcpu,
-                         "rss_mb": int(parts[1]) // 1024})
+            rows.append({"pid": int(parts[0]), "ppid": int(parts[1]), "comm": parts[4].strip(),
+                         "pcpu": pcpu, "rss_mb": int(parts[2]) // 1024})
     return rows
 
 
 def _posix_top_cpu(rows: list) -> list:
-    top = sorted(rows, key=lambda r: r["pcpu"], reverse=True)[:TOP_N]
-    return [{"pid": r["pid"], "comm": r["comm"], "pcpu": r["pcpu"]} for r in top]
+    return _attributed_top(rows, {r["pid"]: r.get("ppid") for r in rows})
 
 
 def _posix_top_ram(rows: list) -> list:

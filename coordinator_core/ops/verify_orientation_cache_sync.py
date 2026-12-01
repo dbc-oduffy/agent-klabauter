@@ -63,19 +63,12 @@ Negative-spec:
       the bash oracle uses `${#line}` (byte or code-point count depending on
       locale) — these agree under any UTF-8 locale, which is this codebase's
       standard assumption; not re-deriving locale-dependent byte counting.
-    - `*.uproject` detection order (which match is reported when multiple
-      exist) is NOT guaranteed identical to `find`'s traversal order — only
-      presence/absence is a schema-checked fact; the reported path is
-      diagnostic text only, never asserted on.
 """
 
 from __future__ import annotations
 
-import os
 import re
-import subprocess
 import sys
-from pathlib import Path
 from typing import List, Optional, Tuple
 
 from coordinator_core.orientation.regenerate_cache import (
@@ -83,16 +76,7 @@ from coordinator_core.orientation.regenerate_cache import (
     WORKSTREAM_BODY_CAP,
     WORKSTREAM_MAX,
 )
-from coordinator_core.ue_project_detection import (
-    SKIP_SEGMENTS,
-    declared_ue,
-    is_skipped_path,
-)
-from coordinator_core.win_portability import no_console_creationflags
-
-_CREATIONFLAGS = no_console_creationflags()
-
-_SUBPROCESS_TIMEOUT_SECS = 10
+from coordinator_core.ue_project_detection import ue_evidence
 
 ALLOWED_HEADINGS = (
     "Trust caveats",
@@ -142,7 +126,6 @@ _POINTER_RE = re.compile(r"^- .+$")
 _PINBOARD_MAX = 1
 _AUTOPUSH_MAX = 1
 _TRUST_CAVEATS_MAX = 5
-_FIND_MAXDEPTH = 6
 
 
 def is_allowed_heading(heading: str) -> bool:
@@ -294,88 +277,21 @@ def _check_trust_caveats(lines: List[str]) -> Tuple[List[str], List[str], str]:
     return violations, tc_lines, tc_first
 
 
-def _git_ls_files_uproject(repo_root: str) -> Optional[str]:
-    try:
-        result = subprocess.run(
-            ["git", "-C", repo_root, "ls-files", "*.uproject"],
-            capture_output=True,
-            text=True,
-            timeout=_SUBPROCESS_TIMEOUT_SECS,
-            stdin=subprocess.DEVNULL,
-            **_CREATIONFLAGS,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        print(f"skip: _git_ls_files_uproject: result = subprocess.run( failed: {sys.exc_info()[1]}", file=sys.stderr)
-        return None
-    if result.returncode != 0:
-        return None
-    for line in result.stdout.strip().splitlines():
-        if not is_skipped_path(line):
-            return Path(repo_root, line).as_posix()
-    return None
-
-
-def _find_uproject(repo_root: str, *, exclude_git_and_node_modules: bool) -> Optional[str]:
-    root_depth = repo_root.rstrip(os.sep).count(os.sep)
-    matches: List[str] = []
-    for dirpath, dirnames, filenames in os.walk(repo_root):
-        depth = dirpath.rstrip(os.sep).count(os.sep) - root_depth
-        if depth >= _FIND_MAXDEPTH:
-            dirnames[:] = []
-        if exclude_git_and_node_modules:
-            dirnames[:] = [d for d in dirnames if d not in ("node_modules", ".git")]
-        dirnames[:] = [d for d in dirnames if d not in SKIP_SEGMENTS]
-        for fname in filenames:
-            if fname.endswith(".uproject"):
-                matches.append(os.path.join(dirpath, fname))
-        if matches:
-            break
-    return Path(matches[0]).as_posix() if matches else None
-
-
-def _detect_uproject(repo_root: str) -> Optional[str]:
-    if declared_ue(repo_root) is False:
-        return None
-    has_git = _has_git_worktree(repo_root)
-    if has_git:
-        found = _git_ls_files_uproject(repo_root)
-        if found:
-            return found
-        return _find_uproject(repo_root, exclude_git_and_node_modules=True)
-    return _find_uproject(repo_root, exclude_git_and_node_modules=False)
-
-
-def _has_git_worktree(repo_root: str) -> bool:
-    try:
-        result = subprocess.run(
-            ["git", "-C", repo_root, "rev-parse", "--is-inside-work-tree"],
-            capture_output=True,
-            text=True,
-            timeout=_SUBPROCESS_TIMEOUT_SECS,
-            stdin=subprocess.DEVNULL,
-            **_CREATIONFLAGS,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        print(f"skip: _has_git_worktree: result = subprocess.run( failed: {sys.exc_info()[1]}", file=sys.stderr)
-        return False
-    return result.returncode == 0
-
-
 def _check_uproject_guard(
     repo_root: str, tc_lines: List[str], tc_first: str
 ) -> List[str]:
     violations = []
-    uproject_path = _detect_uproject(repo_root)
-    if uproject_path:
+    evidence = ue_evidence(repo_root)
+    if evidence:
         if not tc_lines:
             violations.append(
-                "detector-output missing: *.uproject present in repo "
-                f"({uproject_path}) but ## Trust caveats section absent — "
+                "detector-output missing: Unreal repo "
+                f"({evidence}) but ## Trust caveats section absent — "
                 "regenerate via bin/regenerate-orientation-cache.py"
             )
         elif "Unreal Engine project detected" not in tc_first:
             violations.append(
-                "detector-output corrupted: *.uproject present but first Trust "
+                "detector-output corrupted: Unreal repo but first Trust "
                 f"caveats line does not contain 'Unreal Engine project detected': '{tc_first}'"
             )
     return violations

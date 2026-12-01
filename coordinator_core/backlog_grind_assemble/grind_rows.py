@@ -318,20 +318,14 @@ def cmd_check(rest: list[str]) -> int:
     if batch_rows is None:
         return _usage(f"grind-row check: batch {flags['batch']!r} is not in the manifest script")
 
-    from coordinator_core.bug_blitz.worker_clone import unavailable_rows
-
     stale: list[str] = []
     unavailable: list[str] = []
-    unavailable_images = unavailable_rows(repo_root)
     wanted = set(batch_rows)
     for entry in manifest:
         if entry.get("row_id") not in wanted:
             continue
         row_id = entry.get("row_id")
         entry_path = repo_root / entry.get("path", "")
-        if entry_path.stem in unavailable_images:
-            unavailable.append(row_id)
-            continue
         try:
             current_digest = _sha256_file(entry_path)
         except OSError:
@@ -1712,6 +1706,23 @@ def _cmd_prewrite_commit_params(rest: list[str]) -> int:
     return EXIT_OK
 
 
+def _peer_held_paths(repo_root: Path, paths: list[str]) -> dict[str, list[str]]:
+    """Paths a live peer session holds, mapped to its sids; empty when no sid or claims are unreadable."""
+    if not paths:
+        return {}
+    from coordinator_core.bug_blitz import foreign_edits
+    from coordinator_core.session import core
+
+    try:
+        sid = core.resolve_session_id(str(repo_root))
+        if not sid:
+            return {}
+        holders = foreign_edits.holders_of(repo_root, paths, sid)
+    except Exception:
+        return {}
+    return {p: h for p, h in holders.items() if h != [foreign_edits.UNATTRIBUTED]}
+
+
 def cmd_image(rest: list[str]) -> int:
     """`image --run-id R --row-id I --phase pre|post --repo-root D (--paths-urlenc E | --path P ...)`.
 
@@ -1767,6 +1778,12 @@ def cmd_image(rest: list[str]) -> int:
             return EXIT_REFUSAL
     # A re-run of `pre` after the row began editing must keep the first image, not the edited bytes.
     kept = record.get(phase, {}) if phase == "pre" else {}
+    if phase == "pre":
+        fresh = sorted({p for p in paths if p not in kept})
+        peer_held = _peer_held_paths(repo_root, fresh)
+        if peer_held:
+            print(json.dumps({"peer_held": peer_held}, sort_keys=True))
+            return EXIT_REFUSAL
     shas: dict[str, str | None] = {}
     for p in sorted(set(paths)):
         if p in kept:

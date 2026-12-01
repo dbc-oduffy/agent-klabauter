@@ -21,10 +21,18 @@ def _no_getloadavg(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("raw", ["900", " 900 ", "900.0"])
-def test_a_positive_export_override_wins(monkeypatch, raw) -> None:
+def test_a_larger_export_override_never_raises_the_budget(monkeypatch, raw) -> None:
+    monkeypatch.delenv(cov.EXPORT_TIMEOUT_ENV, raising=False)
+    computed = [cov.export_step_timeout_s(n) for n in (0, 5000)]
     monkeypatch.setenv(cov.EXPORT_TIMEOUT_ENV, raw)
-    assert cov.export_step_timeout_s() == 900
-    assert cov.export_step_timeout_s(5000) == 900
+    assert [cov.export_step_timeout_s(n) for n in (0, 5000)] == [min(900, c) for c in computed]
+
+
+@pytest.mark.parametrize("raw", ["3", " 3 ", "3.0"])
+def test_a_smaller_export_override_narrows_the_budget(monkeypatch, raw) -> None:
+    monkeypatch.setenv(cov.EXPORT_TIMEOUT_ENV, raw)
+    assert cov.export_step_timeout_s() == 3
+    assert cov.export_step_timeout_s(5000) == 3
 
 
 @pytest.mark.parametrize("raw", ["", "0", "-5", "abc", "nan", "inf"])

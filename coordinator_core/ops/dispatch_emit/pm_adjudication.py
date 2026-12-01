@@ -20,7 +20,7 @@ PM_BOUND_HANDBACK_TYPES: tuple[str, ...] = ("needs-judgment", "unclear-direction
 APM_RULING_AGENT_TYPE = "coordinator:apm"
 
 #: The grind's one batched adjudicate call: a plain Sonnet agent, no persona (model: ``STAGE_MODELS["adjudicate"]``).
-ADJUDICATOR_AGENT_TYPE = stages.GENERAL_PURPOSE_AGENT_TYPE
+ADJUDICATOR_AGENT_TYPE = stages.GRIND_WORKER_AGENT_TYPE
 
 #: Must appear in the grind's meta.phases, or the contract linter warns on every emit.
 ADJUDICATE_PHASE_TITLE = "Adjudicate"

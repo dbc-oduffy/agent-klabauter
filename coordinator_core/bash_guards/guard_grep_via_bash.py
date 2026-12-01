@@ -415,7 +415,7 @@ def _composed_advisory(
         guard_name="grep-via-bash-guard",
         summary="BASH-SPAWN ADVISORY: %s" % lede,
         em_text=_em_stamped(
-            "BASH-SPAWN ADVISORY: %s Else, Explore or general-purpose "
+            "BASH-SPAWN ADVISORY: %s Else, Explore "
             "subagent. %s%s"
             % (
                 lede,
@@ -425,7 +425,7 @@ def _composed_advisory(
         ),
         members=(
             AdaptableOffer(
-                template="have an Explore or general-purpose subagent run the search",
+                template="have an Explore subagent run the search",
                 what_to_adapt="the search request",
             ),
             EscalationRoute(

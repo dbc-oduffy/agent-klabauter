@@ -230,13 +230,27 @@ def test_tier_rag_when_installed_by_mcp_settings_dir_or_plugin(tmp_path):
     assert _tier(tmp_path, plugins=[plug]) == "rag"
 
 
-def test_tier_ue_for_ue_addon_example_game_repo_or_ue_repo(tmp_path):
-    assert _tier(tmp_path, mcp=["project-rag", "example-game-repo-control"]) == "ue"
-    assert _tier(tmp_path, mcp=["example-retrieval-repo-ue-addon"]) == "ue"
+_UE_BOX = ["project-rag", "example-retrieval-repo-ue-addon", "example-game-repo-control"]
+
+
+@pytest.mark.parametrize("mcp", [_UE_BOX, ["example-retrieval-repo-ue-addon"], ["example-game-repo-control"]])
+def test_a_non_ue_repo_on_a_ue_box_grades_rag(tmp_path, mcp):
+    assert _tier(tmp_path, mcp=mcp) == "rag"
+
+
+@pytest.mark.parametrize("mcp", [_UE_BOX, ["project-rag"]])
+def test_a_repo_with_a_uproject_grades_ue(tmp_path, mcp):
     ue_root = tmp_path / "uerepo"
     ue_root.mkdir()
     (ue_root / "Game.uproject").write_text("{}", encoding="utf-8")
-    assert _tier(tmp_path, mcp=["project-rag"], root_sub="uerepo") == "ue"
+    assert _tier(tmp_path, mcp=mcp, root_sub="uerepo") == "ue"
+
+
+def test_a_repo_declared_ue_without_a_uproject_grades_ue(tmp_path):
+    ue_root = tmp_path / "declared"
+    ue_root.mkdir()
+    (ue_root / "coordinator.local.md").write_text("---\nproject_type: unreal-engine\n---\n", encoding="utf-8")
+    assert _tier(tmp_path, mcp=_UE_BOX, root_sub="declared") == "ue"
 
 
 def test_ue_repo_without_an_install_stays_none(tmp_path):

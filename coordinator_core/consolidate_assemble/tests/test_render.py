@@ -68,7 +68,8 @@ def test_ascii_only_and_line_length():
     report = render_report(_obj(pts))
     report.encode("ascii")
     assert all(len(ln) <= 200 for ln in report.splitlines())
-    assert "\\u2014" in render_report(_obj([_point("j-absorb-b", None)]))
+    dashed = render_report(_obj([_point("j-absorb-b", None, question="one \u2014 two \u00e9")]))
+    assert "one -- two \\xe9" in dashed
 
 
 def test_commit_and_path_caps_name_omissions():

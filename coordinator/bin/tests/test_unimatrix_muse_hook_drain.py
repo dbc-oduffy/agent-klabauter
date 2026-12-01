@@ -260,3 +260,120 @@ def test_roster_shows_the_registered_name_and_keeps_the_raw_address_as_a_send_al
     (registry / f"{sid}.json").write_text(json.dumps({"provider": "muse", "session_id": sid, "name": REGISTERED,
                                                      "ended_at": 1}))
     assert muse.discover_peers()[0]["name"] == f"muse-{sid}"
+
+
+def _index(muse, rows, *, columns="session_id, session_name, logged_session_name"):
+    import sqlite3
+    db = muse._data_home() / "muse" / "session-index.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    db.unlink(missing_ok=True)
+    conn = sqlite3.connect(db)
+    conn.execute(f"CREATE TABLE sessions ({columns})")
+    if rows:
+        conn.executemany(f"INSERT INTO sessions VALUES ({','.join('?' * len(rows[0]))})", rows)
+    conn.commit()
+    conn.close()
+
+
+def _registered(sid, name):
+    registry = Path(os.environ["COORDINATOR_SETTINGS_HOME"]) / "host-sessions" / "muse"
+    registry.mkdir(parents=True, exist_ok=True)
+    (registry / f"{sid}.json").write_text(json.dumps({"provider": "muse", "session_id": sid, "name": name}))
+
+
+def test_roster_names_the_row_by_muses_own_name_and_keeps_both_former_addresses(root):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    _registered(sid, REGISTERED)
+    _index(muse, [(sid, None, "swift-auriga")])
+    assert muse.discover_peers() == [{"name": "swift-auriga", "vendor": "muse", "target": sid,
+                                      "aliases": [REGISTERED, f"muse-{sid}"]}]
+    assert muse.sid_for_name("swift-auriga") == muse.sid_for_name(REGISTERED) == muse.sid_for_name(f"muse-{sid}") == sid
+    _index(muse, [])
+    assert muse.discover_peers()[0]["name"] == REGISTERED
+
+
+def test_without_a_registry_name_the_raw_address_is_the_only_alias(root):
+    muse, sid, *_ = root
+    _index(muse, [(sid, None, "swift-auriga")])
+    assert muse.roster_row(sid) == {"name": "swift-auriga", "vendor": "muse", "target": sid, "aliases": [f"muse-{sid}"]}
+
+
+def test_an_explicit_session_name_beats_the_logged_one_and_an_empty_one_does_not(root):
+    muse, sid, *_ = root
+    _index(muse, [(sid, "chosen", "logged")])
+    assert muse.display_name(sid) == "chosen"
+    _index(muse, [(sid, "", "logged")])
+    assert muse.display_name(sid) == "logged"
+
+
+@pytest.mark.parametrize("case", ["no_db", "no_table", "no_column", "no_row", "unsafe", "dotted", "empty"])
+def test_an_unreadable_or_unsafe_name_falls_back_to_the_registry_row(root, case):
+    muse, sid, *_ = root
+    _registered(sid, REGISTERED)
+    db = muse._data_home() / "muse" / "session-index.db"
+    if case == "no_table":
+        db.parent.mkdir(parents=True, exist_ok=True)
+        import sqlite3
+        sqlite3.connect(db).close()
+    elif case == "no_column":
+        _index(muse, [(sid, "x")], columns="session_id, session_name")
+    elif case == "no_row":
+        _index(muse, [(str(uuid.uuid4()), None, "swift-auriga")])
+    elif case != "no_db":
+        _index(muse, [(sid, None, {"unsafe": "has space", "dotted": "swift.auriga", "empty": ""}[case])])
+    assert muse.display_name(sid) is None
+    assert muse.roster_row(sid)["name"] == REGISTERED
+
+
+def test_two_live_roots_sharing_a_name_both_keep_their_registry_form(root):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    other = str(uuid.uuid4())
+    (muse._legs() / f"{other}.json").write_text((muse._legs() / f"{sid}.json").read_text().replace(sid, other))
+    _index(muse, [(sid, None, "twin"), (other, None, "twin")])
+    shown = {sid: "twin", other: "twin"}
+    assert muse.roster_row(sid, shown)["name"] == f"muse-{sid}"
+    assert muse.roster_row(other, shown)["name"] == f"muse-{other}"
+    assert muse.roster_row(sid, {sid: "twin", other: None})["name"] == "twin"
+
+
+def test_a_name_equal_to_another_roots_address_is_dropped(root):
+    muse, sid, *_ = root
+    other = str(uuid.uuid4())
+    _registered(other, REGISTERED)
+    for taken in (REGISTERED, f"muse-{other}", other):
+        assert muse.roster_row(sid, {sid: taken, other: None})["name"] == f"muse-{sid}"
+    assert muse.roster_row(sid, {sid: "free", other: None})["name"] == "free"
+
+
+def test_a_locked_index_keeps_the_last_good_name_and_a_clean_read_replaces_it(root):
+    import sqlite3
+    muse, sid, *_ = root
+    _index(muse, [(sid, None, "first")])
+    assert muse.display_name(sid) == "first"
+    lock = sqlite3.connect(muse._data_home() / "muse" / "session-index.db", isolation_level=None)
+    lock.execute("BEGIN EXCLUSIVE")
+    try:
+        assert muse.display_name(sid) == "first"
+    finally:
+        lock.execute("ROLLBACK")
+        lock.close()
+    conn = sqlite3.connect(muse._data_home() / "muse" / "session-index.db")
+    conn.execute("UPDATE sessions SET logged_session_name = 'second'")
+    conn.commit()
+    conn.close()
+    assert muse.display_name(sid) == "second"
+
+
+def test_the_announced_name_is_the_roster_name(root, engine):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    _index(muse, [(sid, None, "swift-auriga")])
+    def register(payload):
+        _registered(sid, REGISTERED)
+        return {"address_version": 1, "name": REGISTERED}
+    engine[1].register_current = register
+    (out,) = announce(root, engine, "UserPromptSubmit")
+    assert "Your Unimatrix session name is swift-auriga." in out["hookSpecificOutput"]["additionalContext"]
+    assert muse.discover_peers()[0]["name"] == "swift-auriga"

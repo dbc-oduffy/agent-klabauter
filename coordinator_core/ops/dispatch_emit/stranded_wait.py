@@ -10,12 +10,15 @@ its waiter's record stays `started: false`. The warm idle tick calls `on_idle_ti
 - a dead blocker: `on_blocker_dead: surface` holds the park (`status: attention`, one `pending_oracle` PM flag,
   never `proceeded_without`); the flag's removal ends it, `resumed_by: pm`. `proceed` refires a dead owner up to
   the cap, then records it under `proceeded_without` and drops it, so the wait always ends.
+- a halted owner whose work is landed (`unlanded_ask.landed_work`) is not refired: its blocker is dropped as cleared,
+  or a `close_landed` waiter is held for the PM.
 
 Stat/json reads only; no git, no spawn, no sleep. Only a `close_landed` resume spawns, and only on that event.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -23,7 +26,8 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
-from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, run_token, stage_wait
+from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, refire_budget, run_token, stage_wait
 
 SOURCE = "stranded-wait"
 
@@ -34,6 +38,8 @@ MAX_STRANDED_REFIRES = pending_oracle.MAX_AUTO_REFIRES
 REFIRE_COOLDOWN_S = 900.0
 
 STATUS_ATTENTION = "attention"
+
+ROSTER_FILE = "unlanded-repos.json"
 
 # invariant: an attention park never expires; `stage_wait.expired` reads this deadline.
 _ATTENTION_DEADLINE_S = 10 * 365 * 24 * 3600.0
@@ -219,32 +225,55 @@ def _attention_tick(root: Path, path: Path, record: dict, actions: list, resumes
         actions.append({"waiter": path.stem, "owner": held.get("ref"), "action": "pm-resolved"})
 
 
+def _cap_branch(root: Path, path: Path, record: dict, owner: str) -> dict:
+    """With the record locked and no refire left for `owner`: `action: cap` under a surface policy, else drop
+    the owner and start the record when nothing else blocks it."""
+    if record.get("on_blocker_dead", stage_wait.ON_BLOCKER_DEAD[0]) != "proceed":
+        return {"waiter": path.stem, "owner": owner, "action": "cap"}
+    gone = {(b["kind"], b["ref"]) for b in stage_wait.typed_blockers(record) if b["ref"] == owner}
+    woken = _drop_and_start(root, path, record, set(), gone)
+    return {"waiter": path.stem, "owner": owner, "action": "proceed-without-owner", "woken": woken}
+
+
 def _owner_refire(
     root: Path, path: Path, owner: str, sizing_rel: str, marker_mtime: float, now: float,
 ) -> Optional[dict]:
     """Spool one refire of `owner` for the waiter record at `path`, or end its wait on the owner past the cap.
 
     Returns the action dict, plus `woken` when the record started; `action: cap` when the cap is spent under a
-    surface policy (the caller holds the waiter for the PM); None when a refire is still outstanding."""
+    surface policy (the caller holds the waiter for the PM); None when a refire is still outstanding, or when
+    this sweep's one uncached `landed_work` verdict is spent (the owner is looked at again next sweep).
+
+    An owner whose work is landed at HEAD (`unlanded_ask.landed_work`) is never refired: its blocker is dropped as
+    cleared, or the waiter is held for the PM when its `resume_action` is `close_landed` (no sha to ship at)."""
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    landed = unlanded_ask.landed_work(root, owner, (unlanded_ask._sizing_info(root, sizing_rel) or {}).get("plan"))
+    if landed is None:
+        return None
     with stage_wait._lock, stage_wait._record_lock(path):
         record = stage_wait.read(root, path.stem)
         if not record or record.get("started") or owner not in (record.get("blockers") or ()):
             return None
+        if landed:
+            if record.get("resume_action") == "close_landed":
+                return {"waiter": path.stem, "owner": owner, "action": "cap"}
+            gone = {(b["kind"], b["ref"]) for b in stage_wait.typed_blockers(record) if b["ref"] == owner}
+            woken = _drop_and_start(root, path, record, gone, set())
+            return {"waiter": path.stem, "owner": owner, "action": "owner-landed", "woken": woken}
         counts = dict(record.get("owner_refires") or {})
         stamps = dict(record.get("owner_refire_at") or {})
         done = int(counts.get(owner, 0))
         if _cooling(record, owner, marker_mtime, now):
             return None
         if done >= MAX_STRANDED_REFIRES:
-            if record.get("on_blocker_dead", stage_wait.ON_BLOCKER_DEAD[0]) != "proceed":
-                return {"waiter": path.stem, "owner": owner, "action": "cap"}
-            gone = {(b["kind"], b["ref"]) for b in stage_wait.typed_blockers(record) if b["ref"] == owner}
-            woken = _drop_and_start(root, path, record, set(), gone)
-            return {"waiter": path.stem, "owner": owner, "action": "proceed-without-owner", "woken": woken}
+            return _cap_branch(root, path, record, owner)
         attempt = done + 1
-        pending_oracle.spool_refire(
+        spooled = pending_oracle.spool_refire(
             root, owner, sizing_rel, attempt, source=SOURCE, reason="stranded-wait: owner halted",
         )
+        if not spooled and refire_budget.spent(root, sizing_rel):
+            return _cap_branch(root, path, record, owner)
         counts[owner] = attempt
         stamps[owner] = now
         record["owner_refires"], record["owner_refire_at"] = counts, stamps
@@ -314,6 +343,9 @@ def sweep(root: Path, now: Optional[float] = None) -> list[dict]:
     `wake`, `attention`, `pm-resolved`), each with its `waiter` and `owner`. Idempotent: a second pass with
     nothing changed acts on nothing."""
     moment = time.time() if now is None else now
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    unlanded_ask.new_landed_window()
     directory = stage_wait._wait_dir(Path(root))
     if directory is None:
         return []
@@ -337,13 +369,73 @@ def sweep(root: Path, now: Optional[float] = None) -> list[dict]:
     return actions
 
 
-def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
-    """Run `sweep` over each served repo; True when any wait was acted on. Never raises."""
-    any_acted = False
+def _roster_path() -> Optional[Path]:
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        return settings_home() / ROSTER_FILE
+    except Exception:  # noqa: BLE001 -- no settings home: only served repos are swept
+        return None
+
+
+def _recorded_repos(path: Path) -> set:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    repos = data.get("repos") if isinstance(data, dict) else None
+    return {r for r in repos if isinstance(r, str)} if isinstance(repos, list) else set()
+
+
+def _roster(served: list) -> list:
+    """Served repos plus the ones recorded in the settings-home `unlanded-repos.json`; a served repo not yet
+    recorded is added there (atomic, written on change). Recorded roots that no longer exist are skipped, not
+    dropped."""
+    path = _roster_path()
+    names = {str(r) for r in served}
+    if path is None:
+        return sorted(names)
+    recorded = _recorded_repos(path)
+    if not names <= recorded:
+        try:
+            atomic_write_bytes(
+                path, json.dumps({"repos": sorted(recorded | names)}).encode("utf-8"), preserve_mode=False
+            )
+        except OSError:
+            _log.warning("unlanded-repos roster write failed", exc_info=True)
+    return sorted(r for r in recorded | names if os.path.isdir(r))
+
+
+def _unlanded_pass(repos: list, now: Optional[float]) -> bool:
+    """`unlanded_ask.tick` and `baton_page.tick` over `repos`; each call is guarded so one failure stops no other."""
+    from coordinator_core import baton_page
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    acted = False
     for repo in repos:
+        for name, tick in (("unlanded-ask", unlanded_ask.tick), ("baton-page", baton_page.tick)):
+            try:
+                if tick(Path(repo), now):
+                    acted = True
+            except Exception:  # noqa: BLE001 -- one repo's or tick's failure must not stop the others
+                _log.warning("%s tick failed for %s", name, repo, exc_info=True)
+    return acted
+
+
+def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
+    """Run `sweep` over each served repo, then `unlanded_ask.tick` and `baton_page.tick` over the served plus
+    recorded repos; True when any wait was acted on or either tick acted. Never raises."""
+    served = list(repos)
+    any_acted = False
+    for repo in served:
         try:
             if sweep(Path(str(repo)), now):
                 any_acted = True
         except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the idle tick
             _log.warning("stranded-wait sweep failed for %s", repo, exc_info=True)
+    try:
+        if _unlanded_pass(_roster(served), now):
+            any_acted = True
+    except Exception:  # noqa: BLE001 -- no unlanded-ask failure may escape the idle tick
+        _log.warning("unlanded-ask pass failed", exc_info=True)
     return any_acted

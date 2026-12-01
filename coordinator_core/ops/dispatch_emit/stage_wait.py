@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Mapping, Optional
 
-BLOCKER_KINDS = ("run_end", "run_landed", "file_state", "oracle_check", "remote_run")
+BLOCKER_KINDS = ("run_end", "run_landed", "file_state", "oracle_check", "remote_run", "commit_landed")
 RESUME_ACTIONS = ("refire", "close_landed", "notify")
 ON_BLOCKER_DEAD = ("surface", "proceed")
 
@@ -299,11 +299,17 @@ def _wake_one(root: Path, path: Path, ended_run_id: str) -> Optional[dict]:
         return None
     if not isinstance(record, dict) or record.get("started"):
         return None
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
     typed = typed_blockers(record)
-    hit = [b for b in typed if b["ref"] == ended_run_id and b["kind"] in _END_KINDS]
+    hit = [
+        b for b in typed
+        if b["kind"] in _END_KINDS
+        and (b["ref"] == ended_run_id or blocker_check.spool_minted_run(root, b["ref"]) == ended_run_id)
+    ]
     if not hit:
         return None
-    cleared = [b for b in hit if b["kind"] == "run_end" or _landed_cleared(root, b["ref"])]
+    cleared = [b for b in hit if b["kind"] == "run_end" or _landed_cleared(root, ended_run_id)]
     if not cleared:
         return None
     left = [b for b in typed if not any(b is c for c in cleared)]

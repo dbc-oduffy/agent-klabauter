@@ -71,3 +71,24 @@ def test_tui_route_uses_remote_queue_without_socket_probe(monkeypatch):
     monkeypatch.setattr(pcx.WsClient,'connect',forbidden)
     assert asyncio.run(pcx.codex_turn('unused.sock','native-uuid','hello',tui_held=True,timeout=.1))=='answer'
     assert calls[0][0][1:4]==['--remote','unix://','queue']
+
+def _dead_daemon(monkeypatch,start_code):
+    calls=setup_cli(monkeypatch);ok=pcx.subprocess.run;argvs=[]
+    def run(argv,**kwargs):
+        argvs.append(argv)
+        if argv[1:]==['app-server','daemon','start']:return subprocess.CompletedProcess(argv,start_code,'','')
+        if len(argvs)==1:return subprocess.CompletedProcess(argv,1,'','Error: failed to connect to remote app server at x')
+        return ok(argv,**kwargs)
+    monkeypatch.setattr(pcx.subprocess,'run',run);monkeypatch.setattr(pcx.sys,'platform','darwin')
+    return argvs
+
+def test_a_dead_daemon_is_started_once_and_the_queue_retried(monkeypatch):
+    argvs=_dead_daemon(monkeypatch,0)
+    assert asyncio.run(pcx.queue_turn('native-uuid','hello',timeout=.02,interval=.001))=='answer'
+    assert [a[1:3] for a in argvs]==[['--remote','unix://'],['app-server','daemon'],['--remote','unix://']]
+
+def test_a_daemon_that_will_not_start_leaves_the_queue_failed(monkeypatch):
+    argvs=_dead_daemon(monkeypatch,1)
+    with pytest.raises(pcx.QueueFailed):
+        asyncio.run(pcx.queue_turn('native-uuid','hello',timeout=.02,interval=.001))
+    assert len(argvs)==2

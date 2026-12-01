@@ -134,16 +134,31 @@ def test_fixture_only_uproject_is_silent(tmp_path: Path) -> None:
     assert not (tmp_path / ".claude" / "settings.json").exists()
 
 
+def test_declared_unreal_without_a_uproject_banners_under_the_repo_name(tmp_path: Path) -> None:
+    repo = tmp_path / "example-game-repo-like"
+    repo.mkdir()
+    (repo / "coordinator.local.md").write_text("---\nproject_type: unreal-engine\n---\n", encoding="utf-8")
+
+    assert "UE PROJECT DETECTED (example-game-repo-like)" in mod.run(str(repo), "unused").banner
+
+
 def test_declared_non_ue_suppresses_banner_and_write(tmp_path: Path) -> None:
     (tmp_path / "Game.uproject").write_text("{}", encoding="utf-8")
-    (tmp_path / "coordinator.local.md").write_text(
-        "---\nproject_type: general\n---\n", encoding="utf-8"
-    )
+    (tmp_path / "coordinator.local.md").write_text("---\nproject_type: general\n---\n", encoding="utf-8")
 
     result = mod.run(str(tmp_path), "unused")
 
-    assert result.banner == ""
-    assert result.stderr_lines == []
+    assert result.banner == "" and result.stderr_lines == []
+    assert not (tmp_path / ".claude").exists()
+
+
+def test_uproject_below_the_root_is_silent(tmp_path: Path) -> None:
+    (tmp_path / "Game").mkdir()
+    (tmp_path / "Game" / "Game.uproject").write_text("{}", encoding="utf-8")
+
+    result = mod.run(str(tmp_path), "unused")
+
+    assert result.banner == "" and result.stderr_lines == []
     assert not (tmp_path / ".claude").exists()
 
 

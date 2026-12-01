@@ -21,9 +21,9 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
-from coordinator_core.ue_project_detection import LOCAL_MD_RELPATHS
 
 ROUTE_TABLE_RELPATH = ".claude/route-table.json"
+_ROUTING_RELPATHS = (".claude/coordinator.local.md", "coordinator.local.md")
 
 _ON_MISMATCH = ("refuse", "redirect")
 _LEVELS = ("warn", "strict")
@@ -800,7 +800,7 @@ def read_review_routing(
     repo_root: "str | os.PathLike[str]", writes: Sequence[str] = ()
 ) -> Optional[str]:
     """`review_routing` from the frontmatter of `<repo>/.claude/coordinator.local.md`, else of
-    `<repo>/coordinator.local.md` (`LOCAL_MD_RELPATHS`); the first file carrying a non-blank key wins.
+    `<repo>/coordinator.local.md` (`_ROUTING_RELPATHS`); the first file carrying a non-blank key wins.
 
     Scalar form: a `plugin:agent` string, returned whatever `writes` is. List form: entries
     `{paths: [glob], reviewer: plugin:agent}`; returns the reviewer of the first entry whose glob
@@ -809,7 +809,7 @@ def read_review_routing(
     Raises `RouteTableError` for a malformed value.
     """
     norm = [_posix(w) for w in writes]
-    for rel in LOCAL_MD_RELPATHS:
+    for rel in _ROUTING_RELPATHS:
         path = Path(repo_root) / rel
         value = _routing_value(path)
         if value is None:

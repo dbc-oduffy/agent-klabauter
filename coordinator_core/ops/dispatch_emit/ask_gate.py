@@ -30,7 +30,6 @@ from coordinator_core.ops.dispatch_emit import design_route
 from coordinator_core.ops.dispatch_emit import stage_family as _stage_family
 from coordinator_core.ops.dispatch_emit.ask_exclusions import excluded_paths
 
-RESUME_EXCLUDE_FIELD = "exclude"
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ALL_LANDED_HALT_KIND,
     HALT_MISALIGNED,
@@ -109,6 +108,9 @@ from coordinator_core.ops.dispatch_emit.sizing_fire import (
     set_fleet_mode_provider,
 )
 from coordinator_core.session.mode_resolution import resolve_mode
+
+RESUME_EXCLUDE_FIELD = "exclude"
+CHAIN_KEPT_DIFFERS_KEY = "chain_kept_differs_from_head"
 
 
 def resolve_fleet_interaction_mode() -> Optional[str]:
@@ -1533,6 +1535,13 @@ def _unserved_revise_rows(revised: Sequence[str], remaining: Mapping, unclaimed:
     return out
 
 
+def _chain_kept_differs(repo_root: Path, run_id: str) -> bool:
+    """True when a kept or evicted blob of the halted run's chain is not at HEAD (``land_run.chain_blobs_off_head``)."""
+    from coordinator_core.ops.dispatch_emit.land_run import chain_blobs_off_head
+
+    return bool(chain_blobs_off_head(repo_root, run_id))
+
+
 def _resume_ledger(
     sizing: dict, halt, repo_root: Path, run_id: Optional[str] = None, sizing_rel: Optional[str] = None
 ) -> Optional[dict]:
@@ -1612,6 +1621,7 @@ def _resume_ledger(
         RESUME_LEDGER_UNLANDED_FIELD: list(halt.unlanded),
         RESUME_LEDGER_NOTES_FIELD: notes,
         RESUME_EXCLUDE_FIELD: list(excluded_paths(sizing)),
+        CHAIN_KEPT_DIFFERS_KEY: _chain_kept_differs(Path(repo_root), halt.run_id),
     }
     landed_met_by = {} if halt.run_id == ALL_LANDED_NO_RUN else _landed_met_by(Path(repo_root), halt.run_id)
     if landed_met_by:

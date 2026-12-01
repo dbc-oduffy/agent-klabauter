@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Callable, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit import rag_use as _rag_use
+from coordinator_core.ops.dispatch_emit.bg_isolation import HALT_BG_ISOLATION_REFUSED
 
 HALT_UE_RETRIEVAL_MISSING = _rag_use.HALT_UE_RETRIEVAL_MISSING
 HALT_UE_RETRIEVAL_CHECK_FAILED = _rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED
@@ -106,6 +107,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # commit_stage_halt.halt_run_on_unrecorded_end: the run ended with no halt record; a refire resumes the kept work.
     "run-ended-unrecorded": (MECHANICAL, "refire-resumes-kept-work"),
     "citation_unbacked": (DECISION, None),
+    "research_belt": (DECISION, None),
     # ask_gate: the bound plan's spine derives zero dispatchable rows; a refire re-derives the same spine, so the plan needs an edit.
     "nothing-executable": (DECISION, None),
     # staged_stall.halt_stalled: a staged run silent past the stall bound; a refire resumes the kept work.
@@ -114,6 +116,24 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "cancelled": (MECHANICAL, "refire-resumes-kept-work"),
     # A 0-test verdict halts before commit; the cause repeats on a bare refire, so the fix is the EM's.
     "test_infra_failure": (DECISION, None),
+    HALT_BG_ISOLATION_REFUSED: (DECISION, None),
+    # The fire or stage ended without finishing: kept work stands, and a refire resumes it.
+    "fire_ended": (MECHANICAL, "refire-resumes-kept-work"),
+    "run_failed": (MECHANICAL, "refire-resumes-kept-work"),
+    "stage_pending_unresolved": (MECHANICAL, "refire-resumes-kept-work"),
+    # The halted record carries the computed next_action (refire, re-review, or replan to the widened scope).
+    "premise_widened": (MECHANICAL, "refire-replans-widened-scope"),
+    "outside_footprint": (MECHANICAL, "refire-replans-widened-scope"),
+    "reviewer_unready": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "no_dispatchable_executor": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "review_scope_empty": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    # A bounded read or write stalled and the reply is typed retry-safe: the same call is the remedy.
+    "halt-read-indeterminate": (MECHANICAL, "retry-safe-recall"),
+    "halt-write-indeterminate": (MECHANICAL, "retry-safe-recall"),
+    # The refusal names the fields to add; re-halting with them is the remedy.
+    "halt-no-cause": (MECHANICAL, "refusal-names-fields-to-re-halt-with"),
+    # Direction-class and landed-state kinds stay DECISION rows; IRREVERSIBLE_KINDS cites each harm.
+    "plan-not-continuable": (DECISION, None),
 }
 
 #: Class label of a kind whose continuing would do irreversible harm or commit an unasked direction.
@@ -157,6 +177,13 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
     # A zero-test verdict never judged the bytes: a refire repeats the cause, so continuing to commit ships unverified work.
     "test_infra_failure": "a test leg ran zero tests: committing proceeds on bytes no test judged",
     "citation_unbacked": "docs-check found citations the corpus does not back: continuing ships unbacked claims",
+    "research_belt": "a declared research-belt agent could not do its job: continuing plans or lands UE work from model memory, unchecked against the research",
+    HALT_BG_ISOLATION_REFUSED: "the harness background-session isolation guard refused a write: a refire from the same session reproduces it, and the isolation setting is the user's",
+    # Direction-class: the answer rewrites the sizing's or plan's own scope, which no engine step owns.
+    "nothing-executable": "the bound plan's spine derives zero dispatchable rows: a refire re-derives the same spine, and dispatching anyway claims rows complete that no one executed",
+    "plan-not-continuable": "the sizing cites an ended or missing plan: resuming it revives finished work, and dropping the `plan:` edge rewrites the sizing's scope",
+    # Landed state: the commit stands and cannot be un-landed by a refire.
+    "post_land_tripwire_red": "a tripwire the land skipped went red on the landed sha: the commit stands, and continuing builds on a sha a guard flagged",
 }
 
 #: kind -> the PM ruling that keeps it a refusal. Never a recoverable debt; the stop_after refusal is the only one.

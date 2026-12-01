@@ -250,6 +250,38 @@ def build_close_block(
     return block
 
 
+def with_validation(
+    block: dict[str, Any],
+    sizing_text: Optional[str],
+    root: Optional[Union[str, os.PathLike]] = None,
+) -> dict[str, Any]:
+    """Set ``block["validation"]`` from the block's own legs, open parts and missing receipts, and return *block*.
+
+    ``ran`` is each ``ran`` or ``discharged`` leg; ``not_checked`` is each ``failed``, ``queued``,
+    ``not-applicable`` and ``session-bound`` leg with its status and detail, after the open parts and
+    missing receipts. Call it after the block's last mutation.
+    """
+    from coordinator_core.ops.dispatch_emit.run_end_validation import build_validation
+
+    legs = block.get("legs") if isinstance(block.get("legs"), Mapping) else {}
+
+    def _named(leg: str, entry: Mapping[str, Any], with_status: bool) -> str:
+        detail = str(entry.get("detail") or "")
+        head = f"{leg} [{entry.get('status')}]" if with_status else leg
+        return f"{head}: {detail}" if detail else head
+
+    ran = [_named(leg, e, False) for leg, e in legs.items() if e.get("status") in ("ran", "discharged")]
+    unchecked: list[str] = []
+    for status in ("failed", "queued", "session-bound", "not-applicable"):
+        unchecked += [_named(leg, e, True) for leg, e in legs.items() if e.get("status") == status]
+    parts = [f"open part: {p}" for p in block.get("open_parts") or []]
+    receipts = [f"missing receipt: {r}" for r in block.get("missing_receipts") or []]
+    block["validation"] = build_validation(
+        sizing_text, ran=ran, not_checked=[*parts, *receipts, *unchecked], root=root
+    )
+    return block
+
+
 def receipt_inputs(sizing_text: Optional[str]) -> tuple[Optional[str], Optional[str]]:
     """``(arm, tshirt)`` of a sizing document for ``build_close_block``; unreadable or unsized is
     ``(None, None)``, which makes every stage mandatory."""

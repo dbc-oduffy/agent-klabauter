@@ -1,5 +1,5 @@
-"""`machine-local get` answers for repos.content_root and its pre-rename
-key from either key, matching machine_resolver.registry_get.
+"""`machine-local get` resolves only repos.content_root: a box storing only the
+pre-rename key resolves nothing.
 
 Spec backlink: docs/research/2026-10-16-unclear-claude-author-registry-key.md
 """
@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 _SRC = Path(__file__).resolve().parents[2] / "templates" / "bin" / "_machine_local.py"
+_OLD_KEY = "doe" + "_claude"
 
 
 @pytest.fixture
@@ -31,27 +32,31 @@ def _registry(tmp_path: Path, monkeypatch, key: str) -> Path:
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
     monkeypatch.delenv("REPO_CONTENT_ROOT", raising=False)
-    monkeypatch.delenv("REPO_DOE_CLAUDE", raising=False)
+    monkeypatch.delenv("REPO_" + _OLD_KEY.upper(), raising=False)
     return target
 
 
-@pytest.mark.parametrize(
-    "stored,asked",
-    [
-        ("content_root", "repos.content_root"),
-        ("content_root", "repos.doe_claude"),  # private-name-ok: upgrade-box fixture
-        ("content_root", "repos.content_root"),
-        ("content_root", "repos.doe_claude"),  # private-name-ok: upgrade-box fixture
-    ],
-)
-def test_get_falls_back_across_the_key_pair(ml, tmp_path, monkeypatch, stored, asked):
-    target = _registry(tmp_path, monkeypatch, stored)
-    rc, val = ml.resolve_one(asked)
+def test_content_root_key_resolves(ml, tmp_path, monkeypatch):
+    target = _registry(tmp_path, monkeypatch, "content_root")
+    rc, val = ml.resolve_one("repos.content_root")
+    assert rc == ml.EXIT_OK
+    assert Path(val) == target
+
+
+def test_a_box_storing_only_the_old_key_resolves_nothing(ml, tmp_path, monkeypatch):
+    _registry(tmp_path, monkeypatch, _OLD_KEY)
+    rc, _ = ml.resolve_one("repos.content_root")
+    assert rc == ml.EXIT_NOT_FOUND
+
+
+def test_the_old_key_still_answers_for_itself_only(ml, tmp_path, monkeypatch):
+    target = _registry(tmp_path, monkeypatch, _OLD_KEY)
+    rc, val = ml.resolve_one("repos." + _OLD_KEY)
     assert rc == ml.EXIT_OK
     assert Path(val) == target
 
 
 def test_unrelated_repo_key_does_not_fall_back(ml, tmp_path, monkeypatch):
-    _registry(tmp_path, monkeypatch, "content_root")
+    _registry(tmp_path, monkeypatch, _OLD_KEY)
     rc, _ = ml.resolve_one("repos.no_such_repo_xyz")
     assert rc == ml.EXIT_NOT_FOUND

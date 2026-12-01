@@ -2066,6 +2066,20 @@ def migrate_legacy_content_root() -> None:
         print(f"MIGRATED [content-root] {result.value} (from {result.source}); wrote {', '.join(result.written)}")
 
 
+def report_content_root_stale() -> None:
+    """Print one line per pre-rename content-root key or environment variable this box holds; read only."""
+    try:
+        from coordinator_core.content_root_stale import render, stale_findings
+        from coordinator_core.machine_resolver import _registry_get_exact
+
+        findings = stale_findings(os.environ, _registry_get_exact)
+    except Exception as exc:
+        print(f"[ADVISORY] content-root stale check skipped ({exc}).", file=sys.stderr)
+        return
+    if findings:
+        print(f"STALE [content-root] {render(findings)}")
+
+
 #: Registry keys naming the content SOURCE checkout, tried in order, when the
 #: sibling-dir default turns out to be a registered publish mirror.
 _PLUGIN_SOURCE_PATH_KEY = "plugin.mirrors.coordinator-claude.source_path"
@@ -6179,6 +6193,7 @@ def main(argv: list[str]) -> int:
         return host_rc or 0
 
     migrate_legacy_content_root()
+    report_content_root_stale()
 
     if not args.register_only:
         print("=== agent-klabauter setup (standalone) ===")

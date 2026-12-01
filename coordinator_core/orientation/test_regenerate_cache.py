@@ -1767,27 +1767,14 @@ def test_build_cache_starts_at_most_three_git_processes(tmp_path: Path, monkeypa
     assert not any("find" in argv[0] for argv in started)
 
 
-def test_untracked_uproject_found_at_root_and_one_level_only(tmp_path: Path) -> None:
+def test_uproject_found_at_the_root_only(tmp_path: Path) -> None:
     repo = _make_repo(tmp_path)
-    nested = repo / "a" / "b"
-    nested.mkdir(parents=True)
-    (nested / "Deep.uproject").write_text("{}", encoding="utf-8")
-    assert mod.detect_uproject(repo) == ""
-
     (repo / "Game").mkdir()
     (repo / "Game" / "Game.uproject").write_text("{}", encoding="utf-8")
-    assert mod.detect_uproject(repo) == "Game/Game.uproject"
+    assert mod.detect_uproject(repo) == ""
 
     (repo / "Root.uproject").write_text("{}", encoding="utf-8")
     assert mod.detect_uproject(repo) == "Root.uproject"
-
-
-def test_uproject_inside_git_dir_and_node_modules_is_skipped(tmp_path: Path) -> None:
-    repo = _make_repo(tmp_path)
-    (repo / "node_modules").mkdir()
-    (repo / "node_modules" / "X.uproject").write_text("{}", encoding="utf-8")
-    (repo / ".git" / "X.uproject").write_text("{}", encoding="utf-8")
-    assert mod.detect_uproject(repo) == ""
 
 
 def _track(repo: Path, *paths: str) -> None:
@@ -1807,23 +1794,9 @@ def test_tracked_fixture_uproject_is_not_detected_and_no_caveat(tmp_path: Path) 
     assert "Unreal Engine project detected" not in out
 
 
-def test_untracked_fixture_uproject_one_level_down_is_skipped(tmp_path: Path) -> None:
+def test_declared_non_ue_wins_over_a_root_uproject(tmp_path: Path) -> None:
     repo = _make_repo(tmp_path)
-    (repo / "fixtures").mkdir()
-    (repo / "fixtures" / "Foo.uproject").write_text("{}", encoding="utf-8")
-    assert mod.detect_uproject(repo) == ""
-    (repo / "tests").mkdir()
-    (repo / "tests" / "Bar.uproject").write_text("{}", encoding="utf-8")
-    assert mod.detect_uproject(repo) == ""
-
-
-def test_declared_non_ue_project_type_wins_over_tracked_uproject(tmp_path: Path) -> None:
-    repo = _make_repo(tmp_path)
-    (repo / "Game").mkdir()
-    (repo / "Game" / "Game.uproject").write_text("{}", encoding="utf-8")
-    (repo / ".git").rmdir()
-    _track(repo, "Game/Game.uproject")
-    assert mod.detect_uproject(repo) == "Game/Game.uproject"
+    (repo / "Game.uproject").write_text("{}", encoding="utf-8")
     (repo / "coordinator.local.md").write_text("---\nproject_type: general\n---\n", encoding="utf-8")
     assert mod.detect_uproject(repo) == ""
     out = mod.build_cache(invoker="handoff", repo_root=repo)["output"]

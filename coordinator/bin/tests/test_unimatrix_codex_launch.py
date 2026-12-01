@@ -204,16 +204,24 @@ def test_existing_server_native_payload_model_wins_over_history(monkeypatch, inh
     assert ("launch expectation unavailable" in status) is not inherited_expectation
 
 
-@pytest.mark.parametrize("branch", ["existing-server", "no-server", "windows"])
-def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, branch):
+PRIVATE_SOCK = "/tmp/codex-sess-x/s"  # abs-path-ok: synthetic socket path fixture, never opened
+
+
+@pytest.mark.parametrize("branch", ["private", "start-fails", "windows"])
+def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, capsys, branch):
+    from coordinator_core.codex_status import session_server
+
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setenv("COORDINATOR_CODEX_EXPECTED_MODEL", "")
+    monkeypatch.setenv(session_server.SOCK_ENV, "/stale/sock")
+    monkeypatch.setenv(session_server.HOST_PID_ENV, "1")
     (tmp_path / "models_cache.json").write_text('{"models": [{"slug": "gpt-6.2-sol"}]}')
     (tmp_path / "config.toml").write_text('model = "gpt-6-luna"\n[profiles.fast]\nmodel = "gpt-6-luna"\n')
     monkeypatch.setattr(launch.shutil, "which", lambda n: "codex.exe")
     monkeypatch.setattr(launch, "Path", type(tmp_path))
     import coordinator_core.codex_runner.codex_spawn_env
     seen = []
+    starts = []
     monkeypatch.setattr(launch.os, "execv", lambda p, argv: seen.append(argv))
     def call(argv, **kw):
         assert not kw.get("creationflags", 0) & getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -221,13 +229,119 @@ def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, branch
         return 0
     monkeypatch.setattr(launch.subprocess, "call", call)
     monkeypatch.setattr(launch.os, "name", "nt" if branch == "windows" else "posix")
+    monkeypatch.setattr(launch, "interactive_terminal", lambda: True)
+    def start(codex, host_pid, env, ready):
+        starts.append((codex, host_pid, env, ready))
+        if branch == "start-fails":
+            raise RuntimeError("no socket")
+        return PRIVATE_SOCK
+    monkeypatch.setattr(session_server, "start", start)
     def daemon(*args):
         pytest.fail("standard session must not depend on shared server environment")
     monkeypatch.setattr(launch, "ensure_daemon", daemon)
     launch.main(["--profile", "fast"])
-    assert seen[0][-2:] == ["--model", "gpt-6.2-sol"]
-    assert "--remote" not in seen[0]
+    model = ["--profile", "fast", "--model", "gpt-6.2-sol"]
     assert os.environ["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-sol"
+    assert session_server.SOCK_ENV not in os.environ and session_server.HOST_PID_ENV not in os.environ
+    if branch == "private":
+        assert seen == [["codex.exe", "--remote", f"unix://{PRIVATE_SOCK}", *model]]
+        (codex, host_pid, env, ready), = starts
+        assert (codex, host_pid, ready) == ("codex.exe", os.getpid(), launch.READY_SECONDS)
+        assert env["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-sol"
+        assert session_server.SOCK_ENV not in env
+    else:
+        assert seen == [["codex.exe", *model]]
+        assert (len(starts) == 1) == (branch == "start-fails")
+    if branch == "start-fails":
+        assert "starting codex embedded" in capsys.readouterr().err
+
+
+def _private_posix(monkeypatch, *, tty=True, start_result=PRIVATE_SOCK):
+    from coordinator_core.codex_status import session_server
+
+    monkeypatch.setattr(launch.shutil, "which", lambda n: "/bin/codex")
+    monkeypatch.setattr(launch.os, "name", "posix")
+    monkeypatch.setattr(launch, "interactive_terminal", lambda: tty)
+    monkeypatch.setattr(launch, "ensure_daemon", lambda *a, **k: pytest.fail("shared daemon is never used"))
+    starts, execed = [], []
+    monkeypatch.setattr(session_server, "start", lambda *a: starts.append(a) or start_result)
+    monkeypatch.setattr(launch.os, "execv", lambda p, argv: execed.append(argv))
+    return starts, execed
+
+
+@pytest.mark.parametrize("args", [[], ["resume", "--last"], ["fork", "--last"], ["a prompt"],
+                                  ["--", "exec"], ["-c", "a=b", "-c", "agents.x=1"],
+                                  ["--enable", "foo", "--search"]])
+def test_interactive_launch_attaches_to_the_private_server(monkeypatch, args):
+    starts, execed = _private_posix(monkeypatch)
+    launch.main(args)
+    assert len(starts) == 1
+    assert execed[0][:3] == ["/bin/codex", "--remote", f"unix://{PRIVATE_SOCK}"]
+
+
+@pytest.mark.parametrize("args", [["exec", "hi"], ["--cd", "/w", "review"], ["login"], ["help"],
+                                  ["-c", "a=b", "mcp", "list"], ["resume", "--help"], ["--version"]])
+def test_non_interactive_subcommands_run_embedded_silently(monkeypatch, capsys, args):
+    starts, execed = _private_posix(monkeypatch)
+    launch.main(args)
+    assert starts == [] and "--remote" not in execed[0] and capsys.readouterr().err.count("embedded") == 0
+
+
+@pytest.mark.parametrize("option", [["--no-daemon"], ["--add-dir", "/x"], ["--add-dir=/x"], ["--oss"],
+                                    ["--local-provider", "ollama"], ["--worktree"],
+                                    ["-c", 'sandbox_workspace_write.writable_roots=["/x"]'],
+                                    ["--config=sandbox_workspace_write.writable_roots=[]"]])
+def test_options_codex_refuses_with_remote_run_embedded_with_a_notice(monkeypatch, capsys, option):
+    starts, execed = _private_posix(monkeypatch)
+    launch.main(option)
+    assert starts == [] and execed[0][0] == "/bin/codex" and "--remote" not in execed[0]
+    assert "starting codex embedded" in capsys.readouterr().err
+    assert os.environ[launch.EXPECTED_MODEL_ENV] == "gpt-6.2-sol"
+
+
+def test_a_refused_option_after_the_prompt_separator_is_prompt_text(monkeypatch):
+    starts, execed = _private_posix(monkeypatch)
+    launch.main(["--", "--oss"])
+    assert len(starts) == 1 and execed[0][1] == "--remote"
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("boom"), OSError("denied")])
+def test_failed_private_start_runs_embedded_with_the_expectation(monkeypatch, capsys, failure):
+    from coordinator_core.codex_status import session_server
+
+    starts, execed = _private_posix(monkeypatch)
+    monkeypatch.setattr(session_server, "start", lambda *a: (_ for _ in ()).throw(failure))
+    launch.main([])
+    assert execed == [["/bin/codex", "--model", "gpt-6.2-sol"]]
+    assert "boom" in capsys.readouterr().err or isinstance(failure, OSError)
+    assert os.environ[launch.EXPECTED_MODEL_ENV] == "gpt-6.2-sol"
+
+
+def test_non_terminal_streams_run_embedded_silently(monkeypatch, capsys):
+    starts, execed = _private_posix(monkeypatch, tty=False)
+    launch.main([])
+    assert starts == [] and execed == [["/bin/codex", "--model", "gpt-6.2-sol"]]
+    assert "starting codex embedded" not in capsys.readouterr().err
+
+
+def test_explicit_remote_never_starts_a_private_server_and_drops_inherited_session_env(monkeypatch):
+    from coordinator_core.codex_status import session_server
+
+    starts, execed = _private_posix(monkeypatch)
+    monkeypatch.setenv(session_server.SOCK_ENV, "/stale")
+    monkeypatch.setenv(session_server.HOST_PID_ENV, "1")
+    launch.main(["--remote", "unix:///mine.sock"])
+    assert starts == [] and execed[0][:3] == ["/bin/codex", "--remote", "unix:///mine.sock"]
+    assert session_server.SOCK_ENV not in os.environ and session_server.HOST_PID_ENV not in os.environ
+
+
+@pytest.mark.parametrize("args, expected", [
+    ([], None), (["resume", "--last"], "resume"), (["-m", "exec", "fork"], "fork"),
+    (["-c", "a=b", "exec"], "exec"), (["--model=x", "hello"], "hello"), (["--", "exec"], None),
+    (["--cd", "/w", "--", "exec"], None), (["-i"], None),
+])
+def test_first_positional_skips_option_values_and_stops_at_the_separator(args, expected):
+    assert launch.first_positional(args) == expected
 
 
 def test_native_unavailable_default_model_failure_is_propagated(tmp_path, monkeypatch, capsys):

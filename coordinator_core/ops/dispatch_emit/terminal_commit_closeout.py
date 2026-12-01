@@ -834,7 +834,7 @@ def _close_block(ctx: dict, reply: dict) -> dict:
                 continue  # unpaid on a landed run: build_close_block reads it not-applicable
             legs.setdefault(leg, _leg("failed", why))
         legs.update(ctx["presets"])
-    from coordinator_core.ops.dispatch_emit.run_close import receipt_inputs
+    from coordinator_core.ops.dispatch_emit.run_close import receipt_inputs, with_validation
     from coordinator_core.ops.dispatch_emit.run_close_parts import close_from_sizing_text
 
     root = Path(ctx["root"])
@@ -864,7 +864,7 @@ def _close_block(ctx: dict, reply: dict) -> dict:
         )
         if siblings is not None:
             block["siblings"] = siblings
-    return block
+    return with_validation(block, sizing_text, root)
 
 
 def _release_siblings_at_landing(close_ctx: Optional[dict], sha: str) -> None:

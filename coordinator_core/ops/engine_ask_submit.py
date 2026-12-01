@@ -15,7 +15,11 @@ Completion defaults to the submitting session UUID; notify_to explicitly overrid
 An empty params object reads the object in `.coordinator-local/em-submit.json` under the repo; a missing file
 is created as an empty-ask scaffold and refused as `bad-request` naming that path, a non-object file likewise. Non-empty params are used as given.
 
-Reply, never empty: `{run_id, script_path, sha256}` (plus `fire_args`, `detached_steps`, and `fire` when
+`after_run` ({run_id, kind?, repo?} or a list; kinds run_end, run_landed, commit_landed with `ref`; a run id may be `spool:<id>`)
+holds a single `ask` or `sizing` until those blockers clear, as does a live run whose writes overlap the submission's. A held
+submission is stored with this call's backend, executor, notify_to, session and private engine, and the engine fires it with no caller session.
+
+Reply, never empty: `{queued: true, spool_id, blockers}` for a held submission, `{run_id, script_path, sha256}` (plus `fire_args`, `detached_steps`, and `fire` when
 `fire` is not false) or `{refused, reason}` with `refused` in `_engine_ask_gates.REFUSAL_CODES`. A fire that
 is refused or raises after a successful submit keeps the run handle and adds `fire_error` naming the cause.
 
@@ -36,7 +40,7 @@ _SCAFFOLD = {"ask": "", "ask_source": "pm"}
 
 _EXTRA_KEYS = (
     "em_context", "context", "brief", "brief_file", "route_preference", "em_rationale", "em_size",
-    "stop_after", "chatty", "cross_repo_approved", "supersedes", "writes", "resume_run_id", "resume_in_place", "takeover", "fresh",
+    "stop_after", "chatty", "cross_repo_approved", "supersedes", "writes", "resume_run_id", "resume_in_place", "takeover", "fresh", "after_run",
 )
 _KNOWN_KEYS = frozenset(
     ("ask", "sizing", "ask_source", "session_id", "caller", "cwd", "repo", "agent_id", "fire", "notify_to", "executor", "backend", "private_engine", *_EXTRA_KEYS)
@@ -192,7 +196,14 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
         agent_id=params.get("agent_id"),
         require_em=True,
         extras={k: params.get(k) for k in _EXTRA_KEYS},
+        queue_fire={
+            "backend": backend, "executor": executor, "notify_to": target,
+            "caller_session_id": params.get("session_id"), "private_engine": private_spec,
+            "start": params.get("fire", True),
+        },
     )
+    if isinstance(reply, dict) and reply.get("queued"):
+        return reply
     if not isinstance(reply, dict) or (
         "refused" not in reply and not (reply.get("script_path") and reply.get("sha256"))
     ):

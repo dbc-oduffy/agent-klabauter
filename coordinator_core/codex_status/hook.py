@@ -17,6 +17,7 @@ from coordinator_core.session import external_registry
 from .__main__ import snapshot
 from .collect import load, save, bind_subagent_stop
 from .model import warn
+from . import session_server
 from .render import render
 from coordinator_core.group_em.atomic_record import holder_lock
 from coordinator_core._settings_home import settings_home
@@ -67,6 +68,9 @@ def apply_title(value: dict, cwd: str) -> dict:
     if preserve is None:
         return {"updated": False, "reason": "owned original-task preservation API is unavailable"}
     argv = CodexAdapter().proxy_argv()
+    record = session_server.read_record(sid) or session_server.read_record(value.get("thread_id"))
+    if record:
+        argv = [*argv, "--sock", record["sock"]]
     with codex_app_server._connect(argv, timeout=HANDSHAKE_TIMEOUT_S) as connection:
         deadline = time.monotonic() + REQUEST_TIMEOUT_S
         params = {"limit": 256}

@@ -1657,12 +1657,14 @@ def _em_discharge(
 
 def _premise_record(
     plan_path: str, row_id: str, verdict: object, ref: object, worktree: Path, repo_root: Path,
-    added_scope: object = None,
+    added_scope: object = None, writes: object = None,
 ) -> dict:
     """Apply the premise-record verb: write ``premises.<row_id> = {verdict, ref, recorded_at}``
     to the evidence sidecar, read back by ``premise_gate.read_premise_verdicts``.
 
     ``widened`` (confirmed, but the evidence adds scope) additionally requires ``added_scope``.
+    Optional ``writes`` is a list of repo-relative POSIX file paths the dependents edit, stored as
+    ``premises.<row_id>.writes``; a non-list, absolute, ``..`` or directory-shaped entry is refused.
     Writes only the sidecar. A later record for the same row replaces the earlier one.
     """
     try:
@@ -1705,6 +1707,21 @@ def _premise_record(
     }
     if norm == "widened":
         entry["added_scope"] = added_scope.strip()
+    if writes is not None:
+        if not isinstance(writes, list):
+            return _err(f"premise-record: 'writes' must be a list of repo-relative file paths, got {writes!r}")
+        clean: list = []
+        for item in writes:
+            if not isinstance(item, str) or not item.strip():
+                return _err(f"premise-record: 'writes' entry {item!r} is not a non-empty path string")
+            rel = item.strip().replace("\\", "/")
+            parts = rel.split("/")
+            if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel) or ".." in parts:
+                return _err(f"premise-record: 'writes' entry {item!r} must be repo-relative with no '..'")
+            if rel.endswith("/"):
+                return _err(f"premise-record: 'writes' entry {item!r} is directory-shaped; name files")
+            clean.append(rel)
+        entry["writes"] = clean
 
     def mutate(old_text: str) -> str:
         try:
@@ -3201,8 +3218,9 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
                    memo-send, operator and non-open rows; a repeat is a no-op
                    (applied false).
         premise-record : id (str), verdict ('yes'|'no'|'widened'), ref (str,
-                   non-empty), added_scope (str, required for 'widened') —
-                   writes `premises.<id>` {verdict, ref, recorded_at[, added_scope]}
+                   non-empty), added_scope (str, required for 'widened'),
+                   writes (list of repo-relative file paths, optional) —
+                   writes `premises.<id>` {verdict, ref, recorded_at[, added_scope][, writes]}
                    to the evidence sidecar; a repeat replaces. Refuses unknown id
                    and any other verdict.
         note     : id (str), text (str, non-empty) — sets the row's `note`
@@ -3377,6 +3395,7 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
             worktree,
             repo_root,
             params.get("added_scope"),
+            params.get("writes"),
         )
 
     if verb == "clear-gate":

@@ -247,6 +247,7 @@ from coordinator_core.warm.client import (
     _machine_local_read_deadline,
     _machine_local_timeout_response,
     _op_may_mutate,
+    _replay_op_name,
     scrub_test_env,
 )
 from coordinator_core.warm import dispatch_ack
@@ -1696,6 +1697,7 @@ def _pool_dispatch_worker(
     claim = _claim_path(claim_dir, dispatch_key)
     if claim is not None and not _take_claim(claim, os.getpid()):
         return {_NOT_DISPATCHED_MARKER: True}
+    _record_current_op(msg)
     _declare_queue_wait(stamp, msg.get("method") if isinstance(msg, dict) else None)
     probe_root, probe_source = _stall_probe_root(msg)
     disarm = _arm_stall_dump(stall_secs, claim, probe_root, probe_source)
@@ -3084,8 +3086,8 @@ def _effective_method(msg: Any) -> Any:
         return entrypoint
     if entrypoint and entrypoint != _DEFAULT_DOOR_ENTRYPOINT:
         return entrypoint if isinstance(entrypoint, str) else method
-    if isinstance(argv, list) and argv and isinstance(argv[0], str):
-        return argv[0]
+    if isinstance(argv, list) and argv:
+        return _replay_op_name({"method": method, "params": {"argv": argv}})
     return method
 
 
@@ -3646,7 +3648,7 @@ def _running_phase_diagnosis(claim: Optional[Path], stderr_dir, stall_dir=None) 
 
 
 _RECONCILE_COMMAND_TEMPLATE = (
-    '"${{COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}}/bin/coordinator-invoke" '
+    '"${{COORDINATOR_SETTINGS_HOME:-$HOME/{home_name}}}/bin/coordinator-invoke" '
     "{method} '{{\"key\":\"{key}\",\"wait_secs\":{wait},"
     "\"expect_engine\":{{\"pid\":{pid},\"boot_ns\":{boot_ns}}}}}' --bare"
 )
@@ -3667,7 +3669,10 @@ def _with_reconcile_route(envelope: dict, dispatch_key: Optional[str]) -> dict:
     data["reconcile"] = _REQUEST_STATUS_METHOD
     data["engine_pid"] = os.getpid()
     data["engine_boot_ns"] = _ack_store.boot_ns
+    from coordinator_core._settings_home import settings_home_basename
+
     data["reconcile_command"] = _RECONCILE_COMMAND_TEMPLATE.format(
+        home_name=settings_home_basename(),
         method=_REQUEST_STATUS_METHOD,
         key=dispatch_key,
         wait=int(_POOL_RESULT_DEADLINE_SECS),
@@ -3857,26 +3862,123 @@ def _bind_worker_stderr_log(stderr_dir) -> None:
     sys.stderr = fh
 
 
-def _read_stderr_tail(stderr_dir, pid: int) -> str:
-    """Last `_WORKER_STDERR_TAIL_BYTES` of a worker's stderr log; consumes the
-    log. Empty string when there is none. Never raises."""
+_WORKER_CRASHES_DIRNAME = "worker-crashes"
+
+#: Newest crash records kept under `<stall_dir>/worker-crashes`; older ones are deleted.
+WORKER_CRASH_KEEP = 20
+
+#: Tail of a worker log scanned for the fatal-handler header.
+_WORKER_CRASH_SCAN_BYTES = 1 << 20
+
+_FATAL_MARK = b"Fatal Python error"
+
+
+def _record_current_op(msg: Any) -> None:
+    """Write `op: <effective method> <utc ts>` to this worker's stderr log, so a fatal-signal dump
+    is followed by the op that was running. The log is line-buffered: the line is on disk before
+    the op starts. No-op without a bound log. Never raises."""
+    fh = _WORKER_STDERR_FILE
+    if fh is None:
+        return
+    try:
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        fh.write(f"op: {_effective_method(msg)} {stamp}\n")
+    except Exception:  # noqa: BLE001 -- a diagnostics line never fails an op
+        pass
+
+
+def _trim_worker_crashes(crash_dir: Path) -> None:
+    try:
+        with os.scandir(crash_dir) as it:
+            names = [e.name for e in it if e.name.endswith(".log")]
+    except Exception:  # noqa: BLE001
+        return
+    aged = []
+    for n in names:
+        try:
+            aged.append((os.stat(crash_dir / n).st_mtime, n))
+        except OSError:
+            continue
+    aged.sort(reverse=True)
+    for _mtime, old in aged[WORKER_CRASH_KEEP:]:
+        try:
+            (crash_dir / old).unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def _retain_worker_crash(log: Path, stall_dir, pid: int) -> Optional[Path]:
+    """Move a dead worker's stderr log to `<stall_dir>/worker-crashes/<pid>-<utc>.log` and trim the
+    directory to `WORKER_CRASH_KEEP`. None when the move failed (the log is then deleted). Never raises."""
+    try:
+        crash_dir = Path(stall_dir) / _WORKER_CRASHES_DIRNAME
+        crash_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        target = crash_dir / f"{pid}-{stamp}.log"
+        try:
+            os.replace(log, target)
+        except OSError:
+            shutil.copyfile(log, target)
+            log.unlink(missing_ok=True)
+        _trim_worker_crashes(crash_dir)
+        return target
+    except Exception:  # noqa: BLE001
+        try:
+            log.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def _log_has_fatal(path: Path) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _WORKER_CRASH_SCAN_BYTES))
+            return _FATAL_MARK in fh.read()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _consume_worker_stderr(
+    stderr_dir, pid: int, stall_dir=None, exitcode: Optional[int] = None
+) -> tuple:
+    """`(tail, crash_record)` for a dead worker: the last `_WORKER_STDERR_TAIL_BYTES` of its stderr
+    log, and the path the log was moved to under `<stall_dir>/worker-crashes` when the worker exited
+    non-zero or the log holds a fatal-handler dump. A clean or empty log is deleted; no `stall_dir`
+    also deletes. `("", None)` when there is no log. Never raises."""
     if not stderr_dir:
-        return ""
+        return "", None
     path = _worker_stderr_log(stderr_dir, pid)
     try:
         with open(path, "rb") as fh:
             fh.seek(0, os.SEEK_END)
             fh.seek(max(0, fh.tell() - _WORKER_STDERR_TAIL_BYTES))
             tail = fh.read().decode("utf-8", errors="replace")
-        path.unlink(missing_ok=True)
-        return tail
     except Exception:  # noqa: BLE001
-        return ""
-
-
-def _prune_worker_stderr_logs(stderr_dir) -> None:
+        return "", None
+    record = None
     try:
+        crashed = (exitcode not in (None, 0)) or _log_has_fatal(path)
+        if stall_dir and crashed and path.stat().st_size > 0:
+            record = _retain_worker_crash(path, stall_dir, pid)
+        path.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
+    return tail, record
+
+
+def _prune_worker_stderr_logs(stderr_dir, stall_dir=None) -> None:
+    """Clear stale per-worker logs at pool build; a log holding a fatal-handler dump is moved to
+    `<stall_dir>/worker-crashes` first, so a death only the rebuild sees is still retained.
+    `stall_dir` defaults to the `stall-dumps` sibling of `stderr_dir`."""
+    try:
+        if stall_dir is None:
+            stall_dir = Path(stderr_dir).parent / _STALL_DUMPS_DIRNAME
         for stale in Path(stderr_dir).glob("*.log"):
+            if stall_dir and _log_has_fatal(stale):
+                pid = int(stale.stem) if stale.stem.isdigit() else 0
+                _retain_worker_crash(stale, stall_dir, pid)
             stale.unlink(missing_ok=True)
     except Exception:  # noqa: BLE001
         pass
@@ -3902,6 +4004,37 @@ def _worker_stack_event_name(pid: int) -> str:
     return f"Local\\agent-klabauter-warm-worker-stacks-{pid}"
 
 
+def _worker_stack_fifo_path(stall_dir, pid: int) -> Path:
+    return Path(stall_dir) / _WORKER_STACKS_DIRNAME / f"{pid}.fifo"
+
+
+def _append_rendered_stacks(fh, header: str = "") -> None:
+    """Append `header` and every thread's rendered stack to `fh`; a failed dump never stops the worker."""
+    try:
+        fh.write(f"{header}{_render_all_thread_stacks()}")
+        fh.flush()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _worker_stack_fifo_loop(fd: int, fh) -> None:
+    """POSIX: append this worker's stacks to `fh` once per read of the request FIFO `fd`.
+
+    Trap: a Python thread needs the GIL to render, so a worker wedged inside a C call that never
+    releases it answers nothing; the server's record then names that worker as unanswering.
+    """
+    while True:
+        try:
+            data = os.read(fd, 4096)
+        except InterruptedError:
+            continue
+        except OSError:
+            return
+        if not data:
+            return
+        _append_rendered_stacks(fh)
+
+
 def _worker_stack_event_loop(fh, handle) -> None:
     """Windows: append this worker's stacks to `fh` each time the server signals `handle`.
 
@@ -3914,27 +4047,34 @@ def _worker_stack_event_loop(fh, handle) -> None:
     kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     kernel32.WaitForSingleObject.restype = ctypes.c_uint32
     while kernel32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:
-        try:
-            fh.write(f"worker-pid: {os.getpid()}\n{_render_all_thread_stacks()}")
-            fh.flush()
-        except Exception:  # noqa: BLE001 -- a failed dump never stops the worker
-            pass
+        _append_rendered_stacks(fh, f"worker-pid: {os.getpid()}\n")
 
 
 def _arm_worker_stack_dump(stall_dir) -> None:
     """Let the server pull this worker's every-thread stack on demand.
 
-    POSIX: `faulthandler.register(SIGUSR1)` into `<stall_dir>/worker-stacks/<pid>.txt`, a C-level
-    handler that needs no GIL. Windows has no such signal, so a daemon thread waits on a named
-    event (`_worker_stack_event_name`) the server sets. Best-effort and never raises.
+    A daemon thread renders the stacks in Python, so it needs the GIL: a worker wedged in a C call
+    that never releases it answers nothing and is named as unanswering. No signal is ever sent to a
+    worker: `faulthandler.register` walks running threads' frames from a signal handler without the
+    GIL and crashed workers with SIGSEGV in `_Py_DumpTracebackThreads`. POSIX: the thread blocks
+    reading `<stall_dir>/worker-stacks/<pid>.fifo`, which the server writes one byte to. Windows:
+    the thread waits on a named event (`_worker_stack_event_name`) the server sets. Stacks append
+    to `<stall_dir>/worker-stacks/<pid>.txt`, created only once the transport is open. Best-effort
+    and never raises.
     """
     global _WORKER_STACK_FILE
     if not stall_dir:
         return
     fh = None
+    fd = None
     try:
         path = _worker_stack_path(stall_dir, os.getpid())
         path.parent.mkdir(parents=True, exist_ok=True)
+        if sys.platform != "win32":
+            fifo = _worker_stack_fifo_path(stall_dir, os.getpid())
+            fifo.unlink(missing_ok=True)
+            os.mkfifo(fifo, 0o600)
+            fd = os.open(fifo, os.O_RDWR)
         fh = open(path, "a", buffering=1, encoding="utf-8", newline="\n")
         if sys.platform == "win32":
             import ctypes
@@ -3949,15 +4089,19 @@ def _arm_worker_stack_dump(stall_dir) -> None:
                 target=_worker_stack_event_loop, args=(fh, handle), name="warm-pool-stack-dump", daemon=True
             ).start()
         else:
-            faulthandler.register(signal.SIGUSR1, file=fh, all_threads=True, chain=False)
+            threading.Thread(
+                target=_worker_stack_fifo_loop, args=(fd, fh), name="warm-pool-stack-dump", daemon=True
+            ).start()
     except Exception:  # noqa: BLE001 -- diagnostics must never stop a worker booting
         if fh is not None:
             fh.close()
+        if fd is not None:
+            os.close(fd)
         return
     _WORKER_STACK_FILE = fh
 
 
-def _signal_worker_stack(pid: int) -> bool:
+def _signal_worker_stack(pid: int, stall_dir) -> bool:
     """Ask worker `pid` (a child of a live pool) to append its stacks. False when it cannot be reached."""
     try:
         if sys.platform == "win32":
@@ -3975,7 +4119,16 @@ def _signal_worker_stack(pid: int) -> bool:
                 return bool(kernel32.SetEvent(handle))
             finally:
                 kernel32.CloseHandle(handle)
-        os.kill(pid, signal.SIGUSR1)
+        try:
+            fd = os.open(_worker_stack_fifo_path(stall_dir, pid), os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return False
+        try:
+            os.write(fd, b"\0")
+        except BlockingIOError:
+            return True  # FIFO full: a request is already pending
+        finally:
+            os.close(fd)
         return True
     except Exception:  # noqa: BLE001
         return False
@@ -4014,7 +4167,7 @@ def _collect_worker_stacks(stall_dir, wait: float = WORKER_STACK_WAIT_SECS) -> s
             except OSError:
                 lines.append(f"worker-pid: {pid}\nno stack file: worker never armed its dump\n\n")
                 continue
-            if _signal_worker_stack(pid):
+            if _signal_worker_stack(pid, stall_dir):
                 pending[pid] = size
             else:
                 lines.append(f"worker-pid: {pid}\nstack request could not be delivered\n\n")
@@ -4046,8 +4199,8 @@ def _collect_worker_stacks(stall_dir, wait: float = WORKER_STACK_WAIT_SECS) -> s
             except OSError:
                 lines.append(f"worker-pid: {pid}\nstack file unreadable\n\n")
         try:
-            for stale in (Path(stall_dir) / _WORKER_STACKS_DIRNAME).glob("*.txt"):
-                if stale.stem.isdigit() and int(stale.stem) not in live:
+            for stale in (Path(stall_dir) / _WORKER_STACKS_DIRNAME).glob("*.*"):
+                if stale.suffix in (".txt", ".fifo") and stale.stem.isdigit() and int(stale.stem) not in live:
                     stale.unlink(missing_ok=True)
         except OSError:
             pass
@@ -4067,7 +4220,7 @@ def _describe_exit(exitcode: int) -> str:
     return f"exit code {exitcode}"
 
 
-def _dead_worker_diagnosis(broken_pool, stderr_dir) -> dict:
+def _dead_worker_diagnosis(broken_pool, stderr_dir, stall_dir=None) -> dict:
     """What a `BrokenProcessPool` can still say about the worker that died.
 
     The pool does not record which worker held which task, so the culprit is
@@ -4091,12 +4244,15 @@ def _dead_worker_diagnosis(broken_pool, stderr_dir) -> dict:
         diagnosis["workers_exited"] = len(exited)
         if culprit is not None:
             pid, code = culprit
+            tail, record = _consume_worker_stderr(stderr_dir, pid, stall_dir, code)
             diagnosis.update(
                 worker_pid=pid,
                 exitcode=code,
                 exit=_describe_exit(code),
-                stderr_tail=_read_stderr_tail(stderr_dir, pid),
+                stderr_tail=tail,
             )
+            if record is not None:
+                diagnosis["crash_record"] = str(record)
     except Exception as exc:  # noqa: BLE001 -- a failing post-mortem must not mask the envelope
         diagnosis["postmortem_error"] = repr(exc)
     return diagnosis
@@ -4122,8 +4278,9 @@ def _pool_broken_indeterminate_envelope(msg: dict, diagnosis: Optional[dict] = N
     message = _POOL_BROKEN_INDETERMINATE_MESSAGE
     error: dict = {"code": WARM_DISPATCH_INDETERMINATE}
     if diagnosis:
-        diagnosis = {**diagnosis, "op": msg.get("method")}
-        summary = f" [worker_died: op={msg.get('method')!r}"
+        op = _effective_method(msg)
+        diagnosis = {**diagnosis, "op": op}
+        summary = f" [worker_died: op={op!r}"
         if "exit" in diagnosis:
             summary += f", worker pid {diagnosis['worker_pid']} died with {diagnosis['exit']}"
         tail = diagnosis.get("stderr_tail")
@@ -4236,9 +4393,6 @@ def _scrub_caller_prefixed_env() -> None:
 STACK_DUMP_FILENAME = "stack-dump.txt"
 
 #: Module-level so the file object outlives `_register_stack_dump_signal`'s frame.
-#: `faulthandler.register` keeps only a file DESCRIPTOR; if the object it came
-#: from is garbage-collected the fd closes and the handler writes into a closed
-#: or, worse, a recycled descriptor.
 _STACK_DUMP_FILE = None
 
 
@@ -4263,12 +4417,18 @@ def _register_stack_dump_signal(engine_root=None) -> "str | None":
     is a dump into nothing -- the same mistake the `_suppress_pool_worker_consoles`
     docstring records for worker output.
 
+    The handler is a Python one that starts a short daemon thread to render
+    the stacks, never `faulthandler.register`, whose C handler walks running
+    threads' frames without the GIL and can crash the process it inspects. A
+    main thread wedged in C never runs the handler and answers nothing; the
+    `dump-request` file is the route then.
+
     RETURNS the remediation line, or `None` where the signal does not exist.
     SIGUSR1 is POSIX-only: on Windows this registers nothing and says so,
     rather than shipping a handler that silently is not there and letting an
     operator believe the box has an instrument it does not.
 
-    Never raises. An unavailable `faulthandler`, an unwritable svc dir or a
+    Never raises. An unwritable svc dir, a call off the main thread or a
     platform without the signal degrade to `None` -- a server that cannot
     describe itself must still serve.
     """
@@ -4280,8 +4440,26 @@ def _register_stack_dump_signal(engine_root=None) -> "str | None":
     try:
         path = _stack_dump_path(engine_root)
         path.parent.mkdir(parents=True, exist_ok=True)
-        _STACK_DUMP_FILE = open(path, "a", buffering=1, encoding="utf-8", newline="\n")
-        faulthandler.register(sig, file=_STACK_DUMP_FILE, all_threads=True, chain=False)
+        dump_file = open(path, "a", buffering=1, encoding="utf-8", newline="\n")
+        _STACK_DUMP_FILE = dump_file
+
+        render_gate = threading.Lock()
+
+        def _render_once() -> None:
+            try:
+                _append_rendered_stacks(dump_file)
+            finally:
+                render_gate.release()
+
+        def _on_signal(_signum, _frame) -> None:
+            if not render_gate.acquire(blocking=False):
+                return
+            try:
+                threading.Thread(target=_render_once, name="warm-stack-dump", daemon=True).start()
+            except Exception:  # noqa: BLE001
+                render_gate.release()
+
+        signal.signal(sig, _on_signal)
     except Exception:  # noqa: BLE001 -- see docstring; a server that cannot describe itself still serves
         if _STACK_DUMP_FILE is not None:
             _STACK_DUMP_FILE.close()
@@ -4360,6 +4538,76 @@ def _suppress_pool_worker_consoles() -> None:
     from coordinator_core.win_portability import console_python
 
     multiprocessing.set_executable(console_python(sys.executable))
+
+
+_DARWIN_WORKER_EXE_DIRNAME = "worker-exe"
+
+
+def _darwin_non_bundle_executable(base_executable: str, dest_dir: Path) -> Optional[str]:
+    """Path of a copy of the framework's `Python.app` Mach-O placed outside any
+    `.app` bundle, or None when the layout is not a macOS framework build.
+
+    macOS raises its "quit unexpectedly" dialog for a crashed process whose
+    executable lives in an application bundle. A framework `bin/pythonX.Y` is a
+    stub that execs `Resources/Python.app/Contents/MacOS/Python`, so every
+    interpreter reachable from `sys.executable` ends in the bundle; the Mach-O
+    links the framework dylib by absolute path, so a copy elsewhere runs
+    identically and crashes under its own path. The copy is refreshed when the
+    source's size or mtime differs and replaced atomically.
+
+    Negative-spec:
+        - Never substitutes a different interpreter: the bytes are the
+          source interpreter's own.
+        - Returns None on any OS error; the caller keeps its executable.
+    """
+    try:
+        real = Path(os.path.realpath(base_executable))
+        version_dir = real.parent.parent
+        if real.parent.name != "bin":
+            return None
+        source = version_dir / "Resources" / "Python.app" / "Contents" / "MacOS" / "Python"
+        if not source.is_file():
+            return None
+        target = Path(dest_dir) / "python-worker"
+        src_stat = source.stat()
+        try:
+            dst_stat = target.stat()
+            fresh = (dst_stat.st_size, dst_stat.st_mtime_ns) == (src_stat.st_size, src_stat.st_mtime_ns)
+        except FileNotFoundError:
+            fresh = False
+        if not fresh:
+            Path(dest_dir).mkdir(parents=True, exist_ok=True)
+            staged = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+            try:
+                shutil.copy2(source, staged)
+                os.replace(staged, target)
+            finally:
+                try:
+                    staged.unlink()
+                except FileNotFoundError:
+                    pass
+        return str(target)
+    except OSError:
+        return None
+
+
+def _select_darwin_worker_executable(svc_dir) -> None:
+    """Point multiprocessing at a non-bundle interpreter on darwin so a crashing
+    pool worker raises no macOS crash dialog.
+
+    Negative-spec:
+        - Does nothing off darwin or inside a venv (`sys.prefix` differs from
+          `sys.base_prefix`), and leaves the executable alone when
+          `_darwin_non_bundle_executable` finds no framework bundle.
+        - Never writes a user-global CrashReporter default.
+    """
+    if sys.platform != "darwin" or sys.prefix != sys.base_prefix:
+        return
+    exe = _darwin_non_bundle_executable(
+        getattr(sys, "_base_executable", sys.executable), Path(svc_dir) / _DARWIN_WORKER_EXE_DIRNAME
+    )
+    if exe:
+        multiprocessing.set_executable(exe)
 
 
 def _seed_worker_environment() -> None:
@@ -5703,10 +5951,13 @@ class _DrainTrigger:
             return 0.0
         return newest
 
-    def maybe_drain(self, repo_root: Any, *, spooled_after_last_drain: bool = False) -> None:
+    def maybe_drain(
+        self, repo_root: Any, *, spooled_after_last_drain: bool = False, force: bool = False
+    ) -> None:
         """Start a drain when one is due. `spooled_after_last_drain` (a request's completion) compares against when the
         last drain ended, so an entry a drain failed and rewrote never re-arms it; a request's start compares against
-        when it began, retrying such entries."""
+        when it began, retrying such entries. `force` (the idle tick: a held entry released, or a fire retry due) skips
+        the mtime re-arm test, which sees pending entries and never a `.minted` retry."""
         key = str(repo_root)
         with self._lock:
             now = self._clock()
@@ -5714,9 +5965,9 @@ class _DrainTrigger:
                 started = self._last_start.get(key)
                 if started is None or now - started < _DRAIN_STUCK_BOUND_S:
                     return
-                if self._newest_pending(repo_root) <= 0.0:
+                if not force and self._newest_pending(repo_root) <= 0.0:
                     return
-            else:
+            elif not force:
                 last = self._last_end.get(key) if spooled_after_last_drain else self._last_start.get(key)
                 if last is None and spooled_after_last_drain:
                     return
@@ -5894,8 +6145,8 @@ class _ServerContext:
                     # recycle on a dispatching thread does none.
                     if not self.__dict__.get("_dispatch_dirs_ready"):
                         self._worker_stderr_dir = breadcrumb.svc_dir(self.engine_root) / _WORKER_STDERR_DIRNAME
-                        _prune_worker_stderr_logs(self._worker_stderr_dir)
                         self._stall_dir = breadcrumb.svc_dir(self.engine_root) / _STALL_DUMPS_DIRNAME
+                        _prune_worker_stderr_logs(self._worker_stderr_dir)
                         self._claim_dir = breadcrumb.svc_dir(self.engine_root) / _CLAIMS_DIRNAME
                         _prune_dispatch_claims(self._claim_dir)
                         if _ack_store._journal_dir is None:
@@ -7034,7 +7285,9 @@ class _ServerContext:
                 )
             broken = pool
             healed = self._heal_lost_pool(broken, _guard_class) if self._drop_pool(pool) else None
-            diagnosis = _dead_worker_diagnosis(broken, getattr(self, "_worker_stderr_dir", None))
+            diagnosis = _dead_worker_diagnosis(
+                broken, getattr(self, "_worker_stderr_dir", None), getattr(self, "_stall_dir", None)
+            )
             dead_pid = diagnosis.get("worker_pid")
             if isinstance(dead_pid, int):
                 _ack_store.mark_worker_dead(dead_pid)
@@ -7278,6 +7531,17 @@ class _ServerContext:
                 import logging
 
                 logging.getLogger(__name__).warning("stranded-wait tick failed", exc_info=True)
+            try:
+                from coordinator_core.ask_spool import drain as ask_drain
+
+                if ask_drain.held_tick(
+                    self.served_repos(), lambda repo: self._drain_trigger.maybe_drain(repo, force=True)
+                ):
+                    idle.mark_invocation()
+            except Exception:  # noqa: BLE001 -- no held-ask failure may escape the tick
+                import logging
+
+                logging.getLogger(__name__).warning("held-ask tick failed", exc_info=True)
             try:
                 import importlib
 
@@ -8143,6 +8407,7 @@ def _run_guarded() -> int:
     _start_dump_request_poll(repo_root)
 
     _suppress_pool_worker_consoles()
+    _select_darwin_worker_executable(breadcrumb.svc_dir(repo_root))
     from coordinator_core.win_portability import install_console_less_spawn_default
 
     install_console_less_spawn_default()

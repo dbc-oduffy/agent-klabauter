@@ -3,7 +3,8 @@
 apply() reads and writes one config file: the JSON-merged example-retrieval-repo entry in
 HostPlan.config_path. It never writes agy's hooks.json (wiring is DoE's). Other servers and top-level keys are preserved
 (values and order; whitespace is re-serialised). An existing example-retrieval-repo entry is never overwritten:
-equal to ours it is current, otherwise drift. A config that is unreadable or not a JSON object, or
+equal to ours it is current, otherwise drift. The one exception is an entry holding only our address
+under `url`, a key agy does not read: it moves to `serverUrl`. A config that is unreadable or not a JSON object, or
 whose mcpServers is not an object, is reported malformed and left byte-identical.
 """
 from __future__ import annotations
@@ -27,6 +28,8 @@ MCP_WRITTEN = "written"
 MCP_CURRENT = "current"
 MCP_WOULD_WRITE = "would-write"
 MCP_DRIFT = "drift"
+MCP_REPAIRED = "repaired"
+MCP_WOULD_REPAIR = "would-repair"
 MCP_MALFORMED = "malformed"
 
 
@@ -102,6 +105,13 @@ def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:
         got = existing.get("serverUrl") if isinstance(existing, dict) else None
         if got == url:
             return MCP_CURRENT
+        if existing == {"url": url}:
+            if check:
+                return MCP_WOULD_REPAIR
+            servers[MCP_SERVER_NAME] = wanted
+            _atomic_write(path, json.dumps(doc, indent=2) + "\n")
+            notes.append(f"{path}: {MCP_SERVER_NAME} address moved from `url` to `serverUrl`")
+            return MCP_REPAIRED
         notes.append(
             f"{path}: existing {MCP_SERVER_NAME} entry differs from {url} "
             f"(found {got if got else 'a non-serverUrl transport'}); not overwritten"

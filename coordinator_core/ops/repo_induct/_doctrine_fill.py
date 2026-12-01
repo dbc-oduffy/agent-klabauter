@@ -16,7 +16,7 @@ from coordinator_core.ops.repo_induct._contract import (
     make_step,
 )
 from coordinator_core.session.declared_writes import declare_write
-from coordinator_core.ue_project_detection import LOCAL_MD_RELPATHS, declared_project
+from coordinator_core.ue_project_detection import LOCAL_MD_RELPATH, declared_project
 
 AGENTS_MD_STEP = "agents_md"
 LOCAL_MD_STEP = "coordinator_local_md"
@@ -131,10 +131,8 @@ def _fill_local_md(base: Path, project_type: str) -> StepRecord:
 
 
 def _first_existing(base: Path) -> Path | None:
-    for rel in LOCAL_MD_RELPATHS:
-        if (base / rel).is_file():
-            return base / rel
-    return None
+    path = base / LOCAL_MD_RELPATH
+    return path if path.is_file() else None
 
 
 def _create(target: Path, text: str) -> None:

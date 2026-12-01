@@ -124,6 +124,11 @@ lockfile is added here; the dedup burden is named explicitly as the
 Group-EM's send-cooldown's job, not this module's writer's.
 (Review: coordinator:code-reviewer.a04f2c7f6c502b313, P2.)
 
+SATURATION: every poll form (`--once`, `--until-event`, the held loop) judges this box and every
+fleet-snapshot box through `_saturation_tick` and emits one `SATURATION box=...` line, naming the
+heaviest processes with session@repo, when a box's busy streak reaches `box.saturation_ticks`. The
+tick makes no ssh call and the G-EM decides any kill.
+
 THE PARKED LINE STATES WHAT WAS OBSERVED AND ASKS -- IT NEVER ASSERTS. A
 verdict here can never buy certainty (a peer that ended its turn awaiting its
 own long-running async work looks identical, on every available signal, to
@@ -1625,29 +1630,113 @@ def _prune_spool(repo_root: str) -> None:
         pass
 
 
-def _load_alarm_tick(
-    repo_root: str, emit: Callable[[str], None]
-) -> Optional[dict[str, Any]]:
-    """Advance the persisted over-core streak; emit one alarm line on fire.
+_SATURATION_SAMPLE_S = 120.0
 
-    Returns the state to persist, or None (nothing to write) on any failure.
-    Never raises: a load probe must not fail a wake. Load is box-wide while
-    state is per repo_root, so each watcher alarms independently.
-    """
+
+def _saturation_gap_s(tick_interval_seconds: float) -> float:
+    """Longest gap between counted samples that still continues a streak: the sample TTL, or two ticks."""
+    from coordinator_core.group_em.capacity_record import TTL_S
+
+    return max(TTL_S, 2.0 * float(tick_interval_seconds))
+
+
+def _saturation_local_row(prev_cpu: Any, home: Any, now: float) -> tuple[dict, dict]:
+    """``(row, cpu_state)``: this box's saturation row in `saturated_boxes`' shape, spawn-free."""
+    from coordinator_core.group_em import fleet_live, gpu_sample
+
+    busy, cpu_state = box_load.cpu_busy_pct(prev_cpu)
+    row = {
+        "box_id": box_registry.local_box_id(home),
+        "alias": fleet_live.box_alias(None),
+        "stale": False,
+        "local": True,
+        "sampled_at": now,
+        "os": gpu_sample.host_system(),
+        "cpu_pct": busy,
+        "load5": box_load.read_load5(),
+        "cores": box_load.core_count(),
+    }
+    return row, cpu_state
+
+
+def _saturation_local_top(row: dict) -> list:
+    if row.get("os") == "Windows":
+        from coordinator_core.group_em import capacity_probe
+
+        return capacity_probe._top_cpu()
+    return box_load.top_attributed()
+
+
+def _saturation_tick(
+    prev: Any,
+    emit: Callable[[str], None],
+    now: Optional[float] = None,
+    max_gap_s: Optional[float] = None,
+) -> Optional[dict[str, Any]]:
+    """Judge every box's CPU saturation and emit one `SATURATION` line per box whose streak just completed.
+
+    Rows are this box's own sample plus `capacity_record.saturated_boxes` (the fleet snapshot the watch
+    keeps warm), so a remote box needs no watch of its own. Returns `{"boxes", "cpu"}` to persist, and
+    `prev` unchanged on any failure. Spawns nothing; the local top processes are read only on fire
+    (one `ps` on POSIX). Never raises: a load probe must not fail a wake."""
     try:
-        prev = _load_prev_record(repo_root).get("load")
-        load5 = box_load.read_load5()
-        cores = box_load.core_count()
-        state, fire = box_load.next_state(prev, load5, cores)
-        if fire and load5 is not None:
+        from coordinator_core._settings_home import settings_home
+        from coordinator_core.group_em import capacity_record, cpu_saturation, fleet_live
+
+        clock = time.time() if now is None else now
+        home = settings_home()
+        old = prev if isinstance(prev, dict) else {}
+        local, cpu_state = _saturation_local_row(old.get("cpu"), home, clock)
+        local_names = {
+            box_registry.fold_box_id(n) for n in (local["box_id"], local["alias"]) if isinstance(n, str) and n
+        }
+        rows = [local] + [
+            r
+            for r in capacity_record.saturated_boxes(home, local["box_id"], clock)
+            if not {box_registry.fold_box_id(str(r.get("box_id") or "")), box_registry.fold_box_id(str(r.get("alias") or ""))}
+            & local_names
+        ]
+        limits = cpu_saturation.thresholds()
+        boxes, fired = cpu_saturation.advance_boxes(
+            old.get("boxes"),
+            rows,
+            limits["busy_pct"],
+            limits["ticks"],
+            capacity_record.TTL_S if max_gap_s is None else max_gap_s,
+        )
+        for row in fired:
+            top = _saturation_local_top(row) if row.get("box_id") == local["box_id"] else row.get("top_cpu")
             emit(
-                box_load.alarm_line(
-                    load5, cores, state["count"], box_load.top_attributed()
+                cpu_saturation.saturation_line(
+                    str(row.get("alias") or row.get("box_id")),
+                    row.get("busy"),
+                    limits["ticks"],
+                    top,
+                    row.get("load5"),
+                    row.get("cores"),
                 )
             )
-        return state
+        return {"boxes": boxes, "cpu": cpu_state}
     except Exception:
-        return None
+        return prev if isinstance(prev, dict) else None
+
+
+def _saturation_between_ticks(repo_root: str, tick_interval_seconds: float) -> list[str]:
+    """One mid-wait saturation sample for `until_event`: refresh the fleet snapshot off-thread, judge,
+    write back only the record's `load` key. Returns the lines fired; never raises."""
+    try:
+        kick_fleet_refresh()
+        buffer = io.StringIO()
+        record = _load_prev_record(repo_root)
+        state = _saturation_tick(
+            record.get("load"), _emit_for(buffer), None, _saturation_gap_s(tick_interval_seconds)
+        )
+        if state is not None:
+            record["load"] = state
+            watch_heartbeat.write_atomic(parked_state_path(repo_root), record)
+        return [line for line in buffer.getvalue().splitlines() if line.strip()]
+    except Exception:
+        return []
 
 
 def _read_memory():
@@ -2163,7 +2252,12 @@ def tick_once(
     # `save_prev_parked`/`stamp` bottom out in, is contractually non-raising
     # today; see `test_gone_emits_even_when_persistence_raises` below, which
     # pins that emission does not depend on persistence succeeding).
-    load_state = _load_alarm_tick(repo_root, emit)
+    load_state = _saturation_tick(
+        _load_prev_record(repo_root).get("load"),
+        emit,
+        tick_now.timestamp(),
+        _saturation_gap_s(tick_interval_seconds),
+    )
     try:
         census = _process_census()
     except Exception:
@@ -2222,7 +2316,7 @@ def until_event(
     collected line in one batch and exits -- one relaunch turn for a burst, no
     line dropped.
 
-    Every line `tick_once` can emit (PARKED, WAITING, GONE, POLL-ERROR) is
+    Every line `tick_once` can emit (PARKED, WAITING, GONE, SATURATION, POLL-ERROR) is
     actionable, so "emitted anything" is the exit condition. State is loaded and
     saved per tick exactly as `--once` does, so a restart re-emits nothing, and
     the heartbeat is stamped "cron" with this cadence as its deadline. A
@@ -2260,9 +2354,20 @@ def until_event(
             if collected
             else tick_interval_seconds
         )
-        sleep_fn(step)
-        if collected:
-            waited += step
+        remaining, done = step, False
+        while remaining > 0:
+            chunk = min(_SATURATION_SAMPLE_S, remaining)
+            sleep_fn(chunk)
+            remaining -= chunk
+            if collected:
+                waited += chunk
+            if remaining > 0:
+                collected.extend(_saturation_between_ticks(repo_root, tick_interval_seconds))
+                if collected and (batch_seconds <= 0 or waited >= batch_seconds):
+                    done = True
+                    break
+        if done:
+            break
     emit = _emit_for(out)
     for line in collected:
         emit(line)
@@ -2389,6 +2494,7 @@ def main(
     prev_names: dict[str, dict[str, Any]] = {}
     prev_inbox_open: Optional[int] = None
     prev_links: Optional[dict[str, str]] = None
+    prev_load: Optional[dict[str, Any]] = None
     iterations = 0
     _reset_network_holder()
     while max_iterations is None or iterations < max_iterations:
@@ -2410,6 +2516,7 @@ def main(
                 box_wide=box_wide,
             )
             prev_links = link_tick(prev_links, emit)
+            prev_load = _saturation_tick(prev_load, emit, None, _saturation_gap_s(interval))
             stamped = watch_heartbeat.stamp(
                 repo_root,
                 holder_session_id=group_em_session_id or "",
@@ -2789,7 +2896,8 @@ def _cli(argv: "list[str] | None" = None) -> int:
         action="store_true",
         help="Poll every --tick-interval-seconds like --once (state loaded and saved per tick, "
              "tick_source=cron) and exit 0 right after the first tick that emits a PARKED, "
-             "WAITING, GONE or POLL-ERROR line. Run it as a background command; it wakes the "
+             "WAITING, GONE, SATURATION or POLL-ERROR line. A wait over 120s is sampled for "
+             "SATURATION every 120s. Run it as a background command; it wakes the "
              "caller once on exit.",
     )
     parser.add_argument(
@@ -2870,6 +2978,14 @@ def _cli(argv: "list[str] | None" = None) -> int:
             return 0
 
     if args.once:
+        try:
+            from coordinator_core.group_em import fleet_live
+
+            refresh = kick_fleet_refresh()
+            if refresh is not None:
+                refresh.join(fleet_live.DEFAULT_TIMEOUT_S * 1.2)
+        except Exception:
+            pass
         return tick_once(
             args.repo_root,
             caller_session_id=args.caller_session_id,

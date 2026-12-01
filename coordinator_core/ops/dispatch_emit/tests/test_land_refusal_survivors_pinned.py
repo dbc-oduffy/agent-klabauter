@@ -48,6 +48,9 @@ _PINS = {
     "run-token": _TESTS + "test_grind_terminal_commit_run_token.py",
     "run-token-in-flight": _TESTS + "test_terminal_commit_claim_wait_bounded.py",
     "run-token-adopted": _TESTS + "test_land_run_adopted_claim_refusal.py",
+    "run-token-claim-denied": _TESTS + "test_land_run_adopted_claim_refusal.py",
+    "chain-kept-off-head": _TESTS + "test_halt_refire.py",
+    "halt-no-cause": _THIS,
     "mode-ambiguous": _TESTS + "test_land_run_contract.py",
     "both-markers": _TESTS + "test_terminal_commit_ask_manifest.py",
     "manifest-escapes-run-root": _TESTS + "test_terminal_commit_ask_manifest.py",
@@ -248,6 +251,14 @@ def test_record_dir_escapes_refuses_with_its_registered_reason(tmp_path, monkeyp
     )
     assert reply.get("refused") == "record-dir-escapes"
     assert reg.LAND_REFUSAL_REGISTRY["record-dir-escapes"].harm in dr.IRREVERSIBLE_CLASSES
+
+
+def test_halt_no_cause_refuses_with_its_registered_reason(tmp_path, monkeypatch):
+    monkeypatch.setattr(halted_record_commit, "halt_names_no_cause", lambda record: True)
+    reply = halted_record_commit._commit_halted_record(
+        tmp_path, tmp_path, {halted_record_commit.HALTED_RECORD_PARAM: {}, "run_id": "run-1"},
+    )
+    assert reply.get("refused") == "halt-no-cause"
 
 
 def test_ref_lock_held_refuses_without_breaking_the_lock(tmp_path):

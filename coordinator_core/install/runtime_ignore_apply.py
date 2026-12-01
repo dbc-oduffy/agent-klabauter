@@ -6,7 +6,7 @@ runtime files they match. Paths under `UNTRACK_EXEMPT_PREFIXES` (memo-outbox, co
 queue-grind records) are never untracked, except warp run prompts. `ENGINE_RULES` (engine-owned,
 warp run prompts) and `ENGINE_RUNTIME_IGNORE_RULES` (machine receipts) apply in addition to the
 template and even when the template is absent.
-`UNREAL_ONLY_RULES` apply only to a repo root carrying a `.uproject`/`.uplugin`. Never commits.
+`UNREAL_ONLY_RULES` apply only to an Unreal repo (`is_ue_repo`). Never commits.
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from coordinator_core.workday_start.runtime_ignore_set import (
     resolve_template_path,
     runtime_ignore_findings,
 )
+from coordinator_core.ue_project_detection import is_ue_repo
 
 HEADER = "# coordinator — runtime ignore set (applied from repo-setup template)"
 
@@ -77,14 +78,6 @@ class ApplyResult:
 
 ENGINE_RULES: tuple[str, ...] = (WARP_PROMPTS_RULE,)
 UNREAL_ONLY_RULES = frozenset({"Intermediate/"})
-_UNREAL_SUFFIXES = frozenset({".uproject", ".uplugin"})
-
-
-def _is_unreal_repo(root: Path) -> bool:
-    try:
-        return any(p.suffix.lower() in _UNREAL_SUFFIXES for p in root.iterdir())
-    except OSError:
-        return False
 
 
 def _detect_eol(text: str) -> str:
@@ -129,7 +122,7 @@ def apply_runtime_ignore(repo_root: Path, template: Path | None = None) -> Apply
     root = Path(repo_root)
     template = template or resolve_template_path()
     rules = load_template_rules(template) if template is not None else ()
-    if not _is_unreal_repo(root):
+    if not is_ue_repo(root):
         rules = tuple(r for r in rules if r not in UNREAL_ONLY_RULES)
     for extra in (ENGINE_RULES, ENGINE_RUNTIME_IGNORE_RULES):
         rules += tuple(r for r in extra if r not in rules)

@@ -91,9 +91,26 @@ def _lines(first: int, last: int, deletion: bool) -> str:
     return f"{first}-{last}" if last > first else str(first)
 
 
+def split_opcodes(head_keys: list, keys: list) -> list:
+    """`(tag, i1, i2, j1, j2)` of each changed span of `keys` against `head_keys`, split at patience anchors past
+    the match bound (`run_hunk_claims.anchored_opcodes`); within the bound the spans equal `changed_opcodes`."""
+    from coordinator_core.ops.dispatch_emit import run_hunk_claims as rhc
+
+    ops, _coarse = rhc.anchored_opcodes(head_keys, keys)
+    return [op for op in ops if op[0] != "equal"]
+
+
+def is_coarse_span(i1: int, i2: int, j1: int, j2: int) -> bool:
+    """True for a `replace` span whose larger side is past the match bound: an unmatched span, not a diff.
+    A long pure insert or delete is exact and never coarse."""
+    from coordinator_core.ops.dispatch_emit import run_hunk_claims as rhc
+
+    return i2 > i1 and j2 > j1 and max(i2 - i1, j2 - j1) > rhc.MAX_MATCHED_MIDDLE
+
+
 def _opcodes(root: Path, common: Path, path: str, head_keys: list, shas) -> Iterator[tuple]:
-    """`(keys, i1, i2, j1, j2)` of each changed opcode of each recorded blob in `shas` against HEAD; an
-    unreadable or unliftable blob contributes nothing."""
+    """`(keys, i1, i2, j1, j2)` of each changed span of each recorded blob in `shas` against HEAD (`split_opcodes`);
+    an unreadable or unliftable blob contributes nothing."""
     from coordinator_core.git import git_objects
     from coordinator_core.ops.dispatch_emit import kept_work
     from coordinator_core.ops.dispatch_emit import run_hunk_claims as rhc
@@ -104,7 +121,7 @@ def _opcodes(root: Path, common: Path, path: str, head_keys: list, shas) -> Iter
         if lifted is None:
             continue
         keys = _key(lifted)
-        for _tag, i1, i2, j1, j2 in rhc.changed_opcodes(head_keys, keys):
+        for _tag, i1, i2, j1, j2 in split_opcodes(head_keys, keys):
             yield keys, i1, i2, j1, j2
 
 

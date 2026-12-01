@@ -130,6 +130,12 @@ def test_interactive_argv_respects_caller_overrides():
     assert "--model" not in short_model
 
 
+@pytest.mark.parametrize("extra", [["--continue"], ["-c"], ["--resume"], ["--resume", "x"], ["--resume=x"]])
+def test_a_resumed_session_gets_no_new_session_flags(extra):
+    argv = vc.interactive_argv("vibe", extra)
+    assert "--model" not in argv and "--thinking" not in argv
+
+
 @pytest.mark.parametrize("extra", [[], ["--trust"], ["--auto-approve"]])
 def test_headless_argv_auto_approves_exactly_once(extra):
     argv = vc.headless_argv("vibe", "hi", extra)

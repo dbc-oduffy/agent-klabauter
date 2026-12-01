@@ -283,7 +283,7 @@ def _doe_family_stage_prompt():
 
     from coordinator_core.machine_resolver import registry_get
 
-    root = registry_get("repos.doe_claude")
+    root = registry_get("repos.content_root")
     path = Path(root) / "coordinator" / "scripts" / "family_stage_prompt.py" if root else None
     return path if path is not None and path.is_file() else None
 

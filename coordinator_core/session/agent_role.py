@@ -190,6 +190,39 @@ def observed_grok_launch(argv):
     return {"native_main": role == "em", "exec_worker": False, "native_role": role}
 
 
+_VIBE_HEADLESS_FLAGS = frozenset({"-p", "--prompt", "--prompt-file"})
+_VIBE_NON_INTERACTIVE_SUBCOMMANDS = frozenset({"mcp", "config", "help", "exec"})
+_MUSE_NON_INTERACTIVE_SUBCOMMANDS = frozenset({"config", "export", "trace", "model-profile", "skills", "voice",
+    "plugins", "sandbox", "schema", "serve", "mxp", "acp", "session-message", "sessions", "mcp", "auth", "login",
+    "logout", "usage", "init", "help"})
+
+
+def _interactive_audience(argv, headless, subcommands):
+    """'em' for an interactive launch; any headless flag or utility subcommand before `--` is 'unknown', `exec` 'worker'."""
+    if not isinstance(argv, (list, tuple)) or not argv or not all(isinstance(arg, str) for arg in argv):
+        return "unknown"
+    args = list(argv[1:argv.index("--")] if "--" in argv else argv[1:])
+    if any(a.partition("=")[0] in headless or a in ("-h", "--help", "-v", "-V", "--version") for a in args):
+        return "unknown"
+    if any(a in subcommands for a in args):
+        return "unknown"
+    return "worker" if "exec" in args else "em"
+
+
+def observed_vibe_audience(argv):
+    return _interactive_audience(argv, _VIBE_HEADLESS_FLAGS, _VIBE_NON_INTERACTIVE_SUBCOMMANDS)
+
+
+def observed_vibe_launch(argv):
+    role = observed_vibe_audience(argv)
+    return {"native_main": role == "em", "exec_worker": role == "worker", "native_role": role}
+
+
+def observed_muse_launch(argv):
+    role = _interactive_audience(argv, frozenset(), _MUSE_NON_INTERACTIVE_SUBCOMMANDS)
+    return {"native_main": role == "em", "exec_worker": role == "worker", "native_role": role}
+
+
 def native_launch():
     """Observed native ancestry only; never infer a role from a PID alone."""
     try:

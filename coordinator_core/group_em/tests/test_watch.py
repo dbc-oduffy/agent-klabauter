@@ -40,9 +40,16 @@ def _quiet_host_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(watch, "_memory_floor_mb", lambda: None)
     monkeypatch.setattr(watch, "_process_census", lambda: None)
     monkeypatch.setattr(watch, "_reap_orphans", lambda: [])
-    # Real host load5 would trip the over-core alarm into emitted-line assertions;
-    # load cases patch read_load5 themselves.
+    from coordinator_core.group_em import capacity_record, cpu_saturation
+
     monkeypatch.setattr(watch.box_load, "read_load5", lambda: None)
+    monkeypatch.setattr(watch.box_load, "cpu_busy_pct", lambda prev, **k: (None, {}))
+    monkeypatch.setattr(capacity_record, "saturated_boxes", lambda *a, **k: [])
+    monkeypatch.setattr(
+        cpu_saturation,
+        "thresholds",
+        lambda registry=None: {"busy_pct": 90.0, "ticks": 3, "proc_core_pct": 80.0, "protected": ()},
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -1108,40 +1115,287 @@ def test_tick_once_deadline_follows_the_callers_cadence_not_the_poll_interval(tm
     assert (nxt - last).total_seconds() >= watch._CRON_FLOOR_INTERVAL_SECONDS
 
 
-def _load_ticks(tmp_path, load5, n, monkeypatch):
-    monkeypatch.setattr(watch.box_load, "read_load5", lambda: load5)
-    monkeypatch.setattr(watch.box_load, "core_count", lambda: 4)
+_T0 = 1_800_000_000.0
+_MAC_TOP = [{"pid": 7, "comm": "node", "pcpu": 300.0, "session": "abcd1234", "repo": "agent-klabauter"}]
+_MAC_LINE = (
+    "SATURATION box=mini busy=380% load5=38.0 cores=10 ticks=3 "
+    "top: node[7](300%) abcd1234@agent-klabauter -- decide what to kill"
+)
+
+
+def _far_row(box: str, at: float, load5: float = 38.0, stale: bool = False, alias: str | None = None) -> dict:
+    return {
+        "box_id": box,
+        "alias": alias or box,
+        "stale": stale,
+        "sampled_at": at,
+        "os": "Darwin",
+        "cpu_pct": None,
+        "load5": load5,
+        "cores": 10,
+        "top_cpu": _MAC_TOP,
+    }
+
+
+class _Fleet:
+    """The rows `saturated_boxes` serves, swapped per poll; `kicks` counts fleet refreshes."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from coordinator_core.group_em import capacity_record
+
+        self.rows: list = []
+        self.kicks = 0
+        monkeypatch.setattr(capacity_record, "saturated_boxes", lambda *a, **k: list(self.rows))
+        monkeypatch.setattr(watch, "kick_fleet_refresh", self._kick)
+        monkeypatch.setattr(watch, "poll_once", lambda *a, **k: ({}, [], {}, 0))
+
+    def _kick(self):
+        self.kicks += 1
+        return None
+
+
+class _Clock(datetime):
+    now_s = _T0
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.fromtimestamp(cls.now_s, tz)
+
+
+def _once(tmp_path: Path, capsys: pytest.CaptureFixture) -> list[str]:
+    assert watch._cli(["--repo-root", str(tmp_path), "--group-em-session-id", "g", "--once"]) == 0
+    return [line for line in capsys.readouterr().out.splitlines() if line.startswith("SATURATION")]
+
+
+def test_cli_once_remote_mac_fires_one_line_at_n_samples_and_a_repeat_read_adds_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    fleet = _Fleet(monkeypatch)
+    seen = []
+    for at in (_T0, _T0 + 120, _T0 + 240):
+        fleet.rows = [_far_row("mini", at), _far_row("gipsy", at, load5=1.0)]
+        seen.append(_once(tmp_path, capsys))
+    assert seen == [[], [], [_MAC_LINE]]
+    assert _once(tmp_path, capsys) == []
+    assert fleet.kicks == 4
+
+
+def test_cli_once_does_not_wait_on_a_slow_fleet_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from coordinator_core.group_em import fleet_live
+
+    _Fleet(monkeypatch)
+    timeouts: list = []
+
+    class _Slow:
+        def join(self, timeout=None):
+            timeouts.append(timeout)
+
+    monkeypatch.setattr(watch, "kick_fleet_refresh", lambda: _Slow())
+    assert _once(tmp_path, capsys) == []
+    assert timeouts == [fleet_live.DEFAULT_TIMEOUT_S * 1.2]
+
+
+def test_cli_once_counts_the_row_the_joined_refresh_installs_in_the_same_invocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    fleet = _Fleet(monkeypatch)
+    pending = [[_far_row("mini", _T0 + 120 * i)] for i in range(3)]
+
+    class _Joiner:
+        def join(self, timeout=None):
+            fleet.rows = pending.pop(0)
+
+    monkeypatch.setattr(watch, "kick_fleet_refresh", lambda: _Joiner())
+    seen = [_once(tmp_path, capsys) for _ in range(3)]
+    assert seen == [[], [], [_MAC_LINE]]
+
+
+def test_cli_once_repeated_read_of_one_sample_never_advances_the_streak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    fleet = _Fleet(monkeypatch)
+    fleet.rows = [_far_row("mini", _T0)]
+    assert [_once(tmp_path, capsys) for _ in range(5)] == [[]] * 5
+
+
+def test_cli_once_stale_or_unmeasured_rows_never_fire_or_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    fleet = _Fleet(monkeypatch)
+    for i in range(4):
+        fleet.rows = [_far_row("mini", _T0 + 120 * i, stale=True), {**_far_row("pi", _T0 + 120 * i), "load5": None}]
+        assert _once(tmp_path, capsys) == []
+    fleet.rows = [_far_row("mini", _T0 + 600)]
+    assert _once(tmp_path, capsys) == []
+
+
+def test_cli_once_below_threshold_rearms_the_streak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    fleet = _Fleet(monkeypatch)
+    loads = [38.0, 38.0, 1.0, 38.0, 38.0, 38.0]
+    out = []
+    for i, load in enumerate(loads):
+        fleet.rows = [_far_row("mini", _T0 + 120 * i, load5=load)]
+        out.append(_once(tmp_path, capsys))
+    assert out[:5] == [[]] * 5
+    assert out[5] == [_MAC_LINE]
+
+
+def test_cli_once_local_posix_box_fires_and_reads_top_processes_only_on_fire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from coordinator_core.group_em import fleet_live, gpu_sample
+
+    _Fleet(monkeypatch)
+    monkeypatch.setattr(fleet_live, "box_alias", lambda *a, **k: "machine-a")
+    monkeypatch.setattr(gpu_sample, "host_system", lambda: "Linux")
+    monkeypatch.setattr(watch, "datetime", _Clock)
+    monkeypatch.setattr(watch.box_load, "cpu_busy_pct", lambda prev, **k: (95.0, {}))
+    monkeypatch.setattr(watch.box_load, "core_count", lambda: 8)
+    calls = []
     monkeypatch.setattr(
-        watch.box_load, "top_attributed", lambda *a, **k: [{"comm": "x", "pcpu": 9.0}]
+        watch.box_load,
+        "top_attributed",
+        lambda *a, **k: calls.append(1) or [{"pid": 9, "comm": "cc1", "pcpu": 99.0, "session": "s1", "repo": "r"}],
     )
-    lines = []
-    for _ in range(n):
-        stream = io.StringIO()
-        with mock.patch.object(watch, "poll_once", return_value=({"p": True}, [], {"p": {}}, 0)):
-            assert watch.tick_once(str(tmp_path), caller_session_id="w", group_em_session_id="c", stream=stream) == 0
-        lines += [l for l in stream.getvalue().splitlines() if l.startswith("load-alarm:")]
-    return lines
+    out = []
+    for i in range(3):
+        _Clock.now_s = _T0 + 120 * i
+        out.append(_once(tmp_path, capsys))
+        assert len(calls) == (1 if i == 2 else 0)
+    assert out == [[], [], ["SATURATION box=machine-a busy=95% load5=? cores=8 ticks=3 top: cc1[9](99%) s1@r -- decide what to kill"]]
 
 
-def test_tick_once_load_alarm_fires_once_at_n_ticks_and_keeps_parked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _load_ticks(tmp_path, 9.0, 2, monkeypatch) == []
-    assert len(_load_ticks(tmp_path, 9.0, 1, monkeypatch)) == 1
-    assert _load_ticks(tmp_path, 9.0, 2, monkeypatch) == []
-    assert watch.load_prev_parked(str(tmp_path)) == {"p": True}
-    assert watch.load_prev_peers(str(tmp_path)) == {"p": {}}
+def test_saturation_local_row_is_marked_local_and_judged_on_its_measured_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from coordinator_core.group_em import cpu_saturation, fleet_live, gpu_sample
+
+    monkeypatch.setattr(fleet_live, "box_alias", lambda *a, **k: "mini")
+    monkeypatch.setattr(gpu_sample, "host_system", lambda: "Darwin")
+    monkeypatch.setattr(watch.box_load, "cpu_busy_pct", lambda prev, **k: (12.0, {}))
+    monkeypatch.setattr(watch.box_load, "read_load5", lambda: 38.0)
+    monkeypatch.setattr(watch.box_load, "core_count", lambda: 10)
+    row, _ = watch._saturation_local_row(None, None, 1000.0)
+    assert row["local"] is True
+    assert cpu_saturation.box_busy_pct(row) == 12.0
+    assert cpu_saturation.box_busy_pct({**row, "local": False}) == 380.0
 
 
-def test_tick_once_load_alarm_rearms_below_cores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert len(_load_ticks(tmp_path, 9.0, 3, monkeypatch)) == 1
-    assert _load_ticks(tmp_path, 1.0, 1, monkeypatch) == []
-    assert len(_load_ticks(tmp_path, 9.0, 3, monkeypatch)) == 1
+def test_cli_once_windows_box_fires_from_the_spawn_free_sampler_and_never_runs_ps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from coordinator_core.group_em import capacity_probe, fleet_live, gpu_sample
+
+    _Fleet(monkeypatch)
+    monkeypatch.setattr(fleet_live, "box_alias", lambda *a, **k: "machine-a")
+    monkeypatch.setattr(gpu_sample, "host_system", lambda: "Windows")
+    monkeypatch.setattr(watch, "datetime", _Clock)
+    monkeypatch.setattr(watch.box_load, "cpu_busy_pct", lambda prev, **k: (97.0, {"idle": 1, "total": 2}))
+    monkeypatch.setattr(watch.box_load, "core_count", lambda: 24)
+    monkeypatch.setattr(watch.box_load, "top_attributed", lambda *a, **k: pytest.fail("ps on Windows"))
+    monkeypatch.setattr(
+        capacity_probe, "_top_cpu", lambda: [{"pid": 4, "comm": "UnrealEditor", "pcpu": 800.0, "session": "w1", "repo": "game"}]
+    )
+    out = []
+    for i in range(3):
+        _Clock.now_s = _T0 + 120 * i
+        out.append(_once(tmp_path, capsys))
+    assert out[2] == [
+        "SATURATION box=machine-a busy=97% load5=? cores=24 ticks=3 top: UnrealEditor[4](800%) w1@game -- decide what to kill"
+    ]
+    assert json.loads(open(watch.parked_state_path(str(tmp_path)), encoding="utf-8").read())["load"]["cpu"] == {
+        "idle": 1,
+        "total": 2,
+    }
 
 
-def test_tick_once_load_unavailable_is_silent_and_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _load_ticks(tmp_path, None, 5, monkeypatch) == []
-    monkeypatch.setattr(watch.box_load, "read_load5", mock.Mock(side_effect=RuntimeError("x")))
-    with mock.patch.object(watch, "poll_once", return_value=({}, [], {}, 0)):
-        assert watch.tick_once(str(tmp_path), caller_session_id="w", group_em_session_id="c", stream=io.StringIO()) == 0
+def test_cli_once_reports_the_local_box_once_despite_an_alias_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from coordinator_core.group_em import fleet_live, gpu_sample
+
+    fleet = _Fleet(monkeypatch)
+    monkeypatch.setattr(fleet_live, "box_alias", lambda *a, **k: "machine-a")
+    monkeypatch.setattr(gpu_sample, "host_system", lambda: "Linux")
+    monkeypatch.setattr(watch, "datetime", _Clock)
+    monkeypatch.setattr(watch.box_load, "cpu_busy_pct", lambda prev, **k: (95.0, {}))
+    monkeypatch.setattr(watch.box_load, "top_attributed", lambda *a, **k: [])
+    out = []
+    for i in range(3):
+        _Clock.now_s = _T0 + 120 * i
+        fleet.rows = [_far_row("machine-a-lan", _Clock.now_s, alias="machine-a"), _far_row("mini", _Clock.now_s)]
+        out.append(_once(tmp_path, capsys))
+    assert [l.split()[1] for l in out[2]] == ["box=machine-a", "box=mini"]
+
+
+def test_a_failing_saturation_read_never_fails_the_wake_and_keeps_the_carried_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from coordinator_core.group_em import capacity_record
+
+    fleet = _Fleet(monkeypatch)
+    fleet.rows = [_far_row("mini", _T0)]
+    _once(tmp_path, capsys)
+    carried = watch._load_prev_record(str(tmp_path))["load"]
+    monkeypatch.setattr(capacity_record, "saturated_boxes", mock.Mock(side_effect=RuntimeError("x")))
+    assert _once(tmp_path, capsys) == []
+    assert watch._load_prev_record(str(tmp_path))["load"] == carried
+
+
+def test_main_held_loop_emits_the_saturation_line_with_an_in_memory_carry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fleet = _Fleet(monkeypatch)
+    polls = iter(range(3))
+
+    def _rows(*a, **k):
+        return [_far_row("mini", _T0 + 120 * next(polls))]
+
+    from coordinator_core.group_em import capacity_record
+
+    monkeypatch.setattr(capacity_record, "saturated_boxes", _rows)
+    stream = io.StringIO()
+    with mock.patch.object(watch, "_measure_snapshot_ms", return_value=(1.0, [])):
+        watch.main(str(tmp_path), caller_session_id="c", stream=stream, sleep_fn=lambda _s: None, max_iterations=3)
+    assert [l for l in stream.getvalue().splitlines() if l.startswith("SATURATION")] == [_MAC_LINE]
+    assert fleet.kicks == 3
+
+
+def test_until_event_at_the_default_interval_fires_for_a_remote_mac_within_n_samples_of_120s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.group_em import capacity_record
+
+    fleet = _Fleet(monkeypatch)
+    reads = iter(range(10))
+    monkeypatch.setattr(
+        capacity_record, "saturated_boxes", lambda *a, **k: [_far_row("mini", _T0 + 120 * next(reads))]
+    )
+    sleeps: list = []
+    stream = io.StringIO()
+    rc = watch.until_event(
+        str(tmp_path), caller_session_id="w", group_em_session_id="c", stream=stream, sleep_fn=sleeps.append
+    )
+    assert rc == 0
+    assert stream.getvalue().splitlines() == [_MAC_LINE]
+    assert sleeps == [120.0, 120.0]
+    assert fleet.kicks == 3
+    assert watch._load_prev_record(str(tmp_path))["load"]["boxes"]["mini"]["count"] == 3
+
+
+def test_until_event_keeps_a_short_interval_as_one_sleep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    sleeps: list = []
+    watch.until_event(
+        str(tmp_path), caller_session_id="w", group_em_session_id="c", stream=io.StringIO(),
+        tick_interval_seconds=30.0, sleep_fn=sleeps.append, max_iterations=2,
+    )
+    assert sleeps == [30.0]
+    assert fleet.kicks == 2
 
 
 class _Reading:

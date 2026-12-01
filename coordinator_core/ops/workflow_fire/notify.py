@@ -6,7 +6,9 @@ Trap: a ``handed-off`` Delivery means the leg started, not that the peer receive
 ``leg-failed`` lands in bridge.log.jsonl. ``notify_status`` records the Delivery status verbatim.
 ``queued`` means Codex accepted the notice in its inbox, not that its TUI consumed it.
 Legacy notices report driver exit, not workflow completion. Headless notices use
-the persisted result/landing truth after its writer releases notification ownership.
+the persisted result/landing truth after its writer releases notification ownership, and end with the
+run-end validation line (result.validation, else landing.close.validation, else ``not held``).
+Trap: an outcome whose pre-validation text the ledger holds as delivered is not resent for the added line.
 """
 from __future__ import annotations
 
@@ -21,7 +23,25 @@ FROM_IDENTITY = "workflow.fire"
 _NON_TERMINAL = ("pending", "running")
 
 
-def _text(record: dict) -> str:
+def _validation_line(record: dict) -> str:
+    """The run-end validation line from the record's own result or landing close; ``not held`` when absent or malformed."""
+    from coordinator_core.ops.dispatch_emit import run_end_validation
+
+    result, landing = record.get("result"), record.get("landing")
+    close = landing.get("close") if isinstance(landing, dict) else None
+    block = None
+    for candidate in (result.get("validation") if isinstance(result, dict) else None,
+                      close.get("validation") if isinstance(close, dict) else None):
+        if isinstance(candidate, dict):
+            block = candidate
+            break
+    try:
+        return run_end_validation.render_line(block)
+    except Exception:  # noqa: BLE001 - a malformed older record reads as not held and still delivers
+        return run_end_validation.render_line(None)
+
+
+def _text(record: dict, *, validation: bool = True) -> str:
     exit_code = record.get("exit_code")
     if record.get("executor") == "headless":
         if record.get("outcome_basis") == "headless preflight failed before execution":
@@ -32,19 +52,38 @@ def _text(record: dict) -> str:
                 label = "Workflow completed"
             elif record.get("outcome") == "failed":
                 label = "Workflow failed"
-        return (f"{label}: fire_id={record['fire_id']} exit_code={exit_code} "
+        text = (f"{label}: fire_id={record['fire_id']} exit_code={exit_code} "
                 f"outcome={record.get('outcome', 'unknown')} journal={record.get('journal_path')} "
                 f"landing={json.dumps(record.get('landing'))}")
+        return f"{text}\n{_validation_line(record)}" if validation else text
     if record.get("execution_started") is None and record.get("execution_note"):
         return (f"workflow.fire reservation expired (execution-unknown): fire_id={record.get('fire_id')}. "
                 f"{record['execution_note']}")
-    return (
+    text = (
         f"workflow.fire driver finished (driver-done, not run-completed): "
         f"fire_id={record.get('fire_id')} state={record.get('state')} "
         f"exit_code={'unknown' if exit_code is None else exit_code} "
         f"log={record.get('log_path') or 'unknown'}. "
         f"Check workflow.fire_status({record.get('fire_id')}) for the run outcome."
     )
+    if not validation:
+        return text
+    from coordinator_core.ops.dispatch_emit.run_end_validation import EM_DUTY
+    return f"{text}\nValidation: {EM_DUTY} No run result is held here; read it from workflow.fire_status."
+
+
+def _sent_before_validation(record: dict, target: str) -> bool:
+    """True when the ledger holds this outcome's pre-validation text as delivered, so adding the block never resends it."""
+    from coordinator_core.agent_pipe import notice_ledger
+
+    if not record.get("notified_at"):
+        return False
+    try:
+        entry = notice_ledger._read(notice_ledger._path(record["fire_id"], FROM_IDENTITY, target)).get(
+            notice_ledger._sha(_text(record, validation=False)))
+    except Exception:  # noqa: BLE001 - an unreadable ledger falls through to deliver, which owns that error
+        return False
+    return isinstance(entry, dict) and entry.get("state") == notice_ledger.DELIVERED
 
 
 def _headless_owner_live(record: dict) -> bool:
@@ -96,6 +135,8 @@ def notify_terminal(record: dict) -> dict:
         if not target or record.get("state") in _NON_TERMINAL:
             return record
         if record.get("executor") == "headless" and _headless_owner_live(record):
+            return record
+        if _sent_before_validation(record, target):
             return record
         out: dict[str, Any] = dict(record)
         delivery = notice_ledger.deliver(record["fire_id"], FROM_IDENTITY, target, _text(record),

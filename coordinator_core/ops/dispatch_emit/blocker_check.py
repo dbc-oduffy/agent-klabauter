@@ -177,13 +177,147 @@ def _remote_run(root: Path, blocker: Mapping) -> Verdict:
     return Verdict(PENDING, {})
 
 
+COMMIT_CACHE_NAME = "commit-landed.cache"
+SPOOL_REF_PREFIX = "spool:"
+_SPOOL_ID = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def commit_ref_path(ref: str) -> Optional[str]:
+    """`ref` as a normalised repo-relative posix path, None when absolute, escaping or empty."""
+    text = str(ref).replace("\\", "/")
+    pure = PurePosixPath(text)
+    if pure.is_absolute() or ".." in pure.parts or re.match(r"^[A-Za-z]:", text):
+        return None
+    norm = pure.as_posix()
+    return None if norm in ("", ".") else norm
+
+
+def commit_ref_problem(ref: object) -> Optional[str]:
+    """Why `ref` is no `commit_landed` ref (a 40-hex sha or a repo-relative path), else None."""
+    if not isinstance(ref, str) or not ref:
+        return "commit_landed ref must be a 40-hex sha or a repo-relative path"
+    if _SHA.fullmatch(ref) or commit_ref_path(ref) is not None:
+        return None
+    return f"commit_landed ref {ref!r} is neither a 40-hex sha nor a repo-relative path"
+
+
+def commit_identity(blocker: Mapping) -> Optional[str]:
+    """The cache key of one `commit_landed` blocker; None for a path blocker with no `base` or an unusable ref."""
+    ref = blocker.get("ref")
+    if not isinstance(ref, str) or not ref:
+        return None
+    if _SHA.fullmatch(ref):
+        return f"sha:{ref}"
+    path = commit_ref_path(ref)
+    base = blocker.get("base")
+    if path is None or not (isinstance(base, str) and _SHA.fullmatch(base)):
+        return None
+    return f"path:{base}:{path}"
+
+
+def commit_cache_path(root: Path) -> Optional[Path]:
+    """Where `held.refresh_commits` writes the `commit_landed` results, beside the wait records."""
+    directory = stage_wait._wait_dir(root)
+    return None if directory is None else directory / COMMIT_CACHE_NAME
+
+
+def read_commit_cache(root: Path) -> dict:
+    """The cache's `{sig, checked_at, entries}` object; empty when absent or unreadable."""
+    import json
+
+    path = commit_cache_path(root)
+    if path is None:
+        return {}
+    try:
+        cache = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return cache if isinstance(cache, dict) else {}
+
+
+def _commit_landed(root: Path, blocker: Mapping) -> Verdict:
+    """Reads the cache only: a blocker `refresh_commits` has not yet judged, or cannot judge, is pending."""
+    ident = commit_identity(blocker)
+    if ident is None:
+        return Verdict(PENDING, {"reason": "ref-or-base-unusable"})
+    entries = read_commit_cache(root).get("entries")
+    entry = entries.get(ident) if isinstance(entries, dict) else None
+    if not isinstance(entry, dict):
+        return Verdict(PENDING, {"reason": "not-refreshed"})
+    if entry.get("state") == "cleared":
+        return Verdict(CLEARED, {"sha": entry["sha"]} if entry.get("sha") else {})
+    return Verdict(LIVE if entry.get("state") == "live" else PENDING, {})
+
+
+def _served_root(repo: object) -> Optional[Path]:
+    """The absolute directory a blocker's `repo` names, None when it is not one."""
+    if not isinstance(repo, str) or not os.path.isabs(repo):
+        return None
+    path = Path(repo)
+    return path if path.is_dir() else None
+
+
+def spool_minted_run(root: Path, ref: str) -> Optional[str]:
+    """The `run_id` the `.minted` header of the `spool:<id>` ref's entry holds; None for any other ref, an unsafe id, or an entry not minted (or unreadable)."""
+    from coordinator_core.ask_spool import record
+
+    if not ref.startswith(SPOOL_REF_PREFIX):
+        return None
+    spool_id = ref[len(SPOOL_REF_PREFIX):]
+    if not _SPOOL_ID.fullmatch(spool_id):
+        return None
+    try:
+        run_id = record.read_entry(record.entry_path(str(root), spool_id, record.MINTED_SUFFIX))[0].get("run_id")
+    except (OSError, ValueError):
+        return None
+    return run_id if isinstance(run_id, str) and run_id else None
+
+
+def _spool_ref(root: Path, blocker: Mapping, ref: str) -> Verdict:
+    """`spool:<id>` is the run its entry minted; pending until the header holds a `run_id`, dead once withdrawn or unknown."""
+    from coordinator_core.ask_spool import record
+
+    spool_id = ref[len(SPOOL_REF_PREFIX):]
+    if not _SPOOL_ID.fullmatch(spool_id):
+        return Verdict(PENDING, {"reason": "spool-id-unsafe"})
+    repo = str(root)
+    run_id = spool_minted_run(root, ref)
+    if run_id:
+        return evaluate(root, {k: v for k, v in blocker.items() if k != "repo"} | {"ref": run_id})
+    if os.path.exists(record.entry_path(repo, spool_id, record.MINTED_SUFFIX)):
+        return Verdict(PENDING, {})
+    if any(
+        os.path.exists(record.entry_path(repo, spool_id, suffix))
+        for suffix in (record.WITHDRAWN_SUFFIX, record.LEGACY_WITHDRAWN_SUFFIX)
+    ):
+        return Verdict(DEAD, {"reason": "spool-withdrawn"})
+    if any(
+        os.path.exists(record.entry_path(repo, spool_id, suffix))
+        for suffix in (record.PENDING_SUFFIX, record.CLAIMED_SUFFIX)
+    ):
+        return Verdict(PENDING, {})
+    return Verdict(DEAD, {"reason": "spool-unknown"})
+
+
 def evaluate(root: Path, blocker: Mapping) -> Verdict:
-    """`(state, payload)` of one typed blocker: `live` (still running), `cleared`, `dead` (will never clear) or `pending` (undecidable now)."""
+    """`(state, payload)` of one typed blocker: `live` (still running), `cleared`, `dead` (will never clear) or `pending` (undecidable now).
+
+    A blocker `repo` (an absolute directory) is evaluated against that root, read-only; a `run_end` or `run_landed`
+    ref of the form `spool:<id>` is the run that spool entry minted."""
     root = Path(root)
     kind = blocker.get("kind", "run_end")
     ref = blocker.get("ref")
     if not isinstance(ref, str) or not ref:
         return Verdict(PENDING, {})
+    if blocker.get("repo") is not None:
+        served = _served_root(blocker.get("repo"))
+        if served is None:
+            return Verdict(PENDING, {"reason": "repo-not-a-directory"})
+        root = served
+    if kind in ("run_end", "run_landed") and ref.startswith(SPOOL_REF_PREFIX):
+        return _spool_ref(root, blocker, ref)
+    if kind == "commit_landed":
+        return _commit_landed(root, blocker)
     if kind == "run_end":
         return _run_end(root, ref)
     if kind == "run_landed":

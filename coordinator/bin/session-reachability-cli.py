@@ -135,6 +135,8 @@ def _peer_row_to_dict(row) -> dict:
         "is_self": row.is_self,
         "self_determination": row.self_determination,
         "messaging_available": row.messaging_available,
+        "kind": row.kind,
+        "send_via": row.send_via,
     }
 
 
@@ -182,7 +184,7 @@ def main(argv: list[str]) -> int:
         elif args:
             return _usage("session-reachability-cli peer-roster [--repo <repo_root>]")
         try:
-            rows = peer_roster_mod.build_roster(repo_root, raise_on_failure=True)
+            rows = peer_roster_mod.build_roster(repo_root, raise_on_failure=True, discovery=True)
         except Exception as exc:
             print(f"session-reachability-cli: peer-roster: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL

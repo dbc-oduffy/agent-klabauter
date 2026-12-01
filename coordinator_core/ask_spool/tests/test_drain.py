@@ -923,6 +923,35 @@ def test_the_spool_drain_runs_the_remote_run_blocker_check_with_its_repo_root(tm
     assert seen == [tmp_path]
 
 
+def test_the_spool_drain_caches_a_due_remote_run_blockers_far_status(tmp_path, monkeypatch):
+    from coordinator_core.group_em import box_registry
+    from coordinator_core.ops.dispatch_emit import blocker_check, stage_wait
+    from coordinator_core.remote_engine import background
+
+    ref = "ask-20261127T000000-aaaaaa"
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(box_registry, "read_boxes", lambda: [{"box_id": "far"}])
+    monkeypatch.setattr(background, "_query_box", lambda box, r, runner: {"status": "ended", "sha": "b" * 40})
+    stage_wait.park(tmp_path, "waiter", [{"kind": "remote_run", "ref": ref, "box": "far"}], [])
+    drain.run(str(tmp_path))
+    cached = json.loads(blocker_check.remote_result_path(tmp_path, ref).read_text(encoding="utf-8"))
+    assert cached["status"] == "ended" and cached["ref"] == ref and cached["box"] == "far"
+
+
+def test_a_remote_run_blocker_is_not_checked_when_the_drain_passes_no_root(tmp_path, monkeypatch):
+    from coordinator_core.group_em import box_registry
+    from coordinator_core.ops.dispatch_emit import blocker_check, stage_wait
+    from coordinator_core.remote_engine import background
+
+    ref = "ask-20261127T000000-aaaaaa"
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(box_registry, "read_boxes", lambda: [{"box_id": "far"}])
+    monkeypatch.setattr(background, "_query_box", lambda box, r, runner: {"status": "ended"})
+    stage_wait.park(tmp_path, "waiter", [{"kind": "remote_run", "ref": ref, "box": "far"}], [])
+    drain._drain_remote_failover()
+    assert not blocker_check.remote_result_path(tmp_path, ref).exists()
+
+
 def _spool_args(root, args, sid="sess1", tuid="tu1"):
     payload = json.dumps(
         {"tool_name": "Workflow", "session_id": sid, "tool_use_id": tuid, "cwd": str(root),

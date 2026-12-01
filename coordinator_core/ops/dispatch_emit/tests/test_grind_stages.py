@@ -31,11 +31,14 @@ from coordinator_core.contract.grind_vocab import OP_RUNNER_AGENT_TYPE
 from coordinator_core.ops.dispatch_emit.grind_admission import TOTAL_PER_OUTPUT_CENTI
 from coordinator_core.ops.dispatch_emit import grind_stages
 from coordinator_core.ops.dispatch_emit.grind_commit_contract import RELAY_SHA256_JS, relay_digest
-from coordinator_core.ops.workflow_scaffold import _js_string_literal
 from pathlib import Path
 
 
 pytestmark = pytest.mark.complete
+
+
+def _before_sidecar_clause(call_text: str) -> str:
+    return call_text.split("Sidecar dir (yours", 1)[0]
 
 
 def _terminal_call(**kw) -> str:
@@ -353,7 +356,7 @@ def test_drain_runs_assemble_so_it_never_rides_the_op_runner() -> None:
     assert "ledger-sweep" not in grind_stages.STAGE_AGENT_TYPES
     call = _sweep_call()
     assert OP_RUNNER_AGENT_TYPE not in call
-    assert "agentType: 'general-purpose'" in call and "model: 'haiku'" in call
+    assert "agentType: 'coordinator:executor'" in call and "model: 'haiku'" in call
 
 
 def test_drain_call_without_queues_omits_the_sweep_flag() -> None:
@@ -373,7 +376,7 @@ def test_fix_prompt_names_every_historical_record_prefix() -> None:
 
 
 def test_terminal_commit_prompt_is_one_bare_invoke_segment_plus_the_params_block() -> None:
-    call_text = _terminal_call(params_file_js="P", params_js="PARAMS")
+    call_text = _before_sidecar_clause(_terminal_call(params_file_js="P", params_js="PARAMS"))
     assert call_text.count("coordinator-invoke") == 1
     assert "coordinator-invoke dispatch.land_run --params-file ' + (P) + '" in call_text
     assert "_terminalCommitParamsBlock(PARAMS)" in call_text
@@ -533,12 +536,13 @@ def test_runner_fail_outcomes_are_the_non_passing_ones() -> None:
     }
 
 
-def test_runner_prompts_name_foreign_uncommitted_as_live_and_require_the_holders() -> None:
+def test_runner_prompts_name_foreign_uncommitted_as_unproven_at_head_and_require_the_holders() -> None:
     from coordinator_core.bug_blitz.contract import OUTCOME_FOREIGN_UNCOMMITTED
 
     calls = _runner_calls()
     call = calls["fix"]
-    assert f"`{OUTCOME_FOREIGN_UNCOMMITTED}` means it is live at HEAD" in call
+    assert f"`{OUTCOME_FOREIGN_UNCOMMITTED}` means the pass ran over another" in call
+    assert "HEAD is unproven" in call
     assert "never already-fixed" in call
     assert "`foreign_holders`" in call
     assert OUTCOME_FOREIGN_UNCOMMITTED not in calls["triage"]
@@ -739,14 +743,14 @@ def test_reject_mode_is_one_undo_command_run_by_the_op_runner_under_the_verify_o
     assert "label: 'verify-op'" in call_text
     assert "Skip the verify op" in call_text and "(why)" in call_text
     assert '"required": ["undo"]' in call_text
-    assert "--params-file" not in call_text
+    assert "--params-file" not in _before_sidecar_clause(call_text)
     assert call_text.count("grind-row undo") == 1
     assert "grind-row undo --paths-urlenc \\'" in call_text
     assert "encodeURIComponent(JSON.stringify({paths: fixResult.paths})).replace(/'/g, '%27')" in call_text
     assert "\\' --repo-root ' + (_shq(REPO_ROOT))" in call_text
     assert "ONE Bash call" in call_text
     assert "git checkout" not in call_text
-    assert "agentType: 'general-purpose'" in call_text
+    assert "agentType: 'coordinator:executor'" in call_text
     assert grind_stages.OP_RUNNER_AGENT_TYPE not in call_text
 
 
@@ -802,7 +806,8 @@ def test_emitted_prompts_carry_no_posix_only_construct() -> None:
     text = _GOLDEN.read_text(encoding="utf-8")
     for construct in ("/dev/null", "| grep", "sleep "):
         assert construct not in text, construct
-    assert not re.search(r"(?<![\w-])[A-Z][A-Z0-9_]*=\S+ [a-z]", text), "VAR=value cmd"
+    shell_text = text.replace("os.environ.update(PYTHONPATH=root)", "")
+    assert not re.search(r"(?<![\w-])[A-Z][A-Z0-9_]*=\S+ [a-z]", shell_text), "VAR=value cmd"
 
 
 def test_no_machine_local_path_in_new_modules_or_golden() -> None:
@@ -1242,7 +1247,7 @@ def test_the_verify_stages_run_the_undo_op_themselves_on_the_final_verification(
         assert "and return its result as `undo`" in call, key
         assert '"undo": {' in call, key
     op_call = _final_verify_calls()["verify-op"]
-    assert "agentType: 'general-purpose'" in op_call and OP_RUNNER_AGENT_TYPE not in op_call
+    assert "agentType: 'coordinator:executor'" in op_call and OP_RUNNER_AGENT_TYPE not in op_call
     assert "naming neither `' + (row.rowId) + '` nor `' + (row.path) + '`" in op_call
     assert "neither `passed` nor `nothing-to-run`" in _final_verify_calls()["verify-targeted"]
 
@@ -1352,7 +1357,7 @@ def test_a_models_override_changing_a_pinned_type_is_refused(stage) -> None:
 def test_the_adjudicate_block_is_one_sonnet_medium_call_with_no_apm() -> None:
     from coordinator_core.ops.dispatch_emit import pm_adjudication
 
-    assert pm_adjudication.ADJUDICATOR_AGENT_TYPE == grind_stages.GENERAL_PURPOSE_AGENT_TYPE
+    assert pm_adjudication.ADJUDICATOR_AGENT_TYPE == grind_stages.GRIND_WORKER_AGENT_TYPE == "coordinator:executor"
     assert pm_adjudication.APM_RULING_AGENT_TYPE == "coordinator:apm"
     block = pm_adjudication.compose_adjudicate_block(agent_type_host=None)
     assert "model: 'sonnet'" in block and "effort: 'medium'" in block
@@ -1603,49 +1608,50 @@ def test_spent_total_js_is_one_function_pricing_output_by_the_admission_ratio() 
     assert "budget.spent()" not in grind_stages.compose_checkpoint_js()
 
 
-def _clone_anchored_calls() -> dict:
-    kw = dict(repo_root_js="WORK_ROOT")
-    return {
-        "triage": grind_stages.compose_triage_call(label="t", phase_title="T", run_dir="r", **kw),
-        "refute-close": grind_stages.compose_refute_close_call(label="r", phase_title="R", **kw),
-        "size": grind_stages.compose_size_call(
-            label="sz", phase_title="S", row_js="row", evidence_js="ev", fix_plan_js="fp", **kw
-        ),
-        "fix": grind_stages.compose_fix_call(label="f", phase_title="F", row_id="r", **kw),
-        "verify-agent": grind_stages.compose_verify_agent_call(label="v", phase_title="V", **kw),
-        "verify-routing": grind_stages.compose_verify_routing_batch_call(
-            label="vr", phase_title="V", rows_js="rows", **kw
-        ),
-        "verify-reject": grind_stages.compose_verify_op_call(
-            label="vo", phase_title="V", run_dir="r", reject_paths_js="paths", **kw
-        ),
-    }
+def test_no_clone_surface_remains_in_the_stage_composers() -> None:
+    for name in ("WORK_ROOT_JS", "_JUDGE_IN_CLONE_CLAUSE", "compose_work_clone_call"):
+        assert not hasattr(grind_stages, name), name
 
 
-def test_worker_stages_anchor_on_the_run_clone_when_given_work_root() -> None:
-    """AC1: a stage composed over `WORK_ROOT` tells the agent to `cd` into the clone, never the main checkout."""
-    for kind, call in _clone_anchored_calls().items():
-        assert "Your repo is `' + (WORK_ROOT) + '`" in call, kind
-        assert "Your repo is `' + (REPO_ROOT) + '`" not in call, kind
+def test_every_worker_stage_anchors_on_the_main_checkout_and_judges_against_head() -> None:
+    calls = [
+        grind_stages.compose_triage_call(label="t", phase_title="T", run_dir="r"),
+        grind_stages.compose_refute_close_call(label="r", phase_title="R"),
+        grind_stages.compose_size_call(label="sz", phase_title="S", row_js="row", evidence_js="ev", fix_plan_js="fp"),
+        grind_stages.compose_fix_call(label="f", phase_title="F", row_id="r"),
+    ]
+    for call in calls:
+        assert "Your repo is `' + (REPO_ROOT) + '`" in call
+        assert "WORK_ROOT" not in call
+        assert grind_stages._JUDGE_AGAINST_HEAD_CLAUSE in call
 
 
-def test_clone_anchored_judge_clause_is_picked_at_run_time_between_clone_and_shared_wording() -> None:
-    for kind in ("triage", "refute-close", "size", "fix"):
-        call = _clone_anchored_calls()[kind]
-        assert "(WORK_ROOT !== REPO_ROOT ? " in call, kind
-        assert _js_string_literal(grind_stages._JUDGE_IN_CLONE_CLAUSE) in call, kind
-        assert _js_string_literal(grind_stages._JUDGE_AGAINST_HEAD_CLAUSE) in call, kind
-
-
-def test_default_composition_keeps_the_shared_checkout_anchor_and_clause_only() -> None:
+def test_fix_prompt_tells_the_agent_to_stop_on_peer_held_and_list_earlier_edits() -> None:
     call = grind_stages.compose_fix_call(label="f", phase_title="F", row_id="r")
-    assert "Your repo is `' + (REPO_ROOT) + '`" in call
-    assert "WORK_ROOT" not in call
-    assert grind_stages._JUDGE_AGAINST_HEAD_CLAUSE in call
-    assert grind_stages._JUDGE_IN_CLONE_CLAUSE not in call
+    clause = "exits non-zero with `peer_held`, edit nothing and report PEER_DIRTY"
+    assert clause in call
+    assert "still listing in `touched_files` any file you edited for this row on an earlier attempt" in call
+    assert call.index("grind-row image --phase pre") < call.index(clause)
 
 
-def test_terminal_commit_stays_anchored_on_the_main_checkout_over_a_clone_run() -> None:
+def test_failed_reads_as_live_at_head_only_when_foreign_holders_is_empty() -> None:
+    tail = "`foreign_holders` is empty; with holders the row stays open and no held file is edited."
+    assert tail in grind_stages._FAILED_LIVE_CLAUSE
+    triage = grind_stages.compose_triage_call(label="t", phase_title="T", run_dir="r", profile="bug", targeted_runner=True)
+    fix = grind_stages.compose_fix_call(label="f", phase_title="F", row_id="r", profile="bug", targeted_runner=True)
+    assert tail in triage
+    assert tail in fix
+    assert "`failed` means it is live." not in triage
+    assert "so fix it." not in fix
+
+
+def test_foreign_uncommitted_outcome_leaves_head_unproven() -> None:
+    clause = grind_stages._FOREIGN_UNCOMMITTED_CLAUSE
+    assert "HEAD is unproven" in clause
+    assert "is live at HEAD" not in clause
+
+
+def test_terminal_commit_stays_anchored_on_the_main_checkout() -> None:
     call = _terminal_call()
     assert "Your repo is `' + (REPO_ROOT) + '`" in call
     assert "WORK_ROOT" not in call

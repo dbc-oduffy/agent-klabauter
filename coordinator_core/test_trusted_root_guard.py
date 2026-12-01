@@ -114,7 +114,7 @@ def test_missing_content_root_sentinel_is_not_an_error(tmp_path: Path) -> None:
     assert not is_trusted(str(tmp_path / "coordinator-content-repo"), env=env)
 
 
-def test_registry_repos_content_root_ranks_above_content_root_file_mirrors(tmp_path: Path) -> None:
+def test_registry_content_root_ranks_above_content_root_file_mirrors(tmp_path: Path) -> None:
     """DR-071: the settings-home registry `repos.content_root` key is the
     canonical anchor and must outrank BOTH the durable file mirror and the
     legacy `.coordinator-content-root` file — all three deliberately hold DIFFERENT values so

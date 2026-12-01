@@ -12,6 +12,7 @@ import yaml
 
 from coordinator_core import ipc, warp_live
 from coordinator_core.ask_spool import record as spool
+from coordinator_core.group_em import box_transport
 from coordinator_core.ops import baton_pm_turns as PT
 from coordinator_core.ops.dispatch_emit import ask_fanout, ask_fanout_contract as contract
 from coordinator_core.ops.dispatch_emit import (
@@ -24,6 +25,8 @@ from coordinator_core.ops.dispatch_emit.ask_stage import StageWaiting, stage
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL as GATE_REL
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import _put as put_gate_sizing
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import PLAN, PLAN_REL
+from coordinator_core.remote_engine import background
+from coordinator_core.remote_engine import policy as remote_policy
 from coordinator_core.session_baton import store
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -185,6 +188,55 @@ def test_status_op_reads_a_halted_blockers_marker_through_the_dispatch_root(repo
     _park(repo, [B])
     _marker(repo, B, status="halted", halted=HALT_DEPENDENTS_UNSTARTED, sizing_rel=SIZING_B)
     assert _status(repo, A)["blockers"] == [{"kind": "run_end", "ref": B, "state": "dead"}]
+
+
+class _FarRunner:
+    """Stands in for the ssh transport: answers `dispatch.stage_wait_status` with one fixed far status."""
+
+    def __init__(self, status: str) -> None:
+        self.calls: list = []
+        self.stdout = json.dumps({"result": {"status": status}})
+
+    def __call__(self, argv, timeout):
+        self.calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, self.stdout, "")
+
+
+def _far_check(root: Path, status: str, now: float) -> int:
+    far = {"box_id": "far", "root": "/r", "capability": {}, "transport": {"kind": "ssh", "host": "h", "invoke": "/x/coordinator-invoke"}}
+    return background.check_remote_runs(root, runner=_FarRunner(status), boxes=[far], now=now)
+
+
+def test_remote_run_blocker_resumes_from_the_cached_far_result_and_never_asks_inline(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(box_transport, "_registered", lambda box, host, invoke: None)
+    monkeypatch.setattr(remote_policy, "remote_safe", lambda op: True)
+    box_transport._reset_limits()
+    _park(repo, [{"kind": "remote_run", "ref": B, "box": "far"}])
+    assert stranded_wait.on_idle_tick([repo]) is False
+    assert _status(repo, A)["status"] == "waiting" and _spooled(repo) == []
+
+    assert _far_check(repo, "running", now=1000.0) == 1
+    assert stranded_wait.on_idle_tick([repo]) is False and _spooled(repo) == []
+
+    assert _far_check(repo, "ended", now=1000.0 + background.REMOTE_CHECK_INTERVAL_S) == 1
+    stranded_wait.on_idle_tick([repo])
+    reply = _status(repo, A)
+    assert (reply["status"], reply["resumed_by"], reply["session"], reply["action"]) == ("resumed", "engine", None, "refire")
+    assert len(_spooled(repo)) == 1
+
+
+def test_remote_run_blocker_whose_far_run_halted_is_a_pm_flag_not_a_resume(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(box_transport, "_registered", lambda box, host, invoke: None)
+    monkeypatch.setattr(remote_policy, "remote_safe", lambda op: True)
+    box_transport._reset_limits()
+    _park(repo, [{"kind": "remote_run", "ref": B, "box": "far"}])
+    assert _far_check(repo, "halted", now=1000.0) == 1
+    moment = time.time()
+    spaced = stranded_wait.REFIRE_COOLDOWN_S + 1
+    for n in range(stranded_wait.MAX_STRANDED_REFIRES + 2):
+        stranded_wait.sweep(repo, now=moment + n * spaced)
+    assert _status(repo, A)["status"] == "attention" and _spooled(repo) == []
+    assert "proceeded_without" not in stage_wait.read(repo, A)
 
 
 def _fanout(root: Path, asks: list[dict]) -> dict:

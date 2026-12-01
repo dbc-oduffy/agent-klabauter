@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import record as spool
-from coordinator_core.ops.dispatch_emit import pending_oracle, run_token, stage_wait, stranded_wait
+from coordinator_core.ops.dispatch_emit import pending_oracle, refire_budget, run_token, stage_wait, stranded_wait
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
 
 pytestmark = pytest.mark.complete
@@ -403,3 +403,182 @@ def test_file_state_blocker_clears_when_the_file_appears(repo) -> None:
 
     assert [(a["action"], a["owner"]) for a in acts] == [("wake", "out/ready.txt")]
     assert len(_waiter_refires(repo)) == 1
+
+
+def test_a_chain_of_parked_runs_unblocks_in_sequence_as_each_run_ends(repo) -> None:
+    first, second, third = (f"ask-20261124T000000-{n:06x}" for n in (1, 2, 3))
+    for run_id in (first, second, third):
+        run_token.mint(repo, run_id, "w.mjs", marker=True, session_id="s1", sizing_rel=f"state/sizings/{run_id}.yaml")
+    for run_id, blocker in ((second, first), (third, second)):
+        stage_wait.park(repo, run_id, [blocker], [], session_id="s1", sizing_rel=f"state/sizings/{run_id}.yaml")
+
+    assert stranded_wait.sweep(repo, now=1000.0) == []
+
+    run_token.consume(repo, first)
+    assert stage_wait.read(repo, second)["started"] is True
+    assert stage_wait.read(repo, third)["started"] is False
+
+    run_token.consume(repo, second)
+    assert stage_wait.read(repo, third)["started"] is True
+    assert stranded_wait.sweep(repo, now=1001.0) == []
+
+
+def _spend_budget(root: Path) -> None:
+    for _ in range(pending_oracle.MAX_AUTO_REFIRES):
+        assert refire_budget.charge(root, OWNER_SIZING)
+
+
+def test_a_spent_sizing_budget_takes_the_cap_branch_and_holds_the_waiter_for_the_pm(repo) -> None:
+    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
+    _park(repo, on_blocker_dead="surface")
+    _spend_budget(repo)
+
+    acts = stranded_wait.sweep(repo, now=1000.0)
+
+    assert [a["action"] for a in acts] == ["attention"]
+    assert _owner_refires(repo) == []
+    assert stage_wait.read(repo, WAITER).get("owner_refires") in (None, {})
+
+
+def test_a_spent_sizing_budget_under_proceed_policy_ends_the_wait_without_the_owner(repo) -> None:
+    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
+    _park(repo, on_blocker_dead="proceed")
+    _spend_budget(repo)
+
+    acts = stranded_wait.sweep(repo, now=1000.0)
+
+    assert [a["action"] for a in acts] == ["proceed-without-owner"]
+    assert _owner_refires(repo) == []
+    assert stage_wait.read(repo, WAITER)["started"] is True
+
+
+def test_an_unspent_budget_still_refires_and_draws_from_it(repo) -> None:
+    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
+    _park(repo)
+
+    assert [a["action"] for a in stranded_wait.sweep(repo, now=1000.0)] == ["owner-refire"]
+    assert refire_budget.charge(repo, OWNER_SIZING) and refire_budget.charge(repo, OWNER_SIZING)
+    assert not refire_budget.charge(repo, OWNER_SIZING)
+
+
+@pytest.fixture
+def ticks(monkeypatch: pytest.MonkeyPatch) -> list:
+    from coordinator_core import baton_page
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    calls: list = []
+    monkeypatch.setattr(unlanded_ask, "tick", lambda root, now=None: calls.append(("unlanded", str(root))) or [])
+    monkeypatch.setattr(baton_page, "tick", lambda root, now=None: calls.append(("page", str(root))) or [])
+    return calls
+
+
+def _roster_file(tmp_path: Path) -> Path:
+    return tmp_path / "settings" / stranded_wait.ROSTER_FILE
+
+
+def test_the_idle_tick_runs_both_ticks_per_served_repo_and_records_it(repo, tmp_path, ticks) -> None:
+    stranded_wait.on_idle_tick([repo], now=1000.0)
+
+    assert ticks == [("unlanded", str(repo)), ("page", str(repo))]
+    assert json.loads(_roster_file(tmp_path).read_text(encoding="utf-8")) == {"repos": [str(repo)]}
+
+
+def test_a_recorded_repo_is_ticked_with_nothing_served_and_the_file_is_not_rewritten(repo, tmp_path, ticks) -> None:
+    stranded_wait.on_idle_tick([repo], now=1000.0)
+    stamp = _roster_file(tmp_path).stat().st_mtime_ns
+    ticks.clear()
+
+    stranded_wait.on_idle_tick([repo], now=1001.0)
+    assert _roster_file(tmp_path).stat().st_mtime_ns == stamp
+
+    stranded_wait.on_idle_tick([], now=1002.0)
+    assert ticks[-2:] == [("unlanded", str(repo)), ("page", str(repo))]
+
+
+def test_a_recorded_root_that_no_longer_exists_is_skipped(repo, tmp_path, ticks) -> None:
+    gone = tmp_path / "gone"
+    _roster_file(tmp_path).parent.mkdir(parents=True)
+    _roster_file(tmp_path).write_text(json.dumps({"repos": [str(gone)]}), encoding="utf-8")
+
+    stranded_wait.on_idle_tick([repo], now=1000.0)
+
+    assert {root for _, root in ticks} == {str(repo)}
+
+
+def test_one_failing_tick_never_stops_the_others(repo, tmp_path, ticks, monkeypatch) -> None:
+    from coordinator_core import baton_page
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    other = tmp_path / "other"
+    other.mkdir()
+
+    def boom(root, now=None):
+        raise RuntimeError("unlanded failed")
+
+    monkeypatch.setattr(unlanded_ask, "tick", boom)
+
+    assert stranded_wait.on_idle_tick([repo, other], now=1000.0) is False
+    assert sorted(root for _, root in ticks) == sorted([str(repo), str(other)])
+    assert {name for name, _ in ticks} == {"page"}
+
+    monkeypatch.setattr(baton_page, "tick", boom)
+    assert stranded_wait.on_idle_tick([repo], now=1001.0) is False
+
+
+def test_the_idle_tick_reports_true_when_a_tick_acted(repo, ticks, monkeypatch) -> None:
+    from coordinator_core import baton_page
+
+    monkeypatch.setattr(baton_page, "tick", lambda root, now=None: [{"action": "page"}])
+
+    assert stranded_wait.on_idle_tick([repo], now=1000.0) is True
+
+
+def _landed_owner(repo: Path, monkeypatch: pytest.MonkeyPatch, landed: bool) -> None:
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
+    monkeypatch.setattr(unlanded_ask, "landed_work", lambda root, run_id, plan_rel: landed)
+
+
+def test_a_halted_owner_whose_work_is_landed_is_not_refired_and_its_blocker_is_dropped(repo, monkeypatch) -> None:
+    _landed_owner(repo, monkeypatch, True)
+    _park(repo)
+
+    acts = stranded_wait.sweep(repo, now=1000.0)
+
+    assert [(a["action"], a["owner"]) for a in acts] == [("owner-landed", OWNER)]
+    assert _owner_refires(repo) == []
+    record = stage_wait.read(repo, WAITER)
+    assert record["started"] is True and record["typed_blockers"] == []
+
+
+def test_a_halted_owner_whose_work_is_not_landed_is_still_refired(repo, monkeypatch) -> None:
+    _landed_owner(repo, monkeypatch, False)
+    _park(repo)
+
+    acts = stranded_wait.sweep(repo, now=1000.0)
+
+    assert [a["action"] for a in acts] == ["owner-refire"] and len(_owner_refires(repo)) == 1
+
+
+def test_a_close_landed_waiter_behind_a_landed_owner_is_held_for_the_pm(repo, monkeypatch) -> None:
+    _landed_owner(repo, monkeypatch, True)
+    _park(repo, resume_action="close_landed")
+
+    acts = stranded_wait.sweep(repo, now=1000.0)
+
+    assert [(a["action"], a["waiter"]) for a in acts] == [("attention", WAITER)]
+    assert _owner_refires(repo) == []
+    record = stage_wait.read(repo, WAITER)
+    assert record["started"] is False and record["status"] == stranded_wait.STATUS_ATTENTION
+
+
+def test_a_landed_verdict_not_yet_read_this_sweep_defers_the_refire(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
+    monkeypatch.setattr(unlanded_ask, "landed_work", lambda root, run_id, plan_rel: None)
+    _park(repo)
+
+    assert stranded_wait.sweep(repo, now=1000.0) == []
+    assert _owner_refires(repo) == []

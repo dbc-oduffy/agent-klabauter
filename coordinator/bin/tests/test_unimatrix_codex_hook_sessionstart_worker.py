@@ -352,3 +352,116 @@ def test_main_names_an_unresolvable_engine_instead_of_passing_silently(tmp_path,
     assert hook.main() == 0
     message = json.loads(capsys.readouterr().out)["systemMessage"]
     assert "engine root unresolved" in message and "repos.agent_klabauter" in message and "deleted-engine" in message
+
+
+SOCK = "/tmp/codex-sess-x/s"
+TUI = 4242
+
+
+def _hosted(monkeypatch, *, parent_argv, cli_pids=(TUI,)):
+    """A hook run by a process whose argv is parent_argv, inside a launch whose private server owns SOCK."""
+    from coordinator_core.codex_status import session_server
+    liveness = hook.load_sibling("unimatrix-liveness")
+    monkeypatch.setattr(hook, "load_sibling", lambda name: liveness)
+    monkeypatch.setattr(liveness, "proc_start", lambda pid: f"start-{pid}")
+    monkeypatch.setattr(liveness, "codex_cli_process", lambda pid: pid in cli_pids)
+    monkeypatch.setattr(liveness, "_process_argv", lambda pid: parent_argv)
+    monkeypatch.setattr(hook.os, "getppid", lambda: 100)
+    monkeypatch.setattr(hook, "codex_cli_ancestor", lambda pid: None)
+    monkeypatch.setenv(session_server.SOCK_ENV, SOCK)
+    monkeypatch.setenv(session_server.HOST_PID_ENV, str(TUI))
+    return session_server
+
+
+def test_the_private_servers_tui_is_the_holder_when_the_parent_serves_the_socket(monkeypatch):
+    _hosted(monkeypatch, parent_argv=["codex", "app-server", "--listen", f"unix://{SOCK}"])
+    assert hook.recorded_holder(THREAD) == {"codexPid": TUI, "codexProcStart": f"start-{TUI}"}
+
+
+def test_a_nested_codex_that_inherited_the_socket_env_is_not_attributed_to_the_private_host(monkeypatch):
+    _hosted(monkeypatch, parent_argv=["codex", "app-server", "--listen", "unix:///elsewhere"])
+    assert hook.recorded_holder(THREAD) == {"codexPid": 100, "codexProcStart": "start-100"}
+
+
+def test_a_host_that_is_not_a_codex_cli_is_skipped(monkeypatch):
+    _hosted(monkeypatch, parent_argv=["codex", "--remote", f"unix://{SOCK}"], cli_pids=())
+    assert hook.recorded_holder(THREAD) == {"codexPid": 100, "codexProcStart": "start-100"}
+
+
+def _worker_run(tmp_path, monkeypatch, parent_argv):
+    server = _hosted(monkeypatch, parent_argv=parent_argv)
+    written = []
+    monkeypatch.setattr(server, "write_record", lambda *args: written.append(args))
+    monkeypatch.setattr(hook, "_register", lambda *a, **k: None)
+    monkeypatch.setattr(hook, "verify_startup_model", lambda event: None)
+    return written
+
+
+def test_run_publishes_the_session_record_only_under_the_private_socket(tmp_path, monkeypatch):
+    written = _worker_run(tmp_path, monkeypatch, ["codex", "app-server", "--listen", f"unix://{SOCK}"])
+    hook.run({"session_id": THREAD, "cwd": str(tmp_path)}, tmp_path / "p.json", tmp_path / "bindings")
+    assert written == [(THREAD, SOCK, TUI, f"start-{TUI}")]
+
+
+def test_run_publishes_nothing_for_a_nested_or_child_session(tmp_path, monkeypatch):
+    written = _worker_run(tmp_path, monkeypatch, ["codex", "app-server", "--listen", "unix:///elsewhere"])
+    hook.run({"session_id": THREAD, "cwd": str(tmp_path)}, tmp_path / "p.json", tmp_path / "bindings")
+    written2 = _worker_run(tmp_path, monkeypatch, ["codex", "--remote", f"unix://{SOCK}"])
+    hook.run({"session_id": THREAD, "cwd": str(tmp_path), "agent_id": "child"}, tmp_path / "p.json", tmp_path / "bindings")
+    assert written == [] and written2 == []
+
+
+HOLDER = {"codexPid": TUI, "codexProcStart": "tui-start"}
+
+def test_bind_thread_registers_with_the_supplied_holder_and_skips_the_model_check(tmp_path, engine_allocator, monkeypatch):
+    root, registry, calls = engine_allocator
+    monkeypatch.setattr(hook, "verify_startup_model", lambda event: pytest.fail("model verified at bind"))
+    peers = tmp_path / "peers.json"
+    out = hook.bind_thread({"session_id": THREAD, "cwd": str(tmp_path), "source": "startup"}, HOLDER,
+                           engine_root=str(root), peers_file=peers, registry_dir=registry)
+    assert "bound to Codex thread" in out["systemMessage"]
+    row = first_row(peers)
+    assert (row["codexPid"], row["codexProcStart"]) == (TUI, "tui-start") and calls[0]["source"] == "startup"
+
+
+def test_bind_thread_refuses_a_child_session(tmp_path, engine_allocator):
+    root, registry, calls = engine_allocator
+    peers = tmp_path / "peers.json"
+    out = hook.bind_thread({"session_id": THREAD, "cwd": str(tmp_path), "agent_id": "child"}, HOLDER,
+                           engine_root=str(root), peers_file=peers, registry_dir=registry)
+    assert out is None and calls == [] and not peers.exists()
+
+
+def test_binding_at_start_then_at_session_start_leaves_one_row_with_one_name(tmp_path, engine_allocator, monkeypatch):
+    root, registry, _ = engine_allocator
+    peers = tmp_path / "peers.json"
+    payload = {"session_id": THREAD, "cwd": str(tmp_path), "source": "startup"}
+    hook.bind_thread(payload, HOLDER, engine_root=str(root), peers_file=peers, registry_dir=registry)
+    hook.run(payload, peers, registry, engine_root=str(root))
+    rows = json.loads(peers.read_text())
+    assert len(rows) == 1 and rows[0]["name"] == ADDRESS["name"] and rows[0]["target"] == THREAD
+
+
+def test_recovery_after_registration_keeps_the_holder_on_the_tui_when_a_record_exists(tmp_path, monkeypatch):
+    import types
+    from coordinator_core.codex_status import session_server
+    from coordinator_core.session import external_registry
+    server_pid = 777
+    registry = tmp_path / "a" / "b" / "registry"
+    registry.mkdir(parents=True)
+    peers = tmp_path / "a" / "unimatrix" / "peers.json"
+    row = {**ADDRESS, "role": "em", "pid": server_pid}
+    monkeypatch.setattr(hook.socket, "gethostname", lambda: "um01")
+    monkeypatch.setattr(external_registry, "registry_dir", lambda: registry)
+    monkeypatch.setattr(external_registry, "lookup", lambda thread, reg: row)
+    monkeypatch.setattr(hook, "codex_holder", lambda pid=None: {"codexPid": pid, "codexProcStart": f"s{pid}"})
+    monkeypatch.setattr(session_server, "read_record", lambda thread: {"sock": SOCK, "host_pid": TUI, "host_start": "s"})
+    import psutil
+    monkeypatch.setattr(psutil, "Process", lambda pid: types.SimpleNamespace(parents=lambda: [types.SimpleNamespace(pid=server_pid)]))
+    hook.register_peer(peers, ADDRESS["name"], hook.VENDOR, THREAD, ADDRESS, {"codexPid": server_pid, "codexProcStart": f"s{server_pid}"})
+    hook.recover_bound_peer(THREAD, 5)
+    peer = first_row(peers)
+    assert (peer["codexPid"], peer["codexProcStart"]) == (TUI, f"s{TUI}")
+    monkeypatch.setattr(session_server, "read_record", lambda thread: None)
+    hook.recover_bound_peer(THREAD, 5)
+    assert first_row(peers)["codexPid"] == server_pid

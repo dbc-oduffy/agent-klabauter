@@ -146,16 +146,46 @@ def test_a_run_end_blocker_with_no_end_evidence_still_parks(repo) -> None:
         _stage(repo)
 
 
-def test_an_expired_submission_wait_refuses_and_releases_the_token(repo) -> None:
-    from coordinator_core.ops.dispatch_emit.ask_stage_blocks import AskStageError
-
+def test_an_expired_submission_wait_renews_the_park_keeps_the_token_and_resumes(repo) -> None:
+    run_token.mint(repo, BLOCKER, SCRIPT, session_id=None)
     _write_sizing(repo, [{"kind": "run_end", "ref": BLOCKER}])
     run_token.mint(repo, "mine", SCRIPT, session_id=None)
+    stage_wait.park(repo, "mine", [BLOCKER], [], now=1.0, on_blocker_dead="proceed")
+    with pytest.raises(StageWaiting) as parked:
+        _stage(repo)
+    assert parked.value.wait["deadline"] > 1.0 + stage_wait.STAGE_WAIT_DEADLINE_S
+    assert stage_wait.read(repo, "mine")["on_blocker_dead"] == "proceed"
+    assert run_token.is_live(repo, "mine")
+    run_token.discard(repo, BLOCKER)
+    assert not run_token.is_live(repo, "mine")
+    assert stage_wait.read(repo, "mine")["started"] is True
+
+
+def test_renewing_an_expired_submission_wait_keeps_its_resume_action(repo) -> None:
+    run_token.mint(repo, BLOCKER, SCRIPT, session_id=None)
+    _write_sizing(repo, [{"kind": "run_end", "ref": BLOCKER}])
+    run_token.mint(repo, "mine", SCRIPT, session_id=None)
+    stage_wait.park(repo, "mine", [BLOCKER], [], now=1.0, resume_action="notify")
+    with pytest.raises(StageWaiting):
+        _stage(repo)
+    assert stage_wait.read(repo, "mine")["resume_action"] == "notify"
+
+
+def test_an_expired_submission_wait_on_a_cycle_surfaces_it_or_proceeds_per_policy(repo) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_stage_blocks import AskStageError
+
+    run_token.mint(repo, BLOCKER, SCRIPT, session_id=None)
+    _write_sizing(repo, [{"kind": "run_end", "ref": BLOCKER}])
+    run_token.mint(repo, "mine", SCRIPT, session_id=None)
+    stage_wait.park(repo, BLOCKER, ["mine"], [])
     stage_wait.park(repo, "mine", [BLOCKER], [], now=1.0)
-    with pytest.raises(AskStageError, match="submission-blocker-expired") as err:
+    with pytest.raises(AskStageError, match="co_tenant_cycle") as err:
         _stage(repo)
     assert not isinstance(err.value, StageWaiting)
     assert not run_token.is_live(repo, "mine")
+    run_token.mint(repo, "mine", SCRIPT, session_id=None)
+    stage_wait.park(repo, "mine", [BLOCKER], [], now=1.0, on_blocker_dead="proceed")
+    assert [r.id for r in _stage(repo).rows] == ["X1"]
 
 
 def test_a_sizing_without_stage_blockers_stages_unparked(repo) -> None:

@@ -265,18 +265,8 @@ def _env_override_key(key: str) -> str:
     return "MACHINE_LOCAL_" + key.upper().replace(".", "_")
 
 
-# compat-fallback: the content-root key and its pre-rename name answer for each other.
-_CONTENT_ROOT_KEY_PAIR = {
-    "repos.content_root": "repos.doe_claude",  # private-name-ok: compat-fallback
-    "repos.doe_claude": "repos.content_root",  # private-name-ok: compat-fallback
-}
-
-
 def registry_get(key: str) -> Optional[str]:
     """Resolve a dotted registry key, or None if unresolved.
-
-    `repos.content_root` falls back to its legacy name (and the reverse), so a box
-    holding either key resolves for readers of either.
 
     Resolution order: ``MACHINE_LOCAL_<KEY>`` env override -> ``<c>.local.toml``
     -> ``<c>.toml`` (``<c>`` a concern in registry.toml ``concerns``) ->
@@ -293,11 +283,35 @@ def registry_get(key: str) -> Optional[str]:
     registry TOML under settings-home survives untouched. "``machine-local get``
     works" is therefore not proof of reset-survival; a direct read of this
     function is.
+
+    A stored value of the form ``${other.key}[/tail]`` is expanded here; a cycle, a depth over
+    ``_KEYREF_MAX_DEPTH`` or an unset target yields None, never the raw reference.
     """
-    found = _registry_get_exact(key)
-    if found is None and key in _CONTENT_ROOT_KEY_PAIR:
-        found = _registry_get_exact(_CONTENT_ROOT_KEY_PAIR[key])
-    return found
+    return _registry_get_expanded(key, ())
+
+
+# Grammar: a value that is wholly ``${key}`` or ``${key}`` followed by a tail starting with a forward or back slash.
+_KEYREF_RE = re.compile(r"^\$\{([A-Za-z0-9_][A-Za-z0-9_.\-]*)\}((?:[/\\].*)?)$", re.DOTALL)
+_KEYREF_MAX_DEPTH = 8
+
+
+def _registry_get_expanded(key: str, chain: tuple) -> Optional[str]:
+    val = _registry_get_exact(key)
+    if val is None:
+        return None
+    m = _KEYREF_RE.match(val)
+    if m is None:
+        return val
+    ref, tail = m.group(1), m.group(2)
+    chain = chain + (key,)
+    if ref in chain or len(chain) >= _KEYREF_MAX_DEPTH:
+        return None
+    base = _registry_get_expanded(ref, chain)
+    if not base:
+        return None
+    if not tail:
+        return base
+    return base.rstrip("/\\") + "/" + tail.lstrip("/\\")
 
 
 class SettingsKeyMissing(LookupError):
@@ -441,39 +455,6 @@ def _same_path(a: str, b: str) -> bool:
     return norm(a) == norm(b)
 
 
-def retire_paired_content_root_key(key: str) -> bool:
-    """Drop the other spelling of the content-root key from ``registry.local.toml``
-    when it names the same path as ``key``; ``key`` itself survives.
-
-    One registry key per repo: a published install writes one spelling and an
-    authoring install the other, and a box that ran both carries two keys for
-    one clone. Readers resolve either spelling through `registry_get`, so the
-    survivor needs no companion. Returns True when a line was removed; a
-    differing path, an absent pair, or a pair held only in ``registry.toml``
-    changes nothing.
-    """
-    other = _CONTENT_ROOT_KEY_PAIR.get(key)
-    if other is None:
-        return False
-    mine, theirs = _registry_get_exact(key), _registry_get_exact(other)
-    if not mine or not theirs or not _same_path(mine, theirs):
-        return False
-    target_path = registry_dir() / _REGISTRY_TARGET_FILE
-    try:
-        content = _read_text_shared(target_path)
-    except OSError:
-        return False
-    header = _TOML_TABLE_HEADER_RE.search(content)
-    root_end = header.start() if header else len(content)
-    root, tables = content[:root_end], content[root_end:]
-    pattern = re.compile(r'^"' + re.escape(other) + r'"\s*=.*\n?', re.MULTILINE)
-    new_root, removed = pattern.subn("", root)
-    if not removed:
-        return False
-    atomic_write_bytes(target_path, (new_root + tables).encode("utf-8"))
-    return True
-
-
 def registry_set(key: str, value: str) -> None:
     """Write one flat, root-namespace registry key into
     ``registry.local.toml`` — in-process, no ``machine-local`` CLI
@@ -559,7 +540,6 @@ def registry_set(key: str, value: str) -> None:
     if match and not trapped:
         existing_value = _flatten(_parse_toml_text(content)).get(key)
         if existing_value == value:
-            retire_paired_content_root_key(key)
             return  # already correct -- no-op, no write, no journal-worthy mutation
     for m in reversed(trapped):
         end = m.end() + 1 if tables[m.end():m.end() + 1] == "\n" else m.end()
@@ -584,7 +564,6 @@ def registry_set(key: str, value: str) -> None:
         )
 
     atomic_write_bytes(target_path, new_content.encode("utf-8"))
-    retire_paired_content_root_key(key)
 
 
 def registry_unset(key: str) -> bool:
@@ -1011,7 +990,7 @@ def repo_key_to_em_id(key: str) -> str:
     import path (DR-047), so the engine could not call it where it used to
     live. `coordinator_registry.repo_key_to_em_id` now delegates here.
     """
-    if key in _CONTENT_ROOT_KEY_PAIR:
+    if key == "repos.content_root":
         return _identity_central_canonical_id()
     shortname = key[len("repos."):] if key.startswith("repos.") else key
     canonical = _identity_repo_aliases().get(shortname)
@@ -1045,9 +1024,7 @@ def em_id_for_root(root: Optional[str], repo_key_paths: dict[str, str]) -> str:
     """
     if root is None:
         return "unknown-sender-em"
-    content_root_path = repo_key_paths.get("repos.content_root") or repo_key_paths.get(
-        _CONTENT_ROOT_KEY_PAIR["repos.content_root"]
-    )
+    content_root_path = repo_key_paths.get("repos.content_root")
     if content_root_path and _same_path(str(root), str(content_root_path)):
         return _identity_central_canonical_id()
     key = canonical_repo_key_for_root(root, repo_key_paths)

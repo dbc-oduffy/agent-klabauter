@@ -59,15 +59,16 @@ def test_composed_script_wires_the_skip_without_touching_the_delivered_exit() ->
     assert [f for f in run_checks(script) if f.severity is Severity.ERROR] == []
 
 
-def _run(*, blocking, met_by, prep, delivery_reply=None) -> dict:
+def _run(*, blocking, met_by, prep, delivery_reply=None, chain_differs=False) -> dict:
     script = _script()
+    chain = {} if chain_differs is None else {ask_gate.CHAIN_KEPT_DIFFERS_KEY: chain_differs}
     harness = (
         "const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => ''; let _halted = null; let _alreadyDelivered = null; "
         "let _alreadyDeliveredRefusal = ''; let _metBySkipped = null; const _logs = [];\n"
         "const log = (m) => { _logs.push(m); };\n"
         f"const _reviewPrep = {json.dumps(prep)}; const _verifyOnly = false; const _runId = 'run-1';\n"
         f"const _gate = {{ resume_ledger: {{ blocking: {json.dumps(blocking)}, "
-        f"{RESUME_LEDGER_LANDED_MET_BY_FIELD}: {json.dumps(met_by)} }} }};\n"
+        f"{RESUME_LEDGER_LANDED_MET_BY_FIELD}: {json.dumps(met_by)}, ...{json.dumps(chain)} }} }};\n"
         "const _deliveryNotes = ''; const agent = async () => { throw new Error('no spawn expected'); };\n"
         f"{_fn(script, '  function _metBySinceHaltSkip() {')}\n"
         f"{_fn(script, '  async function _alreadyDeliveredClose() {')}\n"
@@ -118,6 +119,16 @@ def test_no_credit_or_unclean_prep_still_halts_on_no_slices(blocking, met_by, pr
         assert result["halted"]["halted"].startswith(NO_SLICES_HALT)
     else:
         assert result["halted"] is None  # slices present: the guard never fires
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@_node
+@pytest.mark.parametrize("chain_differs", [True, None])
+def test_a_chain_kept_blob_off_head_or_unreported_never_skips_the_review(chain_differs) -> None:
+    result = _run(blocking=["R1"], met_by={"R1": _SHA_A}, prep=_EMPTY_PREP, chain_differs=chain_differs)
+    assert result["skipped"] is None
+    assert result["halted"]["halted"].startswith(NO_SLICES_HALT)
 
 
 @pytest.mark.spawns_process

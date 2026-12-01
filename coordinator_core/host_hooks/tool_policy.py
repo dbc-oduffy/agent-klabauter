@@ -72,13 +72,13 @@ def evaluate(payload: dict[str, Any], *, policy_file: str | None = None,
         from coordinator_core.write_guards.engine import evaluate as write_evaluate
         return _merge([write_evaluate(payload, cwd=payload.get("cwd"), aggregate=True)], [])
     if tool in _NATIVE_SPAWN_TOOLS:
-        from coordinator_core.hooks.guard_brief_prescribed_method import evaluate as brief_evaluate
+        from coordinator_core.hooks.guard_brief_prescribed_method import evaluate_method_lint
         args = payload.get("tool_input") or {}
         # Native message is a brief; native agent_type is a Codex profile, not
         # a Claude roster/model/mode. Only the portable brief rule is reused.
         message = args.get("message") if isinstance(args, dict) else None
         event = dict(payload, tool_name="Agent", tool_input={"prompt": message or ""})
-        return _merge([brief_evaluate(event, env=payload.get("env"))],
+        return _merge([evaluate_method_lint(event)],
                       _engine_steer(payload.get("host"), args))
     if isinstance(tool, str) and tool.startswith("mcp__"):
         from coordinator_core.bash_guards import block_perforce_submit

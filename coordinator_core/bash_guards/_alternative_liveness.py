@@ -1309,7 +1309,7 @@ def _cue_windows(text: str) -> List[str]:
 _HARNESS_CAPABILITY_MARKERS = (
     "the Read tool",
     "the Write tool",
-    "Explore or general-purpose subagent",
+    "Explore subagent",
     "dispatch a subagent",
     "dispatching an Explore",
     "in-process",

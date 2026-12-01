@@ -1,0 +1,169 @@
+"""line_for_pid finds a host's registry row through its process tree and never raises."""
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+BIN_DIR = Path(__file__).resolve().parents[1]
+if str(BIN_DIR) not in sys.path:
+    sys.path.insert(0, str(BIN_DIR))
+
+from _unimatrix import status_bar_line as sbl  # noqa: E402
+
+pytest.importorskip("psutil")
+
+
+class FakeRegistry:
+    def __init__(self, rows):
+        self.rows = {r["session_id"]: r for r in rows}
+        self.snapshots = 0
+        self.lookups = 0
+
+    def snapshot(self):
+        self.snapshots += 1
+        return dict(self.rows)
+
+    def lookup(self, sid):
+        self.lookups += 1
+        return self.rows.get(sid)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _row(sid, pid, provider="grok", name=None, at=1.0):
+    return {"session_id": sid, "provider": provider, "pid": pid, "name": name or f"{provider}-{sid}", "observed_at": at}
+
+
+@pytest.fixture
+def env(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(sbl, "_clock", clock)
+    monkeypatch.setattr(sbl, "_lines", {})
+    monkeypatch.setattr(sbl, "_matched", {})
+    monkeypatch.setattr(sbl, "_workflow_token", lambda sid: None)
+    box = {"registry": FakeRegistry([])}
+    monkeypatch.setattr(sbl, "_registry", lambda: box["registry"])
+    box["clock"] = clock
+    return box
+
+
+@pytest.fixture
+def child():
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    yield proc
+    proc.kill()
+    proc.wait()
+
+
+def test_before_registration_shows_vendor_starting_never_a_name(env):
+    assert sbl.line_for_pid("grok", os.getpid()) == "grok · starting"
+
+
+def test_vibe_label_for_mistral_provider_before_registration(env):
+    assert sbl.line_for_pid("mistral", os.getpid()) == "vibe · starting"
+
+
+def test_row_whose_pid_is_a_descendant_of_the_host_pid_matches(env, child):
+    env["registry"] = FakeRegistry([_row("s1", child.pid, name="grok-alpha")])
+    assert sbl.line_for_pid("grok", os.getpid()) == "grok-alpha"
+
+
+def test_row_outside_the_tree_and_other_vendor_rows_are_ignored(env, child):
+    env["registry"] = FakeRegistry([_row("s1", child.pid, provider="agy"), _row("s2", 1, name="grok-elsewhere")])
+    assert sbl.line_for_pid("grok", os.getpid()) == "grok · starting"
+
+
+def test_newest_registration_wins(env):
+    me = os.getpid()
+    env["registry"] = FakeRegistry([_row("old", me, name="grok-old", at=1), _row("new", me, name="grok-new", at=9)])
+    assert sbl.line_for_pid("grok", me) == "grok-new"
+
+
+def test_render_supplies_the_host_text_and_failure_falls_back_to_the_name(env):
+    me = os.getpid()
+    env["registry"] = FakeRegistry([_row("s1", me, name="grok-alpha")])
+    assert sbl.line_for_pid("grok", me, render=lambda sid: f"text for {sid}") == "text for s1"
+
+    def boom(sid):
+        raise RuntimeError(sid)
+
+    assert sbl.line_for_pid("grok", me, render=boom) == "grok-alpha"
+
+
+def test_workflow_token_follows_the_name_when_published(env, monkeypatch):
+    me = os.getpid()
+    env["registry"] = FakeRegistry([_row("s1", me, name="grok-alpha")])
+    monkeypatch.setattr(sbl, "_workflow_token", lambda sid: "wf abcd1234 running")
+    assert sbl.line_for_pid("grok", me) == "grok-alpha · wf abcd1234 running"
+
+
+def test_registered_row_without_a_name_is_not_given_a_guessed_one(env):
+    me = os.getpid()
+    row = _row("s1", me)
+    del row["name"]
+    env["registry"] = FakeRegistry([row])
+    assert sbl.line_for_pid("grok", me) == "grok · unnamed"
+
+
+def test_result_is_cached_for_one_second_then_refreshed(env):
+    me = os.getpid()
+    reg = env["registry"] = FakeRegistry([])
+    assert sbl.line_for_pid("grok", me) == "grok · starting"
+    reg.rows["s1"] = _row("s1", me, name="grok-alpha")
+    env["clock"].now += 0.5
+    assert sbl.line_for_pid("grok", me) == "grok · starting"
+    env["clock"].now += 0.6
+    assert sbl.line_for_pid("grok", me) == "grok-alpha"
+
+
+def test_matched_row_is_read_by_lookup_and_snapshot_returns_only_when_gone_or_after_ten_seconds(env):
+    me = os.getpid()
+    reg = env["registry"] = FakeRegistry([_row("s1", me, name="grok-alpha")])
+    clock = env["clock"]
+    sbl.line_for_pid("grok", me)
+    assert (reg.snapshots, reg.lookups) == (1, 0)
+    clock.now += 2
+    sbl.line_for_pid("grok", me)
+    clock.now += 2
+    sbl.line_for_pid("grok", me)
+    assert (reg.snapshots, reg.lookups) == (1, 2)
+    del reg.rows["s1"]
+    clock.now += 2
+    assert sbl.line_for_pid("grok", me) == "grok · starting"
+    assert reg.snapshots == 2
+    reg.rows["s2"] = _row("s2", me, name="grok-resumed")
+    clock.now += 2
+    assert sbl.line_for_pid("grok", me) == "grok-resumed"
+    reg.rows["s3"] = _row("s3", me, name="grok-newer", at=99)
+    clock.now += 2
+    assert sbl.line_for_pid("grok", me) == "grok-resumed"
+    clock.now += 11
+    assert sbl.line_for_pid("grok", me) == "grok-newer"
+
+
+def test_registry_failure_never_raises(env, monkeypatch):
+    def broken():
+        raise OSError("registry unreadable")
+
+    monkeypatch.setattr(sbl, "_registry", broken)
+    assert sbl.line_for_pid("codex", os.getpid()) == "codex · starting"
+
+
+def test_real_registry_resolves_a_live_row_end_to_end(tmp_path, monkeypatch):
+    """The production resolver, unfaked: an empty real registry gives the starting line without starting a process."""
+    monkeypatch.setattr(sbl, "_lines", {})
+    monkeypatch.setattr(sbl, "_matched", {})
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    started = time.monotonic()
+    assert sbl.line_for_pid("grok", os.getpid()) == "grok · starting"
+    assert time.monotonic() - started < 5

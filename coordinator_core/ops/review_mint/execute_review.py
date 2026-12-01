@@ -695,6 +695,7 @@ _PREP_BUSY_RETRIES = 5
 #: the same call (it reads the stored record) this many times before returning the error as `prep`.
 _PREP_INDETERMINATE_RETRIES = 2
 PREP_BUSY_HALT = "review.prep stayed busy after retries"
+REVIEW_REJECTED_HALT = "review agents rejected"
 PREP_MALFORMED_HALT = "review.prep reply carried a non-array slices"
 
 #: Total prep asks (first plus re-asks) for a reply with a null error, an empty slices array and

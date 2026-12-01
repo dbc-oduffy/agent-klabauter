@@ -1326,7 +1326,7 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> bool:
     if escrowed(repo_root, run_id) is not None:
         return False
     sizing_rel = (_read_rec(repo_root, run_id) or {}).get("sizing_rel") or waiter.get("sizing_rel")
-    discard(repo_root, run_id)
+    discard(repo_root, run_id, wake=False)
     if not (isinstance(sizing_rel, str) and sizing_rel):
         logging.getLogger(__name__).warning("stage-wait %s has no sizing to refire; its token is retired", run_id)
         return False
@@ -1367,10 +1367,11 @@ def _run_landed(repo_root: Path, run_id: str) -> bool:
     return bool(marker) and marker.get("status") == halted_run.STATUS_LANDED
 
 
-def discard(repo_root: Path, run_id: str) -> Optional[dict]:
+def discard(repo_root: Path, run_id: str, *, wake: bool = True) -> Optional[dict]:
     """Peer-facing release: remove the run's unclaimed record only and return what it held (None
-    when absent or the id is malformed). The claimed path is never touched, so a terminal commit
-    in flight keeps its claim. No liveness check: discarding a genuinely running run's record
+    when absent or the id is malformed). `wake=False` leaves the stage waiters behind this run parked: a
+    refire retires the token of a run that is not over. The claimed path is never touched, so a terminal
+    commit in flight keeps its claim. No liveness check: discarding a genuinely running run's record
     leaves its later terminal commit nothing to redeem. Not atomic against a concurrent `redeem`:
     a record claimed between the read and the unlink is still reported."""
     path = _record_path(repo_root, run_id)
@@ -1381,7 +1382,8 @@ def discard(repo_root: Path, run_id: str) -> Optional[dict]:
     _unlink_both(repo_root, run_id)
     _unlink_both(repo_root, run_id, escrow=True)
     _index("index_remove", repo_root, run_id)
-    _wake_stage_waiters(repo_root, run_id)
+    if wake:
+        _wake_stage_waiters(repo_root, run_id)
     return record
 
 

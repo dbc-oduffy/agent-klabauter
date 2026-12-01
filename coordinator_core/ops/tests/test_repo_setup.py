@@ -372,7 +372,7 @@ def test_seedable_dry_run_reports_and_writes_nothing(tmp_path, sandbox):
 
 def test_conflict_repo_is_needs_attention_and_not_rewritten(tmp_path, sandbox):
     repo = _git_init(tmp_path / "repo")
-    body = "---\nproject_type: web-dev\n---\n"
+    body = "---\nproject_type: meta\n---\n"
     (repo / "coordinator.local.md").write_text(body, encoding="utf-8")
     (repo / "Game.uproject").write_text("{}", encoding="utf-8")
     verdict = mod.handle({"root": str(repo)})

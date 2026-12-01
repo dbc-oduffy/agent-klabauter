@@ -1307,6 +1307,170 @@ def already_landed_reply(root: Path, run_id: object, token: object, script_path:
     }
 
 
+_SHA40_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _chain_run_ids(root: Path, run_id: str) -> Optional[list]:
+    """``run_id`` then its ``resumed_from`` predecessors, nearest first; None when a present run ledger does not parse."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    ids = [run_id]
+    for _ in range(rl.CARRIED_HOP_CAP):
+        try:
+            rdir = rl.run_dir(root, ids[-1])
+        except rl.LedgerRefused:
+            return None
+        if not (rdir / rl.RUN_FILE).exists():
+            break
+        ledger = rl.read_run(rdir)
+        if ledger is None:
+            return None
+        prev = ledger.get(rl.RESUMED_FROM_FIELD)
+        if not (isinstance(prev, str) and safe_id(prev)) or prev in ids:
+            break
+        ids.append(prev)
+    return ids
+
+
+def _chain_record_blobs(rdir: Path) -> Optional[dict]:
+    """``{rel: blob}`` of a record's ``evicted.json`` then ``kept.json`` (chunk and post-checkpoint paths); None when a present file does not parse."""
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work
+
+    out: dict = {}
+    for name in (halt_tree_evict.EVICTED_FILE, kept_work.KEPT_FILE):
+        try:
+            doc = json.loads((rdir / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return None
+        if not isinstance(doc, dict):
+            return None
+        if name == halt_tree_evict.EVICTED_FILE:
+            pairs = []
+            for rel, entry in doc.items():
+                if not (isinstance(entry, dict) and isinstance(entry.get("blob"), str)):
+                    return None
+                pairs.append((rel, entry["blob"]))
+        else:
+            chunks, post = doc.get("chunks") or {}, doc.get(kept_work.POST_CHECKPOINT_KEY) or {}
+            if not (isinstance(chunks, dict) and isinstance(post, dict)):
+                return None
+            pairs = list(post.items())
+            for chunk in chunks.values():
+                paths = chunk.get("paths") if isinstance(chunk, dict) else None
+                if not isinstance(paths, dict):
+                    return None
+                pairs += list(paths.items())
+        for rel, blob in pairs:
+            if isinstance(rel, str) and isinstance(blob, str) and blob:
+                out.setdefault(rel, blob)
+    return out
+
+
+def _chain_blob_bytes(root: Path, common, rdir: Path, rel: str, blob: str) -> Optional[bytes]:
+    """The bytes of kept or evicted ``blob``: the record's ``withheld-blobs/``, else the object store, else the tree file that still fingerprints to it."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work
+
+    if not _SHA40_RE.fullmatch(blob):
+        return None
+    try:
+        return (rdir / halt_tree_evict.BLOBS_DIR / blob).read_bytes()
+    except OSError:
+        pass
+    try:
+        obj = read_object(common, blob)
+    except (OSError, ValueError):
+        obj = None
+    if obj is not None and obj[0] == "blob":
+        return obj[1]
+    if kept_work.fingerprint(root, rel) == blob:
+        try:
+            return (root / rel).read_bytes()
+        except OSError:
+            return None
+    return None
+
+
+def _chain_run_base(rdir: Path) -> Optional[str]:
+    """The run's base sha: its halt marker's ``run_base_sha``, else its manifest's ``head_sha``."""
+    for name, field in (("halted.json", "run_base_sha"), ("manifest.json", "head_sha")):
+        try:
+            doc = json.loads((rdir / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        base = doc.get(field) if isinstance(doc, dict) else None
+        if isinstance(base, str) and _SHA40_RE.fullmatch(base):
+            return base
+    return None
+
+
+def _chain_hunks_at_head(root: Path, common, rdir: Path, rel: str, blob: str, head_sha: str) -> bool:
+    """True when every hunk the kept bytes add over the run's base is already in HEAD's bytes. In-process; an unreadable side is False."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import halted_hold_release
+
+    base_sha = _chain_run_base(rdir)
+    kept = _chain_blob_bytes(root, common, rdir, rel, blob)
+    head = read_object(common, head_sha)
+    if base_sha is None or kept is None or head is None or head[0] != "blob":
+        return False
+    spec = f"{base_sha}:{rel}"
+    base = halted_hold_release._blob_fetch_local(root, [spec])
+    if base is None:
+        return False
+    return halted_hold_release._hunks_present(
+        (base[spec] or b"").decode("utf-8", "replace"), kept.decode("utf-8", "replace"), head[1].decode("utf-8", "replace")
+    )
+
+
+def chain_blobs_off_head(root: Path, run_id: object) -> list:
+    """Sorted paths whose kept or evicted blob in the run's or a predecessor's record is not at HEAD.
+
+    A blob is at HEAD when it equals HEAD's blob in check-in form or every hunk it adds over the run's base
+    is present in HEAD's bytes. An unreadable ``kept.json``, ``evicted.json`` or run ledger (a present file
+    that does not parse) or an unreadable HEAD names ``<unreadable chain record of {id}>``, never an empty
+    list. One batched in-process ``head_blobs`` read; no git spawn."""
+    if not (isinstance(run_id, str) and safe_id(run_id)):
+        return []
+    root = Path(root)
+    try:
+        from coordinator_core.git import git_state
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.ops.dispatch_emit import kept_work
+
+        ids = _chain_run_ids(root, run_id)
+        if ids is None:
+            return [f"<unreadable chain record of {run_id}>"]
+        own: dict = {}
+        for rid in ids:
+            rdir = record_dir(root, rid)
+            blobs = _chain_record_blobs(rdir)
+            if blobs is None:
+                return [f"<unreadable chain record of {rid}>"]
+            for rel, blob in blobs.items():
+                own.setdefault(rel, (blob, rdir))
+        if not own:
+            return []
+        heads = git_state.head_blobs(root, sorted(own))
+        common = resolve_git_common_dir(root)
+        off = []
+        for rel, (blob, rdir) in own.items():
+            if rel in heads:
+                if kept_work.matches_committed(root, rel, blob, heads[rel][1]) or _chain_hunks_at_head(
+                    root, common, rdir, rel, blob, heads[rel][1]
+                ):
+                    continue
+            off.append(rel)
+        return sorted(off)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable record or HEAD cannot prove "at HEAD": refuse
+        import sys
+
+        print(f"[land-run] advisory: chain blobs not compared with HEAD ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return [f"<unreadable chain record of {run_id}>"]
+
+
 _OVERLAP_REMEDY = (
     "A peer commit changed a path this landing writes; refire after the peer's commit, since the "
     "run's paths changed under it."
@@ -1339,6 +1503,14 @@ def _redeem_or_answer(
         return None
     landed = already_landed_reply(root, run_id, token, script_path)
     if landed is not None:
+        carried = {str(p).replace("\\", "/") for p in landed.get("paths") or []}
+        off_head = [p for p in chain_blobs_off_head(root, run_id) if p not in carried]
+        if off_head:
+            return _error(
+                f"The run is not at HEAD: its kept or evicted blob differs from HEAD for {', '.join(off_head)}. "
+                "Refire the run so its successor adopts that work.",
+                refused="chain-kept-off-head",
+            )
         return landed
     if run_token.claim_pending(root, run_id, token, script_path):
         if _own_ended_claim_released(root, run_id, token, script_path):
@@ -6524,7 +6696,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             reply["error"] = reply.get("error") or f"close job not started: {type(exc).__name__}: {exc}"
         if legs or "close" not in reply:
             legs.setdefault("review", _leg("queued", "queued by the review-stamp leg"))
-            from coordinator_core.ops.dispatch_emit.run_close import build_close_block, receipt_inputs
+            from coordinator_core.ops.dispatch_emit.run_close import build_close_block, receipt_inputs, with_validation
             from coordinator_core.session.record_homes import home_dir
 
             sizing_rel = _cited_sizing(root, request.plan_path)
@@ -6541,6 +6713,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 close_siblings = dict(reply["close"].get("siblings") or {})
                 close_siblings["blocked_rows"] = blocked_rows
                 reply["close"]["siblings"] = close_siblings
+            with_validation(reply["close"], sizing_text, root)
     return reply
 
 

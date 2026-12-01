@@ -324,8 +324,8 @@ _INSTALL_PREFIX = "coordinator_core/install/"
 
 _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/host_hooks/agy_adapter.py': ('outside-repo', 'advisory .txt files under <settings-home>/unimatrix/agy-advisories/<conversation>, never the repo: stash_advisory'),
-    'coordinator_core/bug_blitz/worker_clone.py': ('git-internal', 'the base-sha marker <clone>/.git/blitz-base inside a throwaway shared clone under coordinator_temp_root(), never the source repo or state/: provision'),
     'coordinator_core/codex_status/hook.py': ('outside-repo', 'last-refresh outcome json under <settings-home>/state/codex-status, never the repo: record_result'),
+    'coordinator_core/codex_status/session_server.py': ('outside-repo', 'per-session <uuid>.session-server.json socket record under <settings-home>/state/codex-status (tmp + os.replace), never the repo: write_record'),
     'coordinator_core/ops/dispatch_emit/interpreter_pin.py': ('outside-repo', 'per-box pytest-capability cache json under <settings-home>/cache, never the repo: _imports_pytest'),
     'coordinator_core/ops/worker_cleanup.py': ('ignored-target', 'tombstone renames under scratch/.deleted and spawn records under scratch/spawn-records, both gitignored scratch, never state/: remove_scratch, _write_record'),
     'coordinator_core/jobs/job_record.py': ('outside-repo','job record json (tmp + os.replace) under <settings-home>/jobs, never the repo: write_record'),
@@ -518,7 +518,8 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/ops/dispatch_emit/stage_wait.py': ('outside-repo', 'stage wait records, their O_EXCL lock and started markers under run_token._record_home (<settings home>/machine-local/engine-records/<key>)/coordinator-warp-stage-waits: _write, _write_quiet, _record_lock, _claim_start'),
     'coordinator_core/ops/dispatch_emit/run_token.py': ('git-internal', 'sha256-only run-token records under <settings home>/machine-local/engine-records/<key>/coordinator-warp-run-tokens (reads fall back to the legacy <git common dir> copy): mint, admits and redeem claim by rename, bind_sizing rewrites in place'),
     'coordinator_core/bug_blitz/targeted_run.py': ('in-repo-non-state', 'runner record JSON at the caller-named --record path, no state/ component: write_record'),
-    'coordinator_core/bug_blitz/foreign_edits.py': ('outside-repo', 'HEAD-tree cache under tempfile.gettempdir(), never the repo: head_tree'),
+    'coordinator_core/ask_spool/held.py': ('ignored-target', 'held spool entry header rewrite (tmp + os.replace) and the .flagged marker under the gitignored .coordinator-local/ask-spool, and the commit_landed cache under the engine record home, never state/: _rewrite_header, _surface_dead, _refresh_root'),
+    'coordinator_core/ops/workflow_fire/queue_grant.py': ('outside-repo', 'queue grant record under <settings home>/state/queue-grants/<sha256(token)>.json, outside every checkout (tmp write + os.replace): issue, bind'),
     'coordinator_core/ops/workflow_fire/headless_em_grant.py': ('outside-repo', 'headless-EM grant record under <settings home>/state/headless-em-grants/<sha256(session)>.json, outside every checkout (tmp write + os.replace): write_headless_em_grant'),
     'coordinator_core/group_em/admission_post.py': ('outside-repo', 'append-only admission line under settings_home()/state/group-em/box, outside every repo: post'),
     'coordinator_core/hooks/submit_bug_blitz.py': ('in-repo-non-state', 'decisions record in the bug-blitz run dir, not state/: _write_decisions'),
@@ -898,7 +899,6 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/session/claim_index.py': ('git-internal', 'claim-index BUILDING token and stream directories beside the sessions hub under .coordinator-local; _begin_index renames the previous directory aside with os.replace and the daemon _sweep_retired deletes it'),
     'coordinator_core/session/op_dispatch_nag.py': ('git-internal', "the DIY-nag window and check stamps (op-dispatch-nag.stamp, op-dispatch-nag.checked) beside xs-lane.json under .coordinator-local/coordinator-sessions/<sid>/, never committed: _mark"),
     'coordinator_core/gem_inbox_apply.py': ('to-fix', 'manifest-declared writes (batons under state/handoffs, memos, the commit ledger under .coordinator-local) via write_text and os.replace moves, with no claim declared: apply_manifest'),
-    'coordinator_core/bug_blitz/worker_clone.py': ('outside-repo', 'blitz-base marker inside the .git dir of a shared clone under coordinator_temp_root()/<clones dir>, never the source repo: provision'),
     'coordinator_core/codex_status/hook.py': ('outside-repo', '<key>.last-refresh.json outcome file under <settings-home>/state/codex-status, never the repo: record_result'),
     'coordinator_core/ops/dispatch_emit/interpreter_pin.py': ('outside-repo', 'interpreter-capability cache json under <settings-home>/cache, never the repo: _imports_pytest'),
     'coordinator_core/ops/worker_cleanup.py': ('ignored-target', 'per-pid spawn record (tmp + os.replace) under the gitignored scratch/spawn-records/<root pid>-<create time>: _write_record'),

@@ -24,7 +24,7 @@ def _record(name, socket, cwd: str = "/repo/agent-klabauter"):
     )
 
 
-def test_default_repo_root_uses_cwd(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_call_lists_other_repo_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
     snap = {
         "sid-a": _record("agent-klabauter-57", "/sock/a.sock", cwd="/repo/agent-klabauter"),
         "sid-b": _record("other-12", "/sock/b.sock", cwd="/repo/other"),
@@ -35,7 +35,48 @@ def test_default_repo_root_uses_cwd(monkeypatch: pytest.MonkeyPatch) -> None:
 
     result = _session_peer_roster({})
     ids = {row["session_id"] for row in result["rows"]}
-    assert ids == {"sid-a"}
+    assert ids == {"sid-a", "sid-b"}
+
+
+def test_default_call_addresses_a_muse_session_through_its_face_on_disk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+    from datetime import datetime, timezone
+
+    from coordinator_core.session import external_registry
+
+    muse_sid = "01a22ec5-b07c-7e63-881d-401b33de3e2a"
+    name = "example-retrieval-repo-muse-mac-mini-loc-3"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(hr.socket, "gethostname", lambda: "Mac-mini.local")
+    monkeypatch.setattr(hr, "self_record", lambda: None)
+    pid = os.getpid()
+    monkeypatch.setattr(
+        external_registry,
+        "snapshot",
+        lambda *a, **k: {
+            muse_sid: {"session_id": muse_sid, "pid": pid, "start_epoch": psutil.Process(pid).create_time(),
+                       "cwd": "/repo/muse", "name": "muse-display", "provider": "muse"}
+        },
+    )
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    start = datetime.fromtimestamp(psutil.Process(pid).create_time(), tz=timezone.utc).isoformat()
+    (sessions / "face.json").write_text(
+        json.dumps({"sessionId": "peer-muse-1", "pid": pid, "procStart": start, "name": name, "vendor": "muse",
+                    "box": "mac-mini", "target": muse_sid, "messagingSocketPath": str(tmp_path / "f.sock"),
+                    "cwd": "/"}),
+        encoding="utf-8",
+    )
+
+    rows = _session_peer_roster({})["rows"]
+    muse = [r for r in rows if r["session_id"] == muse_sid]
+    assert len(muse) == 1
+    assert (muse[0]["address"], muse[0]["kind"]) == (name, "muse")
+    assert (muse[0]["messaging_available"], muse[0]["send_via"]) == (True, "unimatrix-send")
+    assert all(r["address"] is not None for r in rows if r["messaging_available"])
 
 
 def test_explicit_repo_root_param_filters(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -71,8 +112,10 @@ def test_row_shape(monkeypatch: pytest.MonkeyPatch) -> None:
         "messaging_available",
         "kind",
         "pid",
+        "send_via",
     }
     assert row["kind"] == "claude"
+    assert row["send_via"] == "SendMessage"
     assert row["pid"] == os.getpid()
     assert row["is_self"] is True
     assert re.fullmatch(r"agent-klabauter-57 \[[0-9a-f]{6,12}\]", row["address"])

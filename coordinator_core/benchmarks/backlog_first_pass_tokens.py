@@ -8,7 +8,7 @@ overhead against the vendored whole-backlog bar, records the result as `end` bes
 reports the op's process time and spawn count. Exit 1 when the total is not under the bar, a week
 was not walked, or the op's process time exceeds the brightline; exit 2 on a refusal.
 
-DoE is resolved from the machine-local key `repos.doe_claude`; a missing key is a typed refusal.
+DoE is resolved from the machine-local key `repos.content_root`; a missing key is a typed refusal.
 Token proxy is bytes/4.
 
 Usage: python coordinator_core/benchmarks/backlog_first_pass_tokens.py [--baseline] [--repo PATH] [--baseline-file PATH]
@@ -32,7 +32,7 @@ if __package__ in (None, ""):
 from coordinator_core.contract import run_budget as _run_budget
 from coordinator_core.win_portability import no_console_creationflags
 
-DOE_KEY = "repos.doe_claude"
+DOE_KEY = "repos.content_root"
 BASELINE_FILE = Path(__file__).resolve().parent / "baselines" / "backlog_first_pass_tokens.json"
 SCHEMA = "backlog-first-pass-tokens/v1"
 RUN_ID = "bench-backlog-first-pass"
@@ -49,7 +49,7 @@ class MissingRepoKey(RuntimeError):
 
 
 def resolve_doe_repo(override: Optional[Path] = None) -> Path:
-    """The coordinator-content-repo checkout: `override` when given, else the machine-local key `repos.doe_claude`.
+    """The content-root checkout: `override` when given, else the machine-local key `repos.content_root`.
 
     Raises MissingRepoKey naming the key when it is unset or is not a directory."""
     if override is not None:
@@ -239,7 +239,7 @@ def main(argv: Optional[list] = None) -> int:
     declare_benchmark_origin()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--baseline", action="store_true", help="price the current distill.scope projection and pin it")
-    ap.add_argument("--repo", type=Path, default=None, help="DoE checkout override (default: machine-local repos.doe_claude)")
+    ap.add_argument("--repo", type=Path, default=None, help="DoE checkout override (default: machine-local repos.content_root)")
     ap.add_argument("--baseline-file", type=Path, default=BASELINE_FILE)
     ns = ap.parse_args(argv)
     try:

@@ -616,3 +616,28 @@ def test_default_fire_preserves_handle_and_reports_conflicting_identity(params, 
     else:
         assert "fire_error" not in result
     assert code == int(bool(changed))
+
+
+def test_after_run_is_accepted_and_a_queued_answer_is_returned_without_firing(params, monkeypatch: pytest.MonkeyPatch) -> None:
+    payloads: list[dict] = []
+    fired: list = []
+    blockers = [{"kind": "run_end", "ref": "run-live"}]
+    assert "after_run" in op._KNOWN_KEYS
+
+    def evaluate(payload):
+        payloads.append(payload)
+        envelope = rewrite_input("PreToolUse", {"scriptPath": "/x/spooled.mjs"}, "QUEUED as sp1 behind run-live")
+        envelope["hookSpecificOutput"]["permissionDecision"] = "allow"
+        envelope["hookSpecificOutput"]["queued"] = {"spool_id": "sp1", "blockers": blockers}
+        return envelope
+
+    monkeypatch.setattr(hook, "evaluate", evaluate)
+    monkeypatch.setattr("coordinator_core.ops.workflow_fire.op._workflow_fire", lambda *a: fired.append(a))
+    result = _dispatch({**params, "after_run": {"run_id": "run-live"}})
+    assert result == {"queued": True, "spool_id": "sp1", "blockers": blockers}
+    assert fired == []
+    assert payloads[0]["tool_input"]["args"]["after_run"] == {"run_id": "run-live"}
+    assert payloads[0]["queue_fire"] == {
+        "backend": "codex", "executor": "headless", "notify_to": "sess-1",
+        "caller_session_id": "sess-1", "private_engine": None, "start": True,
+    }

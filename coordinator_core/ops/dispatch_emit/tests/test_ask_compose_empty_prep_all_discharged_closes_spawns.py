@@ -8,6 +8,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import ask_gate
 from coordinator_core.ops.dispatch_emit import halt_refire as hr
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     RESUME_LEDGER_CREDITED_FIELD,
@@ -34,7 +35,7 @@ def _guard_run(ledger: dict, prep: dict) -> dict:
         "let _alreadyDeliveredRefusal = ''; let _metBySkipped = null; const _logs = [];\n"
         "const log = (m) => { _logs.push(m); };\n"
         f"const _reviewPrep = {json.dumps(prep)}; const _verifyOnly = false; const _runId = 'run-1';\n"
-        f"const _gate = {{ resume_ledger: {json.dumps(ledger)} }};\n"
+        f"const _gate = {{ resume_ledger: {json.dumps({ask_gate.CHAIN_KEPT_DIFFERS_KEY: False, **ledger})} }};\n"
         "const _deliveryNotes = ''; const agent = async () => { throw new Error('no spawn expected'); };\n"
         f"{_fn(script, '  function _metBySinceHaltSkip() {')}\n"
         f"{_fn(script, '  async function _alreadyDeliveredClose() {')}\n"

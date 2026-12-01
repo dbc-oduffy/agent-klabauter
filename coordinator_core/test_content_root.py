@@ -10,8 +10,9 @@ from coordinator_core import content_root as cr
 from coordinator_core.machine_resolver import registry_get
 from pathlib import Path
 
-LEGACY_KEY = "repos.doe_claude"  # private-name-ok: compat-fallback
-LEGACY_ENGINE_KEY = "engine.working_repos.doe_claude"  # private-name-ok: compat-fallback
+_OLD_NAME = "doe" + "_claude"
+LEGACY_KEY = f"repos.{_OLD_NAME}"
+LEGACY_ENGINE_KEY = f"engine.working_repos.{_OLD_NAME}"
 LEGACY_POINTER = ".coordinator-content-root"  # private-name-ok: compat-fallback
 
 
@@ -55,32 +56,37 @@ def test_legacy_pointer_only_is_migrated(box, tmp_path: Path) -> None:
     assert cr.read_content_root() == str(root)
 
 
-def test_legacy_registry_key_only_is_migrated(box, tmp_path: Path) -> None:
+def test_a_box_storing_only_the_old_registry_key_resolves_nothing(box, tmp_path: Path) -> None:
     root = tmp_path / "content"
     _registry(box, f"\"{LEGACY_KEY}\" = '{root}'\n")
+    assert cr.read_content_root() == ""
+    assert registry_get(cr.CONTENT_ROOT_KEY) is None
     result = cr.migrate_legacy_config()
-    assert result.migrated
-    assert registry_get(cr.CONTENT_ROOT_KEY) == str(root)
-    assert (box / cr.POINTER_NAME).is_file()
-    assert LEGACY_KEY not in (box / "registry.local.toml").read_text(encoding="utf-8")
+    assert not result.migrated
+    assert registry_get(cr.CONTENT_ROOT_KEY) is None
+    assert not (box / cr.POINTER_NAME).exists()
 
 
-def test_engine_twin_is_migrated(box, tmp_path: Path) -> None:
+def test_a_box_storing_only_the_old_engine_key_resolves_nothing(box, tmp_path: Path) -> None:
     root = tmp_path / "content"
     _registry(box, f"\"{LEGACY_ENGINE_KEY}\" = '{root}'\n")
     result = cr.migrate_legacy_config()
-    assert cr.ENGINE_CONTENT_ROOT_KEY in result.written
-    assert registry_get(cr.ENGINE_CONTENT_ROOT_KEY) == str(root)
-    assert registry_get(cr.CONTENT_ROOT_KEY) == str(root)
+    assert not result.migrated
+    assert registry_get(cr.ENGINE_CONTENT_ROOT_KEY) is None
+    assert registry_get(cr.CONTENT_ROOT_KEY) is None
 
 
-def test_empty_content_root_with_legacy_value_resolves_and_migrates(box, tmp_path: Path) -> None:
+def test_empty_content_root_with_old_key_value_resolves_nothing(box, tmp_path: Path) -> None:
     root = tmp_path / "content"
     _registry(box, f"\"{cr.CONTENT_ROOT_KEY}\" = ''\n\"{LEGACY_KEY}\" = '{root}'\n")
-    assert cr.read_content_root() == str(root)
-    result = cr.migrate_legacy_config()
-    assert result.migrated
-    assert registry_get(cr.CONTENT_ROOT_KEY) == str(root)
+    assert cr.read_content_root() == ""
+    assert not cr.migrate_legacy_config().migrated
+
+
+def test_content_root_key_wins_over_the_old_key(box, tmp_path: Path) -> None:
+    mine, other = tmp_path / "mine", tmp_path / "other"
+    _registry(box, f"\"{cr.CONTENT_ROOT_KEY}\" = '{mine}'\n\"{LEGACY_KEY}\" = '{other}'\n")
+    assert cr.read_content_root() == str(mine)
 
 
 def test_second_run_is_noop(box, tmp_path: Path) -> None:

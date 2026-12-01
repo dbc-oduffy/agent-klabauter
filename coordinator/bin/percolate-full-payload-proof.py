@@ -606,6 +606,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = build_arg_parser().parse_args(argv)
 
     pin_module = _load_publish_module()
+    pin_module._bootstrap_engine()
 
     from percolate.targets import load_targets as _real_load_targets_for_pin
 

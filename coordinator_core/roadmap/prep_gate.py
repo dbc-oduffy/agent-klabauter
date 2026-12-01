@@ -526,6 +526,10 @@ def _refuse(kind: str, detail: str, withheld: Optional[List[str]] = None) -> Dic
 #: keys on it to carry the defect's detail (the EM-owned row ids) into its reason.
 ZERO_DISPATCHABLE_KIND = "zero-dispatchable-rows"
 
+#: SPINE defect kind for a code-edit row with no writes and no direct epistemic-premise edge
+#: naming the row whose premise-record supplies them, even when transitively held.
+CODE_EDIT_WRITES_UNDECLARED_KIND = "code-edit-writes-undeclared"
+
 
 def _spine(
     plan_path: Path,
@@ -666,6 +670,23 @@ def _spine(
             f"rows with no writes: {', '.join(undeclared)} "
             "(a row that writes nothing declares `writes: []`; a row whose files an earlier "
             "row decides declares an epistemic-premise `depends_on` edge instead)",
+        )
+    no_derivation = [
+        row.id for row in rows
+        if row.change_kind == "code-edit"
+        and row.writes is UNDECLARED
+        and not row.writes_under
+        and not any(
+            isinstance(edge, dict) and edge.get("gate_kind") == "epistemic-premise"
+            for edge in row.depends_on
+        )
+    ]
+    if no_derivation:
+        return _defect(
+            CODE_EDIT_WRITES_UNDECLARED_KIND,
+            f"code-edit rows with no writes and no direct epistemic-premise edge: "
+            f"{', '.join(no_derivation)} (declare `writes:`, or add an epistemic-premise "
+            "`depends_on` edge to the row whose premise-record carries writes)",
         )
     try:
         waves = build_waves(rows)
@@ -1193,6 +1214,7 @@ def _path_leaves_repo(
 
 
 _SETTINGS_HOME_PREFIXES = (
+    "~/.agent-coordinator-settings/",
     "~/.coordinator-claude-settings/",
     "$COORDINATOR_SETTINGS_HOME/",
     "${COORDINATOR_SETTINGS_HOME}/",
@@ -2477,6 +2499,9 @@ def _prime_exit(
     if not inherits_accepted:
         unwired = wiring_clause_refusal(statement)
         if unwired is not None:
+            suggested = _suggested_wiring_statement(text)
+            if suggested is not None:
+                unwired = f"{unwired} suggested statement: {suggested}"
             return _defect("prime-exit-unwired", unwired)
     shape_defect = _falsifier_shape_defect(fm, repo_root)
     if shape_defect is not None:
@@ -2527,6 +2552,106 @@ def _em_owned_exit_warnings(
     except Exception:  # noqa: BLE001 - a warning leg never fails the gate
         return []
     return []
+
+
+_RUNTIME_CODE_SUFFIXES = (".py", ".ts", ".js", ".mjs", ".cs", ".cpp", ".h", ".ps1", ".rs")
+
+
+def _is_runtime_code_write(path: str) -> bool:
+    """True for a code-file write outside a test tree; docs and tests are not runtime seams."""
+    parts = [s for s in str(path).replace("\\", "/").split("/") if s]
+    if not parts or not parts[-1].lower().endswith(_RUNTIME_CODE_SUFFIXES):
+        return False
+    base = parts[-1].lower()
+    if any(s in ("tests", "test") for s in parts[:-1]):
+        return False
+    return not (base.startswith("test_") or ".test." in base or base == "conftest.py")
+
+
+def _wiring_stub(rows: List[tuple]) -> str:
+    lines = ["wiring:"]
+    for rid, built in rows:
+        lines += [f"  - id: {rid}", "    status: not_built", f"    built_path: {built}"]
+    return "\n".join(lines)
+
+
+def _unconsumed_parts(wiring: List[Any]) -> List[tuple]:
+    """`(part id, entry)` per `produces` entry no other part `consumes`, for parts naming no consumer."""
+    parts = [p for p in wiring if isinstance(p, dict) and p.get("status") != "off_route"]
+
+    def _strs(p: Dict[str, Any], key: str) -> List[str]:
+        v = p.get(key)
+        return [e for e in v if isinstance(e, str)] if isinstance(v, list) else []
+
+    out = []
+    for i, p in enumerate(parts):
+        if p.get("consumer") or p.get("consumers"):
+            continue
+        used = {e for j, q in enumerate(parts) if j != i for e in _strs(q, "consumes")}
+        out.extend((str(p.get("id", "?")), e) for e in _strs(p, "produces") if e not in used)
+    return out
+
+
+def _wiring_route_warnings(
+    text: str, fm: Dict[str, Any], repo_root: Optional[Path]
+) -> List[str]:
+    """Advisory lines for a plan with no declared consumer; never raises, never changes a verdict."""
+    out: List[str] = []
+    try:
+        wiring = fm.get("wiring")
+        if "wiring" not in fm or wiring is None:
+            built = []
+            for r in raw_spine_rows(text):
+                if str(r.get("disposition") or "open") != "open":
+                    continue
+                writes = r.get("writes")
+                code = [w for w in (writes if isinstance(writes, list) else []) if isinstance(w, str) and _is_runtime_code_write(w)]
+                if code:
+                    built.append((str(r.get("id", "?")), code[0]))
+            if built:
+                out.append(
+                    "plan rows write runtime code but declare no `wiring:`; paste and complete "
+                    "(`wiring: []` states there is no runtime seam):\n" + _wiring_stub(built)
+                )
+        elif isinstance(wiring, list):
+            gaps = _unconsumed_parts(wiring)
+            if gaps:
+                out.append(
+                    "wiring parts produce what no part consumes and name no consumer: "
+                    + ", ".join(f"{pid} ({entry})" for pid, entry in gaps)
+                    + "; add the consuming part or a `consumer:` naming it"
+                )
+        criterion = fm.get("prime_exit_criterion")
+        derived = criterion.get("derived_from") if isinstance(criterion, dict) else None
+        if repo_root is not None and str(derived or "").strip():
+            sizing_exit = _read_sizing_exit_criterion(repo_root, str(derived).strip())
+            accepted = sizing_exit.get("accepted") if isinstance(sizing_exit, dict) else None
+            if isinstance(accepted, dict) and accepted.get("source") != "engine-size-rule":
+                refusal = wiring_clause_refusal(sizing_exit.get("statement"))
+                if refusal is not None:
+                    out.append(f"inherited accepted criterion on {derived}: {refusal}")
+    except Exception as exc:  # noqa: BLE001 - a warning leg never fails the gate
+        out.append(f"wiring advisory leg raised {type(exc).__name__}: {exc}".splitlines()[0][:300])
+    return out
+
+
+def _suggested_wiring_statement(text: Optional[str]) -> Optional[str]:
+    """A statement built from entry points and pytest paths named in the rows' acceptance and body, if it passes."""
+    if not text:
+        return None
+    try:
+        from coordinator_core.roadmap.wiring_clause import named_wiring
+
+        blob = " ".join(
+            str(r.get(k) or "") for r in raw_spine_rows(text) for k in ("acceptance", "body")
+        )
+        entries, checks = named_wiring(blob)
+        if not entries or not checks:
+            return None
+        statement = f"{entries[0]}; {checks[0]}"
+        return statement if wiring_clause_refusal(statement) is None else None
+    except Exception:  # noqa: BLE001 - a suggestion never fails the gate
+        return None
 
 
 #: The plan schema this gate validates against, resolved off this module's own
@@ -3199,6 +3324,7 @@ def evaluate_plan(
         sizing_cache: Dict[str, Optional[bytes]] = {}
         prime_exit = _prime_exit(fm, repo_root, text)
         prime_exit["warnings"] = _em_owned_exit_warnings(plan_path, text, fm, plan_edge_cache)
+        prime_exit["wiring_warnings"] = _wiring_route_warnings(text, fm, repo_root)
         classes = {
             "SPINE": _spine(plan_path, text, repo_root, plan_edge_cache),
             "CENSUS": _census(fm, edge_root),
@@ -3257,13 +3383,17 @@ def evaluate_plan(
     withheld = sorted({r for v in classes.values() for r in v["withheld"]})
     status = str(fm.get("status") or "").strip()
     terminal = status in _terminal_statuses()
+    message = refusal_message(plan_path, verdict, classes, withheld, terminal=terminal, status=status)
+    prime = classes.get("PRIME_EXIT") or {}
+    for warning in [*(prime.get("warnings") or []), *(prime.get("wiring_warnings") or [])]:
+        message += "\n  advisory: " + str(warning).replace("\n", "\n    ")
     return {
         "path": plan_path.as_posix(),
         "verdict": verdict,
         "withheld_rows": withheld,
         "classes": classes,
         "terminal": terminal,
-        "message": refusal_message(plan_path, verdict, classes, withheld, terminal=terminal, status=status),
+        "message": message,
     }
 
 

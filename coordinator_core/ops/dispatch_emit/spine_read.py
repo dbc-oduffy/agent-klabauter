@@ -270,6 +270,20 @@ def _premise_close_for(raw: dict, rows_by_id: dict, verdicts: dict, opted_in: bo
     return outcome.cite if outcome.action in ("close_wont_do", "halt_em") else None
 
 
+def _apply_derived_writes(rows: list, raw: dict, rows_by_id: dict, verdicts: dict) -> None:
+    """Give the ``EmitterRow`` for ``raw`` the writes its recorded-yes premises derive, in place.
+
+    Only a row whose ``writes`` is UNDECLARED is touched; a declared row keeps its own."""
+    from coordinator_core.ops.dispatch_emit.premise_gate import derived_writes
+
+    for index, row in enumerate(rows):
+        if row.id == raw.get("id") and row.writes is UNDECLARED:
+            derived = derived_writes(raw, rows_by_id, verdicts)
+            if derived is not None:
+                rows[index] = row._replace(writes=derived)
+            return
+
+
 #: Plan-row key spellings read as another key: ``model`` is ``agent_model``.
 ROW_KEY_ALIASES = MappingProxyType({"model": "agent_model"})
 
@@ -1895,6 +1909,8 @@ def read_spine(
                 }
                 premise_state = (verdicts, by_id, plan_opted_in(Path(plan_path)))
             premise_close = _premise_close_for(raw, premise_state[1], premise_state[0], premise_state[2])
+            if premise_close is None:
+                _apply_derived_writes(rows, raw, premise_state[1], premise_state[0])
         plan_hold = None
         if not (
             disposition in NON_DISPATCHABLE_DISPOSITIONS

@@ -81,7 +81,7 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core.content_root import _LEGACY_POINTER, POINTER_NAME
-from coordinator_core.machine_resolver import _CONTENT_ROOT_KEY_PAIR, _flatten, _load_toml
+from coordinator_core.machine_resolver import _flatten, _load_toml
 
 
 class UntrustedRootError(RuntimeError):
@@ -141,10 +141,7 @@ def _home_from_env(env: dict) -> str:
 
 
 def _registry_key(settings_home_dir: str, key: str) -> Optional[str]:
-    found = _registry_key_exact(settings_home_dir, key)
-    if found is None and key in _CONTENT_ROOT_KEY_PAIR:
-        found = _registry_key_exact(settings_home_dir, _CONTENT_ROOT_KEY_PAIR[key])
-    return found
+    return _registry_key_exact(settings_home_dir, key)
 
 
 def _registry_key_exact(settings_home_dir: str, key: str) -> Optional[str]:

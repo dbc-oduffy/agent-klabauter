@@ -499,3 +499,46 @@ def test_preserve_never_stores_the_compass_as_the_original_task_title(tmp_path, 
     assert stored == ["Original assigned work"]
     assert result["updated"] is True and result["title"].startswith(f"{hook.COMPASS} actual-route")
     assert hook.strip_compass(hook.COMPASS) is None
+
+
+def _argv_probe(monkeypatch, tmp_path):
+    seen: list = []
+    monkeypatch.setattr(hook.codex_app_server, "_connect",
+                        lambda argv, **kw: seen.append(list(argv)) or contextlib.nullcontext(_connection([], [SID], tmp_path)))
+    monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: ["native", "app-server", "proxy"])
+    monkeypatch.setattr(hook.external_registry, "preserve_task_title",
+                        lambda sid, title: {"session_id": sid, "original_task_title": title}, raising=False)
+    return seen
+
+
+def _live_record(tmp_path, monkeypatch, sid):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    sock = tmp_path / "s"
+    sock.write_text("")
+    monkeypatch.setattr(hook.session_server, "host_alive", lambda pid, start: True)
+    hook.session_server.write_record(sid, str(sock), 4242, "start")
+    return str(sock)
+
+
+def test_a_session_record_points_the_proxy_at_its_private_socket(tmp_path, monkeypatch) -> None:
+    seen = _argv_probe(monkeypatch, tmp_path)
+    sock = _live_record(tmp_path, monkeypatch, SID)
+    assert hook.apply_title(value(), str(tmp_path))["updated"] is True
+    assert seen == [["native", "app-server", "proxy", "--sock", sock]]
+
+
+def test_a_record_under_the_rollout_thread_id_also_selects_the_socket(tmp_path, monkeypatch) -> None:
+    seen = _argv_probe(monkeypatch, tmp_path)
+    sock = _live_record(tmp_path, monkeypatch, V7_THREAD)
+    hook.apply_title({**value(), "thread_id": V7_THREAD}, str(tmp_path))
+    assert seen == [["native", "app-server", "proxy", "--sock", sock]]
+
+
+def test_no_record_or_a_dead_host_keeps_the_default_proxy_argv(tmp_path, monkeypatch) -> None:
+    seen = _argv_probe(monkeypatch, tmp_path)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    hook.apply_title(value(), str(tmp_path))
+    _live_record(tmp_path, monkeypatch, SID)
+    monkeypatch.setattr(hook.session_server, "host_alive", lambda pid, start: False)
+    hook.apply_title(value(), str(tmp_path))
+    assert seen == [["native", "app-server", "proxy"]] * 2

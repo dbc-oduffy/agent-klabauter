@@ -3339,6 +3339,28 @@ def _owed_by_open(row: Mapping, operator: Mapping[str, str]) -> bool:
     )
 
 
+_OWED_REMAINING_MARK = re.compile(
+    r"\b(EM|em-performed|em-run|em_run|em-discharge|operator|owed|after publish|installed)\b", re.IGNORECASE
+)
+
+
+def _owed_named_in_remaining(row: Mapping, operator: Mapping[str, str]) -> list[str]:
+    """The owed `operator` row ids a `not_met` row's `remaining` names, or [] unless every non-act entry names one."""
+    remaining = row.get("remaining")
+    if not isinstance(remaining, list) or not remaining:
+        return []
+    named: list[str] = []
+    for entry in map(str, remaining):
+        if entry in POST_COMMIT_ACTS:
+            continue
+        tokens = set(re.split(r"[^A-Za-z0-9_]+", entry))
+        hit = [oid for oid in operator if oid in tokens and _OWED_REMAINING_MARK.search(entry)]
+        if not hit:
+            return []
+        named.extend(h for h in hit if h not in named)
+    return named
+
+
 def judge(
     ledger: Ledger, verdict: object, routed: Optional[Mapping[str, str]] = None,
     gated: Optional[Iterable[str]] = None, operator: Optional[Mapping[str, str]] = None,
@@ -3580,6 +3602,11 @@ def judge(
                     })
             elif _owed_by_open(row, operator):
                 owed = row["owed_by"]
+                label = "owed-after-publish" if isinstance(operator[owed[0]], AfterPublishCommand) else "awaiting_operator"
+                open_rows.append({
+                    "id": item.id, "reason": f"{label} {', '.join(owed)}", "row": owed[0], "command": operator[owed[0]],
+                })
+            elif owed := _owed_named_in_remaining(row, operator):
                 label = "owed-after-publish" if isinstance(operator[owed[0]], AfterPublishCommand) else "awaiting_operator"
                 open_rows.append({
                     "id": item.id, "reason": f"{label} {', '.join(owed)}", "row": owed[0], "command": operator[owed[0]],

@@ -131,7 +131,7 @@ def _compose_script(name: str, description: str, phases: list, pattern: str) -> 
     agent_calls = "\n".join(
         f"  await agent('TODO: prompt for {p['title']}', "
         f"{{ label: 'work:{p['title']}', phase: {_js_string_literal(p['title'])}, "
-        f"model: 'sonnet' }});"
+        f"agentType: 'coordinator:executor', model: 'sonnet' }});"
         for p in phases
     )
 

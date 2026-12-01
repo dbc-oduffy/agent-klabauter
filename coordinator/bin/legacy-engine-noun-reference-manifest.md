@@ -5346,7 +5346,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/benchmarks/tests/test_commit_path_process_budget.py:300` | - | `base.setdefault("COORDINATOR_ENGINE_ROOT", _AGENT_KLABAUTER_ROOT)` |
 | `coordinator_core/ceremony_common/_phantom_sweep_providers.py:240` | - | `"agent_klabauter_bin": "/fake/settings-home/bin",` |
 | `coordinator_core/ceremony_common/_phantom_sweep_providers.py:241` | - | `"agent_klabauter_root": "/fake/agent-klabauter-live-root",` |
-| `coordinator_core/conftest.py:1084` | - | `f"REPO_DOE_CLAUDE / AGENT_KLABAUTER_ROOT, and run the child cold -- a "` |
+| `coordinator_core/conftest.py:1324` | - | `f"REPO_CONTENT_ROOT / AGENT_KLABAUTER_ROOT, and run the child cold -- a "` |
 | `coordinator_core/contract/cockpit_schema/emit_conformance_fixture.py:380` | - | `help="Schema directory to target. Defaults to agent-klabauter's vendored bundle; "` |
 | `coordinator_core/contract/emit_memo_schema.py:283` | - | `"pre-2026-07-24 corpus and not yet emitted by agent-klabauter's memo_send — "` |
 | `coordinator_core/contract/emit_memo_schema.py:316` | - | `"extension, not (yet) emitted by agent-klabauter's memo_send."` |
@@ -6088,8 +6088,8 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/message_register/_codename_classes.py:250` | - | `"agent-klabauter-live-root": RENAME,` |
 | `coordinator_core/message_register/_codename_classes.py:261` | - | `"migrate-state-to-agent-klabauter.sh": RENAME,` |
 | `coordinator_core/message_register/_codename_classes.py:277` | - | `"agent_klabauter": RENAME,` |
-| `coordinator_core/message_register/_codename_classes.py:313` | - | `_PINNED_FAMILY_ROOTS = frozenset({"contentroot", "doeagent_klabauter", "projectagent_klabauter"})` |
-| `coordinator_core/message_register/_codename_classes.py:531` | - | `ids = ("content_root", "agent_klabauter", "project_rag", "claude_unreal_holodeck")` |
+| `coordinator_core/message_register/_codename_classes.py:319` | - | `_PINNED_FAMILY_ROOTS = frozenset({"doe" "claude", "doeagent_klabauter", "projectagent_klabauter"})` |
+| `coordinator_core/message_register/_codename_classes.py:533` | - | `ids = ("content_root", "agent_klabauter", "project_rag", "claude_unreal_holodeck")` |
 | `coordinator_core/op_budget_suspension.py:634` | - | `"SUPERSEDED 2026-09-02 -- agent-klabauter owns the v2 and is building it. "` |
 | `coordinator_core/op_budget_suspension.py:641` | - | `"JOB survives; only agent-klabauter\'s ownership of it does not. Job was "` |
 | `coordinator_core/op_budget_suspension.py:652` | - | `"operator asking a question on demand. The corpus is agent-klabauter\'s own "` |

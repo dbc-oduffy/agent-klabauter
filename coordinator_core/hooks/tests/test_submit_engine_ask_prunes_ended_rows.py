@@ -12,6 +12,11 @@ import pytest
 TOOL_INPUT = {"args": {"writes": ["pkg/mod.py"]}}
 
 
+def _overlap(root: Path, tool_input: dict, sizing_doc: dict):
+    """The live-write overlap hits, or None when there are none."""
+    return mod._live_write_overlap_hits(root, tool_input, sizing_doc) or None
+
+
 def _row(root: Path, run_id: str) -> None:
     live_run_index.stage(root, run_id, {"pkg/mod.py"}, minted_at=1.0)
 
@@ -32,7 +37,7 @@ def test_resumed_and_dirless_rows_deny_nothing_and_leave_the_index(tmp_path: Pat
     _row(tmp_path, "run-resumed")
     _row(tmp_path, "run-ghost")
     _marker(tmp_path, "run-resumed", "resumed")
-    assert mod._live_write_overlap_deny(tmp_path, TOOL_INPUT, {}) is None
+    assert _overlap(tmp_path, TOOL_INPUT, {}) is None
     assert not (_held(tmp_path) & {"run-resumed", "run-ghost"})
 
 
@@ -42,7 +47,7 @@ def test_superseded_landed_and_closed_rows_are_dropped(tmp_path: Path) -> None:
         run_id = f"run-{status}"
         _row(tmp_path, run_id)
         _marker(tmp_path, run_id, status)
-    assert mod._live_write_overlap_deny(tmp_path, TOOL_INPUT, {}) is None
+    assert _overlap(tmp_path, TOOL_INPUT, {}) is None
     assert not _held(tmp_path)
 
 
@@ -56,7 +61,7 @@ def test_a_live_run_still_refuses_and_keeps_its_row(tmp_path: Path, monkeypatch:
     rd = tmp_path / "state" / "warp" / "run-live"
     rd.mkdir(parents=True)
     (rd / "run-stage.json").write_text(json.dumps({"stage": "staged"}), encoding="utf-8")
-    why = mod._live_write_overlap_deny(tmp_path, TOOL_INPUT, {})
+    why = _overlap(tmp_path, TOOL_INPUT, {})
     assert why and "run-live" in why
     assert "run-live" in _held(tmp_path)
 
@@ -65,5 +70,5 @@ def test_a_halted_run_denies_nothing_but_keeps_its_resumable_row(tmp_path: Path)
     (tmp_path / ".git").mkdir()
     _row(tmp_path, "run-halted")
     _marker(tmp_path, "run-halted", "halted")
-    assert mod._live_write_overlap_deny(tmp_path, TOOL_INPUT, {}) is None
+    assert _overlap(tmp_path, TOOL_INPUT, {}) is None
     assert "run-halted" in _held(tmp_path)

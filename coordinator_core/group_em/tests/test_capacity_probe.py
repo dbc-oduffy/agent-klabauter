@@ -1,6 +1,7 @@
 """capacity_probe.sample: FIELDS contract, per-OS commit memory, never-raises, spawn count, real host."""
 
 import json
+import os
 import subprocess
 import time
 
@@ -162,18 +163,13 @@ def test_jobs_are_the_live_admission_grants(monkeypatch, tmp_path):
 
 def test_real_host_sample_fills_maxima_commit_and_spawns_at_most_one_child(monkeypatch):
     spawns = []
-    real_run, real_popen = subprocess.run, subprocess.Popen
-
-    def counting_run(*a, **k):
-        spawns.append(a[0] if a else k.get("args"))
-        return real_run(*a, **k)
+    real_popen = subprocess.Popen
 
     class CountingPopen(real_popen):
         def __init__(self, *a, **k):
             spawns.append(a[0] if a else k.get("args"))
             super().__init__(*a, **k)
 
-    monkeypatch.setattr(subprocess, "run", counting_run)
     monkeypatch.setattr(subprocess, "Popen", CountingPopen)
     started = time.process_time()
     row = capacity_probe.sample()
@@ -183,7 +179,61 @@ def test_real_host_sample_fills_maxima_commit_and_spawns_at_most_one_child(monke
     assert row["ram_total_mb"] > 0 and row["disks"]
     assert row["commit_limit_mb"] and row["commit_used_mb"] is not None
     assert row["sampled_at"] and row["top_ram"]
+    # subprocess.run spawns through the patched Popen, so one counter sees every child.
     # top_cpu and top_ram share one ps on POSIX; Windows spawns none.
     assert len(spawns) <= 1, spawns
+    if os.name != "nt":
+        assert len(spawns) == 1, spawns
     assert cost < 0.5, cost
     json.dumps(row)
+
+
+def test_posix_ps_parses_ppid_and_comm_with_spaces(monkeypatch):
+    class Done:
+        returncode = 0
+        stdout = b"  10     1  2048  12.5 /Applications/My App/bin\n  11    10  1024   3.0 node\n"
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: Done())
+    rows = capacity_probe._posix_ps()
+    assert rows[0] == {"pid": 10, "ppid": 1, "comm": "/Applications/My App/bin", "pcpu": 12.5, "rss_mb": 2}
+    assert rows[1]["ppid"] == 10
+
+
+def test_posix_top_cpu_attributes_session_and_repo_through_ancestors(monkeypatch, tmp_path):
+    repo = tmp_path / "myrepo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions",
+                        lambda: {10: {"sessionId": "abcdef123456", "cwd": str(repo)}})
+    rows = [{"pid": 11, "ppid": 10, "comm": "node", "pcpu": 90.0, "rss_mb": 1},
+            {"pid": 12, "ppid": 1, "comm": "other", "pcpu": 5.0, "rss_mb": 1}]
+    top = capacity_probe._posix_top_cpu(rows)
+    assert top[0] == {"pid": 11, "comm": "node", "pcpu": 90.0, "session": "abcdef12", "repo": "myrepo"}
+    assert (top[1]["session"], top[1]["repo"]) == ("?", "?")
+
+
+def test_windows_top_cpu_cold_start_takes_a_second_sample_and_holds_state(monkeypatch):
+    calls = []
+
+    def fake(prev, n, **k):
+        calls.append(dict(prev))
+        if not prev:
+            return [], {"t": 1.0, "cpu": {}}
+        return [{"pid": 7, "ppid": 3, "pcpu": 40.0, "comm": "w.exe"}], {"t": 2.0, "cpu": {7: (0, 1)}}
+
+    monkeypatch.setattr(capacity_probe.box_load, "windows_top_processes", fake)
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {3: {"sessionId": "s" * 12, "cwd": ""}})
+    monkeypatch.setattr(capacity_probe.gpu_sample, "host_system", lambda: "Windows")
+    monkeypatch.setattr(capacity_probe.time, "sleep", lambda s: None)
+    monkeypatch.setattr(capacity_probe, "_WIN_PREV", {})
+    top = capacity_probe._top_cpu()
+    assert len(calls) == 2
+    assert top == [{"pid": 7, "comm": "w.exe", "pcpu": 40.0, "session": "ssssssss", "repo": "?"}]
+    assert capacity_probe._WIN_PREV == {"t": 2.0, "cpu": {7: (0, 1)}}
+    capacity_probe._top_cpu()
+    assert len(calls) == 3
+
+
+def test_top_cpu_never_raises(monkeypatch):
+    monkeypatch.setattr(capacity_probe.gpu_sample, "host_system", lambda: "Linux")
+    monkeypatch.setattr(capacity_probe, "_posix_ps", lambda: 1 / 0)
+    assert capacity_probe._top_cpu() == []
