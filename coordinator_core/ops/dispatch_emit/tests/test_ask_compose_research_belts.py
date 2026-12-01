@@ -8,8 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, research_belt_legs as legs, research_belts
+from coordinator_core.ops.dispatch_emit import ask_compose, emit, research_belt_legs as legs, research_belts
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_PLUGIN_ROOT = resolve_plugin_root()
 
 _STUB_KW = dict(
     wrap_stage=lambda _t: ("  async function planBlitz(args) {\n    return { ready: [] };\n  }", ["Size", "Plan"]),
@@ -56,6 +60,36 @@ def _compose(
         return ask_compose.compose_ask_script(**kw)
     except (ask_compose.AskComposeRefused, Exception):
         return ask_compose.compose_ask_script(**kw, **_STUB_KW)
+
+
+def _compose_default(monkeypatch: pytest.MonkeyPatch, roots: list[Path]) -> str:
+    """compose_ask_script with no stub stage, blitz text or review roster, and no fallback to one."""
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: list(roots))
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: False)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    assert _PLUGIN_ROOT, "plugin root did not resolve at import; plan-blitz.mjs is unreachable"
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", _PLUGIN_ROOT)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    return ask_compose.compose_ask_script(
+        repo_root=str(_REPO_ROOT), prompt="wire the grapple hook", sizing_rel=None, run_id="run-1", session_id=None,
+        script_path="x.mjs", writes=["Source/Hook.cpp"], launcher_child=False,
+    )
+
+
+def test_default_compose_carries_the_research_leg_regate_and_basis_into_the_plan_author(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    script = _compose_default(monkeypatch, [_plugin(tmp_path, "alpha-plug", end=False)])
+    assert "async function _beltResearch(" in script
+    assert "coordinator:research-specialist" in script
+    assert "label: 'research-leg:' + c.id" in script
+    assert "{ ...params, answers: true }" in script
+    assert "gate.verdict === 'research_leg') gate = await _beltResearch(" in script
+    assert re.search(r"const agent = \(p, o\) => _outerAgent\([^\n]*" + re.escape(ask_compose._BELT_PREFIX_JS) + r" \+ p, o\)", script), (
+        "the plan-blitz agent scope does not prefix the belt basis onto its prompts"
+    )
+    assert script.index("_beltLeg('pre-planning'") < script.index("label: 'plan'")
+    assert legs.BASIS_SPLICE in script
 
 
 def test_two_declaring_plugins_both_run_before_plan_author_and_before_landing(

@@ -48,6 +48,35 @@ def test_a_stale_or_foreign_pushed_forward_is_not_the_outcome(tmp_path, monkeypa
     assert send.relay_outcome("agent-klabauter-0e.machine-a", 50, {"msg_id": "m"}, wait=0) is None
 
 
+def test_the_relay_marks_injection_only_for_the_live_roster_path(monkeypatch):
+    spec = importlib.util.spec_from_file_location("unimatrix_relay_live", BIN / "unimatrix-relay.py")
+    relay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(relay)
+    row = {"sessionId": "S", "messagingSocketPath": "/live.sock"}
+    monkeypatch.setattr(relay, "entries", lambda: [(1, row, "k")])
+    assert relay._live_inbox_took("/live.sock", "S", "S") is True
+    assert relay._live_inbox_took("/stale.sock", "S", "S") is False
+    assert relay._live_inbox_took("/live.sock", "S", "other") is False
+    assert relay._live_inbox_took("/live.sock", None, None) is False
+
+
+def test_the_bridge_row_carries_injection_evidence_only_for_an_ok_injected_reply(monkeypatch):
+    spec = importlib.util.spec_from_file_location("unimatrix_bridge_evidence", BIN / "unimatrix-bridge.py")
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    rows = []
+    monkeypatch.setattr(bridge, "record_delivery", rows.append)
+    monkeypatch.setattr(bridge, "notify_sender", lambda *a: None)
+    monkeypatch.setattr(bridge, "ack_sender", lambda *a: None)
+    line = b'{"message":{"content":"x"}}\n'
+    bridge._record_outcome(line, "t", "ts", 1, None, reached="n", acked=True, injected=True, reached_session="S")
+    bridge._record_outcome(line, "t", "ts", 1, None, reached="n", acked=True)
+    bridge._record_outcome(line, "t", "ts", 1, "boom", reached="n", injected=True, reached_session="S")
+    assert rows[0]["injected"] is True and rows[0]["reached_session"] == "S"
+    assert "injected" not in rows[1] and "reached_session" not in rows[1]
+    assert "injected" not in rows[2]
+
+
 def test_a_failed_pushed_forward_wins(tmp_path, monkeypatch):
     send = _send_with_rows(tmp_path, monkeypatch, [
         {"msg_id": "m", "side": "mirror-out", "ok": True, "reached": "x", "at": 100},

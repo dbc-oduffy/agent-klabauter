@@ -160,13 +160,58 @@ class TestGrokHostRouting:
 
         assert not seen
 
-    def test_grok_bash_still_takes_the_claude_chain(self, monkeypatch):
+    def test_grok_bash_keeps_a_registered_deny_through_the_policy_route(self, monkeypatch):
         monkeypatch.delenv("COORDINATOR_OVERRIDE_NO_VERIFY", raising=False)
         event = dict(_event(_NO_VERIFY_CMD), host="grok")
 
         result = _call(event)
 
         assert result["permissionDecision"] == "deny"
+
+
+class TestAdvisoryRouting:
+    """A shell call from a non-Claude host keeps the advisory the chain produced; the Claude route keeps only denies."""
+
+    _ADVISORY = {"hookSpecificOutput": {"permissionDecision": "allow", "additionalContext": "route through the engine"}}
+
+    def _stub_chain(self, monkeypatch):
+        from coordinator_core.bash_guards import dispatch
+
+        monkeypatch.setattr(dispatch, "evaluate_payload_json", lambda raw, **kw: self._ADVISORY)
+        monkeypatch.setattr(warm_guard_evaluate, "evaluate_payload_json", lambda raw, **kw: self._ADVISORY)
+
+    @pytest.mark.parametrize("host", ["grok", "agy", "muse", "mistral", "codex"])
+    def test_a_shell_advisory_survives_for_the_host(self, monkeypatch, host):
+        self._stub_chain(monkeypatch)
+
+        result = _call(dict(_event("echo probe"), host=host))
+
+        assert result == {"additionalContext": "route through the engine"}
+
+    def test_a_hostless_shell_call_still_drops_the_advisory(self, monkeypatch):
+        self._stub_chain(monkeypatch)
+
+        assert _call(_event("echo probe")) == {}
+
+    @pytest.mark.parametrize("host", ["agy", "muse", "mistral"])
+    def test_a_registered_deny_stays_a_deny_for_the_host(self, monkeypatch, host):
+        monkeypatch.delenv("COORDINATOR_OVERRIDE_NO_VERIFY", raising=False)
+
+        result = _call(dict(_event(_NO_VERIFY_CMD), host=host))
+
+        assert result["permissionDecision"] == "deny"
+
+    @pytest.mark.parametrize("host", ["muse", "mistral", "agy"])
+    def test_an_edit_reaches_the_write_guard_engine_for_the_host(self, monkeypatch, host):
+        from coordinator_core.write_guards import engine
+
+        seen = []
+        monkeypatch.setattr(engine, "evaluate", lambda event, **kw: seen.append(event) or {
+            "hookSpecificOutput": {"additionalContext": "hand edit"}})
+        event = {"host": host, "hook_event_name": "PreToolUse", "session_id": "s", "cwd": "/repo",
+                 "tool_name": "Edit", "tool_input": {"file_path": "/repo/a.py"}, "env": {}}
+
+        assert _call(event) == {"additionalContext": "hand edit"} and seen
 
 
 class TestMalformedPayloadRaises:

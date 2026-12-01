@@ -715,3 +715,41 @@ def test_list_mode_run_diff_is_empty_when_files_match_base(world, monkeypatch: p
     sha = _base_tree(monkeypatch, root, orig)
     out = rr.review_reverify(root, base=sha, slice_prefix=PREFIX, session_id=SESSION)
     assert out["edited"] == [] and out["created"] == [] and "derived_from" not in out
+
+
+def _stub_measure(monkeypatch, red, calls):
+    from coordinator_core.ops import reverify_base_measure
+
+    def measure(sha, ids, _root, _budget):
+        calls.append((sha, list(ids)))
+        return {i for i in ids if i in red}, {i for i in ids if i not in red}, None
+
+    monkeypatch.setattr(reverify_base_measure, "measure_ids", measure)
+
+
+def test_red_outside_the_write_set_that_is_red_at_base_is_pre_existing(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    base = "a" * 40
+    _set_base(root, base)
+    (root / "pkg/other.py").write_text("OTHER = 2\n", encoding="utf-8")
+    calls: list = []
+    node = "tests/test_untouched.py::test_u"
+    _stub_measure(monkeypatch, {node}, calls)
+    out = rr.review_reverify(root, base=base, slice_prefix=PREFIX, session_id=SESSION, failing=[node])
+    assert calls == [(base, [node])]
+    assert out["pre_existing"] == [node]
+    assert out["unattributed"] == []
+
+
+def test_red_outside_the_write_set_that_is_green_at_base_stays_a_blocker(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    base = "b" * 40
+    _set_base(root, base)
+    (root / "pkg/other.py").write_text("OTHER = 2\n", encoding="utf-8")
+    calls: list = []
+    node = "tests/test_untouched.py::test_u"
+    _stub_measure(monkeypatch, set(), calls)
+    out = rr.review_reverify(root, base=base, slice_prefix=PREFIX, session_id=SESSION, failing=[node])
+    assert calls and calls[0][1] == [node]
+    assert out["pre_existing"] == []
+    assert out["unattributed"] == [node]

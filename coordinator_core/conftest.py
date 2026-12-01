@@ -297,7 +297,9 @@ _REAL_USER_BASE = site.getuserbase()
 
 
 def _capture_real_settings_home() -> str:
-    """This operator's REAL `<home>/.coordinator-claude-settings`, resolved
+    """This operator's REAL settings home (`<home>/.agent-coordinator-settings`,
+    else the legacy `.coordinator-claude-settings` while only that exists; the
+    leak check refuses both names), resolved
     from the actual account home -- `pwd.getpwuid(os.getuid()).pw_dir` on
     POSIX, `USERPROFILE` captured here (at conftest IMPORT time, before any
     test's `monkeypatch.setenv` can touch it) on Windows. Deliberately NOT
@@ -325,7 +327,9 @@ def _capture_real_settings_home() -> str:
             home = ""
     if not home:
         return ""
-    return str(Path(home) / ".coordinator-claude-settings")
+    from coordinator_core._settings_home import default_settings_home
+
+    return str(default_settings_home(Path(home)))
 
 
 _REAL_SETTINGS_HOME = _capture_real_settings_home()
@@ -557,7 +561,7 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
     # fixtures must supply their own values rather than inherit the Codex/agy/grok
     # session running pytest (which can otherwise claim test writes as live work).
     for name in ("CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "GROK_SESSION_ID",
-                 "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_MODEL", "COORDINATOR_AGENT_SESSION"):
+                 "MUSE_SESSION_ID", "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_MODEL", "COORDINATOR_AGENT_SESSION"):
         monkeypatch.delenv(name, raising=False)
 
     if _REAL_SETTINGS_HOME:

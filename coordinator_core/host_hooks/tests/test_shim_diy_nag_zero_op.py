@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 
 import pytest
 
 from coordinator_core import warp_fire
+from coordinator_core._data_root import engine_data_root
 from coordinator_core.host_hooks import shim
 from coordinator_core.session import op_dispatch_nag as nag
 from coordinator_core.warm import telemetry
@@ -238,3 +240,62 @@ def test_host_guard_timeout_writes_no_nag_and_no_stamp(monkeypatch, repo, tmp_pa
         release.set()
     assert not _shows_nag("grok", out)
     assert not _stamp(tmp_path, "guard-timeout").exists()
+
+
+_MUSE_MISTRAL_TOOL = {"muse": "bash", "mistral": "file_system.bash"}
+
+
+def _muse_mistral_payload(host, root, sid):
+    return {"hook_event_name": "pre_tool" if host == "mistral" else "PreToolUse", "session_id": sid,
+            "cwd": str(root), "tool_name": _MUSE_MISTRAL_TOOL[host], "tool_input": {"command": "ls"}}
+
+
+@pytest.fixture
+def isolated_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
+    monkeypatch.setenv("MACHINE_LOCAL_PATHS_ENGINE_DATA_ROOT", str(tmp_path / "data-root"))
+    return tmp_path
+
+
+@pytest.mark.parametrize("engine", ["down", "allow"])
+@pytest.mark.parametrize("host", ["muse", "mistral"])
+def test_muse_and_mistral_zero_op_session_gets_the_advisory_and_no_deny(monkeypatch, repo, isolated_state, host, engine):
+    monkeypatch.setattr(shim, "_dial", lambda request: None if engine == "down" else {"result": {}})
+    out = shim.run(host, json.dumps(_muse_mistral_payload(host, repo, "mm-" + host)))
+    assert NAG in str(out) and "deny" not in str(out), out
+    if host == "mistral":
+        assert out == {"decision": "allow", "reason": NAG}
+        stash = isolated_state / "settings-home" / "unimatrix" / "vibe-advisories" / "mm-mistral"
+        assert [p.read_text(encoding="utf-8") for p in stash.glob("*.txt")] == [NAG]
+
+
+@pytest.mark.parametrize("host", ["muse", "mistral"])
+def test_first_muse_or_mistral_call_records_the_launch_anchor_once(monkeypatch, repo, isolated_state, host):
+    from coordinator_core.bash_guards import _write_bump_session_start as anchor
+
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
+    sid = "anchor-" + host
+    record = engine_data_root(os.environ) / "write-bump-anchor" / sid / "write_bump_launch_cwd"
+    assert not record.exists()
+    shim.run(host, json.dumps(_muse_mistral_payload(host, repo, sid)))
+    assert record.read_text(encoding="utf-8") == str(repo)
+    calls = []
+    monkeypatch.setattr(anchor, "write_session_start_record", lambda *a, **k: calls.append(a))
+    shim.run(host, json.dumps(_muse_mistral_payload(host, repo / "sub", sid)))
+    assert calls == []
+
+
+@pytest.mark.parametrize("host", ["codex", "agy", "grok"])
+def test_other_hosts_never_write_the_launch_anchor(monkeypatch, repo, isolated_state, host):
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
+    shim.run(host, json.dumps(_payload(host, repo, "no-anchor-" + host)))
+    assert not (engine_data_root(os.environ) / "write-bump-anchor").exists()
+
+
+def test_a_raising_anchor_writer_never_breaks_the_answer(monkeypatch, repo, isolated_state):
+    from coordinator_core.bash_guards import _write_bump_session_start as anchor
+
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {"additionalContext": "OLD"}})
+    monkeypatch.setattr(anchor, "write_session_start_record", lambda *a, **k: 1 / 0)
+    out = shim.run("muse", json.dumps(_muse_mistral_payload("muse", repo, "boom-sid")))
+    assert "OLD" in str(out)

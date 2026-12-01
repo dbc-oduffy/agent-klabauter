@@ -55,6 +55,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from coordinator_core._settings_home import claude_config_dir
 from coordinator_core.ceremony_common.cli_dispatch import (
     invoke_cli_main,
     load_cli_module,
@@ -67,6 +68,7 @@ from coordinator_core.merge_assemble import (
     _CEREMONY_NAME,
     brief,
     build_gate_verdicts_scaffold,
+    engine_alias_plugin_root,
     normalize_decisions,
     resolve_repo_root,
 )
@@ -170,7 +172,7 @@ def _node_ceremony_gate_env() -> dict[str, str]:
 def _dispatch_node_ceremony_gate(args: list[str], repo_root: Path) -> dict[str, Any]:
     from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root  # noqa: PLC0415
 
-    plugin_root = resolve_plugin_root()
+    plugin_root = resolve_plugin_root() or engine_alias_plugin_root(claude_config_dir())
     if plugin_root is None:
         message = (
             "[merge-assemble] d0 NOT RUN: plugin root unresolvable — the plugin-ecosystem "

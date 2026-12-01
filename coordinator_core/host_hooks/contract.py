@@ -7,11 +7,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Protocol, runtime_checkable
 
-from coordinator_core.install.host_registry import FOREIGN
+from coordinator_core.install.host_registry import REGISTRY
 
-HOSTS = FOREIGN
-HOST_CODEX, HOST_AGY, HOST_GROK = "codex", "agy", "grok"
-assert {HOST_CODEX, HOST_AGY, HOST_GROK} <= set(HOSTS), "HOST_* constants must be registry FOREIGN ids"
+#: invariant: not `host_registry.FOREIGN` (engine hosts only); muse is foreign without being an engine host.
+HOSTS = tuple(s.id for s in REGISTRY if s.foreign)
+HOST_CODEX, HOST_AGY, HOST_GROK, HOST_MUSE, HOST_MISTRAL = "codex", "agy", "grok", "muse", "mistral"
+assert {HOST_CODEX, HOST_AGY, HOST_GROK, HOST_MUSE, HOST_MISTRAL} <= set(HOSTS), "HOST_* constants must be registry foreign ids"
 
 # A verdict is the engine's decision for one event: {"decision": "allow"|"deny"|"ask", "reason": str}.
 Verdict = Mapping[str, Any]
@@ -37,9 +38,9 @@ def neutral_fallback(host: str) -> Dict[str, Any]:
     `ask` stalls a subagent that cannot answer it, so the no-verdict answer is an explicit allow (DR-402:
     the backstop holds irreversible denies; no other guard denies recoverable work). Its reason keeps
     "guard did not run": the fail-open benchmarks detect a no-verdict answer by that phrase.
-    grok: `{}` (Claude-shaped, fail-open).
+    grok and muse: `{}` (Claude-shaped, fail-open). mistral: `{}` (no decision, the call runs).
     """
-    if host in (HOST_CODEX, HOST_GROK):
+    if host in (HOST_CODEX, HOST_GROK, HOST_MUSE, HOST_MISTRAL):
         return {}
     if host == HOST_AGY:
         return {"decision": "allow", "reason": "coordinator: guard did not run, allowing"}

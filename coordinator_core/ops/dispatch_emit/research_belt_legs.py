@@ -30,6 +30,18 @@ BASIS_MARK = "## Corpus basis (cite a decision id for every implementation choic
 FOUND_MARK = "## Research found material (re-open each cite; do not trust the summary)"
 _RELAY_AGENT_TYPE = "coordinator:op-relay"
 _RELAY_EFFORT = "low"
+_RESEARCH_AGENT_TYPE = "coordinator:research-specialist"
+_RESEARCH_MODEL = "sonnet"
+RESEARCH_BATCH = 8
+_RESEARCH_HEAD = (
+    "You answer one commission the pre-planning research belt raised. Research it and cite what you found; do not plan or build.\n\n"
+)
+_RESEARCH_TAIL = (
+    '\nWrite one JSON file at output_path: {"schema": "research-answer", "commission_id": "<the commission id>", '
+    '"answer": "<text>", "cites": ["<path:line or URL>", ...]} with at least one cite. With no source given, search the topic; '
+    "degraded semantic search (census_in_progress) is not a reason to answer low: use structural and file reads. "
+    "Reply DONE with the path, or ABSTAIN with the reason you could not."
+)
 _CAUSES = (
     BELT_CAUSE_AGENT_MISSING,
     BELT_CAUSE_AGENT_FAILED,
@@ -65,12 +77,15 @@ const _beltBasisClause = (reply, basisPath) => {
   const ids = _beltIds(reply && reply.decision_ids);
   const asks = _beltQuestions(reply);
   const open = asks.length ? 'Open research questions the belt carried forward; answer them in your research stages: ' + asks.join('; ') + '. ' : '';
-  if (!ids.length) return open ? _beltBound(__BASIS_MARK__, open.trim()) : '';
+  const answered = _beltIds(reply && reply.answered_ids);
+  const done = answered.length ? 'Research answers: ' + answered.join(', ') + ' at ' + String(reply.answers_dir ?? '') + '; cite the answer id for each choice that rests on it. ' : '';
+  if (!ids.length) return (open || done) ? _beltBound(__BASIS_MARK__, (done + open).trim()) : '';
   const low = _beltIds(reply.low_confidence_ids);
   const gaps = _beltIds(reply.gap_ids);
   return _beltBound(__BASIS_MARK__, 'The pre-planning research is at ' + basisPath + '. Decision ids: ' + ids.join(', ') + '. '
     + (low.length ? 'Low-confidence ids, ground these before you build on them: ' + low.join(', ') + '. ' : '')
     + (gaps.length ? 'Gap ids: ' + gaps.join(', ') + '. ' : '')
+    + done
     + open
     + 'Name the id each implementation choice follows; a choice with no id is a guess.');
 };
@@ -90,7 +105,7 @@ const _beltNextAction = (f, slot) => {
     if (!c || typeof c !== 'object') return '';
     return [c.id, c.decision_id ? '(decision ' + c.decision_id + ')' : '', c.question ? ': ' + c.question : ''].filter((x) => x !== undefined && x !== null && x !== '').join(' ').replace(' :', ':');
   }).filter(Boolean);
-  return 'The corpus cannot support this run. Commission ' + (rows.length ? rows.join('; ') : 'the research the gate names') + ' (raised by the ' + f.plugin + ' provider), then refire the run.';
+  return 'The research leg could not answer ' + (rows.length ? rows.join('; ') : 'the commissions the gate names') + ' (raised by the ' + f.plugin + ' provider). Answer them out of run, then refire the run.';
 };
 const _beltUnwrap = (v) => {
   let cur = v;
@@ -113,10 +128,25 @@ async function _beltGate(params, phase) {
   return r;
 }
 const _beltRead = (raw) => {
-  if (typeof engineOp === 'function') return raw;
   const gate = _beltUnwrap(raw);
-  return gate === null ? { relay_unparseable: true, raw } : gate;
+  if (gate !== null) return gate;
+  return typeof engineOp === 'function' ? raw : { relay_unparseable: true, raw };
 };
+const _beltSafe = (id) => String(id).split('/').join('__');
+const _beltResearchPrompt = (c, dir) => __RESEARCH_HEAD__ + 'repo_root: ' + REPO_ROOT + '\n'
+  + 'commission: ' + c.id + (c.decision_id ? ' (decision ' + c.decision_id + ')' : '') + '\n'
+  + 'question: ' + c.question + '\n'
+  + (Array.isArray(c.suggested_sources) && c.suggested_sources.length ? 'suggested_sources: ' + c.suggested_sources.join(', ') + '\n' : '')
+  + 'output_path: ' + dir + '/' + _beltSafe(c.id) + '.json\n' + __RESEARCH_TAIL__;
+async function _beltResearch(gate, params, opts) {
+  const rows = (Array.isArray(gate.commissions) ? gate.commissions : []).filter((c) => c && typeof c === 'object' && c.id);
+  const dir = String(opts.runDir) + '/pre-planning/research-leg';
+  for (let i = 0; i < rows.length; i += __BATCH__) {
+    await Promise.allSettled(rows.slice(i, i + __BATCH__).map((c) => agent(_beltResearchPrompt(c, dir) + (typeof _beltSidecar === 'string' ? _beltSidecar : ''),
+      { label: 'research-leg:' + c.id, phase: opts.phase, agentType: __RESEARCH_TYPE__, __RESEARCH_MODEL__ })));
+  }
+  return _beltRead(await _beltGate({ ...params, answers: true }, opts.phase));
+}
 async function _beltLeg(slot, providers, promptOf, opts) {
   const failures = [];
   const skipped = [];
@@ -147,7 +177,10 @@ async function _beltLeg(slot, providers, promptOf, opts) {
   if (__GATE_ON__) {
     const params = { run_id: _runId, slot, sizing: _sizingRel, repo_root: REPO_ROOT, research: !!opts.research,
       providers: ran.map((p) => ({ plugin: p.plugin, agent_type: p.agent_type, ...(p.output_contract ? { output_contract: p.output_contract } : {}) }))__TSHIRT_PARAM__ };
-    try { gate = _beltRead(await _beltGate(params, opts.phase)); }
+    try {
+      gate = _beltRead(await _beltGate(params, opts.phase));
+      if (slot === 'pre-planning' && gate && gate.verdict === 'research_leg') gate = await _beltResearch(gate, params, opts);
+    }
     catch (e) { failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate threw: ' + _beltQuote(e), 'output_malformed', texts[__LEAD__.plugin]) }); }
     if (gate !== null || !failures.length) {
       const verdict = gate && typeof gate === 'object' ? gate.verdict : null;
@@ -233,7 +266,11 @@ def prelude_js(
         _HELPERS_JS.replace("__GATE_ON__", "ran.length || (opts.mandatory && !failures.length && !skipped.length)" if mandatory else "ran.length")
         .replace("__TSHIRT_PARAM__", ", tshirt: opts.tshirt ?? null" if mandatory else "")
         .replace("__LEAD__", "(ran[0] ?? { plugin: slot, agent_type: '' })" if mandatory else "ran[0]")
-        .replace("__ISSUES__", json.dumps(list(dict.fromkeys(str(i) for i in issues))))
+        .replace("__RESEARCH_HEAD__", _lit(_RESEARCH_HEAD))
+        .replace("__RESEARCH_TAIL__", _lit(_RESEARCH_TAIL))
+        .replace("__RESEARCH_TYPE__", _lit(_RESEARCH_AGENT_TYPE))
+        .replace("__RESEARCH_MODEL__", _emit._model_opt(_RESEARCH_AGENT_TYPE, _RESEARCH_MODEL))
+        .replace("__BATCH__", str(RESEARCH_BATCH))
         .replace("__CAUSES__", json.dumps(causes))
         .replace("__CAP__", str(BLOCK_CHAR_CAP))
         .replace("__BASIS_MARK__", _lit(BASIS_MARK))
@@ -245,6 +282,7 @@ def prelude_js(
         .replace("__RELAY_EFFORT__", _lit(_RELAY_EFFORT))
         .replace("__OP__", _lit(OP_RESEARCH_BELT_GATE))
         .replace("__KIND__", _lit(HALT_RESEARCH_BELT))
+        .replace("__ISSUES__", json.dumps(list(dict.fromkeys(str(i) for i in issues))))
     )
     return _indent(text)
 
@@ -262,7 +300,9 @@ def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str) -> str:
     ask_text = _bounded_ask(ask_text)
     head = (
         "You are the plugin-declared pre-planning research agent for this run. Research the facts the work below "
-        "depends on from your corpus before any plan is written, and record the decisions it needs. Do not plan or build."
+        "depends on from your corpus before any plan is written, and record the decisions it needs. Do not plan or build. "
+        "Degraded semantic search (census_in_progress) is not a reason to mark a decision low: use structural and file reads, "
+        "and name a commission for what stays unanswered."
     )
     return (
         "(p) => {\n"
@@ -332,7 +372,7 @@ def pre_planning_leg_js(
     call = (
         "const _beltPre = await _beltLeg('pre-planning', "
         f"{_providers_js(provs)}, {_pre_prompt_js(repo_root, ask_text, run_dir_js)}, "
-        f"{{ phase: {_lit(phase)}, research: {'true' if research else 'false'}, spawn: {'true' if spawn else 'false'}{_mandatory_opts(mandatory, tshirt_js)} }});\n"
+        f"{{ phase: {_lit(phase)}, research: {'true' if research else 'false'}, spawn: {'true' if spawn else 'false'}, runDir: {run_dir_js}{_mandatory_opts(mandatory, tshirt_js)} }});\n"
         "  if (_beltPre && !_halted) {\n"
         f"    _beltBasis = _beltBasisClause(_beltPre, {run_dir_js} + '/corpus-basis.md');\n"
         f"    _beltFound = _beltFoundBlock(_beltPre, {run_dir_js} + '/research-found-material.json');\n"

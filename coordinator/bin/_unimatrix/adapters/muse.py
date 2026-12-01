@@ -355,17 +355,21 @@ def _replace_bytes(path, data):
             name.unlink(missing_ok=True)
 
 
+_NOT_ENROLLED = "delivery failed: Muse root is not enrolled"
+_NOT_LIVE = "delivery failed: Muse root is not live and enrolled"
+
+
 def _enqueue(peer, text) -> "str | dict":
     sid = peer.get("target")
     if not canonical_session_uuid(sid) or not isinstance(text, str) or not text.strip():
         return "delivery failed: Muse requires an exact session UUID and nonempty message"
     if not _legs().is_dir() or not (_legs() / f"{sid}.json").is_file():
-        return "delivery failed: Muse root is not enrolled"
+        return _NOT_ENROLLED
     queue = _legs() / f"{sid}.queue"
     with _lock(sid):
         owner = _owner(sid)
         if not owner:
-            return "delivery failed: Muse root is not live and enrolled"
+            return _NOT_LIVE
         mid = str(uuid.uuid4())
         line = (json.dumps({"id": mid, "from": peer.get("source_name") or "unknown", "text": text,
                             "pid": owner["pid"], "proc_start": owner["proc_start"]}, ensure_ascii=False)
@@ -387,9 +391,51 @@ def _enqueue(peer, text) -> "str | dict":
     return {"queued": True, "msg_id": mid, "custody": str(custody), "delivers_on": "next-prompt"}
 
 
-async def deliver(peer, text):
+NATIVE_SEND_TIMEOUT_S = 10
+
+
+def _native_send(peer, text) -> "dict | str":
+    """Push through `muse session-message send`: a receipt dict on status=accepted, else the refusal reason."""
+    sid = peer.get("target")
+    binary = shutil.which("muse")
+    if not binary:
+        return "muse CLI not found"
+    body = f"[unimatrix from {peer.get('source_name') or 'unknown'}] {text}".encode()
     try:
-        return await asyncio.to_thread(_enqueue, peer, text)
+        result = subprocess.run([binary, "session-message", "send", "--target", sid, "--json"], input=body,
+                                capture_output=True, timeout=NATIVE_SEND_TIMEOUT_S,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        reply = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return f"native send unavailable: {type(exc).__name__}"
+    if not isinstance(reply, dict):
+        return "native send returned no receipt"
+    if result.returncode or reply.get("status") != "accepted":
+        return f"native send refused: status={reply.get('status')!r} exit={result.returncode}"
+    return {"written": True, "delivery_state": "delivered-native",
+            "target_verification": reply.get("target_verification")}
+
+
+def _deliver(peer, text) -> "str | dict":
+    sid = peer.get("target")
+    if not canonical_session_uuid(sid) or not isinstance(text, str) or not text.strip():
+        return _enqueue(peer, text)
+    native = _native_send(peer, text)
+    if isinstance(native, dict):
+        return native
+    queued = _enqueue(peer, text)
+    if isinstance(queued, dict):
+        return {**queued, "delivery_state": "queued-until-next-turn", "native_refused": native}
+    if queued in (_NOT_ENROLLED, _NOT_LIVE):
+        return f"delivery failed: not-receiving: {queued.partition(': ')[2]} and {native}"
+    return queued
+
+
+async def deliver(peer, text) -> "str | dict":
+    """Receipt dict with `delivery_state` `delivered-native` or `queued-until-next-turn` (queue custody path),
+    or `delivery failed: not-receiving: ...` when hooks are not live and the native send was refused."""
+    try:
+        return await asyncio.to_thread(_deliver, peer, text)
     except (OSError, ValueError) as exc:
         return f"delivery failed: Muse queue receipt unavailable: {exc}"
 
@@ -465,6 +511,11 @@ def handle_hook(payload, emit, identity=None) -> None:
     windows_tui = pid is None and sys.platform == "win32"
     if windows_tui:
         pid = _windows_tui_owner(sid)
+    if not pid and identity and event == "SessionStart":
+        text = identity(payload)
+        if text:
+            emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
+        return
     if not pid or not _ancestor(pid):
         return
     birth = proc.proc_start(pid)

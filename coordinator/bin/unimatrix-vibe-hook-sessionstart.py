@@ -127,14 +127,59 @@ def run(payload, peers_file=None, registry_dir=None, engine_root=None, engine_er
     """
     pointer = load_sibling("unimatrix-codex-hook-sessionstart").worker_pointer()
     if pointer:
-        return {"decision": "allow", "hook_specific_output": {"additional_context": pointer}}
+        return _with_drained({"decision": "allow", "hook_specific_output": {"additional_context": pointer}}, payload)
     failure = engine_error
     if isinstance(payload, dict):
         if payload.get("agent_id") or payload.get("parent_session_id"):
             return None
         if engine_root:
             failure = allocate_engine_address(payload, engine_root) or failure
-    return _with_status(_register(payload, peers_file, registry_dir, failure), payload, engine_root)
+    out = _with_status(_register(payload, peers_file, registry_dir, failure), payload, engine_root)
+    return _with_drained(out, payload)
+
+
+def drain_context(payload) -> "str | None":
+    """The session's queued unimatrix messages as the preagent hook's blocks, drained and journaled.
+
+    None for a subagent payload, a payload without a session id or an empty spool. An adapter
+    failure is logged through log_hook_error and yields None, so the spool is left for the next turn.
+    """
+    if not isinstance(payload, dict) or payload.get("agent_id") or payload.get("parent_session_id"):
+        return None
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not session.strip():
+        return None
+    try:
+        from _unimatrix.adapters import vibe
+        messages = vibe.drain(session)
+        return load_sibling("unimatrix-vibe-hook-preagent-drain").render(messages) if messages else None
+    except Exception as exc:
+        log_error(exc)
+        return None
+
+
+def _with_drained(out, payload) -> "dict | None":
+    """Append the drained messages to out's additional_context, keeping what is already there."""
+    text = drain_context(payload)
+    if not text:
+        return out
+    out = out if out is not None else {"decision": "allow"}
+    hso = out.setdefault("hook_specific_output", {})
+    prior = hso.get("additional_context")
+    hso["additional_context"] = f"{prior}\n\n{text}" if prior else text
+    return out
+
+
+def log_error(exc) -> None:
+    """Record exc through the adapter's log_hook_error (jsonl row + one stderr line); never raises."""
+    try:
+        from _unimatrix.adapters import vibe
+        vibe.log_hook_error(HOOK, exc)
+    except BaseException:
+        try:
+            print(f"[unimatrix] {HOOK}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        except BaseException:
+            pass
 
 
 def status_line_for(payload, engine_root=None) -> "str | None":
@@ -220,6 +265,7 @@ def main() -> int:
         if out:
             print(json.dumps(out))
     except BaseException as exc:  # a hook must never break the session (and Vibe cannot block anyway)
+        log_error(exc)
         try:
             print(json.dumps({"decision": "allow",
                               "system_message": f"{HOOK}: degraded: {type(exc).__name__}: {exc}"}))

@@ -53,7 +53,7 @@ class FarRelay:
         with open(self.ingest, "a", encoding="utf-8") as ing, open(self.receipts, "a", encoding="utf-8") as rec:
             for l in lines:
                 ing.write(json.dumps({"line": l.decode()}) + "\n")
-                rec.write(json.dumps({"session": FAR_SID, "digest": digest(l), "at": 1.0}) + "\n")
+                rec.write(json.dumps({"session": FAR_SID, "digest": digest(l), "at": 1.0, "injected": True, "reached_session": "far-s1"}) + "\n")
 
     def run(self, command, data=b"", timeout=30):
         return self.handle(command, data, timeout)
@@ -75,7 +75,7 @@ class FarRelay:
         self._write(lines)
         if self.mode == "lost_reply":
             return cp(255, b"", b"client_loop: send disconnect")
-        return cp(0, b"".join(json.dumps({"ok": True, "digest": digest(l)}).encode() + b"\n" for l in lines))
+        return cp(0, b"".join(json.dumps({"ok": True, "digest": digest(l), "injected": True, "reached_session": "far-s1"}).encode() + b"\n" for l in lines))
 
 
 class Router:
@@ -90,7 +90,7 @@ class Router:
         return "ctl"
 
     def request_line(self, ctl, req):
-        frame = json.dumps({"from": "uds:" + SENDER, "message": req["text"]}).encode() + b"\n"
+        frame = json.dumps({"from": "uds:" + SENDER, "message": req["text"], "msg_id": "m"}).encode() + b"\n"
         conn = types.SimpleNamespace(chunks=[frame, b""], read=lambda: conn.chunks.pop(0), close=lambda: None)
         self.bridge.relay_send(conn)
         return {"ok": True, "msg_id": "m", "written": True}
@@ -136,7 +136,7 @@ def sender(world, capsys, text="hello"):
 def test_an_acked_far_ingest_gives_sent_and_the_line_is_in_the_far_inbox(world, capsys):
     far = world.run("current")
     rc, out, err = sender(world, capsys)
-    assert rc == 0 and out.startswith(f"sent to {FAR_NAME}") and "undelivered" not in err
+    assert rc == 0 and out.startswith(f"delivered to {FAR_NAME}") and "undelivered" not in err, (rc, out, err)
     assert f"[box {world.far_box}, transport ssh]" in out
     assert len(far.delivered()) == 1 and "hello" in far.delivered()[0]
     assert world.bridge.notices == []
@@ -146,15 +146,15 @@ def test_a_missing_receipt_gives_exit_1_and_undelivered_with_the_reason(world, c
     far = world.run("drop")
     rc, out, err = sender(world, capsys)
     assert rc == 1 and "sent to" not in out
-    assert f"undelivered: {FAR_NAME}: unconfirmed: no far receipt for this line" in err
+    assert f"unconfirmed: {FAR_NAME}: unconfirmed: no far receipt for this line" in err
     assert f"[box {world.far_box}, transport ssh]" in err
     assert far.delivered() == [] and world.bridge.notices == ["unconfirmed: no far receipt for this line"]
 
 
-def test_a_lost_reply_is_acked_by_the_far_receipt_and_stays_sent(world, capsys):
+def test_a_lost_reply_is_acked_by_the_far_receipt_but_has_no_injection_evidence(world, capsys):
     far = world.run("lost_reply")
-    rc, out, _ = sender(world, capsys)
-    assert rc == 0 and out.startswith("sent to") and len(far.delivered()) == 1
+    rc, out, err = sender(world, capsys)
+    assert rc == 1 and "delivered to" not in out and "not delivered/unknown" in err and len(far.delivered()) == 1
     assert far.calls == ["send-session", "receipts"]
 
 
@@ -176,7 +176,7 @@ def test_an_older_far_addresses_without_tcp_connect_names_the_skew_and_still_del
     dialled = []
     monkeypatch.setattr(mux, "channel", lambda box, **kw: dialled.append((box, kw["host"])) or far)
     rc, out, err = sender(world, capsys)
-    assert rc == 0 and out.startswith("sent to") and len(far.delivered()) == 1, (rc, out, err)
+    assert rc == 0 and out.startswith("delivered to") and len(far.delivered()) == 1, (rc, out, err)
     assert "lacks tcp_connect" in err and "version skew" in err and "AttributeError" not in err
     assert dialled == [(world.far_box, f"u@{world.far_box}.test")]
 
@@ -185,7 +185,7 @@ def test_the_delivery_row_names_the_far_session_and_the_acked_digest(world, caps
     world.run("current")
     sender(world, capsys, "row check")
     (row,) = [json.loads(l) for l in world.bridge.deliveries_path().read_text().splitlines()]
-    frame = json.dumps({"from": "uds:" + SENDER, "message": "row check"}).encode()
+    frame = json.dumps({"from": "uds:" + SENDER, "message": "row check", "msg_id": "m"}).encode()
     assert row["box"] == world.far_box and row["transport"] == "ssh"
     assert row["ok"] is True and row["target"] == f"{FAR_NAME} (pid 4242, session {FAR_SID})"
     assert row["digest"] == digest(frame)

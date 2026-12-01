@@ -1826,7 +1826,7 @@ class Router:
         roster = _roster()
         return {r["name"] for r in rows
                 if isinstance(r.get("name"), str) and r.get("vendor") in (None, "claude")
-                and not any(r.get(k) for k in _MIRROR_MARKERS)
+                and not any(r.get(k) for k in _MIRROR_MARKERS) and not roster.muse_session_registered(r)
                 and isinstance(r.get("pid"), int) and roster.pid_alive(r["pid"]) and roster.listed_row(r, rows)}
 
     def _free_native_name(self, peer, fixed, live, claude_names) -> dict | None:
@@ -2289,7 +2289,7 @@ class Router:
         try:
             candidates, names, route = await asyncio.to_thread(self._fold_inputs, str(req.get("as") or "cli"))
             addressing = _core_module("addressing")
-            canonical, matches = addressing.fold_unique(to, candidates)
+            canonical, matches = addressing.fold_unique(to, candidates, own_box=_contract().local_box())
             if canonical is None and not matches:
                 return {**resp, "nearest": addressing.nearest(to, names)}
         except Exception as exc:  # noqa: BLE001 - the fold never turns a miss into a fault
@@ -2460,12 +2460,13 @@ class Router:
             # A peer's own shell knows its thread/conversation id, not the name the router gave it.
             sender = by_target.get(req.get("as_target")) or str(req.get("as") or "cli")
             as_session = req.get("as_session")
-            if (sender not in self.peers and not req.get("as_target") and isinstance(as_session, str) and as_session
-                    and self.resolve_sender(as_session)):
-                sender = as_session  # the calling session's roster name: a reply to the stamped `from` reaches it
-            reply_to = None
             as_target = req.get("as_target")
-            if sender not in self.peers and isinstance(as_target, str) and as_target:
+            session_bound = False
+            if (sender not in self.peers and isinstance(as_session, str) and as_session
+                    and self._session_route_bound(as_session, as_target)):
+                sender, session_bound = as_session, True  # the calling session's roster name: a reply to the stamped `from` reaches it
+            reply_to = None
+            if sender not in self.peers and not session_bound and isinstance(as_target, str) and as_target:
                 root = await asyncio.to_thread(self.codex_subagent_root, as_target)
                 if root == "":
                     return {"ok": False, "error": f"Codex sub-agent {as_target} has no resolvable sendable root parent to reply through"}
@@ -3417,6 +3418,8 @@ class Router:
         if isinstance(name, str) and name in self.transport_servers and not self.draining:
             return {"ok": True, "endpoint": self.endpoint_of(name), "name": name, "box": _contract().local_box()}
         endpoint = self.resolve_sender(name) if isinstance(name, str) and name else ""
+        if not endpoint:
+            endpoint = self._released_origin_endpoint(name)
         if not endpoint and isinstance(name, str) and name in self.peers:
             # resolve_sender skips the router's own faces (they are never a Claude reply target), but a
             # Codex/agy peer's inbox IS its face: an inbound relay delivers there, as a local send does.
@@ -3460,12 +3463,29 @@ class Router:
                 rows.append(row)
         return rows
 
+    def _released_origin_endpoint(self, name, *, rows=None) -> str:
+        """Endpoint of the live session a released transport face carried, else "".
+
+        invariant: the saved binding pins the origin by session id, so a same-named session with another id never matches."""
+        binding = self.transport_origins.get(name) if isinstance(name, str) else None
+        if not isinstance(binding, dict) or name in self.transport_sources:
+            return ""
+        source_id, source = binding.get("source_id"), binding.get("source")
+        if not (isinstance(source, str) and source and source_id and len(source_id) > 2 and source_id[2]):
+            return ""
+        pinned = [r for r in (self._session_rows() if rows is None else rows) if r.get("sessionId") == source_id[2]]
+        if not pinned:
+            return ""
+        return self.resolve_sender(source, rows=pinned)
+
     def resolve_send_target(self, name, *, rows=None) -> dict:
         """{"ok": True, "endpoint", "name", "box"} when `name` is a session the roster listing shows, else
         {"ok": False, "error"} naming it. A ghost or unknown name never reaches a bridge."""
         if rows is None:
             rows = self._session_rows()
         endpoint = self.resolve_sender(name, rows=rows) if isinstance(name, str) and name else ""
+        if not endpoint:
+            endpoint = self._released_origin_endpoint(name, rows=rows)
         if endpoint:
             held = [r for r in rows if r.get("messagingSocketPath") == endpoint]
             if not any(_roster().listed_row(r, rows) for r in held):
@@ -3505,6 +3525,23 @@ class Router:
                 return ep, ""
         return "", f"{to} is a Windows pipe endpoint and this box has no relay route to it"
 
+    def _session_route_bound(self, name, as_target) -> bool:
+        """True when `name` is a live roster session, and bound to `as_target` when the caller names one."""
+        if not self.resolve_sender(name):
+            return False
+        if not as_target:
+            return True
+        rows = [r for r in self._session_rows() if r.get("name") == name]
+        return any(as_target in (r.get("sessionId"), r.get("target")) for r in rows)
+
+    def _sender_route(self, source, rows) -> tuple:
+        """(route name, repo) of the roster session `source` in the `rows` snapshot, or ("", "") when it is no live roster session."""
+        if not isinstance(source, str) or not source or not self.resolve_sender(source, rows=rows):
+            return "", ""
+        held = next((r for r in rows if r.get("name") == source), {})
+        cwd = held.get("cwd") or self.peers.get(source, {}).get("cwd") or ""
+        return source, (held.get("repo") or (Path(str(cwd)).name if cwd else ""))
+
     async def _transport_send_to_session(self, source, to, text, *, bound_target=None) -> dict:
         rows = self._session_rows()
         target = self.resolve_send_target(to, rows=rows)
@@ -3526,8 +3563,11 @@ class Router:
             self._transport_started(transport)
             content = f"[{source} via Unimatrix transport] {text}"
             box = _contract().local_box()
+            route, repo = self._sender_route(source, rows)
+            stamped = (far_session_name(route) if far else route) or transport
             frame = _sender_role().escape_frame(
-                _contract().build_frame(self.endpoint_of(transport), transport, content, from_box=box))
+                _contract().build_frame(self.endpoint_of(transport), stamped, content, from_box=box,
+                                        from_repo=repo if route else None))
             if far:
                 # A sender with no registered session has no `<source>.<box>` row anywhere; the face is the
                 # only addressable identity carrying this frame, so a reply goes to it, not to a ghost.
@@ -3857,7 +3897,26 @@ class Router:
                 if source_box and _contract().box_id(source_box) != claimed_box:
                     address = ""
                     break
+        if not address:
+            address = self._transport_origin_address(frame, display) or address
         return endpoint, display, body, address
+
+    @staticmethod
+    def _transport_origin_address(frame, display) -> str:
+        """The `session.box` a far transport face carried, from a frame whose provenance agrees with its header, else "".
+
+        invariant: the address box must be the frame's own header box, so a face cannot name a session on another box."""
+        stamp, contract = frame.get("provenance"), _contract()
+        box, msg_id = contract.inbound_box(frame), frame.get("msg_id")
+        if not (isinstance(stamp, dict) and stamp.get("vendor") == "transport" and stamp.get("peer") == display
+                and box and stamp.get("box") == box and isinstance(msg_id, str) and msg_id
+                and stamp.get("msg_id") == msg_id and isinstance(stamp.get("target"), str)):
+            return ""
+        session, dot, tail = stamp["target"].rpartition(".")
+        if not (dot and session and contract.box_id(tail) == contract.box_id(box)
+                and contract.safe_alias(session) and contract.safe_alias(tail)):
+            return ""
+        return stamp["target"]
 
     async def handle_pending_inbound(self, peer, frame) -> str:
         """A frame at a pending leg's face: spool it through the agy leg (deliver_only); no turn runs and no reply routes back.

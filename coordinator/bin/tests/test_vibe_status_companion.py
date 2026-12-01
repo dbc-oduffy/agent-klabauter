@@ -15,6 +15,13 @@ _spec.loader.exec_module(vsc)
 
 from _unimatrix import pty_bar  # noqa: E402
 
+_REAL_RUN_TIME_ROOT = vsc._run_time_root
+
+
+@pytest.fixture(autouse=True)
+def _no_run_time_root(monkeypatch):
+    monkeypatch.setattr(vsc, "_run_time_root", lambda: None)
+
 
 def _make_session(home: Path, sid: str, *, title="t", model="mistral-large-4", cwd="/x", end=None):
     d = home / "logs" / "session" / "unified" / sid
@@ -559,3 +566,86 @@ def test_a_registered_session_with_no_call_yet_shows_zero_dollars_while_an_unkno
     _make_session(tmp_path, sid)
     assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None).endswith("~$0.00")
     assert vsc.status_line("947d8f79-0000-0000-0000-0000000000c2", tmp_path, resolve_owner=lambda s: None).endswith("unknown")
+
+
+SID_MSG = "947d8f79-0000-0000-0000-0000000000d1"
+
+
+@pytest.fixture
+def settings(tmp_path: Path, monkeypatch) -> Path:
+    home = tmp_path / "settings"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    return home
+
+
+def _spool(home: Path, sid: str, *texts: str, journal: tuple[str, ...] = ()) -> None:
+    legs = home / "unimatrix" / "vibe-legs"
+    legs.mkdir(parents=True, exist_ok=True)
+    (legs / f"{sid}.queue.jsonl").write_text(
+        "".join(json.dumps({"ts": "t1", "from": "peer", "text": t}) + "\n" for t in texts), encoding="utf-8")
+    if journal:
+        (legs / f"{sid}.drained.jsonl").write_text(
+            "".join(json.dumps({"ts": "t0", "drained_at": "d0", "from": "old", "text": t}) + "\n" for t in journal), encoding="utf-8")
+
+
+def _title(tmp_path: Path, sid: str) -> str:
+    r, w = _tty()
+    try:
+        vsc.follow_tty(100, w, home=tmp_path, iterations=1, sleep=lambda _: None, size=lambda: (80, 24),
+                       alive=lambda: True, session_for=lambda: sid)
+        return _drain(r)
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def test_follow_tty_title_carries_the_unread_count_and_an_empty_spool_none(tmp_path: Path, settings: Path, monkeypatch):
+    monkeypatch.setattr(vsc, "_ENGINE_ROOT", None)
+    _spool(settings, SID_MSG, "a", "b", "c")
+    text = _title(tmp_path, SID_MSG)
+    assert "\x1b]0;✉3 " in text
+    _spool(settings, SID_MSG)
+    assert "✉" not in _title(tmp_path, SID_MSG)
+
+
+def test_an_unstamped_explicit_root_is_named_and_the_badge_survives(tmp_path: Path, settings: Path, monkeypatch):
+    monkeypatch.setattr(vsc, "_ENGINE_ROOT", None)
+    _spool(settings, SID_MSG, "a", "b")
+    vsc.use_engine_root(str(tmp_path))
+    try:
+        line = vsc.status_line(SID_MSG, tmp_path)
+        assert f"unknown (engine root unstamped: {tmp_path})" in line and line.startswith("✉2 ")
+        (tmp_path / "coordinator_core").mkdir()
+        (tmp_path / "coordinator_core" / "_engine_stamp").write_text("stamped", encoding="utf-8")
+        assert "unstamped" not in vsc.status_line(SID_MSG, tmp_path)
+    finally:
+        vsc.use_engine_root(None)
+
+
+def test_an_unstamped_run_time_root_is_named_while_the_ladder_fallback_stays(tmp_path: Path, settings: Path, monkeypatch):
+    monkeypatch.setattr(vsc, "_ENGINE_ROOT", None)
+    monkeypatch.setattr(vsc, "_run_time_root", _REAL_RUN_TIME_ROOT)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(tmp_path))
+    assert vsc._unstamped_root() == str(tmp_path)
+    assert "engine root unstamped" in vsc.status_line(SID_MSG, tmp_path)
+    (tmp_path / "coordinator_core").mkdir()
+    (tmp_path / "coordinator_core" / "_engine_stamp").write_text("stamped", encoding="utf-8")
+    assert vsc._unstamped_root() is None
+
+
+def test_messages_lists_read_then_unread_tagged_and_json_splits_them(tmp_path: Path, settings: Path, capsys):
+    _spool(settings, SID_MSG, "queued one", journal=("done one", "done two"))
+    assert vsc.main(["--session", SID_MSG, "--messages"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [l.split()[0] for l in lines] == ["[read]", "[read]", "[unread]"]
+    assert "done one" in lines[0] and "queued one" in lines[2]
+    assert vsc.main(["--session", SID_MSG, "--messages", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["text"] for r in out["read"]] == ["done one", "done two"] and [r["text"] for r in out["unread"]] == ["queued one"]
+
+
+def test_messages_on_a_missing_spool_and_journal_is_an_empty_listing(settings: Path, capsys):
+    assert vsc.main(["--session", SID_MSG, "--messages"]) == 0
+    assert "no messages" in capsys.readouterr().out
+    assert vsc.main(["--session", SID_MSG, "--messages", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"read": [], "unread": []}

@@ -75,6 +75,44 @@ def node_ceremony_gate_entrypoint(plugin_root: Path) -> Path:
     return plugin_root.joinpath(*NODE_CEREMONY_TEST_RELPATH)
 
 
+#: Every name one engine installs under: the d0 plugin-root lookup treats them as one engine.
+ENGINE_NAME_ALIASES = ("agent-klabauter", "claude-klabauter", "agent-klabauter")
+
+
+def engine_alias_plugin_root(config_dir: Path) -> Optional[str]:
+    """The plugin content root (the dir holding `snippets/`) of an install made under any
+    `ENGINE_NAME_ALIASES` name, found as `<config_dir>/plugins/<name>` or an
+    `installed_plugins.json` key `<name>@...`; `None` when no such install has content.
+    Never raises."""
+    import json  # noqa: PLC0415
+
+    def _content(base: Path) -> Optional[str]:
+        for candidate in (base / "coordinator", base):
+            if (candidate / "snippets").is_dir():
+                return str(candidate)
+        return None
+
+    plugins = config_dir / "plugins"
+    for name in ENGINE_NAME_ALIASES:
+        found = _content(plugins / name)
+        if found:
+            return found
+    try:
+        registry = json.loads((plugins / "installed_plugins.json").read_text(encoding="utf-8"))
+        entries = registry.get("plugins", {}) if isinstance(registry, dict) else {}
+    except (OSError, ValueError):
+        return None
+    for key, installs in entries.items():
+        if not isinstance(installs, list) or key.partition("@")[0] not in ENGINE_NAME_ALIASES:
+            continue
+        for install in installs:
+            install_path = install.get("installPath") if isinstance(install, dict) else None
+            found = _content(Path(install_path)) if install_path else None
+            if found:
+                return found
+    return None
+
+
 def portability_sweep_entrypoint() -> Path:
     """Resolves `coordinator/bin/portability-sweep.py` from this module's own
     location (D5 fix). The script has never existed in this repo's history

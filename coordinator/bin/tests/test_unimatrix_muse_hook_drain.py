@@ -62,7 +62,7 @@ def test_root_lease_routes_once_and_neighbors_remain_isolated(root, monkeypatch)
     assert not hook(root, "UserPromptSubmit")
     assert not hook(root, "SessionEnd")
     assert not muse.discover_peers() and "not enrolled" in send(root)
-    assert len(calls) == 1
+    assert len([c for c in calls if "session-message" not in c]) == 1
 
 
 @pytest.mark.parametrize("invalid", ["side", "exec", "duplicate", "excluded", "unrelated", "foreign_id"])

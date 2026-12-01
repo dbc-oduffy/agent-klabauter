@@ -7,7 +7,8 @@ object, or holds a non-object where a key path needs one is reported malformed a
 byte-identical. It also installs one owned SessionStart and SessionEnd hook handler that runs
 session.external_registry for provider muse, one SessionStart handler that starts the per-session
 persistent status row (muse-coordinator.py --status-row-start), and one PreToolUse and PostToolUse handler
-scoped to the `workflow` tool that runs muse-coordinator.py --workflow-hook, keeping every foreign
+scoped to the `workflow` tool that runs muse-coordinator.py --workflow-hook, and one PreToolUse handler
+on the edit and shell tools that runs unimatrix-host-guard.py --host muse, keeping every foreign
 handler. It also writes the saved native workflow coordinator-engine-run.js under the directory muse reads
 saved workflows from ($XDG_CONFIG_HOME or ~/.config, then muse/workflows; MUSE_HOME is ignored there).
 uninstall() removes every owned handler, the saved workflow and the managed instruction block, and keeps
@@ -61,6 +62,11 @@ WORKFLOW_HOOK_EVENTS = ("PreToolUse", "PostToolUse")
 WORKFLOW_HOOK_MATCHER = "workflow"
 WORKFLOW_HOOK_FLAG = "--workflow-hook"
 WORKFLOW_HOOK_SCRIPT = "muse-coordinator.py"
+GUARD_HOOK_EVENT = "PreToolUse"
+# invariant: the muse tool names the guard must intercept (shell plus file-edit tools).
+GUARD_HOOK_MATCHER = "bash|write_file|edit_file|apply_patch"
+GUARD_HOOK_SCRIPT = "unimatrix-host-guard.py"
+GUARD_HOOK_ARGS = ("--host", "muse")
 WORKFLOW_NAME = "coordinator-engine-run"
 WORKFLOW_DIR = "workflows"
 FOLLOW_RUN_FLAG = "--follow-run"
@@ -214,8 +220,24 @@ def row_hook_command(platform: Optional[str] = None) -> str:
     return shlex.join(argv)
 
 
+def guard_hook_command(platform: Optional[str] = None) -> str:
+    """The shell command that runs the host guard on a Muse tool call (PreToolUse): the installed script
+    when a script directory is pinned, this checkout's otherwise; the guard reads the payload from stdin."""
+    dest = _LAUNCH["dest"]
+    script = (dest if dest is not None else Path(__file__).resolve().parents[2] / "coordinator" / "bin") / GUARD_HOOK_SCRIPT
+    argv = [_interpreter(), str(script), *GUARD_HOOK_ARGS]
+    if (platform or sys.platform) == "win32":
+        return subprocess.list2cmdline(argv)
+    return shlex.join(argv)
+
+
 def _command(handler: Any) -> str:
     return str(handler.get("command", "")) if isinstance(handler, dict) else ""
+
+
+def _guard_owned(handler: Any) -> bool:
+    command = _command(handler)
+    return GUARD_HOOK_SCRIPT in command and " ".join(GUARD_HOOK_ARGS) in command
 
 
 def _registry_owned(handler: Any) -> bool:
@@ -241,14 +263,17 @@ class _Spec(NamedTuple):
 
 
 _ALL_EVENTS = (*HOOK_EVENTS, *WORKFLOW_HOOK_EVENTS)
-_OWNERS = (_registry_owned, _row_owned, _workflow_owned)
+_OWNERS = (_registry_owned, _row_owned, _workflow_owned, _guard_owned)
 
 
 def _specs(event: str) -> tuple[_Spec, ...]:
     """The handlers this installer owns for `event`: registry on a session event, the status row beside it
-    on SessionStart, the workflow binder on the workflow tool events."""
+    on SessionStart, the workflow binder on the workflow tool events, the host guard beside it on PreToolUse."""
     if event in WORKFLOW_HOOK_EVENTS:
-        return (_Spec(f"hooks.{event}", _workflow_owned, WORKFLOW_HOOK_MATCHER, workflow_hook_command(event)),)
+        specs = (_Spec(f"hooks.{event}", _workflow_owned, WORKFLOW_HOOK_MATCHER, workflow_hook_command(event)),)
+        if event == GUARD_HOOK_EVENT:
+            specs += (_Spec(f"hooks.{event}.host-guard", _guard_owned, GUARD_HOOK_MATCHER, guard_hook_command()),)
+        return specs
     specs = (_Spec(f"hooks.{event}", _registry_owned, "", hook_command(event)),)
     if event == ROW_HOOK_EVENT:
         specs += (_Spec(f"hooks.{event}.status-row", _row_owned, "", row_hook_command()),)

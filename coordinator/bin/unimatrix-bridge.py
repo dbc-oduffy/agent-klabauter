@@ -597,10 +597,12 @@ def _relay_deliver(buf, on_custody=None) -> None:
     marked = False
     for i, (line, (ok, unacked)) in enumerate(zip(lines, acks)):
         error = None
-        reached = reached_box = None
+        reached = reached_box = reached_session = None
         queued = bool(ok and i < len(replies) and replies[i].get("queued") is True)
+        injected = bool(ok and i < len(replies) and replies[i].get("injected") is True)
         if ok and i < len(replies):
             reached = replies[i].get("reached") if isinstance(replies[i].get("reached"), str) else None
+            reached_session = replies[i].get("reached_session") if isinstance(replies[i].get("reached_session"), str) else None
             reached_box = replies[i].get("reached_box") if isinstance(replies[i].get("reached_box"), str) else None
         if reached and not _roster_wrote_name(reached, far_name, cfg.remote, mine.get("box")):
             error = f"{TARGET_MISMATCH}: delivered to {reached} on {reached_box or 'the far box'}, addressed {far_name}"
@@ -618,7 +620,8 @@ def _relay_deliver(buf, on_custody=None) -> None:
             _mark_misroute()
             marked = True
         _record_outcome(line, target, ts, ms, error, box, transport, ref, reached=reached, reached_box=reached_box,
-                        acked=ok, misdelivered=bool(error and reached), queued=queued)
+                        acked=ok, misdelivered=bool(error and reached), queued=queued,
+                        injected=injected, reached_session=reached_session)
 
 
 _RESTARTED_FACE = {}
@@ -752,7 +755,8 @@ def _batch_replies(stdout):
 
 
 def _record_outcome(line, target, ts, ms, error, box="unknown", transport="none", ref=None,
-                    reached=None, reached_box=None, acked=False, misdelivered=False, queued=False) -> None:
+                    reached=None, reached_box=None, acked=False, misdelivered=False, queued=False,
+                    injected=False, reached_session=None) -> None:
     """Record one line's outcome; `digest` is the sha256 the far relay's receipt row carries for the same line.
 
     `box` is the mirror row's BOX_FIELD; `transport` is the leg label: `ssh`, `tunnel`, or `none` when refused before any ssh.
@@ -777,6 +781,8 @@ def _record_outcome(line, target, ts, ms, error, box="unknown", transport="none"
         row["reached"] = reached
     if queued and not error:
         row["queued"] = True
+    if injected and reached_session and not error:
+        row["injected"], row["reached_session"] = True, reached_session
     if error:
         row["error"] = error
         if "unconfirmed" in error:

@@ -31,6 +31,46 @@ QUEUED_KEY = "queued"
 QUEUE_FIRE_KEY = "queue_fire"
 
 
+EXISTING_RUN_KEY = "existingRunId"
+NEAR_TEXT_MIN = 0.8
+NEAR_PATHS_MIN = 0.5
+RECENT_LANDED_SECS = 24 * 3600.0
+
+_PATH_RE = re.compile(r"(?<![\w/.-])(?:[\w.-]+/)+[\w.-]+\.[A-Za-z0-9]+")
+
+
+def ask_paths(text: str) -> frozenset:
+    """The repo-path-shaped tokens (`dir/file.ext`) an ask's text names, slash-normalized."""
+    return frozenset(m.replace("\\", "/").strip("/").casefold() for m in _PATH_RE.findall(text or ""))
+
+
+def _jaccard(a: frozenset, b: frozenset) -> float:
+    return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def near_duplicate(ask: str, paths: frozenset, candidates: Any, paths_required: bool = False) -> Optional[str]:
+    """The run id of the first `(run_id, text, paths)` candidate that carries this ask, else None.
+
+    Same normalized text (whitespace folded, case folded) is a match unless both sides name target paths
+    and the sets are disjoint; otherwise a match needs token overlap >= NEAR_TEXT_MIN and path overlap >=
+    NEAR_PATHS_MIN. `paths_required` drops the text-only match: an equal text needs overlapping paths too.
+    Normalized text and paths only: no embeddings, no model."""
+    from coordinator_core.ops.dispatch_emit.extant_work import _tokens, normalized_ask_hash
+
+    own_hash, own_tokens = normalized_ask_hash(ask), _tokens(ask)
+    for run_id, text, cand_paths in candidates:
+        if not isinstance(text, str) or not text.strip():
+            continue
+        both = bool(paths) and bool(cand_paths)
+        if normalized_ask_hash(text) == own_hash:
+            if (both or not paths_required) and (not both or paths & cand_paths):
+                return run_id
+            continue
+        if both and _jaccard(own_tokens, _tokens(text)) >= NEAR_TEXT_MIN and _jaccard(paths, cand_paths) >= NEAR_PATHS_MIN:
+            return run_id
+    return None
+
+
 def _refused(code: str, reason: str) -> dict:
     return {"refused": code, "reason": reason}
 
@@ -66,7 +106,11 @@ def _reply_of(envelope: Any) -> dict:
         return _refused("no-run", "The gates answered with no run and no refusal. Check for an existing run record before re-submitting.")
     if hso.get("permissionDecision") == "deny":
         reason = str(hso.get("permissionDecisionReason") or "").strip()
-        return _refused("gate-refused", reason or "The gates refused the submission and recorded no reason.")
+        refusal = _refused("gate-refused", reason or "The gates refused the submission and recorded no reason.")
+        existing = hso.get(EXISTING_RUN_KEY)
+        if isinstance(existing, str) and existing:
+            refusal["existing_run_id"] = existing
+        return refusal
     queued = hso.get(QUEUED_KEY)
     if isinstance(queued, dict) and queued.get("spool_id"):
         return {"queued": True, "spool_id": queued["spool_id"], "blockers": list(queued.get("blockers") or [])}
@@ -187,4 +231,4 @@ def submit_ask(
     return _reply_of(envelope)
 
 
-__all__ = ["REFUSAL_CODES", "submit_ask"]
+__all__ = ["EXISTING_RUN_KEY", "REFUSAL_CODES", "ask_paths", "near_duplicate", "submit_ask"]

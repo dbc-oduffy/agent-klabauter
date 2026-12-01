@@ -43,6 +43,13 @@ def _fire(env):
         return authority.require_fire_authority('unused.mjs', None, cwd=None, native=True, backend='codex')
 
 
+def test_warm_server_forwards_muse_session_id_as_a_caller_fact() -> None:
+    from coordinator_core.warm.env_forwarding import CALLER, FORWARDING_SET
+    modes = {entry.name: entry.mode for entry in FORWARDING_SET}
+    assert modes.get('MUSE_SESSION_ID') == CALLER
+    assert 'X(MUSE_SESSION_ID)' in (Path(__file__).parents[3] / 'warm' / 'door' / 'door_env_set.h').read_text()
+
+
 def test_muse_em_without_a_registry_row_fires_as_em(muse_ancestry, tmp_path: Path) -> None:
     muse_ancestry(_EM_ARGV)
     principal = _fire({'MUSE_SESSION_ID': _SID})

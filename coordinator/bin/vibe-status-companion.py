@@ -48,25 +48,34 @@ def _run_time_root() -> str | None:
         return None
 
 
+def _stamped(root: str) -> bool:
+    try:
+        return bool((Path(root) / "coordinator_core" / "_engine_stamp").read_bytes())
+    except OSError:
+        return False
+
+
+def _unstamped_root() -> str | None:
+    """The explicit root, else the run-time root, when it lacks the engine stamp; None when the root is stamped or none resolves."""
+    root = _ENGINE_ROOT or _run_time_root()
+    return root if root and not _stamped(root) else None
+
+
 def _engine_ready() -> bool:
     """Put the engine on sys.path (the same route vibe-coordinator uses); False when it is absent.
 
     An explicit root must carry the engine stamp. With none, the run-time resolver's root is used when stamped,
-    else the locator ladder.
+    else the locator ladder; `_unstamped_root` names the root a fallback or a refusal skipped.
     """
     try:
         root = _ENGINE_ROOT
         if root:
-            if not (Path(root) / "coordinator_core" / "_engine_stamp").read_bytes():
+            if not _stamped(root):
                 return False
         else:
             root = _run_time_root()
-            if root:
-                try:
-                    if not (Path(root) / "coordinator_core" / "_engine_stamp").read_bytes():
-                        root = None
-                except OSError:
-                    root = None
+            if root and not _stamped(root):
+                root = None
         lib = str(Path(__file__).resolve().parent / "lib")
         if lib not in sys.path:
             sys.path.insert(0, lib)
@@ -358,10 +367,28 @@ def workflow_token(sid: str, store=None) -> str | None:
     return token + (f" exit {run.exit_code}" if run.exit_code not in (None, 0) else "")
 
 
+def unread_badge(sid: str) -> str:
+    """`✉N ` when the session's spool holds N queued messages, else ''; an unreadable spool shows nothing."""
+    try:
+        from _unimatrix.adapters import vibe as vibe_adapter
+
+        depth = vibe_adapter.spool_depth(sid)
+    except Exception:
+        return ""
+    return f"✉{depth} " if isinstance(depth, int) and depth > 0 else ""
+
+
 def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store=None) -> str:
-    """`address · model · ctx · ~$usd · workflow` for one session UUID; every unobserved slot is `unknown`."""
+    """`[✉N ]address · model · ctx · ~$usd · workflow` for one session UUID; every unobserved slot is `unknown`.
+
+    invariant: the unread badge is computed before the engine check, so an unstamped or absent engine still shows it;
+    an unstamped root is named as `(engine root unstamped: <root>)`.
+    """
+    badge = unread_badge(sid)
+    unstamped = _unstamped_root()
+    note = f" (engine root unstamped: {unstamped})" if unstamped else ""
     if not _engine_ready():
-        return "unknown"
+        return f"{badge}unknown{note}"
     from coordinator_core.tui_status.fields import UNKNOWN, format_line
 
     home = home or vibe_home()
@@ -374,7 +401,38 @@ def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store
     if calls is not None:
         usd, partial = usage_usd(model_usages(calls, model, rates_from_config(home)))
     workflow = workflow_token(sid, store) or "idle"
-    return format_line(routing_name(sid, resolve_owner), context_pct(calls, model, home), usd, partial, middle=(model or UNKNOWN, workflow))
+    line = format_line(routing_name(sid, resolve_owner), context_pct(calls, model, home), usd, partial, middle=(model or UNKNOWN, workflow))
+    return f"{badge}{line}{note}"
+
+
+def _spool_rows(sid: str) -> list[dict]:
+    """The session's queued (unread) messages, oldest first; [] for a missing or unreadable spool. Never writes."""
+    from _unimatrix.adapters import vibe as vibe_adapter
+
+    try:
+        raw = vibe_adapter.spool_path(sid).read_bytes()
+    except (OSError, ValueError):
+        return []
+    rows = []
+    for line in raw.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            rows.append(rec)
+    return rows
+
+
+def messages(sid: str) -> dict[str, list[dict]]:
+    """{"read": drained-journal rows, "unread": still-spooled rows} for one session; empty lists when neither file exists."""
+    from _unimatrix.adapters import vibe as vibe_adapter
+
+    try:
+        read = vibe_adapter.journal_rows(sid)
+    except ValueError:
+        read = []
+    return {"read": read, "unread": _spool_rows(sid)}
 
 
 def session_live(home: Path, sid: str) -> bool:
@@ -565,14 +623,27 @@ def live_sessions(home: Path | None = None, env: dict[str, str] | None = None) -
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if any(a in ("-h", "--help") for a in args):
-        print("usage: vibe-status-companion [--json] | --session UUID [--follow] | --owner-pid PID --follow-tty\n"
-              "Live Mistral (Vibe) sessions from Vibe's own session files, or one session's address, spend and workflow; read-only.")
+        print("usage: vibe-status-companion [--json] | --session UUID [--follow | --messages [--json]] | --owner-pid PID --follow-tty\n"
+              "Live Mistral (Vibe) sessions from Vibe's own session files, or one session's address, spend and workflow;\n"
+              "--messages lists the session's read (drained) then unread (queued) Unimatrix messages; read-only.")
         return 0
     if "--owner-pid" in args[:-1] and "--follow-tty" in args:
         owner = args[args.index("--owner-pid") + 1]
         return run_tty_follower(int(owner)) if owner.isdigit() else 2
     if "--session" in args[:-1]:
         sid = args[args.index("--session") + 1]
+        if "--messages" in args:
+            listing = messages(sid)
+            if "--json" in args:
+                print(json.dumps(listing, indent=2, ensure_ascii=False))
+                return 0
+            for tag in ("read", "unread"):
+                for rec in listing[tag]:
+                    text = " ".join(str(rec.get("text", "")).split())
+                    print(f"[{tag}]  {rec.get('ts') or '?'}  from {rec.get('from') or 'unknown'}  {text}")
+            if not listing["read"] and not listing["unread"]:
+                print("no messages")
+            return 0
         if "--follow" in args:
             home = vibe_home()
             base = Path(os.environ.get("CLAUDE_HOME") or Path.home())

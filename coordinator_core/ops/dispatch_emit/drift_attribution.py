@@ -149,14 +149,27 @@ def run_recorded_blobs(record_dir: Optional[Path], paths: Iterable[str]) -> Dict
             _add(rel, blob)
     for rel, blob in kept[kept_work.POST_CHECKPOINT_KEY].items():
         _add(rel, blob)
-    try:
-        measured = json.loads((Path(record_dir) / "measured-rev.json").read_text(encoding="utf-8"))
-        blobs = measured.get("blobs")
-    except (OSError, ValueError, AttributeError):
-        blobs = None
-    for rel, blob in (blobs.items() if isinstance(blobs, dict) else ()):
-        _add(rel, blob)
+    for record_file in dict.fromkeys((Path(record_dir) / "measured-rev.json", *_state_measured_record(record_dir))):
+        try:
+            blobs = json.loads(record_file.read_text(encoding="utf-8")).get("blobs")
+        except (OSError, ValueError, AttributeError):
+            continue
+        for rel, blob in (blobs.items() if isinstance(blobs, dict) else ()):
+            _add(rel, blob)
     return found
+
+
+def _state_measured_record(record_dir: Path) -> List[Path]:
+    """The `measured-rev.json` under the state record dir of the same run id: an in-flight run's
+    record dir resolves to scratch while the measurement writes beside the state dir."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, measured_rev_record_path
+
+    try:
+        run_dir = Path(record_dir)
+        root = run_dir.parents[len(Path(RECORD_DIR_ROOT).parts)]
+        return [measured_rev_record_path(root, run_dir.name)]
+    except (IndexError, ValueError):
+        return []
 
 
 def run_reviewed_hashes(root: Path, session_id: Optional[str], run_id: Optional[str]) -> Dict[str, str]:

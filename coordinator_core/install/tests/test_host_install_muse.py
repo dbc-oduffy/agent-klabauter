@@ -129,7 +129,8 @@ def test_verify_lists_a_wrong_key_by_path(tmp_path: Path) -> None:
 
 def test_verify_on_a_missing_file_lists_every_key(tmp_path: Path) -> None:
     assert him.verify(tmp_path, _env(tmp_path)) == [him.dotted(k) for k, _ in him.REQUIRED] + [
-        "hooks.SessionStart", "hooks.SessionStart.status-row", "hooks.SessionEnd", "hooks.PreToolUse", "hooks.PostToolUse",
+        "hooks.SessionStart", "hooks.SessionStart.status-row", "hooks.SessionEnd", "hooks.PreToolUse",
+        "hooks.PreToolUse.host-guard", "hooks.PostToolUse",
     ] + [f"workflows/{him.WORKFLOW_NAME}.js"]
 
 
@@ -251,6 +252,78 @@ def test_apply_installs_the_workflow_hooks_scoped_to_the_workflow_tool_keeping_f
     first = _file(tmp_path).read_bytes()
     assert him.apply(tmp_path, _env(tmp_path)).mcp == him.MCP_CURRENT
     assert _file(tmp_path).read_bytes() == first
+
+
+def _guard_groups(tmp_path: Path) -> list[dict]:
+    return [g for g in _groups(tmp_path, "PreToolUse") if any(him._guard_owned(h) for h in g["hooks"])]
+
+
+def test_apply_registers_the_host_guard_pretooluse_group_and_keeps_foreign_and_workflow_groups(tmp_path: Path) -> None:
+    foreign = {"type": "command", "command": "other-tool --pre"}
+    _seed(tmp_path, {"hooks": {"PreToolUse": [{"matcher": "bash", "hooks": [foreign]}]}})
+    him.apply(tmp_path, _env(tmp_path))
+    groups = _guard_groups(tmp_path)
+    assert groups == [{"matcher": him.GUARD_HOOK_MATCHER, "hooks": [{"type": "command", "command": him.guard_hook_command()}]}]
+    assert "unimatrix-host-guard.py" in groups[0]["hooks"][0]["command"] and "--host muse" in groups[0]["hooks"][0]["command"]
+    assert {"matcher": "bash", "hooks": [foreign]} in _groups(tmp_path, "PreToolUse")
+    assert [g["matcher"] for g in _groups(tmp_path, "PreToolUse") if g["hooks"][0]["command"] == him.workflow_hook_command("PreToolUse")] == [him.WORKFLOW_HOOK_MATCHER]
+    first = _file(tmp_path).read_bytes()
+    assert him.apply(tmp_path, _env(tmp_path)).mcp == him.MCP_CURRENT
+    assert _file(tmp_path).read_bytes() == first
+
+
+def test_verify_names_the_host_guard_key_when_the_group_is_missing_and_apply_restores_it(tmp_path: Path) -> None:
+    him.apply(tmp_path, _env(tmp_path))
+    doc = json.loads(_file(tmp_path).read_text())
+    doc["hooks"]["PreToolUse"] = [g for g in doc["hooks"]["PreToolUse"] if not any(him._guard_owned(h) for h in g["hooks"])]
+    _file(tmp_path).write_text(json.dumps(doc))
+    assert him.verify(tmp_path, _env(tmp_path)) == ["hooks.PreToolUse.host-guard"]
+    assert him.apply(tmp_path, _env(tmp_path)).mcp == him.MCP_WRITTEN
+    assert len(_guard_groups(tmp_path)) == 1 and him.verify(tmp_path, _env(tmp_path)) == []
+
+
+def test_a_stale_host_guard_group_is_replaced_not_duplicated(tmp_path: Path) -> None:
+    him.apply(tmp_path, _env(tmp_path))
+    doc = json.loads(_file(tmp_path).read_text())
+    owned = next(g for g in doc["hooks"]["PreToolUse"] if any(him._guard_owned(h) for h in g["hooks"]))
+    owned["matcher"] = "bash"
+    _file(tmp_path).write_text(json.dumps(doc))
+    assert him.verify(tmp_path, _env(tmp_path)) == ["hooks.PreToolUse.host-guard"]
+    him.apply(tmp_path, _env(tmp_path))
+    assert [g["matcher"] for g in _guard_groups(tmp_path)] == [him.GUARD_HOOK_MATCHER]
+
+
+def test_the_host_guard_matcher_covers_the_muse_shell_and_edit_tools_and_names_the_guard_script(tmp_path: Path) -> None:
+    assert set(him.GUARD_HOOK_MATCHER.split("|")) == {"bash", "write_file", "edit_file", "apply_patch"}
+    assert him.GUARD_HOOK_SCRIPT == "unimatrix-host-guard.py"
+    him.apply(tmp_path, _env(tmp_path))
+    assert [g["matcher"] for g in _guard_groups(tmp_path)] == [him.GUARD_HOOK_MATCHER]
+
+
+def test_the_host_guard_command_renders_per_platform_and_names_the_pinned_script_directory(tmp_path: Path) -> None:
+    win = him.guard_hook_command(platform="win32")
+    assert "\n" not in win and win.endswith("unimatrix-host-guard.py --host muse")
+    him.apply(tmp_path, _env(tmp_path), interpreter="/opt/pinned/bin/python3", dest=tmp_path / "scripts")
+    assert _guard_groups(tmp_path)[0]["hooks"][0]["command"] == f"/opt/pinned/bin/python3 {tmp_path / 'scripts' / 'unimatrix-host-guard.py'} --host muse"
+
+
+def test_uninstall_removes_the_host_guard_group_and_keeps_a_foreign_guard(tmp_path: Path) -> None:
+    foreign = {"type": "command", "command": "guard"}
+    _seed(tmp_path, {"hooks": {"PreToolUse": [{"matcher": "bash", "hooks": [foreign]}]}})
+    him.apply(tmp_path, _env(tmp_path))
+    assert _guard_groups(tmp_path)
+    him.uninstall(tmp_path, _env(tmp_path))
+    assert _groups(tmp_path, "PreToolUse") == [{"matcher": "bash", "hooks": [foreign]}]
+
+
+def test_a_guard_handler_for_another_host_is_not_owned_and_survives_apply_and_uninstall(tmp_path: Path) -> None:
+    foreign = {"type": "command", "command": "python unimatrix-host-guard.py --host codex"}
+    assert not him._guard_owned(foreign)
+    _seed(tmp_path, {"hooks": {"PreToolUse": [{"matcher": "bash", "hooks": [foreign]}]}})
+    him.apply(tmp_path, _env(tmp_path))
+    assert {"matcher": "bash", "hooks": [foreign]} in _groups(tmp_path, "PreToolUse")
+    him.uninstall(tmp_path, _env(tmp_path))
+    assert _groups(tmp_path, "PreToolUse") == [{"matcher": "bash", "hooks": [foreign]}]
 
 
 def test_a_workflow_hook_with_the_wrong_matcher_is_replaced_not_duplicated(tmp_path: Path) -> None:

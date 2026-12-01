@@ -33,12 +33,21 @@ def __getattr__(name):
     return getattr(_vibe(), name)
 
 
+async def deliver_and_wake(session_id, text, *, from_=None, **wake_kwargs) -> str:
+    """Spool one message for `session_id`, then wake it via the adapter's `wake`; the receipt names the outcome."""
+    receipt = await _vibe().VibeAdapter().deliver({"target": session_id}, text, from_=from_)
+    if receipt.startswith("delivery failed"):
+        return receipt
+    result = _vibe().wake(session_id, **wake_kwargs)
+    return receipt + (f" Vibe woken (pid {result['pid']})." if result["woke"] else f" Not woken: {result['reason']}.")
+
+
 def main(argv=None) -> int:
-    """`unimatrix-peer-vibe.py <session-id> <text>`: one spool line, or a failure string."""
+    """`unimatrix-peer-vibe.py <session-id> <text>`: one spool line, then a wake; or a failure string."""
     argv = sys.argv[1:] if argv is None else list(argv)
     if len(argv) != 2:
         sys.exit("usage: unimatrix-peer-vibe.py <session-id> <text>")
-    print(asyncio.run(_vibe().VibeAdapter().deliver({"target": argv[0]}, argv[1])))
+    print(asyncio.run(deliver_and_wake(argv[0], argv[1])))
     return 0
 
 

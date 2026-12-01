@@ -1,0 +1,217 @@
+"""A far or Claude-registry-shadowed Muse session receives unimatrix sends in the leg queue its hook drains."""
+import asyncio
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.complete
+
+BIN = Path(__file__).resolve().parents[1]
+if str(BIN) not in sys.path:
+    sys.path.insert(0, str(BIN))
+
+from _unimatrix import proc  # noqa: E402
+from _unimatrix.adapters import muse  # noqa: E402
+
+SPEC = importlib.util.spec_from_file_location("far_muse_router", BIN / "unimatrix-peer-router.py")
+router_module = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(router_module)
+
+SID = "5e55105a-0000-7000-8000-0000000000a1"
+NAME = "group-em-b3"
+FAR_BOX = "machine-a"
+ORIGIN = "claude-origin"
+
+
+def _write(path, **row):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(row), encoding="utf-8")
+
+
+@pytest.fixture(params=["shadowed", "unshadowed"])
+def far_muse(request, tmp_path, monkeypatch):
+    """A live Muse root named NAME, a sending Claude row, and (shadowed) a Claude registry row of the same name."""
+    home = tmp_path / "settings"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    pid = os.getpid()
+    record = tmp_path / "data" / "muse" / "runtime" / "muse" / "sessions" / f"{SID}.json"
+    _write(record, schema_version=1, session_id=SID, target_eligibility="message_capable",
+           process_generation_hint=f"pid={pid}")
+    legs = home / "unimatrix" / "muse-legs"
+    _write(legs / f"{SID}.json", session_id=SID, pid=pid, proc_start=proc.proc_start(pid), native_record=str(record))
+    _write(home / "host-sessions" / "muse" / f"{SID}.json", provider="muse", session_id=SID, name=NAME)
+    sessions = tmp_path / "roster"
+    endpoints = {ORIGIN: str(tmp_path / f"{ORIGIN}.sock")}
+    if request.param == "shadowed":
+        endpoints[NAME] = str(tmp_path / f"{NAME}.sock")
+    for name, ep in endpoints.items():
+        own = {"sessionId": SID, "version": "2.1.0"} if name == NAME else {}
+        _write(sessions / f"{name}.json", name=name, pid=pid, messagingSocketPath=ep, startedAt=1, **own)
+    monkeypatch.setattr(router_module._transport(), "endpoint_exists", lambda ep: ep in endpoints.values())
+    router = router_module.Router([], sessions_dir=sessions, state_dir=tmp_path / "state",
+                                  endpoint_dir=tmp_path / "eps", codex_locks_dir=tmp_path / "codex" / "locks")
+
+    async def skip_listen(_name):
+        pass
+
+    monkeypatch.setattr(router, "_spawn_face", skip_listen)
+    asyncio.run(router.refresh_discovered())
+    return router, legs / f"{SID}.queue", endpoints
+
+
+def _drained(monkeypatch):
+    monkeypatch.setenv("MUSE_SESSION_ID", SID)
+    monkeypatch.setenv("MUSE_THREAD_ID", SID)
+    out = []
+    muse.handle_hook({"hook_event_name": "UserPromptSubmit", "session_id": SID}, out.append)
+    return out
+
+
+def _queued_texts(queue):
+    return [json.loads(line)["text"] for line in queue.read_text(encoding="utf-8").splitlines()]
+
+
+def test_a_name_also_held_by_a_claude_registry_row_reaches_the_muse_queue(far_muse, monkeypatch):
+    router, queue, _ = far_muse
+    posted = []
+
+    async def capture(peer, endpoint, frame):
+        posted.append(endpoint)
+
+    monkeypatch.setattr(router, "_deliver_as_peer", capture)
+    receipt = asyncio.run(router._dispatch({"op": "send", "as": "cli", "as_session": ORIGIN,
+                                            "to": NAME, "text": "probe-1"}))
+    assert receipt["ok"] and receipt["queued"], receipt
+    assert "probe-1" in _queued_texts(queue)[0]
+    assert not posted
+    (message,) = _drained(monkeypatch)
+    assert "probe-1" in message["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_far_inbound_frame_for_the_muse_peer_reaches_the_muse_queue(far_muse, monkeypatch):
+    router, queue, endpoints = far_muse
+    contract = router_module._contract()
+    frame = contract.build_frame(endpoints[ORIGIN], ORIGIN, "probe-2", from_box="mac-mini")
+    frame = router_module.routable_from(frame, f"{ORIGIN}.mac-mini")
+    receipt = asyncio.run(router._dispatch({"op": "inbound", "peer": NAME, "frame": frame}))
+    assert receipt["ok"], receipt
+    assert any("probe-2" in text for text in _queued_texts(queue))
+    (message,) = _drained(monkeypatch)
+    assert "probe-2" in message["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_far_mirror_row_vendor_claude_for_the_muse_name_never_takes_the_claude_leg(far_muse, monkeypatch, tmp_path):
+    router, queue, _ = far_muse
+    mirror_ep = str(tmp_path / "mirror.sock")
+    _write(Path(router.sessions_dir) / f"{NAME}.{FAR_BOX}.json", name=f"{NAME}.{FAR_BOX}", pid=os.getpid(),
+           messagingSocketPath=mirror_ep, startedAt=2, vendor="claude", unimatrixRemote=FAR_BOX,
+           unimatrixFarName=NAME, box=FAR_BOX)
+    posted = []
+
+    async def capture(peer, endpoint, frame):
+        posted.append(endpoint)
+
+    monkeypatch.setattr(router, "_deliver_as_peer", capture)
+    receipt = asyncio.run(router._dispatch({"op": "send", "as": "cli", "as_session": ORIGIN,
+                                            "to": NAME, "text": "probe-3"}))
+    assert receipt["ok"] and receipt["queued"], receipt
+    assert not posted and any("probe-3" in text for text in _queued_texts(queue))
+
+
+def test_the_roster_lists_a_muse_registered_sessions_entry_as_vendor_muse(far_muse):
+    router, _, _ = far_muse
+    roster = router_module._roster()
+    entry = {"name": NAME, "sessionId": SID, "version": "2.1.0", "pid": os.getpid()}
+    assert roster.session_identity(entry)["vendor"] == "muse"
+    assert roster.session_identity({**entry, "sessionId": "5e55105a-0000-7000-8000-0000000000ff"})["vendor"] == "claude"
+    assert roster.session_identity({**entry, "vendor": "claude"})["vendor"] == "claude"
+
+
+class _Run:
+    def __init__(self, stdout, returncode=0):
+        self.stdout, self.returncode = stdout, returncode
+
+
+def _native(monkeypatch, run, binary="/bin/muse"):
+    monkeypatch.setattr(muse.shutil, "which", lambda _name: binary)
+    monkeypatch.setattr(muse.subprocess, "run", run)
+
+
+PEER = {"target": SID, "source_name": "codex.box"}
+
+
+def test_native_send_accepted_returns_a_delivered_native_receipt(monkeypatch):
+    seen = {}
+
+    def run(argv, **kw):
+        seen.update(argv=argv, **kw)
+        return _Run(b'{"status": "accepted", "target_verification": "verified"}')
+
+    _native(monkeypatch, run)
+    receipt = muse._native_send(PEER, "hi")
+    assert receipt == {"written": True, "delivery_state": "delivered-native", "target_verification": "verified"}
+    assert seen["argv"][-3:] == ["--target", SID, "--json"] or SID in seen["argv"]
+    assert seen["input"] == b"[unimatrix from codex.box] hi"
+
+
+@pytest.mark.parametrize("run, reason", [
+    (lambda argv, **kw: _Run(b'{"status": "rejected"}'), "native send refused"),
+    (lambda argv, **kw: _Run(b'{"status": "accepted"}', 1), "native send refused"),
+    (lambda argv, **kw: _Run(b"[]"), "native send returned no receipt"),
+    (lambda argv, **kw: _Run(b"not json"), "native send unavailable: JSONDecodeError"),
+    (lambda argv, **kw: (_ for _ in ()).throw(muse.subprocess.TimeoutExpired("muse", 10)),
+     "native send unavailable: TimeoutExpired"),
+])
+def test_native_send_refusals_name_their_reason(monkeypatch, run, reason):
+    _native(monkeypatch, run)
+    assert muse._native_send(PEER, "hi").startswith(reason)
+
+
+def test_native_send_without_the_cli_is_refused(monkeypatch):
+    _native(monkeypatch, lambda *a, **k: pytest.fail("ran"), binary=None)
+    assert muse._native_send(PEER, "hi") == "muse CLI not found"
+
+
+def test_a_refused_native_send_falls_back_to_the_queue_with_state(far_muse, monkeypatch):
+    _, queue, _ = far_muse
+    _native(monkeypatch, lambda argv, **kw: _Run(b'{"status": "rejected"}'))
+    receipt = muse._deliver(PEER, "fallback-1")
+    assert receipt["delivery_state"] == "queued-until-next-turn" and receipt["queued"]
+    assert "refused" in receipt["native_refused"]
+    assert "fallback-1" in _queued_texts(queue)[0]
+
+
+def test_an_accepted_native_send_does_not_queue(far_muse, monkeypatch):
+    _, queue, _ = far_muse
+    _native(monkeypatch, lambda argv, **kw: _Run(b'{"status": "accepted"}'))
+    assert muse._deliver(PEER, "native-1")["delivery_state"] == "delivered-native"
+    assert not queue.exists()
+
+
+def test_not_live_hooks_and_refused_native_send_is_not_receiving(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    _native(monkeypatch, lambda argv, **kw: _Run(b'{"status": "rejected"}'))
+    result = muse._deliver(PEER, "x")
+    assert isinstance(result, str) and result.startswith("delivery failed: not-receiving:") and "native send refused" in result
+
+
+def _send_module():
+    spec = importlib.util.spec_from_file_location("far_muse_send", BIN / "unimatrix-send.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_send_receipt_wording_follows_the_muse_delivery_state():
+    send = _send_module()
+    assert send._muse_target({"delivery_state": "delivered-native"}) and send._muse_target({"vendor": "muse"})
+    assert not send._muse_target({"reached": "muse-lookalike"})
+    assert send._muse_state({"delivery_state": "queued-until-next-turn"}) == "queued-until-next-turn"
+    unreported = send._muse_state({})
+    assert "not reported" in unreported and "reached" not in unreported

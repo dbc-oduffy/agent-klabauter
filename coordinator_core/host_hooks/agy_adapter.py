@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
+from coordinator_core._settings_home import settings_home
 from coordinator_core.host_hooks.codex_adapter import ASK_DECISIONS, ask_denies, verdict_parts
 from coordinator_core.host_hooks.contract import HOST_AGY, HostEvent, Verdict, neutral_fallback
 
@@ -158,6 +159,7 @@ class AgyAdapter:
             return None
         return {
             **dict(host_event.metadata),
+            "host": HOST_AGY,
             "hook_event_name": host_event.event,
             "session_id": host_event.session_id or None,
             "cwd": host_event.cwd or None,
@@ -189,8 +191,7 @@ _STASH_CAP = 64
 
 def advisory_dir() -> Path:
     """Where PreToolUse advisories wait for the next PreInvocation; `unimatrix-agy-hook-pretool.py` drains the same path."""
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return (Path(env) if env else Path.home() / ".coordinator-claude-settings") / "unimatrix" / "agy-advisories"
+    return settings_home() / "unimatrix" / "agy-advisories"
 
 
 def stash_advisory(conversation: str, text: str) -> bool:

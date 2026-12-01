@@ -1431,6 +1431,14 @@ def test_extract_failure_cause_fatal_prefixed():
     assert _mod._extract_failure_cause(mixed, "") == "Error: first"
 
 
+def test_extract_failure_cause_names_a_script_prefixed_fatal():
+    line = (
+        "    publish.py: FATAL \u2014 door.exe provenance for /x/agent-klabauter does not match "
+        "the mirror's door sources (door_env_set.h); the shipped binary is behind them."
+    )
+    assert _mod._extract_failure_cause("", "      [sweep] ok\n" + line + "\n") == line.strip()[: _mod._CAUSE_MAX_CHARS]
+
+
 def test_extract_failure_cause_names_the_gate_not_interpreter_noise():
     noise = "Error in sitecustomize; set PYTHONVERBOSE for traceback:\nKeyError: sitecustomize\n"
     gate = "  Error: payload parity gate FAILED for agent-klabauter: 3 files differ\n"

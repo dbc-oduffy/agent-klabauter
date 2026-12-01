@@ -612,12 +612,12 @@ def test_relay_send_batch_replies_per_line_and_continues_past_a_fault(monkeypatc
 
     monkeypatch.setattr(relay, "_session_path", lambda pid, expected_digest=None, expected_name_digest=None, expected_session_id=None: "/p")
     monkeypatch.setattr(relay, "_write_line", write)
-    monkeypatch.setattr(relay.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(b"a\nbad\n\nc\n")))
+    monkeypatch.setattr(relay.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(b'{"message": {"text": "a"}}\n{"message": {"text": "bad"}}\n\n{"message": {"text": "c"}}\n')))
     relay.send_batch(1)
     out = [json.loads(l) for l in capsys.readouterr().out.splitlines()]
     assert [o["ok"] for o in out] == [True, False, False, True] and "ConnectionRefusedError" in out[1]["error"]
     assert "empty message line" in out[2]["error"]
-    assert seen == [b"a\n", b"c\n"]
+    assert seen == [b'{"message": {"text": "a"}}\n', b'{"message": {"text": "c"}}\n']
 
 
 def test_ssh_timeout_is_a_failed_delivery_with_a_notice(bridge, monkeypatch):

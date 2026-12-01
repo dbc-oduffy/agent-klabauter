@@ -67,6 +67,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from coordinator_core.hooks._engine_ask_gates import EXISTING_RUN_KEY
 from coordinator_core.hooks._envelope import deny, no_advisory, payload_of, rewrite_input
 from coordinator_core.hooks.sizing_scout_deny import (
     ARGS_SHAPE,
@@ -3084,7 +3085,7 @@ def _live_write_overlap_hits(
             )
         if own is None and sizing_rel:
             # A halt that wrote no halted.json leaves run-stage `staged`; the resume route refires that run.
-            own = _bounded_call(("emitted", str(root), sizing_rel), lambda: _unmarked_emitted_run(root, sizing_rel))
+            own = _bounded_call(("emitted", str(root), sizing_rel), lambda: _unmarked_emitted_run(root, sizing_rel, include_spent=True))
         own = own if isinstance(own, str) else None
         index = _bounded_call(
             ("index", str(root)), lambda: live_run_index.read(root, _READ_DEADLINE_MS, exclude_run_id=own)
@@ -3129,6 +3130,101 @@ def _live_write_overlap_hits(
                 _record_skipped_overlap_check(root)
         hits = live
     return {rid: list(paths) for rid, paths in sorted(hits.items())}
+
+
+_NEAR_DUP_MAX_RUNS = 48
+_NEAR_DUP_TEXT_BYTES = 65536
+
+
+def _near_dup_candidates(root: Path) -> list:
+    """`(run_id, ask text, target paths)` of each live run (live-run index, held tokens) and each run
+    landed inside `RECENT_LANDED_SECS` (spent receipts), newest first. A halted, superseded, closed or
+    otherwise ended run (overlap-gate evidence) is not a candidate (its refire is the resume route); a
+    run with no recorded ask text carries none.
+    Reads `run_token` private helpers (`_record_home`, `_cached_records`): the spent-receipt listing
+    has no public accessor."""
+    import time
+
+    from coordinator_core import warp_live
+    from coordinator_core.hooks._engine_ask_gates import RECENT_LANDED_SECS, ask_paths
+    from coordinator_core.ops.dispatch_emit import halted_run, live_run_index, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        ASK_TEXT_FILE,
+        PM_INTENT_FILE,
+        RELAYED_ASK_FILE,
+        record_dir,
+    )
+    from coordinator_core.ops.dispatch_emit.live_run_writes import manifest_footprint
+
+    now = time.time()
+    ranked: dict = {}
+    index = live_run_index.read(root, _READ_DEADLINE_MS)
+    if isinstance(index, dict):
+        for run_id in index:
+            ranked.setdefault(run_id, 0.0)
+    for record in run_token.held_records(root):
+        if isinstance(record.get("run_id"), str):
+            ranked[record["run_id"]] = float(record.get("minted_at") or 0)
+    unlanded = set(ranked)
+    home = run_token._record_home(root)
+    if home is not None:
+        for _stem, receipt in run_token._cached_records(home / run_token._DIR / run_token._SPENT):
+            minted = receipt.get("minted_at")
+            if isinstance(receipt.get("run_id"), str) and isinstance(minted, (int, float)) and now - minted <= RECENT_LANDED_SECS:
+                ranked[receipt["run_id"]] = float(minted)
+                unlanded.discard(receipt["run_id"])
+    out: list = []
+    for run_id, _at in sorted(ranked.items(), key=lambda kv: kv[1], reverse=True)[:_NEAR_DUP_MAX_RUNS]:
+        try:
+            directory = record_dir(root, run_id)
+            marker = halted_run.read_strict(directory)
+            if marker and marker.get("status") in (halted_run.STATUS_HALTED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
+                continue
+            if _stage_halted(root, run_id):
+                continue
+            if run_id in unlanded and (
+                _ended_on_evidence(root, run_id)
+                or _staged_without_workflow(root, run_id) or _never_ran_without_workflow(root, run_id)
+            ):  # the overlap gate's own ended-run exemption: a run no workflow holds is no twin
+                continue
+            text = ""
+            for name in (ASK_TEXT_FILE, RELAYED_ASK_FILE, PM_INTENT_FILE):
+                try:
+                    with open(directory / name, "rb") as fh:
+                        text = fh.read(_NEAR_DUP_TEXT_BYTES).decode("utf-8", errors="replace")
+                except OSError:
+                    continue
+                if text.strip():
+                    break
+            if not text.strip():
+                continue
+            manifest = warp_live._read_json(directory / "manifest.json")
+            footprint = manifest_footprint(manifest) if isinstance(manifest, dict) else frozenset()
+        except (OSError, ValueError):
+            continue
+        out.append((run_id, text, frozenset(p.casefold() for p in footprint) | ask_paths(text)))
+    return out
+
+
+def _near_duplicate_run(root: Path, ask: str, tool_input: Mapping[str, Any], briefed: bool = False) -> Optional[str]:
+    """The id of a live or recently landed run in `root` that already carries this raw `ask` (same normalized
+    text, or near text over the same target paths), else None. A stalled or failed read finds none: nothing is denied on it.
+    `briefed`: the ask carries brief inputs the run's recorded ask text does not, so text alone never matches."""
+    from coordinator_core.hooks._engine_ask_gates import ask_paths, near_duplicate
+
+    args = tool_input.get("args")
+    declared = args.get("writes") if isinstance(args, dict) else None
+    paths = ask_paths(ask) | frozenset(
+        w.strip().replace("\\", "/").strip("/").casefold() for w in (declared if isinstance(declared, list) else ()) if isinstance(w, str) and w.strip()
+    )
+    try:
+        candidates = _bounded_call(("near-dup", str(root)), lambda: _near_dup_candidates(root))
+    except Exception:  # noqa: BLE001 - a guard that cannot read denies nothing
+        return None
+    if not isinstance(candidates, list):
+        return None
+    found = near_duplicate(ask, paths, candidates, briefed)
+    return found if isinstance(found, str) else None
 
 
 _RESEARCH_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-(.+?)(?:\.md)?$")
@@ -3719,12 +3815,13 @@ def _stored_refusal(record: dict) -> Optional[str]:
     return None
 
 
-def _unmarked_emitted_run(root: Path, sizing_rel: str) -> Optional[str]:
+def _unmarked_emitted_run(root: Path, sizing_rel: str, *, include_spent: bool = False) -> Optional[str]:
     """The newest `warp-<stem>-*` run bound to `sizing_rel` that stopped between stages without a halt
     marker (run.json bound, run-stage `staged` or `halted`, no halted.json), else None. Candidates come
     from the live run-token records and the live-run index, never a listing of `state/warp`; a run in
     neither (token expired and index entry gone) is not found. No git spawn; a landed, minted-only,
-    marked or token-retired run is not one."""
+    marked or token-retired run is not one, unless `include_spent` (the overlap gate's own-footprint
+    exclusion: a spent run's refire mints fresh, so the old run's footprint is still that refire's own)."""
     import json
 
     from coordinator_core.ops._path_guard import safe_id
@@ -3759,7 +3856,7 @@ def _unmarked_emitted_run(root: Path, sizing_rel: str) -> Optional[str]:
             return None
         if kind not in ("staged", "halted"):
             return None
-        return None if _reservation_spent(root, name) else name  # a spent token: the refire mints fresh
+        return None if (not include_spent and _reservation_spent(root, name)) else name  # a spent token: the refire mints fresh
     return None
 
 
@@ -4608,6 +4705,17 @@ def _evaluate(
                 )
             if held_sizing:
                 sizing_rel = held_sizing
+        if not sizing_rel and not supersedes and not named_ask_form and not _fresh_flag(payload["tool_input"]) and not _in_release():
+            twin = _near_duplicate_run(root, ask, payload["tool_input"], bool(brief))
+            if twin is not None and _folds_into(root, ask, ask_listed, brief) is None:  # trap: an exact holder folds inline below, answering allow with its run id; denying first breaks that contract
+                refusal = deny(
+                    "PreToolUse",
+                    f"Run {twin} already carries this ask (a live or recently landed run in this repo); no second run was minted. "
+                    f"Its completion is your one wake: read its record instead of re-submitting. "
+                    "To mint a distinct run anyway, resubmit with `fresh: true`.",
+                )
+                refusal["hookSpecificOutput"][EXISTING_RUN_KEY] = twin
+                return refusal
 
     try:
         sizing_doc = _load_sizing_doc(root, sizing_rel) if sizing_rel else {}

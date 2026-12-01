@@ -1682,12 +1682,26 @@ def engine_fields(row):
     return {k: row[k] for k in ENGINE_FIELDS if k in row}
 
 
+def muse_session_registered(entry) -> bool:
+    """True when a vendorless sessions entry carries the session id of a Muse root in the host-sessions registry."""
+    sid = entry.get("sessionId")
+    if entry.get("vendor") or not isinstance(sid, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,127}", sid):
+        return False
+    try:
+        row = json.loads((delivery_settings_home() / "host-sessions" / "muse" / f"{sid}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(row, dict) and row.get("provider") == "muse" and row.get("session_id") == sid
+
+
 def session_identity(entry, box=None) -> dict:
     """Add display metadata without changing the address owned by the harness."""
     vendor = entry.get("vendor")
     if vendor not in ("claude", "transport") and vendor not in _contract().VENDORS:
         sid = entry.get("sessionId") or ""
-        if isinstance(sid, str) and sid.startswith("peer-codex-"):
+        if muse_session_registered(entry):
+            vendor = "muse"
+        elif isinstance(sid, str) and sid.startswith("peer-codex-"):
             vendor = "codex"
         elif isinstance(sid, str) and sid.startswith("peer-agy-"):
             vendor = "agy"
@@ -1987,14 +2001,30 @@ def crossed_mirrors(bridges, rows):
     return [(seen[s], s) for s in rows if s in crossed]
 
 
-def replaced_by_live_row(pid, far_sids):
+def renamed_muse_target(entry, rows) -> bool:
+    """True when Muse `entry` (a far row or a mirror record) names a session that a live far row in `rows`
+    lists under another name: its registry row was rewritten, and the new row carries the old address as an alias."""
+    if not isinstance(entry, dict) or entry.get("vendor") != "muse":
+        return False
+    target = entry.get("target")
+    if not isinstance(target, str) or not target:
+        return False
+    name = bare_name(entry.get("unimatrixFarName") or entry.get("name"))
+    return any(r["entry"].get("target") == target and bare_name(r["entry"].get("name")) != name
+               for r in rows.values())
+
+
+def replaced_by_live_row(pid, far_sids, rows=None) -> bool:
     """True when mirror `pid`'s far session has been replaced: `far_sids` (bare far name -> live session ids)
-    lists its far name only under other session ids, so no re-registration gap can bring it back."""
+    lists its far name only under other session ids, so no re-registration gap can bring it back.
+    A Muse mirror whose session `rows` list under a rewritten name is replaced too (`renamed_muse_target`)."""
     try:
         with open(os.path.join(sessions_dir(), f"{pid}.json"), encoding="utf-8") as fh:
             d = json.load(fh)
     except (OSError, ValueError):
         return False
+    if rows and isinstance(d, dict) and renamed_muse_target(d, rows):
+        return True
     live = far_sids.get(bare_name(d.get("unimatrixFarName"))) if isinstance(d, dict) else None
     sid = d.get("sessionId") if isinstance(d, dict) else None
     return bool(live) and isinstance(sid, str) and bool(sid) and sid not in live and None not in live
@@ -2048,7 +2078,7 @@ def _mirror_control(req):
     return mod.request_line(mod.endpoint_path(mod.ROUTER_ENDPOINT_SEED), req, 3)
 
 
-def sync_shared(bridges, current, rows, cfg, owner, say):
+def sync_shared(bridges, current, rows, cfg, owner, say) -> bool:
     """Publish hub routes while retaining legacy endpoints for replies already in flight."""
     far_ids = {}
     for row in rows.values():
@@ -2059,7 +2089,8 @@ def sync_shared(bridges, current, rows, cfg, owner, say):
     for sock in current.keys() - rows.keys():
         prior = current[sock]["entry"]
         live_ids = far_ids.get(bare_name(prior.get("name")), ())
-        replaced = live_ids and prior.get("sessionId") and prior["sessionId"] not in live_ids and None not in live_ids
+        replaced = (live_ids and prior.get("sessionId") and prior["sessionId"] not in live_ids and None not in live_ids
+                    or renamed_muse_target(prior, rows))
         missed = previous_misses.get(sock, 0) + 1
         if not replaced and missed < ABSENT_POLLS_BEFORE_UNMIRROR:
             kept[sock], misses[sock] = current[sock], missed
@@ -2166,7 +2197,7 @@ def sync(bridges, rows, cfg, say) -> None:
     for sock in [s for s in bridges if s not in rows]:
         missed = _ABSENT[sock] = _ABSENT.get(sock, 0) + 1
         if (missed < ABSENT_POLLS_BEFORE_UNMIRROR and bridges[sock].poll() is None
-                and not replaced_by_live_row(bridges[sock].pid, far_sids)):
+                and not replaced_by_live_row(bridges[sock].pid, far_sids, rows)):
             say(f"row for {sock} absent ({missed}/{ABSENT_POLLS_BEFORE_UNMIRROR}); mirror kept")
             continue
         _ABSENT.pop(sock, None)

@@ -244,10 +244,14 @@ def label(peer, text) -> str:
     return f"[{peer}] {text}"
 
 
-def build_frame(from_endpoint, from_name, text, msg_id=None, from_box=None, to_name=None):
-    """Cross-session user frame carrying `text` from `from_endpoint` (a socket path or pipe)."""
+def build_frame(from_endpoint, from_name, text, msg_id=None, from_box=None, to_name=None, from_repo=None):
+    """Cross-session user frame carrying `text` from `from_endpoint` (a socket path or pipe).
+
+    `from_repo` adds a from-repo attribute: the sender's repo, beside its route name."""
     from_name = from_name.replace('"', "'")
     box_attr = f' from-box="{str(from_box).replace(chr(34), chr(39))}"' if from_box else ""
+    if from_repo:
+        box_attr += f' from-repo="{str(from_repo).replace(chr(34), chr(39))}"'
     if to_name:
         box_attr += f' to-name="{str(to_name).replace(chr(34), chr(39))}"'
     content = (f'<cross-session-message from="uds:{from_endpoint}" from-name="{from_name}"{box_attr}>\n'

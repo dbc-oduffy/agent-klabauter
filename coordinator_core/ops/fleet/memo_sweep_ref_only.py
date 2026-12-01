@@ -30,7 +30,11 @@ from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import feature_refusal
 from coordinator_core.ops.fleet._common import build_act_result, build_setup_error_result
 from coordinator_core.ops.fleet._memo_anchor import anchor_names, present_filenames, resolve_anchor
-from coordinator_core.ops.fleet._memo_resolver import RegistryReadError, read_registry_repos
+from coordinator_core.ops.fleet._memo_resolver import (
+    RegistryReadError,
+    read_registry_repos,
+    receiver_em_to_repo_key,
+)
 from coordinator_core.ops.fleet._outbox_enum import build_dry_run_result
 from coordinator_core.ops.fleet._receiver_materialize import (
     DEST_ARCHIVE,
@@ -187,7 +191,8 @@ def _validate_params(params: dict):
 
 def _resolve_name(raw: str, names: Dict[str, str]) -> Optional[str]:
     """Registry name for `raw`: exact, else a case/hyphen/underscore-insensitive match on the
-    name or on the checkout directory name; None when absent or ambiguous."""
+    name or on the checkout directory name, else the registry key a receiver-EM id maps to
+    (the rule `cross-repo-memo send` uses); None when absent or ambiguous."""
     if raw in names:
         return raw
 
@@ -198,6 +203,11 @@ def _resolve_name(raw: str, names: Dict[str, str]) -> Optional[str]:
     hits = {n for n in names if fold(n) == target}
     if not hits:
         hits = {n for n, p in names.items() if fold(Path(p).name) == target}
+    if not hits:
+        key = receiver_em_to_repo_key(raw)
+        em_name = key[len("repos."):] if key.startswith("repos.") else key
+        if em_name in names:
+            return em_name
     return next(iter(hits)) if len(hits) == 1 else None
 
 

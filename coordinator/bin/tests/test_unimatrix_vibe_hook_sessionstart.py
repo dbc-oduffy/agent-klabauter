@@ -408,3 +408,127 @@ def test_orientation_parity_the_script_delivers_the_codex_pointer_where_the_nati
 
 def test_the_top_level_additional_context_is_what_the_native_parser_drops():
     assert _native_parse(json.dumps({"decision": "allow", "additional_context": "x"}))[0] is None
+
+
+def _vibe_adapter():
+    from _unimatrix.adapters import vibe
+    return vibe
+
+
+def _queue_two():
+    vibe = _vibe_adapter()
+    vibe.spool_append(THREAD, "first ping", from_="alice")
+    vibe.spool_append(THREAD, "second ping", from_="bob")
+    return vibe
+
+
+def _errors_file(tmp_path):
+    return tmp_path / "settings" / "unimatrix" / "vibe-hook-errors.jsonl"
+
+
+def test_session_start_drains_the_spool_into_additional_context_and_journals(tmp_path):
+    vibe = _queue_two()
+    assert vibe.spool_depth(THREAD) == 2
+    out = hook.run(PAYLOAD, tmp_path / "peers.json", tmp_path / "bindings")
+    context = out["hook_specific_output"]["additional_context"]
+    assert "[unimatrix from alice] first ping" in context and "[unimatrix from bob] second ping" in context
+    assert context.index("first ping") < context.index("second ping")
+    assert vibe.spool_depth(THREAD) == 0
+    assert [r["text"] for r in vibe.journal_rows(THREAD)] == ["first ping", "second ping"]
+
+
+def test_session_start_keeps_the_identity_context_when_it_drains(tmp_path):
+    _queue_two()
+    bare = hook.run({**PAYLOAD, "session_id": "other-session"}, tmp_path / "peers.json", tmp_path / "bindings")
+    drained = hook.run(PAYLOAD, tmp_path / "peers.json", tmp_path / "bindings")
+    identity = bare["hook_specific_output"]["additional_context"]
+    assert identity and identity.split("other-session")[0] in drained["hook_specific_output"]["additional_context"]
+
+
+def test_session_start_appends_the_drain_to_the_worker_pointer(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
+    vibe = _queue_two()
+    pointer = hook.load_sibling("unimatrix-codex-hook-sessionstart").WORKER_POINTER
+    context = hook.run(PAYLOAD, tmp_path / "peers.json")["hook_specific_output"]["additional_context"]
+    assert context.startswith(pointer) and "[unimatrix from bob] second ping" in context
+    assert vibe.spool_depth(THREAD) == 0
+
+
+def test_a_subagent_payload_does_not_drain(tmp_path):
+    vibe = _queue_two()
+    assert hook.run({**PAYLOAD, "agent_id": "sub-1"}, tmp_path / "peers.json", tmp_path / "bindings") is None
+    assert vibe.spool_depth(THREAD) == 2 and vibe.journal_rows(THREAD) == []
+
+
+def test_an_empty_spool_leaves_the_context_unchanged(tmp_path):
+    out = hook.run(PAYLOAD, tmp_path / "peers.json", tmp_path / "bindings")
+    assert "[unimatrix from" not in out["hook_specific_output"]["additional_context"]
+
+
+def test_a_drain_failure_is_logged_loud_and_session_start_still_exits_zero(tmp_path, monkeypatch, capsys):
+    vibe = _vibe_adapter()
+
+    def boom(*_a, **_k):
+        raise RuntimeError("spool exploded")
+
+    monkeypatch.setattr(vibe, "drain", boom)
+    monkeypatch.setattr(sys, "argv", ["hook"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(PAYLOAD)))
+    monkeypatch.chdir(tmp_path)
+    assert hook.main() == 0
+    captured = capsys.readouterr()
+    assert "[unimatrix] unimatrix-vibe-hook-sessionstart: RuntimeError: spool exploded" in captured.err
+    row = json.loads(_errors_file(tmp_path).read_text().splitlines()[-1])
+    assert (row["hook"], row["type"]) == ("unimatrix-vibe-hook-sessionstart", "RuntimeError")
+
+
+def test_a_main_level_failure_is_logged_in_session_start(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["hook"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("[1]"))
+    monkeypatch.chdir(tmp_path)
+    assert hook.main() == 0
+    assert "payload must be an object" in capsys.readouterr().err
+    assert "ValueError" in _errors_file(tmp_path).read_text()
+
+
+def _preagent():
+    spec2 = importlib.util.spec_from_file_location("vibe_pa", BIN / "unimatrix-vibe-hook-preagent-drain.py")
+    mod = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(mod)
+    return mod
+
+
+def test_preagent_drain_failure_is_logged_loud_and_exits_zero(tmp_path, monkeypatch, capsys):
+    pre = _preagent()
+    vibe = pre._adapter_mod()
+
+    def boom(*_a, **_k):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(vibe, "drain", boom)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(PAYLOAD).encode())))
+    assert pre.main() == 0
+    assert "[unimatrix] unimatrix-vibe-hook-preagent-drain: OSError: disk gone" in capsys.readouterr().err
+    assert "OSError" in _errors_file(tmp_path).read_text()
+
+
+def test_preagent_main_level_failure_is_logged_and_exits_zero(tmp_path, monkeypatch, capsys):
+    pre = _preagent()
+
+    def boom(_payload):
+        raise RuntimeError("hook body failed")
+
+    monkeypatch.setattr(pre, "drain_for_payload", boom)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"{}")))
+    assert pre.main() == 0
+    assert "RuntimeError: hook body failed" in capsys.readouterr().err
+    assert "RuntimeError" in _errors_file(tmp_path).read_text()
+
+
+def test_preagent_renders_the_same_blocks_as_session_start(tmp_path):
+    pre = _preagent()
+    _queue_two()
+    out = json.loads(pre.drain_for_payload(json.dumps(PAYLOAD).encode()))
+    queued = out["hook_specific_output"]["additional_context"]
+    _queue_two()
+    assert hook.drain_context(PAYLOAD) == queued

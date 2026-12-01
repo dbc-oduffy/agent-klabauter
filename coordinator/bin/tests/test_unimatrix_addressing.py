@@ -69,3 +69,42 @@ def test_nearest_empty_and_non_str():
 
 def test_nearest_dedupes_names():
     assert addressing.nearest("a", ["a", "a"]) == ["a"]
+
+
+CLAUDE_OWNER = ("peer", "claude", "e7")
+
+
+def test_own_box_suffix_folds_to_the_live_local_session_for_any_owner():
+    cands = [("agent-klabauter-e7", CLAUDE_OWNER, "agent-klabauter-e7")]
+    assert addressing.fold_unique("agent-klabauter-e7.Mac-mini", cands, own_box="mac-mini") == (
+        "agent-klabauter-e7", ["agent-klabauter-e7"])
+
+
+def test_own_box_suffix_folds_a_dotted_box_and_vibe_owner():
+    cands = [("v1", ("peer", "vibe", "t"), "v1")]
+    assert addressing.fold_unique("V1.mac-mini.local", cands, own_box="mac-mini.local")[0] == "v1"
+
+
+def test_foreign_box_suffix_still_refuses_a_non_muse_owner():
+    cands = [("agent-klabauter-e7", CLAUDE_OWNER, "agent-klabauter-e7")]
+    assert addressing.fold_unique("agent-klabauter-e7.Machine-b", cands, own_box="mac-mini") == (None, [])
+    assert addressing.fold_unique("agent-klabauter-e7.Mac-mini", cands) == (None, [])
+
+
+def test_own_box_suffix_over_two_owners_resolves_to_none():
+    cands = [("em", CLAUDE_OWNER, "em"), ("em", ("peer", "vibe", "t"), "em")]
+    canonical, matches = addressing.fold_unique("em.mac-mini", cands, own_box="mac-mini")
+    assert canonical is None and matches == ["em"]
+
+
+MUSE_OWNER = ("peer", "muse", "m1")
+
+
+def test_foreign_box_suffix_folds_a_muse_owned_stem():
+    cands = [("muse-a", MUSE_OWNER, "muse-a")]
+    assert addressing.fold_unique("Muse-A.Machine-b", cands, own_box="mac-mini") == ("muse-a", ["muse-a"])
+
+
+def test_foreign_box_suffix_over_two_muse_owners_resolves_to_none():
+    cands = [("muse-a", MUSE_OWNER, "muse-a"), ("muse-a", ("peer", "muse", "m2"), "muse-a")]
+    assert addressing.fold_unique("muse-a.Machine-b", cands, own_box="mac-mini") == (None, ["muse-a"])

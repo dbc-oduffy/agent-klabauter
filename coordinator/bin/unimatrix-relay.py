@@ -5,7 +5,7 @@ belongs to a separate key and forced command (unimatrix-file-relay.py); this one
 
 authorized_keys line (restrict = no pty, no forwarding of any kind; key body elided). The exact
 line for a box, with absolute interpreter and relay paths, is printed by `unimatrix-install.py --install`:
-  restrict,command="/opt/homebrew/bin/python3 /Users/me/.coordinator-claude-settings/unimatrix/unimatrix-relay.py" ssh-ed25519 <key-body> unimatrix
+  restrict,command="/opt/homebrew/bin/python3 /Users/me/.agent-coordinator-settings/unimatrix/unimatrix-relay.py" ssh-ed25519 <key-body> unimatrix
 
 Modes, read from SSH_ORIGINAL_COMMAND:
   roster            print one JSON line per live local session: its registry entry
@@ -152,7 +152,7 @@ def mark_stale(name, state, until, box):
 # Every verb parse_mode accepts; a sender probes this list instead of guessing a far mirror's version.
 CAPABILITIES = ["send-mux-v1", "roster", "source", "specs", "capabilities", "send", "send-batch", "send-to", "send-named",
                 "send-session", "receipts", "inbox-mux", "inbox", "reply-inbox", "mirror-stale",
-                "membership", "grant", "revoke", "keypin", "roster-mirrors", "freshness", "reap-scratch"]
+                "membership", "grant", "revoke", "keypin", "roster-mirrors", "freshness", "reap-scratch", "inbox-pipe"]
 
 
 def parse_mode(original_command) -> "tuple | None":
@@ -272,9 +272,21 @@ def mirror_orphaned(d):
         {"pid": d.get("unimatrixRosterPid"), "procStart": d.get("unimatrixRosterProcStart")})
 
 
-def _peers_file():
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return (Path(home) if home else Path.home() / ".coordinator-claude-settings") / "unimatrix" / "peers.json"
+def _default_settings_home(env=None) -> Path:
+    """The settings home, by two rules.
+
+    `env` set: use it, except that the legacy home path becomes the new home once the new home exists.
+    `env` unset: use the legacy home only while the new home does not exist, else the new home."""
+    base = Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale else Path(env)
+    return legacy if legacy.exists() and not new.exists() else new
+
+
+def _peers_file() -> Path:
+    return _default_settings_home(os.environ.get("COORDINATOR_SETTINGS_HOME")) / "unimatrix" / "peers.json"
 
 
 def codex_holder_dead(d, holders):
@@ -388,7 +400,7 @@ def engine_fields():
         if checkout is None:
             checkout = _head_sha(root)
     out = {"engine_sha": sha, "engine_checkout_sha": checkout}
-    home = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings")
+    home = _default_settings_home(os.environ.get("COORDINATOR_SETTINGS_HOME"))
     try:
         rec = json.loads((home / "coordinator" / "klabauter-freshness.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -479,7 +491,7 @@ def _attest_rows(exported_rows, inbox_ids) -> None:
 def roster(mirrors=False) -> None:
     """Print one JSON row per exportable local session. `mirrors` (read-only diagnosis) also lists the
     mirror rows, unmodified, that the export skips."""
-    fields = {**engine_fields(), "relay_sha": relay_sha()}
+    fields = {**engine_fields(), "relay_sha": relay_sha(), "capabilities": CAPABILITIES}
     helpers = load_roster()
     codex_cache = {}
     rows = []
@@ -1015,6 +1027,20 @@ def annotate_sender_role(line) -> bytes:
     return line if out is frame else json.dumps(out).encode() + b"\n"
 
 
+UNFRAMED_REFUSAL = "refused: stdin is not a framed message (a JSON object with a `message` object); send with unimatrix-send.py --to <name> <text>"
+
+
+def require_framed(line) -> None:
+    """Raise FaceRefused(UNFRAMED_REFUSAL) unless `line` is a JSON object carrying a `message` object,
+    the frame unimatrix-send.py emits."""
+    try:
+        frame = json.loads(line)
+    except ValueError:
+        frame = None
+    if not isinstance(frame, dict) or not isinstance(frame.get("message"), dict):
+        raise FaceRefused(UNFRAMED_REFUSAL)
+
+
 def _write_line(path, line) -> "str | None":
     """Deliver one message line to the session endpoint `path` (pipe on Windows, unix socket elsewhere).
 
@@ -1065,9 +1091,22 @@ def _own_box():
         return None
 
 
+def _live_inbox_took(path, expected_session_id, reached_session) -> bool:
+    """trap: a write to a path the live roster row no longer advertises (stale or sibling endpoint) is not injection evidence."""
+    if not expected_session_id or reached_session != expected_session_id:
+        return False
+    return any(d.get("sessionId") == expected_session_id and d.get("messagingSocketPath") == path
+               for _, d, _ in entries())
+
+
 def send(pid) -> None:
     path = _session_path(pid)
-    _write_line(path, annotate_sender_role(sys.stdin.buffer.readline()))
+    line = sys.stdin.buffer.readline()
+    try:
+        require_framed(line)
+    except FaceRefused as e:
+        sys.exit(str(e))
+    _write_line(path, annotate_sender_role(line))
 
 
 def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_session_id=None, *,
@@ -1112,10 +1151,12 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
                         or not isinstance(ack.get("msg_id"), str) or not ack["msg_id"].strip()):
                     raise FaceRefused(str(ack.get("error") or "native queue receipt missing")
                                       if isinstance(ack, dict) else "native queue receipt missing")
-                reply = {"ok": True, "written": True, "queued": True, "msg_id": ack["msg_id"]}
+                reply = {"ok": True, "written": True, "queued": True, "injected": False, "msg_id": ack["msg_id"]}
             else:
+                require_framed(line)
                 advisory = _write_line(path, annotate_sender_role(line))
-                reply = {"ok": True, "written": True}
+                reply = {"ok": True, "written": True,
+                         "injected": _live_inbox_took(path, expected_session_id, reached.get("session"))}
             if advisory == FLUSH_UNCONFIRMED:
                 reply["advisory"] = "delivered-unconfirmed: write completed, reader had not drained within the flush deadline"
             if expected_session_id:
@@ -1452,7 +1493,7 @@ def key_file_name(pid, socket_path):
 def release(sock_path, our_ino, others):
     """Unlink `others`, and the socket only when it is still the inode this relay bound."""
     try:
-        mine = os.stat(sock_path).st_ino == our_ino
+        mine = our_ino is not None and os.stat(sock_path).st_ino == our_ino
     except OSError:
         mine = False
     for p in ([sock_path] if mine else []) + list(others):
@@ -1493,13 +1534,9 @@ def record_mirror_forward(name, line, frame, error=None):
     record_delivery(row)
 
 
-def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None):
-    """Forward each message delivered to `srv` to `out`; return when stdin hits EOF or the lease lapses."""
-    import time
-    clock = clock or time.monotonic
-    last = None
-
-    def emit(buf):
+def _raw_emit(out, name) -> "callable":
+    """Emitter that writes each delivered buffer to `out` and records every frame it carried."""
+    def emit(buf) -> None:
         error = None
         try:
             out.write(buf)
@@ -1514,6 +1551,18 @@ def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None):
                 except (UnicodeError, ValueError):
                     continue
                 record_mirror_forward(name, line, frame, error)
+    return emit
+
+
+def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None, mirror=None, wall=None) -> None:
+    """Forward each message delivered to `srv` to `out`; return when stdin hits EOF or the lease lapses.
+
+    Each heartbeat re-stamps far-liveness on `mirror` (`wall` is epoch seconds)."""
+    import time
+    clock = clock or time.monotonic
+    wall = wall or time.time
+    last = None
+    emit = _raw_emit(out, name)
     while True:
         ready, _, _ = select.select([srv, stdin_fd], [], [], _lease_timeout(last, lease, clock))
         if not ready:
@@ -1522,7 +1571,10 @@ def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None):
             chunk = os.read(stdin_fd, 4096)
             if not chunk:
                 return
-            last = _heartbeat_seen(chunk, last, clock) or last
+            beat = _heartbeat_seen(chunk, last, clock)
+            last = beat or last
+            if beat is not None and mirror is not None:
+                mirror.refresh_far_liveness(wall())
             continue
         forward_one(srv, emit)
 
@@ -1541,11 +1593,35 @@ def forward_one(srv, emit):
 UNSUPPORTED_HOST_RC = 3  # unimatrix-inbox.py and unimatrix-mirror-all.py match this exit code
 
 
-def check_inbox_host(mode):
-    """Exit UNSUPPORTED_HOST_RC where mirror sessions cannot be hosted (pipe endpoints)."""
-    if endpoint_kind() == "pipe":
-        print(f"{mode}: mirror sessions are hosted on macOS/Linux boxes only", file=sys.stderr)
+def pipe_host_ready() -> bool:
+    """True when this interpreter can serve named pipes (pywin32 plus the transport module)."""
+    try:
+        import win32api, win32file, win32pipe, win32security  # noqa: F401,E401
+        _core_module("transport")
+    except ImportError:
+        return False
+    return True
+
+
+def check_inbox_host(mode) -> None:
+    """Exit UNSUPPORTED_HOST_RC where mirror sessions cannot be hosted: a pipe endpoint without pywin32."""
+    if endpoint_kind() == "pipe" and not pipe_host_ready():
+        print(f"{mode}: mirror sessions on a pipe endpoint need pywin32 and _unimatrix/transport.py", file=sys.stderr)
         sys.exit(UNSUPPORTED_HOST_RC)
+
+
+def pipe_handler(emit) -> "callable":
+    """Pipe-server handler that drains one delivery into `emit`.
+
+    trap: the transport consumes the leading auth frame, so it is re-prepended from `reader.auth_token`."""
+    async def handle(reader, writer) -> None:
+        buf = await reader.read()
+        token = getattr(reader, "auth_token", None)
+        if buf.strip():
+            if token:
+                buf = json.dumps({"type": "auth", "token": token}).encode() + b"\n" + buf
+            emit(buf.rstrip(b"\n") + b"\n")
+    return handle
 
 
 class Mirror:
@@ -1584,11 +1660,12 @@ class Mirror:
         self.srv.close()
 
 
-def register_name(name, raw, key_body, export_reply=False, mux=False, now=None):
-    """Register mirror `name`: free-check, stale-marker clear, socket, registry entry and peer key.
+def register_name(name, raw, key_body, export_reply=False, mux=False, now=None, emit=None):
+    """Register mirror `name`: free-check, stale-marker clear, endpoint, registry entry and peer key.
 
     Both `inbox` (one name per process) and `inbox-mux` (many) run exactly this. `mux` names the
-    entry `{pid}.{name digest}.json` so several entries can share the process pid.
+    entry `{pid}.{name digest}.json` so several entries can share the process pid. On a pipe endpoint
+    the name is bound as a named pipe on the running asyncio loop and each delivery goes to `emit`.
     """
     if not isinstance(raw, dict):
         sys.exit("inbox: refused: entry is not a JSON object")
@@ -1604,40 +1681,53 @@ def register_name(name, raw, key_body, export_reply=False, mux=False, now=None):
     except OSError:
         pass
     entry = mirror_entry(raw, name, *client_box(client))
-    os.makedirs(SOCKS, mode=0o700, exist_ok=True)
-    path = f"{SOCKS}/unimatrix-{name}.sock"
-    if os.path.exists(path):
-        os.unlink(path)
-    srv = socket.socket(socket.AF_UNIX)
-    srv.bind(path)
-    os.chmod(path, 0o600)  # bind honours umask; other local users must not reach the far session
+    pipe = endpoint_kind() == "pipe"
+    helpers = load_roster()
+    if pipe:
+        path = helpers.local_endpoint(f"unimatrix-mirror:{name}", "win32")
+        srv = _core_module("transport").PipeServer(path, pipe_handler(emit or (lambda buf: None)))
+    else:
+        os.makedirs(SOCKS, mode=0o700, exist_ok=True)
+        path = f"{SOCKS}/unimatrix-{name}.sock"
+        if os.path.exists(path):
+            os.unlink(path)
+        srv = socket.socket(socket.AF_UNIX)
+        srv.bind(path)
+        os.chmod(path, 0o600)  # bind honours umask; other local users must not reach the far session
     entry_path = key_path = None
     try:
-        our_ino = os.stat(path).st_ino
-        srv.listen(8)
-        # The harness compares procStart byte for byte: /proc ticks on Linux, padded-day lstart on macOS.
-        ps = proc_start(pid)
-        if ps is None:
-            ps = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
-                                capture_output=True, text=True, check=True).stdout.strip()
-        entry.update(pid=pid, procStart=ps, pidDomain=pid_domain(),
-                     messagingSocketPath=path, unimatrixMirror=True, unimatrixClient=client,
-                     unimatrixSocketIno=our_ino)
+        our_ino = None
+        if pipe:
+            ps, domain = proc_start(pid), helpers.pid_domain("win32")
+            if ps is None:
+                raise OSError(f"cannot read the process start of pid {pid}")
+            key_name = helpers.key_name(pid, path, "win32")
+        else:
+            our_ino = os.stat(path).st_ino
+            srv.listen(8)
+            # The harness compares procStart byte for byte: /proc ticks on Linux, padded-day lstart on macOS.
+            ps = proc_start(pid)
+            if ps is None:
+                ps = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
+                                    capture_output=True, text=True, check=True).stdout.strip()
+            domain, key_name = pid_domain(), key_file_name(pid, path)
+        entry.update(pid=pid, procStart=ps, pidDomain=domain,
+                     messagingSocketPath=path, unimatrixMirror=True, unimatrixClient=client)
+        if our_ino is not None:
+            entry["unimatrixSocketIno"] = our_ino
         if export_reply:
             # This field is intentionally absent from MIRROR_FIELDS: only explicit mode
             # selection can opt in, never an untrusted registration payload.
             entry["unimatrixReplyInbox"] = True
-        if mux:
-            import time
-            entry[_core_module("protocol").FAR_LIVE_AT_FIELD] = time.time() if now is None else now
+        import time
+        entry[_core_module("protocol").FAR_LIVE_AT_FIELD] = time.time() if now is None else now
         base = os.path.expanduser(SESS)
         entry_path = os.path.join(base, f"{pid}.{name_digest(name)}.json" if mux else f"{pid}.json")
-        key_path = os.path.join(base, key_file_name(pid, path))
+        key_path = os.path.join(base, key_name)
         with open(entry_path, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(entry, fh)
-        helpers = load_roster()
         helpers.write_peer_key(key_path, helpers.local_peer_key(
-            key_body, entry["procStart"], entry["pidDomain"]))
+            key_body, entry["procStart"], entry["pidDomain"], *(("win32",) if pipe else ())))
     except BaseException:
         srv.close()
         for leaked in (path, entry_path, key_path):
@@ -1657,11 +1747,64 @@ def inbox(name, export_reply=False):
     release_on_sigterm()
     raw = json.loads(sys.stdin.readline())
     key_body = sys.stdin.readline().rstrip("\n")
+    if endpoint_kind() == "pipe":
+        import asyncio
+        asyncio.run(serve_inbox_pipe(name, raw, key_body, sys.stdin.fileno(), sys.stdout.buffer, export_reply))
+        return
     m = register_name(name, raw, key_body, export_reply=export_reply)
     try:
-        serve(m.srv, sys.stdin.fileno(), sys.stdout.buffer, name=name)
+        serve(m.srv, sys.stdin.fileno(), sys.stdout.buffer, name=name, mirror=m)
     finally:
         m.release()
+
+
+def _stdin_queue(stdin_fd, read=os.read) -> "asyncio.Queue":
+    """Queue fed by a daemon thread reading `stdin_fd` (select cannot wait on a Windows pipe); b"" is EOF."""
+    import asyncio
+    import threading
+    loop, queue = asyncio.get_running_loop(), asyncio.Queue()
+
+    def pump() -> None:
+        while True:
+            try:
+                chunk = read(stdin_fd, 65536)
+            except OSError:
+                chunk = b""
+            loop.call_soon_threadsafe(queue.put_nowait, chunk)
+            if not chunk:
+                return
+    threading.Thread(target=pump, daemon=True).start()
+    return queue
+
+
+async def _next_chunk(queue, timeout) -> "bytes | None":
+    """Next stdin chunk; None when `timeout` seconds pass first."""
+    import asyncio
+    try:
+        return await asyncio.wait_for(queue.get(), timeout)
+    except asyncio.TimeoutError:
+        return None
+
+
+async def serve_inbox_pipe(name, raw, key_body, stdin_fd, out, export_reply=False, lease=LEASE_SECONDS,
+                           clock=None, read=os.read) -> None:
+    """`inbox` on a pipe endpoint: host one name until stdin EOF or the lease lapses."""
+    import time
+    clock = clock or time.monotonic
+    queue = _stdin_queue(stdin_fd, read)
+    m = register_name(name, raw, key_body, export_reply=export_reply, emit=_raw_emit(out, name))
+    last = None
+    try:
+        while True:
+            chunk = await _next_chunk(queue, _lease_timeout(last, lease, clock))
+            if not chunk:
+                return
+            beat = _heartbeat_seen(chunk, last, clock)
+            last = beat or last
+            if beat is not None:
+                m.refresh_far_liveness(time.time())
+    finally:
+        m.retire()
 
 
 def _emit_frame(out, name, frame=None, error=None):
@@ -1684,7 +1827,8 @@ def _mux_apply(frame, mirrors, out, now=None):
     if op == "drop":
         return
     try:
-        mirrors[name] = register_name(name, frame.get("entry"), str(frame.get("key") or ""), mux=True, now=now)
+        mirrors[name] = register_name(name, frame.get("entry"), str(frame.get("key") or ""), mux=True, now=now,
+                                      emit=_wrap_line(name, out))
     except SystemExit as e:
         _emit_frame(out, name, error=str(e.code))
     except Exception as e:  # one name's bind/ps/write failure must not end the process hosting every name
@@ -1748,9 +1892,45 @@ def serve_mux(stdin_fd, out, lease=LEASE_SECONDS, clock=None, wall=None):
             m.retire()
 
 
-def inbox_mux():
+async def serve_mux_pipe(stdin_fd, out, lease=LEASE_SECONDS, clock=None, wall=None, read=os.read) -> None:
+    """`serve_mux` on a pipe endpoint: add/drop frames and pipe deliveries share one asyncio loop.
+
+    trap: select cannot wait on a Windows pipe or stdin, so stdin is read on a thread and applied on the loop."""
+    import time
+    clock = clock or time.monotonic
+    wall = wall or time.time
+    queue = _stdin_queue(stdin_fd, read)
+    mirrors, pending, last = {}, b"", None
+    try:
+        while True:
+            chunk = await _next_chunk(queue, _lease_timeout(last, lease, clock))
+            if not chunk:
+                return
+            beat = _heartbeat_seen(chunk, last, clock)
+            last = beat or last
+            pending += chunk
+            *lines, pending = pending.split(b"\n")
+            for line in lines:
+                try:
+                    _mux_apply(json.loads(line), mirrors, out, now=wall())
+                except ValueError:
+                    continue
+            if beat is not None:
+                now = wall()
+                for m in mirrors.values():
+                    m.refresh_far_liveness(now)
+    finally:
+        for m in mirrors.values():
+            m.retire()
+
+
+def inbox_mux() -> None:
     check_inbox_host("inbox-mux")
     release_on_sigterm()
+    if endpoint_kind() == "pipe":
+        import asyncio
+        asyncio.run(serve_mux_pipe(sys.stdin.fileno(), sys.stdout.buffer))
+        return
     serve_mux(sys.stdin.fileno(), sys.stdout.buffer)
 
 
@@ -1875,7 +2055,7 @@ def _receive_via_door(env, op="groupem.suite_grant_receive", wrap=True):
     The forced command can run under a system python with no engine and no lib/ beside this copy.
     """
     try:
-        home = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings")
+        home = _default_settings_home(os.environ.get("COORDINATOR_SETTINGS_HOME"))
         exe = home / "bin" / ("coordinator-invoke.exe" if os.name == "nt" else "coordinator-invoke")
         proc = subprocess.run([str(exe), op, json.dumps({"envelope": env} if wrap else env)],
                               capture_output=True, text=True, timeout=30)
@@ -2024,9 +2204,9 @@ def grant(args, line, receive=None, peer=None):
     return (receive or receive_grant())(env)
 
 
-def settings_home():
+def settings_home() -> Path:
     env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(env) if env and env.strip() else Path.home() / ".coordinator-claude-settings"
+    return _default_settings_home(env if env and env.strip() else None)
 
 
 MANIFEST = "MANIFEST.sha256"

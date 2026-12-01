@@ -8,6 +8,8 @@ pending messages as hook_specific_output.additional_context — text appended fo
 model. There is no socket and no daemon: Vibe kills background children of hooks, so
 the spool file IS the leg.
 
+The same hook also delivers the session's stashed PreToolUse advisories (`drain_advisories`).
+
 Fail open: any expected condition (missing spool, unreadable or non-object payload)
 prints nothing and exits 0, so the user's turn is never blocked or broken.
 """
@@ -36,6 +38,17 @@ def _adapter_mod():
     return _adapter
 
 
+def _log_error(exc) -> None:
+    """Record exc through the adapter's log_hook_error (jsonl row + one stderr line); never raises."""
+    try:
+        _adapter_mod().log_hook_error(HOOK, exc)
+    except BaseException:
+        try:
+            print(f"[unimatrix] {HOOK}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        except BaseException:
+            pass
+
+
 def render(messages) -> str:
     """One display block per message: `[unimatrix from <from>] <text>`, blank-line joined."""
     return "\n\n".join(f"[unimatrix from {m.get('from') or 'unknown'}] {m['text']}" for m in messages)
@@ -57,14 +70,41 @@ def drain_for_payload(payload_bytes) -> "str | None":
     session = payload.get("session_id")
     if not isinstance(session, str) or not session.strip():
         return None
+    blocks = []
     try:
         messages = _adapter_mod().drain(session)
-    except (OSError, ValueError):
-        return None
-    if not messages:
+        if messages:
+            blocks.append(render(messages))
+    except Exception as exc:
+        _log_error(exc)
+    blocks += drain_advisories(session)
+    if not blocks:
         return None
     return json.dumps({"decision": "allow",
-                       "hook_specific_output": {"additional_context": render(messages)}})
+                       "hook_specific_output": {"additional_context": "\n\n".join(blocks)}})
+
+
+def drain_advisories(session) -> list:
+    """The session's stashed PreToolUse advisories, oldest first, each removed as read; [] on any miss.
+
+    The stash is written by `coordinator_core/host_hooks/mistral_adapter.py :: stash_advisory` under
+    `<settings home>/unimatrix/vibe-advisories/<session id>/`; vibe drops `additional_context` on a pre_tool answer.
+    """
+    try:
+        adapter = _adapter_mod()
+        folder = adapter._paths.state_dir() / "vibe-advisories" / adapter._safe_session_id(session)
+        out = []
+        for path in sorted(folder.glob("*.txt")):
+            try:
+                text = path.read_text(encoding="utf-8").strip()
+                path.unlink()
+            except OSError:
+                continue
+            if text:
+                out.append(text)
+        return out
+    except (OSError, ValueError, AttributeError):
+        return []
 
 
 def main() -> int:
@@ -73,8 +113,8 @@ def main() -> int:
         out = drain_for_payload(payload)
         if out:
             print(out)
-    except BaseException:  # a hook must never break the user's turn
-        pass
+    except BaseException as exc:  # a hook must never break the user's turn
+        _log_error(exc)
     return 0
 
 

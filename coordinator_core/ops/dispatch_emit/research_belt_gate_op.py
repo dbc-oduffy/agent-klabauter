@@ -26,6 +26,9 @@ from coordinator_core.ops.dispatch_emit.research_belts import SLOT_END_OF_RUN, S
 
 OP_NAME = "dispatch.research_belt_gate"
 VERDICT_OK = "ok"
+VERDICT_RESEARCH_LEG = "research_leg"
+ANSWERS_DIR = "pre-planning/research-leg"
+ANSWER_SCHEMA = "research-answer"
 MERGE_PRODUCER = "coordinator:research-belt-merge"
 BASIS_FILE = "corpus-basis.md"
 FOUND_FILE = "research-found-material.json"
@@ -35,7 +38,6 @@ _VERDICTS = ("SUFFICIENT", "INSUFFICIENT")
 _PRODUCER = re.compile(r"^[a-z0-9-]+:[a-z0-9-]+$")
 _FRONT = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.S)
 _HEADING = re.compile(r"^##[ \t]+(\S.*?)[ \t]*$", re.M)
-_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://\S+$")
 _FENCE = re.compile(r"```ya?ml\r?\n(.*?)```", re.S)
 _RUBRIC = re.compile(r"^\s*(?:(?:[-*]|\d+[.)])\s*(?:[^:\n]*:\s*)?)?(PASS|FINDING|MISS)\b")
 _FINDING_KEYS = ("topic", "tool", "query", "cite", "summary")
@@ -277,7 +279,9 @@ def _read(path: Path) -> Optional[bytes]:
         return None
 
 
-def _pre_planning(run_dir: Path, providers: list[dict], sizing: str, research: bool, root: Path) -> dict:
+def _pre_planning(
+    run_dir: Path, providers: list[dict], sizing: str, research: bool, root: Path, answers: bool = False,
+) -> dict:
     found: list[tuple[str, dict, bytes]] = []
     basis: list[tuple[str, dict, bytes]] = []
     for p in providers:
@@ -310,43 +314,106 @@ def _pre_planning(run_dir: Path, providers: list[dict], sizing: str, research: b
         decision_ids=decision_ids, low_confidence_ids=low, gap_ids=[c["id"] for c in commissions],
         commissions=commissions, thin=thin, findings=findings,
     )
-    if (low or commissions) and research:
-        unreachable = [c["id"] for c in commissions if not _reachable(c, root)]
-        if unreachable:
-            return _halt(
-                ac.BELT_CAUSE_KNOWLEDGE_GAP, ", ".join(sorted({c["plugin"] for c in commissions if c["id"] in unreachable})),
-                f"commissions {unreachable} name no reachable source (a URL or an existing local file)", **shared)
-    elif low or commissions:
-        gapped = sorted({pl for pl, b, _ in basis if b["low"] or b["commissions"]})
+    if research or not (low or commissions):
+        return _reply(VERDICT_OK, written=_publish(run_dir, found, basis, sizing, root), **shared)
+    rows = _leg_rows(basis, commissions)
+    shared["commissions"] = rows
+    shared["gap_ids"] = [r["id"] for r in rows]
+    if not answers:
+        _clear_answers(run_dir, rows)
+        return _reply(VERDICT_RESEARCH_LEG, **shared)
+    answered, missing = _read_answers(run_dir, rows)
+    if missing:
+        ids = [r["id"] for r in missing]
+        text = f"the research leg left commissions unanswered: {ids}"
         return _halt(
-            ac.BELT_CAUSE_KNOWLEDGE_GAP, ", ".join(gapped),
-            f"the corpus cannot answer: low-confidence {low or 'none'}, commissions {[c['id'] for c in commissions] or 'none'}",
-            **shared)
-    written = _publish(run_dir, found, basis, sizing, root)
-    return _reply(VERDICT_OK, written=written, **shared)
+            ac.BELT_CAUSE_KNOWLEDGE_GAP, ", ".join(sorted({r["plugin"] for r in missing})), text,
+            **{**shared, "commissions": missing, "reason": text})
+    written = _publish(run_dir, found, basis, sizing, root, answered)
+    answers_dir = (run_dir / ANSWERS_DIR).relative_to(root).as_posix()
+    return _reply(VERDICT_OK, written=written, answered_ids=[r["id"] for r, _ in answered], answers_dir=answers_dir, **shared)
 
 
-def _reachable(commission: dict, root: Path) -> bool:
-    """True when a `suggested_sources` entry of `commission` is a URL or a local file that exists (absolute, or under `root`)."""
-    sources = commission.get("suggested_sources")
-    for src in sources if isinstance(sources, list) else [sources]:
-        text = str(src.get("url") or src.get("path") or "") if isinstance(src, dict) else str(src or "")
-        text = text.strip()
-        if not text:
-            continue
-        if _URL.match(text):
-            return True
+def _gaps_text(section: str) -> str:
+    """The `gaps` string of a section's fenced yaml block, or empty."""
+    m = _FENCE.search(section)
+    try:
+        block = yaml.safe_load(m.group(1)) if m else None
+    except yaml.YAMLError:
+        return ""
+    gaps = block.get("gaps") if isinstance(block, dict) else None
+    return "" if _blank(gaps) else str(gaps).strip()
+
+
+def _leg_rows(basis: list, commissions: list[dict]) -> list[dict]:
+    """The basis commissions, plus one grounding commission per low decision no commission names."""
+    covered = {c.get("decision_id") for c in commissions}
+    rows = list(commissions)
+    for plugin, parsed, _ in basis:
+        for did in parsed["low"]:
+            qualified = _qualify(plugin, did)
+            if qualified in covered:
+                continue
+            gaps = _gaps_text(parsed["sections"][did][1])
+            rows.append({
+                "id": f"{plugin}/ground-{did.removeprefix(plugin + '/')}",
+                "plugin": plugin, "decision_id": qualified,
+                "question": f"Ground decision {qualified}: {gaps}",
+            })
+    return rows
+
+
+def _answer_path(run_dir: Path, commission_id: str) -> Optional[Path]:
+    safe = commission_id.replace("/", "__")
+    return run_dir / ANSWERS_DIR / f"{safe}.json" if safe_id(safe) else None
+
+
+def _clear_answers(run_dir: Path, rows: list[dict]) -> None:
+    """Remove each commission's answer file so only an answer written after this `research_leg` reply can satisfy the regate."""
+    for row in rows:
+        path = _answer_path(run_dir, row["id"])
+        if path is not None:
+            path.unlink(missing_ok=True)
+
+
+def _read_answers(run_dir: Path, rows: list[dict]) -> tuple[list[tuple[dict, dict]], list[dict]]:
+    """`(row, answer doc)` for each commission with a valid answer file, and the rows without one."""
+    answered: list[tuple[dict, dict]] = []
+    missing: list[dict] = []
+    for row in rows:
+        path = _answer_path(run_dir, row["id"])
+        raw = _read(path) if path is not None else None
         try:
-            path = Path(text)
-            if (path if path.is_absolute() else root / path).exists():
-                return True
-        except (OSError, ValueError):
-            continue
-    return False
+            doc = json.loads(raw.decode("utf-8")) if raw else None
+        except (ValueError, UnicodeDecodeError):
+            doc = None
+        cites = doc.get("cites") if isinstance(doc, dict) else None
+        valid = (
+            isinstance(doc, dict) and doc.get("schema") == ANSWER_SCHEMA and doc.get("commission_id") == row["id"]
+            and isinstance(doc.get("answer"), str) and doc["answer"].strip()
+            and isinstance(cites, list) and bool(cites)
+            and all(isinstance(c, str) and c.strip() for c in cites)
+        )
+        if valid:
+            answered.append((row, doc))
+        else:
+            missing.append(row)
+    return answered, missing
 
 
-def _publish(run_dir: Path, found: list, basis: list, sizing: str, root: Path) -> list[str]:
-    """Write the run-level files through the atomic primitive: byte copies for one file, a merge for several."""
+def _answers_section(answered: list[tuple[dict, dict]]) -> str:
+    """The `## Research answers` section: one `###` entry per commission id with its answer and cites."""
+    parts = ["## Research answers\n"]
+    for row, doc in answered:
+        cites = "\n".join(f"- {c.strip()}" for c in doc["cites"])
+        parts.append(f"### {row['id']}\n\n{doc['answer'].strip()}\n\nCites:\n{cites}\n")
+    return "\n".join(parts)
+
+
+def _publish(
+    run_dir: Path, found: list, basis: list, sizing: str, root: Path, answered: Optional[list] = None,
+) -> list[str]:
+    """Write the run-level files through the atomic primitive: byte copies for one file, a merge for several; `answered` appends the research-answers section to the basis."""
     run_dir.mkdir(parents=True, exist_ok=True)
     if len(found) == 1:
         found_bytes = found[0][2]
@@ -362,6 +429,8 @@ def _publish(run_dir: Path, found: list, basis: list, sizing: str, root: Path) -
     written.append((run_dir / FOUND_FILE).relative_to(root).as_posix())
     if basis:
         basis_bytes = _merge_basis([(pl, b) for pl, b, _ in basis])
+        if answered:
+            basis_bytes += ("\n" + _answers_section(answered)).encode("utf-8")
         atomic_write_bytes(run_dir / BASIS_FILE, basis_bytes)
         written.append((run_dir / BASIS_FILE).relative_to(root).as_posix())
     return written
@@ -421,19 +490,24 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     Params: ``run_id``, ``slot`` (`pre-planning` or `end-of-run`), ``providers`` (the resolver's provider
     rows), ``sizing`` (the run's sizing path; owed by pre-planning), optional ``research`` (true: the run
     has no building step, so `corpus-basis.md` is not owed, and a knowledge gap is carried forward as ``commissions`` on an ok
-    reply, halting only when a commission names no reachable source), optional ``tshirt`` (the run's size at fire
+    reply whatever their sources), optional ``answers`` (true: read each commission's answer under
+    `pre-planning/research-leg/`; all valid publishes with a `## Research answers` section, else halts `knowledge_gap`
+    naming the unanswered ids), optional ``tshirt`` (the run's size at fire
     time; absent, `estimate.tshirt` of ``sizing`` is read, and an unknown size in a UE repo counts as M or above).
     In a UE repo a run at M or above owes both slots: no provider halts `declaration_missing`, and an end-of-run FINDING or MISS halts `alignment_finding`. The root is the `repo_root` argument, never a param. Returns ``{verdict:
-    ok|research_belt|refused, cause, plugin, decision_ids, low_confidence_ids, gap_ids, commissions, thin,
-    findings, message?, written?}``; a ``refused`` reply also carries ``ok: false`` and ``error``: ``cause`` is one of `ask_contract.BELT_CAUSES` on a halt; ``thin``
+    ok|research_leg|research_belt|refused, cause, plugin, decision_ids, low_confidence_ids, gap_ids, commissions, thin,
+    findings, message?, written?, answered_ids?, answers_dir?}``; a building run's gap replies ``research_leg`` with the
+    commissions to answer, a grounding commission synthesized for each low decision none names; a ``refused`` reply also carries ``ok: false`` and ``error``: ``cause`` is one of `ask_contract.BELT_CAUSES` on a halt; ``thin``
     rows are routed flags and never halt; end-of-run ``findings`` are reported and never halt, except in a UE repo at M or above, where a FINDING or MISS line halts `alignment_finding`. Writes
     only the pre-planning run-level files, and only on ok.
     """
     params = params if isinstance(params, dict) else {}
     # invariant: the engine hands a common_dir-scoped op the git common dir (`<repo>/.git`); run dirs live under the worktree.
     root = Path(repo_root) if repo_root else Path.cwd()
-    if root.name == ".git":
+    try:
         root = main_worktree_root(root)
+    except ValueError:
+        pass
     run_id, slot, providers = params.get("run_id"), params.get("slot"), params.get("providers")
     if not (isinstance(run_id, str) and safe_id(run_id)):
         return _refused("run_id must be one safe path segment")
@@ -460,7 +534,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     binding = bool(_mandatory.mandatory_slots(root, size))
     run_dir = root / "state" / "warp" / run_id
     if slot == SLOT_PRE_PLANNING:
-        return _pre_planning(run_dir, rows, sizing, bool(params.get("research")), root) if rows else _reply(VERDICT_OK)
+        if not rows:
+            return _reply(VERDICT_OK)
+        return _pre_planning(run_dir, rows, sizing, bool(params.get("research")), root, bool(params.get("answers")))
     return _end_of_run(run_dir, rows, root, binding=binding) if rows else _reply(VERDICT_OK)
 
 

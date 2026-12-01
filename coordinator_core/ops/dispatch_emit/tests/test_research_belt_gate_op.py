@@ -88,6 +88,23 @@ def test_engine_common_dir_root_resolves_to_the_worktree(tmp_path):
     assert (_run_dir(tmp_path) / "research-found-material.json").is_file()
 
 
+def test_a_worktree_root_with_a_gitdir_pointer_file_is_used_as_is(tmp_path):
+    (tmp_path / ".git").write_text("gitdir: /elsewhere/.git/worktrees/w\n")
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok"
+    assert (_run_dir(tmp_path) / "research-found-material.json").is_file()
+    assert not (tmp_path.parent / "state").exists()
+
+
+def test_a_root_with_no_git_entry_is_used_as_is_not_refused(tmp_path):
+    assert not (tmp_path / ".git").exists()
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok"
+    assert (_run_dir(tmp_path) / "research-found-material.json").is_file()
+
+
 def test_missing_agent_halts_agent_missing_before_reading_files(tmp_path):
     out = _run(tmp_path, [_provider(missing=True)])
     assert (out["verdict"], out["cause"], out["plugin"]) == (ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_AGENT_MISSING, "game-dev")
@@ -147,39 +164,142 @@ def test_bad_basis_is_output_malformed(tmp_path, basis):
     assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
 
 
-def test_low_confidence_or_commission_is_knowledge_gap_carrying_commissions(tmp_path):
+def _gap(root: Path, sources: str = "[b]") -> None:
+    gap = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
+    _put(root, "game-dev", found=_found(), basis=gap.replace("suggested_sources: [b]", f"suggested_sources: {sources}"))
+
+
+def _answer(root: Path, cid: str, **over) -> Path:
+    doc = {"schema": "research-answer", "commission_id": cid, "answer": "use XPBD", "cites": ["https://e.com/x"], **over}
+    path = _run_dir(root) / "pre-planning" / "research-leg" / (cid.replace("/", "__") + ".json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def test_a_building_run_gap_replies_research_leg_with_its_commissions_and_writes_nothing(tmp_path):
     basis = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
     _put(tmp_path, "game-dev", found=_found(), basis=basis)
     out = _run(tmp_path, [_provider()])
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["plugin"] == "game-dev"
+    assert out["verdict"] == gate.VERDICT_RESEARCH_LEG == "research_leg" and out["cause"] is None
     assert out["low_confidence_ids"] == ["game-dev/D2"] and out["gap_ids"] == ["game-dev/G1"]
-    assert out["commissions"][0]["decision_id"] == "game-dev/D2"
+    assert out["commissions"][0]["decision_id"] == "game-dev/D2" and out["commissions"][0]["question"] == "q"
     assert out["decision_ids"] == ["game-dev/D1", "game-dev/D2"]
     assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
 
 
-def test_a_research_run_carries_a_gap_forward_and_halts_only_on_an_unreachable_source(tmp_path):
-    gap = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
-    prov = [_provider()]
-    (tmp_path / "vendor").mkdir()
-    (tmp_path / "vendor" / "netphys.h").write_text("x")
-    _put(tmp_path, "game-dev", found=_found(), basis=gap.replace("suggested_sources: [b]", "suggested_sources: [vendor/netphys.h]"))
-    out = _run(tmp_path, prov, research=True)
+def test_a_research_leg_reply_clears_a_prior_fires_answer_so_an_unanswering_specialist_halts(tmp_path):
+    _gap(tmp_path)
+    stale = _answer(tmp_path, "game-dev/G1")
+    assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
+    assert not stale.exists()
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["commissions"][0]["id"] == "game-dev/G1"
+    _answer(tmp_path, "game-dev/G1")
+    assert _run(tmp_path, [_provider()], answers=True)["verdict"] == "ok"
+
+
+def test_a_low_id_no_commission_names_gets_a_grounding_commission(tmp_path):
+    blocks = {"D2": _block("low", gaps="project_health census_in_progress_retry 0/0")}
+    basis = _basis(decisions=(("D1", "high"), ("D2", "low")), blocks=blocks)
+    _put(tmp_path, "game-dev", found=_found(), basis=basis.replace("research_commissions: []", "research_commissions: [{id: G9, question: q}]"))
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg"
+    ground = [c for c in out["commissions"] if c["id"] == "game-dev/ground-D2"]
+    assert len(ground) == 1 and ground[0]["decision_id"] == "game-dev/D2" and ground[0]["plugin"] == "game-dev"
+    assert ground[0]["question"] == "Ground decision game-dev/D2: project_health census_in_progress_retry 0/0"
+    assert "game-dev/G9" in out["gap_ids"] and "game-dev/ground-D2" in out["gap_ids"]
+
+
+def test_a_commission_covered_low_id_gets_no_grounding_row(tmp_path):
+    _gap(tmp_path)
+    out = _run(tmp_path, [_provider()])
+    assert [c["id"] for c in out["commissions"]] == ["game-dev/G1"]
+
+
+def test_a_cross_cutting_commission_alone_is_a_research_leg(tmp_path):
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis(commissions=(("G1", "null"),)))
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and out["gap_ids"] == ["game-dev/G1"]
+
+
+def test_answers_merge_a_research_answers_section_and_reply_ok(tmp_path):
+    _gap(tmp_path)
+    _answer(tmp_path, "game-dev/G1", cites=["https://e.com/x", "corpus/a.md"])
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert out["verdict"] == "ok" and out["cause"] is None
+    assert out["answered_ids"] == ["game-dev/G1"]
+    assert out["answers_dir"] == f"state/warp/{RUN}/pre-planning/research-leg"
+    text = (_run_dir(tmp_path) / "corpus-basis.md").read_text()
+    section = text[text.index("## Research answers"):]
+    assert "game-dev/G1" in section and "use XPBD" in section and "- corpus/a.md" in section
+    assert list(gate._check_basis(text.encode())["sections"]) == ["game-dev/D1", "game-dev/D2"]
+
+
+def test_a_grounding_commission_is_answered_through_its_own_file(tmp_path):
+    basis = _basis(decisions=(("D1", "low"),))
+    _put(tmp_path, "game-dev", found=_found(), basis=basis.replace("research_commissions: []", "research_commissions: [{id: G9, question: q}]"))
+    _answer(tmp_path, "game-dev/G9")
+    assert _run(tmp_path, [_provider()], answers=True)["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+    _answer(tmp_path, "game-dev/ground-D1")
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert out["verdict"] == "ok" and out["answered_ids"] == ["game-dev/G9", "game-dev/ground-D1"]
+
+
+def test_a_missing_answer_halts_knowledge_gap_naming_the_id_and_writes_nothing(tmp_path):
+    _gap(tmp_path)
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert (out["verdict"], out["cause"], out["plugin"]) == (ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_KNOWLEDGE_GAP, "game-dev")
+    assert "game-dev/G1" in out["message"] and "game-dev/G1" in out["reason"]
+    assert [c["id"] for c in out["commissions"]] == ["game-dev/G1"]
+    assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+
+
+@pytest.mark.parametrize("over", [
+    {"schema": "other"}, {"commission_id": "game-dev/G2"}, {"answer": "  "}, {"answer": 3}, {"cites": []},
+    {"cites": [" "]}, {"cites": "https://e.com"}, {"cites": [1]},
+])
+def test_an_invalid_answer_counts_as_unanswered(tmp_path, over):
+    _gap(tmp_path)
+    _answer(tmp_path, "game-dev/G1", **over)
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["commissions"][0]["id"] == "game-dev/G1"
+    assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+
+
+def test_a_non_json_answer_counts_as_unanswered(tmp_path):
+    _gap(tmp_path)
+    _answer(tmp_path, "game-dev/G1").write_text("{not json")
+    assert _run(tmp_path, [_provider()], answers=True)["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+
+
+def test_an_unsafe_commission_id_is_unanswered_and_its_path_is_never_built(tmp_path):
+    for bad in ("game-dev/a b", "game-dev\\..\\x", "game-dev/a:b", ".."):
+        assert gate._answer_path(_run_dir(tmp_path), bad) is None, bad
+    assert gate._answer_path(_run_dir(tmp_path), "game-dev/G1") == _run_dir(tmp_path) / "pre-planning/research-leg/game-dev__G1.json"
+
+
+def test_answers_true_on_a_run_with_no_gap_is_plain_ok(tmp_path):
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert out["verdict"] == "ok" and "answered_ids" not in out
+    assert "## Research answers" not in (_run_dir(tmp_path) / "corpus-basis.md").read_text()
+
+
+@pytest.mark.parametrize("sources", ["[b]", "[XPBD papers, web]", "[no/such/file.h]"])
+def test_a_research_run_carries_topic_commissions_forward_whatever_their_sources(tmp_path, sources):
+    _gap(tmp_path, sources)
+    out = _run(tmp_path, [_provider()], research=True)
     assert out["verdict"] == "ok" and out["cause"] is None
     assert out["gap_ids"] == ["game-dev/G1"] and out["commissions"][0]["question"] == "q"
     assert (_run_dir(tmp_path) / "corpus-basis.md").is_file()
-    assert _run(tmp_path, prov)["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
-    url = gap.replace("suggested_sources: [b]", "suggested_sources: ['https://example.com/spec']")
-    _put(tmp_path, "game-dev", found=_found(), basis=url)
-    assert _run(tmp_path, prov, research=True)["verdict"] == "ok"
-    _put(tmp_path, "game-dev", found=_found(), basis=gap)
-    nowhere = _run(tmp_path, prov, research=True)
-    assert nowhere["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and "no reachable source" in nowhere["message"]
 
 
-def test_cross_cutting_commission_alone_is_a_gap(tmp_path):
-    _put(tmp_path, "game-dev", found=_found(), basis=_basis(commissions=(("G1", "null"),)))
-    assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+def test_a_research_run_with_a_low_id_and_no_commission_row_is_ok_and_synthesizes_nothing(tmp_path):
+    basis = _basis(decisions=(("D1", "low"),))
+    _put(tmp_path, "game-dev", found=_found(), basis=basis.replace("research_commissions: []", "research_commissions: [{id: G1, question: q}]"))
+    out = _run(tmp_path, [_provider()], research=True)
+    assert out["verdict"] == "ok" and [c["id"] for c in out["commissions"]] == ["game-dev/G1"]
 
 
 def test_building_run_without_any_basis_halts_but_research_run_does_not(tmp_path):
@@ -251,7 +371,7 @@ def test_gap_ids_stay_unique_across_belts_when_each_numbers_its_own_from_g1(tmp_
     _put(tmp_path, "game-dev", found=_found(), basis=_basis(**two))
     _put(tmp_path, "other-plug", found=_found(agent="other-plug:belt"), basis=_basis(**two, overall="low"))
     out = _run(tmp_path, [_provider(), _provider("other-plug", "other-plug:belt")])
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+    assert out["verdict"] == "research_leg"
     assert out["gap_ids"] == ["game-dev/G1", "other-plug/G1"]
     assert len(set(out["gap_ids"])) == len(out["gap_ids"])
     assert [c["decision_id"] for c in out["commissions"]] == ["game-dev/D2", "other-plug/D2"]

@@ -589,6 +589,52 @@ def test_grok_invalid_engine_answer_degrades_to_neutral(tmp_path, monkeypatch):
     assert hg.guard("grok", GROK_PAYLOAD, str(tmp_path)) == ({}, "degraded")
 
 
+MISTRAL_DENY = {"decision": "deny", "reason": "no"}
+MISTRAL_ALLOW = {"decision": "allow", "reason": "advisory text"}
+
+
+def test_muse_and_mistral_neutral_agree_with_contract(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO))
+    from coordinator_core.host_hooks import contract
+    for host in ("muse", "mistral"):
+        assert hg._neutral(host) == {} == contract.neutral_fallback(host)
+        assert host in contract.HOSTS
+
+
+@pytest.mark.parametrize("answer", [{}, GROK_DENY, GROK_ALLOW_ADVISORY])
+def test_muse_valid_answer_shapes(answer):
+    assert hg._valid_answer("muse", answer) is True
+
+
+@pytest.mark.parametrize("answer", [MISTRAL_DENY, MISTRAL_ALLOW, {}])
+def test_mistral_valid_answer_shapes(answer):
+    assert hg._valid_answer("mistral", answer) is True
+
+
+@pytest.mark.parametrize("answer", [{"decision": "ask"}, {"x": 1}, GROK_DENY, []])
+def test_mistral_invalid_answer_shapes(answer):
+    assert hg._valid_answer("mistral", answer) is False
+
+
+@pytest.mark.parametrize("host,answer", [("muse", GROK_ALLOW_ADVISORY), ("muse", {}),
+                                         ("mistral", MISTRAL_ALLOW), ("mistral", {})])
+def test_muse_and_mistral_advisory_or_neutral_is_neutral_unknown_and_kept_intact(tmp_path, monkeypatch, host, answer):
+    stub_shim(monkeypatch, answer)
+    assert hg.guard(host, GROK_PAYLOAD, str(tmp_path)) == (answer, hg.NEUTRAL_UNKNOWN)
+
+
+@pytest.mark.parametrize("host,deny", [("muse", GROK_DENY), ("mistral", MISTRAL_DENY)])
+def test_muse_and_mistral_deny_passes_through_as_engine(tmp_path, monkeypatch, host, deny):
+    stub_shim(monkeypatch, deny)
+    assert hg.guard(host, GROK_PAYLOAD, str(tmp_path)) == (deny, "engine")
+
+
+@pytest.mark.parametrize("host", ["muse", "mistral"])
+def test_muse_and_mistral_invalid_engine_answer_degrades_to_neutral(tmp_path, monkeypatch, host):
+    stub_shim(monkeypatch, {"decision": "ask"})
+    assert hg.guard(host, GROK_PAYLOAD, str(tmp_path)) == ({}, "degraded")
+
+
 # --- multi-file apply_patch through the real shim, adapter and guard validation ---------------------
 
 def _loose_repo(tmp_path, files):
@@ -930,7 +976,8 @@ def test_a_non_branch_command_stays_neutral_unknown(tmp_path, settings_home, eng
     engine_route("0")
     answer, state = hg.guard("codex", _cold_payload("codex", "Bash", {"command": "git status"}, str(tmp_path)), str(REPO))
     assert (answer, state) == ({}, "neutral-unknown")
-    assert allow_rows(settings_home)[0]["guards_evaluated"] == ["backstop"]
+    evaluated = allow_rows(settings_home)[0]["guards_evaluated"]
+    assert evaluated[0] == "backstop" and BRANCH_GUARD not in evaluated
 
 
 def test_evaluated_allow_guards_are_the_cold_chain_advisory_guards():

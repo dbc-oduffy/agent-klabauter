@@ -257,3 +257,79 @@ def test_shim_script_mode_translates_a_guard_verdict(plugin, tmp_path: Path, mon
     rc = main(["--script", str(script), "hooks.x"])
     cap = capfd.readouterr()
     assert rc == 0 and json.loads(cap.out) == {"decision": "deny", "reason": "no rm"}
+
+
+_installer = _load("unimatrix_install_vibe_receive", "unimatrix-install.py")
+
+_STALE_ROW = ('[[hooks]]\nname = "unimatrix-register-session"\ntype = "session_start"\n'
+              'command = "python3 /Users/x/coordinator-content-repo/coordinator/bin/vibe-register-session.py"\n')
+_MINE_ROW = '[[hooks]]\nname = "mine"\ntype = "pre_agent"\ncommand = "true"\n'
+
+
+@pytest.fixture
+def receive_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    profile = tmp_path / "vibe-home"
+    profile.mkdir()
+    monkeypatch.setenv("VIBE_HOME", str(profile))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    dest = tmp_path / "installed-bin"
+    dest.mkdir()
+    for name in (_installer.VIBE_DRAIN, _installer.VIBE_SESSIONSTART_SCRIPT):
+        (dest / name).write_text("# script\n", encoding="utf-8")
+    return profile, dest, tmp_path / "settings" / "unimatrix" / "vibe-legs"
+
+
+def _plugin_rows(profile: Path) -> list[dict]:
+    hooks = profile / "plugins" / _installer.VIBE_PLUGIN_NAME / "ai.mistral.vibe" / "hooks.toml"
+    return tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
+
+
+def test_seeding_replaces_the_dev_checkout_session_start_row_with_the_installed_bin(receive_env) -> None:
+    profile, dest, _ = receive_env
+    user = profile / "hooks.toml"
+    user.write_text(_STALE_ROW + "\n" + _MINE_ROW, encoding="utf-8")
+    assert _installer.seed_vibe_receive_plugin(dest) == "created"
+    remaining = [r["name"] for r in tomllib.loads(user.read_text(encoding="utf-8"))["hooks"]]
+    assert remaining == ["mine"]
+    start = next(r for r in _plugin_rows(profile) if r["type"] == "session_start")
+    assert str(dest) in start["command"] and "DoE-claude" not in start["command"]
+    assert _installer.seed_vibe_receive_plugin(dest) == "present"
+
+
+def test_seeding_keeps_a_session_start_row_that_is_not_ours(receive_env) -> None:
+    profile, dest, _ = receive_env
+    foreign = ('[[hooks]]\nname = "unimatrix-register-session"\ntype = "session_start"\n'
+               'command = "python3 /opt/other/register.py"\n')
+    user = profile / "hooks.toml"
+    user.write_text(foreign, encoding="utf-8")
+    _installer.seed_vibe_receive_plugin(dest)
+    assert user.read_text(encoding="utf-8") == foreign
+
+
+def test_seeding_adds_the_pre_agent_drain_row_from_the_installed_bin(receive_env) -> None:
+    profile, dest, _ = receive_env
+    _installer.seed_vibe_receive_plugin(dest)
+    drain = next(r for r in _plugin_rows(profile) if r["name"] == "unimatrix-receive")
+    assert drain["type"] == "pre_agent"
+    assert str(dest / _installer.VIBE_DRAIN) in drain["command"] and "DoE-claude" not in drain["command"]
+
+
+def test_seeding_creates_the_vibe_legs_spool_directory(receive_env) -> None:
+    _, dest, legs = receive_env
+    assert not legs.exists()
+    _installer.seed_vibe_receive_plugin(dest)
+    assert legs.is_dir()
+
+
+def test_check_mode_reports_the_stale_row_and_missing_spool_without_writing(receive_env) -> None:
+    profile, dest, legs = receive_env
+    user = profile / "hooks.toml"
+    user.write_text(_STALE_ROW, encoding="utf-8")
+    assert _installer.seed_vibe_receive_plugin(dest, check=True) == "created"
+    assert user.read_text(encoding="utf-8") == _STALE_ROW and not legs.exists()
+    assert not (profile / "plugins").exists()
+
+
+def test_the_peer_vibe_wake_script_is_installed_beside_the_drain() -> None:
+    assert _installer.VIBE_WAKE_SCRIPT in _installer.OPTIONAL_SCRIPTS
+    assert (_BIN / _installer.VIBE_WAKE_SCRIPT).is_file()

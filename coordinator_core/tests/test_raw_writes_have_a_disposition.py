@@ -323,6 +323,14 @@ _INSTALL_PREFIX = "coordinator_core/install/"
 #: ============================================================================
 
 _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
+    'coordinator_core/baton_index.py': ('ignored-target', 'baton index json (tmp + os.replace) at .coordinator-local/baton-index.json, gitignored local cache, never state/: _write'),
+    'coordinator_core/engine_failure.py': ('outside-repo', 'engine-unreachable log appended and tail-trimmed under <settings-home>/state, never the repo: write_log, _trim'),
+    'coordinator_core/host_hooks/mistral_adapter.py': ('outside-repo', 'advisory .txt files under <settings-home>/unimatrix/vibe-advisories/<session>, never the repo: stash_advisory'),
+    'coordinator_core/ops/dispatch_emit/live_measure_stage.py': ('ignored-target', 'live-measure log under the gitignored scratch root, live-measure/<run_id>/<row_id>.log, never state/: _scratch_log'),
+    'coordinator_core/ops/dispatch_emit/minted_run.py': ('in-repo-non-state', 'exclusive-create emit-liveness record (pid, token) beside the run token record, a per-run liveness marker, not a state ledger: _claim_emit_record'),
+    'coordinator_core/ops/dispatch_emit/refire_budget.py': ('in-repo-non-state', 'refire count json via atomic_write_bytes plus an exclusive-create lock file beside it, never state/ ledgers: bump'),
+    'coordinator_core/ops/warp_run_deliverable.py': ('in-repo-non-state', 'abandon-retry file and reconciled marker (atomic_write_bytes) under the run record dir state/warp/<run_id>/: _spool_abandon_retry, write_reconciled'),
+    'coordinator_core/warm/hook_http.py': ('outside-repo', 'hook failure log appended via atomic_append under <settings-home>/state, never the repo: _record_failure'),
     'coordinator_core/host_hooks/agy_adapter.py': ('outside-repo', 'advisory .txt files under <settings-home>/unimatrix/agy-advisories/<conversation>, never the repo: stash_advisory'),
     'coordinator_core/codex_status/hook.py': ('outside-repo', 'last-refresh outcome json under <settings-home>/state/codex-status, never the repo: record_result'),
     'coordinator_core/codex_status/session_server.py': ('outside-repo', 'per-session <uuid>.session-server.json socket record under <settings-home>/state/codex-status (tmp + os.replace), never the repo: write_record'),

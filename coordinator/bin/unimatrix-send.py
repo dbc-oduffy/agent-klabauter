@@ -201,6 +201,22 @@ def _reached_note(resp):
     return f" (reached {reached} on {box})" if isinstance(box, str) and box else f" (reached {reached})"
 
 
+def _muse_target(resp) -> bool:
+    """True when the reply carries a Muse delivery state or vendor, or names a `muse-` session, so its receipt is worded by delivery state."""
+    named = (resp.get("reached"), resp.get("resolved_to"))
+    return (resp.get("delivery_state") is not None or resp.get("vendor") == "muse"
+            or any(isinstance(n, str) and n.startswith("muse-") for n in named))
+
+
+def _muse_state(resp) -> str:
+    """The Muse delivery state the receipt carries, or a plain statement that none was reported; never 'reached'."""
+    state = resp.get("delivery_state")
+    if isinstance(state, str) and state:
+        return state
+    return ("delivery state not reported by the receiving box (native push or next-turn queue); "
+            "no read confirmation, verify a reply before relying on it")
+
+
 def _advisory_note(outcome) -> str:
     """` [<advisory>]` when the relay's delivery row flagged the write as unconfirmed (reader had not drained), else ''."""
     advisory = outcome.get("advisory")
@@ -413,10 +429,33 @@ def _grok_target():
     return peer["target"] if peer else ""
 
 
+def _muse_sender(env, parent_of=None) -> str:
+    """The Muse session id whose registered process is an ancestor of this shell, else ''.
+
+    Takes the id from MUSE_SESSION_ID or MUSE_THREAD_ID (both set must agree), accepts the enrolled leg,
+    and otherwise verifies the native session registry directly, so a root the hook never enrolled still sends."""
+    muse = _core_module("adapters.muse")
+    sid, thread = env.get("MUSE_SESSION_ID"), env.get("MUSE_THREAD_ID")
+    if sid and thread and sid != thread:
+        return ""
+    sid = sid or thread
+    if not _core_module("protocol").canonical_session_uuid(sid):
+        return ""
+    if muse.live_sender({"MUSE_SESSION_ID": sid, "MUSE_THREAD_ID": sid}, parent_of=parent_of):
+        return sid
+    try:
+        pid = muse._registered_pid(muse._native_record(sid), sid)
+        if pid and muse._ancestor(pid, parent_of) and _core_module("proc").proc_start(pid):
+            return sid
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
 def own_target(env: "_Environ[str]" = os.environ, grok=None):
     """Native sender session ID; the router verifies its live registry binding."""
     if env.get("MUSE_SESSION_ID") or env.get("MUSE_THREAD_ID"):
-        muse = _core_module("adapters.muse").live_sender(env)
+        muse = _muse_sender(env)
         if muse:
             return muse
         raise ValueError("no verified Muse root owns this shell")
@@ -445,6 +484,17 @@ def own_session_name(entries=None, parent_of=None, start=None, max_depth: int = 
             seen.add(pid)
             pid = step(pid)
     except Exception:
+        pass
+    return ""
+
+
+def _vibe_route(target) -> str:
+    """The roster route name of the live Vibe root `target` that owns this shell, else ''."""
+    try:
+        vibe = _core_module("adapters.vibe")
+        if target and vibe.live_sender() == target:
+            return vibe.peer_row("mistral", "vibe", target)["name"]
+    except (OSError, ValueError, KeyError):
         pass
     return ""
 
@@ -487,7 +537,7 @@ def main(argv=None) -> int:
             print(f"undelivered: {a.to}: {exc}", file=sys.stderr)
             return 1
         req = {"op": "send", "to": a.to, "text": " ".join(a.text), "as_target": target, "as": "cli"}
-        if not target and (me := own_session_name()):
+        if me := (own_session_name() or _vibe_route(target)):
             req["as_session"] = me
     else:
         p.error("give --to NAME and the message text, or --list")
@@ -562,15 +612,27 @@ def main(argv=None) -> int:
             state = enqueue_state(outcome)
             status = "unconfirmed" if state == "unknown" else "undelivered"
             print(f"{status}: {shown}: {outcome.get('error', 'far relay refused')}"
-                  + (_route_note(outcome) if to_mirror_name else "") + f"; receiver enqueue: {state}",
+                  + _route_note(outcome) + f"; receiver enqueue: {state}",
                   file=sys.stderr)
             return 1
         elif outcome.get("side") == "mirror-out":
             print(f"mirrored, not delivered: {shown}: the relay's mirror socket forwarded it onto the push channel; "
                   "no session has confirmed reading it, so check the reply or resend")
+        elif to_mirror_name and outcome.get("queued") is True and outcome.get("injected") is not True:
+            print(f"queued, not yet injected: {shown}: the live inbox took it and the recipient reads it at its next turn"
+                  + _route_note(outcome) + _advisory_note(outcome))
+        elif to_mirror_name and not (outcome.get("injected") is True and outcome.get("reached_session")):
+            print(f"not delivered/unknown: {shown}: the far relay wrote the message but gave no injection evidence "
+                  "(no reached_session on the live session's inbox); verify a reply before relying on it"
+                  + _route_note(outcome), file=sys.stderr)
+            return 1
+        elif to_mirror_name:
+            print(f"delivered to {shown}" + ("" if _muse_target(resp) else _reached_note(resp))
+                  + (f": {_muse_state(resp)}" if _muse_target(resp) else "") + _route_note(outcome) + _advisory_note(outcome))
+        elif _muse_target(resp):
+            print(f"sent to {shown}: {_muse_state(resp)}" + _advisory_note(outcome))
         else:
-            print(f"sent to {shown}" + _reached_note(resp) + (_route_note(outcome) if to_mirror_name else "")
-                  + _advisory_note(outcome))
+            print(f"sent to {shown}" + _reached_note(resp) + _advisory_note(outcome))
     else:
         print(f"unconfirmed: router gave no delivery receipt for {a.to}; the message may have been delivered, "
               "check before resending", file=sys.stderr)

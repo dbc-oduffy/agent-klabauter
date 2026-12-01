@@ -457,3 +457,103 @@ def test_a_long_ask_is_cut_in_both_leg_prompts() -> None:
         assert "[ask cut]" in script
     short = "\n".join(legs.pre_planning_leg_js([_prov("alpha")], repo_root=REPO, ask_text=ASK))
     assert "[ask cut]" not in short and ASK in short
+
+
+_GAP_HALT = {"verdict": "research_belt", "cause": "knowledge_gap", "plugin": "alpha", "reason": "D2 is low",
+             "commissions": [{"id": "alpha/G1", "decision_id": "alpha/D2", "question": "how does the cable constrain?"}]}
+
+
+@needs_node
+def test_an_engine_op_reply_carrying_a_gap_halt_as_a_json_string_keeps_its_cause(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    for reply in ({"verdict": json.dumps(_GAP_HALT)}, json.dumps(_GAP_HALT), {"result": _GAP_HALT}):
+        out = _run(tmp_path, _pre(provs), _stubs(reply), pre=provs)
+        assert out["halted"]["cause"] == "knowledge_gap", reply
+        assert out["halted"]["commissions"] == _GAP_HALT["commissions"]
+
+
+def _leg_stubs(first: dict, second: dict) -> str:
+    return (
+        f"const _first = {json.dumps(first)}; const _second = {json.dumps(second)};\n"
+        "const log = () => {};\n"
+        "const agent = async (prompt, opts) => { calls.push({ kind: 'agent', opts, prompt }); return 'DONE ' + opts.label; };\n"
+        "const engineOp = async (op, params) => { calls.push({ kind: 'op', op, params }); return params.answers ? _second : _first; };\n"
+    )
+
+
+_LEG_REPLY = {
+    "verdict": "research_leg", "cause": None, "decision_ids": ["alpha/D2"], "low_confidence_ids": ["alpha/D2"], "gap_ids": [],
+    "commissions": [
+        {"id": "alpha/G1", "plugin": "alpha", "question": "q1", "suggested_sources": ["Engine/X.h"]},
+        {"id": "alpha/ground-D2", "plugin": "alpha", "decision_id": "alpha/D2", "question": "Ground decision alpha/D2: census_in_progress_retry"},
+    ],
+    "thin": [], "findings": [],
+}
+
+
+@needs_node
+def test_a_research_leg_reply_spawns_one_specialist_per_commission_then_regates_with_answers(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    answered = {**_OK_GATE, "answered_ids": ["alpha/G1", "alpha/ground-D2"], "answers_dir": "/repo/state/warp/r1/pre-planning/research-leg"}
+    out = _run(tmp_path, _pre(provs), _leg_stubs(_LEG_REPLY, answered), pre=provs)
+    assert out["halted"] is None
+    specialists = [c for c in out["calls"] if c["kind"] == "agent" and c["opts"]["agentType"] == "coordinator:research-specialist"]
+    assert [c["opts"]["label"] for c in specialists] == ["research-leg:alpha/G1", "research-leg:alpha/ground-D2"]
+    first = specialists[0]["prompt"]
+    assert "output_path: /repo/state/warp/r1/pre-planning/research-leg/alpha__G1.json" in first
+    assert "question: q1" in first and "suggested_sources: Engine/X.h" in first and "census_in_progress" in first
+    ops = [c for c in out["calls"] if c["kind"] == "op"]
+    assert len(ops) == 2 and "answers" not in ops[0]["params"] and ops[1]["params"]["answers"] is True
+    order = [c["kind"] + ":" + (c["opts"]["agentType"] if c["kind"] == "agent" else "gate") for c in out["calls"]]
+    assert order.index("agent:alpha:worker") < order.index("op:gate") < order.index("agent:coordinator:research-specialist")
+    assert "Research answers: alpha/G1, alpha/ground-D2 at /repo/state/warp/r1/pre-planning/research-leg" in out["basis"]
+    assert "cite the answer id" in out["basis"]
+
+
+@needs_node
+def test_the_research_leg_runs_commissions_in_batches_of_eight(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    many = {**_LEG_REPLY, "commissions": [{"id": f"alpha/G{i}", "plugin": "alpha", "question": "q"} for i in range(10)]}
+    stubs = (
+        f"const _first = {json.dumps(many)}; const _second = {json.dumps(_OK_GATE)}; let live = 0; let peak = 0;\n"
+        "const log = () => {};\n"
+        "const agent = async (prompt, opts) => { calls.push({ kind: 'agent', opts, prompt });\n"
+        "  if (!opts.label.startsWith('research-leg:')) return 'DONE';\n"
+        "  live++; peak = Math.max(peak, live); await new Promise((r) => setTimeout(r, 5)); live--; calls.push({ kind: 'peak', peak }); return 'DONE'; };\n"
+        "const engineOp = async (op, params) => { calls.push({ kind: 'op', op, params }); return params.answers ? _second : _first; };\n"
+    )
+    out = _run(tmp_path, _pre(provs), stubs, pre=provs)
+    assert out["halted"] is None
+    assert max(c["peak"] for c in out["calls"] if c["kind"] == "peak") == 8
+    assert len([c for c in out["calls"] if c["kind"] == "agent" and c["opts"]["label"].startswith("research-leg:")]) == 10
+
+
+@needs_node
+def test_an_unanswered_commission_halts_knowledge_gap_naming_it_and_never_says_fix_the_agent(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    halt = {**_GAP_HALT, "reason": "unanswered: alpha/G1"}
+    out = _run(tmp_path, _pre(provs), _leg_stubs(_LEG_REPLY, halt), pre=provs)
+    assert out["halted"]["cause"] == "knowledge_gap" and out["basis"] == ""
+    action = out["halted"]["next_action"]
+    assert "alpha/G1 (decision alpha/D2): how does the cable constrain?" in action
+    assert "Fix the" not in action and "research leg could not answer" in action
+
+
+@needs_node
+def test_a_failing_specialist_leaves_the_verdict_to_the_gate(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    stubs = _leg_stubs(_LEG_REPLY, _GAP_HALT).replace(
+        "calls.push({ kind: 'agent', opts, prompt }); return",
+        "calls.push({ kind: 'agent', opts, prompt }); if (opts.label.startsWith('research-leg:')) throw new Error('boom'); return",
+    )
+    out = _run(tmp_path, _pre(provs), stubs, pre=provs)
+    assert out["halted"]["cause"] == "knowledge_gap"
+    assert [c["params"].get("answers") for c in out["calls"] if c["kind"] == "op"] == [None, True]
+
+
+@needs_node
+def test_the_end_of_run_slot_never_runs_the_research_leg(tmp_path: Path) -> None:
+    provs = [_prov("alpha", "aligner")]
+    out = _run(tmp_path, _end(provs), _leg_stubs(_LEG_REPLY, _OK_GATE), end=provs)
+    assert not [c for c in out["calls"] if c["kind"] == "agent" and c["opts"]["agentType"] == "coordinator:research-specialist"]
+    assert out["halted"]["cause"] == "output_malformed"

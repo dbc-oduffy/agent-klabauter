@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Never-fail client for the Klabauter host-hook shim (Codex and agy PreToolUse guard).
+"""Never-fail client for the Klabauter host-hook shim (Codex, agy, grok, muse and mistral PreToolUse guard).
 
 guard() imports coordinator_core.host_hooks.shim from the engine root into this interpreter and runs
 shim.run(host, stdin) on a daemon thread joined at one wall, so import, the warm-socket dial, the shim's
@@ -24,7 +24,7 @@ route: warm|cold|unreported, guards_evaluated, verdicts: [{guard, verdict}] in r
 row to host-guard-allows.jsonl beside it, from the shim's take_evaluation(); an engine without that accessor is
 "unreported". A degrade appends none there.
 
-CLI: unimatrix-host-guard.py --host codex|agy|grok [--engine-root PATH]
+CLI: unimatrix-host-guard.py --host codex|agy|grok|muse|mistral [--engine-root PATH]
   stdin: one hook payload. stdout: exactly one JSON line. stderr: `state`. Exit 0 always.
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 HOOK = "unimatrix-host-guard"
-NEUTRAL = {"agy": {"decision": "allow"}, "codex": {}, "grok": {}}
+NEUTRAL = {"agy": {"decision": "allow"}, "codex": {}, "grok": {}, "muse": {}, "mistral": {}}
 NEUTRAL_UNKNOWN = "neutral-unknown"
 EVALUATED_ALLOW = "evaluated-allow"
 EVALUATED_ALLOW_GUARDS = frozenset({"block-noncanonical-branch-creation"})
@@ -123,13 +123,15 @@ def _is_grok_decision(obj):
             and isinstance(inner.get("additionalContext", ""), str))
 
 
-def _valid_answer(host, obj):
+def _valid_answer(host, obj) -> bool:
     if not isinstance(obj, dict):
         return False
     if host == "agy":
         return obj.get("decision") in ("deny", "ask", "allow")
-    if host == "grok":
+    if host in ("grok", "muse"):
         return _is_grok_decision(obj)
+    if host == "mistral":
+        return obj == {} or obj.get("decision") in ("deny", "allow")
     return obj == {} or _is_codex_deny(obj) or _is_codex_advisory(obj)
 
 
@@ -363,7 +365,9 @@ def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pendin
             _record_allow(host, box.get("evaluation"), answer)
         if host == "codex" and (answer == {} or _is_codex_advisory(answer)):
             return answer, EVALUATED_ALLOW if _names_evaluated_guard(box.get("evaluation")) else NEUTRAL_UNKNOWN
-        if host == "grok" and answer.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+        if host in ("grok", "muse") and answer.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+            return answer, NEUTRAL_UNKNOWN
+        if host == "mistral" and answer.get("decision") != "deny":
             return answer, NEUTRAL_UNKNOWN
         # Trap: a non-deny agy answer is never forwarded as an ask (agy -p auto-approves it); it becomes an
         # allow that keeps the advisory reason and never counts as governance.

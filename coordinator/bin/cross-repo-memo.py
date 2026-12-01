@@ -157,6 +157,16 @@ def _no_console_kw() -> dict:
     return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
+def _seam_not_found(effect: str) -> RuntimeError:
+    """The engine-not-found refusal for a legacy stub; no direct-write fallback exists (DR-210)."""
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import NOT_FOUND, message
+
+    return RuntimeError(
+        message("cross-repo-memo", None, effect=effect + " There is no direct-write fallback.", cause=NOT_FOUND)
+    )
+
+
 _LAUNCHER_CMD_NAME = "cross-repo-memo.cmd"
 
 # C2b (docs/plans/2026-08-15-the-caret-fix-went-to-the-caller-that-never-
@@ -2744,12 +2754,7 @@ def _cmd_draft(args: argparse.Namespace) -> int:
         op-refusal all converge on the same `except RuntimeError` handler
         below.
         """
-        raise RuntimeError(
-            "agent-klabauter engine seam not found (the engine root unresolvable or "
-            "coordinator_core.invoke not importable) — the direct-write "
-            "fallback has been retired. Install/configure the agent-klabauter "
-            "engine to draft cross-repo memos."
-        )
+        raise _seam_not_found("The memo was not drafted.")
 
     # RECONCILE KEY, computed BEFORE dispatch because after a -32004 there is
     # nothing left to compute it from. `memo.draft` writes exactly one path —
@@ -3204,12 +3209,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
         op-refusal all converge on the same `except RuntimeError` handler
         below.
         """
-        raise RuntimeError(
-            "agent-klabauter engine seam not found (the engine root unresolvable or "
-            "coordinator_core.invoke not importable) — the direct-compute "
-            "fallback has been retired. Install/configure the agent-klabauter "
-            "engine to list outbox drafts."
-        )
+        raise _seam_not_found("The outbox was not listed.")
 
     try:
         result = cc_invoke.route_mutation(
@@ -3315,11 +3315,7 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
 
     def legacy_reconcile() -> None:
         """Fail-loud legacy stub — mirrors _cmd_list.legacy_list_outbox."""
-        raise RuntimeError(
-            "agent-klabauter engine seam not found (the engine root unresolvable or "
-            "coordinator_core.invoke not importable) — there is no direct-write "
-            "fallback. Install/configure the agent-klabauter engine to reconcile the outbox."
-        )
+        raise _seam_not_found("The outbox was not reconciled.")
 
     try:
         result = cc_invoke.route_mutation(
@@ -3516,12 +3512,7 @@ def _cmd_send(args: argparse.Namespace) -> int:
         op-refusal all converge on the same `except RuntimeError` handler
         below.
         """
-        raise RuntimeError(
-            "agent-klabauter engine seam not found (the engine root unresolvable or "
-            "coordinator_core.invoke not importable) — there is no direct-write "
-            "fallback (DR-210). Install/configure the agent-klabauter engine to send "
-            "cross-repo memos."
-        )
+        raise _seam_not_found("The memo was not sent.")
 
     try:
         _sent_copy = _sent_outbox_archive_path(_outbox_write_path(sender_root, topic))
@@ -3661,6 +3652,12 @@ def _print_receiver_file_absent(abs_receiver_path: str, acted_item: dict) -> boo
         or acted_item.get("anchored")
     )
     if anchored:
+        receiver_id = acted_item.get("to")
+        repo_name = (
+            _receiver_repo_key(receiver_id)[len("repos."):]
+            if isinstance(receiver_id, str) and receiver_id
+            else "<receiver>"
+        )
         print(
             f"cross-repo-memo: anchored, not materialized: {abs_receiver_path} "
             "is not on disk yet."
@@ -3669,7 +3666,7 @@ def _print_receiver_file_absent(abs_receiver_path: str, acted_item: dict) -> boo
             "cross-repo-memo: materializes when the receiver repo next runs "
             "`memo.heal_inbox` (its /workday-start handoff-housekeeping step, "
             "not at send time), or now via `cross-repo-memo sweep --apply "
-            "--repo <receiver>`; the memo is held by the anchor ref until then."
+            f"--repo {repo_name}`; the memo is held by the anchor ref until then."
         )
     else:
         print(
@@ -3699,10 +3696,7 @@ def _cmd_redeliver(args: argparse.Namespace) -> int:
         return 2
 
     def legacy_redeliver() -> None:
-        raise RuntimeError(
-            "agent-klabauter engine seam not found (the engine root unresolvable or "
-            "coordinator_core.invoke not importable) — there is no direct-write fallback (DR-210)."
-        )
+        raise _seam_not_found("The memo was not redelivered.")
 
     try:
         result = cc_invoke.route_mutation(
@@ -3774,10 +3768,7 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
         return 2
 
     def legacy_sweep() -> None:
-        raise RuntimeError(
-            "agent-klabauter engine seam not found (the engine root unresolvable or "
-            "coordinator_core.invoke not importable) — there is no direct-write fallback (DR-210)."
-        )
+        raise _seam_not_found("The sweep did not run.")
 
     try:
         result = cc_invoke.route_mutation("memo.sweep_ref_only", params, sender_root, legacy_sweep)
@@ -3963,12 +3954,7 @@ def _cmd_compose(args: argparse.Namespace) -> int:
                 State-2 op-refusal all converge on the same `except
                 RuntimeError` handler below.
                 """
-                raise RuntimeError(
-                    "agent-klabauter engine seam not found (the engine root unresolvable or "
-                    "coordinator_core.invoke not importable) — the direct-write "
-                    "fallback has been retired. Install/configure the agent-klabauter "
-                    "engine to compose cross-repo memos."
-                )
+                raise _seam_not_found("The memo was not composed.")
 
             try:
                 result = cc_invoke.route_mutation(
@@ -4557,12 +4543,7 @@ def main(argv: list[str] | None = None) -> int:
             op-refusal all converge on the same `except RuntimeError` handler
             below.
             """
-            raise RuntimeError(
-                "agent-klabauter engine seam not found (the engine root unresolvable or "
-                "coordinator_core.invoke not importable) — the direct-compute "
-                "fallback has been retired. Install/configure the agent-klabauter "
-                "engine to check memo addressees."
-            )
+            raise _seam_not_found("The addressees were not checked.")
 
         try:
             result = cc_invoke.route_mutation(
@@ -4641,12 +4622,7 @@ def main(argv: list[str] | None = None) -> int:
             op-refusal all converge on the same `except RuntimeError` handler
             below.
             """
-            raise RuntimeError(
-                "agent-klabauter engine seam not found (the engine root unresolvable or "
-                "coordinator_core.invoke not importable) — the direct-compute "
-                "fallback has been retired. Install/configure the agent-klabauter "
-                "engine to list memo receivers."
-            )
+            raise _seam_not_found("The receivers were not listed.")
 
         try:
             result = cc_invoke.route_mutation(

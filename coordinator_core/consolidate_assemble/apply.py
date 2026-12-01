@@ -327,15 +327,6 @@ def apply(
 
     resolved_sid = _resolve_explicit_session_id(session_id)
     if resolved_sid is None:
-        # Non-Claude launchers (Vibe/mistral among them) carry no Claude-slot
-        # env var; fall back to the engine's canonical ladder, which also
-        # reads the native slots (COORDINATOR_AGENT_SESSION and friends) with
-        # their vendor-namespaced canonicalization. Still fail-closed: warm
-        # with nothing carried, or cold with nothing set, resolves to "".
-        from coordinator_core.session.core import attributable_session_id
-
-        resolved_sid = attributable_session_id() or None
-    if resolved_sid is None:
         return APPLY_EXIT_TRANSPORT_FAIL, {
             "error": (
                 "no session id resolvable via --session-id, "

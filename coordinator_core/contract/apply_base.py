@@ -616,16 +616,24 @@ def resolve_explicit_session_id(
     refusal, which is the correct outcome: an `apply` that cannot name its own
     session must not mutate lineage under a stranger's.
 
-    Cold is byte-identical to before: nothing binds the warm flag, so the env
-    walk below is reached exactly as it always was, and there `os.environ` IS the
-    caller's own. `session.core.attributable_session_id` is the same policy for
+    Cold reaches the env walk below, where `os.environ` IS the caller's own:
+    the per-consumer `env_read_order` first, then
+    `session.core.NATIVE_SESSION_ENV_PRECEDENCE` (vendor launchers such as Vibe
+    carry only `COORDINATOR_AGENT_SESSION`), canonicalized by
+    `canonical_session_env_value`. Nothing set resolves to `None`.
+    `session.core.attributable_session_id` is the same policy for
     consumers that resolve through `resolve_session_id`; this function cannot
     delegate to it because `env_read_order` is a per-consumer ladder and the
     tier-4 sentinel `resolve_session_id` may reach is refused here by design.
     """
     if session_id:
         return session_id
-    from coordinator_core.session.core import carried_session_id, in_warm_served_request
+    from coordinator_core.session.core import (
+        NATIVE_SESSION_ENV_PRECEDENCE,
+        canonical_session_env_value,
+        carried_session_id,
+        in_warm_served_request,
+    )
 
     if in_warm_served_request():
         return carried_session_id() or None
@@ -633,6 +641,10 @@ def resolve_explicit_session_id(
         val = os.environ.get(env_var, "").strip()
         if val:
             return val
+    for name in NATIVE_SESSION_ENV_PRECEDENCE:
+        val = os.environ.get(name, "").strip()
+        if val:
+            return canonical_session_env_value(name, val)
     return None
 
 

@@ -351,9 +351,9 @@ def test_send_to_a_mirror_whose_far_relay_failed_is_undelivered_not_sent(monkeyp
 
 def test_send_to_a_mirror_the_relay_delivered_is_sent(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
-    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True})
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and "sent to fe" in capsys.readouterr().out
+    assert rc == 0 and "delivered to fe" in capsys.readouterr().out
 
 
 def test_list_never_calls_a_mirror_only_route_ready(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -548,19 +548,19 @@ def test_send_over_a_mirror_only_forward_says_mirrored_not_delivered_and_no_reac
 
 def test_send_to_a_mirror_a_bridge_delivered_keeps_its_reached_note(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
-    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "box": "machine-a", "transport": "ssh"})
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "box": "machine-a", "transport": "ssh", "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True, "reached": "fe", "reached_box": "machine-a"},
                  ["--to", "fe", "hi"])
     out = capsys.readouterr().out
-    assert rc == 0 and "sent to fe (reached fe on machine-a)" in out and "mirrored" not in out
+    assert rc == 0 and "delivered to fe (reached fe on machine-a)" in out and "mirrored" not in out
 
 
 def test_send_whose_reader_had_not_drained_carries_the_relay_advisory(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
     adv = "delivered-unconfirmed: write completed, reader had not drained within the flush deadline"
-    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "advisory": adv})
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "advisory": adv, "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and f"sent to fe{us._route_note({})} [{adv}]" in capsys.readouterr().out
+    assert rc == 0 and f"delivered to fe{us._route_note({})} [{adv}]" in capsys.readouterr().out
 
 
 def test_send_to_a_mirror_with_no_recorded_outcome_is_undelivered_and_exits_one(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -685,16 +685,16 @@ def test_a_mirror_unmirrored_during_the_send_still_reports_the_bridges_failed_ro
 
 
 def test_a_mirror_unmirrored_during_the_send_still_confirms_the_bridges_ok_row(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _mirror_unmirrored_by_the_send(monkeypatch, tmp_path, {"ok": True})
+    _mirror_unmirrored_by_the_send(monkeypatch, tmp_path, {"ok": True, "injected": True, "reached_session": "s1"})
     assert us.main(["--to", "grp", "hi"]) == 0
-    assert "sent to grp" in capsys.readouterr().out
+    assert "delivered to grp" in capsys.readouterr().out
 
 
 def test_sent_and_undelivered_lines_name_the_recorded_box_and_transport(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
-    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "box": "macmini", "transport": "tunnel"})
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "box": "macmini", "transport": "tunnel", "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and "sent to fe [box macmini, transport tunnel]" in capsys.readouterr().out
+    assert rc == 0 and "delivered to fe [box macmini, transport tunnel]" in capsys.readouterr().out
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": False, "error": "boom", "box": "macmini", "transport": "ssh"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
     assert rc == 1 and "undelivered: fe: boom [box macmini, transport ssh]" in capsys.readouterr().err
@@ -702,9 +702,9 @@ def test_sent_and_undelivered_lines_name_the_recorded_box_and_transport(monkeypa
 
 def test_a_row_from_an_older_bridge_prints_box_unknown(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
-    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True})
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and "sent to fe [box unknown]" in capsys.readouterr().out
+    assert rc == 0 and "delivered to fe [box unknown]" in capsys.readouterr().out
 
 
 def test_settle_wait_outlasts_the_bridges_far_leg() -> None:
@@ -947,3 +947,19 @@ def test_list_prints_one_legend_line_for_session_and_ready(monkeypatch, capsys) 
     lines = [ln for ln in out if ln.startswith("STATE ready:")]
     assert rc == 0 and len(lines) == 1 and "session:" in lines[0] and "next turn" in lines[0]
     assert out.index(lines[0]) < out.index("Send with unimatrix-send.py --to <listed-name> <message>.")
+
+
+def test_send_with_a_native_target_and_a_session_name_carries_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(us, "own_target", lambda *a, **k: "origin")
+    monkeypatch.setattr(us, "own_session_name", lambda *a, **k: "mac-claude")
+    rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "x", "hi"])
+    assert rc == 0
+    assert fake.reqs[0]["as_target"] == "origin" and fake.reqs[0]["as_session"] == "mac-claude"
+
+
+def test_send_with_neither_target_nor_session_name_carries_no_as_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(us, "own_target", lambda *a, **k: "")
+    monkeypatch.setattr(us, "own_session_name", lambda *a, **k: "")
+    monkeypatch.setattr(us, "_vibe_route", lambda target: "")
+    rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "x", "hi"])
+    assert rc == 0 and "as_session" not in fake.reqs[0]

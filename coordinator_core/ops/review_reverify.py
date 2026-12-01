@@ -109,7 +109,7 @@ counts as empty), or one in optional ``leg_passed`` (ids the run's own test leg 
 ``_rerun_alone`` runs it in the real tree is a mirror artefact, not a verdict on the run: it lands in
 ``mirror_only_red`` and, as ``{node: [its test file]}``, in ``foreign_red``, so it never blocks. A suspect id
 that is also red in the tree, or whose rerun could not run, classes nothing and keeps blocking.
-A failing id in a write-set test file (manifest or edited, not created) that no base verdict covers
+A failing id in any test file but a created one (write-set or not) that no base verdict covers
 (not in ``failing_at_base``, not ruled or recorded, and no ``base_export_path`` named, even an unreadable one) is measured at the run
 base in ONE batched export run (``reverify_base_measure.measure_ids``, needs a 40-hex base): red at base
 joins ``failing_at_base`` (so ``pre_existing``), green stays the run's own, and an unmeasurable base keeps
@@ -1544,11 +1544,10 @@ def review_reverify(
             explicit_base |= set(ruled)
         recorded_pre = {str(n) for n in prior["pre_existing"]}
         prior_red = already | recorded_pre
-        write_set = {*rels, *edited, *created_set} - created_set
         to_measure = [
             n for n in ids
             if n not in explicit_base and n not in owned and n not in prior_red
-            and _node_file(n) in write_set and not base_export_path
+            and _node_file(n) not in created_set and not base_export_path
         ]
         base_red, base_green_here, base_measure_error = _measure_at_base(repo_root, manifest, base, prior, to_measure)
         head_red, head_record, head_measure_error = _red_at_head(repo_root, manifest, base, prior, base_green_here)

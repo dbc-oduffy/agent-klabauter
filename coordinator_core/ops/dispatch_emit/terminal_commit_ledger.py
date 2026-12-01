@@ -564,6 +564,36 @@ def _requirement_trailers(open_rows: Sequence[dict]) -> list:
     ]
 
 
+_BLOCKED_OPEN_PREFIXES = ("withheld_by ", "awaiting_operator ", "owed-after-publish ")
+
+
+def _land_em_blocked_rows(result: dict, verdict: object, gated: Sequence[str], operator: Optional[Mapping]) -> dict:
+    """``result`` with a failure dropped when its row is a ``not_met`` row whose only gap is a blocked EM-run
+    chunk: it is already listed open as withheld or owed (``judge`` still fails a PM row for it), or it is
+    ``owed_by`` gated chunks only, which then lists open as ``owed-external <ids>``. Any other failure stays."""
+    items = verdict.get("items") if isinstance(verdict, Mapping) else None
+    rows = {str(i.get("id")): i for i in items if isinstance(i, Mapping)} if isinstance(items, list) else {}
+    open_by = {str(o["id"]): o for o in result["open"]}
+    blocked = set(gated) | set(operator or ())
+    kept, added = [], []
+    for f in result["failures"]:
+        row = rows.get(str(f["id"]))
+        listed = open_by.get(str(f["id"]))
+        owed = row.get("owed_by") if row is not None else None
+        if row is None or row.get("status") != "not_met":
+            kept.append(f)
+        elif listed is not None and f["reason"] == listed["reason"] and f["reason"].startswith(_BLOCKED_OPEN_PREFIXES):
+            continue
+        elif (
+            listed is None and str(f["reason"]).startswith("not met") and isinstance(owed, list) and owed
+            and all(isinstance(o, str) and o in blocked for o in owed)
+        ):
+            added.append({"id": f["id"], "reason": f"owed-external {', '.join(owed)}"})
+        else:
+            kept.append(f)
+    return {**result, "pass": not kept, "failures": kept, "open": [*result["open"], *added]}
+
+
 def _ledger_gate(
     worktree_root: Path, run_dir: Path, verdict: object, manifest_path: Optional[Path] = None,
     gated: Optional[Sequence[str]] = None, operator: Optional[dict] = None,
@@ -624,6 +654,7 @@ def _ledger_gate(
         review_verdicts=review_floor.verdict_count(inline_review, sidecar_root or worktree_root),
         note_ids=requirements_ledger.note_ids(run_dir), mended=mended, inline_review=inline_review,
     )
+    result = _land_em_blocked_rows(result, verdict, gated, operator)
     since_halt: dict = {}
     if resume_ledger is not None:
         resume_ledger = pre_halt_credit.with_notes(resume_ledger, requirements_ledger.read_notes(run_dir))

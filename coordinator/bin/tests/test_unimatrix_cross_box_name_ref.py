@@ -325,6 +325,7 @@ def test_concurrent_cli_sends_to_one_mirror_get_their_own_outcomes(tmp_path, mon
         ids[accepted] = frame["msg_id"]
         if accepted:
             bridge.record_delivery({"target": target, "at": time.time(), "ok": True,
+                                    "injected": True, "reached_session": "far-sid",
                                     "digest": hashlib.sha256(line).hexdigest()})
         else:
             bridge._record_outcome(line, target, "now", 0, "far refused second-message")
@@ -342,7 +343,7 @@ def test_concurrent_cli_sends_to_one_mirror_get_their_own_outcomes(tmp_path, mon
         loop.close()
     output = capsys.readouterr()
     assert ids[True] != ids[False]
-    assert f"sent to {TARGET}" in output.out
+    assert f"delivered to {TARGET}" in output.out
     assert f"undelivered: {TARGET}: far refused second-message" in output.err
 
 
