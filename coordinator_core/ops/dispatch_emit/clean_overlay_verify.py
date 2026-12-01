@@ -849,6 +849,17 @@ def _drop(mroot: Path) -> None:
         shutil.rmtree(mroot, ignore_errors=True)
 
 
+def _refuse_source_targets(root: Path, *targets: Path) -> None:
+    """Raise `SourceRootTargetError` when any of `targets` equals or contains `root` or a registered repo root;
+    called before every mirror write or delete."""
+    from coordinator_core.install.rag_fleet_registration import fleet_repo_roots
+    from coordinator_core.percolate.output_root_guard import refuse_source_root
+
+    roots = [root, *fleet_repo_roots().values()]
+    for target in targets:
+        refuse_source_root(target, roots=roots)
+
+
 def _slot_rank(mroot: Path) -> int:
     """0 for a warm full slot, 1 for a warm scoped one, 2 for a cold one (no recorded commit); read from state.json."""
     if _state_read(mroot) is None:
@@ -896,6 +907,7 @@ def reset_mirror(root: Path) -> None:
         mroot = mirror_root(root, slot)
         if not mroot.exists():
             continue
+        _refuse_source_targets(root, mroot)
         wait = export_step_timeout_s()
         try:
             with held_lock(mroot, timeout=wait, holder_label="clean-overlay-reset"):
@@ -958,6 +970,7 @@ def _build(root: Path, mroot: Path, leg: LegHook, scoped: bool = False) -> Path:
     """A fresh `clone --shared --no-checkout` of `root` as the mirror worktree `<mroot>/<repo name>`; a full
     mirror (`scoped` False) keeps the run-artifact trees out of its worktree."""
     dest = mroot / root.resolve().name
+    _refuse_source_targets(root, mroot, dest)
     _drop(mroot)
     mroot.mkdir(parents=True, exist_ok=True)
     with leg("clone"):
@@ -1275,6 +1288,7 @@ def _overlay(
     mirror, paths under its sparse-excluded trees are skipped. Returns `(paths written, the mirror's new tree
     sha)`; no write leaves the state at `sha`. A scoped mirror's recorded tree holds only its closure, which
     `_advance` filters by. Raises `_MirrorStale` when git cannot record the overlay."""
+    _refuse_source_targets(root, dest)
     todo: list = []
     for rel in rels:
         if closure is None and rel.startswith(_SPARSE_EXCLUDE):

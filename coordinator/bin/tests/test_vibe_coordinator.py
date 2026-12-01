@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -259,6 +260,7 @@ def _main(argv):
 def _follower_spy(monkeypatch, *, tty=True):
     events = []
     monkeypatch.setattr(vc, "_on_terminal", lambda: tty)
+    monkeypatch.setattr(vc, "run_under_bar", lambda argv: None)
     monkeypatch.setattr(vc.subprocess, "Popen", lambda argv, **kw: events.append(("popen", argv, kw)))
 
     def execvp(f, argv):
@@ -282,12 +284,116 @@ def test_interactive_launch_starts_exactly_one_follower_before_the_exec(monkeypa
     assert events[0][2]["process_group"] == 0 and events[0][2]["stdin"] is vc.subprocess.DEVNULL
 
 
-def test_follower_command_carries_no_engine_path_and_no_pty_proxy(monkeypatch):
+def test_follower_command_carries_no_engine_path(monkeypatch):
     events = _follower_spy(monkeypatch)
     _main([])
     argv = events[0][1]
     assert not any("claude-klabauter" in a or "agent-klabauter" in a or "--engine-root" in a for a in argv)
     assert events[1][1][0] == "/usr/local/bin/vibe"
+
+
+def _proxy_spy(monkeypatch, result):
+    """Interactive POSIX launch with the shared helper's run_with_bar replaced; returns the events list."""
+    monkeypatch.syspath_prepend(str(BIN.parent))
+    from _unimatrix import pty_bar
+
+    events = _follower_spy(monkeypatch)
+    monkeypatch.setattr(vc, "run_under_bar", _REAL_RUN_UNDER_BAR)
+    monkeypatch.setattr(pty_bar, "run_with_bar",
+                        lambda command, line_for, **kw: events.append(("bar", command, line_for)) or result)
+    return events
+
+
+_REAL_RUN_UNDER_BAR = vc.run_under_bar
+
+
+def test_interactive_posix_launch_runs_vibe_under_the_bar_with_no_follower_and_no_exec(monkeypatch):
+    events = _proxy_spy(monkeypatch, 7)
+    assert vc.main(["--trust"]) == 7
+    assert [e[0] for e in events] == ["bar"]
+    assert events[0][1][0] == "/usr/local/bin/vibe" and "--trust" in events[0][1]
+
+
+def test_a_none_bar_result_keeps_the_follower_and_exec_path(monkeypatch):
+    events = _proxy_spy(monkeypatch, None)
+    _main([])
+    assert [e[0] for e in events] == ["bar", "popen", "exec"]
+
+
+def test_the_bar_line_is_the_companion_status_line_for_the_mistral_session_under_the_shim(monkeypatch):
+    from _unimatrix import status_bar_line
+
+    events = _proxy_spy(monkeypatch, 0)
+    seen = []
+    monkeypatch.setattr(status_bar_line, "line_for_pid",
+                        lambda vendor, pid, render=None: seen.append((vendor, pid, render)) or "L")
+    vc.main([])
+    line_for = events[-1][2]
+    assert line_for(4242) == "L"
+    vendor, pid, render = seen[0]
+    assert (vendor, pid) == ("mistral", 4242)
+    assert render.__name__ == "status_line" and render.__module__ == "vibe_status_companion"
+
+
+@pytest.mark.parametrize("argv", [["-p", "hi"], ["--prompt=hi"]])
+def test_headless_never_runs_under_the_bar(monkeypatch, argv):
+    events = _proxy_spy(monkeypatch, 0)
+    _main(argv)
+    assert [e[0] for e in events] == ["exec"]
+
+
+def test_windows_never_runs_under_the_bar(monkeypatch):
+    events = _proxy_spy(monkeypatch, 0)
+    monkeypatch.setattr(vc.os, "name", "nt")
+    monkeypatch.setattr(vc.subprocess, "run", lambda argv, **kw: events.append(("run", argv)) or type("R", (), {"returncode": 0})())
+    _main([])
+    assert [e[0] for e in events] == ["popen", "run"]
+
+
+def test_registration_and_active_lock_resolve_when_vibe_is_a_grandchild_of_the_shim(tmp_path, monkeypatch):
+    import subprocess as sp
+    import time
+
+    pytest.importorskip("psutil")
+    monkeypatch.syspath_prepend(str(BIN.parent))
+    from _unimatrix import status_bar_line as sbl
+
+    spec2 = importlib.util.spec_from_file_location("vibe_status_companion_gc", BIN.parent / "vibe-status-companion.py")
+    vsc = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(vsc)
+
+    child = sp.Popen([sys.executable, "-c",
+                      "import subprocess,sys,time;g=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']);"
+                      "print(g.pid,flush=True);time.sleep(30)"], stdout=sp.PIPE, text=True)
+    try:
+        grandchild = int(child.stdout.readline())
+        home = tmp_path / "vibe-home"
+        active = home / "logs" / "session" / "active"
+        active.mkdir(parents=True)
+        (active / "sid-1.lock.json").write_text(json.dumps({"session_id": "sid-1", "process_id": grandchild}))
+        shim_pid = os.getpid()
+        assert vsc.owned_session(home, shim_pid, {shim_pid, child.pid, grandchild}) == "sid-1"
+        assert vsc.owned_session(home, shim_pid) == "sid-1"
+
+        class Registry:
+            rows = {"sid-1": {"session_id": "sid-1", "provider": "mistral", "pid": grandchild, "name": "addr", "observed_at": 1.0}}
+            snapshot = classmethod(lambda cls: dict(cls.rows))
+            lookup = classmethod(lambda cls, sid: cls.rows.get(sid))
+
+        monkeypatch.setattr(sbl, "_registry", lambda: Registry)
+        sbl._lines.clear()
+        sbl._matched.clear()
+        assert sbl.line_for_pid("mistral", shim_pid, render=lambda sid: f"shown-{sid}") == "shown-sid-1"
+        sbl._lines.clear()
+        sbl._matched.clear()
+        assert sbl.line_for_pid("mistral", 2**30, render=lambda sid: "x") == "vibe · starting"
+    finally:
+        for pid in (grandchild, child.pid):
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
+        child.wait()
 
 
 @pytest.mark.parametrize("argv", [["-p", "hi"], ["--prompt=hi"]])

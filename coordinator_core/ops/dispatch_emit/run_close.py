@@ -70,7 +70,7 @@ _TOKEN_EDGES = "\"'()[]{}<>,;`"
 def _unhygienic_token(text: str) -> Optional[str]:
     for raw in text.split():
         token = raw.strip(_TOKEN_EDGES)
-        if "\\" in token or token.startswith("/") or _DRIVE.match(token):
+        if "\\" in token or (token.startswith("/") and token != "/") or _DRIVE.match(token):
             return token
     return None
 

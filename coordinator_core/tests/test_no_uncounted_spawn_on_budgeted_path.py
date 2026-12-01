@@ -466,6 +466,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/ops/dispatch_emit/docs_check_gate_op.py",
         ("_handler",),
     ),
+    "dispatch.research_belt_gate": (
+        "coordinator_core/ops/dispatch_emit/research_belt_gate_op.py",
+        ("_handler",),
+    ),
     "hooks.preuse_bash_dispatch": (
         "coordinator_core/hooks/preuse_bash_dispatch.py",
         ("_handler",),

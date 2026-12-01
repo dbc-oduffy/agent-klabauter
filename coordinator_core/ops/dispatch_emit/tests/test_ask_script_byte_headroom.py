@@ -123,3 +123,14 @@ def test_literal_text_in_run_commit_split_keeps_headroom_under_the_runner_cap(mo
         f"unhoisted, unstaged in-run-commit split is {n} bytes; bar is {bar} "
         f"({_RUNNER_CAP}-byte runner cap less {_LITERAL_TEXT_HEADROOM_BYTES})"
     )
+
+
+def test_bare_ask_with_both_research_belt_slots_and_two_providers_stays_under_the_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    providers = [
+        {"plugin": name, "agent_type": f"{name}:worker", "model": "sonnet", "min_sizing": "M",
+         "research_items_any_size": False, "any_size": False, "missing": False}
+        for name in ("alpha-plug", "beta-plug")
+    ]
+    monkeypatch.setattr(ask_compose, "_resolve_belts", lambda *_a, **_k: (providers, providers, []))
+    n = measured_bare_ask_bytes(monkeypatch)
+    assert n <= _CEILING, f"bare ask with research-belt legs is {n} bytes; ceiling is {_CEILING} (90% of the runner cap)"

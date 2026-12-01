@@ -95,10 +95,10 @@ def _closure(root: str) -> set[str]:
     return seen
 
 
-def test_admitted_percolate_set_is_the_guard_closure_plus_shadow_store():
+def test_admitted_percolate_set_is_the_guard_closure_plus_shadow_store_and_output_root_guard():
     admitted = _declared_admit()
     percolate_closure = {m for m in _closure(f"{_PKG}.guards") if m.startswith(_PKG)}
-    assert admitted - percolate_closure == {f"{_PKG}.shadow_store"}
+    assert admitted - percolate_closure == {f"{_PKG}.shadow_store", f"{_PKG}.output_root_guard"}
     assert percolate_closure <= admitted
 
 

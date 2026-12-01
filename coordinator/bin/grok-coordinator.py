@@ -433,7 +433,39 @@ def _inherit_redirected_stdio() -> dict[str, int]:
     }
 
 
+def _run_with_status_bar(mod, argv: list[str], enroll: bool) -> int | None:
+    """POSIX interactive launch on a one-row-shorter pty with the status bar on the last row; None keeps the plain launch."""
+    if os.name == "nt":
+        return None
+    bin_dir = str(Path(__file__).resolve().parent)
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    try:
+        from _unimatrix import pty_bar, status_bar_line
+    except ImportError:
+        return None
+    stop = threading.Event()
+    watchers: list[threading.Thread] = []
+
+    def on_start(proc) -> None:
+        if enroll:
+            watcher = threading.Thread(target=_hold_inbox, args=(mod, proc.pid, stop), daemon=True)
+            watchers.append(watcher)
+            watcher.start()
+
+    pty_bar.drop_owned()
+    try:
+        return pty_bar.run_with_bar(argv, lambda pid: status_bar_line.line_for_pid("grok", pid), on_start=on_start)
+    finally:
+        stop.set()
+        for watcher in watchers:
+            watcher.join(timeout=2)
+
+
 def _run_interactive(mod, argv: list[str], enroll: bool) -> int:
+    barred = _run_with_status_bar(mod, argv, enroll)
+    if barred is not None:
+        return barred
     stdio = _inherit_redirected_stdio()
     child = subprocess.Popen(argv, **stdio)
     job = bind_kill_on_close(child.pid)  # the handle must outlive this call: closing it kills grok

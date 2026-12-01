@@ -570,6 +570,21 @@ def _marketplace_style_plugin_roster(plugins_root: Path) -> "set":
     return {key for key, _ in _marketplace_style_plugin_pairs(plugins_root)}
 
 
+def _install_roots(manifest_key: str, install_path: str) -> "list[Path]":
+    """`installPath`, then the nested plugin directory its `marketplace.json` names; never raises."""
+    root = Path(install_path)
+    roots = [root]
+    try:
+        from coordinator_core.ops.dispatch_emit.plugin_review_overlay import _marketplace_entry_root
+
+        nested = _marketplace_entry_root(manifest_key, root) if root.is_dir() else root
+    except Exception:  # noqa: BLE001 -- a roster read never denies the fleet on a lookup failure
+        return roots
+    if nested != root:
+        roots.append(nested)
+    return roots
+
+
 def _manifest_style_plugin_pairs(plugins_root: Path) -> "list[Tuple[str, Path]]":
     """Leg 4 -- the authoritative `installed_plugins.json` manifest
     (`version: 2`): `plugins["<plugin>@<marketplace>"]` -> list of entries
@@ -621,16 +636,16 @@ def _manifest_style_plugin_pairs(plugins_root: Path) -> "list[Tuple[str, Path]]"
             install_path = entry.get("installPath")
             if not isinstance(install_path, str) or not install_path:
                 continue
-            install_root = Path(install_path)
-            for candidate_agents_dir in (install_root / "agents", install_root / "plugin" / "agents"):
-                if not candidate_agents_dir.is_dir():
-                    continue
-                try:
-                    agent_files = list(candidate_agents_dir.glob("*.md"))
-                except OSError:
-                    continue  # unreadable agents dir; skip it
-                for md_path in agent_files:
-                    pairs.append((f"{namespace}:{md_path.stem}", md_path))
+            for install_root in _install_roots(manifest_key, install_path):
+                for candidate_agents_dir in (install_root / "agents", install_root / "plugin" / "agents"):
+                    if not candidate_agents_dir.is_dir():
+                        continue
+                    try:
+                        agent_files = list(candidate_agents_dir.glob("*.md"))
+                    except OSError:
+                        continue  # unreadable agents dir; skip it
+                    for md_path in agent_files:
+                        pairs.append((f"{namespace}:{md_path.stem}", md_path))
     return pairs
 
 
@@ -1002,8 +1017,8 @@ def _plugin_definition_candidates(plugins_root: Path, plugin: str, stem: str) ->
             for entry in entries:
                 install = entry.get("installPath") if isinstance(entry, dict) else None
                 if isinstance(install, str) and install:
-                    root = Path(install)
-                    found += [root / "agents" / f"{stem}.md", root / "plugin" / "agents" / f"{stem}.md"]
+                    for root in _install_roots(key, install):
+                        found += [root / "agents" / f"{stem}.md", root / "plugin" / "agents" / f"{stem}.md"]
     try:
         found += sorted((plugins_root / "cache").glob(f"*/{plugin}/*/agents/{stem}.md"), reverse=True)
         found += sorted((plugins_root / "marketplaces").glob(f"*/plugins/{plugin}/agents/{stem}.md"))

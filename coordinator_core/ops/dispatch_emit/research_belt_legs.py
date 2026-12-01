@@ -1,0 +1,324 @@
+"""JS legs for the plugin-declared research-belt slots, shared by every composed script.
+
+Pure functions from `research_belts.resolve` providers to script lines. Providers of a slot run in
+parallel and settle together, then `dispatch.research_belt_gate` judges their outputs once; every
+failure is reported and the first in plugin order names the halt. With no provider every function
+returns `[]`, so the composed bytes equal those of a script without the feature.
+"""
+from __future__ import annotations
+
+import json
+from typing import Iterable
+
+from coordinator_core.ops.dispatch_emit import emit as _emit
+from coordinator_core.ops.dispatch_emit.ask_contract import (
+    BELT_CAUSE_AGENT_FAILED,
+    BELT_CAUSE_AGENT_MISSING,
+    BELT_CAUSE_KNOWLEDGE_GAP,
+    BELT_CAUSE_OUTPUT_MALFORMED,
+    BELT_CAUSE_OUTPUT_MISSING,
+    HALT_RESEARCH_BELT,
+)
+from coordinator_core.ops.workflow_scaffold import _js_string_literal as _lit
+
+OP_RESEARCH_BELT_GATE = "dispatch.research_belt_gate"
+BLOCK_CHAR_CAP = 4000
+BASIS_MARK = "## Corpus basis (cite a decision id for every implementation choice)"
+FOUND_MARK = "## Research found material (re-open each cite; do not trust the summary)"
+_RELAY_AGENT_TYPE = "coordinator:op-relay"
+_RELAY_EFFORT = "low"
+_CAUSES = (
+    BELT_CAUSE_AGENT_MISSING,
+    BELT_CAUSE_AGENT_FAILED,
+    BELT_CAUSE_OUTPUT_MISSING,
+    BELT_CAUSE_OUTPUT_MALFORMED,
+    BELT_CAUSE_KNOWLEDGE_GAP,
+)
+
+_HELPERS_JS = r"""
+let _beltBasis = '';
+let _beltFound = '';
+let _beltReport = { thin: [], findings: [], issues: __ISSUES__ };
+const _BELT_CAUSES = __CAUSES__;
+const _BELT_CAP = __CAP__;
+const _beltQuote = (v) => String(typeof v === 'string' ? v : (v && v.message) ? v.message : JSON.stringify(v ?? null)).trim().slice(0, 400);
+const _beltBound = (mark, body) => {
+  const text = String(body ?? '').trim();
+  const room = _BELT_CAP - mark.length - 2;
+  if (!text || room <= 0) return '';
+  let out = text;
+  if (text.length > room) {
+    const head = text.slice(0, room);
+    let end = -1;
+    for (const m of head.matchAll(/[.!?](?=\s)|\n/g)) end = m.index + m[0].length;
+    out = (end > 0 ? head.slice(0, end) : head).trimEnd();
+  }
+  return out ? mark + '\n\n' + out : '';
+};
+const _beltIds = (v) => (Array.isArray(v) ? v : []).map((x) => String(x)).filter(Boolean);
+const _beltBasisClause = (reply, basisPath) => {
+  const ids = _beltIds(reply && reply.decision_ids);
+  if (!ids.length) return '';
+  const low = _beltIds(reply.low_confidence_ids);
+  const gaps = _beltIds(reply.gap_ids);
+  return _beltBound(__BASIS_MARK__, 'The pre-planning research is at ' + basisPath + '. Decision ids: ' + ids.join(', ') + '. '
+    + (low.length ? 'Low-confidence ids, ground these before you build on them: ' + low.join(', ') + '. ' : '')
+    + (gaps.length ? 'Gap ids: ' + gaps.join(', ') + '. ' : '')
+    + 'Name the id each implementation choice follows; a choice with no id is a guess.');
+};
+const _beltFoundBlock = (reply, foundPath) => {
+  const rows = (Array.isArray(reply && reply.findings) ? reply.findings : []).filter((f) => f && typeof f === 'object');
+  if (!rows.length) return '';
+  const lines = rows.map((f) => '- ' + [f.tool, f.query, f.cite].filter((x) => x !== undefined && x !== null && String(x) !== '').map(String).join(' | ')
+    + ((f.summary ?? f.claim ?? f.finding) ? ' :: ' + String(f.summary ?? f.claim ?? f.finding) : ''));
+  return _beltBound(__FOUND_MARK__, 'Full record: ' + foundPath + '\n' + lines.join('\n'));
+};
+const _beltWithReply = (reason, cause, text) => (text && (cause === 'output_missing' || cause === 'output_malformed')
+  ? reason + ' (provider reply: ' + _beltQuote(text) + ')' : reason);
+const _beltNextAction = (f, slot) => {
+  if (f.abstained) return 'The ' + f.plugin + ' plugin declares this ' + slot + ' agent and owns the fit mismatch it abstained on; fix its declaration or agent there, since a refire alone repeats it.';
+  if (f.cause !== 'knowledge_gap') return 'Fix the ' + slot + ' research-belt agent or its output, then refire the run.';
+  const rows = (Array.isArray(f.commissions) ? f.commissions : []).map((c) => {
+    if (typeof c === 'string') return c;
+    if (!c || typeof c !== 'object') return '';
+    return [c.id, c.decision_id ? '(decision ' + c.decision_id + ')' : '', c.question ? ': ' + c.question : ''].filter((x) => x !== undefined && x !== null && x !== '').join(' ').replace(' :', ':');
+  }).filter(Boolean);
+  return 'The corpus cannot support this run. Commission ' + (rows.length ? rows.join('; ') : 'the research the gate names') + ' (raised by the ' + f.plugin + ' provider), then refire the run.';
+};
+const _beltOpCmd = (op, p) => 'coordinator-invoke ' + op + " '" + String(JSON.stringify(p)).replace(/'/g, "'\\''") + "'";
+async function _beltGate(params, phase) {
+  if (typeof engineOp === 'function') return await engineOp(__OP__, params);
+  const r = await agent(__RELAY_HEAD__ + _beltOpCmd(__OP__, params) + __RELAY_TAIL__ + (typeof _beltSidecar === 'string' ? _beltSidecar : ''),
+    { label: 'research-belt-gate', phase, agentType: __RELAY_TYPE__, __RELAY_MODEL__, effort: __RELAY_EFFORT__, op_id: __OP__,
+      schema: { type: 'object', properties: { verdict: { type: 'string' } }, additionalProperties: true } });
+  if (typeof r === 'string') { try { return JSON.parse(r); } catch (e) { return null; } }
+  return r;
+}
+async function _beltLeg(slot, providers, promptOf, opts) {
+  const failures = [];
+  const order = providers.map((p) => p.plugin);
+  const settled = await Promise.allSettled(providers.map(async (p) => {
+    if (p.missing) return { p, cause: 'agent_missing', reason: p.agent_type + ' is declared by ' + p.plugin + ' but is not installed' };
+    if (!opts.spawn) return { p, ok: true };
+    let reply = null;
+    try {
+      reply = await agent(promptOf(p) + (typeof _beltSidecar === 'string' ? _beltSidecar : ''),
+        { label: slot + ':' + p.plugin, phase: opts.phase, agentType: p.agent_type, model: p.model });
+    } catch (e) { return { p, cause: 'agent_failed', reason: 'threw: ' + _beltQuote(e) }; }
+    const text = typeof reply === 'string' ? reply : (reply && typeof reply.reply === 'string' ? reply.reply : (reply == null ? '' : JSON.stringify(reply)));
+    if (!text.trim()) return { p, cause: 'agent_failed', reason: 'returned no reply' };
+    if (/^\s*ABSTAIN\b/i.test(text)) return { p, cause: 'agent_failed', abstained: true, reason: 'abstained: ' + _beltQuote(text) };
+    return { p, ok: true, text };
+  }));
+  const ran = [];
+  const texts = {};
+  settled.forEach((s, i) => {
+    const v = s.status === 'fulfilled' ? s.value : { p: providers[i], cause: 'agent_failed', reason: 'threw: ' + _beltQuote(s.reason) };
+    if (v.ok) { ran.push(v.p); texts[v.p.plugin] = v.text; }
+    else failures.push({ plugin: v.p.plugin, agent_type: v.p.agent_type, cause: v.cause, reason: v.reason, abstained: !!v.abstained });
+  });
+  let gate = null;
+  if (ran.length) {
+    const params = { run_id: _runId, slot, sizing: _sizingRel, repo_root: REPO_ROOT, research: !!opts.research,
+      providers: ran.map((p) => ({ plugin: p.plugin, agent_type: p.agent_type })) };
+    try { gate = await _beltGate(params, opts.phase); }
+    catch (e) { failures.push({ plugin: ran[0].plugin, agent_type: ran[0].agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate threw: ' + _beltQuote(e), 'output_malformed', texts[ran[0].plugin]) }); }
+    if (gate !== null || !failures.length) {
+      const verdict = gate && typeof gate === 'object' ? gate.verdict : null;
+      if (typeof verdict !== 'string' || !verdict) {
+        failures.push({ plugin: ran[0].plugin, agent_type: ran[0].agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate returned no verdict: ' + _beltQuote(gate), 'output_malformed', texts[ran[0].plugin]) });
+      } else if (verdict !== 'ok') {
+        const cause = _BELT_CAUSES.includes(gate.cause) ? gate.cause : 'output_malformed';
+        const hit = ran.find((p) => p.plugin === gate.plugin) ?? ran[0];
+        failures.push({ plugin: hit.plugin, agent_type: hit.agent_type, cause, commissions: gate.commissions,
+          reason: _beltWithReply(String(gate.reason ?? gate.message ?? ('the gate refused with verdict ' + verdict)).slice(0, 400), cause, texts[hit.plugin]) });
+      }
+    }
+  }
+  if (gate && typeof gate === 'object') {
+    if (Array.isArray(gate.thin)) _beltReport.thin.push(...gate.thin);
+    if (Array.isArray(gate.findings) && slot === 'end-of-run') _beltReport.findings.push(...gate.findings);
+  }
+  if (failures.length) {
+    failures.sort((a, b) => { const ia = order.indexOf(a.plugin), ib = order.indexOf(b.plugin); return (ia < 0 ? order.length : ia) - (ib < 0 ? order.length : ib); });
+    const first = failures[0];
+    _halted = { halted: __KIND__, kind: __KIND__, cause: first.cause, plugin: first.plugin, agent_type: first.agent_type, slot,
+      reason: slot + ' research belt: ' + first.plugin + ' ' + first.cause + ': ' + first.reason,
+      failures: failures.map((f) => ({ plugin: f.plugin, cause: f.cause, reason: f.reason })),
+      commissions: first.commissions ?? null, run_id: _runId, sizing: _sizingRel,
+      next_action: _beltNextAction(first, slot) };
+    return null;
+  }
+  return gate;
+}
+"""
+
+
+def _provider_js(provider: dict) -> str:
+    """One provider as a JS object literal; its `model` is validated and escaped by `emit._model_opt`."""
+    agent_type = str(provider["agent_type"])
+    model_opt = _emit._model_opt(agent_type, provider.get("model") or None)
+    parts = [
+        f"plugin: {_lit(str(provider['plugin']))}",
+        f"agent_type: {_lit(agent_type)}",
+        model_opt,
+        f"missing: {'true' if provider.get('missing') else 'false'}",
+    ]
+    return "{ " + ", ".join(parts) + " }"
+
+
+def _providers_js(providers: Iterable[dict]) -> str:
+    return "[" + ", ".join(_provider_js(p) for p in providers) + "]"
+
+
+def _indent(block: str, pad: str = "  ") -> list[str]:
+    return [pad + line if line else line for line in block.strip("\n").split("\n")]
+
+
+def prelude_js(
+    pre_providers: Iterable[dict],
+    end_providers: Iterable[dict],
+    *,
+    issues: Iterable[str] = (),
+) -> list[str]:
+    """Shared state and helpers both legs call; `[]` when neither slot has a provider.
+
+    Declares `_beltBasis`, `_beltFound` (the capped clause and block the legs set), `_beltReport`
+    (`thin`, aligner `findings`, declaration `issues`) and the functions `_beltBasisClause`,
+    `_beltFoundBlock`, `_beltGate` and `_beltLeg`. Expects the script's `_halted`, `_runId`,
+    `_sizingRel`, `REPO_ROOT` and `agent`; a `_beltSidecar` string, when declared, is appended to prompts.
+    """
+    if not (list(pre_providers) or list(end_providers)):
+        return []
+    relay_head = (
+        "Run exactly this one command and reply with its JSON output as your structured reply, unchanged: "
+    )
+    relay_tail = f" {_emit._INVOKE_LITERAL_CLAUSE} {_emit._INDETERMINATE_RECONCILE_CLAUSE}"
+    text = (
+        _HELPERS_JS.replace("__ISSUES__", json.dumps(list(dict.fromkeys(str(i) for i in issues))))
+        .replace("__CAUSES__", json.dumps(list(_CAUSES)))
+        .replace("__CAP__", str(BLOCK_CHAR_CAP))
+        .replace("__BASIS_MARK__", _lit(BASIS_MARK))
+        .replace("__FOUND_MARK__", _lit(FOUND_MARK))
+        .replace("__RELAY_HEAD__", _lit(relay_head))
+        .replace("__RELAY_TAIL__", _lit(relay_tail))
+        .replace("__RELAY_TYPE__", _lit(_RELAY_AGENT_TYPE))
+        .replace("__RELAY_MODEL__", _emit._model_opt(_RELAY_AGENT_TYPE))
+        .replace("__RELAY_EFFORT__", _lit(_RELAY_EFFORT))
+        .replace("__OP__", _lit(OP_RESEARCH_BELT_GATE))
+        .replace("__KIND__", _lit(HALT_RESEARCH_BELT))
+    )
+    return _indent(text)
+
+
+ASK_PROMPT_CHAR_CAP = 2000
+
+
+def _bounded_ask(ask_text: str) -> str:
+    """`ask_text` cut to `ASK_PROMPT_CHAR_CAP` characters, so a long ask cannot push a composed script over the byte cap."""
+    text = str(ask_text or "")
+    return text if len(text) <= ASK_PROMPT_CHAR_CAP else text[:ASK_PROMPT_CHAR_CAP].rstrip() + " [ask cut]"
+
+
+def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str) -> str:
+    ask_text = _bounded_ask(ask_text)
+    head = (
+        "You are the plugin-declared pre-planning research agent for this run. Research the facts the work below "
+        "depends on from your corpus before any plan is written, and record the decisions it needs. Do not plan or build."
+    )
+    return (
+        "(p) => {\n"
+        f"      const dir = {run_dir_js} + '/pre-planning/' + p.plugin;\n"
+        f"      return {_lit(head + chr(10) + chr(10))} + 'repo_root: ' + {_lit(repo_root)} + '\\n'\n"
+        f"        + 'sizing (repo-relative to repo_root): ' + _sizingRel + '\\n'\n"
+        f"        + 'ask: ' + {_lit(ask_text)} + '\\n'\n"
+        "        + 'output_path: ' + dir + '/corpus-basis.md\\n'\n"
+        "        + 'output_dir: ' + dir + '\\n\\n'\n"
+        "        + 'Write corpus-basis.md at output_path and research-found-material.json inside output_dir. An agent that writes only the json '\n"
+        "        + 'writes it there and no corpus-basis.md. Reply DONE with the path you wrote, or ABSTAIN with the reason you could not.';\n"
+        "    }"
+    )
+
+
+def _end_prompt_js(repo_root: str, ask_text: str, run_dir_js: str, changed_js: str) -> str:
+    ask_text = _bounded_ask(ask_text)
+    head = (
+        "You are the plugin-declared end-of-run research aligner for this run. Check the changed paths against the research the run "
+        "found, and record findings. You record; you never block and never edit the changed files."
+    )
+    return (
+        "(p) => {\n"
+        f"      const found = {run_dir_js} + '/research-found-material.json';\n"
+        f"      return {_lit(head + chr(10) + chr(10))} + 'repo_root: ' + {_lit(repo_root)} + '\\n'\n"
+        f"        + 'sizing (repo-relative to repo_root): ' + _sizingRel + '\\n'\n"
+        f"        + 'ask: ' + {_lit(ask_text)} + '\\n'\n"
+        f"        + 'changed paths: ' + ({changed_js}).join(', ') + '\\n'\n"
+        "        + 'research-found-material.json: ' + found + ' (when no such file exists say so in the report and record the missing input)\\n'\n"
+        f"        + 'output_path: ' + {run_dir_js} + '/end-of-run/' + p.plugin + '.md\\n\\n'\n"
+        "        + 'Write the report at output_path with one PASS, FINDING or MISS rubric line per check. Reply DONE with the path, or ABSTAIN with the reason.';\n"
+        "    }"
+    )
+
+
+def _leg(call: str) -> list[str]:
+    return ["if (!_halted && _runId) {", f"  {call}", "}"]
+
+
+def pre_planning_leg_js(
+    providers: Iterable[dict],
+    *,
+    repo_root: str,
+    ask_text: str,
+    phase: str = "Plan",
+    research: bool = False,
+    spawn: bool = True,
+    run_dir_js: str = "(REPO_ROOT + '/state/warp/' + _runId)",
+) -> list[str]:
+    """The pre-planning leg: every provider's agent runs in parallel, the gate settles once, and a failure sets `_halted`.
+
+    On a pass it sets `_beltBasis` and `_beltFound` from the gate reply. `spawn=False` is the staged twin:
+    the gate alone rebuilds both from the run dir, and a missing provider still halts. `[]` with no provider.
+    """
+    provs = [p for p in providers if isinstance(p, dict)]
+    if not provs:
+        return []
+    call = (
+        "const _beltPre = await _beltLeg('pre-planning', "
+        f"{_providers_js(provs)}, {_pre_prompt_js(repo_root, ask_text, run_dir_js)}, "
+        f"{{ phase: {_lit(phase)}, research: {'true' if research else 'false'}, spawn: {'true' if spawn else 'false'} }});\n"
+        "  if (_beltPre && !_halted) {\n"
+        f"    _beltBasis = _beltBasisClause(_beltPre, {run_dir_js} + '/corpus-basis.md');\n"
+        f"    _beltFound = _beltFoundBlock(_beltPre, {run_dir_js} + '/research-found-material.json');\n"
+        "  }"
+    )
+    return _leg(call)
+
+
+def end_of_run_leg_js(
+    providers: Iterable[dict],
+    *,
+    repo_root: str,
+    ask_text: str,
+    changed_paths_js: str = "_changedPaths",
+    phase: str = "Review",
+    run_dir_js: str = "(REPO_ROOT + '/state/warp/' + _runId)",
+) -> list[str]:
+    """The end-of-run leg: aligner agents run in parallel, the gate settles once, and a failure sets `_halted`.
+
+    Aligner findings are carried on `_beltReport.findings` and never halt; a gate failure (agent_failed, output_missing, output_malformed) does. `changed_paths_js` is a JS
+    array expression of the final changed paths. `[]` with no provider.
+    """
+    provs = [p for p in providers if isinstance(p, dict)]
+    if not provs:
+        return []
+    call = (
+        "await _beltLeg('end-of-run', "
+        f"{_providers_js(provs)}, {_end_prompt_js(repo_root, ask_text, run_dir_js, changed_paths_js)}, "
+        f"{{ phase: {_lit(phase)}, research: false, spawn: true }});"
+    )
+    return _leg(call)
+
+
+#: JS expressions that append the basis clause / found-material block to a prompt; empty when the leg set none.
+BASIS_SPLICE = "(_beltBasis ? '\\n\\n' + _beltBasis : '')"
+FOUND_SPLICE = "(_beltFound ? '\\n\\n' + _beltFound : '')"

@@ -8,13 +8,17 @@ default `-c agents.max_concurrent_threads_per_session=8` unless the caller sets
 that key, and hand the rest to `unimatrix-codex-launch.main`. That launcher owns the EM model
 (`select_model` also sets COORDINATOR_CODEX_EXPECTED_MODEL), the daemon, and the exec: on
 Windows a console-inheriting `subprocess.call` with no timeout, on POSIX the daemon then
-`execv`. This file adds no `--model`, holds no inbox, and maps no session id: mail arrives
+`execv`. On a POSIX terminal a TUI launch (not exec, login or the other launcher non-TUI
+subcommands) runs that launcher as the child of the shared status-bar pty, so the launcher's
+exec and host pid are unchanged; Windows and non-terminal launches keep the direct call. This
+file adds no `--model`, holds no inbox, and maps no session id: mail arrives
 through the SessionStart peers.json binding and the footer id through the Stop hook.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -87,13 +91,41 @@ def load_launcher() -> ModuleType:
     return mod
 
 
+def shows_tui(launcher: ModuleType, args: list[str]) -> bool:
+    """False for the launcher's own non-TUI subcommands and always-embedded flags; `resume` and `fork` are TUIs."""
+    option_end = args.index("--") if "--" in args else len(args)
+    if any(arg in launcher._ALWAYS_EMBEDDED for arg in args[:option_end]):
+        return False
+    return launcher.first_positional(args) not in launcher._NON_INTERACTIVE
+
+
+def run_under_bar(launcher: ModuleType, args: list[str]) -> int | None:
+    """Run the launcher as the child of the shared status-bar pty (POSIX terminal TUI launches only).
+
+    None means nothing was started and the caller keeps today's path."""
+    if os.name == "nt" or not shows_tui(launcher, args):
+        return None
+    here = Path(__file__).resolve().parent
+    if str(here) not in sys.path:
+        sys.path.insert(0, str(here))
+    try:
+        from _unimatrix import pty_bar, status_bar_line
+    except ImportError:
+        return None
+    pty_bar.drop_owned()
+    command = [sys.executable, str(here / "unimatrix-codex-launch.py"), *args]
+    return pty_bar.run_with_bar(command, lambda pid: status_bar_line.line_for_pid("codex", pid))
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = strip_coordinator(list(sys.argv[1:] if argv is None else argv))
     if argv in (["--help"], ["-h"]):
         print(__doc__)
         return 0
     args = interactive_argv("codex", argv)[1:]
-    return load_launcher().main(args)
+    launcher = load_launcher()
+    code = run_under_bar(launcher, args)
+    return launcher.main(args) if code is None else code
 
 
 if __name__ == "__main__":

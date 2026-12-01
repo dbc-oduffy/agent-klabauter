@@ -220,6 +220,8 @@ from coordinator_core.ops.dispatch_emit import stage_family_binding as _stage_fa
 from coordinator_core.ops.dispatch_emit.pipeline_compose import FALLBACK_CAUSE_JS as _FALLBACK_CAUSE_JS
 from coordinator_core.ops.dispatch_emit import pipeline_compose as _pipeline_compose
 from coordinator_core.ops.dispatch_emit import rag_prefetch as _rag_prefetch
+from coordinator_core.ops.dispatch_emit import research_belt_legs as _belt_legs
+from coordinator_core.ops.dispatch_emit import research_belts as _belts
 from coordinator_core.ops.dispatch_emit import ue_route_source as _ue_route_source
 from coordinator_core.ops.dispatch_emit import halt_refire as _halt_refire
 from coordinator_core.ops.dispatch_emit.rag_use import (
@@ -334,7 +336,7 @@ _WAVE_DIFF_RECONCILE_JS = (
     "_reviewWave = _reviewWave.map((w) => { "
     "if (!(w?.applied > 0)) return w; "
     "if (!d.size) return z(w, 'not in run diff'); "
-    "const f = String(w.slice_id ?? '').split('+').flatMap((id) => (sl.find((x) => x?.id === id)?.files ?? []).map(n)); "
+    "const f = String(w.slice_id ?? '').split('+').flatMap((id) => { const v = sl.find((x) => x?.id === id)?.files; return Array.isArray(v) ? v.map(n) : []; }); "
     "return !f.length || f.some((x) => d.has(x)) ? w : z(w, 'not in run diff: ' + f.join(', ')); }); }"
 )
 HALT_TESTS_NOT_RUN = "tests_not_run"
@@ -1971,12 +1973,80 @@ def brief_clause_decl_js() -> str:
 _RAG_PREFIX_JS = "(_ragBlock ? _ragBlock + '\\n\\n' : '')"
 
 
-def clause_shadow_parts(name: str, *, rag_block: bool = False) -> tuple[str, str]:
+#: Prefix a library stage's prompt with the pre-planning basis clause (empty until the research-belt leg sets it).
+_BELT_PREFIX_JS = "(_beltBasis ? _beltBasis + '\\n\\n' : '')"
+#: `head` carries this where the research-belt basis clause and found-material block belong.
+_BELT_HEAD_FN = "_beltHeadText"
+_BELT_HEAD_MARKER = f"{_emit._SHARED_PATH_MARKER_DELIM}{_BELT_HEAD_FN}(){_emit._SHARED_PATH_MARKER_DELIM}"
+_BELT_HEAD_DECL_JS = (
+    f"  const {_BELT_HEAD_FN} = () => {_belt_legs.BASIS_SPLICE} + {_belt_legs.FOUND_SPLICE};"
+)
+#: The ask path has no research-item notion, so `research_items_any_size` never applies here; the rest is `research_belts.size_allows`.
+_BELT_PICK_JS = (
+    "  const _beltPick = (ps, sizes) => ps.filter((p) => { const m = sizes[p.plugin] ?? {}; "
+    "const order = ['XS', 'S', 'M', 'L', 'XL', 'XXL']; const t = String(_gate?.tshirt ?? '').trim().toUpperCase(); "
+    "if (m.any_size || !order.includes(t) || !order.includes(m.min_sizing)) return true; "
+    "return order.indexOf(t) >= order.indexOf(m.min_sizing); });"
+)
+
+
+def _sizing_cited_paths(repo_root: str, sizing_rel: Optional[str]) -> list[str]:
+    """Repo paths the sizing cites under any `writes` key, for trigger matching when the emit knows no write set."""
+    if not sizing_rel:
+        return []
+    try:
+        import yaml
+
+        doc = yaml.safe_load((Path(repo_root) / sizing_rel).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    found: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "writes" and isinstance(value, list):
+                    found.extend(v for v in value if isinstance(v, str) and v.strip())
+                else:
+                    walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(doc)
+    return list(dict.fromkeys(found))
+
+
+def _resolve_belts(repo_root: str, writes: Sequence[str], sizing_rel: Optional[str]) -> tuple[list[dict], list[dict], list[str]]:
+    """(pre-planning providers, end-of-run providers, declaration issues) for this compose, resolved here from
+    `repo_root` so a recomposed refire carries the same legs; empty providers leave the script unchanged."""
+    known = [w for w in writes if isinstance(w, str) and w.strip()] or _sizing_cited_paths(repo_root, sizing_rel)
+    pre = _belts.resolve(_belts.SLOT_PRE_PLANNING, repo_root, writes=known)
+    end = _belts.resolve(_belts.SLOT_END_OF_RUN, repo_root, writes=known)
+    return pre["providers"], end["providers"], list(dict.fromkeys([*pre["issues"], *end["issues"]]))
+
+
+def _belt_sizes_js(providers: Sequence[dict]) -> str:
+    return json.dumps(
+        {p["plugin"]: {"min_sizing": p.get("min_sizing"), "any_size": bool(p.get("any_size"))} for p in providers},
+        sort_keys=True,
+    )
+
+
+def _belt_leg_lines(leg: list[str], providers: Sequence[dict]) -> list[str]:
+    """`leg` with its provider array narrowed at run time by the gate's tshirt (`size_allows`'s rule)."""
+    literal = _belt_legs._providers_js(providers)
+    if sum(line.count(literal) for line in leg) != 1:
+        raise ValueError("research-belt leg does not carry its provider array exactly once; the size gate cannot wrap it")
+    return [line.replace(literal, f"_beltPick({literal}, {_belt_sizes_js(providers)})") for line in leg]
+
+
+def clause_shadow_parts(name: str, *, rag_block: bool = False, belt: bool = False) -> tuple[str, str]:
     """(open, close) lines around an `async function <name>` so it is defined inside a scope whose
     `agent` prefixes the precedence clause onto every library prompt that lacks it, and with `rag_block`
-    the run's `_ragBlock` ahead of the prompt. The function
+    the run's `_ragBlock` ahead of the prompt, and with `belt` the pre-planning basis clause. The function
     stays its own script element between them (the hoister keys on it). Needs `brief_clause_decl_js`."""
-    rag = f"{_RAG_PREFIX_JS} + " if rag_block else ""
+    rag = (f"{_RAG_PREFIX_JS} + " if rag_block else "") + (f"{_BELT_PREFIX_JS} + " if belt else "")
     return (
         f"  const {name} = (() => {{\n"
         f"    const agent = (p, o) => _clauseOuterAgent({_CLAUSED_JS}({rag}p), o);",
@@ -1985,13 +2055,13 @@ def clause_shadow_parts(name: str, *, rag_block: bool = False) -> tuple[str, str
     )
 
 
-def _ledger_shadowed(blitz_fn: str, *, em_brief: bool, rag_block: bool = False) -> str:
+def _ledger_shadowed(blitz_fn: str, *, em_brief: bool, rag_block: bool = False, belt: bool = False) -> str:
     """`planBlitz` defined inside a scope whose `agent` prefixes the ledger clause, so every
     plan-blitz prompt reads the requirements ledger first (and, with `rag_block`, the run's rag citations).
     An EM-brief shadow inside the function
     calls `_askAgent`, rebound here to the ledger-prefixed agent: the brief and the ledger compose."""
     rebind = "    const _askAgent = agent;\n" if em_brief else ""
-    rag = f"{_RAG_PREFIX_JS} + " if rag_block else ""
+    rag = (f"{_RAG_PREFIX_JS} + " if rag_block else "") + (f"{_BELT_PREFIX_JS} + " if belt else "")
     return (
         f"  const _outerAgent = (p, o) => _clauseOuterAgent({_CLAUSED_JS}(p), o);\n"
         f"  const {_PLAN_BLITZ_FN} = (() => {{\n"
@@ -5939,6 +6009,8 @@ def compose_ask_script(
     )
     reviewers = list(required_reviewers)
     ue_repo, docs_checker_model = _ue_docs_checker(repo_root)
+    belt_pre, belt_end, belt_issues = _resolve_belts(repo_root, writes, sizing_rel)
+    belt = bool(belt_pre or belt_end)
     if _roster_has_named_wave_entry(review_roster_fragment):
         if code_review_routed and stage_types["code_review"] not in reviewers:
             reviewers.append(stage_types["code_review"])
@@ -6048,7 +6120,7 @@ def compose_ask_script(
     brief_prefix = f"{_emit._SHARED_PATH_MARKER_DELIM}{EM_BRIEF_VAR}{_emit._SHARED_PATH_MARKER_DELIM}" if em_brief else ""
     _rag_line = _emit._example_retrieval_repo_brief_line(repo_root)
     prefetch = _rag_prefetch.prefetch_applies(repo_root)
-    rag_block_marker = _RAG_BLOCK_MARKER if prefetch else ""
+    rag_block_marker = (_RAG_BLOCK_MARKER if prefetch else "") + (_BELT_HEAD_MARKER if belt_pre else "")
     head = (
         brief_prefix + _AGENT_DEFS_MARKER + _emit._BRIEF_PRECEDENCE_CLAUSE + (f"\n\n{_rag_line}" if _rag_line else "")
         + rag_block_marker
@@ -6178,6 +6250,11 @@ def compose_ask_script(
         b.append(f"  const _RAG_CAP = {_rag_prefetch.PREFETCH_BLOCK_CHAR_CAP};")
         b.append("  let _ragBlock = '';")
         b.append("  " + _pipeline_compose._RAG_BOUND_JS.replace("\n", "\n  "))
+    if belt:
+        b.extend(_belt_legs.prelude_js(belt_pre, belt_end, issues=belt_issues))
+        b.append(_BELT_PICK_JS)
+        if belt_pre:
+            b.append(_BELT_HEAD_DECL_JS)
     b.append(_project_health_push_js(repo_root))
     b.append("  let _manifest = null;")
     b.append("  let _stagedManifest = null;")
@@ -6221,7 +6298,7 @@ def compose_ask_script(
         from coordinator_core.ops.dispatch_emit.ask_roadmap import ROADMAP_DECLS, ROADMAP_STAGE_FN
 
         b.extend(ROADMAP_DECLS)
-        _rb_open, _rb_close = clause_shadow_parts(ROADMAP_STAGE_FN, rag_block=prefetch)
+        _rb_open, _rb_close = clause_shadow_parts(ROADMAP_STAGE_FN, rag_block=prefetch, belt=bool(belt_pre))
         if em_brief:
             _rb_open += "\n    const _askAgent = agent;"
         b.extend([_rb_open, rb_fn, _rb_close])
@@ -6239,7 +6316,7 @@ def compose_ask_script(
     if blitz_fn:
         if launcher_child:
             b.append(PLANNING_REGION_OPEN)
-        b.append(_ledger_shadowed(blitz_fn, em_brief=bool(em_brief), rag_block=prefetch))
+        b.append(_ledger_shadowed(blitz_fn, em_brief=bool(em_brief), rag_block=prefetch, belt=bool(belt_pre)))
         if launcher_child:
             b.append(PLANNING_REGION_CLOSE)
     runner_js = _row_runner_js()
@@ -7088,6 +7165,19 @@ def compose_ask_script(
     )
     b.append(_research_split_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final))
     b.append(_pure_research_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final))
+    if belt_pre:
+        _belt_ask = (prompt or str((intake or {}).get("intent") or ""))[:1500]
+        _belt_args = dict(repo_root=repo_root, ask_text=_belt_ask, phase="plan")
+        _belt_run = _belt_leg_lines(_belt_legs.pre_planning_leg_js(belt_pre, **_belt_args), belt_pre)
+        if launcher_child:
+            _belt_twin = _belt_leg_lines(_belt_legs.pre_planning_leg_js(belt_pre, spawn=False, **_belt_args), belt_pre)
+            b.append("  if (_STAGED_RESUME) {")
+            b.extend("  " + line for line in _belt_twin)
+            b.append("  } else {")
+            b.extend("  " + line for line in _belt_run)
+            b.append("  }")
+        else:
+            b.extend("  " + line for line in _belt_run)
     # A ledger resume re-judges the blocking rows of a run whose executors already landed. It
     # re-stages the plan (the terminal commit needs the manifest) and takes the XS tail: no plan
     # author, review wave or scoped test runs, and execution is skipped by `_resumeLedger`.
@@ -8938,6 +9028,21 @@ def compose_ask_script(
         f"(_haltedByHold ? {_lit(HALT_DEPENDENTS_UNSTARTED)} : {_lit(HALT_STOP_RULE)}), "
         "reason: String(_halted), sizing: _sizingRel, run_id: _runId, stopped_rows: _stoppedRows }; }"
     )
+    if belt_end:
+        _changed_js = (
+            "[...new Set([...(_writes ?? []), ...(((_manifest && !_manifest.error) ? (_manifest.rows ?? []) : [])"
+            ".flatMap((r) => (Array.isArray(r.writes) ? r.writes : [])))].map(String))]"
+        )
+        b.extend(
+            "  " + line
+            for line in _belt_leg_lines(
+                _belt_legs.end_of_run_leg_js(
+                    belt_end, repo_root=repo_root, ask_text=(prompt or str((intake or {}).get("intent") or ""))[:1500],
+                    changed_paths_js=_changed_js, phase="review",
+                ),
+                belt_end,
+            )
+        )
     b.append(_run_rag_use_fold_js())
     if judged:
         b.append(_criterion_latest_test_reconcile_js())
@@ -9111,7 +9216,8 @@ def compose_ask_script(
         "stopped_by: _stoppedBy, not_started: _notStarted, halted_by: _halted, halt_commit: _haltCommit, "
         "validation: _runEndValidation(), "
         "rag_degraded: _ragDegraded, rag_use: _runRagUse, ue_uncited_edits: _ueUncited, "
-        "review: { prep: _reviewPrep, wave: _reviewWave, delivery: _deliveryVerdict, "
+        + ("research_belt: _beltReport, " if belt else "")
+        + "review: { prep: _reviewPrep, wave: _reviewWave, delivery: _deliveryVerdict, "
         "integration: _reviewIntegration, reverify: _reviewReverify, "
         f"receipt: 'review: ' + {_VERDICT_COUNT_JS} + ' verdicts' }}, "
         + (

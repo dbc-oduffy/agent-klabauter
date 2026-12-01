@@ -14,6 +14,15 @@ import time
 from pathlib import Path
 from typing import Mapping, NamedTuple, Optional
 
+_BIN_DIR = str(Path(__file__).resolve().parent)
+if _BIN_DIR not in sys.path:
+    sys.path.insert(0, _BIN_DIR)
+try:
+    from _unimatrix import pty_bar, status_bar_line  # noqa: E402
+    from _unimatrix.pty_bar import clear_row, paint_row  # noqa: E402
+except ImportError:
+    pty_bar = status_bar_line = clear_row = paint_row = None
+
 PROVIDER_ENV = "COORDINATOR_AGENT_PROVIDER"
 CONTRIBUTOR_FLAG = "--contributor-mode"
 DRY_RUN_FLAGS = frozenset({"--dry-run", "--print-config"})
@@ -544,21 +553,6 @@ def follow_run(session_id: str, run_id: str, after: str, *, store=None, sleep=ti
     return state
 
 
-def paint_row(fd: int, line: str, rows: int, cols: int) -> None:
-    """Draw `line` as a styled bar on the terminal's last row. Under the shim's pty proxy
-    Muse's terminal is one row shorter, so this row is the bar's alone: the scroll region
-    is never touched and the host never paints here (no flicker, no footer theft)."""
-    width = max(cols - 1, 0)
-    text = ("▌ " + line)[:width].ljust(width)
-    os.write(fd, f"\x1b7\x1b[{max(rows, 1)};1H\x1b[48;5;236m\x1b[38;5;43m▌ "
-                 f"\x1b[38;5;252m{text[2:]}\x1b[0m\x1b8".encode("utf-8"))
-
-
-def clear_row(fd: int, rows: int) -> None:
-    """Clear the status bar on the terminal's last row."""
-    os.write(fd, f"\x1b7\x1b[{max(rows, 1)};1H\x1b[2K\x1b8".encode("utf-8"))
-
-
 def row_follow(session_id: str, fd: int, *, store=None, lookup=None, size=None, sleep=time.sleep,
                now=time.monotonic, interval: float = ROW_POLL_SECONDS, repaint: float = ROW_REPAINT_SECONDS,
                grace: float = ROW_REGISTRATION_GRACE_SECONDS, iterations: Optional[int] = None,
@@ -733,9 +727,11 @@ def _open_terminal() -> int:
 def start_row(payload: dict, *, directory: Optional[Path] = None, spawn=None, platform: Optional[str] = None,
               alive=None) -> bool:
     """SessionStart hook body: start the one persistent row follower for this session; False when one is
-    already running or the payload has no usable session id. win32 is built but unqualified on a live console."""
+    already running, the payload has no usable session id, or on POSIX the shim's relay owns the row. win32 is built but unqualified on a live console."""
     session_id = payload.get("session_id")
     if not _safe_id(session_id):
+        return False
+    if (sys.platform if platform is None else platform) != "win32" and pty_bar is not None and os.environ.get(pty_bar.OWNED_ENV):
         return False
     if (alive or _follower_alive)(_row_pidfile(session_id, directory), session_id):
         return False
@@ -766,100 +762,6 @@ def _run_follower(session_id: str, directory: Optional[Path] = None, host_pid: O
             pidfile.unlink(missing_ok=True)
         os.close(fd)
     return 0
-
-
-def _write_all(fd: int, data: bytes) -> None:
-    while data:
-        data = data[os.write(fd, data):]
-
-
-def run_pty(command: list[str]) -> Optional[int]:
-    """Run `command` on a pty one row shorter than the real terminal, relaying I/O and resizes, so the
-    status bar owns the physical last row. Returns the child's exit code, or None when nothing was started
-    because this is not an interactive terminal launch."""
-    try:
-        stdin_fd, stdout_fd = sys.stdin.fileno(), sys.stdout.fileno()
-    except (OSError, ValueError, AttributeError):
-        return None
-    if not (os.isatty(stdin_fd) and os.isatty(stdout_fd)):
-        return None
-    import fcntl
-    import pty
-    import select
-    import signal
-    import struct
-    import termios
-    import tty
-
-    def size_child() -> None:
-        size = os.get_terminal_size(stdout_fd)
-        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", max(size.lines - 1, 1), size.columns, 0, 0))
-
-    try:
-        saved = termios.tcgetattr(stdin_fd)
-        master, slave = pty.openpty()
-    except (OSError, termios.error):
-        return None
-    try:
-        size_child()
-        proc = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-    except OSError:
-        os.close(master)
-        return None
-    finally:
-        os.close(slave)
-    resized: list = []
-    ends = (signal.SIGTERM, signal.SIGHUP)
-    old = {signal.SIGWINCH: signal.signal(signal.SIGWINCH, lambda *_: resized.append(1))}
-    for number in ends:
-        old[number] = signal.signal(number, lambda n, _frame: proc.send_signal(n))
-    sources = [stdin_fd, master]
-    try:
-        tty.setraw(stdin_fd)
-        pending = b""
-        while True:
-            ended = proc.poll() is not None
-            if resized:
-                resized.clear()
-                size_child()
-                if not ended:
-                    proc.send_signal(signal.SIGWINCH)
-            # trap: a large paste blocks on the pty while the child blocks writing, so input is sent only when it fits.
-            ready, room, _ = select.select([master] if ended else sources,
-                                           [master] if pending and not ended else [], [], 0 if ended else 0.1)
-            if room:
-                pending = pending[os.write(master, pending[:512]):]
-            if stdin_fd in ready:
-                data = os.read(stdin_fd, 65536)
-                if not data:
-                    sources.remove(stdin_fd)
-                pending += data
-            if master in ready:
-                try:
-                    data = os.read(master, 65536)
-                except OSError:
-                    data = b""
-                if data:
-                    _write_all(stdout_fd, data)
-                elif ended or len(sources) == 0:
-                    break
-                else:
-                    proc.wait()
-            elif ended:
-                break
-    except OSError:
-        if proc.poll() is None:
-            proc.terminate()
-    finally:
-        code = proc.wait()
-        for number, handler in old.items():
-            signal.signal(number, handler)
-        try:
-            termios.tcsetattr(stdin_fd, termios.TCSADRAIN, saved)
-        except termios.error:
-            pass
-        os.close(master)
-    return code if code >= 0 else 128 - code
 
 
 def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] = None,
@@ -914,9 +816,12 @@ def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] 
         print(notice, file=sys.stderr)
     if plat == "win32":
         return subprocess.call(command)
-    proxied = run_pty(command)
-    if proxied is not None:
-        return proxied
+    if pty_bar is not None:
+        pty_bar.drop_owned()
+        proxied = pty_bar.run_with_bar(
+            command, lambda pid: status_bar_line.line_for_pid("muse", pid, render=status_row))
+        if proxied is not None:
+            return proxied
     os.execv(command[0], command)
     return 0
 

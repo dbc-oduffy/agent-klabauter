@@ -53,7 +53,7 @@ print("CODE", code, "STARTED", len(started), flush=True)
 
 def _session(child, *, typed=b"", settle=0.6, limit=20.0, cursor=(1, 1), resize=None, env_extra=None):
     """Run `child` under run_with_bar on a ROWSxCOLS pty acting as the terminal; snapshot the screen `settle`
-    seconds after the child prints READY. Returns (lines, seen, screen, history)."""
+    seconds after the child prints READY. Returns (lines, seen, screen)."""
     import fcntl
     import pty
     import struct

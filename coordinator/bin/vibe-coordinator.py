@@ -194,9 +194,40 @@ def start_status_follower() -> bool:
     return True
 
 
+def run_under_bar(argv: list[str]) -> int | None:
+    """Run vibe on the shared pty one row shorter than the terminal, the relay painting the companion's status line.
+
+    None (nothing started) on Windows, without a terminal, or when the helpers cannot load: the caller keeps today's path.
+    """
+    if os.name == "nt":
+        return None
+    try:
+        here = os.path.dirname(os.path.realpath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        from _unimatrix import pty_bar, status_bar_line
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("vibe_status_companion", os.path.join(here, "vibe-status-companion.py"))
+        companion = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(companion)
+    except (ImportError, OSError, AttributeError, SyntaxError):
+        return None
+
+    def line_for(pid: int) -> str:
+        return status_bar_line.line_for_pid("mistral", pid, render=companion.status_line)
+
+    pty_bar.drop_owned()
+    return pty_bar.run_with_bar(argv, line_for)
+
+
 def exec_vibe(argv: list[str], *, interactive: bool = False) -> int:
-    """Replace this process with vibe on POSIX; run synchronously on Windows."""
+    """Run vibe under the shared status bar when interactive on POSIX; otherwise replace this process with it
+    on POSIX, or run it synchronously on Windows."""
     if interactive:
+        proxied = run_under_bar(argv)
+        if proxied is not None:
+            return proxied
         start_status_follower()
     if os.name != "nt":
         os.execvp(argv[0], argv)

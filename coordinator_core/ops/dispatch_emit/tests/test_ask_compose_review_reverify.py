@@ -330,6 +330,47 @@ def test_a_fix_outside_declared_writes_keeps_the_wave_entry_applied():
     assert wave[0]["applied"] == 2 and "unapplied_reason" not in wave[0]
 
 
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize("files", ["a.py", 7, {"0": "a.py"}, None])
+def test_a_non_array_slice_files_leaves_applied_standing(files) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    source = (
+        f"let _reviewReused = false; let _reviewWave = {json.dumps([_CLAIMED])}; "
+        f"let _reviewReverify = {json.dumps({'edited': ['other.py'], 'created': []})}; "
+        f"const _reviewPrep = {json.dumps({'slices': [{'id': 's1', 'files': files}]})};\n"
+        + ask_compose._WAVE_DIFF_RECONCILE_JS
+        + "\nconsole.log(JSON.stringify(_reviewWave));\n"
+    )
+    proc = subprocess.run(
+        [node, "-"], input=source, capture_output=True, text=True, timeout=30, **no_console_creationflags()
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)[0]["applied"] == 2
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_an_array_slice_files_outside_the_run_diff_still_demotes() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    source = (
+        f"let _reviewReused = false; let _reviewWave = {json.dumps([_CLAIMED])}; "
+        f"let _reviewReverify = {json.dumps({'edited': ['other.py'], 'created': []})}; "
+        f"const _reviewPrep = {json.dumps({'slices': [{'id': 's1', 'files': ['a.py']}]})};\n"
+        + ask_compose._WAVE_DIFF_RECONCILE_JS
+        + "\nconsole.log(JSON.stringify(_reviewWave));\n"
+    )
+    proc = subprocess.run(
+        [node, "-"], input=source, capture_output=True, text=True, timeout=30, **no_console_creationflags()
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)[0]["applied"] == 0
+
+
 def _tests_not_run(reverify, manifest, code_owed=True, reused=False) -> dict:
     node = shutil.which("node")
     if node is None:

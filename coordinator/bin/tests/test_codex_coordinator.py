@@ -160,6 +160,65 @@ def test_a_callers_own_model_is_not_doubled_and_clears_the_verifier_env(monkeypa
     assert EXPECTED_ENV not in os.environ
 
 
+def _bar(monkeypatch, *, nt: bool, result=5):
+    """The real launcher module, with the shared pty helper recording what it is asked to run."""
+    mod = cc.load_launcher()
+    from _unimatrix import pty_bar
+
+    monkeypatch.setattr(cc, "load_launcher", lambda: mod)
+    runs = []
+    launched = []
+    monkeypatch.setattr(mod, "main", lambda args: launched.append(args) or 9)
+    monkeypatch.setattr(pty_bar, "run_with_bar",
+                        lambda command, line_for, **kw: runs.append((command, line_for)) or result)
+    monkeypatch.setattr(cc, "os", types.SimpleNamespace(name="nt" if nt else "posix"))
+    return runs, launched
+
+
+def test_a_posix_tui_launch_runs_the_launcher_script_as_the_proxied_child(monkeypatch):
+    runs, launched = _bar(monkeypatch, nt=False)
+    assert cc.main(["--cd", "/w"]) == 5
+    (command, line_for), = runs
+    assert command[:2] == [cc.sys.executable, str(BIN_DIR / "unimatrix-codex-launch.py")]
+    assert command[2:] == cc.interactive_argv("codex", ["--cd", "/w"])[1:]
+    assert launched == []
+    assert callable(line_for)
+
+
+def test_none_from_run_with_bar_keeps_the_plain_launch_with_the_mark_dropped(monkeypatch):
+    runs, launched = _bar(monkeypatch, nt=False, result=None)
+    monkeypatch.setenv("COORDINATOR_STATUS_BAR_OWNED", "1")
+    assert cc.main(["--cd", "/w"]) == 9
+    assert len(runs) == 1 and len(launched) == 1
+    assert "COORDINATOR_STATUS_BAR_OWNED" not in os.environ
+
+
+@pytest.mark.parametrize("argv", [["resume"], ["fork", "abc"], ["resume", "--last"]])
+def test_resume_and_fork_get_the_bar(monkeypatch, argv):
+    runs, launched = _bar(monkeypatch, nt=False)
+    assert cc.main(argv) == 5
+    assert len(runs) == 1 and launched == []
+
+
+@pytest.mark.parametrize("argv", [["exec", "hi"], ["login"], ["-s", "read-only", "exec", "hi"], ["--version"], ["mcp", "list"]])
+def test_non_tui_subcommands_never_get_the_bar(monkeypatch, argv):
+    runs, launched = _bar(monkeypatch, nt=False)
+    assert cc.main(argv) == 9
+    assert runs == [] and len(launched) == 1
+
+
+def test_a_none_result_keeps_the_launchers_own_path(monkeypatch):
+    runs, launched = _bar(monkeypatch, nt=False, result=None)
+    assert cc.main(["--cd", "/w"]) == 9
+    assert len(runs) == 1 and len(launched) == 1
+
+
+def test_windows_never_calls_the_bar(monkeypatch):
+    runs, launched = _bar(monkeypatch, nt=True)
+    assert cc.main(["--cd", "/w"]) == 9
+    assert runs == [] and len(launched) == 1
+
+
 def test_alias_delegates_to_codex_coordinator_through_runpy():
     text = ALIAS.read_text(encoding="utf-8")
     assert "runpy.run_path" in text and 'with_name("codex-coordinator.py")' in text

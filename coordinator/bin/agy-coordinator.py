@@ -4,7 +4,8 @@
 `coordinator-agy` and `agy-coordinator` strip a leading/embedded `--coordinator`
 flag, default to `--dangerously-skip-permissions` (a caller's `--mode`/`--sandbox`
 replaces it) plus the EM model and effort from `coordinator_core.agent_pipe.model_tiers`,
-and `os.execvp` straight into `agy` on POSIX so TTY/child-process invariants hold.
+and `os.execvp` straight into `agy` on POSIX for headless and non-terminal launches. An interactive POSIX
+terminal launch runs agy under `_unimatrix.pty_bar.run_with_bar`, which owns the last terminal row.
 Native Unimatrix hooks (`unimatrix-agy-hook-sessionstart.py` + `agy-legs`) handle
 live peer delivery without a lingering parent process.
 """
@@ -91,6 +92,24 @@ def exec_agy(argv: list[str]) -> int:
     return subprocess.run(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr).returncode
 
 
+def run_interactive(argv: list[str]) -> int:
+    """Interactive launch: under the shared status-bar pty on a POSIX terminal, else today's `exec_agy` path."""
+    if os.name != "nt":
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        try:
+            from _unimatrix import pty_bar, status_bar_line
+        except ImportError:
+            pty_bar = None
+        if pty_bar is not None:
+            pty_bar.drop_owned()
+            code = pty_bar.run_with_bar(argv, lambda pid: status_bar_line.line_for_pid("agy", pid))
+            if code is not None:
+                return code
+    return exec_agy(argv)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = strip_coordinator(list(sys.argv[1:] if argv is None else argv))
     for i, arg in enumerate(args):
@@ -104,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             prompt = arg[len("--print=") :]
             rest = args[:i] + args[i + 1 :]
             return exec_agy(headless_argv(agy_binary(), prompt, rest))
-    return exec_agy(interactive_argv(agy_binary(), args))
+    return run_interactive(interactive_argv(agy_binary(), args))
 
 
 if __name__ == "__main__":

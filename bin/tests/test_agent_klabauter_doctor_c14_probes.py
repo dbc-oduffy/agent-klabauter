@@ -785,3 +785,95 @@ def test_invoke_probe_remediations_name_the_dispatch_root() -> None:
         "DR-331 refusal, not a verdict — name the tree the probe itself dispatched "
         "from (see _resolve_dispatch_root)."
     )
+
+
+# ---------------------------------------------------------------------------
+# agent-klabauter.root.resolve engine rung tests
+# ---------------------------------------------------------------------------
+
+
+def _stub_registry(monkeypatch: pytest.MonkeyPatch, values: dict) -> None:
+    import coordinator_core.machine_resolver as machine_resolver
+
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key, *a, **k: values.get(key))
+
+
+def _clear_engine_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
+
+
+class TestRootResolveEngineRung:
+    """Rung 2 reads repos.agent_klabauter, never the unstamped authoring checkout.
+
+    Pins both sides: a stamped published engine passes; an unstamped one and
+    a lone repos.agent_klabauter registration do not.
+    """
+
+    def test_published_engine_passes_without_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mod = _require_module()
+        _clear_engine_env(monkeypatch)
+        engine = tmp_path / "klabauter"
+        (engine / "coordinator_core").mkdir(parents=True)
+        (engine / "coordinator_core" / "_engine_stamp").write_text("sha:abc\n", encoding="utf-8")
+        _stub_registry(
+            monkeypatch,
+            {"repos.agent_klabauter": str(engine), "repos.agent_klabauter": str(_REPO_ROOT)},
+        )
+
+        result, root = mod._run_probe_agent_klabauter_root()
+
+        assert result.status == mod._PASS, result.detail
+        assert root == engine
+        assert "repos.agent_klabauter" in result.detail
+
+    def test_agent_klabauter_key_is_not_consulted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only repos.agent_klabauter registered: rung 2 yields nothing from it."""
+        mod = _require_module()
+        _clear_engine_env(monkeypatch)
+        decoy = tmp_path / "authoring"
+        decoy.mkdir()
+        _stub_registry(monkeypatch, {"repos.agent_klabauter": str(decoy)})
+        monkeypatch.setattr(mod, "__file__", str(tmp_path / "bare" / "bin" / "x.py"))
+
+        root, source = mod._resolve_agent_klabauter_root()
+
+        assert root is None
+        assert "repos.agent_klabauter" in source
+
+    def test_unstamped_published_engine_is_still_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mod = _require_module()
+        _clear_engine_env(monkeypatch)
+        engine = tmp_path / "klabauter"
+        (engine / "coordinator_core").mkdir(parents=True)
+        _stub_registry(monkeypatch, {"repos.agent_klabauter": str(engine)})
+
+        result, root = mod._run_probe_agent_klabauter_root()
+
+        assert result.status == mod._BROKEN
+        assert root is None
+        assert "no engine stamp" in result.detail
+
+    def test_retired_env_pin_is_still_reported_by_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mod = _require_module()
+        monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+        monkeypatch.setenv("AGENT_KLABAUTER_ROOT", str(tmp_path))
+        _stub_registry(monkeypatch, {})
+
+        root, source = mod._resolve_agent_klabauter_root()
+
+        assert root == tmp_path
+        assert "AGENT_KLABAUTER_ROOT" in source and "RETIRED" in source
+
+
+# ---------------------------------------------------------------------------
+# settings-home rename and legacy-home note
+# ---------------------------------------------------------------------------

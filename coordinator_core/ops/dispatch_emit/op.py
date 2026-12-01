@@ -2137,9 +2137,51 @@ def _research_route_setup(
         "next_action": {"op": "research.close", "params": close_params},
         "legs": research_emit.halt_legs([m.pipeline for m, _, _ in segments]),
         "stage_family_binding": stage_family_binding,
+        "belts": _research_belts_for(
+            root,
+            sizing_rel=sizing_rel or brief_rel,
+            tshirt=(loaded_sizing.get("estimate") or {}).get("tshirt") if isinstance(loaded_sizing.get("estimate"), dict) else None,
+            ask_text=str(ask or sizing_intent or brief_rel),
+            writes=[*_cited_research_paths(root, research), scratch_rel],
+        ),
     }
     pipeline_ctx = {"root": root, "run_id": run_id, "resume_missing": False, "inputs": segments[0][1]}
     return research_ctx, pipeline_ctx, params
+
+
+def _cited_research_paths(root: Path, research: dict) -> list[str]:
+    """Repo-relative paths a research block cites as targets; URLs and non-path refs are left out."""
+    out: list[str] = []
+    for target in research.get("targets") or ():
+        ref = str(target.get("ref") or "").strip() if isinstance(target, dict) else ""
+        if not ref or "://" in ref:
+            continue
+        try:
+            ref = Path(ref).resolve().relative_to(Path(root).resolve()).as_posix() if Path(ref).is_absolute() else ref
+        except (OSError, ValueError):
+            continue
+        out.append(ref)
+    return out
+
+
+def _repo_relative(root: Path, value: str) -> str:
+    """`value` as a forward-slash path relative to `root` when it sits under it, else as given."""
+    try:
+        return Path(value).resolve().relative_to(Path(root).resolve()).as_posix() if Path(value).is_absolute() else Path(value).as_posix()
+    except (OSError, ValueError):
+        return Path(value).as_posix()
+
+
+def _research_belts_for(
+    root: Path, *, sizing_rel: str, tshirt: object, ask_text: str, writes: list[str]
+) -> object:
+    """The research-belt providers of a research or pipeline run (a run with no writes of its own), or None when no installed declaration matches."""
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import resolve_research_belts
+
+    return resolve_research_belts(
+        Path(root).as_posix(), sizing_rel=sizing_rel, tshirt=str(tshirt) if tshirt else None,
+        ask_text=ask_text, writes=writes, research=True,
+    )
 
 
 def _emit_per_group(params: dict, repo_root: Optional[Path], from_sizing: object, emit: Callable) -> dict:
@@ -3580,6 +3622,7 @@ def _dispatch_emit_body(
             next_action=research_ctx["next_action"],
             legs=research_ctx["legs"],
             rag_root=Path(research_ctx["root"]).as_posix(),
+            belts=research_ctx.get("belts"),
             **family_kwargs,
             **({**fanout_kwargs, "fanout_group": "split"} if research_ctx.get("scouts_per_question") else fanout_kwargs),
         )
@@ -3622,6 +3665,13 @@ def _dispatch_emit_body(
             run_id=pipeline_ctx["run_id"],
             agent_type_host=agent_type_host,
             rag_root=Path(pipeline_ctx["root"]).as_posix(),
+            belts=_research_belts_for(
+                pipeline_ctx["root"],
+                sizing_rel=_repo_relative(pipeline_ctx["root"], pipeline_ctx["inputs"].brief),
+                tshirt=None,
+                ask_text=pipeline_ctx["inputs"].brief,
+                writes=[pipeline_ctx["inputs"].scratch_dir],
+            ),
             **fanout_kwargs,
         )
         receipt_extras = {
@@ -4136,6 +4186,7 @@ def _plan_probe_bytes(
             repo_root=root,
             plan_path=spec,
             plan_text=text,
+            belts=emit.resolve_plan_belts(text, root, plan_path=spec),
             plan_context=emit.derive_plan_context(
                 text, fallback_title=Path(spec).stem, repo_root=root.as_posix(), plan_path=spec
             ),
@@ -4180,6 +4231,7 @@ def _cost_model(
         name="lane-probe",
         description="lane-probe",
         plan_path=context["plan_path"],
+        belts=emit.resolve_plan_belts(None, root, plan_path=context["plan_path"]),
         review_roster_fragment=fragment,
         review_stage_schemas=schemas,
         predispatch=True,

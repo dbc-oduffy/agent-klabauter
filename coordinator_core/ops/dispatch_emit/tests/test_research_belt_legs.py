@@ -1,0 +1,361 @@
+"""research_belt_legs: the emitted JS legs run under node against stubbed `agent` and `engineOp`, and the
+unenumerated-agent guard admits a provider agent from an installed plugin in both install layouts."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import coordinator_core.hooks.block_unenumerated_agent_type as guard
+from coordinator_core.ops.dispatch_emit import research_belt_legs as legs
+from coordinator_core.ops.dispatch_emit.plugin_review_overlay import installed_plugin_roots
+
+NODE = shutil.which("node")
+needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+REPO = "/repo"
+ASK = "wire the grapple hook"
+
+
+def _prov(plugin: str, agent: str = "worker", *, missing: bool = False, model: str = "sonnet") -> dict:
+    return {
+        "plugin": plugin, "agent_type": f"{plugin}:{agent}", "model": model, "min_sizing": "M",
+        "research_items_any_size": False, "any_size": False, "missing": missing,
+    }
+
+
+def _run(tmp_path: Path, body: list[str], stubs: str, *, issues=(), pre=(), end=()) -> dict:
+    script = "\n".join(
+        [
+            "(async () => {",
+            "let _halted = null; const _runId = 'r1'; const _sizingRel = 'state/sizings/s.yaml'; const REPO_ROOT = " + json.dumps(REPO) + ";",
+            "const _changedPaths = ['Source/A.cpp', 'Source/B.h']; const calls = [];",
+            stubs,
+            *legs.prelude_js(pre, end, issues=issues),
+            *body,
+            "console.log(JSON.stringify({ halted: _halted, basis: _beltBasis, found: _beltFound, report: _beltReport, calls }));",
+            "})().catch((e) => { console.error(e); process.exit(1); });",
+        ]
+    )
+    path = tmp_path / "leg.js"
+    path.write_text(script, encoding="utf-8")
+    proc = subprocess.run(
+        [NODE, str(path)], capture_output=True, text=True, timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+_OK_GATE = {
+    "verdict": "ok", "plugin": None, "decision_ids": ["D1", "D2"], "low_confidence_ids": ["D2"], "gap_ids": ["G1"],
+    "commissions": [], "thin": [{"owner": "ue-addon", "topic": "t"}],
+    "findings": [{"tool": "project_rag", "query": "grapple", "cite": "Engine/X.h:1", "summary": "uses a cable"}],
+}
+
+
+def _stubs(gate: dict | str = _OK_GATE, replies: dict | None = None, *, engine_op: bool = True) -> str:
+    replies = replies or {}
+    return (
+        f"const _replies = {json.dumps(replies)}; const _gate = {json.dumps(gate)};\n"
+        "const log = () => {};\n"
+        "const agent = async (prompt, opts) => { calls.push({ kind: 'agent', opts, prompt });\n"
+        "  if (opts.label === 'research-belt-gate') return _gate;\n"
+        "  const r = _replies[opts.label]; if (r && r.throw) throw new Error(r.throw);\n"
+        "  return r === undefined ? 'DONE ' + opts.label : r.value; };\n"
+        + ("const engineOp = async (op, params) => { calls.push({ kind: 'op', op, params }); return _gate; };\n" if engine_op else "")
+    )
+
+
+def _pre(provs, **kw) -> list[str]:
+    return legs.pre_planning_leg_js(provs, repo_root=REPO, ask_text=ASK, **kw)
+
+
+def _end(provs, **kw) -> list[str]:
+    return legs.end_of_run_leg_js(provs, repo_root=REPO, ask_text=ASK, **kw)
+
+
+def test_no_provider_emits_nothing() -> None:
+    assert legs.prelude_js([], [], issues=["ignored"]) == []
+    assert _pre([]) == []
+    assert _end([]) == []
+
+
+@needs_node
+def test_two_providers_both_run_and_the_gate_runs_once(tmp_path: Path) -> None:
+    provs = [_prov("alpha"), _prov("beta", "other")]
+    out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
+    agents = [c for c in out["calls"] if c["kind"] == "agent"]
+    ops = [c for c in out["calls"] if c["kind"] == "op"]
+    assert [a["opts"]["agentType"] for a in agents] == ["alpha:worker", "beta:other"]
+    assert len(ops) == 1 and ops[0]["op"] == legs.OP_RESEARCH_BELT_GATE
+    assert ops[0]["params"]["slot"] == "pre-planning"
+    assert [p["plugin"] for p in ops[0]["params"]["providers"]] == ["alpha", "beta"]
+    assert out["halted"] is None
+    assert "D1, D2" in out["basis"] and "D2" in out["basis"] and "G1" in out["basis"]
+    assert "example_retrieval_repo | grapple | Engine/X.h:1 :: uses a cable" in out["found"]
+    assert out["report"]["thin"] == _OK_GATE["thin"]
+
+
+@needs_node
+def test_the_prompt_names_output_path_dir_sizing_root_and_ask(tmp_path: Path) -> None:
+    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt")]
+    out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
+    prompt = next(c["prompt"] for c in out["calls"] if c["kind"] == "agent")
+    run_dir = f"{REPO}/state/warp/r1"
+    assert f"output_path: {run_dir}/pre-planning/example-retrieval-repo-ue-addon/corpus-basis.md" in prompt
+    assert f"output_dir: {run_dir}/pre-planning/example-retrieval-repo-ue-addon\n" in prompt
+    assert "state/sizings/s.yaml" in prompt and f"repo_root: {REPO}" in prompt and ASK in prompt
+
+
+@needs_node
+def test_end_of_run_prompt_names_changed_paths_and_the_found_material_path(tmp_path: Path) -> None:
+    provs = [_prov("alpha", "aligner")]
+    out = _run(tmp_path, _end(provs), _stubs(), end=provs)
+    prompt = next(c["prompt"] for c in out["calls"] if c["kind"] == "agent")
+    assert "changed paths: Source/A.cpp, Source/B.h" in prompt
+    assert f"research-found-material.json: {REPO}/state/warp/r1/research-found-material.json" in prompt
+    assert f"output_path: {REPO}/state/warp/r1/end-of-run/alpha.md" in prompt
+    assert out["halted"] is None
+
+
+@needs_node
+def test_a_missing_provider_halts_agent_missing_with_no_spawn(tmp_path: Path) -> None:
+    provs = [_prov("alpha", missing=True), _prov("beta")]
+    out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
+    assert [c["opts"]["agentType"] for c in out["calls"] if c["kind"] == "agent"] == ["beta:worker"]
+    assert out["halted"]["halted"] == "research_belt"
+    assert (out["halted"]["cause"], out["halted"]["plugin"]) == ("agent_missing", "alpha")
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "reply, fragment",
+    [
+        ({"value": None}, "returned no reply"),
+        ({"value": "ABSTAIN: no corpus"}, "abstained: ABSTAIN: no corpus"),
+        ({"throw": "boom"}, "threw: boom"),
+    ],
+)
+def test_a_null_abstain_or_throwing_agent_is_agent_failed_quoting_it(tmp_path: Path, reply: dict, fragment: str) -> None:
+    provs = [_prov("alpha")]
+    out = _run(tmp_path, _pre(provs), _stubs(replies={"pre-planning:alpha": reply}), pre=provs)
+    assert out["halted"]["cause"] == "agent_failed"
+    assert fragment in out["halted"]["reason"]
+    assert not [c for c in out["calls"] if c["kind"] == "op"]
+
+
+@needs_node
+def test_every_failure_is_reported_and_the_first_in_plugin_order_names_the_halt(tmp_path: Path) -> None:
+    provs = [_prov("alpha"), _prov("beta")]
+    gate = {"verdict": "halt", "cause": "output_missing", "plugin": "alpha", "reason": "alpha wrote nothing"}
+    replies = {"pre-planning:beta": {"value": "ABSTAIN"}}
+    out = _run(tmp_path, _pre(provs), _stubs(gate, replies), pre=provs)
+    halted = out["halted"]
+    assert (halted["cause"], halted["plugin"]) == ("output_missing", "alpha")
+    assert [(f["plugin"], f["cause"]) for f in halted["failures"]] == [("alpha", "output_missing"), ("beta", "agent_failed")]
+    gated = [c for c in out["calls"] if c["kind"] == "op"][0]["params"]["providers"]
+    assert [p["plugin"] for p in gated] == ["alpha"]
+
+
+@needs_node
+def test_a_gate_reply_with_no_verdict_is_a_halt_never_a_pass(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    for gate in ({}, None, "text"):
+        out = _run(tmp_path, _pre(provs), _stubs(gate), pre=provs)
+        assert out["halted"]["cause"] == "output_malformed", gate
+        assert out["basis"] == ""
+
+
+@needs_node
+def test_a_knowledge_gap_names_each_commission_row_the_raising_plugin_and_the_refire(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    gate = {
+        "verdict": "halt", "cause": "knowledge_gap", "plugin": "alpha", "reason": "D2 is low",
+        "commissions": [{"id": "C1", "decision_id": "D2", "question": "how does the cable constrain?"}],
+    }
+    out = _run(tmp_path, _pre(provs), _stubs(gate), pre=provs)
+    action = out["halted"]["next_action"]
+    assert out["halted"]["cause"] == "knowledge_gap"
+    assert "C1 (decision D2): how does the cable constrain?" in action
+    assert "raised by the alpha provider" in action and "refire" in action
+
+
+@needs_node
+def test_an_abstain_halt_names_the_declaring_plugin_as_owner(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    out = _run(tmp_path, _pre(provs), _stubs(replies={"pre-planning:alpha": {"value": "ABSTAIN: not UE"}}), pre=provs)
+    action = out["halted"]["next_action"]
+    assert "alpha plugin declares" in action and "owns the fit mismatch" in action and "refire alone repeats it" in action
+
+
+@needs_node
+def test_an_output_missing_halt_quotes_the_provider_reply_and_a_gap_halt_does_not(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    replies = {"pre-planning:alpha": {"value": "DONE but python -m example_retrieval_repo_ue_addon.research_belts emit was denied"}}
+    for cause, quoted in (("output_missing", True), ("output_malformed", True), ("knowledge_gap", False)):
+        gate = {"verdict": "halt", "cause": cause, "plugin": "alpha", "reason": "no json"}
+        out = _run(tmp_path, _pre(provs), _stubs(gate, replies), pre=provs)
+        assert out["halted"]["cause"] == cause
+        assert ("provider reply: DONE but python -m example_retrieval_repo_ue_addon" in out["halted"]["reason"]) is quoted, cause
+
+
+@needs_node
+def test_without_engine_op_one_op_relay_agent_runs_the_gate(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    out = _run(tmp_path, _pre(provs), _stubs(engine_op=False), pre=provs)
+    relays = [c for c in out["calls"] if c["kind"] == "agent" and c["opts"]["label"] == "research-belt-gate"]
+    assert len(relays) == 1 and relays[0]["opts"]["agentType"] == "coordinator:op-relay"
+    assert f"coordinator-invoke {legs.OP_RESEARCH_BELT_GATE}" in relays[0]["prompt"]
+    assert out["halted"] is None and out["basis"]
+
+
+@needs_node
+def test_the_staged_twin_calls_the_gate_alone(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    out = _run(tmp_path, _pre(provs, spawn=False), _stubs(), pre=provs)
+    assert not [c for c in out["calls"] if c["kind"] == "agent"]
+    assert len([c for c in out["calls"] if c["kind"] == "op"]) == 1
+    assert out["basis"]
+    missing = _run(tmp_path, _pre([_prov("alpha", missing=True)], spawn=False), _stubs(), pre=[_prov("alpha")])
+    assert missing["halted"]["cause"] == "agent_missing"
+
+
+@needs_node
+def test_aligner_findings_are_carried_and_never_halt(tmp_path: Path) -> None:
+    provs = [_prov("alpha", "aligner")]
+    gate = {"verdict": "ok", "findings": [{"id": "F1", "line": "FINDING x"}], "thin": []}
+    out = _run(tmp_path, _end(provs), _stubs(gate), end=provs)
+    assert out["halted"] is None
+    assert out["report"]["findings"] == gate["findings"]
+
+
+@needs_node
+def test_a_halted_run_runs_no_leg_and_declaration_issues_ride_the_report(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    body = ["_halted = { halted: 'earlier' };", *_pre(provs)]
+    out = _run(tmp_path, body, _stubs(), issues=["x: bad", "x: bad"], pre=provs)
+    assert not out["calls"] and out["halted"] == {"halted": "earlier"}
+    assert out["report"]["issues"] == ["x: bad"]
+
+
+@needs_node
+def test_a_basis_clause_is_capped_and_cut_at_a_sentence(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    gate = {"verdict": "ok", "decision_ids": [f"D{i}" for i in range(1200)], "findings": []}
+    out = _run(tmp_path, _pre(provs), _stubs(gate), pre=provs)
+    assert out["basis"].startswith(legs.BASIS_MARK) and len(out["basis"]) <= legs.BLOCK_CHAR_CAP
+    assert out["found"] == ""
+
+
+@needs_node
+def test_the_emitted_legs_parse_as_one_script(tmp_path: Path) -> None:
+    pre, end = [_prov("alpha")], [_prov("beta", "aligner", missing=True)]
+    body = ["(async () => {", *legs.prelude_js(pre, end), *_pre(pre), *_end(end), "})();"]
+    path = tmp_path / "parse.js"
+    path.write_text("\n".join(body), encoding="utf-8")
+    proc = subprocess.run(
+        [NODE, "--check", str(path)], capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def _plugin_agent(root: Path, name: str) -> None:
+    path = root / "agents" / "worker.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\nname: worker\nmodel: sonnet\n---\nbody {name}\n", encoding="utf-8")
+
+
+def _home_with(tmp_path: Path, key: str, install: Path) -> Path:
+    home = tmp_path / "home"
+    plugins = home / ".claude" / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "installed_plugins.json").write_text(
+        json.dumps({"version": 2, "plugins": {key: [{"scope": "user", "installPath": str(install)}]}}), encoding="utf-8"
+    )
+    return home
+
+
+def _marketplace(root: Path, plugin: str, source: str) -> Path:
+    claude = root / ".claude-plugin"
+    claude.mkdir(parents=True)
+    (claude / "marketplace.json").write_text(
+        json.dumps({"name": "m", "plugins": [{"name": plugin, "source": source}]}), encoding="utf-8"
+    )
+    nested = (root / source).resolve()
+    _plugin_agent(nested, plugin)
+    return nested
+
+
+@pytest.mark.parametrize("layout", ["direct", "marketplace-nested"])
+def test_the_guard_admits_a_provider_agent_from_an_installed_plugin(tmp_path: Path, layout: str) -> None:
+    install = tmp_path / "installs" / "fixture-belt"
+    if layout == "direct":
+        _plugin_agent(install, "fixture-belt")
+    else:
+        _marketplace(install, "fixture-belt", "./plugin/fixture-belt")
+    home = _home_with(tmp_path, "fixture-belt@fixture-market", install)
+    plugins_root = home / ".claude" / "plugins"
+
+    assert "fixture-belt:worker" in guard._manifest_style_plugin_roster(plugins_root)
+    assert "fixture-belt:worker" in guard._load_plugin_roster(str(home))
+    candidates = guard._plugin_definition_candidates(plugins_root, "fixture-belt", "worker")
+    assert any(c.is_file() for c in candidates)
+    assert guard.plugin_agent_model("fixture-belt:worker", home=str(home))[0] == "sonnet"
+
+
+def test_the_guard_still_refuses_an_agent_the_nested_plugin_does_not_ship(tmp_path: Path) -> None:
+    install = tmp_path / "installs" / "fixture-belt"
+    _marketplace(install, "fixture-belt", "./plugin/fixture-belt")
+    home = _home_with(tmp_path, "fixture-belt@fixture-market", install)
+    roster = guard._load_plugin_roster(str(home))
+    assert "fixture-belt:ghost" not in roster
+    assert "other-plugin:worker" not in roster
+
+
+def test_a_marketplace_source_escaping_its_root_is_not_followed(tmp_path: Path) -> None:
+    install = tmp_path / "installs" / "fixture-belt"
+    outside = tmp_path / "outside"
+    _plugin_agent(outside, "escape")
+    claude = install / ".claude-plugin"
+    claude.mkdir(parents=True)
+    (claude / "marketplace.json").write_text(
+        json.dumps({"plugins": [{"name": "fixture-belt", "source": "../../outside"}]}), encoding="utf-8"
+    )
+    home = _home_with(tmp_path, "fixture-belt@fixture-market", install)
+    assert "fixture-belt:worker" not in guard._load_plugin_roster(str(home))
+
+
+def test_resolver_roots_and_guard_roster_agree_on_a_nested_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install = tmp_path / "installs" / "fixture-belt"
+    nested = _marketplace(install, "fixture-belt", "./plugin/fixture-belt")
+    home = _home_with(tmp_path, "fixture-belt@fixture-market", install)
+    assert nested in [r.resolve() for r in installed_plugin_roots(home / ".claude")]
+    assert "fixture-belt:worker" in guard._load_plugin_roster(str(home))
+
+
+@pytest.mark.parametrize("domain_word", ["unreal", "ue5", "ue4", "engine", "cpp", "blueprint", "game", "example-game-repo"])
+def test_neither_leg_head_names_a_domain(domain_word: str) -> None:
+    run_dir = "(REPO_ROOT + '/state/warp/' + _runId)"
+    for script in (
+        legs._pre_prompt_js(REPO, "", run_dir),
+        legs._end_prompt_js(REPO, "", run_dir, "_changedPaths"),
+    ):
+        head = script.split("repo_root: ")[0].lower()
+        assert "plugin-declared" in head
+        assert domain_word not in head
+
+
+def test_a_long_ask_is_cut_in_both_leg_prompts() -> None:
+    long_ask = "x" * (legs.ASK_PROMPT_CHAR_CAP * 3)
+    pre = "\n".join(legs.pre_planning_leg_js([_prov("alpha")], repo_root=REPO, ask_text=long_ask))
+    end = "\n".join(legs.end_of_run_leg_js([_prov("alpha")], repo_root=REPO, ask_text=long_ask))
+    for script in (pre, end):
+        assert "x" * legs.ASK_PROMPT_CHAR_CAP in script and "x" * (legs.ASK_PROMPT_CHAR_CAP + 1) not in script
+        assert "[ask cut]" in script
+    short = "\n".join(legs.pre_planning_leg_js([_prov("alpha")], repo_root=REPO, ask_text=ASK))
+    assert "[ask cut]" not in short and ASK in short

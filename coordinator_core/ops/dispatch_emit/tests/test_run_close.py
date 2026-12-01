@@ -665,3 +665,10 @@ def test_close_block_decides_receipts_through_stage_receipts(tmp_path: Path, mon
     monkeypatch.setattr(stage_receipts, "missing", lambda d, a, t: ("plan",))
     block = rc.build_close_block("r1", True, {}, run_dir=tmp_path)
     assert block["outcome"] == "refused" and "plan" in block["missing_receipts"]
+
+
+def test_a_bare_slash_in_prose_is_not_a_path_and_survives_scrub():
+    out = rc.scrub_detail("ran 3 / 5 legs; see /tmp/x and fix")
+    rc.check_path_hygiene(out)
+    assert " / " in out and "<path>" in out
+    LegResult("failed", out)

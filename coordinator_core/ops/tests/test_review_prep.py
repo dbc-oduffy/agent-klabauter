@@ -713,6 +713,34 @@ def test_partition_receives_the_peer_base_map(repo, monkeypatch: pytest.MonkeyPa
     assert list(seen["path_bases"]) == ["a.py"] and seen["path_bases"]["a.py"] != base
 
 
+@pytest.mark.parametrize("bad", ["a/b/one.py", 7, {"a/b/one.py": 1}, None])
+def test_a_non_list_partition_paths_value_still_yields_list_slice_files(
+    repo, monkeypatch: pytest.MonkeyPatch, bad
+) -> None:
+    rels = [f"pkg{i % 8}/sub{i % 3}/mod{i}.py" for i in range(19)]
+    _write(repo, rels, 30)
+    real = rp._heavy("partition_slices")
+
+    def corrupt(*a, **k):
+        out = real(*a, **k)
+        for s in out["slices"]:
+            s["paths"] = bad
+        return out
+
+    monkeypatch.setattr(rp, "partition_slices", corrupt)
+    result = _call(repo, rels)
+    assert result["slices"]
+    assert all(s["files"] == [] for s in result["slices"])
+
+
+def test_every_slice_files_value_is_a_list(repo) -> None:
+    rels = [f"pkg{i % 8}/sub{i % 3}/mod{i}.py" for i in range(19)]
+    _write(repo, rels, 30)
+    assert all(isinstance(s["files"], list) for s in _call(repo, rels)["slices"])
+    _write(repo, ["solo/one.py"], 3)
+    assert all(isinstance(s["files"], list) for s in _call(repo, ["solo/one.py"])["slices"])
+
+
 def test_a_stored_reply_is_refused_after_a_peer_commit_that_leaves_the_bytes_unmoved(repo) -> None:
     base = _peer_scenario(repo, PEER, None)
     own_text = "v = 0\npeer = 1\nown = 1\n"

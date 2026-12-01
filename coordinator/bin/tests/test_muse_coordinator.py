@@ -18,6 +18,11 @@ spec.loader.exec_module(mc)
 NAMES = ("muse", "muse.exe", "muse.cmd")
 
 
+@pytest.fixture(autouse=True)
+def _not_under_a_bar_owner(monkeypatch):
+    monkeypatch.delenv(mc.pty_bar.OWNED_ENV, raising=False)
+
+
 def _touch(path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("x")
@@ -277,10 +282,6 @@ def test_status_row_flag_prints_the_row_and_never_resolves_a_binary(monkeypatch,
     monkeypatch.setattr(mc, "status_row", lambda sid: f"row for {sid}")
     assert mc.main([mc.STATUS_ROW_FLAG, SID], {}, "linux") == 0
     assert capsys.readouterr().out.strip() == f"row for {SID}"
-
-
-def test_run_pty_declines_a_non_terminal_launch():
-    assert mc.run_pty(["/bin/true"]) is None
 
 
 def test_status_row_flag_with_extra_arguments_is_still_a_launch(tmp_path, capsys):
@@ -657,8 +658,8 @@ def _pipe_row(tmp_path, monkeypatch, *, lookups, sizes, lines, **kw):
 def test_the_row_paints_as_a_styled_bar_above_the_footer_between_cursor_save_and_restore(tmp_path, monkeypatch):
     _, out = _pipe_row(tmp_path, monkeypatch, lookups=[{"x": 1}], sizes=[(80, 24)], lines=["repo-muse-ab-1 · ~$1.00"],
                        iterations=1)
-    assert out == ("\x1b7\x1b[24;1H\x1b[48;5;236m\x1b[38;5;43m▌ \x1b[38;5;252m"
-                   + "repo-muse-ab-1 · ~$1.00".ljust(77) + "\x1b[0m\x1b8") and "\x1b[7m" not in out
+    assert out == ("\x1b7\x1b[24;1H\x1b[48;5;236m\x1b[38;5;43m▌\x1b[38;5;252m"
+                   + "repo-muse-ab-1 · ~$1.00".ljust(79) + "\x1b[0m\x1b8") and "\x1b[7m" not in out
 
 
 def test_an_unchanged_line_is_not_repainted_but_a_change_or_a_resize_is(tmp_path, monkeypatch):
@@ -974,12 +975,10 @@ def test_the_spawned_follower_carries_the_muse_pid_it_was_started_under(monkeypa
 
 
 _PTY_DRIVER = """
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("mc", sys.argv[1])
-mc = importlib.util.module_from_spec(spec)
-sys.modules["mc"] = mc
-spec.loader.exec_module(mc)
-print("CODE", mc.run_pty([sys.executable, "-c", sys.argv[2]]), flush=True)
+import sys
+sys.path.insert(0, sys.argv[1])
+from _unimatrix import pty_bar
+print("CODE", pty_bar.run_with_bar([sys.executable, "-c", sys.argv[2]], lambda pid: "bar"), flush=True)
 """
 
 
@@ -994,7 +993,7 @@ def _drive_pty(child, typed=b"", until=b"CODE", limit=20.0):
     master, slave = pty.openpty()
     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     env = {k: v for k, v in os.environ.items() if k not in ("LINES", "COLUMNS")}
-    proc = subprocess.Popen([sys.executable, "-c", _PTY_DRIVER, mc.__file__, child], stdin=slave, stdout=slave,
+    proc = subprocess.Popen([sys.executable, "-c", _PTY_DRIVER, str(BIN.parent), child], stdin=slave, stdout=slave,
                             stderr=slave, env=env)
     os.close(slave)
     seen, end = b"", time.monotonic() + limit
@@ -1047,4 +1046,75 @@ def test_a_background_process_holding_the_terminal_does_not_keep_the_launch_open
 
 def test_a_launch_without_a_terminal_is_not_proxied(monkeypatch):
     monkeypatch.setattr(mc.subprocess, "Popen", lambda *a, **k: pytest.fail("started a child"))
-    assert mc.run_pty(["muse"]) is None
+    assert mc.pty_bar.run_with_bar(["muse"], lambda pid: "bar") is None
+
+
+def test_muse_has_no_relay_of_its_own():
+    assert not hasattr(mc, "run_pty") and not hasattr(mc, "_write_all")
+    assert mc.paint_row is mc.pty_bar.paint_row
+
+
+def _posix_launch(tmp_path, monkeypatch, relay):
+    muse = _touch(tmp_path / ".local" / "bin" / "muse")
+    execed = []
+    monkeypatch.setattr(mc.os, "execv", lambda path, argv: execed.append(path))
+    monkeypatch.setattr(mc.pty_bar, "run_with_bar", relay)
+    monkeypatch.chdir(tmp_path)
+    return muse, execed
+
+
+def test_a_posix_launch_runs_under_the_shared_relay_and_returns_its_exit_code(tmp_path, monkeypatch):
+    calls = []
+    muse, execed = _posix_launch(tmp_path, monkeypatch, lambda command, line_for, **k: calls.append((command, line_for)) or 5)
+    assert mc.main(["--model", "x"], {"HOME": str(tmp_path), "PATH": ""}, "linux") == 5
+    assert calls[0][0] == [muse, "--contributor-mode", "off", "--model", "x"] and execed == []
+
+
+def test_the_relay_paints_the_status_row_of_the_registered_muse_session(tmp_path, monkeypatch):
+    calls = []
+    _posix_launch(tmp_path, monkeypatch, lambda command, line_for, **k: calls.append(line_for) or 0)
+    seen = []
+    monkeypatch.setattr(mc.status_bar_line, "line_for_pid",
+                        lambda vendor, pid, render=None: seen.append((vendor, pid, render)) or "line")
+    mc.main([], {"HOME": str(tmp_path), "PATH": ""}, "linux")
+    assert calls[0](4242) == "line" and seen == [("muse", 4242, mc.status_row)]
+
+
+def test_a_declined_relay_keeps_the_exec_path(tmp_path, monkeypatch):
+    muse, execed = _posix_launch(tmp_path, monkeypatch, lambda command, line_for, **k: None)
+    mc.main([], {"HOME": str(tmp_path), "PATH": ""}, "linux")
+    assert execed == [muse]
+
+
+def test_the_launch_forgets_an_inherited_bar_ownership_mark(tmp_path, monkeypatch):
+    monkeypatch.setenv(mc.pty_bar.OWNED_ENV, "1")
+    _posix_launch(tmp_path, monkeypatch, lambda command, line_for, **k: 0)
+    mc.main([], {"HOME": str(tmp_path), "PATH": ""}, "linux")
+    assert mc.pty_bar.OWNED_ENV not in os.environ
+
+
+def test_dry_run_and_win32_launches_never_enter_the_relay(tmp_path, monkeypatch):
+    cmd = _touch(tmp_path / "Programs" / "muse" / "muse.cmd")
+    monkeypatch.setattr(mc.pty_bar, "run_with_bar", lambda *a, **k: pytest.fail("entered the relay"))
+    monkeypatch.setattr(mc.subprocess, "call", lambda argv, **k: 0)
+    assert mc.main(["--dry-run"], {"LOCALAPPDATA": str(tmp_path), "PATH": ""}, "win32") == 0
+    assert mc.main([], {"LOCALAPPDATA": str(tmp_path), "PATH": ""}, "win32") == 0
+
+
+def test_the_follower_is_not_started_under_the_relay_on_posix_but_is_on_win32(tmp_path, monkeypatch):
+    monkeypatch.setenv(mc.pty_bar.OWNED_ENV, "1")
+    spawned = []
+    never = lambda pidfile, sid: False
+    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="linux", alive=never) is False
+    assert spawned == []
+    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="win32", alive=never) is True
+    monkeypatch.delenv(mc.pty_bar.OWNED_ENV)
+    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="linux", alive=never) is True
+    assert spawned == [SID, SID]
+
+
+def test_a_missing_unimatrix_package_does_not_stop_the_module_loading(monkeypatch):
+    monkeypatch.setitem(sys.modules, "_unimatrix", None)
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    assert fresh.pty_bar is None

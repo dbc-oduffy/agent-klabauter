@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _unimatrix.proc import pid_alive  # trap: os.kill(pid, 0) is CTRL_C_EVENT on Windows
+from _unimatrix.pty_bar import paint_row
 
 
 _ENGINE_ROOT: str | None = None
@@ -420,14 +421,6 @@ def owned_session(home: Path, owner_pid: int, tree: set[int] | None = None) -> s
     return best[1] if best else None
 
 
-def paint_row(fd: int, line: str, rows: int, cols: int) -> None:
-    """Draw `line` reversed on the last row between a cursor save and restore, and set the OSC window title."""
-    if rows < 1 or cols < 1:
-        return
-    text = line[: max(cols - 1, 0)]
-    os.write(fd, f"\x1b]0;{line}\x07\x1b7\x1b[{rows};1H\x1b[2K\x1b[7m{text}\x1b[0m\x1b8".encode("utf-8"))
-
-
 def open_terminal() -> int:
     """Write handle on the session's terminal: /dev/tty, or CONOUT$ with VT processing on win32."""
     if sys.platform != "win32":
@@ -466,7 +459,9 @@ def follow_tty(owner_pid: int, fd: int, *, home: Path | None = None, interval: f
         if sid:
             try:
                 cols, rows = size()
-                paint_row(fd, line_for(sid), rows, cols)
+                line = line_for(sid)
+                os.write(fd, f"\x1b]0;{line}\x07".encode("utf-8"))
+                paint_row(fd, line, rows, cols)
             except OSError:
                 return "tty-lost"
         sleep(interval)

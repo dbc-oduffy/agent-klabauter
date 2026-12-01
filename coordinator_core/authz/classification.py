@@ -2737,6 +2737,12 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # readers); 5 YES (persisted).
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.write_receipt": OpClass.MUTATING,
+    # dispatch.research_belt_gate — MUTATING: on a pre-planning ok, atomically writes
+    # <run_dir>/corpus-basis.md and <run_dir>/research-found-material.json (ops/dispatch_emit/research_belt_gate_op.py).
+    # DR-208 five-question affirmation: 1 YES (two run-dir files); 2 No; 3 YES; 4 YES (plan-author and
+    # later briefs read them); 5 YES (persisted).
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.research_belt_gate": OpClass.MUTATING,
     # dispatch.release_run_token — MUTATING: deletes one warp run's unclaimed token record
     # (ops/dispatch_emit/release_run_token.py).
     # DR-208 five-question affirmation (citing dispatch.release_run_token handler):

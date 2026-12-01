@@ -96,6 +96,22 @@ HALT_SPLIT = "split"
 #: The docs-checker cited a example-retrieval-repo or live-editor call the run's transcripts do not show.
 HALT_CITATION_UNBACKED = "citation_unbacked"
 HALT_RESEARCH = "research"
+#: A plugin-declared research-belt agent (pre-planning or end-of-run) matched the run and could not do its job.
+HALT_RESEARCH_BELT = "research_belt"
+#: `HALT_RESEARCH_BELT` causes: the selected agent is not installed; it started and did not finish; it
+#: finished without its output file; the output fails the plugin's validator; the corpus cannot answer.
+BELT_CAUSE_AGENT_MISSING = "agent_missing"
+BELT_CAUSE_AGENT_FAILED = "agent_failed"
+BELT_CAUSE_OUTPUT_MISSING = "output_missing"
+BELT_CAUSE_OUTPUT_MALFORMED = "output_malformed"
+BELT_CAUSE_KNOWLEDGE_GAP = "knowledge_gap"
+BELT_CAUSES = (
+    BELT_CAUSE_AGENT_MISSING,
+    BELT_CAUSE_AGENT_FAILED,
+    BELT_CAUSE_OUTPUT_MISSING,
+    BELT_CAUSE_OUTPUT_MALFORMED,
+    BELT_CAUSE_KNOWLEDGE_GAP,
+)
 #: Raised by the ask script when an ask_stage refusal starts with design_route.STAGE_REFUSAL_PREFIX;
 #: the PM's recorded design_approval clears it.
 HALT_DESIGN_REVIEW = "design-review"

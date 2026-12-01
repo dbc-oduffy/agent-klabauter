@@ -343,7 +343,8 @@ def _build_envelope_via_module(
 # Mirrors coordinator-agent-klabauter-root.sh and coordinator-core-shim._resolve_agent_klabauter_root():
 #   Rung 1 — COORDINATOR_ENGINE_ROOT env var (falls back to the retired
 #             AGENT_KLABAUTER_ROOT name if unset; caller already exported it)
-#   Rung 2 — machine-local get repos.agent_klabauter (authoritative coordinator-side key)
+#   Rung 2 — machine-local get repos.agent_klabauter (the published, stamped engine;
+#             same key as _resolve_agent_klabauter._PUBLISHED_ENGINE_KEY)
 #   Rung 3 — git-root auto-discovery from this script's bin/ location
 #
 # EXCLUDED BY NAME from the C3 collapse (plan
@@ -406,12 +407,12 @@ def _resolve_agent_klabauter_root() -> tuple[Path | None, str]:
         try:
             from coordinator_core.machine_resolver import registry_get
 
-            val = registry_get("repos.agent_klabauter")
+            val = registry_get(_PUBLISHED_ENGINE_KEY)
         finally:
             if added:
                 sys.path.remove(candidate_str)
         if val:
-            return Path(val), "machine-local repos.agent_klabauter"
+            return Path(val), f"machine-local {_PUBLISHED_ENGINE_KEY}"
     except Exception:
         # coordinator_core not importable from the candidate root, or the
         # key is unresolved -- not fatal, just fall through to the next
@@ -434,10 +435,10 @@ def _resolve_agent_klabauter_root() -> tuple[Path | None, str]:
     return None, (
         "Cannot resolve the engine root via (1) COORDINATOR_ENGINE_ROOT env var "
         "(or the retired AGENT_KLABAUTER_ROOT, reported separately if set), "
-        "(2) machine-local get repos.agent_klabauter, "
+        f"(2) machine-local get {_PUBLISHED_ENGINE_KEY}, "
         "(3) git-root auto-discovery from bin/ parent. "
-        "Remediation: run scripts/setup.py to register repos.agent_klabauter, "
-        "or: export COORDINATOR_ENGINE_ROOT=/path/to/agent-klabauter"
+        f"Remediation: machine-local set {_PUBLISHED_ENGINE_KEY} <published engine checkout>, "
+        "or: export COORDINATOR_ENGINE_ROOT=<stamped engine path>"
     )
 
 
@@ -447,6 +448,9 @@ def _resolve_agent_klabauter_root() -> tuple[Path | None, str]:
 
 
 _AGENT_KLABAUTER_ROOT_PROBE = "agent-klabauter.root.resolve"
+
+#: invariant: equals `_resolve_agent_klabauter._PUBLISHED_ENGINE_KEY`; this file cannot import it.
+_PUBLISHED_ENGINE_KEY = "repos.agent_klabauter"
 
 #: Stdlib twin of `_resolve_agent_klabauter.unresolved_engine_message()`; this file cannot import it.
 _FETCH_KLABAUTER_REMEDIATION = (
@@ -472,10 +476,7 @@ def _run_probe_agent_klabauter_root() -> tuple[_ProbeResult, Path | None]:
                 probe=_AGENT_KLABAUTER_ROOT_PROBE,
                 status=_BROKEN,
                 detail=source,
-                remediation=(
-                    "Run scripts/setup.py to register repos.agent_klabauter, "
-                    "or set COORDINATOR_ENGINE_ROOT=/path/to/agent-klabauter in the environment."
-                ),
+                remediation=_FETCH_KLABAUTER_REMEDIATION,
             ), None
 
         if not root.exists():
@@ -487,8 +488,8 @@ def _run_probe_agent_klabauter_root() -> tuple[_ProbeResult, Path | None]:
                     "but path does not exist on disk."
                 ),
                 remediation=(
-                    "Ensure agent-klabauter is checked out at the resolved path. "
-                    "Update the registry: machine-local set repos.agent_klabauter <correct-path>"
+                    "Ensure the engine is checked out at the resolved path. "
+                    f"Update the registry: machine-local set {_PUBLISHED_ENGINE_KEY} <correct-path>"
                 ),
             ), None
 
@@ -502,8 +503,8 @@ def _run_probe_agent_klabauter_root() -> tuple[_ProbeResult, Path | None]:
                     "directory absent. Is this the correct agent-klabauter repo root?"
                 ),
                 remediation=(
-                    "Verify the path is the agent-klabauter repo root (must contain coordinator_core/). "
-                    "Update: machine-local set repos.agent_klabauter /correct/path"
+                    "Verify the path is the engine checkout root (must contain coordinator_core/). "
+                    f"Update: machine-local set {_PUBLISHED_ENGINE_KEY} /correct/path"
                 ),
             ), None
 

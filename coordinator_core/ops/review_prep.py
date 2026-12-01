@@ -92,7 +92,7 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
-from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 import yaml
 
@@ -136,6 +136,13 @@ def _heavy(name: str):
         module, attr = _LAZY_HEAVY[name]
         got = globals()[name] = getattr(importlib.import_module(module), attr)
     return got
+
+
+def _file_list(value: Any) -> List[str]:
+    """A slice's ``files`` value: always a list of strings; any non-list source yields ``[]``."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [f for f in value if isinstance(f, str)]
 
 
 def __getattr__(name: str):
@@ -1238,7 +1245,7 @@ def _compute(
         out["slices"] = [
             {
                 "id": s["slice_id"],
-                "files": s["paths"],
+                "files": _file_list(s["paths"]),
                 "diff_path": s["diff_path"],
                 "sidecar_path": whole_sidecars["personas"][0],
                 "contract_blocks": 0,
@@ -1249,7 +1256,7 @@ def _compute(
         out["slices"] = [
             {
                 "id": "whole-diff",
-                "files": product,
+                "files": _file_list(product),
                 "diff_path": whole["diff_path"],
                 "sidecar_path": whole_sidecars["personas"][0],
                 "contract_blocks": 0,

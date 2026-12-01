@@ -13,6 +13,8 @@ _spec = importlib.util.spec_from_file_location(
 vsc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(vsc)
 
+from _unimatrix import pty_bar  # noqa: E402
+
 
 def _make_session(home: Path, sid: str, *, title="t", model="mistral-large-4", cwd="/x", end=None):
     d = home / "logs" / "session" / "unified" / sid
@@ -429,7 +431,17 @@ def test_follow_tty_paints_the_row_and_title_and_repaints_each_tick(tmp_path: Pa
         os.close(w)
     assert out == "running"
     assert text.count("\x1b[24;1H") == 3
-    assert "\x1b]0;addr-s1 · m\x07" in text and "\x1b[7maddr-s1 · m" in text
+    assert "\x1b]0;addr-s1 · m\x07" in text and "\x1b[38;5;252maddr-s1 · m" in text
+    assert vsc.paint_row is pty_bar.paint_row
+
+
+def test_follow_tty_writes_the_title_apart_from_the_painted_row(tmp_path: Path, monkeypatch):
+    writes = []
+    monkeypatch.setattr(vsc.os, "write", lambda fd, data: writes.append(bytes(data)) or len(data))
+    vsc.follow_tty(100, 9, home=tmp_path, iterations=1, sleep=lambda _: None, size=lambda: (80, 24),
+                   alive=lambda: True, line_for=lambda sid: "addr", session_for=lambda: "s1")
+    assert writes[0] == "\x1b]0;addr\x07".encode()
+    assert b"\x1b]0;" not in writes[1] and b"\x1b[24;1H" in writes[1]
 
 
 def test_a_zero_sized_terminal_is_not_painted(tmp_path: Path):

@@ -7061,6 +7061,103 @@ def _merged_typecheck_leg(plan_context, flat_rows, repo_root) -> Optional[Typech
     )
 
 
+_BELT_SCRIPT_SUFFIX = ".workflow.mjs"
+
+
+def _belt_run_id(script_path: Optional[str], plan_path: Optional[str]) -> str:
+    """The run id a plan-emitted script's research-belt legs address: its script basename less
+    `.workflow.mjs`, else the plan's stem, made one safe path segment."""
+    name = Path(script_path).name if script_path else ""
+    stem = name[: -len(_BELT_SCRIPT_SUFFIX)] if name.endswith(_BELT_SCRIPT_SUFFIX) else (Path(plan_path).stem if plan_path else "")
+    return re.sub(r"[^A-Za-z0-9._-]", "-", stem).strip(".") or "plan-run"
+
+
+def _found_material_present(repo_root: Path, run_id: str) -> bool:
+    """Whether the run dir already holds a `research-found-material.json` with findings or thin rows."""
+    try:
+        doc = json.loads((repo_root / "state" / "warp" / run_id / "research-found-material.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, dict) and any(isinstance(doc.get(k), list) and bool(doc[k]) for k in ("findings", "thin_corpus"))
+
+
+def _sizing_tshirt(repo_root: Path, sizing_rel: str) -> Optional[str]:
+    """`estimate.tshirt` of the sizing at `sizing_rel`, else None."""
+    if not sizing_rel:
+        return None
+    try:
+        doc = yaml.safe_load((repo_root / sizing_rel).read_text(encoding="utf-8"))
+        tshirt = doc["estimate"]["tshirt"]
+    except Exception:
+        return None
+    return str(tshirt) if tshirt else None
+
+
+def _plan_spine_writes(plan_text: Optional[str]) -> list[str]:
+    """Every `writes` and `writes_under` path the plan's spine rows declare."""
+    if not plan_text:
+        return []
+    from coordinator_core.ops.plan_tasks_render import load_rows
+
+    found: list[str] = []
+    for raw in load_rows(plan_text).rows:
+        if isinstance(raw, dict):
+            for key in ("writes", "writes_under"):
+                found.extend(w for w in (raw.get(key) or []) if isinstance(w, str) and w.strip())
+    return list(dict.fromkeys(found))
+
+
+def resolve_plan_belts(
+    plan_text: Optional[str],
+    repo_root: Optional[str | Path],
+    *,
+    plan_path: Optional[str],
+    script_path: Optional[str] = None,
+    writes: Optional[Sequence[str]] = None,
+    roots: Optional[Sequence] = None,
+    defs: object = None,
+) -> Optional[object]:
+    """The research-belt providers of a plan-emitted run, or None when no installed declaration matches.
+
+    Resolved here, never from a caller, so every compose of the plan carries the same legs. Triggers
+    match `writes` (default: the spine's declared paths); a provider runs when the repo declares itself
+    UE for it (`any_size`) or the plan's sizing `estimate.tshirt` is at or above its `min_sizing`. The
+    pre-planning leg spawns its agents unless the run dir already holds a `research-found-material.json`.
+    """
+    if repo_root is None:
+        return None
+    from coordinator_core.ops.dispatch_emit import research_belts as _belts
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import PRE_GATE_ONLY, PRE_RUN, ResearchBelts
+
+    root = Path(repo_root)
+    sizing_rel, title = "", Path(plan_path).stem if plan_path else ""
+    split = split_frontmatter(plan_text) if plan_text else None
+    if split is not None:
+        sized = read_fm_field_unquoted(split.fm_text, "sizing_object")
+        titled = read_fm_field_unquoted(split.fm_text, "title")
+        sizing_rel = sized if sized and sized != "null" else ""
+        title = titled if titled and titled != "null" else title
+    tshirt = _sizing_tshirt(root, sizing_rel)
+    known = list(writes) if writes is not None else _plan_spine_writes(plan_text)
+
+    def pick(slot: str) -> tuple[list[dict], list[str]]:
+        got = _belts.resolve(slot, str(root), writes=known, roots=roots, defs=defs)
+        kept = [p for p in got["providers"] if p.get("any_size") or (bool(tshirt) and _belts.size_allows(p, tshirt))]
+        return kept, got["issues"]
+
+    pre, pre_issues = pick(_belts.SLOT_PRE_PLANNING)
+    end, end_issues = pick(_belts.SLOT_END_OF_RUN)
+    if not (pre or end):
+        return None
+    run_id = _belt_run_id(script_path, plan_path)
+    return ResearchBelts(
+        pre=tuple(pre), end=tuple(end), issues=tuple(dict.fromkeys([*pre_issues, *end_issues])),
+        repo_root=root.as_posix(), sizing_rel=sizing_rel,
+        ask_text=f"Execute the plan {plan_path}: {title}" if plan_path else title,
+        research=False, pre_mode=PRE_GATE_ONLY if pre and _found_material_present(root, run_id) else PRE_RUN,
+    )
+
+
 def compose_script(
     waves: list[list[WaveRow]],
     *,
@@ -7107,9 +7204,16 @@ def compose_script(
     absorb_run_id: Optional[str] = None,
     commit_retry: Optional[Mapping[int, str]] = None,
     widen_run_dir: Optional[Path] = None,
+    belts: Optional[object] = None,
 ) -> str:
     """Compose one Workflow ``.mjs`` script text from already-derived ``waves``
     (§ Design D4).
+
+    ``belts`` (``resolve_plan_belts``' result; ``None`` or an inactive one leaves every emitted byte
+    unchanged) runs the plugin-declared pre-planning leg before the first row, carries its basis
+    clause and found-material block to every row brief, and runs the end-of-run leg before the
+    terminal-commit marker (only in the script that carries one). Either leg's failure sets a typed
+    ``_halted`` that skips the remaining rows and the review and test legs.
 
     ``widen_run_dir`` (default: the ``absorb_run_id`` run's record dir under ``repo_root``) is read
     for the run's widen record; each recorded row's prompt names its revised path.
@@ -7429,6 +7533,36 @@ def compose_script(
             phase_titles.append(REVIEW_PHASE_TITLE)
             body_blocks.extend(_pre_phase_blocks(review_specs, agent_type_host, repo_root, plan_path))
 
+    belts_on = belts is not None and bool(getattr(belts, "active", False)) and not review_only
+    belt_agents = 0
+    if belts_on:
+        from coordinator_core.ops.dispatch_emit import pipeline_compose as _pc
+        from coordinator_core.ops.dispatch_emit import research_belt_legs as _belt_legs
+
+        belt_run_id = _belt_run_id(script_path, plan_path)
+        belt_pre = _belt_legs.pre_planning_leg_js(
+            belts.pre, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=_pc.BELT_PRE_PHASE,
+            research=False, spawn=belts.pre_mode == _pc.PRE_RUN,
+        )
+        belt_agents = (len(belts.pre) if belt_pre and belts.pre_mode == _pc.PRE_RUN else 0) + (
+            len(belts.end) if terminal_commit else 0
+        )
+        body_blocks.append(
+            "\n".join(
+                [
+                    f"  const _runId = {_js_string_literal(belt_run_id)};",
+                    f"  const _sizingRel = {_js_string_literal(belts.sizing_rel)};",
+                    f"  const REPO_ROOT = {_js_string_literal(belts.repo_root)};",
+                    *_belt_legs.prelude_js(belts.pre, belts.end, issues=belts.issues),
+                    *(["  " + line if line else line for line in belt_pre]),
+                    "  if (_halted && typeof _halted === 'object') Object.defineProperty(_halted, 'toString', "
+                    "{ value: () => String(_halted.reason ?? _halted.halted), enumerable: false, configurable: true });",
+                ]
+            )
+        )
+        if belt_pre:
+            phase_titles.append(_pc.BELT_PRE_PHASE)
+
     runtime_cap = _runtime_cap_on_host()
     agent_count = 0
     row_group: dict[str, tuple[str, ...]] = {}
@@ -7497,6 +7631,10 @@ def compose_script(
                 seam_held=frozenset(seam_leg.holds) if seam_leg is not None else frozenset(),
                 excerpts_for=excerpts_for,
             )
+            if belts_on and belts.pre:
+                row_exprs = {
+                    rid: f"{expr} + {_belt_legs.BASIS_SPLICE} + {_belt_legs.FOUND_SPLICE}" for rid, expr in row_exprs.items()
+                }
         node_by_id = {n.row.id: n for n in dag.nodes}
         if row_group:
             body_blocks.append(_fanout.GROUP_MEMBER_RESULT_JS + _MEMBER_STATUS_JS)
@@ -7699,6 +7837,17 @@ def compose_script(
     if terminal_commit and commit_scope:
         marker_rows, marker_pathspecs, marker_prefixes = _widen_marker_scope(
             flat_rows, row_pathspecs, row_prefixes, commit_scope, repo_root
+        )
+    if belts_on and belts.end and terminal_commit:
+        belt_changed = list(dict.fromkeys(p for paths in marker_pathspecs.values() for p in paths))
+        belt_end = _belt_legs.end_of_run_leg_js(
+            belts.end, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=_pc.BELT_END_PHASE,
+        )
+        phase_titles.append(_pc.BELT_END_PHASE)
+        body_blocks.append(
+            "\n".join(
+                [f"  const _changedPaths = {json.dumps(belt_changed)};", *("  " + line if line else line for line in belt_end)]
+            )
         )
     marker = (
         _terminal_commit_marker(
@@ -8160,13 +8309,13 @@ def compose_script(
         # Row agents are exact; review stages, per-row verifiers and checkpoint commits start
         # at run time, so they make the count a floor.
         leg_agents = (1 if test_var is not None else 0) + (1 if falsifier_var is not None else 0)
-        run_time_legs = bool(review_blocks) or (test_var is None and any(row_verify_scopes.values()))
+        run_time_legs = bool(review_blocks) or belts_on or (test_var is None and any(row_verify_scopes.values()))
         groups = tuple(dict.fromkeys(row_group.get(r.id, (r.id,)) for r in flat_rows))
         meta_block = _fanout.with_fanout(
             meta_block,
             _fanout.FanoutCost(
                 units=len(flat_rows),
-                agents=agent_count + leg_agents + sum(len(_fanout.AGENT_CALL_RE.findall(b)) for b in [*review_blocks, *([groups_block] if groups_block else [])]),
+                agents=agent_count + leg_agents + belt_agents + sum(len(_fanout.AGENT_CALL_RE.findall(b)) for b in [*review_blocks, *([groups_block] if groups_block else [])]),
                 basis="lower-bound" if run_time_legs else "exact",
                 groups=groups,
             ),
@@ -9381,11 +9530,16 @@ def emit_script(
         for row in wave:
             rows_by_plan.setdefault(_row_source_plan(row), []).append(row.id)
 
+    belts = None if review_only else resolve_plan_belts(
+        plan_text, repo_root, plan_path=spec_path.as_posix(), script_path=script_path
+    )
+
     return compose_script(
         waves,
         name=resolved_name,
         description=resolved_description,
         repo_root=repo_root,
+        belts=belts,
         run_base_sha=run_base_sha,
         review_roster_fragment=review_roster_fragment,
         review_stage_schemas=review_stage_schemas,

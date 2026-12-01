@@ -459,3 +459,72 @@ def test_peer_adapter_honours_override_but_not_a_legacy_override_when_new_exists
     home = tmp_path / "home"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home / ".coordinator-claude-settings"))
     assert gc.load_grok_adapter().WHERE == ".agent-coordinator-settings"
+
+
+def _bar_mod(tmp_path):
+    return type("M", (), {"grok_home": staticmethod(lambda: tmp_path / "home"),
+                          "coordinator_worker": staticmethod(lambda: False)})
+
+
+def test_interactive_posix_launch_goes_through_run_with_bar(monkeypatch, tmp_path):
+    from _unimatrix import pty_bar
+    seen, held = {}, []
+
+    def fake_run(command, line_for, *, env=None, on_start=None):
+        seen["command"], seen["line_for"] = command, line_for
+        on_start(type("P", (), {"pid": 77})())
+        return 5
+
+    monkeypatch.setattr(gc.os, "name", "posix")
+    monkeypatch.setattr(pty_bar, "run_with_bar", fake_run)
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: _bar_mod(tmp_path))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "ensure_stop_hook", lambda home: None)
+    monkeypatch.setattr(gc, "ensure_context_window", lambda *a, **k: None)
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *a, **k: 0)
+    monkeypatch.setattr(gc, "_hold_inbox", lambda m, pid, stop: held.append((pid, stop)))
+    monkeypatch.setattr(gc.subprocess, "Popen", lambda *a, **k: pytest.fail("plain launch used"))
+
+    assert gc.run_interactive([]) == 5
+    assert seen["command"][0] == "grok"
+    assert held[0][0] == 77 and held[0][1].is_set()
+
+
+def test_none_from_run_with_bar_keeps_the_plain_launch(monkeypatch, tmp_path):
+    from _unimatrix import pty_bar
+    child = type("C", (), {"pid": 9, "wait": lambda self: 2})()
+    monkeypatch.setattr(gc.os, "name", "posix")
+    monkeypatch.setattr(pty_bar, "run_with_bar", lambda *a, **k: None)
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: _bar_mod(tmp_path))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "ensure_stop_hook", lambda home: None)
+    monkeypatch.setattr(gc, "ensure_context_window", lambda *a, **k: None)
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *a, **k: 0)
+    monkeypatch.setattr(gc, "_hold_inbox", lambda m, pid, stop: None)
+    monkeypatch.setattr(gc.subprocess, "Popen", lambda *a, **k: child)
+    monkeypatch.setattr(gc, "bind_kill_on_close", lambda pid: None)
+    monkeypatch.setenv("COORDINATOR_STATUS_BAR_OWNED", "1")
+    assert gc.run_interactive([]) == 2
+    assert "COORDINATOR_STATUS_BAR_OWNED" not in os.environ
+
+
+def test_windows_launch_never_calls_run_with_bar(monkeypatch, tmp_path):
+    from _unimatrix import pty_bar
+    child = type("C", (), {"pid": 9, "wait": lambda self: 4})()
+    monkeypatch.setattr(gc, "os", type("OS", (), {"name": "nt", "__getattr__": lambda self, n: getattr(os, n)})())
+    monkeypatch.setattr(pty_bar, "run_with_bar", lambda *a, **k: pytest.fail("bar used on Windows"))
+    monkeypatch.setattr(gc, "_inherit_redirected_stdio", lambda: {})
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: _bar_mod(tmp_path))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "ensure_stop_hook", lambda home: None)
+    monkeypatch.setattr(gc, "ensure_context_window", lambda *a, **k: None)
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *a, **k: 0)
+    monkeypatch.setattr(gc, "_hold_inbox", lambda m, pid, stop: None)
+    monkeypatch.setattr(gc.subprocess, "Popen", lambda *a, **k: child)
+    monkeypatch.setattr(gc, "bind_kill_on_close", lambda pid: 1)
+    assert gc.run_interactive([]) == 4
+
+
+def test_a_missing_unimatrix_package_keeps_the_plain_launch(monkeypatch):
+    monkeypatch.setitem(sys.modules, "_unimatrix", None)
+    assert gc._run_with_status_bar(object(), ["grok"], False) is None

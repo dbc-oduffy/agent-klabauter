@@ -463,6 +463,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "dispatch.objective_check":                "coordinator_core.ops.dispatch_emit.objective_check",
     "dispatch.objective_calibrate":            "coordinator_core.ops.dispatch_emit.objective_calibrate",
     "dispatch.write_receipt":                  "coordinator_core.ops.dispatch_emit.stage_receipts",
+    "dispatch.research_belt_gate":             "coordinator_core.ops.dispatch_emit.research_belt_gate_op",
     "close.background":                        "coordinator_core.ops.ceremony.close_background",
     "close.review":                            "coordinator_core.ops.ceremony.close_review",
     "dispatch.ask_gate":                       "coordinator_core.ops.dispatch_emit.ask_gate",

@@ -63,6 +63,8 @@ from coordinator_core.ops import _research_contract as _rc
 from coordinator_core.ops.dispatch_emit.chatty import EM_MAILBOX
 from coordinator_core.ops.dispatch_emit.pipeline_run import REVISIONS_MARKER, finished_rel, revisions_rel, run_name
 from coordinator_core.ops.dispatch_emit import rag_prefetch as _rag_prefetch
+from coordinator_core.ops.dispatch_emit import research_belt_legs as _belt_legs
+from coordinator_core.ops.dispatch_emit import research_belts as _belts
 from coordinator_core.ops.dispatch_emit import stage_family as _stage_family
 from coordinator_core.ops.dispatch_emit.rag_use import (
     HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE,
@@ -76,7 +78,10 @@ _RAG_HALT_KINDS = (
 )
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
 
-__all__ = ["compose_pipeline_script", "compose_chain_script", "compose_chain_parts", "ChainPart"]
+__all__ = [
+    "compose_pipeline_script", "compose_chain_script", "compose_chain_parts", "ChainPart",
+    "ResearchBelts", "resolve_research_belts",
+]
 
 #: `(manifest.pipeline, stage.id)` -> family, for the stages routed to `coordinator:family-stage-runner`.
 StageFamilies = Mapping[tuple[str, str], str]
@@ -461,10 +466,11 @@ def _agent_call(
     """One `produced(` expression, which rejects an empty return; a roster-typed stage gets one literal call site per roster agent type. Every prompt resolves to the script's `RELAY` clause plus its template.
 
     A stage `stage_families` routes to a non-claude family wraps `_familyStage(...)` in the same `produced(` instead of `agent(`.
-    `rag_block` appends the run's `_ragBlock` (empty until the opening prefetch stage returns) after the template.
+    `rag_block` appends the run's `_ragBlock` (empty until the opening prefetch stage returns) after the template;
+    a string is the JS splice expression to append instead (the rag block and the research-belt blocks).
     """
     sidecar = sidecar_clause_js("pipeline", manifest.pipeline, label)
-    rag = f" + {_RAG_SPLICE}" if rag_block else ""
+    rag = f" + {_RAG_SPLICE if rag_block is True else rag_block}" if rag_block else ""
     prompt = f"(RELAY + REVISIONS + '\\n\\n' + {prompt}{rag} + {sidecar}{finish})"
     family = _family_of(stage_families, manifest, stage)
 
@@ -1168,6 +1174,110 @@ def _close_in_run_js(options: str) -> list[str]:
     ]
 
 
+BELT_PRE_PHASE = "pre-planning-research"
+BELT_END_PHASE = "end-of-run-research"
+PRE_RUN, PRE_GATE_ONLY = "run", "gate"
+
+
+@dataclass(frozen=True)
+class ResearchBelts:
+    """The resolved research-belt providers of a run and the facts the two legs need.
+
+    `pre_mode` is `PRE_RUN` (spawn the agents, then gate) or `PRE_GATE_ONLY` (a later split part rebuilds
+    the basis and found-material blocks from the run dir); `run_end` says whether this script runs the
+    end-of-run leg. `sizing_rel` is repo-relative and `repo_root` POSIX.
+    """
+
+    pre: tuple[dict, ...] = ()
+    end: tuple[dict, ...] = ()
+    issues: tuple[str, ...] = ()
+    repo_root: str = ""
+    sizing_rel: str = ""
+    ask_text: str = ""
+    research: bool = True
+    pre_mode: str = PRE_RUN
+    run_end: bool = True
+
+    @property
+    def active(self) -> bool:
+        return bool(self.pre or self.end)
+
+
+def resolve_research_belts(
+    repo_root: str,
+    *,
+    sizing_rel: str = "",
+    tshirt: str | None = None,
+    ask_text: str = "",
+    writes: Sequence[str] = (),
+    research: bool = True,
+    roots: Sequence | None = None,
+    defs: object = None,
+) -> ResearchBelts | None:
+    """Every installed declaration of both slots that matches `writes` and the sizing's size, or None when none does.
+
+    A research run has no writes of its own: `writes` is the sizing's cited paths and the run's output
+    paths. A provider runs when it is `any_size`, declares `research_items_any_size`, or `tshirt` is at
+    or above its `min_sizing`; with no `tshirt` the size is unknown and only the first two pass. A
+    provider whose agent is missing is kept so the leg halts on it.
+    """
+    def pick(slot: str) -> tuple[list[dict], list[str]]:
+        got = _belts.resolve(slot, repo_root, writes=list(writes), roots=roots, defs=defs)
+        kept = [
+            p for p in got["providers"]
+            if p.get("any_size") or p.get("research_items_any_size") or (bool(tshirt) and _belts.size_allows(p, tshirt))
+        ]
+        return kept, got["issues"]
+
+    pre, pre_issues = pick(_belts.SLOT_PRE_PLANNING)
+    end, end_issues = pick(_belts.SLOT_END_OF_RUN)
+    if not (pre or end):
+        return None
+    return ResearchBelts(
+        pre=tuple(pre), end=tuple(end), issues=tuple(dict.fromkeys([*pre_issues, *end_issues])),
+        repo_root=str(repo_root).replace("\\", "/"), sizing_rel=sizing_rel, ask_text=ask_text, research=research,
+    )
+
+
+def _belt_halt_return(scoped: bool) -> str:
+    return "return { ..._halted, results: [], " + ("segment_halts: [], " if scoped else "") + "research_belt: _beltReport };"
+
+
+def _belt_head(belts: ResearchBelts, run_id: str, changed: Sequence[str], scoped: bool) -> list[str]:
+    """Shared state, then the pre-planning leg and its halt return; `[]` for an inactive `belts`."""
+    prelude = _belt_legs.prelude_js(belts.pre, belts.end, issues=belts.issues)
+    if not prelude:
+        return []
+    out = [
+        "let _halted = null;",
+        f"const _runId = {_js_string_literal(run_id)};",
+        f"const _sizingRel = {_js_string_literal(belts.sizing_rel)};",
+        f"const REPO_ROOT = {_js_string_literal(belts.repo_root)};",
+        f"const _changedPaths = {json.dumps(list(changed))};",
+        *prelude,
+    ]
+    pre = _belt_legs.pre_planning_leg_js(
+        belts.pre, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=BELT_PRE_PHASE,
+        research=belts.research, spawn=belts.pre_mode == PRE_RUN,
+    )
+    if pre:
+        out += [*pre, f"if (_halted) {_belt_halt_return(scoped)}", ""]
+    return out
+
+
+def _belt_end(belts: ResearchBelts, scoped: bool, leg_count: int) -> list[str]:
+    """The end-of-run leg and its halt return, placed before the close; `[]` when this script runs none."""
+    if not (belts.end and belts.run_end):
+        return []
+    leg = _belt_legs.end_of_run_leg_js(
+        belts.end, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=BELT_END_PHASE,
+    )
+    if scoped:
+        leg = [f"if (new Set(segment_halts.map((h) => h.leg)).size < {leg_count}) {{", *[f"  {l}" for l in leg], "}"]
+    ret = "return { ..._halted, results, " + ("segment_halts, " if scoped else "") + "research_belt: _beltReport };"
+    return [*leg, f"if (_halted) {ret}", ""]
+
+
 def compose_chain_script(
     segments: Sequence[Segment],
     *,
@@ -1180,6 +1290,7 @@ def compose_chain_script(
     stage_families: StageFamilies | None = None,
     repo_root: str | None = None,
     rag_root: str | None = None,
+    belts: ResearchBelts | None = None,
 ) -> str:
     """One Workflow script running `segments` in order; each segment keeps its own stores in its own block, and every segment after the first, and every keyed segment, writes under `{{scratch_dir}}/<segment name>/`.
 
@@ -1192,14 +1303,21 @@ def compose_chain_script(
     anchors the run's revisions and finished-marker paths, which are repo-relative by contract.
     `rag_root` names the repo example-retrieval-repo may serve: when it does, every worker prompt carries the
     example-retrieval-repo-first line. A caller that omits it spawns workers without the line.
+    `belts` carries the resolved research-belt providers: the pre-planning leg runs before the first stage
+    and its blocks ride every stage prompt, the end-of-run leg runs before the close, and a halt returns
+    its typed cause without closing. Omitted or provider-less, the script is unchanged.
     """
     if not segments:
         raise PipelineEmitRefused(["a chain needs at least one segment"])
     _check_fanout_group(fanout_group)
+    belts = belts if belts is not None and belts.active else None
     prefetch = _rag_prefetch.prefetch_applies(rag_root)
     chained = len(segments) > 1
     scoped = chained or legs is not None
     leg_of = [(legs or {}).get(segment_name(m, i), segment_name(m, i)) for m, i, _ in segments]
+    splice = " + ".join(
+        ([_RAG_SPLICE] if prefetch else []) + ([_belt_legs.BASIS_SPLICE, _belt_legs.FOUND_SPLICE] if belts and belts.pre else [])
+    )
     errors: list[str] = []
     parts = []
     tally: list = []
@@ -1211,7 +1329,7 @@ def compose_chain_script(
             manifest, inputs, schedule, agent_type_host, errors, chained=scoped,
             segment=label, skip_guard=scoped and leg_of[index] in leg_of[:index],
             fanout_group=fanout_group, tally=tally, final=index == len(segments) - 1,
-            stage_families=stage_families, rag_block=prefetch,
+            stage_families=stage_families, rag_block=splice or False,
         )))
     if errors:
         raise PipelineEmitRefused(sorted(set(errors)))
@@ -1219,7 +1337,14 @@ def compose_chain_script(
     manifest, inputs, _ = parts[0]
     name = run_name(manifest.pipeline, run_id)
     active = [stage for _, _, (_, _, act) in parts for stage in act]
-    titles = ([RAG_PREFETCH_PHASE] if prefetch else []) + [stage_phase(s) for s in active]
+    belt_pre_runs = belts is not None and bool(belts.pre)
+    belt_end_runs = belts is not None and bool(belts.end) and belts.run_end
+    titles = (
+        ([BELT_PRE_PHASE] if belt_pre_runs else [])
+        + ([RAG_PREFETCH_PHASE] if prefetch else [])
+        + [stage_phase(s) for s in active]
+        + ([BELT_END_PHASE] if belt_end_runs else [])
+    )
     phases = ", ".join(_js_string_literal(title) for title in dict.fromkeys(titles))
     description = manifest.description or f"Pipeline {manifest.pipeline} over {len(inputs.subjects)} subject(s), run sequentially"
     cost = FanoutCost(
@@ -1243,6 +1368,8 @@ def compose_chain_script(
         _revisions_decl(name, repo_root, rag_root),
         _finish_decl(name, repo_root),
     ]
+    if belts is not None:
+        out += _belt_head(belts, run_id, [i.scratch_dir for _, i, _ in parts], scoped)
     if prefetch:
         out += _rag_prefetch_lines(name, manifest, inputs, agent_type_host, repo_root)
     if not scoped:
@@ -1266,9 +1393,12 @@ def compose_chain_script(
     else:
         out += parts[0][2][1]
     closes = next_action is not None and next_action.get("op") == RESEARCH_CLOSE_OP
+    belt_tail = ", research_belt: _beltReport" if belts is not None else ""
+    if belts is not None:
+        out += _belt_end(belts, scoped, len(set(leg_of)))
     if not scoped:
         if next_action is None:
-            out += ["return results;", ""]
+            out += [f"return {{ results{belt_tail} }};" if belts is not None else "return results;", ""]
         elif closes:
             out += [
                 f"const NEXT_ACTION = {json.dumps(dict(next_action), sort_keys=True)};",
@@ -1277,13 +1407,13 @@ def compose_chain_script(
                 _RAG_HALT_JS,
                 "const ragHalt = ragHaltOf(closed);",
                 _CLOSE_HALT_JS,
-                "return { results, closed, ...(closed?.committed === true ? {} : { next_action: NEXT_ACTION }), ...closeHalt, ...ragHalt };",
+                "return { results, closed, ...(closed?.committed === true ? {} : { next_action: NEXT_ACTION }), ...closeHalt, ...ragHalt" + belt_tail + " };",
                 "",
             ]
         else:
-            out += [f"return {{ results, next_action: {json.dumps(dict(next_action), sort_keys=True)} }};", ""]
+            out += [f"return {{ results, next_action: {json.dumps(dict(next_action), sort_keys=True)}{belt_tail} }};", ""]
     elif next_action is None:
-        out += ["return { results, segment_halts };", ""]
+        out += [f"return {{ results, segment_halts{belt_tail} }};", ""]
     else:
         pairs = json.dumps([[segment_name(m, i), leg] for (m, i, _), leg in zip(segments, leg_of)])
         out += [
@@ -1309,6 +1439,7 @@ def compose_chain_script(
                 "  ...(delivered && closed?.committed !== true ? { next_action: effective } : {}),",
                 "  ...closeHalt,",
                 "  ...ragHalt,",
+                *(["  research_belt: _beltReport,"] if belts is not None else []),
                 "};",
                 "",
             ]
@@ -1319,6 +1450,7 @@ def compose_chain_script(
                 "  segment_halts,",
                 "  ...(delivered ? { next_action: haltedLegs.size === 0 ? NEXT_ACTION : "
                 "{ ...NEXT_ACTION, params: { ...NEXT_ACTION.params, halted_segments: [...new Set(haltedSegments)] } } } : {}),",
+                *(["  research_belt: _beltReport,"] if belts is not None else []),
                 "};",
                 "",
             ]
@@ -1386,20 +1518,22 @@ def compose_chain_parts(
     stage_families: StageFamilies | None = None,
     repo_root: str | None = None,
     rag_root: str | None = None,
+    belts: ResearchBelts | None = None,
 ) -> tuple[ChainPart, ...]:
     """The chain as one script when it fits the cap, else one script per leg, ordered by each leg's first segment.
 
     A split segment after the first keeps the `<scratch>/<pipeline>` layout the chained script uses,
     set by its index in the full chain; every split part is scoped, so a halt ends only its leg and
     a part returns `segment_halts`. Only the last part carries `next_action`. A part still over the
-    cap raises PipelineEmitRefused.
+    cap raises PipelineEmitRefused. With `belts`, the first split part runs the pre-planning leg, later
+    parts call the gate alone to rebuild the blocks, and the last part runs the end-of-run leg.
     """
     _check_fanout_group(fanout_group)
     try:
         script = compose_chain_script(
             segments, run_id=run_id, agent_type_host=agent_type_host, next_action=next_action, legs=legs,
             fanout_group=fanout_group, stage_families=stage_families, repo_root=repo_root,
-            rag_root=rag_root,
+            rag_root=rag_root, belts=belts,
         )
     except _ScriptCapRefused:
         if len(segments) < 2:
@@ -1416,12 +1550,20 @@ def compose_chain_parts(
         name = segment_name(segment[0], segment[1])
         by_leg.setdefault((legs or {}).get(name, name), []).append(segment)
     groups = list(by_leg.values())
+
+    def part_belts(index: int) -> ResearchBelts | None:
+        if belts is None:
+            return None
+        return replace(
+            belts, pre_mode=PRE_RUN if index == 0 else PRE_GATE_ONLY, run_end=index == len(groups) - 1
+        )
+
     return tuple(
         ChainPart(tuple(segment_name(m, i) for m, i, _ in group), compose_chain_script(
             group, run_id=run_id, agent_type_host=agent_type_host,
             next_action=next_action if index == len(groups) - 1 else None,
             legs=legs or {}, nest_scratch=False, fanout_group=fanout_group, stage_families=stage_families,
-            repo_root=repo_root, rag_root=rag_root,
+            repo_root=repo_root, rag_root=rag_root, belts=part_belts(index),
         ))
         for index, group in enumerate(groups)
     )
@@ -1437,9 +1579,11 @@ def compose_pipeline_script(
     fanout_group: str = "auto",
     stage_families: StageFamilies | None = None,
     rag_root: str | None = None,
+    belts: ResearchBelts | None = None,
 ) -> str:
     """The Workflow script text for `manifest` run over `inputs` on `schedule`; deterministic for fixed arguments."""
     return compose_chain_script(
         [(manifest, inputs, schedule)], run_id=run_id, agent_type_host=agent_type_host,
         fanout_group=fanout_group, stage_families=stage_families, rag_root=rag_root,
+        belts=belts,
     )

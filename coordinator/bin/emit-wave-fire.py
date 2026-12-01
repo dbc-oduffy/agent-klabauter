@@ -577,6 +577,29 @@ def _baton_arg(record: dict, repo_root: "Path | None" = None) -> dict:
     }
 
 
+def _bind_pre_planning(baton: dict, sizing: object, repo_root: Path) -> None:
+    """Set `baton["prePlanning"]` from the resolved providers; no key when none match."""
+    pre = _plan_blitz_args().pre_planning(repo_root, sizing if isinstance(sizing, dict) else None)
+    if pre is not None:
+        baton["prePlanning"] = pre
+
+
+def _first_sizing(record: dict, repo_root: Path) -> "dict | None":
+    """The baton's first readable sizing mapping, else None."""
+    import yaml
+
+    for rel in record.get("sizing_objects") or []:
+        if not isinstance(rel, str):
+            continue
+        try:
+            sizing = yaml.safe_load((repo_root / rel).read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(sizing, dict):
+            return sizing
+    return None
+
+
 _SHELVED_PLAN_STATUSES = frozenset({"deferred", "abandoned", "closed", "superseded"})
 
 
@@ -1417,6 +1440,7 @@ def _emit_single_from_sizing(
     deliverable_id = args.deliverable_id or str(sizing.get("deliverable_id") or "")
     if deliverable_id:
         baton["deliverableId"] = deliverable_id
+    _bind_pre_planning(baton, sizing, repo_root)
 
     pba = _plan_blitz_args()
     plugin_agents, plugin_agents_why = pba._plugin_agents_available(
@@ -1847,6 +1871,8 @@ def main(argv=None) -> int:
         entries = [_baton_arg(by_id[i], repo_root) for i in wave_ids]
     except ValueError as exc:
         return refuse(str(exc))
+    for entry in entries:
+        _bind_pre_planning(entry, _first_sizing(by_id[entry["id"]], repo_root), repo_root)
 
     # A PLAN THIS TRAIL ALREADY HOLDS IS BOUND, even when the gate report does not link it.
     # `blitz_land` links a plan to its baton only on `ready`, so a PULLED baton — the one whose

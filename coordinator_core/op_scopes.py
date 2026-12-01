@@ -902,6 +902,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.land_verified_remainder":         "common_dir",
     # dispatch.write_receipt — MUTATING: one atomic stage receipt under state/warp/<run_id>/receipts.
     "dispatch.write_receipt":                   "common_dir",
+    # dispatch.research_belt_gate — MUTATING: the run dir state/warp/<run_id> under the CALLING repo's root.
+    "dispatch.research_belt_gate":              "common_dir",
     # dispatch.run_terminality — COMPUTE_ONLY, but "common_dir": run_dir is repo-relative, read in the CALLING
     # repo's state/warp (as fleet.handoffs_for_plan), so the warm engine must resolve the caller's worktree.
     "dispatch.run_terminality":                 "common_dir",
