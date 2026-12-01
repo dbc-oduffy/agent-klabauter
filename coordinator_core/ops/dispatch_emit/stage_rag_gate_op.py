@@ -310,7 +310,7 @@ def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[di
     outage = run_rag_use_op._outage_reports(wf_dirs, in_phase)
     out["ue_phase"] = {"phase": phase, "agents": agents, "semantic_lane_down": lane_down}
     if outage:
-        cause = rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED
+        cause = rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
         halt: dict[str, Any] = {"halted": cause, "cause": cause, "phase": phase, "agents": agents, "reports": outage}
     elif any(a["denies"] > 0 for a in agents):
         cause = rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED

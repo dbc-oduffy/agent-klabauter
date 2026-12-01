@@ -45,7 +45,7 @@ def test_constants_carry_the_kind_strings() -> None:
     assert (
         hrc.HALT_UE_RETRIEVAL_MISSING,
         hrc.HALT_UE_RETRIEVAL_CHECK_FAILED,
-        hrc.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED,
+        hrc.HALT_PROJECT_RAG_OUTAGE_REPORTED,
         hrc.HALT_UE_PHASE_RETRIEVAL_MISSING,
     ) == UE_KINDS
 

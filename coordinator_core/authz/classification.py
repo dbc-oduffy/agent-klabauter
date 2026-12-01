@@ -2657,6 +2657,22 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The status, marker and job record persist on disk; the job runs detached.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.record_halted_run_landed": OpClass.MUTATING,
+    # dispatch.paused_runs — COMPUTE_ONLY: lists the repo's halted run markers with their resume commands
+    # (ops/dispatch_emit/halt_pauses.py); reads halted.json files and the halt snapshot index, writes nothing.
+    "dispatch.paused_runs": OpClass.COMPUTE_ONLY,
+    # dispatch.resume_paused — MUTATING: composes a halted run's resume-script.workflow.mjs into its record dir
+    # (ops/dispatch_emit/halt_pauses.py via halt_resume_build.recompose_script); never launches it.
+    # DR-208 five-question affirmation (citing dispatch.resume_paused handler):
+    #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
+    #      One composed script file in the run's record dir; no git object.
+    #   2. Writes into rag's relational store?                                 No.
+    #   3. Opens any file for write (including sentinel creation)?             YES.
+    #      The composed script, and halted_run_named may rebind a moved sizing's marker.
+    #   4. Mutates shared mutable state outside its own module?                No.
+    #   5. Persistent state changes observable across process boundaries?     YES.
+    #      The script persists on disk for the EM to launch.
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.resume_paused": OpClass.MUTATING,
     # dispatch.close_halted_run_superseded — MUTATING: rewrites one halted.json marker to
     # `superseded` and drops the run from the halt-withheld index (ops/dispatch_emit/halted_run_superseded.py).
     # DR-208 five-question affirmation: 1 YES (marker rewrite, index entry removal); 2 No;

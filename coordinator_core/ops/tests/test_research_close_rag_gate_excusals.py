@@ -155,7 +155,7 @@ def test_a_live_silent_claim_role_still_refuses_and_names_only_that_agent(env, t
     head = _git(env.repo, "rev-parse", "HEAD")
     out = env.close()
     assert out["exit_code"] == 0 and out["committed"] is False
-    assert out["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED
+    assert out["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
     assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a7"]
     assert _git(env.repo, "rev-parse", "HEAD") == head
 

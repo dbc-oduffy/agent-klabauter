@@ -259,6 +259,26 @@ def unreachable_boxes(snapshot: Mapping[str, Mapping[str, Any]]) -> frozenset:
     return frozenset(box for box, entry in snapshot.items() if not entry.get("reachable"))
 
 
+def ended_keys(snapshot: Mapping[str, Mapping[str, Any]]) -> frozenset:
+    """Peer keys each reachable box of ``snapshot`` lists in its own ``ended`` entries.
+
+    The owning box's positive end signal; an unreachable box contributes none and a malformed
+    entry is skipped.
+    """
+    keys = set()
+    for box_id, entry in snapshot.items():
+        if not entry.get("reachable"):
+            continue
+        for ended in entry.get("ended") or []:
+            if not isinstance(ended, Mapping):
+                continue
+            try:
+                keys.add(remote_identity.peer_key(box_id, ended.get("session_id")))
+            except ValueError:
+                continue
+    return frozenset(keys)
+
+
 def _box_labelled_name(name: Any, box_id: str) -> Optional[str]:
     """``name@box_id`` for a non-empty string name, else ``None``."""
     if isinstance(name, str) and name:

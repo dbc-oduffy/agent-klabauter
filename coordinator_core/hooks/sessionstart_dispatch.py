@@ -240,6 +240,50 @@ def _leg_owed_legs(payload: dict) -> "Optional[str]":
     return "OWED LEGS (discharge via plan.tasks.mutate):\n" + render_owed_legs(rows)
 
 
+def paused_runs_block(root: Path) -> "Optional[str]":
+    """The `PAUSED RUNS (resume each):` block for `root`: halted runs plus publish-swap pauses; None when
+    none is open. Shared by the SessionStart leg and the Stop leg; never raises past a failed source."""
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    lines: "list[str]" = []
+    failed: "list[str]" = []
+    halted = None
+    try:
+        halted = halt_pauses.render_pauses(halt_pauses.open_pauses(root))
+    except Exception as exc:
+        failed.append(f"halted runs: {type(exc).__name__}: {exc}")
+    if halted:
+        lines.append(halted)
+    swap: "list[str]" = []
+    try:
+        from coordinator_core.warm import paused_runs as warm_paused
+
+        swap = [
+            f"{r['run_id']} [publish-swap] script: {r.get('script_path') or 'unknown'}"
+            for r in warm_paused.list_pending(root)
+        ]
+    except Exception as exc:
+        failed.append(f"publish-swap pauses: {type(exc).__name__}: {exc}")
+    if failed:
+        lines.append(f"PAUSED RUNS: listing failed ({'; '.join(failed)})")
+    if swap:
+        lines.extend(swap if halted else [halt_pauses.HEADER, *swap])
+    return "\n".join(lines) if lines else None
+
+
+def _leg_paused_runs(payload: dict) -> "Optional[str]":
+    """Name each unresolved paused run with its resume command; None when none is open.
+
+    Runs from `_handler` on every matched source (compaction re-enters as `compact`), outside `_LEGS`.
+    Pure file reads (no spawns); the repo is the payload cwd's, never the process cwd.
+    """
+    cwd = payload.get("cwd")
+    root = _repo_root_of(cwd if isinstance(cwd, str) and cwd else None)
+    if root is None:
+        return None
+    return paused_runs_block(root)
+
+
 # (module_key, sources, leg callable name) in DoE REGISTRY order. Each leg takes
 # the payload dict and returns a result `_extract_context` understands, or text.
 _LEGS = (
@@ -329,6 +373,12 @@ async def _handler(params: dict, repo_root=None) -> dict:
         owed_text = None
     if owed_text:
         texts.append(owed_text)
+    try:
+        paused_text = _leg_paused_runs(payload)
+    except Exception:
+        paused_text = None
+    if paused_text:
+        texts.append(paused_text)
     if not texts:
         return no_advisory()
     return context_only("SessionStart", "\n".join(texts))

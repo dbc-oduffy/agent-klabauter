@@ -123,7 +123,7 @@ def test_live_root_roles_file_halts_a_silent_gated_agent(env):
     out = env.close()
     assert out["rag_use"]["roles_source"] == "file", out["rag_use"]
     assert out["committed"] is False
-    assert out["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED
+    assert out["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
     assert _git(env.repo, "rev-parse", "HEAD") == head
 
 

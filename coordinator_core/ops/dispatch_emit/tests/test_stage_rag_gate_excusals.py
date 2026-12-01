@@ -93,7 +93,7 @@ def test_agent_naming_a_live_segment_as_well_is_not_excused(env):
 def test_empty_segment_dirs_excuses_nothing(env):
     env.add("a1", "spec:1", 0, where="seg-a")
     out = env(halted_segments=["seg-a"], segment_dirs=[])
-    assert out["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED
+    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
     out = env(halted_segments=["seg-a"], segment_dirs=None, scratch_dir="")
     assert out["verdict"] == rag_use.RAG_NOT_USED
 
@@ -134,7 +134,7 @@ def test_halted_segment_agent_is_excused_from_ue_cadence_too(env, monkeypatch):
     path = next(env.scratch.parent.rglob("agent-a1.jsonl"))
     lines = path.read_text(encoding="utf-8").splitlines()
     path.write_text("\n".join(lines + [_tool_use(f"a1-r{i}", "Read") for i in range(6)]) + "\n", encoding="utf-8")
-    assert env()["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE
+    assert env()["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_CADENCE
     assert "halted_by" not in env(halted_segments=["seg-a"])
 
 

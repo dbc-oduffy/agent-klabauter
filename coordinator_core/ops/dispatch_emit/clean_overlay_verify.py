@@ -621,6 +621,35 @@ _MISSING_FILE_RE = re.compile(r"^E?\s*(?:\w+\.)*FileNotFoundError:.*?(['\"])(.+?
 _MISSING_MODULE_RE = re.compile(r"ModuleNotFoundError: No module named ['\"]([\w.]+)['\"]")
 
 
+def _missing_rels(text: str, dest: Path) -> list:
+    """The paths a `FileNotFoundError` in `text` names, repo-relative to the mirror `dest` (a path under `dest` is
+    stripped to its tail; backslashes read as slashes), in order of appearance."""
+    base = dest.resolve().as_posix().rstrip("/").lower() + "/"
+    out: list = []
+    for match in _MISSING_FILE_RE.finditer(text):
+        raw = match.group(2).replace("\\\\", "/").replace("\\", "/")
+        out.append(raw[len(base):] if raw.lower().startswith(base) else raw.removeprefix("./"))
+    return out
+
+
+def live_sibling_missing_file(
+    output: str, dest: Path, root: Path, tracked: Collection[str], run_id: str,
+) -> Optional["CoTenantDependency"]:
+    """A `CoTenantDependency` for the first `FileNotFoundError` path in `output` that is untracked, present in the
+    live worktree `root`, absent from the mirror `dest` and held by a live sibling run's footprint; `None` when no
+    named path qualifies (a path no live run holds stays the caller's real failure). Runs only on a failing verify."""
+    if not run_id:
+        return None
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    for rel in dict.fromkeys(_missing_rels(output.replace("\r\n", "\n"), dest)):
+        if not rel or rel in tracked or (dest / rel).exists() or not (root / rel).is_file():
+            continue
+        if co_tenant_owner.owner_of(root, rel, exclude_run_id=run_id).get("run_id"):
+            return CoTenantDependency("clean export", rel, rel, "untracked file absent from the clean export", missing="module")
+    return None
+
+
 def mirror_gap(
     output: str, dest: Path, tracked: Collection[str], root: Optional[Path] = None, owned: Collection[str] = (),
 ) -> str:
@@ -632,12 +661,9 @@ def mirror_gap(
     With `owned` (the run's own write set), an `ImportError: cannot import name` naming a module in `owned`
     (the submodule `from pkg import mod` imports, or the module that should define the name) that `root` holds
     and `dest` lacks or holds without the name is a gap: the run's own delta never reached the mirror."""
-    base = dest.resolve().as_posix().rstrip("/").lower() + "/"
     gaps: list = []
     text = output.replace("\r\n", "\n")
-    for match in _MISSING_FILE_RE.finditer(text):
-        raw = match.group(2).replace("\\\\", "/").replace("\\", "/")
-        rel = raw[len(base):] if raw.lower().startswith(base) else raw.removeprefix("./")
+    for rel in _missing_rels(text, dest):
         if rel in tracked and not (dest / rel).exists() and rel not in gaps:
             gaps.append(rel)
     if root is not None:
@@ -723,6 +749,7 @@ class ColdCause(str, Enum):
     CLOSURE_UNREADABLE = "closure-unreadable"
     CLOSURE_TO_FULL = "closure-to-full"
     REBUILD_AFTER_STALE = "rebuild-after-stale"
+    SPARSE_CHANGED = "sparse-changed"
 
 
 class CoTenantDependency(ExportError):
@@ -752,19 +779,30 @@ class _MirrorStale(Exception):
     """The mirror's recorded state no longer matches its worktree; the caller rebuilds it once."""
 
 
-_SPARSE_EXCLUDE = tuple(home_rel(k) + "/" for k in ("warp", "plan-blitz", "queue-grind", "cross-repo", "sizings")) + ("archive/",)
+_SPARSE_EXCLUDE = tuple(home_rel(k) + "/" for k in ("warp", "plan-blitz", "queue-grind", "cross-repo")) + ("archive/",)
+
+
+def _sparse_text() -> str:
+    return "/*\n" + "".join(f"!/{p}\n" for p in _SPARSE_EXCLUDE)
+
+
+def _sparse_stale(dest: Path) -> bool:
+    """A full mirror whose `info/sparse-checkout` differs from the current patterns was built under an older
+    exclude set and lacks tracked files a test may read. A mirror with no such file (scoped, or unwritten) is not stale."""
+    try:
+        return (dest / ".git" / "info" / "sparse-checkout").read_text(encoding="utf-8") != _sparse_text()
+    except OSError:
+        return False
 
 
 def _write_sparse(dest: Path) -> None:
-    """Keep the run-artifact trees (about half the repo's files) out of the mirror's worktree: the clone's
-    config and `info/sparse-checkout` are written directly, so `read-tree -u` needs no extra spawn or flag.
+    """Keep the run-artifact trees out of the mirror's worktree: the clone's config and
+    `info/sparse-checkout` are written directly, so `read-tree -u` needs no extra spawn or flag.
     Best effort: on any OSError the mirror is a full checkout."""
     try:
         git_dir = dest / ".git"
         (git_dir / "info").mkdir(exist_ok=True)
-        (git_dir / "info" / "sparse-checkout").write_text(
-            "/*\n" + "".join(f"!/{p}\n" for p in _SPARSE_EXCLUDE), encoding="utf-8", newline="\n",
-        )
+        (git_dir / "info" / "sparse-checkout").write_text(_sparse_text(), encoding="utf-8", newline="\n")
         with open(git_dir / "config", "a", encoding="utf-8", newline="\n") as fh:
             fh.write("[core]\n\tsparseCheckout = true\n\tsparseCheckoutCone = false\n")
     except OSError:
@@ -1497,6 +1535,8 @@ def _prepare(
                         cause = ColdCause.CLOSURE_UNREADABLE
                 if cause is None and closure is None and have is not None:
                     repairs.append(ColdCause.CLOSURE_TO_FULL.value)
+                if cause is None and have is None and _sparse_stale(mroot / root.resolve().name):
+                    cause = ColdCause.SPARSE_CHANGED
             if repairs:
                 step = f"warm_repair={','.join(repairs)}"
             if cause is not None:
@@ -2665,7 +2705,12 @@ def verify(
             if failed and not infra:
                 from coordinator_core.ops.dispatch_emit import test_reach
 
-                infra = mirror_gap(full, dest, test_reach._tracked(root), root, owned)
+                tracked_now = test_reach._tracked(root)
+                infra = mirror_gap(full, dest, tracked_now, root, owned)
+                if not infra:
+                    waiting = live_sibling_missing_file(full, dest, root, tracked_now, run_id)
+                    if waiting is not None:
+                        raise waiting
             if failed and ids and not infra and not foreign_src and completed_a_test(full):
                 if isinstance(base_sha, str) and base_sha and base_sha != sha:
                     at_base = _base_failing(dest, mroot, root, run_id, base_sha, ids, leg)

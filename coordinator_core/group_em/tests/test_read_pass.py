@@ -82,6 +82,15 @@ def test_unreachable_box_contributes_no_rows_and_is_named_unreachable() -> None:
     assert read_pass.unreachable_boxes(snap) == frozenset({"boxB"})
 
 
+def test_ended_keys_are_the_reachable_boxes_own_ended_entries_only() -> None:
+    snap = {
+        "boxB": {"reachable": True, "sessions": [], "ended": [{"session_id": "s1"}, {"session_id": ""}, "x"]},
+        "boxC": {"reachable": False, "sessions": [], "ended": [{"session_id": "c1"}]},
+        "boxD": {"reachable": True, "sessions": []},
+    }
+    assert read_pass.ended_keys(snap) == frozenset({"boxB:s1"})
+
+
 def test_same_name_on_two_boxes_gets_distinct_box_labelled_names() -> None:
     snap = {
         box: {

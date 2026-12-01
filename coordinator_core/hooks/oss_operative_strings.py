@@ -301,10 +301,10 @@ WIRE_CONSTANT_SITES: tuple = (
     *(
         ("coordinator_core/ops/dispatch_emit/rag_use.py", constant, "project_rag")
         for constant in (
-            "HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED",
-            "HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE",
-            "HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING",
-            "HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED",
+            "HALT_PROJECT_RAG_UNUSED",
+            "HALT_PROJECT_RAG_CADENCE",
+            "HALT_PROJECT_RAG_NOT_SERVING",
+            "HALT_PROJECT_RAG_OUTAGE_REPORTED",
         )
     ),
     (

@@ -186,7 +186,7 @@ def test_search_degraded_key_and_failed_attempt_never_halts_unused():
     assert rag_use.agent_rag_halt([row], tier=rag_use.TIER_RAG, roles=roles) is None
     silent = {**row, "rag_calls": 0, "rag_errors": 0}
     assert rag_use.agent_rag_halt([silent], tier=rag_use.TIER_RAG, roles=roles)["halted"] == \
-        rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED
+        rag_use.HALT_PROJECT_RAG_UNUSED
 
 
 def test_stage_verdict_all_calls_failed_is_degraded():
@@ -207,11 +207,11 @@ def _tier(tmp_path, *, mcp=(), plugins=(), settings_dir=False, root_sub="repo"):
 def test_halt_constants_pinned_and_classed():
     from coordinator_core.ops.dispatch_emit import halt_remedy_class as hrc
 
-    assert (rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED, rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE,
-            rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP) == (
+    assert (rag_use.HALT_PROJECT_RAG_UNUSED, rag_use.HALT_PROJECT_RAG_CADENCE,
+            rag_use.HALT_PROJECT_RAG_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP) == (
         "example_retrieval_repo_unused", "example_retrieval_repo_cadence", "example_retrieval_repo_not_serving", "ue_corpus_gap")
-    for kind in (rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED, rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE,
-                 rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP):
+    for kind in (rag_use.HALT_PROJECT_RAG_UNUSED, rag_use.HALT_PROJECT_RAG_CADENCE,
+                 rag_use.HALT_PROJECT_RAG_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP):
         assert not hrc.is_mechanical(kind) and hrc.is_irreversible(kind)
     assert rag_use.RAG_NOT_USED == "rag_not_used"
 
@@ -390,7 +390,7 @@ def _urow(label, ue_calls):
 
 def test_ue_verdict_cause_constants_pinned():
     assert (rag_use.HALT_UE_RETRIEVAL_MISSING, rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED,
-            rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED) == (
+            rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED) == (
         "ue_retrieval_missing", "ue_retrieval_check_failed", "example_retrieval_repo_outage_reported")
 
 

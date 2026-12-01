@@ -3481,16 +3481,82 @@ def test_box_with_no_snapshot_file_emits_no_gone() -> None:
     assert "boxB:s9" in parked
 
 
-def test_session_gone_from_a_readable_box_is_reported_by_key() -> None:
-    (parked, _d, _n, _io), emitted = _xbox_poll(
+def _ended_snapshot(*ended_sids):
+    snap = _xbox_snapshot(boxB=(True, [("s2", 5)]))
+    snap["boxB"]["ended"] = [
+        {"session_id": sid, "ended_at": 1.0, "signal": "pid_dead"} for sid in ended_sids
+    ]
+    return snap
+
+
+def test_session_in_its_boxes_ended_list_is_reported_gone_by_key() -> None:
+    (parked, _d, notes, _io), emitted = _xbox_poll(
         {"peer-1": False, "boxB:s9": False},
-        _xbox_snapshot(boxB=(True, [("s2", 5)])),
-        prev_names={
-            "boxB:s9": {"name": "n-s9", "last_seen": _XBOX_NOW.timestamp() - 60, "absent_ticks": 1}
-        },
+        _ended_snapshot("s9"),
+        prev_names={"boxB:s9": {"name": "n-s9", "last_seen": _XBOX_NOW.timestamp() - 60}},
     )
     assert "boxB:s9" not in parked
     assert len(emitted) == 1 and emitted[0].startswith("GONE session=n-s9 [boxB:s9]")
+    assert notes["boxB:s9"]["gone_reported"] is True
+
+
+def test_ended_list_of_an_unreachable_box_is_not_a_positive_end_signal() -> None:
+    snap = _xbox_snapshot(boxB=(False, []))
+    snap["boxB"]["ended"] = [{"session_id": "s9", "ended_at": 1.0, "signal": "pid_dead"}]
+    prior_note = {"name": "n-s9", "last_seen": 1.0}
+    (parked, _d, notes, _io), emitted = _xbox_poll(
+        {"peer-1": False, "boxB:s9": False}, snap, prev_names={"boxB:s9": prior_note}
+    )
+    assert emitted == []
+    assert parked["boxB:s9"] is False
+    assert not notes["boxB:s9"].get("gone_reported")
+
+
+def test_ended_entry_reread_on_a_later_tick_emits_no_second_gone() -> None:
+    (parked, _d, notes, _io), first = _xbox_poll(
+        {"peer-1": False, "boxB:s9": False},
+        _ended_snapshot("s9"),
+        prev_names={"boxB:s9": {"name": "n-s9", "last_seen": _XBOX_NOW.timestamp() - 60}},
+    )
+    (_p2, _d2, _n2, _io2), second = _xbox_poll(parked, _ended_snapshot("s9"), prev_names=notes)
+    assert len(first) == 1 and second == []
+
+
+def test_ended_entry_for_a_session_never_parked_emits_nothing() -> None:
+    (parked, _d, _n, _io), emitted = _xbox_poll({"peer-1": False}, _ended_snapshot("s9"))
+    assert emitted == [] and "boxB:s9" not in parked
+
+
+def test_off_box_session_absent_from_a_reachable_box_over_two_ticks_emits_no_gone() -> None:
+    snap = _xbox_snapshot(boxB=(True, [("s2", 5)]))
+    prev = {"peer-1": False, "boxB:s9": False}
+    (parked, _d, notes, _io), first = _xbox_poll(
+        prev, snap, prev_names={"boxB:s9": {"name": "n-s9", "last_seen": _XBOX_NOW.timestamp() - 60}}
+    )
+    (parked2, _d2, notes2, _io2), second = _xbox_poll(parked, snap, prev_names=notes)
+    assert first == [] and second == []
+    assert parked2["boxB:s9"] is False
+    assert notes2["boxB:s9"]["name"] == "n-s9"
+    assert notes2["boxB:s9"]["first_absent_at"] == notes["boxB:s9"]["first_absent_at"]
+
+
+def test_off_box_session_absent_past_the_ttl_is_dropped_without_a_gone_line() -> None:
+    stale = _XBOX_NOW.timestamp() - watch._GONE_TOMBSTONE_TTL_SECONDS - 1
+    (parked, _d, notes, _io), emitted = _xbox_poll(
+        {"peer-1": False, "boxB:s9": False},
+        _xbox_snapshot(boxB=(True, [("s2", 5)])),
+        prev_names={"boxB:s9": {"name": "n-s9", "last_seen": stale - 5, "first_absent_at": stale}},
+    )
+    assert emitted == []
+    assert "boxB:s9" not in parked and "boxB:s9" not in notes
+
+
+def test_local_session_still_needs_two_absent_ticks_beside_an_ended_remote_list() -> None:
+    snap = _ended_snapshot("s9")
+    (parked, _d, notes, _io), first = _xbox_poll({"gone-local": False}, snap)
+    assert first == [] and notes["gone-local"]["absent_ticks"] == 1
+    (_p2, _d2, _n2, _io2), second = _xbox_poll(parked, snap, prev_names=notes)
+    assert len(second) == 1 and "gone-local" in second[0]
 
 
 def test_same_key_with_a_changed_pid_emits_no_gone() -> None:

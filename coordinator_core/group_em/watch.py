@@ -419,7 +419,7 @@ _GONE_STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 #: How long a "GONE already reported" tombstone outlives its session's last
 #: departure in the carried peer notes; bounds the persisted record's growth.
-_GONE_TOMBSTONE_TTL_SECONDS = 7 * 24 * 3600
+_GONE_TOMBSTONE_TTL_SECONDS = remote_roster.ENDED_TTL_S
 
 
 def _roster_kwargs(box_wide: bool) -> dict[str, bool]:
@@ -1354,6 +1354,7 @@ def poll_once(
     prev_parked = _canonical_keys(prev_parked, local_id)
     prev_names = _canonical_keys(prev_names, local_id) if prev_names is not None else None
     held = _held_boxes(prev_parked, snapshot, local_id)
+    ended = read_pass.ended_keys(snapshot)
 
     agents = _current_agents(
         repo_root, caller_session_id, group_em_session_id, box_wide=box_wide, snapshot=snapshot
@@ -1410,7 +1411,16 @@ def poll_once(
         prior = (prev_names or {}).get(session_id) or {}
         if prior.get("gone_reported"):
             continue
-        if not prior.get("absent_ticks"):
+        if _box_of(session_id, local_id) != local_id:
+            if session_id not in ended:
+                first_absent = prior.get("first_absent_at")
+                if not isinstance(first_absent, (int, float)):
+                    first_absent = now_epoch
+                if now_epoch - first_absent < _GONE_TOMBSTONE_TTL_SECONDS:
+                    cur_parked[session_id] = prev_parked[session_id]
+                    peer_notes[session_id] = {**prior, "first_absent_at": first_absent}
+                continue
+        elif not prior.get("absent_ticks"):
             # First absent tick: carry the session so a one-tick blip is silent;
             # GONE fires only when it is absent on the next tick too.
             cur_parked[session_id] = prev_parked[session_id]

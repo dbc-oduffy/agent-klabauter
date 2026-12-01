@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 SOURCE = "project_health"
 SEMANTIC_LANE = "semantic_served_set"
 _INDEX_MARKER = ".index_job.json"
-NEXT_ACTION = "ask the example-retrieval-repo peer over unimatrix for project_health of this repo"
+NEXT_ACTION = "ask the project-rag peer over unimatrix for project_health of this repo"
 
 
 def _entry(

@@ -22,13 +22,13 @@ DEBOUNCE_SECONDS = 180
 # A probe is a real engine-corpus call, so it must not ride the 5s scan tick.
 PROBE_INTERVAL_SECONDS = 60
 HALT_RAG_CORPUS_DOWN = "rag_corpus_down"
-HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED = "example_retrieval_repo_unused"
-HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE = "example_retrieval_repo_cadence"
-HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING = "example_retrieval_repo_not_serving"
+HALT_PROJECT_RAG_UNUSED = "project_rag_unused"
+HALT_PROJECT_RAG_CADENCE = "project_rag_cadence"
+HALT_PROJECT_RAG_NOT_SERVING = "project_rag_not_serving"
 HALT_UE_CORPUS_GAP = "ue_corpus_gap"
 HALT_UE_RETRIEVAL_MISSING = "ue_retrieval_missing"
 HALT_UE_RETRIEVAL_CHECK_FAILED = "ue_retrieval_check_failed"
-HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED = "example_retrieval_repo_outage_reported"
+HALT_PROJECT_RAG_OUTAGE_REPORTED = "project_rag_outage_reported"
 HALT_UE_PHASE_RETRIEVAL_MISSING = "ue_phase_retrieval_missing"
 TIER_NONE, TIER_RAG, TIER_UE = "none", "rag", "ue"
 GATED_ROLES_RELPATH = "coordinator/contract/project-rag-gated-roles.json"
@@ -504,7 +504,7 @@ def agent_rag_halt(
         down = serving is False or (isinstance(serving, dict) and serving.get("serving") is False)
         if down:
             layer = str(serving.get("layer") or "project-rag") if isinstance(serving, dict) else "project-rag"
-            return {"halted": HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING, "layer": layer, "queries": [], "agents": []}
+            return {"halted": HALT_PROJECT_RAG_NOT_SERVING, "layer": layer, "queries": [], "agents": []}
         queries: list[str] = []
         empty = ok_calls = 0
         for r in live:
@@ -519,7 +519,7 @@ def agent_rag_halt(
             return {"halted": HALT_UE_CORPUS_GAP, "layer": "ue-addon", "queries": queries, "agents": []}
     silent = [_agent_entry(r) for r in gated if _as_int(r.get("rag_calls")) <= 0]
     if silent:
-        return {"halted": HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED, "agents": silent}
+        return {"halted": HALT_PROJECT_RAG_UNUSED, "agents": silent}
     if tier == TIER_UE:
         cad = roles.get("ue_cadence") or _UE_CADENCE_FALLBACK
         window, minimum = _as_int(cad.get("window_tool_calls")), _as_int(cad.get("min_rag_calls"))
@@ -530,7 +530,7 @@ def agent_rag_halt(
             if cadence_gap(pos, total, window, minimum):
                 low.append(_agent_entry(r))
         if low:
-            return {"halted": HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE, "agents": low}
+            return {"halted": HALT_PROJECT_RAG_CADENCE, "agents": low}
     return None
 
 
@@ -563,7 +563,7 @@ def ue_retrieval_verdict(
         cause = HALT_UE_RETRIEVAL_CHECK_FAILED
         agents = entries
     elif reports:
-        cause = HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED
+        cause = HALT_PROJECT_RAG_OUTAGE_REPORTED
         agents = entries
     else:
         agents = [e for r, e in zip(live, entries) if r.get("ue_calls") is not None and e["ue_calls"] <= 0]

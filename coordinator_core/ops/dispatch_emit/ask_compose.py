@@ -228,10 +228,10 @@ from coordinator_core.ops.dispatch_emit import ue_route_source as _ue_route_sour
 from coordinator_core.ops.dispatch_emit import halt_refire as _halt_refire
 from coordinator_core.ops.dispatch_emit.rag_use import (
     DEGRADED as RAG_DEGRADED,
-    HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE,
-    HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING,
-    HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED,
-    HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED,
+    HALT_PROJECT_RAG_CADENCE,
+    HALT_PROJECT_RAG_NOT_SERVING,
+    HALT_PROJECT_RAG_OUTAGE_REPORTED,
+    HALT_PROJECT_RAG_UNUSED,
     HALT_UE_CORPUS_GAP,
     HALT_UE_RETRIEVAL_CHECK_FAILED,
     HALT_UE_RETRIEVAL_MISSING,
@@ -751,9 +751,9 @@ _OP_DOCS_CHECK_RAG_GATE = "dispatch.docs_check_rag_gate"
 #: Named by string: the op registers in `stage_rag_gate_op`, which composition never imports.
 _OP_STAGE_RAG_GATE = "dispatch.stage_rag_gate"
 _STAGE_RAG_NEXT_ACTIONS = {
-    HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED: "a gated agent made no example-retrieval-repo call; every sizing, plan, research and review agent must call it at least once",
-    HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE: "a gated agent called example-retrieval-repo below the UE cadence; its calls must recur through the work",
-    HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING: "example-retrieval-repo is not serving; restore it before the re-run",
+    HALT_PROJECT_RAG_UNUSED: "a gated agent made no project-rag call; every sizing, plan, research and review agent must call it at least once",
+    HALT_PROJECT_RAG_CADENCE: "a gated agent called project-rag below the UE cadence; its calls must recur through the work",
+    HALT_PROJECT_RAG_NOT_SERVING: "project-rag is not serving; restore it before the re-run",
     HALT_UE_CORPUS_GAP: "the ue-addon corpus answered empty for the run's UE queries; index it before the re-run",
 }
 
@@ -1079,7 +1079,7 @@ _RAG_PREFETCH_SCHEMA = _obj(["citations"], {"citations": _STR})
 #: `head` carries this where the opening `rag-prefetch` stage's block belongs: empty until that stage returns.
 _RAG_BLOCK_MARKER = f"{_emit._SHARED_PATH_MARKER_DELIM}{_pipeline_compose._RAG_SPLICE}{_emit._SHARED_PATH_MARKER_DELIM}"
 _OP_RUN_RAG_USE = "dispatch.run_rag_use"
-_UE_RETRIEVAL_CAUSES = (HALT_UE_RETRIEVAL_MISSING, HALT_UE_RETRIEVAL_CHECK_FAILED, HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED)
+_UE_RETRIEVAL_CAUSES = (HALT_UE_RETRIEVAL_MISSING, HALT_UE_RETRIEVAL_CHECK_FAILED, HALT_PROJECT_RAG_OUTAGE_REPORTED)
 
 
 def _run_rag_use_fold_js() -> str:

@@ -303,6 +303,7 @@ PROTECTED_LITERALS = (
     '"game-dev@claude-unreal-holodeck"',
     "REPO_PROJECT_MAKIMA",
     "REPO_CLAUDE_UNREAL_HOLODECK",
+    "HALT_PROJECT_RAG_",
 )
 PROTECTED_LITERAL_RE = re.compile(
     "|".join(re.escape(literal) for literal in PROTECTED_LITERALS)

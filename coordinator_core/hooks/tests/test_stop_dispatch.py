@@ -416,8 +416,9 @@ def _pm_aggregate(monkeypatch, tmp_path, **payload_extra):
 
 def test_stop_leg_is_registered_last_in_the_fold() -> None:
     mod = importlib.import_module(_MODULE)
-    assert mod._FOLDED_LEGS[-1][0] == "pm_directive_unmapped"
-    assert len(mod._FOLDED_LEGS) == 11
+    assert mod._FOLDED_LEGS[-1][0] == "paused_runs"
+    assert mod._FOLDED_LEGS[-2][0] == "pm_directive_unmapped"
+    assert len(mod._FOLDED_LEGS) == 12
     assert "deferred_release_drain" in [n for n, _ in mod._FOLDED_LEGS]
 
 

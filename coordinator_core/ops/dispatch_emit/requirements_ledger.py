@@ -4109,6 +4109,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                 f"{state_label}: no refire offered, no register row is open "
                 f"({', '.join(refire_claims[1])} met, waived or deferred), so a ledger re-plan would add no row."
             )
+    if added and refire_claims is not None and not idle_refusal and not unproven and not halted:
+        halted = _pause_ended_run(root, params["run_id"])
     if unclaimed:
         out["unclaimed_rows"] = unclaimed
         if not idle_refusal:
@@ -4281,6 +4283,51 @@ def late_rows(repo_root: Path, run_id: str, served: Optional[Sequence[str]] = No
     return [i.id for i in ledger.items if i.id not in held]
 
 
+#: `halted.json` kind of a run that ended with live ledger rows no work was dispatched for.
+HALT_LEDGER_ROWS_UNSTARTED = "ledger_rows_unstarted"
+
+
+def halt_unstarted_rows(repo_root: Path, run_id: str, served: Optional[Sequence[str]] = None) -> list[str]:
+    """Halt the run as `ledger_rows_unstarted` when `late_rows` finds live ledger items nothing dispatched for;
+    return those ids ([] and no write when none). The marker names the rows in its reason and carries the
+    stamped `resume_command`, so the run is a durable pause. A run already halted keeps its marker.
+    LedgerRefused on an unsafe run_id."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    rows = late_rows(repo_root, run_id, served)
+    if not rows:
+        return []
+    dir_ = run_dir(repo_root, run_id)
+    try:
+        marker = halted_run.read_strict(dir_)
+    except ValueError:
+        return rows
+    if marker is not None and marker.get("status") == halted_run.STATUS_HALTED:
+        return rows
+    sizing_rel = (read_run(dir_) or {}).get("sizing_rel")
+    halted_run.write_halt_marker(
+        dir_,
+        halted=HALT_LEDGER_ROWS_UNSTARTED,
+        sizing_rel=sizing_rel if isinstance(sizing_rel, str) and sizing_rel else None,
+        reason="the run ended with ledger rows never dispatched: " + ", ".join(rows),
+    )
+    return rows
+
+
+def _pause_ended_run(root: Path, run_id: str) -> bool:
+    """True once a run that ended with no halt marker holds one: a row a revise minted after the run stopped
+    reading is a live ledger row nothing serves, so it halts as `ledger_rows_unstarted` instead of ending
+    unmarked. A run with any marker (halted, resumed, landed) is left alone; a failed write is False, never a crash."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    try:
+        if halted_run.read_strict(run_dir(root, run_id)) is not None:
+            return False
+        return bool(halt_unstarted_rows(root, run_id))
+    except (LedgerRefused, ValueError, OSError):
+        return False
+
+
 VERIFY_READ_MARKER = "verify-late-read"
 
 
@@ -4315,6 +4362,13 @@ def _late_rows_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             dir_ = run_dir(root, params["run_id"])
             if dir_.is_dir():
                 atomic_write_bytes(dir_ / VERIFY_READ_MARKER, b"1\n", preserve_mode=False)
+                # invariant: only this read pauses the run (the execute-time read precedes `_lateLeg` adopting
+                # rows); a script carrying the late leg may still serve them, a script not yet written (None) cannot.
+                if _script_has_late_leg(dir_) is not True:
+                    try:
+                        return {LATE_ROWS_FIELD: halt_unstarted_rows(root, params["run_id"], params.get("served"))}
+                    except OSError:
+                        return {LATE_ROWS_FIELD: late_rows(root, params["run_id"], params.get("served"))}
         return {LATE_ROWS_FIELD: late_rows(root, params["run_id"], params.get("served"))}
     except LedgerRefused as exc:
         return {"error": str(exc)}

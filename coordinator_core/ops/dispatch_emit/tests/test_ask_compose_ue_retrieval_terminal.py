@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 CAUSES = (
     rag_use.HALT_UE_RETRIEVAL_MISSING,
     rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED,
-    rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED,
+    rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED,
 )
 _AGENTS = "[{ agent_id: 'a1', agent_type: 'coordinator:scout', label: 'scout-A', rag_calls: 2, ue_calls: 0 }]"
 _RAG_USE = "{ agents: [], rag_calls: 2 }"
@@ -91,7 +91,7 @@ def test_an_ok_reply_leaves_the_run_unhalted_and_the_product_commit_armed(script
     assert out["rag_use"] == {"agents": [], "rag_calls": 2}
 
 
-@pytest.mark.parametrize("cause", [rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED, rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE])
+@pytest.mark.parametrize("cause", [rag_use.HALT_PROJECT_RAG_UNUSED, rag_use.HALT_PROJECT_RAG_CADENCE])
 def test_a_non_ue_retrieval_halted_by_is_not_folded(script, cause):
     out = _run_close(script, _halt_reply(cause))
     assert out["halted"] is None and out["ran"] == ["commit"]

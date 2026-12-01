@@ -943,6 +943,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.commit_merge":                    "common_dir",
     "dispatch.supersede_slice":                 "common_dir",
     "dispatch.record_halted_run_landed":        "common_dir",
+    "dispatch.paused_runs":                     "common_dir",
+    "dispatch.resume_paused":                   "common_dir",
     "dispatch.close_halted_run_superseded":     "common_dir",
     "dispatch.close_halted_run_rejected":       "common_dir",
     "dispatch.rebind_plan_base":                "common_dir",

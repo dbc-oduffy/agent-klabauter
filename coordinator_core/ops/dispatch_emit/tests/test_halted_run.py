@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import call_io_scope
+from coordinator_core.ops.dispatch_emit import halt_pauses
 from coordinator_core.ops.dispatch_emit import halted_run as hr
 from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
@@ -39,6 +40,8 @@ def test_round_trip(tmp_path: Path) -> None:
     written.pop(hr.HALT_ENGINE_FIELD, None)
     assert written == {
         "status": "halted", "halted": "criterion_not_met", "sizing_rel": SIZING, "test_leg": NO_LEG_STAMP,
+        "resume_command": halt_pauses.resume_command_for(d.name),
+        "reason": hr.halt_reason_for("criterion_not_met"),
     }
     assert hr.halted_run_for(tmp_path, SIZING) == d.name
     assert hr.mark_resumed(d) is True
@@ -470,17 +473,22 @@ def _ask(root, stamp):
 
 
 def test_marker_without_base_is_byte_identical_and_with_base_carries_it(tmp_path: Path) -> None:
+    def _body(path: Path) -> dict:
+        marker = json.loads(path.read_text())
+        assert marker.pop("resume_command") == halt_pauses.resume_command_for(path.parent.name)
+        return marker
+
     a = hr.write_halt_marker(_dir(tmp_path, "20261016T010000-aaaaaa"), halted="x", sizing_rel=SIZING)
     b = hr.write_halt_marker(_dir(tmp_path, "20261016T020000-bbbbbb"), halted="x", sizing_rel=SIZING,
                              run_base_sha=None)
-    assert a.read_bytes() == b.read_bytes()
+    assert _body(a) == _body(b)
     assert hr.HALT_RUN_BASE_FIELD not in json.loads(a.read_text())
     c = hr.write_halt_marker(_dir(tmp_path, "20261016T030000-cccccc"), halted="x", sizing_rel=SIZING,
                              run_base_sha=BASE)
     assert json.loads(c.read_text())[hr.HALT_RUN_BASE_FIELD] == BASE
     d = hr.write_halt_marker(_dir(tmp_path, "20261016T040000-dddddd"), halted="x", sizing_rel=SIZING,
                              run_base_sha="nothex")
-    assert d.read_bytes() == a.read_bytes()
+    assert _body(d) == _body(a)
 
 
 def test_halted_run_base_reader(tmp_path: Path) -> None:
@@ -536,7 +544,7 @@ def test_undated_sizing_name_returns_none(tmp_path: Path) -> None:
     assert hr.halted_ask_run_for(tmp_path, rel) is None
 
 
-def test_halt_marker_carries_the_reason_only_when_given(tmp_path: Path) -> None:
+def test_halt_marker_carries_the_given_reason_else_the_kind_reason(tmp_path: Path) -> None:
     import json
 
     from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, write_halt_marker
@@ -544,7 +552,9 @@ def test_halt_marker_carries_the_reason_only_when_given(tmp_path: Path) -> None:
     with_reason = write_halt_marker(tmp_path / "a", halted="dependents_unstarted", sizing_rel=None, reason="A: half")
     assert json.loads(with_reason.read_text(encoding="utf-8"))["reason"] == "A: half"
     without = write_halt_marker(tmp_path / "b", halted="dependents_unstarted", sizing_rel=None)
-    assert "reason" not in json.loads((tmp_path / "b" / HALTED_FILE).read_text(encoding="utf-8"))
+    assert json.loads((tmp_path / "b" / HALTED_FILE).read_text(encoding="utf-8"))["reason"] == (
+        "dependent rows were never started"
+    )
 
 
 def test_halt_marker_carries_held_rows_only_when_given(tmp_path: Path) -> None:

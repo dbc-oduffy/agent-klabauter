@@ -33,6 +33,9 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     record_terminal_judge_at, refire_next_action_for, stamp_run_stage_at,
     HALT_PARKED, HALT_WAITS_ON_FIELD, STOP_AFTER_KEY, STOP_AFTER_PLAN, parked_next_action, parked_waits_on_detail,
     parked_waits_on_reason,
+    HALT_CITATION_UNBACKED, HALT_DEPENDENTS_UNSTARTED, HALT_DESIGN_REVIEW, HALT_MISALIGNED,
+    HALT_NO_DISPATCHABLE_EXECUTOR, HALT_RESEARCH, HALT_RESEARCH_BELT, HALT_REVIEW_BLOCKED, HALT_REVIEWER_UNREADY,
+    HALT_SPLIT,
 )
 from coordinator_core.ops.dispatch_emit.rag_use import RESTORE_MESSAGE
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
@@ -52,6 +55,8 @@ DISPOSITION_LOST = "lost"
 STATUS_CLOSED = "closed"
 HALT_RUN_BASE_FIELD = "run_base_sha"
 HALT_ENGINE_FIELD = "engine_sha"
+#: `halted.json` key holding the one command that resumes the run (`halt_pauses.resume_command_for`).
+HALT_RESUME_COMMAND_FIELD = "resume_command"
 SUPERSEDED_BY_REFIRE = "superseded-by-refire"
 HALT_REASON_FIELD = "reason"
 HALT_RUN_ARTIFACTS_FIELD = "run_artifacts"
@@ -488,6 +493,34 @@ def refused_path_entries(record_dir: Path, refused: Optional[list]) -> list:
     return out
 
 
+_KIND_REASONS = {
+    "ledger-check": "the ledger check found rows unstarted or unaccounted for",
+    "commit": "the run's commit step did not complete",
+    HALT_PARKED: "run parked until its blockers finish or the stop-after phase is resumed",
+    HALT_RAG_CORPUS_DOWN: "the example-retrieval-repo corpus was unavailable; restore it and refire",
+    HALT_JUDGE_MISSING: "the run finished without a terminal judge verdict; refire to record one",
+    HALT_REVIEWER_UNREADY: "plan-blitz returned no usable reviewer verdict; a refire can clear it",
+    HALT_DEPENDENTS_UNSTARTED: "dependent rows were never started",
+    HALT_NO_DISPATCHABLE_EXECUTOR: "unexecuted code rows remain and no executor leg was emitted for any of them",
+    HALT_MISALIGNED: "the EM-stated size is M or below but the engine sized the work XL or XXL",
+    HALT_SPLIT: "the work was split into several trees and needs a human decision",
+    HALT_CITATION_UNBACKED: "the docs-checker cited a call the run's transcripts do not show",
+    HALT_RESEARCH: "a research stage halted the run",
+    HALT_RESEARCH_BELT: "a research-belt agent matched the run and could not do its job",
+    HALT_DESIGN_REVIEW: "the design route needs the PM's recorded design approval",
+    HALT_REVIEW_BLOCKED: "the review gate blocked the run",
+    HALT_POST_LAND_TRIPWIRE_RED: "a tripwire went red after the run landed",
+    "criterion_not_met": "the plan's exit criterion was not met",
+    "co_tenant_dependency": "the run depends on a co-tenant run that has not landed",
+    "ledger_rows_unstarted": "ledger rows were never started",
+}
+
+
+def halt_reason_for(halted: str) -> str:
+    """One-line meaning of halt kind `halted`; an unknown kind names the stage. Never "no reason recorded"."""
+    return _KIND_REASONS.get(halted) or f"run halted at stage {halted}; the halting stage gave no detail"
+
+
 def write_halt_marker(
     record_dir: Path,
     *,
@@ -513,7 +546,9 @@ def write_halt_marker(
     `marker_only` stops after the marker: no `run-stage.json` stamp and no resume build, so a halt of a run
     that may still be live leaves every other file of the run untouched.
 
-    `plan`, the blocking key, the blocking items, the reason, the next_action, the refused paths and the base are written only when given (the base
+    A halt with no given `reason` lands `halt_reason_for(halted)`, so no marker is written reasonless.
+
+    `plan`, the blocking key, the blocking items, the next_action, the refused paths and the base are written only when given (the base
     only when 40-hex; next_action only when `halt_refire.is_refire_next_action` or `is_exit_next_action` accepts it), so other halts' markers are unchanged.
     `refused_paths` (a landing refusal's differing paths) lands as `refused_paths: [{path, measured, landing}]`, every path kept (`refused_path_entries`).
     """
@@ -544,6 +579,8 @@ def write_halt_marker(
             payload[HALT_REASON_FIELD] = parked_waits_on_reason(waits_on)
         if not accepted and sizing_rel:
             next_action, accepted = _parked_envelope(Path(record_dir), _norm(sizing_rel), plan_rel, waits_on, next_action), True
+    if HALT_REASON_FIELD not in payload:
+        payload[HALT_REASON_FIELD] = halt_reason_for(halted)
     if not accepted and halted == HALT_RAG_CORPUS_DOWN and sizing_rel:
         next_action, accepted = refire_next_action_for(
             halted, run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel), detail=RESTORE_MESSAGE
@@ -558,6 +595,9 @@ def write_halt_marker(
     if run_base_sha:
         payload[HALT_RUN_BASE_FIELD] = run_base_sha
     from coordinator_core.ops.dispatch_emit import halt_resume_record
+    from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+
+    payload[HALT_RESUME_COMMAND_FIELD] = resume_command_for(Path(record_dir).name)
 
     running_engine = halt_resume_record.engine_sha()
     if running_engine is not None:
@@ -1303,6 +1343,10 @@ def mark_halted(record_dir: Path, sizing_rel: str, marker: Optional[dict] = None
     record_dir = Path(record_dir)
     norm = _norm(sizing_rel)
     payload = {**marker, "status": STATUS_HALTED} if marker is not None else {"status": STATUS_HALTED, "sizing_rel": norm}
+    if not payload.get(HALT_RESUME_COMMAND_FIELD):
+        from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+
+        payload[HALT_RESUME_COMMAND_FIELD] = resume_command_for(record_dir.name)
     _write(record_dir, payload)
     _index_call("add_run", record_dir, halted_withheld(record_dir), sizing_rel=norm)
 

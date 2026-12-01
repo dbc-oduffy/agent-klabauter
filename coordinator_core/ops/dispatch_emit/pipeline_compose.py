@@ -68,14 +68,14 @@ from coordinator_core.ops.dispatch_emit import research_belts as _belts
 from coordinator_core.ops.dispatch_emit import stage_family as _stage_family
 from coordinator_core.ops.dispatch_emit import ue_mandatory_belt as _ue_mandatory
 from coordinator_core.ops.dispatch_emit.rag_use import (
-    HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE,
-    HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING,
-    HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED,
+    HALT_PROJECT_RAG_CADENCE,
+    HALT_PROJECT_RAG_NOT_SERVING,
+    HALT_PROJECT_RAG_UNUSED,
     HALT_UE_CORPUS_GAP,
 )
 
 _RAG_HALT_KINDS = (
-    HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED, HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE, HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING, HALT_UE_CORPUS_GAP,
+    HALT_PROJECT_RAG_UNUSED, HALT_PROJECT_RAG_CADENCE, HALT_PROJECT_RAG_NOT_SERVING, HALT_UE_CORPUS_GAP,
 )
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
 
@@ -172,7 +172,7 @@ _RAG_BOUND_JS = """const _ragBound = (text) => {
 };"""
 
 _RAG_PREFETCH_TASK = (
-    "You are the run's opening example-retrieval-repo researcher. Your duty: call example-retrieval-repo (project_semantic_search, "
+    "You are the run's opening project-rag researcher. Your duty: call project-rag (project_semantic_search, "
     "project_symbol, project_subsystem_profile, and the ue-addon corpus tools when this session has them) at least once "
     "for the work below, before any Grep, Glob or web search. A failed call is still an attempt: retry once with a "
     "narrower query. Return plain text only: up to 15 citations, one per line, each a file path (with line when known) "

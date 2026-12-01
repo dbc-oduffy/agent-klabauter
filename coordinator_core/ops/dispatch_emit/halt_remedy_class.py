@@ -13,7 +13,7 @@ from coordinator_core.ops.dispatch_emit.bg_isolation import HALT_BG_ISOLATION_RE
 
 HALT_UE_RETRIEVAL_MISSING = _rag_use.HALT_UE_RETRIEVAL_MISSING
 HALT_UE_RETRIEVAL_CHECK_FAILED = _rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED
-HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED = _rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED
+HALT_PROJECT_RAG_OUTAGE_REPORTED = _rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
 HALT_UE_PHASE_RETRIEVAL_MISSING = _rag_use.HALT_UE_PHASE_RETRIEVAL_MISSING
 
 DECISION = "decision"
@@ -93,13 +93,13 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # DECISION: a refire alone re-halts; the answer is outside the engine (restore example-retrieval-repo, back the citations).
     "rag_corpus_down": (DECISION, None),
     # DECISION: a bare refire re-halts until the agents use example-retrieval-repo or the corpus serves.
-    "example_retrieval_repo_unused": (DECISION, None),
-    "example_retrieval_repo_cadence": (DECISION, None),
-    "example_retrieval_repo_not_serving": (DECISION, None),
+    "project_rag_unused": (DECISION, None),
+    "project_rag_cadence": (DECISION, None),
+    "project_rag_not_serving": (DECISION, None),
     "ue_corpus_gap": (DECISION, None),
     HALT_UE_RETRIEVAL_MISSING: (DECISION, None),
     HALT_UE_RETRIEVAL_CHECK_FAILED: (DECISION, None),
-    HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED: (DECISION, None),
+    HALT_PROJECT_RAG_OUTAGE_REPORTED: (DECISION, None),
     HALT_UE_PHASE_RETRIEVAL_MISSING: (DECISION, None),
     # commit_stage_halt: the commit agent was cancelled or failed; the watcher lands the marker through
     # remedy_or_halt and a refire resumes the kept work.
@@ -167,13 +167,13 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
     "halt-on-run-owned-merge": "resolves a merge over run-owned history unasked: history rewrite",
     # Unverifiable claims: continuing ships docs whose citations were never checked against the corpus.
     "rag_corpus_down": "code-index corpus down: the docs-check cannot back citations; continuing ships them unchecked",
-    "example_retrieval_repo_unused": "gated agents made no example-retrieval-repo call: the findings skipped the code index; refire after they call it",
-    "example_retrieval_repo_cadence": "gated agents called example-retrieval-repo below the UE cadence: UE claims rest on ungrounded knowledge; refire with regular calls",
-    "example_retrieval_repo_not_serving": "example-retrieval-repo is not serving: agents cannot ground UE work; restore it, then refire",
+    "project_rag_unused": "gated agents made no project-rag call: the findings skipped the code index; refire after they call it",
+    "project_rag_cadence": "gated agents called project-rag below the UE cadence: UE claims rest on ungrounded knowledge; refire with regular calls",
+    "project_rag_not_serving": "project-rag is not serving: agents cannot ground UE work; restore it, then refire",
     "ue_corpus_gap": "the ue-addon corpus answered empty for the run's UE queries: the knowledge is missing; index it, then refire",
     HALT_UE_RETRIEVAL_MISSING: "a UE-declared run made no UE-corpus retrieval: its UE claims rest on ungrounded knowledge; refire with agents that query the corpus",
     HALT_UE_RETRIEVAL_CHECK_FAILED: "the research gate denied agents of a UE run: the retrieval check never passed; fix the gate cause, then refire",
-    HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED: "an agent reported a example-retrieval-repo outage during a UE run: the corpus was not served; restore it, then refire",
+    HALT_PROJECT_RAG_OUTAGE_REPORTED: "an agent reported a project-rag outage during a UE run: the corpus was not served; restore it, then refire",
     HALT_UE_PHASE_RETRIEVAL_MISSING: "a required phase (sizing, planning or review) of a UE run made no UE-corpus retrieval: that phase ran ungrounded; refire with its agents querying the corpus",
     # A zero-test verdict never judged the bytes: a refire repeats the cause, so continuing to commit ships unverified work.
     "test_infra_failure": "a test leg ran zero tests: committing proceeds on bytes no test judged",

@@ -42,7 +42,9 @@ def _same_module(site: str, rel_path: str) -> bool:
     # trap: a mirror row hands `publish-staging-<rand>/<row-relative tail>`, which is
     # neither a suffix of the site nor ends with it, so the staging head is dropped first.
     parts = rel_path.split('/')
-    staged = [i for i, part in enumerate(parts) if part.startswith('publish-staging-')]
+    # trap: publish.py names a staging dir `.<dest name>.publish-staging-p<pid>-<rand>`, so the
+    # marker can sit mid-segment, not only at its start.
+    staged = [i for i, part in enumerate(parts) if 'publish-staging-' in part]
     if staged and staged[-1] + 1 < len(parts):
         rel_path = '/'.join(parts[staged[-1] + 1:])
     return site == rel_path or site.endswith('/' + rel_path) or rel_path.endswith('/' + site)

@@ -481,6 +481,8 @@ OP_MODULE_MAP: Dict[str, str] = {
     "dispatch.supersede_slice":                "coordinator_core.ops.dispatch_emit.slice_supersede",
     "dispatch.run_terminality":                "coordinator_core.ops.dispatch_emit.run_terminality",
     "dispatch.record_halted_run_landed":       "coordinator_core.ops.dispatch_emit.halted_run_landed",
+    "dispatch.paused_runs":                    "coordinator_core.ops.dispatch_emit.halt_pauses",
+    "dispatch.resume_paused":                  "coordinator_core.ops.dispatch_emit.halt_pauses",
     "dispatch.close_halted_run_superseded":    "coordinator_core.ops.dispatch_emit.halted_run_superseded",
     "dispatch.close_halted_run_rejected":      "coordinator_core.ops.dispatch_emit.halted_run_rejected",
     "dispatch.rebind_plan_base":               "coordinator_core.ops.dispatch_emit.plan_base_rebind",
