@@ -1249,3 +1249,107 @@ def test_a_spooled_continuation_whose_fire_fails_is_retried_then_withdrawn_and_n
     notice_file = Path(record.spool_dir(str(tmp_path))) / drain.NOTICES_DIR / "sess-c.jsonl"
     lines = [json.loads(line) for line in notice_file.read_text(encoding="utf-8").splitlines()]
     assert lines[-1]["status"] == "withdrawn" and "worker did not spawn" in lines[-1]["reason"]
+
+
+_REEMIT_NOW = 1_800_000_000.0  # fixed clock so run ages never depend on the wall clock
+_REEMIT_OWNER = "owner-sess"
+
+
+def _never_emitted(root, run_id="ask-20261201T200000-a224e4", *, spill_for="same"):
+    """A run minted by a premint deferral whose emit never ran: stage record only, no script, no state dir."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, write_run_stage_at
+
+    rd = root / RECORD_DIR_ROOT / run_id
+    rd.mkdir(parents=True, exist_ok=True)
+    write_run_stage_at(rd, "minted", session_id=_REEMIT_OWNER)
+    os.utime(rd, (_REEMIT_NOW - 1000, _REEMIT_NOW - 1000))
+    if spill_for:
+        warp = root / RUN_DIR_ROOT
+        warp.mkdir(parents=True, exist_ok=True)
+        named = run_id if spill_for == "same" else spill_for
+        (warp / "defer-params-0123456789ab.json").write_text(
+            json.dumps({"ask": "build the thing", "preminted_run_id": named, "target_root": root.as_posix()}),
+            encoding="utf-8",
+        )
+    return run_id, rd
+
+
+class _Reemit:
+    def __init__(self, root, run_id, answer=None):
+        self.root, self.run_id, self.answer, self.calls = root, run_id, answer, []
+
+    def __call__(self, root, params):
+        from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+        self.calls.append(params)
+        if self.answer is not None:
+            return self.answer
+        script = root / RUN_DIR_ROOT / f"{self.run_id}.workflow.mjs"
+        script.write_text("// emitted", encoding="utf-8")
+        return {"path": script.as_posix(), "run_id": self.run_id}
+
+
+class _Fire:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, root, run_id):
+        self.calls.append(run_id)
+        return {"fire_id": "fire-1", "state": "running"}
+
+
+def _reemit_notices(root):
+    return [n["action"] for n in _notices(root, _REEMIT_OWNER)]
+
+
+def test_a_run_minted_but_never_emitted_is_re_emitted_from_its_deferred_params_then_fired(tmp_path):
+    run_id, _ = _never_emitted(tmp_path)
+    reemit, fire = _Reemit(tmp_path, run_id), _Fire()
+
+    counts = drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire, reemit=reemit)
+
+    assert len(reemit.calls) == 1 and reemit.calls[0]["preminted_run_id"] == run_id
+    assert fire.calls == [run_id]
+    assert counts["refired"] == 1 and counts["closed"] == 0
+    assert _reemit_notices(tmp_path) == ["reemitted", "refired"]
+
+
+def test_a_re_emit_still_in_flight_is_retried_next_drain_and_never_closed_or_fired(tmp_path):
+    run_id, rd = _never_emitted(tmp_path)
+    reemit = _Reemit(tmp_path, run_id, answer={"run_id": run_id, "path": "", "status": "emit_pending"})
+    fire = _Fire()
+
+    counts = drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire, reemit=reemit)
+
+    assert len(reemit.calls) == 1 and fire.calls == []
+    assert "closed" not in counts and _reemit_notices(tmp_path) == []
+    assert not (rd / "halted.json").exists()
+
+
+def test_a_re_emit_that_keeps_failing_is_closed_and_reported_at_the_cap_not_before(tmp_path):
+    run_id, rd = _never_emitted(tmp_path)
+    reemit = _Reemit(tmp_path, run_id, answer={"path": "", "error": "emit refused"})
+    fire = _Fire()
+
+    for attempt in range(1, drain.FIRE_ATTEMPT_CAP):
+        os.utime(rd, (_REEMIT_NOW - 1000, _REEMIT_NOW - 1000))
+        drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire, reemit=reemit)
+        assert len(reemit.calls) == attempt
+        assert not (rd / "halted.json").exists()
+    os.utime(rd, (_REEMIT_NOW - 1000, _REEMIT_NOW - 1000))
+    counts = drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire, reemit=reemit)
+
+    assert len(reemit.calls) == drain.FIRE_ATTEMPT_CAP and fire.calls == []
+    assert counts["closed"] == 1
+    assert json.loads((rd / "halted.json").read_text(encoding="utf-8"))["halted"] == drain.MINTED_NEVER_LAUNCHED
+    assert _reemit_notices(tmp_path) == ["unrefirable"]
+
+
+def test_a_spill_naming_another_run_never_re_emits_this_one_and_it_is_closed_as_unrefirable(tmp_path):
+    run_id, rd = _never_emitted(tmp_path, spill_for="ask-20261201T200000-bbbbbb")
+    reemit, fire = _Reemit(tmp_path, run_id), _Fire()
+
+    counts = drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire, reemit=reemit)
+
+    assert reemit.calls == [] and fire.calls == []
+    assert counts["closed"] == 1 and _reemit_notices(tmp_path) == ["unrefirable"]

@@ -764,4 +764,5 @@ COORDINATOR_ROOT_WRITERS: tuple[RootWriter, ...] = (
         "agent-klabauter-publish-engine", SCOPE_FLEET, ("agent-klabauter-publish-engine",), OWNER_SIGNAL_NONE, 2 * 86400,
         KEEP_LATEST,
     ),
+    RootWriter("publish-shadow-store", SCOPE_REPO, ("publish-shadow-store",), OWNER_SIGNAL_NONE, 86400, 1),
 )

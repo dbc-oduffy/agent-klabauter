@@ -108,6 +108,36 @@ def test_joint_remedy_is_the_land_run_call_naming_every_run() -> None:
     assert co_tenant_cycle.CAUSE_CYCLE == "co_tenant_cycle"
 
 
+def test_joint_needs_links_two_halted_runs_sharing_a_withheld_path_both_ways(repo) -> None:
+    _halt(repo, A, (SHARED, "a.py"), cause="co_tenant_cycle")
+    _halt(repo, B, (SHARED, "b.py"), cause="co_tenant_dependency")
+    _live(repo, C, (SHARED,))
+    ids = (A, B)
+    assert co_tenant_cycle.joint_needs(repo, A, ids) == (B,)
+    assert co_tenant_cycle.joint_needs(repo, B, ids) == (A,)
+    assert co_tenant_cycle.cycle_through(repo, A, B) is None
+
+
+def test_joint_needs_ignores_ids_outside_the_set_and_disjoint_paths(repo) -> None:
+    _halt(repo, A, (SHARED,), cause="co_tenant_cycle")
+    _halt(repo, B, (SHARED,), cause="co_tenant_dependency")
+    _halt(repo, C, ("c.py",), cause="co_tenant_dependency")
+    assert co_tenant_cycle.joint_needs(repo, A, (A, C)) == ()
+    assert co_tenant_cycle.joint_needs(repo, C, (A, B, C)) == ()
+    assert co_tenant_cycle.joint_needs(repo, A, (A, B, C)) == (B,)
+
+
+def test_joint_needs_adds_no_path_edge_for_a_non_co_tenant_halt(repo) -> None:
+    _halt(repo, A, (SHARED,), cause="test_infra_failure")
+    _halt(repo, B, (SHARED,), cause="co_tenant_dependency")
+    assert co_tenant_cycle.joint_needs(repo, A, (A, B)) == ()
+
+
+def test_joint_needs_keeps_stage_wait_blockers_within_ids(repo) -> None:
+    stage_wait.park(repo, A, [B, C], ["p.py"])
+    assert co_tenant_cycle.joint_needs(repo, A, (A, B)) == (B,)
+
+
 def test_walk_spawns_nothing(repo, monkeypatch) -> None:
     _halted_edge_chain(repo)
 

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, record
+from coordinator_core.hooks.tests.test_submit_engine_ask_real_emit import repo  # noqa: F401 - fixture
 from coordinator_core.warm import server
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -144,3 +145,31 @@ def test_a_drain_still_inside_its_run_does_not_stack_a_second(tmp_path, monkeypa
     trigger.maybe_drain(tmp_path)
 
     assert len(held) == 1
+
+
+def test_a_32004_submit_whose_minted_scan_stalled_still_spools_the_ask_and_the_drain_fires_it_once(
+    repo, monkeypatch
+):
+    from coordinator_core.hooks import submit_engine_ask as hook
+    from coordinator_core.hooks.tests import test_submit_engine_ask_real_emit as real
+
+    class Indeterminate(Exception):
+        code = -32004
+
+    def emit(_params, _root):
+        raise Indeterminate("warm dispatch indeterminate")
+
+    monkeypatch.setattr(hook, "_minted_since_start", lambda call: None)  # the scan stalled: unknown, not minted
+    payload = real._payload(repo, {"ask": "build the thing", "source": "pm"})
+    payload["tool_use_id"] = "toolu_stalled_scan"
+
+    envelope = hook.evaluate(payload, emit=emit)
+
+    assert envelope["hookSpecificOutput"]["permissionDecision"] == "allow"
+    (spool_id,) = record.list_pending(str(repo))
+    assert f"SPOOLED as {spool_id}" in envelope["hookSpecificOutput"]["additionalContext"]
+    engine = _Engine(repo)
+    _wire(monkeypatch, engine)
+    server._DrainTrigger().maybe_drain(repo)
+    assert engine.calls == 1 and len(_run_dirs(repo)) == 1
+    assert os.path.exists(record.entry_path(str(repo), spool_id, record.MINTED_SUFFIX))

@@ -64,8 +64,13 @@ def repo(tmp_path):
     return root
 
 
-def _halt(root: Path, run_id: str, own: dict, own_shared: str, kept_shared: str | None = None) -> None:
-    """A halted co_tenant_wait run withholding SHARED plus its own file, with its own-delta image of SHARED."""
+def _halt(
+    root: Path, run_id: str, own: dict, own_shared: str, kept_shared: str | None = None, record: str = "delta",
+) -> None:
+    """A halted co_tenant_wait run withholding SHARED plus its own file, with its own-delta image of SHARED.
+
+    `record` names where the run keeps SHARED: "delta" (own-delta plus baseline), "print" (a withheld-prints blob,
+    no own-delta, no baseline), "typed" (a ``{kind: co_tenant}`` print), "none" (nowhere)."""
     rd = root / "state/warp" / run_id
     rd.mkdir(parents=True, exist_ok=True)
     head = _git(root, "rev-parse", "HEAD").strip()
@@ -74,18 +79,29 @@ def _halt(root: Path, run_id: str, own: dict, own_shared: str, kept_shared: str 
     halted_run.record_withheld(rd, {p: "hunks" for p in withheld})
     kept = {SHARED: _blob(root, kept_shared or own_shared), **{p: _blob(root, t) for p, t in own.items()}}
     (rd / "kept.json").write_text(json.dumps({"chunks": {"X1": {"paths": kept}}, "plan_gate": None}), encoding="utf-8")
-    (rd / "manifest.json").write_text(
-        json.dumps({"write_baseline": {SHARED: _blob(root, BASE), **{p: _blob(root, _git(root, "show", f"HEAD:{p}")) for p in own}}}),
-        encoding="utf-8",
-    )
-    deltas = {SHARED: {"blob": _blob(root, own_shared)}, **{p: {"blob": _blob(root, t)} for p, t in own.items()}}
+    baseline = {p: _blob(root, _git(root, "show", f"HEAD:{p}")) for p in own}
+    if record == "delta":
+        baseline[SHARED] = _blob(root, BASE)
+    (rd / "manifest.json").write_text(json.dumps({"write_baseline": baseline}), encoding="utf-8")
+    deltas = {p: {"blob": _blob(root, t)} for p, t in own.items()}
+    if record == "delta":
+        deltas[SHARED] = {"blob": _blob(root, own_shared)}
     (rd / WITHHELD_OWN_DELTA_FILE).write_text(json.dumps({"paths": deltas}), encoding="utf-8")
+    prints = {p: _blob(root, t) for p, t in own.items()}
+    if record == "print":
+        prints[SHARED] = _blob(root, own_shared)
+    elif record == "typed":
+        prints[SHARED] = {"kind": "co_tenant", "owner": "ask-20261121T109999-ffffff"}
+    (rd / "withheld-prints.json").write_text(json.dumps(prints), encoding="utf-8")
     halted_withheld_index.add_run(root, run_id, withheld)
 
 
-def _pair(root: Path, a_text: str, b_text: str, worktree: str, kept_a: str | None = None, kept_b: str | None = None) -> None:
-    _halt(root, A, {"a.py": "a1\n"}, a_text, kept_a)
-    _halt(root, B, {"b.py": "b1\n"}, b_text, kept_b)
+def _pair(
+    root: Path, a_text: str, b_text: str, worktree: str, kept_a: str | None = None, kept_b: str | None = None,
+    record_a: str = "delta", record_b: str = "delta",
+) -> None:
+    _halt(root, A, {"a.py": "a1\n"}, a_text, kept_a, record_a)
+    _halt(root, B, {"b.py": "b1\n"}, b_text, kept_b, record_b)
     (root / SHARED).write_text(worktree, encoding="utf-8", newline="\n")
     (root / "a.py").write_text("a1\n", encoding="utf-8", newline="\n")
     (root / "b.py").write_text("b1\n", encoding="utf-8", newline="\n")
@@ -194,20 +210,81 @@ def test_a_run_left_partial_fails_the_landing(repo, leg, monkeypatch):
     _pair(repo, _edit(BASE, 1, "A"), _edit(BASE, 8, "B"), _edit(_edit(BASE, 1, "A"), 8, "B"))
     from coordinator_core.ops.dispatch_emit import combined_landing
 
-    monkeypatch.setattr(combined_landing, "_unkept_at_head", lambda root, run_id: ["x.py"] if run_id == B else [])
-    monkeypatch.setattr(combined_landing, "_classify", lambda root, run_id, declared: (None, ["x.py"] if run_id == B else []))
+    monkeypatch.setattr(combined_landing, "_unkept_at_head", lambda root, run_id, *_: ["x.py"] if run_id == B else [])
+    monkeypatch.setattr(combined_landing, "_classify", lambda root, run_id, declared, *_: (None, ["x.py"] if run_id == B else []))
     reply = _land(repo, [A, B])
     assert reply["committed"] is True and [p["run_id"] for p in reply["partial"]] == [B]
     assert "partial" in reply["error"] and reply["incomplete_reasons"]
 
 
-def test_peer_staged_path_outside_the_union_refuses_without_staging_anything(repo, leg):
-    _pair(repo, _edit(BASE, 1, "A"), _edit(BASE, 8, "B"), _edit(_edit(BASE, 1, "A"), 8, "B"))
+def _commit_files(repo: Path, sha: str) -> set:
+    names = _git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).split()
+    return {n for n in names if not n.startswith("state/warp/")}
+
+
+def test_peer_entries_stay_staged_and_out_of_the_commit_while_own_bytes_land(repo, leg):
+    a_text, b_text = _edit(BASE, 1, "A-ONE"), _edit(BASE, 8, "B-EIGHT")
+    both = _edit(a_text, 8, "B-EIGHT")
+    _pair(repo, a_text, b_text, both)
     (repo / "peer.py").write_text("p\n", encoding="utf-8")
-    _git(repo, "add", "--", "peer.py")
+    peer_shared = _edit(both, 4, "PEER-STAGED")
+    (repo / SHARED).write_text(peer_shared, encoding="utf-8", newline="\n")
+    _git(repo, "add", "--", "peer.py", SHARED)
+    peer_blob = _git(repo, "rev-parse", f":{SHARED}").strip()
+    (repo / SHARED).write_text(_edit(both, 5, "PEER-WORKTREE"), encoding="utf-8", newline="\n")
     reply = _land(repo, [A, B])
-    assert reply["refused"] == joint.REFUSED_INDEX
-    assert _git(repo, "diff", "--cached", "--name-only").split() == ["peer.py"]
+    assert reply["committed"] is True and not reply["partial"], reply
+    sha = reply["sha"]
+    assert _commit_files(repo, sha) == {SHARED, "a.py", "b.py"}
+    assert _git(repo, "show", f"{sha}:{SHARED}").replace("\r\n", "\n") == both
+    assert _git(repo, "ls-tree", sha, "peer.py").strip() == ""
+    assert _git(repo, "rev-parse", f":{SHARED}").strip() == peer_blob
+    assert sorted(_git(repo, "diff", "--cached", "--name-only").split()) == [SHARED, "peer.py"]
+    assert _git(repo, "diff", "--cached", "--name-only", "--", "a.py", "b.py").strip() == ""
+    assert (repo / SHARED).read_text(encoding="utf-8").count("PEER-WORKTREE") == 1
+
+
+def test_joint_land_recognises_halted_runs_that_share_a_withheld_path_without_a_live_holder(repo, leg):
+    _pair(repo, _edit(BASE, 1, "A"), _edit(BASE, 8, "B"), _edit(_edit(BASE, 1, "A"), 8, "B"))
+    assert joint.confirm_cycle(repo, [A, B]) is True
+
+
+def test_a_withheld_path_with_no_own_blob_refuses_and_never_reads_the_worktree(repo, leg):
+    _pair(repo, _edit(BASE, 1, "A"), _edit(BASE, 8, "B"), _edit(_edit(BASE, 1, "A"), 8, "B"), record_b="none")
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    reply = _land(repo, [A, B])
+    assert reply["refused"] == joint.REFUSED_COMPOSE and reply["committed"] is False
+    assert SHARED in reply["error"] and B in reply["error"]
+    assert leg.calls == [] and _git(repo, "rev-parse", "HEAD").strip() == head
+
+
+def test_a_withheld_print_blob_with_no_baseline_composes_over_the_run_base_blob(repo, leg):
+    a_text, b_text = _edit(BASE, 1, "A-ONE"), _edit(BASE, 8, "B-EIGHT")
+    foreign = _edit(_edit(a_text, 8, "B-EIGHT"), 4, "FOREIGN")
+    _pair(repo, a_text, b_text, foreign, record_a="print", record_b="print")
+    reply = _land(repo, [A, B])
+    assert reply["committed"] is True and not reply["partial"], reply
+    committed = _git(repo, "show", f"HEAD:{SHARED}").replace("\r\n", "\n")
+    assert committed == _edit(a_text, 8, "B-EIGHT")
+
+
+def test_a_co_tenant_print_contributes_nothing_and_does_not_leave_the_run_partial(repo, leg):
+    a_text = _edit(BASE, 1, "A-ONE")
+    foreign = _edit(_edit(a_text, 8, "B-EIGHT"), 4, "FOREIGN")
+    _pair(repo, a_text, BASE, foreign, record_b="typed")
+    reply = _land(repo, [A, B])
+    assert reply["committed"] is True and not reply["partial"], reply
+    assert {r["run_id"] for r in reply["landed"]} == {A, B}
+    assert _git(repo, "show", f"HEAD:{SHARED}").replace("\r\n", "\n") == a_text
+    assert halted_run._read(ask_contract.record_dir(repo, B))["status"] == "landed"
+
+
+def test_a_path_every_withholder_prints_co_tenant_leaves_the_union_and_stays_unstaged(repo, leg):
+    _pair(repo, BASE, BASE, _edit(BASE, 4, "PEER"), record_a="typed", record_b="typed")
+    reply = _land(repo, [A, B])
+    assert reply["committed"] is True and not reply["partial"], reply
+    assert SHARED not in _commit_files(repo, reply["sha"])
+    assert (repo / SHARED).read_text(encoding="utf-8").count("PEER") == 1
 
 
 class _Proc:

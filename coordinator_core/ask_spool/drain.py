@@ -1213,6 +1213,83 @@ def _live_token_for(root: Path, run_id: str, now: float, held: list) -> bool:
     )
 
 
+_DEFER_PARAMS_GLOB = "defer-params-*.json"
+_DEFER_PARAMS_SCAN_CAP = 200
+_REEMIT_READY = "ready"
+_REEMIT_PENDING = "pending"
+_REEMIT_NONE = "none"
+
+
+def _deferred_params_for(root: Path, run_id: str) -> Optional[dict]:
+    """The `dispatch.emit` params a premint deferral spilled for `run_id` (`preminted_run_id` names it), else None.
+
+    Reads at most `_DEFER_PARAMS_SCAN_CAP` spill files, newest first."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    files: list = []
+    try:
+        for path in (root / RUN_DIR_ROOT).glob(_DEFER_PARAMS_GLOB):
+            try:
+                files.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+    except OSError:
+        return None
+    files.sort(key=lambda item: item[0], reverse=True)
+    for _, path in files[:_DEFER_PARAMS_SCAN_CAP]:
+        params = _read_json_file(path)
+        if params.get("preminted_run_id") == run_id:
+            return params
+    return None
+
+
+def _default_reemit(root: Path, params: dict) -> dict:
+    """Re-run `dispatch.emit` on the spilled params in-process; the keyed `preminted_run_id` adopts the minted id."""
+    from coordinator_core.hooks.submit_engine_ask import _default_emit
+
+    return _default_emit(params, root)
+
+
+def _reemit_never_emitted(
+    root: Path, run_id: str, rd: Path, state: dict, reemit: Callable[[Path, dict], dict], fires_left: list
+) -> str:
+    """Re-emit a run minted whose emit never ran, from the params its deferral spilled.
+
+    `_REEMIT_READY` once its workflow script exists, `_REEMIT_PENDING` while an emit is in flight or the per-drain
+    budget is spent (try again next drain), `_REEMIT_NONE` when nothing can re-emit it (no spill, or
+    `FIRE_ATTEMPT_CAP` failed re-emits). Never re-runs a delivered emit: a held `emit_scope` answers pending."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+    attempts = int(state.get("reemit_attempts") or 0)
+    if attempts >= FIRE_ATTEMPT_CAP:
+        return _REEMIT_NONE
+    params = _deferred_params_for(root, run_id)
+    if params is None:
+        return _REEMIT_NONE
+    if fires_left[0] <= 0:
+        return _REEMIT_PENDING
+    fires_left[0] -= 1
+    try:
+        result = reemit(root, params)
+        if isinstance(result, dict) and result.get("status") == "emit_pending":
+            return _REEMIT_PENDING
+        if not (isinstance(result, dict) and result.get("path") and result.get("ok") is not False):
+            detail = result.get("error") or result.get("refusal") or result if isinstance(result, dict) else result
+            raise RuntimeError(f"the re-emit returned no script: {str(detail)[:200]}")
+        if not script.is_file():
+            raise RuntimeError("the re-emit named a script that is not on disk")
+    except Exception as exc:  # noqa: BLE001 - typed onto the record; the next drain retries up to FIRE_ATTEMPT_CAP
+        _write_json_file(rd / _NEVER_LAUNCHED_FILE, {
+            **state, "reemit_attempts": attempts + 1, "reemit_failed": f"{type(exc).__name__}: {str(exc)[:200]}",
+        })
+        return _REEMIT_NONE if attempts + 1 >= FIRE_ATTEMPT_CAP else _REEMIT_PENDING
+    state = {**state, "reemit_attempts": attempts + 1}
+    state.pop("reemit_failed", None)
+    _write_json_file(rd / _NEVER_LAUNCHED_FILE, state)
+    return _REEMIT_READY
+
+
 def _close_never_launched(root: Path, run_id: str, reason: str, *, bound_sizing: bool) -> bool:
     """Halt `run_id` as `minted_never_launched` (terminal run-stage `halted`); False when the marker could not be written.
 
@@ -1254,6 +1331,7 @@ def _never_launched_candidate(root: Path, run_id: str, stage: dict) -> bool:
 def _handle_never_launched(
     root: Path, run_id: str, stage: dict, now: float, age: float, held: Callable[[], list],
     do_fire: Callable[[Path, str], dict], counts: dict, fires_left: list,
+    do_reemit: Callable[[Path, dict], dict] = _default_reemit,
 ) -> None:
     """One in-window candidate: stamp a found warp run, else notice and refire (or close when it cannot be refired)."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, ask_warp_run, record_dir, stamp_run_stage_at
@@ -1275,6 +1353,13 @@ def _handle_never_launched(
     if state.get("fired"):
         return
     attempts = int(state.get("fire_attempts") or 0)
+    if not (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").is_file():
+        emitted = _reemit_never_emitted(root, run_id, rd, state, do_reemit, fires_left)
+        if emitted == _REEMIT_PENDING:
+            return
+        if emitted == _REEMIT_READY:
+            _notify_never_launched(root, owner, run_id, age, "reemitted")
+            state = _read_json_file(rd / _NEVER_LAUNCHED_FILE)
     if not (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").is_file():
         counts["never_launched"] += 1
         reason = (
@@ -1354,7 +1439,12 @@ def _close_backlog(root: Path, spool: str, old: list, now: float, held: Callable
             pass
 
 
-def _sweep_minted_never_launched(repo_root: str, now: float, fire: Optional[Callable[[Path, str], dict]] = None) -> dict:
+def _sweep_minted_never_launched(
+    repo_root: str,
+    now: float,
+    fire: Optional[Callable[[Path, str], dict]] = None,
+    reemit: Optional[Callable[[Path, dict], dict]] = None,
+) -> dict:
     """Name, notify and refire each ask record dir quiet over `NEVER_LAUNCHED_SECONDS` that never launched; counts `{never_launched, refired, closed}`.
 
     One scandir of the record root; a run-stage read only for `ask-*` dirs whose mtime lies between `NEVER_LAUNCHED_SECONDS`
@@ -1406,7 +1496,7 @@ def _sweep_minted_never_launched(repo_root: str, now: float, fire: Optional[Call
         try:
             stage = read_run_stage(root, run_id)
             if stage and _never_launched_candidate(root, run_id, stage):
-                _handle_never_launched(root, run_id, stage, now, age, held, do_fire, counts, fires_left)
+                _handle_never_launched(root, run_id, stage, now, age, held, do_fire, counts, fires_left, reemit or _default_reemit)
         except Exception:  # noqa: BLE001 - one unreadable record never blocks the rest
             continue
     if not cursor_done:
@@ -1479,6 +1569,7 @@ def run(
     stale_after_s: float = STALE_CLAIM_S,
     now: Optional[float] = None,
     fire: Optional[Callable[[Path, str], dict]] = None,
+    reemit: Optional[Callable[[Path, dict], dict]] = None,
 ) -> dict:
     """Drain every pending entry once, re-listing pending after each batch (at most `_MAX_PASSES` listings) and, after the
     remote failover tail, for a duplicate of a run this drain holds, so a refire spooled mid-drain or during the tail coalesces in that drain; counts `{minted, skipped, failed, notified, coalesced, withdrawn}`.
@@ -1624,7 +1715,7 @@ def run(
     sweep_now = time.time() if now is None else now
     _sweep_minted_without_dispatch(repo_root, sweep_now)
     _sweep_stalled_launcher_children(repo_root, sweep_now)
-    swept = _sweep_minted_never_launched(repo_root, sweep_now, fire)
+    swept = _sweep_minted_never_launched(repo_root, sweep_now, fire, reemit)
     if swept["never_launched"] or swept["closed"]:
         counts.update(swept)
     _fire_minted(repo_root, fire, sweep_now)  # last: the fire call has no timeout of its own and must not delay a sweep; a hung fire still holds the drain

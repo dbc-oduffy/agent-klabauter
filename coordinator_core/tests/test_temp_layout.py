@@ -851,3 +851,67 @@ def test_publisher_paths_follow_box_configuration(tmp_path, monkeypatch):
     assert temp_layout.publish_gate_state_base() is None
     monkeypatch.delenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT")
     assert temp_layout.publish_engine_export_base() == temp_layout.legacy_publish_engine_export_base()
+
+
+_CORE_DIR = Path(temp_layout.__file__).resolve().parent
+
+
+def _repo_scope_child_dirnames() -> dict[str, set[str]]:
+    """Child dir names that coordinator_core source builds as ``coordinator_temp_root(..) / <name>``, by file.
+
+    ``<name>`` is a string literal or a module-level string constant of the same file; any other
+    right-hand side is reported as ``<unresolved: ...>`` so a new shape cannot slip past the scan.
+    """
+    import ast
+
+    found: dict[str, set[str]] = {}
+    for src in sorted(_CORE_DIR.rglob("*.py")):
+        rel = src.relative_to(_CORE_DIR)
+        if "tests" in rel.parts or src.name.startswith("test_"):
+            continue
+        text = src.read_text(encoding="utf-8")
+        if "coordinator_temp_root(" not in text:
+            continue
+        tree = ast.parse(text)
+        constants = {
+            t.id: node.value.value
+            for node in tree.body
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+            for t in node.targets
+            if isinstance(t, ast.Name)
+        }
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)):
+                continue
+            left = node.left
+            if not isinstance(left, ast.Call):
+                continue
+            if getattr(left.func, "attr", getattr(left.func, "id", "")) != "coordinator_temp_root":
+                continue
+            right = node.right
+            if isinstance(right, ast.Constant) and isinstance(right.value, str):
+                name = right.value
+            elif isinstance(right, ast.Name) and right.id in constants:
+                name = constants[right.id]
+            else:
+                name = f"<unresolved: {ast.unparse(right)}>"
+            found.setdefault(str(rel), set()).add(name)
+    return found
+
+
+def test_every_coordinator_temp_root_writer_has_a_root_writer_row() -> None:
+    covered = {
+        w.container[0] for w in temp_layout.COORDINATOR_ROOT_WRITERS if w.scope == temp_layout.SCOPE_REPO and w.container
+    }
+    found = _repo_scope_child_dirnames()
+    seen = {name for names in found.values() for name in names}
+    assert {"publish-shadow-store", "clean-mirror"} <= seen, f"scan lost its known writers: {found}"
+    missing = {f: sorted(names - covered) for f, names in found.items() if names - covered}
+    assert not missing, f"coordinator_temp_root child dirs with no repo-scope RootWriter row: {missing}"
+
+
+def test_shadow_store_dirname_is_a_repo_scope_root_writer_container() -> None:
+    from coordinator_core.percolate.shadow_store import STORE_DIRNAME
+
+    rows = [w for w in temp_layout.COORDINATOR_ROOT_WRITERS if w.container == (STORE_DIRNAME,)]
+    assert [w.scope for w in rows] == [temp_layout.SCOPE_REPO]

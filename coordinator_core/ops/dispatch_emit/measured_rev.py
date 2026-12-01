@@ -148,8 +148,10 @@ def _run_owning_root(root: Path, run_id: str) -> Path:
 def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None = None) -> Dict[str, Any]:
     """Params `run_id`, `paths`; returns a dict keyed by `MEASURED_REV_KEYS`
     (`sha`, `base_sha`, `paths`, `removed`, `blobs`, `tree`) plus `reach_dirt`: tracked
-    paths the landing set's tests can read, outside the set, that differ from HEAD. Moves no ref, writes no index,
-    spawns nothing. Beside the record it writes `touched_record_path`: the sorted paths measured, which
+    paths the landing set's tests can read, outside the set, that differ from HEAD. Moves no ref, writes no index.
+    Spawns nothing, except one batched `git hash-object` for the paths the in-process check-in refuses
+    (`FilterUnsupported`, e.g. CRLF bytes under a text pin): their blob is the one git itself produces.
+    Beside the record it writes `touched_record_path`: the sorted paths measured, which
     `clean_overlay_verify.check_verdict` ties to the landing set.
     When a measured path also carries hunks outside the run's write_baseline delta (a peer's,
     `hunk_provenance.peer_split`) the record adds `peer_hunks` `{path: {owner, lines, split}}`, and `overlay_sha`:
@@ -185,6 +187,16 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     removed: list[str] = []
     blobs: Dict[str, str] = {}
     broken = []
+    refused: list = []
+
+    def _record_entry(rel: str, head_entry: Any, sha: str) -> None:
+        mode = head_entry[0] if head_entry is not None else commit._mode_for(root / rel)
+        assembled[rel] = (mode, sha)
+        written.append(rel)
+        if head_entry is None or head_entry[1] != sha:
+            changed.append(rel)
+        blobs[rel] = sha
+
     with object_batch():
         for rel in rels:
             target = root / rel
@@ -212,19 +224,25 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
                         broken.append(found)
                 data = commit._checkin_bytes(root, rel, raw)
             except commit.FilterUnsupported as exc:
-                raise MeasuredRevRefused(str(exc)) from exc
+                if _is_clean_driver(exc):
+                    raise MeasuredRevRefused(str(exc)) from exc
+                refused.append((rel, head_entry))
+                continue
             except OSError as exc:
                 raise MeasuredRevRefused(f"{rel} is unreadable: {exc}") from exc
             if head_entry is not None and head_entry[1] == _blob_sha(data):
                 sha = head_entry[1]
             else:
                 sha = write_object(gitdir, b"blob", data)
-            mode = head_entry[0] if head_entry is not None else commit._mode_for(target)
-            assembled[rel] = (mode, sha)
-            written.append(rel)
-            if head_entry is None or head_entry[1] != sha:
-                changed.append(rel)
-            blobs[rel] = sha
+            _record_entry(rel, head_entry, sha)
+
+        if refused:
+            try:
+                git_blobs = commit.hash_worktree_blobs_via_spawn([r for r, _ in refused], cwd=root)
+            except commit.CommitRefused as exc:
+                raise MeasuredRevRefused(str(exc)) from exc
+            for rel, head_entry in refused:
+                _record_entry(rel, head_entry, git_blobs[rel])
 
         if broken:
             raise MeasuredRevRefused(
@@ -381,6 +399,35 @@ def _diagnose_bounded(
     )
 
 
+def _is_clean_driver(exc: "commit.FilterUnsupported") -> bool:
+    """True for the refusal of a `filter.*.clean` driver: that blob is produced by a program, so it stays refused."""
+    return "filter.*.clean" in (getattr(exc, "shape", "") or "")
+
+
+def _filter_refused(root: Path, rel: str) -> bool:
+    """True when `rel` is a readable regular file whose in-process check-in is refused for a reason git resolves
+    itself (a text/eol pin or CR bytes), not a clean driver."""
+    try:
+        path = Path(root) / rel
+        if not path.is_file():
+            return False
+        commit._checkin_bytes(Path(root), rel, path.read_bytes())
+    except commit.FilterUnsupported as exc:
+        return not _is_clean_driver(exc)
+    except OSError:
+        return False
+    return False
+
+
+def _git_blob_sha(root: Path, rel: str) -> str | None:
+    """The blob sha git itself computes for `rel` (`git hash-object`, no object written); None when git cannot."""
+    from coordinator_core.git.run import run_git
+
+    result = run_git(["hash-object", "--", rel], cwd=str(root))
+    out = result.stdout.strip() if result.returncode == 0 else ""
+    return out if len(out) == 40 else None
+
+
 def _other_run_path(rel: str, own_run: str) -> bool:
     """True when `rel` sits under a predecessor run's `state/warp/<run>/` dir, not this run's: that run's
     files are evicted or parked, so an unhashable one is absent, not a failed measurement of this run."""
@@ -430,10 +477,13 @@ def measured_rev_drift(run_dir: Path, repo_root: Path, reread_deadline: float | 
                         drifted.append(p)
                     continue
                 if diag.sha is None:
-                    unavailable.append(p)
-                    causes[p] = diag.cause
-                    continue
-                got = diag.sha
+                    got = _git_blob_sha(root, p) if _filter_refused(root, p) else None
+                    if got is None:
+                        unavailable.append(p)
+                        causes[p] = diag.cause
+                        continue
+                else:
+                    got = diag.sha
         if got != sha:
             drifted.append(p)
     if unavailable:

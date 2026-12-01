@@ -47,6 +47,28 @@ def needs(root: Path, run_id: str) -> tuple:
     return tuple(sorted(out))
 
 
+def joint_needs(root: Path, run_id: str, ids) -> tuple:
+    """The ids of `ids` that `run_id` waits on, sorted.
+
+    `needs(root, run_id)` restricted to `ids`, plus, when `run_id` is halted co_tenant*, every other id
+    whose halted-withheld entry (paths and declared) names one of `run_id`'s own entry paths: two halted
+    runs hold no live token, so a path both withhold is the only edge between them, in both directions."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    root = Path(root)
+    wanted = {i for i in ids if isinstance(i, str) and i and i != run_id}
+    out = set(needs(root, run_id)) & wanted
+    if wanted and _halted_co_tenant(root, run_id):
+        index = halted_withheld_index.entries(root)
+        mine = index.get(run_id)
+        for path in (*mine.paths, *mine.declared) if mine is not None else ():
+            for other in wanted - out:
+                entry = index.get(other)
+                if entry is not None and co_tenant_owner._names(path, (*entry.paths, *entry.declared)):
+                    out.add(other)
+    return tuple(sorted(out))
+
+
 def cycle_through(root: Path, needer: str, owner: str) -> Optional[tuple]:
     """The need cycle `(needer, owner, ...)` that closes back on `needer`, or None.
 
