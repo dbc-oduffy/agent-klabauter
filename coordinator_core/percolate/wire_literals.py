@@ -36,9 +36,18 @@ def _server_needles() -> tuple[tuple[str, ...], tuple[str, ...]]:
     )
 
 
+def _same_module(site: str, rel_path: str) -> bool:
+    # trap: a publish row's sweep can hand a row-relative path (dest_prefix "") or a
+    # staging-prefixed one, so the site matches on a whole-segment suffix either way.
+    return site == rel_path or site.endswith('/' + rel_path) or rel_path.endswith('/' + site)
+
+
 def sites_for_path(rel_path: str) -> list[tuple[str, str]]:
     """`(constant_name, literal)` rows of `WIRE_CONSTANT_SITES` for `rel_path`."""
-    return [(c, lit) for p, c, lit in _oss.WIRE_CONSTANT_SITES if p == rel_path]
+    rel_path = rel_path.replace('\\', '/')
+    if '/' not in rel_path:
+        return [(c, lit) for p, c, lit in _oss.WIRE_CONSTANT_SITES if p == rel_path]
+    return [(c, lit) for p, c, lit in _oss.WIRE_CONSTANT_SITES if _same_module(p, rel_path)]
 
 
 def _line_starts(text: str) -> list[int]:

@@ -8,6 +8,7 @@ returns the typed cause when no live run holds the path. In-process reads only: 
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -32,6 +33,27 @@ def _live_footprints(root: Path, exclude_run_id: str) -> Mapping[str, Optional[f
     if index is live_run_index.MISSING or index is live_run_index.STALLED:
         return live_run_writes.live_footprints(root, exclude_run_id=exclude_run_id)
     return index
+
+
+def _resumed_footprints(root: Path, exclude_run_id: str, known: Mapping[str, Optional[frozenset]]) -> dict:
+    """trap: `live_footprints` drops a run whose marker reads `resumed`, yet a fresh token under that id is the run executing again with its writes uncommitted. `{run_id: footprint}` of those runs."""
+    out: dict = {}
+    for record in run_token.live_records(root):
+        rid = record["run_id"]
+        if rid == exclude_run_id or rid in known:
+            continue
+        try:
+            marker = halted_run.read_strict(record_dir(root, rid))
+        except (ValueError, OSError):
+            continue
+        if marker and marker.get("status") == halted_run.STATUS_RESUMED:
+            try:
+                manifest = json.loads((record_dir(root, rid) / "manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(manifest, dict):
+                out[rid] = live_run_writes.manifest_footprint(manifest)
+    return out
 
 
 def _halted_marker(root: Path, run_id: str) -> Optional[dict]:
@@ -171,7 +193,10 @@ def owner_of(root: Path, path: str, *, exclude_run_id: str, include_waiting: boo
     wait cycle is named instead of read as no owner."""
     root = Path(root)
     path = _norm(path)
-    live = live_run_writes.overlaps([path], _live_footprints(root, exclude_run_id))
+    footprints = _live_footprints(root, exclude_run_id)
+    live = live_run_writes.overlaps([path], footprints)
+    if not live:
+        live = live_run_writes.overlaps([path], _resumed_footprints(root, exclude_run_id, footprints))
     skipped = _proceeded_without(root, exclude_run_id)
     candidates = sorted(
         rid for rid in live

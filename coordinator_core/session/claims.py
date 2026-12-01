@@ -47,11 +47,9 @@ Negative-spec:
       hand-roll a ``held_sid == sid`` string compare — that reintroduces the
       per-session bug and skips the session_id-vs-legacy-pid discrimination +
       internal TOCTOU re-read of ``liveness.claim_held_by_me``.
-    - The re-entrant self-claim branch is PLAN-CLASS-ONLY. handoff/memo are
-      claimed ONCE per session and their contract is "a same-session re-claim
-      is REJECTED" (regression tests T16a/T18c). A global re-entrant branch
-      would silently flip that to return-True and break byte-for-byte
-      compatibility. Do NOT broaden it.
+    - The re-entrant self-claim branch applies to every class: a claim whose
+      recorded session is this session's own is held, never taken over as
+      stale (the brief-phase PID is transient).
     - Do NOT re-port ``cs_reap_stale_claims`` (already native ->
       ``ops/session/reap.py``) nor the RETIRED review-claim helpers.
     - Do NOT call ``cs_claim_artifact`` (this ``claim_artifact``) from a hook
@@ -1019,14 +1017,12 @@ def claim_artifact(
 
     On EEXIST — liveness is evaluated against the HOLDER (the claim dir's OWN
     metadata via ``liveness.claim_holder_live``), NEVER the caller:
-      - PLAN-CLASS-ONLY re-entrant branch FIRST: if ``class_ == "plan"`` and
-        ``liveness.claim_held_by_me(claim_dir, sid)``, return True immediately
-        (re-entrant success). A plan is claimed at two seams — execute-plan +
-        workstream-complete — which may both run in the same live session;
-        without this branch the second seam would fail loud against itself.
-        SCOPED to plan deliberately: handoff/memo are claimed once per session
-        and their contract is "same-session re-claim REJECTED" (T16a/T18c). Do
-        NOT broaden (module negative-spec).
+      - Re-entrant branch FIRST, for every class: if the recorded holder
+        session is this session's own (``liveness.claim_held_by_me`` or any
+        ``core.session_env_candidates()`` value), return True immediately
+        (re-entrant success, row class additionally touches its lease). The
+        holder's recorded PID may be a dead transient spawn (pickup brief
+        phase), so liveness must not be consulted for one's own claim.
       - Live holder -> failure (concurrent /pickup detected), UNLESS the
         existing claim is an EXPIRED ``brief``-stage lease (``brief_lease_
         expired``) — a reservation whose holder never came back to apply it.
@@ -1172,7 +1168,8 @@ def claim_artifact(
     held_pid = _read_claim_field(claim_dir, "pid")
     held_sid = _read_claim_field(claim_dir, "session_id")
 
-    # Re-entrant self-claim (PLAN CLASS ONLY) — BEFORE the liveness branch.
+    # invariant: re-entrant self-claim (EVERY CLASS) runs BEFORE the liveness
+    # branch; the recorded PID of one's own claim may be a dead transient.
     #
     # ``sid`` is the TOP-precedence identity this call resolved (``core.
     # resolve_session_id`` — COORDINATOR_SESSION_ID > CLAUDE_SESSION_ID >
@@ -1192,18 +1189,15 @@ def claim_artifact(
     # candidate is still read out of THIS process's own environment, never a
     # peer's), it only stops the ladder's own precedence order from
     # rejecting this session's own earlier claim.
-    if class_ == "plan" and (
+    held_by_self = bool(
         liveness.claim_held_by_me(str(claim_dir), sid, cwd)
         or (held_sid and held_sid in core.session_env_candidates())
-    ):
-        _report_claim_neighbours(class_, basename, cwd)
-        return True
-
-    if class_ == ROW_CLAIM_CLASS and (
-        liveness.claim_held_by_me(str(claim_dir), sid, cwd)
-        or (held_sid and held_sid in core.session_env_candidates())
-    ):
+    )
+    if held_by_self and class_ == ROW_CLAIM_CLASS:
         touch_brief_claim(class_, basename, baton_repo_root, cwd)
+        return True
+    if held_by_self:
+        _report_claim_neighbours(class_, basename, cwd)
         return True
 
     lease_expired = brief_lease_expired(claim_dir)

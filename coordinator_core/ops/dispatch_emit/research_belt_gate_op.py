@@ -16,6 +16,7 @@ import yaml
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ipc import register_op
+from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import ask_contract as ac
 from coordinator_core.ops.dispatch_emit import research_belts as _belts
@@ -417,7 +418,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     only the pre-planning run-level files, and only on ok.
     """
     params = params if isinstance(params, dict) else {}
-    root = Path(repo_root or Path.cwd())
+    # invariant: the engine hands a common_dir-scoped op the git common dir (`<repo>/.git`); run dirs live under the worktree.
+    root = Path(repo_root) if repo_root else Path.cwd()
+    if root.name == ".git":
+        root = main_worktree_root(root)
     run_id, slot, providers = params.get("run_id"), params.get("slot"), params.get("providers")
     if not (isinstance(run_id, str) and safe_id(run_id)):
         return _refused("run_id must be one safe path segment")

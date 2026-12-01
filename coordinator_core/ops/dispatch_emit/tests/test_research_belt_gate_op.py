@@ -80,6 +80,14 @@ def test_good_single_provider_is_ok_and_copies_bytes(tmp_path):
         base / "pre-planning/game-dev/research-found-material.json").read_bytes()
 
 
+def test_engine_common_dir_root_resolves_to_the_worktree(tmp_path):
+    (tmp_path / ".git").mkdir()
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    out = _run(tmp_path / ".git", [_provider()])
+    assert out["verdict"] == "ok" and out["cause"] is None
+    assert (_run_dir(tmp_path) / "research-found-material.json").is_file()
+
+
 def test_missing_agent_halts_agent_missing_before_reading_files(tmp_path):
     out = _run(tmp_path, [_provider(missing=True)])
     assert (out["verdict"], out["cause"], out["plugin"]) == (ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_AGENT_MISSING, "game-dev")
