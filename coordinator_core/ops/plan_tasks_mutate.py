@@ -704,6 +704,66 @@ def _carry_prep_certificate(old_text: str, new_text: str) -> str:
     return rebuild(split, fm_text)
 
 
+def _norm_write_path(value) -> Optional[str]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    norm = value.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm or None
+
+
+def _declared_writes(row: dict) -> set:
+    writes = row.get("writes")
+    if not isinstance(writes, list):
+        return set()
+    return {n for n in map(_norm_write_path, writes) if n}
+
+
+def _order_and_flag_new_row(rows: list, task: dict) -> tuple:
+    """`(task, notes, warnings)` for a new open row against the open rows already in `rows`.
+
+    Every open row sharing a declared write path with `task` becomes a
+    `depends_on` edge on it (creator first) unless `task` already names that
+    row; a register id also cited by another open row is a warning, never a
+    refusal. A non-open `task` or non-open peer never counts. Reads `rows` once.
+    """
+    from coordinator_core.roadmap.prep_gate import duplicate_open_register_claims, row_is_open
+
+    if not row_is_open(task):
+        return task, [], []
+    mine = _declared_writes(task)
+    edges = task.get("depends_on")
+    if edges is not None and not isinstance(edges, list):
+        edges = None
+        mine = set()
+    named = {e.get("chunk") for e in (edges or []) if isinstance(e, dict)}
+    added: list = []
+    notes: list = []
+    for row in rows:
+        if not isinstance(row, dict) or not row_is_open(row) or row.get("id") in named:
+            continue
+        shared = sorted(mine & _declared_writes(row))
+        if not shared:
+            continue
+        named.add(row.get("id"))
+        added.append({
+            "chunk": row["id"],
+            "gate_kind": "output-consumption-runtime",
+            "note": f"shares declared write path {shared[0]} with open row {row['id']}; it runs first",
+        })
+        notes.append(f"depends_on {row['id']} (shared write path {shared[0]})")
+    if added:
+        task = {**task, "depends_on": [*(edges or []), *added]}
+    warnings = [
+        f"register row {reg} is also claimed by open row(s) "
+        f"{', '.join(i for i in ids if i != str(task['id']))}"
+        for reg, ids in duplicate_open_register_claims([*rows, task]).items()
+        if str(task["id"]) in ids
+    ]
+    return task, notes, warnings
+
+
 def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> dict:
     try:
         path = _resolve_path(plan_path, worktree)
@@ -760,11 +820,12 @@ def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> di
 
         # Insert after the last row of equal or lower D5 rank, never re-sorting the
         # spine: an open row lands above closed ones and no existing row moves.
-        rank = _plan_tasks_row_rank(task)
+        new_task, order_notes, order_warnings = _order_and_flag_new_row(rows, task)
+        rank = _plan_tasks_row_rank(new_task)
         at = len(rows)
         while at > 0 and isinstance(rows[at - 1], dict) and _plan_tasks_row_rank(rows[at - 1]) > rank:
             at -= 1
-        new_rows = rows[:at] + [task] + rows[at:]
+        new_rows = rows[:at] + [new_task] + rows[at:]
         try:
             untouched_invalid = _validate_all(
                 new_rows, governed=governed, touched_ids={task["id"]}, plan_created=plan_created,
@@ -777,7 +838,9 @@ def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> di
         new_text = old_text[:start] + body_yaml + old_text[end:]
         _state["applied"] = True
         _state["message"] = f"add-task: added task {task['id']!r}"
-        _state["warnings"] = _untouched_invalid_warnings(untouched_invalid)
+        if order_notes:
+            _state["message"] += " with " + "; ".join(order_notes)
+        _state["warnings"] = order_warnings + _untouched_invalid_warnings(untouched_invalid)
         return new_text
 
     try:

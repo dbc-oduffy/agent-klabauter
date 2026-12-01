@@ -1112,6 +1112,30 @@ def _widen_to_full(dest: Path, mroot: Path, sha: str, have: frozenset) -> int:
     return _written([p for p, _, _ in put])
 
 
+def _restore_missing(dest: Path, mroot: Path) -> int:
+    """Write back every file the mirror's index lists that its worktree lacks (`ls-files -d`, which leaves
+    skip-worktree paths out), by one `checkout-index` of just those paths; no listing: no write, no state change.
+    Returns the files written."""
+    budget = export_step_timeout_s()
+    out = _run([_git_exe(), "ls-files", "-d", "-z"], dest, budget)
+    if out.returncode:
+        raise _MirrorStale(f"ls-files -d failed: {out.stderr.strip()[-_OUTPUT_TAIL:]}")
+    gone = [p for p in out.stdout.split("\0") if p]
+    if not gone:
+        return 0
+    at = _state_read(mroot)
+    _state_write(mroot, None)
+    for p in gone:
+        for anc in (dest / p).parents:
+            if anc == dest:
+                break
+            if anc.is_file():
+                anc.unlink()
+    _must(_run([_git_exe(), "checkout-index", "-f", "-u", "-z", "--stdin"], dest, export_step_timeout_s(len(gone)), env=_raw_checkout_env(), stdin_text="".join(f"{p}\0" for p in gone)))
+    _state_write(mroot, at)
+    return len(gone)
+
+
 def _rederive_closure(dest: Path, mroot: Path) -> frozenset:
     """Re-record a scoped mirror's closure (closure.json and the state digest) from its index. `_MirrorStale`
     when the index does not read or lists nothing (a missing index lists nothing at exit 0)."""
@@ -1209,18 +1233,20 @@ def _must(out: subprocess.CompletedProcess) -> None:
 
 def _advance(dest: Path, mroot: Path, sha: str, closure: Optional[Collection[str]] = None) -> int:
     """Move the mirror from its recorded state to `sha`'s tree: one `diff-tree` names the paths that differ
-    (none: no write at all), and `_apply_diff` rewrites only those (a scoped mirror's `closure` members only);
+    (none: no write at all), after `_restore_missing` has written back any indexed file the worktree lost,
+    and `_apply_diff` rewrites only those (a scoped mirror's `closure` members only);
     a non-plain-file change falls back to `read-tree -u -m <old> <sha>` on a full mirror and is `_MirrorStale`
     on a scoped one (a whole-tree read would write outside the closure). Returns the path count. Raises
     `_MirrorStale` when the mirror cannot be advanced (it is left marked for rebuild)."""
     old = _state_read(mroot)
     if old is None:
         raise _MirrorStale("mirror state unknown")
+    restored = _restore_missing(dest, mroot)
     diff = _run([_git_exe(), "diff-tree", "-r", "--raw", "-z", "--no-renames", old, sha], dest, export_step_timeout_s())
     if diff.returncode:
         raise _MirrorStale(f"diff-tree {old[:12]}..{sha[:12]} failed: {diff.stderr.strip()[-_OUTPUT_TAIL:]}")
     if not diff.stdout.strip("\0"):
-        return 0
+        return restored
     _state_write(mroot, None)
     names = _apply_diff(dest, diff.stdout, closure)
     if names is None:
@@ -1231,7 +1257,7 @@ def _advance(dest: Path, mroot: Path, sha: str, closure: Optional[Collection[str
             raise _MirrorStale(f"read-tree {old[:12]}..{sha[:12]} failed: {moved.stderr.strip()[-_OUTPUT_TAIL:]}")
         names = [t for t in diff.stdout.split("\0") if t and not t.startswith(":")]
     _state_write(mroot, sha)
-    return len(names) if closure is not None else _written(names)
+    return restored + (len(names) if closure is not None else _written(names))
 
 
 def _declared(paths: Sequence[str]) -> tuple:
@@ -2002,11 +2028,22 @@ def _mirror_env(env: dict, dest: Path) -> dict:
     the env-named engine root onto `sys.path`, ahead of PYTHONPATH, so an inherited root (the editable-install
     checkout) rebinds `coordinator_core` away from the mirror (f68bc7: `_launcher_head` AttributeError)."""
     from coordinator_core import pyresolve
+    from coordinator_core.testing import nested_session_guard
 
-    return {
+    out = {
         **env, "PYTHONPATH": str(dest), "PYTHONDONTWRITEBYTECODE": "1",
         pyresolve.ENGINE_ROOT_ENV: str(dest),
     }
+    # trap: an inherited `-p` plugin the mirror cannot import ends pytest at exit 4 before any test runs
+    # (a scoped-pytest leg exports the nested-session guard); keep it only where the mirror carries it.
+    plugin = nested_session_guard.PLUGIN_MODULE
+    if plugin in out.get("PYTEST_ADDOPTS", "") and not (dest / (plugin.replace(".", "/") + ".py")).is_file():
+        kept = out["PYTEST_ADDOPTS"].replace(f"-p {plugin}", "").split()
+        if kept:
+            out["PYTEST_ADDOPTS"] = " ".join(kept)
+        else:
+            out.pop("PYTEST_ADDOPTS")
+    return out
 
 
 def _pytest_env(tmp: Path, dest: Path, selection: Sequence[str]) -> dict:

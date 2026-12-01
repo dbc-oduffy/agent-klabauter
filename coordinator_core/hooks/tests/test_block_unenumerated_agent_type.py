@@ -75,7 +75,7 @@ def plugin_home(tmp_path: Path) -> Path:
     home = tmp_path / "home"
     plugins = home / ".claude" / "plugins"
 
-    _write_agent_md(plugins / "example-game-workbench-repo" / "game-dev" / "agents" / "staff-game-dev.md", "staff-game-dev")
+    _write_agent_md(plugins / "claude-unreal-holodeck" / "game-dev" / "agents" / "staff-game-dev.md", "staff-game-dev")
 
     _write_agent_md(
         plugins / "cache" / "claude-plugins-official" / "feature-dev" / "abdaf0fadd68" / "agents" / "code-explorer.md",
@@ -236,7 +236,7 @@ def test_resolve_roster_unions_all_three_sources(content_root: Path, plugin_home
 def test_repo_style_plugin_leg_alone(tmp_path: Path) -> None:
     home = tmp_path / "home"
     _write_agent_md(
-        home / ".claude" / "plugins" / "example-game-workbench-repo" / "holodeck-control" / "agents" / "ue-asset-author.md",
+        home / ".claude" / "plugins" / "claude-unreal-holodeck" / "holodeck-control" / "agents" / "ue-asset-author.md",
         "ue-asset-author",
     )
     names = mod._repo_style_plugin_roster(home / ".claude" / "plugins")
@@ -295,7 +295,7 @@ def test_manifest_leg_failure_does_not_blank_filesystem_legs(tmp_path: Path) -> 
     home = tmp_path / "home"
     plugins_root = home / ".claude" / "plugins"
     _write_agent_md(
-        plugins_root / "example-game-workbench-repo" / "game-dev" / "agents" / "staff-game-dev.md",
+        plugins_root / "claude-unreal-holodeck" / "game-dev" / "agents" / "staff-game-dev.md",
         "staff-game-dev",
     )
     plugins_root.mkdir(parents=True, exist_ok=True)

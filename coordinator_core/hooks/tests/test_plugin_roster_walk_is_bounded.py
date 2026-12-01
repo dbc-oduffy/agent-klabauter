@@ -12,7 +12,7 @@ def _agent(path) -> None:
 
 
 def test_both_documented_depths_are_read_and_deeper_trees_are_never_walked(tmp_path: Path) -> None:
-    top = tmp_path / "example-game-workbench-repo"
+    top = tmp_path / "claude-unreal-holodeck"
     _agent(top / "agents" / "flat.md")
     _agent(top / "game-dev" / "agents" / "staff-game-dev.md")
     _agent(top / "state" / "warp" / "run-1" / "agents" / "stray.md")

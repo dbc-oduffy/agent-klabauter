@@ -15,7 +15,7 @@ from coordinator_core.ops.dispatch_emit.plugin_review_overlay import _plugin_nam
 from coordinator_core.ue_project_detection import is_ue_repo
 
 CAUSE_DECLARATION_MISSING = BELT_CAUSE_DECLARATION_MISSING
-BLOCKED_REPOS = ("player-preview", "fifa-code-git", "example-game-workbench-repo")
+BLOCKED_REPOS = ("player-preview", "fifa-code-git", "claude-unreal-holodeck")
 HOOK_EVENT = "SubagentStop"
 HOOKS_FILE = Path("hooks") / "hooks.json"
 _MANDATORY_FLOOR = "M"

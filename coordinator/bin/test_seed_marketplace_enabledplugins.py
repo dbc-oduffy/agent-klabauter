@@ -373,7 +373,7 @@ def test_nested_manifest_example_game_repo_shape() -> None:
         _write_manifest(
             repo_a,
             [{"name": "example-game-repo"}, {"name": "holodeck-control"}, {"name": "game-dev"}],
-            "example-game-workbench-repo",
+            "claude-unreal-holodeck",
             nested=True,
         )
         _write_registry(registry_dir, {"example_game_repo_repo": repo_a})
@@ -387,9 +387,9 @@ def test_nested_manifest_example_game_repo_shape() -> None:
         data = _read_json(settings_path)
         enabled = data.get("enabledPlugins", {})
         expected = {
-            "example-game-repo@example-game-workbench-repo",
-            "example-game-repo-control@example-game-workbench-repo",
-            "game-dev@example-game-workbench-repo",
+            "holodeck@claude-unreal-holodeck",
+            "holodeck-control@claude-unreal-holodeck",
+            "game-dev@claude-unreal-holodeck",
         }
         if set(enabled.keys()) != expected:
             raise AssertionError(f"{name}: " + (f"expected keys {expected}, got {set(enabled.keys())}"))

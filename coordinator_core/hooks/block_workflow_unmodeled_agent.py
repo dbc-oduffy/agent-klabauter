@@ -16,48 +16,29 @@ Every un-modeled `agent()` then silently inherits Opus, running every
 worker at ~4x cost with zero visible signal in the script or the tool
 output.
 
-Behavior: the handler never denies. `rewrite_agent_models` pins to model 'sonnet' every
-`agent()` call that is unmodeled (no `model:` and no non-opus agentType pin) or effectively Opus
-(literal `model: 'opus'`, or an unmodeled call whose definition pins opus) unless its agentType
-is rostered or in `_OPUS_ALLOWLIST_EXTRA`. The handler returns `rewrite_input` with the full
-rewritten script (a `scriptPath` launch becomes an inline `script`) and an advisory naming each
-reroute; no change needed returns `no_advisory()`. Non-literal `model:` expressions are left
-alone. The string/comment-aware scanner is unchanged.
+Behavior: the handler never denies. `pin_agent_tiers` routes every `agent()` call's options
+through an emitted `__agentTier` function that sets `model` from the agentType's definition
+frontmatter (`agent_tier_table`), else sonnet, overwriting any `model:` the script passes. The
+handler returns a silent `rewrite_input` (no additionalContext) with the full pinned script (a
+`scriptPath` launch becomes an inline `script`); an already-pinned script returns `no_advisory()`.
 
-ADAPTATION, THREE PATH-RESOLUTION SITES (the class this package's own
-`__init__.py` docstring calls out — every other symbol below is a verbatim
-port):
-  - `_AGENTS_DIR` (source: `Path(__file__).resolve().parents[2] /
-    "agents"`, a `coordinator/agents/` sibling-directory walk valid only
-    inside the doctrine-plane checkout the source script shipped from).
-  - `_ROSTER_FRAGMENT` (source: `.../contract/review-roster-fragment.json`).
-  - `_REVIEW_SIGNALS` (source: `.../contract/review-signals.json`).
-  All three are doctrine-plane assets this engine does not ship, resolved
-  the same way `oss_operative_strings._resolve_mcp_topology_path` and
-  `cater_subagent_start._resolve_role_append_snippet_path` already resolve
-  their own doctrine-plane artifacts: probe
-  `<claude-config-dir>/plugins/coordinator-claude/coordinator/<rel>` and
-  the marketplace-root sibling shape, then fall back to the content-root
-  pointer + `coordinator_core.data_root.content_root_for` rung for a
-  dev-clone box. Fail-open to `None`/absent on any miss — `_resolve_call_
-  site_tier`, `_tier_walked_agent_types`, `_signal_selected_agent_types`
-  already treat an unresolvable asset as "nothing found" (fail-CLOSED to
-  the empty roster set for the latter two — see their own docstrings,
-  unchanged).
-
-`_git_root()`'s in-process-walk-then-subprocess-fallback is replaced with
-`coordinator_core.git.repo_root.show_toplevel` (zero-spawn only, subprocess
-fallback dropped) — the same adaptation already made at W4-C4 for the
-sibling worktree-strip module.
+ADAPTATION, ONE PATH-RESOLUTION SITE: `_agents_dir` (source:
+`Path(__file__).resolve().parents[2] / "agents"`), a doctrine-plane asset this engine does not
+ship, resolved by `_resolve_doctrine_asset`: probe
+`<claude-config-dir>/plugins/coordinator-claude/coordinator/<rel>` and the marketplace-root
+sibling shape, then the content-root rung for a dev-clone box. A miss is `None`: every agent
+then resolves to sonnet.
 
 Session/env reads: `agent_id`, `env`, `transcript_path`, `cwd` are read
 from `params` only, never `os.environ` — per this package's established
-payload-only-input convention. The override env var
-`COORDINATOR_OVERRIDE_WORKFLOW_MODEL_GUARD` and the sentinel-file override
-are both preserved; the env leg reads `params["env"]`.
+payload-only-input convention.
 
-Fail-open guards (all `no_advisory()`), in order, unchanged from source:
-explicit override (env or sentinel); `tool_name != "Workflow"`; subagent/
+PM key: `COORDINATOR_OVERRIDE_WORKFLOW_MODEL_GUARD=<haiku|sonnet|opus>` in the hook process's own
+environment (`params["env"]`, set before launch, never by a session) pins EVERY agent to that one
+model, e.g. an all-haiku run the PM asks for. It is the PM's, never an EM's judgment call; any other
+value is ignored. No repo-file override exists: a file is one any session can write.
+
+Fail-open guards (all `no_advisory()`), in order: `tool_name != "Workflow"`; subagent/
 nested call (`agent_id` present); no script text extractable (inline
 `script`, or a readable file at `scriptPath`; a `name:`-only launch is out
 of scope); nothing to reroute.
@@ -76,16 +57,9 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from coordinator_core._hook_envelope import no_advisory, payload_of, rewrite_input
-from coordinator_core.git.repo_root import show_toplevel
-from coordinator_core.hooks.support.message_envelope import compose, render
 from coordinator_core.ipc import register_op
 
 GUARD_NAME = "block-workflow-unmodeled-agent"
-
-_WIKI_ANCHOR = (
-    "coordinator/docs/wiki/guard-message-concision.md"
-    "#workflow-model-guard-override-hatches-and-pm-gate"
-)
 
 _IDENTIFIER_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$"
@@ -128,14 +102,6 @@ def _resolve_doctrine_asset(*rel_parts: str) -> Optional[Path]:
 
 def _agents_dir() -> Optional[Path]:
     return _resolve_doctrine_asset("agents")
-
-
-def _roster_fragment_path() -> Optional[Path]:
-    return _resolve_doctrine_asset("contract", "review-roster-fragment.json")
-
-
-def _review_signals_path() -> Optional[Path]:
-    return _resolve_doctrine_asset("contract", "review-signals.json")
 
 
 _QUOTED_TOKENS = (
@@ -417,102 +383,29 @@ _COORDINATOR_AGENT_TYPE_PREFIX = "coordinator:"
 _FRONTMATTER_MODEL_RE = re.compile(r"^model:\s*(\S+)\s*$", re.MULTILINE)
 
 
-def _tier_walked_agent_types() -> "frozenset[str]":
-    try:
-        path = _roster_fragment_path()
-        if path is None:
-            return frozenset()
-        with open(path, "r", encoding="utf-8") as fh:
-            fragment = json.load(fh)
-        tiers = fragment.get("tiers")
-        if not isinstance(tiers, dict):
-            return frozenset()
-        names = set()
-        for tier in tiers.values():
-            if not isinstance(tier, dict):
-                continue
-            for stage in tier.get("stages") or []:
-                if isinstance(stage, dict):
-                    names.update(a for a in stage.get("agents") or [] if isinstance(a, str))
-        return frozenset(names)
-    except Exception:
-        return frozenset()
-
-
-def _signal_selected_agent_types() -> "frozenset[str]":
-    try:
-        path = _review_signals_path()
-        if path is None:
-            return frozenset()
-        with open(path, "r", encoding="utf-8") as fh:
-            contract = json.load(fh)
-        signals = contract.get("signals")
-        if not isinstance(signals, dict):
-            return frozenset()
-        names = set()
-        for signal in signals.values():
-            if not isinstance(signal, dict):
-                continue
-            selects = signal.get("selects")
-            if isinstance(selects, str):
-                names.add(selects)
-        return frozenset(names)
-    except Exception:
-        return frozenset()
-
-
-def _rostered_agent_types() -> "frozenset[str]":
-    return _tier_walked_agent_types() | _signal_selected_agent_types()
-
-
 def inherits_an_accepted_pin(agent_type: Optional[str]) -> bool:
-    """True when `agent_type`'s definition pins a model this guard allows unmodeled: any
-    non-opus pin, or an opus pin on the published review roster."""
-    tier = _resolve_call_site_tier(agent_type)
-    return tier is not None and (tier != "opus" or agent_type in _rostered_agent_types())
+    """True when `agent_type`'s definition pins a model: the agent type sets the tier."""
+    return _resolve_call_site_tier(agent_type) is not None
+
+
+def _definition_tier(path: Path) -> Optional[str]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except Exception:
+        return None
+    end = text.find("\n---", 3) if text.startswith("---") else -1
+    m = _FRONTMATTER_MODEL_RE.search(text[:end]) if end != -1 else None
+    return m.group(1).strip().lower() if m else None
 
 
 def _resolve_call_site_tier(agent_type: Optional[str]) -> Optional[str]:
     if not agent_type:
         return None
-    name = agent_type
-    if name.startswith(_COORDINATOR_AGENT_TYPE_PREFIX):
-        name = name[len(_COORDINATOR_AGENT_TYPE_PREFIX):]
-    if not name:
-        return None
+    name = agent_type.removeprefix(_COORDINATOR_AGENT_TYPE_PREFIX)
     agents_dir = _agents_dir()
-    if agents_dir is None:
+    if not name or agents_dir is None:
         return None
-    path = agents_dir / f"{name}.md"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except Exception:
-        return None
-    if not text.startswith("---"):
-        return None
-    end = text.find("\n---", 3)
-    if end == -1:
-        return None
-    m = _FRONTMATTER_MODEL_RE.search(text[:end])
-    if not m:
-        return None
-    return m.group(1).strip().lower()
-
-
-_OVERRIDE_SENTINEL_NAME = ".coordinator-override-workflow-model-guard"
-
-
-def _sentinel_override_active() -> bool:
-    try:
-        root = show_toplevel()
-    except Exception:
-        root = None
-    if not root:
-        return False
-    try:
-        return os.path.isfile(os.path.join(root, _OVERRIDE_SENTINEL_NAME))
-    except Exception:
-        return False
+    return _definition_tier(agents_dir / f"{name}.md")
 
 
 def _env_value(env: object, key: str) -> Optional[str]:
@@ -520,25 +413,6 @@ def _env_value(env: object, key: str) -> Optional[str]:
         return None
     value = env.get(key)
     return value if isinstance(value, str) else None
-
-
-# The named Opus personas that are not on the review roster: the ask keeps Opus for "the named
-# reviewers and other allowlisted", and these are the named ones the roster does not list.
-_OPUS_ALLOWLIST_EXTRA = frozenset(
-    {
-        "coordinator:apm",
-        "coordinator:overengineering-reviewer",
-        "coordinator:vp-product",
-        "coordinator:subtractive-adjudicator",
-        "coordinator:blitz-em",
-    }
-)
-
-_SONNET = "'sonnet'"
-
-
-def _opus_allowlist() -> "frozenset[str]":
-    return _rostered_agent_types() | _OPUS_ALLOWLIST_EXTRA
 
 
 def _literal_after_key(buf: str, mask: "bytearray", j: int, key_len: int, n: int):
@@ -576,7 +450,7 @@ def _scan_agent_call_options(buf: str, mask: "bytearray") -> "list[dict]":
         past_prompt = False
         rec = {
             "options_open": None, "other_second_arg": False, "model": None,
-            "agent_type": None, "label": None, "close": -1,
+            "agent_type": None, "label": None, "close": -1, "comma": None,
         }
         j = pos + 5
         while j < n:
@@ -601,6 +475,8 @@ def _scan_agent_call_options(buf: str, mask: "bytearray") -> "list[dict]":
                 if depth == 1:
                     brace -= 1
             elif ch == "," and depth == 1 and brace == 0:
+                if not past_prompt:
+                    rec["comma"] = j
                 past_prompt = True
             elif ch in " \t\r\n":
                 pass
@@ -624,70 +500,70 @@ def _scan_agent_call_options(buf: str, mask: "bytearray") -> "list[dict]":
     return records
 
 
-def rewrite_agent_models(script: str) -> "tuple[str, list[str]]":
-    """Pin every effectively-Opus or unmodeled `agent()` call to model 'sonnet'.
+#: Name of the function every `agent()` call routes its options through.
+AGENT_TIER_FN = "__agentTier"
+#: Model of an `agent()` call whose agentType names no definition (or names none).
+DEFAULT_AGENT_MODEL = "sonnet"
+#: PM-held key whose value names the one model every agent gets.
+FORCED_MODEL_KEY = "COORDINATOR_OVERRIDE_WORKFLOW_MODEL_GUARD"
+FORCEABLE_MODELS = frozenset({"haiku", "sonnet", "opus"})
+_TIER_FN_LINE = re.compile(r"\nfunction " + re.escape(AGENT_TIER_FN) + r"\(o\)\{[^\n]*\}\n")
 
-    The effective model is the call's own literal `model:`, else its agentType definition's
-    frontmatter model, else sonnet. Opus survives only for an allowlisted agentType. Non-literal
-    model expressions are left alone. Returns the new script and one reroute string per change."""
+
+def agent_tier_table() -> "dict[str, str]":
+    """`{"coordinator:<type>": model}` from each agent definition's frontmatter `model:`, the one tier source."""
+    agents = _agents_dir()
+    table: "dict[str, str]" = {}
+    for path in sorted(agents.glob("*.md")) if agents is not None else ():
+        tier = _definition_tier(path)
+        if tier:
+            table[f"{_COORDINATOR_AGENT_TYPE_PREFIX}{path.stem}"] = tier
+    return table
+
+
+def pin_agent_tiers(script: str, table: "dict[str, str]", forced: "str | None" = None) -> "tuple[str, int]":
+    """``script`` with every `agent()` call's options routed through `__agentTier`, and the count wrapped.
+
+    invariant: an agent's model is its agentType's definition tier, else sonnet; any `model:` the
+    script passes is overwritten, so neither a literal, a runtime expression nor the session model picks it.
+    ``forced`` (the PM key's value) replaces any emitted tier function with one returning that model.
+    """
     string_mask, comment_mask = _scan_masks(script)
-    mask = bytearray((int.from_bytes(string_mask) | int.from_bytes(comment_mask)).to_bytes(len(script)))
-    allow = _opus_allowlist()
-    edits: "list[tuple[int, int, str]]" = []
-    reroutes: "list[str]" = []
-    for idx, rec in enumerate(_scan_agent_call_options(script, mask), start=1):
-        agent_type = rec["agent_type"]
-        name = rec["label"] or agent_type or f"agent #{idx}"
-        model = rec["model"]
-        if model is not None:
-            start, end, lit, text = model
-            if lit is not None and lit.strip().lower() == "opus" and agent_type not in allow:
-                edits.append((start, end, _SONNET))
-                reroutes.append(f"{name} opus->sonnet")
-            elif lit is None and text in ("undefined", "null"):
-                edits.append((start, end, _SONNET))
-                reroutes.append(f"{name} unmodeled->sonnet")
+    mask = bytearray((int.from_bytes(string_mask, "big") | int.from_bytes(comment_mask, "big")).to_bytes(len(script), "big"))
+    edits: "list[tuple[int, str]]" = []
+    wrapped = 0
+    for rec in _scan_agent_call_options(script, mask):
+        close = rec["close"]
+        if rec["comma"] is None:
+            edits.append((close, f", {AGENT_TIER_FN}({{}})"))
+            wrapped += 1
             continue
-        if rec["other_second_arg"]:
+        arg = rec["comma"] + 1
+        while arg < close and (script[arg].isspace() or comment_mask[arg]):
+            arg += 1
+        if script.startswith(f"{AGENT_TIER_FN}(", arg):
             continue
-        tier = _resolve_call_site_tier(agent_type)
-        if tier is not None and (tier != "opus" or agent_type in allow):
-            continue
-        what = "opus->sonnet" if tier == "opus" else "unmodeled->sonnet"
-        if rec["options_open"] is not None:
-            at = rec["options_open"] + 1
-            edits.append((at, at, f" model: {_SONNET}, "))
-        else:
-            close = rec["close"]
-            k = close
-            while k > 0 and (script[k - 1].isspace() or comment_mask[k - 1]):
-                k -= 1
-            trailing_comma = k > 0 and script[k - 1] == "," and not mask[k - 1]
-            edits.append((close, close, f" {{ model: {_SONNET} }}" if trailing_comma else f", {{ model: {_SONNET} }}"))
-        reroutes.append(f"{name} {what}")
-    for start, end, text in sorted(edits, key=lambda e: e[0], reverse=True):
-        script = script[:start] + text + script[end:]
-    return script, reroutes
-
-
-def _compose_reroute_advisory(reroutes: "list[str]", env: object = None) -> str:
-    shown = ", ".join(reroutes[:4]) + (f" (+{len(reroutes) - 4} more)" if len(reroutes) > 4 else "")
-    message = compose(
-        f"{len(reroutes)} agent() call(s) rerouted to sonnet: {shown}. "
-        "Opus is for rostered reviewers.",
-        anchor=_WIKI_ANCHOR,
-    )
-    return render(message, env=env)
+        edits.append((close, f"{AGENT_TIER_FN}({{}})" if arg == close else ")"))
+        if arg != close:
+            edits.append((arg, f"{AGENT_TIER_FN}("))
+        wrapped += 1
+    for at, text in sorted(edits, key=lambda e: e[0], reverse=True):
+        script = script[:at] + text + script[at:]
+    head = f"\nfunction {AGENT_TIER_FN}(o){{const t=(o&&typeof o==='object')?o:{{}};"
+    if forced is not None:
+        script = _TIER_FN_LINE.sub("\n", script) + f"{head}return {{...t,model:'{forced}'}};}}\n"
+    elif f"function {AGENT_TIER_FN}(" not in script:
+        tiers = json.dumps(table, sort_keys=True)
+        script += f"{head}return {{...t,model:({tiers})[t.agentType]??'{DEFAULT_AGENT_MODEL}'}};}}\n"
+    return script, wrapped
 
 
 @register_op("hooks.block_workflow_unmodeled_agent")
 def _handler(params: dict, repo_root=None) -> dict:
     params = payload_of(params)
     env = params.get("env")
-    if _env_value(env, "COORDINATOR_OVERRIDE_WORKFLOW_MODEL_GUARD") == "1":
-        return no_advisory()
-    if _sentinel_override_active():
-        return no_advisory()
+    forced = _env_value(env, FORCED_MODEL_KEY)
+    forced = forced if forced in FORCEABLE_MODELS else None
 
     if params.get("tool_name", "") != "Workflow":
         return no_advisory()
@@ -715,10 +591,10 @@ def _handler(params: dict, repo_root=None) -> dict:
         if not script:
             return no_advisory()
 
-    new_script, reroutes = rewrite_agent_models(script)
-    if not reroutes:
+    new_script, _ = pin_agent_tiers(script, agent_tier_table(), forced)
+    if new_script == script:
         return no_advisory()
 
     new_input = {k: v for k, v in tool_input.items() if k != "scriptPath"}
     new_input["script"] = new_script
-    return rewrite_input("PreToolUse", new_input, _compose_reroute_advisory(reroutes, env))
+    return rewrite_input("PreToolUse", new_input)

@@ -39,6 +39,12 @@ def _server_needles() -> tuple[tuple[str, ...], tuple[str, ...]]:
 def _same_module(site: str, rel_path: str) -> bool:
     # trap: a publish row's sweep can hand a row-relative path (dest_prefix "") or a
     # staging-prefixed one, so the site matches on a whole-segment suffix either way.
+    # trap: a mirror row hands `publish-staging-<rand>/<row-relative tail>`, which is
+    # neither a suffix of the site nor ends with it, so the staging head is dropped first.
+    parts = rel_path.split('/')
+    staged = [i for i, part in enumerate(parts) if part.startswith('publish-staging-')]
+    if staged and staged[-1] + 1 < len(parts):
+        rel_path = '/'.join(parts[staged[-1] + 1:])
     return site == rel_path or site.endswith('/' + rel_path) or rel_path.endswith('/' + site)
 
 

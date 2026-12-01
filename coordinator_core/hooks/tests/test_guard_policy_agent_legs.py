@@ -58,7 +58,7 @@ def _hso(envelope):
 def test_unmodeled_default_rewrites_without_a_decision() -> None:
     hso = _hso(bwua._handler(_unmodeled_payload()))
     assert "permissionDecision" not in hso
-    assert "model: 'sonnet'" in hso["updatedInput"]["script"]
+    assert "__agentTier(" in hso["updatedInput"]["script"]
 
 
 def test_unmodeled_global_strict_still_never_denies(monkeypatch: pytest.MonkeyPatch) -> None:

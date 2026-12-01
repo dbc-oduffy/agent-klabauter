@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 
 ENABLED_PLUGINS = {
-    "example-game-repo-control@example-game-workbench-repo": True,
-    "example-game-repo@example-game-workbench-repo": True,
-    "game-dev@example-game-workbench-repo": True,
+    "holodeck-control@claude-unreal-holodeck": True,
+    "holodeck@claude-unreal-holodeck": True,
+    "game-dev@claude-unreal-holodeck": True,
     "game-dev@coordinator-claude": True,
     "example-retrieval-repo@example-retrieval-repo": True,
     "example-retrieval-repo-ue-addon@example-retrieval-repo-ue-addon": True,

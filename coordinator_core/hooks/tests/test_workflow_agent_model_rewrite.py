@@ -1,7 +1,6 @@
-"""rewrite_agent_models and the Workflow model hook: reroute to sonnet, never deny."""
+"""pin_agent_tiers and the Workflow model hook: the agentType's definition sets the model, never deny."""
 
 import hashlib
-import json
 import random
 import statistics
 import time
@@ -20,76 +19,78 @@ def _agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name, model in (("test-runner", "haiku"), ("worker", "opus"), ("reviewer", "opus")):
         (agents / f"{name}.md").write_text(f"---\nname: {name}\nmodel: {model}\n---\nb\n", encoding="utf-8")
     monkeypatch.setattr(bwua, "_agents_dir", lambda: agents)
-    monkeypatch.setattr(bwua, "_rostered_agent_types", lambda: frozenset({"coordinator:reviewer"}))
-    monkeypatch.setattr(bwua, "_sentinel_override_active", lambda: False)
 
 
-def test_no_options_object_gets_one() -> None:
-    out, r = bwua.rewrite_agent_models("await agent('p')")
-    assert out == "await agent('p', { model: 'sonnet' })"
-    assert len(r) == 1
+def _pin(script: str) -> str:
+    return bwua.pin_agent_tiers(script, bwua.agent_tier_table())[0]
 
 
-def test_options_without_model_gets_model_inserted() -> None:
-    out, r = bwua.rewrite_agent_models("agent('p', {label:'x'})")
-    assert out == "agent('p', { model: 'sonnet', label:'x'})"
-    assert "x" in r[0]
+def _tier_of(pinned: str, options_js: str) -> str:
+    """The model `__agentTier` yields for `options_js`, evaluated by node."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    fn = pinned[pinned.index("function __agentTier("):]
+    out = subprocess.run([node, "-e", f"{fn}\nprocess.stdout.write(__agentTier({options_js}).model)"],
+                         capture_output=True, text=True, check=True)
+    return out.stdout
 
 
-def test_trailing_comma_no_options() -> None:
-    out, _ = bwua.rewrite_agent_models("agent('p',)")
-    assert out == "agent('p', { model: 'sonnet' })"
+def test_table_is_each_definition_tier() -> None:
+    assert bwua.agent_tier_table() == {
+        "coordinator:reviewer": "opus", "coordinator:test-runner": "haiku", "coordinator:worker": "opus",
+    }
 
 
-def test_explicit_opus_unrostered_substituted() -> None:
-    out, r = bwua.rewrite_agent_models('agent("p", {model: "opus"})')
-    assert out == "agent(\"p\", {model: 'sonnet'})"
-    assert "opus->sonnet" in r[0]
-
-
-def test_rostered_and_extra_allowlist_keep_opus() -> None:
-    s = "agent('p', {agentType:'coordinator:reviewer', model:'opus'}); agent('q', {agentType:'coordinator:apm', model:'opus'})"
-    assert bwua.rewrite_agent_models(s) == (s, [])
-
-
-def test_unmodeled_opus_pinned_unrostered_rewritten_rostered_kept() -> None:
-    out, r = bwua.rewrite_agent_models("agent('p', {agentType:'coordinator:worker'})")
-    assert "model: 'sonnet'" in out and len(r) == 1
-    s = "agent('p', {agentType:'coordinator:reviewer'})"
-    assert bwua.rewrite_agent_models(s) == (s, [])
-
-
-def test_unmodeled_call_with_haiku_definition_is_untouched() -> None:
-    s = "agent('p', {agentType:'coordinator:test-runner'})"
-    assert bwua.rewrite_agent_models(s) == (s, [])
-    res = bwua._handler({"tool_name": "Workflow", "tool_input": {"script": s}})
-    assert res == {}
-
-
-@pytest.mark.parametrize("model", ["'haiku'", "'sonnet'", "pick()", "x ? 'opus' : 'sonnet'"])
-def test_other_models_untouched(model) -> None:
-    s = f"agent('p', {{model: {model}}})"
-    assert bwua.rewrite_agent_models(s) == (s, [])
+def test_every_call_is_wrapped_once() -> None:
+    out, n = bwua.pin_agent_tiers("await agent('p'); agent('q', {label:'x'}); agent('r', opts); agent('s',)", {})
+    assert n == 4
+    assert "agent('p', __agentTier({}))" in out
+    assert "agent('q', __agentTier({label:'x'}))" in out
+    assert "agent('r', __agentTier(opts))" in out
+    assert "agent('s',__agentTier({}))" in out
 
 
 def test_comments_and_strings_do_not_confuse() -> None:
-    s = "// agent('c')\nconst t = \"agent('s')\";\nagent('p', {model:'sonnet'})"
-    assert bwua.rewrite_agent_models(s) == (s, [])
+    out, n = bwua.pin_agent_tiers("// agent('c')\nconst t = \"agent('s')\";\nagent('p', {model:'sonnet'})", {})
+    assert n == 1 and "// agent('c')" in out and "\"agent('s')\"" in out
 
 
-def test_multiple_calls_all_rewritten() -> None:
-    out, r = bwua.rewrite_agent_models("agent('a'); agent('b', {model:'opus'})")
-    assert out == "agent('a', { model: 'sonnet' }); agent('b', {model:'sonnet'})"
-    assert len(r) == 2
+def test_regex_payload_does_not_hide_a_real_agent_after_division() -> None:
+    out, n = bwua.pin_agent_tiers(r"""const r = /agent\(['"]|[/*]/gi; const q = 8 / n; agent('real');""", {})
+    assert n == 1 and "agent('real', __agentTier({}))" in out
+
+
+def test_is_idempotent() -> None:
+    once = _pin("agent('a'); agent('b', {model:'opus'})")
+    assert bwua.pin_agent_tiers(once, {}) == (once, 0)
+
+
+@pytest.mark.parametrize(
+    "options, model",
+    [
+        ("{agentType:'coordinator:reviewer'}", "opus"),
+        ("{agentType:'coordinator:worker', model:'haiku'}", "opus"),
+        ("{agentType:'coordinator:test-runner', model:'opus'}", "haiku"),
+        ("{model:'opus'}", "sonnet"),
+        ("{agentType:'coordinator:unknown', model:'opus'}", "sonnet"),
+        ("undefined", "sonnet"),
+    ],
+)
+def test_model_comes_from_the_agent_type_alone(options: str, model: str) -> None:
+    assert _tier_of(_pin("agent('p')"), options) == model
 
 
 def test_handler_inline_rewrites_and_never_denies() -> None:
     res = bwua._handler({"tool_name": "Workflow", "tool_input": {"script": "agent('p', {label:'x'})", "name": "n"}})
     hso = res["hookSpecificOutput"]
     assert "permissionDecision" not in hso
-    assert "model: 'sonnet'" in hso["updatedInput"]["script"]
+    assert "agent('p', __agentTier({label:'x'}))" in hso["updatedInput"]["script"]
     assert hso["updatedInput"]["name"] == "n"
-    assert "rerouted to sonnet" in hso["additionalContext"] and "x" in hso["additionalContext"]
+    assert "additionalContext" not in hso
 
 
 def test_handler_scriptpath_becomes_inline_script(tmp_path: Path) -> None:
@@ -97,41 +98,11 @@ def test_handler_scriptpath_becomes_inline_script(tmp_path: Path) -> None:
     f.write_text("agent('p')", encoding="utf-8")
     hso = bwua._handler({"tool_name": "Workflow", "tool_input": {"scriptPath": str(f)}})["hookSpecificOutput"]
     assert "scriptPath" not in hso["updatedInput"]
-    assert hso["updatedInput"]["script"] == "agent('p', { model: 'sonnet' })"
+    assert hso["updatedInput"]["script"].startswith("agent('p', __agentTier({}))")
 
 
-def test_handler_no_change_is_silent() -> None:
-    assert bwua._handler({"tool_name": "Workflow", "tool_input": {"script": "agent('p',{model:'haiku'})"}}) == {}
-
-
-_VERDICT_FIXTURES = (
-    "await agent('p')",
-    "agent('p', {label:'x'})",
-    "agent('p',)",
-    'agent("p", {model: "opus"})',
-    "agent('p',{agentType:'coordinator:reviewer',model:'opus'});agent('q',{agentType:'coordinator:apm',model:'opus'})",
-    "agent('p', {agentType:'coordinator:worker'})",
-    "agent('p', {agentType:'coordinator:test-runner'})",
-    *(f"agent('p', {{model: {model}}})" for model in ("'haiku'", "'sonnet'", "pick()", "x ? 'opus' : 'sonnet'")),
-    "// agent('c')\nconst t = \"agent('s')\";\nagent('p', {model:'sonnet'})",
-    "agent('a'); agent('b', {model:'opus'})",
-    "const t = `outer ${{x: `inner ${1}`}.x}`; /* fake agent('x') */ agent(t, {model: null})",
-    "const t = 'é'; /* x\n y */ agent('é', {model: undefined}); // café",
-    "const t = `escaped \\${agent('fake')} literal\u0024{1}`; agent(t)",
-)
-
-
-def test_existing_guard_verdicts_match_the_previous_scanner_byte_for_byte() -> None:
-    verdicts = [bwua.rewrite_agent_models(script) for script in _VERDICT_FIXTURES]
-    payload = json.dumps(verdicts, sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(payload).hexdigest() == "2aa1aeb3fbdeb8fb9a869fa98d98a3d48c9616d8af37a76233d90d96e5fb1770"
-
-
-def test_regex_payload_does_not_hide_a_real_agent_after_division() -> None:
-    script = r"""const r = /agent\(['"]|[/*]/gi; const q = 8 / n; agent('real');"""
-    rewritten, notes = bwua.rewrite_agent_models(script)
-    assert rewritten == script.replace("agent('real')", "agent('real', { model: 'sonnet' })")
-    assert len(notes) == 1
+def test_handler_already_pinned_is_silent() -> None:
+    assert bwua._handler({"tool_name": "Workflow", "tool_input": {"script": _pin("agent('p')")}}) == {}
 
 
 def test_lexical_masks_match_the_doe_scanner_corpus() -> None:

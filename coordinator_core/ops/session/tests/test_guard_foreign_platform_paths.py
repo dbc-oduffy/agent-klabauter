@@ -63,7 +63,7 @@ def _windows_corrupted_settings():
             ]
         },
         "extraKnownMarketplaces": {
-            "example-game-workbench-repo": {
+            "claude-unreal-holodeck": {
                 "source": {"source": "directory", "path": "C:\\Users\\alice\\.claude\\plugins\\example-game-workbench-repo"}
             }
         },

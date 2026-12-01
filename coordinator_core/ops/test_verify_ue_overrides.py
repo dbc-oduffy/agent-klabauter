@@ -44,16 +44,16 @@ def _write_settings(path, enabled: dict) -> None:
 
 
 _FULLY_ENABLED = {
-    "example-game-repo-control@example-game-workbench-repo": True,
-    "example-game-repo@example-game-workbench-repo": True,
-    "game-dev@example-game-workbench-repo": True,
+    "holodeck-control@claude-unreal-holodeck": True,
+    "holodeck@claude-unreal-holodeck": True,
+    "game-dev@claude-unreal-holodeck": True,
 }
 
 
 _GLOBAL_UE_OFF = {
-    "example-game-repo-control@example-game-workbench-repo": False,
-    "example-game-repo@example-game-workbench-repo": False,
-    "game-dev@example-game-workbench-repo": False,
+    "holodeck-control@claude-unreal-holodeck": False,
+    "holodeck@claude-unreal-holodeck": False,
+    "game-dev@claude-unreal-holodeck": False,
 }
 
 
@@ -145,8 +145,8 @@ def test_wrong_key_value(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
     example_game_repo_dir, example_retrieval_repo, home = _setup_success_tree(tmp_path)
     _write_settings(
         str(example_game_repo_dir / ".claude" / "settings.json"),
-        {"example-game-repo-control@example-game-workbench-repo": False, "example-game-repo@example-game-workbench-repo": True,
-         "game-dev@example-game-workbench-repo": True},
+        {"holodeck-control@claude-unreal-holodeck": False, "holodeck@claude-unreal-holodeck": True,
+         "game-dev@claude-unreal-holodeck": True},
     )
     _seed_registry(
         tmp_path,
@@ -165,7 +165,7 @@ def test_no_game_dev_vendor_enabled(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     example_game_repo_dir, example_retrieval_repo, home = _setup_success_tree(tmp_path)
     _write_settings(
         str(example_game_repo_dir / ".claude" / "settings.json"),
-        {"example-game-repo-control@example-game-workbench-repo": True, "example-game-repo@example-game-workbench-repo": True},
+        {"holodeck-control@claude-unreal-holodeck": True, "holodeck@claude-unreal-holodeck": True},
     )
     _seed_registry(
         tmp_path,

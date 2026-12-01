@@ -279,7 +279,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit import route_preference as _route_pref
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import slice_ask_source
-from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, bind_script_literals
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, deliver_script
 from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
 from coordinator_core.ops.dispatch_emit.run_id_occupancy import spent_run_reason
 from coordinator_core.ops.dispatch_emit.run_token import normalize_sizing_rel
@@ -2407,7 +2407,7 @@ def _emit_script_file(
         }
         for f in findings
     ]
-    script = bind_script_literals(script)  # the delivered text: composers keep the portable command form
+    script = deliver_script(script)  # the delivered text: composers keep the portable command form
     script_bytes = script.encode("utf-8")
     # Binding can grow the script past the cap `compose_script` measured it under; the cap binds the delivered bytes.
     from coordinator_core.ops.dispatch_emit import emit as _emit_mod

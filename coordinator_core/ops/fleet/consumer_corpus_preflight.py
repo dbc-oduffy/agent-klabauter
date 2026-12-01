@@ -190,7 +190,7 @@ FLEET_REPO_KEYS: Dict[str, str] = {
     "project-rag": "project_rag",
     "cockpit": "example_cockpit_repo",
     "example-retrieval-repo-ue-addon": "project_rag_ue_addon",
-    "example-game-workbench-repo": "claude_unreal_holodeck",
+    "claude-unreal-holodeck": "claude_unreal_holodeck",
     "example-market-data-repo": "example_market_data_repo",
 }
 

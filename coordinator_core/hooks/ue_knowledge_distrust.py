@@ -12,7 +12,7 @@ Ported behavior, in order:
      Silent (empty banner, no stderr) for any other repo.
   2. Per-project plugin-gating auto-bootstrap: reads "<cwd>/.claude/settings.json"
      natively (no jq subprocess) and decides one of three outcomes:
-       a. explicit enabledPlugins["example-game-repo-control@example-game-workbench-repo"] == false
+       a. explicit enabledPlugins["holodeck-control@claude-unreal-holodeck"] == false
           -> SKIP with a warning (user deliberately opted out; do not overwrite).
        b. settings.json missing, unreadable/malformed, or the override key is
           not literally true -> write/merge the UE plugin override natively
@@ -52,14 +52,14 @@ from typing import NamedTuple, Optional
 
 from coordinator_core.ue_project_detection import root_uprojects, ue_evidence
 
-_OVERRIDE_KEY = "example-game-repo-control@example-game-workbench-repo"
+_OVERRIDE_KEY = "holodeck-control@claude-unreal-holodeck"
 
 # The full set of plugin keys claude-ue-bootstrap.sh wrote/merged to true.
 # Mirrors that script's EXPECTED_KEYS array verbatim (C5 port target).
 _BOOTSTRAP_KEYS = (
-    "example-game-repo-control@example-game-workbench-repo",
-    "example-game-repo@example-game-workbench-repo",
-    "game-dev@example-game-workbench-repo",
+    "holodeck-control@claude-unreal-holodeck",
+    "holodeck@claude-unreal-holodeck",
+    "game-dev@claude-unreal-holodeck",
     "game-dev@coordinator-claude",
     "example-retrieval-repo@example-retrieval-repo",
     "example-retrieval-repo-ue-addon@example-retrieval-repo-ue-addon",

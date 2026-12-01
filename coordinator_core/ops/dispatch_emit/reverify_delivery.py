@@ -27,7 +27,7 @@ from coordinator_core.completion_receipts.test_verdict import (
 )
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.git.run import run_git
-from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
 from coordinator_core.ops.dispatch_emit.delivery_credit import ancestor_refs, coded_row_landings
 from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.ops.review_mint.compose import _agent_call_literal, with_sidecar_clause
@@ -1237,7 +1237,7 @@ def emit_reverify(
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
         diff_sha=diff_sha,
     )
-    Path(out_path).write_text(bind_script_literals(script), encoding="utf-8", newline="\n")
+    Path(out_path).write_text(deliver_script(script), encoding="utf-8", newline="\n")
     from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
 
     receipt = _write_emission_receipt(
@@ -1479,7 +1479,7 @@ def emit_rejudge(
         repo_root=repo_root,
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
     )
-    Path(out_path).write_text(bind_script_literals(script), encoding="utf-8", newline="\n")
+    Path(out_path).write_text(deliver_script(script), encoding="utf-8", newline="\n")
     receipt = _write_emission_receipt(Path(out_path), plan_path, {}, extras={"route": "rejudge-criterion"})
     return {"path": out_path, "receipt": receipt}
 

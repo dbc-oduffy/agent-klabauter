@@ -102,7 +102,7 @@ def test_site_literal_passes_only_inside_its_constant(checker, monkeypatch, caps
     code, out = _run(checker, monkeypatch, capsys, tmp_path, {_BELT: ok})
     assert code == 0, out
 
-    bad = f'OTHER = "claude-unreal-{_DECK}"\nBLOCKED_REPOS = frozenset()\n'
+    bad = f"OTHER = 'claude-unreal-{_DECK}'\nBLOCKED_REPOS = frozenset()\n"
     code, out = _run(checker, monkeypatch, capsys, tmp_path, {_BELT: bad})
     assert code == 1, out
 
@@ -112,7 +112,7 @@ def test_site_literal_passes_only_inside_its_constant(checker, monkeypatch, caps
 
 
 def test_site_path_is_exact(checker, monkeypatch, capsys, tmp_path):
-    body = f'BLOCKED_REPOS = frozenset({{"claude-unreal-{_DECK}"}})\n'
+    body = f"BLOCKED_REPOS = frozenset({{'claude-unreal-{_DECK}'}})\n"
     code, out = _run(checker, monkeypatch, capsys, tmp_path, {"other/belt.py": body})
     assert code == 1, out
 

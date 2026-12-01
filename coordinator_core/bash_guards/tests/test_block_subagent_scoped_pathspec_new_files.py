@@ -39,7 +39,7 @@ def _git(repo: Path, *args: str) -> None:
 
 @pytest.fixture
 def example_game_repo_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    repo = tmp_path / "example-game-workbench-repo"
+    repo = tmp_path / "claude-unreal-holodeck"
     (repo / "docs").mkdir(parents=True)
     (repo / "Source").mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, creationflags=_NO_WINDOW)

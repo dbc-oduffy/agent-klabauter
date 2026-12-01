@@ -296,6 +296,10 @@ PROTECTED_LITERALS = (
     "repos.nimbalyst",
     "repos.project_opticon",
     '"claude_unreal_holodeck"',
+    '"claude-unreal-holodeck"',
+    '"holodeck-control@claude-unreal-holodeck"',
+    '"holodeck@claude-unreal-holodeck"',
+    '"game-dev@claude-unreal-holodeck"',
     "REPO_PROJECT_MAKIMA",
     "REPO_CLAUDE_UNREAL_HOLODECK",
 )

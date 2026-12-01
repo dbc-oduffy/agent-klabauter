@@ -203,7 +203,9 @@ def _parent_death_survivors(tmp_path, depth):
     wrapper = tmp_path / "wrapper.py"
     wrapper.write_text(_WRAPPER)
     cmd = [sys.executable] + [str(wrapper)] * depth + [str(driver), "--allow", test_file.name, "--", "-q", test_file.name]
-    env = dict(os.environ, PYTHONPATH=str(_REPO))
+    # trap: the sandboxed HOME hides the user site, so the driver gets the site this process found psutil in.
+    psutil_site = str(Path(psutil.__file__).resolve().parents[1])
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(_REPO), psutil_site]))
     kw = {**no_console_creationflags()}
     if os.name == "nt":
         kw["creationflags"] = kw.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP

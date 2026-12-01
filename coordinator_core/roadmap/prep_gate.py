@@ -224,7 +224,7 @@ FLEET_REPOS = (
     "agent-klabauter",
     "project-rag",
     "coordinator-claude",
-    "example-game-workbench-repo",
+    "claude-unreal-holodeck",
     "example-cockpit-repo",
     "example-market-data-repo",
     "DoE-claude",
@@ -2959,6 +2959,24 @@ def _cited_register_ids(row: Any) -> set:
     return {str(c) for c in cited} if isinstance(cited, list) else set()
 
 
+def row_is_open(row: Any) -> bool:
+    """True for a spine row whose disposition is ``open`` (the schema default)."""
+    if not isinstance(row, dict):
+        return False
+    return (str(row.get("disposition") or "").strip() or "open") == "open"
+
+
+def duplicate_open_register_claims(rows: Sequence[Any]) -> Dict[str, List[str]]:
+    """``{register id: [row ids]}`` for each id cited by two or more open rows; a closed row never counts."""
+    claimants: Dict[str, List[str]] = {}
+    for row in rows:
+        if not row_is_open(row):
+            continue
+        for reg in sorted(_cited_register_ids(row)):
+            claimants.setdefault(reg, []).append(str(row.get("id")))
+    return {reg: ids for reg, ids in claimants.items() if len(ids) > 1}
+
+
 def _register_citations(rows: Sequence[Any], claimed: set) -> Optional[Dict[str, Any]]:
     """A non-deferred spine row must cite a claimed id; every claimed id must be cited by one."""
     live = [r for r in rows if isinstance(r, dict) and r.get("disposition") != "deferred"]
@@ -3387,10 +3405,14 @@ def evaluate_plan(
     prime = classes.get("PRIME_EXIT") or {}
     for warning in [*(prime.get("warnings") or []), *(prime.get("wiring_warnings") or [])]:
         message += "\n  advisory: " + str(warning).replace("\n", "\n    ")
+    register_duplicates = duplicate_open_register_claims(raw_spine_rows(text))
+    for reg, row_ids in register_duplicates.items():
+        message += f"\n  advisory: register row {reg} is claimed by open rows {', '.join(row_ids)}"
     return {
         "path": plan_path.as_posix(),
         "verdict": verdict,
         "withheld_rows": withheld,
+        "register_duplicates": register_duplicates,
         "classes": classes,
         "terminal": terminal,
         "message": message,

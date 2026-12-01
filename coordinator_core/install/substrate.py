@@ -316,6 +316,10 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
         CARVE_OUT_NOT_A_WRITE,
         "dispatches agent-klabauter's declared installer by subprocess; the installer gates its own writes",
     ),
+    "codex_windowsapps_heal.py": (
+        CARVE_OUT_NOT_A_WRITE,
+        "its flagged call is the read-only Get-AppxPackage probe; the host-config rewrite goes through host_install_codex._atomic_write, which gates",
+    ),
     "door_route_signal.py": (CARVE_OUT_NOT_A_WRITE, "read-only door invocation; reads the telemetry stamp back"),
     "door_launch_probe.py": (
         CARVE_OUT_NOT_A_WRITE,

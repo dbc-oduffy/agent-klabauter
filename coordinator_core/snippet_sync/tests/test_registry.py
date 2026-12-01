@@ -188,7 +188,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_anchors_to_home_regardless
     fake_home = tmp_path / "fake-home"
     monkeypatch.setenv("CLAUDE_HOME", str(fake_home))
     live_install_target = (
-        fake_home / ".claude" / "plugins" / "example-game-workbench-repo" / "game-dev" / "agents" / "x.md"
+        fake_home / ".claude" / "plugins" / "claude-unreal-holodeck" / "game-dev" / "agents" / "x.md"
     )
     live_install_target.parent.mkdir(parents=True, exist_ok=True)
     live_install_target.write_text("x", encoding="utf-8")
@@ -229,7 +229,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_home_fallback_when_no_clau
     monkeypatch.delenv("CLAUDE_HOME", raising=False)
     monkeypatch.setenv("HOME", str(fake_home))
     live_install_target = (
-        fake_home / ".claude" / "plugins" / "example-game-workbench-repo" / "game-dev" / "agents" / "x.md"
+        fake_home / ".claude" / "plugins" / "claude-unreal-holodeck" / "game-dev" / "agents" / "x.md"
     )
     live_install_target.parent.mkdir(parents=True, exist_ok=True)
     live_install_target.write_text("x", encoding="utf-8")
@@ -256,7 +256,7 @@ def test_list_for_sibling_plugin_file_exists_matches_in_both_contexts(tmp_path, 
     fake_home = tmp_path / "fake-home"
     monkeypatch.setenv("CLAUDE_HOME", str(fake_home))
     live_install_target = (
-        fake_home / ".claude" / "plugins" / "example-game-workbench-repo" / "game-dev" / "agents" / "x.md"
+        fake_home / ".claude" / "plugins" / "claude-unreal-holodeck" / "game-dev" / "agents" / "x.md"
     )
     live_install_target.parent.mkdir(parents=True, exist_ok=True)
     live_install_target.write_text("x", encoding="utf-8")

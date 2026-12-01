@@ -175,7 +175,7 @@ class TestSetupErrorEnvelope:
 class TestEnumerationMode:
     def test_enumerates_all_registered_receivers(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         rag_repo = tmp_path / "gadget-repo"
-        holo_repo = tmp_path / "example-game-workbench-repo"
+        holo_repo = tmp_path / "claude-unreal-holodeck"
         rag_repo.mkdir()
         holo_repo.mkdir()
         claude_home = _make_claude_home(

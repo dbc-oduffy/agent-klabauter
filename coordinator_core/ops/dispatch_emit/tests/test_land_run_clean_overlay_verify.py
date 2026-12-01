@@ -373,12 +373,9 @@ def test_the_mirror_fill_runs_under_the_overlay_bound_not_the_2s_plumbing_budget
 
 
 def _pytest_calls(monkeypatch, tmp_path, run_ids):
-    from coordinator_core.testing import scoped_pytest
+    from coordinator_core import run_scratch
 
-    monkeypatch.setattr(
-        scoped_pytest.machine_resolver, "registry_get",
-        lambda key: str(tmp_path / "ptbase") if key == scoped_pytest.RUN_ROOT_KEY else None,
-    )
+    monkeypatch.setattr(run_scratch, "scratch_root", lambda fallback=None: tmp_path / "scratch")
     root, head = _repo(tmp_path)
     calls = []
     real = cov._run
@@ -394,34 +391,18 @@ def _pytest_calls(monkeypatch, tmp_path, run_ids):
     return calls
 
 
-def test_each_overlay_run_gets_its_own_basetemp_with_matching_tmp_under_the_registry_root(tmp_path, monkeypatch):
+def test_each_overlay_run_claims_its_own_run_scratch_holder_with_matching_basetemp_and_tmp(tmp_path, monkeypatch):
     (argv_a, env_a), (argv_b, env_b) = _pytest_calls(monkeypatch, tmp_path, ["run-a", "run-b"])
     base_a, base_b = (Path(a[a.index("--basetemp") + 1]) for a in (argv_a, argv_b))
-    assert base_a == tmp_path / "ptbase" / "run-a" / "bt" and base_b == tmp_path / "ptbase" / "run-b" / "bt"
-    assert Path(env_a["TEMP"]) == base_a.parent / "tmp" and env_a["TMP"] == env_a["TEMP"]
-    assert Path(env_b["TEMP"]) == base_b.parent / "tmp"
-    assert not base_a.parent.exists() and not base_b.parent.exists()
+    kind_dir = tmp_path / "scratch" / "repo" / cov.RUN_HOLDER_KIND
+    for base, env, run_id in ((base_a, env_a, "run-a"), (base_b, env_b, "run-b")):
+        holder = base.parent
+        assert holder.parent == kind_dir and holder.name.startswith(run_id + ".")
+        assert holder.name.endswith("." + str(os.getpid()))
+        assert base == holder / "bt" and Path(env["TEMP"]) == holder / "tmp" and env["TMP"] == env["TEMP"]
+        assert not holder.exists()
+    assert base_a.parent != base_b.parent and env_a["TEMP"] != env_b["TEMP"]
     assert argv_a[argv_a.index("--rootdir") + 1] == str(cov.mirror_root(tmp_path / "repo") / "repo")
-
-
-def test_overlay_without_a_registry_root_falls_back_to_the_temp_layout_never_pytest_of_user(tmp_path, monkeypatch):
-    from coordinator_core import temp_layout
-    from coordinator_core.testing import scoped_pytest
-
-    monkeypatch.setattr(scoped_pytest.machine_resolver, "registry_get", lambda key: None)
-    root, head = _repo(tmp_path)
-    seen = []
-    real = cov._run
-
-    def spy(argv, cwd, timeout, **kw):
-        if "pytest" in argv:
-            seen.append(Path(argv[argv.index("--basetemp") + 1]))
-        return real(argv, cwd, timeout, **kw)
-
-    monkeypatch.setattr(cov, "_run", spy)
-    assert cov.verify(root, "run-a", head, [READER]).verdict == "green"
-    assert seen[0].parent.parent == temp_layout.pytest_basetemp_root(root)
-    assert "pytest-of-" not in str(seen[0])
 
 
 _PASSED_THEN_SESSIONFINISH_ERROR = (
@@ -514,6 +495,12 @@ def test_a_forced_exit_that_is_not_a_session_temp_residue_stays_red(tmp_path, mo
 
 
 def test_a_real_failed_test_is_still_red(tmp_path):
+    root, head = _repo(tmp_path, data="bad\n")
+    assert cov.verify(root, "run1", head, [READER]).verdict == "red"
+
+
+def test_an_inherited_guard_plugin_the_mirror_lacks_does_not_end_the_verify(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-p coordinator_core.testing.nested_session_guard")
     root, head = _repo(tmp_path, data="bad\n")
     assert cov.verify(root, "run1", head, [READER]).verdict == "red"
 
@@ -713,13 +700,25 @@ def _verdict(root, measured, verdict, **over):
 
 
 def _dirty_land(halted, verdict, *, mutate=None):
+    _, measured, result = _dirty_land_head(halted, verdict, mutate=mutate)
+    return measured, result
+
+
+def _dirty_land_head(halted, verdict, *, mutate=None):
     _track_fixture(halted)
     resume, token = _stage(halted)
     measured = mr.measured_rev(RUN2, LANDING, repo_root=halted)
     if verdict:
         _verdict(halted, measured, verdict, **(mutate or {}))
     _write(halted, FIXTURE, '{"a": 9, "dirty": true}\n')
-    return measured, _terminal_with(halted, token, resume, _VERDICT)
+    head_before = _git(halted, "rev-parse", "HEAD").strip()
+    return head_before, measured, _terminal_with(halted, token, resume, _VERDICT)
+
+
+def _assert_only_run_record_landed(halted, head_before):
+    moved = _git(halted, "diff", "--name-only", head_before, "HEAD").split()
+    assert all(p.startswith("state/warp/") for p in moved), moved
+    assert FIXTURE not in moved, moved
 
 
 def test_land_run_lands_on_a_green_verdict_despite_foreign_dirt(halted, monkeypatch):  # noqa: F811
@@ -736,22 +735,24 @@ def test_land_run_lands_on_a_green_verdict_despite_foreign_dirt(halted, monkeypa
 def test_land_run_refuses_a_red_verdict(halted, monkeypatch):  # noqa: F811
     _no_spawn(monkeypatch)
 
-    _, result = _dirty_land(halted, "red")
+    head_before, _, result = _dirty_land_head(halted, "red")
 
     assert result["committed"] is False
     assert result["refused"] == "verify-overlay-red", result
-    assert _git(halted, "log", "-1", "--format=%s").strip() == "fixture"
+    _assert_only_run_record_landed(halted, head_before)
+    assert "dirty" not in _git(halted, "show", f"HEAD:{FIXTURE}")
 
 
 def test_land_run_refuses_an_inconclusive_verdict(halted, monkeypatch):  # noqa: F811
     _no_spawn(monkeypatch)
 
-    _, result = _dirty_land(halted, "inconclusive")
+    head_before, _, result = _dirty_land_head(halted, "inconclusive")
 
     assert result["committed"] is False
     assert result["refused"] == "verify-overlay-unverified", result
     assert "inconclusive" in result["error"], result
-    assert _git(halted, "log", "-1", "--format=%s").strip() == "fixture"
+    _assert_only_run_record_landed(halted, head_before)
+    assert "dirty" not in _git(halted, "show", f"HEAD:{FIXTURE}")
     assert FIXTURE in result["reach_dirt_foreign"]
 
 
@@ -886,12 +887,13 @@ def test_land_run_reverifies_a_mismatched_verdict_and_lands_when_green(halted, m
 def test_land_run_reverifies_a_mismatched_verdict_and_refuses_red(halted, monkeypatch):  # noqa: F811
     calls = _reverify_spy(monkeypatch, "red")
 
-    _, result = _dirty_land(halted, "green", mutate={"blobs": {"x": "0" * 40}})
+    head_before, _, result = _dirty_land_head(halted, "green", mutate={"blobs": {"x": "0" * 40}})
 
     assert result["committed"] is False
     assert result["refused"] == "verify-overlay-red", result
     assert len(calls) == 1
-    assert _git(halted, "log", "-1", "--format=%s").strip() == "fixture"
+    _assert_only_run_record_landed(halted, head_before)
+    assert "dirty" not in _git(halted, "show", f"HEAD:{FIXTURE}")
 
 
 def test_a_mismatch_with_no_recorded_seeds_is_not_reverified(tmp_path, monkeypatch):

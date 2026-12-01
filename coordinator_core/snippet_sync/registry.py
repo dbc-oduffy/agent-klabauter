@@ -151,7 +151,7 @@ def _sibling_plugin_file_exists_path(cond_path: str) -> Optional[Path]:
         return None
     home = os.environ.get("CLAUDE_HOME") or os.environ.get("HOME") or ""
     plugins_root = Path(home).expanduser() / ".claude" / "plugins"
-    return plugins_root / "example-game-workbench-repo" / cond_path[len(_SIBLING_PLUGIN_MARKER):]
+    return plugins_root / "claude-unreal-holodeck" / cond_path[len(_SIBLING_PLUGIN_MARKER):]
 
 _VALID_HEADER_STYLES = (
     "comment-block",

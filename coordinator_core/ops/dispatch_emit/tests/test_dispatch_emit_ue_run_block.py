@@ -19,7 +19,7 @@ def _repo(tmp_path: Path, name: str) -> Path:
     return repo
 
 
-@pytest.mark.parametrize("name", ["player-preview", "fifa-code-git", "example-game-workbench-repo"])
+@pytest.mark.parametrize("name", ["player-preview", "fifa-code-git", "claude-unreal-holodeck"])
 def test_a_named_repo_is_refused_naming_the_missing_parts_while_readiness_is_false(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:

@@ -116,6 +116,13 @@ def bind_script_literals(js: str) -> str:
     return "".join(out)
 
 
+def deliver_script(js: str) -> str:
+    """The emitted run script as written to disk: literals bound and every `agent()` model fixed by its agentType."""
+    from coordinator_core.hooks.block_workflow_unmodeled_agent import agent_tier_table, pin_agent_tiers
+
+    return pin_agent_tiers(bind_script_literals(js), agent_tier_table())[0]
+
+
 _TEMPLATE_ESCAPES = {"\\": "\\", "`": "`", "$": "$", "{": "{", "n": "\n", "t": "\t"}
 
 
