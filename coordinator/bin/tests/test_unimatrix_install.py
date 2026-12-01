@@ -236,6 +236,8 @@ def test_mistral_install_and_uninstall_preserve_user_hooks(tmp_path, monkeypatch
                       "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, interpreter=pin)},
                      {"name": "unimatrix-status", "type": "pre_agent",
                       "command": ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status", interpreter=pin)},
+                     {"name": "unimatrix-receive-tool", "type": "post_tool",
+                      "command": ui._hook_command(dest, ui.VIBE_DRAIN, interpreter=pin)},
                      {"name": "unimatrix-guard", "type": "pre_tool", "match": ui.VIBE_TOOL_MATCHER,
                       "command": ui._hook_command(dest, ui.GUARD_SCRIPT, "--host", "mistral", interpreter=pin)}]
     assert not any("--engine-root" in row["command"] for row in hooks)

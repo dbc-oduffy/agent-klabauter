@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Vibe (Mistral) pre_agent hook: drain the session's unimatrix spool into the turn.
+"""Vibe (Mistral) pre_agent and post_tool hook: drain the session's unimatrix spool into the turn.
 
 The receive leg of unimatrix-peer-vibe: delivery appends one JSON line to
-<settings home>/unimatrix/vibe-legs/<session id>.queue.jsonl, and this hook, fired once
-per turn by Vibe with a snake_case payload on stdin, drains the spool and returns the
-pending messages as hook_specific_output.additional_context — text appended for the
-model. There is no socket and no daemon: Vibe kills background children of hooks, so
+<settings home>/unimatrix/vibe-legs/<session id>.queue.jsonl, and this hook drains the spool
+and returns the pending messages as hook_specific_output.additional_context — text appended
+for the model. invariant: wired on both events; pre_agent fires once per user turn, so a
+message spooled mid-turn reaches the model only through the post_tool row. There is no socket and no daemon: Vibe kills background children of hooks, so
 the spool file IS the leg.
 
 The same hook also delivers the session's stashed PreToolUse advisories (`drain_advisories`).
@@ -123,6 +123,6 @@ if __name__ == "__main__":
     if _unimatrix_off() and not any(_a in ("-h", "--help") for _a in __import__("sys").argv[1:]):
         raise SystemExit(0)
     if any(_a in ("-h", "--help") for _a in __import__("sys").argv[1:]):
-        print("usage: unimatrix-vibe-hook-preagent-drain [-h]\nVibe (Mistral) pre_agent hook body; reads hook JSON on stdin, emits JSON")
+        print("usage: unimatrix-vibe-hook-preagent-drain [-h]\nVibe (Mistral) pre_agent/post_tool hook body; reads hook JSON on stdin, emits JSON")
         raise SystemExit(0)
     sys.exit(main())

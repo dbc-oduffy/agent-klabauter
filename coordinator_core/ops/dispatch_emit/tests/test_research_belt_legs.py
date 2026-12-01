@@ -289,13 +289,18 @@ def test_a_json_rpc_envelope_from_the_relay_is_unwrapped_and_an_unreadable_reply
         "object": {"jsonrpc": "2.0", "id": 1, "result": _OK_GATE},
         "string": json.dumps({"jsonrpc": "2.0", "id": 1, "result": _OK_GATE}),
         "in_verdict": {"verdict": json.dumps({"jsonrpc": "2.0", "id": 1, "result": _OK_GATE})},
+        "stdout": {"stdout": json.dumps({"jsonrpc": "2.0", "id": 1, "result": _OK_GATE})},
+        "prose_around_json": {"verdict": "coordinator-invoke dispatch.research_belt_gate returned JSON-RPC result (id 1): "
+                              + json.dumps({"jsonrpc": "2.0", "id": 1, "result": _OK_GATE}) + " so the verdict is ok."},
     }
     for name, env in envelopes.items():
         out = _run(tmp_path, _pre(provs), _stubs(env, engine_op=False), pre=provs)
         assert out["halted"] is None and "D1, D2" in out["basis"], name
     wrapped = _run(tmp_path, _pre(provs), _stubs({"jsonrpc": "2.0", "id": 1, "result": gap}, engine_op=False), pre=provs)
     assert wrapped["halted"]["cause"] == "knowledge_gap" and wrapped["halted"]["commissions"] == gap["commissions"]
-    for bad in ("not json at all", {"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "boom"}}):
+    for bad in ("not json at all", {"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "boom"}},
+                {"verdict": "the gate refused with verdict coordinator-invoke dispatch.research_belt_gate returned "
+                            "JSON-RPC result (id 1), verdict: research_leg"}):
         out = _run(tmp_path, _pre(provs), _stubs(bad, engine_op=False), pre=provs)
         assert out["halted"]["cause"] == "relay_unparseable" and out["halted"]["cause"] != "output_malformed"
 

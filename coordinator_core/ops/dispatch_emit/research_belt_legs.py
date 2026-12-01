@@ -112,7 +112,13 @@ const _beltUnwrap = (v) => {
   for (let i = 0; i < 4; i++) {
     if (typeof cur === 'string') { try { cur = JSON.parse(cur); } catch (e) { return null; } }
     if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return null;
+    if (typeof cur.verdict !== 'string' && typeof cur.stdout === 'string') { cur = cur.stdout; continue; }
     if (typeof cur.verdict === 'string' && /^\s*\{/.test(cur.verdict)) { cur = cur.verdict; continue; }
+    if (typeof cur.verdict === 'string' && !/^\s*[a-z_]+\s*$/.test(cur.verdict)) {
+      const a = cur.verdict.indexOf('{'), b = cur.verdict.lastIndexOf('}');
+      if (a < 0 || b <= a) return null;
+      cur = cur.verdict.slice(a, b + 1); continue;
+    }
     if (typeof cur.verdict !== 'string' && cur.result !== undefined && cur.result !== null) { cur = cur.result; continue; }
     if (typeof cur.verdict !== 'string' && cur.error !== undefined) return null;
     return cur;
@@ -124,7 +130,8 @@ async function _beltGate(params, phase) {
   if (typeof engineOp === 'function') return await engineOp(__OP__, params);
   const r = await agent(__RELAY_HEAD__ + _beltOpCmd(__OP__, params) + __RELAY_TAIL__ + (typeof _beltSidecar === 'string' ? _beltSidecar : ''),
     { label: 'research-belt-gate', phase, agentType: __RELAY_TYPE__, __RELAY_MODEL__, effort: __RELAY_EFFORT__, op_id: __OP__,
-      schema: { type: 'object', properties: { verdict: { type: 'string' } }, additionalProperties: true } });
+      schema: { type: 'object', properties: { stdout: { type: 'string', description: 'the command stdout, byte for byte' } },
+        required: ['stdout'], additionalProperties: true } });
   return r;
 }
 const _beltRead = (raw) => {
@@ -258,7 +265,7 @@ def prelude_js(
     if not (list(pre_providers) or list(end_providers) or mandatory):
         return []
     relay_head = (
-        "Run exactly this one command and reply with its JSON output as your structured reply, unchanged: "
+        "Run exactly this one command and return its stdout, byte for byte, as the stdout field of your structured reply: "
     )
     relay_tail = f" {_emit._INVOKE_LITERAL_CLAUSE} {_emit._INDETERMINATE_RECONCILE_CLAUSE}"
     causes = [*_CAUSES, BELT_CAUSE_DECLARATION_MISSING, BELT_CAUSE_ALIGNMENT_FINDING] if mandatory else list(_CAUSES)

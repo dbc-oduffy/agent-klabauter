@@ -185,6 +185,17 @@ def test_hook_pending_payload_yields_additional_context_with_all_messages(tmp_pa
     assert drain(SID, home) == []  # the hook drained the spool
 
 
+def test_a_message_spooled_mid_turn_reaches_the_model_on_the_next_post_tool(tmp_path):
+    home = tmp_path / "settings"
+    assert hook.drain_for_payload(json.dumps({"hook_event_name": "pre_agent", "session_id": SID}).encode()) is None
+    spool_append(SID, "nonce-mid-turn", from_="claude-peer", settings_home=home)
+    payload = {"hook_event_name": "post_tool", "session_id": SID, "tool_name": "file_system.bash",
+               "tool_status": "success", "tool_output_text": "slept"}
+    ctx = json.loads(hook.drain_for_payload(json.dumps(payload).encode()))["hook_specific_output"]["additional_context"]
+    assert ctx == "[unimatrix from claude-peer] nonce-mid-turn"
+    assert drain(SID, home) == []
+
+
 def test_hook_empty_spool_prints_nothing(tmp_path):
     assert hook.drain_for_payload(json.dumps({"session_id": SID}).encode()) is None
 

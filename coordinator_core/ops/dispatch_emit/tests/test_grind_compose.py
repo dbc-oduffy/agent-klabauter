@@ -94,7 +94,8 @@ def _without_engine_interpreter(script: str) -> str:
     module = ask_compose._OVERLAY_VERIFY_MODULE
     command = ask_compose.engine_module_command(module, ".")
     script = script.replace(command.removesuffix(f" -m {module}"), "<ENGINE_PYTHON>")
-    return script.replace(f"`python -m {module} ", f"`<ENGINE_PYTHON> -m {module} ")
+    script = script.replace(f"`python -m {module} ", f"`<ENGINE_PYTHON> -m {module} ")
+    return script.replace(".agent-coordinator-settings", ".coordinator-claude-settings")
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +107,16 @@ def test_golden_byte_identical() -> None:
     script = _compose()
     golden = _GOLDEN_PATH.read_text(encoding="utf-8")
     assert script == golden
+
+
+def test_golden_routes_a_ruled_non_actionable_hand_back_into_bookkeep_after_the_ruled_continuation() -> None:
+    golden = _GOLDEN_PATH.read_text(encoding="utf-8")
+    assert golden.index("await _continueRuled();\n_routeStaleRuled();") < golden.index("const _reviewPaths")
+    routed = golden[golden.index("function _routeStaleRuled()"):golden.index("try {\ntry { await runGrind();")]
+    for gate in ("verdict === 'ruled'", "actionable === false", "pmOnly === false", "STALE_RULED_REASONS.includes(h.reason)"):
+        assert gate in routed
+    assert "_bookkeepIds.add(h.row)" in routed and "_bookkeepReady.set(h.row, [])" in routed
+    assert "'fix outcome NOT_REPRODUCED', 'triage verdict needs-judgment'" in golden
 
 
 def test_review_wave_sizes_reviewers_by_committed_row_count() -> None:
@@ -4214,6 +4225,69 @@ def test_the_emitted_deferred_close_action_carries_the_same_identity_with_its_re
         "fixture", "pd", "20261017T000000Z",
     )
     assert got["kwargs"]["record"]
+
+
+def _execute_action(tmp_path: Path, action: dict, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, list]:
+    """Run the emitted action through the real ``dispatch.grind_bookkeep`` (real land; the two grind-row verbs faked)."""
+    from coordinator_core.backlog_grind_assemble import grind_rows
+    from coordinator_core.ops.dispatch_emit import grind_bookkeep
+
+    root = tmp_path / "exec-repo"
+    (root / "state" / "bug-backlog").mkdir(parents=True)
+
+    def git(*a: str) -> None:
+        subprocess.run(["git", *a], cwd=str(root), check=True, capture_output=True, text=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    for row in action["params"]["rows"]:
+        (root / row["path"]).write_text("row\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "seed")
+    recorded: list = []
+
+    def close(argv):
+        src = root / argv[argv.index("--row") + 1]
+        dest = root / "state" / "bug-backlog" / "archive" / "2026-10" / src.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        src.replace(dest)
+        print(json.dumps({"old": str(src), "new": str(dest)}))
+        return 0
+
+    def run_record(argv):
+        recorded.append(argv)
+        print(json.dumps({"path": "p", "commit": None, "swept": True}))
+        return 0
+
+    monkeypatch.setattr(grind_rows, "cmd_close", close)
+    monkeypatch.setattr(grind_rows, "cmd_run_record", run_record)
+    params = {**action["params"], "repo_root": str(root), "profile_dir": str(tmp_path / "profiles")}
+    return grind_bookkeep.run_next_action({**action, "params": params}), recorded
+
+
+def test_the_emitted_row_only_action_runs_through_the_op_unrefused_and_leaves_the_sweep_to_the_run_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _run_bookkeep_harness(tmp_path, {"row0": "not-reproduced", "row1": "confirmed-bug"})
+    (action,) = seen["logged"]
+    assert action["params"]["run_close_deferred"] is False and action["params"]["record"] is None
+    reply, recorded = _execute_action(tmp_path, action, monkeypatch)
+    assert "refused" not in reply, reply
+    assert reply["closed"] == ["row0"] and reply["committed"] is True
+    assert reply["sweep_skipped"] == "no run record supplied" and recorded == []
+    assert seen["labels"].count("ledger-sweep:drain") >= 1
+
+
+def test_the_emitted_deferred_close_action_runs_through_the_op_unrefused_and_sweeps_with_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _run_bookkeep_harness(tmp_path, {"row0": "not-reproduced"})
+    assert "ledger-sweep:drain" not in seen["labels"]
+    reply, recorded = _execute_action(tmp_path, seen["next_action"], monkeypatch)
+    assert "refused" not in reply, reply
+    assert reply["closed"] == ["row0"] and reply["swept"] is True and "sweep_skipped" not in reply
+    assert len(recorded) == 1
 
 
 def test_a_row_only_action_without_the_identity_is_refused_by_bookkeep(tmp_path: Path) -> None:

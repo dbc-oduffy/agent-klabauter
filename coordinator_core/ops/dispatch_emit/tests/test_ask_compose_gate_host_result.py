@@ -68,10 +68,13 @@ const agent = async (prompt, opts) => {
   if (cfg.replies[opts.label] !== undefined) return cfg.replies[opts.label];
   return {};
 };
+let gateCalls = 0;
 const engineOp = cfg.host
   ? async (op, params) => {
       ops.push({ op, params });
-      const out = cfg.host.replies[Math.min(ops.length, cfg.host.replies.length) - 1];
+      if (op === 'dispatch.stage_rag_gate') return {};
+      gateCalls += 1;
+      const out = cfg.host.replies[Math.min(gateCalls, cfg.host.replies.length) - 1];
       if (out && out.__throw) throw new Error(out.__throw);
       return out;
     }
@@ -127,6 +130,10 @@ def _gate_agents(out: dict) -> list[dict]:
     return [c for c in out["calls"] if c["label"] == "gate"]
 
 
+def _gate_ops(out: dict) -> list[dict]:
+    return [o for o in out["ops"] if o["op"] != "dispatch.stage_rag_gate"]
+
+
 def _relay_params(prompt: str) -> dict:
     """The JSON object the relay prompt tells the worker to pass to `dispatch.ask_gate`, quote-escapes undone."""
     m = re.search(r"dispatch\.ask_gate '(\{.*?\})'(?: --repo|` )", prompt, re.S)
@@ -152,9 +159,10 @@ def test_the_archived_worker_outputs_are_the_recorded_transcription_failures() -
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_host_engine_op_gets_the_gate_with_no_gate_worker(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
     out = _run(_script(kind, monkeypatch), host=[_M_PLUS_ENGINE_RESULT], replies=_replies(kind))
-    assert [o["op"] for o in out["ops"]][:1] == [OP_ASK_GATE]
+    gate_ops = _gate_ops(out)
+    assert [o["op"] for o in gate_ops][:1] == [OP_ASK_GATE]
     assert _gate_agents(out) == []
-    params = out["ops"][0]["params"]
+    params = gate_ops[0]["params"]
     assert params["run_id"] == _RUN_ID and params["require_live_token"] is True
     assert params["stage_act"] is True and "gated" in params and "cross_repo_approved" in params
     if kind == "raw":
@@ -171,12 +179,12 @@ def test_without_engine_op_the_scoped_relay_runs_with_the_same_params_and_operat
     script = _script(kind, monkeypatch)
     host = _run(script, host=[_M_PLUS_ENGINE_RESULT], replies=_replies(kind))
     relay = _run(script, host=None, replies=_replies(kind, _M_PLUS_ENGINE_RESULT))
-    assert relay["ops"] == []
+    assert _gate_ops(relay) == []
     gate = _gate_agents(relay)
     assert len(gate) == 1
     assert gate[0]["options"]["op_id"] == OP_ASK_GATE
     assert "--repo REPO" in gate[0]["prompt"]
-    assert _relay_params(gate[0]["prompt"]) == host["ops"][0]["params"]
+    assert _relay_params(gate[0]["prompt"]) == _gate_ops(host)[0]["params"]
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -245,7 +253,7 @@ def test_the_fallback_relay_runs_a_claude_child_scoped_to_the_declared_operation
         return type("Proc", (), {"returncode": 0, "pid": 1})()
 
     monkeypatch.setattr(codex_workflow, "_run_admitted", fake_run)
-    monkeypatch.setattr(codex_workflow, "_save_process", lambda *a, **k: None)
+    monkeypatch.setattr(codex_workflow, "_save_process", lambda *a, **k: {})
     monkeypatch.setattr(codex_workflow.shutil, "which", lambda *_a, **_k: "claude")
     agent_options = {k: v for k, v in options.items() if k != "agentType"}
     codex_workflow.run_agent("p", agent_options, repo_root=tmp_path, artifact_dir=tmp_path / "a", backend="claude")

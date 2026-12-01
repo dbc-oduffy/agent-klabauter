@@ -208,6 +208,7 @@ from coordinator_core.bash_guards._command_tokenizer import (
     normalize_executable_basename,
     resolve_command_positions,
 )
+from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 from coordinator_core.machine_profile import apply_guard_level, feature_enabled
 from coordinator_core.session import record_homes
@@ -2567,6 +2568,35 @@ def _neutralize_mention_only_python_substitutions(
     return _PY_C_DIRECT_RE.sub(_swap_direct, segment)
 
 
+def _neutralize_invoke_substitutions(segment: str, identifiers_lower: Tuple[str, ...]) -> str:
+    """``segment`` with each ``$(coordinator-invoke ...)`` / backtick substitution that mentions a
+    governed identifier replaced by ``x`` when the inner command, judged on its own, writes no
+    governed target: the identifier is argument text. An inner redirect or tee into a governed
+    file keeps the substitution and stays denied."""
+    out: "list[str]" = []
+    i = 0
+    while i < len(segment):
+        if segment[i] == "`" or segment.startswith("$(", i):
+            span, consumed = _copy_command_substitution(segment, i)
+            inner = span[1:-1] if span[0] == "`" else span[2:-1]
+            closed = span.endswith("`") if span[0] == "`" else span.endswith(")")
+            token = _segment_command_token(inner)
+            if (
+                closed
+                and len(span) > 1
+                and token is not None
+                and re.sub(r"\.exe$", "", _command_token_basename(token).lower()) == "coordinator-invoke"
+                and _mentions_governed_identifier(inner, identifiers_lower)
+                and not is_denied_bash_write(inner, identifiers_lower)
+            ):
+                out.append("x")
+                i += consumed
+                continue
+        out.append(segment[i])
+        i += 1
+    return "".join(out)
+
+
 _SINK_UNRESOLVED_CHARS = frozenset("$`*?[]{}~\"'%;&|<>()")
 _FD_DUP_RE = re.compile(r"\d?>&(?:\d+|-)(?![\w./$-])")
 _PS_IO_WRITE_RE = re.compile(r"WriteAll|StreamWriter|\[(?:system\.)?io\.file\]", re.IGNORECASE)
@@ -3256,6 +3286,7 @@ def is_denied_bash_write(cmd: str, identifiers_lower: Tuple[str, ...]) -> bool:
         data_stripped_text = data_stripped_text[:lo] + " " * (hi - lo) + data_stripped_text[hi:]
     for segment in _split_top_level_segments(data_stripped_text):
         segment = _neutralize_mention_only_python_substitutions(segment, identifiers_lower)
+        segment = _neutralize_invoke_substitutions(segment, identifiers_lower)
         segment = _blank_quoted_flag_value_mentions(segment, identifiers_lower)
         segment = _blank_prose_operand_mentions(segment, identifiers_lower)
         if not _mentions_governed_identifier(segment, identifiers_lower):
@@ -3604,10 +3635,14 @@ def _levelled_deny(
 #: The two launcher prefixes ``ask_compose._measured_instruction_js`` emits (bash
 #: and PowerShell), spelled out here rather than imported so the guard stays
 #: free of the dispatch_emit package; a drift test renders both from the source.
-_MEASURED_REV_INVOKE_PREFIXES = (
-    '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"',
-    "& (Join-Path $(if ($env:COORDINATOR_SETTINGS_HOME) { $env:COORDINATOR_SETTINGS_HOME } "
-    "else { Join-Path $HOME '.coordinator-claude-settings' }) 'bin/coordinator-invoke.exe')",
+_MEASURED_REV_INVOKE_PREFIXES = tuple(
+    prefix
+    for name in (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)
+    for prefix in (
+        '"${COORDINATOR_SETTINGS_HOME:-$HOME/' + name + '}/bin/coordinator-invoke"',
+        "& (Join-Path $(if ($env:COORDINATOR_SETTINGS_HOME) { $env:COORDINATOR_SETTINGS_HOME } "
+        "else { Join-Path $HOME '" + name + "' }) 'bin/coordinator-invoke.exe')",
+    )
 )
 #: Operand forms the engine emits: a run of single-quoted spans (PowerShell
 #: ``''`` and bash ``'"'"'`` escapes both decompose into these), or a bare path.
