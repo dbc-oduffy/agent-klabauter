@@ -815,10 +815,13 @@ def read_admission_spool(
 ) -> dict:
     """The far box's admission-spool lines past ``offset``: ``{"ok": True, "reply": {...}}`` or ``{"ok": False, "reason"}``; never raises."""
     try:
-        return _deliver_via(
+        res = _deliver_via(
             box, f"admission-spool {int(offset)}", {}, "groupem.admission_spool_read",
             {"offset": int(offset)}, runner, timeout,
         )
+        if res.get("reason") == "bad_reply" and str(res.get("stderr", "")).startswith("usage:"):
+            return _unknown("relay_mode_absent")
+        return res
     except Exception as exc:  # noqa: BLE001 - contract: never raises
         return _unknown(f"admission_spool_read_failed:{type(exc).__name__}:{exc}")
 

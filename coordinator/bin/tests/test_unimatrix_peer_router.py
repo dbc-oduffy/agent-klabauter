@@ -2339,7 +2339,8 @@ def _list_states(box, monkeypatch, capsys, resp):
     monkeypatch.setattr(us, "_session_entries", lambda: [])
     monkeypatch.setattr(us, "_router", lambda: _Router())
     assert us.main(["--list"]) == 0
-    return {ln.split("\t")[0]: ln.split("\t")[4] for ln in capsys.readouterr().out.strip().split("\n")[1:-1]}
+    rows = [ln.split("\t") for ln in capsys.readouterr().out.strip().split("\n")[1:] if "\t" in ln]
+    return {cols[0]: cols[4] for cols in rows}
 
 
 def test_a_push_only_mirror_with_a_fresh_far_liveness_stamp_lists_as_a_session_and_an_expired_one_stays_mirror_only(box, monkeypatch, capsys):
@@ -4170,3 +4171,30 @@ def test_a_send_to_a_pending_leg_whose_agy_process_has_no_sidecar_is_still_spool
     assert result["ok"] is True and result["queued"] is True and "written" not in result
     assert json.loads((legs / f"{PROMOTE_CONV}.json").read_text())["mode"] == "pending"
     assert "hello spool" in (legs / f"{PROMOTE_CONV}.queue.jsonl").read_text()
+
+
+@pytest.mark.parametrize("far_name", [
+    "muse-fleet-4f2a9c1b7d-on-gipsy",
+    "refactor-pass",
+    "muse-123e4567-e89b-42d3-a456-426614174000",
+])
+def test_a_remote_muse_session_row_is_listed_and_addressable_on_this_box(box, far_name):
+    """A Muse a far box enrolled arrives as a bridge mirror stamped vendor muse; --list serves it."""
+    async def go():
+        r = make_router(box, echo_adapters())
+        s = FakeSender(str(box / "muse.sock"))
+        try:
+            mirror = f"{far_name}.gipsy"
+            _mirror_row(box, "muse", mirror, s.path, unimatrixMirror=True, unimatrixBox="gipsy",
+                        unimatrixRemote="me@gipsy", macSocketPath="/far-muse.sock", unimatrixFarName=far_name,
+                        vendor="muse", target="123e4567-e89b-42d3-a456-426614174000")
+            reachable, rows = r.roster_rows("cli", {})
+            listed = {row["name"]: row for row in rows}
+            assert mirror in reachable and listed[mirror]["vendor"] == "muse"
+            assert "mirror_only" not in listed[mirror]
+            assert r.resolve_sender(mirror) == s.path
+            resp = await r._dispatch({"op": "list", "as": "cli"})
+            assert mirror in resp["reachable"]
+        finally:
+            s.close()
+    run(go())

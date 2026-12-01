@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+INSTALL_CLASS = False
+
 import hashlib
 import importlib.util
 import json
@@ -320,10 +322,8 @@ def status_row(session_id: str, store=None, facts=None) -> str:
     try:
         if not _safe_id(session_id):
             raise ValueError("unsafe session id")
-        root = str(Path(__file__).resolve().parents[2])
         if store is None:
-            if root not in sys.path:
-                sys.path.insert(0, root)
+            _engine_root()
             from coordinator_core.tui_status.session_status import SessionStatusStore
 
             store = SessionStatusStore()
@@ -348,10 +348,10 @@ def status_row(session_id: str, store=None, facts=None) -> str:
 
 
 def _engine_root() -> str:
-    root = str(Path(__file__).resolve().parents[2])
-    if root not in sys.path:
-        sys.path.insert(0, root)
-    return root
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    import cc_invoke
+
+    return cc_invoke.ensure_engine_on_path(__file__) or ""
 
 
 ENROLL_ATTEMPTS = 180

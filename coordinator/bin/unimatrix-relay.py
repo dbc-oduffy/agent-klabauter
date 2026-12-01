@@ -152,7 +152,8 @@ def mark_stale(name, state, until, box):
 # Every verb parse_mode accepts; a sender probes this list instead of guessing a far mirror's version.
 CAPABILITIES = ["send-mux-v1", "roster", "source", "specs", "capabilities", "send", "send-batch", "send-to", "send-named",
                 "send-session", "receipts", "inbox-mux", "inbox", "reply-inbox", "mirror-stale",
-                "membership", "grant", "revoke", "keypin", "roster-mirrors", "freshness", "reap-scratch", "inbox-pipe"]
+                "membership", "grant", "revoke", "keypin", "roster-mirrors", "freshness", "reap-scratch", "inbox-pipe",
+                "admission-spool"]
 
 
 def parse_mode(original_command) -> "tuple | None":
@@ -174,6 +175,8 @@ def parse_mode(original_command) -> "tuple | None":
         return "freshness", None
     if cmd == ["reap-scratch"]:
         return "reap-scratch", None
+    if len(cmd) == 2 and cmd[0] == "admission-spool" and cmd[1].isascii() and cmd[1].isdigit():
+        return "admission-spool", int(cmd[1])
     if len(cmd) == 2 and cmd[0] == "send" and cmd[1].isdigit():
         return "send", int(cmd[1])
     if len(cmd) == 2 and cmd[0] == "send-batch" and cmd[1].isdigit():
@@ -1943,6 +1946,23 @@ def receive_grant():
     return suite_grant.receive_relayed_grant
 
 
+def admission_spool(offset, read=None) -> dict:
+    """The `admission-spool <offset>` mode's reply: this box's admission-spool lines past ``offset``.
+
+    Same reply as the ``groupem.admission_spool_read`` op (``{"ok", "lines", "next_offset"}``); read-only.
+    Never raises; ``{"ok": False, "reason"}`` when the engine cannot run.
+    """
+    try:
+        if read is None:
+            from coordinator_core.group_em.admission_spool import read_since as read
+    except ImportError:
+        return {"ok": False, "reason": "engine_unavailable"}
+    try:
+        return read(int(offset))
+    except Exception as exc:
+        return {"ok": False, "reason": f"admission_spool_failed:{type(exc).__name__}"}
+
+
 def freshness(run=None, box_id=None):
     """The `freshness` mode's reply: this box's klabauter clone freshness from the engine, resolved lazily.
 
@@ -2986,7 +3006,7 @@ def main() -> None:
     parsed = parse_mode(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
     if parsed is None:
         sys.exit("usage: roster | capabilities | specs | send <pid> | send-batch <pid> | send-to <pid> <digest> | send-named <pid> <digest> <name-digest> | send-session <pid> <digest> <name-digest> <session-id> | receipts <session-id|name|ref|pid> <since> | inbox <name> | inbox-mux | reply-inbox <name> | source | "
-                 "grant <grantee> <note> <ttl> <repo> | revoke <grantee> | keypin <box_id> | freshness | reap-scratch | membership get | membership put; the verb comes from SSH_ORIGINAL_COMMAND")
+                 "grant <grantee> <note> <ttl> <repo> | revoke <grantee> | keypin <box_id> | freshness | reap-scratch | admission-spool <offset> | membership get | membership put; the verb comes from SSH_ORIGINAL_COMMAND")
     mode, arg = parsed
     _PEER["box"] = peer_arg(sys.argv[1:])
     if mode == "membership":
@@ -3018,6 +3038,10 @@ def main() -> None:
         sys.exit(0 if reply.get("ok") is True else 1)
     if mode == "freshness":
         reply = freshness()
+        print(json.dumps(reply))
+        sys.exit(0 if reply.get("ok") is True else 1)
+    if mode == "admission-spool":
+        reply = admission_spool(arg)
         print(json.dumps(reply))
         sys.exit(0 if reply.get("ok") is True else 1)
     if mode == "reap-scratch":

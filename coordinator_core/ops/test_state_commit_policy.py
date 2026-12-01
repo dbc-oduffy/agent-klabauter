@@ -1,0 +1,55 @@
+"""Tests for coordinator_core.ops.state_commit_policy."""
+from __future__ import annotations
+
+import pytest
+
+from coordinator_core.ops import state_commit_policy as p
+
+
+def test_constants():
+    assert p.CROSS_BOX_RECORD_FILES == frozenset({"halted.json", "kept.json"})
+    assert p.STATE_BLOB_MAX_BYTES == 262144
+    assert p.STATE_RUN_RETENTION_SECONDS == 14 * 86400
+
+
+@pytest.mark.parametrize(
+    "rel",
+    ["state/warp/r1/halted.json", "state/warp/r1/kept.json", "state\\warp\\r1\\halted.json"],
+)
+def test_cross_box_accepts(rel):
+    assert p.is_cross_box_record(rel)
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "state/warp/r1/run.json",
+        "state/warp/r1/manifest.json",
+        "state/warp/r1/sub/halted.json",
+        "state/warp/halted.json",
+        "state/other/r1/halted.json",
+        "halted.json",
+    ],
+)
+def test_cross_box_refuses(rel):
+    assert not p.is_cross_box_record(rel)
+
+
+def test_blob_binary_and_oversize_and_clean():
+    blobs = {
+        "state/a.bin": b"ab\x00cd",
+        "state/big.txt": b"x" * (p.STATE_BLOB_MAX_BYTES + 1),
+        "state/ok.txt": b"x" * p.STATE_BLOB_MAX_BYTES,
+        "state/late-nul.txt": b"x" * 8000 + b"\x00",
+        "src/bin.dat": b"\x00",
+    }
+    got = p.state_blob_violations(list(blobs) + ["state/missing"], lambda q: blobs.get(q))
+    assert got == [
+        "state/a.bin: binary",
+        f"state/big.txt: {p.STATE_BLOB_MAX_BYTES + 1} bytes > STATE_BLOB_MAX_BYTES",
+    ]
+
+
+def test_blob_paths_normalised_and_deduped():
+    got = p.state_blob_violations(["state\\x.bin", "state/x.bin"], lambda q: b"\x00")
+    assert got == ["state/x.bin: binary"]

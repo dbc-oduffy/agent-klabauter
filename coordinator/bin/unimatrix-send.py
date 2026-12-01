@@ -7,6 +7,7 @@ the sender, never with plain text to the human at the keyboard.
     unimatrix-send.py --to <peer-name> 'Reviewed the plan: two issues, ...'
     unimatrix-send.py --list
     unimatrix-send.py --gem
+    unimatrix-send.py --status <msg-id>
 
 The sender is identified from the shell this runs in: CODEX_THREAD_ID (Codex),
 ANTIGRAVITY_CONVERSATION_ID (agy), the enrolled Muse shell owner, VIBE_SESSION_ID,
@@ -421,6 +422,53 @@ def _member_ip_hosts():
     return out
 
 
+def _owning_box(name, box, local_box) -> str:
+    """The stamped box, except that a row with no box or this box's own stamped on a `...-on-<other>` name belongs to `<other>`.
+
+    invariant: a name's `-on-<box>` suffix is minted on the owning box, so such a name stamped with this box is mislabelled."""
+    stamped = box if isinstance(box, str) and box not in ("", "-") else ""
+    if stamped and stamped != local_box:
+        return stamped
+    owner = _core_module("paths").box_id(str(name).split(".")[0].rpartition("-on-")[2]) if "-on-" in str(name) else ""
+    return owner if owner and owner != local_box else (stamped or box)
+
+
+def _down_bridges() -> list:
+    """`(box, remote, why)` per signed member (or configured far-box alias when no snapshot is stored) whose bridge is down.
+
+    Down is the link-state record reading `down`, or the autolink bridge supervisor not alive; [] when membership is unreadable."""
+    try:
+        al = _sibling("unimatrix-autolink.py", "unimatrix_autolink_send")
+        roster = _sibling("unimatrix-roster.py", "unimatrix_roster_send")
+        doctor = _sibling("unimatrix-doctor.py", "unimatrix_doctor_send")
+        status, targets, _, _, _ = al.split_members(roster)
+        if status == "none":
+            targets = {alias: alias for alias in al.far_boxes_status(roster)[0]}
+        elif status != "ok":
+            return []
+        down = []
+        for remote, box in sorted(targets.items(), key=lambda kv: kv[1].lower()):
+            state = al.read_record(roster.link_state_path(remote))
+            if state.get("state") == "down":
+                down.append((box, remote, f"link down since {state.get('since') or 'unknown'}"
+                             + (f": {state['reason']}" if state.get("reason") else "")))
+            elif not al.supervisor_live(roster, doctor.supervisor_record(al, roster, remote).get("bridge") or {}):
+                down.append((box, remote, "bridge supervisor is not running"))
+        return down
+    except Exception:
+        return []
+
+
+def _print_down_bridges() -> None:
+    for box, remote, why in _down_bridges():
+        print(f"bridge to {box} is down ({remote}): {why}; its agents are not listed; "
+              f"run {_doctor_command()} for the link diagnosis")
+
+
+def _doctor_command() -> str:
+    return f"{sys.executable} {HERE / 'unimatrix-doctor.py'}"
+
+
 def _list_from_sessions() -> None:
     c = _sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send")
     box = c.local_box()
@@ -430,7 +478,10 @@ def _list_from_sessions() -> None:
         for r in rows:
             if c.is_ip_literal(r["box"]):
                 r["box"] = c.box_id(r["box"], ip_hosts)
+    for r in rows:
+        r["box"] = _owning_box(r["name"], r["box"], box)
     _print_rows([(r["name"], r["box"], _yes_no(r["box"] == box), r["vendor"], "local record", "-", "-") for r in rows])
+    _print_down_bridges()
     print("When the router is reachable, use unimatrix-send.py --to <listed-name> <message>.")
 
 
@@ -567,8 +618,25 @@ def _muse_route(target, parent_of=None) -> str:
 def _unreachable_why(e, ctl) -> str:
     """The OSError text; a missing/refused endpoint (WinError 2 on a named pipe, ENOENT/ECONNREFUSED on a socket) is named as the router not running."""
     if isinstance(e, (FileNotFoundError, ConnectionRefusedError)):
-        return f"{e}; no router is listening on {ctl}, start unimatrix-peer-router.py"
+        return f"{e}; router not running on this box: no router is listening on {ctl}"
     return str(e)
+
+
+def _router_start_command() -> str:
+    return f"{sys.executable} {HERE / 'unimatrix-peer-router.py'}"
+
+
+def _print_status(msg_id) -> int:
+    """Print `queued`, `drained at <time>` or `not found` for a Vibe message id; exit 1 only for `not found`."""
+    st = _core_module("adapters.vibe").message_status(msg_id)
+    if st["state"] == "queued":
+        print(f"queued (in the spool of session {st['session']}; delivered at its next turn)")
+        return 0
+    if st["state"] == "drained":
+        print(f"drained at {st.get('drained_at') or 'unknown time'}")
+        return 0
+    print("not found")
+    return 1
 
 
 def main(argv=None) -> int:
@@ -576,9 +644,15 @@ def main(argv=None) -> int:
     p.add_argument("--to", help="name of the agent to message (see --list)")
     p.add_argument("--list", action="store_true", help="list the agents you can message")
     p.add_argument("--gem", action="store_true", help="name the live Group EM and the command that reaches it")
+    p.add_argument("--status", metavar="MSG_ID", help="delivery state of a message id sent to a Vibe session")
     p.add_argument("--endpoint-dir", default=None)
     p.add_argument("text", nargs="*")
     a = p.parse_args(argv)
+    if a.status is not None:
+        clash = [n for n, v in (("message text", a.text), ("--to", a.to), ("--list", a.list), ("--gem", a.gem)) if v]
+        if clash:
+            p.error("--status takes no text, --to, --list or --gem; got " + ", ".join(clash))
+        return _print_status(a.status)
     if a.gem:
         clash = [n for n, v in (("message text", a.text), ("--to", a.to), ("--list", a.list)) if v]
         if clash:
@@ -616,8 +690,9 @@ def main(argv=None) -> int:
             _list_from_sessions()
             return 0
         print(f"unimatrix router not reachable: {why}", file=sys.stderr)
-        print("Claude Code users can also reach registered sessions and bridged mirrors with SendMessage.",
-              file=sys.stderr)
+        if isinstance(e, (FileNotFoundError, ConnectionRefusedError)):
+            print(f"start it with: {_router_start_command()}", file=sys.stderr)
+        print(f"diagnose with: {_doctor_command()}", file=sys.stderr)
         return 1
     if not resp.get("ok"):
         prefix = "" if a.list else f"undelivered: {a.to}: "
@@ -636,7 +711,11 @@ def main(argv=None) -> int:
         agents = {row.get("name"): row for row in resp.get("agents", []) if isinstance(row, dict)}
         peers = set(resp.get("peers", []))
         pend = resp.get("codex_pending") if isinstance(resp.get("codex_pending"), dict) else {}
-        _print_rows([(name, agents.get(name, {}).get("box", "-"), _yes_no(agents.get(name, {}).get("this_box")),
+        local = _sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send").local_box()
+        owners = {name: _owning_box(name, agents.get(name, {}).get("box", "-"), local) for name in reachable}
+        _print_rows([(name, owners[name],
+                      _yes_no(agents.get(name, {}).get("this_box")) if owners[name] == agents.get(name, {}).get("box", "-")
+                      else _yes_no(False),
                       agents.get(name, {}).get("vendor", "-"),
                       "stale" if agents.get(name, {}).get("stale") is True
                       else "pending" if agents.get(name, {}).get("leg_mode") == "pending"
@@ -645,6 +724,7 @@ def main(argv=None) -> int:
                       else "mirror-only" if agents.get(name, {}).get("mirror_only") is True else "session",
                       _alive_cell({"name": name, **agents.get(name, {})}),
                       _pending_cell(pend.get(name))) for name in reachable])
+        _print_down_bridges()
         print(LEGEND)
         print("Send with unimatrix-send.py --to <listed-name> <message>.")
     elif resp.get("queued") is True:

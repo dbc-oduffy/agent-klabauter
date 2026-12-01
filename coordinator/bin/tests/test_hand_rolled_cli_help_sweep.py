@@ -189,6 +189,7 @@ _LEGACY_UNVERIFIED_ENTRYPOINTS = frozenset({
     "baseline-export.py",  # --help rejected: demands -- runner argv first
     "coordinator-ensure-hooks-fleet.py",  # --help exits 0 with no stdout
     "statusline.py",  # harness status-line renderer: reads stdin JSON, has no --help surface
+    "unimatrix-vibe-hook-boot.py",  # hooks.toml launcher: argv[0] is the target script; --help is a missing target, exits 0
     "advance-tracker-status.py",
     "agent-worktree-sweep.py",
     "aggregate-chain-loe.py",

@@ -193,6 +193,36 @@ def _write_nudge_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> O
         return None
 
 
+_NUDGE_IMPORT_LANES = (
+    ("coordinator_core.write_guards.nudge_em_code_dispatch",),
+    ("coordinator_core.host_hooks.tool_policy", "coordinator_core.session.xs_lane_budget"),
+    ("coordinator_core.session.scope", "coordinator_core.session.touch_record"),
+    ("coordinator_core.ops.warp_run_deliverable",),
+    ("coordinator_core.group_em.gem_home", "coordinator_core.hooks._em_post_fire"),
+)
+
+
+def _prefetch_nudge(event: HostEvent) -> None:
+    """Import the nudge guard's modules on one daemon thread per `_NUDGE_IMPORT_LANES` lane, overlapping the cold import with the launch-anchor imports. Never raises."""
+    if event.tool_name not in _NUDGE_TOOLS:
+        return
+
+    def _run(lane: tuple) -> None:
+        import importlib
+
+        for name in lane:
+            try:
+                importlib.import_module(name)
+            except Exception:  # noqa: BLE001 -- the real call site imports again and owns the failure
+                return
+
+    for lane in _NUDGE_IMPORT_LANES:
+        try:
+            threading.Thread(target=_run, args=(lane,), daemon=True).start()
+        except Exception:  # noqa: BLE001
+            return
+
+
 def _nag_text(host: str, event: HostEvent, engine_event: Mapping[str, Any]) -> str:
     """The DIY nag for this fire, or "". Only a PreToolUse fire from the EM (no `agent_id`) with a cwd gets one.
 
@@ -361,6 +391,8 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         refused = task_repo_reads.match(event)
         if refused is not None:
             return adapter.render(event, refused)
+    if host == HOST_MUSE:
+        _prefetch_nudge(event)
     if host in (HOST_MUSE, HOST_MISTRAL):
         _ensure_launch_anchor(event)
     previous = os.environ.get(_SESSION_ENV)
