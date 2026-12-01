@@ -307,6 +307,14 @@ def record_receipt(pid, line, box) -> None:
             log.write(f"receipt not recorded: {type(e).__name__}: {e}\n")
 
 
+def absorbs_probe(line) -> bool:
+    """True when `line` is an inbound-gate probe: receipted by the caller, never written to the session. Never raises."""
+    try:
+        return bool(_relay().is_gate_probe(line))
+    except Exception:
+        return False
+
+
 _STRIP = object()
 
 
@@ -389,6 +397,9 @@ def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=No
     `on_fail` is called with the exception when the session cannot be reached, so the caller can stop
     advertising a mirror nobody reads. With `pid` (the local session) a delivered frame is receipted."""
     verdict = role_verdict(frame, box)
+    if pid is not None and absorbs_probe(line):
+        record_receipt(pid, line, box)
+        return b""
     if deliver_endpoint:
         line = localize(frame, line, box)
         receipted, line = line, annotate_line(line, verdict)

@@ -2697,7 +2697,9 @@ def stage(
         review_code = _dedupe_preserve_order(
             [*review_code, *review_floor.code_paths(commit_pathspec_or_none(dropped_landed) or [])]
         )
-    em_owed = em_owed_test_criterion(list(raw_by_id.values()), declared)
+    from coordinator_core.ops.plan_tasks_mutate import read_em_discharges
+
+    em_owed = em_owed_test_criterion(list(raw_by_id.values()), declared, read_em_discharges(plan_path))
     if em_owed:
         test_targets = tuple(t for t in test_targets if not _is_cpp_target(t))
         wave_test_targets = {

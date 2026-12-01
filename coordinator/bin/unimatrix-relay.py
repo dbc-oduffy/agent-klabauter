@@ -1044,6 +1044,27 @@ def require_framed(line) -> None:
         raise FaceRefused(UNFRAMED_REFUSAL)
 
 
+GATE_PROBE_RE = re.compile(r"inbound-gate-probe from \S+ [0-9a-f]{12}")
+
+
+def is_gate_probe(line) -> bool:
+    """True when `line` is a frame whose whole message body is one `unimatrix-inbound-gate.py` probe
+    (`new_probe`'s text, optionally inside the sender's cross-session wrapper). Such a line is receipted,
+    never delivered; any body with more than the probe text is a real message."""
+    try:
+        frame = json.loads(line)
+        message = frame.get("message") if isinstance(frame, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            return False
+        head = _WRAPPER_HEAD_RE.match(content)
+        tail = _WRAPPER_TAIL_RE.search(content, head.end()) if head else None
+        body = content[head.end():tail.start()] if head and tail else content
+        return GATE_PROBE_RE.fullmatch(body.strip()) is not None
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def _write_line(path, line) -> "str | None":
     """Deliver one message line to the session endpoint `path` (pipe on Windows, unix socket elsewhere).
 
@@ -1147,19 +1168,25 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
                 claimed = protocol.inbound_box(frame)
                 if claimed and protocol.box_id(claimed) != protocol.box_id(_PEER["box"]):
                     raise FaceRefused("sender box differs from authenticated peer")
-                ack = _router_request({"op": "daemon-inbound", "name": reached["name"],
-                                       "router_pid": pid, "session_id": expected_session_id,
-                                       "frame": frame}, FACE_ACK_DEADLINE_S)
-                if (not isinstance(ack, dict) or ack.get("ok") is not True or ack.get("queued") is not True
-                        or not isinstance(ack.get("msg_id"), str) or not ack["msg_id"].strip()):
-                    raise FaceRefused(str(ack.get("error") or "native queue receipt missing")
-                                      if isinstance(ack, dict) else "native queue receipt missing")
-                reply = {"ok": True, "written": True, "queued": True, "injected": False, "msg_id": ack["msg_id"]}
+                if expected_session_id and is_gate_probe(line):
+                    reply = {"ok": True, "written": True, "injected": False, "absorbed": True}
+                else:
+                    ack = _router_request({"op": "daemon-inbound", "name": reached["name"],
+                                           "router_pid": pid, "session_id": expected_session_id,
+                                           "frame": frame}, FACE_ACK_DEADLINE_S)
+                    if (not isinstance(ack, dict) or ack.get("ok") is not True or ack.get("queued") is not True
+                            or not isinstance(ack.get("msg_id"), str) or not ack["msg_id"].strip()):
+                        raise FaceRefused(str(ack.get("error") or "native queue receipt missing")
+                                          if isinstance(ack, dict) else "native queue receipt missing")
+                    reply = {"ok": True, "written": True, "queued": True, "injected": False, "msg_id": ack["msg_id"]}
             else:
                 require_framed(line)
-                advisory = _write_line(path, annotate_sender_role(line))
-                reply = {"ok": True, "written": True,
-                         "injected": _live_inbox_took(path, expected_session_id, reached.get("session"))}
+                if expected_session_id and is_gate_probe(line):
+                    reply = {"ok": True, "written": True, "injected": False, "absorbed": True}
+                else:
+                    advisory = _write_line(path, annotate_sender_role(line))
+                    reply = {"ok": True, "written": True,
+                             "injected": _live_inbox_took(path, expected_session_id, reached.get("session"))}
             if advisory == FLUSH_UNCONFIRMED:
                 reply["advisory"] = "delivered-unconfirmed: write completed, reader had not drained within the flush deadline"
             if expected_session_id:

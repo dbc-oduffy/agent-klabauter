@@ -97,6 +97,7 @@ from coordinator_core.ops.ceremony.commit_gates import (
     claude_md_budget_gate,
     declared_deletion_gate,
     files_present,
+    GateOutcome,
     import_closure_gate,
     landed_names_gate,
     machine_path_leak_gate,
@@ -484,6 +485,26 @@ def _worktree_landed_text(
     return read
 
 
+def state_blob_gate(
+    worktree_root: Path,
+    gate_paths: Sequence[str],
+    read_source: Callable[[str], Optional[bytes]],
+    deleted_paths: Sequence[str] = (),
+) -> GateOutcome:
+    """Refuse a commit landing a binary or oversize `state/` blob; `deleted_paths` are excluded. In-process, no spawn."""
+    from coordinator_core.ops.state_commit_policy import STATE_PREFIX, state_blob_violations
+
+    gone = {p.replace("\\", "/") for p in deleted_paths}
+    landed = [
+        p for p in gate_paths
+        if p.replace("\\", "/") not in gone and p.replace("\\", "/").lstrip("/").startswith(STATE_PREFIX)
+    ]
+    if not landed:
+        return GateOutcome(passed=True, skipped=True, diagnostics=[])
+    found = state_blob_violations(landed, read_source)
+    return GateOutcome(passed=not found, skipped=False, diagnostics=found)
+
+
 def _pre_commit_gates(
     worktree_root: Path,
     paths: list,
@@ -500,7 +521,7 @@ def _pre_commit_gates(
 
     Runs now, in order: `declared_deletion_gate`, `carry_gate`, `residue_gate`,
     `op_scope_coverage_gate`, `leak_gate`, `registration_quad_gate`,
-    `claude_md_budget_gate`, `machine_path_leak_gate`, `abs_path_citation_gate`, `import_closure_gate`, `landed_names_gate`, `attribution_gate`.
+    `claude_md_budget_gate`, `machine_path_leak_gate`, `abs_path_citation_gate`, `state_blob_gate`, `import_closure_gate`, `landed_names_gate`, `attribution_gate`.
     `read_source` is the post-commit reader (`commit_source.post_commit_reader`): the last
     five and `op_scope_coverage_gate` judge the tree this commit lands, never the
     worktree or the index.
@@ -639,6 +660,9 @@ def _pre_commit_gates(
         ("claude_md_budget_gate", partial(claude_md_budget_gate, read_source=read_source)),
         ("machine_path_leak_gate", partial(machine_path_leak_gate, read_source=read_source)),
         ("abs_path_citation_gate", partial(abs_path_citation_gate, read_source=read_source)),
+        ("state_blob_gate", partial(
+            state_blob_gate, read_source=read_source, deleted_paths=deleted_paths,
+        )),
         ("reparse_advisory_gate", reparse_advisory_gate),
         ("import_closure_gate", partial(import_closure_gate, read_source=read_source)),
         ("landed_names_gate", partial(landed_names_gate, read_source=read_source)),
@@ -816,6 +840,29 @@ def _checkpoint_import_refusal(
         f"checkpoint would land an import absent from the committed tree: {listed}. "
         "Stage the defining file or hunk in the same checkpoint."
     )
+
+
+def _merge_side_paths(worktree_root: Path, declared: Sequence[str]) -> tuple:
+    """`(present, gone)` merge-moved paths the caller did not declare and git resolved cleanly (not unmerged).
+
+    Land them with the declared resolution; the pre-commit gates never see them. `([], [])` when no
+    merge is in progress or its state is unreadable (the landing refuses on its own)."""
+    from coordinator_core.git import merge_state
+
+    try:
+        state = merge_state.read_merge_state(worktree_root)
+    except merge_state.MergeStateError:
+        return [], []
+    if state is None:
+        return [], []
+    named = {p.replace("\\", "/") for p in declared} | set(state.unmerged)
+    present: list = []
+    gone: list = []
+    for p in state.merge_paths:
+        if p in named:
+            continue
+        (present if (worktree_root / p).exists() else gone).append(p)
+    return present, gone
 
 
 def _split_gone_tracked(worktree_root: Path, paths: list) -> tuple:
@@ -1844,7 +1891,14 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             ]
         else:
             proc_set = set()
-            halves = [(raw_paths, raw_deleted, raw_untracked, message)]
+            land_paths, land_deleted = raw_paths, raw_deleted
+            if raw_finish_merge:
+                side_paths, side_deleted = _merge_side_paths(
+                    worktree_root, [*raw_paths, *raw_deleted, *raw_untracked]
+                )
+                land_paths = [*raw_paths, *side_paths]
+                land_deleted = [*raw_deleted, *side_deleted]
+            halves = [(land_paths, land_deleted, raw_untracked, message)]
     if mixed:
         # Each half is checkpoint-checked inside its own landing; judged here over the whole
         # set so a refusal in the second half cannot follow a landed first.

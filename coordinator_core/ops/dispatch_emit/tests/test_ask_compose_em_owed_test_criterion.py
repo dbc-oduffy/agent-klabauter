@@ -9,6 +9,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit.ask_compose import _TESTS_NOT_RUN_JS
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.ask_stage import stage
 from coordinator_core.ops.dispatch_emit.tests.conftest import shared_decls, write_run_scripts
@@ -47,7 +48,7 @@ def _plan(writes: list[str], extra_rows: str = "") -> str:
 
 
 def _staged(tmp_path, plan_text: str) -> StageManifest:
-    (tmp_path / "docs" / "plans").mkdir(parents=True)
+    (tmp_path / "docs" / "plans").mkdir(parents=True, exist_ok=True)
     (tmp_path / "state" / "sizings").mkdir(parents=True)
     (tmp_path / _PLAN_REL).write_text(plan_text, encoding="utf-8", newline="\n")
     write_run_scripts(tmp_path, "r1")
@@ -83,7 +84,11 @@ def _run(segment: str, manifest: dict, **state: str) -> dict:
 
 @pytest.fixture(scope="module")
 def script() -> str:
-    return _compose()
+    from coordinator_core.ops.dispatch_emit import prompt_fragments
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(prompt_fragments, "HOIST_ENABLED", False)
+        return _compose()
 
 
 def test_arm_a_cpp_run_with_an_em_performed_ue_criterion_stages_it_owed_and_composes_no_halt(tmp_path, script):
@@ -154,6 +159,52 @@ def test_arm_c_cpp_only_plan_without_the_declaration_is_not_owed_and_behaves_as_
     staged["no_test_target"] = None
     halted = _run(_line(script, 'halted: "tests_not_run"'), staged)["halted"]
     assert halted and halted["halted"] == "tests_not_run"
+
+
+_EM_RUN_ROW = """- id: T1
+  title: run the UE automation tests
+  change_kind: code-edit
+  em_run: true
+  depends_on:
+    - chunk: C1
+      gate_kind: output-consumption-runtime
+"""
+
+
+def _discharge(tmp_path, evidence: str) -> None:
+    sidecar = tmp_path / "docs" / "plans" / "2026-11-19-fixture.evidence.yaml"
+    sidecar.write_text(
+        json.dumps({"em_discharged": {"T1": {"evidence": evidence, "recorded_at": "2026-12-01"}}}),
+        encoding="utf-8",
+    )
+
+
+def test_arm_e_cpp_run_with_an_em_discharged_em_run_row_stages_owed_and_composes_no_halt(tmp_path):
+    (tmp_path / "docs" / "plans").mkdir(parents=True)
+    _discharge(tmp_path, "22/22 UE automation tests, NullRHI")
+    manifest = _staged(tmp_path, _plan(["Source/Foo.cpp", "Source/Foo.h"], _EM_RUN_ROW))
+    assert manifest.em_owed_test_criterion == {"row": "T1", "kind": "em-discharged", "tests": []}
+    assert manifest.test_targets == ()
+    staged = manifest.to_json()
+    assert _run(_TESTS_NOT_RUN_JS, staged)["halted"] is None
+    staged["em_owed_test_criterion"] = None
+    assert _run(_TESTS_NOT_RUN_JS, staged)["halted"]["halted"] == "tests_not_run"
+
+
+def test_arm_e_undischarged_or_evidence_free_em_run_row_and_python_write_still_halt(tmp_path):
+    undischarged = _staged(tmp_path / "a", _plan(["Source/Foo.cpp"], _EM_RUN_ROW))
+    assert undischarged.em_owed_test_criterion is None
+    halted = _run(_TESTS_NOT_RUN_JS, undischarged.to_json())["halted"]
+    assert halted and halted["halted"] == "tests_not_run"
+
+    (tmp_path / "b" / "docs" / "plans").mkdir(parents=True)
+    _discharge(tmp_path / "b", "   ")
+    assert _staged(tmp_path / "b", _plan(["Source/Foo.cpp"], _EM_RUN_ROW)).em_owed_test_criterion is None
+
+    (tmp_path / "c" / "docs" / "plans").mkdir(parents=True)
+    _discharge(tmp_path / "c", "22/22 passed")
+    py = _staged(tmp_path / "c", _plan(["pkg/a.py"], _EM_RUN_ROW))
+    assert py.em_owed_test_criterion is None
 
 
 def test_arm_d_an_ue_automation_report_discharges_the_owed_row(tmp_path):

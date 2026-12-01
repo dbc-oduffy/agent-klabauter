@@ -322,7 +322,18 @@ class MissingSeparatorError(UsageError):
         return "\n".join(lines)
 
 
-def _import_session():
+def _engine_reason(exc: BaseException) -> str:
+    """One-line `engine_failure.message` for a session lookup the engine could not serve; plain words when the helper is unimportable."""
+    try:
+        _bootstrap_engine()
+        from engine_failure import message
+
+        return " ".join(message("coordinator-safe-commit", exc, effect="The session lookup was skipped.").split())
+    except Exception:
+        return "session module unavailable because the coordinator engine is broken or too old"
+
+
+def _import_session() -> tuple:
     """Resolve agent-klabauter root (cc_invoke.require_engine_on_path seam, wrapping
     resolve_engine_root's ladder, DR-047) and import the four
     coordinator_core.session submodules this port needs.
@@ -331,7 +342,8 @@ def _import_session():
     try:
         require_engine_on_path(__file__)
     except RuntimeError as exc:
-        print(f"coordinator-safe-commit: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("coordinator-safe-commit", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(3)
     try:
         from coordinator_core.session import claims as cs_claims
@@ -339,10 +351,8 @@ def _import_session():
         from coordinator_core.session import liveness as cs_liveness
         from coordinator_core.session import scope as cs_scope
     except ImportError as exc:
-        print(
-            f"coordinator-safe-commit: coordinator_core.session not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("coordinator-safe-commit", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(3)
     return cs_core, cs_liveness, cs_scope, cs_claims
 
@@ -777,6 +787,8 @@ def do_pathspec(args: "Args") -> None:
     # "never considered it".
     if args.declared_reverts:
         params["declared_reverts"] = args.declared_reverts
+    if _merge_in_progress(worktree_root):
+        params["finish_merge"] = True
     if (args.invoking_command or os.environ.get("CLAUDE_INVOKING_COMMAND", "")).strip().lstrip(
         "/"
     ).removesuffix(".md") in ("distill", "distillation"):
@@ -1403,6 +1415,13 @@ def _worktree_root_from_cwd() -> str:
         here = parent
 
 
+def _merge_in_progress(worktree_root: str) -> bool:
+    """True when this worktree's git-dir (a linked worktree's own, not the common dir) holds MERGE_HEAD; no spawn. Engine must already be on `sys.path`."""
+    from coordinator_core.git.git_dir import resolve_git_dir
+
+    return (resolve_git_dir(worktree_root) / "MERGE_HEAD").exists()
+
+
 def _split_paths_for_commit_v2(worktree_root: str, paths: Sequence[str]) -> "tuple[List[str], List[str]]":
     """Split `paths` into (present, deleted) relative to `worktree_root`, for
     `ceremony.commit_v2`'s `params.paths`/`params.deleted_paths` split -- a
@@ -1933,7 +1952,7 @@ def _own_touched_paths_for_banner() -> "tuple[Optional[Set[str]], str]":
         from coordinator_core.session import core as cs_core  # noqa: PLC0415
         from coordinator_core.session import scope as cs_scope  # noqa: PLC0415
     except ImportError as exc:
-        return None, f"session module unavailable ({exc})"
+        return None, _engine_reason(exc)
     try:
         base = cs_core.sessions_dir()
     except OSError as exc:
