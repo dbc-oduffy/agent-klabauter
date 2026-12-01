@@ -81,16 +81,27 @@ def _workflow_token(session_id: str) -> str | None:
         return None
 
 
+def _named(shown: str, name: object) -> str:
+    """`shown` with an unresolved leading route slot (`unknown`) replaced by the registry row's own name.
+
+    invariant: the matched row is the evidence of the route, so a renderer that cannot re-resolve it never hides it.
+    """
+    if not (isinstance(name, str) and name):
+        return shown
+    first, sep, rest = shown.partition(" · ")
+    return f"{name}{sep}{rest}" if first == "unknown" else shown
+
+
 def _text(row: dict, label: str, render: Callable[[str], str] | None) -> str:
     sid = row["session_id"]
+    name = row.get("name")
     if render is not None:
         try:
             shown = render(sid)
             if isinstance(shown, str) and shown.strip():
-                return shown
+                return _named(shown, name)
         except Exception:
             pass
-    name = row.get("name")
     if not (isinstance(name, str) and name):
         return f"{label} · unnamed"
     token = _workflow_token(sid)

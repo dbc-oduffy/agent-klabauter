@@ -78,6 +78,31 @@ def test_row_whose_pid_is_a_descendant_of_the_host_pid_matches(env, child):
     assert sbl.line_for_pid("grok", os.getpid()) == "grok-alpha"
 
 
+def test_a_registered_vibe_pid_shows_its_route_name_and_an_estimated_cost_through_the_companion(env, child, tmp_path):
+    import importlib.util
+    import json
+    from coordinator_core.tui_status.session_status import SessionOwner
+
+    spec = importlib.util.spec_from_file_location("vibe_status_companion", BIN_DIR / "vibe-status-companion.py")
+    companion = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(companion)
+    sid = "947d8f79-0000-0000-0000-0000000000b1"
+    session = tmp_path / "logs" / "session" / "unified" / sid
+    (session / "journal").mkdir(parents=True)
+    (session / "meta.json").write_text(json.dumps({"config": {"active_model": "mistral-large-4-0"}}))
+    done = {"type": "completion_succeeded", "action_id": "a", "result": {"usage": {
+        "cache_write_tokens": 0, "cached_input_tokens": 0, "input_tokens": 1_000_000, "output_tokens": 0}}}
+    (session / "journal" / "0000000000000001.jsonl").write_text(json.dumps({"payload": {"result": done}}) + "\n")
+    env["registry"] = FakeRegistry([_row(sid, child.pid, provider="mistral", name="proj-mistral-box-7")])
+
+    def render(s):
+        return companion.status_line(s, tmp_path, resolve_owner=lambda x: SessionOwner(x, "g", "proj-mistral-box-7", None, None))
+
+    line = sbl.line_for_pid("mistral", os.getpid(), render=render)
+    assert line.split(" · ")[0] == "proj-mistral-box-7"
+    assert line.split(" · ")[-1] == "~$0.50"
+
+
 def test_row_outside_the_tree_and_other_vendor_rows_are_ignored(env, child):
     env["registry"] = FakeRegistry([_row("s1", child.pid, provider="agy"), _row("s2", 1, name="grok-elsewhere")])
     assert sbl.line_for_pid("grok", os.getpid()) == "grok · starting"
@@ -167,3 +192,14 @@ def test_real_registry_resolves_a_live_row_end_to_end(tmp_path, monkeypatch):
     started = time.monotonic()
     assert sbl.line_for_pid("grok", os.getpid()) == "grok · starting"
     assert time.monotonic() - started < 5
+
+
+def test_a_renderer_that_cannot_resolve_the_route_still_shows_the_registered_name(env):
+    env["registry"] = FakeRegistry([_row("s1", os.getpid(), provider="mistral", name="proj-mistral-box-7")])
+    line = sbl.line_for_pid("mistral", os.getpid(), render=lambda sid: "unknown · m1 · idle · unknown · ~$0.50")
+    assert line == "proj-mistral-box-7 · m1 · idle · unknown · ~$0.50"
+
+
+def test_a_renderer_that_names_its_own_route_is_shown_unchanged(env):
+    env["registry"] = FakeRegistry([_row("s1", os.getpid(), provider="mistral", name="proj-mistral-box-7")])
+    assert sbl.line_for_pid("mistral", os.getpid(), render=lambda sid: "other-name · ~$0.50") == "other-name · ~$0.50"

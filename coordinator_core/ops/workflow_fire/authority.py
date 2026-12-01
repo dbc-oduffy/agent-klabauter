@@ -70,6 +70,8 @@ def _resolve_em(caller: Principal) -> Principal:
         caller = _adopt_interactive_agy(caller)
     if caller.role == 'unknown':
         caller = _adopt_interactive_grok(caller)
+    if caller.role == 'unknown':
+        caller = _adopt_interactive_muse(caller)
     return caller
 
 
@@ -186,6 +188,29 @@ def _adopt_interactive_grok(caller: Principal) -> Principal:
     try:
         from coordinator_core.session import agent_role, external_registry
         if external_registry.adopt_grok_session(sid, env) is None:
+            return caller
+        role = agent_role.role_for_caller(env, sid)
+    except (ImportError, OSError, ValueError, TypeError):
+        return caller
+    return caller._replace(role=role) if role == 'em' else caller
+
+
+def _adopt_interactive_muse(caller: Principal) -> Principal:
+    """Resolve an interactive Muse EM whose SessionStart registration classified `unknown`.
+
+    Only a caller whose carried `MUSE_SESSION_ID` is its own session id qualifies; the role is then
+    re-derived through `role_for_caller` from a row rebuilt off the live `muse` process, so a headless
+    `-p`/`exec` run, a worker marker, a parent-session marker or a dead process stays unresolved."""
+    from coordinator_core.session import core
+    sid, env = caller.session_id, caller.env
+    if not sid or _explicit_worker_marker(env) or env.get('COORDINATOR_PARENT_SESSION_ID'):
+        return caller
+    raw = env.get('MUSE_SESSION_ID')
+    if not raw or core.canonical_session_env_value('MUSE_SESSION_ID', raw) != sid:
+        return caller
+    try:
+        from coordinator_core.session import agent_role, external_registry
+        if external_registry.adopt_muse_session(sid, env) is None:
             return caller
         role = agent_role.role_for_caller(env, sid)
     except (ImportError, OSError, ValueError, TypeError):

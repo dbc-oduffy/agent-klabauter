@@ -218,8 +218,28 @@ def observed_vibe_launch(argv):
     return {"native_main": role == "em", "exec_worker": role == "worker", "native_role": role}
 
 
-def observed_muse_launch(argv):
-    role = _interactive_audience(argv, frozenset(), _MUSE_NON_INTERACTIVE_SUBCOMMANDS)
+_MUSE_HEADLESS_FLAGS = frozenset({"-p", "--print", "--prompt"})
+
+
+def observed_muse_audience(argv) -> str:
+    """Classify observed Muse argv: interactive is 'em'; -p/--print, utility subcommands 'unknown', `exec` 'worker'.
+
+    The shim's `--contributor-mode <value>` pair is dropped first so its value is never read as a subcommand."""
+    if not isinstance(argv, (list, tuple)) or not argv or not all(isinstance(arg, str) for arg in argv):
+        return "unknown"
+    args, skip = [argv[0]], False
+    for arg in argv[1:]:
+        if skip:
+            skip = False
+        elif arg == "--contributor-mode":
+            skip = True
+        elif not arg.startswith("--contributor-mode="):
+            args.append(arg)
+    return _interactive_audience(args, _MUSE_HEADLESS_FLAGS, _MUSE_NON_INTERACTIVE_SUBCOMMANDS)
+
+
+def observed_muse_launch(argv) -> dict:
+    role = observed_muse_audience(argv)
     return {"native_main": role == "em", "exec_worker": role == "worker", "native_role": role}
 
 

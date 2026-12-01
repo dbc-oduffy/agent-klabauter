@@ -507,7 +507,7 @@ def test_env_session_without_a_binding_token_is_refused(tmp_path: Path, launcher
     else:
         launcher_env[HEADLESS_EM_TOKEN_ENV] = token
     result = op._engine_ask_submit(_no_args(tmp_path), repo_root=tmp_path)
-    assert result["refused"] == "bad-request" and "session_id is required" in result["reason"]
+    assert result["refused"] == "bad-request" and "missing session_id, caller, backend" in result["reason"]
     assert seen == []
 
 
@@ -641,3 +641,83 @@ def test_after_run_is_accepted_and_a_queued_answer_is_returned_without_firing(pa
         "backend": "codex", "executor": "headless", "notify_to": "sess-1",
         "caller_session_id": "sess-1", "private_engine": None, "start": True,
     }
+
+
+MUSE_SID = "11111111-2222-3333-4444-555555555555"
+
+
+@pytest.fixture
+def muse_em(monkeypatch: pytest.MonkeyPatch):
+    """An interactive Muse EM whose registration classified `unknown` until `_adopt_interactive_muse` resolves it."""
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.session import external_registry
+
+    env = {"MUSE_SESSION_ID": MUSE_SID}
+    adopted = {"role": "em"}
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: env)
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(MUSE_SID, "unknown", env))
+    monkeypatch.setattr(authority, "_adopt_interactive_muse", lambda c: c._replace(role=adopted["role"]), raising=False)
+    monkeypatch.setattr(external_registry, "lookup", lambda sid, *a: {"session_id": sid, "provider": "muse"})
+    return adopted
+
+
+def test_muse_em_omitting_caller_and_backend_mints_a_run(tmp_path: Path, muse_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
+    assert "refused" not in result and result["run_id"] == "run-abc123"
+    assert result["fire_params"]["backend"] == "muse" and result["fire_params"]["caller_session_id"] == MUSE_SID
+    assert seen[0]["session_id"] == MUSE_SID
+
+
+def test_muse_em_with_its_own_session_id_gets_caller_and_family(tmp_path: Path, muse_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": MUSE_SID, "fire": False}, tmp_path)
+    assert "refused" not in result and result["fire_params"]["backend"] == "muse"
+
+
+def test_muse_family_is_unresolved_when_the_row_and_provider_env_name_none(tmp_path: Path, muse_em, seen, monkeypatch) -> None:
+    from coordinator_core.session import external_registry
+
+    monkeypatch.setattr(external_registry, "lookup", lambda *a: None)
+    result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
+    assert result["refused"] == "bad-request" and "caller" in result["reason"] and "backend" in result["reason"]
+    assert seen == []
+
+
+def test_muse_provider_env_names_the_family_when_the_row_names_none(tmp_path: Path, muse_em, seen, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.session import external_registry
+
+    env = {"MUSE_SESSION_ID": MUSE_SID, "COORDINATOR_AGENT_PROVIDER": "muse"}
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: env)
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(MUSE_SID, "unknown", env))
+    monkeypatch.setattr(external_registry, "lookup", lambda *a: None)
+    result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
+    assert "refused" not in result and result["fire_params"]["backend"] == "muse"
+
+
+def test_muse_identity_is_not_filled_for_another_sessions_claim(tmp_path: Path, muse_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": "another-session", "fire": False}, tmp_path)
+    assert result["refused"] == "bad-request" and "backend" in result["reason"]
+    assert seen == []
+
+
+def test_muse_caller_the_adoption_refuses_stays_unresolved(tmp_path: Path, muse_em, seen) -> None:
+    muse_em["role"] = "unknown"
+    result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
+    assert result["refused"] == "bad-request"
+    assert "session_id" in result["reason"] and "caller" in result["reason"] and "backend" in result["reason"]
+    assert seen == []
+
+
+def test_several_missing_identity_fields_are_named_in_one_refusal(params, seen) -> None:
+    del params["session_id"], params["caller"]
+    result = _dispatch(params)
+    assert result["refused"] == "bad-request"
+    assert all(name in result["reason"] for name in ("session_id", "caller", "backend"))
+    assert seen == []
+
+
+def test_the_gate_names_every_missing_required_field_at_once(tmp_path: Path) -> None:
+    reply = gates.submit_ask(ask="x", ask_source="pm", evaluate=lambda payload: pytest.fail("gates ran"))
+    assert reply["refused"] == "bad-request"
+    assert all(name in reply["reason"] for name in ("session_id", "caller", "cwd"))
+    assert gates.submit_ask(ask="x", ask_source="pm", session_id="s", cwd=str(tmp_path))["reason"] == "caller is required."

@@ -605,6 +605,34 @@ def adopt_grok_session(session_id: str, env: "Mapping[str, str] | None" = None, 
         return None
 
 
+def adopt_muse_session(session_id: str, env: "Mapping[str, str] | None" = None, directory: Path | None = None) -> dict | None:
+    """Rebind a Muse session whose registration classified `unknown`, from observed evidence.
+
+    The evidence is the session's own registry row: its recorded pid is still a live Muse host
+    whose argv classifies `em`. A headless or `exec` host, a dead pid or a pid reused by another
+    program leaves the row untouched. Returns the row, or None.
+    """
+    import psutil
+    try:
+        from coordinator_core.session.agent_role import observed_muse_audience
+        sid = _sid(session_id)
+        row = lookup(sid, directory)
+        if not isinstance(row, dict) or row.get("session_id") != sid or row.get("provider") != "muse":
+            return None
+        pid, cwd = row.get("pid"), row.get("cwd")
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or not isinstance(cwd, str) \
+                or not Path(cwd).is_absolute():
+            return None
+        host = psutil.Process(pid)
+        if not host.is_running() or not _is_muse_host(host) or observed_muse_audience(host.cmdline()) != "em":
+            return None
+        payload = {"session_id": sid, "cwd": cwd, "provider": "muse", "hook_event_name": "SessionStart",
+                   "source": "startup"}
+        return register_current(payload, directory, env=dict(env or {}), host_process=host)
+    except (psutil.Error, OSError, ValueError, TypeError, AttributeError, ImportError):
+        return None
+
+
 def adopt_vibe_session(session_id: str, env: "Mapping[str, str] | None" = None, directory: Path | None = None,
                        *, vibe_home_dir: Path | None = None) -> dict | None:
     """Bind an interactive Vibe session whose SessionStart registration never landed, from observed evidence.

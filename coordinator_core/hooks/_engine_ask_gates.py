@@ -146,10 +146,10 @@ def submit_ask(
         return _refused("bad-request", "Submit exactly one of ask, sizing.")
     if ask is not None and source not in ASK_SOURCES:
         return _refused("bad-request", f"ask_source must be one of: {', '.join(ASK_SOURCES)}; got {ask_source!r}.")
-    if session is None:
-        return _refused("bad-request", "session_id is required.")
-    if who is None:
-        return _refused("bad-request", "caller is required.")
+    absent = [name for name, value in (("session_id", session), ("caller", who)) if value is None]
+    if absent:
+        absent += ["cwd"] if where is None else []
+        return _refused("bad-request", f"{', '.join(absent)} {'is' if len(absent) == 1 else 'are'} required.")
     if where is None or not Path(where).is_absolute() or not Path(where).is_dir():
         return _refused("bad-request", f"cwd must be an absolute existing directory; got {cwd!r}.")
 

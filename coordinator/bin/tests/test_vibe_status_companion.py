@@ -138,6 +138,26 @@ def test_cost_counts_cached_input_once_at_its_own_rate(tmp_path: Path):
     assert usd == pytest.approx((7983 * 0.5 + 20 * 1.5 + 3072 * 0.1) / 1e6) and partial is False
 
 
+def test_an_unpriced_mistral_large_session_shows_an_estimated_cost_and_a_config_price_still_wins(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-0000000000a1"
+    _make_session(tmp_path, sid, model="mistral-large-4-0")
+    _journal(tmp_path, sid, _call("a", model="mistral-large-4-0"))
+    owner = lambda s: _owner(s)
+    line = vsc.status_line(sid, tmp_path, resolve_owner=owner)
+    assert line.split(" · ")[-1] == f"~${(7983 * 0.5 + 20 * 1.5 + 3072 * 0.5) / 1e6:.2f}"
+    assert vsc.rates_from_config(tmp_path)("mistral-large-4-0").source.startswith("estimate:")
+    _prices(tmp_path, '[[models]]\nname = "mistral-large-4-0"\ninput_price = 100\noutput_price = 100\n')
+    assert vsc.status_line(sid, tmp_path, resolve_owner=owner).split(" · ")[-1] == "~$1.11"
+
+
+def test_a_model_family_with_no_price_and_no_estimate_stays_unknown(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-0000000000a2"
+    _make_session(tmp_path, sid, model="deepseek-v4-1-flash-1017")
+    _journal(tmp_path, sid, _call("a", model="deepseek-v4-1-flash-1017"))
+    assert vsc.rates_from_config(tmp_path)("deepseek-v4-1-flash-1017") is None
+    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: _owner(s)).split(" · ")[-1] == "unknown"
+
+
 def test_cached_price_defaults_to_the_input_price(tmp_path: Path):
     _prices(tmp_path, '[[models]]\nname = "m1"\ninput_price = 2\noutput_price = 4\n')
     assert vsc.rates_from_config(tmp_path)("m1").cache_read_per_million == 2.0
@@ -532,3 +552,10 @@ def test_without_an_explicit_root_the_run_time_resolver_root_is_used_when_stampe
     placed.clear()
     vsc._engine_ready()
     assert placed == ["ladder"]
+
+
+def test_a_registered_session_with_no_call_yet_shows_zero_dollars_while_an_unknown_session_stays_unknown(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-0000000000c1"
+    _make_session(tmp_path, sid)
+    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None).endswith("~$0.00")
+    assert vsc.status_line("947d8f79-0000-0000-0000-0000000000c2", tmp_path, resolve_owner=lambda s: None).endswith("unknown")

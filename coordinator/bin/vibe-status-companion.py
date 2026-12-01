@@ -228,8 +228,25 @@ def model_usages(calls: list[dict], default_model: str | None, rates_for) -> tup
     )
 
 
+ESTIMATED_RATES = {"mistral-large": (0.5, 1.5)}
+
+
+def estimated_rates(model: str) -> object | None:
+    """The stand-in EffectiveRates for a model family Vibe's config leaves unpriced, else None.
+
+    trap: an estimate, not a quote; a `[[models]]` price always wins, and only a family named in ESTIMATED_RATES matches.
+    """
+    from coordinator_core.tui_status.session_status import EffectiveRates
+
+    for prefix, (inp, out) in ESTIMATED_RATES.items():
+        if model.startswith(prefix):
+            return EffectiveRates(f"estimate: {prefix} list rate, no [[models]] price in config.toml", inp, out, inp)
+    return None
+
+
 def rates_from_config(home: Path) -> "Callable[[str], object | None]":
-    """A resolver model-name -> EffectiveRates from `[[models]]` price keys (USD per million tokens), None when unpriced.
+    """A resolver model-name -> EffectiveRates from `[[models]]` price keys (USD per million tokens), else the
+    family estimate, else None when unpriced.
 
     `cached_input_price` unset bills cache reads at `input_price`, as Vibe's schema declares; no
     cache-write price exists, so a nonzero cache-write count leaves the model's cost unknown.
@@ -250,7 +267,7 @@ def rates_from_config(home: Path) -> "Callable[[str], object | None]":
                 if len(nums) != 3:
                     return None
                 return EffectiveRates(f"{home / 'config.toml'} [[models]] {model}", float(inp), float(out), float(cached))
-        return None
+        return estimated_rates(model)
 
     return resolve
 
@@ -351,6 +368,8 @@ def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store
     meta = session_meta(home, sid)
     model = meta_model(meta)
     calls = journal_calls(home, sid)
+    if calls is None and meta and not (home / "logs" / "session" / "unified" / sid / "journal").exists():
+        calls = []
     usd, partial = (None, False)
     if calls is not None:
         usd, partial = usage_usd(model_usages(calls, model, rates_from_config(home)))

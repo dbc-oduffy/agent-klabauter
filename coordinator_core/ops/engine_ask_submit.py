@@ -5,7 +5,7 @@ Wire params: `ask` xor `sizing`; `ask_source` ("pm" | "relayed", required with `
 `caller` (identity string) required; absolute `cwd` defaults to the op's repo root when omitted. A
 launcher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent,
 `COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`
-from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent. Optional
+from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and an interactive Muse EM (`MUSE_SESSION_ID` equal to its session) is filled in with `<provider>-em` from its registry row. An identity left unresolved is refused once, naming every missing field. Optional
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
 `em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
@@ -47,11 +47,50 @@ _KNOWN_KEYS = frozenset(
 )
 
 
+def _present(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _muse_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
+    """(session id, backend family) of the invoking interactive Muse EM, else None.
+
+    Qualifies only through `_adopt_interactive_muse`; the family comes from the session's registry row
+    provider, else `COORDINATOR_AGENT_PROVIDER`, and must be a member of BACKENDS. A `claimed_sid`
+    must equal the invoking session."""
+    from coordinator_core.session.caller_env import effective_caller_env
+
+    if not effective_caller_env().get("MUSE_SESSION_ID"):
+        return None
+    from coordinator_core.ops.workflow_fire import authority
+
+    principal = authority.caller_principal(str(repo_root) if repo_root else None)
+    if principal.role != "em":
+        principal = authority._adopt_interactive_muse(principal)
+    if principal.role != "em" or not principal.session_id or (claimed_sid is not None and claimed_sid != principal.session_id):
+        return None
+    if principal.env.get("MUSE_SESSION_ID") is None:
+        return None
+    try:
+        from coordinator_core.session import external_registry
+
+        row = external_registry.lookup(principal.session_id)
+    except (ImportError, OSError, ValueError, TypeError):
+        row = None
+    for candidate in (row.get("provider") if isinstance(row, dict) else None, principal.env.get("COORDINATOR_AGENT_PROVIDER")):
+        if isinstance(candidate, str) and candidate in BACKENDS:
+            return principal.session_id, candidate
+    return None
+
+
 def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
-    """Resolve an omitted identity from a bound launch grant or the registered native Codex EM."""
+    """Resolve an omitted identity from a bound launch grant, the registered native Codex EM or an adopted Muse EM."""
     sid = params.get("session_id")
-    if isinstance(sid, str) and sid.strip():
-        if repo_root is not None and not (isinstance(params.get("cwd"), str) and params["cwd"].strip()):
+    if _present(sid):
+        if not _present(params.get("caller")) and "backend" not in params:
+            muse = _muse_em_family(repo_root, sid.strip())
+            if muse:
+                params = dict(params, caller=f"{muse[1]}-em")
+        if repo_root is not None and not _present(params.get("cwd")):
             root = Path(repo_root)
             return dict(params, cwd=str(root.parent if root.name == ".git" else root))
         return params
@@ -64,16 +103,19 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
         family = next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, env_sid, f)), None)
         if family is None:
             return params
-    else:
-        env_sid = env.get("CODEX_THREAD_ID")
-        if not env_sid:
-            return params
+    elif env.get("CODEX_THREAD_ID"):
+        env_sid = env["CODEX_THREAD_ID"]
         from coordinator_core.ops.workflow_fire.authority import caller_principal
 
         principal = caller_principal(str(repo_root) if repo_root else None)
         if principal.session_id != env_sid or principal.role != "em":
             return params
         family = "codex"
+    else:
+        muse = _muse_em_family(repo_root)
+        if muse is None:
+            return params
+        env_sid, family = muse
     filled = dict(params, session_id=env_sid)
     if not (isinstance(params.get("caller"), str) and params["caller"].strip()):
         filled["caller"] = f"{family}-em"
@@ -164,12 +206,17 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
     target = params.get("notify_to", params.get("session_id"))
     executor = params.get("executor", "headless")
     backend = params["backend"] if "backend" in params else _caller_family(params.get("caller"))
-    identified = isinstance(params.get("session_id"), str) and bool(params["session_id"].strip())
-    backend_pending = backend is None and "backend" not in params and not identified
-    if backend is None and "backend" not in params and identified:
+    missing = [name for name in ("session_id", "caller") if not _present(params.get(name))]
+    if backend is None and "backend" not in params:
+        missing.append("backend")
+    if missing:
+        hint = f"backend omitted and caller {params.get('caller')!r} names no family; pass backend ({'|'.join(BACKENDS)})."
+        if missing == ["backend"]:
+            return {"refused": "bad-request", "reason": hint}
         return {"refused": "bad-request",
-                "reason": f"backend omitted and caller {params.get('caller')!r} names no family; pass backend ({'|'.join(BACKENDS)})."}
-    if executor not in ("headless", "claude") or (backend not in BACKENDS and not backend_pending):
+                "reason": f"Identity unresolved: missing {', '.join(missing)}. Pass each, or run from an EM session the engine can authenticate. "
+                          f"backend is one of {'|'.join(BACKENDS)} and is omitted only when caller names a family."}
+    if executor not in ("headless", "claude") or backend not in BACKENDS:
         return {"refused": "bad-request", "reason": f"executor must be headless or claude; backend must be {'|'.join(BACKENDS)}."}
     if target is not None and (not isinstance(target, str) or not target.strip()):
         return {"refused": "bad-request", "reason": "notify_to must be a non-empty peer name."}
