@@ -71,6 +71,10 @@ def _run_install(tmp_path: Path, monkeypatch, bin_dst: Path) -> None:
         _write(ch_bin / f, f"ch-source-content::{f}\n")
 
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(_REPO_ROOT))
+    # trap: the checkout carries no engine stamp, so the env var alone never resolves to it.
+    monkeypatch.setattr(
+        substrate, "_engine_root_or_raise", lambda: (str(_REPO_ROOT), "resolved-engine"),
+    )
     # A box with a published engine writes <name>.exe door images, which would
     # make bare-name is_file checks machine-dependent. Published-root door
     # coverage lives in install/tests/test_door_image_currency.py.

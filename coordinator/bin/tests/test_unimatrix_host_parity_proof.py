@@ -34,17 +34,20 @@ class ScriptedHost:
     """A stand-in TUI: chrome with the name on the bottom row, answers by prompt shape."""
 
     def __init__(self, clock, name=NAME, chrome=True, knows=True, skills=("consolidate-git", "pickup", "sizing"),
-                 replies=True):
+                 replies=True, bar_row=hp.ROWS, title_name=False, lose_bar_on_scroll=False):
         self.clock, self.name, self.chrome, self.knows = clock, name, chrome, knows
         self.skills, self.replies = skills, replies
+        self.bar_row, self.lose_bar_on_scroll, self.bar_lost = bar_row, lose_bar_on_scroll, False
         self.typed, self.reaped, self.turns = "", False, 0
-        self.out = [b"\x1b[2J\x1b[H\x1b]0;Vibe\x07> \r\n"]
+        title = name if title_name else "Vibe"
+        self.out = [f"\x1b[2J\x1b[H\x1b]0;{title}\x07> \r\n".encode()]
         self.out.append(self._status())
 
     def _status(self):
-        if not self.chrome:
+        if not self.chrome or self.bar_lost:
             return b""
-        return f"\x1b7\x1b[40;1H\x1b[2K{self.name} ctx {self.turns}% ~$0.0{self.turns}\x1b8".encode()
+        return (f"\x1b7\x1b[{self.bar_row};1H\x1b[2K{self.name} ctx {self.turns}% ~$0.0{self.turns}\x1b8"
+                .encode())
 
     def read(self, timeout):
         if self.out:
@@ -53,6 +56,11 @@ class ScriptedHost:
         return b""
 
     def write(self, data):
+        if data in (hp.PAGE_UP, hp.PAGE_DOWN):
+            if self.lose_bar_on_scroll:
+                self.bar_lost = True
+                self.out.append(f"\x1b7\x1b[{self.bar_row};1H\x1b[2K\x1b8".encode())
+            return
         if data == b"\r":
             self._answer(self.typed)
             self.typed = ""
@@ -68,6 +76,8 @@ class ScriptedHost:
             reply = "\r\n".join(self.skills)
         elif "Invoke the consolidate-git" in text:
             reply = SKILL_DESC
+        elif "Print the numbers" in text:
+            reply = "\r\n".join(str(n) for n in range(1, hp.ROWS + 31))
         elif "unimatrix-send --to" in text:
             nonce = re.search(r"\[parity (\w+)\]", text).group(1)
             reply = ("got " + "ACK-" + nonce[::-1]) if self.replies else "no reply yet"
@@ -242,6 +252,51 @@ def test_name_only_in_the_answer_is_not_screen_name(skills_root):
     proof = prover(Clock(), skills_root, chrome=False)[0].run()
     assert proof.results["own_name"].ok
     assert not proof.results["screen_name"].ok and not proof.ok
+
+
+def test_a_name_in_the_title_alone_is_not_screen_name(skills_root):
+    proof = prover(Clock(), skills_root, chrome=False, title_name=True)[0].run()
+    res = proof.results["screen_name"]
+    assert not res.ok and "idle=not on the last row" in res.detail and NAME in res.detail
+
+
+def test_a_bar_lost_on_scroll_fails_screen_name_and_says_where(skills_root):
+    proof = prover(Clock(), skills_root, lose_bar_on_scroll=True)[0].run()
+    res = proof.results["screen_name"]
+    assert not res.ok
+    assert "idle=on the last row; after a turn=on the last row" in res.detail
+    assert "after PageUp not on the last row" in res.detail
+    assert "--- after scrolling ---" in res.screen
+
+
+def test_a_footer_above_the_last_row_is_not_screen_name(skills_root):
+    proof = prover(Clock(), skills_root, bar_row=hp.ROWS - 1)[0].run()
+    assert not proof.results["screen_name"].ok and proof.results["own_name"].ok
+
+
+def test_screen_name_saves_idle_turn_and_scroll_screens_with_the_bar_on_the_last_row(skills_root):
+    proof = prover(Clock(), skills_root)[0].run()
+    res = proof.results["screen_name"]
+    assert res.ok, res.detail
+    for marker in ("--- idle ---", "--- after a turn ---", "--- after scrolling ---",
+                   "[after numbered lines]", "[after PageUp]", "[after PageDown]"):
+        assert marker in res.screen
+    assert res.screen.count(NAME) >= 5
+
+
+def test_a_row_that_joins_after_the_first_prompt_fails_screen_name_at_idle_and_says_so(skills_root):
+    proof = prover(Clock(), skills_root, late_roster=True)[0].run()
+    res = proof.results["screen_name"]
+    assert not res.ok and "joined the roster only after the first prompt" in res.detail
+
+
+def test_screen_alternate_screen_is_blank_unscrolled_and_restores_the_main_grid():
+    s = hp.Screen(3, 10)
+    s.feed(b"main\x1b[?1049hALT\r\n\r\n\r\nmore")
+    assert "main" not in s.lines() and s.history == []
+    assert s.last_row() == "more"
+    s.feed(b"\x1b[?1049l")
+    assert s.lines()[0] == "main" and s.last_row() == ""
 
 
 def test_session_that_does_not_know_its_name_fails_own_name(skills_root):

@@ -18,6 +18,8 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ipc import register_op
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import ask_contract as ac
+from coordinator_core.ops.dispatch_emit import research_belts as _belts
+from coordinator_core.ops.dispatch_emit import ue_mandatory_belt as _mandatory
 from coordinator_core.ops.dispatch_emit.research_belts import SLOT_END_OF_RUN, SLOT_PRE_PLANNING
 
 OP_NAME = "dispatch.research_belt_gate"
@@ -353,7 +355,7 @@ def _publish(run_dir: Path, found: list, basis: list, sizing: str, root: Path) -
     return written
 
 
-def _end_of_run(run_dir: Path, providers: list[dict], root: Path) -> dict:
+def _end_of_run(run_dir: Path, providers: list[dict], root: Path, *, binding: bool = False) -> dict:
     findings: list[dict] = []
     for p in providers:
         plugin = p["plugin"]
@@ -365,7 +367,39 @@ def _end_of_run(run_dir: Path, providers: list[dict], root: Path) -> dict:
             why = "is missing" if raw is None else "is empty" if not text.strip() else "holds no PASS, FINDING or MISS line"
             return _halt(ac.BELT_CAUSE_OUTPUT_MALFORMED, plugin, f"{plugin}: report {path.relative_to(root).as_posix()} {why}")
         findings += [{"plugin": plugin, "kind": kind, "text": line} for kind, line in rubric if kind != "PASS"]
+    if binding and findings:
+        first = findings[0]
+        return _halt(
+            ac.BELT_CAUSE_ALIGNMENT_FINDING, first["plugin"],
+            f"the end-of-run aligner reported {len(findings)} FINDING or MISS line(s); first: {first['text'][:200]}",
+            findings=findings)
     return _reply(VERDICT_OK, findings=findings)
+
+
+def _sizing_tshirt(sizing: str, root: Path) -> Optional[str]:
+    """`estimate.tshirt` of the sizing at `sizing` under `root`, or None when unreadable."""
+    if not sizing:
+        return None
+    try:
+        doc = yaml.safe_load((root / sizing).read_text(encoding="utf-8"))
+        value = (doc.get("estimate") or {}).get("tshirt")
+    except (OSError, ValueError, AttributeError, yaml.YAMLError):
+        return None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _mandatory_miss(slot: str, rows: list[dict], tshirt: Any, sizing: str, root: Path) -> Optional[dict]:
+    """The `declaration_missing` halt when `slot` is mandatory for this run and no provider reached the gate."""
+    size = tshirt if isinstance(tshirt, str) and tshirt.strip() else _sizing_tshirt(sizing, root)
+    miss = _mandatory.missing_mandatory(_mandatory.mandatory_slots(root, size), {slot: rows})
+    if not any(s == slot for s, _ in miss):
+        return None
+    declared = _belts.resolve(slot, root, writes=())["providers"]
+    if declared:
+        why = f"{', '.join(p['plugin'] for p in declared)} declares the {slot} agent but it was size-gated out at {size or 'unknown size'}"
+    else:
+        why = f"no installed plugin declares a {slot} agent"
+    return _halt(_mandatory.CAUSE_DECLARATION_MISSING, None, f"a UE repo run owes a {slot} research belt: {why}")
 
 
 @register_op(OP_NAME)
@@ -374,10 +408,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     Params: ``run_id``, ``slot`` (`pre-planning` or `end-of-run`), ``providers`` (the resolver's provider
     rows), ``sizing`` (the run's sizing path; owed by pre-planning), optional ``research`` (true: the run
-    has no building step, so `corpus-basis.md` is not owed). The root is the `repo_root` argument, never a param. Returns ``{verdict:
+    has no building step, so `corpus-basis.md` is not owed), optional ``tshirt`` (the run's size at fire
+    time; absent, `estimate.tshirt` of ``sizing`` is read, and an unknown size in a UE repo counts as M or above).
+    In a UE repo a run at M or above owes both slots: no provider halts `declaration_missing`, and an end-of-run FINDING or MISS halts `alignment_finding`. The root is the `repo_root` argument, never a param. Returns ``{verdict:
     ok|research_belt|refused, cause, plugin, decision_ids, low_confidence_ids, gap_ids, commissions, thin,
     findings, message?, written?}``; a ``refused`` reply also carries ``ok: false`` and ``error``: ``cause`` is one of `ask_contract.BELT_CAUSES` on a halt; ``thin``
-    rows are routed flags and never halt; end-of-run ``findings`` are reported and never halt. Writes
+    rows are routed flags and never halt; end-of-run ``findings`` are reported and never halt, except in a UE repo at M or above, where a FINDING or MISS line halts `alignment_finding`. Writes
     only the pre-planning run-level files, and only on ok.
     """
     params = params if isinstance(params, dict) else {}
@@ -400,10 +436,16 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if absent:
         names = ", ".join(absent)
         return _halt(ac.BELT_CAUSE_AGENT_MISSING, names, f"the selected agent is not installed for: {names}")
+    size = params.get("tshirt") if isinstance(params.get("tshirt"), str) and params["tshirt"].strip() else _sizing_tshirt(sizing, root)
+    if not rows:
+        miss = _mandatory_miss(slot, rows, size, sizing, root)
+        if miss is not None:
+            return miss
+    binding = bool(_mandatory.mandatory_slots(root, size))
     run_dir = root / "state" / "warp" / run_id
     if slot == SLOT_PRE_PLANNING:
         return _pre_planning(run_dir, rows, sizing, bool(params.get("research")), root) if rows else _reply(VERDICT_OK)
-    return _end_of_run(run_dir, rows, root) if rows else _reply(VERDICT_OK)
+    return _end_of_run(run_dir, rows, root, binding=binding) if rows else _reply(VERDICT_OK)
 
 
 def _refused(message: str) -> dict:

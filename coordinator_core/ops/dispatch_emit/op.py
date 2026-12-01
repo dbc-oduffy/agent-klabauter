@@ -2884,6 +2884,9 @@ def _dispatch_emit_body(
     refusal = validate_params("dispatch.emit", params, _PARAM_FIELDS)
     if refusal is not None:
         return refusal
+    blocked = _ue_run_block_refusal(params, repo_root)
+    if blocked is not None:
+        return {"error": blocked}
     from coordinator_core.ops.dispatch_emit.fanout_cost import FANOUT_GROUP_MODES, read_fanout
 
     fanout_group = params.get("fanout_group")
@@ -4763,6 +4766,22 @@ def _repoint_fire_holds(root: Path, batons: "list[str]", script: Path) -> None:
         return
     for baton in batons:
         repoint_fire_hold(Path(root), baton, cite)
+
+
+def _ue_run_block_refusal(params: dict, repo_root: Optional[Path]) -> Optional[str]:
+    """The run-block refusal for the repo this emit composes for (`target_root`, else the request root, else the
+    `.git` ancestor of the plan, sizing or inventory path), or None. Never the engine's own checkout."""
+    from coordinator_core.ops.dispatch_emit import ue_mandatory_belt
+
+    target = params.get("target_root") or repo_root
+    if not target:
+        for value in (aliased_param(params, "plan_path", "plan"), params.get("sizing_path"), params.get("from_sizing"), params.get("inventory_path")):
+            if isinstance(value, str) and value.strip():
+                target = _repo_root_for_plan(value)
+                break
+    if not target:
+        return None
+    return ue_mandatory_belt.run_block_refusal(target)
 
 
 def _sizing_root(params: dict, repo_root: Optional[Path], sizing_path: str) -> Path:

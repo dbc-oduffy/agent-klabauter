@@ -375,6 +375,27 @@ def compose_roadmap_script(
         " and return its estimate.tshirt as tshirt and its route as route.",
     )
 
+    from coordinator_core.ops.dispatch_emit import research_belt_legs as belt_legs
+    from coordinator_core.ops.dispatch_emit import ue_mandatory_belt
+
+    belt_pre, belt_end, belt_issues = ac._resolve_belts(repo_root, [], sizing_rel)
+    belt_mandatory = bool(ue_mandatory_belt.mandatory_slots(repo_root, None))
+    belt = bool(belt_pre or belt_end or belt_mandatory)
+    belt_args = dict(repo_root=repo_root, ask_text="roadmap-blitz run", mandatory=belt_mandatory)
+    belt_decls = (
+        [*belt_legs.prelude_js(belt_pre, belt_end, issues=belt_issues, mandatory=belt_mandatory), ac._BELT_PICK_JS]
+        if belt else []
+    )
+    belt_pre_lines = (
+        ["  " + l for l in ac._belt_leg_lines(belt_legs.pre_planning_leg_js(belt_pre, phase="gate", **belt_args), belt_pre)]
+        if belt else []
+    )
+    belt_end_lines = (
+        ["  " + l for l in ac._belt_leg_lines(
+            belt_legs.end_of_run_leg_js(belt_end, changed_paths_js="[]", phase="commit", **belt_args), belt_end)]
+        if belt else []
+    )
+
     b: list[str] = [
         f"  const REPO_ROOT = {lit(repo_root)};",
         f"  const _runId = {lit(run_id)};",
@@ -397,6 +418,7 @@ def compose_roadmap_script(
             head=head, anchor=anchor, script_path=script_path, repo_root=repo_root, run_id=run_id,
         ),
         ac.brief_clause_decl_js(),
+        *belt_decls,
         *_shadowed_stage(ROADMAP_STAGE_FN, rb_fn),
         *(_shadowed_stage(PLAN_BLITZ_STAGE_FN, plan_blitz_fn) if plan_blitz_fn else []),
         "  phase('gate');",
@@ -407,10 +429,12 @@ def compose_roadmap_script(
         "'the gate returned no arm and no halt; refire to re-run the gate: ' + "
         f"{ac._refire_js(None)})), sizing: _sizingRel, run_id: _runId }}; }}",
         f"  if (!_halted && _gate.arm !== {lit('roadmap')}) {{ {halt(lit('sizing resolved to a non-roadmap arm in the roadmap script'))} }}",
+        *belt_pre_lines,
         *roadmap_stage_lines(
             repo_root=repo_root, run_id=run_id, interaction_mode=interaction_mode,
             plan_blitz_args=plan_blitz_args, script_path=script_path,
         ),
+        *belt_end_lines,
         *ac.roadmap_commit_lines(
             head=head, anchor=anchor, repo_root=repo_root, run_id=run_id, script_path=script_path
         ),
@@ -420,7 +444,8 @@ def compose_roadmap_script(
         "  _refireNextAction();",
         "  return { arm: 'roadmap', sizing: _sizingRel, run_id: _runId, roadmap: _rb, ready: _ready, "
         f"{NOT_FIRED_KEY}: _commit?.fanout?.{NOT_FIRED_KEY} ?? _unfired, "
-        "commit: _commit, fanout: _commit?.fanout ?? null, next_action: _nextAction, halted_by: _halted };",
+        "commit: _commit, fanout: _commit?.fanout ?? null, next_action: _nextAction, halted_by: _halted"
+        + (", research_belt: _beltReport" if belt else "") + " };",
     ]
     titles = roadmap_phase_titles(rb_phases, plan_blitz_phases)
     meta = with_fanout(

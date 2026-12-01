@@ -193,12 +193,14 @@ def pre_planning(repo_root: Path, sizing: dict | None, writes=()) -> dict | None
 
     `providers` are the installed pre-planning declarations that match `writes` (plus the paths the
     sizing's own `writes` cites) and whose size gate admits the sizing; `gate` names the op that
-    validates their output. None when no provider is admitted, so such a baton binds no key.
-    Never raises.
+    validates their output. None when no provider is admitted, so such a baton binds no key, except in a
+    UE repo at M or above (`ue_mandatory_belt.mandatory_slots`): there the arg is `{providers, issues, gate,
+    tshirt}` even with no provider, so the gate op halts `declaration_missing`. Never raises.
     """
     try:
         from coordinator_core.ops.dispatch_emit import research_belts as rb
         from coordinator_core.ops.dispatch_emit.research_belt_gate_op import OP_NAME
+        from coordinator_core.ops.dispatch_emit.ue_mandatory_belt import mandatory_slots
 
         doc = sizing if isinstance(sizing, dict) else {}
         estimate = doc.get("estimate")
@@ -210,10 +212,13 @@ def pre_planning(repo_root: Path, sizing: dict | None, writes=()) -> dict | None
         research_item = doc.get("route") == "research"
         providers = [p for p in found["providers"] if rb.size_allows(p, tshirt, research_item=research_item)]
         issues = list(found["issues"])
+        mandatory = bool(mandatory_slots(repo_root, tshirt))
     except Exception:
         return None
     if not providers:
-        return None
+        if not mandatory:
+            return None
+        return {"providers": [], "issues": issues, "gate": OP_NAME, "tshirt": str(tshirt).strip() if tshirt else None}
     return {"providers": providers, "issues": issues, "gate": OP_NAME}
 
 

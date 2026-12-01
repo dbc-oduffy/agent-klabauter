@@ -7147,7 +7147,10 @@ def resolve_plan_belts(
 
     pre, pre_issues = pick(_belts.SLOT_PRE_PLANNING)
     end, end_issues = pick(_belts.SLOT_END_OF_RUN)
-    if not (pre or end):
+    from coordinator_core.ops.dispatch_emit import ue_mandatory_belt as _ue_mandatory
+
+    mandatory = bool(_ue_mandatory.mandatory_slots(root, tshirt))
+    if not (pre or end or mandatory):
         return None
     run_id = _belt_run_id(script_path, plan_path)
     return ResearchBelts(
@@ -7155,6 +7158,7 @@ def resolve_plan_belts(
         repo_root=root.as_posix(), sizing_rel=sizing_rel,
         ask_text=f"Execute the plan {plan_path}: {title}" if plan_path else title,
         research=False, pre_mode=PRE_GATE_ONLY if pre and _found_material_present(root, run_id) else PRE_RUN,
+        mandatory=mandatory, tshirt=str(tshirt or "").strip(),
     )
 
 
@@ -7543,6 +7547,7 @@ def compose_script(
         belt_pre = _belt_legs.pre_planning_leg_js(
             belts.pre, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=_pc.BELT_PRE_PHASE,
             research=False, spawn=belts.pre_mode == _pc.PRE_RUN,
+            mandatory=belts.mandatory, tshirt_js=belts.tshirt_js,
         )
         belt_agents = (len(belts.pre) if belt_pre and belts.pre_mode == _pc.PRE_RUN else 0) + (
             len(belts.end) if terminal_commit else 0
@@ -7553,7 +7558,7 @@ def compose_script(
                     f"  const _runId = {_js_string_literal(belt_run_id)};",
                     f"  const _sizingRel = {_js_string_literal(belts.sizing_rel)};",
                     f"  const REPO_ROOT = {_js_string_literal(belts.repo_root)};",
-                    *_belt_legs.prelude_js(belts.pre, belts.end, issues=belts.issues),
+                    *_belt_legs.prelude_js(belts.pre, belts.end, issues=belts.issues, mandatory=belts.mandatory),
                     *(["  " + line if line else line for line in belt_pre]),
                     "  if (_halted && typeof _halted === 'object') Object.defineProperty(_halted, 'toString', "
                     "{ value: () => String(_halted.reason ?? _halted.halted), enumerable: false, configurable: true });",
@@ -7838,10 +7843,11 @@ def compose_script(
         marker_rows, marker_pathspecs, marker_prefixes = _widen_marker_scope(
             flat_rows, row_pathspecs, row_prefixes, commit_scope, repo_root
         )
-    if belts_on and belts.end and terminal_commit:
+    if belts_on and (belts.end or belts.mandatory) and terminal_commit:
         belt_changed = list(dict.fromkeys(p for paths in marker_pathspecs.values() for p in paths))
         belt_end = _belt_legs.end_of_run_leg_js(
             belts.end, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=_pc.BELT_END_PHASE,
+            mandatory=belts.mandatory, tshirt_js=belts.tshirt_js,
         )
         phase_titles.append(_pc.BELT_END_PHASE)
         body_blocks.append(

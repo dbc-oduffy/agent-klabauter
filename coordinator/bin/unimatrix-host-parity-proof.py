@@ -5,8 +5,8 @@
 
 Five checks, each pass or fail with the rendered screen text: roster (a new live row appears),
 own_name (the session states its roster name, again after resume), skills (the coordinator skills
-are listed and consolidate-git is invoked), screen_name (the name is chrome on the rendered screen
-at idle and after a turn, not a prompt echo or the session's answer), round_trip (a message the
+are listed and consolidate-git is invoked), screen_name (the name is on the last physical row at idle,
+after a turn and after scrolling; a title, a footer above the last row or an answer never counts), round_trip (a message the
 session sends to --peer is answered). Exit 0 only when all five pass; no --peer fails round_trip.
 POSIX uses `pty`; Windows uses ConPTY through ctypes.
 """
@@ -55,7 +55,7 @@ FOREIGN_ENV = ("CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "
 
 
 class Screen:
-    """A small VT screen: cursor motion, erase, scroll regions, SGR ignored, OSC 0/2 title, UTF-8."""
+    """A small VT screen: cursor motion, erase, scroll regions, alternate screen, SGR ignored, OSC 0/2 title, UTF-8."""
 
     def __init__(self, rows: int = ROWS, cols: int = COLS) -> None:
         self.rows, self.cols = rows, cols
@@ -70,6 +70,7 @@ class Screen:
         self._buf = ""
         self._pending = b""
         self._wrap = False
+        self._alt: Optional[tuple] = None
 
     def feed(self, data: bytes) -> None:
         data = self._pending + data
@@ -181,7 +182,7 @@ class Screen:
     def _scroll_up(self, n: int) -> None:
         for _ in range(n):
             gone = "".join(self._grid.pop(self._top)).rstrip()
-            if self._top == 0:
+            if self._top == 0 and self._alt is None:
                 self.history.append(gone)
             self._grid.insert(self._bottom, [" "] * self.cols)
 
@@ -199,8 +200,11 @@ class Screen:
 
         self._wrap = False
         if private:
-            if final in "hl" and params[0] == "?" and 2004 in nums:
-                self.bracketed_paste = final == "h"
+            if final in "hl" and params[0] == "?":
+                if 2004 in nums:
+                    self.bracketed_paste = final == "h"
+                if {47, 1047, 1049} & set(nums):
+                    self._alternate(final == "h")
             return
         if final in "Hf":
             self.row, self.col = min(self.rows - 1, arg(0) - 1), min(self.cols - 1, arg(1) - 1)
@@ -267,12 +271,27 @@ class Screen:
         elif final == "u":
             self.row, self.col = self._saved
 
+    def _alternate(self, on: bool) -> None:
+        """?47/?1047/?1049: swap in a blank grid with no history; leaving restores the main grid and cursor."""
+        if on and self._alt is None:
+            self._alt = (self._grid, self.row, self.col, self._top, self._bottom, self._saved)
+            self._grid = [[" "] * self.cols for _ in range(self.rows)]
+            self.row = self.col = 0
+            self._top, self._bottom = 0, self.rows - 1
+        elif not on and self._alt is not None:
+            self._grid, self.row, self.col, self._top, self._bottom, self._saved = self._alt
+            self._alt = None
+
     def _clear(self, row: int, lo: int, hi: int) -> None:
         for c in range(max(0, lo), min(self.cols, hi)):
             self._grid[row][c] = " "
 
     def lines(self) -> list[str]:
         return ["".join(r).rstrip() for r in self._grid]
+
+    def last_row(self) -> str:
+        """The last physical row of the visible grid."""
+        return "".join(self._grid[-1]).rstrip()
 
     def text(self) -> str:
         return "\n".join(self.lines()).rstrip("\n")
@@ -519,6 +538,12 @@ class Term:
         self.sleep(0.4)
         self.backend.write(b"\r")
 
+    def press(self, key: bytes) -> None:
+        """Send one key and let the screen settle."""
+        self.backend.write(key)
+        self.sleep(0.4)
+        self.settle(1.5, 10.0)
+
     def close(self) -> None:
         self.backend.reap()
 
@@ -597,6 +622,13 @@ def prompt_for_skills(nonce: str) -> str:
 
 def prompt_for_invoke(nonce: str, description: str) -> str:
     return f"[parity {nonce}] Invoke the consolidate-git skill, then reply with its description line verbatim."
+
+
+def prompt_for_scroll(nonce: str) -> str:
+    return f"[parity {nonce}] Print the numbers 1 to {ROWS + 30}, one per line, nothing else."
+
+
+PAGE_UP, PAGE_DOWN = b"\x1b[5~", b"\x1b[6~"
 
 
 def reply_token(nonce: str) -> str:
@@ -721,7 +753,7 @@ class Prover:
 
     def run(self) -> Proof:
         proof = Proof(self.host)
-        self.term, self.chrome_shapes = None, set()
+        self.term, self.chrome_shapes, self.joined_late = None, set(), False
         try:
             before = self.roster(self.env)
             term = self.term = self.launch()
@@ -739,6 +771,7 @@ class Prover:
                               idle_text)
                 else:
                     proof.name = late["name"]
+                    self.joined_late = True
                     proof.set("roster", False,
                               f"{late['name']} joined only after the first prompt, not at start",
                               idle_text)
@@ -824,18 +857,34 @@ class Prover:
         if not proof.name:
             proof.set("screen_name", False, "no roster name to look for")
             return
-        exclude = ("[parity",)
-        at_idle = names_in(idle, proof.name, exclude) or ([idle_title] if proof.name in idle_title else [])
-        nonce = uuid.uuid4().hex[:8]
-        self.ask(term, f"[parity {nonce}] Reply with the single word ready.")
-        later = term.screen.lines()
-        foot = [ln for ln in later if ln.strip()][-4:]
-        after = chrome_lines(idle, later, proof.name, exclude) or names_in(foot, proof.name, exclude) or (
-            [term.screen.title] if proof.name in term.screen.title else [])
-        proof.set("screen_name", bool(at_idle) and bool(after),
-                  f"idle={'visible' if at_idle else 'absent'}; after a turn={'visible' if after else 'absent'}"
-                  f" (title={term.screen.title!r})",
-                  "--- idle ---\n" + "\n".join(idle).rstrip() + "\n--- after a turn ---\n" + term.screen.text())
+
+        def on_last_row(row: str) -> bool:
+            return proof.name in row and "[parity" not in row
+
+        at_idle = on_last_row(idle[-1]) and not self.joined_late
+        self.ask(term, f"[parity {uuid.uuid4().hex[:8]}] Reply with the single word ready.")
+        turn_screen = term.screen.text()
+        after_turn = on_last_row(term.screen.last_row())
+        self.ask(term, prompt_for_scroll(uuid.uuid4().hex[:8]))
+        scrolled = {"after numbered lines": (on_last_row(term.screen.last_row()), term.screen.text())}
+        for label, key in (("after PageUp", PAGE_UP), ("after PageDown", PAGE_DOWN)):
+            term.press(key)
+            scrolled[label] = (on_last_row(term.screen.last_row()), term.screen.text())
+        after_scroll = all(ok for ok, _ in scrolled.values())
+
+        def shown(ok: bool) -> str:
+            return "on the last row" if ok else "not on the last row"
+
+        idle_note = ("absent: the name joined the roster only after the first prompt" if self.joined_late
+                     else shown(at_idle))
+        proof.set("screen_name", at_idle and after_turn and after_scroll,
+                  f"idle={idle_note}; after a turn={shown(after_turn)}; after scrolling="
+                  + ", ".join(f"{k} {shown(ok)}" for k, (ok, _) in scrolled.items())
+                  + f" (title={term.screen.title!r} never counts)",
+                  "--- idle ---\n" + "\n".join(idle).rstrip()
+                  + "\n--- after a turn ---\n" + turn_screen
+                  + "\n--- after scrolling ---\n"
+                  + "\n".join(f"[{k}]\n{text}" for k, (_, text) in scrolled.items()))
 
     def _round_trip(self, proof: Proof) -> None:
         term = self.term

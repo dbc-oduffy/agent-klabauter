@@ -14,6 +14,8 @@ from coordinator_core.ops.dispatch_emit import emit as _emit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     BELT_CAUSE_AGENT_FAILED,
     BELT_CAUSE_AGENT_MISSING,
+    BELT_CAUSE_ALIGNMENT_FINDING,
+    BELT_CAUSE_DECLARATION_MISSING,
     BELT_CAUSE_KNOWLEDGE_GAP,
     BELT_CAUSE_OUTPUT_MALFORMED,
     BELT_CAUSE_OUTPUT_MISSING,
@@ -118,18 +120,18 @@ async function _beltLeg(slot, providers, promptOf, opts) {
     else failures.push({ plugin: v.p.plugin, agent_type: v.p.agent_type, cause: v.cause, reason: v.reason, abstained: !!v.abstained });
   });
   let gate = null;
-  if (ran.length) {
+  if (__GATE_ON__) {
     const params = { run_id: _runId, slot, sizing: _sizingRel, repo_root: REPO_ROOT, research: !!opts.research,
-      providers: ran.map((p) => ({ plugin: p.plugin, agent_type: p.agent_type })) };
+      providers: ran.map((p) => ({ plugin: p.plugin, agent_type: p.agent_type }))__TSHIRT_PARAM__ };
     try { gate = await _beltGate(params, opts.phase); }
-    catch (e) { failures.push({ plugin: ran[0].plugin, agent_type: ran[0].agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate threw: ' + _beltQuote(e), 'output_malformed', texts[ran[0].plugin]) }); }
+    catch (e) { failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate threw: ' + _beltQuote(e), 'output_malformed', texts[__LEAD__.plugin]) }); }
     if (gate !== null || !failures.length) {
       const verdict = gate && typeof gate === 'object' ? gate.verdict : null;
       if (typeof verdict !== 'string' || !verdict) {
-        failures.push({ plugin: ran[0].plugin, agent_type: ran[0].agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate returned no verdict: ' + _beltQuote(gate), 'output_malformed', texts[ran[0].plugin]) });
+        failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'output_malformed', reason: _beltWithReply('the research-belt gate returned no verdict: ' + _beltQuote(gate), 'output_malformed', texts[__LEAD__.plugin]) });
       } else if (verdict !== 'ok') {
         const cause = _BELT_CAUSES.includes(gate.cause) ? gate.cause : 'output_malformed';
-        const hit = ran.find((p) => p.plugin === gate.plugin) ?? ran[0];
+        const hit = ran.find((p) => p.plugin === gate.plugin) ?? __LEAD__;
         failures.push({ plugin: hit.plugin, agent_type: hit.agent_type, cause, commissions: gate.commissions,
           reason: _beltWithReply(String(gate.reason ?? gate.message ?? ('the gate refused with verdict ' + verdict)).slice(0, 400), cause, texts[hit.plugin]) });
       }
@@ -180,6 +182,7 @@ def prelude_js(
     end_providers: Iterable[dict],
     *,
     issues: Iterable[str] = (),
+    mandatory: bool = False,
 ) -> list[str]:
     """Shared state and helpers both legs call; `[]` when neither slot has a provider.
 
@@ -187,16 +190,22 @@ def prelude_js(
     (`thin`, aligner `findings`, declaration `issues`) and the functions `_beltBasisClause`,
     `_beltFoundBlock`, `_beltGate` and `_beltLeg`. Expects the script's `_halted`, `_runId`,
     `_sizingRel`, `REPO_ROOT` and `agent`; a `_beltSidecar` string, when declared, is appended to prompts.
+    With `mandatory` the prelude is emitted for empty provider lists too and `_beltLeg` calls the gate with
+    no provider (carrying `opts.tshirt`) so the gate halts a slot no plugin declares; without it the bytes are unchanged.
     """
-    if not (list(pre_providers) or list(end_providers)):
+    if not (list(pre_providers) or list(end_providers) or mandatory):
         return []
     relay_head = (
         "Run exactly this one command and reply with its JSON output as your structured reply, unchanged: "
     )
     relay_tail = f" {_emit._INVOKE_LITERAL_CLAUSE} {_emit._INDETERMINATE_RECONCILE_CLAUSE}"
+    causes = [*_CAUSES, BELT_CAUSE_DECLARATION_MISSING, BELT_CAUSE_ALIGNMENT_FINDING] if mandatory else list(_CAUSES)
     text = (
-        _HELPERS_JS.replace("__ISSUES__", json.dumps(list(dict.fromkeys(str(i) for i in issues))))
-        .replace("__CAUSES__", json.dumps(list(_CAUSES)))
+        _HELPERS_JS.replace("__GATE_ON__", "ran.length || (opts.mandatory && !failures.length)" if mandatory else "ran.length")
+        .replace("__TSHIRT_PARAM__", ", tshirt: opts.tshirt ?? null" if mandatory else "")
+        .replace("__LEAD__", "(ran[0] ?? { plugin: slot, agent_type: '' })" if mandatory else "ran[0]")
+        .replace("__ISSUES__", json.dumps(list(dict.fromkeys(str(i) for i in issues))))
+        .replace("__CAUSES__", json.dumps(causes))
         .replace("__CAP__", str(BLOCK_CHAR_CAP))
         .replace("__BASIS_MARK__", _lit(BASIS_MARK))
         .replace("__FOUND_MARK__", _lit(FOUND_MARK))
@@ -260,6 +269,10 @@ def _end_prompt_js(repo_root: str, ask_text: str, run_dir_js: str, changed_js: s
     )
 
 
+def _mandatory_opts(mandatory: bool, tshirt_js: str) -> str:
+    return f", mandatory: true, tshirt: {tshirt_js}" if mandatory else ""
+
+
 def _leg(call: str) -> list[str]:
     return ["if (!_halted && _runId) {", f"  {call}", "}"]
 
@@ -273,19 +286,22 @@ def pre_planning_leg_js(
     research: bool = False,
     spawn: bool = True,
     run_dir_js: str = "(REPO_ROOT + '/state/warp/' + _runId)",
+    mandatory: bool = False,
+    tshirt_js: str = "_gate?.tshirt ?? null",
 ) -> list[str]:
     """The pre-planning leg: every provider's agent runs in parallel, the gate settles once, and a failure sets `_halted`.
 
     On a pass it sets `_beltBasis` and `_beltFound` from the gate reply. `spawn=False` is the staged twin:
-    the gate alone rebuilds both from the run dir, and a missing provider still halts. `[]` with no provider.
+    the gate alone rebuilds both from the run dir, and a missing provider still halts. `[]` with no provider
+    unless `mandatory`, which composes the gate call alone, carrying the `tshirt_js` expression.
     """
     provs = [p for p in providers if isinstance(p, dict)]
-    if not provs:
+    if not provs and not mandatory:
         return []
     call = (
         "const _beltPre = await _beltLeg('pre-planning', "
         f"{_providers_js(provs)}, {_pre_prompt_js(repo_root, ask_text, run_dir_js)}, "
-        f"{{ phase: {_lit(phase)}, research: {'true' if research else 'false'}, spawn: {'true' if spawn else 'false'} }});\n"
+        f"{{ phase: {_lit(phase)}, research: {'true' if research else 'false'}, spawn: {'true' if spawn else 'false'}{_mandatory_opts(mandatory, tshirt_js)} }});\n"
         "  if (_beltPre && !_halted) {\n"
         f"    _beltBasis = _beltBasisClause(_beltPre, {run_dir_js} + '/corpus-basis.md');\n"
         f"    _beltFound = _beltFoundBlock(_beltPre, {run_dir_js} + '/research-found-material.json');\n"
@@ -302,19 +318,22 @@ def end_of_run_leg_js(
     changed_paths_js: str = "_changedPaths",
     phase: str = "Review",
     run_dir_js: str = "(REPO_ROOT + '/state/warp/' + _runId)",
+    mandatory: bool = False,
+    tshirt_js: str = "_gate?.tshirt ?? null",
 ) -> list[str]:
     """The end-of-run leg: aligner agents run in parallel, the gate settles once, and a failure sets `_halted`.
 
-    Aligner findings are carried on `_beltReport.findings` and never halt; a gate failure (agent_failed, output_missing, output_malformed) does. `changed_paths_js` is a JS
-    array expression of the final changed paths. `[]` with no provider.
+    Aligner findings are carried on `_beltReport.findings` and halt only where the gate op says so (a UE repo at M or above); a gate failure (agent_failed, output_missing, output_malformed) does. `changed_paths_js` is a JS
+    array expression of the final changed paths. `[]` with no provider unless `mandatory`
+    (the gate call alone, carrying the `tshirt_js` expression).
     """
     provs = [p for p in providers if isinstance(p, dict)]
-    if not provs:
+    if not provs and not mandatory:
         return []
     call = (
         "await _beltLeg('end-of-run', "
         f"{_providers_js(provs)}, {_end_prompt_js(repo_root, ask_text, run_dir_js, changed_paths_js)}, "
-        f"{{ phase: {_lit(phase)}, research: false, spawn: true }});"
+        f"{{ phase: {_lit(phase)}, research: false, spawn: true{_mandatory_opts(mandatory, tshirt_js)} }});"
     )
     return _leg(call)
 

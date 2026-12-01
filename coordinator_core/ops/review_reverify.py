@@ -114,7 +114,10 @@ A failing id in a write-set test file (manifest or edited, not created) that no 
 base in ONE batched export run (``reverify_base_measure.measure_ids``, needs a 40-hex base): red at base
 joins ``failing_at_base`` (so ``pre_existing``), green stays the run's own, and an unmeasurable base keeps
 the owned verdict and sets ``base_measure_error``. The reply carries ``base_measured_here``; the record
-keeps the verdicts under ``base_measured``.
+keeps the verdicts under ``base_measured``. A green-at-base id that is red at the current HEAD (one more export
+run, only while HEAD differs from the base and carries no commit the manifest's ``candidate``/``commits`` name) also
+joins ``failing_at_base``; that verdict is recorded under ``head_measured`` stamped with its HEAD sha and never joins
+the record's ``pre_existing``, and an unmeasured HEAD (``head_measure_error``) excuses nothing.
 Optional ``run_key`` names a run whose ``owned_red.jsonl`` ids join ``failing_at_base``: a failing id
 recorded there (and not in ``failing_at_base``) is reported in the ``owned_red`` bucket, never reverted or
 ``unattributed``. The same ``run_key`` also names the EM's pre-existing ruling (``ruled_pre_existing``:
@@ -262,6 +265,56 @@ def _measure_at_base(
 
     new_red, new_green, error = reverify_base_measure.measure_ids(sha, todo, str(repo_root), _BASE_MEASURE_BUDGET_S)
     return red | new_red, green | new_green, error
+
+
+def _head_carries_candidate(repo_root: Path, manifest: dict, head: str) -> bool:
+    """True when ``head`` is, or descends from, a commit the run recorded in the manifest (``candidate``
+    or ``commits``). A failed ancestry probe counts as carried; a run recording none carries nothing."""
+    from coordinator_core.git.run import run_git
+
+    recorded = [manifest.get("candidate"), *(manifest.get("commits") or [])]
+    for cand in (c for c in recorded if _is_sha(c)):
+        if cand == head:
+            return True
+        if run_git(["merge-base", "--is-ancestor", cand, head], cwd=str(repo_root)).returncode != 1:
+            return True
+    return False
+
+
+def _red_at_head(
+    repo_root: Path, manifest: dict, base: str, prior: dict, green: Set[str]
+) -> Tuple[Set[str], Optional[dict], Optional[str]]:
+    """``(red, record, error)``: of ``green`` (ids green at the run base) the ids red at the current HEAD,
+    measured in ONE export run only when HEAD is a 40-hex commit other than the base and does not carry a
+    commit the run recorded. ``record`` is ``{"sha", "red", "green"}`` stamped with the HEAD it was measured at,
+    reused only while HEAD equals that sha. An unmeasured HEAD answers ``error`` and no red. Never raises."""
+    if not green:
+        return set(), None, None
+    sha = next((v for v in (manifest.get("base"), base) if _is_sha(v)), None)
+    head = git_state.head_sha(repo_root)
+    if sha is None or not _is_sha(head) or head == sha:
+        return set(), None, None
+    if _head_carries_candidate(repo_root, manifest, head):
+        return set(), None, None
+    saved = prior.get("head_measured")
+    saved = saved if isinstance(saved, dict) and saved.get("sha") == head else {}
+    known_red = {n for n in green if n in set(saved.get("red") or [])}
+    known_green = {n for n in green if n in set(saved.get("green") or [])}
+    todo = sorted(green - known_red - known_green)
+    new_red: Set[str] = set()
+    new_green: Set[str] = set()
+    error: Optional[str] = None
+    if todo:
+        from coordinator_core.ops import reverify_base_measure
+
+        new_red, new_green, error = reverify_base_measure.measure_ids(head, todo, str(repo_root), _BASE_MEASURE_BUDGET_S)
+    red = known_red | new_red
+    record = {
+        "sha": head,
+        "red": sorted({*(saved.get("red") or []), *new_red}),
+        "green": sorted({*(saved.get("green") or []), *new_green}),
+    }
+    return red, record, error
 
 
 def _foreign_only_overrides(repo_root: Path, run_id: str, files: List[str], wrote: Set[str]) -> Dict[str, bytes]:
@@ -1498,7 +1551,8 @@ def review_reverify(
             and _node_file(n) in write_set and not base_export_path
         ]
         base_red, base_green_here, base_measure_error = _measure_at_base(repo_root, manifest, base, prior, to_measure)
-        explicit_base |= base_red
+        head_red, head_record, head_measure_error = _red_at_head(repo_root, manifest, base, prior, base_green_here)
+        explicit_base |= base_red | head_red
         at_base = explicit_base | owned
         pre_existing = sorted(n for n in ids if n in explicit_base or n in prior_red)
         owned_red = sorted(n for n in ids if n in owned and n not in explicit_base and n not in prior_red)
@@ -1537,6 +1591,7 @@ def review_reverify(
     else:
         pre_existing, owned_red, not_base_red, renamed_node, skip, base_green = [], [], [], [], set(), set()
         to_measure, base_red, base_green_here, base_measure_error = [], set(), set(), None
+        head_red, head_record, head_measure_error = set(), None, None
         peer_dirt = []
         flaky = []
         mirror_only = []
@@ -1722,7 +1777,7 @@ def review_reverify(
         **prior,
         "reverted": [*prior["reverted"], *reverted],
         "unattributed": sorted(set(prior["unattributed"]) | set(unattributed)),
-        "pre_existing": sorted(set(prior["pre_existing"]) | set(pre_existing)),
+        "pre_existing": sorted(set(prior["pre_existing"]) | (set(pre_existing) - head_red)),
         "owned_red": sorted(set(prior["owned_red"]) | set(owned_red)),
         "peer_dirt": sorted(set(prior["peer_dirt"]) | set(peer_dirt)),
         "flaky": sorted(set(prior["flaky"]) | set(flaky)),
@@ -1735,6 +1790,8 @@ def review_reverify(
             "red": sorted({*(old.get("red") or []), *base_red}),
             "green": sorted({*(old.get("green") or []), *base_green_here}),
         }
+    if head_record is not None:
+        merged["head_measured"] = head_record
     atomic_write_bytes(record_path, (json.dumps(merged, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     declare_write(record_path)
     return {
@@ -1761,6 +1818,7 @@ def review_reverify(
         **({"export_unmeasured": export_unmeasured} if export_failing_path else {}),
         **({"base_measured_here": sorted(base_red | base_green_here), "base_measure_error": base_measure_error}
            if to_measure else {}),
+        **({"head_measure_error": head_measure_error} if head_measure_error else {}),
     }
 
 

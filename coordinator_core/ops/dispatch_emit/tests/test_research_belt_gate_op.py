@@ -283,3 +283,46 @@ def test_no_subprocess_starts_in_either_slot(tmp_path, monkeypatch):
 def test_registered_and_classified_as_a_writing_op():
     assert OP_MODULE_MAP[gate.OP_NAME] == "coordinator_core.ops.dispatch_emit.research_belt_gate_op"
     assert OP_CLASSIFICATION[gate.OP_NAME] is OpClass.MUTATING
+
+
+def _ue(monkeypatch, value=True):
+    from coordinator_core.ops.dispatch_emit import ue_mandatory_belt
+
+    monkeypatch.setattr(ue_mandatory_belt, "is_ue_repo", lambda _r: value)
+
+
+def _end_report(root: Path, text: str, plugin="game-dev") -> None:
+    d = root / "state" / "warp" / RUN / "end-of-run"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{plugin}.md").write_text(text)
+
+
+def _end(root: Path, tshirt="M"):
+    return gate._handler(
+        {"run_id": RUN, "slot": "end-of-run", "providers": [_provider()], "sizing": SIZING, "tshirt": tshirt}, repo_root=root)
+
+
+@pytest.mark.parametrize("kind", ["FINDING", "MISS"])
+def test_a_ue_repo_at_m_halts_on_an_end_of_run_finding_or_miss(tmp_path, monkeypatch, kind):
+    _ue(monkeypatch)
+    _end_report(tmp_path, f"- PASS: a\n- {kind}: b drifted\n")
+    out = _end(tmp_path)
+    assert out["verdict"] == "research_belt" and out["cause"] == "alignment_finding"
+    assert out["findings"] and out["findings"][0]["kind"] == kind
+
+
+def test_an_end_of_run_finding_is_reported_not_halted_below_m_or_outside_a_ue_repo(tmp_path, monkeypatch):
+    _end_report(tmp_path, "- FINDING: b drifted\n")
+    _ue(monkeypatch, False)
+    assert _end(tmp_path)["verdict"] == "ok"
+    _ue(monkeypatch, True)
+    out = _end(tmp_path, tshirt="S")
+    assert out["verdict"] == "ok" and out["findings"]
+
+
+def test_a_ue_repo_at_m_halts_on_an_invalid_pre_planning_output(tmp_path, monkeypatch):
+    _ue(monkeypatch)
+    _put(tmp_path, "game-dev", raw_found="{not json")
+    out = gate._handler(
+        {"run_id": RUN, "slot": "pre-planning", "providers": [_provider()], "sizing": SIZING, "tshirt": "M"}, repo_root=tmp_path)
+    assert out["verdict"] == "research_belt" and out["cause"] == "output_malformed"

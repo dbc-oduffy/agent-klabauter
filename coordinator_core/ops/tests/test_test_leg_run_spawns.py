@@ -85,9 +85,9 @@ def test_real_base_measure_fills_pre_existing_and_writes_the_export(repo, tmp_pa
     export = tmp_path / "export.txt"
     _code, data = _main(["--base-sha", base, "--base-export-out", str(export), "--", "tests"], tmp_path / "o.json")
     assert sorted(data["failing"]) == ["tests/test_a.py::test_red_at_base", "tests/test_b.py::test_green_at_base"]
-    assert data["pre_existing"] == ["tests/test_a.py::test_red_at_base"]
+    assert sorted(data["pre_existing"]) == ["tests/test_a.py::test_red_at_base", "tests/test_b.py::test_green_at_base"]
     assert data["passed_at_base"] == ["tests/test_b.py::test_green_at_base"]
-    assert _read_base_export(repo, str(export)) == {"tests/test_a.py::test_red_at_base"}
+    assert _read_base_export(repo, str(export)) == {"tests/test_a.py::test_red_at_base", "tests/test_b.py::test_green_at_base"}
 
 
 @pytest.fixture

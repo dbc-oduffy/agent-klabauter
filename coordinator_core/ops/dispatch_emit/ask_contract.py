@@ -105,12 +105,18 @@ BELT_CAUSE_AGENT_FAILED = "agent_failed"
 BELT_CAUSE_OUTPUT_MISSING = "output_missing"
 BELT_CAUSE_OUTPUT_MALFORMED = "output_malformed"
 BELT_CAUSE_KNOWLEDGE_GAP = "knowledge_gap"
+#: A UE-repo run at M or above owes both belts and no installed plugin declares (or size-passes) a provider for the slot.
+BELT_CAUSE_DECLARATION_MISSING = "declaration_missing"
+#: A mandatory end-of-run aligner reported a FINDING or MISS line; at M or above in a UE repo that halts the run.
+BELT_CAUSE_ALIGNMENT_FINDING = "alignment_finding"
 BELT_CAUSES = (
     BELT_CAUSE_AGENT_MISSING,
     BELT_CAUSE_AGENT_FAILED,
     BELT_CAUSE_OUTPUT_MISSING,
     BELT_CAUSE_OUTPUT_MALFORMED,
     BELT_CAUSE_KNOWLEDGE_GAP,
+    BELT_CAUSE_DECLARATION_MISSING,
+    BELT_CAUSE_ALIGNMENT_FINDING,
 )
 #: Raised by the ask script when an ask_stage refusal starts with design_route.STAGE_REFUSAL_PREFIX;
 #: the PM's recorded design_approval clears it.

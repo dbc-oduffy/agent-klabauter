@@ -230,7 +230,9 @@ def test_two_plugins_declaring_the_slot_both_resolve_and_a_missing_agent_stays(t
 
 def test_no_declaration_resolves_to_none(tmp_path):
     bare = _plugin(tmp_path, "bare")
-    assert _resolve(_repo(tmp_path, declared_ue=True), [bare], "XL") is None
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert _resolve(plain, [bare], "XL") is None
 
 
 def test_op_resolves_through_installed_plugin_roots_and_cites_sizing_paths(tmp_path, monkeypatch):

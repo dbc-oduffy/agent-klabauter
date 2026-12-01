@@ -222,6 +222,7 @@ from coordinator_core.ops.dispatch_emit import pipeline_compose as _pipeline_com
 from coordinator_core.ops.dispatch_emit import rag_prefetch as _rag_prefetch
 from coordinator_core.ops.dispatch_emit import research_belt_legs as _belt_legs
 from coordinator_core.ops.dispatch_emit import research_belts as _belts
+from coordinator_core.ops.dispatch_emit import ue_mandatory_belt as _ue_mandatory
 from coordinator_core.ops.dispatch_emit import ue_route_source as _ue_route_source
 from coordinator_core.ops.dispatch_emit import halt_refire as _halt_refire
 from coordinator_core.ops.dispatch_emit.rag_use import (
@@ -2035,6 +2036,8 @@ def _belt_sizes_js(providers: Sequence[dict]) -> str:
 
 def _belt_leg_lines(leg: list[str], providers: Sequence[dict]) -> list[str]:
     """`leg` with its provider array narrowed at run time by the gate's tshirt (`size_allows`'s rule)."""
+    if not providers:
+        return list(leg)
     literal = _belt_legs._providers_js(providers)
     if sum(line.count(literal) for line in leg) != 1:
         raise ValueError("research-belt leg does not carry its provider array exactly once; the size gate cannot wrap it")
@@ -6010,7 +6013,8 @@ def compose_ask_script(
     reviewers = list(required_reviewers)
     ue_repo, docs_checker_model = _ue_docs_checker(repo_root)
     belt_pre, belt_end, belt_issues = _resolve_belts(repo_root, writes, sizing_rel)
-    belt = bool(belt_pre or belt_end)
+    belt_mandatory = bool(_ue_mandatory.mandatory_slots(repo_root, None))
+    belt = bool(belt_pre or belt_end or belt_mandatory)
     if _roster_has_named_wave_entry(review_roster_fragment):
         if code_review_routed and stage_types["code_review"] not in reviewers:
             reviewers.append(stage_types["code_review"])
@@ -6251,7 +6255,7 @@ def compose_ask_script(
         b.append("  let _ragBlock = '';")
         b.append("  " + _pipeline_compose._RAG_BOUND_JS.replace("\n", "\n  "))
     if belt:
-        b.extend(_belt_legs.prelude_js(belt_pre, belt_end, issues=belt_issues))
+        b.extend(_belt_legs.prelude_js(belt_pre, belt_end, issues=belt_issues, mandatory=belt_mandatory))
         b.append(_BELT_PICK_JS)
         if belt_pre:
             b.append(_BELT_HEAD_DECL_JS)
@@ -7165,9 +7169,9 @@ def compose_ask_script(
     )
     b.append(_research_split_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final))
     b.append(_pure_research_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final))
-    if belt_pre:
+    if belt_pre or belt_mandatory:
         _belt_ask = (prompt or str((intake or {}).get("intent") or ""))[:1500]
-        _belt_args = dict(repo_root=repo_root, ask_text=_belt_ask, phase="plan")
+        _belt_args = dict(repo_root=repo_root, ask_text=_belt_ask, phase="plan", mandatory=belt_mandatory)
         _belt_run = _belt_leg_lines(_belt_legs.pre_planning_leg_js(belt_pre, **_belt_args), belt_pre)
         if launcher_child:
             _belt_twin = _belt_leg_lines(_belt_legs.pre_planning_leg_js(belt_pre, spawn=False, **_belt_args), belt_pre)
@@ -9028,7 +9032,7 @@ def compose_ask_script(
         f"(_haltedByHold ? {_lit(HALT_DEPENDENTS_UNSTARTED)} : {_lit(HALT_STOP_RULE)}), "
         "reason: String(_halted), sizing: _sizingRel, run_id: _runId, stopped_rows: _stoppedRows }; }"
     )
-    if belt_end:
+    if belt_end or belt_mandatory:
         _changed_js = (
             "[...new Set([...(_writes ?? []), ...(((_manifest && !_manifest.error) ? (_manifest.rows ?? []) : [])"
             ".flatMap((r) => (Array.isArray(r.writes) ? r.writes : [])))].map(String))]"
@@ -9038,7 +9042,7 @@ def compose_ask_script(
             for line in _belt_leg_lines(
                 _belt_legs.end_of_run_leg_js(
                     belt_end, repo_root=repo_root, ask_text=(prompt or str((intake or {}).get("intent") or ""))[:1500],
-                    changed_paths_js=_changed_js, phase="review",
+                    changed_paths_js=_changed_js, phase="review", mandatory=belt_mandatory,
                 ),
                 belt_end,
             )

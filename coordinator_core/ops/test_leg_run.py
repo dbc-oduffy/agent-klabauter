@@ -634,6 +634,19 @@ def _can_reconcile_reds(rc: int, lines: Sequence[str]) -> bool:
     return not (re.search(r"\b\d+ errors?\b", summary) and not _COUNT.search(summary))
 
 
+def _red_at_head(dest: Path, mroot: Path, root: Path, base: str, post: str, left_ids: Sequence[str]) -> frozenset:
+    """The `left_ids` red at current HEAD when HEAD is not base and does not carry `post`; empty when unmeasured."""
+    if not left_ids:
+        return frozenset()
+    try:
+        head = cov._commit_sha(root, "HEAD")
+        if head == base or not cov._head_apart_from(root, head, post):
+            return frozenset()
+        return cov._base_failing_body(dest, mroot, root, f"test-leg-{os.getpid()}-head", head, left_ids, None)
+    except cov.ExportError:
+        return frozenset()
+
+
 def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], post_rev: str, root: Path,
                left, run_id: Optional[str] = None) -> dict:
     """The new-red verdict: touched-file tests, `targets` and the direct importers of each touched module run in
@@ -688,6 +701,7 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
                 base = cov._commit_sha(root, base_sha)
                 if base != post:
                     at_base = cov._base_failing(dest, mroot, root, f"test-leg-{os.getpid()}", base, ids)
+                    at_base = at_base | _red_at_head(dest, mroot, root, base, post, [i for i in ids if i not in at_base])
         finally:
             if run_holder is not None:
                 shutil.rmtree(run_holder, ignore_errors=True)
@@ -758,6 +772,15 @@ def _merge_phases(rc1: int, lines1: list[str], rc2: int, lines2: list[str]) -> t
     return rc, [*lines1, *lines2, ", ".join(f"{n} {w}" for w, n in counts.items() if n or w in ("passed", "failed")) + " in 0s"]
 
 
+def _current_head(base_sha: str, cwd: str) -> Optional[str]:
+    """Resolved HEAD of `cwd` when it differs from resolved `base_sha`; None otherwise or when unresolvable."""
+    try:
+        head = cov._commit_sha(Path(cwd), "HEAD")
+    except cov.ExportError:
+        return None
+    return head if head != reverify_base_measure._resolve(base_sha, cwd) else None
+
+
 def _settle(result: dict, reds: list[str], cwd: str, base_sha: Optional[str], head_sha: Optional[str],
             base_export_out: Optional[str], left, exported: dict, run_cwd: Optional[str] = None) -> None:
     """Rerun `reds` alone (in `run_cwd`, default `cwd`) and measure them at `base_sha` from `cwd`, folding into
@@ -771,7 +794,8 @@ def _settle(result: dict, reds: list[str], cwd: str, base_sha: Optional[str], he
         result["passed_alone"].extend(n for n in reds if n not in again)
     if not base_sha:
         return
-    measured = reverify_base_measure.measure(base_sha, head_sha, list(reds), cwd, max(left(), 0.0))
+    measured = reverify_base_measure.measure(base_sha, head_sha or _current_head(base_sha, cwd), list(reds), cwd,
+                                             max(left(), 0.0))
     if measured["export"] == "timeout":
         raise subprocess.TimeoutExpired("baseline_export", 0)
     result["pre_existing"].extend(measured["red"])

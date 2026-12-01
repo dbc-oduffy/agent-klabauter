@@ -1182,7 +1182,7 @@ def test_completed_run_writes_stamp_and_receipt_after_skipped_summary(stub_env, 
     assert receipt["coordinator_version"] == "9.8.7"
     assert receipt["phases_ran"] and all(isinstance(d, str) for d in receipt["phases_ran"])
     assert "Phase 4 (~/.claude git-tracking offer)" in {e["id"] for e in receipt["phases_skipped"]}
-    assert out.index("SKIPPED PHASES") < out.index("Recorded setup_concluded_at")
+    assert out.index("SKIPPED PHASES") < out.index("Recorded successful setup receipt")
 
 
 def test_plugin_version_is_none_on_missing_or_malformed_plugin_json(stub_env):

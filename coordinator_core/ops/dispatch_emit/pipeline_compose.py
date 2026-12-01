@@ -66,6 +66,7 @@ from coordinator_core.ops.dispatch_emit import rag_prefetch as _rag_prefetch
 from coordinator_core.ops.dispatch_emit import research_belt_legs as _belt_legs
 from coordinator_core.ops.dispatch_emit import research_belts as _belts
 from coordinator_core.ops.dispatch_emit import stage_family as _stage_family
+from coordinator_core.ops.dispatch_emit import ue_mandatory_belt as _ue_mandatory
 from coordinator_core.ops.dispatch_emit.rag_use import (
     HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE,
     HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING,
@@ -1185,7 +1186,8 @@ class ResearchBelts:
 
     `pre_mode` is `PRE_RUN` (spawn the agents, then gate) or `PRE_GATE_ONLY` (a later split part rebuilds
     the basis and found-material blocks from the run dir); `run_end` says whether this script runs the
-    end-of-run leg. `sizing_rel` is repo-relative and `repo_root` POSIX.
+    end-of-run leg. `sizing_rel` is repo-relative and `repo_root` POSIX. `mandatory` marks a UE-repo run
+    at M or above that owes both belts even with no provider; `tshirt` is the size the gate op judges it by.
     """
 
     pre: tuple[dict, ...] = ()
@@ -1197,10 +1199,16 @@ class ResearchBelts:
     research: bool = True
     pre_mode: str = PRE_RUN
     run_end: bool = True
+    mandatory: bool = False
+    tshirt: str = ""
 
     @property
     def active(self) -> bool:
-        return bool(self.pre or self.end)
+        return bool(self.pre or self.end or self.mandatory)
+
+    @property
+    def tshirt_js(self) -> str:
+        return _js_string_literal(self.tshirt) if self.tshirt else "null"
 
 
 def resolve_research_belts(
@@ -1219,7 +1227,8 @@ def resolve_research_belts(
     A research run has no writes of its own: `writes` is the sizing's cited paths and the run's output
     paths. A provider runs when it is `any_size`, declares `research_items_any_size`, or `tshirt` is at
     or above its `min_sizing`; with no `tshirt` the size is unknown and only the first two pass. A
-    provider whose agent is missing is kept so the leg halts on it.
+    provider whose agent is missing is kept so the leg halts on it. In a UE repo at M or above (or at an
+    unknown size) the result is active with no provider at all, so the legs call the gate and it halts.
     """
     def pick(slot: str) -> tuple[list[dict], list[str]]:
         got = _belts.resolve(slot, repo_root, writes=list(writes), roots=roots, defs=defs)
@@ -1231,11 +1240,13 @@ def resolve_research_belts(
 
     pre, pre_issues = pick(_belts.SLOT_PRE_PLANNING)
     end, end_issues = pick(_belts.SLOT_END_OF_RUN)
-    if not (pre or end):
+    mandatory = bool(_ue_mandatory.mandatory_slots(repo_root, tshirt))
+    if not (pre or end or mandatory):
         return None
     return ResearchBelts(
         pre=tuple(pre), end=tuple(end), issues=tuple(dict.fromkeys([*pre_issues, *end_issues])),
         repo_root=str(repo_root).replace("\\", "/"), sizing_rel=sizing_rel, ask_text=ask_text, research=research,
+        mandatory=mandatory, tshirt=str(tshirt or "").strip(),
     )
 
 
@@ -1245,7 +1256,7 @@ def _belt_halt_return(scoped: bool) -> str:
 
 def _belt_head(belts: ResearchBelts, run_id: str, changed: Sequence[str], scoped: bool) -> list[str]:
     """Shared state, then the pre-planning leg and its halt return; `[]` for an inactive `belts`."""
-    prelude = _belt_legs.prelude_js(belts.pre, belts.end, issues=belts.issues)
+    prelude = _belt_legs.prelude_js(belts.pre, belts.end, issues=belts.issues, mandatory=belts.mandatory)
     if not prelude:
         return []
     out = [
@@ -1259,6 +1270,7 @@ def _belt_head(belts: ResearchBelts, run_id: str, changed: Sequence[str], scoped
     pre = _belt_legs.pre_planning_leg_js(
         belts.pre, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=BELT_PRE_PHASE,
         research=belts.research, spawn=belts.pre_mode == PRE_RUN,
+        mandatory=belts.mandatory, tshirt_js=belts.tshirt_js,
     )
     if pre:
         out += [*pre, f"if (_halted) {_belt_halt_return(scoped)}", ""]
@@ -1267,10 +1279,11 @@ def _belt_head(belts: ResearchBelts, run_id: str, changed: Sequence[str], scoped
 
 def _belt_end(belts: ResearchBelts, scoped: bool, leg_count: int) -> list[str]:
     """The end-of-run leg and its halt return, placed before the close; `[]` when this script runs none."""
-    if not (belts.end and belts.run_end):
+    if not ((belts.end or belts.mandatory) and belts.run_end):
         return []
     leg = _belt_legs.end_of_run_leg_js(
         belts.end, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=BELT_END_PHASE,
+        mandatory=belts.mandatory, tshirt_js=belts.tshirt_js,
     )
     if scoped:
         leg = [f"if (new Set(segment_halts.map((h) => h.leg)).size < {leg_count}) {{", *[f"  {l}" for l in leg], "}"]
@@ -1337,8 +1350,8 @@ def compose_chain_script(
     manifest, inputs, _ = parts[0]
     name = run_name(manifest.pipeline, run_id)
     active = [stage for _, _, (_, _, act) in parts for stage in act]
-    belt_pre_runs = belts is not None and bool(belts.pre)
-    belt_end_runs = belts is not None and bool(belts.end) and belts.run_end
+    belt_pre_runs = belts is not None and bool(belts.pre or belts.mandatory)
+    belt_end_runs = belts is not None and bool(belts.end or belts.mandatory) and belts.run_end
     titles = (
         ([BELT_PRE_PHASE] if belt_pre_runs else [])
         + ([RAG_PREFETCH_PHASE] if prefetch else [])
