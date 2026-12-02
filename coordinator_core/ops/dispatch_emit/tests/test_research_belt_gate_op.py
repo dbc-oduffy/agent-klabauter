@@ -821,6 +821,26 @@ def test_a_non_json_found_file_still_halts_malformed_even_for_a_degraded_run(tmp
     assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
 
 
+def _json_only(plugin="rag", agent=ADDON):
+    return {**_provider(plugin, agent), "output_contract": "json-only"}
+
+
+def test_a_json_only_provider_declaring_rag_degraded_is_the_same_skip_with_a_thin_row(tmp_path):
+    _put(tmp_path, "rag", found={**_found(agent=ADDON, findings=False), "rag_degraded": "census_in_progress_retry"})
+    out = _run(tmp_path, [_json_only()])
+    _skip_ok(out, "rag")
+    assert "census_in_progress_retry" in out["thin"][0]["note"]
+    merged = json.loads((_run_dir(tmp_path) / "research-found-material.json").read_text())
+    assert merged["thin_corpus"] and "rag_degraded" not in merged
+
+
+def test_a_json_only_provider_with_empty_lists_and_no_rag_degraded_key_records_no_skip(tmp_path):
+    _put(tmp_path, "rag", found=_found(agent=ADDON, findings=False))
+    out = _run(tmp_path, [_json_only()])
+    assert out["verdict"] == "ok" and out["skipped"] == []
+    assert not [r for r in out["thin"] if r["topic"] == "example-retrieval-repo index"]
+
+
 @pytest.mark.parametrize("bad", ["", 3])
 def test_a_blank_or_non_string_rag_degraded_is_malformed(tmp_path, bad):
     _put(tmp_path, "game-dev", found={**_found(), "rag_degraded": bad}, basis=_basis())

@@ -1115,8 +1115,9 @@ def _sweep_stalled_launcher_children(repo_root: str, now: float) -> None:
     """Halt each record dir that is a stalled launcher child or a run that died mid-stage.
 
     Stalled child: run-stage `minted`/`executing`, no run dir, silent past `MINTED_DISPATCH_DEADLINE_SECONDS`; halted
-    `minted_without_dispatch`. Died mid-stage: run-stage `minted` or `staged` carrying `plan_started_at` and no `phase`, silent
-    past the deadline (`wrd.STAGED_STALE_SECONDS` for `staged`), no live run token; halted `RUN_DIED_MID_STAGE`.
+    `minted_without_dispatch`. Died mid-stage: run-stage `minted` or `staged` carrying `plan_started_at` or a `phase` (a
+    `minted`/`executing` child with a run dir included), silent past the deadline (`wrd.STAGED_STALE_SECONDS` for `staged`
+    or a set `phase`), no live run token; halted `RUN_DIED_MID_STAGE`.
     Staged without worker: `staged`, no `phase`, no `plan_started_at`, no run dir (a built run awaiting land has one), no live
     run token, silent past the deadline; halted `STAGED_WITHOUT_WORKER`.
     Launcher children have no spool `.minted` entry, so `_sweep_minted_without_dispatch` never sees them. One scandir of
@@ -1152,15 +1153,20 @@ def _sweep_stalled_launcher_children(repo_root: str, now: float) -> None:
             if not stage:
                 continue
             name = stage.get("stage")
-            died = name in ("minted", "staged") and "phase" not in stage and bool(stage.get(PLAN_STARTED_FIELD))
-            workerless = name == "staged" and "phase" not in stage and not died
-            if not died and not workerless and (name != "minted" or stage.get("phase") != "executing"):
+            plan_started = bool(stage.get(PLAN_STARTED_FIELD))
+            phased = "phase" in stage
+            in_flight = name in ("minted", "staged") and (plan_started or phased)
+            stalled_child = name == "minted" and stage.get("phase") == "executing" and not plan_started
+            has_run_dir = _has_run_dir(root / RUN_DIR_ROOT / run_id) if stalled_child or name == "staged" else False
+            died = in_flight and not (stalled_child and not has_run_dir)
+            workerless = name == "staged" and not phased and not plan_started
+            if not died and not workerless and not stalled_child:
                 continue
-            if not died and _has_run_dir(root / RUN_DIR_ROOT / run_id):
+            if not died and has_run_dir:
                 continue
             if wrd._halted(root, run_id) or wrd._landed(root, run_id):
                 continue
-            bound = wrd.STAGED_STALE_SECONDS if died and name == "staged" else MINTED_DISPATCH_DEADLINE_SECONDS
+            bound = wrd.STAGED_STALE_SECONDS if died and (name == "staged" or phased) else MINTED_DISPATCH_DEADLINE_SECONDS
             if not wrd._stale_at(root, run_id, name, bound, now):
                 continue
             if (died or workerless) and run_token.is_live(root, run_id):
@@ -1173,7 +1179,7 @@ def _sweep_stalled_launcher_children(repo_root: str, now: float) -> None:
             age = now - (seen if seen is not None else mtime)
             if died:
                 cause = (
-                    f"died mid-stage: run-stage at {name} with plan started, no phase and no terminal record; "
+                    f"died mid-stage: run-stage at {name} with plan started or a phase set and no terminal record; "
                     f"no activity for {int(age)}s (bound {int(bound)}s); cause unknown (no launcher record of the stop). "
                     "Instead: re-fire the ask."
                 )

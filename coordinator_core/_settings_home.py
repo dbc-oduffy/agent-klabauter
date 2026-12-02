@@ -25,6 +25,7 @@ Public surface (pinned contract — do not change without updating consumers):
     LEGACY_SETTINGS_DIR_NAME: str
     def default_settings_home(base: Path) -> Path: ...
     def settings_home_basename() -> str: ...
+    def stale_legacy_override(override: str) -> Optional[Path]: ...  # census/uninstall/sandbox callers
     def warn_legacy_settings_home_beside_new() -> bool: ...
     def machine_local_dir() -> Path: ...
     def normalize_native_path(raw) -> Path: ...
@@ -290,6 +291,9 @@ def _stale_legacy_override(override: str) -> Optional[Path]:
         return None
     new = base / SETTINGS_DIR_NAME
     return new if new.exists() else None
+
+
+stale_legacy_override = _stale_legacy_override
 
 
 def settings_home_under(base: Path) -> Path:

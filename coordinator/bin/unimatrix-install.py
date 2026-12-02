@@ -133,6 +133,7 @@ VENDORED_SCRIPTS = (
     "coordinator-external-session.py",
     "unimatrix-doctrine-seed.py",
     "unimatrix-autolink.py",
+    "unimatrix-inbound-gate.py",
     "unimatrix-liveness.py",
     "unimatrix-mirror-all.py",
     "unimatrix-reshape.py",
@@ -1228,6 +1229,21 @@ def unseed_agy_plugin(path, tree):
     data["entries"] = kept
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return "removed"
+
+
+def uninstall_agy_plugin_tree(config_dir) -> str:
+    """Delete agy's installed copy of our plugin, `<config_dir>/plugins/coordinator`; return "removed <path>" or "absent".
+
+    `config_dir` is the directory holding plugins.json. A symlink at the tree path is unlinked, never followed.
+    """
+    tree = Path(config_dir) / "plugins" / "coordinator"
+    if tree.is_symlink():
+        tree.unlink()
+    elif tree.is_dir():
+        shutil.rmtree(tree)
+    else:
+        return "absent"
+    return f"removed {tree}"
 
 
 def _host_install_agy(engine_root=None) -> types.ModuleType:
@@ -3468,6 +3484,42 @@ def unregister_login_agent(agent_dir=None, schtasks=None):
     return "removed" if removed else "absent"
 
 
+def _machine_mutation_refusal(path, what) -> "str | None":
+    """The substrate's refusal reason for a real-machine mutation, else None; the bare env switch when the engine is unimportable."""
+    root = resolve_engine_root()[0]
+    try:
+        substrate = _engine_install_module(root, "substrate")
+    except ImportError:
+        return f"{what} refused: COORDINATOR_DISABLE_MACHINE_MUTATION=1" if os.environ.get("COORDINATOR_DISABLE_MACHINE_MUTATION") == "1" else None
+    return substrate._refuse_machine_mutation(str(path), what=what, check_temp_path=False)
+
+
+def remove_login_agent(launchctl=None, uid=None, agent_dir=None) -> str:
+    """Boot the autolink login agent out of `gui/<uid>` and unlink its plist; macOS only, else "absent".
+
+    Returns "removed" or "absent". When the machine-mutation switch refuses the bootout, the plist is still
+    unlinked and the return is "cannot-reverse-safely: run `launchctl bootout gui/<uid>/<label>`".
+    """
+    if sys.platform != "darwin":
+        return "absent"
+    run = launchctl or run_launchctl
+    root = Path(agent_dir) if agent_dir else login_agent_dir()
+    plist = root / f"{LOGIN_AGENT_LABEL}.plist"
+    target = f"gui/{uid if uid is not None else os.getuid()}/{LOGIN_AGENT_LABEL}"
+    did, refused = False, _machine_mutation_refusal(plist, "launchd autolink bootout")
+    if not refused:
+        loaded = run("print", target)
+        if loaded is not None and loaded.returncode == 0:
+            booted = run("bootout", target)
+            did = booted is not None and booted.returncode == 0
+    if plist.is_symlink() or plist.exists():
+        plist.unlink()
+        did = True
+    if refused:
+        return f"cannot-reverse-safely: run `launchctl bootout {target}`"
+    return "removed" if did else "absent"
+
+
 LEGACY_LOGIN_AGENT_LABELS = ("com.coordinator.unimatrix-autolink",)
 
 
@@ -4773,6 +4825,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             steps.append(("agy hook", hp, lambda: unseed_agy_hook(hp)))
             steps.append(("agy plugin", agy_pj, lambda: unseed_agy_plugin(
                 agy_pj, (Path(dest_dir) if dest_dir else settings_home() / "unimatrix") / AGY_PLUGIN_TREE_DIR)))
+            steps.append(("agy plugin tree", agy_pj.parent, lambda: uninstall_agy_plugin_tree(agy_pj.parent)))
             steps.append(("agy sidecar", agy_sc, lambda: unseed_agy_sidecar(agy_sc)))
             steps.append(("agy sidecar enable key", agy_cfg, lambda: unseed_agy_sidecar_enabled(agy_cfg)))
             steps.append(("agy skills", agy_sj, lambda: _seed().unseed_agy_skills(agy_sj, skills_root)))
@@ -4794,8 +4847,13 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
                 steps.append(("codex peer doctrine", rules, lambda p=rules: unseed_peer_doctrine(p)))
             steps.append(("codex send rule", codex_xp, lambda: unseed_file(codex_xp)))
         if hosts is None:
-            steps.append(("login agent", agent_dir or login_agent_dir() or LOGIN_TASK_NAME,
-                          lambda: unregister_login_agent(agent_dir, schtasks)))
+            def _uninstall_login_agent() -> str:
+                booted = remove_login_agent(launchctl, None, agent_dir)
+                swept = unregister_login_agent(agent_dir, schtasks)
+                if booted.startswith("cannot-reverse-safely"):
+                    return booted
+                return "removed" if "removed" in (booted, swept) else "absent"
+            steps.append(("login agent", agent_dir or login_agent_dir() or LOGIN_TASK_NAME, _uninstall_login_agent))
         for label, where, fn in steps:
             try:
                 res = fn()

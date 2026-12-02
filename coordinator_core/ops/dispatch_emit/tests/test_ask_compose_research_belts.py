@@ -145,7 +145,19 @@ def test_staged_twin_rebuilds_the_block_from_the_gate_without_spawning(monkeypat
     twin, run = (script[legs_at[0] : legs_at[0] + 3000], script[legs_at[1] : legs_at[1] + 3000])
     assert re.search(r"spawn:\s*false", twin) and not re.search(r"spawn:\s*false", run)
     assert re.search(r"spawn:\s*true", run)
-    assert "_STAGED_RESUME" in script[legs_at[0] - 120 : legs_at[0]]
+    assert "_STAGED_RESUME" in script[legs_at[0] - 260 : legs_at[0]]
+
+
+@pytest.mark.parametrize("launcher_child", [False, True])
+def test_a_gate_resume_plan_selects_the_non_spawning_twin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, launcher_child: bool) -> None:
+    script = _compose(monkeypatch, [_plugin(tmp_path, "alpha-plug", end=False)], launcher_child=launcher_child)
+    legs_at = [m.start() for m in re.finditer(r"'pre-planning',\s*\w+\(\[", script)]
+    assert len(legs_at) == 2
+    twin, run = (script[legs_at[0] : legs_at[0] + 3000], script[legs_at[1] : legs_at[1] + 3000])
+    assert re.search(r"spawn:\s*false", twin) and re.search(r"spawn:\s*true", run) and not re.search(r"spawn:\s*false", run)
+    cond = re.sub(r"\s+", "", script[legs_at[0] - 400 : legs_at[0]])
+    assert "(_gate.resume_plan&&_gate.resume_plan!==null)){" in cond
+    assert ("if((_STAGED_RESUME)||(_gate.resume_plan" in cond) is launcher_child
 
 
 def test_belt_leg_lines_wraps_the_provider_array_and_refuses_a_leg_without_it() -> None:

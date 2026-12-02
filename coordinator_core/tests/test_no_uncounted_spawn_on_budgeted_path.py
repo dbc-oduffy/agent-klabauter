@@ -684,6 +684,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/hooks/idle_compact_advisory.py",
         ("_handler",),
     ),
+    "hooks.example_game_repo_research_first_nag": (
+        "coordinator_core/hooks/example_game_repo_research_first.py",
+        ("_handler",),
+    ),
     "plan.apply_mechanical_repairs": (
         "coordinator_core/ops/plan_apply_mechanical_repairs.py",
         ("_handler",),
@@ -3135,9 +3139,7 @@ def test_cluster_d2_open_disposition_matches_live_measurement():
     own rot guard for `_BUDGETED_ENTRYPOINTS`, applied here to this dict's separate registry."""
     for op_key, (relpath, func_name) in _CLUSTER_D2_OPEN_ENTRYPOINTS.items():
         assert op_key in _CLUSTER_D2_OPEN_DISPOSITION, f"{op_key} has an entrypoint but no disposition entry"
-        tree = ast.parse((_REPO_ROOT / relpath).read_text(encoding="utf-8"))
-        names = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-        assert func_name in names, (
+        assert _is_top_level_function(relpath, func_name), (
             f"{op_key}'s declared entrypoint {relpath}::{func_name} is not a live top-level "
             "function -- this dict rotted, or the op moved."
         )
@@ -3484,9 +3486,7 @@ def test_cluster_d3_open_disposition_matches_live_measurement():
     precondition."""
     for op_key, (relpath, func_name) in _CLUSTER_D3_OPEN_ENTRYPOINTS.items():
         assert op_key in _CLUSTER_D3_OPEN_DISPOSITION, f"{op_key} has an entrypoint but no disposition entry"
-        tree = ast.parse((_REPO_ROOT / relpath).read_text(encoding="utf-8"))
-        names = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-        assert func_name in names, (
+        assert _is_top_level_function(relpath, func_name), (
             f"{op_key}'s declared entrypoint {relpath}::{func_name} is not a live top-level "
             "function -- this dict rotted, or the op moved."
         )
@@ -3545,7 +3545,7 @@ def test_cluster_d3_open_disposition_matches_live_measurement():
     # 58 -> 56 (2026-11-30): review.freeze_diff and review.partition_slices no longer reach `git_native.py::_git._invoke`: -2.
     assert total_pairs == 56, (
         f"_CLUSTER_D3_OPEN_DISPOSITION now totals {total_pairs} (op, site) pairs, not the "
-        "58 measured 2026-10-31 (fleet.archive_terminal_sizings rebuilt, -2); 60 measured 2026-10-14 (completion.stamp_releases -> release.write_index: run_git); 60 measured 2026-10-13 (+1 completion.stamp_releases: run_git); 59 measured 2026-10-12 (-1 orientation.regenerate_cache: _spawn_rev_parse); 60 measured 2026-10-08 (+1 research.close: run_git); 59 measured 2026-10-08 (+1 review.reachability: run_git; 56 on 2026-10-03, +2 review.partition_slices: run_git and _git._invoke). 59: 869247ab3a (two-ratchet-gates C3) routed session/scope.py::_git_run onto "
+        "56 measured 2026-11-30 (review.freeze_diff and review.partition_slices no longer reach _git._invoke, -2); 58 measured 2026-10-31 (fleet.archive_terminal_sizings rebuilt, -2); 60 measured 2026-10-14 (completion.stamp_releases -> release.write_index: run_git); 60 measured 2026-10-13 (+1 completion.stamp_releases: run_git); 59 measured 2026-10-12 (-1 orientation.regenerate_cache: _spawn_rev_parse); 60 measured 2026-10-08 (+1 research.close: run_git); 59 measured 2026-10-08 (+1 review.reachability: run_git; 56 on 2026-10-03, +2 review.partition_slices: run_git and _git._invoke). 59: 869247ab3a (two-ratchet-gates C3) routed session/scope.py::_git_run onto "
         "git/run.py::run_git, which rewrote the scope.py row of all SIXTEEN ops that carried "
         "one. Twelve of the sixteen did not already reach run_git, so their row was renamed "
         "at constant count. The other FOUR -- fleet.archive_completed_handoffs, "
@@ -3724,9 +3724,7 @@ def test_cluster_d4_open_disposition_matches_live_measurement():
     dict's separate registry."""
     for op_key, (relpath, func_name) in _CLUSTER_D4_OPEN_ENTRYPOINTS.items():
         assert op_key in _CLUSTER_D4_OPEN_DISPOSITION, f"{op_key} has an entrypoint but no disposition entry"
-        tree = ast.parse((_REPO_ROOT / relpath).read_text(encoding="utf-8"))
-        names = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-        assert func_name in names, (
+        assert _is_top_level_function(relpath, func_name), (
             f"{op_key}'s declared entrypoint {relpath}::{func_name} is not a live top-level "
             "function -- this dict rotted, or the op moved."
         )
@@ -3992,9 +3990,7 @@ def test_cluster_d5_open_disposition_matches_live_measurement():
     here to this dict's separate registry."""
     for op_key, (relpath, func_name) in _CLUSTER_D5_OPEN_ENTRYPOINTS.items():
         assert op_key in _CLUSTER_D5_OPEN_DISPOSITION, f"{op_key} has an entrypoint but no disposition entry"
-        tree = ast.parse((_REPO_ROOT / relpath).read_text(encoding="utf-8"))
-        names = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-        assert func_name in names, (
+        assert _is_top_level_function(relpath, func_name), (
             f"{op_key}'s declared entrypoint {relpath}::{func_name} is not a live top-level "
             "function -- this dict rotted, or the op moved."
         )
@@ -4431,55 +4427,130 @@ def _direct_call_targets(
     default to `None` (treated as empty) so every EXISTING caller that does not pass them keeps
     today's byte-for-byte behaviour -- this is a strictly additive edge, never a replacement for
     the call-based edges above."""
+    facts = (
+        _FuncFacts.of_node(func_node)
+        if isinstance(func_node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        else func_node
+    )
     out: set[tuple[str, str]] = set()
     aliases_here = import_aliases_by_file.get(relpath, {})
     func_aliases_here = func_aliases_by_file.get(relpath, {})
     local_here = local_aliases_by_file.get(relpath, {})
     tables_here = (module_callable_tables_by_file or {}).get(relpath, {})
     table_aliases_here = (table_aliases_by_file or {}).get(relpath, {})
-    for node in ast.walk(func_node):
-        if node is func_node:
-            continue
-        if isinstance(node, ast.Call):
-            callee = node.func
-            if isinstance(callee, ast.Name):
-                name = callee.id
-                if (relpath, name) in index.func_defs:
-                    out.add((relpath, name))
-                elif name in local_here:
-                    out.add(local_here[name])
-                elif name in func_aliases_here:
-                    out.add(func_aliases_here[name])
-            elif isinstance(callee, ast.Attribute):
-                if isinstance(callee.value, ast.Name):
-                    target_relpath = aliases_here.get(callee.value.id)
-                    if target_relpath and (target_relpath, callee.attr) in index.func_defs:
-                        out.add((target_relpath, callee.attr))
-                if callee.attr in _THREAD_HOP_ATTRS:
-                    arg = _thread_hop_callee_arg(node, callee.attr)
-                    resolved = (
-                        _resolve_bare_or_attr_callee(
-                            arg, relpath, index, aliases_here, func_aliases_here, local_here
-                        )
-                        if arg is not None
-                        else None
-                    )
-                    if resolved is not None:
-                        out.add(resolved)
-                    else:
-                        _UNRESOLVED_THREAD_HOP_CALLEES.append(
-                            (relpath, func_node.name, node.lineno)
-                        )
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            name = node.id
-            if name in tables_here:
-                out.update(tables_here[name])
-            elif name in table_aliases_here:
-                t_relpath, t_name = table_aliases_here[name]
-                out.update(
-                    (module_callable_tables_by_file or {}).get(t_relpath, {}).get(t_name, frozenset())
-                )
+    defs = index.func_defs
+    for name in facts.calls:
+        if (relpath, name) in defs:
+            out.add((relpath, name))
+        elif name in local_here:
+            out.add(local_here[name])
+        elif name in func_aliases_here:
+            out.add(func_aliases_here[name])
+    for base, attr in facts.attr_calls:
+        target_relpath = aliases_here.get(base)
+        if target_relpath and (target_relpath, attr) in defs:
+            out.add((target_relpath, attr))
+    for lineno, arg in facts.hops:
+        resolved = _resolve_callee_fact(arg, relpath, index, aliases_here, func_aliases_here, local_here)
+        if resolved is not None:
+            out.add(resolved)
+        else:
+            _UNRESOLVED_THREAD_HOP_CALLEES.append((relpath, facts.name, lineno))
+    for name in facts.loads:
+        if name in tables_here:
+            out.update(tables_here[name])
+        elif name in table_aliases_here:
+            t_relpath, t_name = table_aliases_here[name]
+            out.update(
+                (module_callable_tables_by_file or {}).get(t_relpath, {}).get(t_name, frozenset())
+            )
     return out
+
+
+def _callee_fact(arg: "ast.expr | None") -> "tuple | None":
+    """The serialisable shape of a thread-hop callee argument; `None` when it is not a bare
+    `Name` or a `Name.attr` and so resolves to nothing."""
+    if isinstance(arg, ast.Name):
+        return ("n", arg.id)
+    if isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name):
+        return ("a", arg.value.id, arg.attr)
+    return None
+
+
+def _resolve_callee_fact(
+    arg: "tuple | None",
+    relpath: str,
+    index: _FuncIndex,
+    aliases_here: dict[str, str],
+    func_aliases_here: dict[str, tuple[str, str]],
+    local_here: dict[str, tuple[str, str]],
+) -> "tuple[str, str] | None":
+    """`_resolve_bare_or_attr_callee` over a `_callee_fact` tuple."""
+    if arg is None:
+        return None
+    if arg[0] == "n":
+        name = arg[1]
+        if (relpath, name) in index.func_defs:
+            return (relpath, name)
+        if name in local_here:
+            return local_here[name]
+        return func_aliases_here.get(name)
+    target_relpath = aliases_here.get(arg[1])
+    if target_relpath and (target_relpath, arg[2]) in index.func_defs:
+        return (target_relpath, arg[2])
+    return None
+
+
+class _FuncFacts:
+    """What `_direct_call_targets` reads of one top-level function, with no AST attached:
+    bare-name calls, `Name.attr` calls, thread-hop `(lineno, callee fact)` pairs, and every
+    loaded `Name`. Every field is a plain tuple, so the facts hold no AST."""
+
+    __slots__ = ("name", "calls", "attr_calls", "hops", "loads")
+
+    def __init__(self, name, calls, attr_calls, hops, loads):
+        self.name = name
+        self.calls = calls
+        self.attr_calls = attr_calls
+        self.hops = hops
+        self.loads = loads
+
+    @classmethod
+    def of_node(cls, func_node) -> "_FuncFacts":
+        calls: set[str] = set()
+        attr_calls: set[tuple[str, str]] = set()
+        hops: list[tuple] = []
+        loads: set[str] = set()
+        for node in ast.walk(func_node):
+            if node is func_node:
+                continue
+            if isinstance(node, ast.Call):
+                callee = node.func
+                if isinstance(callee, ast.Name):
+                    calls.add(callee.id)
+                elif isinstance(callee, ast.Attribute):
+                    if isinstance(callee.value, ast.Name):
+                        attr_calls.add((callee.value.id, callee.attr))
+                    if callee.attr in _THREAD_HOP_ATTRS:
+                        hops.append(
+                            (node.lineno, _callee_fact(_thread_hop_callee_arg(node, callee.attr)))
+                        )
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                loads.add(node.id)
+        return cls(
+            func_node.name,
+            tuple(sorted(calls)),
+            tuple(sorted(attr_calls)),
+            tuple(hops),
+            tuple(sorted(loads)),
+        )
+
+    def to_obj(self) -> tuple:
+        return (self.calls, self.attr_calls, self.hops, self.loads)
+
+    @classmethod
+    def from_obj(cls, name: str, obj: tuple) -> "_FuncFacts":
+        return cls(name, *obj)
 
 
 def _reachable_functions(
@@ -4672,6 +4743,19 @@ def _build_corpus_uncached() -> tuple:
         local_aliases_by_file,
         module_callable_tables_by_file,
         table_aliases_by_file,
+    )
+
+
+def _is_top_level_function(relpath: str, func_name: str) -> bool:
+    """Whether `relpath` defines a top-level function `func_name`. invariant: a file in the corpus
+    answers from `func_defs` keys; one outside the scope roots keeps its own parse."""
+    index, _sites, import_aliases_by_file, *_rest = _build_corpus()
+    if relpath in import_aliases_by_file:
+        return (relpath, func_name) in index.func_defs
+    tree = ast.parse((_REPO_ROOT / relpath).read_text(encoding="utf-8"))
+    return any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == func_name
+        for node in tree.body
     )
 
 

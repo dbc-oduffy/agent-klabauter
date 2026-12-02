@@ -136,3 +136,77 @@ def test_a_killed_sibling_sharing_a_session_with_a_live_one_is_still_halted(tmp_
 
     assert _marker(tmp_path, SIBLING_A)["halted"] == drain.RUN_DIED_MID_STAGE
     assert _marker(tmp_path, SIBLING_B) is None
+
+
+RESUMED = "ask-20261202T030133-5bfbec"
+PAUSED_LATE = 5 * 3600 + 60
+SIZING_REL = "state/sizings/2026-12/orphan.yaml"
+
+
+def _resumed_orphan(root, run_id=RESUMED, *, stage="staged", session="sess-resumed"):
+    """A run-stage in the resumed shape: a phase set, no `plan_started_at`, no run dir."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_phase_at
+
+    rec = _record(root, run_id, session)
+    (rec / "run.json").write_text(json.dumps({"sizing_rel": SIZING_REL}), encoding="utf-8")
+    if stage == "staged":
+        write_run_stage_at(rec, "staged")
+    assert stamp_run_phase_at(rec, "executing")
+    return rec
+
+
+def _paused(root):
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    return {p.run_id: p for p in halt_pauses.open_pauses(root)}
+
+
+def test_a_phase_set_run_with_no_token_and_no_marker_is_halted_and_listed_by_paused_runs(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    (tmp_path / ".git").mkdir()
+    _resumed_orphan(tmp_path)
+    assert _paused(tmp_path) == {}
+
+    drain.run(str(tmp_path), now=time.time() + PAUSED_LATE)
+
+    assert _marker(tmp_path, RESUMED)["halted"] == drain.RUN_DIED_MID_STAGE
+    pause = _paused(tmp_path)[RESUMED]
+    assert pause.halt_kind == drain.RUN_DIED_MID_STAGE
+    assert pause.resume_command == halt_pauses.resume_command_for(RESUMED)
+
+
+def test_a_phase_set_run_with_a_run_dir_is_halted_too(tmp_path):
+    _resumed_orphan(tmp_path, stage="minted")
+    run_dir = tmp_path / "scratch" / "warp" / RESUMED
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text("{}", encoding="utf-8")
+    drain.run(str(tmp_path), now=time.time() + PAUSED_LATE)
+    assert _marker(tmp_path, RESUMED)["halted"] == drain.RUN_DIED_MID_STAGE
+
+
+def test_a_phase_set_run_inside_the_bound_is_untouched(tmp_path):
+    _resumed_orphan(tmp_path)
+    drain.run(str(tmp_path), now=time.time() + LATE)
+    assert _marker(tmp_path, RESUMED) is None
+
+
+def test_a_phase_set_run_with_a_live_token_is_untouched(tmp_path):
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    (tmp_path / ".git").mkdir()
+    _resumed_orphan(tmp_path)
+    run_token.mint(tmp_path, RESUMED, f"scratch/warp/{RESUMED}.workflow.mjs", session_id="sess-resumed", marker=True)
+    assert run_token.is_live(tmp_path, RESUMED)
+    drain.run(str(tmp_path), now=time.time() + PAUSED_LATE)
+    assert _marker(tmp_path, RESUMED) is None
+
+
+def test_a_landed_phase_set_run_is_untouched(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    rec = _resumed_orphan(tmp_path)
+    halted_run.write_halt_marker(rec, halted="other", sizing_rel=None, reason="prior")
+    assert halted_run.mark_landed(rec, "0" * 40)
+    drain.run(str(tmp_path), now=time.time() + PAUSED_LATE)
+    assert _marker(tmp_path, RESUMED)["status"] == "landed"

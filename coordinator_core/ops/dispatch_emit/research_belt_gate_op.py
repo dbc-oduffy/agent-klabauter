@@ -363,13 +363,13 @@ def _pre_planning(
             doc = _check_found(raw, str(p.get("agent_type") or ""), sizing, root)
         except _Bad as exc:
             return _halt(ac.BELT_CAUSE_OUTPUT_MALFORMED, plugin, f"{plugin}: {exc}")
+        owed = _belts.owes_basis(p)
         reason = doc.get("rag_degraded") or (
-            "findings and thin_corpus are both empty" if not doc["findings"] and not doc["thin_corpus"] else "")
+            "findings and thin_corpus are both empty" if owed and not doc["findings"] and not doc["thin_corpus"] else "")
         pinned = _pin_and_prune(doc, root)
         if pinned is not doc:
             doc = pinned
             raw = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-        owed = _belts.owes_basis(p)
         raw_basis = _read(base / BASIS_FILE) if owed else None
         parsed = None
         if raw_basis is not None:
@@ -379,7 +379,7 @@ def _pre_planning(
                 if not reason:
                     return _halt(ac.BELT_CAUSE_OUTPUT_MALFORMED, plugin, f"{plugin}: {exc}")
                 reason = f"{reason}; {exc}"
-        if reason and owed and parsed is None:
+        if reason and parsed is None:
             message = f"{plugin}: {reason}"
             skipped.append({"plugin": plugin, "cause": ac.BELT_SKIP_RAG_DEGRADED, "message": message})
             degraded.add(plugin)
@@ -763,7 +763,7 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
     In a UE repo a run at M or above owes both slots: no provider halts `declaration_missing`. An end-of-run FINDING or MISS never halts. The root is the `repo_root` argument, never a param. Returns ``{verdict:
     ok|research_leg|research_belt|refused, cause, plugin, decision_ids, low_confidence_ids, gap_ids, commissions, thin,
     findings, carried, skipped, message?, written?, answered_ids?, answers_dir?}``; ``skipped`` rows (`{plugin, cause: rag_degraded, message}`)
-    name a provider whose found file carries `rag_degraded` or is empty and whose owed basis is absent or invalid: it is waived, a thin
+    name a provider whose found file carries `rag_degraded` (or, for a basis-owing provider, is empty) and whose owed basis is absent or invalid, or a json-only provider declaring `rag_degraded`: it is waived, a thin
     `example-retrieval-repo index` row stands in (also written to the merged found file), and the reply stays ``ok``; a building run's gap replies ``research_leg`` with the
     commissions to answer, a grounding commission synthesized for each low decision none names, except a commission that
     names a reachable source (URL, existing path, corpus band, engine-source path) or cites one of the run's context paths or

@@ -377,6 +377,15 @@ Options:
                                       `severity: hard` probe fails, exit 1 otherwise.
   --uninstall-pruner                 Remove the periodic pruner job (launchd / schtasks / systemd-user)
                                       and exit; touches nothing else
+  --uninstall [<flags>]              Full engine uninstall (coordinator_core.install.uninstall_legs
+                                      orchestrate_uninstall): reverses every installed surface, including
+                                      the editable coordinator_core / coordinator_whoami install in each
+                                      interpreter that holds one, then exits. Takes the rest of the command
+                                      line: --dry-run, --keep-marketplace, --purge-operator-config, --force.
+                                      Host unwiring is unimatrix-install.py --uninstall; afterward
+                                      check-install-singularity exits 0 ("no coordinator tree resolved"),
+                                      any nonzero exit is residue. Judgment rules:
+                                      coordinator/docs/wiki/install-playbook-rationale/uninstall-agentic-judgment.md
   --help                             Show this message
 """
 
@@ -504,6 +513,8 @@ class Args:
         self.skip_fleet_test_env = False
         self.preflight = False
         self.uninstall_pruner = False
+        self.uninstall = False
+        self.uninstall_argv: list[str] = []
         self.help = False
         self.hosts: list[str] = []
         self.skip_hosts: list[str] = []
@@ -551,6 +562,10 @@ def parse_args(argv: list[str]) -> Args:
             args.preflight = True
         elif tok == "--uninstall-pruner":
             args.uninstall_pruner = True
+        elif tok == "--uninstall":
+            args.uninstall = True
+            args.uninstall_argv = list(argv[i + 1:])
+            break
         elif tok == "--help":
             args.help = True
         elif tok == "--host":
@@ -5246,6 +5261,16 @@ def uninstall_pruner_task(repo_root: Path) -> int:
     return 1
 
 
+def uninstall_engine(repo_root: Path, uninstall_argv: list[str]) -> int:
+    """Full engine uninstall: routes to ``uninstall_legs.orchestrate_uninstall`` with the argv that
+    followed ``--uninstall``."""
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from coordinator_core.install.uninstall_legs import orchestrate_uninstall
+
+    return orchestrate_uninstall(uninstall_argv)
+
+
 def ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved: Path) -> None:
     """A box holding neither settings directory gets the legacy-name one (the move is a later, separate step)."""
     if str(agent_klabauter_root_resolved) not in sys.path:
@@ -6222,6 +6247,9 @@ def main(argv: list[str]) -> int:
     if args.uninstall_pruner:
         return uninstall_pruner_task(Path(__file__).resolve().parent.parent)
 
+    if args.uninstall:
+        return uninstall_engine(Path(__file__).resolve().parent.parent, args.uninstall_argv)
+
     # Override flag pair gate (exit 93 on single-flag violation — contract § exit-code 93)
     if args.skip_dep_check != args.accept_risk:
         print(
@@ -6240,6 +6268,9 @@ def main(argv: list[str]) -> int:
 
     script_path = Path(__file__).resolve()
     repo_root = script_path.parent.parent
+    if args.check and not args.agent_klabauter_root and _engine_root_module().coordinator_engine_root_with_class()[0] is None:
+        print("setup.py --check: no engine install resolved (removed or never installed); nothing to verify.")
+        return 1
     agent_klabauter_root_resolved, agent_klabauter_root_source = resolve_agent_klabauter_root(repo_root, args)
     if args.check:
         check_rc = run_check(agent_klabauter_root_resolved, skip_fleet_test_env=args.skip_fleet_test_env)

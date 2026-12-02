@@ -128,7 +128,13 @@ def test_found_material_already_in_the_run_dir_gates_without_spawning(monkeypatc
     run_dir.mkdir(parents=True)
     (run_dir / "research-found-material.json").write_text(json.dumps({"findings": [{"cite": "x"}]}), encoding="utf-8")
     assert _pre_spawn(_emit(monkeypatch, repo, roots)) == "false"
+    (run_dir / "research-found-material.json").write_text(json.dumps({"findings": [], "thin_corpus": []}), encoding="utf-8")
+    assert _pre_spawn(_emit(monkeypatch, repo, roots)) == "false"
     (run_dir / "research-found-material.json").write_text("{}", encoding="utf-8")
+    assert _pre_spawn(_emit(monkeypatch, repo, roots)) == "true"
+    (run_dir / "research-found-material.json").write_text("[]", encoding="utf-8")
+    assert _pre_spawn(_emit(monkeypatch, repo, roots)) == "true"
+    (run_dir / "research-found-material.json").write_text("not json", encoding="utf-8")
     assert _pre_spawn(_emit(monkeypatch, repo, roots)) == "true"
 
 

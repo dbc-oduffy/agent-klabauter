@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import marshal
 import pathlib
 import sys
 
@@ -131,8 +132,40 @@ def _skeleton(imports, attrs, tables) -> ast.Module:
     return module
 
 
+def _call_facts(tree: ast.Module, budgeted) -> bytes:
+    """Marshalled `{function name: _FuncFacts.to_obj()}` for the module's top-level functions, later
+    definitions winning. invariant: kept as bytes so a warm body load copies it instead of building
+    its tuples; `_FactFuncDefs` unmarshals one file at a time."""
+    return marshal.dumps(
+        {
+            node.name: budgeted._FuncFacts.of_node(node).to_obj()
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+    )
+
+
+class _FactFuncDefs(inc._LazyFuncDefs):
+    """`_FuncIndex.func_defs` whose values are `_FuncFacts` read from the stored payloads; no file is parsed."""
+
+    def __init__(self, keys, facts):
+        self._keys = keys
+        self._facts = facts
+        self._decoded: dict = {}
+        self._from_obj = _budgeted()._FuncFacts.from_obj
+
+    def __getitem__(self, key):
+        if key not in self._keys:
+            raise KeyError(key)
+        relpath, name = key
+        table = self._decoded.get(relpath)
+        if table is None:
+            table = self._decoded[relpath] = marshal.loads(self._facts[relpath][1][4])
+        return self._from_obj(name, table[name])
+
+
 def _record_from_payload(relpath, path, payload) -> gate._FileRecord:
-    sites, imports, attrs, tables = payload
+    sites, imports, attrs, tables, _calls = payload
     return gate._FileRecord(
         relpath,
         path,
@@ -151,7 +184,7 @@ def _cached_file(sums, facts, relpath, key):
         sum_obj, payload = s[1], f[1]
         if (sum_obj is None) != (payload is None):
             return None
-        if payload is not None and len(payload) != 4:
+        if payload is not None and len(payload) != 5:
             return None
         return sum_obj, payload
     except (KeyError, IndexError, TypeError):
@@ -163,6 +196,31 @@ def _sections(body):
         return {}, {}
     sums, facts = body.get("sum"), body.get("fac")
     return (sums if isinstance(sums, dict) else {}), (facts if isinstance(facts, dict) else {})
+
+
+def _overlaid(sums, facts, overlay):
+    """invariant: `overlay[relpath] = (content key, call facts)` re-keys a stored entry whose summary
+    and payload facts an edit left equal, so the unrewritten body is not re-parsed for it."""
+    if not isinstance(overlay, dict) or not overlay:
+        return sums, facts
+    sums, facts = dict(sums), dict(facts)
+    for relpath, (key, calls) in overlay.items():
+        try:
+            if sums[relpath][1] is None:
+                continue
+            sums[relpath] = (key, sums[relpath][1])
+            facts[relpath] = (key, (*facts[relpath][1][:4], calls))
+        except (KeyError, IndexError, TypeError):
+            continue
+    return sums, facts
+
+
+def _same_facts(old, new) -> bool:
+    """invariant: call facts are left out of the comparison; they carry linenos and so differ on an
+    edit that only moves a function."""
+    if old[0] != new[0] or (old[1] is None) != (new[1] is None):
+        return False
+    return old[1] is None or old[1][:4] == new[1][:4]
 
 
 def _store_dir(cache_dir: pathlib.Path | None) -> pathlib.Path | None:
@@ -178,7 +236,7 @@ def _store_dir(cache_dir: pathlib.Path | None) -> pathlib.Path | None:
     return sub
 
 
-def _corpus_from_body(body, merge_key, scan) -> Corpus | None:
+def _corpus_from_body(body, merge_key, facts) -> Corpus | None:
     """The stored corpus when `body` holds one built from `merge_key`'s summaries; else None."""
     cor = body.get("cor") if isinstance(body, dict) else None
     if not (isinstance(cor, tuple) and len(cor) == 8 and merge_key and cor[0] == merge_key):
@@ -187,7 +245,7 @@ def _corpus_from_body(body, merge_key, scan) -> Corpus | None:
     if index is None:
         return None
     _merge, keys, sites, *aliases = cor
-    index.func_defs = inc._LazyFuncDefs(set(keys), scan.func_nodes)
+    index.func_defs = _FactFuncDefs(set(keys), facts)
     return (index, {p: [_site_from_obj(o) for o in v] for p, v in sites.items()}, *aliases)
 
 
@@ -204,26 +262,32 @@ def corpus_incremental(
     head = store.load_head(sdir, analyzer) if sdir is not None else None
     old_memo = store.StatMemo.from_obj(head.get("memo") if head else None)
     memo, entries, memo_dirty = inc._collect(roots, old_memo, inc._fs_now_ns(sdir))
+    this_name = gate._THIS_FILE.name
     gate._assert_not_self_scanned(
-        [(rp, p) for rp, p, _ in entries if p.name == gate._THIS_FILE.name]
+        [(rp, p) for rp, p, _ in entries if rp.rpartition("/")[2] == this_name]
     )
     tree = inc._tree_digest(analyzer, roots, entries)
     tree_match = head is not None and head.get("tree") == tree
 
-    def refresh_head() -> None:
+    def refresh_head(overlay=None) -> None:
         store.save_head(
             sdir,
-            {"memo": memo.to_obj(), "tree": tree, "merge": head.get("merge")},
+            {
+                "memo": memo.to_obj(),
+                "tree": tree,
+                "merge": head.get("merge"),
+                "ovl": head.get("ovl") if overlay is None else overlay,
+            },
             head["_body"],
             analyzer,
         )
 
     body = store.load_body(sdir, head) if head is not None else None
-    cached_sums, cached_facts = _sections(body)
+    cached_sums, cached_facts = _overlaid(*_sections(body), head.get("ovl") if head else None)
     scan = inc._Scan({rp: p for rp, p, _ in entries}, {rp: k for rp, _, k in entries})
 
     if tree_match and body is not None:
-        corpus = _corpus_from_body(body, head.get("merge"), scan)
+        corpus = _corpus_from_body(body, head.get("merge"), cached_facts)
         if corpus is not None:
             if sdir is not None and memo_dirty:
                 refresh_head()
@@ -247,12 +311,13 @@ def corpus_incremental(
                 payload = (
                     tuple(_site_to_obj(s) for s in record.spawn_sites),
                     *_facts_of(record.tree, budgeted),
+                    _call_facts(record.tree, budgeted),
                 )
             if facts_unchanged:
                 old = _cached_file(
                     cached_sums, cached_facts, relpath, cached_sums.get(relpath, (None,))[0]
                 )
-                facts_unchanged = old is not None and old == (sum_obj, payload)
+                facts_unchanged = old is not None and _same_facts(old, (sum_obj, payload))
         else:
             sum_obj, payload = hit
         new_sums[relpath] = (key, sum_obj)
@@ -262,10 +327,22 @@ def corpus_incremental(
             pending.append((relpath, path, payload))
 
     if facts_unchanged and head is not None:
-        corpus = _corpus_from_body(body, head.get("merge"), scan)
+        corpus = _corpus_from_body(body, head.get("merge"), new_facts)
         if corpus is not None:
             if sdir is not None and not scan.unstable:
-                refresh_head()
+                raw_facts = _sections(body)[1]
+                refresh_head(
+                    {
+                        relpath: (key, payload[4])
+                        for relpath, (key, payload) in new_facts.items()
+                        if payload is not None
+                        and (
+                            relpath not in raw_facts
+                            or raw_facts[relpath][0] != key
+                            or raw_facts[relpath][1][4] != payload[4]
+                        )
+                    }
+                )
             return corpus, IncrementalScanStats(
                 False, tuple(summarised), (), tuple(scan.parsed_order)
             )
@@ -277,7 +354,7 @@ def corpus_incremental(
     if index is None:
         index = gate._merge_summaries([inc._summary_from_obj(o) for o in summaries])
     keys = {(o[0], f[0]) for o in summaries for f in o[5]}
-    index.func_defs = inc._LazyFuncDefs(keys, scan.func_nodes)
+    index.func_defs = _FactFuncDefs(keys, new_facts)
 
     module_index = budgeted._module_index(records)
     import_aliases_by_file = {
@@ -309,7 +386,21 @@ def corpus_incremental(
         table_aliases_by_file,
     )
 
-    if sdir is not None and not scan.unstable and (not clean or memo_dirty or "cor" not in body):
+    if sdir is not None and scan.unstable:
+        # invariant: a file edited mid-scan keeps no entry and no corpus is stored, so the next
+        # run re-reads only that file instead of the whole scope.
+        for relpath in scan.stale:
+            memo.entries.pop(relpath, None)
+        store.save(
+            sdir,
+            {"memo": memo.to_obj(), "tree": "", "merge": None},
+            {
+                "sum": {r: v for r, v in new_sums.items() if r not in scan.stale},
+                "fac": {r: v for r, v in new_facts.items() if r not in scan.stale},
+            },
+            analyzer,
+        )
+    elif sdir is not None and (not clean or memo_dirty or "cor" not in body):
         store.save(
             sdir,
             {"memo": memo.to_obj(), "tree": tree, "merge": merge_key},

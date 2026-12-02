@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from unittest import mock
@@ -88,8 +89,8 @@ class TestRegisterHostSamplerTask:
 
 
 class TestUnregisterHostSamplerTask:
-    def test_non_windows_is_success_noop(self):
-        with mock.patch.object(hss, "_IS_WINDOWS", False):
+    def test_non_windows_is_success_noop(self, fake_home):
+        with mock.patch.object(hss, "_IS_WINDOWS", False), mock.patch.object(hss.sys, "platform", "linux"):
             with mock.patch("subprocess.run") as run_mock:
                 result = hss.unregister_host_sampler_task()
         assert result is True
@@ -146,6 +147,16 @@ class TestKillSwitch:
         run_mock.assert_not_called()
 
 
+def _fake_launchctl(loaded=True):
+    calls = []
+
+    def run(*args):
+        calls.append(args)
+        return _completed(0 if loaded or args[0] != "print" else 113)
+
+    return run, calls
+
+
 @pytest.fixture
 def fake_home(monkeypatch, tmp_path):
     home = tmp_path / "home"
@@ -194,7 +205,7 @@ class TestFileBasedRegistration:
         assert not (fake_home / "Library").exists()
 
     def test_unregister_removes_everything_and_tolerates_absence(self, fake_home, tmp_path):
-        with mock.patch.object(hss, "_IS_WINDOWS", False):
+        with mock.patch.object(hss, "_IS_WINDOWS", False), mock.patch.object(hss, "_run_launchctl", _fake_launchctl()[0]):
             with mock.patch.object(hss.sys, "platform", "linux"):
                 hss.register_host_sampler_task(tmp_path, python_exe="/x/py")
             with mock.patch.object(hss.sys, "platform", "darwin"):
@@ -204,10 +215,68 @@ class TestFileBasedRegistration:
         assert not list((fake_home / ".config/systemd/user").rglob("coordinator-host-sampler.*"))
         assert not (fake_home / "Library/LaunchAgents/com.coordinator.hostsampler.plist").exists()
 
-    def test_unregister_refused_by_kill_switch(self, fake_home, monkeypatch):
-        monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
-        with mock.patch.object(hss, "_IS_WINDOWS", False):
-            assert hss.unregister_host_sampler_task() is False
+    def test_unregister_boots_the_loaded_job_out_before_unlinking(self, fake_home, tmp_path):
+        run, calls = _fake_launchctl()
+        plist = fake_home / "Library/LaunchAgents/com.coordinator.hostsampler.plist"
+        seen_at_bootout = []
+
+        def run_and_record(*args):
+            if args[0] == "bootout":
+                seen_at_bootout.append(plist.exists())
+            return run(*args)
+
+        with mock.patch.object(hss, "_IS_WINDOWS", False), mock.patch.object(hss.sys, "platform", "darwin"), \
+                mock.patch.object(hss, "_run_launchctl", run_and_record):
+            hss.register_host_sampler_task(tmp_path, python_exe="/x/py")
+            assert hss.unregister_host_sampler_task() is True
+        target = f"gui/{os.getuid()}/com.coordinator.hostsampler"
+        assert ("bootout", target) in calls
+        assert seen_at_bootout == [True]
+        assert not plist.exists()
+
+    def test_unregister_skips_bootout_for_a_job_that_is_not_loaded(self, fake_home, tmp_path):
+        run, calls = _fake_launchctl(loaded=False)
+        with mock.patch.object(hss, "_IS_WINDOWS", False), mock.patch.object(hss.sys, "platform", "darwin"), \
+                mock.patch.object(hss, "_run_launchctl", run):
+            hss.register_host_sampler_task(tmp_path, python_exe="/x/py")
+            assert hss.unregister_host_sampler_task() is True
+        assert [c[0] for c in calls] == ["print"]
+
+    def test_unregister_refused_by_kill_switch_names_the_bootout_and_still_unlinks_the_plist(
+        self, fake_home, tmp_path, monkeypatch, capsys
+    ):
+        plist = fake_home / "Library/LaunchAgents/com.coordinator.hostsampler.plist"
+        with mock.patch.object(hss, "_IS_WINDOWS", False), mock.patch.object(hss.sys, "platform", "darwin"):
+            hss.register_host_sampler_task(tmp_path, python_exe="/x/py")
+            assert plist.exists()
+            monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
+            run, calls = _fake_launchctl()
+            with mock.patch.object(hss, "_run_launchctl", run):
+                assert hss.unregister_host_sampler_task() is False
+        assert calls == []
+        assert not plist.exists()
+        assert f"launchctl bootout gui/{os.getuid()}/com.coordinator.hostsampler" in capsys.readouterr().err
+
+    def test_unregister_in_a_redirected_install_never_touches_the_real_launchd_domain(
+        self, fake_home, tmp_path, monkeypatch, capsys
+    ):
+        plist = fake_home / "Library/LaunchAgents/com.coordinator.hostsampler.plist"
+        run, calls = _fake_launchctl()
+        with mock.patch.object(hss, "_IS_WINDOWS", False), mock.patch.object(hss.sys, "platform", "darwin"):
+            hss.register_host_sampler_task(tmp_path, python_exe="/x/py")
+            monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "sandbox" / "settings"))
+            with mock.patch.object(hss, "_run_launchctl", run):
+                assert hss.unregister_host_sampler_task() is True
+        assert calls == []
+        assert not plist.exists()
+        assert "[ADVISORY] host-sampler job not booted out: COORDINATOR_SETTINGS_HOME=" in capsys.readouterr().out
+
+    def test_unregister_refused_by_kill_switch_unlinks_linux_units(self, fake_home, tmp_path, monkeypatch):
+        with mock.patch.object(hss, "_IS_WINDOWS", False), mock.patch.object(hss.sys, "platform", "linux"):
+            hss.register_host_sampler_task(tmp_path, python_exe="/x/py")
+            monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
+            assert hss.unregister_host_sampler_task() is True
+        assert not list((fake_home / ".config/systemd/user").rglob("coordinator-host-sampler.*"))
 
 
 class TestRedirectedInstallSkipsRegistration:

@@ -436,6 +436,7 @@ def test_range_constant_and_scripts():
         "coordinator-external-session.py",
         "unimatrix-doctrine-seed.py",
         "unimatrix-autolink.py",
+        "unimatrix-inbound-gate.py",
         "unimatrix-liveness.py",
         "unimatrix-mirror-all.py",
         "unimatrix-reshape.py",
@@ -2608,6 +2609,82 @@ def test_login_agent_uninstall_removes_it_and_tolerates_absence(monkeypatch, tmp
     ui.register_login_agent(tmp_path / "a", agents)
     assert ui.unregister_login_agent(agents) == "removed"
     assert list(agents.iterdir()) == [] and ui.unregister_login_agent(agents) == "absent"
+
+
+def _launchctl_log(loaded=True):
+    calls = []
+
+    def run(*args):
+        calls.append(args)
+        return _Proc(0 if loaded or args[0] != "print" else 113)
+
+    return run, calls
+
+
+def test_uninstall_agy_plugin_tree_removes_the_tree_and_says_so(tmp_path):
+    tree = tmp_path / "plugins" / "coordinator"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "f.txt").write_text("x", encoding="utf-8")
+    sibling = tmp_path / "plugins" / "other"
+    sibling.mkdir()
+    assert ui.uninstall_agy_plugin_tree(tmp_path) == f"removed {tree}"
+    assert not tree.exists() and sibling.is_dir()
+    assert ui.uninstall_agy_plugin_tree(tmp_path) == "absent"
+
+
+def test_uninstall_command_removes_the_agy_plugin_tree_not_only_the_registration(tmp_path):
+    hp = tmp_path / "h.json"
+    tree = tmp_path / "plugins" / "coordinator"
+    tree.mkdir(parents=True)
+    (tree / "plugin.json").write_text("{}", encoding="utf-8")
+    rc, out = _run(["--uninstall", "--hosts", "agy"], None, tmp_path / "dest", hp)
+    assert rc == 0 and f"agy plugin tree removed {tree}" in out
+    assert not tree.exists()
+
+
+def test_remove_login_agent_boots_out_and_unlinks_the_plist(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    agents = tmp_path / "LaunchAgents"
+    ui.register_login_agent(tmp_path / "a", agents)
+    plist = agents / f"{ui.LOGIN_AGENT_LABEL}.plist"
+    assert plist.exists()
+    run, calls = _launchctl_log()
+    assert ui.remove_login_agent(run, 501, agents) == "removed"
+    assert ("bootout", f"gui/501/{ui.LOGIN_AGENT_LABEL}") in calls and not plist.exists()
+    assert ui.remove_login_agent(_launchctl_log(loaded=False)[0], 501, agents) == "absent"
+
+
+def test_remove_login_agent_refused_by_the_machine_mutation_switch_prints_the_command_and_unlinks(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    agents = tmp_path / "LaunchAgents"
+    ui.register_login_agent(tmp_path / "a", agents)
+    monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
+    run, calls = _launchctl_log()
+    res = ui.remove_login_agent(run, 501, agents)
+    assert res.startswith("cannot-reverse-safely") and f"launchctl bootout gui/501/{ui.LOGIN_AGENT_LABEL}" in res
+    assert calls == [] and list(agents.iterdir()) == []
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_remove_login_agent_is_a_noop_off_darwin(monkeypatch, tmp_path, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    run, calls = _launchctl_log()
+    assert ui.remove_login_agent(run, 501, tmp_path) == "absent" and calls == []
+
+
+def test_uninstall_command_boots_the_login_agent_out(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    agents = tmp_path / "LaunchAgents"
+    ui.register_login_agent(tmp_path / "a", agents)
+    run, calls = _launchctl_log()
+    buf = io.StringIO()
+    rc = ui.main(["--uninstall"], out=buf, hooks_path=tmp_path / "h.json", dest_dir=tmp_path / "dest",
+                 agent_dir=agents, launchctl=run)
+    assert rc == 0 and "login agent removed" in buf.getvalue()
+    assert any(c[0] == "bootout" and c[1].endswith(ui.LOGIN_AGENT_LABEL) for c in calls)
+    assert list(agents.iterdir()) == []
 
 
 def test_test_home_refuses_the_real_hkcu_run_write_and_touches_no_registry(monkeypatch, tmp_path):

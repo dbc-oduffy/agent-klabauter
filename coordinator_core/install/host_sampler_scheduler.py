@@ -361,11 +361,51 @@ def register_host_sampler_task(
     return True
 
 
-def _unregister_file_based() -> bool:
-    blocked = _refuse_machine_mutation(TASK_NAME, what="remove the host-sampler job", check_temp_path=False)
+def _run_launchctl(*args: str) -> "subprocess.CompletedProcess | None":
+    try:
+        return subprocess.run(
+            ["launchctl", *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            **no_console_creationflags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _bootout_launch_agent() -> bool:
+    """Boot the loaded host-sampler job out of ``gui/<uid>``; macOS only.
+
+    Returns False when the machine-mutation switch refuses (the job is left loaded and the
+    exact bootout command is printed) or the bootout fails. A job that is not loaded is ok.
+    """
+    if sys.platform != "darwin":
+        return True
+    target = f"gui/{os.getuid()}/{_plist_label()}"
+    blocked = _refuse_machine_mutation(TASK_NAME, what="boot out the host-sampler launchd job", check_temp_path=False)
     if blocked:
         print(f"[ADVISORY] {blocked}", file=sys.stderr)
+        print(f"cannot-reverse-safely: run `launchctl bootout {target}`", file=sys.stderr)
         return False
+    reason = redirected_install_reason()
+    if reason is not None:
+        print(f"[ADVISORY] host-sampler job not booted out: {reason} (the loaded job belongs to the default install)")
+        return True
+    loaded = _run_launchctl("print", target)
+    if loaded is None or loaded.returncode != 0:
+        return True
+    booted = _run_launchctl("bootout", target)
+    if booted is None or booted.returncode != 0:
+        print(f"[ADVISORY] launchctl bootout {target} failed; the job may stay loaded.", file=sys.stderr)
+        return False
+    return True
+
+
+def _unregister_file_based() -> bool:
+    """Boot out the macOS job (behind the machine-mutation switch), then unlink the HOME-scoped
+    plist and systemd units; the unlink runs even when the bootout is refused."""
+    ok = _bootout_launch_agent()
     udir = _systemd_user_dir()
     paths = [
         _launch_agent_path(),
@@ -373,7 +413,6 @@ def _unregister_file_based() -> bool:
         udir / "coordinator-host-sampler.timer",
         udir / "timers.target.wants" / "coordinator-host-sampler.timer",
     ]
-    ok = True
     for path in paths:
         try:
             path.unlink()

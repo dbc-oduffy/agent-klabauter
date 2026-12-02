@@ -6,6 +6,8 @@ Cadence tier: one cold populate of the copied scope costs tens of seconds.
 
 from __future__ import annotations
 
+import ast
+import copy
 import gc
 import pathlib
 import shutil
@@ -14,6 +16,9 @@ import sys
 import pytest
 
 from coordinator_core.benchmarks.process_time import in_process_time_ms
+from coordinator_core.tests import _amp_scan_incremental as inc
+from coordinator_core.tests import _amp_scan_store as store
+from coordinator_core.tests import test_no_uncounted_spawn_on_budgeted_path as budgeted
 from coordinator_core.tests._amp_corpus_incremental import corpus_incremental
 from coordinator_core.tests.test_no_unbatched_per_item_git_spawn import (
     _GATE_SCOPE_ROOTS,
@@ -116,3 +121,76 @@ def test_one_edit_setup_reparses_only_that_file_under_bar(tmp_path: pathlib.Path
         assert stats.summarised == (_EDIT_TARGET,) == stats.parsed, stats
     assert spawns.count == 0, f"one-edit setup spawned {spawns.count} process(es)"
     assert timing["process_time_ms"] < BAR_MS, timing
+
+
+def _live_entry_keys(index) -> set[tuple[str, str]]:
+    keys = {
+        (relpath, names[0])
+        for relpath, names in budgeted._BUDGETED_ENTRYPOINTS.values()
+    }
+    return {key for key in keys if key in index.func_defs}
+
+
+def _walk_parse_count(monkeypatch, corpus) -> tuple[int, set]:
+    """Parses counted while `_reachable_functions` walks every budgeted entrypoint over `corpus`."""
+    parses: list[int] = []
+    real_parse = ast.parse
+
+    def counting_parse(*args, **kwargs):
+        parses.append(1)
+        return real_parse(*args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", counting_parse)
+    entries = _live_entry_keys(corpus[0])
+    reached = budgeted._reachable_functions(entries, *corpus[:1], *corpus[2:])
+    monkeypatch.undo()
+    return len(parses), reached
+
+
+def test_warm_walk_of_the_live_entrypoints_parses_no_scope_file(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    roots = _copy_scoped_sources(tmp_path / "tree")
+    cache_dir = tmp_path / "cache"
+    _populate(roots, cache_dir)
+    corpus, stats = corpus_incremental(roots, cache_dir)
+    assert stats.tree_hit and stats.parsed == ()
+
+    walked, reached = _walk_parse_count(monkeypatch, corpus)
+    assert len(reached) > len(_live_entry_keys(corpus[0])) > 0
+    assert walked == 0, f"a warm walk parsed {walked} scope file(s)"
+
+    paths = {
+        path.relative_to(roots[0]).as_posix(): path
+        for scope in _GATE_SCOPE_ROOTS
+        for path in sorted((roots[0] / scope).rglob("*.py"))
+    }
+    control = inc._Scan(
+        paths, {rel: store.content_key(path.read_bytes()) for rel, path in paths.items()}
+    )
+    ast_backed = inc._LazyFuncDefs(set(corpus[0].func_defs), control.func_nodes)
+    withheld_index = copy.copy(corpus[0])
+    withheld_index.func_defs = ast_backed
+    withheld = (withheld_index, *corpus[1:])
+    control_parses, control_reached = _walk_parse_count(monkeypatch, withheld)
+    assert control_parses > 0, "the AST-backed control walk parsed nothing, so the count is vacuous"
+    assert control_reached == reached
+
+
+def test_walk_after_a_served_comment_edit_parses_no_scope_file(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    roots = _copy_scoped_sources(tmp_path / "tree")
+    cache_dir = tmp_path / "cache"
+    target = tmp_path / "tree" / _EDIT_TARGET
+    _populate(roots, cache_dir)
+    target.write_bytes(target.read_bytes() + b"\n# served once\n")
+    edited = corpus_incremental(roots, cache_dir)[1]
+    assert edited.summarised == (_EDIT_TARGET,)
+    _WALK_CACHE.clear()
+    gc.collect()
+
+    corpus, stats = corpus_incremental(roots, cache_dir)
+    assert stats.tree_hit and stats.summarised == () and stats.parsed == (), stats
+    walked, _ = _walk_parse_count(monkeypatch, corpus)
+    assert walked == 0, f"a walk in the scan after a served edit parsed {walked} scope file(s)"

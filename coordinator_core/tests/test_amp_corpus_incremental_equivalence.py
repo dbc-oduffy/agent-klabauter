@@ -111,9 +111,25 @@ def _assert_corpora_equal(cached, oracle) -> None:
             assert getattr(cached_index, field.name) == getattr(oracle_index, field.name), field.name
     assert isinstance(cached_index.func_defs, inc._LazyFuncDefs)
     assert set(cached_index.func_defs) == set(oracle_index.func_defs)
-    for key, node in oracle_index.func_defs.items():
-        assert ast.dump(cached_index.func_defs[key]) == ast.dump(node), key
     assert len(cached_rest) == len(oracle_rest) == 6
+    _, imports, func_aliases, local_aliases, tables, table_aliases = oracle_rest
+    hop_report = list(budgeted._UNRESOLVED_THREAD_HOP_CALLEES)
+    for key, node in oracle_index.func_defs.items():
+        facts = cached_index.func_defs[key]
+        assert isinstance(facts, budgeted._FuncFacts), key
+        assert (facts.name, facts.to_obj()) == (
+            node.name,
+            budgeted._FuncFacts.of_node(node).to_obj(),
+        ), key
+        args = (key[0], oracle_index, imports, func_aliases, local_aliases, tables, table_aliases)
+        assert budgeted._direct_call_targets(facts, *args) == budgeted._direct_call_targets(
+            node, *args
+        ), key
+        bare = args[:5]
+        assert budgeted._direct_call_targets(facts, *bare) == budgeted._direct_call_targets(
+            node, *bare
+        ), key
+    budgeted._UNRESOLVED_THREAD_HOP_CALLEES[:] = hop_report
     for position, (c, o) in enumerate(zip(cached_rest, oracle_rest)):
         assert list(c.items()) == list(o.items()), position
 
@@ -302,6 +318,94 @@ def test_walk_over_the_warm_corpus_equals_the_uncached_walk(tree) -> None:
     assert budgeted._unresolved_thread_hop_report() == cached_report != ()
     assert cached_sites == budgeted._on_path_spawn_sites(oracle_reached, oracle[1], set())
     assert cached_sites
+
+
+def test_warm_walk_parses_no_file(tree, monkeypatch) -> None:
+    root, _, cache = tree
+    corpus_incremental((root,), cache)
+    cached, stats = corpus_incremental((root,), cache)
+    assert stats.tree_hit
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("warm call-edge walk parsed a file")
+
+    monkeypatch.setattr(ast, "parse", refuse)
+    reached = budgeted._reachable_functions({_ENTRY, _HOP}, *cached[:1], *cached[2:])
+    assert _ENTRY in reached and _HOP in reached
+
+
+@pytest.mark.parametrize("kind", ["touch_comment", "shift_lines"])
+def test_a_facts_equal_edit_is_served_once_and_never_reparsed(tree, kind) -> None:
+    root, files, cache = tree
+    edited_rel, other_rel = f"{_PKG}/entry.py", f"{_PKG}/plain.py"
+    _assert_equal((root,), cache)
+    files[edited_rel] = _EDITS[kind](files[edited_rel])
+    _sync(root, files)
+    first = _assert_equal((root,), cache)
+    assert first.summarised == (edited_rel,)
+    assert _assert_equal((root,), cache).tree_hit
+
+    files[other_rel] += "CONST = 2\n"
+    _sync(root, files)
+    later = _assert_equal((root,), cache)
+    assert later.summarised == (other_rel,) == later.parsed
+
+
+def test_a_facts_equal_edit_that_moves_a_hop_serves_the_new_hop_lineno(tree) -> None:
+    root, files, cache = tree
+    rel = f"{_PKG}/entry.py"
+    _assert_equal((root,), cache)
+    files[rel] = "\n\n" + files[rel]
+    _sync(root, files)
+    cached, _ = corpus_incremental((root,), cache)
+    cached, _ = corpus_incremental((root,), cache)
+    budgeted._UNRESOLVED_THREAD_HOP_CALLEES.clear()
+    budgeted._reachable_functions({_HOP}, *cached[:1], *cached[2:])
+    cached_report = budgeted._unresolved_thread_hop_report()
+    oracle = _uncached((root,))
+    budgeted._UNRESOLVED_THREAD_HOP_CALLEES.clear()
+    budgeted._reachable_functions({_HOP}, *oracle[:1], *oracle[2:])
+    assert cached_report == budgeted._unresolved_thread_hop_report() != ()
+
+
+def test_a_top_level_function_check_answers_from_the_corpus_keys(tree, monkeypatch) -> None:
+    root, _, cache = tree
+    cached, _ = corpus_incremental((root,), cache)
+    monkeypatch.setattr(budgeted, "_build_corpus", lambda: cached[:5])
+    monkeypatch.setattr(budgeted, "_REPO_ROOT", root)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a corpus file was parsed")
+
+    monkeypatch.setattr(ast, "parse", refuse)
+    assert budgeted._is_top_level_function(f"{_PKG}/entry.py", "_entry")
+    assert budgeted._is_top_level_function(f"{_PKG}/entry.py", "_hop")
+    assert not budgeted._is_top_level_function(f"{_PKG}/entry.py", "missing")
+    assert not budgeted._is_top_level_function(f"{_PKG}/entry.py", "impl")
+    monkeypatch.undo()
+    outside = root / "outside.py"
+    outside.write_text("def solo():\n    return 1\n", encoding="utf-8")
+    monkeypatch.setattr(budgeted, "_build_corpus", lambda: cached[:5])
+    monkeypatch.setattr(budgeted, "_REPO_ROOT", root)
+    assert budgeted._is_top_level_function("outside.py", "solo")
+    assert not budgeted._is_top_level_function("outside.py", "other")
+
+
+def test_a_file_edited_mid_scan_costs_only_that_file_on_the_next_run(tree, monkeypatch) -> None:
+    root, files, cache = tree
+    rel = f"{_PKG}/plain.py"
+    real_load = inc._Scan.load
+
+    def racing_load(self, relpath):
+        if relpath == rel and relpath not in self._loaded:
+            (root / rel).write_text("def plain():\n    return 2\n", encoding="utf-8")
+        return real_load(self, relpath)
+
+    monkeypatch.setattr(inc._Scan, "load", racing_load)
+    corpus_incremental((root,), cache)
+    monkeypatch.setattr(inc._Scan, "load", real_load)
+    stats = _assert_equal((root,), cache)
+    assert stats.summarised == (rel,) and stats.parsed == (rel,)
 
 
 def test_corpus_build_clears_the_unresolved_thread_hop_report(tree) -> None:
