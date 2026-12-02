@@ -2345,10 +2345,26 @@ def _head_apart_from(root: Path, head: str, sha: str) -> bool:
 RUN_HOLDER_KIND = "overlay-run"
 
 
+def _relocate_holder(holder: Path, root: Path) -> Path:
+    """trap: pytest refuses a `--basetemp` inside the target repo; the in-tree claim is deleted and re-homed with its owner mark."""
+    kind_dir = scoped_pytest.per_run_root(root) / RUN_HOLDER_KIND
+    kind_dir.mkdir(parents=True, exist_ok=True)
+    run_scratch.sweep_kind(kind_dir, run_scratch.KEEP_DEFAULT, run_scratch.CLAIM_SWEEP_CAP)
+    moved = kind_dir / holder.name
+    moved.mkdir(exist_ok=True)
+    mark = holder / run_scratch.MARK_FILE
+    if mark.is_file():
+        shutil.copy2(mark, moved / run_scratch.MARK_FILE)
+    run_scratch.finish(holder)
+    return moved
+
+
 def _claim_run_dirs(root: Path, slug: str) -> tuple:
     """(holder, basetemp, tmp), created: the holder is a run_scratch scratch claim of this process."""
     repo = re.sub(r"[^A-Za-z0-9_.-]", "-", Path(root).resolve().name) or "repo"
     holder = run_scratch.claim(repo, RUN_HOLDER_KIND, re.sub(r"[^A-Za-z0-9_.-]", "-", slug) or "run")
+    if scoped_pytest.inside_repo(holder, root):
+        holder = _relocate_holder(holder, root)
     basetemp, tmp = holder / "bt", holder / "tmp"
     basetemp.mkdir()
     tmp.mkdir()

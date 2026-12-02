@@ -493,6 +493,7 @@ def far_homes(tmp_path, monkeypatch, mux):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
     (tmp_path / ".claude" / "sessions").mkdir(parents=True)
     mux._FAR_PLATFORM.clear()
 
