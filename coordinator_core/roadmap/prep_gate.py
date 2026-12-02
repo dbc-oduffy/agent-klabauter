@@ -2499,6 +2499,10 @@ def _prime_exit(
     if not inherits_accepted:
         unwired = wiring_clause_refusal(statement)
         if unwired is not None:
+            companion = _wiring_companion_text(criterion, text)
+            if companion and wiring_clause_refusal(f"{statement} {companion}") is None:
+                unwired = None
+        if unwired is not None:
             suggested = _suggested_wiring_statement(text)
             if suggested is not None:
                 unwired = f"{unwired} suggested statement: {suggested}"
@@ -2633,6 +2637,30 @@ def _wiring_route_warnings(
     except Exception as exc:  # noqa: BLE001 - a warning leg never fails the gate
         out.append(f"wiring advisory leg raised {type(exc).__name__}: {exc}".splitlines()[0][:300])
     return out
+
+
+_EXIT_CRITERIA_HEADING = re.compile(r"^##[ \t]+Exit criteria\b[^\n]*$", re.IGNORECASE | re.MULTILINE)
+_NEXT_H2 = re.compile(r"^##[ \t]+\S", re.MULTILINE)
+
+
+def _wiring_companion_text(criterion: Dict[str, Any], text: Optional[str]) -> str:
+    """The criterion's falsifier text plus the plan's `## Exit criteria` section: the only places besides the statement that may name its wiring."""
+
+    def flatten(value: Any) -> str:
+        if isinstance(value, dict):
+            return " ".join(flatten(v) for v in value.values())
+        if isinstance(value, (list, tuple)):
+            return " ".join(flatten(v) for v in value)
+        return "" if value is None else str(value)
+
+    parts = [flatten(criterion.get("falsifier"))]
+    if text:
+        head = _EXIT_CRITERIA_HEADING.search(text)
+        if head:
+            rest = text[head.end():]
+            nxt = _NEXT_H2.search(rest)
+            parts.append(rest[: nxt.start()] if nxt else rest)
+    return " ".join(p for p in parts if p.strip())
 
 
 def _suggested_wiring_statement(text: Optional[str]) -> Optional[str]:

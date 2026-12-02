@@ -1061,16 +1061,26 @@ def _decline_native_door(bin_dst: Path, why: str, *, degrade: bool) -> "DoorRout
 
 
 def _raise_if_installed_images_stale(bin_dst: Path, dest_exe: Path) -> None:
-    """Raises `DoorInstallError` naming each installed image whose bytes differ
-    from the committed prebuilt (main door, and the windowless twin where one is
-    installed), with both short hashes. Writes nothing.
+    """Raises `DoorInstallError` naming each installed image that is a build
+    behind. Writes nothing.
 
-    Windows only: POSIX ships no committed prebuilt (`_current_source_fingerprint`).
-    An image that is not the prebuilt's bytes still passes when its own
-    sidecar records this tree's current door sources (a compile-fresh install,
-    main door and windowless twin alike).
-    An unreadable prebuilt is no oracle: the presence verdict stands."""
+    Windows: images whose bytes differ from the committed prebuilt (main door,
+    and the windowless twin where one is installed), with both short hashes. An
+    image that is not the prebuilt's bytes still passes when its own sidecar
+    records this tree's current door sources (a compile-fresh install, main door
+    and windowless twin alike). An unreadable prebuilt is no oracle: the
+    presence verdict stands.
+
+    POSIX: ships no committed prebuilt (`_current_source_fingerprint`), so the
+    verdict is `verify_installed_provenance`'s `"stale"` leg -- the sidecar's
+    recorded door sources differ from this tree's. Any other status keeps the
+    presence verdict."""
     if sys.platform != "win32":
+        verdict = verify_installed_provenance(bin_dst)
+        if verdict.status == "stale":
+            raise DoorInstallError(
+                f"door_install: check failed -- STALE: {verdict.detail} (in {bin_dst}; would reinstall)"
+            )
         return
     pairs = [(dest_exe, _PREBUILT_DOOR_EXE)]
     windowless = windowless_image_path(bin_dst)
@@ -1133,7 +1143,9 @@ def install_door(
     convention `substrate.py`'s own forwarder writers use. On Windows it
     also compares the installed door (and `door-w.exe`, where installed)
     against the committed prebuilt and raises `STALE` on a difference; it
-    does not rebuild (that is `rebuild_and_verify_prebuilt()`'s job).
+    does not rebuild (that is `rebuild_and_verify_prebuilt()`'s job). On POSIX
+    it raises `STALE` when the sidecar's recorded door sources differ from
+    `engine_root`'s.
     A real install from an engine root under a repo `scratch/` dir raises
     `ScratchEngineRootRefused` before writing.
 

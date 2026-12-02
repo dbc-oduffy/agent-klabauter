@@ -82,7 +82,7 @@ Negative-spec:
   that resolves to it — never an automatic fallback and never
   --break-system-packages, EXCEPT the single narrow exception below. See §
   Dependency provisioning below.
-  The single narrow exception (docs/decisions/DR-411-the-pep-668-refusal-does-not-reach-an-ephemeral-container.md):
+  The single narrow exception (docs/install/cloud-environment.md):
   a caller passing the internal-only `--i-assert-no-other-consumer` opt-in,
   honoured ONLY on Linux with effective uid 0 (fail-closed everywhere else —
   the flag is itself a refusal off that host), reaches
@@ -90,7 +90,7 @@ Negative-spec:
   is not a general override: it is not documented in --help, not in the
   agent-install manifest's override_flags, and is asserted against a
   resident property (no other consumer of that interpreter), not a bare
-  "proceed anyway" — see DR-411 for why this narrows rather than reopens
+  "proceed anyway" — this narrows rather than reopens
   the 2026-08-17 ruling.
   Does NOT install the [project.optional-dependencies].test extra by default —
   the installer's job is the ENGINE, not the dev loop, and pytest plugins
@@ -184,7 +184,7 @@ EXIT_REPO_IDENTITY_UNRESOLVED = 95
 # turns out PEP-668 externally-managed at pip time (the marker probe said
 # unguarded), or the container opt-in is refused off Linux/root; provisioning
 # would require an override this installer will never pass. A guarded
-# interpreter found by the probe is served by engine-site instead (DR-478).
+# interpreter found by the probe is served by engine-site instead.
 #
 # WHY A RESERVED CODE RATHER THAN STDERR PROSE: coordinator-content-repo's settings-home
 # post-condition (the declare half of the 4b declare/prove split, memo
@@ -303,7 +303,7 @@ def _print_child_detail(proc) -> None:
 
 
 # This installer's over-a-minute bounds are members of the named `install`
-# timeout family (DR-349 § Carve-outs) and are read from it rather than
+# timeout family and are read from it rather than
 # re-typed here, so the whole carve-out is auditable as one table. The import
 # is module-level and eager on purpose: this file always ships at
 # `<repo>/scripts/setup.py` in BOTH trees that invoke it (see the module
@@ -543,7 +543,7 @@ def parse_args(argv: list[str]) -> Args:
         elif tok == "--accept-missing-deps-risk":
             args.accept_risk = True
         elif tok == "--i-assert-no-other-consumer":
-            # DR-411's container opt-in. Deliberately absent from HELP_TEXT and
+            # The container opt-in. Deliberately absent from HELP_TEXT and
             # from docs/install/agent-install-manifest.json's override_flags —
             # cloud_setup.py's caller (the only one that may pass it) discovers
             # it from the plan/decision record, not from --help.
@@ -1384,8 +1384,7 @@ def provision_deps(
     module docstring Negative-spec and
     docs/decisions/DR-3xx-machine-first-install-surface.md).
 
-    The single exception is `container_optin` (DR-411, docs/decisions/
-    DR-411-the-pep-668-refusal-does-not-reach-an-ephemeral-container.md):
+    The single exception is `container_optin` (docs/install/cloud-environment.md):
     an internal-only, keyword-only param — never a fourth positional, several
     callers in scripts/test_setup.py invoke this positionally — asserting
     "no other resident consumer" of the interpreter being provisioned.
@@ -1396,7 +1395,7 @@ def provision_deps(
     that, never a `PIP_BREAK_SYSTEM_PACKAGES` env var, which `_run_pip`'s
     `env = dict(os.environ)` would otherwise inherit invisibly — to that
     candidate's pip argv. This is an assertion of a checkable resident
-    property, not the container-detection DR-411 explicitly rejects.
+    property, not container-detection, which is rejected.
 
     Order: enumerate the predictable, consumer-resolved interpreter set
     (`enumerate_provisioning_candidates`) -> verify NONE is PEP-668
@@ -1416,7 +1415,7 @@ def provision_deps(
 
     A guarded (PEP-668) candidate that is not already satisfied is not
     refused: `engine_interpreter.ensure(<guarded interpreter>, dep_specs)` installs the declared
-    deps with one `pip --target <settings-home>/engine-site` (DR-478), stamped with the
+    deps with one `pip --target <settings-home>/engine-site`, stamped with the
     guarded minor (guarded candidates of differing minors exit 96) and the
     installer's own interpreter is returned as `engine_python` — no second
     interpreter; hooks and shims keep the system one. Guarded candidates skip
@@ -1438,9 +1437,7 @@ def provision_deps(
     location — Review: code-reviewer 2026-07-21 Finding 7 (P2).
 
     Negative-spec: every machine-level attempt below is a PLAIN `pip
-    install` with NO `--user` flag — see
-    docs/decisions/2026-07-21-coordinator-core-dependency-and-environment-boundary.md
-    § D2 for why `--user` is HOME-dependent and therefore wrong here.
+    install` with NO `--user` flag: `--user` is HOME-dependent and therefore wrong here.
 
     Returns `(engine_python, import_names)` — `engine_python` is the
     resolved interpreter for the FIRST candidate (the installer's own),
@@ -1488,7 +1485,7 @@ def provision_deps(
         container_optin_honoured = sys.platform.startswith("linux") and euid == 0
         if not container_optin_honoured:
             print(
-                "FAIL [deps] --i-assert-no-other-consumer refused: this opt-in (DR-411, "
+                "FAIL [deps] --i-assert-no-other-consumer refused: this opt-in ("
                 '"no other resident consumer") is honoured only on Linux with effective uid 0 '
                 f"— host is {sys.platform}, euid is {euid if euid is not None else 'unavailable'}.",
                 file=sys.stderr,
@@ -1508,7 +1505,7 @@ def provision_deps(
         print(
             "CONTAINER-OPTIN-HONOURED [deps] --i-assert-no-other-consumer accepted on Linux/euid-0 "
             "— provisioning the guarded interpreter(s) below via --break-system-packages "
-            "(DR-411, asserted: no other resident consumer):",
+            "(asserted: no other resident consumer):",
         )
         for c in guarded:
             print(f"  - {c.label} ({c.path})")
@@ -1517,7 +1514,7 @@ def provision_deps(
         for c in guarded:
             print(f"  GUARDED (PEP 668 externally-managed): {c.label} ({c.path})")
         print(
-            "Provisioning the declared deps into engine-site (pip --target, DR-478) — "
+            "Provisioning the declared deps into engine-site (pip --target) — "
             "no override flag, no second interpreter."
         )
         from coordinator_core.install import engine_interpreter
@@ -1579,7 +1576,7 @@ def provision_deps(
             if installs_engine:
                 pip_argv += ["-e", str(agent_klabauter_root)]
             if container_optin_honoured:
-                # DR-411's sole mechanism. Appended to the pip ARGV only — never
+                # The opt-in's sole mechanism. Appended to the pip ARGV only — never
                 # via env (`_run_pip`'s `env = dict(os.environ)` would inherit a
                 # `PIP_BREAK_SYSTEM_PACKAGES` invisibly, defeating this).
                 pip_argv.append("--break-system-packages")
@@ -1753,11 +1750,11 @@ def _install_test_deps(engine_py: str, specs: list[str]) -> None:
     passes `--break-system-packages` (machine-first-install-surface plan, C2)
     — a guarded interpreter is swapped, never bypassed with an override flag,
     and that applies to this extra the same as the required set
-    `provision_deps` already refuses on. DR-411's `--i-assert-no-other-consumer`
+    `provision_deps` already refuses on. The `--i-assert-no-other-consumer` opt-in
     reaches `provision_deps` ONLY; the test extra is developer tooling with no
     cloud-provisioning caller, so the exception deliberately stops short of it.
     The blanket claim that the flag "no longer exists anywhere in this
-    installer" was true when written and is not any more — see DR-411.
+    installer" was true when written and is not any more.
 
     Fails loud: this path only runs when the operator explicitly passed
     --with-test-deps, and silently half-installing the tooling is how F2
@@ -3455,7 +3452,7 @@ def start_warm_engine(repo_root: Path) -> None:
     top-level `sys.path.insert`). The engine root the server is SPAWNED
     against, and the root the verification child imports under, are both
     C1's resolved answer — never `repo_root` itself (F1: `repo_root` is the
-    unstamped live checkout DR-315 §2 forbids hosting a warm server).
+    unstamped live checkout, which may not host a warm server).
 
     Best-effort by construction — an install must never fail over an
     optional performance feature, so every failure here degrades to an
@@ -3500,7 +3497,7 @@ def start_warm_engine(repo_root: Path) -> None:
     # against `engine_root`, not the operator's cwd. Every advisory below names
     # that root: the same relative path also exists in a source clone, so a
     # rootless "python coordinator_core/warm/server.py" starts a server from an
-    # unstamped tree, which DR-315 s2 / DR-331 rule ineligible to serve.
+    # unstamped tree, which DR-331 rules ineligible to serve.
     try:
         spawn_detached(engine_root, SERVER_ENTRY_SCRIPT)
     except Exception as exc:  # noqa: BLE001 — spawn_detached is best-effort itself
@@ -4452,7 +4449,7 @@ def install_warm_door(repo_root: Path, agent_klabauter_root_resolved: Path, args
 
     ENGINE ROOT is `coordinator_core.install.engine_root_for_install`'s
     resolved answer (C1) — never `agent_klabauter_root_resolved`/`repo_root`, which
-    DR-315 §2 forbids hosting a warm server or a door build against (the
+    may not host a warm server or a door build against (the
     live checkout is unstamped).
 
     AC12 (peer-filed sun_path bug): before verifying, computes the
@@ -4552,8 +4549,8 @@ def install_warm_door(repo_root: Path, agent_klabauter_root_resolved: Path, args
     # AGAIN here used to land a second, independently-built inode at the
     # bare name moments after the first one had already been hardlinked to
     # by every other door-eligible forwarder -- the exact "1 of 374 images
-    # a build behind" defect this collapse fixes. This step therefore never
-    # builds; it uses `door_install.is_door_installed` to confirm the
+    # a build behind" defect this collapse fixes. This step therefore builds
+    # only to repair a stale image (below); it uses `door_install.is_door_installed` to confirm the
     # artifact `install_bin_forwarders` already produced is there, and
     # reports an ADVISORY (no build attempted here, on either platform) if
     # it is not -- e.g. `install_bin_forwarders` bailed on an unrelated
@@ -4575,6 +4572,14 @@ def install_warm_door(repo_root: Path, agent_klabauter_root_resolved: Path, args
         )
         return
     dest = bin_dst / door_install.DOOR_INSTALLED_NAME
+
+    try:
+        stale = door_install.verify_installed_provenance(bin_dst)
+        if stale.status == "stale":
+            print(f"[door-install] {stale.detail} -- rebuilding")
+            door_install.install_door(bin_dst, engine_root, check_only=False)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- a failed compile exits via SystemExit
+        print(f"[ADVISORY] stale door rebuild failed ({exc!r}) -- the installed door stays a build behind.", file=sys.stderr)
 
     # Best-effort: a failure here must never un-succeed a door install that
     # already landed (mirrors every other step in this function).
@@ -4910,7 +4915,7 @@ def install_precompiled_bytecode(agent_klabauter_root_resolved: Path, args: Args
     """Best-effort install-chain step: byte-compiles `coordinator_core` so the
     first invocation after install does not pay compilation cost cold.
 
-    Root-cause fix, 2026-09-20 (DR-344 breach on a cloud container). This
+    Root-cause fix, 2026-09-20 (a breach on a cloud container). This
     step existed only in the maximalist chain (`/coordinator:setup`,
     `coordinator_core.install.maximalist` Step 6b) — never in THIS
     standalone installer, which is what a cloud dispatch container actually
