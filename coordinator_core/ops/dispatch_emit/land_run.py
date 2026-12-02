@@ -384,6 +384,9 @@ def _dispatch(params: dict, repo_root: Optional[Path]) -> dict:
         )
     except land_deadline.LandDeadlineExceeded as exc:
         return _halt_or_park(mode, root, params, exc)
+    finally:
+        if isinstance(params.get("run_id"), str):
+            _REACH_DONE.pop(params["run_id"], None)
 
 
 def _dispatch_admitted(mode: str, root: Path, repo_root: Path, params: dict, budget: Optional[float]) -> dict:
@@ -629,6 +632,58 @@ def _commit_started() -> bool:
     return held is not None and held[2].get("phase") in (land_intent.PHASE_COMMITTING, land_intent.PHASE_COMMITTED)
 
 
+REACH_LEG = "reach_gate"
+#: run_id -> {"key", "summary"} of the reach gate's last passing result in this process.
+_REACH_DONE: dict = {}
+
+
+def _reach_checkpoint_key(
+    note_text: object, paths: object, deleted: object, withheld: object, head: object, root: Optional[Path] = None
+) -> str:
+    """Digest of what a reach verdict depends on: the note text, the landing, deleted and withheld
+    paths, the HEAD sha and, under `root`, each landing path's current bytes."""
+    import hashlib
+
+    def _content(rel: str) -> str:
+        try:
+            return hashlib.sha256((Path(root) / rel).read_bytes()).hexdigest()
+        except OSError:
+            return "absent"
+
+    note_digest = hashlib.sha256(str(note_text).encode("utf-8", "replace")).hexdigest()
+    landing = sorted(map(str, paths or ()))
+    tree = json.dumps(
+        [landing, sorted(map(str, deleted or ())), sorted(map(str, withheld or ())), str(head),
+         [_content(p) for p in landing] if root is not None else None],
+        separators=(",", ":"),
+    )
+    return note_digest + ":" + hashlib.sha256(tree.encode("utf-8", "replace")).hexdigest()
+
+
+def _checkpoint_reach(run_id: object, key: str, refusal: object, summary: object) -> None:
+    """Record a passing, fully judged reach result for `run_id`; a refusal or a summary with `owed` legs is never recorded."""
+    if refusal is None and isinstance(run_id, str) and run_id and not (isinstance(summary, dict) and summary.get("owed")):
+        _REACH_DONE[run_id] = {"key": key, "summary": summary}
+    elif isinstance(run_id, str):
+        _REACH_DONE.pop(run_id, None)
+
+
+def _reused_reach(run_id: object, key: str) -> Optional[dict]:
+    """The reach summary a parked land of `run_id` checkpointed under `key`, else None (re-judge)."""
+    if not isinstance(run_id, str) or not run_id:
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit import land_resume
+
+        entry = land_resume.load(None, run_id)
+        leg = (entry or {}).get("completed_legs", {}).get(REACH_LEG)
+        if isinstance(leg, dict) and leg.get("key") == key and isinstance(leg.get("summary"), dict):
+            return leg["summary"]
+    except Exception:  # noqa: BLE001 -- an unreadable checkpoint re-judges
+        pass
+    return None
+
+
 def _queue_for_resume(mode: str, root: Path, params: dict, exc: land_deadline.LandDeadlineExceeded) -> bool:
     """Enqueue a product landing whose deadline fired before any commit, for a later land_run; True
     when a live, unexpired entry now exists. Never after the commit phase began; never raises."""
@@ -645,7 +700,14 @@ def _queue_for_resume(mode: str, root: Path, params: dict, exc: land_deadline.La
         )
 
         delay = REVERIFY_RESUME_DELAY_SECS if exc.leg == REVERIFY_STEP else 0.0
-        if not land_resume.enqueue(None, run_id, params, exc.leg, delay):
+        done = _REACH_DONE.pop(run_id, None)
+        legs = None
+        if done is not None:
+            try:
+                legs = {REACH_LEG: json.loads(json.dumps(done, default=str))}
+            except (TypeError, ValueError):
+                legs = None
+        if not land_resume.enqueue(None, run_id, params, exc.leg, delay, legs):
             return False
         entry = land_resume.load(None, run_id)
         return entry is not None and not land_resume.expired(entry, time.time())
@@ -5873,9 +5935,18 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             }.items()
             if not (_own_inherited(p) and p not in withhold_reason)
         }
-        refusal, reach_summary = reach_gate(
-            root, note_text, landing_paths=paths, deleted_paths=deleted, withheld_paths=gate_withheld,
-        )
+        from coordinator_core.git.git_state import head_sha as _reach_head
+
+        reach_run_id = params.get("run_id")
+        reach_key = _reach_checkpoint_key(note_text, paths, deleted, gate_withheld, _reach_head(root), root)
+        reused = _reused_reach(reach_run_id, reach_key)
+        if reused is not None:
+            refusal, reach_summary = None, reused
+        else:
+            refusal, reach_summary = reach_gate(
+                root, note_text, landing_paths=paths, deleted_paths=deleted, withheld_paths=gate_withheld,
+            )
+        _checkpoint_reach(reach_run_id, reach_key, refusal, reach_summary)
         if refusal is not None:
             _remove(root, receipt_paths)
             return _error(refusal, refused=REACH_CLAIM_REFUSED, reach_claims=reach_summary)

@@ -47,7 +47,10 @@ ZERO_RUN_MISSING_TARGET = "missing-target"
 ZERO_RUN_MISSING_PLUGIN = "missing-plugin"
 #: The repo-pinned interpreter cannot import a third-party module the repo's tests need, so no test ran.
 ZERO_RUN_INTERPRETER_MISMATCH = "interpreter-mismatch"
+#: The leg's deadline expired with no test collected, so nothing ran (not a slow test, not a timeout).
+ZERO_RUN_ZERO_COLLECTED = "zero-collected"
 _ZERO_RUN_CAUSES = {
+    ZERO_RUN_ZERO_COLLECTED: "the deadline expired before pytest collected any test, so no test ran",
     ZERO_RUN_INTERPRETER_MISMATCH: "the pinned test interpreter cannot import the repo's declared dependencies, so no test ran (test_infra: fix the interpreter pin, not a test failure)",
     ZERO_RUN_MISSING_PLUGIN: "the test interpreter lacks a pytest plugin the repo's addopts requires, so no pytest ran (test_infra: provision the plugin, not a test failure)",
     ZERO_RUN_MISSING_TARGET: "every target path was absent from disk, so no test ran (an engine-side fault, not a test failure)",
@@ -216,7 +219,7 @@ def reverify_indeterminate_finding(detail: str) -> Finding:
 #: Zero-run causes that are a collected-nothing failure of the run itself; a zero-collected review reverify is a
 #: FAIL, never a pass, never indeterminate. ``empty-selection`` counts only with a recorded argv (pytest ran).
 ZERO_COLLECTED_CAUSES = (ZERO_RUN_COLLECTION, ZERO_RUN_IMPORT_ERROR, "test_infra_failure", ZERO_RUN_MISSING_PLUGIN,
-                         ZERO_RUN_INTERPRETER_MISMATCH)
+                         ZERO_RUN_INTERPRETER_MISMATCH, ZERO_RUN_ZERO_COLLECTED)
 
 
 def is_zero_collected(verdict: Optional[Mapping]) -> bool:
@@ -242,6 +245,7 @@ def zero_collected_cause(verdict: Mapping) -> str:
         f"cwd: {verdict.get('cwd') or 'unrecorded'}" + (f"; import error: {err}" if err else "")
         + (f"; {verdict['missing_plugin_detail']}" if verdict.get("missing_plugin_detail") else "")
         + (f"; {verdict['interpreter_mismatch_detail']}" if verdict.get("interpreter_mismatch_detail") else "")
+        + (f"; {verdict['engine_root_detail']}" if verdict.get("engine_root_detail") else "")
     )
 
 

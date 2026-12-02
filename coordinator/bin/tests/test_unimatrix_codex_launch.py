@@ -238,6 +238,15 @@ def test_existing_server_native_payload_model_wins_over_history(monkeypatch, inh
 PRIVATE_SOCK = "/tmp/codex-sess-x/s"  # abs-path-ok: synthetic socket path fixture, never opened
 
 
+class _FakePeer:
+    """Stand-in for unimatrix-peer-codex: pathlib cannot build a Path once os.name is faked to "nt" on POSIX."""
+
+    @staticmethod
+    def codex_home():
+        from pathlib import PurePosixPath
+        return PurePosixPath("/h/.codex")
+
+
 @pytest.mark.parametrize("branch", ["private", "start-fails", "windows"])
 def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, capsys, branch):
     from coordinator_core.codex_status import session_server
@@ -270,6 +279,9 @@ def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, capsys
     def daemon(*args):
         pytest.fail("standard session must not depend on shared server environment")
     monkeypatch.setattr(launch, "ensure_daemon", daemon)
+    ws_calls = []
+    monkeypatch.setattr(launch, "ensure_ws_daemon", lambda codex, pf, **k: ws_calls.append(k) or (4242, True))
+    monkeypatch.setattr(launch, "load_sibling", lambda name: _FakePeer())
     launch.main(["--profile", "fast"])
     model = ["--profile", "fast", "--model", "gpt-6.2-sol"]
     assert os.environ["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-sol"
@@ -280,6 +292,9 @@ def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, capsys
         assert (codex, host_pid, ready) == ("codex.exe", os.getpid(), launch.READY_SECONDS)
         assert env["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-sol"
         assert session_server.SOCK_ENV not in env
+    elif branch == "windows":
+        assert seen == [["codex.exe", "-c", f"{CAP}=8", *model]]
+        assert ws_calls == [] and starts == []
     else:
         assert seen == [["codex.exe", "-c", f"{CAP}=8", *model]]
         assert (len(starts) == 1) == (branch == "start-fails")
@@ -755,3 +770,117 @@ def test_windows_direct_launch_applies_the_default_cap_and_keeps_an_explicit_one
     launch.main(["-m", "x"])
     launch.main(["-c", f"{CAP}=3", "-m", "x"])
     assert calls == [["codex", "-c", f"{CAP}=8", "-m", "x"], ["codex", "-c", f"{CAP}=3", "-m", "x"]]
+
+
+def test_ws_daemon_argv_listens_on_loopback_with_the_cap():
+    assert launch.ws_daemon_argv("codex", 5555, f"{CAP}=3") == [
+        "codex", "app-server", "-c", f"{CAP}=3", "--listen", "ws://127.0.0.1:5555"]
+
+
+def test_ws_daemon_is_started_once_then_reused_by_the_next_launch(tmp_path):
+    pf = tmp_path / "app-server-control" / "ws-port"
+    popens, up = [], set()
+
+    def popen(argv, **kw):
+        popens.append(argv)
+        up.add(int(argv[-1].rsplit(":", 1)[1]))
+
+    first = launch.ensure_ws_daemon("codex", pf, popen=popen, live=lambda p: p in up,
+                                    sleep=lambda s: None, alloc=lambda: 5555)
+    second = launch.ensure_ws_daemon("codex", pf, popen=popen, live=lambda p: p in up,
+                                     sleep=lambda s: None, alloc=lambda: 6666)
+    assert first == (5555, True) and second == (5555, False)
+    assert popens == [["codex", "app-server", "-c", f"{CAP}=8", "--listen", "ws://127.0.0.1:5555"]]
+
+
+def test_dead_recorded_port_gets_a_fresh_daemon_and_an_unready_one_raises(tmp_path):
+    pf = tmp_path / "ws-port"
+    pf.write_text("5555")
+    up = set()
+    popen = lambda argv, **kw: up.add(7777)  # noqa: E731
+    assert launch.ensure_ws_daemon("codex", pf, popen=popen, live=lambda p: p in up,
+                                   sleep=lambda s: None, alloc=lambda: 7777) == (7777, True)
+    assert pf.read_text() == "7777"
+    with pytest.raises(RuntimeError, match="not accepting"):
+        launch.ensure_ws_daemon("codex", tmp_path / "other", popen=lambda *a, **k: None, live=lambda p: False,
+                                sleep=lambda s: None, ready_seconds=0, alloc=lambda: 1)
+
+
+def test_ws_daemon_env_drops_the_expected_model_and_the_lock_is_released(tmp_path):
+    pf = tmp_path / "ws-port"
+    envs = []
+    launch.ensure_ws_daemon("codex", pf, popen=lambda argv, **kw: envs.append(kw["env"]), live=lambda p: bool(envs),
+                            sleep=lambda s: None, alloc=lambda: 5555,
+                            env={"KEEP": "1", launch.EXPECTED_MODEL_ENV: "gpt-x"})
+    assert envs == [{"KEEP": "1"}] and not (tmp_path / "ws-port.lock").exists()
+
+
+def test_ws_daemon_start_waits_on_a_held_lock_and_reuses_the_winner(tmp_path):
+    pf = tmp_path / "ws-port"
+    (tmp_path / "ws-port.lock").write_text("")
+    pf.write_text("5555")
+    popens = []
+    assert launch.ensure_ws_daemon("codex", pf, popen=lambda *a, **k: popens.append(a), live=lambda p: p == 5555,
+                                   sleep=lambda s: None, alloc=lambda: 6666) == (5555, False)
+    assert popens == [] and (tmp_path / "ws-port.lock").exists()
+
+
+def test_ws_daemon_start_refuses_when_a_live_lock_never_yields_a_daemon(tmp_path):
+    (tmp_path / "ws-port.lock").write_text("")
+    with pytest.raises(RuntimeError, match="holds"):
+        launch.ensure_ws_daemon("codex", tmp_path / "ws-port", popen=lambda *a, **k: pytest.fail("no start"),
+                                live=lambda p: False, sleep=lambda s: None, ready_seconds=0)
+
+
+def test_ws_daemon_start_takes_over_a_stale_lock(tmp_path):
+    lock = tmp_path / "ws-port.lock"
+    lock.write_text("")
+    os.utime(lock, (1, 1))
+    up = set()
+    assert launch.ensure_ws_daemon("codex", tmp_path / "ws-port", popen=lambda *a, **k: up.add(7777),
+                                   live=lambda p: p in up, sleep=lambda s: None, alloc=lambda: 7777) == (7777, True)
+    assert not lock.exists()
+
+
+def _nt_attach(monkeypatch, *, tty, ensure):
+    calls = []
+    monkeypatch.setattr(launch.shutil, "which", lambda n: "codex")
+    from coordinator_core.codex_runner import codex_spawn_env
+    monkeypatch.setattr(codex_spawn_env, "place_installed_pwsh", lambda env, *a, **kw: env)
+    monkeypatch.setattr(launch.os, "name", "nt")
+    monkeypatch.setattr(launch, "load_sibling", lambda name: _FakePeer())
+    monkeypatch.setattr(launch, "interactive_terminal", lambda: tty)
+    monkeypatch.setattr(launch, "ensure_ws_daemon", ensure)
+    monkeypatch.setattr(launch.subprocess, "call", lambda argv, **kw: calls.append(argv) or 0)
+    monkeypatch.setenv("COORDINATOR_CODEX_EXPECTED_MODEL", "")
+    return calls
+
+
+def test_windows_attaches_to_the_shared_daemon_with_the_cap_on_the_daemon_not_the_client(monkeypatch, capsys):
+    seen = []
+    calls = _nt_attach(monkeypatch, tty=True, ensure=lambda c, pf, **k: seen.append(k["concurrency"]) or (4242, True))
+    launch.main(["-m", "x"])
+    launch.main(["-c", f"{CAP}=3", "-m", "x"])
+    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", "-m", "x"]] * 2
+    assert seen == [f"{CAP}=8", f"{CAP}=3"] and "without --remote" not in capsys.readouterr().err
+
+
+def test_windows_without_a_terminal_or_after_a_daemon_failure_runs_embedded_with_the_cap(monkeypatch, capsys):
+    calls = _nt_attach(monkeypatch, tty=False, ensure=lambda *a, **k: pytest.fail("no daemon without a terminal"))
+    launch.main(["-m", "x"])
+    assert calls == [["codex", "-c", f"{CAP}=8", "-m", "x"]]
+    assert "without --remote" not in capsys.readouterr().err
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    calls = _nt_attach(monkeypatch, tty=True, ensure=boom)
+    launch.main(["-m", "x"])
+    assert calls == [["codex", "-c", f"{CAP}=8", "-m", "x"]]
+    assert "boom; starting codex without --remote" in capsys.readouterr().err
+
+
+def test_windows_explicit_remote_is_passed_through_without_a_daemon(monkeypatch):
+    calls = _nt_attach(monkeypatch, tty=True, ensure=lambda *a, **k: pytest.fail("endpoint is caller-owned"))
+    launch.main(["--remote", "ws://h:1", "-m", "x"])
+    assert calls == [["codex", "--remote", "ws://h:1", "-m", "x"]]

@@ -2058,7 +2058,9 @@ def _chain_off_head_problem(
     return (
         f"{run_id} is not at HEAD: its kept or evicted blob differs from HEAD for {', '.join(off)}; "
         "refire the run so its successor adopts that work, or name the path under foreign=[<path>, ...] "
-        "(a peer's hunks) or dropped=[<path>, ...] (left out of the landing)"
+        "(a peer's hunks) or dropped=[<path>, ...] (left out of the landing), or, when a reviewed commit "
+        "supersedes the kept snapshot, release it first: dispatch.release_halted_path "
+        "{run_id, path, reason}"
     )
 
 

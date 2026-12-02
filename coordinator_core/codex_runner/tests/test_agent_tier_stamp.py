@@ -63,6 +63,8 @@ def _receipt(backend, resolved, observed):
     ("claude", "sonnet", "claude-sonnet-5-5"),
     ("codex", "gpt-6.2-sol", None),
     ("grok", None, "grok-4.7"),
+    ("grok", "grok-4.5", "grok-4.5-build"),
+    ("grok", "grok-4.7-build-fast", "grok-4.7-build-fast"),
     ("agy", "gemini-4-carbon", "gemini-4-carbon"),
     ("muse", "muse-wonder-1.0", None),
 ])
@@ -73,6 +75,7 @@ def test_matching_unobserved_or_unresolved_models_do_not_halt(backend, resolved,
 @pytest.mark.parametrize("backend,resolved,observed", [
     ("codex", "gpt-6.2-sol", "gpt-6.2-astra"),
     ("grok", "grok-4.7", "grok-4.6"),
+    ("grok", "grok-4.5", "grok-4.7-build"),
     ("claude", "sonnet", "claude-opus-5"),
     ("agy", "gemini-4-carbon", "gemini-4-neon"),
     ("mistral", "mistral-large-4", "deepseek-v4-1-flash-1017"),

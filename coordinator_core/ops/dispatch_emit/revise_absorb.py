@@ -25,7 +25,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
 from coordinator_core.ops import requirement_register as rr
-from coordinator_core.ops._path_guard import contained_path
+from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.executor_economy import (
     ABSORB_ROUNDS,
@@ -244,12 +244,31 @@ def _pending_register(params: dict, repo_root: Optional[Path]) -> dict:
     }
 
 
-def promises_replan(root: Path, run_id: str, plan_rel: str) -> bool:
-    """True when `run_id` holds a persisted register row its plan (`plan_rel`) has not claimed: the
-    absorb tail replans for it. Notes and pin drift promise no replan; an unreadable run, plan or
-    register answers False."""
-    reply = _pending_register({"run_id": run_id, "plan": plan_rel}, root)
-    return "error" not in reply and bool(reply.get("rows"))
+def promises_replan(root: Path, run_id: str, plan_rel: str, prior_runs: tuple[str, ...] = ()) -> bool:
+    """True when `run_id`, or a run in its resume chain (`prior_runs` and every run its run.json links
+    over `resumed_from`, `chain_parent` and `supersedes`), holds a persisted register row its plan
+    (`plan_rel`) has not claimed: the absorb tail replans for it. Notes and pin drift promise no
+    replan; an unreadable run, plan or register answers False."""
+    chain = [run_id]
+    linked: list = []
+    try:
+        linked += rl._linked_runs(root, run_id, rl.read_run(rl.run_dir(root, run_id)) or {}, rl._NOTE_LINKS)
+        for pid in prior_runs:
+            if safe_id(pid):
+                linked.append((pid, None))
+                linked += rl._linked_runs(
+                    root, run_id, rl.read_run(rl.run_dir(root, pid)) or {}, rl._NOTE_LINKS
+                )
+    except (rl.LedgerRefused, OSError, ValueError):
+        pass
+    for pid, _rec in linked:
+        if pid not in chain:
+            chain.append(pid)
+    for rid in chain:
+        reply = _pending_register({"run_id": rid, "plan": plan_rel}, root)
+        if "error" not in reply and reply.get("rows"):
+            return True
+    return False
 
 
 def _claim_rows_text(plan_text: str, ids: list[str], register: rr.Register) -> str:

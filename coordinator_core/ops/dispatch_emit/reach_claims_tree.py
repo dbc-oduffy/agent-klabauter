@@ -39,6 +39,12 @@ from coordinator_core.ops.review_reachability import _CODE_EXT, _TEST_RE, _WORD
 GREP_STEP = "reach_claims_tree.judge_reach_claims"
 GREP_STEP_SECS = 5.0
 
+# Wall seconds the whole judge (index read, landing scans, grep, closure walks) may take inside a land
+# scope; the outer `GREP_STEP` step is also cut to the budget left minus `REVERIFY_STEP_SECS`.
+# invariant: JUDGE_SHARE_SECS + REVERIFY_STEP_SECS <= LAND_BUDGET_SECS, so a full share leaves the
+# later reverify step its whole cap.
+JUDGE_SHARE_SECS = 2.0
+
 # How many import hops from X's definition files a claim is traced before it is undecidable:
 # "does X's module pull in a file naming Y within this many imports". A path deeper than this is a
 # truncated closure, never a fully resolved one.
@@ -335,6 +341,7 @@ def _judge_one(tree: _Tree, claim: ReachClaim, defs: dict[str, list[str]]) -> Re
     for depth in range(REACH_CLOSURE_DEPTH + 1):
         nxt: list[str] = []
         for f in frontier:
+            land_deadline.step_check()
             if ybytes is None:
                 if f in ydefs:
                     return verdict("reachable", f"`{claim.source}` imports `{claim.target}`")
@@ -379,6 +386,32 @@ def judge_reach_claims(
     claims = tuple(claims)
     if not claims:
         return ()
+    kw = dict(landing_paths=landing_paths, deleted_paths=deleted_paths, withheld_paths=withheld_paths)
+    if not land_deadline.leg_costs():
+        return _judge_tree(root, claims, **kw)
+    with land_deadline.step(GREP_STEP, _judge_share_secs()):
+        return _judge_tree(root, claims, **kw)
+
+
+def _judge_share_secs() -> float:
+    """Seconds the whole judge may take: `JUDGE_SHARE_SECS`, less when the land budget left minus
+    the reverify step's cap is smaller (never negative)."""
+    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import REVERIFY_STEP_SECS
+
+    deadline = land_deadline._DEADLINE.get()
+    if deadline is None or deadline == float("inf"):
+        return JUDGE_SHARE_SECS
+    return max(0.0, min(JUDGE_SHARE_SECS, deadline - land_deadline._now() - REVERIFY_STEP_SECS))
+
+
+def _judge_tree(
+    root: Path,
+    claims: tuple[ReachClaim, ...],
+    *,
+    landing_paths: Iterable[str],
+    deleted_paths: Iterable[str],
+    withheld_paths: Iterable[str] | Mapping[str, str],
+) -> tuple[ReachVerdict, ...]:
     root = Path(root)
     try:
         from coordinator_core.git.git_state import read_index
@@ -421,6 +454,7 @@ def judge_reach_claims(
     defs: dict[str, list[str]] = {s: [] for s in syms}
     direct = (landing | withheld_only) & files
     for f in direct:
+        land_deadline.step_check()
         b = tree.bytes(f)
         found = False
         for tok, pat, s in tokens:
@@ -435,6 +469,7 @@ def judge_reach_claims(
     # definers, so only the rest pay the index grep.
     verdicts: list[Optional[ReachVerdict]] = [None] * len(claims)
     for i, c in enumerate(claims):
+        land_deadline.step_check()
         if _unhinted(c):
             v = _judge_one(tree, c, defs)
             if v.verdict == "reachable":
@@ -459,7 +494,11 @@ def judge_reach_claims(
                     defs[s].append(f)
         for lst in defs.values():
             lst.sort()
-    out = tuple(v or _judge_one(tree, c, defs) for c, v in zip(claims, verdicts))
+    rest: list[ReachVerdict] = []
+    for c, v in zip(claims, verdicts):
+        land_deadline.step_check()
+        rest.append(v or _judge_one(tree, c, defs))
+    out = tuple(rest)
     if scoped:
         why = f"definition scan scoped past {INDEX_SCAN_FILE_CAP} indexed code files: no tree-wide proof"
         out = tuple(ReachVerdict(v.claim, "undecidable", why) if v.verdict == "unreachable" else v for v in out)

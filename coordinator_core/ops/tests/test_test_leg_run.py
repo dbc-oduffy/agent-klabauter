@@ -825,7 +825,7 @@ def test_a_phase_one_deadline_with_no_completed_phase_still_reports_zero_tests(r
     data = tlr.run([PASS_ID, TRIPWIRE], base_sha=BASE, head_sha=None, base_export_out=None, budget_s=100.0,
                    cwd=str(repo))
     assert data["over_budget"] is True and data["tests_run"] == 0
-    assert data[ltt.ZERO_RUN_CAUSE_KEY] == ltt.ZERO_RUN_BUDGET and ltt.TRIPWIRES_NOT_RUN_KEY not in data
+    assert data[ltt.ZERO_RUN_CAUSE_KEY] == ltt.ZERO_RUN_ZERO_COLLECTED and ltt.TRIPWIRES_NOT_RUN_KEY not in data
 
 
 def test_an_over_cap_importer_stays_in_phase_two_through_tripwires_not_selected(repo, monkeypatch):
@@ -1340,3 +1340,48 @@ def test_the_in_place_pass_never_takes_a_mirror_slot(repo, tmp_path, monkeypatch
     with contextlib.ExitStack() as stack:
         assert tlr._own_tree(stack, repo, None, result, in_place=True) == str(repo)
     assert result["own_tree_skipped"] == "rerun in place"
+
+
+def _deadline_before_collection(monkeypatch):
+    def _raise(*_a, **_k):
+        raise subprocess.TimeoutExpired("pytest", 0)
+
+    monkeypatch.setattr(tlr, "_cwd_phase", _raise)
+
+
+def test_absent_target_beside_a_present_one_runs_the_present_and_names_the_absent(repo, tmp_path):
+    code, data = _main(["--", PASS_ID, "tests/test_unwritten.py"], tmp_path / "o.json")
+    assert code == tlr.EXIT_OK
+    assert (data["tests_run"], data["status_after"]) == (1, "pass")
+    assert data["missing_targets"] == ["tests/test_unwritten.py"]
+
+
+def test_deadline_with_zero_collected_is_a_named_cause_not_a_timeout(repo, tmp_path, monkeypatch):
+    _deadline_before_collection(monkeypatch)
+    code, data = _main(["--", PASS_ID, "tests/test_unwritten.py"], tmp_path / "o.json")
+    assert code == tlr.EXIT_TIMEOUT and data["over_budget"] is True
+    assert data["zero_run_cause"] == "zero-collected" and data["status_after"] == "fail"
+    assert not data["summary"].startswith("timeout:") and PASS_ID in data["summary"]
+    assert ltt.is_zero_collected(data)
+
+
+def test_deadline_after_a_collected_test_keeps_the_timeout_summary(repo, tmp_path, monkeypatch):
+    def _raise(*_a, **_k):
+        err = tlr.leg_batch.LegTimeout("pytest", 0)
+        err.credit = {"done": [], "unrun": [PASS_ID], "slow": [], "collected": True}
+        raise err
+
+    monkeypatch.setattr(tlr, "_cwd_phase", _raise)
+    _code, data = _main(["--", PASS_ID], tmp_path / "o.json")
+    assert data["summary"].startswith("timeout:") and data["zero_run_cause"] == "budget-exhausted"
+    assert not ltt.is_zero_collected(data)
+
+
+def test_zero_collected_deadline_is_not_rerun_in_place(repo, monkeypatch):
+    _deadline_before_collection(monkeypatch)
+    calls = []
+    real = tlr._run_once
+    monkeypatch.setattr(tlr, "_run_once", lambda *a, **k: calls.append(k.get("in_place")) or real(*a, **k))
+    data = tlr.run([PASS_ID], base_sha=None, head_sha=None, base_export_out=None, budget_s=30.0, cwd=str(repo))
+    assert data["zero_run_cause"] == "zero-collected"
+    assert len(calls) == 1 and tlr.LEG_RETRIED_KEY not in data

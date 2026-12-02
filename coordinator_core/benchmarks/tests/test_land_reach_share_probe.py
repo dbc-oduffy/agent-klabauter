@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,17 @@ def _emit(name: str, row: dict) -> None:
     rows = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     rows[name] = row
     path.write_text(json.dumps(rows), encoding="utf-8")
+
+
+def _temp_entries() -> set:
+    """Every file and non-empty-dir path under the session temp dir; the empty `coordinator/` skeleton the session prunes is not one."""
+    root = Path(tempfile.gettempdir())
+    found = set()
+    for dirpath, dirs, files in os.walk(root):
+        found.update(str(Path(dirpath, f).relative_to(root)) for f in files)
+        if not dirs and not files and Path(dirpath) != root and Path(dirpath).relative_to(root).parts[0] != "coordinator":
+            found.add(str(Path(dirpath).relative_to(root)))
+    return found
 
 
 def _track_judge_fixture(root: Path) -> None:
@@ -175,12 +187,15 @@ def test_slow_judge_probe_row(halted, monkeypatch, tmp_path) -> None:  # noqa: F
 
 
 def test_resume_probe_row(halted, monkeypatch, tmp_path) -> None:  # noqa: F811
+    temp_before = _temp_entries()
     try:
         row = resume_row(halted, monkeypatch, tmp_path)
     finally:
         cov.reset_mirror(halted)
     _emit("resume", row)
 
+    leaked = _temp_entries() - temp_before
+    assert not leaked, f"the resume scenario left entries in the managed temp dir: {sorted(leaked)[:3]}"
     assert row["first_send_parked"] is True, row
     assert row["judge_runs_on_first_send"] == 1, row
     assert row["reached_parked_leg"] is True, row

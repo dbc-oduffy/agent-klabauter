@@ -7,6 +7,8 @@ import yaml
 from coordinator_core.ops import requirement_register as rr
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import revise_absorb as ra
+from coordinator_core.ops.dispatch_emit.ask_stage import _handler as stage_handler
+from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
 from coordinator_core.ops.dispatch_emit.tests import _widened_halt_fixture as fx
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import _git
 
@@ -63,6 +65,43 @@ def test_widened_premise_without_a_revision_still_refuses(tmp_path) -> None:
     assert not ra.promises_replan(repo.repo, RUN, fx.PLAN_REL)
     reply = fx.stage(repo)
     assert "PREMISE-WIDENED" in str(reply.get("error", "")), reply
+
+
+REFIRE = "r2"
+
+
+def _refire_stage(repo) -> dict:
+    """The stage call of a refire that minted `REFIRE`, resumed from `RUN`, at default arguments."""
+    write_run_scripts(repo.repo, REFIRE)
+    reply = stage_handler({"run_id": REFIRE, "plan_path": fx.PLAN_REL}, repo_root=repo.repo)
+    return reply
+
+
+def test_refire_minting_a_new_run_defers_to_the_prior_runs_pending_revision(tmp_path) -> None:
+    repo = _widened_repo(tmp_path, revised=True)
+    rl.start(repo.repo, REFIRE, resumed_from=RUN)
+    assert ra.promises_replan(repo.repo, REFIRE, fx.PLAN_REL, (RUN,))
+    error = str(_refire_stage(repo).get("error", ""))
+    assert "PREMISE-WIDENED" not in error, error
+
+
+def test_refire_resume_link_alone_reaches_the_prior_runs_pending_revision(tmp_path) -> None:
+    repo = _widened_repo(tmp_path, revised=True)
+    rl.start(repo.repo, REFIRE, resumed_from=RUN)
+    assert ra.promises_replan(repo.repo, REFIRE, fx.PLAN_REL)
+
+
+def test_refire_whose_prior_run_holds_no_pending_revision_still_refuses(tmp_path) -> None:
+    repo = _widened_repo(tmp_path, revised=False)
+    rl.start(repo.repo, REFIRE, resumed_from=RUN)
+    assert not ra.promises_replan(repo.repo, REFIRE, fx.PLAN_REL, (RUN,))
+    assert "PREMISE-WIDENED" in str(_refire_stage(repo).get("error", ""))
+
+
+def test_refire_with_no_prior_link_and_no_ledger_still_refuses(tmp_path) -> None:
+    repo = _widened_repo(tmp_path, revised=True)
+    assert not ra.promises_replan(repo.repo, REFIRE, fx.PLAN_REL)
+    assert "PREMISE-WIDENED" in str(_refire_stage(repo).get("error", ""))
 
 
 def test_widened_premise_with_no_ledger_still_refuses(tmp_path) -> None:

@@ -709,9 +709,11 @@ TERMINAL_CLAIM_WINDOW_SECONDS = 7 * 24 * 3600
 def claimant_runs(worktree_root: Path, own_run_id: str, paths) -> dict:
     """`{path: {run_id: stage}}` for each of `paths` that another run's manifest declares (exact path or
     directory prefix), over the record dirs minted inside `TERMINAL_CLAIM_WINDOW_SECONDS`. `stage` is the
-    run's `run-stage.json` stage, `""` when absent. In-process reads only; never raises."""
+    run's `run-stage.json` stage, `""` when absent, or `"halted"` when its `halted.json` marker reads
+    halted, resumed (a successor owns the work), landed, superseded or closed. In-process reads only; never raises."""
     import time
 
+    from coordinator_core import warp_live
     from coordinator_core.ops.dispatch_emit import halted_hold_release
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
     from coordinator_core.ops.warp_run_deliverable import _manifest_declared
@@ -738,7 +740,11 @@ def claimant_runs(worktree_root: Path, own_run_id: str, paths) -> dict:
         ]
         if not hit:
             continue
-        stage = (read_run_stage(worktree_root, run_id) or {}).get("stage")
+        try:
+            over = warp_live.run_is_over(worktree_root, run_id)
+        except Exception:  # noqa: BLE001 -- an unreadable marker leaves the run's stage to decide
+            over = False
+        stage = "halted" if over else (read_run_stage(worktree_root, run_id) or {}).get("stage")
         for orig in hit:
             found.setdefault(orig, {})[run_id] = stage if isinstance(stage, str) else ""
     return found

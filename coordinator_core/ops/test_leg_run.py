@@ -1161,10 +1161,14 @@ LEG_RETRIED_KEY = "leg_retried"
 
 def _retry_in_place(result: dict, touched: Sequence[str], measured: bool) -> bool:
     """True when `result` is a leg whose pytest ran and collected zero tests (an empty selection, a collection
-    failure or a process error with no failing id) and a rerun in the live tree could still answer."""
-    if touched or measured or result.get("over_budget") or result.get("tests_run") or "pytest_phases" not in result:
+    failure or a process error with no failing id) and a rerun in the live tree could still answer. A touched
+    leg (its mirror verdict has no `pytest_phases`) is rerun only on `import-error`; a touched empty selection stands."""
+    if measured or result.get("over_budget") or result.get("tests_run") or result.get("failing"):
         return False
-    if result.get(ltt.ZERO_RUN_CAUSE_KEY) not in _RETRY_ZERO_CAUSES or result.get("failing"):
+    cause = result.get(ltt.ZERO_RUN_CAUSE_KEY)
+    if touched:
+        return cause == ltt.ZERO_RUN_IMPORT_ERROR
+    if "pytest_phases" not in result or cause not in _RETRY_ZERO_CAUSES:
         return False
     return not any(_EXCLUDED_TIER_MARK in (p.get("stdout") or "") for p in result["pytest_phases"])
 
@@ -1186,9 +1190,27 @@ def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
         return result
     second = _run_once(targets, budget_s=again, in_place=True, **kwargs)
     second[LEG_RETRIED_KEY] = {"first_cause": result.get(ltt.ZERO_RUN_CAUSE_KEY), "in_place": True}
+    for key in ("import_error_text", IMPORT_ERROR_KEY):
+        if key in result and key not in second:
+            second[key] = result[key]
+    if touched:
+        skipped = set(second.get("missing_targets") or ())
+        second.update(new_red=list(second["failing"]), importer_targets=[],
+                      targets_run=[t for t in targets if t not in skipped])
     second["elapsed_s"] = round(time.monotonic() - started, 3)
     second["budget_s"] = budget_s
     return second
+
+
+_COLLECTED_LINE = re.compile(r"^collected (\d+) items?\b", re.MULTILINE)
+
+
+def _collected_before_deadline(credit: Optional[dict]) -> bool:
+    """True when pytest collected at least one test before the deadline, read from output already captured: the
+    reporter's `collected` event (via `credit`) or a `collected N item` line in a finished child's `_RAW` stdout."""
+    if credit and credit.get("collected"):
+        return True
+    return any(int(n) > 0 for _, out in _RAW for n in _COLLECTED_LINE.findall(out or ""))
 
 
 def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
@@ -1205,6 +1227,7 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
     started = time.monotonic()
     _LEG_ROOT[:] = [Path(cwd)]
     _RAN_PY.clear()
+    _RAW.clear()
 
     def left() -> float:
         return budget_s - (time.monotonic() - started)
@@ -1212,11 +1235,12 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
     result: dict = {"status_after": "fail", "failing": [], "failing_detail": [], "pre_existing": [],
                     "reverted": [], "passed_alone": [], "passed_at_base": [], "diff_named": [],
                     "not_a_test": []}
+    mirror_leg = bool(touched) and not in_place
     phase_one: Optional[tuple[int, list[str], str]] = None
     unreached: list[str] = []
     stack = contextlib.ExitStack()
     try:
-        if touched:
+        if mirror_leg:
             try:
                 result.update(_awaiting_mirror(lambda: _clone_leg(
                     list(targets), list(touched), base_sha, head_sha or "HEAD", Path(cwd), left, decl), left))
@@ -1330,16 +1354,33 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
                 result[ltt.IMPORTER_OVERRUN_KEY] = True
                 result[ltt.TRIPWIRES_NOT_RUN_KEY] = unreached
         result["over_budget"] = True
-        result["summary"] = f"timeout: {budget_s:g}s"
+        if (phase_one is None and getattr(exc, "cmd", None) != "baseline_export"
+                and not result.get("tests_run") and not _collected_before_deadline(credit)):
+            unrun = result.get("unrun_targets") or list(targets)
+            result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_ZERO_COLLECTED
+            result["summary"] = (f"zero tests collected before the {budget_s:g}s deadline"
+                                 + (f": {', '.join(unrun)}" if unrun else ""))
+        else:
+            result["summary"] = f"timeout: {budget_s:g}s"
         result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
     except InterpreterPinDefect as exc:
         _stamp_pin_defect(result, exc, touched)
+    except RuntimeError as exc:
+        if str(exc) != pyresolve.engine_root_unresolved_message():
+            raise
+        result["status_after"] = "fail"
+        result["over_budget"] = False
+        result["summary"] = str(exc)
+        result["engine_root_detail"] = str(exc)
+        result["failing_detail"] = [*result["failing_detail"], {"node_id": "test_leg_run", "message": result["summary"]}]
+        _tally(result, 2, ())
+        result[ltt.ZERO_RUN_CAUSE_KEY] = "test_infra_failure"
     except OSError as exc:
         result["status_after"] = "fail"
         result["over_budget"] = False
         result["summary"] = f"test leg spawn failed: {type(exc).__name__}: {exc}"
         result["failing_detail"] = [*result["failing_detail"], {"node_id": "test_leg_run", "message": result["summary"]}]
-        if touched:
+        if mirror_leg:
             result.setdefault("new_red", [])
         _tally(result, 2, ())
     finally:

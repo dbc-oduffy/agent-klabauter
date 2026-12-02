@@ -7,10 +7,11 @@ explicit model launches add live injection through the daemon's control socket
 (unimatrix-peer-codex.py), which an attached TUI renders. A standard interactive EM launch
 (no subcommand, or resume/fork) on a terminal, on POSIX, attaches to a private app-server whose
 life is the TUI's, started with the launch environment so its SessionStart observer inherits the
-expected model; it never touches the shared daemon. Windows, non-interactive subcommands, non-TTY
-streams, options codex refuses with --remote, and a failed private start run codex embedded
-(SessionStart fires at the first prompt, the session title cannot be set). An explicit --remote
-endpoint is passed through unchanged. If the daemon cannot start, an explicit model launch runs plain.
+expected model; it never touches the shared daemon. On Windows an interactive launch attaches to one
+shared app-server on a loopback ws port (recorded under the Codex home, cap applied at daemon start).
+Non-interactive subcommands, non-TTY streams, options codex refuses with --remote, and a failed
+start run codex embedded (SessionStart fires at the first prompt, the session title cannot be
+set). An explicit --remote endpoint is passed through unchanged. If the daemon cannot start, an explicit model launch runs plain.
 Usage: unimatrix-codex-launch.py [codex args...]   (--help prints this text)
 
 Socket: $CODEX_APP_SERVER_SOCK, else the Codex default. A default socket is brought up with
@@ -114,6 +115,99 @@ def ensure_daemon(codex, sock, default_sock, run=subprocess.run, popen=subproces
             return True
         sleep(0.25)
     raise RuntimeError(f"app-server not accepting on {sock} after {ready_seconds}s")
+
+
+WS_HOST = "127.0.0.1"
+WS_PORT_FILE = Path("app-server-control") / "ws-port"
+
+
+def ws_live(port) -> bool:
+    """True when something accepts TCP connections on the loopback `port`."""
+    try:
+        with socket.create_connection((WS_HOST, port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def free_loopback_port() -> int:
+    """A port the OS reports free on the loopback interface right now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((WS_HOST, 0))
+        return s.getsockname()[1]
+
+
+def ws_daemon_argv(codex, port, concurrency=session_server.CONCURRENCY_DEFAULT) -> list[str]:
+    """argv for a detached app-server listening on loopback ws `port` with the `concurrency` cap."""
+    return [codex, "app-server", "-c", concurrency, "--listen", f"ws://{WS_HOST}:{port}"]
+
+
+def read_ws_port(port_file) -> int | None:
+    """The port recorded in `port_file`, or None when absent or unparseable."""
+    try:
+        return int(Path(os.fspath(port_file)).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _take_lock(lock, stale_seconds) -> bool:
+    """True when this call created `lock`; a lock older than `stale_seconds` is removed first."""
+    try:
+        if time.time() - lock.stat().st_mtime > stale_seconds:
+            lock.unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except FileExistsError:
+        return False
+
+
+def ensure_ws_daemon(codex, port_file, popen=subprocess.Popen, live=ws_live, sleep=time.sleep,
+                     ready_seconds=READY_SECONDS, concurrency=session_server.CONCURRENCY_DEFAULT,
+                     alloc=free_loopback_port, env=None) -> tuple[int, bool]:
+    """(port, started): reuse the daemon recorded in `port_file` when it is live, else start one on a fresh port.
+
+    A lock file beside `port_file` serializes starters, so concurrent first launches share one daemon.
+    A daemon already live keeps the cap it started with; `concurrency` applies only to a daemon this call starts.
+    The daemon env never carries the expected-model variable: the daemon outlives the launch that started it.
+    Raises RuntimeError if a started daemon is not accepting in time, or the lock is not released in time."""
+    target = Path(os.fspath(port_file))
+    lock = target.with_name(target.name + ".lock")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + ready_seconds * 2
+    while not _take_lock(lock, ready_seconds * 2 + 5):
+        port = read_ws_port(target)
+        if port is not None and live(port):
+            return port, False
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"another launch holds {lock} and no daemon came up")
+        sleep(0.25)
+    try:
+        port = read_ws_port(target)
+        if port is not None and live(port):
+            return port, False
+        port = alloc()
+        flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                 | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        daemon_env = {k: v for k, v in (os.environ if env is None else env).items() if k != EXPECTED_MODEL_ENV}
+        popen(ws_daemon_argv(codex, port, concurrency), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL, env=daemon_env, **({"creationflags": flags} if flags else {}))
+        ready = time.monotonic() + ready_seconds
+        while time.monotonic() < ready:
+            if live(port):
+                target.write_text(str(port))
+                return port, True
+            sleep(0.25)
+        raise RuntimeError(f"app-server not accepting on ws://{WS_HOST}:{port} after {ready_seconds}s")
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def ws_tui_argv(codex, port, args) -> list[str]:
+    """The attached-TUI command line: --remote ws://127.0.0.1:<port> then the caller's args."""
+    return [codex, "--remote", f"ws://{WS_HOST}:{port}", *args]
 
 
 def tui_argv(codex, sock, args):
@@ -250,12 +344,29 @@ def main(argv=None) -> int:
     served_args, requested_cap = split_concurrency(args)
     cap = requested_cap or session_server.CONCURRENCY_DEFAULT
     if os.name == "nt":
-        print("unimatrix-codex-launch: unix-socket attach is unavailable on Windows; "
-              "starting codex without --remote", file=sys.stderr)
         sys.path.insert(0, str(HERE.parents[1]))
         from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh
-        return subprocess.call([codex, "-c", cap, *served_args], env=place_installed_pwsh(dict(os.environ), os.environ, windows=True),
-                               **redirected_streams())
+        env = place_installed_pwsh(dict(os.environ), os.environ, windows=True)
+        options = args[:args.index("--")] if "--" in args else args
+        if any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
+            return subprocess.call([codex, *args], env=env, **redirected_streams())
+        cmd = [codex, "-c", cap, *served_args]
+        reason = embedded_reason(args)
+        if expected and reason is None:
+            reason = ""
+        if reason is None and interactive_terminal():
+            try:
+                pc = load_sibling("unimatrix-peer-codex")
+                port, started = ensure_ws_daemon(codex, pc.codex_home() / WS_PORT_FILE, concurrency=cap, env=env)
+                if requested_cap and not started:
+                    print(f"unimatrix-codex-launch: shared daemon already live; requested {requested_cap} "
+                          "not applied (it keeps the cap it started with)", file=sys.stderr)
+                cmd = ws_tui_argv(codex, port, served_args)
+            except (RuntimeError, OSError) as exc:
+                reason = f"{exc}"
+        if reason:
+            print(f"unimatrix-codex-launch: {reason}; starting codex without --remote", file=sys.stderr)
+        return subprocess.call(cmd, env=env, **redirected_streams())
     options = args[:args.index("--")] if "--" in args else args
     if any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
         os.execv(codex, [codex, *args])

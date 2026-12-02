@@ -764,6 +764,9 @@ def _model_matches(backend: str, resolved: str, observed: str) -> bool:
     """Observed model equals the resolved id; a claude alias also matches the full id that contains it."""
     if observed == resolved:
         return True
+    if backend == "grok":
+        # external-constraint: the grok CLI reports the build variant it serves (grok-4.5 -> grok-4.5-build).
+        return observed.lower().replace("-build", "", 1) == resolved.lower().replace("-build", "", 1)
     return backend == "claude" and resolved.lower() in observed.lower()
 
 
