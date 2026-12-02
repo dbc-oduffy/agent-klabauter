@@ -355,3 +355,60 @@ def test_resumed_depth0_commit_worker_binding(tmp_path, monkeypatch, root):
     result = headless.execute(path, agent_runner=worker, terminal_runner=lambda *args: None)
     assert result["exit_code"] == 0, result.get("error")
     assert calls == ["work", "commit"]
+
+
+def test_host_gate_waits_out_handover_pending(tmp_path, monkeypatch):
+    """A handover_pending gate reply (a publish handover in flight) is retried, bounded,
+    honoring retry_after -- never a fatal 'no typed result' (fire 18dd9ce burned on it)."""
+    artifacts = tmp_path / "gate"
+    record = {"run_id": "own-run", "fire_id": "own-fire", "repo_root": str(tmp_path),
+              "script_path": str(tmp_path / "root.mjs"), "script_sha256": "a" * 64,
+              "caller_session_id": "own-caller", "backend": "claude"}
+    params = {"run_id": "own-run", "require_live_token": True, "sizing_path": "sizing.yaml",
+              "family": "codex"}
+    verdict = {"arm": "s", "halt": None, "resume_plan": "docs/plans/actual.md", "resume_rows": []}
+    replies = [
+        {"status": "handover_pending", "retry_after": 7},
+        {"status": "handover_pending"},  # no retry_after: fallback wait
+        verdict,
+    ]
+
+    def run(argv, **kwargs):
+        response = Path(argv[-1])
+        response.write_text(json.dumps({
+            "jsonrpc": "2.0", "id": 1, "result": replies.pop(0),
+        }), encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(headless.shutil, "which", lambda executable: "claude-fixture")
+    monkeypatch.setattr(headless.subprocess, "run", run)
+    monkeypatch.setattr(headless.time, "sleep", lambda s: sleeps.append(s))
+    result, digest = headless._host_gate(params, record, artifacts, 60)
+    assert result == verdict
+    assert sleeps == [7.0, headless._HOST_GATE_HANDOVER_WAIT_FALLBACK_S]
+    assert headless._read_host_gate_receipt(artifacts / "consumed.json", record, digest)["arm"] == "s"
+
+
+def test_host_gate_handover_pending_persists_loud(tmp_path, monkeypatch):
+    """Three handover_pending replies in a row raise loudly (naming the publish handover),
+    never the misleading 'host gate returned no typed result'."""
+    artifacts = tmp_path / "gate"
+    record = {"run_id": "own-run", "fire_id": "own-fire", "repo_root": str(tmp_path),
+              "script_path": str(tmp_path / "root.mjs"), "script_sha256": "a" * 64,
+              "caller_session_id": "own-caller", "backend": "claude"}
+    params = {"run_id": "own-run", "require_live_token": True, "sizing_path": "sizing.yaml",
+              "family": "codex"}
+
+    def run(argv, **kwargs):
+        response = Path(argv[-1])
+        response.write_text(json.dumps({
+            "jsonrpc": "2.0", "id": 1, "result": {"status": "handover_pending", "retry_after": 1},
+        }), encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(headless.shutil, "which", lambda executable: "claude-fixture")
+    monkeypatch.setattr(headless.subprocess, "run", run)
+    monkeypatch.setattr(headless.time, "sleep", lambda s: None)
+    with pytest.raises(ValueError, match="handover_pending"):
+        headless._host_gate(params, record, artifacts, 60)

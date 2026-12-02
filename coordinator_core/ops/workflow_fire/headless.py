@@ -544,6 +544,19 @@ _GATE_ARTIFACTS = ("request", "response", "warm_route")
 
 
 
+def _is_handover_pending(result: object) -> bool:
+    """`dispatch.ask_gate`'s retryable stop-and-copy reply (§ `deferred_emit_script.py`
+    `_isHandover`, the same seam): a publish handover in flight, never a verdict."""
+    return isinstance(result, dict) and result.get("status") == "handover_pending"
+
+
+# Trap: handover_pending is taken only across a publish handover; wait it out, bounded
+# (§ deferred_emit_script.py's HANDOVER_* constants, the same shape).
+_HOST_GATE_HANDOVER_MAX_ATTEMPTS = 3
+_HOST_GATE_HANDOVER_WAIT_FALLBACK_S = 5.0
+_HOST_GATE_HANDOVER_WAIT_CAP_S = 30.0
+
+
 def _host_gate(params: dict, record: dict, artifacts: Path, timeout: float) -> tuple[dict, str]:
     if (not record.get("run_id") or params.get("run_id") != record["run_id"]
             or params.get("require_live_token") is not True):
@@ -562,10 +575,25 @@ def _host_gate(params: dict, record: dict, artifacts: Path, timeout: float) -> t
         provider_evidence["codex_auth_preflight"] = "passed"
         live_at_start = run_token.is_live(Path(record["repo_root"]), record["run_id"])
     observation: dict = {}
-    result = _invoke_source(
-        "dispatch.ask_gate", params, record["repo_root"], artifacts,
-        max(0.001, timeout - (time.monotonic() - started)), observation=observation,
-    )
+    for _handover_attempt in range(1, _HOST_GATE_HANDOVER_MAX_ATTEMPTS + 1):
+        result = _invoke_source(
+            "dispatch.ask_gate", params, record["repo_root"], artifacts,
+            max(0.001, timeout - (time.monotonic() - started)), observation=observation,
+        )
+        if not _is_handover_pending(result):
+            break
+        if _handover_attempt == _HOST_GATE_HANDOVER_MAX_ATTEMPTS:
+            raise ValueError(
+                f"host gate stayed handover_pending across {_HOST_GATE_HANDOVER_MAX_ATTEMPTS}"
+                " attempts; a publish handover is in flight - retry the fire once it completes"
+            )
+        wait = result.get("retry_after")
+        wait = (wait if isinstance(wait, (int, float)) and 0 < wait <= _HOST_GATE_HANDOVER_WAIT_CAP_S
+                else _HOST_GATE_HANDOVER_WAIT_FALLBACK_S)
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= wait:
+            raise ValueError("host gate budget exhausted waiting out handover_pending; retry the fire")
+        time.sleep(min(float(wait), remaining))
     if not isinstance(result, dict) or "arm" not in result or "halt" not in result:
         raise ValueError("host gate returned no typed result")
     if type(observation.get("process_exit_code")) is not int or observation["process_exit_code"] != 0:

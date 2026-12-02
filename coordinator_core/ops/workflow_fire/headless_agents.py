@@ -370,6 +370,19 @@ def _reask_unparsable(exc, last, prompt, options, schema, repo_root, artifact_di
         raise AgentFailed(f"{failure} (one repair re-ask also failed: {second})") from exc
 
 
+def _first_json_value(text: str) -> Any:
+    """The first complete JSON value in `text`: strict `json.loads`, else
+    `raw_decode` over the leading blob. Trailing prose after the JSON blob is a
+    benign model quirk, never a parse failure -- a strict decode there burned a live
+    mistral fire on "Extra data" (run ask-20261202T191428-0a7d3e). Leading garbage
+    (no complete leading value) still raises, so the codex-only repair re-ask path
+    and the loud AgentFailed for genuinely broken replies both keep their shape."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return json.JSONDecoder().raw_decode(text.lstrip())[0]
+
+
 def run_agent(
     prompt: str,
     options: dict[str, Any] | None,
@@ -497,7 +510,7 @@ def run_agent(
                 value = json.loads(envelope["result"])
         else:
             text = last.read_text(encoding="utf-8")
-            value = json.loads(text) if schema is not None else text
+            value = _first_json_value(text) if schema is not None else text
         if schema is not None:
             value = fill_omitted_nullable(unwrap_rpc_envelope(value, schema), schema)
             jsonschema.validate(value, schema)

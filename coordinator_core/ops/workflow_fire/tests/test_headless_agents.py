@@ -115,6 +115,19 @@ def test_invalid_worker_schema_fails(tmp_path: Path, monkeypatch: pytest.MonkeyP
         agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
 
 
+def test_first_json_value_tolerates_trailing_prose(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reply that appends prose after the complete JSON blob parses to the blob
+    (first-JSON-value), never a fatal "Extra data" -- burned live mistral fire 9d454f0f
+    (lo-10 re-probe run ask-20261202T191428-0a7d3e). Prose-before or a truncated blob
+    still raises, so the codex repair re-ask and the loud AgentFailed keep their shape."""
+    assert headless_agents._first_json_value('{"arm": "a"}') == {"arm": "a"}
+    assert headless_agents._first_json_value('{"arm": "a"}\nDone as asked.') == {"arm": "a"}
+    with pytest.raises(ValueError):
+        headless_agents._first_json_value("prose before {\"arm\": \"a\"}")
+    with pytest.raises(ValueError):
+        headless_agents._first_json_value('{"arm": "a"')
+
+
 def test_open_fire_args_preserves_dynamic_map_without_native_schema(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {"fire_args": {"run_id": "run-1", "path": "state/run.mjs", "nested": {"flag": True}}}
     capture = fake_cli(tmp_path, monkeypatch, result=json.dumps(payload))
@@ -776,13 +789,13 @@ def _counting_cli(tmp_path, monkeypatch, replies):
 
 
 def test_headless_parse_failure_gets_exactly_one_reask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": 1}"}', '{"arm": "a", "n": 1}'])
+    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": ', '{"arm": "a", "n": 1}'])
     got = headless_agents.run_agent("x", {"schema": _ARM_SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "a")
     assert got == {"arm": "a", "n": 1} and count.read_text() == "2"
 
 
 def test_headless_parse_failure_twice_raises_after_one_reask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": 1}"}'])
+    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": '])
     with pytest.raises(headless_agents.AgentFailed, match="schema-valid"):
         headless_agents.run_agent("x", {"schema": _ARM_SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "a")
     assert count.read_text() == "2"

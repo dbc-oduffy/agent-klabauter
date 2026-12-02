@@ -2983,9 +2983,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "99f97151c858598e64ccb0158c4dd7df5389162d",
-    "coordinator_core/_engine_source_head": "48367068bdc2667849fc99bf55baeba50ced3f8a",
-    "coordinator_core/_engine_stamp": "363bbeb42b5a2f79ce9794d5da726e786e2b3f67",
+    "coordinator_core/_engine_published_at": "63f9fc89509fce61b6f82188d24a5c053868baeb",
+    "coordinator_core/_engine_source_head": "7db6f90dfbc0b33de4f1144572580e22d448a12a",
+    "coordinator_core/_engine_stamp": "7db6f90dfbc0b33de4f1144572580e22d448a12a",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -12064,8 +12064,8 @@
     "coordinator_core/ops/workflow_fire/completion.py": "03fed0625d6e33ba26f25ff99f4f9f8aca91eb10",
     "coordinator_core/ops/workflow_fire/finalizer.py": "8db7789d8146fffa330a2f252a1e205aa380450f",
     "coordinator_core/ops/workflow_fire/fire.py": "c19adea99fde4ff6567672d993897701c6e673fa",
-    "coordinator_core/ops/workflow_fire/headless.py": "771c8529df17902e49ac410b45079e34b3ac2ab0",
-    "coordinator_core/ops/workflow_fire/headless_agents.py": "973291852ec62d31b04684651fd20206d6af54ec",
+    "coordinator_core/ops/workflow_fire/headless.py": "d60bb383bbe050e841a41fd226b274c6c04f7cab",
+    "coordinator_core/ops/workflow_fire/headless_agents.py": "4b4f4d049b6bd781bddad44d49ad352418c61fac",
     "coordinator_core/ops/workflow_fire/headless_em_grant.py": "69eb1189626316edd41c155927690676fd28c70b",
     "coordinator_core/ops/workflow_fire/host_submit.py": "93f8fed8fb648e651baffac3233675d1302383a9",
     "coordinator_core/ops/workflow_fire/host_submit_door.py": "cbd2da0505f73c0f7668314c036bc7dc02cf620c",
@@ -12108,7 +12108,7 @@
     "coordinator_core/ops/workflow_fire/tests/test_fire_wait.py": "12cfbf5a271aef27fa682157458efacf14020506",
     "coordinator_core/ops/workflow_fire/tests/test_fired_drift_guard.py": "03f0cc50c7f78460c3b4d321d55385efbb8d0ff7",
     "coordinator_core/ops/workflow_fire/tests/test_headless.py": "dd8b0848746fc0f02b162ab2215d5d84edc78843",
-    "coordinator_core/ops/workflow_fire/tests/test_headless_agents.py": "12e2ef1e16b625e4bd9fefcbb512d0900d94eec0",
+    "coordinator_core/ops/workflow_fire/tests/test_headless_agents.py": "afd09af798cc3ce838e286ffead904458d3a0c94",
     "coordinator_core/ops/workflow_fire/tests/test_headless_ask_gate_warm_reach.py": "2c3f6c0e6668fdc912fe180bf37ecf3efdccdfd6",
     "coordinator_core/ops/workflow_fire/tests/test_headless_defer_slow_emit.py": "399db22ae07b3acbb04cda618e8627e07bc63406",
     "coordinator_core/ops/workflow_fire/tests/test_headless_early_death.py": "c9e1540f73d70549d9ad72a243f600ebf582029e",
@@ -12119,7 +12119,7 @@
     "coordinator_core/ops/workflow_fire/tests/test_headless_runtime.py": "2c4526108d05a7db7928dd558ba13ade360e04a2",
     "coordinator_core/ops/workflow_fire/tests/test_headless_sandboxed_forward.py": "3392f9e4245b8ebc97c50b4e3c5c5b5b7d9cbd0a",
     "coordinator_core/ops/workflow_fire/tests/test_headless_stage_pending.py": "d91593f2e7a9bb8812664a47429a78732d1a2718",
-    "coordinator_core/ops/workflow_fire/tests/test_host_gate_receipt.py": "b732d89a88f55564dd12753019dc594c3473a82a",
+    "coordinator_core/ops/workflow_fire/tests/test_host_gate_receipt.py": "91170bd98681219582280abe409c75a77423095b",
     "coordinator_core/ops/workflow_fire/tests/test_host_reverify_leg.py": "2f468ffb6124880c0ad7c61c011739e1b62dba1d",
     "coordinator_core/ops/workflow_fire/tests/test_host_review_scope_and_measured_rev.py": "d9c0410866a8a15cdc014202fb72b8bf95b79776",
     "coordinator_core/ops/workflow_fire/tests/test_host_submit.py": "d75e33b9b1904a3d7ac98eed11fba5b2aaa90445",
@@ -14853,5 +14853,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "af99124f20ab55df652bf06e8b6b92397f1c7ae7"
+  "source_head": "bb3dd25c0361ab7db22e51c5ee988e19223a51ff"
 }
