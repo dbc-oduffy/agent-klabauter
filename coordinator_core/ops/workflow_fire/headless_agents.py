@@ -156,6 +156,35 @@ def fill_omitted_nullable(value: Any, schema: Any) -> Any:
     return value
 
 
+def clamp_max_length(value: Any, schema: Any) -> Any:
+    """Return value with over-long strings truncated to their schema maxLength.
+
+    The pinned return-tldr interface caps decisions[].item at 200 and anchor at
+    240; zai-glm writes 300+ character decision prose, and a headless mistral
+    EM start burned on "field tldr.decisions[1].item violates maxLength 200"
+    (fires 554b79/fe2a19a5, 302 chars; ca61ef, 304 chars) with no reask path in
+    the non-structured branch. Like fill_omitted_nullable this normalizes the
+    model leaving the shape wrong rather than failing loud; the cap keeps the
+    pinned schema intact. Only plain strings over a maxLength are touched.
+    """
+    if isinstance(value, dict) and isinstance(schema, dict):
+        properties = schema.get("properties")
+        if isinstance(properties, dict):
+            value = dict(value)
+            for name, sub in properties.items():
+                if name in value:
+                    value[name] = clamp_max_length(value[name], sub)
+        elif isinstance(value, dict) and isinstance(schema.get("additionalProperties"), dict):
+            value = {k: clamp_max_length(v, schema["additionalProperties"]) for k, v in value.items()}
+    elif isinstance(value, list) and isinstance(schema, dict) and isinstance(schema.get("items"), dict):
+        value = [clamp_max_length(item, schema["items"]) for item in value]
+    elif isinstance(value, str) and isinstance(schema, dict):
+        cap = schema.get("maxLength")
+        if isinstance(cap, int) and 0 < cap < len(value):
+            value = value[:cap - 3].rstrip() + "..." if cap >= 3 else value[:cap]
+    return value
+
+
 def _environment() -> dict[str, str]:
     # Do not inherit API-key opt-ins, parent session identity or Claude nesting.
     source = dict(os.environ)

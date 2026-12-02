@@ -54,7 +54,7 @@ from coordinator_core.agent_pipe.model_tiers import (
     ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, effort_for_role, resolve,
 )
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
-from coordinator_core.ops.workflow_fire.headless_agents import fill_omitted_nullable, unwrap_rpc_envelope, _first_json_value
+from coordinator_core.ops.workflow_fire.headless_agents import fill_omitted_nullable, unwrap_rpc_envelope, _first_json_value, clamp_max_length
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core._settings_home import settings_home
 from coordinator_core.locked_write import LockTimeout, held_lock
@@ -2193,6 +2193,7 @@ def run_agent(
         if schema is not None:
             if not codex_gate:
                 value = fill_omitted_nullable(unwrap_rpc_envelope(value, schema), schema)
+                value = clamp_max_length(value, schema)
             jsonschema.validate(value, schema)
     except (OSError, ValueError, KeyError, jsonschema.ValidationError) as exc:
         if not codex_structured_reply or _gate_reask:

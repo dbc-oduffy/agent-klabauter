@@ -871,6 +871,35 @@ def test_codex_runner_route_tolerates_trailing_prose_after_the_json_blob(tmp_pat
     assert got == {"arm": "a", "n": 1} and count.read_text() == "1"
 
 
+def test_clamp_max_length_truncates_over_long_capped_strings() -> None:
+    """The pinned return-tldr caps (decisions[].item 200, anchor 240) burned headless
+    mistral EM starts when zai-glm wrote 300+ char decision prose; the clamp normalizes
+    the shape instead of failing loud (fill_omitted_nullable philosophy)."""
+    schema = {"type": "object", "properties": {"tldr": {"type": "object", "properties": {"decisions": {
+        "type": "array", "maxItems": 5, "items": {"type": "object", "properties": {
+            "item": {"type": "string", "maxLength": 200}, "anchor": {"type": "string", "maxLength": 240}}}}}}}}
+    payload = {"tldr": {"decisions": [{"item": "d" * 302, "anchor": "a" * 250},
+                                       {"item": "short", "anchor": "kept"}]}}
+    clamped = headless_agents.clamp_max_length(payload, schema)
+    assert len(clamped["tldr"]["decisions"][0]["item"]) == 200 and clamped["tldr"]["decisions"][0]["item"].endswith("...")
+    assert len(clamped["tldr"]["decisions"][0]["anchor"]) == 240 and clamped["tldr"]["decisions"][0]["anchor"].endswith("...")
+    assert clamped["tldr"]["decisions"][1] == {"item": "short", "anchor": "kept"}
+    assert headless_agents.clamp_max_length({"n": 5}, {"type": "object", "properties": {"n": {"type": "integer"}}}) == {"n": 5}
+
+
+def test_mistral_schema_reply_clamps_an_over_long_capped_field(tmp_path, monkeypatch) -> None:
+    """An over-long capped string in a mistral reply passes validation clamped, never an AgentFailed."""
+    schema = {"type": "object", "properties": {"summary": {"type": "string", "maxLength": 20}}, "required": ["summary"]}
+    event = {"type": "message", "role": "assistant", "sessionId": "vibe-session",
+             "content": [{"type": "text", "text": json.dumps({"summary": "s" * 32})}]}
+    script = tmp_path / "vibe.py"
+    script.write_text(f"print({json.dumps(event)!r})\n", encoding="utf-8")
+    monkeypatch.setattr(agents, "_resolve_family_cli", lambda _family: [sys.executable, str(script)])
+    got = agents.run_agent("Review prep", {"schema": schema}, repo_root=tmp_path,
+                           artifact_dir=tmp_path / "agent", backend="mistral")
+    assert len(got["summary"]) == 20 and got["summary"].endswith("...")
+
+
 @pytest.mark.parametrize(("reply", "error"), [
     ('  {"ok": true}\nReview prep completed.', None),
     ('Review prep completed.\n{"ok": true}', "Expecting value"),
