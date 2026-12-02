@@ -2359,7 +2359,7 @@
     "coordinator/bin/tests/test_unimatrix_relay_lease.py": "7937ecedea99db900f954a04d8f5d06d28f4e8ca",
     "coordinator/bin/tests/test_unimatrix_relay_membership.py": "97b09a420b61823fac1e2fe2f6454b7c98e1c989",
     "coordinator/bin/tests/test_unimatrix_relay_posix_send_authenticates.py": "f74e92ca50e23b598d73f40a0a054c7607c4c110",
-    "coordinator/bin/tests/test_unimatrix_relay_probe_absorbed.py": "2b5af2b9affc2cf45ccb0b591977fec85a780c86",
+    "coordinator/bin/tests/test_unimatrix_relay_probe_absorbed.py": "c17960ea7d48971965fad4fc3dbe9c76ae6b62f7",
     "coordinator/bin/tests/test_unimatrix_relay_process_bound.py": "ef30115ad506b26caaa706b78db9a4d790e825c8",
     "coordinator/bin/tests/test_unimatrix_relay_reap_scratch.py": "8630036bb0cf851148f9a2db2ea6144368cced31",
     "coordinator/bin/tests/test_unimatrix_relay_receipt.py": "55ebebd200792ed5ccb533b251f7045e5ce23a8f",
@@ -2597,7 +2597,7 @@
     "coordinator/bin/unimatrix-rekey.py": "43d81ff6f72e9cd0fcdaf249d3209e787fce8690",
     "coordinator/bin/unimatrix-relay.cmd": "81793e644a38dfe4c2e65721049c8f5854b1fd79",
     "coordinator/bin/unimatrix-relay.ps1": "56ea1302080de3160819a5610e81a47b125f1a03",
-    "coordinator/bin/unimatrix-relay.py": "f6605725e32b5be4422ec37d1b9ab44108202a60",
+    "coordinator/bin/unimatrix-relay.py": "82f02df3c234a80041e5c17ff68bc61a1011417c",
     "coordinator/bin/unimatrix-reshape.cmd": "18123814642126429f008aae3437e2d5e3ab2eb7",
     "coordinator/bin/unimatrix-reshape.ps1": "0389ee4abd5ba37a87d398fe2f61f1d28c2cd2bf",
     "coordinator/bin/unimatrix-reshape.py": "a6b57b9a142a200ddc5e1d71a6ab4a09f6078381",
@@ -2970,9 +2970,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "be793313b1a7d3f7f3f224e1d70cbbdc5551d00e",
-    "coordinator_core/_engine_source_head": "bd38c2f18d1c09f896e2d1bdbcbcb98ed2f157bd",
-    "coordinator_core/_engine_stamp": "bd38c2f18d1c09f896e2d1bdbcbcb98ed2f157bd",
+    "coordinator_core/_engine_published_at": "17e38546fdf0527cfae6009b9e010055f27c0238",
+    "coordinator_core/_engine_source_head": "d276fe49151cba7c3ba0e78eddcc5c392c1feb7d",
+    "coordinator_core/_engine_stamp": "d276fe49151cba7c3ba0e78eddcc5c392c1feb7d",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -14782,5 +14782,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "87322d1c914f2aa05a4ba53cdf9cac7e1351911f"
+  "source_head": "1942e6bd45e2b5af09d1859569c4279e92b69aa8"
 }

@@ -1045,6 +1045,7 @@ def require_framed(line) -> None:
 
 
 GATE_PROBE_RE = re.compile(r"inbound-gate-probe from \S+ [0-9a-f]{12}")
+_TRANSPORT_HOP_RE = re.compile(r"^\s*\[[^\]\s]+ via Unimatrix transport\]\s*")
 
 
 def is_gate_probe(line) -> bool:
@@ -1060,6 +1061,8 @@ def is_gate_probe(line) -> bool:
         head = _WRAPPER_HEAD_RE.match(content)
         tail = _WRAPPER_TAIL_RE.search(content, head.end()) if head else None
         body = content[head.end():tail.start()] if head and tail else content
+        # trap: a router-face transport prefixes the body with its hop marker (unimatrix-peer-router's send).
+        body = _TRANSPORT_HOP_RE.sub("", body, count=1)
         return GATE_PROBE_RE.fullmatch(body.strip()) is not None
     except (ValueError, TypeError, AttributeError):
         return False

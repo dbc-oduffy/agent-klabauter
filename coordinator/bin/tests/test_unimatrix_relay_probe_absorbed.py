@@ -79,6 +79,13 @@ def test_the_predicate_matches_what_the_gate_sends_and_nothing_wider(relay, gate
     assert not relay.is_gate_probe(b"not json\n") and not relay.is_gate_probe(b'{"message": "x"}\n')
 
 
+def test_a_probe_a_router_face_prefixed_with_its_hop_marker_is_still_a_probe(relay, gate):
+    probe = gate.new_probe("machine-a")
+    assert relay.is_gate_probe(frame_line("[cli via Unimatrix transport] " + probe))
+    assert relay.is_gate_probe(frame_line("[cli via Unimatrix transport] " + probe, wrapped=False))
+    assert not relay.is_gate_probe(frame_line("[cli via Unimatrix transport] " + probe + " and more"))
+
+
 def test_a_probe_through_the_relay_file_path_is_receipted_and_not_written(relay, gate, monkeypatch, capsys):
     line = frame_line(gate.new_probe("machine-a"))
     (reply,), written = run_batch(relay, monkeypatch, capsys, [line])
