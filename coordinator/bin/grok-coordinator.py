@@ -450,11 +450,12 @@ def _run_with_status_bar(mod, argv: list[str], enroll: bool) -> int | None:
             watcher.start()
 
     def roster_name(session_id: str) -> str:
-        """The name the roster lists for this session: the adapter's peer_name over the cwd of its active_sessions row; "" when no row."""
-        rows = json.loads((Path(mod.grok_home()) / "active_sessions.json").read_text(encoding="utf-8"))
-        for row in rows if isinstance(rows, list) else ():
-            if isinstance(row, dict) and row.get("session_id") == session_id and isinstance(row.get("cwd"), str) and row["cwd"]:
-                return mod.peer_name(session_id, row["cwd"])
+        """The name discover_peers lists for this session; "" when it lists none (a worker or subagent row, or no row)."""
+        # trap: a fresh discovery holds no taken_targets, so after an earlier sibling exits this can read
+        # `grok-<repo>` while a router still holds the same session as `grok-<repo>-2`.
+        for peer in mod.discover_peers():
+            if peer.get("target") == session_id:
+                return peer["name"]
         return ""
 
     pty_bar.drop_owned()

@@ -565,7 +565,36 @@ def test_the_bar_paints_the_name_the_roster_lists_not_the_registry_address(monke
     line = seen["line_for"](os.getpid())
     assert roster[0]["name"] in line
     assert "loc-14" not in line, line
-    assert roster[0]["name"].startswith("grok-repo-0123abcd-on-")
+    assert roster[0]["name"] == "grok-repo"
+
+
+def test_the_bar_name_comes_from_a_fresh_discovery_and_is_empty_for_a_worker_row(monkeypatch, tmp_path):
+    from _unimatrix import pty_bar, status_bar_line as sbl
+    adapter = gc.load_grok_adapter()
+    home, repo = tmp_path / "grokhome", tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    home.mkdir()
+    first, second = "aaaa1111-0000-0000-0000-000000000001", "bbbb2222-0000-0000-0000-000000000002"
+    (home / "active_sessions.json").write_text(json.dumps(
+        [{"session_id": first, "cwd": str(repo), "pid": 11}, {"session_id": second, "cwd": str(repo), "pid": 22}]),
+        encoding="utf-8")
+    monkeypatch.setattr(adapter._proc, "proc_start", lambda pid: str(pid))
+    monkeypatch.setattr(adapter._proc, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(adapter, "grok_home", lambda: home)
+    monkeypatch.setattr(adapter, "native_subagent", lambda *a: False)
+    monkeypatch.setattr(adapter, "_worker_pid", lambda pid: pid == 22)
+    seen = {}
+    monkeypatch.setattr(sbl, "line_for_pid", lambda vendor, pid, render: seen.setdefault("render", render) and "")
+    monkeypatch.setattr(gc.os, "name", "posix")
+    monkeypatch.setattr(pty_bar, "run_with_bar", lambda command, line_for, **k: line_for(1) or 0)
+    gc._run_with_status_bar(adapter, ["grok"], False)
+    render = seen["render"]
+    assert render(first) == "grok-repo"
+    assert render(second) == ""
+    monkeypatch.setattr(adapter, "_worker_pid", lambda pid: False)
+    assert render(second) == "grok-repo-2"
+    monkeypatch.setattr(adapter, "_worker_pid", lambda pid: pid == 11)
+    assert render(second) == "grok-repo"
 
 
 @pytest.mark.parametrize("text", [

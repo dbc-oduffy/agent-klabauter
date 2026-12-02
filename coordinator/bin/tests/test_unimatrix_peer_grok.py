@@ -45,7 +45,12 @@ def box():
 @pytest.mark.parametrize("host", ["Machine-b.local", "machine-b", "Machine-b"])
 def test_peer_name_suffix_is_one_box_across_hostname_spellings(monkeypatch: pytest.MonkeyPatch, host) -> None:
     monkeypatch.setattr(socket, "gethostname", lambda: host)
-    assert pg.peer_name(SID, "/nowhere/myrepo") == "grok-myrepo-01a1c000-on-machine-b"
+    assert pg.legacy_peer_name(SID, "/nowhere/myrepo") == "grok-myrepo-01a1c000-on-machine-b"
+
+
+def test_peer_name_is_short_and_ordinal_past_the_first() -> None:
+    assert pg.peer_name(SID, "/nowhere/myrepo") == "grok-myrepo"
+    assert pg.peer_name(SID, "/nowhere/myrepo", 2) == "grok-myrepo-2"
 
 
 def test_live_entry_yields_named_grok_peer(tmp_path: Path) -> None:
@@ -55,8 +60,47 @@ def test_live_entry_yields_named_grok_peer(tmp_path: Path) -> None:
     sub.mkdir()
     home = registry(tmp_path, [{"session_id": SID, "pid": 4242, "cwd": str(sub), "opened_at": "x"}])
     peers = pg.discover_peers(home, pid_alive=lambda pid: pid == 4242)
-    assert peers == [{"name": f"grok-myrepo-01a1c000-on-{box()}", "vendor": "grok",
-                      "target": SID, "cwd": str(sub)}]
+    assert peers == [{"name": "grok-myrepo", "vendor": "grok", "target": SID, "cwd": str(sub),
+                      "aliases": [f"grok-myrepo-01a1c000-on-{box()}"]}]
+
+
+def test_two_live_rows_in_one_repo_are_ordered_by_process_birth(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "myrepo"
+    (repo / ".git").mkdir(parents=True)
+    other = "01a1c000-0000-7000-8000-00000000d1d1"
+    home = registry(tmp_path, [{"session_id": SID, "pid": 11, "cwd": str(repo)},
+                               {"session_id": other, "pid": 22, "cwd": str(repo)}])
+    starts = {11: "900", 22: "100"}
+    monkeypatch.setattr(pg._proc(), "proc_start", lambda pid: starts[pid])
+    peers = {p["target"]: p["name"] for p in pg.discover_peers(home, pid_alive=lambda pid: True)}
+    assert peers == {other: "grok-myrepo", SID: "grok-myrepo-2"}
+
+
+def test_unreadable_process_start_sorts_last_and_is_not_dropped(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "myrepo"
+    (repo / ".git").mkdir(parents=True)
+    other = "01a1c000-0000-7000-8000-00000000d1d1"
+    home = registry(tmp_path, [{"session_id": SID, "pid": 11, "cwd": str(repo)},
+                               {"session_id": other, "pid": 22, "cwd": str(repo)}])
+
+    def start(pid):
+        if pid == 11:
+            raise OSError("racing exit")
+        return "5"
+
+    monkeypatch.setattr(pg._proc(), "proc_start", start)
+    peers = {p["target"]: p["name"] for p in pg.discover_peers(home, pid_alive=lambda pid: True)}
+    assert peers == {other: "grok-myrepo", SID: "grok-myrepo-2"}
+
+
+def test_rows_in_different_repos_each_take_the_bare_name(tmp_path: Path) -> None:
+    for n in ("alpha", "beta"):
+        (tmp_path / n / ".git").mkdir(parents=True)
+    other = "01a1c000-0000-7000-8000-00000000d1d1"
+    home = registry(tmp_path, [{"session_id": SID, "pid": 1, "cwd": str(tmp_path / "alpha")},
+                               {"session_id": other, "pid": 2, "cwd": str(tmp_path / "beta")}])
+    names = sorted(p["name"] for p in pg.discover_peers(home, pid_alive=lambda pid: True))
+    assert names == ["grok-alpha", "grok-beta"]
 
 
 def test_dead_pid_yields_no_peer(tmp_path: Path) -> None:
@@ -78,7 +122,8 @@ def test_absent_registry_yields_no_peers(tmp_path: Path) -> None:
 def test_taken_name_and_target_are_skipped(tmp_path: Path) -> None:
     home = registry(tmp_path, [{"session_id": SID, "pid": 1, "cwd": str(tmp_path)}])
     name = pg.peer_name(SID, str(tmp_path))
-    assert pg.discover_peers(home, lambda p: True, taken_names={name}) == []
+    assert [p["name"] for p in pg.discover_peers(home, lambda p: True, taken_names={name})] == [name + "-2"]
+    assert [p["name"] for p in pg.discover_peers(home, lambda p: True, taken_names={name, name + "-2"})] == [name + "-3"]
     assert pg.discover_peers(home, lambda p: True, taken_targets={SID}) == []
 
 

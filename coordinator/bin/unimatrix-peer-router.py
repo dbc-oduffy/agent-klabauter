@@ -48,6 +48,7 @@ FRAME_LIMIT = 1 << 22
 ACCEPT_READ_SECONDS = 0.05
 LEG_SCAN_SECONDS = 2
 NATIVE_DISCOVERY_VENDORS = ("mistral", "muse")
+ALIAS_DISCOVERY_VENDORS = (*NATIVE_DISCOVERY_VENDORS, "grok")
 ACK_BODIES = frozenset({
     "", "ok", "okay", "k", "ack", "acked", "ack received", "acknowledged", "got it",
     "thanks", "thank you", "thx", "ty", "understood", "roger", "will do",
@@ -1071,7 +1072,7 @@ MAX_GRACE_S = 3600
 
 
 def native_projection(peer) -> dict:
-    """The `target` and safe `aliases` a Muse or Vibe face publishes so far boxes resolve its alternate addresses."""
+    """The `target` and safe `aliases` a Muse, Vibe or Grok face publishes so far boxes resolve its alternate addresses."""
     return {"target": peer["target"],
             "aliases": [a for a in peer.get("aliases", []) if _contract().safe_alias(a) and a != peer.get("name")]}
 
@@ -1120,7 +1121,7 @@ class Registration:
             if vendor != 'codex' or address['name'] != name:
                 raise _contract().PeerConfigError('face does not match engine-owned Codex address')
             self.data.update(address, target=peer['target'], aliases=list(peer.get('aliases', [])), nameSource='engine')
-        elif vendor in NATIVE_DISCOVERY_VENDORS and isinstance(peer, dict) and peer.get('target'):
+        elif vendor in ALIAS_DISCOVERY_VENDORS and isinstance(peer, dict) and peer.get('target'):
             self.data.update(native_projection(peer))
 
     def _key_data(self) -> dict:
@@ -1847,14 +1848,14 @@ class Router:
                         continue
                     if 'address_version' not in peer:
                         peer = {**peer, **prior}  # default refresh cannot replace an owned address
-                if peer.get('vendor') in NATIVE_DISCOVERY_VENDORS and peer['target'] not in targets:
+                if peer.get('vendor') in ALIAS_DISCOVERY_VENDORS and peer['target'] not in targets:
                     peer = self._free_native_name(peer, fixed, live, claude_names)
                     if peer is None:
                         continue
                 if peer['name'] in names or peer['name'] in live:
                     self.log('ADDRESS-CONFLICT', peer['target'], peer['name'])
                     continue
-                if peer["vendor"] in NATIVE_DISCOVERY_VENDORS and peer["target"] in targets:
+                if peer["vendor"] in ALIAS_DISCOVERY_VENDORS and peer["target"] in targets:
                     continue
                 live.setdefault(peer["name"], peer)
                 # Rich leg records win over the same conversation's presence lock.
@@ -1873,7 +1874,7 @@ class Router:
                 and isinstance(r.get("pid"), int) and roster.pid_alive(r["pid"]) and roster.listed_row(r, rows)}
 
     def _free_native_name(self, peer, fixed, live, claude_names) -> dict | None:
-        """A discovered Muse/Vibe peer renamed to its first free alias when its name is taken; None when nothing is free.
+        """A discovered Muse/Vibe/Grok peer renamed to its first free alias when its name is taken; None when nothing is free.
 
         Taken: another peer's name, alias or target, or a live Claude row's name. Aliases another holder owns are dropped."""
         taken = set(claude_names())
@@ -1889,10 +1890,10 @@ class Router:
         return {**peer, 'name': aliases[0], 'aliases': aliases[1:]}
 
     async def _refresh_native_aliases(self, name, peer) -> None:
-        """Project a changed alias list onto the held Muse/Vibe peer and its live face, without respawning it."""
+        """Project a changed alias list onto the held Muse/Vibe/Grok peer and its live face, without respawning it."""
         held = self.peers[name]
         aliases = list(peer.get('aliases', []))
-        if (name not in self.discovered or peer.get('vendor') not in NATIVE_DISCOVERY_VENDORS
+        if (name not in self.discovered or peer.get('vendor') not in ALIAS_DISCOVERY_VENDORS
                 or held.get('vendor') != peer['vendor'] or held.get('target') != peer.get('target')
                 or held.get('aliases', []) == aliases):
             return

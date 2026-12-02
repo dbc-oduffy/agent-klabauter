@@ -50,8 +50,8 @@ def _clean(value) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "-", str(value)).strip("-")
 
 
-def peer_name(session_id, cwd, box_fn=None) -> str:
-    """grok-<repo>-<first 8 of session id>-on-<box>; repo is the enclosing git root's name, else the cwd's."""
+def _repo_base(cwd) -> str:
+    """The cleaned name of the enclosing git root of `cwd`, else of `cwd` itself."""
     base = str(cwd).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
     path = Path(cwd)
     if path.is_absolute():
@@ -61,8 +61,19 @@ def peer_name(session_id, cwd, box_fn=None) -> str:
             root = None
         if root is not None and root.name:
             base = root.name
+    return _clean(base) or "session"
+
+
+def peer_name(session_id, cwd, ordinal=1) -> str:
+    """grok-<repo>, or grok-<repo>-<ordinal> past the first; repo is the enclosing git root's name, else the cwd's."""
+    base = f"grok-{_repo_base(cwd)}"
+    return base if ordinal <= 1 else f"{base}-{ordinal}"
+
+
+def legacy_peer_name(session_id, cwd, box_fn=None) -> str:
+    """grok-<repo>-<first 8 of session id>-on-<box>: the pre-short name, kept as an alias."""
     box = (box_fn or _paths.local_box)()
-    return f"grok-{_clean(base) or 'session'}-{session_id[:8]}-on-{_clean(box)}"
+    return f"grok-{_repo_base(cwd)}-{session_id[:8]}-on-{_clean(box)}"
 
 
 def coordinator_worker(env=None):
@@ -131,8 +142,19 @@ def native_subagent(home, cwd, session_id):
         return False
 
 
-def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), box_fn=None):
-    """Peers for every live row of active_sessions.json: vendor grok, target the session id, cwd the row's."""
+def _birth_key(pid) -> tuple[int, int]:
+    """Sort key by process birth; a pid whose start cannot be read sorts after every readable one."""
+    try:
+        stamp = _proc.proc_start(pid)
+        return (0, int(stamp))
+    except (OSError, ValueError):
+        return (1, 0)
+
+
+def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), box_fn=None) -> list[dict]:
+    """Peers for every live row of active_sessions.json: vendor grok, target the session id, cwd the row's.
+
+    Names are grok-<repo> by process birth, then -2, -3; the legacy long name rides in `aliases`."""
     try:
         rows = json.loads((Path(home) if home else grok_home()).joinpath("active_sessions.json")
                           .read_text(encoding="utf-8"))
@@ -141,7 +163,7 @@ def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), 
     if not isinstance(rows, list):
         return []
     alive = pid_alive or _proc.pid_alive
-    peers, seen = [], set()
+    eligible, seen = [], set()
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -150,12 +172,25 @@ def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), 
                 or type(pid) is not int or sid in taken_targets or sid in seen or not alive(pid)
                 or native_subagent(home or grok_home(), cwd, sid) or _worker_pid(pid)):
             continue
-        name = peer_name(sid, cwd, box_fn=box_fn)
-        if name in taken_names:
-            continue
         seen.add(sid)
-        peers.append({"name": name, "vendor": "grok", "target": sid, "cwd": cwd})
-    return peers
+        eligible.append((sid, cwd, pid))
+    groups = {}
+    for sid, cwd, pid in eligible:
+        groups.setdefault(_repo_base(cwd), []).append((_birth_key(pid), sid, cwd))
+    named = {}
+    for members in groups.values():
+        members.sort(key=lambda m: (m[0], m[1]))
+        ordinal = 0
+        for _birth, sid, cwd in members:
+            while True:
+                ordinal += 1
+                name = peer_name(sid, cwd, ordinal)
+                if name not in taken_names:
+                    break
+            named[sid] = name
+    return [{"name": named[sid], "vendor": "grok", "target": sid, "cwd": cwd,
+             "aliases": [legacy_peer_name(sid, cwd, box_fn=box_fn)]}
+            for sid, cwd, _pid in eligible]
 
 
 def own_session(home=None, pid_alive=None, parent_of=None, start=None, max_depth: int = 16, box_fn=None):

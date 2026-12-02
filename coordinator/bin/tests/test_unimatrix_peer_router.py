@@ -1540,7 +1540,7 @@ def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box, grok_
                       endpoint_dir=box / "eps", adapters=echo_adapters(), grok_home=home)
         await r.start()
         try:
-            want = f"grok-myrepo-0123abcd-on-{_box_slug()}"
+            want = "grok-myrepo"
             assert list(r.peers) == [want]
             assert r.peers[want]["vendor"] == "grok" and r.peers[want]["target"] == sid
             assert r.peers[want]["cwd"] == str(repo) and want in r.faces
@@ -1566,9 +1566,74 @@ def test_live_discovered_scans_grok_registry(tmp_path, grok_root_env):
                          endpoint_dir=tmp_path / "e", grok_home=home)._live_discovered()
 
     live = run(go())
-    assert list(live) == [f"grok-proj-feedbeef-on-{_box_slug()}"]
+    assert list(live) == ["grok-proj"]
     peer = next(iter(live.values()))
     assert peer["vendor"] == "grok" and peer["target"] == sid and peer["cwd"] == str(tmp_path / "proj")
+
+
+def test_grok_short_name_face_carries_target_and_legacy_alias_and_all_three_resolve(box):
+    sid = "01a1c000-1111-2222-3333-444455556666"
+    legacy = "grok-myrepo-01a1c000-on-box"
+    peer = {"name": "grok-myrepo", "vendor": "grok", "target": sid, "aliases": [legacy]}
+
+    async def go():
+        async def grok(p, text):
+            return "grok heard"
+        r = pr.Router([peer], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                      adapters={**echo_adapters(), "grok": grok})
+        await r.start()
+        try:
+            data = r.faces["grok-myrepo"].reg.data
+            assert data["target"] == sid and data["aliases"] == [legacy]
+            for address in ("grok-myrepo", legacy, sid):
+                assert r.pick_peer(address) == "grok-myrepo", address
+                resp = await r._dispatch({"op": "send", "as": "cli", "to": address, "text": "ping"})
+                assert resp["ok"] is True and "grok heard" in resp["reply"], (address, resp)
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_grok_alias_refresh_projects_onto_held_peer_and_free_name_drops_taken_alias(box):
+    sid = "01a1c000-1111-2222-3333-444455556666"
+    held = {"name": "grok-myrepo", "vendor": "grok", "target": sid}
+    r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                  adapters=echo_adapters())
+    r.peers["grok-myrepo"] = held
+    r.discovered.add("grok-myrepo")
+    run(r._refresh_native_aliases("grok-myrepo", {**held, "aliases": ["grok-myrepo-01a1c000-on-box"]}))
+    assert held["aliases"] == ["grok-myrepo-01a1c000-on-box"]
+    other = {"name": "other", "vendor": "codex", "target": "t2", "aliases": ["grok-myrepo-2-alias"]}
+    peer = {"name": "grok-myrepo-2", "vendor": "grok", "target": "sid2", "aliases": ["grok-myrepo-2-alias", "free"]}
+    got = r._free_native_name(peer, [other], {}, lambda: set())
+    assert got["name"] == "grok-myrepo-2" and got["aliases"] == ["free"]
+
+
+def test_grok_send_keeps_the_pre_change_receipt_shape(box):
+    async def go():
+        home = box / "grok"
+        home.mkdir()
+        repo = box / "myrepo"
+        (repo / ".git").mkdir(parents=True)
+        sid = "0123abcd-1111-2222-3333-444455556666"
+        (home / "active_sessions.json").write_text(
+            json.dumps([{"session_id": sid, "cwd": str(repo), "pid": os.getpid()}]), encoding="utf-8")
+
+        async def grok(peer, text):
+            return "grok heard"
+        s = FakeSender(str(box / "s.sock"))
+        register_session(box, "em", s.path)
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                      adapters={**echo_adapters(), "grok": grok}, grok_home=home)
+        await r.start()
+        try:
+            resp = await r._dispatch({"op": "send", "as": "em", "to": "grok-myrepo", "text": "hello"})
+            assert resp["ok"] is True and "grok heard" in resp["reply"]
+            assert not {"receipt", "delivered", "native"} & set(resp)
+        finally:
+            s.close()
+            await r.stop()
+    run(go())
 
 
 def test_default_adapters_grok_delivers_to_the_agent_inbox(monkeypatch, tmp_path):
@@ -2516,7 +2581,7 @@ def test_grok_explicit_send_is_stamped_with_its_roster_name_and_replies_route_ba
                       adapters={**echo_adapters(), "grok": grok}, grok_home=home)
         await r.start()
         try:
-            want = f"grok-myrepo-0123abcd-on-{_box_slug()}"
+            want = "grok-myrepo"
             resp = await r._dispatch({"op": "send", "as_target": sid, "as": "cli", "to": "em", "text": "answer"})
             assert resp["ok"] is True and resp["written"] is True
             await until(lambda: len(s.frames) == 1)

@@ -293,8 +293,8 @@ def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, capsys
         assert env["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-sol"
         assert session_server.SOCK_ENV not in env
     elif branch == "windows":
-        assert seen == [["codex.exe", "-c", f"{CAP}=8", *model]]
-        assert ws_calls == [] and starts == []
+        assert seen == [["codex.exe", "--remote", "ws://127.0.0.1:4242", *model]]
+        assert [k["concurrency"] for k in ws_calls] == [f"{CAP}=8"] and starts == []
     else:
         assert seen == [["codex.exe", "-c", f"{CAP}=8", *model]]
         assert (len(starts) == 1) == (branch == "start-fails")
@@ -863,6 +863,14 @@ def test_windows_attaches_to_the_shared_daemon_with_the_cap_on_the_daemon_not_th
     launch.main(["-c", f"{CAP}=3", "-m", "x"])
     assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", "-m", "x"]] * 2
     assert seen == [f"{CAP}=8", f"{CAP}=3"] and "without --remote" not in capsys.readouterr().err
+
+
+def test_windows_default_model_launch_attaches_to_the_shared_daemon(monkeypatch, capsys):
+    calls = _nt_attach(monkeypatch, tty=True, ensure=lambda c, pf, **k: (4242, True))
+    em = launch.select_model([])[1]
+    launch.main([])
+    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", "--model", em]]
+    assert "without --remote" not in capsys.readouterr().err
 
 
 def test_windows_without_a_terminal_or_after_a_daemon_failure_runs_embedded_with_the_cap(monkeypatch, capsys):

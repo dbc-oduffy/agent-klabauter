@@ -133,7 +133,7 @@ def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box):
                       endpoint_dir=box / "eps", adapters=echo_adapters(), grok_home=home)
         await r.start()
         try:
-            want = f"grok-myrepo-0123abcd-on-{_box_slug()}"
+            want = "grok-myrepo"
             assert list(r.peers) == [want]
             assert r.peers[want]["vendor"] == "grok" and r.peers[want]["target"] == sid
             assert r.peers[want]["cwd"] == str(repo) and want in r.faces
@@ -158,7 +158,7 @@ def test_live_discovered_scans_grok_registry(tmp_path):
                          endpoint_dir=tmp_path / "e", grok_home=home)._live_discovered()
 
     live = run(go())
-    assert list(live) == [f"grok-proj-feedbeef-on-{_box_slug()}"]
+    assert list(live) == ["grok-proj"]
     peer = next(iter(live.values()))
     assert peer["vendor"] == "grok" and peer["target"] == sid and peer["cwd"] == str(tmp_path / "proj")
 

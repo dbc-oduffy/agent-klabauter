@@ -352,8 +352,6 @@ def main(argv=None) -> int:
             return subprocess.call([codex, *args], env=env, **redirected_streams())
         cmd = [codex, "-c", cap, *served_args]
         reason = embedded_reason(args)
-        if expected and reason is None:
-            reason = ""
         if reason is None and interactive_terminal():
             try:
                 pc = load_sibling("unimatrix-peer-codex")
