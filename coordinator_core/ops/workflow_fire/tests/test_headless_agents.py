@@ -769,6 +769,25 @@ def test_wrong_shape_object_is_not_padded_with_null_members() -> None:
     assert headless_agents.fill_omitted_nullable({"unrelated": 1}, _ARM_SCHEMA) == {"unrelated": 1}
 
 
+def test_explicit_null_on_optional_non_nullable_member_is_omitted() -> None:
+    """A model emitting ``"optional_enum": null`` on an optional enum member (mistral
+    scout "probe_signal": null, fire 7cf95fe8) is leaving the field out -- the null is
+    treated as omitted, never an enum validation failure. A null on a REQUIRED
+    non-null-admitting member still fails loud, and non-null wrong values are untouched."""
+    schema = {"type": "object",
+              "properties": {"arm": {"type": ["string", "null"]}, "n": {"type": "integer"},
+                             "probe_signal": {"enum": ["collapse", "raise"]}},
+              "required": ["arm", "n"], "additionalProperties": False}
+    filled = headless_agents.fill_omitted_nullable({"arm": "a", "n": 1, "probe_signal": None}, schema)
+    assert filled == {"arm": "a", "n": 1}
+    assert "probe_signal" not in filled
+    kept = headless_agents.fill_omitted_nullable({"arm": "a", "n": 1, "probe_signal": "raise"}, schema)
+    assert kept == {"arm": "a", "n": 1, "probe_signal": "raise"}
+    strict = {"type": "object", "properties": {"n": {"type": "integer"}},
+              "required": ["n"], "additionalProperties": False}
+    assert headless_agents.fill_omitted_nullable({"n": None}, strict) == {"n": None}
+
+
 def _counting_cli(tmp_path, monkeypatch, replies):
     """A CLI that answers each spawn with the next reply and counts spawns."""
     script = tmp_path / "seq.py"

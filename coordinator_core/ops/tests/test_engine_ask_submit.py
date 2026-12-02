@@ -934,3 +934,21 @@ def test_the_gate_names_every_missing_required_field_at_once(tmp_path: Path) -> 
     assert reply["refused"] == "bad-request"
     assert all(name in reply["reason"] for name in ("session_id", "caller", "cwd"))
     assert gates.submit_ask(ask="x", ask_source="pm", session_id="s", cwd=str(tmp_path))["reason"] == "caller is required."
+
+
+def test_xs_empty_writes_refused_at_submit_not_at_the_fire(tmp_path: Path) -> None:
+    """An XS sizing with no footprint refuses at SUBMIT with the fire gate's own
+    message, so no fire burns on it (peer ruling lo-10, 2026-12-02); a named
+    footprint passes the early leg to the shared gates, and an unreadable sizing
+    leaves the fire gate as the backstop."""
+    sizing_rel = "state/sizings/2026-12-02-xs-probe.yaml"
+    sizing = tmp_path / sizing_rel
+    sizing.parent.mkdir(parents=True)
+    sizing.write_text("estimate:\n  tshirt: XS\n", encoding="utf-8")
+    base = {"sizing": sizing_rel, "repo": str(tmp_path), "session_id": "sid",
+            "caller": "mistral-em", "backend": "mistral", "fire": False}
+    early = op._xs_writes_early_refusal({**base, "writes": []}, tmp_path)
+    assert early is not None and "XS needs `writes`" in early
+    assert op._xs_writes_early_refusal({**base, "writes": ["coordinator_core/a.py"]}, tmp_path) is None
+    missing = {**base, "sizing": "state/sizings/none.yaml"}
+    assert op._xs_writes_early_refusal({**missing, "writes": []}, tmp_path) is None

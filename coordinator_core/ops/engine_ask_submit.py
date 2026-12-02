@@ -230,6 +230,32 @@ def _vibe_submit_worktree(session_id: str, launch_cwd: str, repo_root: Optional[
     return Path(root) if root else None
 
 
+def _xs_writes_early_refusal(params: dict, repo_root: Optional[Path]) -> Optional[str]:
+    """Refuse an empty-footprint XS sizing at SUBMIT, with the fire gate's own message,
+    so the fire never burns on it (peer ruling lo-10, 2026-12-02: keep the footprint
+    contract, refuse early). Best-effort: an unreadable sizing or an unresolvable arm
+    leaves the fire's gate as the backstop."""
+    sizing_rel = params.get("sizing")
+    if not isinstance(sizing_rel, str) or not sizing_rel.strip():
+        return None
+    root = None
+    for key in ("repo", "cwd"):
+        if isinstance(params.get(key), str) and params[key].strip():
+            root = Path(params[key])
+            break
+    if root is None:
+        root = repo_root
+    if root is None:
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit.sizing_fire import load_sizing, resolve_arm, xs_writes_refusal
+        sizing = load_sizing(Path(root), sizing_rel)
+        arm = resolve_arm(sizing)
+    except Exception:  # noqa: BLE001 -- early leg only; the fire gate owns the loud verdict
+        return None
+    return xs_writes_refusal(arm, sizing, params.get("writes"))
+
+
 @register_op("engine_ask.submit")
 def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Submit one ask or sizing through the shared gates; see the module docstring for the wire contract."""
@@ -297,6 +323,9 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
         return {"refused": "bad-request", "reason": "notify_to must be a non-empty peer name."}
     if not isinstance(params.get("fire", True), bool):
         return {"refused": "bad-request", "reason": "fire must be a boolean (default true; false mints without starting)."}
+    xs_refusal = _xs_writes_early_refusal(params, repo_root)
+    if xs_refusal is not None:
+        return {"refused": "gate-refused", "reason": xs_refusal}
     private_spec = None
     if params.get("private_engine") is not None and backend is not None:
         from coordinator_core.ops.workflow_fire.headless import validate_private_engine_config

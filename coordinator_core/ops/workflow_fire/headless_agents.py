@@ -127,10 +127,14 @@ def unwrap_rpc_envelope(value: Any, schema: Any) -> Any:
 
 
 def fill_omitted_nullable(value: Any, schema: Any) -> Any:
-    """Return value with omitted required null-admitting properties set to null.
+    """Return value with omitted required null-admitting properties set to null, and an
+    explicit null on an OPTIONAL property that admits no null treated as omitted.
 
-    Codex may omit a nullable member that strict mode forced into ``required``.
-    Only that case is normalised; every other violation still fails validation.
+    Codex may omit a nullable member that strict mode forced into ``required``; a
+    mistral scout may emit ``"probe_signal": null`` on an optional enum member (fire
+    7cf95fe8) -- both are the model leaving the field out, never a validation failure.
+    Only those cases are normalised; every other violation (a wrong-typed non-null
+    value, a null on a required non-null-admitting member) still fails validation.
     An object carrying none of the schema's members is the wrong shape, not a
     reply with every member omitted, so it is left to fail.
     """
@@ -140,7 +144,11 @@ def fill_omitted_nullable(value: Any, schema: Any) -> Any:
             value = dict(value)
             for name, sub in properties.items():
                 if name in value:
-                    value[name] = fill_omitted_nullable(value[name], sub)
+                    if (value[name] is None and name not in schema.get("required", ())
+                            and not _admits_null(sub)):
+                        del value[name]
+                    else:
+                        value[name] = fill_omitted_nullable(value[name], sub)
                 elif name in schema.get("required", ()) and _admits_null(sub):
                     value[name] = None
     elif isinstance(value, list) and isinstance(schema, dict) and isinstance(schema.get("items"), dict):
