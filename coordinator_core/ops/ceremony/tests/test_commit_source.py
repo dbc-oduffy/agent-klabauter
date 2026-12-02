@@ -71,6 +71,24 @@ def test_default_mode_matches_landed_tree(tmp_path: Path) -> None:
     assert pre["nope"] is None
 
 
+def test_supplied_blob_replaces_the_worktree_bytes_and_unsupplied_paths_read_as_before(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(repo, "a.txt", b"a-own\na-foreign\n")
+    _write(repo, "b.txt", b"b1\n")
+    blob = git_objects.write_object(resolve_git_common_dir(repo), b"blob", b"a-own\n")
+    read = _reader(repo, paths=["a.txt", "b.txt"], supplied_blobs={"a.txt": blob})
+    assert read("a.txt") == b"a-own\n"
+    assert read("b.txt") == b"b1\n"
+    assert read("sub/c.txt") == b"c0\n"
+
+
+def test_unreadable_supplied_blob_falls_back_to_the_worktree(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _write(repo, "a.txt", b"a1\n")
+    read = _reader(repo, paths=["a.txt"], supplied_blobs={"a.txt": "0" * 40})
+    assert read("a.txt") == b"a1\n"
+
+
 def test_prefer_staged_returns_index_blob(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _write(repo, "a.txt", b"STAGED\n")

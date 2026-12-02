@@ -888,6 +888,45 @@ def test_main_keeps_polling_when_no_row_resolves_or_the_claim_is_unverified(
         stood_down.assert_not_called()
 
 
+def test_an_unset_caller_id_resolves_from_the_session_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session import core
+
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.setattr(core, "attributable_session_id", lambda cwd=None: "registry-sid")
+    assert watch._resolve_caller_and_gem_ids(None, None) == ("registry-sid", "registry-sid")
+    assert watch._resolve_caller_and_gem_ids("given", None) == ("given", "given")
+
+
+def test_read_pass_caller_id_prefers_env_then_registry_and_an_explicit_env_skips_the_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from coordinator_core.group_em import read_pass
+    from coordinator_core.session import core
+
+    monkeypatch.setattr(core, "attributable_session_id", lambda cwd=None: "registry-sid")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "env-sid")
+    assert read_pass.caller_session_id() == "env-sid"
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert read_pass.caller_session_id() == "registry-sid"
+    assert read_pass.caller_session_id({}) is None
+    monkeypatch.setattr(core, "attributable_session_id", lambda cwd=None: "")
+    assert read_pass.caller_session_id() is None
+
+
+def test_an_unresolvable_caller_id_is_a_named_refusal_not_the_stamp_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from coordinator_core.session import core
+
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.setattr(core, "attributable_session_id", lambda cwd=None: "")
+    with pytest.raises(watch.WatchCallerUnresolvedError):
+        watch.tick_once(str(tmp_path), stream=io.StringIO())
+    rc = watch._cli(["--repo-root", str(tmp_path), "--once"])
+    err = capsys.readouterr().err
+    assert rc == 2 and "no caller session id resolvable" in err and "writer_session_id" not in err
+
+
 def test_main_without_a_holder_session_never_resolves_the_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

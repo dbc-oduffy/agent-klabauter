@@ -17,7 +17,7 @@ Invariants:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Optional, Tuple
+from typing import Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 from coordinator_core.git.git_state import (
     IndexEntry,
@@ -44,16 +44,20 @@ def post_commit_reader(
     deleted_paths: Iterable[str],
     prefer_staged: Iterable[str] = (),
     prefer_deliberate_stage: bool = False,
+    supplied_blobs: Optional[Mapping[str, str]] = None,
 ) -> Callable[[str], Optional[bytes]]:
     """Return `read(path) -> bytes | None` over the tree this commit would land.
 
     `None` means the path is absent from that tree (declared deleted, or in
-    neither `paths` nor HEAD). Results are memoised per path.
+    neither `paths` nor HEAD). A path in `supplied_blobs` ({path: blob sha}, landed
+    in place of the worktree bytes) reads that blob; one whose blob cannot be read
+    falls back to the ordinary selection. Results are memoised per path.
     """
     root = Path(worktree_root)
     commit_set = {_norm(p) for p in paths}
     deleted_set = {_norm(p) for p in deleted_paths}
     staged_set = {_norm(p) for p in prefer_staged}
+    supplied = {_norm(p): sha for p, sha in (supplied_blobs or {}).items()}
     memo: Dict[str, Optional[bytes]] = {}
     state: Dict[str, object] = {}
     trees: Dict[str, Optional[_TreeEntries]] = {}
@@ -115,6 +119,10 @@ def post_commit_reader(
     def _lookup(path: str) -> Optional[bytes]:
         if path in deleted_set:
             return None
+        if path in supplied:
+            data = _blob(supplied[path])
+            if data is not None:
+                return data
         if path in commit_set:
             return _from_paths(path)
         head = _head_entry(path)

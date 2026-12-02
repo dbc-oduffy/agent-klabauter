@@ -515,6 +515,7 @@ def _pre_commit_gates(
     advisories: Optional[list] = None,
     known_present: Optional[set] = None,
     fast_worktree_read: bool = False,
+    supplied_blobs: Sequence[str] = (),
 ) -> Optional[str]:
     """Run the gates `run_commit_pipeline` ran before landing, returning a
     refusal string or None. TWO of its four, and the omissions are the point.
@@ -633,7 +634,7 @@ def _pre_commit_gates(
     source = read_source
     worktree_landed = None if deliberate_stage or not fast_worktree_read else {
         p.replace("\\", "/") for p in paths
-    } - {p.replace("\\", "/") for p in (*deleted_paths, *prefer_staged)}
+    } - {p.replace("\\", "/") for p in (*deleted_paths, *prefer_staged, *supplied_blobs)}
     root_str = os.fspath(worktree_root)
 
     def read_source(rel: str) -> Optional[bytes]:
@@ -1663,6 +1664,24 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         )
 
     reparse_advisories: list = []
+    checkpoint_withheld: list = []
+    checkpoint_reasons: dict = {}
+    checkpoint_run: Optional[str] = None
+    is_checkpoint = checkpoint_guard.is_checkpoint_commit(message)
+    if is_checkpoint:
+        from coordinator_core.git import checkpoint_hunks
+
+        with ledger.phase("checkpoint_own_hunks"):
+            checkpoint_run = checkpoint_hunks.checkpoint_run_id(worktree_root, message, own_sid)
+            own_blobs, checkpoint_withheld = checkpoint_hunks.checkpoint_own_blobs(
+                worktree_root, checkpoint_run, raw_paths, message, checkpoint_reasons
+            )
+            own_blobs, reduced = checkpoint_hunks.withhold_head_equal(
+                worktree_root, own_blobs, checkpoint_reasons
+            )
+            checkpoint_withheld = sorted({*checkpoint_withheld, *reduced})
+            for path, sha in own_blobs.items():
+                expectations["supplied_blobs"].setdefault(path, sha)
     # Gates run BEFORE the commit lands -- they are refusals, and a refusal after the fact is not one.
     with ledger.phase("pre_commit_gates"):
         read_source = post_commit_reader(
@@ -1672,6 +1691,7 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             deleted_paths=raw_removed,
             prefer_staged=raw_prefer_staged,
             prefer_deliberate_stage=raw_prefer_deliberate_stage,
+            supplied_blobs=dict(expectations["supplied_blobs"]),
         )
         gate_refusal = _pre_commit_gates(
             worktree_root, raw_paths, raw_removed, read_source,
@@ -1680,6 +1700,7 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             advisories=reparse_advisories,
             known_present=stat_present,
             fast_worktree_read=True,
+            supplied_blobs=list(expectations["supplied_blobs"]),
         )
     if gate_refusal is not None:
         return _error(gate_refusal)
@@ -1729,11 +1750,7 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         return _error(allowlist_drift)
 
     # A wave checkpoint lands the run's own hunks only and never removes a symbol an outside caller uses.
-    checkpoint_withheld: list = []
-    checkpoint_reasons: dict = {}
-    if checkpoint_guard.is_checkpoint_commit(message):
-        from coordinator_core.git import checkpoint_hunks
-
+    if is_checkpoint:
         with ledger.phase("checkpoint_refusal"):
             # Judged over the declared set first: a withheld path must not hide a closed or moved one.
             declared_refusal = checkpoint_guard.checkpoint_refusal(
@@ -1750,20 +1767,11 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             checkpoint_reasons.setdefault(
                 p.replace("\\", "/"), "gitignored and untracked: dropped before the checkpoint"
             )
-        with ledger.phase("checkpoint_own_hunks"):
-            run_id = checkpoint_hunks.checkpoint_run_id(worktree_root, message, own_sid)
-            own_blobs, checkpoint_withheld = checkpoint_hunks.checkpoint_own_blobs(
-                worktree_root, run_id, raw_paths, message, checkpoint_reasons
-            )
-            own_blobs, reduced = checkpoint_hunks.withhold_head_equal(
-                worktree_root, own_blobs, checkpoint_reasons
-            )
-            checkpoint_withheld = sorted({*checkpoint_withheld, *reduced})
+        with ledger.phase("checkpoint_own_hunks_apply"):
+            run_id = checkpoint_run
             if checkpoint_withheld:
                 held = {p.replace("\\", "/") for p in checkpoint_withheld}
                 raw_paths = [p for p in raw_paths if p.replace("\\", "/") not in held]
-            for path, sha in own_blobs.items():
-                expectations["supplied_blobs"].setdefault(path, sha)
             from coordinator_core.ops.dispatch_emit import halted_hunk_attribution
 
             if run_id and halted_hunk_attribution._baseline(worktree_root, run_id) is not None:

@@ -213,7 +213,10 @@ def _staleness_seconds(stamped_at: Any, now: Optional[datetime]) -> Optional[flo
 
 
 def caller_session_id(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
-    env = os.environ if env is None else env
+    if env is None:
+        from coordinator_core.session import core
+
+        return os.environ.get("CLAUDE_CODE_SESSION_ID") or core.attributable_session_id() or None
     return env.get("CLAUDE_CODE_SESSION_ID")
 
 

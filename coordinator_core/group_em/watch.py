@@ -1290,6 +1290,10 @@ def _gone_line(
     )
 
 
+class WatchCallerUnresolvedError(RuntimeError):
+    """Raised when no caller session id was passed and none resolves from the harness or session registry."""
+
+
 class WatchAlreadyHeldError(RuntimeError):
     """Raised by `main` when arming would create a second live watcher.
 
@@ -1654,16 +1658,18 @@ def _resolve_caller_and_gem_ids(
     unset Group-EM id defaults to the caller's own -- see each entry point's
     own docstring for why the two are a separate question at all.
 
-    BOTH LEGS ANSWER A STRING, including the case the environment cannot.
-    `read_pass.caller_session_id()` returns `Optional[str]` -- it reads an env
-    var that a process launched outside the harness simply does not carry --
-    and both callers hand the result to `poll_once`, which is typed for a
-    string and uses it as a roster exclusion key. An unresolved id excludes
-    nobody, which is the honest degrade; `None` leaking into that key is not,
-    and every downstream reader would have to re-ask the same question.
+    An unset caller id that resolves nowhere raises `WatchCallerUnresolvedError`:
+    the heartbeat stamp refuses an empty writer id, so an empty string would
+    only defer the refusal to a bare, unnamed error. An explicitly passed id,
+    empty included, is taken as given.
     """
     if caller_session_id is None:
-        caller_session_id = read_pass.caller_session_id() or ""
+        caller_session_id = read_pass.caller_session_id()
+        if not caller_session_id:
+            raise WatchCallerUnresolvedError(
+                "group-em-watch: no caller session id resolvable (harness session id and the "
+                "session registry both empty); pass --caller-session-id"
+            )
     if group_em_session_id is None:
         group_em_session_id = caller_session_id
     return caller_session_id, group_em_session_id
@@ -2814,9 +2820,13 @@ def remote_box_rows(directory=None) -> list:
         if box_id in (box_registry.LOCAL_BOX_ID, local):
             continue
         if home is not None and _resolved(box.get("root")) == home:
-            # A row rooted at this box's own home is this box under its hostname, or a misregistration:
-            # reading its heartbeat would report a far box through this box's files.
-            if str(box_id).lower() != host:
+            # trap: reading a row rooted here would report a far box through this box's own heartbeat.
+            if box_registry.same_box(box_id, host):
+                continue
+            if isinstance(box.get("transport"), dict):
+                rows.append({"box_id": box_id, "session_id": None, "run": None, "live": False,
+                             "reachable": False, "via_transport": box["transport"].get("kind")})
+            else:
                 rows.append({"box_id": box_id, "session_id": None, "run": None, "live": False,
                              "reachable": False, "misregistered": True})
             continue
@@ -2914,6 +2924,12 @@ def box_line(census: Optional[dict]) -> str:
     for box_id, rows in by_box.items():
         if rows[0].get("misregistered"):
             line += f"\n  box {box_id}: MISREGISTERED (registry root is this box's settings home)"
+            continue
+        if rows[0].get("via_transport"):
+            line += (
+                f"\n  box {box_id}: registered via {rows[0]['via_transport']} transport "
+                "(heartbeat not readable from this box)"
+            )
             continue
         if not rows[0].get("reachable", True):
             line += f"\n  box {box_id}: unreachable"
@@ -3166,6 +3182,13 @@ def _cli(argv: "list[str] | None" = None) -> int:
                 return 2
             return 0
         return 1 if liveness["verdict"] == watch_heartbeat.VERDICT_STALE else 2
+
+    if args.caller_session_id is None:
+        try:
+            _resolve_caller_and_gem_ids(None, None)
+        except WatchCallerUnresolvedError as exc:
+            print(exc, file=sys.stderr)
+            return 2
 
     if args.until_event:
         try:
