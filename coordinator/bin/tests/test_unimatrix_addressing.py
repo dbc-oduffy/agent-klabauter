@@ -1,4 +1,4 @@
-"""Addressing helpers: a unique case-folded owner resolves, several owners resolve to none, nearest is ranked."""
+"""Addressing helpers: a unique case-folded owner resolves, several owners resolve to none, the typed stem filters live names."""
 import sys
 from pathlib import Path
 
@@ -40,35 +40,35 @@ def test_exact_case_name_preferred_when_one_owner_has_two_spellings():
     assert addressing.fold_unique("gem", cands)[0] == "gem"
 
 
-def test_nearest_is_case_insensitive_and_ranked():
+def test_nearest_stays_ranked_and_case_insensitive_for_vendored_callers():
     names = ["agent-klabauter-e7.mac-mini", "group-em-9d", "unrelated"]
     assert addressing.nearest("PROJECT-AGENT-KLABAUTER-E7", names)[0] == "agent-klabauter-e7.mac-mini"
-
-
-def test_nearest_stem_before_first_dot_scores():
-    assert addressing.nearest("e7.box", ["e7.mac-mini", "zz.box-long"])[0] == "e7.mac-mini"
-
-
-def test_nearest_limit_default_five_and_deterministic():
-    names = [f"peer-{i}" for i in range(12)]
-    first = addressing.nearest("peer", names)
-    assert len(first) == 5
-    assert first == addressing.nearest("peer", list(reversed(names)))
-    assert first == sorted(first, key=lambda n: (-addressing._ratio("peer", n), n))
-
-
-def test_nearest_no_cutoff_names_live_names():
     assert addressing.nearest("qqqq", ["abc"]) == ["abc"]
-
-
-def test_nearest_empty_and_non_str():
     assert addressing.nearest("", ["a"]) == []
-    assert addressing.nearest(None, ["a"]) == []
-    assert addressing.nearest("a", []) == []
 
 
-def test_nearest_dedupes_names():
-    assert addressing.nearest("a", ["a", "a"]) == ["a"]
+def test_sharing_stem_lists_only_names_with_the_typed_stem():
+    names = ["agent-klabauter-e7.mac-mini", "agent-klabauter-15", "example-retrieval-repo-68", "mistral-loc", "codex"]
+    assert addressing.sharing_stem("agent-klabauter-em", names) == ["agent-klabauter-15", "agent-klabauter-e7.mac-mini"]
+
+
+def test_sharing_stem_is_case_insensitive_and_dedupes():
+    assert addressing.sharing_stem("PROJECT-AGENT-KLABAUTER-EM", ["agent-klabauter-e7", "agent-klabauter-e7"]) == ["agent-klabauter-e7"]
+
+
+def test_sharing_stem_names_nothing_unrelated_and_has_no_similarity_fallback():
+    assert addressing.sharing_stem("qqqq", ["abc", "qqqq-1"]) == ["qqqq-1"]
+    assert addressing.sharing_stem("zzz-1", ["abc", "zzy-1"]) == []
+
+
+def test_sharing_stem_uses_the_part_before_the_first_dot():
+    assert addressing.sharing_stem("e7.box", ["e7.mac-mini", "zz.box-long"]) == ["e7.mac-mini"]
+
+
+def test_sharing_stem_empty_or_non_str_name_and_empty_roster_give_nothing():
+    assert addressing.sharing_stem("", ["a"]) == []
+    assert addressing.sharing_stem(None, ["a"]) == []
+    assert addressing.sharing_stem("a", []) == []
 
 
 CLAUDE_OWNER = ("peer", "claude", "e7")

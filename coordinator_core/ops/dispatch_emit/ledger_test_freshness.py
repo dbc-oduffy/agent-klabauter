@@ -112,7 +112,25 @@ def _leg_measured_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetim
     record = landing_integrity.test_leg_record(Path(repo_root), run_id)
     if record and (record.get("failing") or record.get("status_after", record.get("status")) in _RED_STATUSES):
         return None
-    return _parse_aware(test_leg_freshness.leg_stamp(record)["measured_at"])
+    stamp = _parse_aware(test_leg_freshness.leg_stamp(record)["measured_at"])
+    if stamp is not None or not record:
+        return stamp
+    return _unstamped_green_leg_at(Path(repo_root), run_id)
+
+
+def _unstamped_green_leg_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetime]:
+    """The `test-leg.json` file's own mtime (UTC) for a record with no `measured_at` that ran tests and passed
+    (`status` pass or pass-with-skips, `tests_run` > 0, no failing node); None for any other record."""
+    from coordinator_core.ops.dispatch_emit import landing_integrity
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    if not landing_integrity._test_leg_green(repo_root, run_id):
+        return None
+    try:
+        path = measured_rev_record_path(repo_root, run_id or "").parent / landing_integrity.TEST_LEG_RECORD
+        return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+    except OSError:
+        return None
 
 
 def _changed_since_leg(repo_root: Path, run_id: Optional[str], leg_at: datetime, newer: Sequence[str]) -> Optional[str]:

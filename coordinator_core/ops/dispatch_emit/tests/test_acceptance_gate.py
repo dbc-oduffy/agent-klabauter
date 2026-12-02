@@ -33,6 +33,26 @@ def test_backticked_pytest_command_is_selected():
     assert ag.acceptance_test_command_rows(rows) == [("C2", ["R2"], ["pytest", "tests/test_a.py", "-q"])]
 
 
+@pytest.mark.parametrize("acceptance, expected", [
+    ("python -m pytest tests/test_a.py -q and the suite is green", ["python", "-m", "pytest", "tests/test_a.py", "-q"]),
+    ("pytest tests/test_a.py tests/test_b.py passes with no failures", ["pytest", "tests/test_a.py", "tests/test_b.py"]),
+    ("pytest -q -x then every case passes", ["pytest", "-q", "-x"]),
+    ("python -m pytest tests/test_a.py -k foo -q (green) exits 0", ["python", "-m", "pytest", "tests/test_a.py", "-k", "foo", "-q"]),
+    ("pytest tests/test_a.py::test_one --maxfail=1 and nothing else", ["pytest", "tests/test_a.py::test_one", "--maxfail=1"]),
+    ("pytest a.py exits 0", ["pytest", "a.py"]),
+    ("pytest coordinator_core -k foo and then green", ["pytest", "coordinator_core", "-k", "foo"]),
+    ("pytest nosuchdir -q", ["pytest"]),
+])
+def test_trailing_prose_never_reaches_argv(acceptance, expected):
+    [(_, _, argv)] = ag.acceptance_test_command_rows([{"id": "C1", "acceptance": acceptance}])
+    assert argv == expected
+
+
+def test_backticked_command_is_not_trimmed():
+    rows = [{"id": "C2", "acceptance": "`pytest tests -k foo` green"}]
+    assert ag.acceptance_test_command_rows(rows) == [("C2", [], ["pytest", "tests", "-k", "foo"])]
+
+
 @pytest.mark.parametrize("acceptance", [
     "A run whose plan row names an acceptance test command is not marked met.",
     "python scripts/check.py exits 0",

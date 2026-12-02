@@ -247,21 +247,22 @@ def main(argv=None) -> int:
               "If unavailable, run `codex login` and retry; no fallback model is selected.", file=sys.stderr)
     else:
         os.environ.pop(EXPECTED_MODEL_ENV, None)
+    served_args, requested_cap = split_concurrency(args)
+    cap = requested_cap or session_server.CONCURRENCY_DEFAULT
     if os.name == "nt":
         print("unimatrix-codex-launch: unix-socket attach is unavailable on Windows; "
               "starting codex without --remote", file=sys.stderr)
         sys.path.insert(0, str(HERE.parents[1]))
         from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh
-        return subprocess.call([codex, *args], env=place_installed_pwsh(dict(os.environ), os.environ, windows=True),
+        return subprocess.call([codex, "-c", cap, *served_args], env=place_installed_pwsh(dict(os.environ), os.environ, windows=True),
                                **redirected_streams())
     options = args[:args.index("--")] if "--" in args else args
     if any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
         os.execv(codex, [codex, *args])
         return 0
-    served_args, requested_cap = split_concurrency(args)
-    cap = requested_cap or session_server.CONCURRENCY_DEFAULT
+    embedded = [codex, "-c", cap, *served_args]
     if expected or is_resume(args):
-        cmd = [codex, *args]
+        cmd = embedded
         reason = embedded_reason(args)
         if reason is None and interactive_terminal():
             try:
@@ -285,7 +286,7 @@ def main(argv=None) -> int:
     except (RuntimeError, OSError) as exc:
         print(f"unimatrix-codex-launch: {exc}; starting codex without --remote "
               "(peer messages still arrive through the queue)", file=sys.stderr)
-        cmd = [codex, *args]
+        cmd = embedded
     else:
         cmd = tui_argv(codex, sock, served_args)
     os.execv(cmd[0], cmd)

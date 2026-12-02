@@ -281,7 +281,7 @@ def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, capsys
         assert env["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-sol"
         assert session_server.SOCK_ENV not in env
     else:
-        assert seen == [["codex.exe", *model]]
+        assert seen == [["codex.exe", "-c", f"{CAP}=8", *model]]
         assert (len(starts) == 1) == (branch == "start-fails")
     if branch == "start-fails":
         assert "starting codex embedded" in capsys.readouterr().err
@@ -343,7 +343,7 @@ def test_failed_private_start_runs_embedded_with_the_expectation(monkeypatch, ca
     starts, execed = _private_posix(monkeypatch)
     monkeypatch.setattr(session_server, "start", lambda *a, **k: (_ for _ in ()).throw(failure))
     launch.main([])
-    assert execed == [["/bin/codex", "--model", "gpt-6.2-sol"]]
+    assert execed == [["/bin/codex", "-c", f"{CAP}=8", "--model", "gpt-6.2-sol"]]
     assert "boom" in capsys.readouterr().err or isinstance(failure, OSError)
     assert os.environ[launch.EXPECTED_MODEL_ENV] == "gpt-6.2-sol"
 
@@ -351,7 +351,7 @@ def test_failed_private_start_runs_embedded_with_the_expectation(monkeypatch, ca
 def test_non_terminal_streams_run_embedded_silently(monkeypatch, capsys):
     starts, execed = _private_posix(monkeypatch, tty=False)
     launch.main([])
-    assert starts == [] and execed == [["/bin/codex", "--model", "gpt-6.2-sol"]]
+    assert starts == [] and execed == [["/bin/codex", "-c", f"{CAP}=8", "--model", "gpt-6.2-sol"]]
     assert "starting codex embedded" not in capsys.readouterr().err
 
 
@@ -384,7 +384,7 @@ def test_native_unavailable_default_model_failure_is_propagated(tmp_path, monkey
     calls = []
     monkeypatch.setattr(launch.subprocess, "call", lambda argv, **kw: calls.append(argv) or 1)
     assert launch.main([]) == 1
-    assert calls == [["codex", "--model", "gpt-6.2-sol"]]
+    assert calls == [["codex", "-c", f"{CAP}=8", "--model", "gpt-6.2-sol"]]
     assert "codex login" in capsys.readouterr().err
 
 
@@ -557,7 +557,7 @@ def test_daemon_failure_falls_back_to_plain_codex(monkeypatch, capsys):
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     monkeypatch.setattr(launch.os, "execv", lambda p, c: execed.append(c))
     launch.main(["-m", "x"])
-    assert execed == [["/bin/codex", "-m", "x"]]
+    assert execed == [["/bin/codex", "-c", f"{CAP}=8", "-m", "x"]]
     assert "without --remote" in capsys.readouterr().err
 
 
@@ -733,7 +733,7 @@ def _nt_main(monkeypatch, tmp_path, *, real):
 
 def test_windows_main_spawns_codex_with_real_pwsh_first_and_alias_dropped(monkeypatch, tmp_path):
     seen, inherited, alias, real_dir = _nt_main(monkeypatch, tmp_path, real=True)
-    assert seen["argv"] == ["codex.exe", "-m", "x"]
+    assert seen["argv"] == ["codex.exe", "-c", f"{CAP}=8", "-m", "x"]
     path = next(v for k, v in seen["env"].items() if k.upper() == "PATH").split(os.pathsep)
     assert path == [str(real_dir)] and str(alias) not in path
 
@@ -741,3 +741,17 @@ def test_windows_main_spawns_codex_with_real_pwsh_first_and_alias_dropped(monkey
 def test_windows_main_without_real_pwsh_passes_the_env_unchanged(monkeypatch, tmp_path):
     seen, inherited, *_ = _nt_main(monkeypatch, tmp_path, real=False)
     assert next(v for k, v in seen["env"].items() if k.upper() == "PATH") == inherited
+
+
+def test_windows_direct_launch_applies_the_default_cap_and_keeps_an_explicit_one_once(monkeypatch):
+    monkeypatch.setattr(launch.shutil, "which", lambda n: "codex")
+    from coordinator_core.codex_runner import codex_spawn_env
+    monkeypatch.setattr(codex_spawn_env, "place_installed_pwsh", lambda env, *a, **kw: env)
+    monkeypatch.setattr(launch.os, "name", "nt")
+    monkeypatch.setattr(launch, "ensure_daemon", lambda *a, **k: pytest.fail("no app-server on Windows"))
+    calls = []
+    monkeypatch.setattr(launch.subprocess, "call", lambda argv, **kw: calls.append(argv) or 0)
+    monkeypatch.setenv("COORDINATOR_CODEX_EXPECTED_MODEL", "")
+    launch.main(["-m", "x"])
+    launch.main(["-c", f"{CAP}=3", "-m", "x"])
+    assert calls == [["codex", "-c", f"{CAP}=8", "-m", "x"], ["codex", "-c", f"{CAP}=3", "-m", "x"]]

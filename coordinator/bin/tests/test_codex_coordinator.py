@@ -22,7 +22,7 @@ EXPECTED_ENV = "COORDINATOR_CODEX_EXPECTED_MODEL"
 
 def test_interactive_argv_leads_with_bypass_then_the_callers_args():
     argv = cc.interactive_argv("codex", ["--cd", "/work"])
-    assert argv == ["codex", BYPASS, "-c", CONCURRENCY, "--cd", "/work"]
+    assert argv == ["codex", BYPASS, "--cd", "/work"]
     assert "--model" not in argv and "-m" not in argv
 
 
@@ -31,13 +31,12 @@ def test_a_caller_yolo_or_bypass_folds_into_exactly_one_bypass(extra):
     argv = cc.interactive_argv("codex", extra)
     assert argv.count(BYPASS) == 1 and "--yolo" not in argv
     assert argv[1] == BYPASS
-    assert argv[2:4] == ["-c", CONCURRENCY]
-    assert argv[4:] == [a for a in extra if a not in (BYPASS, "--yolo")]
+    assert argv[2:] == [a for a in extra if a not in (BYPASS, "--yolo")]
 
 
 def test_a_yolo_after_the_option_terminator_is_the_callers_prompt_text():
     argv = cc.interactive_argv("codex", ["--", "--yolo"])
-    assert argv == ["codex", BYPASS, "-c", CONCURRENCY, "--", "--yolo"]
+    assert argv == ["codex", BYPASS, "--", "--yolo"]
 
 
 @pytest.mark.parametrize("extra", [
@@ -46,20 +45,20 @@ def test_a_yolo_after_the_option_terminator_is_the_callers_prompt_text():
     ["--config=agents.max_concurrent_threads_per_session=3"],
     ["-cagents.max_concurrent_threads_per_session=3"],
 ])
-def test_a_caller_config_for_the_concurrency_key_replaces_the_default(extra):
+def test_a_caller_config_for_the_concurrency_key_is_kept_as_given(extra):
     argv = cc.interactive_argv("codex", extra)
     assert argv == ["codex", BYPASS, *extra]
     assert CONCURRENCY not in argv
 
 
-def test_a_caller_config_for_another_key_keeps_the_default():
+def test_a_caller_config_for_another_key_adds_no_concurrency_default():
     argv = cc.interactive_argv("codex", ["-c", "model_reasoning_effort=high"])
-    assert argv == ["codex", BYPASS, "-c", CONCURRENCY, "-c", "model_reasoning_effort=high"]
+    assert argv == ["codex", BYPASS, "-c", "model_reasoning_effort=high"]
 
 
-def test_a_config_flag_after_the_option_terminator_does_not_replace_the_default():
+def test_a_config_flag_after_the_option_terminator_stays_prompt_text():
     argv = cc.interactive_argv("codex", ["--", "-c", "agents.max_concurrent_threads_per_session=3"])
-    assert argv[2:4] == ["-c", CONCURRENCY]
+    assert argv == ["codex", BYPASS, "--", "-c", "agents.max_concurrent_threads_per_session=3"]
 
 
 @pytest.mark.parametrize("extra", [
@@ -70,7 +69,7 @@ def test_a_config_flag_after_the_option_terminator_does_not_replace_the_default(
 ])
 def test_a_callers_explicit_policy_is_kept_with_no_bypass(extra):
     argv = cc.interactive_argv("codex", ["--cd", "/w", *extra])
-    assert argv == ["codex", "-c", CONCURRENCY, "--cd", "/w", *extra]
+    assert argv == ["codex", "--cd", "/w", *extra]
 
 
 def test_an_explicit_policy_keeps_the_callers_yolo_untouched_and_the_callers_concurrency():
@@ -84,8 +83,8 @@ def test_an_explicit_policy_keeps_the_callers_yolo_untouched_and_the_callers_con
 ])
 def test_no_policy_or_a_policy_after_the_terminator_keeps_the_bypass_default(extra):
     argv = cc.interactive_argv("codex", extra)
-    assert argv[:4] == ["codex", BYPASS, "-c", CONCURRENCY]
-    assert argv[4:] == extra
+    assert argv[:2] == ["codex", BYPASS]
+    assert argv[2:] == extra
 
 
 @pytest.mark.parametrize("extra", [["resume", "--last"], ["--yolo", "resume", "--last"], [BYPASS, "resume"]])
@@ -93,7 +92,7 @@ def test_resume_carries_no_bypass_and_no_model(extra):
     argv = cc.interactive_argv("codex", extra, resuming=True)
     assert BYPASS not in argv and "--yolo" not in argv
     assert "--model" not in argv and "-m" not in argv
-    assert argv == ["codex", "-c", CONCURRENCY, *[a for a in extra if a not in (BYPASS, "--yolo")]]
+    assert argv == ["codex", *[a for a in extra if a not in (BYPASS, "--yolo")]]
 
 
 def test_a_fresh_launch_still_leads_with_bypass_when_not_resuming():
@@ -107,6 +106,16 @@ def test_main_resume_hands_the_launcher_no_bypass_and_no_model(monkeypatch):
     assert BYPASS not in argv and "--model" not in argv
     assert argv[-2:] == ["resume", "--last"]
     assert EXPECTED_ENV not in os.environ
+
+
+def test_main_hands_the_launcher_no_concurrency_cap_for_it_to_apply(monkeypatch):
+    mod = cc.load_launcher()
+    monkeypatch.setattr(cc, "load_launcher", lambda: mod)
+    seen = {}
+    monkeypatch.setattr(cc, "run_under_bar", lambda launcher, args: seen.setdefault("args", args) and None)
+    monkeypatch.setattr(mod, "main", lambda args: seen.setdefault("launcher_args", args) and 0)
+    cc.main([])
+    assert "-c" not in seen["args"] and CONCURRENCY not in seen["args"]
 
 
 def test_strip_coordinator_drops_only_that_flag():
@@ -141,9 +150,9 @@ def test_main_on_windows_inherits_the_console_with_one_model_and_the_env_set(mon
     assert cc.main(["--coordinator", "--yolo", "--cd", "/w"]) == 7
     assert calls["execv"] == []
     (argv, kw), = calls["call"]
-    assert argv[:2] == ["codex-bin", BYPASS]
+    assert argv[:4] == ["codex-bin", "-c", CONCURRENCY, BYPASS]
     assert argv.count(BYPASS) == 1 and "--coordinator" not in argv
-    assert argv[2:4] == ["-c", CONCURRENCY]
+    assert argv.count("-c") == 1
     assert argv.count("--model") == 1
     assert argv[argv.index("--model") + 1] == resolve("codex", 3)[1]
     assert os.environ[EXPECTED_ENV] == resolve("codex", 3)[1]
@@ -168,7 +177,7 @@ def test_main_on_posix_execs_codex_with_one_model_and_the_env_set(monkeypatch):
     assert calls["call"] == []
     (path, argv), = calls["execv"]
     assert path == "codex-bin"
-    assert argv[:2] == ["codex-bin", BYPASS]
+    assert argv[:4] == ["codex-bin", "-c", CONCURRENCY, BYPASS]
     assert argv.count("--model") == 1
     assert os.environ[EXPECTED_ENV] == resolve("codex", 3)[1]
 
@@ -234,9 +243,36 @@ def test_a_none_result_keeps_the_launchers_own_path(monkeypatch):
     assert len(runs) == 1 and len(launched) == 1
 
 
-def test_windows_never_calls_the_bar(monkeypatch):
+def test_windows_tui_launch_runs_under_the_conpty_host_with_the_codex_line(monkeypatch):
     runs, launched = _bar(monkeypatch, nt=True)
+    from _unimatrix import conpty_bar, status_bar_line
+
+    conpty_runs = []
+    monkeypatch.setattr(conpty_bar, "run_with_bar",
+                        lambda command, line_for, **kw: conpty_runs.append((command, line_for)) or 6)
+    monkeypatch.setattr(status_bar_line, "line_for_pid", lambda kind, pid: f"{kind}:{pid}")
+    assert cc.main(["--cd", "/w"]) == 6
+    (command, line_for), = conpty_runs
+    assert command[:2] == [cc.sys.executable, str(BIN_DIR / "unimatrix-codex-launch.py")]
+    assert line_for(42) == "codex:42"
+    assert runs == [] and launched == []
+
+
+def test_windows_none_from_the_conpty_host_keeps_the_plain_launch(monkeypatch):
+    runs, launched = _bar(monkeypatch, nt=True)
+    from _unimatrix import conpty_bar
+
+    monkeypatch.setattr(conpty_bar, "run_with_bar", lambda command, line_for, **kw: None)
     assert cc.main(["--cd", "/w"]) == 9
+    assert runs == [] and len(launched) == 1
+
+
+def test_windows_non_tui_subcommand_never_reaches_the_conpty_host(monkeypatch):
+    runs, launched = _bar(monkeypatch, nt=True)
+    from _unimatrix import conpty_bar
+
+    monkeypatch.setattr(conpty_bar, "run_with_bar", lambda *a, **k: pytest.fail("exec is not a TUI"))
+    assert cc.main(["exec", "hi"]) == 9
     assert runs == [] and len(launched) == 1
 
 

@@ -8,6 +8,7 @@ emits. A result without an integer exit is red: an agent that skipped the comman
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from typing import Any, Iterable, Mapping, Optional
@@ -51,11 +52,38 @@ def _written_argv(command: str) -> Optional[list]:
     return argv
 
 
-def _strip_exits_clause(argv: list) -> list:
-    """Drop a trailing prose `exits <n>` clause that shlex would hand pytest as paths."""
-    if len(argv) >= 2 and argv[-2] == "exits" and argv[-1].isdigit():
-        return argv[:-2]
-    return argv
+_VALUE_OPTIONS = frozenset({
+    "-k", "-m", "-p", "-c", "-o", "-n", "-W", "-r", "--maxfail", "--tb", "--rootdir", "--junitxml",
+    "--durations", "--deselect", "--ignore", "--ignore-glob", "--import-mode", "--basetemp",
+    "--confcutdir", "--color", "--log-level", "--override-ini", "--capture", "--lf-nodeids",
+})
+
+
+def _is_test_target(token: str) -> bool:
+    return (
+        "/" in token or "\\" in token or "::" in token or token.split("::", 1)[0].endswith(".py")
+        or os.path.exists(token)
+    )
+
+
+def _runner_prefix_len(argv: list) -> int:
+    return 3 if argv[1:3] == ["-m", "pytest"] else 1
+
+
+def _strip_trailing_prose(argv: list) -> list:
+    """Keep the runner, options (with values) and test targets; cut at the first other token."""
+    keep = _runner_prefix_len(argv)
+    out = list(argv[:keep])
+    expect_value = False
+    for token in argv[keep:]:
+        if expect_value:
+            expect_value = False
+        elif token.startswith("-") and len(token) > 1:
+            expect_value = token in _VALUE_OPTIONS
+        elif not _is_test_target(token):
+            break
+        out.append(token)
+    return out
 
 
 def _names_test_runner(argv: list) -> bool:
@@ -67,8 +95,9 @@ def _names_test_runner(argv: list) -> bool:
 
 def acceptance_test_command_rows(rows: Iterable[Mapping[str, Any]]) -> list:
     """`[(row_id, register_rows, argv)]` for each spine row whose `acceptance:` names pytest or
-    `python -m pytest`; prose acceptance is skipped. argv[0] stays as written and a trailing
-    `exits <n>` clause is removed."""
+    `python -m pytest`; prose acceptance is skipped. argv[0] stays as written and trailing prose
+    (an `exits <n>` clause or any words after the last option or target) is removed; a backticked
+    command is taken as written."""
     out = []
     for row in rows:
         acceptance = row.get("acceptance") if isinstance(row, Mapping) else None
@@ -77,9 +106,10 @@ def acceptance_test_command_rows(rows: Iterable[Mapping[str, Any]]) -> list:
         argv = _written_argv(acceptance)
         if not argv:
             continue
-        argv = _strip_exits_clause(argv)
         if not argv or not _names_test_runner(argv):
             continue
+        if not objective_check._BACKTICK_RE.search(acceptance):
+            argv = _strip_trailing_prose(argv)
         regs = row.get("register_rows")
         out.append((str(row.get("id")), [str(r) for r in regs] if isinstance(regs, list) else [], argv))
     return out

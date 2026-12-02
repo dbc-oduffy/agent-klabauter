@@ -2417,7 +2417,7 @@ def test_send_to_a_session_that_refuses_or_resets_or_is_gone_fails_naming_the_re
             gone = await r._dispatch(send)
             assert gone["ok"] is False and "transport delivery to em failed" in gone["error"]
             unknown = await r._dispatch({**send, "to": "nobody"})
-            assert unknown["ok"] is False and "no unique live session named nobody" in unknown["error"]
+            assert unknown["ok"] is False and "no session is registered under the name nobody" in unknown["error"]
         finally:
             await r.stop()
     run(go())
@@ -3313,6 +3313,8 @@ def test_relay_target_unknown_name_is_refused_and_recorded_never_a_fallback(tmp_
     out = r.resolve_relay_target("example-game-workbench-repo-66")
     assert out["ok"] is False and out["recorded"] is True and "endpoint" not in out
     assert "RELAY-REFUSED example-game-workbench-repo-66" in log.read_text()
+    assert out["error"] == "no session is registered under the name example-game-workbench-repo-66"
+    assert "no unique" not in out["error"]
     assert r.resolve_relay_target("")["ok"] is False
 
 

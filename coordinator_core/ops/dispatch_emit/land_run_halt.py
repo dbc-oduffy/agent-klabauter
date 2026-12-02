@@ -166,6 +166,52 @@ def _entries_at(root: Path, tree_sha: Optional[str], rels: Sequence[str]) -> Opt
     return out
 
 
+#: Private reply key a halt ``_land`` sets to the run's declared code writes; the entry point pops it
+#: (``not_landed_reply``) before the reply leaves, so it never reaches a caller.
+CODE_WRITES_KEY = "_declared_code_writes"
+
+
+def missing_code_writes(root: Path, sha: str, writes: Sequence[str]) -> list:
+    """The declared code ``writes`` present in the worktree but absent from commit ``sha``'s tree and
+    from HEAD's: one batched tree-spine read per tree, no per-path spawn. A write with no file on disk
+    (a finished deletion) is never missing. Empty when a tree is unreadable (nothing is proven)."""
+    from coordinator_core.git import commit_walk
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    present = sorted({p for p in writes if (root / p).is_file()})
+    if not present:
+        return []
+    meta = commit_walk.commit_meta(resolve_git_common_dir(root), sha)
+    tree = (meta or {}).get("tree")
+    in_commit = _entries_at(root, tree, present) if tree else None
+    if in_commit is None:
+        return []
+    absent = [p for p in present if p not in in_commit]
+    if not absent:
+        return []
+    in_head = _entries_at(root, None, absent)
+    return [p for p in absent if p not in (in_head or {})] if in_head is not None else []
+
+
+def not_landed_reply(root: Path, reply: dict, writes: Optional[Sequence[str]]) -> dict:
+    """``reply`` unchanged unless it reports a commit while a declared code write of the run is absent
+    from the landed tree; then ``ok``/``landed`` false with ``missing_code_writes`` and an ``error``
+    naming them, ``already_landed`` dropped. The commit itself stands: the records are in."""
+    sha = reply.get("sha")
+    if not writes or not reply.get("committed") or not isinstance(sha, str):
+        return reply
+    missing = missing_code_writes(root, sha, writes)
+    if not missing:
+        return reply
+    out = {k: v for k, v in reply.items() if k != ALREADY_LANDED_KEY}
+    names = ", ".join(missing)
+    return {
+        **out, "ok": False, "landed": False, "missing_code_writes": missing,
+        "error": f"not landed: the halt commit {sha[:10]} holds the run's records only; declared code write(s) "
+                 f"absent from its tree: {names}",
+    }
+
+
 def _tracked_names_in(root: Path, dir_rel: str) -> list:
     """Top-level file paths the HEAD tree holds under ``dir_rel``; empty when unreadable."""
     from coordinator_core.git.git_state import read_tree_spine
@@ -576,8 +622,10 @@ def land(worktree_root: Path, repo_root: Path, params: dict) -> dict:
     if token is not None:
         run_token.release_own_ended_claim(worktree_root, run_id, token, script_path)
     reply = _land(worktree_root, repo_root, params, run_id, record_dir_rel, halted)
+    writes = reply.pop(CODE_WRITES_KEY, None)
     if token is not None:
         reply = _reconcile_landing(worktree_root, run_id, token, script_path, halted, reply)
+    reply = not_landed_reply(worktree_root, reply, writes)
     if siblings is not None:
         reply["siblings"] = siblings
     return reply
@@ -802,6 +850,7 @@ def _land(
             owner.setdefault(path, chunk.id)
     home, _siblings = split_sibling_paths(list(owner), root)
     declared = [p for p in home if not p.startswith(record_dir_rel + "/")]
+    code_writes = {CODE_WRITES_KEY: sorted(declared)}
     if (
         sizing_rel and not Path(sizing_rel).is_absolute()
         and contained_path(root / sizing_rel, [root]) is not None
@@ -965,7 +1014,7 @@ def _land(
         return {
             "committed": False, "sha": None, "nothing_to_commit": True,
             **({"withheld": withheld} if withheld else {}), **peer_held_by,
-            **baton_reply, **base,
+            **baton_reply, **code_writes, **base,
         }
 
     land_deadline.check("land_run_halt._land.commit")
@@ -1040,4 +1089,4 @@ def _land(
     out["run_artifacts"] = {"landed": sorted(paths + deleted), "withheld": withheld}
     if withheld:
         out["withheld"] = withheld
-    return {**out, "paths": paths + deleted, **base}
+    return {**out, "paths": paths + deleted, **code_writes, **base}

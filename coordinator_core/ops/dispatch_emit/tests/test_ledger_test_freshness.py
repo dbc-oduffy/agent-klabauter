@@ -283,6 +283,37 @@ def test_a_leg_that_recorded_itself_red_is_not_credited_as_a_stamp(tmp_path, red
     assert reason is not None and reason.startswith(STALE_TESTS_REASON)
 
 
+def _unstamped_leg(tmp_path, body, *, at=LEG):
+    leg = tmp_path / RECORD_DIR_ROOT / RUN / "test-leg.json"
+    leg.write_text(json.dumps(body), encoding="utf-8")
+    os.utime(leg, (at.timestamp(), at.timestamp()))
+
+
+def test_a_green_leg_record_without_measured_at_vouches_by_its_file_mtime(tmp_path):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path)
+    _unstamped_leg(tmp_path, {"status": "pass", "tests_run": 267})
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None
+    _unstamped_leg(tmp_path, {"status": "pass", "tests_run": 267}, at=EDIT - timedelta(minutes=5))
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is not None
+
+
+@pytest.mark.parametrize("body", (
+    {"status": "pass", "tests_run": 0},
+    {"status": "pass"},
+    {"status": "fail", "tests_run": 267},
+    {"status": "error", "tests_run": 267},
+    {"status": "pass", "tests_run": 267, "failing": ["t.py::test_x"]},
+    {"tests_run": 267},
+))
+def test_an_unstamped_red_or_zero_run_leg_record_never_vouches(tmp_path, body):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path)
+    _unstamped_leg(tmp_path, body)
+    reason = stale_tests_refusal(tmp_path, ["a.py"], {}, RUN)
+    assert reason is not None and "tests_ran_at absent" in reason
+
+
 def _reverify(tmp_path, *, at, **fields):
     """An `inline_review` whose re-verify record names a sidecar file stamped `at`."""
     _touch(tmp_path / "rv.json", at)

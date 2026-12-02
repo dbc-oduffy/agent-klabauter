@@ -716,10 +716,10 @@ def main(argv=None) -> int:
     if not resp.get("ok"):
         prefix = "" if a.list else f"undelivered: {a.to}: "
         print(prefix + resp.get("error", "failed"), file=sys.stderr)
-        nearest = [n for n in resp.get("nearest") or () if isinstance(n, str) and n]
-        if nearest:
-            print("nearest live: " + ", ".join(nearest), file=sys.stderr)
-        elif resp.get("peers"):
+        same_stem = [n for n in resp.get("same_stem") or () if isinstance(n, str) and n]
+        if same_stem:
+            print("live sessions sharing its stem (pick one with --to): " + ", ".join(same_stem), file=sys.stderr)
+        elif "same_stem" not in resp and resp.get("peers"):
             print("agents: " + ", ".join(resp["peers"]), file=sys.stderr)
         return 1
     if a.list:

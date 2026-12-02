@@ -1,4 +1,4 @@
-"""Name addressing helpers: fold a unique case-insensitive match and rank the nearest live names."""
+"""Name addressing helpers: fold a unique case-insensitive match and list the live names sharing a typed name's stem."""
 from __future__ import annotations
 
 from difflib import SequenceMatcher
@@ -72,17 +72,40 @@ def _ratio(a, b) -> float:
 def nearest(name, names, limit=5) -> list:
     """Return up to `limit` of `names` closest to `name`, best first, ties broken by name.
 
-    Scores the casefolded full name and the stem before its first dot, taking the better of the two;
-    there is no cutoff, so any non-empty `names` yields a result. Empty or non-str `name` gives [].
+    Kept for the sibling repos' vendored hooks (`_sendmessage_unimatrix_route.py`) that still call it;
+    this repo's router answers with `sharing_stem` instead. Empty or non-str `name` gives [].
     """
     if not isinstance(name, str) or not name or limit <= 0:
         return []
     folded = name.casefold()
-    stem = folded.split(".", 1)[0]
+    name_stem = folded.split(".", 1)[0]
     scored = []
     for candidate in {n for n in names if isinstance(n, str)}:
         cand = candidate.casefold()
-        best = max(_ratio(folded, cand), _ratio(stem, cand.split(".", 1)[0]))
+        best = max(_ratio(folded, cand), _ratio(name_stem, cand.split(".", 1)[0]))
         scored.append((-best, candidate))
     scored.sort()
     return [candidate for _score, candidate in scored[:limit]]
+
+
+def stem(name) -> str:
+    """The casefolded name before its first dot, minus one trailing `-<token>` (`agent-klabauter-e7.box` -> `agent-klabauter`).
+
+    A name with no hyphen is its own stem. Non-str or empty `name` gives ''.
+    """
+    if not isinstance(name, str) or not name:
+        return ""
+    base = name.casefold().split(".", 1)[0]
+    head, sep, _tail = base.rpartition("-")
+    return head if sep and head else base
+
+
+def sharing_stem(name, names) -> list:
+    """The sorted distinct `names` whose stem equals the stem of `name`; [] when none do.
+
+    No similarity scoring: a name that does not share the typed name's stem is never listed.
+    """
+    wanted = stem(name)
+    if not wanted:
+        return []
+    return sorted({n for n in names if isinstance(n, str) and stem(n) == wanted})

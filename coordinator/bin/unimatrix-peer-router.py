@@ -2321,7 +2321,7 @@ class Router:
 
     async def _dispatch(self, req) -> dict:
         """`_dispatch_once`, then for a send that found no row at all: retry once under the one live name
-        that equals the address ignoring case, refuse several, or answer the nearest live names."""
+        that equals the address ignoring case, refuse several, or answer the live names sharing its stem."""
         resp = await self._dispatch_once(req)
         if (not isinstance(req, dict) or req.get("op") != "send" or not isinstance(resp, dict)
                 or resp.get("ok") or resp.get("miss") is not True):
@@ -2334,7 +2334,7 @@ class Router:
             addressing = _core_module("addressing")
             canonical, matches = addressing.fold_unique(to, candidates, own_box=_contract().local_box())
             if canonical is None and not matches:
-                return {**resp, "nearest": addressing.nearest(to, names)}
+                return {**resp, "same_stem": addressing.sharing_stem(to, names)}
         except Exception as exc:  # noqa: BLE001 - the fold never turns a miss into a fault
             self.log("NAME-FOLD-FAILED", to, type(exc).__name__, exc)
             return resp
@@ -3491,7 +3491,9 @@ class Router:
         if not endpoint:
             reason = self.last_refusal or "no live session"
             self.log("RELAY-REFUSED", name, reason)
-            return {"ok": False, "error": f"no unique live session named {name}: {reason}", "recorded": True}
+            error = (f"no unique live session named {name}: {reason}" if self.last_refusal
+                     else f"no session is registered under the name {name}")
+            return {"ok": False, "error": error, "recorded": True}
         row = self.last_resolved_row or (name, "")
         self.log("RELAY-TARGET", name, "->", row[0], row[1])
         return {"ok": True, "endpoint": endpoint, "name": row[0], "box": row[1]}
@@ -3552,8 +3554,9 @@ class Router:
                 self.last_refusal = "not in the live listing"
         if not endpoint:
             self.last_resolved_far, self.last_resolved_row = False, None
-            refusal = {"ok": False, "error": f"no unique live session named {name}" + self._refusal_suffix()}
-            return refusal if self.last_refusal else {**refusal, "miss": True}
+            if self.last_refusal:
+                return {"ok": False, "error": f"no unique live session named {name}" + self._refusal_suffix()}
+            return {"ok": False, "error": f"no session is registered under the name {name}", "miss": True}
         row = self.last_resolved_row or (name, "")
         return {"ok": True, "endpoint": endpoint, "name": row[0], "box": row[1]}
 
@@ -4176,8 +4179,8 @@ def cmd_send(argv) -> int:
         print(resp.get("error", "failed"), file=sys.stderr)
         if resp.get("peers"):
             print("peers: " + ", ".join(resp["peers"]), file=sys.stderr)
-        if resp.get("nearest"):
-            print("nearest live: " + ", ".join(resp["nearest"]), file=sys.stderr)
+        if resp.get("same_stem"):
+            print("live sessions sharing its stem (pick one with --to): " + ", ".join(resp["same_stem"]), file=sys.stderr)
         return 1
     if resp.get("queued") is True:
         print(f"queued for {a.peer}: {resp.get('msg_id') or 'awaiting consumption'}")

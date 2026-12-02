@@ -56,7 +56,13 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     halted_record_message,
 )
 from coordinator_core.ops.dispatch_emit.land_run_halt import (
-    _peer_only_after_checkpoint, _settle_ledger_pointer, held_rows_for, marker_kind, unexecuted_withholds,
+    CODE_WRITES_KEY,
+    _peer_only_after_checkpoint,
+    _settle_ledger_pointer,
+    held_rows_for,
+    marker_kind,
+    not_landed_reply,
+    unexecuted_withholds,
 )
 from coordinator_core.ops.dispatch_emit.halted_record_request import (  # noqa: F401 -- re-exported
     _coded_rows,
@@ -267,6 +273,7 @@ def _commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) ->
 
     land_intent.record(worktree_root, {}, kind=land_intent.KIND_HALTED_RECORD_COMMIT)
     reply = _land(worktree_root, repo_root, params, run_id, record_dir_rel, halted)
+    writes = reply.pop(CODE_WRITES_KEY, None)
     if reply.get("committed") and isinstance(reply.get("sha"), str):
         land_intent.mark(land_intent.PHASE_COMMITTED, reply["sha"])
     if token is not None:
@@ -277,7 +284,7 @@ def _commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) ->
         from coordinator_core.ops.dispatch_emit import run_push
 
         reply["push"] = run_push.nudge_push(worktree_root, repo_root, command_when_queued=True)
-    return reply
+    return not_landed_reply(worktree_root, reply, writes)
 
 
 def _spent_landing(worktree_root: Path, run_id: str, token: object, script_path: object) -> Optional[dict]:
@@ -1013,6 +1020,7 @@ def _land(
     owner = declared
     home, _siblings = split_sibling_paths(list(owner), worktree_root)
     declared = [p for p in home if not p.startswith(record_dir_rel + "/")]
+    chunk_writes = tuple(declared)
     land_only: set = set()
     if not params.get("script_path"):
         # Land-only ask: no script names the product, so the marker's withheld paths are it. Not put
@@ -1028,6 +1036,9 @@ def _land(
         # Only the run's own product held for the halt; a peer-held marker path stays unowned.
         land_only = {p for p in recorded if recorded_reasons.get(p) == kept_work.HALT_RECORD_ONLY}
         declared += [p for p in recorded if p not in declared and not p.startswith(record_dir_rel + "/")]
+    code_writes = {
+        CODE_WRITES_KEY: sorted(p for p in {*chunk_writes, *land_only} if not halt_product_gates.is_scratch(p))
+    }
     sizing_rel = record_sizing_rel(worktree_root, run_id) or halted_run.bound_sizing_rel(worktree_root, run_id)
     sizing_missing: Optional[str] = None
     if (
@@ -1476,7 +1487,7 @@ def _land(
             **({"withheld": withheld} if withheld else {}),
             **({"withheld_causes": {p: c for p, c in withheld_causes.items() if p in withheld}}
                if any(p in withheld for p in withheld_causes) else {}),
-            **peer_held_by,
+            **peer_held_by, **code_writes,
             **({"run_artifacts": {"landed": [], "withheld": withheld, "ignored_excluded": sorted(set(ignored_excluded))}}
                if ignored_excluded else {}),
             **({"targeted_tests": targeted} if targeted is not None else {}), **review_reply,
@@ -1656,7 +1667,7 @@ def _land(
         extra["targeted_tests"] = targeted
     if tfind:
         extra["advisory"] = landing_targeted_tests.advisory_entries(tfind)
-    return {**reply, "paths": paths + deleted, **extra, **base}  # paths: everything the commit names
+    return {**reply, "paths": paths + deleted, **extra, **code_writes, **base}  # paths: everything the commit names
 
 
 def _own_delta_image(root: Path, common_dir: Path, head, path: str, pre_sha: Optional[str]) -> Optional[bytes]:
