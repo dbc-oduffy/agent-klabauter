@@ -2785,7 +2785,7 @@
     "coordinator/lib/bootstrap-repo.cmd": "e7afe7aa3fe24b2198c19b8dced5c74c3fbd9a5b",
     "coordinator/lib/bootstrap-repo.py": "9b4d3d350ca6ada6e9c5cfd8d92d4293bda178ab",
     "coordinator/lib/check-install-singularity.cmd": "02e063408db4587d34c05bda2f244e0d0f40780c",
-    "coordinator/lib/check-install-singularity.py": "1bac365640174055c7abb21187c54b0e7173be27",
+    "coordinator/lib/check-install-singularity.py": "703b664fc35c08c8a11e2b448f902afe801b721c",
     "coordinator/lib/citation_graph.py": "11d19de0e7ae2f3f861818dd54a1b12c184125b8",
     "coordinator/lib/claude-home/README.md": "13bc7bd9183ad6d57daa647af4249a6713f679c4",
     "coordinator/lib/claude-home/_claude_home.py": "18099950b87fdbe94a474432da618b07f2474951",
@@ -2938,6 +2938,7 @@
     "coordinator/lib/test_coordinator_artifact_subject.py": "cddb5a7af7fd0601e3142a301583d25f26f325cd",
     "coordinator/lib/test_home_resolution_lint_engine.py": "c5b4c82403c39248d4b59daba3259ce309317fb3",
     "coordinator/lib/tests/test_check_install_singularity_cli.py": "263c675dc5baf0aee8373d0eee50a6b98aed0244",
+    "coordinator/lib/tests/test_check_install_singularity_self_root.py": "ab3e321d302b3f73f3f18972a4c5121217c6bac6",
     "coordinator/lib/tests/test_compaction_defaults.py": "88ad490ac5684396194bd75cfcc84e8049117668",
     "coordinator/lib/tests/test_disk_budget_sweep_cli.py": "bdbd166b5b67c772d830748376d68607890591da",
     "coordinator/lib/tests/test_doe_carried_lib_parity.py": "246e0b540c7c73c64b0bf0dafa53ce1d4df0d564",
@@ -2972,9 +2973,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "0c732515a169797864db77d24038f6ecb9baba15",
-    "coordinator_core/_engine_source_head": "bde980eacba192344d8c97acb06d25ae46d8cb96",
-    "coordinator_core/_engine_stamp": "bde980eacba192344d8c97acb06d25ae46d8cb96",
+    "coordinator_core/_engine_published_at": "d195c1653a4ea0b70ba5163f3e3071cec4991f04",
+    "coordinator_core/_engine_source_head": "96f5edc92e939d120b15319c87730f4f989e2bfe",
+    "coordinator_core/_engine_stamp": "96f5edc92e939d120b15319c87730f4f989e2bfe",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -14645,7 +14646,7 @@
     "lib/bootstrap-repo.cmd": "e7afe7aa3fe24b2198c19b8dced5c74c3fbd9a5b",
     "lib/bootstrap-repo.py": "9b4d3d350ca6ada6e9c5cfd8d92d4293bda178ab",
     "lib/check-install-singularity.cmd": "02e063408db4587d34c05bda2f244e0d0f40780c",
-    "lib/check-install-singularity.py": "1bac365640174055c7abb21187c54b0e7173be27",
+    "lib/check-install-singularity.py": "703b664fc35c08c8a11e2b448f902afe801b721c",
     "lib/citation_graph.py": "11d19de0e7ae2f3f861818dd54a1b12c184125b8",
     "lib/claude-home/README.md": "13bc7bd9183ad6d57daa647af4249a6713f679c4",
     "lib/claude-home/_claude_home.py": "18099950b87fdbe94a474432da618b07f2474951",
@@ -14785,6 +14786,7 @@
     "lib/test_coordinator_artifact_subject.py": "cddb5a7af7fd0601e3142a301583d25f26f325cd",
     "lib/test_home_resolution_lint_engine.py": "c5b4c82403c39248d4b59daba3259ce309317fb3",
     "lib/tests/test_check_install_singularity_cli.py": "263c675dc5baf0aee8373d0eee50a6b98aed0244",
+    "lib/tests/test_check_install_singularity_self_root.py": "ab3e321d302b3f73f3f18972a4c5121217c6bac6",
     "lib/tests/test_compaction_defaults.py": "88ad490ac5684396194bd75cfcc84e8049117668",
     "lib/tests/test_disk_budget_sweep_cli.py": "bdbd166b5b67c772d830748376d68607890591da",
     "lib/tests/test_doe_carried_lib_parity.py": "246e0b540c7c73c64b0bf0dafa53ce1d4df0d564",
@@ -14817,5 +14819,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "508c40ec0e2eef4927d4b264a17f997cf7d51505"
+  "source_head": "211aa93fdb31419a7b64872742f55e22057b94c1"
 }
