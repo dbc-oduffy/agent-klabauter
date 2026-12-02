@@ -277,7 +277,7 @@ def _derive_population(bin_dir: Path, tracked: set[str] | None = None) -> set[st
         stem = path.stem if path.suffix == ".py" else path.name
         if stem.startswith(("test_", "conftest", "_")):
             continue
-        if stem.startswith(("publish", "percolate")):
+        if stem.startswith(("publish", "percolate")) or stem.endswith("-coordinator"):
             found.add(stem)
             continue
         try:

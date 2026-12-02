@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
@@ -33,7 +34,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     record_terminal_judge_at, refire_next_action_for, stamp_run_stage_at,
     HALT_PARKED, HALT_WAITS_ON_FIELD, STOP_AFTER_KEY, STOP_AFTER_PLAN, parked_next_action, parked_waits_on_detail,
     parked_waits_on_reason,
-    HALT_CITATION_UNBACKED, HALT_DEPENDENTS_UNSTARTED, HALT_DESIGN_REVIEW, HALT_MISALIGNED,
+    HALT_CITATION_UNBACKED, HALT_DEPENDENTS_UNSTARTED, HALT_DESIGN_REVIEW, HALT_EXEC_REFUSED, HALT_MISALIGNED,
     HALT_NO_DISPATCHABLE_EXECUTOR, HALT_RESEARCH, HALT_RESEARCH_BELT, HALT_REVIEW_BLOCKED, HALT_REVIEWER_UNREADY,
     HALT_SPLIT,
 )
@@ -193,7 +194,8 @@ def _fixture_edits(record_dir: Path, record: object = None) -> list:
     return [e for e in edits if isinstance(e, dict)] if isinstance(edits, list) else []
 
 
-def _write(record_dir: Path, payload: dict) -> Path:
+def _write(record_dir: Path, payload: dict, *, mirror: bool = True) -> Path:
+    """Write `halted.json`; a `halted` payload with withheld paths is mirrored to the index unless `mirror=False`."""
     target = record_dir / HALTED_FILE
     if payload.get("status") == STATUS_HALTED:
         from coordinator_core.ops.dispatch_emit import test_leg_freshness
@@ -212,6 +214,8 @@ def _write(record_dir: Path, payload: dict) -> Path:
     root = _root_of(Path(record_dir))
     if root is not None:
         halted_withheld_index.record_claim(root, Path(record_dir).name)
+    if mirror and payload.get("status") == STATUS_HALTED and _withheld_of(payload):
+        _index_call("add_run", Path(record_dir), _withheld_of(payload), sizing_rel=payload.get("sizing_rel") or None)
     return target
 
 
@@ -508,11 +512,13 @@ _KIND_REASONS = {
     HALT_RESEARCH: "a research stage halted the run",
     HALT_RESEARCH_BELT: "a research-belt agent matched the run and could not do its job",
     HALT_DESIGN_REVIEW: "the design route needs the PM's recorded design approval",
+    HALT_EXEC_REFUSED: "the harness refused the scout's sizing-assemble exec",
     HALT_REVIEW_BLOCKED: "the review gate blocked the run",
     HALT_POST_LAND_TRIPWIRE_RED: "a tripwire went red after the run landed",
     "criterion_not_met": "the plan's exit criterion was not met",
     "co_tenant_dependency": "the run depends on a co-tenant run that has not landed",
     "ledger_rows_unstarted": "ledger rows were never started",
+    "fire_ended": "the fire ended before the run finished; a refire resumes the kept work",
 }
 
 
@@ -1193,15 +1199,15 @@ def rebind_blocker(repo_root: Path, run_id: str, session_id: str) -> Optional[st
 def _index_call(fn: str, record_dir: Path, *args, **kwargs) -> None:
     """Mirror a marker transition into the halted-withheld index of the checkout holding `record_dir`
     (`<root>/<RECORD_DIR_ROOT>/<run>`). Best-effort: the marker write is the truth, so an index
-    failure never fails the transition. Imported lazily: the index module imports this one."""
+    failure never fails the transition, but it is named on stderr. Imported lazily: the index module imports this one."""
     from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
 
     rd = Path(record_dir)
     target = {"add_run": idx.add_run, "remove_run": idx.remove_run}[fn]
     try:
         target(rd.parents[len(PurePosixPath(RECORD_DIR_ROOT).parts)], rd.name, *args, **kwargs)
-    except (OSError, ValueError, IndexError):
-        pass
+    except (OSError, ValueError, IndexError) as exc:
+        print(f"halted_withheld_index.{fn} failed for {rd.name}: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def _live_index_drop(record_dir: Path) -> None:
@@ -1237,7 +1243,9 @@ def record_withheld(record_dir: Path, withheld: dict) -> bool:
     marker = _read(Path(record_dir))
     if not withheld or marker is None or marker.get("status") != STATUS_HALTED:
         return False
-    _write(Path(record_dir), {**marker, HALT_RUN_ARTIFACTS_FIELD: {"withheld": dict(sorted(withheld.items()))}})
+    _write(
+        Path(record_dir), {**marker, HALT_RUN_ARTIFACTS_FIELD: {"withheld": dict(sorted(withheld.items()))}}, mirror=False,
+    )
     _index_call(
         "add_run", record_dir, withheld,
         sizing_rel=marker.get("sizing_rel") or "", prints=_withheld_prints(record_dir, withheld),

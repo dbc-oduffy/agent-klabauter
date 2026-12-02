@@ -103,11 +103,13 @@ class WriteGate:
     `mint` calls `begin` before the record write and `commit` after it, just ahead of the publishing
     replace; `cancel` (the caller, on its own thread) wins unless `commit` already ran. Every
     transition is a flag flip under one lock with no I/O inside it, so `cancel` never waits on a
-    stalled disk."""
+    stalled disk. `commit` records the run id it publishes; `published_ids` is the runs this gate's emit
+    made, the only ownership a submission holds over a run it did not name itself."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._state = "idle"
+        self._published: list = []
 
     def begin(self) -> bool:
         with self._lock:
@@ -116,12 +118,19 @@ class WriteGate:
             self._state = "writing"
             return True
 
-    def commit(self) -> bool:
+    def commit(self, run_id: Optional[str] = None) -> bool:
         with self._lock:
             if self._state == "cancelled":
                 return False
             self._state = "committed"
+            if run_id and run_id not in self._published:
+                self._published.append(run_id)
             return True
+
+    def published_ids(self) -> list:
+        """The run ids whose record this gate committed, in commit order; a copy."""
+        with self._lock:
+            return list(self._published)
 
     def cancel(self) -> str:
         """The state the mint was in: "writing" (record write in flight), "idle" (not reached), or
@@ -555,7 +564,7 @@ def _publish_record(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        if gate is not None and not gate.commit():
+        if gate is not None and not gate.commit(path.stem):
             raise RecordWriteCancelled(path.stem)
         _replace_with_retry(tmp, str(path))
     except BaseException:
@@ -1049,7 +1058,18 @@ def is_live(repo_root: Path, run_id: str) -> bool:
 
 def _listed(repo_root: Path, *, claimed: bool) -> list[dict]:
     """Records in the settings-home dir (`claimed/` or the live dir), then those only the legacy
-    dir holds (bounded listing; sunset per `_read_legacy`). A run id in both reads from the new root."""
+    dir holds (bounded listing; sunset per `_read_legacy`). A run id in both reads from the new root.
+    Inside `listing_snapshot` one listing per (root, claimed) is replayed."""
+    snapshot = _LISTING_SNAPSHOT.get()
+    if snapshot is None:
+        return _list_records(repo_root, claimed=claimed)
+    key = (str(repo_root), claimed)
+    if key not in snapshot:
+        snapshot[key] = _list_records(repo_root, claimed=claimed)
+    return [dict(r) for r in snapshot[key]]
+
+
+def _list_records(repo_root: Path, *, claimed: bool) -> list[dict]:
     home = _record_home(repo_root)
     if home is None:
         return []
@@ -1066,6 +1086,26 @@ def _listed(repo_root: Path, *, claimed: bool) -> list[dict]:
                 if legacy is not None:
                     records.append(legacy)
     return records
+
+
+_LISTING_SNAPSHOT: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("run_token_listing_snapshot", default=None)
+
+
+class listing_snapshot:
+    """Within this block `live_records` lists the token dirs once per root and replays that listing.
+    Trap: a token minted, claimed or expired inside the block is not seen by it; wrap one read, never a write."""
+
+    __slots__ = ("_cache", "_token")
+
+    def __init__(self, cache: Optional[dict] = None) -> None:
+        self._cache = cache
+
+    def __enter__(self) -> None:
+        outer = _LISTING_SNAPSHOT.get()
+        self._token = _LISTING_SNAPSHOT.set(self._cache if self._cache is not None else ({} if outer is None else outer))
+
+    def __exit__(self, *exc_info: object) -> None:
+        _LISTING_SNAPSHOT.reset(self._token)
 
 
 def live_records(repo_root: Path) -> Iterator[dict]:

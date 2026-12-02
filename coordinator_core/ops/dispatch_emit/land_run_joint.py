@@ -110,8 +110,9 @@ def _blob(common: Path, sha: Optional[str]) -> Optional[bytes]:
 
 
 def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple:
-    """``(bytes, None)`` of `path` as HEAD plus each of `runs` (``[(run_id, baseline sha | None, own-delta blob)]``)
-    own delta applied in turn, or ``(None, reason)`` naming the run whose pre-image or hunk cannot apply."""
+    """``(bytes, None)`` of `path` as HEAD plus each of `runs` (``[(run_id, baseline sha | None, own-delta blob)]``,
+    optionally a fourth ``base pre-image sha | None`` used only when the baseline's delta overlaps) own delta
+    applied in turn, or ``(None, reason)`` naming the run whose pre-image or hunk cannot apply."""
     from coordinator_core.git.own_delta_merge import apply_own_delta
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
 
@@ -120,7 +121,7 @@ def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple
         return None, f"HEAD bytes of {path} are unreadable"
     built = head_raw
     applied: list = []
-    for run_id, pre_sha, blob_sha in runs:
+    for run_id, pre_sha, blob_sha, *alt in runs:
         pre_raw, post_raw = _blob(common, pre_sha), _blob(common, blob_sha)
         if pre_raw is None or post_raw is None:
             return None, f"{path}: {run_id}'s baseline or own-delta blob is unreadable"
@@ -128,6 +129,11 @@ def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple
         if pre is None or post is None or tip is None:
             return None, f"{path}: {run_id}'s image has no line-ending-normal form"
         nxt = post if pre == tip else apply_own_delta(pre, post, tip)
+        if nxt is None and alt:
+            base_raw = _blob(common, alt[0])
+            base = _image_form(root, path, base_raw, head_raw) if base_raw is not None else None
+            if base is not None and base != pre:
+                nxt = post if base == tip else apply_own_delta(base, post, tip)
         if nxt is None:
             return None, f"{path}: {run_id}'s hunk overlaps {', '.join(applied) if applied else 'a change already at HEAD'}"
         built = nxt
@@ -200,6 +206,26 @@ def _pre_image(root: Path, common: Path, run_id: str, path: str, baseline: dict)
     return True, None if got is ABSENT else got
 
 
+def _unchanged_base_blob(root: Path, common: Path, run_id: str, path: str, head) -> tuple:
+    """``(True, sha | None)`` of `path` at the run's base commit when HEAD still holds that same blob (the path is
+    unchanged since the run began), else ``(False, None)``."""
+    from coordinator_core.git.rollback_check import ABSENT, _blob_at_commit
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    base = halted_hold_release._base_sha(halted_run._read(record_dir(root, run_id)) or {})
+    if not base:
+        return False, None
+    at_base = _blob_at_commit(common, base, path)
+    if at_base is None:
+        return False, None
+    sha = None if at_base is ABSENT else at_base
+    head_raw = head.head_bytes(path) if head.in_head(path) else b""
+    if head_raw is None or _blob(common, sha) != head_raw:
+        return False, None
+    return True, sha
+
+
 def _plan(root: Path, ids: list) -> tuple:
     """``(plan, None)`` with ``plan = {union, composed: {path: bytes}, exempt: {run_id: [path]}, head}``, or
     ``(None, refusal reply)``. A withheld path no run composes (every withholder printed it ``co_tenant``) leaves
@@ -248,7 +274,8 @@ def _plan(root: Path, ids: list) -> tuple:
                     REFUSED_COMPOSE, path=path, run_id=run_id,
                 )
             _materialise(common, run_id, root, blob)
-            runs.append((run_id, pre, blob))
+            unchanged, base_pre = _unchanged_base_blob(root, common, run_id, path, head)
+            runs.append((run_id, pre, blob, base_pre) if unchanged else (run_id, pre, blob))
         if not runs:
             if path not in declared_all and any(path in v for v in exempt.values()):
                 union.discard(path)

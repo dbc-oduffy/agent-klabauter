@@ -29,6 +29,20 @@ def _norm(path: str) -> str:
 
 
 def _live_footprints(root: Path, exclude_run_id: str) -> Mapping[str, Optional[frozenset]]:
+    from coordinator_core.git import call_io_scope
+
+    return call_io_scope.memo("live-footprints", f"{root}\0{exclude_run_id}", lambda: _snapshotted(root, lambda: _read_live_footprints(root, exclude_run_id)))
+
+
+def _snapshotted(root: Path, read: Callable[[], object]) -> object:
+    """Run `read` with the token listing shared across every co-tenant read of this call (one listing per root)."""
+    from coordinator_core.git import call_io_scope
+
+    with run_token.listing_snapshot(call_io_scope.memo("token-listing", str(root), dict)):
+        return read()
+
+
+def _read_live_footprints(root: Path, exclude_run_id: str) -> Mapping[str, Optional[frozenset]]:
     index = live_run_index.read(root, _INDEX_DEADLINE_MS, exclude_run_id=exclude_run_id)
     if index is live_run_index.MISSING or index is live_run_index.STALLED:
         return live_run_writes.live_footprints(root, exclude_run_id=exclude_run_id)
@@ -37,11 +51,17 @@ def _live_footprints(root: Path, exclude_run_id: str) -> Mapping[str, Optional[f
 
 def _resumed_footprints(root: Path, exclude_run_id: str, known: Mapping[str, Optional[frozenset]]) -> dict:
     """trap: `live_footprints` drops a run whose marker reads `resumed`, yet a fresh token under that id is the run executing again with its writes uncommitted. `{run_id: footprint}` of those runs."""
+    from coordinator_core.git import call_io_scope
+
+    every = call_io_scope.memo("resumed-footprints", str(root), lambda: _snapshotted(root, lambda: _all_resumed_footprints(root)))
+    return {rid: fp for rid, fp in every.items() if rid != exclude_run_id and rid not in known}
+
+
+def _all_resumed_footprints(root: Path) -> dict:
+    """`{run_id: footprint}` of every live-token run whose marker reads `resumed`; one token listing and one marker/manifest read per run."""
     out: dict = {}
     for record in run_token.live_records(root):
         rid = record["run_id"]
-        if rid == exclude_run_id or rid in known:
-            continue
         try:
             marker = halted_run.read_strict(record_dir(root, rid))
         except (ValueError, OSError):
@@ -192,6 +212,10 @@ def owner_of(root: Path, path: str, *, exclude_run_id: str, include_waiting: boo
     `exclude_run_id` are never the owner, unless `include_waiting`: `resolve` keeps that run so the two-run
     wait cycle is named instead of read as no owner."""
     root = Path(root)
+    return _snapshotted(root, lambda: _owner_of(root, path, exclude_run_id, include_waiting))  # type: ignore[return-value]
+
+
+def _owner_of(root: Path, path: str, exclude_run_id: str, include_waiting: bool) -> dict:
     path = _norm(path)
     footprints = _live_footprints(root, exclude_run_id)
     live = live_run_writes.overlaps([path], footprints)

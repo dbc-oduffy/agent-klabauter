@@ -66,6 +66,7 @@ def repo(tmp_path):
 
 def _halt(
     root: Path, run_id: str, own: dict, own_shared: str, kept_shared: str | None = None, record: str = "delta",
+    baseline_shared: str = BASE,
 ) -> None:
     """A halted co_tenant_wait run withholding SHARED plus its own file, with its own-delta image of SHARED.
 
@@ -81,7 +82,7 @@ def _halt(
     (rd / "kept.json").write_text(json.dumps({"chunks": {"X1": {"paths": kept}}, "plan_gate": None}), encoding="utf-8")
     baseline = {p: _blob(root, _git(root, "show", f"HEAD:{p}")) for p in own}
     if record == "delta":
-        baseline[SHARED] = _blob(root, BASE)
+        baseline[SHARED] = _blob(root, baseline_shared)
     (rd / "manifest.json").write_text(json.dumps({"write_baseline": baseline}), encoding="utf-8")
     deltas = {p: {"blob": _blob(root, t)} for p, t in own.items()}
     if record == "delta":
@@ -266,6 +267,42 @@ def test_a_withheld_print_blob_with_no_baseline_composes_over_the_run_base_blob(
     assert reply["committed"] is True and not reply["partial"], reply
     committed = _git(repo, "show", f"HEAD:{SHARED}").replace("\r\n", "\n")
     assert committed == _edit(a_text, 8, "B-EIGHT")
+
+
+def _dirty_baseline_pair(repo: Path) -> str:
+    dirty = _edit(BASE, 4, "PEER")
+    a_text = _edit(_edit(dirty, 4, "PEER+A"), 1, "A-ONE")
+    _halt(repo, A, {"a.py": "a1\n"}, a_text, baseline_shared=dirty)
+    _halt(repo, B, {"b.py": "b1\n"}, _edit(BASE, 8, "B-EIGHT"))
+    (repo / SHARED).write_text(a_text, encoding="utf-8", newline="\n")
+    (repo / "a.py").write_text("a1\n", encoding="utf-8", newline="\n")
+    (repo / "b.py").write_text("b1\n", encoding="utf-8", newline="\n")
+    return a_text
+
+
+def _advance(repo: Path, rel: str, text: str) -> None:
+    (repo / rel).write_text(text, encoding="utf-8", newline="\n")
+    _git(repo, "add", "--", rel)
+    _git(repo, "commit", "-q", "-m", f"advance {rel}", "--", rel)
+
+
+def test_a_path_unchanged_since_the_run_base_never_reports_overlap_over_a_dirty_baseline(repo, leg):
+    a_text = _dirty_baseline_pair(repo)
+    (repo / "c.py").write_text("c0\n", encoding="utf-8", newline="\n")
+    _advance(repo, "c.py", "c0\n")
+    reply = _land(repo, [A, B])
+    assert reply["committed"] is True and reply.get("refused") is None, reply
+    committed = _git(repo, "show", f"HEAD:{SHARED}").replace("\r\n", "\n")
+    assert committed == _edit(a_text, 8, "B-EIGHT")
+
+
+def test_a_path_advanced_at_head_over_the_run_hunk_still_refuses_overlap(repo, leg):
+    _dirty_baseline_pair(repo)
+    _advance(repo, SHARED, _edit(BASE, 4, "HEAD-FOUR"))
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    reply = _land(repo, [A, B])
+    assert reply["committed"] is False and reply["refused"] == joint.REFUSED_OVERLAP, reply
+    assert SHARED in reply["error"] and _git(repo, "rev-parse", "HEAD").strip() == head
 
 
 def test_a_co_tenant_print_contributes_nothing_and_does_not_leave_the_run_partial(repo, leg):

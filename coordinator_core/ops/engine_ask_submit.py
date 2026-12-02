@@ -5,7 +5,7 @@ Wire params: `ask` xor `sizing`; `ask_source` ("pm" | "relayed", required with `
 `caller` (identity string) required; absolute `cwd` defaults to the op's repo root when omitted. A
 launcher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent,
 `COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`
-from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and an interactive Muse EM (`MUSE_SESSION_ID` equal to its session) is filled in with `<provider>-em` from its registry row. An identity left unresolved is refused once, naming every missing field. Optional
+from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and an interactive Muse or Grok EM (`MUSE_SESSION_ID` / `GROK_SESSION_ID` equal to its session) is filled in with `<provider>-em` from its registry row (a Grok EM naming none gets `grok-em`). An identity left unresolved is refused once, naming every missing field. Optional
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
 `em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
@@ -51,34 +51,40 @@ def _present(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _muse_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
-    """(session id, backend family) of the invoking interactive Muse EM, else None.
+def _interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
+    """(session id, backend family) of the invoking interactive Muse or Grok EM, else None.
 
-    Qualifies only through `_adopt_interactive_muse`; the family comes from the session's registry row
-    provider, else `COORDINATOR_AGENT_PROVIDER`, and must be a member of BACKENDS. A `claimed_sid`
-    must equal the invoking session."""
+    Qualifies only through `_adopt_interactive_muse` / `_adopt_interactive_grok`, keyed on the
+    session's own `MUSE_SESSION_ID` / `GROK_SESSION_ID`. The family comes from the session's registry
+    row provider, else `COORDINATOR_AGENT_PROVIDER`, and must be a member of BACKENDS; a Grok EM with
+    neither names `grok`, a Muse EM stays unresolved. A `claimed_sid` must equal the invoking session."""
     from coordinator_core.session.caller_env import effective_caller_env
 
-    if not effective_caller_env().get("MUSE_SESSION_ID"):
-        return None
+    carried = effective_caller_env()
     from coordinator_core.ops.workflow_fire import authority
 
-    principal = authority.caller_principal(str(repo_root) if repo_root else None)
-    if principal.role != "em":
-        principal = authority._adopt_interactive_muse(principal)
-    if principal.role != "em" or not principal.session_id or (claimed_sid is not None and claimed_sid != principal.session_id):
-        return None
-    if principal.env.get("MUSE_SESSION_ID") is None:
-        return None
-    try:
-        from coordinator_core.session import external_registry
+    for key, adopt, default in (
+        ("MUSE_SESSION_ID", authority._adopt_interactive_muse, None),
+        ("GROK_SESSION_ID", authority._adopt_interactive_grok, "grok"),
+    ):
+        if not carried.get(key):
+            continue
+        principal = authority.caller_principal(str(repo_root) if repo_root else None)
+        if principal.role != "em":
+            principal = adopt(principal)
+        if principal.role != "em" or not principal.session_id or (claimed_sid is not None and claimed_sid != principal.session_id):
+            continue
+        if principal.env.get(key) is None:
+            continue
+        try:
+            from coordinator_core.session import external_registry
 
-        row = external_registry.lookup(principal.session_id)
-    except (ImportError, OSError, ValueError, TypeError):
-        row = None
-    for candidate in (row.get("provider") if isinstance(row, dict) else None, principal.env.get("COORDINATOR_AGENT_PROVIDER")):
-        if isinstance(candidate, str) and candidate in BACKENDS:
-            return principal.session_id, candidate
+            row = external_registry.lookup(principal.session_id)
+        except (ImportError, OSError, ValueError, TypeError):
+            row = None
+        for candidate in (row.get("provider") if isinstance(row, dict) else None, principal.env.get("COORDINATOR_AGENT_PROVIDER"), default):
+            if isinstance(candidate, str) and candidate in BACKENDS:
+                return principal.session_id, candidate
     return None
 
 
@@ -87,9 +93,9 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
     sid = params.get("session_id")
     if _present(sid):
         if not _present(params.get("caller")) and "backend" not in params:
-            muse = _muse_em_family(repo_root, sid.strip())
-            if muse:
-                params = dict(params, caller=f"{muse[1]}-em")
+            interactive = _interactive_em_family(repo_root, sid.strip())
+            if interactive:
+                params = dict(params, caller=f"{interactive[1]}-em")
         if repo_root is not None and not _present(params.get("cwd")):
             root = Path(repo_root)
             return dict(params, cwd=str(root.parent if root.name == ".git" else root))
@@ -112,10 +118,10 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
             return params
         family = "codex"
     else:
-        muse = _muse_em_family(repo_root)
-        if muse is None:
+        interactive = _interactive_em_family(repo_root)
+        if interactive is None:
             return params
-        env_sid, family = muse
+        env_sid, family = interactive
     filled = dict(params, session_id=env_sid)
     if not (isinstance(params.get("caller"), str) and params["caller"].strip()):
         filled["caller"] = f"{family}-em"
@@ -215,6 +221,7 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
             return {"refused": "bad-request", "reason": hint}
         return {"refused": "bad-request",
                 "reason": f"Identity unresolved: missing {', '.join(missing)}. Pass each, or run from an EM session the engine can authenticate. "
+                          f"caller is `<family>-em` ({', '.join(f + '-em' for f in BACKENDS)}), e.g. `grok-em` from a Grok EM; "
                           f"backend is one of {'|'.join(BACKENDS)} and is omitted only when caller names a family."}
     if executor not in ("headless", "claude") or backend not in BACKENDS:
         return {"refused": "bad-request", "reason": f"executor must be headless or claude; backend must be {'|'.join(BACKENDS)}."}

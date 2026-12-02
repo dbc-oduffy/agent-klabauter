@@ -708,6 +708,58 @@ def test_muse_caller_the_adoption_refuses_stays_unresolved(tmp_path: Path, muse_
     assert seen == []
 
 
+GROK_SID = "99999999-8888-7777-6666-555555555555"
+
+
+@pytest.fixture
+def grok_em(monkeypatch: pytest.MonkeyPatch):
+    """An interactive Grok EM whose registration classified `unknown` until `_adopt_interactive_grok` resolves it."""
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.session import external_registry
+
+    state = {"env": {"GROK_SESSION_ID": GROK_SID}, "role": "em"}
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: state["env"])
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(GROK_SID, "unknown", state["env"]))
+    monkeypatch.setattr(authority, "_adopt_interactive_grok", lambda c: c._replace(role=state["role"]))
+    monkeypatch.setattr(external_registry, "lookup", lambda *a: None)
+    return state
+
+
+def test_grok_em_omitting_session_and_caller_resolves_grok_em(tmp_path: Path, grok_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
+    assert "refused" not in result
+    assert result["fire_params"]["backend"] == "grok" and result["fire_params"]["caller_session_id"] == GROK_SID
+    assert seen[0]["session_id"] == GROK_SID
+
+
+def test_grok_em_with_its_own_session_id_omitting_caller_resolves_grok_em(tmp_path: Path, grok_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": GROK_SID, "fire": False}, tmp_path)
+    assert "refused" not in result and result["fire_params"]["backend"] == "grok"
+    assert op._with_bound_identity({"session_id": GROK_SID}, tmp_path)["caller"] == "grok-em"
+    assert op._with_bound_identity({}, tmp_path)["caller"] == "grok-em"
+
+
+def test_grok_session_env_naming_another_session_does_not_resolve(tmp_path: Path, grok_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": "another-session", "fire": False}, tmp_path)
+    assert result["refused"] == "bad-request" and "caller" in result["reason"]
+    assert seen == []
+
+
+def test_grok_adoption_refusal_stays_unresolved(tmp_path: Path, grok_em, seen) -> None:
+    grok_em["role"] = "unknown"
+    result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
+    assert result["refused"] == "bad-request" and "session_id" in result["reason"]
+    assert seen == []
+
+
+def test_missing_caller_refusal_names_the_family_em_value(params, seen) -> None:
+    del params["caller"]
+    result = _dispatch(params)
+    assert result["refused"] == "bad-request"
+    assert "<family>-em" in result["reason"] and "grok-em" in result["reason"]
+    assert seen == []
+
+
 def test_several_missing_identity_fields_are_named_in_one_refusal(params, seen) -> None:
     del params["session_id"], params["caller"]
     result = _dispatch(params)
