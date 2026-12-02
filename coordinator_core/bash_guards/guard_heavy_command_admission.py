@@ -640,8 +640,8 @@ def _cap_leg(
             _deny_text(
                 LEG_SESSION_CAP,
                 "no session anchor found above pid %d" % caller,
-                _retry("launch from inside a Claude, Codex, or Grok session", "the launching session"),
-                legacy="Launch from inside a Claude, Codex, or Grok session",
+                _retry("launch from inside a Claude, Codex, Grok, Muse, or Vibe session", "the launching session"),
+                legacy="Launch from inside a Claude, Codex, Grok, Muse, or Vibe session",
             ),
             None,
             None,

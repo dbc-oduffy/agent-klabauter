@@ -61,9 +61,9 @@ def test_unlisted_engine_id_passes_through():
 
 
 def test_catalog_serves_listed_alias_and_id(vibe_home):
-    _write_catalog(vibe_home, [{"id": "mistral-large-4-0", "aliases": ["mistral-large-4"], "requires": None}])
-    assert vc._catalog_serves("mistral-large-4-0") is True
-    assert vc._catalog_serves("mistral-large-4") is True
+    _write_catalog(vibe_home, [{"id": "zai-glm-5-3", "aliases": ["zai-glm-5"], "requires": None}])
+    assert vc._catalog_serves("zai-glm-5-3") is True
+    assert vc._catalog_serves("zai-glm-5") is True
     assert vc.interactive_argv("vibe", [])[1:].count("--model") == 1
 
 
@@ -113,8 +113,8 @@ def test_interactive_argv_sets_coordinator_defaults():
     assert argv[0] == "vibe"
     assert argv.count("--auto-approve") == 1
     assert argv[-1] == "--trust"
-    assert argv[argv.index("--model") + 1] == _em_alias() == "mistral-large-4-0"
-    assert argv[argv.index("--thinking") + 1] == "medium"
+    assert argv[argv.index("--model") + 1] == _em_alias() == "zai-glm-5-3"
+    assert argv[argv.index("--thinking") + 1] == "high"  # mistral em effort (PM ruling 2026-12-02)
 
 
 def test_interactive_argv_respects_caller_overrides():
@@ -160,7 +160,7 @@ def test_headless_argv_is_one_turn_with_json_output():
     assert argv[argv.index("-p") + 1] == "hello"
     assert argv[argv.index("--output") + 1] == "json"
     assert argv[argv.index("--model") + 1] == _em_alias()
-    assert argv[argv.index("--thinking") + 1] == "medium"
+    assert argv[argv.index("--thinking") + 1] == "high"
     assert argv[-2:] == ["--max-turns", "3"]
     assert "-r" not in argv and "--resume" not in argv
 

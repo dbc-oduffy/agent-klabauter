@@ -195,9 +195,12 @@ def _mistral_launch_args(extra: list[str], environ) -> list[str]:
     """`--model <em model> --thinking <em effort>` unless the caller already set them.
 
     Mirrors coordinator/bin/vibe-coordinator.py `_plan_flags`: EM-role model and thinking
-    level from `coordinator_core.agent_pipe.model_tiers`; a copy of this file launched outside
-    the repo keeps the CLI default rather than inventing an id. Mistral's headless binary is
-    `vibe`; the spawn here is direct like codex/agy/grok, not via the interactive shim.
+    level from `coordinator_core.agent_pipe.model_tiers` (PM ruling 2026-12-02: em effort
+    is high); a copy of this file launched outside the repo keeps the CLI default rather
+    than inventing an id. The model is the table pin (deterministic headless spawn); the
+    interactive shim alone auto-upgrades through the vibe catalog. Mistral's headless
+    binary is `vibe`; the spawn here is direct like codex/agy/grok, not via the
+    interactive shim.
     """
     import sys as _sys
 
@@ -206,14 +209,14 @@ def _mistral_launch_args(extra: list[str], environ) -> list[str]:
     if catalogue.is_file() and str(root) not in _sys.path:
         _sys.path.insert(0, str(root))
     try:
-        from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, MISTRAL_EM_EFFORT, resolve
+        from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, effort_for_role, resolve
     except Exception:
         return []
     flags: list[str] = []
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
         flags += ["--model", resolve("mistral", LAUNCH_TIERS["em"])[1]]
     if not any(a == "--thinking" or a.startswith("--thinking=") for a in extra):
-        flags += ["--thinking", MISTRAL_EM_EFFORT]
+        flags += ["--thinking", effort_for_role("mistral", "em")]
     return flags
 
 

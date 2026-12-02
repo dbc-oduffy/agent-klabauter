@@ -2170,7 +2170,7 @@ def _run_probe_launch_chain() -> _ProbeResult:
     `settings.json`'s `enabledPlugins`; no human types bare `claude` into a shell that
     dot-sources a profile, so "shim absent" is the healthy state, not a degradation.
     Gating on it made `scripts/setup.py` exit 94 on every cloud container
-    (claude-klabauter#29). A `suspect` locality still gates — rounding an ambiguous
+    (pre-rename repo issue #29). A `suspect` locality still gates — rounding an ambiguous
     box to "headless" would silence the probe on a desk.
 
     `required` is set PER RESULT, not per probe, which is what lets this gate without

@@ -13,7 +13,7 @@ The probe sets `required` PER RESULT, and both halves of that are load-bearing:
 
 - The SKIP paths (no content root resolves — the marketplace population, which never
   has this chain; or a cloud/headless box, where the harness launches sessions and
-  no interactive shell exists to carry one, claude-klabauter#29) return
+  no interactive shell exists to carry one, pre-rename repo issue #29) return
   `required=False`. A skipped REQUIRED probe reduces to
   DEGRADED in `_local_reduce_overall`, so a blanket `required=True` would degrade
   every marketplace install for lacking something it should not have.

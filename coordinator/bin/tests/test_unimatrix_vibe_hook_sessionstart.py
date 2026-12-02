@@ -71,6 +71,36 @@ def test_engine_address_binds_a_mistral_peer_row(tmp_path, monkeypatch):
     assert (row["name"], row["vendor"], row["target"]) == (ADDRESS["name"], "mistral", THREAD)
 
 
+def test_session_start_drains_spooled_peer_messages_into_context(tmp_path, monkeypatch):
+    """A message queued before the first turn reaches a just-started session at startup."""
+    import sys as _sys
+    _sys.path.insert(0, str(BIN))
+    from _unimatrix.adapters import vibe as _vibe
+    home = tmp_path / "settings"
+    _vibe.spool_append(THREAD, "queued before start", from_="coordinator-content-repo-peer", settings_home=home)
+    monkeypatch.setattr(hook, "codex_holder", lambda: {}, raising=False)
+    registry = tmp_path / "bindings"
+    write_address(registry)
+    out = hook.run(PAYLOAD, tmp_path / "peers.json", registry)
+    ctx = out["hook_specific_output"]["additional_context"]
+    assert "[unimatrix from coordinator-content-repo-peer] queued before start" in ctx
+    assert _vibe.pending(THREAD, home)["unread"] == 0  # drained, and journaled
+    journal_rows = [json.loads(l) for l in _vibe.journal_path(THREAD, home).read_text().splitlines()]
+    assert [r["text"] for r in journal_rows] == ["queued before start"]
+
+
+def test_session_start_drain_failure_never_breaks_registration(tmp_path, monkeypatch):
+    import sys as _sys
+    _sys.path.insert(0, str(BIN))
+    from _unimatrix.adapters import vibe as _vibe
+    monkeypatch.setattr(_vibe, "drain", lambda *a, **k: 1 / 0, raising=False)
+    monkeypatch.setattr(hook, "codex_holder", lambda: {}, raising=False)
+    registry = tmp_path / "bindings"
+    write_address(registry)
+    out = hook.run(PAYLOAD, tmp_path / "peers.json", registry)
+    assert out["decision"] == "allow" and "bound to Vibe session" in out["system_message"]
+
+
 def test_an_ended_binding_raises_out_of_run_and_degrades_in_main(tmp_path, monkeypatch, capsys):
     # Family contract (codex hook): run() raises the validation error; main() catches it,
     # prints the degraded reply and exits 0 — a hook must never break the session.

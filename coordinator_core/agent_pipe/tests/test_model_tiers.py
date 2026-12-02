@@ -163,11 +163,57 @@ def test_agy_executor_is_the_verified_neon_slot():
 
 def test_current_mistral_routing_avoids_deprecated_medium():
     from coordinator_core.agent_pipe.model_tiers import DEPRECATED_MODELS
-    assert model_for_tier("mistral", "haiku") == "deepseek-v4-1-flash-1017"
-    assert model_for_tier("mistral", "sonnet") == "mistral-large-4"
-    assert model_for_tier("mistral", "opus") == "mistral-large-4"
+    # PM ruling 2026-12-02: every mistral slot is the current zai-glm, never -flash.
+    for name in ("haiku", "sonnet", "opus"):
+        assert model_for_tier("mistral", name) == "zai-glm-5-3"
     assert DEPRECATED_MODELS["mistral-medium-3-5"]["replacement"] == "mistral-large-4"
-    assert model_tier("mistral", "mistral-large-4") == "frontier"
+    assert model_tier("mistral", "mistral-large-4") == "unknown"  # no longer a routed slot
+    assert model_tier("mistral", "zai-glm-5-3") == "frontier"
+    assert model_tiers.model_for_agent("mistral", "coordinator:executor", "---\nmodel: sonnet\n---\n") == "zai-glm-5-3"
+
+
+def test_mistral_every_slot_is_zai_glm_and_never_flash():
+    from coordinator_core.agent_pipe.model_tiers import latest_zai_glm, resolve_mistral_model
+    from pathlib import Path
+
+    assert latest_zai_glm(["zai-glm-5-3", "zai-glm-5-3-flash", "zai-glm-5-2", "mistral-large-4"]) == "zai-glm-5-3"
+    assert latest_zai_glm(["zai-glm-5-3", "zai-glm-6", "zai-glm-6-flash"]) == "zai-glm-6"
+    assert latest_zai_glm(["zai-glm-latest", "mistral-large-4"]) == "zai-glm-5-3"  # pin fallback
+    assert resolve_mistral_model(catalog_path=Path("/nonexistent")) == "zai-glm-5-3"
+
+
+def test_mistral_role_effort_mapping():
+    from coordinator_core.agent_pipe.model_tiers import effort_for_role
+
+    assert effort_for_role("mistral", "scout") == "low"
+    assert effort_for_role("mistral", "executor") == "high"  # no medium on zai-glm
+    assert effort_for_role("mistral", "em") == "high"
+    assert effort_for_role("mistral", "planner") == "max"
+    assert effort_for_role("mistral", "reviewer") == "max"
+
+
+def test_mistral_efforts_stay_on_catalogued_zai_glm_levels():
+    from coordinator_core.agent_pipe.model_tiers import MISTRAL_ROLE_EFFORTS, ZAI_GLM_REASONING_LEVELS
+
+    assert set(MISTRAL_ROLE_EFFORTS.values()) <= set(ZAI_GLM_REASONING_LEVELS)
+    assert "medium" not in ZAI_GLM_REASONING_LEVELS
+
+
+def test_resolve_mistral_model_reads_the_vibe_home_catalog(tmp_path, monkeypatch):
+    import json
+
+    from coordinator_core.agent_pipe.model_tiers import resolve_mistral_model
+
+    home = tmp_path / "vibe-home"
+    home.mkdir()
+    monkeypatch.setenv("VIBE_HOME", str(home))
+    assert resolve_mistral_model() == "zai-glm-5-3"  # no catalog yet: pin fallback
+    (home / "model_catalog_cache.json").write_text(json.dumps(
+        {"k": {"payload": {"models": [
+            {"id": "zai-glm-5-3-flash"}, {"id": "zai-glm-6"}, {"id": "mistral-large-4-0"},
+        ]}}}
+    ), encoding="utf-8")
+    assert resolve_mistral_model() == "zai-glm-6"  # newest non-flash wins, never -flash
 
 
 def test_catalogued_agy_gemini4_roles_and_legacy_attribution():

@@ -198,7 +198,7 @@ def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFix
     rc, out = _win_prepare(family, lambda n: f"pathbin/{n}" if n.endswith(".exe") else None, capsys)
     tail = ["--bg"] if family == "claude" else _add_dir() if family == "codex" else \
         _grok_head("win32") if family == "grok" else _agy_head() if family == "agy" else \
-        ["--model", "mistral-large-4", "--thinking", "high"] if family == "mistral" else \
+        ["--model", "zai-glm-5-3", "--thinking", "high"] if family == "mistral" else \
         ["exec", "--contributor-mode", "off", "--model", "muse-wonder-1.0", "--reasoning-effort", "high"] \
         if family == "muse" else []
     assert rc == 0 and json.loads(out.out)["argv"] == [f"pathbin/{_CLI_NAME.get(family, family)}.exe", *tail]

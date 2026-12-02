@@ -67,7 +67,9 @@ def _is_grok(stem: str) -> bool:
 def _is_muse_vibe(stem: str) -> bool:
     # trap: muse-coordinator and vibe-coordinator are the launchers above the image and are not sessions.
     # A Vibe running as a python image has no `vibe` name in a name-only ProcRow and is not admitted.
-    return stem in ("muse", "vibe") or stem.startswith("muse-bin")
+    # vibe 3.2.0's binary is `vibe-rs` (measured on machine-b 2026-12-02): the session host,
+    # unlike vibe-coordinator/vibe-app-server, which stay launchers and are never anchors.
+    return stem in ("muse", "vibe", "vibe-rs") or stem.startswith("muse-bin")
 
 
 def _is_session_host(name: str) -> bool:

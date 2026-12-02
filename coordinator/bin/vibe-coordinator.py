@@ -5,7 +5,8 @@ Bare `vibe` is unchanged. `vibe-coordinator` and `coordinator-vibe` are the
 parent: they drop a leading `--coordinator`, add the coordinator EM defaults
 (frontier model and thinking level from `coordinator_core.agent_pipe.model_tiers`),
 and `os.execvp` straight into `vibe` on POSIX so TTY/child-process invariants
-hold. Coordinator sessions default to auto-approval and medium thinking.
+hold. Coordinator sessions default to auto-approval and the mistral EM effort
+(high; PM ruling 2026-12-02 — zai-glm reasoning levels are low/high/max).
 Explicit caller settings take precedence.
 
 Headless is one turn: `vibe -p TEXT` with `--output json` (flag name verified
@@ -66,9 +67,11 @@ def _catalog_serves(alias: str) -> bool:
 
 
 def _plan_model_flags() -> list[str]:
-    from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, resolve
+    from coordinator_core.agent_pipe.model_tiers import resolve_mistral_model
 
-    engine_id = resolve("mistral", LAUNCH_TIERS["em"])[1]
+    # Catalog auto-upgrade (PM ruling 2026-12-02): newest non-flash zai-glm the vibe
+    # catalog serves, else the pin, which equals the mistral em tier cell in model-tiers.json.
+    engine_id = resolve_mistral_model()
     alias = ENGINE_ID_TO_VIBE_ALIAS.get(engine_id, engine_id)
     if _catalog_serves(alias):
         return ["--model", alias]
@@ -101,7 +104,9 @@ def _plan_flags(extra: list[str]) -> list[str]:
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
         flags += _plan_model_flags()
     if not any(a == "--thinking" or a.startswith("--thinking=") for a in extra):
-        flags += ["--thinking", "medium"]
+        from coordinator_core.agent_pipe.model_tiers import effort_for_role
+
+        flags += ["--thinking", effort_for_role("mistral", "em")]
     return flags
 
 

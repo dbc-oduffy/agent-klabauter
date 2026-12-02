@@ -101,6 +101,22 @@ from coordinator_core.machine_resolver import merged_flat_registry as _merged_fl
 # general-work folder, a published product config key (`coordinator.general_work_home`)
 # and dirname (`general-work`) read by `group_em/gem_home.py`'s legacy fallback --
 # a product term, not a private repo codename.
+# 'claude_klabauter' kept: THIS MIRROR'S OWN PRE-RENAME PUBLIC IDENTITY, not a
+# private codename. `repos.claude_klabauter` is a live registry alias for the
+# SAME checkout `repos.agent_klabauter` names (the DR-132 dual-boot engine-root
+# gate reads it by name to pick the published engine over a broken live tree,
+# so no box may simply deregister it), and the shipped mirror legitimately
+# carries its pre-rename name in compat shims and its own pre-rename issue
+# citations (`claude-klabauter#NN` -- the same repo, same issue numbers). Same
+# public-identity class as 'agent_klabauter' and 'content_root' above. Found
+# 2026-12-03 when a percolate round on the example-fleet box refused on ~50 payload
+# files whose post-transform content carried only this token -- the box
+# registry had re-registered the legacy key (2026-12-02) while mac-mini,
+# whose registry never carried it, published the same source green. The
+# guard pattern is registry-relative by design (§ percolate_run
+# `_registry_alternation_pattern`), so a slug naming the publish target's own
+# identity must sit here, not in any one box's registry. KEEPSET is the
+# narrow, named fix; not a pattern loosen.
 KEEPSET: Sequence[str] = (
     "project_rag",
     "deep_research",
@@ -113,6 +129,7 @@ KEEPSET: Sequence[str] = (
     "example_doctrine_repo",
     "fleet_root",
     "agent_klabauter",
+    "claude_klabauter",
     "general_work",
 )
 

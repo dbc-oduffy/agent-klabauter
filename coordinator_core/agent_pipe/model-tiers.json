@@ -1,12 +1,54 @@
 {
   "fallback_tier": 2,
-  "launch_tiers": {"em": 3},
+  "launch_tiers": {
+    "em": 3
+  },
   "tiers": {
-    "1": {"claude": "haiku", "codex": "gpt-6-luna", "grok": "grok-4.5", "agy": "gemini-4-hydrogen", "mistral": "deepseek-v4-1-flash-1017", "muse": "muse-wonder-1.0", "deepseek": "deepseek-flash"},
-    "2": {"claude": "sonnet", "codex": "gpt-6.2-sol", "grok": "grok-4.7-build-fast", "agy": "gemini-4-neon", "mistral": "mistral-large-4", "muse": "muse-wonder-1.0", "deepseek": "deepseek-flash"},
-    "3": {"claude": "opus", "codex": "gpt-6.2-sol", "grok": "grok-4.7", "agy": "gemini-4-carbon", "mistral": "mistral-large-4", "muse": "muse-wonder-1.0", "deepseek": "deepseek-v4-pro"},
-    "4": {"claude": "fable", "codex": null, "grok": null, "agy": null, "mistral": null, "muse": null, "deepseek": null},
-    "5": {"claude": "mythos", "codex": null, "grok": null, "agy": null, "mistral": null, "muse": null, "deepseek": null}
+    "1": {
+      "claude": "haiku",
+      "codex": "gpt-6-luna",
+      "grok": "grok-4.5",
+      "agy": "gemini-4-hydrogen",
+      "mistral": "zai-glm-5-3",
+      "muse": "muse-wonder-1.0",
+      "deepseek": "deepseek-flash"
+    },
+    "2": {
+      "claude": "sonnet",
+      "codex": "gpt-6.2-sol",
+      "grok": "grok-4.7-build-fast",
+      "agy": "gemini-4-neon",
+      "mistral": "zai-glm-5-3",
+      "muse": "muse-wonder-1.0",
+      "deepseek": "deepseek-flash"
+    },
+    "3": {
+      "claude": "opus",
+      "codex": "gpt-6.2-sol",
+      "grok": "grok-4.7",
+      "agy": "gemini-4-carbon",
+      "mistral": "zai-glm-5-3",
+      "muse": "muse-wonder-1.0",
+      "deepseek": "deepseek-v4-pro"
+    },
+    "4": {
+      "claude": "fable",
+      "codex": null,
+      "grok": null,
+      "agy": null,
+      "mistral": null,
+      "muse": null,
+      "deepseek": null
+    },
+    "5": {
+      "claude": "mythos",
+      "codex": null,
+      "grok": null,
+      "agy": null,
+      "mistral": null,
+      "muse": null,
+      "deepseek": null
+    }
   },
   "sources": {
     "claude": "Claude model aliases accepted by the claude CLI; tier 1 haiku, 2 sonnet, 3 opus, 4 fable, 5 mythos",
@@ -14,7 +56,7 @@
     "codex": "Codex native catalog IDs pinned by enrollment contract 2026-11-20: gpt-6.2-sol fills the sonnet and opus routing slots (workhorse and frontier), gpt-6-luna fast; gpt-6.2-astra is priced at about twice Opus, routes no role and is selectable by explicit name only",
     "agy": "Gemini 4 catalog IDs verified 2026-11-23 on agy 1.5.15 (effort passed separately via --effort): gemini-4-carbon frontier (opus), gemini-4-neon workhorse (sonnet), gemini-4-hydrogen fast (haiku); https://antigravity.google/docs/cli/headless/",
     "grok": "grok models on this host 2026-11-23 (default grok-4.7; also grok-4.7-build-fast, grok-4.6, grok-4.5); https://docs.x.ai/developers/models/grok-4.7",
-    "mistral": "vibe model catalog on this host 2026-11-28 and again 2026-12-01 (~/.vibe/model_catalog_cache.json) serves mistral-large-4-0 (alias mistral-large-4) and deepseek-v4-1-flash-1017, not mistral-small-2603; https://docs.mistral.ai/models/mistral-large-4-0",
+    "mistral": "PM ruling 2026-12-02: every mistral slot is the current zai-glm (never -flash); the catalog at ~/.vibe/model_catalog_cache.json lists zai-glm-5-3 (aliases zai-glm-5, zai-glm-latest) and -flash variants, and resolve_mistral_model auto-upgrades to the newest non-flash zai-glm; https://docs.mistral.ai/models/mistral-large-4-0",
     "deepseek": "https://api-docs.deepseek.com/quick_start/pricing; operational routing roles, not measured quality equivalence"
   }
 }

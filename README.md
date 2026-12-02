@@ -12,8 +12,7 @@ operation fires whether or not anyone remembered it, costs nothing to re-read, a
 
 <!-- mirror-parity:divergent-start -->
 The name is the *Klabautermann*, the kobold of North Sea and Baltic sailors' folklore, who lives
-below decks and keeps the ship sound without ever being seen doing it. Its ancestor,
-[claude-klabauter](https://github.com/dbc-oduffy/claude-klabauter), is still up for the curious.
+below decks and keeps the ship sound without ever being seen doing it.
 <!-- mirror-parity:divergent-end -->
 
 ---

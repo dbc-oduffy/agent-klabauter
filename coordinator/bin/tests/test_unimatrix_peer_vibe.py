@@ -3,6 +3,7 @@ import asyncio
 import importlib.util
 import io
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -16,7 +17,8 @@ if str(BIN) not in sys.path:
     sys.path.insert(0, str(BIN))
 
 from _unimatrix.adapters.base import HostAdapter  # noqa: E402
-from _unimatrix.adapters.vibe import SPOOL_MAX_BYTES, VibeAdapter, drain, spool_append, spool_path  # noqa: E402
+from _unimatrix.adapters.vibe import (SPOOL_MAX_BYTES, VibeAdapter, drain, journal_path, pending,  # noqa: E402
+                                      push_inject, spool_append, spool_path)
 
 spec = importlib.util.spec_from_file_location("peer_vibe", BIN / "unimatrix-peer-vibe.py")
 facade = importlib.util.module_from_spec(spec)
@@ -48,6 +50,70 @@ def test_spool_append_drain_roundtrip(tmp_path):
     assert path.read_text() == ""
 
 
+def test_drain_journals_read_evidence(tmp_path):
+    home = tmp_path / "settings"
+    spool_append(SID, "hello", from_="agy-peer", settings_home=home)
+    drain(SID, home)
+    journal = journal_path(SID, home)
+    rows = [json.loads(l) for l in journal.read_text().splitlines()]
+    assert [r["text"] for r in rows] == ["hello"]
+    assert rows[0]["from"] == "agy-peer" and rows[0]["drained_at"].endswith("Z")
+    # a second drain with an empty spool appends nothing
+    drain(SID, home)
+    assert len(journal.read_text().splitlines()) == 1
+
+
+def test_pending_reports_unread_count_and_oldest(tmp_path):
+    home = tmp_path / "settings"
+    assert pending(SID, home) == {"unread": 0, "oldest_ts": None}
+    spool_append(SID, "one", settings_home=home)
+    spool_append(SID, "two", settings_home=home)
+    info = pending(SID, home)
+    assert info["unread"] == 2 and info["oldest_ts"] and info["oldest_ts"].endswith("Z")
+    drain(SID, home)
+    assert pending(SID, home) == {"unread": 0, "oldest_ts": None}
+
+
+def test_push_inject_returns_none_without_live_app_servers(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path / "vibe-home"))
+    assert push_inject(SID, "hello") is None
+
+
+def test_push_inject_sends_held_context_inject_and_accepts_held_reply(tmp_path, monkeypatch):
+    home = tmp_path / "vibe-home"
+    servers = home / "active" / "app-servers"
+    servers.mkdir(parents=True)
+    (servers / "abc.json").write_text(json.dumps(
+        {"process_id": os.getpid(), "port": 59999, "token": "tok"}))
+    monkeypatch.setenv("VIBE_HOME", str(home))
+    seen = []
+
+    def fake_ask(server, session_id, request, params, timeout=5.0):
+        seen.append((server["id"], session_id, request, params))
+        return {"held": True, "result": {"entries": []}}
+
+    monkeypatch.setattr(
+        "_unimatrix.adapters.vibe._ask_app_server", fake_ask)
+    out = push_inject(SID, "ping from peer")
+    assert out == {"pushed": True, "via": "abc"}
+    _, session_id, request, params = seen[0]
+    assert session_id == SID and request == "session/context/inject"
+    assert params["sessionId"] == SID and params["asMessage"] is True
+    assert params["input"] == [{"type": "text", "text": "ping from peer"}]
+
+
+def test_push_inject_skips_error_replies_and_falls_back(tmp_path, monkeypatch):
+    home = tmp_path / "vibe-home"
+    servers = home / "active" / "app-servers"
+    servers.mkdir(parents=True)
+    (servers / "abc.json").write_text(json.dumps(
+        {"process_id": os.getpid(), "port": 59999, "token": "tok"}))
+    monkeypatch.setenv("VIBE_HOME", str(home))
+    monkeypatch.setattr("_unimatrix.adapters.vibe._ask_app_server",
+                        lambda *a, **k: {"held": False, "error": {"code": -32602}})
+    assert push_inject(SID, "ping") is None
+
+
 def test_spool_append_rejects_empty_text(tmp_path):
     home = tmp_path / "settings"
     for text in ("", "   ", None):
@@ -77,7 +143,10 @@ def test_overflow_keeps_newest_lines_and_drops_oldest(tmp_path, monkeypatch):
     assert all(len(json.dumps(m)) <= SPOOL_MAX_BYTES for m in msgs)
 
 
-def test_vibe_adapter_satisfies_host_adapter_protocol():
+def test_vibe_adapter_satisfies_host_adapter_protocol(tmp_path, monkeypatch):
+    # Hermetic: a live box's real VIBE_HOME can hold live session locks (this very test
+    # runs inside one), so point the discovery read at an empty home.
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path / "empty-vibe-home"))
     inst = VibeAdapter()
     assert isinstance(inst, HostAdapter)
     assert inst.vendor == "mistral"
@@ -153,14 +222,17 @@ def test_wake_refuses_an_empty_spool_a_bad_id_and_a_missing_vibe(tmp_path, launc
     assert launches == []
 
 
-def test_router_delivery_to_a_live_root_wakes_it_and_a_dead_root_neither_queues_nor_wakes(launches, monkeypatch):
+def test_router_delivery_to_a_live_root_queues_and_a_dead_root_neither_queues_nor_wakes(launches, monkeypatch):
+    # A live root is never woken (697caccfe5): its own pre_agent drain hook empties the
+    # spool at its next turn — or instantly when push_inject reached it. Wake serves
+    # dead roots only.
     vibe = facade._vibe()
     monkeypatch.setattr(vibe, "_active_pid", lambda path, sid: 99)
     out = asyncio.run(vibe.deliver_root({"target": SID, "source_name": "machine-a"}, "via router"))
-    assert out["queued"] is True and len(launches) == 1 and launches[0][1:3] == ["--resume", SID]
+    assert out["queued"] is True and launches == []
     monkeypatch.setattr(vibe, "_active_pid", lambda path, sid: None)
     dead = asyncio.run(vibe.deliver_root({"target": SID}, "nobody home"))
-    assert dead.startswith("delivery failed") and len(launches) == 1
+    assert dead.startswith("delivery failed") and launches == []
 
 
 def test_a_failed_delivery_never_wakes(launches):

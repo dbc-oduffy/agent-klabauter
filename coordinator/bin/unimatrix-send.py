@@ -250,6 +250,33 @@ def _pending_cell(pending) -> str:
     return f"{n}, oldest {_age(pending.get('oldest_age_s') or 0)}" if n else "0"
 
 
+def _vibe_pending_cell(agent_row, pending) -> str:
+    """Unread spool depth for a local Vibe peer (`N unread, oldest <age>`); the Codex cell otherwise.
+
+    A Vibe peer's pending messages live in vibe-legs/<sid>.queue.jsonl, so the unread count is
+    readable straight off the spool — the read/unread surface for an idle or never-turned session.
+    """
+    if isinstance(agent_row, dict) and agent_row.get("vendor") == "mistral":
+        target = agent_row.get("target")
+        if isinstance(target, str) and target:
+            try:
+                from _unimatrix.adapters import vibe as _vibe
+                info = _vibe.pending(target)
+            except Exception:
+                return "-"
+            n = info.get("unread") or 0
+            oldest = info.get("oldest_ts")
+            if n and isinstance(oldest, str):
+                try:
+                    import time as _time
+                    age = max(0, int(_time.time() - _time.mktime(_time.strptime(oldest, "%Y-%m-%dT%H:%M:%SZ")) - _time.timezone))
+                except (ValueError, OverflowError):
+                    age = 0
+                return f"{n} unread, oldest {_age(age)}"
+            return str(n)
+    return _pending_cell(pending)
+
+
 def _print_rows(rows) -> None:
     print("NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING")
     for name, box, this_box, vendor, state, alive, pending in rows:
@@ -488,7 +515,8 @@ def _list_from_sessions() -> None:
                 r["box"] = c.box_id(r["box"], ip_hosts)
     for r in rows:
         r["box"] = _owning_box(r["name"], r["box"], box)
-    _print_rows([(r["name"], r["box"], _yes_no(r["box"] == box), r["vendor"], "local record", "-", "-") for r in rows])
+    _print_rows([(r["name"], r["box"], _yes_no(r["box"] == box), r["vendor"], "local record", "-",
+                  _vibe_pending_cell(r, None)) for r in rows])
     _print_down_bridges()
     print("When the router is reachable, use unimatrix-send.py --to <listed-name> <message>.")
 
@@ -742,7 +770,7 @@ def main(argv=None) -> int:
                       else "ready" if name in peers
                       else "mirror-only" if agents.get(name, {}).get("mirror_only") is True else "session",
                       _alive_cell({"name": name, **agents.get(name, {})}),
-                      _pending_cell(pend.get(name))) for name in reachable])
+                      _vibe_pending_cell(agents.get(name, {}), pend.get(name))) for name in reachable])
         _print_down_bridges()
         print(LEGEND)
         print("Send with unimatrix-send.py --to <listed-name> <message>.")

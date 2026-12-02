@@ -28,6 +28,85 @@ from _unimatrix.protocol import canonical_session_uuid
 SPOOL_MAX_BYTES = 1 << 20
 NT_LOCK_TIMEOUT_SECS = 15
 RECEIPT = "[unimatrix-peer-vibe] written to the spool of session {sid}: queued, unread."
+PUSH_RECEIPT = "[unimatrix-peer-vibe] injected into live session {sid} via the app-server peer channel."
+
+#: Vibe app-server peer registration dir, relative to VIBE_HOME (vibe's own
+#: `_turns_in_flight_peers.APP_SERVERS`): <id>.json holds {process_id, port, token}.
+APP_SERVERS_DIR = Path("active") / "app-servers"
+INJECT_METHOD = "session/context/inject"
+_PUSH_TIMEOUT_SECS = 5.0
+
+
+def _vibe_home(env=None) -> Path:
+    environ = os.environ if env is None else env
+    home = environ.get("VIBE_HOME")
+    return Path(home) if home else Path.home() / ".vibe"
+
+
+def _live_app_servers(env=None) -> list[dict]:
+    """Live app-server registrations {id, process_id, port, token}; dead pids skipped."""
+    directory = _vibe_home(env) / APP_SERVERS_DIR
+    out = []
+    try:
+        entries = sorted(directory.glob("*.json"))
+    except OSError:
+        return out
+    for entry in entries:
+        try:
+            row = json.loads(entry.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid = row.get("process_id")
+        port = row.get("port")
+        token = row.get("token")
+        if (isinstance(pid, int) and 0 < pid < 1 << 31 and _proc.pid_alive(pid)
+                and isinstance(port, int) and 0 < port < 1 << 16
+                and isinstance(token, str) and token):
+            out.append({"id": entry.name.removesuffix(".json"), "process_id": pid,
+                        "port": port, "token": token})
+    return out
+
+
+def _ask_app_server(server: dict, session_id: str, request: str, params: dict,
+                    timeout: float = _PUSH_TIMEOUT_SECS) -> "dict | None":
+    """One held request line to a peer app-server; its reply dict, or None on any failure."""
+    import socket
+    line = (json.dumps({"token": server["token"], "method": "held", "sessionId": session_id,
+                        "request": request, "params": params}, ensure_ascii=False) + "\n").encode()
+    try:
+        with socket.create_connection(("127.0.0.1", server["port"]), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(line)
+            chunks = []
+            while b"\n" not in b"".join(chunks):
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        raw = b"".join(chunks).split(b"\n", 1)[0]
+        reply = json.loads(raw)
+        return reply if isinstance(reply, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def push_inject(session_id: str, text: str, env=None) -> "dict | None":
+    """Push a message into a LIVE Vibe session over the app-server peer channel — no user turn needed.
+
+    Sends `session/context/inject` (as_message) through the `held` forward to every live
+    app-server; the process holding the session answers. Returns {"pushed": True} on success,
+    None when no live app-server accepted it (caller falls back to the spool).
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    params = {"sessionId": session_id,
+              "input": [{"type": "text", "text": text}],
+              "asMessage": True}
+    for server in _live_app_servers(env):
+        reply = _ask_app_server(server, session_id, INJECT_METHOD, params)
+        if reply is not None and reply.get("held") is True and reply.get("error") is None:
+            return {"pushed": True, "via": server["id"]}
+    return None
 
 
 def own_session(env=None) -> str | None:
@@ -147,10 +226,19 @@ def root_live(sid) -> bool:
 
 
 async def deliver_root(peer, text) -> str | dict:
-    """Queue only to a live Vibe root, returning a spool receipt to the router."""
+    """Push into a live Vibe root over the app-server peer channel; fall back to the spool.
+
+    Push first: `session/context/inject` reaches the session immediately, no user turn needed
+    (parity with Codex/Claude socket delivery). The spool stays as the reliable fallback for a
+    session whose app-server did not accept the held request — the drain hook still empties it.
+    """
+    import asyncio
     sid = peer["target"]
     if not root_live(sid):
         return f"delivery failed: Vibe root {sid!r} is not live"
+    pushed = await asyncio.to_thread(push_inject, sid, text)
+    if pushed:
+        return {"pushed": True, "session": sid, "via": pushed["via"]}
     receipt = await asyncio.to_thread(spool_append, sid, text, from_=peer.get("source_name"))
     if receipt["written"]:
         return {"queued": True, "msg_id": receipt["msg_id"]}
@@ -356,8 +444,60 @@ def spool_append(session_id, text, from_=None, settings_home=None) -> dict:
     return {"written": True, "msg_id": msg_id}
 
 
+def journal_path(session_id, settings_home=None) -> Path:
+    """The read-evidence journal: one line per drained message, appended by drain()."""
+    return _leg_dir(settings_home) / f"{_safe_session_id(session_id)}.drained.jsonl"
+
+
+JOURNAL_MAX_BYTES = 1 << 20
+
+
+def _journal_append(session_id, recs, settings_home=None) -> None:
+    """Append drained records to the journal, dropping the oldest lines past JOURNAL_MAX_BYTES."""
+    if not recs:
+        return
+    path = journal_path(session_id, settings_home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamped = [(json.dumps({**rec, "drained_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+                           ensure_ascii=False) + "\n").encode() for rec in recs]
+    with _spool_lock(path):
+        lines = _read_lines(path)
+        lines.extend(stamped)
+        size = sum(len(l) for l in lines)
+        while len(lines) > 1 and size > JOURNAL_MAX_BYTES:
+            size -= len(lines[0])
+            lines.pop(0)
+        _rewrite(path, lines)
+
+
+def pending(session_id, settings_home=None) -> dict:
+    """Read-only unread summary: {"unread": n, "oldest_ts": str|None}. Best-effort, never raises."""
+    try:
+        path = spool_path(session_id, settings_home)
+        lines = _read_lines(path)
+    except (OSError, ValueError):
+        return {"unread": 0, "oldest_ts": None}
+    oldest = None
+    count = 0
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("text"), str) and rec["text"]:
+            count += 1
+            ts = rec.get("ts")
+            if isinstance(ts, str) and (oldest is None or ts < oldest):
+                oldest = ts
+    return {"unread": count, "oldest_ts": oldest}
+
+
 def drain(session_id, settings_home=None) -> list[dict]:
-    """Return every pending line, oldest first, and truncate the spool. Malformed lines are dropped."""
+    """Return every pending line, oldest first, truncate the spool and journal what was read.
+
+    Malformed lines are dropped. The journal (read evidence) is written before the caller
+    consumes the records, so a crash between drain and delivery still leaves a read trail.
+    """
     path = spool_path(session_id, settings_home)
     if not path.is_file():
         return []
@@ -414,7 +554,7 @@ def journal_rows(session_id, settings_home=None) -> list[dict]:
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict):
+        if isinstance(rec, dict) and isinstance(rec.get("text"), str) and rec["text"]:
             rows.append(rec)
     return rows
 

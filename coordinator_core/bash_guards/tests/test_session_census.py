@@ -259,7 +259,7 @@ def test_grok_launcher_and_helper_are_not_session_anchors():
     ) is None
 
 
-@pytest.mark.parametrize("image", ["muse", "muse.exe", "muse-bin-1.4.25", "muse-bin", "vibe", "vibe.exe"])
+@pytest.mark.parametrize("image", ["muse", "muse.exe", "muse-bin-1.4.25", "muse-bin", "vibe", "vibe.exe", "vibe-rs"])
 def test_muse_and_vibe_images_anchor_a_guarded_command(image):
     rows = [R(1, 0, 10, image), R(2, 1, 20, "bash"), R(3, 2, 30, "node")]
     p = _Prims(rows)

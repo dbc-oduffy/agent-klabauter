@@ -624,10 +624,15 @@ def brief(
     now: Optional[float] = None,
     superseded: Optional[dict[str, str]] = None,
     full_evidence: bool = False,
+    summary: bool = False,
 ) -> dict[str, Any]:
     """`full_evidence` lifts the per-branch cap of `EVIDENCE_COMMIT_CAP` commit
     lines (and their `git show --stat` inspections); default evidence carries
     `commit_count` and, when truncated, `omitted`.
+
+    `summary` trims the envelope to counts and judgment-point ids — the compact
+    shape a chat-context-constrained host (Vibe) reads instead of the full
+    `gates.branches` evidence blocks.
 
     `superseded` maps branch name to the operator-supplied superseding sha;
     each accepted entry yields a `merge-ours` directive behind the branch's
@@ -1017,7 +1022,7 @@ def brief(
         f"computed, {len(judgment_points)} judgment point(s) remain."
     )
 
-    return build_envelope(
+    envelope = build_envelope(
         artifact={"path": str(repo_root), "classification": "repo", "frontmatter": {}, "resolution": None},
         preflight={"current_branch": current, "main_branch": main_branch, "my_email": my_email},
         gates={
@@ -1035,12 +1040,40 @@ def brief(
         narration=narration,
         next_move=None if not judgment_points else "Resolve the open judgment point(s), then re-run apply.",
     )
+    return _summarize_envelope(envelope) if summary else envelope
+
+
+def _summarize_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
+    """Compact decision object: counts and judgment-point ids only, no evidence blocks.
+
+    The full `gates.branches`/`relations` evidence is what makes `brief --json` a
+    context hazard on a chat-limited host; `--summary` keeps the decision surface
+    (what would run, what needs a human) at a few hundred chars.
+    """
+    gates = envelope.get("gates") or {}
+    summary_gates = {
+        "branch_count": len(gates.get("branches") or []),
+        "worktree_count": len(gates.get("worktrees") or []),
+        "behind_main": gates.get("behind_main"),
+        "relation_count": len(gates.get("relations") or []) + (gates.get("relations_omitted") or 0),
+    }
+    for key in ("test_gate", "superseded_refused"):
+        if gates.get(key):
+            summary_gates[key] = gates[key] if key == "superseded_refused" else True
+    out = dict(envelope)
+    out["gates"] = summary_gates
+    out["directives"] = [
+        {k: d[k] for k in ("op", "branch") if k in d} for d in (envelope.get("directives") or [])
+    ]
+    out["judgment_points"] = [{"id": jp.get("id")} for jp in (envelope.get("judgment_points") or [])]
+    return out
 
 
 _USAGE_TEXT = (
-    "consolidate-assemble: usage: consolidate-assemble brief [--json] [--full-evidence] "
+    "consolidate-assemble: usage: consolidate-assemble brief [--json] [--summary] [--full-evidence] "
     "[--superseded <branch>=<sha>]... | apply [...]\n"
-    "  brief prints a readable report; --json prints the decision object as one JSON line."
+    "  brief prints a readable report; --json prints the decision object as one JSON line;\n"
+    "  --summary trims --json to counts and judgment-point ids (compact for chat-limited hosts)."
 )
 
 
@@ -1074,6 +1107,7 @@ def main(argv: list[str]) -> int:
     args = list(rest)
     full_evidence = False
     as_json = False
+    summary = False
     while args:
         flag = args.pop(0)
         if flag == "--full-evidence":
@@ -1082,10 +1116,13 @@ def main(argv: list[str]) -> int:
         if flag == "--json":
             as_json = True
             continue
+        if flag == "--summary":
+            summary = True
+            continue
         name, sep, sha = (args.pop(0) if args else "").partition("=")
         if flag != "--superseded" or not sep or not name or not sha:
             print(
-                "consolidate-assemble: brief takes --json, --full-evidence and --superseded <branch>=<sha>",
+                "consolidate-assemble: brief takes --json, --summary, --full-evidence and --superseded <branch>=<sha>",
                 file=sys.stderr,
             )
             return EXIT_USAGE
@@ -1097,6 +1134,9 @@ def main(argv: list[str]) -> int:
             brief_kwargs["superseded"] = superseded
         if full_evidence:
             brief_kwargs["full_evidence"] = True
+        if summary:
+            brief_kwargs["summary"] = True
+            as_json = True  # the compact shape is JSON; the readable renderer needs the full envelope
         decision_object = brief(**brief_kwargs)
         if as_json:
             output = json.dumps(decision_object)

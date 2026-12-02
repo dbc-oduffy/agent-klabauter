@@ -7,8 +7,10 @@ not establish its quality tier, and no Fable/Mythos equivalent has been verified
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
+from typing import Iterable
 
 TIERS = ("haiku", "sonnet", "opus", "fable", "mythos")
 # Canonical `grok --reasoning-effort` levels. A named stage effort is kept.
@@ -25,6 +27,18 @@ CLAUDE_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 # Canonical `vibe --thinking` levels (`vibe -h`: off|low|medium|high|xhigh|max, or a
 # level the model lists). Headless EM plans at high, matching agy and grok.
 MISTRAL_EM_EFFORT = "high"
+# PM ruling 2026-12-02: mistral-family roles all run the current zai-glm; only effort
+# differs. scout=low (haiku-equivalent), em=high, planner=reviewer=max (highest).
+# trap: zai-glm's catalog reasoning levels are exactly low/high/max — no medium — so the
+# worker/executor slot also lands on high. trap: never route to a -flash/-fast variant:
+# same family name but different strengths and a smaller context (flash-vibe-free is
+# 262144 vs 1048576), which is a different model, not an effort level.
+ZAI_GLM_REASONING_LEVELS = ("low", "high", "max")
+MISTRAL_ROLE_EFFORTS: dict[str, str] = {
+    "scout": "low", "executor": "high", "em": "high", "planner": "max", "reviewer": "max",
+}
+# Pinned fallback when no catalog is readable; never a -flash/-fast id.
+ZAI_GLM_PIN = "zai-glm-5-3"
 # external-constraint: muse 1.4.25 reasoning_effort levels; muse-wonder-1.0 is the only model verified by a run, so every routing slot holds it.
 MUSE_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
 MUSE_EM_EFFORT = "high"
@@ -64,6 +78,65 @@ _EXPLICIT_STANDARD = frozenset({
     ("muse", "muse-wonder-1.0"),
 })
 _EXPLICIT_FRONTIER = frozenset({("codex", "gpt-6-astra"), ("codex", "gpt-6.2-astra"), ("agy", "gemini-4-argon"), ("agy", "gemini-4-argon-high"), ("grok", "grok-4.7")})
+
+
+def effort_for_role(family: str, role: str) -> str:
+    """Thinking/effort level `family` runs for `role`. Mistral-family roles differ by
+    effort only (PM ruling 2026-12-02); other families keep their named EM effort."""
+    if family == "mistral":
+        try:
+            return MISTRAL_ROLE_EFFORTS[role]
+        except KeyError:
+            raise ValueError(f"unknown role {role!r}; known: {sorted(MISTRAL_ROLE_EFFORTS)}") from None
+    return {"grok": GROK_EM_EFFORT, "agy": AGY_EM_EFFORT, "muse": MUSE_EM_EFFORT}.get(family, MISTRAL_EM_EFFORT)
+
+
+def _zai_version(model: str) -> tuple[int, ...]:
+    m = re.fullmatch(r"zai-glm-(\d+(?:\.\d+)*)", model)
+    return tuple(int(p) for p in m.group(1).split(".")) if m else ()
+
+
+def latest_zai_glm(available: Iterable[str]) -> str:
+    """Newest published non-flash zai-glm id from `available`; ZAI_GLM_PIN when none qualify.
+
+    -flash/-fast ids are never selected (PM ruling 2026-12-02). Aliases like zai-glm-latest
+    do not parse as versions and are ignored in favour of concrete ids.
+    """
+    candidates = [m for m in available if _zai_version(m) and "flash" not in m and "fast" not in m]
+    if not candidates:
+        return ZAI_GLM_PIN
+    return max(candidates, key=_zai_version)
+
+
+def _vibe_catalog_path() -> Path:
+    """Model catalog cache under `$VIBE_HOME` (default `~/.vibe`), the same
+    location vibe-coordinator's serve check reads."""
+    home = os.environ.get("VIBE_HOME") or str(Path.home() / ".vibe")
+    return Path(home) / "model_catalog_cache.json"
+
+
+def resolve_mistral_model(catalog_path: Path | None = None) -> str:
+    """Auto-upgraded mistral-family model: newest non-flash zai-glm in the vibe model
+    catalog cache, else the pin. Reads no network."""
+    path = catalog_path or _vibe_catalog_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ZAI_GLM_PIN
+    ids: list[str] = []
+
+    def _walk(node) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "id" and isinstance(value, str):
+                    ids.append(value)
+                _walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(raw)
+    return latest_zai_glm(ids)
 
 
 class ModelSlotBlocked(LookupError):

@@ -27,6 +27,7 @@ from typing import Callable, Iterator, Mapping, NamedTuple, Optional
 from coordinator_core._settings_home import settings_home
 from coordinator_core.agent_pipe.model_tiers import (
     GROK_EXECUTE_EFFORT,
+    MISTRAL_ROLE_EFFORTS,
     MUSE_EXECUTE_EFFORT,
     ModelSlotBlocked,
     model_for_agent,
@@ -76,6 +77,7 @@ class _WorkerArgv(Mapping):
     }
     _TAIL: dict[str, tuple[str, ...]] = {
         "grok": ("--reasoning-effort", GROK_EXECUTE_EFFORT),
+        "mistral": ("--thinking", MISTRAL_ROLE_EFFORTS["executor"]),
         "muse": ("--reasoning-effort", MUSE_EXECUTE_EFFORT),
     }
 
@@ -103,7 +105,7 @@ WORKER_ARGV_SOURCE: dict[str, str] = {
     "codex": "verified: `codex --help` on codex-cli 0.167.0 (-s/--sandbox, -a/--ask-for-approval never, -m/--model, --add-dir <DIR> additional writable directory)",
     "grok": "grok --help and grok models 2026-11-23: --always-approve, --model, --reasoning-effort; execute role is grok-4.7-build-fast at medium",
     "agy": "verified official CLI reference: https://antigravity.google/docs/cli/reference/ (2026-11-07); --model from the executor slot (gemini-4-neon)",
-    "mistral": "verified: `vibe -h` (vibe 3.1.5) (--model <alias>, --thinking <level>, -p/--prompt, --output, --auto-approve, --workdir DIR, --max-turns N); binary is `vibe`, host id \"mistral\"",
+    "mistral": "verified: `vibe -h` (vibe 3.1.5) (--model <alias>, --thinking <level>, -p/--prompt, --output, --auto-approve, --workdir DIR, --max-turns N); binary is `vibe`, host id \"mistral\"; execute role is zai-glm-5-3 at thinking high (PM ruling 2026-12-02: zai-glm levels are low/high/max, never -flash)",
     "muse": "verified: `muse --help` (muse 1.4.25): --model, --reasoning-effort; execute role is muse-wonder-1.0 at medium",
 }
 

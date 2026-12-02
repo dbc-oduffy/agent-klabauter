@@ -61,10 +61,14 @@ def test_interactive_muse_and_vibe_take_no_headless_only_flag() -> None:
 
 
 def test_mistral_worker_argv_carries_the_executor_model_and_no_add_dir() -> None:
-    from coordinator_core.agent_pipe.model_tiers import model_for_agent
+    from coordinator_core.agent_pipe.model_tiers import MISTRAL_ROLE_EFFORTS, model_for_agent
 
     argv = wm.WORKER_ARGV["mistral"]
-    assert argv == ("--auto-approve", "--model", model_for_agent("mistral", "coordinator:executor"))
+    assert argv == (
+        "--auto-approve", "--model", model_for_agent("mistral", "coordinator:executor"),
+        "--thinking", MISTRAL_ROLE_EFFORTS["executor"],
+    )
+    assert argv[argv.index("--thinking") + 1] == "high"  # zai-glm has no medium (PM ruling 2026-12-02)
     assert "--add-dir" not in argv
     assert "mistral" in wm.WORKER_ARGV_SOURCE["mistral"]
 

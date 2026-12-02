@@ -108,9 +108,9 @@
     "rules_trigger": "always_on",
     "source_manifest_path": ".claude-plugin/plugin.json",
     "tiers": {
-      "haiku": "deepseek-v4-1-flash-1017",
-      "opus": "mistral-large-4-0",
-      "sonnet": "mistral-large-4-0"
+      "haiku": "zai-glm-5-3",
+      "sonnet": "zai-glm-5-3",
+      "opus": "zai-glm-5-3"
     },
     "token_suffixes": [
       ".json",
@@ -128,6 +128,7 @@
       "Write": "write_file"
     },
     "valid_tiers": [
+      "zai-glm-5-3",
       "deepseek-v4-1-flash-1017",
       "mistral-large-4-0"
     ]
