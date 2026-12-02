@@ -299,12 +299,19 @@ def _relay() -> object:
     return mod
 
 
-def record_receipt(pid, line, box) -> None:
+def record_receipt(pid, line, box, endpoint=None) -> None:
     """Receipt a frame just delivered into local session `pid` (sender `box`), so the receipts oracle sees
-    every transport. Never raises: a missing receipt must not undo a delivery."""
+    every transport. With `endpoint`, the row is the one carrying that endpoint (a shared-pid session's
+    `<pid>.<tag>.json`), else `<pid>.json`. Never raises: a missing receipt must not undo a delivery."""
     try:
-        with open(os.path.join(os.path.expanduser(SESSIONS), f"{pid}.json"), encoding="utf-8") as fh:
-            entry = json.load(fh)
+        base = os.path.expanduser(SESSIONS)
+        try:
+            entry = json.loads(_mux_entry_text(base, pid, endpoint)) if endpoint else None
+        except FileNotFoundError:
+            entry = None
+        if entry is None:
+            with open(os.path.join(base, f"{pid}.json"), encoding="utf-8") as fh:
+                entry = json.load(fh)
         _relay().record_inbound_receipt(entry, line, box)
     except Exception as e:
         if log:
@@ -402,7 +409,7 @@ def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=No
     advertising a mirror nobody reads. With `pid` (the local session) a delivered frame is receipted."""
     verdict = role_verdict(frame, box)
     if pid is not None and absorbs_probe(line):
-        record_receipt(pid, line, box)
+        record_receipt(pid, line, box, deliver_endpoint)
         return b""
     if deliver_endpoint:
         line = localize(frame, line, box)
@@ -416,7 +423,7 @@ def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=No
                 on_fail(e)
         else:
             if pid is not None:
-                record_receipt(pid, receipted, box)
+                record_receipt(pid, receipted, box, deliver_endpoint)
         return b""
     port = inject_port(frame, box)
     receipted, line = line, annotate_line(line, verdict)
@@ -430,7 +437,7 @@ def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=No
             on_fail(e)
     else:
         if pid is not None:
-            record_receipt(pid, receipted, box)
+            record_receipt(pid, receipted, box, deliver_endpoint)
     return b""
 
 
@@ -438,6 +445,38 @@ MUX_UNSUPPORTED_RC = 4  # unimatrix-mirror-all.py matches this exit code: the fa
 MUX_POLL_SECONDS = 2
 HEARTBEAT_SECONDS = 20  # the far relay leases a mirror out after 90s without stdin traffic
 PING_LINE = b'{"op":"ping"}\n'
+MUX_SCRIPT = os.path.abspath(__file__)
+
+
+def _script_stamp(path) -> "int | None":
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
+MUX_SCRIPT_STAMP = _script_stamp(MUX_SCRIPT)
+
+
+def reexec_on_script_change(script=None, baseline=None, argv=None) -> None:
+    """Replace this process with the same command line when `script` was rewritten since `baseline`.
+    POSIX execs in place (same pid); Windows relaunches, waits, and exits with the child's code."""
+    global MUX_SCRIPT_STAMP
+    script = script or MUX_SCRIPT
+    stamp = _script_stamp(script)
+    if stamp is None or stamp == (MUX_SCRIPT_STAMP if baseline is None else baseline):
+        return
+    cmd = [sys.executable, script, *(sys.argv[1:] if argv is None else argv)]
+    log.write(f"inbox mux re-exec: {script} changed on disk\n")
+    try:
+        if IS_WIN:
+            os._exit(subprocess.call(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+        os.execv(sys.executable, cmd)
+    except OSError as e:
+        MUX_SCRIPT_STAMP = stamp
+        log.write(f"inbox mux re-exec failed: {type(e).__name__}: {e}\n")
+
+
 MUX_PARK_SECONDS = 600  # a name the far box refused is retried this much later
 MUX_UNREADABLE_RETRY_SECONDS = 30  # a name whose entry or key cannot be read or carried is retried this much later
 
@@ -627,6 +666,7 @@ def _mux_run(a):
     def pump():
         beat = 0.0
         while not stop.is_set() and feed.reconcile():
+            reexec_on_script_change()
             beat += MUX_POLL_SECONDS
             if beat >= HEARTBEAT_SECONDS:
                 beat = 0.0

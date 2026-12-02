@@ -118,6 +118,7 @@
     "coordinator/bin/_unimatrix/status_bar_line.py": "aeba0e409abc3ebc1604ae0243fee4b50fa6cfd5",
     "coordinator/bin/_unimatrix/terminal_tabs.py": "098987783ffe4131fdbbf8c0fde36d2828ab3760",
     "coordinator/bin/_unimatrix/transport.py": "821f3af337ccea06740db0d8c579fb680318c110",
+    "coordinator/bin/_unimatrix/turn_liveness.py": "b14c997772c030c28023464b1f66f4d06683aac3",
     "coordinator/bin/_validate-code-comparison-record-checker.cmd": "9110d9a578247005867ea058df034767ea313134",
     "coordinator/bin/_validate-code-comparison-record-checker.ps1": "257d9b940dcb7c2a9cc23a1cdfb0388d7036fa85",
     "coordinator/bin/_validate-code-comparison-record-checker.py": "4ef5e03fc208dee799a2d1924e8252ba2ecf69b2",
@@ -2361,7 +2362,7 @@
     "coordinator/bin/tests/test_unimatrix_relay_grant_mode.py": "9c77876c8f1b566c8ec0e9de4fa360a683b4022d",
     "coordinator/bin/tests/test_unimatrix_relay_grant_mode_spawns.py": "239f581ae2e839d6412814a96c1caa2ff36b8270",
     "coordinator/bin/tests/test_unimatrix_relay_inbound_named.py": "1228763b38b4cad99b4ae34e5258d0046433f83e",
-    "coordinator/bin/tests/test_unimatrix_relay_inbox_mux.py": "729b2ee4be3ccd50d7ffecca1ead2741a85b9523",
+    "coordinator/bin/tests/test_unimatrix_relay_inbox_mux.py": "89ce8eb02a98b68b97810ed1477ce159bfccca3c",
     "coordinator/bin/tests/test_unimatrix_relay_inbox_names.py": "464e47db3e95142bdf28e1074de065fe80c3f444",
     "coordinator/bin/tests/test_unimatrix_relay_launch.py": "4b3c9274a8949aebf467a06fb0bcacec7c22eb40",
     "coordinator/bin/tests/test_unimatrix_relay_launch_spawns.py": "6b6295a1e49f7f29155cfe13085343816634a7bf",
@@ -2432,6 +2433,7 @@
     "coordinator/bin/tests/test_unimatrix_tests_never_touch_live_sockets_spawns.py": "05f3b510fa20a3401fd94c0ea72c2037db992f55",
     "coordinator/bin/tests/test_unimatrix_transport_reply_durable.py": "c9e9d2d15cefbf24849662c3393d1229850c2af5",
     "coordinator/bin/tests/test_unimatrix_transport_retirement.py": "d4d363e1479c7388061581ece3abe00b53bcb9e3",
+    "coordinator/bin/tests/test_unimatrix_turn_liveness.py": "c550779fdf00bb6a428f099f487a61a840f65c91",
     "coordinator/bin/tests/test_unimatrix_two_box_name_misroute.py": "3afad9f8d06bd4abc63772ae3193ed2fc4904ce0",
     "coordinator/bin/tests/test_unimatrix_vibe_delivery_status.py": "d0652b52f65887fb775fd6de5056b35e0c912907",
     "coordinator/bin/tests/test_unimatrix_vibe_hook_sessionstart.py": "a3b8f073398bc279ae6670fece33a292dc1ea308",
@@ -2555,7 +2557,7 @@
     "coordinator/bin/unimatrix-inbound-gate.py": "376adacc0c892755f83985ded212df08133cb795",
     "coordinator/bin/unimatrix-inbox.cmd": "184a7642495b3144a788fd792b6f4afe3aaed4cc",
     "coordinator/bin/unimatrix-inbox.ps1": "3f525240f2b40f38edef471756fa4f00f9b92b39",
-    "coordinator/bin/unimatrix-inbox.py": "ee9ea0c3d456c26141506f9bc64ea7de6b4eea5f",
+    "coordinator/bin/unimatrix-inbox.py": "cc45d0954feeed649703ea23e84e3b32124100c8",
     "coordinator/bin/unimatrix-install.cmd": "b704f198e51f63b0d18d38ac8df2ec663d72e76c",
     "coordinator/bin/unimatrix-install.ps1": "4fb7f06be1744bc675f56878cd8311ee7cdf6e5a",
     "coordinator/bin/unimatrix-install.py": "206c2b969faa8f084f866ea35d39071068e58e73",
@@ -2980,9 +2982,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "8b4e8fecf2eecb9bd08ddf415e43a362f3d46b6f",
-    "coordinator_core/_engine_source_head": "800676bebac154770189965c799b48f39ee030ea",
-    "coordinator_core/_engine_stamp": "c0068e3df1ebadcf1c3a61fe6712c0ed5497585d",
+    "coordinator_core/_engine_published_at": "f1d52cddf30ca8078ccd66c43e7a2301d4d3928e",
+    "coordinator_core/_engine_source_head": "af76bfa4976f591cc89ee29df3c04767fa853058",
+    "coordinator_core/_engine_stamp": "136b90a1cc1965d36d0b3cd8721e2e6ea7642252",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -14849,5 +14851,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "da50dadd62c2f3b0a9958ab86f4df5f7d8557832"
+  "source_head": "4b19f819250a19031b8f689c7529521749b5ce3d"
 }

@@ -353,3 +353,75 @@ def test_without_a_heartbeat_the_stamp_is_not_restamped_however_old(host) -> Non
     assert far_live(sess, "face-0") == 1000.0
     os.close(w)
     t.join(5)
+
+
+def _load_inbox():
+    import io as _io
+    s = importlib.util.spec_from_file_location("inbox_reexec_t", BIN / "unimatrix-inbox.py")
+    m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m)
+    m.log = _io.StringIO()
+    return m
+
+
+class _Execed(Exception):
+    pass
+
+
+def test_a_mux_whose_script_mtime_changes_re_execs_with_the_same_argv(tmp_path, monkeypatch) -> None:
+    inbox = _load_inbox()
+    script = tmp_path / "unimatrix-inbox.py"
+    script.write_text("# v1\n")
+    monkeypatch.setattr(inbox, "MUX_SCRIPT", str(script))
+    monkeypatch.setattr(inbox, "MUX_SCRIPT_STAMP", inbox._script_stamp(str(script)))
+    monkeypatch.setattr(inbox, "IS_WIN", False)
+    calls = []
+    monkeypatch.setattr(inbox.os, "execv", lambda exe, cmd: (calls.append((exe, cmd)), (_ for _ in ()).throw(_Execed()))[1])
+    argv = ["mux", "m.log", "--names-file", "n.json", "--remote", "r"]
+    inbox.reexec_on_script_change(argv=argv)
+    assert calls == []  # unchanged: no re-exec
+    st = os.stat(script)
+    os.utime(script, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    with pytest.raises(_Execed):
+        inbox.reexec_on_script_change(argv=argv)
+    assert calls == [(sys.executable, [sys.executable, str(script), *argv])]
+    assert "inbox mux re-exec" in inbox.log.getvalue()
+
+
+def test_a_failed_re_exec_is_logged_once_and_the_mux_keeps_running(tmp_path, monkeypatch) -> None:
+    inbox = _load_inbox()
+    script = tmp_path / "unimatrix-inbox.py"
+    script.write_text("# v1\n")
+    monkeypatch.setattr(inbox, "MUX_SCRIPT", str(script))
+    monkeypatch.setattr(inbox, "MUX_SCRIPT_STAMP", 1)
+    monkeypatch.setattr(inbox, "IS_WIN", False)
+    n = []
+    monkeypatch.setattr(inbox.os, "execv", lambda *a: (n.append(1), (_ for _ in ()).throw(OSError("nope")))[1])
+    inbox.reexec_on_script_change(argv=["mux"])
+    inbox.reexec_on_script_change(argv=["mux"])
+    assert n == [1] and "re-exec failed" in inbox.log.getvalue()
+
+
+def test_record_receipt_for_a_shared_pid_tagged_row_records_the_receipt(tmp_path, monkeypatch) -> None:
+    inbox = _load_inbox()
+    (tmp_path / "7.json").write_text(json.dumps({"messagingSocketPath": "other"}))
+    (tmp_path / "7.muse.json").write_text(json.dumps({"messagingSocketPath": "ep-muse"}))
+    monkeypatch.setattr(inbox, "SESSIONS", str(tmp_path))
+    seen = []
+    monkeypatch.setattr(inbox, "_relay", lambda: type("R", (), {"record_inbound_receipt": staticmethod(lambda e, l, b: seen.append(e))}))
+    inbox.record_receipt(7, b"{}\n", "gipsy", "ep-muse")
+    assert seen == [{"messagingSocketPath": "ep-muse"}]
+    assert "not recorded" not in inbox.log.getvalue()
+
+
+def test_record_receipt_without_a_matching_endpoint_falls_back_to_the_pid_row(tmp_path, monkeypatch) -> None:
+    inbox = _load_inbox()
+    (tmp_path / "7.json").write_text(json.dumps({"messagingSocketPath": "other"}))
+    monkeypatch.setattr(inbox, "SESSIONS", str(tmp_path))
+    seen = []
+    monkeypatch.setattr(inbox, "_relay", lambda: type("R", (), {"record_inbound_receipt": staticmethod(lambda e, l, b: seen.append(e))}))
+    inbox.record_receipt(7, b"{}\n", "gipsy", "ep-missing")
+    inbox.record_receipt(7, b"{}\n", "gipsy")
+    assert len(seen) == 2
+    inbox.record_receipt(8, b"{}\n", "gipsy", "ep-missing")
+    assert "receipt not recorded: FileNotFoundError" in inbox.log.getvalue()
