@@ -8,21 +8,30 @@ emits. A result without an integer exit is red: an agent that skipped the comman
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from typing import Any, Iterable, Mapping, Optional
 
 from coordinator_core.ops.dispatch_emit import objective_check
+from coordinator_core.ops.dispatch_emit.clean_overlay_verify import EXPORT_INFRA_LINE
 
 __all__ = [
     "DEMOTE_RED_JS",
     "FLUSH_FAILURE_EXIT",
+    "INFRA_STAGES",
+    "TAIL_CHARS",
     "TEST_INFRA_ITEM_KEY",
+    "acceptance_stage",
     "acceptance_test_command_rows",
     "demote_red",
 ]
 
 TEST_INFRA_ITEM_KEY = "test_infra"
 FLUSH_FAILURE_EXIT = 120  # invariant: a member of retest_targeted.INFRA_EXITS (test-pinned)
+EXPORT_RUN_FAILURE_EXIT = 2
+INFRA_STAGES = ("export", "launch")
+TAIL_CHARS = 800
+_INFRA_LINE_RE = re.compile(rf"^{re.escape(EXPORT_INFRA_LINE)} \[({'|'.join(INFRA_STAGES)})\]:", re.MULTILINE)
 
 _RUNNER_HEADS = ("python", "python3", "py")
 
@@ -81,12 +90,34 @@ def _exit_of(result: Mapping[str, Any]) -> Optional[int]:
     return code if isinstance(code, int) and not isinstance(code, bool) else None
 
 
+def _tail_of(result: Mapping[str, Any]) -> str:
+    """The result's `tail` as text, CRLF normalised; "" when absent."""
+    tail = result.get("tail")
+    return "" if tail is None else str(tail).replace("\r\n", "\n")
+
+
+def acceptance_stage(result: Mapping[str, Any]) -> str:
+    """`export` or `launch` only when the exit is the integer 2 and a tail line starts with
+    `EXPORT_INFRA_LINE [<stage>]:`; every other result is `test`. Never reads a `stage` key."""
+    if _exit_of(result) != EXPORT_RUN_FAILURE_EXIT:
+        return "test"
+    match = _INFRA_LINE_RE.search(_tail_of(result))
+    return match.group(1) if match else "test"
+
+
+def _bounded_tail(result: Mapping[str, Any]) -> str:
+    tail = _tail_of(result)
+    return f" -- {tail[-TAIL_CHARS:]}" if tail else ""
+
+
 def demote_red(verdicts: list, results: list) -> list:
     """A copy of `verdicts` where every `met` item named in a red result's `register_rows` becomes
-    `not_met` with `remaining: ["acceptance exit <n>: <command>"]`. A result is `{row_id,
-    register_rows, command, exit}`; red is any exit that is not the integer 0 (`<n>` reads
-    `unreported` when absent or non-integer). An integer exit of FLUSH_FAILURE_EXIT is not red: the
-    met item keeps its status, gains `test_infra: true` and an `acceptance infra exit <n>: <command>`
+    `not_met` with `remaining: ["acceptance exit <n>: <command>"]`, ` -- <tail>` appended when the
+    result carries a `tail` (its last TAIL_CHARS). A result is `{row_id, register_rows, command,
+    exit, tail?}`; red is any exit that is not the integer 0 (`<n>` reads `unreported` when absent or
+    non-integer). An integer exit of FLUSH_FAILURE_EXIT, or a result whose `acceptance_stage` is in
+    INFRA_STAGES, is not red: the met item keeps its status, gains `test_infra: true` and an
+    `acceptance infra exit <n>: <command>` (`acceptance <stage> infra exit <n>: ...` for a stage)
     entry in `test_infra_detail`, unless another result for the item is red (red wins)."""
     red = []
     infra = []
@@ -101,8 +132,12 @@ def demote_red(verdicts: list, results: list) -> list:
         if code == FLUSH_FAILURE_EXIT:
             infra.append((regs, f"acceptance infra exit {code}: {result.get('command')}"))
             continue
+        stage = acceptance_stage(result)
+        if stage in INFRA_STAGES:
+            infra.append((regs, f"acceptance {stage} infra exit {code}: {result.get('command')}{_bounded_tail(result)}"))
+            continue
         shown = "unreported" if code is None else str(code)
-        red.append((regs, f"acceptance exit {shown}: {result.get('command')}"))
+        red.append((regs, f"acceptance exit {shown}: {result.get('command')}{_bounded_tail(result)}"))
     out = []
     for item in verdicts:
         if isinstance(item, Mapping) and item.get("status") == "met":
@@ -125,8 +160,29 @@ def demote_red(verdicts: list, results: list) -> list:
     return out
 
 
-DEMOTE_RED_JS = """\
+_ACCEPT_HELPERS_JS = """\
+const _acceptTail = (r) => (r.tail == null ? '' : String(r.tail).replace(/\\r\\n/g, '\\n'));
+const _acceptStage = (r) => {
+  if (!r || typeof r !== 'object' || !Number.isInteger(r.exit) || r.exit !== %(run_exit)s) return 'test';
+  const m = new RegExp('^' + %(infra_line)s + ' \\\\[(' + %(stages)s.join('|') + ')\\\\]:', 'm').exec(_acceptTail(r));
+  return m ? m[1] : 'test';
+};
+const _acceptBoundedTail = (r) => {
+  const t = _acceptTail(r);
+  return t ? ' -- ' + t.slice(-%(tail_chars)s) : '';
+};
+""" % {
+    "run_exit": json.dumps(EXPORT_RUN_FAILURE_EXIT),
+    "infra_line": json.dumps(EXPORT_INFRA_LINE),
+    "stages": json.dumps(list(INFRA_STAGES)),
+    "tail_chars": json.dumps(TAIL_CHARS),
+}
+
+# trap: the helpers are emitted twice, top level (for `_acceptStage` callers) and inside `_demoteRed`, because
+# the ledger tests slice `_demoteRed` out of the emitted script alone and it must run without its siblings.
+DEMOTE_RED_JS = _ACCEPT_HELPERS_JS + """\
 const _demoteRed = (verdicts, results) => {
+""" + "".join(f"  {line}\n" for line in _ACCEPT_HELPERS_JS.splitlines()) + """\
   const red = [];
   const infra = [];
   for (const r of results ?? []) {
@@ -138,7 +194,12 @@ const _demoteRed = (verdicts, results) => {
       infra.push([regs, 'acceptance infra exit ' + String(r.exit) + ': ' + String(r.command)]);
       continue;
     }
-    red.push([regs, 'acceptance exit ' + (ok ? String(r.exit) : 'unreported') + ': ' + String(r.command)]);
+    const stage = _acceptStage(r);
+    if (%(stages)s.includes(stage)) {
+      infra.push([regs, 'acceptance ' + stage + ' infra exit ' + String(r.exit) + ': ' + String(r.command) + _acceptBoundedTail(r)]);
+      continue;
+    }
+    red.push([regs, 'acceptance exit ' + (ok ? String(r.exit) : 'unreported') + ': ' + String(r.command) + _acceptBoundedTail(r)]);
   }
   return (verdicts ?? []).map((item) => {
     if (item && typeof item === 'object' && item.status === 'met') {
@@ -154,4 +215,8 @@ const _demoteRed = (verdicts, results) => {
     return item;
   });
 };
-""" % {"infra_exit": json.dumps(FLUSH_FAILURE_EXIT), "infra_key": TEST_INFRA_ITEM_KEY}
+""" % {
+    "infra_exit": json.dumps(FLUSH_FAILURE_EXIT),
+    "infra_key": TEST_INFRA_ITEM_KEY,
+    "stages": json.dumps(list(INFRA_STAGES)),
+}

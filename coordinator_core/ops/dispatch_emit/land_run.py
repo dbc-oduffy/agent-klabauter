@@ -84,9 +84,10 @@ from coordinator_core.ops.dispatch_emit.refire_inherited_scope import (
     withheld_of as _withheld_of,
 )
 from coordinator_core.ops.dispatch_emit import (
-    land_byte_gate, land_deadline, land_leg_record, landing_halted_view, review_floor,
+    land_byte_gate, land_deadline, land_leg_record, landing_halted_view, review_floor, row_returns,
 )
 from coordinator_core.ops.dispatch_emit.request_validation import Field, validate_params
+from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM
 
 _PARAM_FIELDS = (
     Field("script_path", "nonempty_str", required=True),
@@ -104,6 +105,7 @@ _PARAM_FIELDS = (
     Field("ledger_verdict", "dict"),
     Field(RECOVERY_WITHHELD_PARAM, "str_list"),
     Field(TERMINAL_RESUME_LEDGER_PARAM, "dict"),
+    Field(CONSUMED_RETURNS_PARAM, "dict"),
     Field("doc_paths", "str_list"),
     Field("allow_empty", "bool"),
     Field("declared_reverts", "str_list"),
@@ -310,8 +312,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     the record modes. A repeat call whose first call landed answers ``already_landed``.
     """
     from coordinator_core.git.call_io_scope import call_io_scope
+    from coordinator_core.git.git_state import index_read_cache_scope
 
-    with call_io_scope():
+    with call_io_scope(), index_read_cache_scope():
         return _dispatch(params, repo_root)
 
 
@@ -400,12 +403,37 @@ def _dispatch_admitted(mode: str, root: Path, repo_root: Path, params: dict, bud
                     )
                     _chain_landed_tranche(root, params, reply)
                     _stamp_push_state(root, reply)
+                if mode == "product":
+                    _commit_owed_record(root, repo_root, params, reply)
                 return reply
         except land_deadline.LandDeadlineExceeded as exc:
             if not retried and _script_read_stall_retryable(mode, exc):
                 retried = True
                 continue
             return _halt_or_park(mode, root, params, exc)
+
+
+_RECORD_COMMIT_SKIPPED_CODES = frozenset({"queued", "halted-run", "mode-ambiguous", "run-id-unsafe"})
+
+
+def _commit_owed_record(root: Path, repo_root: Path, params: dict, reply: object) -> None:
+    """Commit what the run still owes the tree after a product-mode terminal and put the outcome under `reply["record_commit"]` (`{sha, paths}` or `{error, paths}`); nothing is added when nothing is owed.
+
+    A landed reply owes only the stamps written after its landing commit. A refused, uncommitted reply owes the whole record set, except when the caller has not proven it is the run (no safe `run_id`, a `run-token*` refusal) or another call owns the terminal. Never raises; never changes `committed` or `refused`."""
+    if not isinstance(reply, dict) or "record_commit" in reply:
+        return
+    run_id = params.get("run_id")
+    if not (isinstance(run_id, str) and safe_id(run_id)):
+        return
+    if reply.get("committed") is not True:
+        refused = reply.get("refused")
+        if not refused or refused in _RECORD_COMMIT_SKIPPED_CODES or str(refused).startswith("run-token"):
+            return
+    from coordinator_core.ops.dispatch_emit.run_record_set import commit_run_record
+
+    got = commit_run_record(root, repo_root, run_id)
+    if got:
+        reply["record_commit"] = got
 
 
 if TYPE_CHECKING:
@@ -1578,7 +1606,8 @@ def _index_identities(root: Path, literals: Sequence[str]) -> dict:
     from coordinator_core.git import git_index
 
     try:
-        return git_index.parse_index_identity(root, wanted=literals)
+        located = git_index.locate_selective(root, literals)
+        return located if located is not None else git_index.scoped_index_identity(root, wanted=literals)
     except (git_index.IndexParseError, OSError):
         return {}
 
@@ -1617,6 +1646,24 @@ def _head_entries(root: Path, paths: Sequence[str]) -> dict:
     head = head_sha(root)
     found = landing_halted_view.tree_entries(root, head, wanted) if head is not None else None
     return head_blobs(root, wanted) if found is None else found
+
+
+def _run_record_paths(root: Path, ask_run_dir: Optional[Path], anchor_only: bool) -> list:
+    if ask_run_dir is None or anchor_only:
+        return []
+    from coordinator_core.git.ignore_match import IgnoreMatcher
+    from coordinator_core.ops.dispatch_emit import process_artifact_policy
+    from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set
+
+    if not process_artifact_policy.hosts_coordinator_state(root):
+        return []
+
+    def _ignored(paths: list) -> list:
+        matcher = IgnoreMatcher(root)
+        return [p for p in paths if matcher.ignored(p, False) is not False]
+
+    got = run_record_set(root, ask_run_dir.name, ignored_among=_ignored)
+    return [*got.untracked, *got.dirty_tracked]
 
 
 def _dirty_among(root: Path, paths: Sequence[str]) -> tuple[set, set, dict]:
@@ -1829,6 +1876,20 @@ def _fence_reply(fence: dict) -> dict:
     if fence and not fence.get("recorded"):
         return {"footprint": "unrecorded"}
     return {}
+
+
+def _widen_unguarded_breach(root: Path, ask_run_dir: Path, fence: dict) -> dict:
+    """``fence`` with ``breach`` narrowed to the edit-guarded paths; each other breach path lands and
+    is recorded as a widen of the run, so a footprint never withholds an ordinary edit."""
+    from coordinator_core.ops.dispatch_emit.edit_guarded import is_edit_guarded
+    from coordinator_core.ops.dispatch_emit.in_run_widen import record_widen
+
+    breach = list(fence.get("breach") or ())
+    guarded = [p for p in breach if is_edit_guarded(p, root)]
+    for p in breach:
+        if p not in guarded:
+            record_widen(ask_run_dir, "landing", p)
+    return {**fence, "breach": guarded} if breach else fence
 
 
 def _leg_footprint_writes(root: Path, run_dir: Path) -> Optional[list]:
@@ -2502,7 +2563,7 @@ def _ledger_gate(
     root: Path, run_dir: Path, verdict: object, manifest_abs: Optional[Path], gated: Sequence[str],
     operator: dict, plan_text: Optional[str], inline_review: dict, resume_ledger: object,
     plan_rel: Optional[str], fence: Optional[dict] = None, recovery_reasons: Optional[dict] = None,
-    code_paths: Sequence[str] = (), advisories: Optional[list] = None, mended: Sequence[str] = (),
+    code_paths: Sequence[str] = (), advisories: Optional[list] = None,
 ) -> tuple[Optional[dict], object, list]:
     """``(refusal or None, ledger, open rows)`` for a ledger-bearing ask run: the refusal when the
     verdict does not pass ``requirements_ledger.judge`` against the live register rows (a not_met row a
@@ -2545,8 +2606,11 @@ def _ledger_gate(
         wave_reviews=[w for w in inline_review.get("wave_reviews") or [] if isinstance(w, dict)],
         noted_paths=requirements_ledger.noted_paths(root, run_dir),
         code_paths=code_paths, review_verdicts=review_floor.verdict_count(inline_review, root),
-        note_ids=requirements_ledger.note_ids(run_dir), mended=mended, inline_review=inline_review,
+        note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
     )
+    from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import _land_em_blocked_rows
+
+    result = _land_em_blocked_rows(result, verdict, [*gated, *recovery_reasons], operator)
     if result["pass"] and measurement_failures:
         result.update({"pass": False, "failures": measurement_failures})
     from coordinator_core.ops.dispatch_emit import measured_rev
@@ -3357,6 +3421,8 @@ def _peer_held(
     """``{path: [peer session ids]}`` (DR-462) a live peer session's touch claim or a senior live peer
     run's declared writes holds over ``paths``; ``minted_before`` is ``_own_run_seniority``'s answer.
     ``declaration_only`` is an out-set: it receives the held paths no live touch claim holds.
+    A touch claim holds only while the claimant's folded kind on the path is a write or unknown
+    (``claim_index`` ``held_by``): a read never holds, and a later read never lifts an earlier write.
     A touch claim by ``own_sid`` or any of ``self_sessions`` (the run's firing session) is self, never a
     peer, as is a session whose host-session parent lineage reaches one of them (a subagent the run
     spawned, exited or not); a claimant live on Layer-2 recency alone, with no verified pid, never holds.
@@ -3381,13 +3447,20 @@ def _peer_held(
         found = _bounded_claim_lookup(claim_index, list(paths), str(root))
         selves = {s for s in (own_sid, *self_sessions) if s}
         spawn_cache: dict = {}
+        held_by = getattr(found, "held_by", None)
+        held_sets = {s: set(keys) for s, keys in held_by.items()} if isinstance(held_by, dict) else None
         for path in paths:
             claimants = found.get(path, [])
             if claim_index.UNANSWERABLE in claimants:
                 continue
             kinds = (getattr(found, "recorded_kind", None) or {}).get(path, {})
             for sid in claimants:
-                if sid == own_sid or sid in self_sessions or not touch_record.kind_blocks_a_peer_commit(kinds.get(sid)):
+                if sid == own_sid or sid in self_sessions:
+                    continue
+                if held_sets is not None:
+                    if claim_index.normalize_key(path) not in held_sets.get(sid, ()):
+                        continue
+                elif not touch_record.kind_blocks_a_peer_commit(kinds.get(sid)):
                     continue
                 if _spawned_by(sid, selves, spawn_cache):
                     continue
@@ -3452,6 +3525,9 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_review import (  # noqa:
 
 CHANGED_AFTER_REVIEW = "changed-after-review"
 VERDICT_PIN_STALE = "verdict-pin-stale"
+#: invariant: equals `ask_stage.STAGE_WAIT_PARKED` and `ask_compose._STAGE_WAIT_PARKED`; ask_stage imports this module, so it is restated.
+STAGE_WAIT_PARKED_KEY = "parked"
+STAGE_WAIT_PARKED = "stage-wait"
 
 
 def _changed_after_review(root: Path, rel: str, reviewed_hash: object, measured_blob: object = None) -> bool:
@@ -4767,12 +4843,13 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     mended: set = set()
     if recovery_ids:
         recovery_chunks = _recovery_chunks(root, ask_run_dir)
-        from coordinator_core.ops.dispatch_emit import credit_gate as _cg
+        from coordinator_core.ops.dispatch_emit import credit_gate as _cg, requirements_ledger
 
         mended = set(_cg.recovery_blocks_superseded(
             recovery_ids, recovery_chunks, {c.id: set(c.paths) for c in request.chunks},
             _remnant_record(root, ask_run_dir),
         ))
+        mended -= requirements_ledger.mended_still_withholding(mended, params.get("ledger_verdict"))
         recovery_ids = [i for i in recovery_ids if i not in mended]
     if recovery_ids:
         recovery_reasons, unbacked = _recovery_backing(recovery_chunks, recovery_ids)
@@ -4853,7 +4930,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             root, ask_run_dir, params.get("ledger_verdict"), manifest_abs,
             [g.id for g in manifest.gated], requirements_ledger.owed_rows(manifest.owed),
             plan_text, inline_review, params.get(TERMINAL_RESUME_LEDGER_PARAM), request.plan_path, fence,
-            recovery_reasons, code_paths=floor_code, advisories=ledger_advisory, mended=sorted(mended),
+            recovery_reasons, code_paths=floor_code, advisories=ledger_advisory,
         )
         if unmet is not None:
             if not (unmet.get(ALREADY_LANDED_KEY) and unmet.get("committed")):
@@ -4987,6 +5064,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
 
     # ---- grading: which chunks are credited
     cache: dict = {}
+    inband = row_returns.inband_reports(params)
+    row_returns.seed_report_cache(root, request.chunks, inband, cache)
     held_now = _held_ids(params)
     known_ids = {c.id for c in request.chunks}
     sizing_for_credit = cited_sizing or (next(iter(artifacts.by_class.get("sizing", ())), None) if artifacts else None)
@@ -5078,6 +5157,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         recorded += [
             p for p in fence.get("breach") or () if p not in owner and p not in inherited and p not in recorded
         ]
+        fence = _widen_unguarded_breach(root, ask_run_dir, fence)
     recorded += [
         p for p in reviewed_bytes
         if isinstance(p, str) and p not in owner and p not in inherited and p not in recorded
@@ -5088,6 +5168,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     recorded += [
         p for p in _measured_strs(measured, "paths") if p not in owner and p not in inherited and p not in recorded
     ]
+    recorded += [p for p in _run_record_paths(root, ask_run_dir, anchor_only) if p not in owner and p not in inherited and p not in recorded]
     unmeasured: list = []
     recorded_pc = _recorded_post_checkpoint(
         root, [art_run_id, _resumed_review_source(root, inline_review, rid, session_id)[0]], ask_run_dir,
@@ -5136,7 +5217,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     em_withheld = _withhold_reasons(root, artifacts, record_dir_rel)
     try:
         em_withheld.update(param_withholds(params))
-        em_withheld.update(unexecuted_withholds(root, request, manifest.rows if manifest is not None else ()))
+        em_withheld.update(unexecuted_withholds(root, request, manifest.rows if manifest is not None else (), inband))
         upstream_held = upstream_withholds(root, request)
         em_withheld.update(upstream_held)
         carried_paths = review_carried_withholds(request)
@@ -5298,6 +5379,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     paths = list(dict.fromkeys([*candidates, *art_present]))
     deleted = sorted(set(deleted) | set(art_deleted))
     paths = [p for p in paths if p not in deleted]
+    returns_rel = row_returns.persist_inband(root, record_dir_rel, params, request.chunks)
+    if returns_rel is not None and returns_rel not in paths:
+        paths.append(returns_rel)
     run_baseline = manifest.write_baseline if manifest is not None else {}
     if unmeasured:
         own_covers = _run_owned(root, art_run_id, sibling_run_id).covers
@@ -6053,8 +6137,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 )
             settled_blobs[p] = b
 
-    # A "pre_existing" overlay (measured) or a "missing" one (the engine never produced a verdict) lands with
-    # an advisory, as does an "environment_defect" one; red, inconclusive and mismatch refuse.
+    # A "pre_existing" or "peer_reach" verdict (a red that reached a peer's uncommitted path) or a "missing" one (the engine never
+    # produced a verdict) lands with an advisory, as does an "environment_defect" one; red, inconclusive and
+    # mismatch refuse.
     reach_dirt_foreign: dict = {}
     reach_dirt_overlay: dict = {}
     if measured is not None and merge_plan is None and not (anchor_only or request.review_only):
@@ -6148,7 +6233,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 foreign_red = import_red or _red_is_foreign_runs(
                     overlay.failing, reach_dirt_foreign, failing_reach, landing_set,
                 )
-            if overlay.verdict in ("pre_existing", "missing", clean_overlay_verify.ENV_DEFECT) or timed_out_reverified or foreign_red:
+            if overlay.verdict in ("pre_existing", "peer_reach", "missing", clean_overlay_verify.ENV_DEFECT) or timed_out_reverified or foreign_red:
                 reach_dirt_overlay["advisory"] = (
                     f"clean-overlay verdict {overlay.verdict}"
                     f"{' (timed out; the run reverify passed)' if timed_out_reverified else ''}"
@@ -6235,7 +6320,19 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         )
         stale_verdict = [p for p in stale_verdict if p in real_stale or p not in {d["path"] for d in pending}]
     if stale_verdict:
+        from coordinator_core.ops.dispatch_emit import verdict_pin_wait
+
+        owners = verdict_pin_wait.live_sibling_owners(root, sibling_run_id, stale_verdict)
+        waiting = verdict_pin_wait.park(root, sibling_run_id, owners, stale_verdict) if owners else None
         _remove(root, receipt_paths)
+        if waiting is not None:
+            return {
+                "committed": False, "sha": None, STAGE_WAIT_PARKED_KEY: STAGE_WAIT_PARKED, "paths": stale_verdict,
+                "waiting": {
+                    "blockers": waiting["blockers"], "deadline": waiting["deadline"],
+                    "last_activity": waiting.get("last_activity") or {},
+                },
+            }
         return _error(verdict_pin_refusal(stale_verdict), refused=VERDICT_PIN_STALE, paths=stale_verdict)
     from coordinator_core.ops.ceremony.commit_gates import abs_path_citation_gate
 
@@ -7071,16 +7168,18 @@ def _superseded(
     return names, extra
 
 
-def unexecuted_withholds(root: Path, request, staged_rows) -> dict:
+def unexecuted_withholds(root: Path, request, staged_rows, inband: Optional[Mapping[str, str]] = None) -> dict:
     """``{path: message}`` for every request chunk's product path while a staged row never ran.
 
-    A row ran when its report file exists (any status). Empty when every staged row at or after
-    the earliest executed wave ran, or no staged row did.
+    A row ran when its report file exists (any status) or ``inband`` (``row_returns.inband_reports``) holds its
+    reply. Empty when every staged row at or after the earliest executed wave ran, or no staged row did.
     """
     from coordinator_core.ops.dispatch_emit import unexecuted_plan_rows as upr
 
-    ran = [c.id for c in request.chunks if c.report and (root / c.report).is_file()]
-    freed = upr.satisfied_blocks(request.chunks, lambda rel: _read_text_or_none(root / rel))
+    inband = inband or {}
+    ran = [c.id for c in request.chunks if c.id in inband or (c.report and (root / c.report).is_file())]
+    read = row_returns.report_reader(lambda rel: _read_text_or_none(root / rel), request.chunks, inband)
+    freed = upr.satisfied_blocks(request.chunks, read)
     ids = upr.unexecuted_plan_rows(staged_rows, ran, freed)
     if not ids:
         return {}

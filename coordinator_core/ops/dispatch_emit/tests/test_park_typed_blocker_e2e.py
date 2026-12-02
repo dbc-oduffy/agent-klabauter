@@ -1,4 +1,4 @@
-"""End to end through `dispatch.stage_wait_status`: a run parked on a typed blocker resumes by the engine once the blocker clears, a dead blocker holds it for the PM, and one sweep over 50 records stays inside the brightline."""
+"""End to end through `dispatch.stage_wait_status`: a run parked on a typed blocker resumes by the engine once the blocker clears, a dead blocker is refired to the cap and then proceeded past with no PM flag, and one sweep over 50 records stays inside the brightline."""
 
 from __future__ import annotations
 
@@ -153,7 +153,12 @@ def test_run_landed_blocker_resumes_by_close_landed_at_the_marker_sha(repo: Path
     assert stranded_wait.on_idle_tick([repo]) is False and len(shipped) == 1
 
 
-def test_halted_dependents_unstarted_blocker_is_a_pm_flag_never_proceeded(repo: Path) -> None:
+def _pm_flags(root: Path) -> list[Path]:
+    flags = root / "state" / "pm-flags"
+    return sorted(flags.glob("*.json")) if flags.is_dir() else []
+
+
+def test_halted_dependents_unstarted_blocker_is_refired_to_the_cap_then_proceeded_never_a_pm_flag(repo: Path) -> None:
     _park(repo, [B])
     _marker(repo, B, status="halted", halted=HALT_DEPENDENTS_UNSTARTED, sizing_rel=SIZING_B)
     moment = time.time()
@@ -162,26 +167,20 @@ def test_halted_dependents_unstarted_blocker_is_a_pm_flag_never_proceeded(repo: 
         stranded_wait.sweep(repo, now=moment + n * spaced)
 
     reply = _status(repo, A)
-    assert reply["status"] == "attention" and reply["action"] is None and reply["resumed_by"] is None
-    flag = Path(reply["flag"])
-    assert flag.is_file() and json.loads(flag.read_text(encoding="utf-8"))["kind"] == "pending_oracle"
+    assert (reply["status"], reply["resumed_by"], reply["session"], reply["flag"]) == ("resumed", "engine", None, None)
     record = stage_wait.read(repo, A)
-    assert "proceeded_without" not in record and record["started"] is False
-    assert _spooled(repo) == []
-    assert _status(repo, A)["status"] == "attention"
-
-    flag.unlink()
-    assert stranded_wait.sweep(repo, now=moment + 10 * spaced)[0]["action"] == "pm-resolved"
-    ended = _status(repo, A)
-    assert (ended["status"], ended["resumed_by"], ended["session"]) == ("resumed", "pm", None)
+    assert record["proceeded_without"] == [B] and record["started"] is True
+    assert _pm_flags(repo) == []
+    owner_refires = [a for a in _spooled(repo) if a[RESUME_RUN_ID_ARG] == B]
+    assert len(owner_refires) == stranded_wait.MAX_STRANDED_REFIRES
 
 
-def test_pending_oracle_flag_path_is_the_one_the_status_op_reports(repo: Path) -> None:
+def test_an_engine_halt_never_writes_a_pm_flag_for_the_status_op_to_report(repo: Path) -> None:
     _park(repo, [B])
     _marker(repo, B, status="halted", halted=HALT_DEPENDENTS_UNSTARTED, sizing_rel=SIZING_B)
     stranded_wait.sweep(repo, now=time.time())
-    row = stranded_wait._flag_row("run_end", B)
-    assert Path(_status(repo, A)["flag"]) == pending_oracle.flag_path(repo, A, row)
+    assert _pm_flags(repo) == [] and pending_oracle.open_flags(repo) == []
+    assert _status(repo, A)["flag"] is None
 
 
 def test_status_op_reads_a_halted_blockers_marker_through_the_dispatch_root(repo: Path) -> None:
@@ -225,7 +224,7 @@ def test_remote_run_blocker_resumes_from_the_cached_far_result_and_never_asks_in
     assert len(_spooled(repo)) == 1
 
 
-def test_remote_run_blocker_whose_far_run_halted_is_a_pm_flag_not_a_resume(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_remote_run_blocker_whose_far_run_halted_is_proceeded_past_with_no_pm_flag(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(box_transport, "_registered", lambda box, host, invoke: None)
     monkeypatch.setattr(remote_policy, "remote_safe", lambda op: True)
     box_transport._reset_limits()
@@ -235,8 +234,9 @@ def test_remote_run_blocker_whose_far_run_halted_is_a_pm_flag_not_a_resume(repo:
     spaced = stranded_wait.REFIRE_COOLDOWN_S + 1
     for n in range(stranded_wait.MAX_STRANDED_REFIRES + 2):
         stranded_wait.sweep(repo, now=moment + n * spaced)
-    assert _status(repo, A)["status"] == "attention" and _spooled(repo) == []
-    assert "proceeded_without" not in stage_wait.read(repo, A)
+    assert _status(repo, A)["status"] == "resumed" and {a[RESUME_RUN_ID_ARG] for a in _spooled(repo)} <= {A}
+    assert stage_wait.read(repo, A)["proceeded_without"] == [B]
+    assert _pm_flags(repo) == []
 
 
 def _fanout(root: Path, asks: list[dict]) -> dict:

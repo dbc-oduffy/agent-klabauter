@@ -162,6 +162,7 @@ from coordinator_core.ops.dispatch_emit.live_leg import LIVE_MEASURE_REASON, cla
 from coordinator_core.ops.dispatch_emit.em_only_act import (
     code_deliverable,
     em_only_capability,
+    em_run_acceptance_half,
     forbidden_sole_act,
     row_is_em_performed,
 )
@@ -2063,6 +2064,12 @@ def read_spine(
                 )
             elif plan_hold is not None:
                 _reason = ("depends_on_plan", plan_hold)
+            elif (em_half := em_run_acceptance_half(raw)) is not None:
+                _reason = (
+                    "em-performed",
+                    f"EM: run {em_half} after the code lands; then "
+                    "plan.tasks.mutate em-discharge " + str(raw.get("id")),
+                )
             if _reason is not None:
                 entry = {"id": raw.get("id"), "reason": _reason[0], "detail": _reason[1]}
                 if _reason[0] == "premise-false":

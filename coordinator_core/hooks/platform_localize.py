@@ -29,7 +29,7 @@ ends in `.claude` is rejected outright rather than localizing settings into
                                  written by `machine-local set`, not by this
                                  hook. Resolved under SETTINGS-HOME
                                  (COORDINATOR_SETTINGS_HOME when set, else
-                                 `.coordinator-claude-settings` under CLAUDE_HOME
+                                 `.agent-coordinator-settings` under CLAUDE_HOME
                                  or, failing that, the platform home directory),
                                  NOT under CLAUDE_HOME -- this module
                                  originally read `<claude_home>/machine-local/
@@ -84,12 +84,12 @@ Negative-spec (faithfully-reproduced oracle behavior -- do NOT "fix" these):
       points the oracle ships EMPTY (no gated plugins declared today) -- kept
       empty here too; do not pre-populate speculative entries.
     - `known_marketplaces.json` self-heal only rewrites a directory-source
-      `coordinator-claude` entry when its path is missing AND the plugin
+      `agent-coordinator` (or legacy `coordinator-claude`) entry when its path is missing AND the plugin
       payload is still cached AND the path is not already under CLAUDE_HOME
       -- conservative-by-design, matching the oracle's own three-way guard.
     - Stale directory-source marketplace entries are pruned only when
       `source.source == "directory"` and the marketplace no longer appears
-      on disk; `coordinator-claude` is excluded from blanket pruning (owned
+      on disk; `agent-coordinator` and legacy `coordinator-claude` are excluded from blanket pruning (owned
       by the self-heal block instead). URL-sourced (git/github) entries are
       never touched by the prune pass.
 
@@ -106,7 +106,14 @@ import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-from coordinator_core._settings_home import reject_doubled_claude_home
+from pathlib import Path
+
+from coordinator_core._settings_home import (
+    LEGACY_SETTINGS_DIR_NAME,
+    SETTINGS_DIR_NAME,
+    default_settings_home,
+    reject_doubled_claude_home,
+)
 
 try:
     from coordinator_core.async_hook_status import record_failure as _ahs_record_failure
@@ -120,8 +127,10 @@ EXTERNAL_MARKETPLACES: Dict[str, str] = {
 PLUGIN_INFRA_REQUIREMENTS: Dict[str, str] = {
 }
 
-COORDINATOR_MP = "coordinator-claude"
-COORDINATOR_GITHUB_REPO = "dbc-oduffy/coordinator-claude"
+COORDINATOR_MP = "agent-coordinator"
+COORDINATOR_MP_LEGACY = "coordinator-claude"
+COORDINATOR_MP_NAMES: Tuple[str, ...] = (COORDINATOR_MP, COORDINATOR_MP_LEGACY)
+COORDINATOR_GITHUB_REPO = "dbc-oduffy/agent-coordinator"
 
 _REGISTRY_LINE_RE = re.compile(r'^"?([^"=]+)"?\s*=\s*"([^"]*)"')
 
@@ -138,12 +147,18 @@ def resolve_registry_paths(env: Optional[Dict[str, str]] = None) -> List[str]:
     `coordinator_core._settings_home.machine_local_dir()`'s precedence:
     COORDINATOR_SETTINGS_HOME, falling back to CLAUDE_HOME, falling back to the
     platform home directory (expanduser — USERPROFILE on Windows, HOME or the
-    passwd entry on POSIX). Kept inline (not imported) to preserve this module's
-    dependency-light hook posture."""
+    passwd entry on POSIX). The directory-name choice comes from
+    `_settings_home.default_settings_home`; the rest is kept inline to preserve
+    this module's dependency-light hook posture."""
     env = env if env is not None else dict(os.environ)
-    settings_home = env.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        env.get("CLAUDE_HOME") or os.path.expanduser("~"), ".coordinator-claude-settings"
-    )
+    base = env.get("CLAUDE_HOME") or os.path.expanduser("~")
+    settings_home = env.get("COORDINATOR_SETTINGS_HOME") or str(default_settings_home(Path(base)))
+    legacy_default = os.path.join(base, LEGACY_SETTINGS_DIR_NAME)
+    new_default = os.path.join(base, SETTINGS_DIR_NAME)
+    if os.path.normcase(os.path.normpath(settings_home)) == os.path.normcase(
+        os.path.normpath(legacy_default)
+    ) and os.path.exists(new_default):
+        settings_home = new_default
     machine_local = os.path.join(settings_home, "machine-local")
     return [
         os.path.join(machine_local, "registry.local.toml"),
@@ -313,38 +328,40 @@ def self_heal_coordinator_marketplace(
     claude_home: str,
     now_iso: str,
 ) -> Tuple[bool, Optional[str]]:
-    """Rewrite a clone-bound coordinator-claude directory-source entry to the
-    public GitHub source when the clone path is gone but the payload is
-    still cached. Conservative: leaves an existing/reachable directory
-    source and any CLAUDE_HOME-relative source untouched.
+    """Rewrite a clone-bound coordinator directory-source entry (under the
+    current or legacy marketplace name) to the public GitHub source when the
+    clone path is gone but the payload is still cached. Conservative: leaves
+    an existing/reachable directory source and any CLAUDE_HOME-relative
+    source untouched.
 
     Returns (changed, warning_message_or_None).
     """
-    coord_entry = existing_km.get(COORDINATOR_MP)
-    if not isinstance(coord_entry, dict):
-        return False, None
+    for mp_name in COORDINATOR_MP_NAMES:
+        coord_entry = existing_km.get(mp_name)
+        if not isinstance(coord_entry, dict):
+            continue
 
-    coord_src = coord_entry.get("source", {})
-    if not (isinstance(coord_src, dict) and coord_src.get("source") == "directory"):
-        return False, None
+        coord_src = coord_entry.get("source", {})
+        if not (isinstance(coord_src, dict) and coord_src.get("source") == "directory"):
+            continue
 
-    coord_path = coord_src.get("path", "")
-    cache_present = os.path.isdir(os.path.join(plugins_dir, "cache", COORDINATOR_MP))
-    claude_home_prefix = os.path.abspath(claude_home) + os.sep
-    path_under_claude_home = bool(coord_path) and os.path.abspath(coord_path).startswith(claude_home_prefix)
+        coord_path = coord_src.get("path", "")
+        cache_present = os.path.isdir(os.path.join(plugins_dir, "cache", mp_name))
+        claude_home_prefix = os.path.abspath(claude_home) + os.sep
+        path_under_claude_home = bool(coord_path) and os.path.abspath(coord_path).startswith(claude_home_prefix)
 
-    if coord_path and not os.path.exists(coord_path) and cache_present and not path_under_claude_home:
-        existing_km[COORDINATOR_MP] = {
-            "source": {"source": "github", "repo": COORDINATOR_GITHUB_REPO},
-            "installLocation": os.path.join(plugins_dir, "marketplaces", COORDINATOR_MP),
-            "lastUpdated": now_iso,
-        }
-        warning = (
-            "[platform-localize] repaired coordinator-claude marketplace: "
-            "clone-bound directory source '%s' is missing; rewrote to GitHub "
-            "source (run /reload-plugins to reload)\n" % coord_path
-        )
-        return True, warning
+        if coord_path and not os.path.exists(coord_path) and cache_present and not path_under_claude_home:
+            existing_km[mp_name] = {
+                "source": {"source": "github", "repo": COORDINATOR_GITHUB_REPO},
+                "installLocation": os.path.join(plugins_dir, "marketplaces", mp_name),
+                "lastUpdated": now_iso,
+            }
+            warning = (
+                "[platform-localize] repaired %s marketplace: "
+                "clone-bound directory source '%s' is missing; rewrote to GitHub "
+                "source (run /reload-plugins to reload)\n" % (mp_name, coord_path)
+            )
+            return True, warning
 
     return False, None
 
@@ -352,7 +369,7 @@ def self_heal_coordinator_marketplace(
 def _prune_stale_directory_entries(existing_km: Dict[str, Any], marketplace_dirs: Dict[str, str]) -> bool:
     stale_keys: List[str] = []
     for mp_name, entry in existing_km.items():
-        if mp_name == COORDINATOR_MP:
+        if mp_name in COORDINATOR_MP_NAMES:
             continue
         if not isinstance(entry, dict):
             continue

@@ -840,7 +840,9 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
             result["evicted_targets"] = dropped
         if result["status"] == "pass":
             result["status"] = "pass-with-skips"
-    infra = _test_infra_failure(root, artifacts, targets, measured)
+    owned_paths = {p for key in ("review_declared_paths", "review_code_paths") for p in (manifest.get(key) or [])
+                   if isinstance(p, str)}
+    infra = _test_infra_failure(root, artifacts, targets, measured, owned_paths=owned_paths)
     if infra:
         result["test_infra_failure"] = infra
         result["status"] = "error"
@@ -853,10 +855,17 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
 _PYTEST_USAGE, _PYTEST_NO_TESTS = 4, 5
 
 
-def _test_infra_failure(root: Path, artifacts: Path, targets: list[str], measured: dict) -> dict | None:
+_FIXABLE_ZERO_RUN_CAUSES = frozenset({"own_delta_missing", "run_owned_collection_failure", "collection-failure"})
+
+
+def _test_infra_failure(root: Path, artifacts: Path, targets: list[str], measured: dict,
+                        owned_paths: "set[str] | frozenset[str]" = frozenset()) -> dict | None:
     """A typed `test_infra_failure` when pytest exited 4 (usage error, e.g. a named target is missing) or
     5 (nothing collected) on the explicitly named `targets`; None otherwise. Invariant: an explicit target
-    that ran nothing is never a pass or a vacuous verdict; the failure names the argv and the bad targets."""
+    that ran nothing is never a pass or a vacuous verdict; the failure names the argv and the bad targets.
+    `fixable` is true when a fix leg can change the outcome: a bad target is a file the run owns, the leg's
+    `zero_run_cause` is own_delta_missing or a collection failure, or every bad target is on disk yet collected
+    nothing. It is false for a missing target the run did not write (the targeted set is stale, not the code)."""
     phases = measured.get("pytest_phases") or []
     codes = [p.get("exit_code") for p in phases if isinstance(p, dict)] or [measured.get("pytest_exit_code")]
     bad_code = next((c for c in codes if c in (_PYTEST_USAGE, _PYTEST_NO_TESTS)), None)
@@ -871,7 +880,14 @@ def _test_infra_failure(root: Path, artifacts: Path, targets: list[str], measure
     except (OSError, ValueError):
         argv = None
     meaning = "usage error" if bad_code == _PYTEST_USAGE else "no tests collected"
+    bad_files = [t.split("::", 1)[0] for t in bad]
+    fixable = (
+        any(f in owned_paths for f in bad_files)
+        or measured.get("zero_run_cause") in _FIXABLE_ZERO_RUN_CAUSES
+        or all((root / f).exists() for f in bad_files)
+    )
     return {"kind": "test_infra_failure", "pytest_exit_code": bad_code, "argv": argv, "bad_targets": bad,
+            "fixable": fixable,
             "summary": f"test_infra_failure: pytest exit {bad_code} ({meaning}) for target(s): {', '.join(bad)}"}
 
 

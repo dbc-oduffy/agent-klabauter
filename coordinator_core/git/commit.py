@@ -95,7 +95,8 @@ from coordinator_core.git.content_hash import (
     _repo_autocrlf_true,
     _text_attribute_pinned,
 )
-from coordinator_core.git.git_index import parse_index_identity
+# Alias keeps the phase name `commit.parse_index_identity` that commit_leg_profile.py and its baselines key on.
+from coordinator_core.git.git_index import locate_selective, scoped_index_identity as parse_index_identity
 from coordinator_core.git.git_objects import (
     _obj_path,
     _ref_exists_loose_or_packed,
@@ -109,7 +110,7 @@ from coordinator_core.git.git_objects import (
     object_batch,
     write_object,
 )
-from coordinator_core.git.git_state import IndexParseError, head_blobs, head_branch, head_sha, head_tree_sha, index_read_cache_scope, read_commit, read_index, read_tree_spine
+from coordinator_core.git.git_state import IndexParseError, head_blobs, head_branch, head_sha, head_tree_sha, index_read_cache_scope, index_scope_drop, read_commit, read_index, read_tree_spine
 from coordinator_core.git import published_tree_classification
 from coordinator_core.git import rollback_check
 from coordinator_core.git.worktree_sync import sync_landed_paths
@@ -1887,10 +1888,12 @@ def commit_paths(
         )
         if merge_refused:
             raise CommitRefused(merge_refused)
-    staged = parse_index_identity(
-        repo, wanted=set(path_list), with_flags=True,
-        unmerged_out=set() if merge_view is not None else None,
-    )
+    staged_unmerged = set() if merge_view is not None else None
+    staged = locate_selective(repo, set(path_list), with_flags=True, unmerged_out=staged_unmerged)
+    if staged is None:
+        staged = parse_index_identity(
+            repo, wanted=set(path_list), with_flags=True, unmerged_out=staged_unmerged,
+        )
 
     declared_modes = {k.replace("\\", "/"): v for k, v in (modes or {}).items()}
     assembled: Dict[str, object] = {}
@@ -2370,6 +2373,8 @@ def commit_paths(
         prepared.publish()
     except index_write.IndexWriteError as exc:
         publish_error = exc
+    finally:
+        index_scope_drop()
 
     if merge_view is not None:
         # The ref move concluded the merge; a splice failure below must not leave MERGE_HEAD
@@ -2785,7 +2790,10 @@ def stage_paths_in_process(
     for raw_path in deleted_paths:
         updates[_index_key(root, raw_path)] = index_write.ABSENT
     if updates:
-        index_write.splice_index(repo, updates)
+        try:
+            index_write.splice_index(repo, updates)
+        finally:
+            index_scope_drop()
     return tuple(staged)
 
 
@@ -2819,7 +2827,9 @@ def refresh_stat_in_process(repo: Union[str, Path], paths: Sequence[str]) -> Tup
     keys = {_index_key(root, raw_path) for raw_path in paths}
     if not keys:
         return ()
-    existing = parse_index_identity(repo, wanted=keys)
+    existing = locate_selective(repo, keys)
+    if existing is None:
+        existing = parse_index_identity(repo, wanted=keys)
     autocrlf_true: Optional[bool] = None
     updates: Dict[str, object] = {}
     for p in sorted(keys):
@@ -2853,5 +2863,8 @@ def refresh_stat_in_process(repo: Union[str, Path], paths: Sequence[str]) -> Tup
         if hashlib.sha1(header + data).hexdigest() == entry.sha:
             updates[p] = (entry.mode, entry.sha)
     if updates:
-        index_write.splice_index(repo, updates)
+        try:
+            index_write.splice_index(repo, updates)
+        finally:
+            index_scope_drop()
     return tuple(sorted(updates))

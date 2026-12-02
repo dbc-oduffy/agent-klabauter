@@ -14,7 +14,6 @@ from coordinator_core.ops.dispatch_emit import emit as _emit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     BELT_CAUSE_AGENT_FAILED,
     BELT_CAUSE_AGENT_MISSING,
-    BELT_CAUSE_ALIGNMENT_FINDING,
     BELT_CAUSE_DECLARATION_MISSING,
     BELT_CAUSE_KNOWLEDGE_GAP,
     BELT_CAUSE_OUTPUT_MALFORMED,
@@ -37,7 +36,7 @@ _RESEARCH_HEAD = (
     "You answer one commission the pre-planning research belt raised. Research it and cite what you found; do not plan or build.\n\n"
 )
 _RESEARCH_TAIL = (
-    '\nWrite one JSON file at output_path: {"schema": "research-answer", "commission_id": "<the commission id>", '
+    '\nWrite one JSON file at output_path: {"schema": "research-answer", "commission_id": "<the full commission id from the commission line, plugin prefix included, verbatim>", '
     '"answer": "<text>", "cites": ["<path:line or URL>", ...]} with at least one cite. With no source given, search the topic; '
     "degraded semantic search (census_in_progress) is not a reason to answer low: use structural and file reads. "
     "Reply DONE with the path, or ABSTAIN with the reason you could not."
@@ -107,6 +106,11 @@ const _beltNextAction = (f, slot) => {
   }).filter(Boolean);
   return 'The research leg could not answer ' + (rows.length ? rows.join('; ') : 'the commissions the gate names') + ' (raised by the ' + f.plugin + ' provider). Answer them out of run, then refire the run.';
 };
+const _beltCut = (v) => {
+  const s = typeof v === 'string' ? v : (v && typeof v === 'object' && typeof v.stdout === 'string' ? v.stdout : '');
+  if (!/^\s*\{/.test(s)) return false;
+  try { JSON.parse(s); return false; } catch (e) { return true; }
+};
 const _beltUnwrap = (v) => {
   let cur = v;
   for (let i = 0; i < 4; i++) {
@@ -131,8 +135,19 @@ async function _beltGate(params, phase) {
   if (typeof engineOp === 'function') return await engineOp(__OP__, params);
   const r = await agent(__RELAY_HEAD__ + _beltOpCmd(__OP__, params) + __RELAY_TAIL__ + (typeof _beltSidecar === 'string' ? _beltSidecar : ''),
     { label: 'research-belt-gate', phase, agentType: __RELAY_TYPE__, __RELAY_MODEL__, effort: __RELAY_EFFORT__, op_id: __OP__,
-      schema: { type: 'object', properties: { stdout: { type: 'string', description: 'the command stdout, byte for byte' } },
-        required: ['stdout'], additionalProperties: true } });
+      schema: { type: 'object', properties: {
+        verdict: { type: 'string', description: "the command's JSON field verdict, copied exactly" },
+        cause: { type: ['string', 'null'] }, plugin: { type: ['string', 'null'] }, headers_skipped: { type: 'integer' }, reason: { type: 'string' }, message: { type: 'string' },
+        decision_ids: { type: 'array', items: { type: 'string' } }, low_confidence_ids: { type: 'array', items: { type: 'string' } },
+        gap_ids: { type: 'array', items: { type: 'string' } }, answered_ids: { type: 'array', items: { type: 'string' } },
+        answers_dir: { type: 'string' }, written: { type: 'array', items: { type: 'string' } }, ok: { type: 'boolean' }, error: { type: 'string' },
+        carried: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        commissions: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        thin: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        findings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        skipped: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        stdout: { type: 'string', description: 'the command stdout, byte for byte' } },
+        required: ['verdict'], additionalProperties: true } });
   return r;
 }
 const _beltRead = (raw) => {
@@ -184,7 +199,8 @@ async function _beltLeg(slot, providers, promptOf, opts) {
   let gate = null;
   if (__GATE_ON__) {
     const params = { run_id: _runId, slot, sizing: _sizingRel, repo_root: REPO_ROOT, research: !!opts.research,
-      providers: ran.map((p) => ({ plugin: p.plugin, agent_type: p.agent_type, ...(p.output_contract ? { output_contract: p.output_contract } : {}) }))__TSHIRT_PARAM__ };
+      providers: ran.map((p) => ({ plugin: p.plugin, agent_type: p.agent_type, ...(p.output_contract ? { output_contract: p.output_contract } : {}) }))__TSHIRT_PARAM__,
+      ...(Array.isArray(opts.writes) ? { writes: opts.writes.map(String) } : {}) };
     try {
       gate = _beltRead(await _beltGate(params, opts.phase));
       if (slot === 'pre-planning' && gate && gate.verdict === 'research_leg') gate = await _beltResearch(gate, params, opts);
@@ -193,7 +209,9 @@ async function _beltLeg(slot, providers, promptOf, opts) {
     if (gate !== null || !failures.length) {
       const verdict = gate && typeof gate === 'object' ? gate.verdict : null;
       if (gate && gate.relay_unparseable) {
-        failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'relay_unparseable', reason: 'the op-relay reply could not be read as the gate verdict: ' + _beltQuote(gate.raw) });
+        failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'relay_unparseable', reason: (_beltCut(gate.raw)
+          ? 'the op-relay reply was cut off mid-JSON (relay truncation), so no gate verdict was read; re-run the op or re-dispatch the relay: '
+          : 'the op-relay reply could not be read as the gate verdict: ') + _beltQuote(gate.raw) });
       } else if (typeof verdict !== 'string' || !verdict) {
         failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'gate_failed', reason: 'the research-belt gate returned no verdict: ' + _beltQuote(gate) });
       } else if (verdict !== 'ok') {
@@ -266,10 +284,11 @@ def prelude_js(
     if not (list(pre_providers) or list(end_providers) or mandatory):
         return []
     relay_head = (
-        "Run exactly this one command and return its stdout, byte for byte, as the stdout field of your structured reply: "
+        "Run exactly this one command. Its stdout is one JSON object: copy each of its top-level fields into the field of the same name in your "
+        "structured reply (verdict first; arrays and objects whole, never summarized or shortened, however long), and put the stdout byte for byte in the stdout field: "
     )
     relay_tail = f" {_emit._INVOKE_LITERAL_CLAUSE} {_emit._INDETERMINATE_RECONCILE_CLAUSE}"
-    causes = [*_CAUSES, BELT_CAUSE_DECLARATION_MISSING, BELT_CAUSE_ALIGNMENT_FINDING] if mandatory else list(_CAUSES)
+    causes = [*_CAUSES, BELT_CAUSE_DECLARATION_MISSING] if mandatory else list(_CAUSES)
     text = (
         _HELPERS_JS.replace("__GATE_ON__", "ran.length || (opts.mandatory && !failures.length && !skipped.length)" if mandatory else "ran.length")
         .replace("__TSHIRT_PARAM__", ", tshirt: opts.tshirt ?? null" if mandatory else "")
@@ -310,7 +329,12 @@ def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str) -> str:
         "You are the plugin-declared pre-planning research agent for this run. Research the facts the work below "
         "depends on from your corpus before any plan is written, and record the decisions it needs. Do not plan or build. "
         "Degraded semantic search (census_in_progress) is not a reason to mark a decision low: use structural and file reads, "
-        "and name a commission for what stays unanswered."
+        "and name a commission for what stays unanswered. "
+        "When semantic search reports census_in_progress or 0 files indexed and structural reads also yield nothing, "
+        "write \"rag_degraded\": \"<the health line>\" in research-found-material.json and one thin_corpus row "
+        "{topic, owner, note}; never leave findings and thin_corpus both empty without it. "
+        "Pin each findings cite to the commit it was read at by appending @<sha> (path:line@<sha>). "
+        "Add \"bearing\": false to a findings row that does not bear on the change the ask names; the gate drops it before publishing."
     )
     return (
         "(p) => {\n"
@@ -343,7 +367,10 @@ def _end_prompt_js(repo_root: str, ask_text: str, run_dir_js: str, changed_js: s
         f"        + 'changed paths: ' + ({changed_js}).join(', ') + '\\n'\n"
         "        + 'research-found-material.json: ' + found + ' (when no such file exists say so in the report and record the missing input)\\n'\n"
         f"        + 'output_path: ' + {run_dir_js} + '/end-of-run/' + p.plugin + '.md\\n\\n'\n"
-        "        + 'Write the report at output_path with one PASS, FINDING or MISS rubric line per check. Reply DONE with the path, or ABSTAIN with the reason.';\n"
+        "        + 'Write the report at output_path with one PASS, FINDING or MISS rubric line per check; never put PASS, FINDING or MISS on a section header. '\n"
+        "        + 'Use MISS, or a FINDING that says unsourced or undisclosed, only for a UE claim in the changed paths that cites no source and is not disclosed as unsourced. '\n"
+        "        + 'Start a line with belt-self: when it is about the research material itself (a cite with no sha pin, a cite that does not bear on the change, a probe that was not run) rather than about the changed paths. '\n"
+        "        + 'Label any other observation minor or disclosed. Reply DONE with the path, or ABSTAIN with the reason.';\n"
         "    }"
     )
 
@@ -402,7 +429,7 @@ def end_of_run_leg_js(
 ) -> list[str]:
     """The end-of-run leg: aligner agents run in parallel, the gate settles once, and a failure sets `_halted`.
 
-    Aligner findings are carried on `_beltReport.findings` and halt only where the gate op says so (a UE repo at M or above); a gate failure (agent_failed, output_missing, output_malformed) does. `changed_paths_js` is a JS
+    Aligner findings are carried on `_beltReport.findings` and never halt (a belt-self row, or any row on a diff with no UE path, carries halting false; the leg passes the changed paths to the gate); a gate failure (agent_failed, output_missing, output_malformed) does. `changed_paths_js` is a JS
     array expression of the final changed paths. `[]` with no provider unless `mandatory`
     (the gate call alone, carrying the `tshirt_js` expression).
     """
@@ -412,7 +439,7 @@ def end_of_run_leg_js(
     call = (
         "await _beltLeg('end-of-run', "
         f"{_providers_js(provs)}, {_end_prompt_js(repo_root, ask_text, run_dir_js, changed_paths_js)}, "
-        f"{{ phase: {_lit(phase)}, research: false, spawn: true{_mandatory_opts(mandatory, tshirt_js)} }});"
+        f"{{ phase: {_lit(phase)}, research: false, spawn: true, writes: {changed_paths_js}{_mandatory_opts(mandatory, tshirt_js)} }});"
     )
     return _leg(call)
 

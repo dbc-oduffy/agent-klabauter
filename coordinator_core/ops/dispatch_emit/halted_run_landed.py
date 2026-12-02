@@ -50,7 +50,7 @@ ledger names it as ``resumed_from``. The write and the release of ``after`` succ
 ``run_close.sibling_release``'s; this op never writes the sibling status file itself. A solo run has
 no sibling status: its halt marker (``halted_run``) is read and rewritten to ``landed`` instead, and
 the reply names that tracked path as ``recorded``; a sibling run's still-``halted`` marker is flipped
-the same way. The records the flip writes (``halted.json``, ``run-stage.json``, under ``state/``) are
+the same way. The cross-box record the flip writes (``halted.json``, under ``state/``; ``run-stage.json``, ``resume.json`` and ``prompts/`` stay local) is
 committed in the same op as one scoped commit naming the run; the reply carries ``records_commit`` (its
 sha), or ``records_commit_error`` when the commit refused (the landed write stands). That commit also
 carries ``Checkpoint-Run-Closed:`` for the run's own checkpoint bases (``landing_integrity.closing_bases``: manifest,
@@ -314,7 +314,7 @@ def _commit_records(
     root: Path, run_id: str, record_dir: Path, sha: str, verified: bool = False, allow_empty: bool = False,
     claims: Optional[dict] = None, covered: Optional[set] = None,
 ) -> dict:
-    """Commit the landed flip's record files (halted.json, run-stage.json) plus every other changed or untracked path in the run's record dir (prompts/, resume.json) in one scoped commit naming *run_id*, via ``commit_close_records``.
+    """Commit the landed flip's cross-box records (`is_cross_box_record`: halted.json, kept.json; run-stage.json, resume.json and prompts/ stay local) in one scoped commit naming *run_id*, via ``commit_close_records``.
 
     ``verified`` (the sha was checked an ancestor of HEAD) adds ``Checkpoint-Run-Closed:`` trailers for the run's bases.
     *claims* (a ``_verify`` echo) adds ``Withheld-Dropped:`` / ``Withheld-Foreign:`` trailers for the paths the caller voided.

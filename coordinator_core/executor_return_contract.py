@@ -42,6 +42,7 @@ standalone constant.
 
 from typing import Sequence
 
+from coordinator_core.ops.dispatch_emit.bg_isolation import INBAND_CLAUSE
 from coordinator_core.ops.dispatch_emit.executor_economy import CHECKPOINT_STATUS
 
 __all__ = [
@@ -57,18 +58,27 @@ __all__ = [
 #: `writes:` (the emitted path) includes that report path IN the list it
 #: substitutes for `[list]`, rather than this module carrying a carve-out.
 FOOTPRINT_CONSTRAINT_TEMPLATE = (
-    "You MUST NOT create or modify any file outside this footprint: "
-    "[list]. If you discover you need to, STOP and report back via the "
-    "DONE summary with status BLOCKED. Create and edit each of those files "
+    "This footprint is the planned set of files, not a fence: [list]. "
+    "Create and edit each of those files "
     "with Write/Edit: the write tools record the content fingerprint the "
-    "commit checks. Only when the harness itself denies the Write tool on a "
-    "path in this footprint, write that path with a quoted Bash heredoc, "
-    "never skip it, and name it in your report. A path already written with "
+    "commit checks. A file outside it that the work needs is created or "
+    "edited with Write/Edit too, never skipped, and named in your DONE "
+    "summary; STOP and report back via the DONE summary with status BLOCKED "
+    "only when that path is edit-guarded (CLAUDE.md, AGENTS.md or another "
+    "doctrine file) or a coordinator guard denies the write. Only when the "
+    "harness denies the Write tool on a path in this footprint with "
+    "\"Subagents should return findings as text\", write "
+    "that path with a quoted Bash heredoc, never skip it, and name it in your "
+    "report; a background-isolation refusal is not that denial and follows "
+    "the in-band reply rule. A path already written with "
     "Write is never overwritten through Bash: the commit refuses that as "
     "blob drift. A coordinator guard's denial stays a stop. Never use sed, "
     "tee or redirection to edit. Bash stays correct for reading, searching "
     "and running tests. If a Bash write already happened, name those paths "
-    "in your report."
+    "in your report. A declared path a CLI writes is claimed after the CLI "
+    "exits with `coordinator-invoke dispatch.claim_cli_write "
+    "'{\"run_id\":..,\"row_id\":..,\"path\":..,\"cli\":..,\"agent_id\":..}'`, "
+    "never read back through Write."
 )
 
 
@@ -180,6 +190,6 @@ def done_summary_constraint(
         "a commit SHA — your changes are still uncommitted when you write "
         f"this summary. Reply EXACTLY `<STATUS>: {output_path_template}`, "
         "where <STATUS> is the status your summary records — `DONE`, "
-        "`PARTIAL`, or `BLOCKED`."
-        f"{reply_tail}{checkpoint_tail}"
+        "`PARTIAL`, or `BLOCKED`; the in-band form below is the one exception."
+        f"{reply_tail}{checkpoint_tail} {INBAND_CLAUSE}"
     )

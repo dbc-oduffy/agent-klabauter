@@ -276,6 +276,67 @@ def test_prune_removes_stale_directory_entry_but_keeps_url_sourced(tmp_path):
     assert "url-mp" in existing_km
 
 
+def test_prune_never_removes_agent_coordinator_entry():
+    existing_km = {
+        "agent-coordinator": {"source": {"source": "directory", "path": "/gone"}},
+        "other-dir-mp": {"source": {"source": "directory", "path": "/gone"}},
+    }
+    changed = pl._prune_stale_directory_entries(existing_km, {})
+    assert changed is True
+    assert "agent-coordinator" in existing_km
+    assert "other-dir-mp" not in existing_km
+
+
+def test_self_heal_rewrites_agent_coordinator_clone_bound_entry(tmp_path):
+    plugins_dir = tmp_path / "plugins"
+    (plugins_dir / "cache" / "agent-coordinator").mkdir(parents=True)
+    existing_km = {
+        "agent-coordinator": {
+            "source": {"source": "directory", "path": "/nonexistent/clone/path"},
+            "installLocation": "/nonexistent/clone/path",
+            "lastUpdated": "2020-01-01T00:00:00.000Z",
+        }
+    }
+    changed, warning = pl.self_heal_coordinator_marketplace(
+        existing_km, str(plugins_dir), str(tmp_path), "2026-07-17T00:00:00.000Z"
+    )
+    assert changed is True
+    assert warning is not None and "repaired agent-coordinator" in warning
+    healed = existing_km["agent-coordinator"]
+    assert healed["source"] == {"source": "github", "repo": "dbc-oduffy/agent-coordinator"}
+    assert healed["installLocation"] == str(plugins_dir / "marketplaces" / "agent-coordinator")
+
+
+def test_self_heal_leaves_agent_coordinator_without_cache_untouched(tmp_path):
+    plugins_dir = tmp_path / "plugins"
+    plugins_dir.mkdir()
+    existing_km = {
+        "agent-coordinator": {"source": {"source": "directory", "path": "/nonexistent/clone/path"}}
+    }
+    before = json.dumps(existing_km, sort_keys=True)
+    changed, warning = pl.self_heal_coordinator_marketplace(
+        existing_km, str(plugins_dir), str(tmp_path), "2026-07-17T00:00:00.000Z"
+    )
+    assert changed is False and warning is None
+    assert json.dumps(existing_km, sort_keys=True) == before
+
+
+def test_self_heal_rewrites_legacy_coordinator_claude_clone_bound_entry(tmp_path):
+    plugins_dir = tmp_path / "plugins"
+    (plugins_dir / "cache" / "coordinator-claude").mkdir(parents=True)
+    existing_km = {
+        "coordinator-claude": {
+            "source": {"source": "directory", "path": "/nonexistent/clone/path"},
+        }
+    }
+    changed, warning = pl.self_heal_coordinator_marketplace(
+        existing_km, str(plugins_dir), str(tmp_path), "2026-07-17T00:00:00.000Z"
+    )
+    assert changed is True
+    assert warning is not None and "repaired coordinator-claude" in warning
+    assert existing_km["coordinator-claude"]["source"]["source"] == "github"
+
+
 def test_prune_never_removes_coordinator_claude_entry():
     existing_km = {
         "coordinator-claude": {"source": {"source": "directory", "path": "/gone"}},
@@ -401,12 +462,12 @@ def test_read_registry_per_key_precedence(tmp_path):
 
 def test_resolve_registry_paths_settings_home_not_claude_home(tmp_path, monkeypatch):
     """The registry resolves under SETTINGS-HOME
-    (${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings/machine-local), never
+    (${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings/machine-local), never
     <claude_home>/machine-local -- the claude-home-vs-settings-home trap this
     module previously carried (see module docstring)."""
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
-    ml = os.path.join(str(tmp_path), ".coordinator-claude-settings", "machine-local")
+    ml = os.path.join(str(tmp_path), ".agent-coordinator-settings", "machine-local")
     assert pl.resolve_registry_paths() == [
         os.path.join(ml, "registry.local.toml"),
         os.path.join(ml, "registry.toml"),
@@ -415,4 +476,28 @@ def test_resolve_registry_paths_settings_home_not_claude_home(tmp_path, monkeypa
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(override))
     assert pl.resolve_registry_paths()[0] == os.path.join(
         str(override), "machine-local", "registry.local.toml"
+    )
+
+
+def test_resolve_registry_paths_follows_the_pinned_resolver_for_both_directory_names(tmp_path, monkeypatch):
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    legacy = tmp_path / ".coordinator-claude-settings"
+    legacy.mkdir()
+    assert pl.resolve_registry_paths()[0] == os.path.join(
+        str(legacy), "machine-local", "registry.local.toml"
+    )
+    new = tmp_path / ".agent-coordinator-settings"
+    new.mkdir()
+    assert pl.resolve_registry_paths()[0] == os.path.join(
+        str(new), "machine-local", "registry.local.toml"
+    )
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(legacy))
+    assert pl.resolve_registry_paths()[0] == os.path.join(
+        str(new), "machine-local", "registry.local.toml"
+    )
+    other = tmp_path / "elsewhere"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(other))
+    assert pl.resolve_registry_paths()[0] == os.path.join(
+        str(other), "machine-local", "registry.local.toml"
     )

@@ -39,7 +39,8 @@ def owes_basis(provider: Any) -> bool:
 SIZING_ORDER = ("XS", "S", "M", "L", "XL", "XXL")
 _MIN_SIZING = {SLOT_PRE_PLANNING: SIZING_ORDER, SLOT_END_OF_RUN: SIZING_ORDER[:4]}
 _TRIGGER_KINDS = ("ue-territory", "path-segment", "path-suffix", "repo-holds", "ancestor-holds")
-_UE_SUFFIXES = (".uplugin", ".uproject")
+_PROJECT_SUFFIXES = (".uplugin", ".uproject")
+_UE_SUFFIXES = _PROJECT_SUFFIXES + (".cpp", ".h", ".hpp", ".inl", ".cs", ".uasset", ".umap")
 _SELECTS = re.compile(r"^[a-z0-9-]+:[a-z0-9-]+$")
 _ALLOWED_KEYS = {
     SLOT_PRE_PLANNING: {"schema", "schema_version", "selects", "model", "min_sizing", "research_items_any_size", "output_contract", "write_triggers"},
@@ -62,14 +63,17 @@ def _parts(raw: Any) -> list[str]:
     return [p for p in PurePosixPath(str(raw).replace("\\", "/")).parts if p not in ("/", ".")]
 
 
-def _ue_territory(writes: Sequence[str], root: Path) -> bool:
-    if _holds(root, "*.uproject") or ue_route_source.is_ue_repo(root):
-        return True
+def writes_touch_ue_surface(writes: Sequence[str], root: Path, *, source_files: bool = True) -> bool:
+    """Whether any repo-relative write is a UE surface: under a `Plugins` segment, a file with a `_UE_SUFFIXES` extension (`.uplugin`, `.uproject`, C++/C# source, `.uasset`, `.umap`), or beneath a `.uplugin` holder.
+
+    `source_files=False` narrows the extensions to `.uplugin`/`.uproject`.
+    """
+    suffixes = _UE_SUFFIXES if source_files else _PROJECT_SUFFIXES
     for raw in writes:
         parts = _parts(raw)
         if not parts:
             continue
-        if any(p.lower() == "plugins" for p in parts) or parts[-1].lower().endswith(_UE_SUFFIXES):
+        if any(p.lower() == "plugins" for p in parts) or parts[-1].lower().endswith(suffixes):
             return True
         top = len(parts) if str(raw).replace("\\", "/").endswith("/") else len(parts) - 1
         if any(_holds(root.joinpath(*parts[:d]), "*.uplugin") for d in range(top, 0, -1)):
@@ -77,12 +81,22 @@ def _ue_territory(writes: Sequence[str], root: Path) -> bool:
     return False
 
 
-def trigger_fires(trigger: dict, writes: Sequence[str], repo_root: Any) -> bool:
-    """Whether one write trigger matches the repo-relative `writes` under `repo_root` (the five DoE kinds)."""
+def _ue_territory(writes: Sequence[str], root: Path, *, repo_wide: bool = True) -> bool:
+    ue_repo = _holds(root, "*.uproject") or ue_route_source.is_ue_repo(root)
+    if repo_wide and ue_repo:
+        return True
+    return writes_touch_ue_surface(writes, root, source_files=ue_repo and not repo_wide)
+
+
+def trigger_fires(trigger: dict, writes: Sequence[str], repo_root: Any, *, repo_wide: bool = True) -> bool:
+    """Whether one write trigger matches the repo-relative `writes` under `repo_root` (the five DoE kinds).
+
+    `repo_wide=False` makes `ue-territory` fire on the writes' UE surface alone, not on the repo being a UE repo.
+    """
     kind, value = trigger.get("kind"), trigger.get("value")
     root = Path(repo_root)
     if kind == "ue-territory":
-        return _ue_territory(writes, root)
+        return _ue_territory(writes, root, repo_wide=repo_wide)
     if kind == "repo-holds":
         return isinstance(value, str) and _holds(root, value)
     if not isinstance(value, str):
@@ -187,7 +201,9 @@ def resolve(
     `missing` when the selected agent is not installed (kept, never dropped). A pre-planning provider also
     carries `output_contract` (`json-only` or `json-and-basis`) when its declaration names one; absent, it owes
     `corpus-basis.md` as before (`owes_basis`). An invalid declaration is
-    skipped into `issues`; nothing here raises. Gate on size with `size_allows`.
+    skipped into `issues`; nothing here raises. Gate on size with `size_allows`. Either slot, given
+    non-empty `writes`, selects a `ue-territory` declaration by the writes' UE surface
+    (`writes_touch_ue_surface`), not by the repo alone; with no `writes` the repo decides.
     """
     if slot not in DECLARATION_FILE:
         return {"providers": [], "issues": [f"unknown research-belt slot {slot!r}"]}
@@ -221,7 +237,8 @@ def resolve(
             continue
         try:
             triggers = doc["write_triggers"]
-            fired = [t for t in triggers if trigger_fires(t, write_list, repo_root)]
+            by_diff = bool(write_list)
+            fired = [t for t in triggers if trigger_fires(t, write_list, repo_root, repo_wide=not by_diff)]
             if not fired:
                 continue
             agent_type = doc["selects"]

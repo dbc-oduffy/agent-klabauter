@@ -280,6 +280,7 @@ def grok_live_payload(work, tag, lane=True):
         prepare_nag_repo(repo, sid)
     else:
         repo.mkdir()
+        _git(repo, "init", "-q")
     tool_input = {"file_path": str(repo / "x.txt"), "old_string": "", "new_string": "x = 1\n" * 20}
     payload = {**GROK_PAYLOAD, "cwd": str(repo), "workspaceRoot": str(repo), "session_id": sid, "sessionId": sid,
                "tool_input": tool_input, "toolInput": tool_input}
@@ -626,6 +627,10 @@ def top_importtime(stderr_text, limit=10):
 
 def guard_row(host, nag_parent=None):
     payload_obj = dict(PAYLOADS[host])
+    if "cwd" in payload_obj and nag_parent is not None:
+        scratch_cwd = Path(tempfile.mkdtemp(prefix=f"guard-cwd-{host}-", dir=nag_parent))
+        _git(scratch_cwd, "init", "-q")
+        payload_obj.update(cwd=str(scratch_cwd), workspaceRoot=str(scratch_cwd))
     env = None
     if host == "grok" and nag_parent is not None:
         env = {**os.environ, "COORDINATOR_AGENT_PROVIDER": "grok"}
@@ -663,7 +668,13 @@ def main():
     scratch_parent = REPO / "scratch"
     scratch_parent.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="host-guard-cost-probe-", dir=scratch_parent))
+    start_cwd = os.getcwd()
     try:
+        # Rows that carry no cwd (agy, the shim import) resolve the session hub from the process cwd.
+        process_cwd = work / "process-cwd"
+        process_cwd.mkdir()
+        _git(process_cwd, "init", "-q")
+        os.chdir(process_cwd)
         home, warm_base = work / "settings-home", work / "warm-base"
         home.mkdir()
         warm_base.mkdir()
@@ -697,6 +708,7 @@ def main():
             print(json.dumps(imp))
         return 0
     finally:
+        os.chdir(start_cwd)
         shutil.rmtree(work, ignore_errors=True)
 
 

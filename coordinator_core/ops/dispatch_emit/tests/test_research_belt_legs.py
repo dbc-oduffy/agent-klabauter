@@ -124,6 +124,17 @@ def test_two_providers_both_run_and_the_gate_runs_once(tmp_path: Path) -> None:
 
 
 @needs_node
+def test_the_provider_prompt_instructs_rag_degraded_and_a_thin_row_and_keeps_the_not_low_rule(tmp_path: Path) -> None:
+    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt")]
+    out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
+    prompt = next(c["prompt"] for c in out["calls"] if c["kind"] == "agent")
+    assert '"rag_degraded": "<the health line>"' in prompt
+    assert "thin_corpus row" in prompt and "{topic, owner, note}" in prompt
+    assert "never leave findings and thin_corpus both empty" in prompt
+    assert "not a reason to mark a decision low" in prompt
+
+
+@needs_node
 def test_the_prompt_names_output_path_dir_sizing_root_and_ask(tmp_path: Path) -> None:
     provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt")]
     out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
@@ -142,6 +153,8 @@ def test_end_of_run_prompt_names_changed_paths_and_the_found_material_path(tmp_p
     assert "changed paths: Source/A.cpp, Source/B.h" in prompt
     assert f"research-found-material.json: {REPO}/state/warp/r1/research-found-material.json" in prompt
     assert f"output_path: {REPO}/state/warp/r1/end-of-run/alpha.md" in prompt
+    assert "never put PASS, FINDING or MISS on a section header" in prompt
+    assert "Label any other observation minor or disclosed" in prompt
     assert out["halted"] is None
 
 
@@ -255,6 +268,25 @@ def test_every_provider_abstaining_is_a_recorded_skip_never_a_halt(tmp_path: Pat
     assert out["basis"] == "" and out["found"] == ""
 
 
+def test_mandatory_with_no_provider_emits_both_legs_carrying_tshirt_and_without_it_nothing() -> None:
+    for leg in (_pre([], mandatory=True), _end([], mandatory=True)):
+        text = "\n".join(leg)
+        assert "mandatory: true, tshirt: _gate?.tshirt ?? null" in text
+    assert "tshirt: opts.tshirt ?? null" in "\n".join(legs.prelude_js([], [], mandatory=True))
+    assert "tshirt" not in "\n".join(legs.prelude_js([_prov("alpha")], []))
+    assert _pre([], mandatory=False) == [] and _end([], mandatory=False) == []
+    assert legs.prelude_js([], [], mandatory=False) == []
+
+
+@needs_node
+def test_a_mandatory_leg_with_no_provider_calls_the_gate_with_the_tshirt(tmp_path: Path) -> None:
+    body = _pre([], mandatory=True)
+    out = _run_mandatory(tmp_path, body, [], {})
+    ops = [c for c in out["calls"] if c["kind"] == "op"]
+    assert len(ops) == 1 and ops[0]["op"] == legs.OP_RESEARCH_BELT_GATE
+    assert ops[0]["params"]["providers"] == [] and "tshirt" in ops[0]["params"]
+
+
 @needs_node
 def test_a_mandatory_leg_whose_providers_all_abstain_does_not_call_the_gate(tmp_path: Path) -> None:
     provs = [_prov("alpha")]
@@ -315,6 +347,33 @@ def test_without_engine_op_one_op_relay_agent_runs_the_gate(tmp_path: Path) -> N
     assert f"coordinator-invoke {legs.OP_RESEARCH_BELT_GATE}" in relays[0]["prompt"]
     assert f" --repo '{REPO}'" in relays[0]["prompt"]
     assert out["halted"] is None and out["basis"]
+
+
+def _clip_inside_thin(gate: dict) -> str:
+    full = json.dumps({**gate, "thin": [{"owner": "ue-addon", "topic": "t" * 400} for _ in range(6)]})
+    return full[: full.index('"thin"') + 700]
+
+
+@needs_node
+def test_a_gate_reply_clipped_mid_json_is_named_relay_truncation_never_read_as_a_verdict(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    ok_clipped = _clip_inside_thin({k: v for k, v in _OK_GATE.items() if k not in ("thin", "findings")})
+    gap = {"verdict": "research_belt", "cause": "knowledge_gap", "plugin": "alpha", "reason": "thin"}
+    leg = json.dumps({"verdict": "research_leg", "commissions": [{"id": "alpha/G1", "question": "q" * 900}]})
+    for bad in (ok_clipped, {"stdout": ok_clipped}, _clip_inside_thin(gap), leg[:60], '{"verdict": "o'):
+        with pytest.raises(ValueError):
+            json.loads(bad if isinstance(bad, str) else bad["stdout"])
+        out = _run(tmp_path, _pre(provs), _stubs(bad, engine_op=False), pre=provs)
+        assert out["halted"]["cause"] == "relay_unparseable", bad
+        assert "relay truncation" in out["halted"]["reason"] and "re-run the op" in out["halted"]["reason"], bad
+
+
+@needs_node
+def test_an_unparseable_reply_that_is_not_cut_json_is_not_named_truncation(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    out = _run(tmp_path, _pre(provs), _stubs("not json at all", engine_op=False), pre=provs)
+    assert out["halted"]["cause"] == "relay_unparseable"
+    assert "relay truncation" not in out["halted"]["reason"]
 
 
 @needs_node
@@ -543,6 +602,7 @@ def test_a_research_leg_reply_spawns_one_specialist_per_commission_then_regates_
     assert [c["opts"]["label"] for c in specialists] == ["research-leg:alpha/G1", "research-leg:alpha/ground-D2"]
     first = specialists[0]["prompt"]
     assert "output_path: /repo/state/warp/r1/pre-planning/research-leg/alpha__G1.json" in first
+    assert "commission: alpha/G1" in first and "plugin prefix included, verbatim" in first
     assert "question: q1" in first and "suggested_sources: Engine/X.h" in first and "census_in_progress" in first
     ops = [c for c in out["calls"] if c["kind"] == "op"]
     assert len(ops) == 2 and "answers" not in ops[0]["params"] and ops[1]["params"]["answers"] is True
@@ -599,3 +659,82 @@ def test_the_end_of_run_slot_never_runs_the_research_leg(tmp_path: Path) -> None
     out = _run(tmp_path, _end(provs), _leg_stubs(_LEG_REPLY, _OK_GATE), end=provs)
     assert not [c for c in out["calls"] if c["kind"] == "agent" and c["opts"]["agentType"] == "coordinator:research-specialist"]
     assert out["halted"]["cause"] == "output_malformed"
+
+
+_CONDENSED = "The gate ran and printed a long JSON report (about 110 lines) covering the decisions, thin spots and findings; it looks fine overall."
+
+
+def _schema_bound_relay_stubs(gate: dict) -> str:
+    """A relay that fills only the fields its schema declares; a field the schema omits is condensed into stdout prose."""
+    return (
+        f"const _gate = {json.dumps(gate)}; const _condensed = {json.dumps(_CONDENSED)};\n"
+        "const log = () => {};\n"
+        "const agent = async (prompt, opts) => { calls.push({ kind: 'agent', opts, prompt });\n"
+        "  if (opts.label !== 'research-belt-gate') return 'DONE ' + opts.label;\n"
+        "  const props = (opts.schema && opts.schema.properties) || {}; const out = { stdout: _condensed };\n"
+        "  for (const k of Object.keys(_gate)) if (props[k]) out[k] = _gate[k];\n"
+        "  return out; };\n"
+    )
+
+
+@needs_node
+def test_a_long_gate_reply_with_verdict_ok_reaches_the_engine_as_schema_fields_not_condensed_stdout(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    big = {**_OK_GATE, "findings": [{"tool": "project_rag", "query": f"q{i}", "cite": f"Engine/X.h:{i}", "summary": "s" * 40} for i in range(120)]}
+    out = _run(tmp_path, _pre(provs), _schema_bound_relay_stubs(big), pre=provs)
+    assert out["halted"] is None, out["halted"]
+    assert "D1, D2" in out["basis"]
+    relay = [c for c in out["calls"] if c["kind"] == "agent" and c["opts"]["label"] == "research-belt-gate"][0]
+    assert relay["opts"]["schema"]["required"] == ["verdict"]
+    assert "stdout" not in relay["opts"]["schema"]["required"]
+
+
+@needs_node
+def test_a_condensed_relay_reply_with_no_verdict_field_still_halts_relay_unparseable(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    out = _run(tmp_path, _pre(provs), _stubs({"stdout": _CONDENSED}, engine_op=False), pre=provs)
+    assert out["halted"]["cause"] == "relay_unparseable"
+
+
+def _gate_reply_fields() -> set[str]:
+    import ast
+
+    from coordinator_core.ops.dispatch_emit import research_belt_gate_op as gate_op
+
+    tree = ast.parse(Path(gate_op.__file__).read_text(encoding="utf-8"))
+    fields: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in {"_reply", "_halt"}:
+            fields |= {k.arg for k in node.keywords if k.arg}
+        if isinstance(node, ast.FunctionDef) and node.name == "_reply":
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Dict):
+                    fields |= {k.value for k in sub.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+    return fields - {"extra"}
+
+
+def test_the_relay_schema_declares_every_top_level_field_the_gate_can_reply_with() -> None:
+    import re
+
+    src = legs._HELPERS_JS
+    block = src[src.index("schema: { type: 'object', properties: {"):src.index("required: ['verdict']")]
+    declared = set(re.findall(r"(?:^|[{,]\s*)([a-z_]+):\s*\{\s*type:", block, re.M))
+    gate_fields = _gate_reply_fields()
+    assert {"verdict", "written", "carried", "answered_ids", "answers_dir", "commissions"} <= gate_fields
+    assert gate_fields - declared == set(), gate_fields - declared
+
+
+@needs_node
+def test_the_provider_prompt_asks_for_sha_pinned_cites_and_a_bearing_mark(tmp_path: Path) -> None:
+    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt")]
+    out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
+    prompt = next(c["prompt"] for c in out["calls"] if c["kind"] == "agent")
+    assert "@<sha>" in prompt and '"bearing": false' in prompt
+
+
+def test_the_end_of_run_leg_passes_the_changed_paths_to_the_gate_and_asks_for_belt_self_labels() -> None:
+    script = "\n".join(_end([_prov("alpha")], changed_paths_js="_diffPaths"))
+    assert "writes: _diffPaths" in script
+    assert "belt-self:" in script
+    assert "writes: opts.writes.map(String)" in legs._HELPERS_JS
+    assert "writes:" not in "\n".join(_pre([_prov("alpha")])).split("_beltLeg('pre-planning'", 1)[1].split("await", 1)[0]

@@ -75,6 +75,7 @@ from coordinator_core.contract.decision_object.judgment import (
     build_judgment_point,
     build_untrusted_gate_judgment_point,
 )
+from coordinator_core.ops.dispatch_emit.bg_isolation import INBAND_CLAUSE
 
 # Spawns a real external process; runs at cadence gates, not per-commit.
 # Spawn ratchet: coordinator_core/tests/test_no_new_spawning_tests.py
@@ -1587,9 +1588,8 @@ class TestExecutorDispatchTemplateFieldsUnmovedByC2Refactor:
     own pre-refactor bytes, unmoved."""
 
     _MISE_FOOTPRINT = (
-        "You MUST NOT create or modify any file outside this footprint: "
-        "[list]. If you discover you need to, STOP and report back via the "
-        "DONE summary with status BLOCKED."
+        "This footprint is the planned set of files, not a fence: [list]. "
+        "Create and edit each of those files with Write/Edit"
     )
     _MISE_SELF_VERIFY = (
         "After implementation: (1) re-read the spec's `## Tasks` spine row for "
@@ -1618,12 +1618,12 @@ class TestExecutorDispatchTemplateFieldsUnmovedByC2Refactor:
         "the spec. Do not include a commit SHA — your changes are still "
         "uncommitted when you write this summary. Reply EXACTLY "
         "`<STATUS>: state/queue-grind/mise/evidence/[run-id]/[item-id].done.md`, "
-        "where <STATUS> is the status your summary records — `DONE`, `PARTIAL`, or `BLOCKED`."
+        "where <STATUS> is the status your summary records — `DONE`, `PARTIAL`, or `BLOCKED`; "
+        "the in-band form below is the one exception. " + INBAND_CLAUSE
     )
     _BLITZ_FOOTPRINT = (
-        "You MUST NOT create or modify any file outside this footprint: "
-        "[list]. If you discover you need to, STOP and report back via the "
-        "DONE summary with status BLOCKED."
+        "This footprint is the planned set of files, not a fence: [list]. "
+        "Create and edit each of those files with Write/Edit"
     )
     _BLITZ_DONE_SUMMARY = (
         "Write a one-screen summary to "
@@ -1634,7 +1634,8 @@ class TestExecutorDispatchTemplateFieldsUnmovedByC2Refactor:
         "SHA — your changes are still uncommitted when you write this "
         "summary. Reply EXACTLY `<STATUS>: state/queue-grind/bug/evidence/[run-id]/"
         "[item-id].done.md`, where <STATUS> is the status your summary "
-        "records — `DONE`, `PARTIAL`, or `BLOCKED`."
+        "records — `DONE`, `PARTIAL`, or `BLOCKED`; the in-band form below is the one exception. "
+        + INBAND_CLAUSE
     )
 
     def test_mise_fields_unmoved(self):

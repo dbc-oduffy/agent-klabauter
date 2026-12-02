@@ -169,14 +169,14 @@ from coordinator_core.ops._path_guard import contained_path
 from coordinator_core.session.claimed_write import replace_text
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.warm.entry_seam import OpUnavailableError, reentrant_dispatch
-from coordinator_core.ops.dispatch_emit import bug_close, cohold_refusal, credit_gate, gate_owed, halt_baseline, pre_halt_credit, process_artifact_policy, review_floor  # noqa: E402 -- sibling-package group
+from coordinator_core.ops.dispatch_emit import bug_close, cohold_refusal, credit_gate, gate_owed, halt_baseline, pre_halt_credit, process_artifact_policy, review_floor, row_returns  # noqa: E402 -- sibling-package group
 from coordinator_core.ops.dispatch_emit.land_run import (  # noqa: E402
     _credit_absent_siblings, _em_discharged_rows, _halt_gap_lines, _leg_footprint_writes, _recovery_backing, _unclosed_halt_gaps,
     foreign_halted_withheld, held_revision_refusal, unexecuted_withholds,
 )
 from coordinator_core.ops.dispatch_emit.halted_run_route import halted_refusal, route_suffix  # noqa: E402
 from coordinator_core.ops.dispatch_emit.refire_inherited_scope import inherited_scope  # noqa: E402
-from coordinator_core.ops.dispatch_emit.ledger_recovery import RECOVERY_WITHHELD_PARAM  # noqa: E402
+from coordinator_core.ops.dispatch_emit.ledger_recovery import RECOVERY_RECORD_PARAM, RECOVERY_WITHHELD_PARAM  # noqa: E402
 from coordinator_core.ops.dispatch_emit.halt_landing import (  # noqa: E402
     landed_before_halt as _landed_before_halt,
     since_halt_close as _since_halt_close,
@@ -461,11 +461,13 @@ _PARAM_FIELDS = (
     Field("run_token", "nonempty_str"),
     Field("ledger_verdict", "dict"),
     Field(RECOVERY_WITHHELD_PARAM, "str_list"),
+    Field(RECOVERY_RECORD_PARAM, "dict"),
     Field("widened", "list"),
     Field(TERMINAL_RESUME_LEDGER_PARAM, "dict"),
     Field("doc_paths", "str_list"),
     Field("allow_empty", "bool"),
     Field("declared_reverts", "str_list"),
+    Field(row_returns.CONSUMED_RETURNS_PARAM, "dict"),
 )
 
 
@@ -1899,6 +1901,25 @@ def _stamp_on_refusal(params: dict, repo_root: Optional[Path], reply: dict) -> d
         return {"refusal_coded_stamp_error": f"{type(exc).__name__}: {exc}"}
 
 
+from coordinator_core.ops.dispatch_emit.land_run import _RECORD_COMMIT_SKIPPED_CODES as _LAND_RECORD_SKIPPED  # noqa: E402
+
+_RECORD_COMMIT_SKIPPED_CODES = _REFUSAL_STAMP_SKIPPED_CODES | _LAND_RECORD_SKIPPED
+
+
+def _record_commit_on_refusal(params: dict, repo_root: Optional[Path], reply: dict) -> dict:
+    """`record_commit` (the `run_record_set` files) for a refused product call; `{}` on the halted, fanout, grind, no-script and land-only branches or a skipped claim code."""
+    if (
+        repo_root is None or not isinstance(params, dict) or not params.get("script_path")
+        or reply.get("refused") in _RECORD_COMMIT_SKIPPED_CODES
+        or _is_halted_record_call(params) or _is_fanout_record_call(params) or _is_grind_call(params)
+    ):
+        return {}
+    from coordinator_core.lifecycle import main_worktree_root
+    from coordinator_core.ops.dispatch_emit.terminal_commit_refusals import refusal_record_commit
+
+    return refusal_record_commit(main_worktree_root(repo_root), repo_root, params, reply)
+
+
 #: Same string as `ask_compose.HALT_CRITERION_NOT_MET`; not imported (terminal_commit's import-cost pin).
 _HALT_CRITERION_NOT_MET = "criterion_not_met"
 
@@ -2033,6 +2054,7 @@ def _terminal_commit_settled(
     _settle_token(token_state, landed=bool(token_state.get("landed")))
     if reply.get("refused") and not reply.get("committed"):
         reply.update(_stamp_on_refusal(params, repo_root, reply))
+        reply.update(_record_commit_on_refusal(params, repo_root, reply))
     close = token_state.pop("since_halt_close", None)
     if close is None:
         return reply
@@ -2336,7 +2358,8 @@ def _terminal_commit_inner(
         ))
     anchor_only = not request.chunks
     stage("terminal_commit.prep")
-    param_withheld = {**param_withheld, **unexecuted_withholds(worktree_root, request, staged_rows)}
+    inband = row_returns.inband_reports(params)
+    param_withheld = {**param_withheld, **unexecuted_withholds(worktree_root, request, staged_rows, inband)}
     from coordinator_core.ops.workflow_fire.finalizer import review_owner as _review_owner
     reviewed_bytes, reviewed_at, prep_from_disk = _reconcile_prep(
         worktree_root, _review_owner(session_id), _run_id_of(params, ask_run_dir, script_path_raw), request, inline_review
@@ -2452,12 +2475,16 @@ def _terminal_commit_inner(
         recovery_withheld = _recovery_withheld_param(params)
         mended: set = set()
         if recovery_withheld:
+            from coordinator_core.ops.dispatch_emit.ledger_recovery import persist_engine_record
+
+            persist_engine_record(ask_run_dir, recovery_withheld, params.get(RECOVERY_RECORD_PARAM))
             from coordinator_core.ops.dispatch_emit.land_run import _recovery_chunks, _remnant_record
 
             mended = set(credit_gate.recovery_blocks_superseded(
                 recovery_withheld, _recovery_chunks(worktree_root, ask_run_dir),
                 {c.id: set(c.paths) for c in request.chunks}, _remnant_record(worktree_root, ask_run_dir),
             ))
+            mended -= requirements_ledger.mended_still_withholding(mended, params.get("ledger_verdict"))
             recovery_withheld = [i for i in recovery_withheld if i not in mended]
         unmet, ledger, open_rows = _ledger_gate(
             worktree_root, ask_run_dir, params.get("ledger_verdict"), manifest_abs,
@@ -2467,7 +2494,7 @@ def _terminal_commit_inner(
             inline_review,
             params.get(TERMINAL_RESUME_LEDGER_PARAM), request.plan_path,
             recovery_withheld=recovery_withheld,
-            code_paths=floor_code, sidecar_root=worktree_root, mended=sorted(mended),
+            code_paths=floor_code, sidecar_root=worktree_root,
         )
         if unmet is not None:
             if not (unmet.get("already_landed") and unmet.get("committed")):
@@ -2821,6 +2848,7 @@ def _terminal_commit_inner(
     known_ids = {chunk.id for chunk in request.chunks}
     unsent_memos = _memo_rows_without_receipt(worktree_root, request)
     report_cache: dict = {}
+    row_returns.seed_report_cache(worktree_root, request.chunks, inband, report_cache)
     regraded_here = _regradable_chunks(
         worktree_root, request, incomplete_chunks, inline_review, report_cache
     )
@@ -2998,6 +3026,10 @@ def _terminal_commit_inner(
         present, _gone = record_dir_changes(worktree_root, record_dir_rel, snapshot.changed)
         record_dir_present = set(present)
         all_paths.extend(p for p in present if p not in all_paths)
+    returns_rel = row_returns.persist_inband(worktree_root, record_dir_rel, params, request.chunks)
+    if returns_rel is not None and returns_rel not in all_paths:
+        all_paths.append(returns_rel)
+        record_dir_present.add(returns_rel)
 
     # A sibling-checkout path never reaches the home commit (it would drop as
     # absent-at-HEAD); each sibling repo lands its own commit after the home one.

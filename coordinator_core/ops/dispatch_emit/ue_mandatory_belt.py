@@ -21,10 +21,12 @@ _MANDATORY_FLOOR = "M"
 _BOTH = (_belts.SLOT_PRE_PLANNING, _belts.SLOT_END_OF_RUN)
 
 
-def mandatory_slots(repo_root: Any, tshirt: Optional[str]) -> tuple[str, ...]:
+def mandatory_slots(repo_root: Any, tshirt: Optional[str], writes: Optional[Sequence[str]] = None) -> tuple[str, ...]:
     """Both belt slots when `repo_root` is a UE repo and `tshirt` is absent, unrecognised or at least M; else `()`.
 
     Rank is the index in `research_belts.SIZING_ORDER`, the order `size_allows` gates providers by.
+    Given non-empty repo-relative `writes` with no UE surface (`research_belts.writes_touch_ue_surface`),
+    only the pre-planning slot is owed; absent or empty `writes` leave both owed.
     """
     if not is_ue_repo(repo_root):
         return ()
@@ -32,6 +34,9 @@ def mandatory_slots(repo_root: Any, tshirt: Optional[str]) -> tuple[str, ...]:
     order = _belts.SIZING_ORDER
     if size in order and order.index(size) < order.index(_MANDATORY_FLOOR):
         return ()
+    known = [str(w) for w in (writes or []) if str(w).strip()]
+    if known and not _belts.writes_touch_ue_surface(known, Path(str(repo_root))):
+        return (_belts.SLOT_PRE_PLANNING,)
     return _BOTH
 
 

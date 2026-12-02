@@ -259,3 +259,89 @@ def test_notice_without_override_is_unchanged(capsys: pytest.CaptureFixture[str]
     assert capsys.readouterr().out == (
         "\nPublish committed. Push is the operator's step:\n\n    percolate-push t\n"
     )
+
+
+def _push_from_clone(repos) -> None:
+    (repos.clone / "coordinator_core" / "b.txt").write_text("b\n")
+    _git(repos.clone, "add", ".")
+    _git(repos.clone, "commit", "-q", "-m", "ahead of live")
+    _git(repos.clone, "push", "-q", "origin", "candidate")
+    _git(repos.live, "fetch", "-q", "origin")
+
+
+def test_live_dest_divergence_reports_behind_and_dirty(repos) -> None:
+    _push_from_clone(repos)
+    (repos.live / "coordinator_core" / "a.txt").write_text("edited\n")
+    (repos.live / "coordinator_core" / "u.txt").write_text("u\n")
+    line = _mod._live_dest_divergence_line(repos.live)
+    assert line.endswith("behind 1, ahead 0, dirty 2")
+    assert line.startswith(f"live-dest: {repos.live}")
+
+
+def test_live_dest_divergence_clean_and_current(repos) -> None:
+    assert _mod._live_dest_divergence_line(repos.live).endswith("behind 0, ahead 0, dirty 0")
+
+
+def test_live_dest_divergence_unreadable_never_raises(tmp_path: Path) -> None:
+    line = _mod._live_dest_divergence_line(tmp_path / "nowhere")
+    assert line.startswith("live-dest: ") and " unreadable: " in line
+
+
+def test_live_dest_divergence_no_upstream_is_unreadable(repos) -> None:
+    _git(repos.live, "checkout", "-q", "-b", "loose")
+    line = _mod._live_dest_divergence_line(repos.live)
+    assert " unreadable: " in line and "behind" not in line
+
+
+def test_live_dest_divergence_does_not_touch_live(repos) -> None:
+    before = _live_state(repos.live)
+    _mod._live_dest_divergence_line(repos.live)
+    assert _live_state(repos.live) == before
+
+
+def test_round_verdict_prints_live_dest_divergence_under_dest_root(
+    monkeypatch: pytest.MonkeyPatch, repos, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Drives `_cmd_round` through `_round_default_body` to the real-run verdict print."""
+    import json
+
+    import coordinator_core.percolate.source_preflight as preflight
+
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    percolate_root = tmp_path / "percolate-root"
+    (percolate_root / "setup").mkdir(parents=True)
+    (repos.live / "dirty.txt").write_text("d\n")
+    clone_dest = Path(os.path.realpath(repos.clone)) / "coordinator_core"
+    (clone_dest / "a.txt").write_text("changed\n")
+    rel = "coordinator_core/a.txt"
+    manifest = _mod._RoundManifest(
+        round_id="test", added_or_updated=frozenset({rel}), removed=frozenset(),
+        declared_payload=frozenset({rel}), published_dest_dirs=frozenset({"coordinator_core"}),
+    )
+    monkeypatch.setattr(_mod, "_read_fresh_round_manifest", lambda _r, _n: manifest)
+    real_run = _mod._run
+    monkeypatch.setattr(
+        _mod, "_run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", "")
+        if str(_mod._PUBLISH) in [str(c) for c in cmd] else real_run(cmd, **kw),
+    )
+    payloads = {
+        "scan-secrets": json.dumps({"schema": "scan-secrets.v1", "counts": {"high": 0, "medium_informational": 0, "medium_gating": 0, "low": 0}, "render": "(none)\n"}),
+        "inverse-drift": "anchor_mode: 30day-fallback\n",
+        "parse-dryrun": json.dumps({"gates": {"step3_gate_fires": False}, "judgment_points": []}),
+    }
+    monkeypatch.setattr(_mod, "_run_step", lambda script, argv: subprocess.CompletedProcess(argv, 0, payloads[argv[0]], ""))
+    monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda root: str(percolate_root))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda t, r: repos.live_dest)
+    monkeypatch.setattr(_mod, "_field7_preflight", lambda *a, **k: None)
+    monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
+    monkeypatch.setattr(preflight, "check_source_published", lambda *a, **k: None)
+    args = _mod._build_parser().parse_args(
+        ["agent-klabauter", "--dest-root", str(repos.clone), "--percolate-root", str(percolate_root), "--yes", "--no-publish"]
+    )
+    rc = _mod._cmd_round(args)
+    out = capsys.readouterr().out
+    assert rc == _mod._EXIT_OK, out
+    assert f"live-dest: {repos.live} behind 0, ahead 0, dirty 1" in out

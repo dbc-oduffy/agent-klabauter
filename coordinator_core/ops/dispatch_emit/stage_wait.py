@@ -32,6 +32,16 @@ BLOCKER_KINDS = ("run_end", "run_landed", "file_state", "oracle_check", "remote_
 RESUME_ACTIONS = ("refire", "close_landed", "notify")
 ON_BLOCKER_DEAD = ("surface", "proceed")
 
+#: The one effective policy of a wait record: a dead blocker's owner is refired, then dropped; no wait is held for
+#: the PM. `surface` stays accepted so an old record or caller still parses, and a record reads as `proceed`.
+DEAD_POLICY = "proceed"
+
+#: Source tag of the spool entries `resume_halted_holders` writes.
+HOLDER_SOURCE = "stage-wait-holder"
+
+#: Seconds between two refires of one halted holder for one waiter.
+HOLDER_COOLDOWN_S = 900.0
+
 #: Seconds a parked stage may wait for its blockers; past it the baseline refusal applies.
 STAGE_WAIT_DEADLINE_S = 7200.0
 
@@ -116,6 +126,7 @@ def read(root: Path, run_id: str) -> Optional[dict]:
     if not isinstance(record, dict):
         return None
     record["typed_blockers"] = typed_blockers(record)
+    record["on_blocker_dead"] = DEAD_POLICY
     return record
 
 
@@ -178,15 +189,15 @@ def park(
     A blocker is a run-id string (a `run_end` blocker) or a `{kind, ref, ...}` mapping with `kind` in
     `BLOCKER_KINDS`. The record keeps `typed_blockers` (the objects) and `blockers` (their refs, for
     readers that test run-id membership). `resume_action` (`RESUME_ACTIONS`, default `refire`) and
-    `on_blocker_dead` (`ON_BLOCKER_DEAD`, default `surface`) are record-level; a repeat park that omits
-    one keeps the prior value.
+    `on_blocker_dead` (a value of `ON_BLOCKER_DEAD`, validated, always stored as `proceed`) are record-level;
+    a repeat park that omits `resume_action` keeps the prior value.
 
     A repeat park of a still-waiting run replaces the blocker set and keeps the first deadline, so
     re-attempts never extend the bound. `session_id` receives the start notice. `last_activity` maps a
     blocker ref to its last-activity epoch; the record carries it as ISO UTC under `last_activity`, so a
     reader tells a live blocker from a dead one without the stage stamp. `sizing_rel` is the refire's
     sizing when the waiter's own token record is gone (a halted run discards it); `reason` tags a park
-    that is not a stage-write overlap (`co-tenant-wait`). Both are omitted from the record when empty."""
+    that is not a stage-write overlap (`co-tenant-wait`, `verdict-pin-wait`). Both are omitted from the record when empty."""
     path = _path(root, run_id)
     normalised = [n for n in (_normalise_blocker(b) for b in blockers) if n is not None]
     unique = {(b["kind"], b["ref"]): b for b in normalised}
@@ -208,7 +219,7 @@ def park(
             "blockers": names,
             "typed_blockers": typed,
             "resume_action": resume_action or (prior or {}).get("resume_action") or RESUME_ACTIONS[0],
-            "on_blocker_dead": on_blocker_dead or (prior or {}).get("on_blocker_dead") or ON_BLOCKER_DEAD[0],
+            "on_blocker_dead": DEAD_POLICY,
             "writes": sorted({w for w in writes if isinstance(w, str)}),
             "session_id": session_id,
             "parked_at": prior["parked_at"] if keep else stamp,
@@ -372,6 +383,121 @@ def sweep_terminal(root: Path) -> list[dict]:
         if started is not None:
             woken.append(started)
     return woken
+
+
+def resume_halted_holders(root: Path, now: Optional[float] = None) -> list[dict]:
+    """Break a wait behind a halted holder: resume the holder, or past the refire cap drop it from the wait.
+
+    For each un-started record's `run_end`/`run_landed` blocker that is an open pause: a pause whose recorded cause
+    `pause_resume.cause_cleared` reports cleared is resumed uncharged; a pause of a mechanical halt kind is refired
+    charged, at most `pending_oracle.MAX_AUTO_REFIRES` per (waiter, holder), `HOLDER_COOLDOWN_S` apart. A holder
+    `stranded_wait` already refires (a halted, token-less owner) is left to it unless its cause cleared. A holder
+    out of refires is dropped from the waiter (`proceeded_without`) and the waiter starts when none is left. A
+    decision pause stays parked. Returns one action per holder acted on (`holder-resume`, `holder-refire`,
+    `proceed-without-holder`), each carrying `woken` (the started record) when its waiter started. Reads and spool
+    writes only; never raises for a bad record."""
+    from coordinator_core.ops.dispatch_emit import (
+        blocker_check, halt_pauses, halt_remedy_class, pause_resume, pending_oracle,
+    )
+
+    directory = _wait_dir(root)
+    if directory is None:
+        return []
+    moment = time.time() if now is None else now
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
+    except OSError:
+        return []
+    waiting = []
+    for name in names:
+        record = read(root, name[: -len(".json")])
+        if record is None or record.get("started") or record.get("status") == "attention":
+            continue
+        refs = sorted({
+            b["ref"] for b in typed_blockers(record)
+            if b["kind"] in _END_KINDS and not b["ref"].startswith(blocker_check.SPOOL_REF_PREFIX)
+        })
+        if refs:
+            waiting.append((directory / name, refs))
+    if not waiting:
+        return []
+    pauses = {p.run_id: p for p in halt_pauses.open_pauses(root)}
+    actions: list[dict] = []
+    for path, refs in waiting:
+        for ref in refs:
+            pause = pauses.get(ref)
+            released = _release_uncontended(root, path, ref, pause, pause_resume)
+            if released is not None:
+                actions.append(released)
+                continue
+            if pause is None or not pause.sizing_rel:
+                continue
+            cleared = pause_resume.cause_cleared(root, pause, moment)
+            kind = pause_resume.remedy_kind(pause, pause_resume._marker(root, pause))
+            mechanical = halt_remedy_class.HALT_REMEDY.get(kind, (None, None))[0] == halt_remedy_class.MECHANICAL
+            if not cleared and not mechanical:
+                continue
+            verdict = blocker_check._run_end(root, ref)
+            if not cleared and verdict.state == blocker_check.LIVE and verdict.payload.get("sizing_rel"):
+                continue
+            with _lock, _record_lock(path):
+                record = read(root, path.stem)
+                if record is None or record.get("started") or ref not in (record.get("blockers") or ()):
+                    continue
+                counts = dict(record.get("holder_refires") or {})
+                stamps = dict(record.get("holder_refire_at") or {})
+                done = int(counts.get(ref, 0))
+                if moment - float(stamps.get(ref) or float("-inf")) < HOLDER_COOLDOWN_S:
+                    continue
+                action = "holder-resume" if cleared else "holder-refire"
+                spooled = False
+                if cleared or done < pending_oracle.MAX_AUTO_REFIRES:
+                    spooled = pending_oracle.spool_refire(
+                        root, ref, pause.sizing_rel, done + 1, source=HOLDER_SOURCE,
+                        reason=f"stage-wait: holder {pause.halt_kind}", charge=not cleared,
+                    )
+                if spooled:
+                    counts[ref], stamps[ref] = done + 1, moment
+                    record["holder_refires"], record["holder_refire_at"] = counts, stamps
+                    _write_quiet(path, record)
+                    actions.append({"waiter": path.stem, "owner": ref, "action": action, "attempt": done + 1})
+                    continue
+                if cleared:
+                    continue
+                typed = typed_blockers(record)
+                gone = [b for b in typed if b["ref"] == ref and b["kind"] in _END_KINDS]
+                record["proceeded_without"] = sorted({*(record.get("proceeded_without") or ()), ref})
+                woken = _drop_cleared(root, path, record, typed, gone)
+                acted = {"waiter": path.stem, "owner": ref, "action": "proceed-without-holder"}
+                if woken is not None:
+                    acted["woken"] = woken
+                actions.append(acted)
+    return actions
+
+
+def _release_uncontended(root: Path, path: Path, ref: str, pause: object, pause_resume: object) -> Optional[dict]:
+    """Drop holder `ref` from the wait at `path` when it is dead (or the wait is a `co-tenant-wait` on a paused
+    holder) and `pause_resume.wait_released` finds the waiter's writes uncontended; the waiter starts when no
+    blocker is left. Returns the `release-uncontended` action, or None when the wait stays."""
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    with _lock, _record_lock(path):
+        record = read(root, path.stem)
+        if record is None or record.get("started") or ref not in (record.get("blockers") or ()):
+            return None
+        dead = blocker_check._run_end(root, ref).state == blocker_check.DEAD
+        if not (dead or (pause is not None and record.get("reason") == "co-tenant-wait")):
+            return None
+        if not pause_resume.wait_released(root, path.stem, record.get("writes")):  # type: ignore[attr-defined]
+            return None
+        typed = typed_blockers(record)
+        gone = [b for b in typed if b["ref"] == ref and b["kind"] in _END_KINDS]
+        record["proceeded_without"] = sorted({*(record.get("proceeded_without") or ()), ref})
+        woken = _drop_cleared(root, path, record, typed, gone)
+    acted = {"waiter": path.stem, "owner": ref, "action": "release-uncontended"}
+    if woken is not None:
+        acted["woken"] = woken
+    return acted
 
 
 def _write_quiet(path: Path, record: dict) -> None:

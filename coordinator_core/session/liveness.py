@@ -304,6 +304,8 @@ _NON_SESSION_DIR_NAMES = frozenset(
         # session id. Missed on the 2026-08-19 pass because the sink happened
         # to be empty at that moment and reappeared mid-run.
         "workflow-fires",
+        # invariant: `session/deferred_release.py`'s `_DIRNAME`, keyed by sid beneath it, never a session.
+        "deferred-release",
         # `commit_ledger/store.py`'s baton-chain sink -- a fixed directory name
         # that module owns outright (`LEDGER_DIRNAME`), holding one `.jsonl` per
         # `handoff_id` plus predecessor-pointer sidecars. Same class as
@@ -957,7 +959,11 @@ def _derived_relinquishment_evidence(
 
     try:
         sessions_dir_path = cdir.parent.parent
-        common_dir = sessions_dir_path.parent
+        hub_parent = sessions_dir_path.parent
+        if hub_parent.name == ".coordinator-local":
+            common_dir = hub_parent.parent / ".git"
+        else:
+            common_dir = hub_parent
         worktree = main_worktree_root(common_dir)
         if not worktree:
             return None

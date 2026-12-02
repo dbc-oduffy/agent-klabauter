@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import _engine_landing
 from coordinator_core.warm import pool_sizing, server, telemetry
 
 _HOOK_OPS = (
@@ -74,8 +75,13 @@ def _headroom(free_ram_mb: float, load: float = 0.0, ncpu: int = _GROWN_CPUS) ->
 
 @pytest.fixture
 def headroom(monkeypatch: pytest.MonkeyPatch):
-    """Headroom sizing on, boot floor kept as the sentinel, box sample supplied by the test."""
+    """Headroom sizing on, boot floor kept as the sentinel, box sample supplied by the test.
+
+    TRAP: the import-time engine identity names the real tree, so a `_ctx` over a temp engine root reads
+    as a moved tree and `_serve_line` evicts, ending the pytest process in `os._exit(0)`. A pool size of
+    one comes from a one-CPU sample (`_headroom(..., ncpu=1)`), never from live RAM."""
     monkeypatch.setattr(server.os, "cpu_count", lambda: _GROWN_CPUS)
+    monkeypatch.setattr(_engine_landing, "_import_identity", None, raising=False)
     monkeypatch.setattr(server, "_pool_size_state", {"value": None, "stamp": 0.0, "refreshing": False, "enabled": True})
     sample = {"value": _headroom(32 * 1024)}
     monkeypatch.setattr(pool_sizing, "sample_headroom", lambda *_a, **_k: sample["value"])

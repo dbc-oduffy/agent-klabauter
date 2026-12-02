@@ -53,10 +53,11 @@ Negative-spec:
     - The ONE exception: `index_read_cache_scope()` opens a cache scoped to
       a single call's lifetime (a `contextvars.ContextVar`, never a
       module-level/process cache), for callers that read the SAME on-disk
-      index multiple times within one commit and have no need to observe a
-      mid-call write. A caller that DOES need that (the compare-and-swap
-      re-read) passes `read_index(repo, fresh=True)`, which always
-      stats+parses regardless of an open scope and never populates it --
+      index multiple times within one op. Every hit is validated against
+      the index file's stat identity, so a write inside the scope is
+      observed. A caller that needs the CAS re-observation passes
+      `read_index(repo, fresh=True)`, which always stats+parses regardless
+      of an open scope and never populates it --
       `_agree_branch_cas_refusal` is the one production caller that does
       this, by design.
     - Does NOT return `{}` on any parse failure. Signature mismatch,
@@ -76,10 +77,11 @@ import hashlib
 import os
 import re
 import struct
+import time
 from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Iterator, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterator, NamedTuple, Optional, Sequence, Tuple, Union
 
 from coordinator_core.git.call_io_scope import HEAD_NAMESPACE, memo, scope_open
 from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
@@ -95,6 +97,10 @@ __all__ = [
     "read_index_paths",
     "read_index_stat_identity",
     "index_read_cache_scope",
+    "index_scope_stat_key",
+    "index_scope_drop",
+    "index_scope_get",
+    "index_scope_put",
     "head_branch",
     "head_sha",
     "ref_tips_digest",
@@ -162,38 +168,104 @@ class UnmergedIndexEntryError(IndexParseError):
     """The index parsed, but a path holds a conflict stage (`stage > 0`)."""
 
 
-#: Scoped-to-one-call `read_index` cache. `None` outside any
-#: `index_read_cache_scope()` -- the ordinary, still-default, fully-fresh
-#: path. A `contextvars.ContextVar` rather than a module global so an async/
-#: threaded caller never leaks one call's cache into a concurrent one on the
-#: same process; keyed on the resolved index PATH (not `repo`) so two `repo`
-#: spellings of the same worktree still share a hit.
-_INDEX_CALL_CACHE: "contextvars.ContextVar[Optional[Dict[Path, IndexSnapshot]]]" = (
+#: Scope-bound parse cache shared by every index reader. `None` outside any
+#: `index_read_cache_scope()` -- the ordinary, still-default, fully-fresh path. A
+#: `contextvars.ContextVar` rather than a module global so an async/threaded caller never leaks one
+#: call's cache into a concurrent one on the same process. Entries are `{(kind, resolved index
+#: path): (StatIdentity, value)}`; a hit counts only while the index file's current stat identity
+#: equals the stored one, so a write to the index inside the scope forces a reparse. Kinds:
+#: `snapshot` (`read_index`), `paths` (`read_index_paths`), `walk` (`git_index.parse_index_identity`).
+_INDEX_CALL_CACHE: "contextvars.ContextVar[Optional[Dict[Tuple[str, Path], tuple]]]" = (
     contextvars.ContextVar("_index_call_cache", default=None)
 )
 
 
 @contextmanager
 def index_read_cache_scope() -> Iterator[None]:
-    """Open a `read_index` cache for the lifetime of this `with` block only.
+    """Open the scope-bound index parse cache for the lifetime of this `with` block.
 
-    Every ordinary (`fresh=False`) `read_index(repo)` call in this scope, for the SAME resolved
-    index path, returns the snapshot from the FIRST such call.
+    Inside it, `read_index`, `read_index_paths` and `git_index.parse_index_identity` parse the
+    index at most once per distinct index stat identity `(st_mtime_ns, st_size, st_ino,
+    st_ctime_ns)`: each lookup stats `.git/index` first and serves a hit only when the identity
+    still matches, so any write to the index (git replaces it by rename) is observed by the next
+    read. A scope opened while another is open JOINS it (one shared cache, no shadowing); that is
+    safe only because every hit is stat-validated. Racy-index rule: a parse of an index whose
+    mtime is within `RACY_WINDOW_NS` of the parse is never cached, so it reparses on every read
+    until the index is older than the parse; the index writers in `git/commit.py` also call
+    `index_scope_drop()` after writing, and any other writer relies on the stat key plus the
+    racy window.
 
-    Never nest this with the intent of sharing one cache across two
-    unrelated commits -- each call to this context manager opens its OWN
-    fresh, empty cache (nesting just shadows the outer one for the inner
-    block's duration, then restores it on exit); there is no cross-call
-    persistence anywhere in this module, by design (see module negative-
-    spec). `read_index(repo, fresh=True)` -- used by
-    `_agree_branch_cas_refusal`'s re-observation -- ignores this scope
-    entirely: it neither reads from nor writes into it.
+    `read_index(repo, fresh=True)` and `read_index_stat_identity` ignore the scope entirely (the
+    compare-and-swap re-observation); outside a scope every reader parses fresh. No cache outlives
+    its `with` block.
     """
+    if _INDEX_CALL_CACHE.get() is not None:
+        yield
+        return
     token = _INDEX_CALL_CACHE.set({})
     try:
         yield
     finally:
         _INDEX_CALL_CACHE.reset(token)
+
+
+class ScopeKey(NamedTuple):
+    """The index file's stat identity as the scope cache keys it: `StatIdentity` plus `st_ctime_ns`,
+    which an in-place rewrite that restores mtime still moves."""
+
+    st_mtime_ns: int
+    st_size: int
+    st_ino: int
+    st_ctime_ns: int
+
+
+#: Filesystem timestamp granularity assumed by the racy-index guard (git's own rule): an index
+#: whose mtime is within this window of a parse may still be rewritten without moving its stat.
+RACY_WINDOW_NS = 2_000_000_000
+
+
+def index_scope_stat_key(index_path: Path) -> Optional[ScopeKey]:
+    """The scope key of ``index_path`` now, or `None` when the file is absent or unstat-able
+    (the caller then does not consult or fill the scope)."""
+    try:
+        st = index_path.stat()
+    except OSError:
+        return None
+    return ScopeKey(
+        st_mtime_ns=st.st_mtime_ns, st_size=st.st_size, st_ino=st.st_ino, st_ctime_ns=st.st_ctime_ns
+    )
+
+
+def index_scope_drop() -> None:
+    """Empty the open scope's cache (no-op outside a scope). Every engine writer of `.git/index`
+    calls this after writing, so a read after the write never serves a pre-write parse."""
+    cache = _INDEX_CALL_CACHE.get()
+    if cache is not None:
+        cache.clear()
+
+
+def index_scope_get(kind: str, index_path: Path, key: Optional[ScopeKey]) -> Optional[Any]:
+    """The open scope's value of ``kind`` for ``index_path`` when stored under the identity ``key``,
+    else `None` (no scope open, a miss, a stale identity, or ``key`` is `None`)."""
+    cache = _INDEX_CALL_CACHE.get()
+    if cache is None or key is None:
+        return None
+    hit = cache.get((kind, index_path))
+    return hit[1] if hit is not None and hit[0] == key else None
+
+
+def index_scope_put(kind: str, index_path: Path, key: Optional[ScopeKey], value: object) -> None:
+    """Store ``value`` in the open scope under the identity ``key``, only when ``key`` is the
+    file's identity again now (the bytes were read between two equal stats, so the label is not
+    newer than the bytes) and the index is not racy: an index whose mtime is at or after
+    now minus `RACY_WINDOW_NS` is never stored, so it reparses on every read until it is older
+    than the parse (git's racy-index rule)."""
+    cache = _INDEX_CALL_CACHE.get()
+    if cache is None or key is None or index_scope_stat_key(index_path) != key:
+        return
+    if key.st_mtime_ns >= time.time_ns() - RACY_WINDOW_NS:
+        return
+    cache[(kind, index_path)] = (key, value)
 
 
 def read_index(repo: Union[str, Path], *, fresh: bool = False) -> IndexSnapshot:
@@ -202,8 +274,9 @@ def read_index(repo: Union[str, Path], *, fresh: bool = False) -> IndexSnapshot:
     file's `stat_identity`.
 
     By default (`fresh=False`) this stats+parses the index FRESH on every call UNLESS an
-    `index_read_cache_scope()` is open. `fresh=True` forces a real disk read and skips
-    populating the scope -- `_agree_branch_cas_refusal` always does this.
+    `index_read_cache_scope()` is open, where a call serves the first parse of the same index stat
+    identity. `fresh=True` forces a real disk read and skips populating the scope --
+    `_agree_branch_cas_refusal` always does this.
 
     Handles index v2, v3 (extended per-entry flags) and v4 (name
     prefix-compression). Raises `IndexParseError` -- never returns `{}` --
@@ -219,21 +292,23 @@ def read_index(repo: Union[str, Path], *, fresh: bool = False) -> IndexSnapshot:
     gitdir = resolve_git_dir(repo)
     index_path = gitdir / "index"
 
-    cache = None if fresh else _INDEX_CALL_CACHE.get()
-    if cache is not None:
-        cached = cache.get(index_path)
-        if cached is not None:
-            return cached
+    scoped = not fresh and _INDEX_CALL_CACHE.get() is not None
+    pre = index_scope_stat_key(index_path) if scoped else None
+    cached = index_scope_get("snapshot", index_path, pre)
+    if cached is not None:
+        return cached
+    walk = index_scope_get("walk", index_path, pre)
+    if walk is not None and not walk[1] and not any(True for _ in _iter_sharedindex_siblings(gitdir)):
+        snapshot = IndexSnapshot({n: IndexEntry(mode=e.mode, sha=e.sha, stage=0) for n, e in walk[0].items()}, StatIdentity(*pre[:3]))
+        index_scope_put("snapshot", index_path, pre, snapshot)
+        return snapshot
 
     try:
         # Retried: a transient read failure must not become the `IndexParseError` that
         # collapses the staged-content guard to `[]`.
         raw = _retry_transient_read(index_path.read_bytes)
     except FileNotFoundError:
-        snapshot = IndexSnapshot({}, None)
-        if cache is not None:
-            cache[index_path] = snapshot
-        return snapshot
+        return IndexSnapshot({}, None)
     except OSError as exc:
         raise IndexParseError(f"could not read {index_path}: {exc}") from exc
 
@@ -251,18 +326,32 @@ def read_index(repo: Union[str, Path], *, fresh: bool = False) -> IndexSnapshot:
 
     entries = _parse_index_bytes(raw, index_path=index_path)
     snapshot = IndexSnapshot(entries, stat_identity)
-    if cache is not None:
-        cache[index_path] = snapshot
+    index_scope_put("snapshot", index_path, pre, snapshot)
     return snapshot
 
 
 def read_index_paths(repo: Union[str, Path]) -> frozenset:
     """The tracked path set of `resolve_git_dir(repo)/index`, without the per-entry objects
     `read_index` builds. Raises `IndexParseError` on exactly the inputs `read_index` raises on;
-    an absent index file is the empty set. Always fresh: no cache scope is consulted or filled.
+    an absent index file is the empty set. Fresh means it reflects the index on disk now: outside
+    a scope it parses every call; inside an `index_read_cache_scope()` the stat identity key
+    guarantees a hit is the current index, and a same-identity `read_index` snapshot or
+    `parse_index_identity` walk answers it without a second parse.
     """
     gitdir = resolve_git_dir(repo)
     index_path = gitdir / "index"
+
+    pre = index_scope_stat_key(index_path) if _INDEX_CALL_CACHE.get() is not None else None
+    cached = index_scope_get("paths", index_path, pre)
+    if cached is not None:
+        return cached
+    snapshot = index_scope_get("snapshot", index_path, pre)
+    if snapshot is not None:
+        return frozenset(snapshot)
+    walk = index_scope_get("walk", index_path, pre)
+    if walk is not None and not walk[1]:
+        return frozenset(walk[0])
+
     try:
         raw = _retry_transient_read(index_path.read_bytes)
     except FileNotFoundError:
@@ -275,7 +364,9 @@ def read_index_paths(repo: Union[str, Path]) -> frozenset:
             f"{index_path}); this module refuses to guess which half is "
             "authoritative"
         )
-    return frozenset(_parse_index_bytes(raw, index_path=index_path, paths_only=True))
+    paths = frozenset(_parse_index_bytes(raw, index_path=index_path, paths_only=True))
+    index_scope_put("paths", index_path, pre, paths)
+    return paths
 
 
 def read_index_stat_identity(repo: Union[str, Path]) -> Optional[StatIdentity]:
@@ -335,6 +426,13 @@ def _parse_index_bytes(raw: bytes, *, index_path: Path, paths_only: bool = False
             f"{index_path}: unsupported index version {version} "
             f"(supported: {_SUPPORTED_VERSIONS})"
         )
+
+    if paths_only and version != 4:
+        fast = _fast_index_paths(raw, entry_count)
+        if fast is not None:
+            _extension_region_start(raw, fast[1], index_path=index_path)
+            _reject_link_extension(raw, fast[1], index_path=index_path)
+            return fast[0]
 
     entries: Dict[str, IndexEntry] = {}
     offset = 12
@@ -397,6 +495,37 @@ def _parse_index_bytes(raw: bytes, *, index_path: Path, paths_only: bool = False
     _reject_link_extension(raw, offset, index_path=index_path)
 
     return entries
+
+
+_FLAGS_AT = struct.Struct(">H").unpack_from
+
+
+def _fast_index_paths(raw: bytes, entry_count: int) -> Optional[Tuple[frozenset, int]]:
+    """``(frozenset of paths, offset after the last entry)`` for a v2/v3 index whose entries all carry a
+    plain stage-0, non-extended flags word with a name-length field below 0xFFF, the name
+    NUL-terminated exactly at that length; `None` on any other shape (including a truncation), so
+    the caller walks it with every validation and refusal."""
+    names = []
+    append = names.append
+    offset = 12
+    try:
+        for _ in range(entry_count):
+            flags = _FLAGS_AT(raw, offset + 60)[0]
+            name_len = flags & 0x0FFF
+            if flags & 0x7000 or name_len == 0x0FFF:
+                return None
+            start = offset + _ENTRY_FIXED_LEN
+            end = start + name_len
+            if raw[end]:
+                return None
+            append(raw[start:end])
+            offset += (_ENTRY_FIXED_LEN + 8 + name_len) & ~7
+    except (IndexError, struct.error):
+        return None
+    paths = b"\x00".join(names).decode("utf-8", "surrogateescape").split("\x00")
+    if len(paths) != entry_count:
+        return None
+    return frozenset(paths), offset
 
 
 def _extension_region_start(raw: bytes, offset: int, *, index_path: Path) -> None:

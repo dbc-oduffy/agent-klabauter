@@ -266,9 +266,57 @@ def test_ue_territory_accepts_is_ue_repo(tmp_path: Path, monkeypatch: pytest.Mon
     assert rb.trigger_fires(UE, [], repo) is True
 
 
+def test_end_of_run_in_a_ue_repo_is_selected_by_the_diff_surface_not_the_repo(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, declared_ue=True, uproject=True)
+    p = _plugin(tmp_path, "p", {"end-of-run-research-check.json": _end("p", "a")})
+    defs = _Defs({"p:a": {"model": "sonnet"}})
+    end = rb.SLOT_END_OF_RUN
+    assert _resolve(end, repo, [p], defs, writes=["scripts/lib/install.py"])["providers"] == []
+    for ue_write in ("Source/Game/Foo.cpp", "Plugins/X/Readme.md", "Game.uproject"):
+        (prov,) = _resolve(end, repo, [p], defs, writes=[ue_write])["providers"]
+        assert prov["plugin"] == "p"
+    assert _resolve(end, repo, [p], defs, writes=[])["providers"][0]["plugin"] == "p"
+
+
+def test_pre_planning_in_a_ue_repo_is_selected_by_the_write_surface_and_empty_writes_let_the_repo_decide(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, declared_ue=True, uproject=True)
+    p = _plugin(tmp_path, "p", {"pre-planning-stage.json": _pre("p", "a")})
+    defs = _Defs({"p:a": {"model": "opus"}})
+    pre = rb.SLOT_PRE_PLANNING
+    assert _resolve(pre, repo, [p], defs, writes=["Tools/foo.py"])["providers"] == []
+    for ue_write in ("Source/X/Y.cpp", "Plugins/X/Readme.md", "Game.uproject"):
+        (prov,) = _resolve(pre, repo, [p], defs, writes=[ue_write])["providers"]
+        assert prov["plugin"] == "p"
+    assert [x["plugin"] for x in _resolve(pre, repo, [p], defs, writes=[])["providers"]] == ["p"]
+
+
+def test_repo_wide_false_ue_territory_needs_a_ue_write(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, uproject=True)
+    assert rb.trigger_fires(UE, ["scripts/lib/a.py"], repo) is True
+    assert rb.trigger_fires(UE, ["scripts/lib/a.py"], repo, repo_wide=False) is False
+    assert rb.trigger_fires(UE, ["Source/a.cpp"], repo, repo_wide=False) is True
+    assert rb.trigger_fires(UE, ["Plugins/P/a.txt"], repo, repo_wide=False) is True
+
+
 def test_halt_kind_and_causes_are_classified() -> None:
     assert ask_contract.HALT_RESEARCH_BELT == "research_belt"
-    assert ask_contract.BELT_CAUSES == ("agent_missing", "agent_failed", "output_missing", "output_malformed", "knowledge_gap")
+    assert ask_contract.BELT_CAUSES == (
+        "agent_missing", "agent_failed", "output_missing", "output_malformed", "knowledge_gap", "declaration_missing",
+        "alignment_finding",
+    )
     assert hrc.HALT_REMEDY["research_belt"] == (hrc.DECISION, None)
     assert hrc.is_irreversible("research_belt") and hrc.IRREVERSIBLE_KINDS["research_belt"].strip()
     assert not hrc.is_mechanical("research_belt")
+
+
+def test_ue_territory_counts_source_extensions_only_in_a_ue_repo(tmp_path):
+    trig = {"kind": "ue-territory"}
+    assert not rb.trigger_fires(trig, ["src/x.h"], tmp_path, repo_wide=True)
+    assert not rb.trigger_fires(trig, ["src/x.h"], tmp_path, repo_wide=False)
+    assert rb.trigger_fires(trig, ["Game.uproject"], tmp_path, repo_wide=False)
+    assert rb.trigger_fires(trig, ["Plugins/P/a.txt"], tmp_path, repo_wide=False)
+    ue = tmp_path / "ue"
+    ue.mkdir()
+    (ue / "Game.uproject").write_text("{}", encoding="utf-8")
+    assert rb.trigger_fires(trig, ["src/x.h"], ue, repo_wide=False)
+    assert rb.trigger_fires(trig, ["Game.uproject"], tmp_path, repo_wide=True)

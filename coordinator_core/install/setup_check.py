@@ -60,13 +60,33 @@ def command_head(command: str) -> Optional[str]:
     return None
 
 
-def _resolves(head: str) -> bool:
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def resolves_command_head(head: str, *, windows: Optional[bool] = None, pathext: Optional[str] = None) -> bool:
+    """True when a command head names an existing launcher the way the harness resolves it.
+
+    Order: the `~`-expanded path, then (Windows only) that path plus each PATHEXT suffix, then a PATH lookup.
+    `windows` and `pathext` override the platform and `PATHEXT` for tests; the installer's statusLine writer
+    judges the wired launcher with this same function."""
+    on_windows = _is_windows() if windows is None else windows
     try:
-        if Path(os.path.expanduser(head)).exists():
+        base = Path(os.path.expanduser(head))
+        if base.exists():
             return True
+        if on_windows:
+            raw = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD") if pathext is None else pathext
+            for ext in (e for e in raw.split(";") if e):
+                if Path(str(base) + ext.lower()).is_file() or Path(str(base) + ext.upper()).is_file():
+                    return True
     except RuntimeError:
         pass
     return shutil.which(head) is not None
+
+
+def _resolves(head: str) -> bool:
+    return resolves_command_head(head)
 
 
 def check_forwarders(settings_home_path: Path, agent_klabauter_root: Path) -> CheckItem:
@@ -210,6 +230,7 @@ def check_heavy_admission(registry_get: "Callable[[str], Optional[str]]") -> Che
 
 
 def check_statusline(claude_dir: Path) -> CheckItem:
+    claude_dir = Path(os.path.expanduser(claude_dir))
     settings, err = _settings_json(claude_dir)
     if err:
         return CheckItem("statusline", False, err)

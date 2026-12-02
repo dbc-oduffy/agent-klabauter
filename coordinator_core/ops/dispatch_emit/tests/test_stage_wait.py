@@ -183,7 +183,9 @@ def test_typed_blockers_and_record_level_actions_round_trip(repo) -> None:
     again = stage_wait.park(repo, "waiter", ["b1"], [])
     assert (again["resume_action"], again["on_blocker_dead"]) == ("notify", "proceed")
     plain = stage_wait.park(repo, "w2", ["b1"], [])
-    assert (plain["resume_action"], plain["on_blocker_dead"]) == ("refire", "surface")
+    assert (plain["resume_action"], plain["on_blocker_dead"]) == ("refire", "proceed")
+    retired = stage_wait.park(repo, "w3", ["b1"], [], on_blocker_dead="surface")
+    assert retired["on_blocker_dead"] == "proceed" and stage_wait.read(repo, "w3")["on_blocker_dead"] == "proceed"
 
 
 def test_park_refuses_unknown_kind_and_action(repo) -> None:
@@ -246,6 +248,18 @@ def test_kind_and_action_constants_are_exported() -> None:
     )
     assert stage_wait.RESUME_ACTIONS == ("refire", "close_landed", "notify")
     assert stage_wait.ON_BLOCKER_DEAD == ("surface", "proceed")
+    assert stage_wait.DEAD_POLICY == "proceed"
+
+
+def test_a_stored_surface_policy_reads_as_proceed(repo) -> None:
+    import json
+
+    stage_wait.park(repo, "waiter", ["b1"], [])
+    path = stage_wait._path(repo, "waiter")
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["on_blocker_dead"] = "surface"
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    assert stage_wait.read(repo, "waiter")["on_blocker_dead"] == "proceed"
 
 
 def _spool_spy(monkeypatch: pytest.MonkeyPatch) -> list:

@@ -22,7 +22,7 @@ from coordinator_core.agent_pipe import roster
 from coordinator_core.group_em import box_registry, box_send, gem_home, remote_roster, roll_call_deliver
 from coordinator_core.ops import group_em_roll_call  # noqa: F401 -- registers the roll-call ops
 from coordinator_core.session import external_registry, peer_roster
-from coordinator_core.warm import server
+from coordinator_core.warm import pool_sizing, server
 from coordinator_core.warm.tests import test_hook_lane_full_pool as rig
 from coordinator_core.warm.tests.test_hook_lane_full_pool import headroom  # noqa: F401
 
@@ -34,6 +34,16 @@ GROK_SID, GROK_NAME = "grok-sid-1", "grok-em"
 CLAUDE_SID, AGY_LEG_SID, SUBAGENT_SID = "sid-claude", "agy:leg-1", "sid-sub"
 HEAVY = "dispatch.land_run"
 ROLL_CALL = "groupem.roll_call"
+
+
+class _EveryMessage:
+    """A receipt store that holds a receipt for any message id, so the claude row confirms at once."""
+
+    def __contains__(self, _message_id: object) -> bool:
+        return True
+
+
+_EVERY_MESSAGE_RECEIPTED = _EveryMessage()
 
 
 def _far_sid(box: str) -> str:
@@ -113,7 +123,7 @@ def _real_roll_call_body(release: threading.Event):
 
 def _roll_call_through_warm_dispatch(headroom, fleet, tmp_path, monkeypatch) -> dict:
     release = threading.Event()
-    monkeypatch.setattr(server, "DISPATCH_PROCESS_POOL_SIZE", 1)
+    headroom(rig._headroom(pool_sizing.RAM_RESERVE_MB // 2, ncpu=1))
     engine_root = tmp_path / "ctx"
     engine_root.mkdir()
     ctx, heavy = rig._ctx(engine_root, monkeypatch, release, hook_io_blocked=False)
@@ -166,7 +176,12 @@ def test_deliver_binds_the_grok_session_and_reaches_the_far_boxes(headroom, flee
 
     appended: list = []
     assert roster.resolve(GROK_NAME) == {"kind": "grok", "id": GROK_SID, "token": None, "argv": None}
-    result = roll_call_deliver.deliver(Path(out["record_path"]), append=appended.append, route=route)
+    result = roll_call_deliver.deliver(
+        Path(out["record_path"]),
+        append=appended.append,
+        route=route,
+        receipts=lambda _rc_id: _EVERY_MESSAGE_RECEIPTED,
+    )
     assert result["ok"] is True
 
     rows = group_em_roll_call_status(out["roll_call_id"])["deliveries"]
@@ -178,7 +193,7 @@ def test_deliver_binds_the_grok_session_and_reaches_the_far_boxes(headroom, flee
         if box == DOWN:
             assert row["ok"] is False and row["reason"] == "box_unreachable"
         else:
-            assert row["ok"] is True
+            assert row["ok"] is False and row["state"] == "unconfirmed" and row["reason"] == "enqueued_unconfirmed"
             assert [line["text"] for line in box_send.read_inbox(_far_sid(box), home=fleet.homes[box])] == [out["text"]]
     assert set(rows) == {CLAUDE_SID, GROK_SID} | {f"{box}:{_far_sid(box)}" for box in FARS}
 
@@ -190,9 +205,10 @@ def test_an_unbound_non_claude_name_still_reports_no_binding(headroom, fleet, tm
         Path(out["record_path"]),
         append=lambda m: None,
         route=lambda m: SimpleNamespace(status="delivered", reason=None, wait=lambda t: None),
+        receipts=lambda _rc_id: _EVERY_MESSAGE_RECEIPTED,
     )
     rows = group_em_roll_call_status(out["roll_call_id"])["deliveries"]
-    assert rows[GROK_SID] == {"ok": False, "reason": "no_binding", "at": rows[GROK_SID]["at"]}
+    assert rows[GROK_SID] == {"ok": False, "reason": "no_binding", "state": "failed", "at": rows[GROK_SID]["at"]}
 
 
 def group_em_roll_call_status(roll_call_id: str) -> dict:

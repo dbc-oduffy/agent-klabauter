@@ -4627,7 +4627,7 @@ def test_run_check_consumer_prints_no_fleet_line_and_skips_the_walk(setup_mod, m
     assert calls == []
 
 
-def test_main_install_fails_on_author_fleet_fail_with_install_true(setup_mod, monkeypatch, tmp_path, capsys):
+def test_main_install_warns_never_fails_on_author_fleet_fail_with_install_true(setup_mod, monkeypatch, tmp_path, capsys):
     from coordinator_core import machine_profile as mp
     from coordinator_core.install import fleet_test_env, setup_check
 
@@ -4646,10 +4646,12 @@ def test_main_install_fails_on_author_fleet_fail_with_install_true(setup_mod, mo
     monkeypatch.setattr(fleet_test_env, "fleet_test_env_items", _fleet)
     order = []
     monkeypatch.setattr(setup_mod, "register_agent_klabauter_root", lambda root, *a, **k: order.append("register") or root)
-    assert setup_mod.main(["--i-am-agent"]) == 1
+    assert setup_mod.main(["--i-am-agent"]) == 0
     assert order == ["register"]
     assert calls == [(sys.executable, True)]
-    assert "FAIL [fleet-test-env:doe] missing: yaml" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "WARN [fleet-test-env:doe] missing: yaml" in captured.out
+    assert "FAIL [fleet-test-env" not in captured.out + captured.err
 
 
 def test_statusline_absence_passes_but_a_stale_or_unresolvable_command_still_fails(setup_mod, tmp_path):

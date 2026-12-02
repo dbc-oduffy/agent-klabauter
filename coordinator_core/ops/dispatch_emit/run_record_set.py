@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
+from coordinator_core.ops.dispatch_emit.run_artifacts import is_run_state
+from coordinator_core.ops.state_commit_policy import is_cross_box_record
 from coordinator_core.ops.dispatch_emit.run_write_set import (
     _json_object,
     _norm,
@@ -148,7 +150,7 @@ def _differs_from_head(root: Path, paths: list) -> list:
 def run_record_set(
     root: Path, run_id: str, *, ignored_among: Optional[Callable[[list], list]] = None
 ) -> RunRecordSet:
-    """The run dir's and the run's record writes' untracked and dirty paths, peer-held and ignored dropped; one index read, one batched check-ignore spawn only over untracked candidates (`ignored_among` replaces it).
+    """The run dir's cross-box files (`is_cross_box_record`) and the run's record writes' untracked and dirty paths, peer-held and ignored dropped; one index read, one batched check-ignore spawn only over untracked candidates (`ignored_among` replaces it).
 
     A record member is under the run dir, or under `state/` or `docs/` and not a withheld key (a `HALT_RECORD_ONLY` key still counts) and not declared by a plan row or commit-request chunk; every other declared path is `product`.
     """
@@ -162,8 +164,12 @@ def run_record_set(
     plan_rows = set(plan_row_paths)
     declared_product = plan_rows | _commit_request_paths(root, base)
     withheld_keys = _withheld_keys(base)
-    run_dir, truncated = _run_dir_listing(root, run_id)
+    listing, truncated = _run_dir_listing(root, run_id)
+    run_dir = [p for p in listing if is_cross_box_record(p)]
     in_run_dir = set(run_dir)
+
+    def local_store(p: str) -> bool:
+        return is_run_state(p) and not is_cross_box_record(p)
 
     def is_record(p: str) -> bool:
         if p in in_run_dir:
@@ -172,7 +178,7 @@ def run_record_set(
             return False
         return p.startswith(_RECORD_ROOTS)
 
-    live = [p for p in ordered if p not in held]
+    live = [p for p in ordered if p not in held and not local_store(p)]
     product = tuple(dict.fromkeys([*plan_row_paths, *(p for p in live if not is_record(p))]))
     records = [p for p in live if p not in plan_rows and is_record(p)]
     candidates = [p for p in dict.fromkeys([*run_dir, *records]) if (root / p).is_file() and not (root / p).is_symlink()]

@@ -22,6 +22,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.git.git_state import head_sha
 from coordinator_core.git.residue_classes import REPLY_KEY as _RESIDUE_REPLY_KEY, RESIDUE_DIRECTIVE as _RESIDUE_DIRECTIVE
 from coordinator_core.session.output_tree_layout import plan_sidecar_rel
@@ -65,6 +66,7 @@ from coordinator_core.ops.dispatch_emit import emit as _emit
 from coordinator_core.ops.dispatch_emit.ue_engine_facts import ue_engine_facts_clause
 from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM as _CONSUMED_RETURNS_PARAM
 from coordinator_core.ops.dispatch_emit import run_end_validation as _run_end_validation
+from coordinator_core.ops.dispatch_emit.bg_isolation import HALT_BG_ISOLATION_REFUSED
 from coordinator_core.ops.dispatch_emit.fanout_cost import AGENT_CALL_RE, GROUP_HEADER_TAIL, GROUP_MEMBER_RESULT_JS, FanoutCost, with_fanout
 from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import REVIEWER_AGENT_TYPE
 from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR, EmBrief, brief_decl_js
@@ -73,14 +75,17 @@ from coordinator_core.ops.dispatch_emit.sizing_fire import DATE_HEAD_PATTERN, PL
 from coordinator_core.ops.dispatch_emit.pre_halt_credit import CREDIT_MATCH_JS, SINCE_HALT_CREDIT_JS
 from coordinator_core.ops.dispatch_emit.memo_rows import MEMO_CLOSE_KEY
 from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
-from coordinator_core.ops.dispatch_emit.acceptance_gate import FLUSH_FAILURE_EXIT, TEST_INFRA_ITEM_KEY
+from coordinator_core.ops.dispatch_emit.acceptance_gate import FLUSH_FAILURE_EXIT, INFRA_STAGES, TEST_INFRA_ITEM_KEY
 from coordinator_core.ops.dispatch_emit.halt_resume_record import RESUME_FILE
 from coordinator_core.ops.dispatch_emit.phase_ledger import RESUME_PHASES_FIELD
 from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (
     IMPORTER_OVERRUN_KEY,
     REVERIFY_INDETERMINATE,
     TRIPWIRES_NOT_RUN_KEY,
+    ZERO_RUN_COLLECTION,
+    ZERO_RUN_EMPTY,
     ZERO_RUN_FOREIGN_DEPENDENCY,
+    ZERO_RUN_PROCESS_ERROR,
 )
 from coordinator_core.ops._workflow_contract import agent_options_phase_titles
 from coordinator_core.ops._anchor_check import GRAMMAR as _ANCHOR_GRAMMAR
@@ -92,6 +97,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_GAP_RULE,
     HALT_REVIEW_BLOCKED,
     HALT_DEPENDENTS_UNSTARTED,
+    HOLDER_FINGERPRINT_FIELD,
     HALT_JUDGE_MISSING,
     HALT_NO_DISPATCHABLE_EXECUTOR,
     LEG_REFUSAL_HEAD,
@@ -99,6 +105,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     LEG_REFUSE,
     LEG_SKIP,
     RESUME_LEDGER_LEG_FIELD,
+    SAME_REASON_REHALT,
     ASK_MANIFEST_MARKER,
     ASK_PHASES,
     ASK_SOURCE_RELAYED,
@@ -127,6 +134,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     RESUME_LEDGER_PIVOT_FIELD,
     RESUME_LEDGER_REVISED_FIELD,
     RESUME_LEDGER_LANDED_MET_BY_FIELD,
+    RESUME_LEDGER_LANDED_MET_BY_WIRED_FIELD,
     RESUME_LEDGER_SINCE_HALT_SHAS_FIELD,
     RESUME_LEDGER_SINCE_SHA_FIELD,
     RESUME_LEDGER_UNCLAIMED_FIELD,
@@ -157,14 +165,13 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     RUN_DIR_ROOT,
     SIZING_SCOUT_AGENT_TYPE,
     STOP_AFTER_PLAN,
-    DOC_NEW_CMD,
+    settings_bin_cmd,
     ASK_SCOUT_SCHEMA,
     ASSEMBLE_SCHEMA,
     ACCEPTANCE_ROWS_CLAUSE,
     RESEARCH_CLASSIFY_CLAUSE,
     SCOUT_RETURN_CLAUSE,
     SCOUT_SCHEMA,
-    SIZING_ASSEMBLE_CMD,
     acceptance_rows_assemble_flags_js,
     research_assemble_flags_js,
     design_route_assemble_flags_js,
@@ -187,11 +194,13 @@ from coordinator_core.ops.dispatch_emit.ledger_recovery import (
     LEDGER_REVERIFY_LABEL,
     RECOVERY_ATTEMPT_CAP,
     RECOVERY_RECORD_FILE,
+    RECOVERY_RECORD_PARAM,
     RECOVERY_WITHHELD_PARAM,
     REMNANT_ATTEMPT_CAP,
     REMNANT_ITEMS_JS,
     REMNANT_LABEL,
     REMNANT_PHASE,
+    REMNANT_REJUDGE_LABEL,
     REMNANT_REVERIFY_LABEL,
     REOPEN_PLAN_JS,
     ledger_fix_prompt,
@@ -216,6 +225,9 @@ from coordinator_core.ops.dispatch_emit.self_correction import (
 
 #: Pull or re-plan attempts on one plan before the run dispatches research instead of another round. The only place n is written.
 REPLAN_ATTEMPT_CAP = 2
+
+#: `OwedRow.reason` the stage gives a code-edit row whose writes are UNDECLARED; equals `ask_stage.WRITES_UNDECLARED_AT_DISPATCH`.
+WRITES_REPLAN_REASON = "writes-undeclared-at-dispatch"
 from coordinator_core.ops.dispatch_emit import agent_route as _agent_route
 from coordinator_core.ops.dispatch_emit import stage_family as _stage_family
 from coordinator_core.ops.dispatch_emit.family_invoke_record import INVOKE_MODULE as _FAMILY_INVOKE_MODULE
@@ -295,6 +307,7 @@ from coordinator_core.ops.dispatch_emit.wake_digest import (
     bad_incomplete_ids_js,
     next_action_parts,
 )
+from coordinator_core.ops.dispatch_emit.leg_register import refuse_unfolded_legs
 from coordinator_core.ops.dispatch_emit.review_floor import HALT_REVIEW_FLOOR, MANIFEST_KEY as _REVIEW_CODE_KEY, NO_DELTA_JS
 from coordinator_core.ops.dispatch_emit.work_label import build_work_label
 from coordinator_core.ops.dispatch_emit.write_baseline import DIRTY_BEFORE_RUN_KEY, MEANT_TO_LAND_KEY, NO_CHANGE_REFUSAL
@@ -305,6 +318,7 @@ from coordinator_core.ops.review_mint.execute_review import (
     PREP_MALFORMED_HALT,
     REVERIFY_PHASE,
     REVIEW_MISSING_HALT,
+    REVIEW_REJECTED_HALT,
     SLICE_ID_UNKNOWN_HALT,
     compose_execute_review,
     guard_file_cap,
@@ -391,7 +405,18 @@ _RESUME_SLICE_IDS_CALL_JS = _RESUME_SLICE_IDS_FN + "()"
 _RESUME_SLICE_IDS_DECL_JS = f"  const {_RESUME_SLICE_IDS_FN} = () => {_RESUME_REVIEW_SLICE_FILTER_JS};"
 _SCOUT_SCHEMA = SCOUT_SCHEMA  # tests/test_ask_compose.py reads this name
 _BLITZ_TRAIL = "blitz"
-_INVOKE = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
+def _invoke() -> str:
+    return settings_bin_cmd("coordinator-invoke")
+
+
+def _sizing_assemble_cmd() -> str:
+    return settings_bin_cmd("sizing-assemble")
+
+
+def __getattr__(name: str) -> str:
+    if name == "_INVOKE":
+        return _invoke()
+    raise AttributeError(name)
 
 
 def _repo_flag(repo_root: str) -> str:
@@ -527,13 +552,18 @@ ASK_GATE_RECONCILE_CLAUSE = (
     "reconcile_command is the same case) and return its reply verbatim. If that second run also replies "
     "with error code -32004, return halt {kind: 'refusal', reason: <its error text, naming -32004>}, never "
     "arm and halt both null. "
-    "A -32004 is never itself the gate's failure."
+    "A -32004 is never itself the gate's failure. "
+    f"If the {OP_ASK_GATE} command replies with error code -32603 naming StagedTwinOverCapError, return "
+    "halt {kind: 'refusal', reason: <its error text, naming StagedTwinOverCapError>} with no second run."
 )
 
 #: Markers of a gate agent's refusal reason that is a -32004 the gate's one refire did not clear.
 #: TRAP: halt reasons are agent prose; "Not a -32004" names a NON-timeout and must not match, or a plain
 #: gate refusal is relabelled a timed-out gate (example-game-repo-19, 2026-11-11). Fixed-width lookbehind only.
-GATE_INDETERMINATE_RE = r"/(?<!not a )(?<!not an )-32004|hung_past_ceiling/i"
+GATE_INDETERMINATE_RE = (
+    r"/^(?![\s\S]*(?:StagedTwinOverCapError|staged twin over the Workflow runner cap))"
+    r"[\s\S]*?(?:(?<!not a )(?<!not an )-32004|hung_past_ceiling)/i"
+)
 
 
 #: Output markers of a warm-dispatch indeterminate reply from `sizing-assemble`; the composed scout halt matches them.
@@ -698,10 +728,21 @@ def _agent(
 #: sees an equal model and a cheaper-or-equal effort.
 _MECHANICAL_EFFORT = "low"
 _MECHANICAL_MODEL = "haiku"
-#: Invariant: the gate leg must hold a shell (Bash in the definition's pinned `tools:`); general-purpose pins none.
-#: Its model must equal `emit._AGENT_MODELS` for this type (haiku). It is never `_TEST_AGENT_TYPE`: that
-#: charter is running tests, so it refuses the gate/stage brief as off-role. First fire and refire share it.
-_GATE_AGENT_TYPE = "coordinator:queue-grind-op-runner"
+#: invariant: the gate leg holds a shell and its charter admits the multi-command gate brief, so it is never
+#: `_TEST_AGENT_TYPE` nor op-relay; emit it through `gate_agent_for_session`.
+_GATE_AGENT_TYPE = "coordinator:lean-shell"
+#: trap: the fallback is used only when the session PROVES a loaded set lacking `_GATE_AGENT_TYPE`; an unknown set is no
+#: evidence of absence (same plugin ships both), and never the executor: ('ask','gate') is a FLOOR leg and the executor pins sonnet.
+_GATE_FALLBACK_AGENT_TYPE = "coordinator:queue-grind-op-runner"
+
+
+def gate_agent_for_session(session_id: Optional[str]) -> tuple[str, str]:
+    """`(agentType, model)` of every gate leg: `_GATE_AGENT_TYPE` when the loaded set is unknown or contains it, else `_GATE_FALLBACK_AGENT_TYPE`."""
+    from coordinator_core.agent_types import loaded_agent_types
+
+    loaded = loaded_agent_types(session_id) if session_id else None
+    resolved = _GATE_FALLBACK_AGENT_TYPE if loaded is not None and _GATE_AGENT_TYPE not in loaded else _GATE_AGENT_TYPE
+    return resolved, _emit._AGENT_MODELS[resolved]
 #: A floor leg whose whole prompt is one shell command and a relay: a Bash-only type with no Read or Write.
 _OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
 _PLAN_AUTHOR_AGENT_TYPE = "coordinator:plan-author"
@@ -946,7 +987,7 @@ def _docs_gate_clause(label: str, repo_root: str) -> tuple[str, ...]:
     """`_cat` parts closing a docs-checker prompt: the checker runs `dispatch.docs_check_rag_gate` as its last act, reply in `gate`."""
     return (
         " Write your findings, each claim with its [rag:]/[live:] citation, as text first. Then, as your last act, run `"
-        f"{_INVOKE} {_OP_DOCS_CHECK_RAG_GATE} '",
+        f"{_invoke()} {_OP_DOCS_CHECK_RAG_GATE} '",
         "js:JSON.stringify({ run_id: _runId, label: " + _lit(label) + ", session_id: _SESSION_ID })",
         f"'{_repo_flag(repo_root)}` once and return its JSON reply as `gate` (verdict, message, reason, unbacked, "
         "rag_calls, rag_failed, rag_timeouts, rag_refused, branch). Do not retry or repair it.",
@@ -1123,6 +1164,9 @@ _GATE_SCHEMA = _obj(
         "chain_emit": _CHAIN_EMIT_RELAY,
         "arm": {"type": ["string", "null"]},
         "halt": {"type": ["object", "null"]},
+        "held": {"type": ["string", "null"]},
+        "held_by": {"type": ["string", "null"]},
+        "retry_after_s": {"type": ["number", "null"]},
         "baton": {"type": ["object", "null"]},
         "sizing_path": {"type": ["string", "null"]},
         "tshirt": _STR,
@@ -1152,6 +1196,7 @@ _HOST_GATE_JS = r"""  async function _hostGate(params) {
       }
     }
     if (!r || typeof r !== 'object' || Array.isArray(r)) return bad('the host gate result is not an object');
+    if (r.held && !r.arm && !r.halt) return { arm: null, halt: null, held: r.held, held_by: r.held_by ?? null, retry_after_s: r.retry_after_s ?? null };
     if (typeof r.run_id === 'string' && r.run_id !== _runId) return bad('the host gate result is bound to run ' + r.run_id + ', not ' + _runId);
     if (!r.halt && typeof r.run_id !== 'string' && !(typeof r.sizing_path === 'string' && r.sizing_path)) return bad('the host gate result carries no run binding (run_id or sizing_path)');
     const armOk = r.arm === undefined || r.arm === null || typeof r.arm === 'string';
@@ -1160,6 +1205,38 @@ _HOST_GATE_JS = r"""  async function _hostGate(params) {
     if (!r.arm && !r.halt) return bad("'arm' is a required property");
     return { ...r, arm: r.arm ?? null, halt: r.halt ?? null };
   }"""
+#: invariant: equals `peer_merge_hold.PEER_MERGE_HELD`; test_ask_compose_gate_held_waits pins it.
+_GATE_HELD_PEER_MERGE = "peer-merge-open"
+_GATE_HELD_MAX_WAITS = 3
+_GATE_HELD_DEFAULT_WAIT_S = 30
+_GATE_HELD_MAX_WAIT_S = 120
+_GATE_HELD_WAIT_SCHEMA = {"type": "object", "required": ["waited"], "properties": {"waited": {"type": "boolean"}}}
+
+
+def _gate_held_retry_js(wait_call_js: str) -> str:
+    """JS `_gateHeldRetry(call)`: awaits `wait_call_js`, then re-runs `call`, while its reply is `held` peer-merge-open.
+
+    After `_GATE_HELD_MAX_WAITS` waits the reply becomes a refusal halt (resume = refire), never a new halt kind.
+    """
+    return (
+        "  async function _gateHeldRetry(_call) {\n"
+        "    const _heldOf = (r) => { const g = (r && typeof r === 'object' && r.result && typeof r.result === 'object' && !Array.isArray(r.result)) ? { ...r.result, ...r } : r;\n"
+        f"      return (g && typeof g === 'object' && g.held === {_lit(_GATE_HELD_PEER_MERGE)}) ? g : null; }};\n"
+        "    let _r = await _call();\n"
+        "    for (let _w = 0; ; _w++) {\n"
+        "      const _h = _heldOf(_r);\n"
+        "      if (!_h) return _r;\n"
+        f"      if (_w >= {_GATE_HELD_MAX_WAITS}) return {{ arm: null, halt: {{ kind: {_lit(HALT_REFUSAL)}, "
+        f"reason: {_lit(_GATE_HELD_PEER_MERGE)} + ': a merge owned by ' + String(_h.held_by ?? 'unknown') + ' was still open after {_GATE_HELD_MAX_WAITS} waits; resume once it clears' }} }};\n"
+        f"      const _secs = Math.min(Math.max(Math.ceil(Number(_h.retry_after_s)) || {_GATE_HELD_DEFAULT_WAIT_S}, 1), {_GATE_HELD_MAX_WAIT_S});\n"
+        f"      log('gate held on ' + {_lit(_GATE_HELD_PEER_MERGE)} + ' (owner ' + String(_h.held_by ?? 'unknown') + '); wait ' + _secs + 's, retry ' + (_w + 1));\n"
+        f"      await {wait_call_js};\n"
+        "      _r = await _call();\n"
+        "    }\n"
+        "  }"
+    )
+
+
 _ONLY_ROWS_JS = (
     "...(_gate.resume_plan && _gate.resume_rows ? { only_rows: _gate.resume_rows } : {}), "
 )
@@ -1280,16 +1357,65 @@ _COMMIT_SCHEMA = _obj(
         "credited_chunks": {"type": ["array", "null"], "items": {"type": "string"}},
         "remedy_step": {"type": ["object", "null"]},
         "awaiting": {"type": ["object", "null"]},
+        PARKED_REPLY_KEY: {"type": ["string", "null"]},
+        "waiting": {"type": ["object", "null"]},
     },
 )
-# A ledger-unmet commit refusal a refire reproduces routes to the landed close, never a refire.
-_REFIRE_FUTILE_EXIT_JS = (
-    "if (_commit?.refire_futile === true && _halted && typeof _halted === 'object') { _halted.next_action = { "
-    f"kind: {json.dumps(_halt_refire.EXIT_KIND)}, route: {json.dumps(_halt_refire.ROUTE_LANDED)}, "
-    "call: 'dispatch.record_halted_run_landed {run_id: ' + _runId + ', sha: <landing sha>}', "
-    "reason: 'The ledger rows are met but no declared product path changed since the halt commit: a refire reproduces "
-    "the refusal. Commit the withheld declared paths by hand, then record the run landed with that commit sha.' }; } "
+#: A commit refusal the commit stage answers with a Sonnet fix leg and an in-place retry: failing targeted tests
+#: whose in-run retests are spent, and a `ledger-unmet` refusal naming an acceptance command that exited red.
+_RED_REFUSAL_JS = (
+    "(!_halted && _commit && _commit.committed !== true && _commit.refused && ("
+    "(_commit.refused === 'targeted-tests-failed' && _commit.remedy_step && _commit.remedy_step.exhausted === true "
+    "&& _commit.remedy_step.kind === 'targeted-tests-failed') "
+    "|| (_commit.refused === 'ledger-unmet' && _commit.refire_futile !== true "
+    "&& /acceptance exit/.test(String(_commit.error ?? '')))))"
 )
+
+
+def _red_fix_call(*, head: str, anchor: str, run_id: str) -> str:
+    """The commit stage's red-fix leg: an executor-type `HALT_FIX_LABEL` agent that closes the refusal's failing
+    test node ids or unmet acceptance rows inside the run's declared writes. Reads `_commit`, `_manifest`."""
+    prompt = _cat(
+        f"{head}\n\n{anchor}\n\nHalt-fix leg (commit). The commit refused ",
+        "js:String(_commit.refused)",
+        " on a red the run can close itself. Failing test node ids: ",
+        "js:JSON.stringify(_commit.remedy_step?.nodes ?? [])",
+        ". Unmet acceptance rows: ",
+        "js:(_commitLedgerDetail(_commit) || 'none')",
+        f". The refusal text: ",
+        "js:String(_commit.error ?? '').slice(0, 1500)",
+        f". {HALT_GAP_RULE} The paths you may edit are the run's declared writes: ",
+        "js:(_manifest?.review_declared_paths ?? []).join(', ')",
+        ", a test file naming a behaviour this run's change deliberately alters, and, for a red this run did "
+        "not cause, the failing test's own file and the code under it (list every path in `paths`). "
+        "Reproduce first with `python -m pytest <failing node id> -q`. A red this run did not cause is yours "
+        "to fix too: when it passes on that retest (a sibling run's half-written change cleared), return DONE "
+        "with empty `paths`; when it is still red, fix the test or the code under it exactly as for a red this "
+        "run caused. Only when another live run is editing that test file (dirty in the tree, not by you) "
+        "return BLOCKED with reason `peer-editing: <path>` so the run pauses and resumes when that run lands. "
+        "Return SCOPE with `needs_paths` only for a direction call. Never delete a "
+        "requirement or an assertion to make a red pass. Commit and stage nothing. "
+        f"{SKILL_WEIGHT_HEADROOM_CLAUSE}",
+    )
+    return _agent(
+        prompt, label=HALT_FIX_LABEL, phase=HALT_FIX_PHASE, agent_type=_emit._EXECUTOR_AGENT_TYPE,
+        schema=HALT_FIX_SCHEMA, run_id=run_id,
+    )
+
+
+def _futile_close_call(*, head: str, anchor: str, repo_root: str, run_id: str) -> str:
+    """The commit stage's close of a `ledger-unmet` refusal a refire reproduces: `dispatch.record_halted_run_landed`
+    with `in_run`, which proves the write set clean before it records the run landed."""
+    prompt = _cat(
+        f"{head}\n\n{anchor}\n\n",
+        f"Run exactly this one command and return its JSON reply: `{_invoke()} {_HALTED_ROUTE_OP} '",
+        "js:JSON.stringify({ run_id: _runId, in_run: true })",
+        f"'{_repo_flag(repo_root)}`. Return ok, error, sha and close verbatim (null where absent). Run nothing else.",
+    )
+    return _agent(
+        prompt, label="already-delivered-close", phase="commit", agent_type=_OP_RELAY_AGENT_TYPE,
+        agent_model=_MECHANICAL_MODEL, schema=_ALREADY_DELIVERED_SCHEMA, effort=_MECHANICAL_EFFORT, run_id=run_id,
+    )
 _RETEST_SCHEMA = _obj(["status"], {"status": _STR, "detail": {"type": ["string", "null"]}})
 _DOC_PATHS_JS = (
     "(typeof _docs !== 'undefined' && _docs && Array.isArray(_docs.doc_paths)) ? _docs.doc_paths : []"
@@ -1350,6 +1476,8 @@ _LEDGER_CHECK_SCHEMA = _obj(
                     "capture_harvested_at": _STR,
                     "original_last_edited_at": _STR,
                     "wired": {"type": "boolean"},
+                    "command": _STR,
+                    "observed": _STR,
                     "superseded_by": _STR,
                     "stall_only": {"type": "boolean"},
                     "post_commit_acts": {"type": "array", "items": {"type": "string", "enum": list(POST_COMMIT_ACTS)}},
@@ -1375,7 +1503,8 @@ _LEDGER_ITEMS_RULES = (
     "its id (the sizing's requirement_register row id), and on every engine-plane item named above "
     "set root_read to each root you judged it at: status 'met' when the change makes the "
     "item literally true, and wired true when the product actually reaches it (an entry a user, "
-    "caller or the engine runs leads to it), not only when code for it exists; 'drifted' "
+    "caller or the engine runs leads to it), not only when code for it exists, and a wired true item "
+    "carries command (the consumer command you ran) and observed (its output); 'drifted' "
     "when it was lost or reinterpreted in transit -- a brief, plan, memo or stage narrowed, "
     "softened or re-read it (name where in evidence); 'superseded' only when a LATER revision item "
     "replaces it, named as superseded_by; 'post_commit' when everything the item asks that can be "
@@ -1526,11 +1655,16 @@ VERIFY_EMPTY_RETRY_JS = (
     "+ '. Return one item for EACH of these ids; judge.status is a whole-run verdict and never stands in for a row.'; "
     "_verify = await _runVerify(); } }\n"
     f"    {{ const _vLanded = _gate?.{RESUME_LEDGER_KEY}?.{RESUME_LEDGER_LANDED_MET_BY_FIELD} ?? {{}};\n"
+    f"      const _vProof = _gate?.{RESUME_LEDGER_KEY}?.{RESUME_LEDGER_LANDED_MET_BY_WIRED_FIELD} ?? {{}};\n"
+    "      const _vWired = (id) => { const p = _vProof[id]; return p && typeof p.command === 'string' && p.command.trim() "
+    "&& typeof p.output === 'string' && p.output.trim() ? { wired: true, command: p.command, observed: p.output } : null; };\n"
     "      if (!_halted && _verify && Array.isArray(_verify.items)) { "
+    "_verify.items.forEach((i) => { const _p = i && i.status === 'met' && i.wired == null && !i.command ? _vWired(i.id) : null; "
+    "if (_p) { Object.assign(i, _p); log('verify item ' + i.id + ' carried no wired proof: filled from its hand credit'); } }); "
     "const _vHeld = new Set(_verify.items.map((i) => i && i.id)); "
     "_vOwedIds().filter((id) => !_vHeld.has(id) && typeof _vLanded[id] === 'string' && _vLanded[id])"
     ".forEach((id) => { log('verify leg returned no item for ' + id + ' after one re-ask: resolved from its landed commit ' + _vLanded[id]); "
-    "_verify.items.push({ id, status: 'met', met_by: [_vLanded[id]], "
+    "_verify.items.push({ id, status: 'met', met_by: [_vLanded[id]], ..._vWired(id), "
     "evidence: 'landed at ' + _vLanded[id] + ': the verify leg returned no item after one re-ask; credited from the commit that carries the row' }); }); } }"
 )
 RESEARCH_HANDOFF_NEXT_ACTION_JS = (
@@ -1636,6 +1770,11 @@ _REPLAN_STAGED_SCHEMA = _obj(
         **_STAGE_REPLY_PROP,
     },
 )
+#: The review halt-fix loop's scope-admit leg: whether its add-task row landed, and the live owners a refusal names.
+SCOPE_ADMIT_LABEL = "scope-admit"
+_SCOPE_ADMIT_SCHEMA = _obj(
+    ["applied"], {"applied": {"type": "boolean"}, "owners": {"type": "object"}, "error": _STR},
+)
 #: The pre-sized gate agent's return: the gate reply plus the stage it runs as its closing act.
 _GATE_STAGED_SCHEMA = {
     **_GATE_SCHEMA,
@@ -1651,6 +1790,8 @@ _REWORD_SCHEMA = _obj(
         _route_pref.ROUTE_VERDICT_KEY: {"type": ["object", "null"]},
         "exit_criterion": _STR,
         "sizing_present": {"type": "boolean"},
+        "exec_status": ASK_SCOUT_SCHEMA["properties"]["exec_status"],
+        "exec_refusal": ASK_SCOUT_SCHEMA["properties"]["exec_refusal"],
     },
 )
 #: The scout's closing `test -f` on the sizing file and, on an M+ arm, the chained run's `dispatch.emit` reply.
@@ -1716,6 +1857,17 @@ _ADMIT_MANIFEST_JS = (
 #: The script holds on it (`_stageHold`, one agent that polls the stage op until the blockers land or
 #: `waiting.deadline` passes) and ends the run as a parked halt naming the blocker only when the hold times out.
 _STAGE_WAIT_PARKED = "stage-wait"
+_COMMIT_PARKED_HALT_JS = (
+    f"_halted = {{ halted: {json.dumps(HALT_PARKED)}, "
+    "reason: 'parked: stage-wait: verdict pin stale behind live run ' + (_commit.waiting?.blockers ?? []).join(', ') "
+    "+ '; parked until it lands', "
+    "plan: _planRel ?? null, sizing: _sizingRel ?? null, run_id: _runId, "
+    "waits_on: (_commit.waiting?.blockers ?? []).slice().sort(), "
+    "next_action: 'The engine resumes this run when ' "
+    "+ ((_commit.waiting?.blockers ?? []).join(', ') || 'the blocking run') + ' lands and re-reviews before it commits'"
+    " + (_commit.waiting?.deadline ? ' (deadline ' + _commit.waiting.deadline + ')' : '') "
+    "+ ' (run_token._wake_stage_waiters spools the resume); no manual resume. Check: dispatch.stage_wait_status {\"run_id\": \"' + _runId + '\"}.' };"
+)
 _STAGE_SIDECAR_HALT = "stage reply sidecar does not match its handle: "
 _ADOPT_STAGE_REPLY_HEAD_JS = (
     "  let _stagePending = null;\n"
@@ -1755,7 +1907,7 @@ _ADOPT_STAGE_REPLY_HEAD_JS = (
 _ADOPT_STAGE_REPLY_READER_JS = "    got = await _readStageSidecar(r.manifest_handle, REPO_ROOT);\n"
 # Trap: a launcher-child script holds no reader branch at all, so `workflow(` is absent from its bytes.
 _ADOPT_STAGE_REPLY_LAUNCHER_JS = (
-    "    got = _adoptStagedInline(r.manifest_handle);\n"
+    "    got = await _adoptStagedInline(r.manifest_handle);\n"
     # Trap: a replayed reply, with or without `twin_path`, names a twin the refire may have restaged past and pruned; the
     # stage op's own reply (idempotent, one fresh agent) names the twin on disk, so the launched path is never a stale one.
     "    if (got === null) {\n"
@@ -1771,33 +1923,43 @@ _ADOPT_STAGE_REPLY_LAUNCHER_JS = (
     "    }\n"
 )
 # Trap: depends on _verifyReplyText, and the slot line must precede it; the text still passes the verify before JSON.parse.
-_ADOPT_STAGED_INLINE_JS = """function _adoptStagedInline(h) {
+_ADOPT_STAGED_INLINE_JS = """async function _adoptStagedInline(h) {
   const s = _STAGED_INLINE;
   if (!s || typeof s !== 'object' || !s.handle || typeof s.handle !== 'object' || h === null || typeof h !== 'object') return null;
   const full = (s.full_handle && typeof s.full_handle === 'object') ? s.full_handle : s.handle;
   if (full.path !== h.path || full.sha256 !== h.sha256 || full.bytes !== h.bytes) return null;
   const bad = _verifyReplyText(s.text, s.handle);
   if (bad !== null) return { fail: bad };
+  let m;
   try {
-    const m = JSON.parse(s.text);
-    if (typeof s.spill === 'string' && s.spill !== '') { m.spill = s.spill; m.full_handle = full; }
-    return { manifest: m };
+    m = JSON.parse(s.text);
   } catch (e) {
     return { fail: 'reply text is not valid JSON' };
   }
+  const parts = (s.parts !== null && typeof s.parts === 'object') ? s.parts : {};
+  for (const key of Object.keys(parts)) {
+    const list = Array.isArray(parts[key]) ? parts[key] : [];
+    let joined = '';
+    for (const ph of list) {
+      let text;
+      try {
+        text = await workflow({ scriptPath: String(REPO_ROOT) + '/' + ph.path });
+      } catch (e) {
+        return { fail: 'staged twin part did not run: ' + key + ': ' + String(e && e.message ? e.message : e) };
+      }
+      if (_verifyReplyText(text, ph) !== null) return { fail: 'staged twin part does not match its handle: ' + key };
+      joined += JSON.parse(text);
+    }
+    try {
+      m[key] = JSON.parse(joined);
+    } catch (e) {
+      return { fail: 'staged twin part does not match its handle: ' + key };
+    }
+  }
+  if (typeof s.spill === 'string' && s.spill !== '') { m.spill = s.spill; m.full_handle = full; }
+  return { manifest: m };
 }
 """
-# A slim twin (`_adoptStagedInline` marks it with `spill`) holds each row's `writes` as `[]` beside `writes_count`; the
-# in-script consumers (commit leg `paths`/`declared`, `_fpOwns`, `writeSet`) read the array, so a slim row with an
-# owed count halts here rather than scoping its commit to nothing. Trap: the full list lives only in the spill.
-_SLIM_MANIFEST_HALT_JS = (
-    "  if (_stagedManifest && _manifest && typeof _manifest.spill === 'string' && !_halted) {\n"
-    "    const _slimRow = (_manifest.rows ?? []).find((r) => r && Number(r.writes_count) > (r.writes ?? []).length);\n"
-    "    if (_slimRow) _halted = { halted: " + repr(HALT_REFUSAL) + ", kind: " + repr(HALT_REFUSAL) + ", reason: "
-    "'staged twin is slim: row ' + _slimRow.id + ' declares ' + _slimRow.writes_count + ' writes held in ' + _manifest.spill + "
-    "' and the commit leg cannot read them in-script', sizing: _sizingRel, plan: _planRel, run_id: _runId };\n"
-    "  }"
-)
 # The inline's resume block says the launcher already sized, planned and staged: the twin skips every pre-stage leg.
 # Trap: the guard keys on the block alone, never on arm; the manifest's verify is `_adoptStageReply`'s, so a failed
 # verify halts with `_STAGE_SIDECAR_HALT` and the legs stay skipped.
@@ -1881,13 +2043,38 @@ def _stage_read_agent(
     )
 
 
+def _writes_replan_js(call: str) -> str:
+    """JS block: while the staged manifest owes rows as `writes-undeclared-at-dispatch`, run the `writes-replan`
+    plan-stage `call` (at most `REPLAN_ATTEMPT_CAP` times) and adopt the manifest its restage returns. A refused,
+    unwhole or absent restage keeps the prior manifest; rows still owed after the cap stay on `owed`, never a halt."""
+    return (
+        "  if (_stagedManifest && !_manifest.error && !_halted && !_parked && typeof _planRel === 'string' && _planRel) {\n"
+        f"    const _wrOwedOf = (m) => (m?.owed ?? []).filter((o) => o.reason === {_lit(WRITES_REPLAN_REASON)}).map((o) => o.id);\n"
+        "    let _wrTry = 0; let _wrOwed = _wrOwedOf(_manifest);\n"
+        f"    while (_wrOwed.length && _wrTry < {REPLAN_ATTEMPT_CAP}) {{\n"
+        "      _wrTry++;\n"
+        f"      const _wrReply = await {call};\n"
+        "      const _wrSaved = [_stagedManifest, _relayGap, _diskHalt, _stageRefusal, _parked, _parkedWaiting, _parkSource];\n"
+        "      _stagedManifest = null; _relayGap = null; _diskHalt = null; _stageRefusal = null; _parked = null;\n"
+        "      await _adoptStageReply(_wrReply?.stage_reply);\n"
+        "      const _wrNext = (_stagedManifest && !_stagedManifest.error && !_stageRefusal && !_relayGap && !_diskHalt && !_parked) "
+        "? _stagedManifest : null;\n"
+        "      [_stagedManifest, _relayGap, _diskHalt, _stageRefusal, _parked, _parkedWaiting, _parkSource] = _wrSaved;\n"
+        "      if (!_wrNext) { log('writes-replan: attempt ' + _wrTry + ' restaged no manifest; rows stay owed'); continue; }\n"
+        "      _stagedManifest = _wrNext; _manifest = _wrNext; _wrOwed = _wrOwedOf(_manifest);\n"
+        "    }\n"
+        "    if (_wrOwed.length) { log('writes-replan: still undeclared after ' + _wrTry + ' attempts, owed: ' + _wrOwed.join(', ')); }\n"
+        "  }"
+    )
+
+
 def _stage_recover_js(*, head: str, anchor: str, repo_root: str, run_id: str) -> str:
     """The script block that sets `_stageRecover`: a fresh stage-recover agent runs the stage op once and returns
     its reply, for a fold-site return that carries no `stage_reply` (a result cached under an engine that did not
     ask for one). Trap: the prompt differs from the folded agent's, so a resume cannot replay the stage-less result."""
     prompt = _cat(
         f"{head}\n\n{anchor}\n\n",
-        f"Run `{_INVOKE} {OP_ASK_STAGE} '",
+        f"Run `{_invoke()} {OP_ASK_STAGE} '",
         "js:JSON.stringify(_stageRecoverParams())",
         f"'{_repo_flag(repo_root)}` once and return its JSON reply verbatim as stage_reply (a manifest_handle, or the "
         "{\"error\": ...} refusal). Commit nothing.",
@@ -1897,7 +2084,7 @@ def _stage_recover_js(*, head: str, anchor: str, repo_root: str, run_id: str) ->
         "The stage op parked `stage-wait`: its writes overlap live run(s) ",
         "js:((w?.blockers ?? []).join(', ') || 'unnamed')",
         ". Hold until they land. Run the stage op as its own Bash call, no wrapper: ",
-        f"`{_INVOKE} {OP_ASK_STAGE} '",
+        f"`{_invoke()} {OP_ASK_STAGE} '",
         "js:JSON.stringify(_stageRecoverParams())",
         f"'{_repo_flag(repo_root)}`. While its reply carries parked `stage-wait` and `date -u +%s` is before the "
         "deadline ",
@@ -1994,6 +2181,22 @@ _BELT_HEAD_MARKER = f"{_emit._SHARED_PATH_MARKER_DELIM}{_BELT_HEAD_FN}(){_emit._
 _BELT_HEAD_DECL_JS = (
     f"  const {_BELT_HEAD_FN} = () => {_belt_legs.BASIS_SPLICE} + {_belt_legs.FOUND_SPLICE};"
 )
+_BELT_GATE_RELAY_RE = re.compile(
+    r"^( *)const r = await agent\(.*?\n *return r;\n", re.DOTALL | re.MULTILINE
+)
+_BELT_GATE_NO_RELAY_JS = (
+    "\\1throw new Error('engineOp unavailable: the research-belt gate runs as an engine op, never an agent relay');\n"
+)
+
+
+def _fold_belt_gate_relay(lines: list[str]) -> list[str]:
+    """The belt prelude with `_beltGate`'s op-relay agent fallback replaced by a throw, which `_beltLeg` turns into a halt."""
+    folded, n = _BELT_GATE_RELAY_RE.subn(_BELT_GATE_NO_RELAY_JS, "\n".join(lines) + "\n")
+    if not n:
+        raise AskComposeRefused("ask: the research-belt prelude's gate relay fallback was not found to fold")
+    return folded.rstrip("\n").split("\n")
+
+
 #: The ask path has no research-item notion, so `research_items_any_size` never applies here; the rest is `research_belts.size_allows`.
 _BELT_PICK_JS = (
     "  const _beltPick = (ps, sizes) => ps.filter((p) => { const m = sizes[p.plugin] ?? {}; "
@@ -2105,10 +2308,10 @@ def _verifier_quote(value: str) -> str:
 def _measured_instruction_js(repo_root: Optional[str]) -> str:
     from coordinator_core.ops.dispatch_emit.ask_contract import MEASURED_REV_OP
 
-    invoke = _INVOKE
+    invoke = _invoke()
     if _VERIFIER_POWERSHELL:
         invoke = ("& (Join-Path $(if ($env:COORDINATOR_SETTINGS_HOME) { $env:COORDINATOR_SETTINGS_HOME } "
-                  "else { Join-Path $HOME '.coordinator-claude-settings' }) 'bin/coordinator-invoke.exe')")
+                  f"else {{ Join-Path $HOME '{settings_home_basename()}' }}) 'bin/coordinator-invoke.exe')")
     repo = " --repo " + _verifier_quote(Path(repo_root).as_posix()) if repo_root else ""
     params = "JSON.stringify({run_id: _runId, paths: _manifest.review_declared_paths ?? []})"
     command = _lit(f"{invoke} {MEASURED_REV_OP} ") + " + " + _verifier_arg_js(params) + " + " + _lit(repo)
@@ -2132,6 +2335,30 @@ FOREIGN_DEPENDENCY_HALT = "uncommitted_foreign_dependency"
 #: invariant: equals `clean_overlay_verify.ZERO_RUN_OWNED_COLLECTION`.
 RUN_OWNED_COLLECTION_CAUSE = "run_owned_collection_failure"
 RUN_OWNED_COLLECTION_HALT = RUN_OWNED_COLLECTION_CAUSE
+#: Zero-run causes the host leg already re-ran in place once (`test_leg_run._RETRY_ZERO_CAUSES`); one that survives
+#: it goes to the fix leg and a re-run, never to a halt.
+_HOST_RERUN_CAUSES = (ZERO_RUN_COLLECTION, ZERO_RUN_EMPTY, ZERO_RUN_PROCESS_ERROR)
+#: JS predicate: a zero-run verdict whose cause a fix leg can change (own_delta_missing, a run-owned collection
+#: failure, or a `test_infra_failure` the host did not mark `fixable: false`).
+_INFRA_FIXABLE_JS = (
+    "((_v) => { const _c = _v?.zero_run_cause; return _c === 'own_delta_missing' || _c === "
+    + json.dumps(RUN_OWNED_COLLECTION_CAUSE)
+    + " || " + json.dumps(list(_HOST_RERUN_CAUSES)) + ".includes(_c)"
+    + " || (_c === 'test_infra_failure' && _v?.test_infra_failure?.fixable !== false); })"
+)
+#: JS predicate: a zero-run verdict the in-run recovery acts on: the fixable causes, plus a stale-target
+#: `test_infra_failure` the recovery re-derives once.
+_INFRA_RECOVERABLE_JS = (
+    "((_v) => ['own_delta_missing', " + json.dumps(RUN_OWNED_COLLECTION_CAUSE) + ", 'test_infra_failure', "
+    + ", ".join(json.dumps(c) for c in _HOST_RERUN_CAUSES) + "].includes(_v?.zero_run_cause))"
+)
+#: JS predicate on a verdict's detail: the clean mirror pool was busy, a wait the leg re-runs with no fix leg.
+_INFRA_MIRROR_BUSY_JS = (
+    "((_s) => /clean mirror busy|clean_export_failed/i.test([_s?.reverify_error, _s?.detail, _s?.first_setup_error, _s?.summary]"
+    ".filter((x) => typeof x === 'string').join('\\n')))"
+)
+#: Tail of a pause next_action: where the EM sees the paused run the engine resumes by itself.
+_PAUSE_LISTING = "dispatch.paused_runs lists it"
 #: trap: the path rides only the `run-owned collection failure: <path>` lead of the verdict detail; no verdict field carries it.
 _RUN_OWNED_PATH_JS = (
     "((_s) => { const _m = /run-owned collection failure: ([^\\s;]+)/.exec([_s?.reverify_error, _s?.detail, _s?.first_setup_error, "
@@ -2188,27 +2415,27 @@ def _test_instruction_js(
     in the test process environment, never as a shell prefix. Trap: the env is prompt-enforced
     only; `measured_rev_drift` at the landing gates backstops file changes, not a runner that ignores the sha.
 
-    With `export_command` the targets run in the clean export that command prints, never the shared worktree;
-    a failed export is a red result, not a fallback.
+    With `export_command` the targets run through that command in the live tree as it stands; a failed
+    run is a red result.
     """
     from coordinator_core.ops.dispatch_emit.ask_contract import MEASURED_REV_ENV
 
     if export_command is not None:
         return _cat(
             "js:" + _measured_instruction_js(repo_root),
-            "Then run every scoped test target through this export "
-            "command, appending the WHOLE test command after the `--` (" + _export_argv_shape(repo_root) + "; the "
-            "targets alone are no command and fail to start on Windows); it runs that argv with a clean export "
-            "(HEAD plus the run's declared paths, none of the shared worktree's other changes) as the working "
-            f"directory and removes the export itself:\n\n{export_command}\n\n"
+            "Then run every scoped test target through this command, "
+            "appending the WHOLE test command after the `--` (" + _export_argv_shape(repo_root) + "; the "
+            "targets alone are no command and fail to start on Windows); it runs that argv in the live tree "
+            f"as it stands, copying nothing:\n\n{export_command}\n\n"
             f"A command may name at most {guard_file_cap()} test files, so run the targets as the batches below: "
             "each line after its `[batch i/n]` label is one complete command, run as written, in order, with no "
             "flag added. Report the sum of tests_run and tests_failed over the batches and the union of their "
             "failing ids; a batch that cannot start makes the status error.\n\n",
             "js:" + _export_batch_lines_js(export_command, repo_root),
-            f"\n\nSet {MEASURED_REV_ENV} to the sha in the test process environment. If the op or the export command "
-            "exits 2 or reports a failed export or a timeout, report that as a red verify result naming the "
-            "cause; never fall back to the working tree. "
+            f"\n\nSet {MEASURED_REV_ENV} to the sha in the test process environment. If the op or the command "
+            "exits 2 or reports a peer's reached path or a timeout, report that as a red verify result naming the "
+            "cause and, for a peer's path, its holders and the EM's remedy line (pause them and commit, or wait "
+            "until they end; then re-run). "
             "On a `co_tenant_dependency: {...}` line, return `zero_run_cause` set to its `parked` or `cause` value "
             "and `co_tenant` set to the parsed object. "
             "On an `own_delta_missing:` line, return `zero_run_cause` `own_delta_missing` and name the run and "
@@ -2246,8 +2473,10 @@ def _test_instruction_js(
 
 _USAGE_LIMIT_RE = (
     r"/(usage|session|rate|weekly|5-hour) limit|limit reached"
-    r"|resets (?:[a-z]{3,9}\.? \d{1,2},? )?\d{1,2}(:\d{2})?\s*(am|pm)?|quota/i"
+    r"|resets (?:[a-z]{3,9}\.? \d{1,2},? )?\d{1,2}(:\d{2})?\s*(am|pm)?"
+    r"|quota (?:exceeded|exhausted|reached|limit)|(?:exceeded|exhausted|out of|hit)(?: your| the)? quota/i"
 )
+_EXECUTOR_REPORT_RE = r"/^\s*(?:DONE|PARTIAL|BLOCKED)\b|STOP-RULE-FIRED/m"
 #: Captures the stated reset ("Nov 17, 3am") and its parenthesised zone ("Europe/London"); never converted.
 _USAGE_LIMIT_RESET_RE = r"/resets\s+((?:[a-z]{3,9}\.?\s+\d{1,2},?\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s*\(([^)]+)\))?/i"
 HALT_USAGE_LIMIT = "usage_limit"
@@ -2256,6 +2485,13 @@ HALT_CRITERION_NOT_MET = "criterion_not_met"
 HALT_DELIVERY_FAIL = "delivery_fail"
 HALT_NOT_CLOSEABLE = "not_closeable"
 HALT_STOP_RULE = "stop_rule"
+
+#: invariant: JS arrow returning the node ids in a payload's `leg_infra_fault` (bare ids or `{node_id}` records).
+_LEG_INFRA_FAULT_IDS_JS = (
+    "((_s) => (Array.isArray(_s?.leg_infra_fault) ? _s.leg_infra_fault : [])"
+    ".map((_i) => (_i && typeof _i === 'object') ? _i.node_id : _i).filter((_i) => typeof _i === 'string' && _i))"
+)
+
 
 def _test_blockers_js(
     src_expr: str, out_prefix: str, own_paths_expr: Optional[str] = None, *, unscoped_when_no_own: bool = False,
@@ -2297,7 +2533,7 @@ def _test_blockers_js(
     return (
         f"    const {p}Src = {src_expr};\n"
         + own
-        + f"    const {p}Excluded = new Set([...({p}Src?.pre_existing ?? []), ...({p}Src?.sibling_owned ?? []), ...Object.keys({p}Src?.foreign_red ?? {{}}), ...({p}Src?.kept ?? []), ...({p}Src?.renamed_node ?? []), ...({p}Src?.designed_red ?? [])].map(String));\n"
+        + f"    const {p}Excluded = new Set([...({p}Src?.pre_existing ?? []), ...({p}Src?.sibling_owned ?? []), ...Object.keys({p}Src?.foreign_red ?? {{}}), ...({p}Src?.kept ?? []), ...({p}Src?.renamed_node ?? []), ...({p}Src?.designed_red ?? []), ...({_LEG_INFRA_FAULT_IDS_JS}({p}Src))].map(String));\n"
         f"    const {p}Resolved = {p}Src?.status_after === 'pass';\n"
         f"    const {p}Detail = new Map();\n"
         f"    const {p}Raw = {p}Src?.{FAILING_DETAIL_FIELD};\n"
@@ -2325,7 +2561,7 @@ def _review_test_infra_halt_js(sizing_rel: Optional[str]) -> str:
         "  if (!_halted && _reviewReverify?.review_scope_empty === true) "
         "{ _halted = { halted: " + json.dumps(HALT_REVIEW_SCOPE_EMPTY) + ", run_id: _runId, "
         "detail: String(_reviewReverify.reverify_error ?? 'review scope empty'), "
-        "next_action: 'Refire so a reviewer sees the declared slice: ' + " + _refire_js(sizing_rel) + " }; }\n"
+        "next_action: 'Resume so a reviewer sees the declared slice: ' + " + _refire_js(sizing_rel) + " }; }\n"
         "  if (!_halted && _reviewReverify?.tests_run === 0 "
         "&& _reviewReverify?.status_before === 'indeterminate' "
         "&& typeof _reviewReverify.zero_run_cause === 'string' && _reviewReverify.zero_run_cause) "
@@ -2335,17 +2571,20 @@ def _review_test_infra_halt_js(sizing_rel: Optional[str]) -> str:
         "{ _halted = { halted: " + json.dumps(FOREIGN_DEPENDENCY_HALT) + ", run_id: _runId, "
         "detail: 'review reverify ran zero tests (' + _reviewReverify.zero_run_cause + '): ' "
         "+ (typeof _fdIe.symbol === 'string' && _fdIe.symbol ? \"'\" + _fdIe.symbol + \"' \" : 'a name ') + 'is defined only in uncommitted ' + _fdSrc "
-        "+ '; a refire repeats this halt until it lands', "
-        "next_action: 'Land the uncommitted ' + _fdSrc + ' first, then refire: ' + " + _refire_js(sizing_rel) + " }; } "
+        "+ '; a resume repeats this halt until it lands', "
+        "next_action: 'Land the uncommitted ' + _fdSrc + ' first, then resume: ' + " + _refire_js(sizing_rel) + " }; } "
+        "else if (" + _INFRA_RECOVERABLE_JS + "(_reviewReverify) && typeof _infraRecovered !== 'undefined' && !_infraRecovered) { } "
         "else if (_reviewReverify.zero_run_cause === " + json.dumps(RUN_OWNED_COLLECTION_CAUSE) + ") "
         "{ const _roP = " + _RUN_OWNED_PATH_JS + "(_reviewReverify); "
         "_halted = { halted: " + json.dumps(RUN_OWNED_COLLECTION_HALT) + ", run_id: _runId, "
         "detail: 'review reverify ran zero tests (' + _reviewReverify.zero_run_cause + '): ' + _roP "
-        "+ ' is a file this run wrote and it failed collection; a refire repeats this halt until it is fixed', "
-        "next_action: 'Fix ' + _roP + ' so it collects, then refire: ' + " + _refire_js(sizing_rel) + " }; } "
+        "+ ' is a file this run wrote and it failed collection; the in-run fix leg could not make it collect', "
+        "next_action: 'Fix ' + _roP + ' so it collects; the engine re-runs the leg and resumes this paused run itself (' + "
+        + json.dumps(_PAUSE_LISTING) + " + ')' }; } "
         "else { _halted = { halted: 'test_infra_failure', run_id: _runId, "
         "detail: 'review reverify ran zero tests (' + _reviewReverify.zero_run_cause + ')', "
-        "next_action: 'Refire to re-run review verification: ' + " + _refire_js(sizing_rel) + " }; } }"
+        "next_action: 'The engine re-derives the targeted tests and resumes this paused run itself (' + "
+        + json.dumps(_PAUSE_LISTING) + " + ')' }; } }"
     )
 
 
@@ -2417,7 +2656,9 @@ def _review_blocked_halt_js(
     hands back the cached BLOCKED wave. `read_reverify=False` is the pre-verify slice halt; `after_join`
     is the post-join pass that also upgrades a slice halt with the re-verify test blockers.
 
-    Reds in `_foreignReds` (set by `_reviewRecover`) never reach it; `_selfCorrection` rides on every halt.
+    Reds in `_foreignReds` and `_reviewReverify.foreign_attributed` (set by `_reviewRecover`) never reach it; the
+    halt fires for own reds left after the cap (exhausted/blocked) or a `scope` reply, and carries
+    `foreign_attributed` and its attribution in the reason. `_selfCorrection` rides on every halt.
     Reds outside the manifest's declared footprint never halt: they land on `_reviewReverify.out_of_ask`.
 
     The body is declared once as `_reviewBlockedHalt`; `call_only` emits just the guarded call, so it must follow
@@ -2431,7 +2672,8 @@ def _review_blocked_halt_js(
         f"(typeof _reviewReverify !== 'undefined' && _reviewReverify && typeof _reviewReverify === 'object' && !{_LEG_STALE_JS}) "
         "? (() => { const _px = (p) => { let s = String(p).replace(/\\\\/g, '/'); while (s.startsWith('./')) s = s.slice(2); return s; }; "
         "const _fs = new Set([...(typeof _foreignReds !== 'undefined' ? _foreignReds : []), "
-        "...(Array.isArray(_reviewReverify.flaky) ? _reviewReverify.flaky.map((f) => f && f.node_id) : [])].map(_px)); "
+        "...(Array.isArray(_reviewReverify.flaky) ? _reviewReverify.flaky.map((f) => f && f.node_id) : []), "
+        "...(Array.isArray(_reviewReverify.foreign_attributed) ? _reviewReverify.foreign_attributed.map((f) => f && f.node_id) : [])].map(_px)); "
         "const _f = _reviewReverify.failing; return { ..._reviewReverify, failing: "
         "(Array.isArray(_f) ? _f : (typeof _f === 'string' ? [_f] : [])).filter((n) => !_fs.has(_px(n))) }; })() : null"
         if read_reverify
@@ -2442,9 +2684,15 @@ def _review_blocked_halt_js(
         "    const _blockedSlices = (Array.isArray(_reviewWave) ? _reviewWave : []).filter("
         "(w) => w && " + _BLOCKING_UNAPPLIED_JS + ");\n"
         "    const _sc = (typeof _selfCorrection !== 'undefined') ? _selfCorrection : null;\n"
+        "    const _fa = (typeof _reviewReverify !== 'undefined' && _reviewReverify && Array.isArray(_reviewReverify.foreign_attributed)) ? _reviewReverify.foreign_attributed : [];\n"
+        "    const _faTxt = _fa.length ? ('; ' + _fa.length + ' pre-existing red(s) were fix-attempted and attributed to their committing session (' + "
+        "_fa.map((a) => a.node_id + ' @ ' + (a.sha ?? 'unknown sha') + ' / ' + (a.session ?? 'unknown session')).join(', ') + '), not blocking this run') : '';\n"
         "    const _scPre = _sc ? ('Self-correction ran ' + _sc.attempts + ' fix leg(s) and ended ' + _sc.status + "
         "(_sc.gaps.length ? ', leaving: ' + _sc.gaps.join('; ') : '') + '. ') : '';\n"
-        "    const _scNa = (t) => (_sc && _sc.status === 'scope') ? (_scPre + 'Closing the gap needs paths outside the "
+        "    const _scOwn = (_sc && _sc.owners && typeof _sc.owners === 'object') ? Object.entries(_sc.owners).flatMap(([p, rs]) => "
+        "Object.keys((rs && typeof rs === 'object') ? rs : {}).map((id) => 'live run ' + id + ': ' + p)) : [];\n"
+        "    const _scNa = (t) => (_sc && _sc.status === 'scope' && _scOwn.length) ? (_scPre + 'Closing the gap needs paths held by ' "
+        "+ _scOwn.join('; ') + '. Once that run lands or halts, ') : (_sc && _sc.status === 'scope') ? (_scPre + 'Closing the gap needs paths outside the "
         "run footprint: ' + _sc.needs_paths.join(', ') + '. Add a row first: coordinator-invoke plan.tasks.mutate verb "
         "add-task (params plan_path=' + ((typeof _planRel !== 'undefined' && _planRel) ? _planRel : '<the plan>') + ', task) "
         "with a unique id, a title and declared `writes` covering them; then ') : (_scPre + t);\n"
@@ -2462,39 +2710,79 @@ def _review_blocked_halt_js(
         "      const _claimed = (typeof _manifest !== 'undefined' && _manifest?.ledger_item_ids?.length) ? _manifest.ledger_item_ids : [];\n"
         "      _halted = { halted: " + json.dumps(HALT_REVIEW_BLOCKED) + ", blocker: " + json.dumps(TEST_BLOCKER) + ", run_id: _runId, "
         "failing: _rvFailing, gaps: _rvGaps, "
-        "reason: ('review blocked by ' + _rvFailing.length + ' failing test(s): ' + _rvFailing.map((t) => t.node_id).join(', ')), "
+        "reason: ('review blocked by ' + _rvFailing.length + ' failing test(s): ' + _rvFailing.map((t) => t.node_id).join(', ') + _faTxt), foreign_attributed: _fa, "
         + json.dumps(HALT_BLOCKING_ITEMS_FIELD) + ": _rvFailing.map((t) => ({ id: t.node_id, remaining: ((t.message ?? '').trim().split('\\n')[0] ?? '').trim().slice(0, 300) || 'failing' })), "
         + HALT_PLAN_FIELD + ": (typeof _planRel !== 'undefined' ? _planRel : null), "
         "items: _claimed.map((id) => ({ id, remaining: _rvGaps, evidence: _rvGaps[0] })), "
         "slices: _slicesJs, " + SELF_CORRECTION_FIELD + ": _sc, "
-        "next_action: _scNa('The refire runs an executor fix leg against these failing tests: ' + _rvGaps.join('; ') + '; ') + "
+        "next_action: _scNa('The resume runs an executor fix leg against these failing tests: ' + _rvGaps.join('; ') + '; ') + "
         + _refire_js(sizing_rel) + " };\n"
         "    } else if (_blockedSlices.length) _halted = { halted: " + json.dumps(HALT_REVIEW_BLOCKED) + ", run_id: _runId, "
         "unapplied_findings: _blockedSlices.reduce((n, w) => n + (w.findings - (w.applied ?? 0)), 0), "
-        "reason: ('review blocked by unapplied findings in slice(s): ' + _blockedSlices.map((w) => (w.slice_id ?? '?') + ' (' + (w.findings - (w.applied ?? 0)) + ')').join(', ')), "
+        "reason: ('review blocked by unapplied findings in slice(s): ' + _blockedSlices.map((w) => (w.slice_id ?? '?') + ' (' + (w.findings - (w.applied ?? 0)) + ')').join(', ') + _faTxt), foreign_attributed: _fa, "
         + json.dumps(HALT_BLOCKING_ITEMS_FIELD) + ": _blockedSlices.map((w) => ({ id: 'slice:' + (w.slice_id ?? '?'), "
         "remaining: (w.findings - (w.applied ?? 0)) + ' unapplied finding(s), see ' + (w.sidecar_path ?? 'its review sidecar') })), "
         "slices: _slicesJs, " + SELF_CORRECTION_FIELD + ": _sc, "
-        "next_action: _scNa('The refire re-runs the review wave over the blocked slices: ') + "
+        "next_action: _scNa('The resume re-runs the review wave over the blocked slices: ') + "
         + _refire_js(sizing_rel) + " };\n"
         "  };\n" + call
     )
 
 
 _REVIEW_RECOVER_JS = r"""
-  let _selfCorrection = null; let _foreignReds = [];
+  let _selfCorrection = null; let _foreignReds = []; let _foreignCorrection = null;
   __CLASSIFY__
   __PROGRESSED__
   __FLAKES__
   const _hfPosix = (p) => { let s = String(p).replace(/\\/g, '/'); while (s.startsWith('./')) s = s.slice(2); return s; };
   const _hfWidenable = (p) => /(^|\/)(tests?\/[^/]+|test_[^/]*\.py|[^/]*_test\.py)$/.test(p)
     && !/^(state|\.git)\//i.test(p) && !/(^|\/)(CLAUDE\.md|coordinator\.local\.md)$/i.test(p) && !p.startsWith('..') && !/^([A-Za-z]:|\/)/.test(p);
+  const _fixLeg = (gapsText, slicesText, fpText) => __FIXCALL__;
+  const _infraFixable = (v) => !!v && typeof v === 'object' && v.tests_run === 0 && __INFRAFIXABLE__(v);
+  const _infraFix = async (v) => {
+    const footprint = [...new Set((_manifest?.review_declared_paths ?? []).map(_hfPosix))];
+    const detail = [v.reverify_error, v.detail, v.first_setup_error, v.summary].find((x) => typeof x === 'string' && x.trim()) ?? 'ran zero tests';
+    if (__MIRRORBUSY__(v)) return true;
+    const gapsText = JSON.stringify([String(v.zero_run_cause) + ': ' + String(detail).trim().split('\n')[0].slice(0, 300)]);
+    let r = null;
+    try { r = await _fixLeg(gapsText, '[]', JSON.stringify(footprint)); }
+    catch (e) {
+      if (_usageHalted(e)) return false;
+      log('halt-fix infra leg threw: ' + String((e && e.message) ?? e));
+    }
+    if (_halted || !r || typeof r !== 'object' || r.status === 'SCOPE') return false;
+    return r.status === 'DONE' || (Array.isArray(r.paths) && r.paths.length > 0);
+  };
+  const _infraRecover = async () => {
+    for (let attempt = 1; attempt <= __CAP__ && !_halted; attempt++) {
+      const v = _reviewReverify;
+      const stale = !!v && typeof v === 'object' && v.tests_run === 0 && v.zero_run_cause === 'test_infra_failure' && v.test_infra_failure?.fixable === false;
+      if (!_infraFixable(v) && !(stale && attempt === 1)) return;
+      if (!stale && !(await _infraFix(v))) return;
+      if (_halted) return;
+      const footprint = [...new Set((_manifest?.review_declared_paths ?? []).map(_hfPosix))];
+      const idsText = JSON.stringify(stale ? [] : (Array.isArray(_manifest?.test_targets) ? _manifest.test_targets : []));
+      const fpText = JSON.stringify(footprint); const slicesText = '[]';
+      let rv = null;
+      try { rv = await __REVERIFYCALL__; }
+      catch (e) {
+        if (_usageHalted(e)) return;
+        log('halt-reverify infra leg threw: ' + String((e && e.message) ?? e));
+      }
+      if (_halted) return;
+      if (rv && rv.test && typeof rv.test === 'object' && (rv.test.status_after === 'pass' || (Array.isArray(rv.test.failing) && rv.test.failing.length))) {
+        _reviewReverify = { ...rv.test, pre_existing: [...new Set((Array.isArray(rv.test.pre_existing) ? rv.test.pre_existing : []).map(String))] };
+        if (typeof _legStale !== 'undefined') _legStale = null;
+      }
+      if (stale) return;
+    }
+  };
   const _reviewRecover = async () => {
     if (_gate.arm === __XS__) return;
     const flaky = [];
     const gapsOf = () => {
       const rv = (_reviewReverify && typeof _reviewReverify === 'object' && !__LEGSTALE__) ? _reviewReverify : null;
-      const excluded = new Set([...(rv?.pre_existing ?? []), ...(rv?.kept ?? []), ...(rv?.renamed_node ?? [])].map(String));
+      const excluded = new Set([...(rv?.pre_existing ?? []), ...(rv?.kept ?? []), ...(rv?.renamed_node ?? []), ...__INFRAFAULTIDS__(rv)].map(String));
       const raw = rv?.failing;
       let failing = (rv && rv.status_after !== 'pass')
         ? [...new Set((Array.isArray(raw) ? raw : (typeof raw === 'string' ? [raw] : [])).map(String))].filter((n) => !excluded.has(n)) : [];
@@ -2529,20 +2817,139 @@ _REVIEW_RECOVER_JS = r"""
       }
     };
     let g = gapsOf(); applyForeign(g);
-    if (_reviewReused && !g.owned.length && !(Array.isArray(_reviewWave) ? _reviewWave : []).some((w) => w && __BLOCKED__)) return;
-    if (!g.keys.length) return;
-    const footprint = [...new Set((_manifest?.review_declared_paths ?? []).map(_hfPosix))];
-    const inFp = (p) => footprint.some((f) => p === f || p.startsWith(f.replace(/\/+$/, '') + '/'));
     const noteDir = __HALT_FIX_SIDECAR__;
     const ownNote = (p) => p.startsWith(noteDir) && p.slice(noteDir.length).split('/').every((part) => part && part !== '.' && part !== '..');
+    const _foreignRecover = async () => {
+      if (_halted || !g.foreign.length) return;
+      const asArr = (v) => (Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : [])).map(String);
+      const frMap = {};
+      for (const [k, v] of Object.entries((_reviewReverify && typeof _reviewReverify === 'object' && _reviewReverify.foreign_red && typeof _reviewReverify.foreign_red === 'object' && !Array.isArray(_reviewReverify.foreign_red)) ? _reviewReverify.foreign_red : {})) frMap[_hfPosix(k)] = asArr(v).map(_hfPosix);
+      const detailOf = (n) => {
+        const d = (Array.isArray(_reviewReverify?.failing_detail) ? _reviewReverify.failing_detail : []).find((x) => x && x.node_id && _hfPosix(x.node_id) === _hfPosix(n));
+        return String(d?.message ?? '').trim().split('\n')[0].trim().slice(0, 300) || 'no failure message recorded (see test sidecar)';
+      };
+      const attributed = new Map(); const fwiden = []; const fneeds = [];
+      let fstatus = 'exhausted'; let fattempts = 0; let fg = g.foreign.map(_hfPosix);
+      const frRuns = {};
+      for (const [k, v] of Object.entries((_reviewReverify && typeof _reviewReverify === 'object' && _reviewReverify.foreign_red_runs && typeof _reviewReverify.foreign_red_runs === 'object' && !Array.isArray(_reviewReverify.foreign_red_runs)) ? _reviewReverify.foreign_red_runs : {})) frRuns[_hfPosix(k)] = asArr(v);
+      const holdersOf = (n) => [...new Set(frRuns[_hfPosix(n)] ?? [])];
+      const carryForeign = (rvTest) => {
+        const prior = (_reviewReverify && typeof _reviewReverify === 'object') ? _reviewReverify : {};
+        const carried = (Array.isArray(prior.pre_existing) ? prior.pre_existing : []).map(String);
+        const measured = (Array.isArray(rvTest.pre_existing) ? rvTest.pre_existing : []).map(String);
+        _reviewReverify = { ...rvTest, pre_existing: [...new Set([...measured, ...carried])],
+          ...(prior.foreign_red && !rvTest.foreign_red ? { foreign_red: prior.foreign_red } : {}),
+          ...(prior.foreign_red_runs && !rvTest.foreign_red_runs ? { foreign_red_runs: prior.foreign_red_runs } : {}) };
+        if (typeof _legStale !== 'undefined') _legStale = null;
+      };
+      let retestState = 'not-run';
+      {
+        const retestFp = [...new Set(fg.flatMap((n) => [_hfPosix(n.split('::')[0]), ...(frMap[n] ?? [])]))];
+        const idsText = JSON.stringify(fg); const fpText = JSON.stringify(retestFp); const slicesText = '[]';
+        let rv = null;
+        try { rv = await __REVERIFYCALL__; }
+        catch (e) {
+          if (_usageHalted(e)) return;
+          log('halt-retest foreign leg threw: ' + String((e && e.message) ?? e));
+        }
+        if (_halted) return;
+        if (rv && rv.test && typeof rv.test === 'object' && (rv.test.status_after === 'pass' || (Array.isArray(rv.test.failing) && rv.test.failing.length))) {
+          carryForeign(rv.test);
+          g = gapsOf(); applyForeign(g);
+          fg = g.foreign.map(_hfPosix);
+          retestState = fg.length ? 'still-red' : 'green';
+        } else retestState = 'inconclusive';
+      }
+      if (!fg.length) {
+        _foreignCorrection = { phase: 'review', attempts: 0, status: 'fixed', retest: retestState, gaps: [],
+          needs_paths: [], widened: [], foreign_attributed: [] };
+        log('review foreign red cleared on retest');
+        return;
+      }
+      const held = fg.filter((n) => holdersOf(n).length);
+      if (held.length) {
+        const holders = [...new Set(held.flatMap(holdersOf))];
+        const heldFiles = [...new Set(held.map((n) => _hfPosix(n.split('::')[0])))];
+        fg = fg.filter((n) => !held.includes(n));
+        if (!g.keys.length && !fg.length) {
+          _foreignCorrection = { phase: 'review', attempts: 0, status: 'waiting', retest: retestState, waiting_on: holders,
+            gaps: held.map((n) => n + ': ' + detailOf(n)), needs_paths: [], widened: [], foreign_attributed: [] };
+          _halted = { halted: __COWAIT__, run_id: _runId, failing: held.map((n) => ({ node_id: n, message: detailOf(n) })),
+            reason: 'review red(s) ' + held.join(', ') + ' sit in test file(s) another live run holds uncommitted (' + holders.join(', ')
+              + '): the run waits for it to land, then retests and fixes whatever stays red',
+            refused_paths: heldFiles,
+            blocking_items: held.map((n) => ({ id: n, remaining: detailOf(n) })),
+            plan: (typeof _planRel !== 'undefined' ? _planRel : null),
+            next_action: 'Waiting for ' + holders.join(', ') + ' to land; the engine retests, fixes whatever stays red and resumes this paused run itself (__PAUSELISTING__)' };
+          log('review foreign red waits on ' + holders.join(', '));
+          return;
+        }
+      }
+      for (let attempt = 1; attempt <= __CAP__ && !_halted && fg.length; attempt++) {
+        const before = fg;
+        const foreignFp = [...new Set(fg.flatMap((n) => [_hfPosix(n.split('::')[0]), ...(frMap[n] ?? [])]))];
+        const inFpF = (p) => foreignFp.some((f) => p === f || p.startsWith(f.replace(/\/+$/, '') + '/'));
+        const gapsText = JSON.stringify(fg.map((n) => n + ': ' + detailOf(n))); const slicesText = '[]';
+        const idsText = JSON.stringify(fg); const fpText = JSON.stringify(foreignFp);
+        fattempts = attempt;
+        let r = null;
+        try { r = await __FFIXCALL__; }
+        catch (e) {
+          if (_usageHalted(e)) return;
+          log('halt-fix foreign leg threw: ' + String((e && e.message) ?? e));
+        }
+        if (_halted) return;
+        if (!r || typeof r !== 'object') { fstatus = 'blocked'; break; }
+        const att = (r.attribution && typeof r.attribution === 'object') ? r.attribution : null;
+        if (att) {
+          const sha = att.sha ? String(att.sha) : null; const session = att.session ? String(att.session) : null;
+          for (const n of (att.node_id ? [_hfPosix(att.node_id)] : fg)) attributed.set(n, { node_id: n, sha, session });
+        }
+        const productPaths = (Array.isArray(r.paths) ? r.paths : []).map(_hfPosix).filter((p) => !ownNote(p));
+        const outsideAll = productPaths.filter((p) => !inFpF(p));
+        const outside = outsideAll.filter((p) => p.startsWith(__SIDECAR_ROOT__) || !_hfWidenable(p));
+        if (r.status === 'SCOPE' || r.status === 'BLOCKED' || outside.length) {
+          fneeds.push(...(Array.isArray(r.needs_paths) ? r.needs_paths : []).map(_hfPosix), ...outside);
+          for (const p of outsideAll) if (!outside.includes(p) && !fwiden.includes(p)) fwiden.push(p);
+          fstatus = r.status === 'BLOCKED' ? 'blocked' : 'scope'; break;
+        }
+        for (const p of productPaths) if (!fwiden.includes(p)) fwiden.push(p);
+        let rv = null;
+        try { rv = await __REVERIFYCALL__; }
+        catch (e) {
+          if (_usageHalted(e)) return;
+          log('halt-reverify foreign leg threw: ' + String((e && e.message) ?? e));
+        }
+        if (_halted) return;
+        if (rv && rv.test && typeof rv.test === 'object') carryForeign(rv.test);
+        g = gapsOf(); applyForeign(g);
+        const still = g.foreign.map(_hfPosix).filter((n) => !held.includes(n));
+        fg = still;
+        if (!fg.length) { fstatus = 'fixed'; break; }
+        if (!progressed(before, fg)) { fstatus = 'no-progress'; break; }
+      }
+      const rec = fg.map((n) => attributed.get(n) ?? { node_id: n, sha: null, session: null });
+      _foreignCorrection = { phase: 'review', attempts: fattempts, status: fstatus, retest: retestState, gaps: fg.map((n) => n + ': ' + detailOf(n)),
+        needs_paths: [...new Set(fneeds)], widened: fwiden, foreign_attributed: rec };
+      if (rec.length && _reviewReverify && typeof _reviewReverify === 'object') {
+        _reviewReverify.foreign_attributed = rec;
+        _foreignReds = [...new Set([..._foreignReds, ...rec.map((x) => x.node_id)])];
+      }
+      log('review foreign self-correction: ' + fstatus + ' after ' + fattempts + ' fix leg(s)');
+    };
+    if (_reviewReused && !g.owned.length && !(Array.isArray(_reviewWave) ? _reviewWave : []).some((w) => w && __BLOCKED__)) return;
+    if (!g.keys.length) { await _foreignRecover(); return; }
+    const footprint = [...new Set((_manifest?.review_declared_paths ?? []).map(_hfPosix))];
+    const inFp = (p) => footprint.some((f) => p === f || p.startsWith(f.replace(/\/+$/, '') + '/'));
     let status = 'exhausted'; let attempts = 0; const needs = []; const widened = [];
+    let scopeAdmits = 0; let scopeOwners = null;
     for (let attempt = 1; attempt <= __CAP__ && !_halted; attempt++) {
       const before = g.keys;
       const gapsText = JSON.stringify(g.ownedTxt); const slicesText = JSON.stringify(g.slices);
       const idsText = JSON.stringify(g.owned); const fpText = JSON.stringify(footprint);
       attempts = attempt;
       let r = null;
-      try { r = await __FIXCALL__; }
+      try { r = await _fixLeg(gapsText, slicesText, fpText); }
       catch (e) {
         if (_usageHalted(e)) return;
         log('halt-fix leg threw: ' + String((e && e.message) ?? e));
@@ -2554,7 +2961,30 @@ _REVIEW_RECOVER_JS = r"""
       const outside = outsideAll.filter((p) => p.startsWith(__SIDECAR_ROOT__) || !_hfWidenable(p));
       const blockedNeeds = r.status === 'BLOCKED' ? (Array.isArray(r.needs_paths) ? r.needs_paths : []).map(_hfPosix).filter((p) => !inFp(p)) : [];
       if (r.status === 'SCOPE' || outside.length || blockedNeeds.length) {
-        needs.push(...(Array.isArray(r.needs_paths) ? r.needs_paths : []).map(_hfPosix), ...outside);
+        const rawNeeds = (Array.isArray(r.needs_paths) ? r.needs_paths : []).map(_hfPosix);
+        const admitSet = [...new Set([...rawNeeds, ...outside])].filter((p) => !inFp(p));
+        if (admitSet.length && scopeAdmits < __ADMITCAP__ && typeof classifyBlock === 'function'
+          && typeof _planRel === 'string' && _planRel
+          && admitSet.every((p) => !p.startsWith(__SIDECAR_ROOT__) && classifyBlock('ROW-LOCAL-BLOCK: ' + p, []).widen === p)) {
+          scopeAdmits++;
+          const admitN = scopeAdmits; const admitPaths = JSON.stringify(admitSet);
+          const admitTitle = ('Self-correction scope: ' + g.ownedTxt.concat(g.slices.map((s) => 'slice ' + s.slice_id)).join('; ')).slice(0, 160);
+          let ar = null;
+          try { ar = await __SCOPEADMITCALL__; }
+          catch (e) {
+            if (_usageHalted(e)) return;
+            log('scope-admit leg threw: ' + String((e && e.message) ?? e));
+          }
+          if (_halted) return;
+          if (ar && typeof ar === 'object' && ar.applied === true) {
+            for (const p of outsideAll) if (!widened.includes(p)) widened.push(p);
+            for (const p of admitSet) { if (!footprint.includes(p)) footprint.push(p); if (!widened.includes(p)) widened.push(p); }
+            log('scope-admit: added a plan row for ' + admitSet.join(', '));
+            continue;
+          }
+          if (ar && typeof ar === 'object' && ar.owners && typeof ar.owners === 'object' && !Array.isArray(ar.owners)) scopeOwners = ar.owners;
+        }
+        needs.push(...rawNeeds, ...outside);
         status = 'scope'; break;
       }
       for (const p of outsideAll) if (!widened.includes(p)) widened.push(p);
@@ -2593,23 +3023,125 @@ _REVIEW_RECOVER_JS = r"""
     }
     const left = g.ownedTxt.concat(g.slices.map((s) => 'slice ' + s.slice_id + ': ' + (s.findings - s.applied) + ' unapplied finding(s), see ' + (s.sidecar_path ?? 'its review sidecar')));
     _selfCorrection = { phase: 'review', attempts, status, gaps: status === 'fixed' ? [] : left,
-      needs_paths: [...new Set(needs)], foreign: g.foreign, unverified: g.unverified, widened, flaky };
+      needs_paths: [...new Set(needs)], foreign: g.foreign, unverified: g.unverified, widened, flaky,
+      ...(scopeOwners && Object.keys(scopeOwners).length ? { owners: scopeOwners } : {}) };
     log('review self-correction: ' + status + ' after ' + attempts + ' fix leg(s)');
+    await _foreignRecover();
   };
+  if (!_halted) await _infraRecover();
   if (!_halted) await _reviewRecover();
+  if (typeof _reviewInfraHalts === 'function') { _infraRecovered = true; _reviewInfraHalts(); }
 """
+
+
+#: `remaining_leg.action` the gate sets on a same-reason refire: one executor leg per in-repo row.
+LEG_FIXER = "fixer"
+
+#: `next_action.kind` of a `same_reason_rehalt` halt: the open rows go to their owner, never a refire.
+OWNER_ROUTE_KIND = "owner_route"
+
+#: JS rows a `fixer` leg works: `leg.rows` (ids or `{id}`) else the verdict's blocking ids, minus every id
+#: `leg.owner_route` names, each with its `remaining` lines from the verdict. Reads `_gate.resume_ledger`.
+_FIXER_ROWS_JS = (
+    "  const _fixerRows = (leg) => {\n"
+    f"    const rl = _gate.{RESUME_LEDGER_KEY} ?? {{}};\n"
+    "    const owned = new Set((Array.isArray(leg.owner_route) ? leg.owner_route : []).map((o) => String((o && typeof o === 'object') ? o.id : o)));\n"
+    "    const ids = (Array.isArray(leg.rows) ? leg.rows : (rl.blocking ?? [])).map((r) => String((r && typeof r === 'object') ? r.id : r));\n"
+    f"    return ids.filter((id) => !owned.has(id)).map((id) => ({{ id, remaining: (((rl.{RESUME_LEDGER_REMAINING_FIELD} ?? {{}})[id] ?? {{}}).remaining ?? []) }}));\n"
+    "  };"
+)
+
+#: JS naming the owner route in the halt a still-unmet fixer row lands: `owner_route` entries as `id (owner)`.
+_FIXER_OWNER_ROUTE_JS = (
+    f"(Array.isArray(_gate.{RESUME_LEDGER_KEY}?.{RESUME_LEDGER_LEG_FIELD}?.owner_route) "
+    f"? _gate.{RESUME_LEDGER_KEY}.{RESUME_LEDGER_LEG_FIELD}.owner_route : [])"
+)
+
+#: JS statement turning the ledger-check halt that follows a fixer leg into a `same_reason_rehalt` halt.
+#: Its `next_action` routes the open rows to their owner and never advises a refire.
+_FIXER_REHALT_JS = (
+    "    if (_halted && _halted.halted === 'ledger-check' && _fixerRan && !_emptyVerdict && !_missingIds.length) {\n"
+    f"      const _ownerRoute = {_FIXER_OWNER_ROUTE_JS};\n"
+    "      const _routeText = _ownerRoute.length ? ' Route to the owner: ' + _ownerRoute.map((o) => (o && o.id) + ' -> ' + ((o && (o.owner ?? o.repo)) ?? 'its owner')).join('; ') + '.' : '';\n"
+    f"      _halted = {{ ..._halted, halted: {_lit(SAME_REASON_REHALT)}, kind: {_lit(SAME_REASON_REHALT)}, owner_route: _ownerRoute, "
+    f"next_action: {{ kind: {_lit(OWNER_ROUTE_KIND)}, op: null, params: {{ run_id: _runId, rows: _blkIds, owner_route: _ownerRoute, "
+    "note: 'The fixer leg ran and ledger rows ' + _blkIds.join(', ') + ' are still unmet: this lineage halted on the same rows twice, so do not resume it unchanged.' + _routeText "
+    "+ ' Fix the open rows or record each owner decision with workflow.revise.' } } };\n"
+    "    }"
+)
+
+
+def _fixer_leg_call(
+    *, head: str, anchor: str, session_tail: str, run_id: str, ledger_abs: str, stager: Optional[Stager] = None,
+) -> str:
+    """The `agent(...)` call for one `fixer` leg over the JS row `_fxRow` ({id, remaining}) on the executor type."""
+    rl = f"_gate.{RESUME_LEDGER_KEY}"
+    prompt = _cat(
+        f"{head}\n\n{anchor}\n\nLedger fixer leg. A refire halted twice on the same unmet requirement rows, so a "
+        "refire alone would repeat the verdict. Close this row now: ",
+        "js:_fxRow.id",
+        ". Its remaining lines: ",
+        "js:JSON.stringify(_fxRow.remaining)",
+        f". {HALT_GAP_RULE} Read the row's register text in {ledger_abs}. Your writes are exactly these declared paths: ",
+        f"js:({rl}.{RESUME_LEDGER_LEG_FIELD}?.writes ?? []).join(', ')",
+        ". A line you cannot close, or whose work lies outside those writes, stays not_met: write nothing for it "
+        f"and say so in `summary`. Commit and stage nothing. {SKILL_WEIGHT_HEADROOM_CLAUSE}{session_tail}",
+    )
+    return _agent(
+        prompt, label="ledger-fixer", phase=ASK_VERIFY_PHASE, agent_type=_emit._EXECUTOR_AGENT_TYPE,
+        schema=_obj(["summary"], {"summary": _STR}), run_id=run_id, stage_as="ledger-fixer", stager=stager,
+    )
+
+
+#: `OwedRow.reason` values whose work an executor leg performs; any other reason (`operator`, a row withheld
+#: behind one) stays a human's, recorded as a `human-answer-recorded` pause.
+_ENGINE_RUNNABLE_OWED_REASONS = ("em-performed", "memo-send")
+
+
+def _owed_run_leg_call(
+    *, head: str, anchor: str, session_tail: str, run_id: str, repo_root: Optional[str], stager: Optional[Stager] = None,
+) -> str:
+    """The `agent(...)` call for one `owed-run` leg over the JS owed row `_orow` ({id, reason, detail}): an
+    executor performs the work an `em-performed` or `memo-send` row names, then records it with
+    `plan.tasks.mutate` `em-discharge`, which releases the row's dependents."""
+    prompt = _cat(
+        f"{head}\n\n{anchor}\n\nOwed-row run leg. Plan row ",
+        "js:_orow.id",
+        " is owed work the engine runs itself: ",
+        "js:String(_orow.detail ?? '')",
+        f". Perform it now with your own tools. Then record it: run `{_invoke()} plan.tasks.mutate '<params>'"
+        f"{_repo_flag(repo_root) if repo_root else ''}` once, <params> being the JSON object ",
+        "js:JSON.stringify({ verb: 'em-discharge', plan_path: _planRel, id: _orow.id, text: '<what you did>' })",
+        ". Return `done` true only when the work is performed and the discharge reply says it was recorded; "
+        "a row whose work you cannot perform returns `done` false and names the missing capability in `summary`. "
+        f"Commit and stage nothing.{session_tail}",
+    )
+    return _agent(
+        prompt, label="owed-run", phase=ASK_VERIFY_PHASE, agent_type=_emit._EXECUTOR_AGENT_TYPE,
+        schema=_obj(["summary", "done"], {"summary": _STR, "done": {"type": "boolean"}}), run_id=run_id,
+        stage_as="owed-run", stager=stager,
+    )
 
 
 def _review_recover_js(
     *, head: str, anchor: str, session_tail: str, record_dir: str, run_id: str, stager: Optional[Stager] = None,
     run_dir: Optional[str] = None, notes_block: str = "", repo_root: Optional[str] = None,
     agent_type_host: Optional[str] = None, run_base_sha: Optional[str] = None,
+    admit_agent_type: Optional[str] = None, admit_agent_model: Optional[str] = None,
 ) -> str:
     """`_reviewRecover()` and its one call, composed between the review wave and `_review_blocked_halt_js`.
 
+    A fix leg ending `scope` over paths no protected-path rule refuses runs one `scope-admit` leg
+    (`plan.tasks.mutate` add-task with `admit_run_id`, at most `MAX_IN_RUN_REMEDY_ATTEMPTS` per loop); an
+    applied row widens the footprint and the loop continues, a refusal naming live owners lands on
+    `_selfCorrection.owners` and the halt's `next_action` names them.
+
     Closes the run's own failing tests, WARN/BLOCKED slice findings and stale assertions of behaviour the
     ask changes in at most `SELF_CORRECTION_CAP` `halt-fix` legs, each followed by one `halt-reverify` leg;
-    foreign reds are recorded, never fixed; a red that passes alone is recorded as `flaky`, not a halt.
+    foreign reds then get their own bounded loop of the same legs (`_foreignCorrection`, its footprint the red's
+    test file plus its `foreign_red` paths); a foreign red still red after the cap, or answered BLOCKED/SCOPE,
+    lands on `_reviewReverify.foreign_attributed` ({node_id, sha, session}) and never halts; a red that passes
+    alone is recorded as `flaky`, not a halt.
     Reports inside the current halt-fix sidecar directory are bookkeeping. The fix footprint is `_manifest.review_declared_paths`; the one write allowed outside it is a
     test file (recorded under `widened`); any other outside write ends the loop as `scope`.
     """
@@ -2631,6 +3163,41 @@ def _review_recover_js(
     fix_call = _agent(
         fix_prompt, label=HALT_FIX_LABEL, phase=HALT_FIX_PHASE, agent_type=_emit._EXECUTOR_AGENT_TYPE,
         schema=HALT_FIX_SCHEMA, run_id=run_id, stage_as="halt-fix", stager=stager,
+    )
+    foreign_fix_prompt = _cat(
+        f"{head}\n\n{anchor}\n\nHalt-fix leg (review, foreign red). ",
+        *_prompt_parts(halt_fix_prompt("gapsText", "slicesText", "fpText", f"{record_dir}/notes.jsonl")),
+        " Every failing id above is a red this run did not cause and still stays red on retest: it is yours to fix. "
+        "Fix the test or the code under it the same way you fix this run's own reds, and return DONE with every path "
+        "written; the run lands that fix in its commit. Never return BLOCKED for a red you can fix. Record `attribution` "
+        "{node_id, sha, session} beside the fix: `git log -1` on the failing test's subject paths gives the sha and its "
+        "Session-Id trailer, falsified with `git log -S<symbol>` across the workstream per docs/wiki/test-infrastructure.md, "
+        "never a HEAD-only compare. A test file outside the listed paths may be edited and listed in `paths`; "
+        "the run records it as a widen. Return SCOPE only for a direction call.",
+        f" {SKILL_WEIGHT_HEADROOM_CLAUSE}{notes_block}{session_tail}",
+    )
+    foreign_fix_call = _agent(
+        foreign_fix_prompt, label=HALT_FIX_LABEL, phase=HALT_FIX_PHASE, agent_type=_emit._EXECUTOR_AGENT_TYPE,
+        schema=HALT_FIX_SCHEMA, run_id=run_id, stage_as="halt-fix-foreign", stager=stager,
+    )
+    scope_admit_prompt = _cat(
+        f"{head}\n\n{anchor}\n\nScope-admit leg (review). The halt-fix leg cannot close the gaps without these paths, "
+        "which lie outside the run footprint: ",
+        "js:admitPaths",
+        f". Add them to the plan as one new row. Run `{_invoke()} plan.tasks.mutate '<params>'"
+        f"{_repo_flag(repo_root) if repo_root else ''}` once, <params> being the JSON object ",
+        "js:JSON.stringify({ verb: 'add-task', plan_path: _planRel, admit_run_id: _runId, task: { id: 'scope-' + admitN, "
+        "title: admitTitle, change_kind: 'script-edit', surface: admitSet[0], writes: admitSet, "
+        "register_rows: _manifest?.ledger_item_ids ?? [], disposition: 'open' } })",
+        ". When the reply refuses the id as already in the plan, re-run once with the next free `scope-<n>` id. "
+        "Return `applied` true only when the reply says the row was applied; when it refuses because a live run "
+        "claims a path, return its `owners` object and its error text as `error`. Edit no file yourself. "
+        f"Commit nothing.{session_tail}",
+    )
+    scope_admit_call = _agent(
+        scope_admit_prompt, label=SCOPE_ADMIT_LABEL, phase="plan",
+        agent_type=admit_agent_type or _emit._EXECUTOR_AGENT_TYPE, agent_model=admit_agent_model,
+        schema=_SCOPE_ADMIT_SCHEMA, effort=_MECHANICAL_EFFORT, run_id=run_id,
     )
     from coordinator_core.ops.test_leg_run import TEST_LEG_MINUTES_BUDGET
 
@@ -2669,10 +3236,18 @@ def _review_recover_js(
         .replace("__LEGSTALE__", _LEG_STALE_JS)
         .replace("__BLOCKED__", _BLOCKING_UNAPPLIED_JS)
         .replace("__FOREIGN__", FOREIGN_FIELD)
+        .replace("__INFRAFIXABLE__", _INFRA_FIXABLE_JS)
+        .replace("__MIRRORBUSY__", _INFRA_MIRROR_BUSY_JS)
+        .replace("__INFRAFAULTIDS__", _LEG_INFRA_FAULT_IDS_JS)
+        .replace("__COWAIT__", json.dumps(CO_TENANT_WAIT_HALT))
+        .replace("__PAUSELISTING__", _PAUSE_LISTING)
         .replace("__CAP__", str(SELF_CORRECTION_CAP))
+        .replace("__ADMITCAP__", str(MAX_IN_RUN_REMEDY_ATTEMPTS))
         .replace("__SIDECAR_ROOT__", _lit(_sidecar.SIDECAR_ROOT + "/"))
         .replace("__HALT_FIX_SIDECAR__", _lit(_sidecar.sidecar_dir("ask", run_id, HALT_FIX_LABEL)))
+        .replace("__SCOPEADMITCALL__", scope_admit_call)
         .replace("__FIXCALL__", fix_call)
+        .replace("__FFIXCALL__", foreign_fix_call)
         .replace("__REVERIFYCALL__", reverify_call)
     )
 
@@ -2727,7 +3302,7 @@ def _criterion_blocker_halt_js(sizing_rel: Optional[str]) -> str:
         + HALT_PLAN_FIELD + ": _planRel ?? null, "
         "items: _cnClaimed.map((id) => ({ id, remaining: _cnGaps, evidence: _cnGaps[0] })), "
         "unapplied_findings: _cnSlices.reduce((n, w) => n + (w.findings - w.applied), 0), slices: _cnSlices, "
-        "next_action: 'The refire runs an executor fix leg against these failing tests: ' + _cnGaps.join('; ') + '; ' + "
+        "next_action: 'The resume runs an executor fix leg against these failing tests: ' + _cnGaps.join('; ') + '; ' + "
         + _refire_js(sizing_rel)
         + " };\n"
         "    }\n"
@@ -2794,6 +3369,19 @@ TEST_LEG_OVER_BUDGET_HALT = "test_leg_over_budget"
 #: A 0-test verdict with this cause halts `test_infra_failure` and is never refired: a rerun repeats the cause.
 TEST_INFRA_CAUSE = "test_infra_failure"
 
+#: Ahead of the empty-verdict halt: a zero-run verdict a fix leg can change gets that leg, then the verify leg
+#: re-runs, at most `SELF_CORRECTION_CAP` times; the halt below sees the last verdict. Needs the review stage's
+#: `_infraFix` and `_infraFixable`; absent them the verdict halts as before.
+_TEST_INFRA_FIX_RERUN_JS = (
+    "    if (_testWanted && !_halted && typeof _infraFix === 'function') {\n"
+    f"      for (let _ia = 0; _ia < {SELF_CORRECTION_CAP} && !_halted && _verify && _infraFixable(_verify.test); _ia++) {{\n"
+    "        if (!(await _infraFix(_verify.test)) || _halted) break;\n"
+    "        _verify = await _runVerify();\n"
+    f"        if (_verify && _verify.test) {{ {_emit._TEST_RESULT_VAR} = _verify.test; }}\n"
+    "      }\n"
+    "    }"
+)
+
 #: A test leg owed by the manifest whose verdict is absent, has no sidecar, or reads not_run never
 #: reaches the commit as passed. `TEST_GUARD` is substituted with the leg's own owed-condition.
 def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
@@ -2843,8 +3431,8 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         # A foreign-dependency zero-run fails identically on every refire until the peer's source lands.
         "next_action: ((_testResult?.zero_run_cause === " + json.dumps(ZERO_RUN_FOREIGN_DEPENDENCY) + " "
         "&& typeof _testResult?.import_error?.source_path === 'string') "
-        "? 'Land the uncommitted ' + _testResult.import_error.source_path + ' first, then refire: ' "
-        ": 'Refire to re-run the test leg: ') + " + _refire_js(sizing_rel) + " }; "
+        "? 'Land the uncommitted ' + _testResult.import_error.source_path + ' first, then resume: ' "
+        ": 'Resume to re-run the test leg: ') + " + _refire_js(sizing_rel) + " }; "
         "if (_rvt.over_budget === true && ['error', 'errored'].includes(_rvt.status) && !_rvWait && !_rvCycle && !_rvUnowned "
         "&& typeof _rvt.sidecar_path === 'string' && _rvt.sidecar_path.trim() "
         "&& !(Array.isArray(_rvt.failing_ids) && _rvt.failing_ids.some((x) => typeof x === 'string' && x.trim()))) "
@@ -2861,28 +3449,30 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "_halted = { ..._halted, halted: " + json.dumps(TEST_INFRA_CAUSE) + ", "
         "detail: _halted.detail + (_rvSetup ? '; first setup error: ' + _rvSetup.slice(0, 1500) : '') "
         "+ (_rvSess.length ? '; pytest session: ' + _rvSess.join(', ') : '; the verdict carried no pytest session (argv, cwd, interpreter, exit code)'), "
-        "next_action: 'Fix the cause named in detail first (a rerun repeats it), then refire: ' + " + _refire_js(sizing_rel) + " }; } "
+        "next_action: 'Fix the cause named in detail; the engine re-runs the leg and resumes this paused run itself (' + "
+        + json.dumps(_PAUSE_LISTING) + " + ')' }; } "
         "if (_rvCause === " + json.dumps(ZERO_RUN_FOREIGN_DEPENDENCY) + " && _rvt.tests_run === 0) { "
         "const _fdSrc = (typeof _rvt.import_error?.source_path === 'string' && _rvt.import_error.source_path) ? _rvt.import_error.source_path : ''; "
         "_halted = { ..._halted, halted: " + json.dumps(FOREIGN_DEPENDENCY_HALT) + ", "
-        "detail: _halted.detail + '; a refire repeats this halt' + (_fdSrc ? ' until ' + _fdSrc + ' lands' : '') }; } "
+        "detail: _halted.detail + '; a resume repeats this halt' + (_fdSrc ? ' until ' + _fdSrc + ' lands' : '') }; } "
         "if (_rvCause === " + json.dumps(RUN_OWNED_COLLECTION_CAUSE) + " && _rvt.tests_run === 0) { "
         "const _roP = " + _RUN_OWNED_PATH_JS + "(_rvt); "
         "_halted = { ..._halted, halted: " + json.dumps(RUN_OWNED_COLLECTION_HALT) + ", "
-        "detail: _halted.detail + '; ' + _roP + ' is a file this run wrote and it failed collection; a refire repeats this halt until it is fixed', "
-        "next_action: 'Fix ' + _roP + ' so it collects, then refire: ' + " + _refire_js(sizing_rel) + " }; } "
+        "detail: _halted.detail + '; ' + _roP + ' is a file this run wrote and it failed collection; the in-run fix leg could not make it collect', "
+        "next_action: 'Fix ' + _roP + ' so it collects; the engine re-runs the leg and resumes this paused run itself (' + "
+        + json.dumps(_PAUSE_LISTING) + " + ')' }; } "
         "if (_rvCause === " + json.dumps(GUARD_REFUSED_CAUSE) + " && _rvt.tests_run === 0) { "
         "const _rvRef = (typeof _rvt.guard_refusal === 'string' && _rvt.guard_refusal.trim()) ? _rvt.guard_refusal.trim().slice(0, 1500) : ''; "
         "_halted = { ..._halted, halted: " + json.dumps(GUARD_REFUSED_HALT) + ", "
         "detail: 'the test leg ran zero tests: a guard refused its command' + (_rvRef ? ': ' + _rvRef : ' (the verdict named no guard refusal)'), "
-        "next_action: 'Fix the guard refusal named in detail first (a rerun repeats it), then refire: ' + " + _refire_js(sizing_rel) + " }; } "
+        "next_action: 'Fix the guard refusal named in detail first (a rerun repeats it), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
         "if (_rvWait || _rvCycle || _rvUnowned) { _halted = { ..._halted, halted: _rvCycle ? " + json.dumps(CO_TENANT_CYCLE_CAUSE)
         + " : _rvWait ? " + json.dumps(CO_TENANT_WAIT_HALT)
         + " : " + json.dumps(CO_TENANT_UNOWNED_CAUSE) + ", "
-        "detail: _rvCycle ? 'the clean export needs ' + _rvMod + ' from ' + _rvOwner + ', which waits on this run (cycle: ' "
+        "detail: _rvCycle ? 'the live tree needs ' + _rvMod + ' from ' + _rvOwner + ', which waits on this run (cycle: ' "
         "+ _rvCyc.join(' -> ') + '); the run did not run its tests' : _rvWait ? 'the test leg parked behind ' + _rvOwner + ', which owns ' + _rvMod "
-        "+ ' that the clean export needs; the run did not run its tests' "
-        ": 'the clean export needs ' + _rvSym + ' from ' + _rvMod + ' (imported by ' + _rvImp "
+        "+ ' that the live tree needs; the run did not run its tests' "
+        ": 'the live tree needs ' + _rvSym + ' from ' + _rvMod + ' (imported by ' + _rvImp "
         "+ '), a path no live run holds; the run did not run its tests', "
         "next_action: _rvCycle ? 'Joint-land the cycle: ' + String(_rvCo.remedy ?? ('coordinator-invoke dispatch.land_run ' "
         "+ JSON.stringify({ joint: _rvCyc }))) : _rvWait ? 'the engine refires ' + _rvOwner + ' first, then this run (stranded-wait sweep)' "
@@ -3042,12 +3632,15 @@ _LEGACY_KEEPING_LANDED_EXIT_JS = (
 
 def _refire_next_action_helper_js(sizing_rel: Optional[str]) -> str:
     """`_refireNextAction()`: finalises `_halted.next_action` into the one-refire envelope before `_halted` leaves the script."""
-    return _halt_refire.refire_next_action_js(
+    helper = _halt_refire.refire_next_action_js(
         call_js=f"(_hk === {_lit(HALT_USAGE_LIMIT)} ? {_usage_limit_resume_text('_halted')} : {_refire_js(sizing_rel)})",
         legacy_js=_LEGACY_KEEPING_LANDED_EXIT_JS,
         kind_js="_halted.halted",
         detail_js="(typeof _legacy.detail === 'string' ? _legacy.detail : null)",
     )
+    head = "function _refireNextAction() {\n"
+    keep_owner_route = f"  if (_halted?.next_action?.kind === {_lit(OWNER_ROUTE_KIND)}) return;\n"
+    return helper.replace(head, head + keep_owner_route, 1)
 
 
 def _halt_next_action_text_helper_js(sizing_rel: Optional[str]) -> str:
@@ -3065,7 +3658,7 @@ def _halt_next_action_text_helper_js(sizing_rel: Optional[str]) -> str:
         "      const _re = typeof _na.call === 'string' ? _na.call : (_na.input && typeof _na.input.refire === 'string' ? _na.input.refire : null);\n"
         "      return 'kind: ' + String(_na.kind ?? _halted.halted) + '; ' + (_rev ? _rev + '; ' : '') + (_re ? 'refire: ' + _re : '');\n"
         "    }\n"
-        f"    if (_halted.halted === {_lit(HALT_REFUSAL)} || _halted.halted === {_lit(HALT_NO_DISPATCHABLE_EXECUTOR)}) return 'Refire: ' + {_refire_js(sizing_rel)};\n"
+        f"    if (_halted.halted === {_lit(HALT_REFUSAL)} || _halted.halted === {_lit(HALT_NO_DISPATCHABLE_EXECUTOR)}) return 'Resume: ' + {_refire_js(sizing_rel)};\n"
         "    return '';\n"
         "  }"
     )
@@ -3326,10 +3919,13 @@ def _verify_tests_reshape_parts(repo_root: str, out_path: str) -> list[str]:
 def _verify_tests_call(
     *, head: str, anchor: str, test_js: str, run_id: str, repo_root: str = "", out_path: str = "",
     base_sha: Optional[str] = None, stager: Optional[Stager] = None, agent_type_host: Optional[str] = None,
-    judged: Optional[dict] = None,
+    judged: Optional[dict] = None, late_fold: bool = False,
 ) -> str:
     """The verify stage's scoped-test leg: one haiku test-runner `agent(...)` call EXPRESSION, awaited before
     the verify agent, which receives its result inline.
+
+    With ``late_fold`` the leg also runs the late-rows read first (`_lateFoldText`, empty under an engine op) and
+    returns `late_rows` beside the test result; the caller must declare `_lateFoldText` before the call.
 
     The leg runs `test_leg_run` in the worker's native shell and waits for completion. No JS race wraps
     the call, so nothing cuts the run
@@ -3350,6 +3946,7 @@ def _verify_tests_call(
     prompt = _cat(
         f"{head}\n\n{anchor}\n\nphase: {ASK_VERIFY_PHASE}\n\nYou run this run's scoped tests and report; you edit, "
         "stage and commit nothing. ",
+        *(["js:_lateFoldText()"] if late_fold else []),
         f"js:({test_js})",
         " The test run is this one command, replacing any direct pytest invocation above; its scope follows "
         f"the `--`. Use only the command matching your worker shell.\n\nBash:\n{leg_command}",
@@ -3371,9 +3968,12 @@ def _verify_tests_call(
         *_verify_tests_reshape_parts(repo_root, out_path),
         *([f"\n\nJudged work: {json.dumps(judged, sort_keys=True)}"] if judged else []),
     )
+    schema = _test_result_schema()
+    if late_fold:
+        schema["properties"] = {**schema["properties"], LATE_ROWS_FIELD: {"type": "array", "items": _STR}}
     return _agent(
         prompt, label=VERIFY_TESTS_LABEL, phase=ASK_VERIFY_PHASE, agent_type=_emit._TEST_AGENT_TYPE,
-        schema=_test_result_schema(), run_id=run_id, stage_as="verify-tests",
+        schema=schema, run_id=run_id, stage_as="verify-tests",
         stager=stager, agent_type_host=agent_type_host,
     )
 
@@ -3383,7 +3983,7 @@ _ACCEPT_ROWS_VAR = "_ACCEPT_ROWS"
 _ACCEPT_RESULTS_VAR = "_acceptResults"
 _ACCEPT_SCHEMA = _obj(
     ["results"],
-    {"results": {"type": "array", "items": _obj(["row_id"], {"row_id": _STR, "exit": {"type": ["integer", "null"]}})}},
+    {"results": {"type": "array", "items": _obj(["row_id"], {"row_id": _STR, "exit": {"type": ["integer", "null"]}, "tail": _STR})}},
 )
 # trap: the judge can write any of these keys, so the strip runs before `_demoteRed` re-derives the flag from the integer exit.
 TEST_INFRA_STRIP_JS = (
@@ -3404,8 +4004,8 @@ TEST_INFRA_COERCE_JS = (
     "const k = a.findIndex((x) => x === 'pytest' || /[\\\\/]pytest(\\.exe)?$/.test(x)); "
     "return a.slice(k + 1).filter((x) => !x.startsWith('-')).map((x) => _tiNorm(x.split('::')[0]))"
     ".filter((x) => x.endsWith('.py') || x.includes('/')); };\n"
-    f"      const _tiCovered = (it) => {{ const rows = ({_ACCEPT_RESULTS_VAR} ?? []).filter((r) => r && r.exit === "
-    + json.dumps(FLUSH_FAILURE_EXIT) + " && Array.isArray(r.register_rows) && r.register_rows.includes(it.id)); "
+    f"      const _tiCovered = (it) => {{ const rows = ({_ACCEPT_RESULTS_VAR} ?? []).filter((r) => r && (r.exit === "
+    + json.dumps(FLUSH_FAILURE_EXIT) + " || " + json.dumps(list(INFRA_STAGES)) + ".includes(_acceptStage(r))) && Array.isArray(r.register_rows) && r.register_rows.includes(it.id)); "
     f"return rows.length > 0 && rows.every((r) => {{ const row = {_ACCEPT_ROWS_VAR}.find((x) => x.row_id === r.row_id); "
     "const ps = _tiPaths(row?.argv); return ps.length > 0 && ps.every((p) => _tiTargets.some((t) => p === t || p.startsWith(t + '/'))); }); };\n"
     "      const _tiBad = [];\n"
@@ -3415,11 +4015,11 @@ TEST_INFRA_COERCE_JS = (
     "      }\n"
     "      if (_tiBad.length && !_halted) {\n"
     "        _halted = { halted: " + json.dumps(TEST_INFRA_CAUSE) + ", run_id: _runId, "
-    "detail: 'acceptance command exited ' + " + json.dumps(str(FLUSH_FAILURE_EXIT))
-    + " + ' (test infra) and no passing test leg covers its test files, for ledger item(s) ' "
+    "detail: 'acceptance command hit test infra (exit ' + " + json.dumps(str(FLUSH_FAILURE_EXIT))
+    + " + ' or a typed export/launch failure) and no passing test leg covers its test files, for ledger item(s) ' "
     "+ _tiBad.map((i) => String(i.id) + ' (' + ((Array.isArray(i.test_infra_detail) && i.test_infra_detail.length) "
     "? i.test_infra_detail.join('; ') : (Array.isArray(i.remaining) ? i.remaining.join('; ') : '')) + ')').join(', '), "
-    "next_action: 'Fix the cause named in detail first (a rerun repeats it), then refire: ' + REFIRE_EXPR }; }\n"
+    "next_action: 'Fix the cause named in detail first (a rerun repeats it), then resume: ' + REFIRE_EXPR }; }\n"
     "    } }"
 )
 
@@ -3450,7 +4050,7 @@ def _acceptance_call(
     agent_type_host: Optional[str] = None,
 ) -> str:
     """The verify stage's acceptance leg: one test-runner `agent(...)` call EXPRESSION that runs each
-    embedded acceptance argv in the clean export and returns `{results: [{row_id, exit}]}`.
+    embedded acceptance argv in the live tree and returns `{results: [{row_id, exit}]}`.
 
     Trap: the leg is an LLM, so a skipped or unreported command carries no exit; `DEMOTE_RED_JS`
     reads that as red, which is what keeps a row met only by a command that ran green."""
@@ -3470,7 +4070,8 @@ def _acceptance_call(
         + _emit._test_runner_clause(repo_root)
         + " Commands (row_id, argv): ",
         f"js:JSON.stringify({_ACCEPT_ROWS_VAR}.map((r) => ({{ row_id: r.row_id, argv: r.argv }})))",
-        ". Return `results`: one {row_id, exit} per command, exit the process exit status as an integer; "
+        ". Return `results`: one {row_id, exit, tail} per command, exit the process exit status as an integer and "
+        "tail the last lines of the command's stderr and stdout, verbatim, never summarised; "
         "omit exit for a command you could not run. Report the exit as it was; do not gate.",
     )
     return _agent(
@@ -3490,10 +4091,10 @@ def _acceptance_decls_js(rows: list[dict], call: str) -> str:
         f"  let {_ACCEPT_RESULTS_VAR} = null;\n"
         f"  const _acceptOf = (rep) => {_ACCEPT_ROWS_VAR}.map((row) => {{ const hit = ((rep && Array.isArray(rep.results)) ? rep.results : [])"
         ".find((x) => x && x.row_id === row.row_id); "
-        "return { row_id: row.row_id, register_rows: row.register_rows, command: row.command, exit: hit ? hit.exit : undefined }; });\n"
+        "return { row_id: row.row_id, register_rows: row.register_rows, command: row.command, exit: hit ? hit.exit : undefined, tail: hit ? hit.tail : undefined }; });\n"
         f"  const _runAcceptance = async () => {{ if ({_ACCEPT_RESULTS_VAR} !== null) return; "
         f"try {{ {_ACCEPT_RESULTS_VAR} = _acceptOf(await {call}); }} catch (e) {{ "
-        "if (_errLimitText(e) !== null) throw e; "
+        "if (typeof _errLimitText === 'function' && _errLimitText(e) !== null) throw e; "
         f"log('verify-acceptance leg threw: ' + String((e && e.message) ?? e)); {_ACCEPT_RESULTS_VAR} = _acceptOf(null); }} }};\n"
         + "  " + DEMOTE_RED_JS.replace("\n", "\n  ").rstrip(" ")
     )
@@ -3511,9 +4112,15 @@ def _verify_call(
     run_id: str,
     stager: Optional[Stager] = None,
     test_result_var: Optional[str] = None,
+    late_fold: bool = False,
+    probe_js: Optional[str] = None,
 ) -> str:
     """The merged tail's one `agent(...)` call EXPRESSION: scoped tests, declared docs, then the
     criterion and ledger verdict, in that order inside one coordinator:executor agent.
+
+    With ``late_fold`` the agent runs the late-rows read first while `_lateFold.ids` is still null (the tests leg
+    did not return it) and returns `late_rows`; the caller declares `_lateFold` and `_lateFoldText` before the call.
+    ``probe_js`` is a JS expression for a read-only git probe the agent also runs first (empty string when none is owed).
 
     With ``test_result_var`` the scoped tests ran in the `verify-tests` leg (`_verify_tests_call`) and
     step (1) hands the agent that JS variable's result inline; the agent runs and returns no `test`.
@@ -3540,6 +4147,8 @@ def _verify_call(
         return_test = ""
     prompt = _cat(
         f"{head}\n\n{anchor}\n\n",
+        *(["js:(_lateFold.ids === null ? _lateFoldText() : '')"] if late_fold else []),
+        *([f"js:({probe_js})"] if probe_js else []),
         _VERIFY_INTRO + tests_step[0],
         tests_step[1],
         "\n\n(2) DOCS. ",
@@ -3576,7 +4185,7 @@ _VERIFY_REPLY_MISSING_JS = (
     "if (_vRe) { _halted = { halted: 'verify_reply_missing', run_id: _runId, agent: 'verify (coordinator:executor)', "
     "artifacts: ['__DIR__', ..._verdictReports.map((r) => r.path)], "
     "detail: 'the verify agent ended with no verdict JSON twice (re-asked once): ' + _m, "
-    "next_action: 'Read the verify sidecars under __DIR__, then refire: ' + __REFIRE__ }; }"
+    "next_action: 'Read the verify sidecars under __DIR__, then resume: ' + __REFIRE__ }; }"
 )
 
 
@@ -3936,6 +4545,7 @@ _LEDGER_RECOVER_JS = r"""
       }
       _recoveryWithheld = Object.keys(rec).filter((c) => _out.includes(rec[c].status));
       for (const c of _recoveryWithheld) if (!_incompleteChunks.includes(c)) _incompleteChunks.push(c);
+      _recoveryRecord = Object.fromEntries(_recoveryWithheld.map((c) => [c, rec[c]]));
       const recordText = JSON.stringify({ cap: _recoveryCap, chunks: rec });
       try { await __RECORDCALL__; }
       catch (e) {
@@ -4117,12 +4727,32 @@ _REMNANT_COMPLETE_JS = r"""
             _ledger = { all_of_pm_ask: rv.all_of_pm_ask === true, items: rv.items, conflicts: Array.isArray(rv.conflicts) ? rv.conflicts : [] };
             _normaliseLedger();
             __RECONCILE__
-            for (const i of _ledger.items) if (i && i.status === 'not_met' && origWithheld[i.id]) i.withheld_by = origWithheld[i.id];
           }
           if (rv.delivery && typeof rv.delivery === 'object' && rv.delivery.verdict) _deliveryVerdict = { ...(_deliveryVerdict ?? {}), ...rv.delivery };
         } else { rec.last_reason = 'remnant re-verify returned no result'; }
+        const _cappedIds = Object.keys(origWithheld);
+        const _cappedOpen = () => (_ledger?.items ?? []).filter((i) => i && i.status === 'not_met' && _cappedIds.includes(i.id)).map((i) => i.id);
+        const rejudge = _cappedOpen();
+        if (rejudge.length) {
+          const rejudgeText = JSON.stringify(rmItems.filter((i) => rejudge.includes(i.id)).map((i) => ({ id: i.id, requirement: i.requirement, remaining: i.remaining, checks: i.checks })));
+          let rj = null;
+          try { rj = await __REJUDGECALL__; }
+          catch (e) {
+            if (_usageHalted(e)) return;
+            log('remnant-rejudge leg threw: ' + String((e && e.message) ?? e));
+          }
+          if (_halted) return;
+          const _met = (r) => r && typeof r === 'object' && rejudge.includes(r.id) && r.status === 'met' && typeof r.evidence === 'string' && r.evidence.trim() !== '';
+          if (rj && typeof rj === 'object' && Array.isArray(rj.items)) {
+            const byId = Object.fromEntries(rj.items.filter(_met).map((r) => [r.id, r]));
+            _ledger = { ..._ledger, items: _ledger.items.map((i) => (i && byId[i.id] ? { ...i, ...byId[i.id] } : i)) };
+            _normaliseLedger();
+          }
+        }
+        for (const i of _ledger?.items ?? []) if (i && i.status === 'not_met' && origWithheld[i.id]) i.withheld_by = origWithheld[i.id];
         const stillOpen = [];
         if (_ledger) for (const i of _ledgerBlocking(_ledger)) stillOpen.push(i.id);
+        for (const id of _cappedOpen()) if (!stillOpen.includes(id)) stillOpen.push(id);
         if (__FV__?.status === 'not_met') stillOpen.push('criterion');
         if (_deliveryVerdict?.verdict === 'FAIL') stillOpen.push('delivery');
         rec.status = stillOpen.length ? 'exhausted' : 'fixed';
@@ -4156,7 +4786,8 @@ def _remnant_complete_js(
     """The `_remnantComplete()` definition and its one call, composed right after `_ledger_recover_js`.
 
     One writing leg over `_remnantItems(...)` running the live-tree bracket itself (`_live_bracket_parts`), then one re-verify that re-reads `_ledger`, the
-    falsifier verdict and `_deliveryVerdict`. A gap still open leaves them not_met, so the close
+    falsifier verdict and `_deliveryVerdict`. A capped row the re-verify leaves not_met gets one read-only
+    `remnant-rejudge` leg; one still not_met stays in `still_open`. A gap still open leaves them not_met, so the close
     halts with today's codes. The attempt lands in recovery.json under `remnant` (loop owner: engine).
     Trap: it reads `_ledgerBlocking`, `_normaliseLedger` and
     `_remnantItems`, which must precede it in the script.
@@ -4199,6 +4830,21 @@ def _remnant_complete_js(
         reverify_prompt, label=REMNANT_REVERIFY_LABEL, phase=ASK_VERIFY_PHASE, agent_type=_emit._EXECUTOR_AGENT_TYPE,
         schema={**schema, "properties": props}, run_id=run_id,
     )
+    rejudge_prompt = _cat(
+        f"{head}\n\n{anchor}\n\nRemnant re-judge. The remnant re-verify left these rows not_met although their chunk was "
+        "capped and a remnant leg then ran against the repaired tree: ",
+        "js:rejudgeText",
+        ". You edit, stage and commit nothing, and you never change a file to make a requirement true. Re-run each "
+        "row's own checks against the current tree, and read the re-verify's test result before you rule: ",
+        f"js:JSON.stringify({_emit._TEST_RESULT_VAR} ?? null)",
+        ". Return `items`, one entry per row id above and no other row, by the same contract: " + _LEDGER_ITEMS_RULES,
+        " A row is 'met' only with evidence naming the check you re-ran and what it showed.",
+        f" {session_tail}",
+    )
+    rejudge_call = _agent(
+        rejudge_prompt, label=REMNANT_REJUDGE_LABEL, phase=ASK_VERIFY_PHASE, agent_type=_emit._EXECUTOR_AGENT_TYPE,
+        schema=_obj(["items"], {"items": _LEDGER_CHECK_SCHEMA["properties"]["items"]}), run_id=run_id,
+    )
     record_prompt = _cat(
         f"{head}\n\n{anchor}\n\nUpdate the file {record_dir}/{RECOVERY_RECORD_FILE} with the Write tool (create its "
         "directory if missing). When it exists, read it and keep every key it holds; set its top-level key `remnant` to "
@@ -4228,6 +4874,7 @@ def _remnant_complete_js(
         .replace("__REMNANTCALL__", leg_call)
         .replace("__OWEDHELPERS__", f"{VERIFY_OWED_IDS_JS} {VERIFY_ITEMS_SCHEMA_JS}")
         .replace("__REVERIFYCALL__", reverify_call)
+        .replace("__REJUDGECALL__", rejudge_call)
         .replace("__RECORDCALL__", record_call)
         .replace("__DOCSWANTED__", docs_wanted)
         .replace("__JUDGE__", judge)
@@ -4256,7 +4903,7 @@ _COMMIT_HALT_REASON_JS = (
     ".map((x) => String(x).trim()).join(': ').slice(0, 600) || null)"
 )
 #: One row's halt line: id, requirement first line, evidence checked, remaining gap. Trap: reads `_ledger` and
-#: `_reqText` (empty at compose: the twin stays bounded) at call time; with no `it.requirement` the line names the
+#: `_reqText` (filled at compose by `_req_text_by_row`: register row count x `_REQ_TEXT_CHARS`) at call time; with no `it.requirement` the line names the
 #: ledger file via `_RUN_FILES`. `whyOf(id)` is the refusal's own reason, used only when the verdict named no gap.
 UNMET_ROWS_DETAIL_JS = (
     "const _unmetRowsDetail = (ids, whyOf) => [...new Set(ids)].map((id) => {\n"
@@ -4838,6 +5485,33 @@ def _pm_verbatim_row_ids(repo_root: str, sizing_rel: Optional[str]) -> list[str]
     ]
 
 
+_REQ_TEXT_CHARS = 200
+
+
+def _req_text_by_row(repo_root: str, sizing_rel: Optional[str], run_id: str = "") -> dict[str, str]:
+    """`{register row id: first line of source_text, capped at _REQ_TEXT_CHARS}` for the sizing's rows, plus the
+    run's own `requirements.md` rows the register lacks (revise notes); `{}` when neither is readable."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import requirement_first_lines as _run_ledger_lines
+
+    out: dict[str, str] = {}
+    if run_id:
+        out.update({k: v[:_REQ_TEXT_CHARS] for k, v in _run_ledger_lines(Path(repo_root), run_id).items()})
+    if not sizing_rel:
+        return out
+    try:
+        register = load_sizing_effective(Path(repo_root), sizing_rel).get("requirement_register")
+    except (SizingFireRefused, OSError, ValueError, KeyError):
+        return out
+    rows = register.get("rows") if isinstance(register, dict) else None
+    for r in rows or []:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            continue
+        lines = str(r.get("source_text") or "").strip().splitlines()
+        if lines:
+            out[r["id"]] = lines[0].strip()[:_REQ_TEXT_CHARS]
+    return out
+
+
 def _sizing_pm_verbatims(repo_root: str, sizing_rel: Optional[str]) -> list[tuple[str, str]]:
     """`(row id, source_text)` of every register row whose anchor origin is `pm_verbatims`, in register order."""
     from coordinator_core.ops.dispatch_emit.completion_gate import PM_VERBATIM_ORIGIN
@@ -4992,6 +5666,7 @@ def _single_exit_review(blocks: list[str]) -> str:
     if prep.count(_REVIEW_NOOP_EXIT) != 1 or _REVIEW_NOOP_TAIL not in prep or _REVIEW_SLICES_GUARD not in prep:
         raise AskComposeRefused("review prep block no longer has the no-op exit shape single-exit composition rewrites")
     busy_exit = f"return {{ halted: '{PREP_BUSY_HALT}'"
+    rejected_exit = f"return {{ halted: '{REVIEW_REJECTED_HALT}'"
     missing_exit = f"return {{ halted: '{REVIEW_MISSING_HALT}'"
     malformed_exit = f"return {{ halted: '{PREP_MALFORMED_HALT}'"
     malformed_guard = "  if (_malformed.length) {"
@@ -5001,6 +5676,7 @@ def _single_exit_review(blocks: list[str]) -> str:
         prep.count(malformed_exit) != 1
         or prep.count(malformed_guard) != 1
         or prep.count(busy_exit) != 1
+        or prep.count(rejected_exit) != 1
         or prep.count(missing_exit) != 1
         or prep.count(_REVIEW_MISSING_GUARD) != 1
         or prep.count(_REVIEW_PREP_BIND) != 1
@@ -5009,6 +5685,7 @@ def _single_exit_review(blocks: list[str]) -> str:
     ):
         raise AskComposeRefused("review prep block no longer has the prep-busy and review-missing exit shape single-exit composition rewrites")
     prep = prep.replace(busy_exit, busy_exit.replace("return ", "_halted = ", 1))
+    prep = prep.replace(rejected_exit, rejected_exit.replace("return ", "_halted = ", 1))
     prep = prep.replace(malformed_exit, malformed_exit.replace("return ", "_halted = ", 1))
     prep = prep.replace(malformed_guard, "  if (!_halted && _malformed.length) {", 1)
     prep = prep.replace(missing_exit, missing_exit.replace("return ", "_halted = ", 1))
@@ -5060,7 +5737,7 @@ def _already_delivered_fn(*, head: str, anchor: str, repo_root: str, run_id: str
     """
     prompt = _cat(
         f"{head}\n\n{anchor}\n\n",
-        f"Run exactly this one command and return its JSON reply: `{_INVOKE} {_HALTED_ROUTE_OP} '",
+        f"Run exactly this one command and return its JSON reply: `{_invoke()} {_HALTED_ROUTE_OP} '",
         "js:JSON.stringify(Object.assign({ run_id: _runId, in_run: true }, _sha ? { sha: _sha } : {}))",
         f"'{_repo_flag(repo_root)}`. Return ok, error, sha and close verbatim (null where absent). Run nothing else.",
     )
@@ -5121,24 +5798,12 @@ def _row_sidecar_js(run_id: str, label_prefix: str) -> str:
 
 
 AGENT_LEG_REMOTE_MODULE = "coordinator_core.ops.agent_leg_remote"
-_PLACED_LEG_SCHEMA = _obj(
-    ["placed"],
-    {
-        "placed": {"type": "boolean"},
-        "box_id": {"type": ["string", "null"]},
-        "leg": {"type": ["string", "null"]},
-        "out": {"type": ["string", "null"]},
-        "reason": {"type": ["string", "null"]},
-        "reply": {"type": ["string", "object", "null"]},
-    },
-)
 
 
-def _placed_leg_js(anchor: str, run_id: str, repo_root_abs: str, run_abs: str, exec_phase: str) -> str:
-    """JS for `_placeLeg(leg, extra, localCall)`, declared inside `_launchRow(r)`: a placing leg (executor for `leg === 'executor'`, else test-runner) runs `agent_leg_remote`
-    for row `r`, which picks the box at fire time; `placed: true` returns its reply, anything else runs `localCall()`.
-
-    Trap: the label must not end in the row id (`test_late_revise_row_judged_e2e` counts executor legs by that suffix)."""
+def _placed_leg_js(run_id: str, repo_root_abs: str, run_abs: str) -> str:
+    """JS for `_placeLeg(leg, extra, localCall)`, declared inside `_launchRow(r)`: no leg of its own. `localCall(prefix)` runs the row's
+    own agent with `prefix` ahead of its prompt; the prefix has that agent run `agent_leg_remote` for row `r` first (the command picks the box
+    at fire time) and return the placed `reply` unchanged when it prints `placed: true` for this leg and out, else do the brief."""
     quote = '"'
     head = _lit(f"python -m {AGENT_LEG_REMOTE_MODULE} --leg ")
     mid = _lit(f" --run-id {run_id} --repo-root {quote}{repo_root_abs}{quote} --out {quote}")
@@ -5149,27 +5814,23 @@ def _placed_leg_js(anchor: str, run_id: str, repo_root_abs: str, run_abs: str, e
         "(r.model ? ' --model ' + JSON.stringify(String(r.model)) : '') + "
         "(leg === 'executor' ? ' --writes ' + (r.writes ?? []).map((w) => JSON.stringify(String(w))).join(' ') : '') + extra"
     )
-    prompt = _cat(
-        f"{anchor}\n\nRun exactly this one command as its own Bash call, no wrapper, no edit to it, and do not retry it. "
-        "Run it in the background with no timeout parameter and wait for its completion notification; it is the whole "
-        "leg and can take a long time. Edit nothing yourself. Return the JSON object it prints as your result, "
-        "unchanged.\n\n",
+    prefix = _cat(
+        "FIRST, before anything else below, run exactly this one command as its own Bash call, no wrapper, no edit to it, and do not "
+        "retry it. Run it in the background with no timeout parameter and wait for its completion notification; it can take a long "
+        "time. It prints one JSON object. When that object has `placed: true`, `leg` equal to `",
+        "js:leg",
+        "`, `out` equal to `",
+        "js:_out",
+        "` and a non-null `reply`, a box already ran this leg: your whole result is that `reply`, returned unchanged, and you "
+        "do nothing else (edit nothing, do not read the brief). In every other case, an error or `placed: false` included, "
+        "disregard the command and do the brief below as written.\n\n",
         "js:" + command,
-        "js:" + _sidecar.sidecar_clause_js("ask", run_id, "'place-' + r.id + ':' + leg"),
+        "\n\n----\n\n",
     )
     return (
-        f"    const _PLACED_SCHEMA = {json.dumps(_PLACED_LEG_SCHEMA, sort_keys=True)};\n"
         "    const _placeLeg = async (leg, extra, localCall) => {\n"
         f"      const _out = {out_path};\n"
-        "      let _pl = null;\n"
-        f"      try {{ _pl = await agent({prompt}, {{ label: 'place-' + r.id + ':' + leg, phase: {exec_phase}, "
-        f"agentType: (leg === 'executor' ? {_lit(_emit._EXECUTOR_AGENT_TYPE)} : {_lit(_emit._TEST_AGENT_TYPE)}), "
-        f"model: (leg === 'executor' ? {_lit(_emit.resolve_agent_model(_emit._EXECUTOR_AGENT_TYPE))} : "
-        f"{_lit(_emit.resolve_agent_model(_emit._TEST_AGENT_TYPE))}), "
-        f"effort: {_lit(_MECHANICAL_EFFORT)}, schema: _PLACED_SCHEMA }}); }}\n"
-        "      catch (e) { if (typeof _errLimitText === 'function' && _errLimitText(e) !== null) throw e; _pl = null; }\n"
-        "      if (_pl && _pl.placed === true && _pl.leg === leg && _pl.out === _out && _pl.reply !== undefined && _pl.reply !== null) return _pl.reply;\n"
-        "      return localCall();\n"
+        f"      return localCall({prefix});\n"
         "    };"
     )
 
@@ -5190,14 +5851,14 @@ def _reviewer_row_js(anchor: str, label_prefix: str, run_id: str) -> list[str]:
         " + '/' + r.id + '.md'"
     )
     reviewer = (
-        f"agent({prompt}, {{ label: {label_prefix} + r.id, phase: {_lit(_emit._EXECUTE_PHASE_TITLE)}, "
+        f"agent(_p + {prompt}, {{ label: {label_prefix} + r.id, phase: {_lit(_emit._EXECUTE_PHASE_TITLE)}, "
         f"agentType: r.agent_type, model: r.model, effort: {_lit(_emit._SPEC_REVIEW_EFFORT)}, "
         f"schema: {_emit.stage_schema_literal('falsifier_integrity_result')} }})"
     )
     return [
         f"      if (r.agent_type === {_lit(REVIEWER_AGENT_TYPE)}) _rows[r.id] = _runRow(r.id, "
         "(r.deps ?? []).map((d) => _rows[d]), null, async () => {",
-        f"        const _v = await _placeLeg('review', {_lit(' --schema-name falsifier_integrity_result')}, () => {reviewer});",
+        f"        const _v = await _placeLeg('review', {_lit(' --schema-name falsifier_integrity_result')}, (_p) => {reviewer});",
         "        if (!_v || !_v.verdict) { return 'BLOCKED: the reviewer returned no verdict'; }",
         f"        _verdictReports.push({{ path: {report}, text: JSON.stringify(_v) }});",
         "        return 'DONE: ' + r.id + ' verdict ' + _v.verdict;",
@@ -5728,7 +6389,7 @@ def _prep_gate_act(repo_root: str, plan_params: str) -> tuple[str, ...]:
     and return its verdict and message, so no agent exists only to run the gate. ``plan_params`` is the JSON
     object text, a literal or a ``js:`` expression."""
     return (
-        f" As your very last act run `{_INVOKE} {OP_PREP_GATE} '",
+        f" As your very last act run `{_invoke()} {OP_PREP_GATE} '",
         plan_params,
         f"'{_repo_flag(repo_root)}` once as its own Bash call and return its JSON reply's `verdict` as prep_verdict "
         "and `message` as prep_message verbatim. Commit nothing.",
@@ -6112,9 +6773,10 @@ def compose_ask_script(
             plan_blitz_phases=blitz_phases,
             plan_blitz_args=plan_blitz_args,
             script_path=script_path,
+            session_id=session_id,
         )
 
-    run_dir = f"{RUN_DIR_ROOT}/{run_id}"
+    run_dir =f"{RUN_DIR_ROOT}/{run_id}"
     record_dir = f"{RECORD_DIR_ROOT}/{run_id}"
     # Every path a brief hands an agent to Read is anchored to repo_root: a leg's cwd is the
     # submitting repo's, which on a cross-repo ask is not the repo holding the record dir.
@@ -6267,7 +6929,7 @@ def compose_ask_script(
         b.append("  let _ragBlock = '';")
         b.append("  " + _pipeline_compose._RAG_BOUND_JS.replace("\n", "\n  "))
     if belt:
-        b.extend(_belt_legs.prelude_js(belt_pre, belt_end, issues=belt_issues, mandatory=belt_mandatory))
+        b.extend(_fold_belt_gate_relay(_belt_legs.prelude_js(belt_pre, belt_end, issues=belt_issues, mandatory=belt_mandatory)))
         b.append(_BELT_PICK_JS)
         if belt_pre:
             b.append(_BELT_HEAD_DECL_JS)
@@ -6298,7 +6960,7 @@ def compose_ask_script(
             head=head, anchor=anchor, script_path=script_path, repo_root=repo_root, run_id=run_id,
         ))
     b.append("  let _ledger = null;")
-    b.append("  const _reqText = {};")
+    b.append(f"  const _reqText = {json.dumps(_req_text_by_row(repo_root, sizing_rel, run_id))};")
     b.append(f"  const _RUN_FILES = {json.dumps({'requirements': ledger_rel, 'resume': f'{record_dir}/{RESUME_FILE}'})};")
     b.append(f"  {UNMET_ROWS_DETAIL_JS}")
     b.append(f"  {COMMIT_LEDGER_DETAIL_JS}")
@@ -6306,6 +6968,7 @@ def compose_ask_script(
     b.append(f"  const _pmUnruledIds = {json.dumps(_pm_unruled_row_ids(repo_root, sizing_rel))};")
     b.append("  let _consumedReturns = {};")
     b.append("  let _recoveryWithheld = [];")
+    b.append("  let _recoveryRecord = {};")
     b.append("  let _ledgerSc = null;")
     b.append(_AGENT_DEFS_HELPER_JS)
     if rb_fn or blitz_fn:
@@ -6415,9 +7078,10 @@ def compose_ask_script(
         return (
             " When the gate reply carries its own `manifest_handle` (a ledger resume or an S resume stages itself), "
             "return {manifest_handle: <it verbatim>} as stage_reply; when it carries `manifest` holding an `error`, return "
-            "{error: <that text>} as stage_reply; either way run no stage command. "
+            "{error: <that text>} as stage_reply; when it carries `parked`, return its `parked`, `waiting` and `remedy` as stage_reply; "
+            "in each case run no stage command. "
             "As your very last act otherwise, stage the run, but only when the gate reply's halt is null and its arm "
-            f"is XS, or is S with a resume_plan in the gate reply: run `{_INVOKE} {OP_ASK_STAGE} '<params>'{_repo_flag(repo_root)}` once, <params> being exactly this JSON object, "
+            f"is XS, or is S with a resume_plan in the gate reply: run `{_invoke()} {OP_ASK_STAGE} '<params>'{_repo_flag(repo_root)}` once, <params> being exactly this JSON object, "
             "with no key added, dropped or renamed: ",
             *params,
             ", except that with a resume_plan in the gate reply you drop `writes`, `gated` and `sizing_path`, set "
@@ -6437,26 +7101,28 @@ def compose_ask_script(
             extra_js += ", cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID"
         gate_prompt = _cat(
             f"{head}\n\n{anchor}\n\n",
-            f"Run `{_INVOKE} {OP_ASK_GATE} '",
+            f"Run `{_invoke()} {OP_ASK_GATE} '",
             _gate_payload(extra_js=extra_js),
             f"'{_repo_flag(repo_root)}` and return its JSON reply verbatim, including resume_plan and resume_rows even when null; "
             "when the command is denied or fails, return halt {kind: 'refusal', reason: <its error text>}, never arm "
-            "and halt both null. For a failed command, include resume_plan and resume_rows as null.",
+            "and halt both null, except that a reply carrying held is returned verbatim (held, held_by, retry_after_s) "
+            "with arm and halt null. For a failed command, include resume_plan and resume_rows as null.",
         )
+        gate_type, gate_model = gate_agent_for_session(session_id)
         relay = _agent(
-            gate_prompt, label=label, phase=phase_title, agent_type=_GATE_AGENT_TYPE,
-            agent_model=_MECHANICAL_MODEL,
+            gate_prompt, label=label, phase=phase_title, agent_type=gate_type,
+            agent_model=gate_model,
             schema=_GATE_STAGED_SCHEMA if stage_act and fold_stage else _GATE_SCHEMA,
             effort=_MECHANICAL_EFFORT, run_id=run_id, op_id=OP_ASK_GATE,
             gate_manifest_run=run_id,
         )
         host_gate = f"(typeof engineOp === 'function' && _runId ? _hostGate({_gate_params(extra_js=extra_js)}) : {relay})"
         if not stage_act:
-            return host_gate
+            return f"_gateHeldRetry(async () => {host_gate})"
         params = _gate_payload(extra_js=extra_js, host=True)
         return (
-            f"({_HOST_GATE_OWNER_JS} "
-            f"? (_hostGateUsed = true, engineOp('gate.host_run', {params})) : {host_gate})"
+            f"_gateHeldRetry(async () => ({_HOST_GATE_OWNER_JS} "
+            f"? (_hostGateUsed = true, engineOp('gate.host_run', {params})) : {host_gate}))"
         )
 
     def _chain_emit_act(params: str) -> tuple[str, ...]:
@@ -6466,7 +7132,7 @@ def compose_ask_script(
         if blitz_fn:
             return ()
         return (
-            f" {EMIT_RELAY_AUTHORITY} On an M+ or roadmap arm with a null halt, also run `{_INVOKE} dispatch.emit '",
+            f" {EMIT_RELAY_AUTHORITY} On an M+ or roadmap arm with a null halt, also run `{_invoke()} dispatch.emit '",
             params,
             "'` once, passing exactly that JSON object with no key added, dropped or renamed, and return path and run_id from its JSON reply verbatim as chain_emit ({error: <its text>} on failure); on any other arm none.",
         )
@@ -6554,7 +7220,7 @@ def compose_ask_script(
             f" --relayed-ask-file {shlex.quote(record_abs + '/' + RELAYED_ASK_FILE)}" if relayed else ""
         )
         assemble_template = (
-            f"{SIZING_ASSEMBLE_CMD} --tshirt <tshirt> --intent <intent> --name <name> "
+            f"{_sizing_assemble_cmd()} --tshirt <tshirt> --intent <intent> --name <name> "
             "--premise-provenance <premise_provenance> --premise-evidence <premise_evidence> "
             f"--exit-criterion <exit_criterion>{deliverable_flag} [--jtbd-unclear when jtbd_unclear is true] "
             "[--well-trodden-step-change when well_trodden_step_change is true] "
@@ -6565,7 +7231,7 @@ def compose_ask_script(
         _declared = [w for w in writes if isinstance(w, str) and w.strip()]
         _declared_json = json.dumps(_declared).replace("'", "'\\''")
         gate_template = (
-            f"{_INVOKE} {OP_ASK_GATE} '"
+            f"{_invoke()} {OP_ASK_GATE} '"
             f'{{"sizing_path":"{sizing_write_rel}","run_id":"{run_id}","writes":[<your writes>]'
             + (f',"baton":{json.dumps(baton["path"])}' if baton else "")
             + (f',"em_size":{json.dumps(em_size)}' if em_size else "")
@@ -6636,7 +7302,7 @@ def compose_ask_script(
         def _assemble_cmd_js(path_js: str) -> str:
             """JS expression building the sizing-assemble command over `_asmFields`, writing to `path_js`."""
             return (
-                f"{_lit(SIZING_ASSEMBLE_CMD)}"
+                f"{_lit(_sizing_assemble_cmd())}"
                 + scout_assemble_flags_js("_asmFields", "_q", _deliverable_js)
                 + research_assemble_flags_js("_asmFields", "_q")
                 + design_route_assemble_flags_js("_asmFields", "_q")
@@ -6659,7 +7325,7 @@ def compose_ask_script(
             + ledger_clause
             + near_ruling_block
             + " When the ask below does not carry the PM's whole ask, read the session's PM turns "
-            f"(`{_INVOKE} baton.pm_turns`) for the prior ones; the EM brief, when present, may note "
+            f"(`{_invoke()} baton.pm_turns`) for the prior ones; the EM brief, when present, may note "
             "which prior turns are pertinent. The newest PM turn is the live chat, not this run's ask: "
             "the run's recorded ask files (`state/warp/<run>/pm-intent.md`, `relayed-ask.md`, `requirements.md`) outrank it."
         )
@@ -6770,7 +7436,21 @@ def compose_ask_script(
             "  " + ("" if launcher_child else "const ") + "_scouted = _engineAsm ? _engineMerge(_engineAsm) : (_assembleProven(_scoutedFirst) || _execDeclined(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(await "
             f"{_agent(scout_prompt + ' + (_scoutHasValues(_scoutedFirst) ? (' + values_retry + ') : ' + _lit(SCOUT_DID_NOT_ASSEMBLE_RETRY) + ')', host_prompt_expr=host_scout_prompt + ' + (_scoutHasValues(_scoutedFirst) ? (' + host_values_retry + ') : ' + _lit(SCOUT_DID_NOT_ASSEMBLE_RETRY) + ')', label='size-retry', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_ASK_SCOUT_STAGED_SCHEMA if fold_stage else _ASK_SCOUT_SCHEMA, run_id=run_id, stage_as='scout', stager=stager)}) }};"
         )
-        b.append("  const _scoutAssembled = _execRan(_scouted) && Number.isInteger(_scouted.exit_code);")
+        # Trap: a retry reply can carry the scout's values for the first time and still decline its own exec; the
+        # engine op then assembles over the merged fields, and a failure halts exec_refused like the first attempt.
+        b.append(
+            "  if (!_engineAsm && !_execHalt && !_assembleProven(_scouted) && _scoutHasValues(_scouted) && typeof engineOp === 'function') {\n"
+            "    try {\n"
+            f"      const _er3 = await engineOp({_lit(OP_SIZING_ASSEMBLE_SCOUTED)}, {{ fields: {{ ..._scouted }}, "
+            f"write: _sizingPathFor(_scouted).slice(REPO_ROOT.length + 1), run_id: _runId{_engine_extra} }});\n"
+            "      if (!_er3 || typeof _er3 !== 'object' || !Number.isInteger(_er3.exit_code)) "
+            "throw new Error('sizing.assemble_scouted returned no observed exit_code');\n"
+            "      Object.assign(_scouted, { exit_code: _er3.exit_code, stdout: String(_er3.stdout ?? ''), "
+            "stderr: String(_er3.stderr ?? ''), sizing_present: _er3.sizing_present === true, exec_status: 'ran', exec_refusal: undefined });\n"
+            "    } catch (_e) { _execHalt = { op_error: String((_e && _e.message) || _e) }; }\n"
+            "  }"
+        )
+        b.append("  let _scoutAssembled = _execRan(_scouted) && Number.isInteger(_scouted.exit_code);")
         # Captured before the reword path mutates `_scouted`: a folded manifest or falsifier is
         # valid only for the criterion and sizing the scout's own gate reply judged.
         b.append(f"  {'' if launcher_child else 'const '}_scoutClean = _execRan(_scouted) && _scouted.exit_code === 0 && !_scouted.halt && !!_scouted.arm;")
@@ -6788,7 +7468,8 @@ def compose_ask_script(
             "embedded ' written '\\''), and change nothing else:\n\n",
             "js:_reassembleCmd",
             "\n\nReturn its exit code as exit_code, its stdout verbatim as stdout and its stderr as stderr. "
-            f"Do not edit, retry or repair it. (2) Only when exit_code is 0, run `{_INVOKE} {OP_ASK_GATE} '",
+            "Do not edit, retry or repair it. " + SCOUT_EXEC_STATUS_CLAUSE
+            + f"(2) Only when exit_code is 0, run `{_invoke()} {OP_ASK_GATE} '",
             _gate_payload(sizing_js=_reword_sizing_js),
             f"'{_repo_flag(repo_root)}` and return its JSON reply verbatim as arm, halt, baton, sizing_path and (when present) resume_plan, resume_rows, resume_ledger, "
             f"pending_rulings, resume_ready, resume_phases, spine_plan, design_brief and design_route{_VERDICT_RETURN if has_route_pref else ''}; when the command is denied or fails, return halt {{kind: 'refusal', reason: <its error "
@@ -6847,12 +7528,31 @@ def compose_ask_script(
         b.append(
             f"    const _reworded = await {_agent(reword_prompt, host_prompt_expr=host_reword_prompt, label='size-reword', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_REWORD_SCHEMA, run_id=run_id, stage_as='reword', stager=stager)};"
         )
+        # Trap: a declined reword exec carries no observed exit; the engine op re-assembles over the reworded
+        # criterion and only its exit_code reaches `_scouted`, an op failure halting exec_refused with both texts.
         b.append(
-            "    _scouted.exit_criterion = _reworded.exit_criterion; _scouted.exit_code = _reworded.exit_code; "
-            "_scouted.stdout = _reworded.stdout; _scouted.stderr = _reworded.stderr;"
+            "    _scouted.exit_criterion = _reworded.exit_criterion; "
+            "_scouted.exit_code = _execRan(_reworded) ? _reworded.exit_code : undefined; "
+            "_scouted.stdout = _reworded.stdout; _scouted.stderr = _reworded.stderr; "
+            "_scouted.exec_status = _reworded.exec_status ?? 'ran'; _scouted.exec_refusal = _reworded.exec_refusal;"
         )
         b.append("    _scouted.sizing_present = _reworded.sizing_present === true;")
-        b.append("    if (_scouted.exit_code === 0) {")
+        b.append("    const _rewordProven = _assembleProven(_reworded);")
+        b.append("    const _rwFields = { ..._scouted };")
+        b.append(
+            "    if (!_rewordProven && _scoutHasValues(_rwFields) && typeof engineOp === 'function') {\n"
+            "      try {\n"
+            f"        const _er2 = await engineOp({_lit(OP_SIZING_ASSEMBLE_SCOUTED)}, {{ fields: {{ ..._rwFields }}, "
+            f"write: _sizingPath.slice(REPO_ROOT.length + 1), run_id: _runId{_engine_extra} }});\n"
+            "        if (!_er2 || typeof _er2 !== 'object' || !Number.isInteger(_er2.exit_code)) "
+            "throw new Error('sizing.assemble_scouted returned no observed exit_code');\n"
+            "        Object.assign(_scouted, { exit_code: _er2.exit_code, stdout: String(_er2.stdout ?? ''), "
+            "stderr: String(_er2.stderr ?? ''), sizing_present: _er2.sizing_present === true, exec_status: 'ran', exec_refusal: undefined });\n"
+            "      } catch (_e) { _execHalt = { op_error: String((_e && _e.message) || _e) }; }\n"
+            "    }"
+        )
+        b.append("    _scoutAssembled = _execRan(_scouted) && Number.isInteger(_scouted.exit_code);")
+        b.append("    if (_execRan(_reworded) && _scouted.exit_code === 0) {")
         b.append(
             "      _sizingRel = _boundRelOf(_reworded.sizing_path) ?? _sizingPath.slice(REPO_ROOT.length + 1);"
         )
@@ -6896,7 +7596,7 @@ def compose_ask_script(
             "the run is resumable, nothing downstream ran', "
             "detail: [_scouted.stderr, _scouted.stdout].map((s) => String(s ?? '').trim())"
             ".filter((s) => s).join('\\n').slice(0, 600), run_id: _runId, "
-            f"next_action: 'Refire: ' + {_refire_js(sizing_rel)} }}; }}"
+            f"next_action: 'Resume: ' + {_refire_js(sizing_rel)} }}; }}"
         )
         b.append(
             "  else if (_scouted.exit_code !== 0) { _halted = { halted: "
@@ -6936,6 +7636,20 @@ def compose_ask_script(
 
     if sized_in_run:
         b.append(_stage_rag_gate_js("sizing"))
+    gate_wait_type, gate_wait_model = gate_agent_for_session(session_id)
+    b.append(_gate_held_retry_js(_agent(
+        _cat(
+            f"{head}\n\n{anchor}\n\n",
+            "Wait about ",
+            "js:String(_secs)",
+            " seconds with one Bash call running `t=$(( $(date -u +%s) + ",
+            "js:String(_secs)",
+            " )); until [ \"$(date -u +%s)\" -ge \"$t\" ]; do sleep 2; done` (never a bare `sleep N` call; the Bash tool "
+            "refuses it), then return {waited: true}. Run nothing else and commit nothing.",
+        ),
+        label="gate-held-wait", phase="gate", agent_type=gate_wait_type, agent_model=gate_wait_model,
+        schema=_GATE_HELD_WAIT_SCHEMA, effort=_MECHANICAL_EFFORT, run_id=run_id,
+    )))
     b.append("  phase('gate');")
     _arms_js = (
         f"(_gate.arm === {_lit(ARM_XS)} || (_gate.arm === {_lit(ARM_S)} && _gate.resume_plan) "
@@ -7045,7 +7759,7 @@ def compose_ask_script(
             fields + " set in its `record` member, and return its JSON reply verbatim as arm, halt, baton, ",
             "recorded, resume_plan and resume_rows (including null values), and (when present) resume_ledger, "
             "pending_rulings, spine_plan, resume_ready and resume_phases, beside your verdict, pmOnly and ruling. "
-            f"On 'pm-only' run nothing. `{_INVOKE} {OP_ASK_GATE} '",
+            f"On 'pm-only' run nothing. `{_invoke()} {OP_ASK_GATE} '",
             _gate_payload(record_js),
             f"'{_repo_flag(repo_root)}` That command is the only way you write the sizing: never edit it by hand.",
         ]
@@ -7109,7 +7823,7 @@ def compose_ask_script(
             "needs a merge, publish, push to main or cross-repo commit. Being unsure is not a ground. ",
             "js:((typeof args !== 'undefined' && !!args && args.confirm_split === true) ? '' : "
             + _lit(
-                f"When you pick 'split' with slices, also run `{_INVOKE} {FANOUT_OP} '"
+                f"When you pick 'split' with slices, also run `{_invoke()} {FANOUT_OP} '"
                 "{\"slices\": <your slices, as JSON>, \"parent_sizing\": \""
             )
             + " + _sizingRel + "
@@ -7190,11 +7904,11 @@ def compose_ask_script(
         " + _gate.halt.kind + ') without a reason' : "
         + (
             "(_gate.recovered ? 'the gate agent also returned no arm and no halt for the written sizing ' + _sizingRel + "
-            f"'; a refire would not change that: run `{OP_ASK_GATE}` on it directly and report the reply as a gate defect' : "
+            f"'; a resume would not change that: run `{OP_ASK_GATE}` on it directly and report the reply as a gate defect' : "
             if sized_in_run
             else "("
         )
-        + "'the gate returned no arm and no halt; refire to re-run the gate: ' + " + _refire_js(sizing_rel) + ")"
+        + "'the gate returned no arm and no halt; resume to re-run the gate: ' + " + _refire_js(sizing_rel) + ")"
         + (
             " + (_scouted && String(_scouted.stdout ?? '').trim() ? ' (scout stdout: ' + "
             "String(_scouted.stdout).trim().slice(0, 200) + ')' : '')"
@@ -7218,24 +7932,25 @@ def compose_ask_script(
         "  if (_halted && _halted.halted === "
         f"{_lit(HALT_REFUSAL)} && !_halted.next_action && {GATE_INDETERMINATE_RE}.test(String(_halted.reason ?? ''))) {{ "
         f"_halted = {{ ..._halted, halted: {_lit(REVERIFY_INDETERMINATE)}, "
-        "next_action: 'The gate timed out (-32004) and its one refire did not clear it; the gate is retry-safe, refire: ' + "
+        "next_action: 'The gate timed out (-32004) and its one resume did not clear it; the gate is retry-safe, resume: ' + "
         f"{_refire_js(sizing_rel)} }}; }}"
     )
     b.append(_research_split_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final))
     b.append(_pure_research_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final))
+    _stale_resume: Optional[str] = None
+    _stale_resume_computed = False
     if belt_pre or belt_mandatory:
+        _stale_resume, _stale_resume_computed = stale_resume_plan(repo_root, sizing_rel), True
         _belt_ask = (prompt or str((intake or {}).get("intent") or ""))[:1500]
         _belt_args = dict(repo_root=repo_root, ask_text=_belt_ask, phase="plan", mandatory=belt_mandatory)
         _belt_run = _belt_leg_lines(_belt_legs.pre_planning_leg_js(belt_pre, **_belt_args), belt_pre)
-        if launcher_child:
-            _belt_twin = _belt_leg_lines(_belt_legs.pre_planning_leg_js(belt_pre, spawn=False, **_belt_args), belt_pre)
-            b.append("  if (_STAGED_RESUME) {")
-            b.extend("  " + line for line in _belt_twin)
-            b.append("  } else {")
-            b.extend("  " + line for line in _belt_run)
-            b.append("  }")
-        else:
-            b.extend("  " + line for line in _belt_run)
+        _belt_twin = _belt_leg_lines(_belt_legs.pre_planning_leg_js(belt_pre, spawn=False, **_belt_args), belt_pre)
+        _belt_resume_plan = f"(_gate.resume_plan && _gate.resume_plan !== {json.dumps(_stale_resume)})"
+        b.append(f"  if ((_STAGED_RESUME) || {_belt_resume_plan}) {{" if launcher_child else f"  if ({_belt_resume_plan}) {{")
+        b.extend("  " + line for line in _belt_twin)
+        b.append("  } else {")
+        b.extend("  " + line for line in _belt_run)
+        b.append("  }")
     # A ledger resume re-judges the blocking rows of a run whose executors already landed. It
     # re-stages the plan (the terminal commit needs the manifest) and takes the XS tail: no plan
     # author, review wave or scoped test runs, and execution is skipped by `_resumeLedger`.
@@ -7244,6 +7959,8 @@ def compose_ask_script(
     # A stop_after compose runs the re-plan leg only to claim unclaimed register rows before the park.
     _rl0 = f"_gate.{RESUME_LEDGER_KEY}"
     b.append("  let _ledgerExec = false;")
+    b.append("  let _fixerRan = false;")
+    b.append(_FIXER_ROWS_JS)
     b.append("  let _xsTail = false;")
     b.append("  let _ledgerAdded = [];")
     b.append(
@@ -7296,6 +8013,7 @@ def compose_ask_script(
             f"{{ if ({_RESUME_PLAN_SHAPE_JS}(_gate.resume_plan)) {{ _planRel = _gate.resume_plan; }} else {{ {_resume_plan_halt_js('_gate')} }} }}"
         )
     late_replan_call: Optional[str] = None
+    writes_replan_call: Optional[str] = None
     if fold_stage or stop_after:
         # A ledger verdict carries the gate op's own stage of the resumed plan as `manifest`; the re-plan
         # agent stages the plan itself over exactly the rows it added, so no standalone stage leg runs.
@@ -7339,7 +8057,7 @@ def compose_ask_script(
                 *(
                     (
                         "The plan parks after this leg and is never staged. As your very last act, when you added at "
-                        f"least one row, run `{_INVOKE} {CLAIM_ROWS_OP} '<params>'{_repo_flag(repo_root)}` once, "
+                        f"least one row, run `{_invoke()} {CLAIM_ROWS_OP} '<params>'{_repo_flag(repo_root)}` once, "
                         "<params> being the JSON object ",
                         "js:JSON.stringify({ plan: _planRel, rows: "
                         f"({rl}.{RESUME_LEDGER_UNCLAIMED_FIELD} ?? []) }})",
@@ -7347,7 +8065,7 @@ def compose_ask_script(
                         f"stage_reply null.{session_tail}",
                     )
                     if not fold_stage else (
-                        f"As your very last act, when you added at least one row, run `{_INVOKE} {OP_ASK_STAGE} '<params>'{_repo_flag(repo_root)}` "
+                        f"As your very last act, when you added at least one row, run `{_invoke()} {OP_ASK_STAGE} '<params>'{_repo_flag(repo_root)}` "
                         "once, <params> being the JSON object ",
                         "js:JSON.stringify({ run_id: _runId, plan_path: _planRel, "
                         "cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID, ledger_resume: true, "
@@ -7367,6 +8085,34 @@ def compose_ask_script(
             )
 
         replan_prompt = _ledger_replan_prompt(_rl0, "_ledgerUnlanded")
+        if fold_stage:
+            writes_replan_prompt = _cat(
+                f"{head}\n\n{anchor}\n\n",
+                _authoring_constraints_part(),
+                "Writes re-plan leg, attempt ",
+                "js:String(_wrTry)",
+                f" of {REPLAN_ATTEMPT_CAP}. The stage owes these code-edit rows because their `writes` is still "
+                "undeclared once the plan's premise evidence is read: ",
+                "js:JSON.stringify(_wrOwed)",
+                ". Read each row's premise rows' evidence and the plan at ",
+                "js:_planRel",
+                ", then declare each row's `writes` in the plan's `plan-tasks` block IN PLACE with Edit: bounded, "
+                "repo-relative paths the row's work lies on, taken from that evidence. Change nothing else in the "
+                "plan; add no row, and never scaffold a new plan or change its path. A row whose evidence names no "
+                "file stays undeclared: say so, do not guess a path.",
+                _EDIT_IN_PLACE_NO_REREAD,
+                _carried_outputs_part("_planRel"),
+                f" Return the plan's repo-relative path as plan_rel and added_rows as []. As your very last act run "
+                f"`{_invoke()} {OP_ASK_STAGE} '<params>'{_repo_flag(repo_root)}` once, <params> being the JSON object ",
+                "js:JSON.stringify({ run_id: _runId, plan_path: _planRel, cross_repo_approved: _crossRepoApproved, "
+                "session_id: _SESSION_ID, ...(_sizingRel ? { commit_sizing_path: _sizingRel } : {}) })",
+                ", and return its JSON reply verbatim as stage_reply (a manifest_handle, or the {\"error\": ...} "
+                f"refusal). Commit nothing.{session_tail}",
+            )
+            writes_replan_call = _agent(
+                writes_replan_prompt, label="writes-replan", phase="plan", agent_type=stage_types["plan"],
+                agent_model=stage_models["plan"], schema=_REPLAN_STAGED_SCHEMA, effort=_PLAN_AUTHOR_EFFORT, run_id=run_id,
+            )
         if fold_stage:
             late_replan_call = _agent(
                 _ledger_replan_prompt("_lateLedger", "_lateKeep"), label="ledger-late", phase="plan",
@@ -7420,7 +8166,7 @@ def compose_ask_script(
             # sidecar it names is paged and verified like any other stage reply.
             blitz_read_prompt = _cat(
                 f"{head}\n\n{anchor}\n\n",
-                f"Run `{_INVOKE} {OP_ASK_STAGE} '",
+                f"Run `{_invoke()} {OP_ASK_STAGE} '",
                 "js:JSON.stringify({ run_id: _runId, plan_path: _planRel, "
                 "cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID, "
                 "...(Array.isArray(_gate.resume_rows) && _gate.resume_rows.length ? { only_rows: _gate.resume_rows } : {}), "
@@ -7469,7 +8215,7 @@ def compose_ask_script(
     def stage_fold(lead: str) -> tuple[str, ...]:
         """Prompt parts that make the plan agent stage its own plan and return the reply as `stage_reply`."""
         return (
-            f"{lead} run `{_INVOKE} {OP_ASK_STAGE} '",
+            f"{lead} run `{_invoke()} {OP_ASK_STAGE} '",
             "js:" + _STAGE_PLAN_PARAMS_CALL,
             f"'{_repo_flag(repo_root)}` with <plan_rel> replaced by the plan's repo-relative path, and return its JSON reply "
             "verbatim as `stage_reply` (a `manifest_handle`, or the `{\"error\": ...}` refusal).",
@@ -7487,7 +8233,7 @@ def compose_ask_script(
         _authoring_constraints_part(),
         "Author the plan for the sizing at ",
         "js:_sizingRel",
-        f": scaffold it with `{DOC_NEW_CMD} --type plan --sizing-object <that sizing path> --title "
+        f": scaffold it with `{settings_bin_cmd('coordinator-doc-new')} --type plan --sizing-object <that sizing path> --title "
         "\"<title>\" --out ",
         f"js:{_SIZING_PLAN_PATH_FN}()",
         "` (that launcher, never `python3` on the "
@@ -7634,7 +8380,7 @@ def compose_ask_script(
         b.append("      }")
         b.append("      }")
         b.append("    }")
-        b.append(f"    const _staleResumePlan = {json.dumps(stale_resume_plan(repo_root, sizing_rel))};")
+        b.append(f"    const _staleResumePlan = {json.dumps(_stale_resume if _stale_resume_computed else stale_resume_plan(repo_root, sizing_rel))};")
         b.append(
             "    if ((_gate.resume_ready || (_reusePhase('plan') && _reusePhase('plan_review'))) && _gate.resume_plan "
             "&& _gate.resume_plan !== _staleResumePlan) "
@@ -7906,7 +8652,7 @@ def compose_ask_script(
         b.append("      const _repinParams = { plan: _driftPull.planPath, premise_check: _premise };")
         b.append(
             f"      _halted.next_action = {{ kind: 'repin_register', op: {_lit(REPIN_OP)}, params: _repinParams, "
-            f"call: {_lit(f'{_INVOKE} {REPIN_OP} ' + chr(39))} + JSON.stringify(_repinParams).replace(/'/g, \"'\\\\''\") + \"'\", "
+            f"call: {_lit(f'{_invoke()} {REPIN_OP} ' + chr(39))} + JSON.stringify(_repinParams).replace(/'/g, \"'\\\\''\") + \"'\", "
             f"refire: {_refire_js(sizing_rel)}, "
             "note: _premise ? undefined : 'the pull carries no premise-check verdict: replace premise_check with the regate premise-check review {verdict[, ledger]}' };"
         )
@@ -7944,7 +8690,7 @@ def compose_ask_script(
             f"retryable: true, reason: _halted.reason + [_blitz, _blitz?.regate].flatMap((b) => b?.agentIncidents ?? [])"
             f".filter((i) => {json.dumps(list(_halt_refire.REVIEWER_UNREADY_ROLES))}.includes(String(i?.role).split(':')[0]) && "
             f"{json.dumps(list(_halt_refire.REVIEWER_UNREADY_KINDS))}.includes(i.kind)).map((i) => ' (agent ' + i.role + ' ' + i.kind + ')').join(''), "
-            f"next_action: 'Refire: ' + {_refire_js(sizing_rel)} "
+            f"next_action: 'Resume: ' + {_refire_js(sizing_rel)} "
             "+ '; on a repeat of this halt: workflow.revise {run_id: ' + _runId + ', note: <name the reviewer fix>}' }; }"
         )
         b.append("    }")
@@ -8062,7 +8808,7 @@ def compose_ask_script(
         "next_action: 'The engine resumes this run when ' "
         "+ ((_parkedWaiting?.blockers ?? []).join(', ') || 'the blocking run') + ' lands'"
         " + (_parkedWaiting?.deadline ? ' (deadline ' + _parkedWaiting.deadline + ')' : '') "
-        "+ ' (run_token._wake_stage_waiters spools the refire); no manual refire. Check: dispatch.stage_wait_status {\"run_id\": \"' + _runId + '\"}.' "
+        "+ ' (run_token._wake_stage_waiters spools the resume); no manual resume. Check: dispatch.stage_wait_status {\"run_id\": \"' + _runId + '\"}.' "
         "+ ((_parkedWaiting?.blockers ?? []).length ? ' A blocker known dead: ' + (_parkedWaiting.blockers).slice().sort()"
         ".map(function (b) { return 'dispatch.release_run_token {\"run_id\": \"' + b + '\"}'; }).join('; ') + '.' : '') "
         f"}} : {{ halted: {_lit(HALT_PARKED)}, "
@@ -8080,8 +8826,8 @@ def compose_ask_script(
         f"  if (_stagePending && !_stagedManifest) {{ return {{ {STAGE_PENDING_KEY}: _stagePending }}; }}"
     )
     b.append("  if (_stagedManifest) { _manifest = _stagedManifest; }")
-    if launcher_child:
-        b.append(_SLIM_MANIFEST_HALT_JS)
+    if writes_replan_call:
+        b.append(_writes_replan_js(writes_replan_call))
     if judged and fold_falsifier:
         spec_js = "_scoutFalsifier ?? _planFalsifier" if sized_in_run else "_planFalsifier"
         b.append(f"  if (_gate.arm && _gate.arm !== {_lit(ARM_XS)} && !_xsTail) {{ _falsifierSpec = {spec_js}; }}")
@@ -8157,18 +8903,11 @@ def compose_ask_script(
 
     b.append("  const _verdictReports = [];")
     late_params = "{ run_id: _runId, ...(_final ? { verify_read: true } : {}), ..._lateServedParam() }"
-    late_read_prompt = _cat(
-        f"{head}\n\n{anchor}\n\n",
-        f"Run `{_INVOKE} {OP_LATE_ROWS} '",
-        f"js:JSON.stringify({late_params})",
-        f"'{_repo_flag(repo_root)}` once and return the {LATE_ROWS_FIELD} array of its JSON reply as "
-        f"{LATE_ROWS_FIELD}. Commit nothing.",
-    )
-    late_read_call = _agent(
-        late_read_prompt, label="late-rows-read", phase=_emit._EXECUTE_PHASE_TITLE,
-        agent_type=_OP_RELAY_AGENT_TYPE, agent_model=_MECHANICAL_MODEL,
-        schema=_obj([LATE_ROWS_FIELD], {LATE_ROWS_FIELD: {"type": "array", "items": _STR}}),
-        effort=_MECHANICAL_EFFORT, run_id=run_id,
+    late_fold_prompt = _cat(
+        f"Run `{_invoke()} {OP_LATE_ROWS} '",
+        "js:JSON.stringify({ run_id: _runId, verify_read: true, ..._lateServedParam() })",
+        f"'{_repo_flag(repo_root)}` once, as the first thing you do, and return the {LATE_ROWS_FIELD} array of its JSON "
+        f"reply as `{LATE_ROWS_FIELD}`. Commit nothing. ",
     )
     _prior_runs = tuple(dict.fromkeys(
         [*prior_run_ids, *(str(e["run"]) for e in carried_notes if e.get("run") and e["run"] != run_id)]
@@ -8192,12 +8931,25 @@ def compose_ask_script(
         "    return _s.length ? { served: [...new Set(_s)] } : {};\n"
         "  };"
     )
+    # Invariant: no agent leg reads late rows. Without an engine op the verify-tests leg (else the verify leg) runs
+    # `workflow.late_rows` first and returns `late_rows`; `_lateFold` holds that read, `ids` null until one lands.
+    b.append(
+        f"  const _lateViaOp = !!((typeof engineOp === 'function' && engineOp.stagedLateRows) || {_HOST_GATE_OWNER_JS});\n"
+        "  const _lateFold = { ids: null, ran: false };\n"
+        f"  const _lateFoldText = () => (_lateViaOp ? '' : {late_fold_prompt});\n"
+        "  const _lateFoldTake = (_x) => {\n"
+        f"    const _ids = _x?.{LATE_ROWS_FIELD};\n"
+        f"    if (_x && typeof _x === 'object') delete _x.{LATE_ROWS_FIELD};\n"
+        "    if (Array.isArray(_ids) && _ids.every((id) => typeof id === 'string' && id.trim())) _lateFold.ids = _ids;\n"
+        "  };"
+    )
     b.append(
         "  const _lateRead = async (_final) => {\n"
+        "    if (!_lateViaOp) return [];\n"
         "    for (let attempt = 0; attempt < 2; attempt++) {\n"
         f"      try {{ const _r = await ((typeof engineOp === 'function' && engineOp.stagedLateRows) "
-        f"? engineOp('workflow.staged_late_rows', {late_params}) : {_HOST_GATE_OWNER_JS} ? engineOp('{OP_LATE_ROWS}', {late_params})"
-        f" : {late_read_call}); const ids = _r?.{LATE_ROWS_FIELD};\n"
+        f"? engineOp('workflow.staged_late_rows', {late_params}) : engineOp('{OP_LATE_ROWS}', {late_params}));"
+        f" const ids = _r?.{LATE_ROWS_FIELD};\n"
         "        if (_r?.error || !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim())) "
         "{ throw new Error('invalid workflow.late_rows reply'); }\n"
         "        return ids;\n"
@@ -8301,11 +9053,11 @@ def compose_ask_script(
     # row a revise or re-plan added meets the same reviewer, kept, route, family and group arms as an original row.
     b.append("  const _launchRow = (r) => {")
     b.append(f"    if (r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.kept_from) _execLaunched++;")
-    b.append(_placed_leg_js(anchor, run_id, repo_root_abs, run_abs, exec_phase))
+    b.append(_placed_leg_js(run_id, repo_root_abs, run_abs))
     b.extend(_reviewer_row_js(anchor, work_label, run_id))
     routed_arm = f"r.route ? {_routed_row_js(work_label, exec_phase)} : " if routed else ""
     b.append(
-        f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => r.kept_from ? _keptRun(r) : {routed_arm}{family_arm}r.group ? _groupRun(r) : _placeLeg('executor', '', () => agent(_rowPrompt(r), "
+        f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => r.kept_from ? _keptRun(r) : {routed_arm}{family_arm}r.group ? _groupRun(r) : _placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r), "
         f"{{ label: {work_label} + r.id, phase: {exec_phase}, "
         f"agentType: r.agent_type, model: r.model, effort: {_js_string_literal(_ROW_EFFORT)}, stallMs: {_emit._EXECUTOR_STALL_MS} }})), "
         "{ title: r.id, paths: r.writes ?? [], declared: r.writes ?? [] });"
@@ -8399,12 +9151,16 @@ def compose_ask_script(
     b.append(
         "  { const _consumedIds = new Set(_manifest.rows.flatMap((r) => (r.deps ?? []).filter((d) => d !== r.id)));\n"
         "    for (const r of _manifest.rows) {\n"
-        f"      if (r.agent_type === {_lit(REVIEWER_AGENT_TYPE)} || !_consumedIds.has(r.id)) continue;\n"
+        f"      if (r.agent_type === {_lit(REVIEWER_AGENT_TYPE)}) continue;\n"
         "      const t = await _rows[r.id];\n"
         "      if (t == null) continue;\n"
         "      const s = typeof t === 'string' ? t : JSON.stringify(t);\n"
-        "      const j = JSON.stringify(t);\n"
-        "      if (s.trim() && !_DEP_NON_DONE_RE.test(j) && _DEP_ANY_STATUS_RE.test(j)) _consumedReturns[r.id] = s;\n"
+        "      const jf = JSON.stringify(t);\n"
+        "      const j = _headOf(jf);\n"
+        "      const _done = !_DEP_NON_DONE_RE.test(j) && _DEP_ANY_STATUS_RE.test(j);\n"
+        "      const _ib = j.length < jf.length;\n"
+        "      const _keep = _consumedIds.has(r.id) ? _done : (_ib ? (_done || (_DEP_PARTIAL_RE.test(j) && !_DEP_BLOCKED_RE.test(j))) : (_done && _BG_REFUSAL_RE.test(jf)));\n"
+        "      if (s.trim() && _keep) _consumedReturns[r.id] = s;\n"
         "    }\n"
         "  }"
     )
@@ -8425,6 +9181,12 @@ def compose_ask_script(
     b.append(
         "  if (!_halted) { const _r = _heldDependentsReason(); if (_r) "
         f"_halted = {{ halted: {_lit(HALT_DEPENDENTS_UNSTARTED)}, detail: _r }}; }}"
+    )
+    b.append(
+        f"  if (_halted && _halted.halted === {_lit(HALT_DEPENDENTS_UNSTARTED)} && !_halted.run_id) "
+        "{ const _hr = _heldHolderRecord(); "
+        "if (_hr.owedHolders.length) _halted.owed = _hr.owed; "
+        f"if (Object.keys(_hr.fingerprints).length) _halted.{HOLDER_FINGERPRINT_FIELD} = _hr.fingerprints; }}"
     )
     if objective_cfg is not None:
         b.append("  await _objectiveGate();")
@@ -8454,6 +9216,7 @@ def compose_ask_script(
     b.append(_RESUME_SLICE_IDS_DECL_JS)
     b.append("  let _reverifyJoined = false;")
     b.append(f"  const _joinReverify = () => {_JOIN_REVERIFY_JS};")
+    b.append("  let _infraRecovered = false;")
     b.append("  const _reviewInfraHalts = () => {\n" + _review_test_infra_halt_js(sizing_rel) + "\n  };")
     b.append("  let _footprintReviewed = false;")
     b.append(
@@ -8547,50 +9310,71 @@ def compose_ask_script(
         _review_recover_js(
             head=head, anchor=anchor, session_tail=session_tail, record_dir=record_abs, run_id=run_id, stager=stager,
             run_dir=run_dir, notes_block=notes_block, repo_root=repo_root, agent_type_host=agent_type_host,
-            run_base_sha=run_base_sha,
+            run_base_sha=run_base_sha, admit_agent_type=gate_wait_type, admit_agent_model=gate_wait_model,
         )
     )
     b.append(_review_blocked_halt_js(sizing_rel))
-    first_halt_changed_call = _agent(
-        _cat(
-            f"{head}\n\n{anchor}\n\n",
-            f"Run, in {repo_root}, `git --literal-pathspecs diff --name-only ",
-            "js:_sinceSha", " -- ", "js:_codePaths.map((p) => JSON.stringify(p)).join(' ')",
-            "` and `git --literal-pathspecs ls-files --others --exclude-standard -- ",
-            "js:_codePaths.map((p) => JSON.stringify(p)).join(' ')",
-            "`. Return `changed`: the union of both outputs, one repo-relative path per entry; [] when both are empty. "
-            "Run nothing else; edit nothing.",
-        ),
-        label="first-halt-changed", phase="review", agent_type=_OP_RELAY_AGENT_TYPE,
-        schema=_obj(["changed"], {"changed": {"type": "array", "items": _STR}}),
-        effort=_MECHANICAL_EFFORT, run_id=run_id, agent_type_host=agent_type_host,
-    )
     # The resumed leg's own prep counts product_files off its own base, so a ledger resume's no-delta
     # evidence is the declared code paths' diff against the chain's first halt base (`since_sha`).
-    # Any unknown (no base, leg failure, non-array reply) leaves `_firstHaltChanged` null and the floor halts.
+    # Invariant: the probe has no leg of its own: `_fhDeferred` names it, the verify agent runs it first and returns
+    # `changed`, and `fh_settle_js` applies the review floor after verify. Any unknown leaves `_firstHaltChanged` null and the floor halts.
+    first_halt_probe = (
+        "(_fhDeferred ? "
+        + _cat(
+            f"Run, in {repo_root}, `git --literal-pathspecs diff --name-only ",
+            "js:_fhDeferred.since", " -- ", "js:_fhDeferred.paths.map((p) => JSON.stringify(p)).join(' ')",
+            "` and `git --literal-pathspecs ls-files --others --exclude-standard -- ",
+            "js:_fhDeferred.paths.map((p) => JSON.stringify(p)).join(' ')",
+            "`, first, and return `changed`: the union of both outputs, one repo-relative path per entry; [] when both are "
+            "empty. Then run `git --literal-pathspecs diff --name-only ",
+            "js:_fhDeferred.since", " HEAD -- ", "js:_fhDeferred.paths.map((p) => JSON.stringify(p)).join(' ')",
+            "` and return its output as `landed` (the paths a commit since then changed), one repo-relative path per entry; [] when "
+            "empty. Edit nothing for it. ",
+        )
+        + " : '')"
+    )
+    floor_halt_js = (
+        "{ halted: "
+        f"{_lit(HALT_REVIEW_FLOOR)}, reason: 'review: 0 verdicts on a code-editing run (' + "
+        f"_manifest.{_REVIEW_CODE_KEY}.slice(0, 5).join(', ') + ')', run_id: _runId, "
+        "plan: (typeof _planRel !== 'undefined' ? _planRel : null) }"
+    )
     b.append(
+        "  let _fhDeferred = null;\n"
         "  let _firstHaltChanged = null;\n"
+        "  let _firstHaltLanded = null;\n"
         f"  if (_resumeLedger && !_halted && !_alreadyDelivered && _codeReviewOwed && !_metBySkipped "
         f"&& {_VERDICT_COUNT_JS} === 0) {{\n"
         f"    const _sinceSha = _gate.{RESUME_LEDGER_KEY}?.{RESUME_LEDGER_SINCE_SHA_FIELD};\n"
         f"    const _codePaths = (_manifest.{_REVIEW_CODE_KEY} ?? []).filter((p) => typeof p === 'string' && p);\n"
-        "    if (typeof _sinceSha === 'string' && /^[0-9a-f]{40}$/.test(_sinceSha) && _codePaths.length) {\n"
-        f"      try {{ const _fc = await {first_halt_changed_call}; "
-        "if (_fc && Array.isArray(_fc.changed)) _firstHaltChanged = _fc.changed.filter((p) => typeof p === 'string'); } "
-        "catch (e) { _firstHaltChanged = null; }\n"
-        "    }\n"
+        "    if (typeof _sinceSha === 'string' && /^[0-9a-f]{40}$/.test(_sinceSha) && _codePaths.length) "
+        "{ _fhDeferred = { since: _sinceSha, paths: _codePaths }; }\n"
         "  }"
     )
     b.append(
         f"  const _reviewVerdicts = {_VERDICT_COUNT_JS};\n"
         + NO_DELTA_JS
         + "  const _prepNoProductDelta = !_resumeLedger && !!_reviewPrep && !_reviewPrep.error && _reviewPrep.product_files === 0;\n"
-        f"  const _resumeNoDelta = _resumeLedger && Array.isArray(_firstHaltChanged) && _noDeltaCodePaths(_manifest.{_REVIEW_CODE_KEY}, _firstHaltChanged);\n"
-        "  if (!_prepNoProductDelta && !_resumeNoDelta) {\n"
-        "  if (!_halted && !_alreadyDelivered && _codeReviewOwed && _reviewVerdicts === 0 && !_metBySkipped) { _halted = { halted: "
-        f"{_lit(HALT_REVIEW_FLOOR)}, reason: 'review: 0 verdicts on a code-editing run (' + "
-        f"_manifest.{_REVIEW_CODE_KEY}.slice(0, 5).join(', ') + ')', run_id: _runId, "
-        "plan: (typeof _planRel !== 'undefined' ? _planRel : null) }; }\n  }"
+        "  let _resumeNoDelta = false;\n"
+        "  if (!_prepNoProductDelta) {\n"
+        "  if (!_fhDeferred && !_halted && !_alreadyDelivered && _codeReviewOwed && _reviewVerdicts === 0 && !_metBySkipped) "
+        f"{{ _halted = {floor_halt_js}; }}\n  }}"
+    )
+    fh_settle_js = (
+        "  if (_fhDeferred) {\n"
+        f"    _resumeNoDelta = Array.isArray(_firstHaltChanged) && _noDeltaCodePaths(_manifest.{_REVIEW_CODE_KEY}, _firstHaltChanged);\n"
+        "    const _fhNorm = (p) => String(p).replace(/\\\\/g, '/').replace(/^\\.\\//, '').replace(/\\/+$/, '');\n"
+        f"    const _fhDeclared = (_manifest.{_REVIEW_CODE_KEY} ?? []).filter((p) => typeof p === 'string').map(_fhNorm).filter((p) => p);\n"
+        "    const _fhLandedAll = Array.isArray(_firstHaltLanded) && _fhDeclared.length > 0 "
+        "&& _fhDeclared.every((d) => _firstHaltLanded.some((c) => { const x = _fhNorm(c); return x === d || x.startsWith(d + '/'); }));\n"
+        "    const _fhZeroProduct = !!_reviewPrep && !_reviewPrep.error && _reviewPrep.product_files === 0;\n"
+        "    if (!_resumeNoDelta && !_halted && _fhZeroProduct && _fhLandedAll) {\n"
+        "      _alreadyDelivered = { sha: null, close: null, landed_paths: _fhDeclared };\n"
+        "      _reviewWave = [];\n"
+        f"      {INTEGRATION_NOT_RUN_VAR} = true;\n"
+        "    }\n"
+        f"    if (!_resumeNoDelta && !_halted && !_alreadyDelivered) {{ _halted = {floor_halt_js}; }}\n"
+        "  }"
     )
     test_guard = (
         f"((_gate.arm !== {_lit(ARM_XS)} && !_xsTail) || _reviewApplied > 0 || {XS_TEST_TARGET_JS}) "
@@ -8676,6 +9460,13 @@ def compose_ask_script(
             + ");"
         )
         docs_parts = ("js:_docsPrompt()",)
+    verify_schema = _verify_schema(judge_brief[1] if judged else None, owed_items=True)
+    verify_schema["properties"] = {
+        **verify_schema["properties"],
+        LATE_ROWS_FIELD: {"type": "array", "items": _STR},
+        "changed": {"type": "array", "items": _STR},
+        "landed": {"type": "array", "items": _STR},
+    }
     verify_call = _verify_call(
         head=head,
         anchor=anchor,
@@ -8683,15 +9474,17 @@ def compose_ask_script(
         docs_parts=docs_parts,
         verdict_parts=verdict_parts,
         judged=judged,
-        schema=_verify_schema(judge_brief[1] if judged else None, owed_items=True),
+        schema=verify_schema,
         run_id=run_id,
         stager=stager,
         test_result_var=_VERIFY_TEST_RESULT_VAR,
+        late_fold=True,
+        probe_js=first_halt_probe,
     )
     verify_tests_call = _verify_tests_call(
         head=head, anchor=anchor, run_id=run_id, stager=stager, agent_type_host=agent_type_host,
         repo_root=repo_root, out_path=f"{record_abs}/test-leg.json", base_sha=run_base_sha,
-        judged=judged_identity,
+        judged=judged_identity, late_fold=True,
         test_js=_test_instruction_js(
             run_base_sha or "HEAD", repo_root,
             export_command=engine_module_command(
@@ -8717,7 +9510,7 @@ def compose_ask_script(
         f"    phase({_lit(ASK_VERIFY_PHASE)});",
         "    " + review_applied,
         "    _verifyLateIds = await _lateRead(true);",
-        # Ids the post-execute read did not handle: one bounded re-plan and executor leg, once per run.
+        # Ids the post-execute read did not handle: one bounded re-plan and executor leg, once per run (no engine op: `_lateFoldAct`).
         *(
             [
                 "    { const _verifyNew = _verifyLateIds.filter((i) => !_lateIds.includes(i));",
@@ -8736,11 +9529,31 @@ def compose_ask_script(
         # limit leaves the result null, so the empty-verdict halt below owns it.
         f"    {VERIFY_OWED_IDS_JS} {VERIFY_ITEMS_SCHEMA_JS}",
         f"    let _vNudge = ''; let _vMissing = ''; let _vRe = false; const _vAsk = () => {verify_call};",
+        f"    const _runTests = async () => {{ try {{ {_VERIFY_TEST_RESULT_VAR} = await {verify_tests_call}; }} {_verify_tests_catch_js()} _lateFoldTake({_VERIFY_TEST_RESULT_VAR}); }};",
+        # A fold-read id the run has not served: one bounded re-plan and executor leg, then the legs that ran re-run once.
+        "    const _lateFoldAct = async () => {\n"
+        "      const _ids = _lateFold.ids;\n"
+        "      if (_lateViaOp || _lateFold.ran || !Array.isArray(_ids)) return false;\n"
+        "      const _fresh = _ids.filter((i) => !_verifyLateIds.includes(i));\n"
+        "      _verifyLateIds = [...new Set([..._verifyLateIds, ..._ids])];\n"
+        "      if (!_fresh.length) return false;\n"
+        "      _lateFold.ran = true;\n"
+        "      const _new = _ids.filter((i) => !_lateIds.includes(i));\n"
+        "      if (_lateLeg && !_halted && _new.length) { await _lateLeg(_new); await Promise.all(_verifications); }\n"
+        "      return !_halted;\n"
+        "    };",
         f"    const _runVerify = async () => {{ try {{ _vNudge = ''; _vRe = false; {_VERIFY_TEST_RESULT_VAR} = null; "
-        f"if (_testWanted) {{ try {{ {_VERIFY_TEST_RESULT_VAR} = await {verify_tests_call}; }} {_verify_tests_catch_js()} }} "
+        f"if (_testWanted) {{ await _runTests(); if (await _lateFoldAct()) {{ {_VERIFY_TEST_RESULT_VAR} = null; await _runTests(); }} }} "
         + ("await _runAcceptance(); " if accept_rows else "")
         + "try { _verify = await _vAsk(); } catch (e) { _verify = await _recoverStructuredReply(e, () => { _vRe = true; _vNudge = "
         + _lit(_VERIFY_REASK.replace("__DIR__", _sidecar.sidecar_dir("ask", run_id, ASK_VERIFY_LABEL))) + "; return _vAsk(); }); } "
+        "if (_verify) { _lateFoldTake(_verify); if (_fhDeferred && Array.isArray(_verify.changed)) "
+        "{ _firstHaltChanged = _verify.changed.filter((p) => typeof p === 'string'); } "
+        "if (_fhDeferred && Array.isArray(_verify.landed)) { _firstHaltLanded = _verify.landed.filter((p) => typeof p === 'string'); } "
+        "delete _verify.changed; delete _verify.landed; "
+        "if (!_lateViaOp && !_halted) { if (_lateFold.ids === null) { _halted = { halted: 'ledger-check', kind: 'ledger-check', "
+        "reason: 'workflow.late_rows unavailable at verify: the verify reply held no valid late_rows', "
+        "run_id: _runId, sizing: _sizingRel, plan: _planRel }; } else if (await _lateFoldAct()) { return await _runVerify(); } } } "
         f"if (_verify && {_VERIFY_TEST_RESULT_VAR} && typeof {_VERIFY_TEST_RESULT_VAR}.status === 'string') _verify.test = {_VERIFY_TEST_RESULT_VAR}; "
         "} catch (e) { const _m = _errLimitText(e) ?? String((e && e.message) ?? e); "
         "if (_USAGE_LIMIT_RE.test(_m)) { _haltOnUsageLimit(e); } else { log('verify leg threw: ' + _m); "
@@ -8778,6 +9591,7 @@ def compose_ask_script(
         "  }",
     ]
     verify_lines[-1:-1] = [
+        _TEST_INFRA_FIX_RERUN_JS,
         _test_verdict_limit_route_js().replace("TEST_GUARD", "_testOwed()"),
         _test_verdict_empty_halt_js(sizing_rel).replace("TEST_GUARD", "_testOwed()"),
     ]
@@ -8806,6 +9620,12 @@ def compose_ask_script(
         agent_type=_emit._EXECUTOR_AGENT_TYPE, schema=_obj(["summary"], {"summary": _STR}),
         run_id=run_id, stage_as="ledger-remaining", stager=stager,
     )
+    fixer_call = _fixer_leg_call(
+        head=head, anchor=anchor, session_tail=session_tail, run_id=run_id, ledger_abs=ledger_abs, stager=stager,
+    )
+    owed_run_call = _owed_run_leg_call(
+        head=head, anchor=anchor, session_tail=session_tail, run_id=run_id, repo_root=repo_root, stager=stager,
+    )
     verify_lines[2:2] = [
         f"    const _reviseNoted = _resumeLedger && ({_rl}.{RESUME_LEDGER_NOTES_FIELD} ?? []).length > 0;\n"
         f"    const _revisedRows = _resumeLedger && ({_rl}.{RESUME_LEDGER_REVISED_FIELD} ?? []).length > 0;\n"
@@ -8814,6 +9634,10 @@ def compose_ask_script(
         f"      if (_leg && _leg.action === {_lit(LEG_REFUSE)}) {{ _halted = {{ halted: {_lit(HALT_REFUSAL)}, "
         f"reason: {_lit(LEG_REFUSAL_HEAD)} + (_leg.reason ?? ''), sizing: _sizingRel, run_id: _runId, {HALT_PLAN_FIELD}: _planRel }}; }}\n"
         f"      else if (_leg && _leg.action === {_lit(LEG_SKIP)}) {{ log('ledger-remaining leg skipped: ' + (_leg.reason ?? '')); }}\n"
+        f"      else if (_leg && _leg.action === {_lit(LEG_FIXER)}) {{ _fixerRan = true; "
+        f"for (const _fxRow of _fixerRows(_leg).slice(0, {SELF_CORRECTION_CAP})) {{ try {{ await {fixer_call}; }} catch (e) {{ "
+        "const _m = _errLimitText(e) ?? String((e && e.message) ?? e); if (_USAGE_LIMIT_RE.test(_m)) { _haltOnUsageLimit(e); } "
+        "else { log('ledger-fixer leg threw: ' + _m); } } } }\n"
         f"      else if (!_allLandedResume || _reviseNoted || _revisedRows) {{ try {{ await {remaining_call}; }} catch (e) {{ const _m = _errLimitText(e) ?? String((e && e.message) ?? e); "
         "if (_USAGE_LIMIT_RE.test(_m)) { _haltOnUsageLimit(e); } else { log('ledger-remaining leg threw: ' + _m); } } }\n"
         "    }"
@@ -8829,6 +9653,7 @@ def compose_ask_script(
             )
         )
     b.extend(verify_lines)
+    b.append(fh_settle_js)
     b.append("  if (!_reverifyJoined) { _reviewReverify = await _joinReverify(); _reverifyJoined = true; }")
     b.append("  _reviewInfraHalts();")
     b.append(_review_blocked_halt_js(sizing_rel, after_join=True, call_only=True))
@@ -8982,12 +9807,12 @@ def compose_ask_script(
         "    const _blkPmUnruled = _blkRulable.filter((id) => _pmUnruledIds.includes(id));\n"
         "    const _blkRulableOk = _blkRulable.filter((id) => !_pmUnruledIds.includes(id));\n"
         "    const _pmRemedy = (_blkPmUnruled.length && !_emptyVerdict) ? ' ' + _blkPmUnruled.join(', ') + ' hold the PM\\'s own words, which are delivered, never dropped: "
-        f"re-fire the same sizing to deliver them, or record each delivered by another run: ' + {_lit(_HALTED_ROUTE_OP)} + ' {{run_id: ' + _runId + ', sha: <the sha that delivered it>}}.' : '';\n"
+        f"resume the same sizing to deliver them, or record each delivered by another run: ' + {_lit(_HALTED_ROUTE_OP)} + ' {{run_id: ' + _runId + ', sha: <the sha that delivered it>}}.' : '';\n"
         f"    const _uncoveredPaths = _gate.{RESUME_LEDGER_KEY}?.{RESUME_LEDGER_LEG_FIELD}?.unwritable ?? [];\n"
         "    const _addTaskRemedy = _uncoveredPaths.length ? ' The remaining work names paths no plan row writes: ' "
         "+ _uncoveredPaths.join(', ') + '. Add a row first: coordinator-invoke plan.tasks.mutate verb add-task "
         "(params plan_path=' + (_planRel ?? '<the plan>') + ', task) with a unique id, a title and declared `writes` covering them; "
-        "a re-fire alone re-runs only the rows already there.' : '';"
+        "a resume alone re-runs only the rows already there.' : '';"
     )
     b.append(
         "    if (!_halted && _emptyVerdict && Array.isArray(_ledgerIds) && !_ledgerIds.length "
@@ -9002,7 +9827,15 @@ def compose_ask_script(
         "    const _allOwed = _blkItems.length > 0 "
         "&& _blkItems.every((i) => Array.isArray(i.owed_by) && i.owed_by.length > 0 && i.owed_by.every((id) => _owedById.has(id))) "
         "&& _missingIds.length === 0 && _blockedChunks.length === 0 && _incompleteChunks.every((id) => _owedById.has(id));\n"
-        "    const _owedNamed = [...new Set(_blkItems.flatMap((i) => i.owed_by ?? []))]"
+        "    const _owedRunIds = [];\n"
+        "    if (!_halted && _allOwed) {\n"
+        f"      const _runnable = [...new Set(_blkItems.flatMap((i) => i.owed_by ?? []))].map((id) => _owedById.get(id)).filter((o) => o && {json.dumps(list(_ENGINE_RUNNABLE_OWED_REASONS))}.includes(o.reason));\n"
+        "      for (const _orow of _runnable) {\n"
+        f"        try {{ const _or = await {owed_run_call}; if (_or && _or.done === true) _owedRunIds.push(_orow.id); }}\n"
+        "        catch (e) { const _m = _errLimitText(e) ?? String((e && e.message) ?? e); if (_USAGE_LIMIT_RE.test(_m)) { _haltOnUsageLimit(e); break; } else { log('owed-run leg threw: ' + _m); } }\n"
+        "      }\n"
+        "    }\n"
+        "    const _owedNamed = [...new Set(_blkItems.flatMap((i) => i.owed_by ?? []))].filter((id) => !_owedRunIds.includes(id))"
         ".map((id) => id + ' (' + (_owedById.get(id)?.reason ?? '') + '): ' + (_owedById.get(id)?.detail ?? ''));"
     )
     b.append(
@@ -9015,31 +9848,32 @@ def compose_ask_script(
         f"...(_missingIds.length ? {{ missing_item_ids: _missingIds }} : {{}}), "
         f"conflicts: _ledger?.conflicts ?? [], ledger: {_lit(ledger_rel)}, {_PIVOT_HALT_SPREAD_JS}sizing: _sizingRel, run_id: _runId, "
         f"{HALT_PLAN_FIELD}: _planRel, {SELF_CORRECTION_FIELD}: _ledgerSc, "
-        "next_action: _allOwed ? 'Everything left is EM or operator work: ' + _owedNamed.join('; ') "
-        "+ '. Perform each, record it (em-performed: plan.tasks.mutate verb em-discharge; operator: verb resolve, "
-        "disposition coded, disposition_ref <sha>), then refire to re-judge ' + _blkIds.join(', ') + '.' "
+        "next_action: _allOwed ? (_owedRunIds.length ? 'The engine ran owed row(s) ' + _owedRunIds.join(', ') + ' and recorded each, releasing its dependents. ' : '') "
+        "+ (_owedNamed.length ? 'Everything left is owed work no engine leg can run: ' + _owedNamed.join('; ') : 'No owed work is left for a person.') "
+        "+ '. The engine resumes this paused run itself once each is recorded (' + " + json.dumps(_PAUSE_LISTING) + " + ') and re-judges ' + _blkIds.join(', ') + '.' "
         "+ _pmRemedy "
         "+ (_blkRulableOk.length ? ' Run coordinator-invoke workflow.revise with run_id ' + _runId "
         "+ ' with out_of_scope: [' + _blkRulableOk.join(', ') + '] for the rows ruled out; `verbatim` carries the PM words ruling them out, recorded as the ruling and adding no row.' "
         f"+ ' If the halt commit landed every row, close it after the revise: ' + {_lit(_HALTED_ROUTE_OP)} + ' {{run_id: ' + _runId + ', sha: <the halt commit>}}.' : '') "
         ": ((_blkIds.length ? 'Ledger rows ' + _blkIds.join(', ') + (_emptyVerdict ? ' were owed a verdict and the verify leg returned none after one re-ask (verify-leg-empty: a schema violation, an engine failure; the code was not judged red and judge.status never credits a row)' : (_missingIds.length ? ' lack a verify item (' + " + _lit(VERIFY_ITEM_MISSING) + " + ': schema violation after one re-ask; judge.status never credits a row)' : '')) + ' block the commit.' "
-        ": !_ledger ? 'The verify leg returned no items list, so the ledger holds no verdict: the refire re-runs the verify leg.' "
+        ": !_ledger ? 'The verify leg returned no items list, so the ledger holds no verdict: the resume re-runs the verify leg.' "
         ": 'The verify leg returned an empty items list and no ledger row ids are on record to hold it against: an engine failure, not a judged verdict.') "
         "+ _pmRemedy "
         "+ (_blkRulableOk.length ? ' Run coordinator-invoke workflow.revise with run_id ' + _runId "
-        "+ ' with out_of_scope: [' + _blkRulableOk.join(', ') + '] for the rows ruled out; `verbatim` carries the PM words ruling them out, recorded as the ruling and adding no row. The re-fire resumes at the ledger check.' "
+        "+ ' with out_of_scope: [' + _blkRulableOk.join(', ') + '] for the rows ruled out; `verbatim` carries the PM words ruling them out, recorded as the ruling and adding no row. The resume continues at the ledger check.' "
         f"+ ' If the halt commit landed every row, close it after the revise: ' + {_lit(_HALTED_ROUTE_OP)} + ' {{run_id: ' + _runId + ', sha: <the halt commit>}}.' : '') "
         f"+ (_lateUnplanned.length ? ' ' + {_lit(REGISTER_ROWS_UNCLAIMED_REFUSAL)} + ': register row(s) ' + _lateUnplanned.join(', ') "
-        f"+ ' still have no plan row after the in-run re-plan: add one with plan.tasks.mutate verb add-task (register_rows naming the id), then re-fire.' : '') "
-        "+ ((_blkForeign.length && !_emptyVerdict) ? ' ' + _blkForeign.join(', ') + ' are not open register rows (met, waived or ruled out at stage), so the ledger cannot rule them out of scope: re-fire to re-judge them. "
+        f"+ ' still have no plan row after the in-run re-plan: add one with plan.tasks.mutate verb add-task (register_rows naming the id), then resume.' : '') "
+        "+ ((_blkForeign.length && !_emptyVerdict) ? ' ' + _blkForeign.join(', ') + ' are not open register rows (met, waived or ruled out at stage), so the ledger cannot rule them out of scope: resume to re-judge them. "
         f"A ruling that is not yet a row is recorded with workflow.revise run_id ' + _runId + ' verbatim + from + {CLAIM_PARAM}: true, which claims it and resumes at the ledger check.' : '') "
         "+ _addTaskRemedy "
         "+ ((_emptyVerdict || (_missingIds.length && !_ledgerBlocking(_ledger).length)) ? ' Firing the same sizing again re-asks the same verify leg and returns the same empty verdict. "
         "If a commit carries a row\\'s work, record it: ' + " + _lit(_HALTED_ROUTE_OP) + " + ' {run_id: ' + _runId + ', sha: <the commit that carries the work>}; "
         "otherwise report the verify-leg engine failure and stop.' "
-        ": (_blkIds.length ? ' Re-fire the same sizing: it executes the remaining work of the rows it keeps, briefed with the revise notes, '"
+        ": (_blkIds.length ? ' Resume the same sizing: it executes the remaining work of the rows it keeps, briefed with the revise notes, '"
         "+ 'and work committed at or before the halt meets a row when the verdict met_by names that commit.' : ''))) }; }"
     )
+    b.append(_FIXER_REHALT_JS)
     b.append("  }")
     b.append("  }")
     b.append(f"  {CAP_HELPER_JS}")
@@ -9060,7 +9894,17 @@ def compose_ask_script(
         "  }"
     )
     b.append(
+        f"  if (_halted && typeof _halted === 'object' && _halted.halted === {_lit(HALT_BG_ISOLATION_REFUSED)}) {{\n"
+        "    const _bgRet = {};\n"
+        "    for (const _sid of _halted.stopped_rows) {\n"
+        "      try { const _sr = await _rows[_sid]; const _ss = typeof _sr === 'string' ? _sr : JSON.stringify(_sr ?? null); if (_ss.trim()) _bgRet[_sid] = _ss; } catch (e) {}\n"
+        "    }\n"
+        "    _consumedReturns = Object.assign({}, _bgRet, _consumedReturns);\n"
+        "  }"
+    )
+    b.append(
         "  let _stoppedRows = [];\n"
+        "  let _stopDetail = null;\n"
         "  if (_halted && typeof _halted !== 'object' && !_haltedByHold) {\n"
         "    const _stopRet = {}; const _stopShort = {};\n"
         "    for (const _sid of _stoppedBy) {\n"
@@ -9077,16 +9921,24 @@ def compose_ask_script(
         "      _stopShort[_sid] = _short || _stopRet[_sid];\n"
         "    }\n"
         "    const _hs = String(_halted);\n"
-        "    const _stopLimit = _limitTextIn(..._stoppedBy.map((_sid) => _stopRet[_sid]));\n"
+        f"    const _stopLimit = _limitTextIn(..._stoppedBy.map((_sid) => _stopRet[_sid]).filter((_r) => !{_EXECUTOR_REPORT_RE}.test(_r)));\n"
         "    if (_stopLimit) { _haltOnUsageLimit(_stopLimit); }\n"
-        "    else if (Object.prototype.hasOwnProperty.call(_stopRet, _hs)) _halted = 'stop rule fired on ' + _hs + ': ' + _stopShort[_hs].replace(/\\s+/g, ' ').slice(0, 600);\n"
+        "    else if (Object.prototype.hasOwnProperty.call(_stopRet, _hs)) {\n"
+        "      const _fireLine = (_stopRet[_hs].split('\\n').map((l) => l.trim()).find((l) => /STOP-RULE-FIRED/.test(l))) || '';\n"
+        "      const _fireBody = _fireLine.replace(/^.*?STOP-RULE-FIRED\\s*:?\\s*/, '');\n"
+        "      const _fireField = (k) => { const m = new RegExp('(?:^|[\\\\s|;,])' + k + '\\\\s*[=:]\\\\s*(.+?)(?=\\\\s*[|;]\\\\s*(?:rule_id|threshold|observed)\\\\s*[=:]|$)', 'i').exec(_fireBody); return m && m[1].trim() ? m[1].trim() : 'unknown'; };\n"
+        "      _stopDetail = { rule_id: _fireField('rule_id'), threshold: _fireField('threshold'), observed: _fireField('observed'), stop_rule_line: _fireLine || 'unknown' };\n"
+        "      _halted = 'stop rule fired on ' + _hs + ': ' + _stopShort[_hs].replace(/\\s+/g, ' ').slice(0, 600)\n"
+        "        + (_fireLine ? ' [rule_id=' + _stopDetail.rule_id + '; threshold=' + _stopDetail.threshold + '; observed=' + _stopDetail.observed + ']' : '');\n"
+        "    }\n"
         "    _consumedReturns = Object.assign({}, _stopRet, _consumedReturns);\n"
         "    _stoppedRows = _stoppedBy.slice();\n"
         "    if (_halted && typeof _halted === 'object') _halted.stopped_rows = _stoppedRows;\n"
         "  }\n"
         "  if (_halted && typeof _halted !== 'object') { _halted = { halted: "
         f"(_haltedByHold ? {_lit(HALT_DEPENDENTS_UNSTARTED)} : {_lit(HALT_STOP_RULE)}), "
-        "reason: String(_halted), sizing: _sizingRel, run_id: _runId, stopped_rows: _stoppedRows }; }"
+        "reason: String(_halted), sizing: _sizingRel, run_id: _runId, ...(_stopDetail || {}), stopped_rows: _stoppedRows, "
+        f"...(_haltedByHold && Object.keys(_heldHolderRecord().fingerprints).length ? {{ {HOLDER_FINGERPRINT_FIELD}: _heldHolderRecord().fingerprints }} : {{}}) }}; }}"
     )
     if belt_end or belt_mandatory:
         _changed_js = (
@@ -9129,7 +9981,7 @@ def compose_ask_script(
         )
         + "(_commit && _commit.committed === true && (_incompleteChunks.length > 0 || _blockedChunks.length > 0)) "
         "? 'landed-rows-open' : 'delivery verdict FAIL', "
-        f"revise: {_lit(f'{_INVOKE} workflow.revise (run_id; verbatim for a PM requirement, note for free text)')}, "
+        f"revise: {_lit(f'{_invoke()} workflow.revise (run_id; verbatim for a PM requirement, note for free text)')}, "
         f"refire: {_refire_js(sizing_rel)} }});"
     )
     stopped_na = (
@@ -9150,7 +10002,7 @@ def compose_ask_script(
     b.append(
         f"  _nextAction = {'_roadmapFan ? _nextAction : ' if roadmap_fan else ''}_closeable "
         f"? {{ kind: {na_kind}, op: {na_op}, params: {na_params} }} "
-        f": (_halted?.next_action?.kind === 'repin_register' ? _halted.next_action : {stopped_na});"
+        f": (['repin_register', {_lit(OWNER_ROUTE_KIND)}].includes(_halted?.next_action?.kind) ? _halted.next_action : {stopped_na});"
     )
     if in_run_commit:
         b.append(
@@ -9172,11 +10024,13 @@ def compose_ask_script(
     b.append(f"  if ({RESEARCH_HANDOFF_JS}) {{ _reviseAndRefire = null; }}")
     b.append(
         f"  if (_recoveryWithheld.length && _nextAction && _nextAction.params) "
-        f"{{ _nextAction.params.{RECOVERY_WITHHELD_PARAM} = [..._recoveryWithheld]; }}"
+        f"{{ _nextAction.params.{RECOVERY_WITHHELD_PARAM} = [..._recoveryWithheld]; "
+        f"_nextAction.params.{RECOVERY_RECORD_PARAM} = _recoveryRecord; }}"
     )
     b.append(
         "  const _widenList = [...(typeof _widened !== 'undefined' ? _widened : []), "
         "...((typeof _selfCorrection !== 'undefined' && _selfCorrection ? _selfCorrection.widened ?? [] : [])"
+        ".concat(typeof _foreignCorrection !== 'undefined' && _foreignCorrection ? _foreignCorrection.widened ?? [] : [])"
         ".map((p) => ({ row: 'review', path: p })))]; "
         "if (_widenList.length && _nextAction && _nextAction.params) { _nextAction.params.widened = _widenList; } "
         "if (_widenList.length && _halted && typeof _halted === 'object') { _halted.widened = _widenList; }"
@@ -9427,9 +10281,11 @@ _CHAIN_CHECK_OPEN = "    const _chainCheck = (_ce) => {"
 def _chain_check_body_lines() -> list[str]:
     """The `_chainCheck` body: reads `_ce`, `REPO_ROOT`, `_runId`; sets `_why`, `_chainPath`, `_chainRunId`."""
     return [
-        "      const _root = REPO_ROOT.split(String.fromCharCode(92)).join('/').replace(/\\/+$/, '');",
+        "      const _nrm = (_s) => { const _t = String(_s).split(String.fromCharCode(92)).join('/').replace(/\\/{2,}/g, '/').replace(/\\/+$/, '');"
+        " return /^[A-Za-z]:/.test(_t) ? _t[0].toLowerCase() + _t.slice(1) : _t; };",
+        "      const _root = _nrm(REPO_ROOT);",
         "      const _warp = _root + '/scratch/warp/';",
-        "      let _cp = typeof _ce?.path === 'string' ? _ce.path.trim().split(String.fromCharCode(92)).join('/') : '';",
+        "      let _cp = typeof _ce?.path === 'string' ? _nrm(_ce.path.trim()) : '';",
         "      const _msys = /^\\/([A-Za-z])\\/(.*)$/.exec(_cp);",
         "      if (_msys && /^[A-Za-z]:\\//.test(_root)) { _cp = _msys[1] + ':/' + _msys[2]; }",
         "      else if (_cp !== '' && _cp[0] !== '/' && !/^[A-Za-z]:\\//.test(_cp)) { _cp = _root + '/' + _cp.replace(/^(\\.\\/)+/, ''); }",
@@ -9574,7 +10430,7 @@ def _chain_emit_agent_call(
     # head would join the staged run and leave the relay a params fragment with no op name.
     emit_prompt = _cat(
         f"{head}\n\n{anchor}\n\n{EMIT_RELAY_AUTHORITY} ",
-        "js:" + json.dumps(f"Run `{_INVOKE} dispatch.emit '"),
+        "js:" + json.dumps(f"Run `{_invoke()} dispatch.emit '"),
         "js:" + params,
         "js:" + json.dumps(
             "'` once and return path and run_id from its JSON reply verbatim. When the command "
@@ -9634,7 +10490,7 @@ def _chain_emit_start_lines(
     )
     abandon_prompt = _cat(
         f"{head}\n\n{anchor}\n\n{EMIT_RELAY_AUTHORITY} ",
-        f"Run `{_INVOKE} dispatch.emit '",
+        f"Run `{_invoke()} dispatch.emit '",
         "js:" + abandon_params,
         "'` once and return its JSON reply's error text in error when the command is denied or fails, "
         "else empty strings for path and run_id. Commit nothing.",
@@ -9845,7 +10701,7 @@ def _owed_handback_js(sizing_rel: Optional[str]) -> str:
     return (
         "(((_manifest && !_manifest.error ? _manifest.owed : null) ?? []).length "
         "? 'Owed, not run: ' + _manifest.owed.map((o) => o.id + ': ' + (o.detail ?? '')).join('; ') "
-        f"+ '. Then refire: ' + {_refire_js(sizing_rel)} : '')"
+        f"+ '. Then resume: ' + {_refire_js(sizing_rel)} : '')"
     )
 
 
@@ -9863,7 +10719,7 @@ def _all_em_next_action_js(sizing_rel: Optional[str]) -> str:
         ".map((id) => (_manifest.owed_memo_rows ?? []).find((m) => String(m.id) === id)?.route ?? "
         "'coordinator-invoke plan.tasks.mutate {\"verb\":\"em-discharge\",\"plan_path\":' "
         "+ JSON.stringify(_manifest.owed_plan ?? _planRel ?? '') + ',\"id\":' + JSON.stringify(id) + ',\"text\":\"<what you did>\"}').join('; ') "
-        f"+ '. Then refire: ' + {_refire_js(sizing_rel)} }} : {_gated_next_action_js(sizing_rel)})"
+        f"+ '. Then resume: ' + {_refire_js(sizing_rel)} }} : {_gated_next_action_js(sizing_rel)})"
     )
 
 
@@ -9873,12 +10729,12 @@ def _gated_next_action_js(sizing_rel: Optional[str]) -> str:
     resume. Names the clear-gate call per gated row, then the refire; a refire alone cannot clear it."""
     return (
         "((_manifest?.gated_rows ?? []).length ? { next_action: "
-        "'Every row is withheld on an uncleared external_gate; a refire cannot clear it. Clear each once its owner has landed the work: ' + "
+        "'Every row is withheld on an uncleared external_gate; a resume cannot clear it. Clear each once its owner has landed the work: ' + "
         "_manifest.gated_rows"
         ".map((g) => 'coordinator-invoke plan.tasks.mutate {\"verb\":\"clear-gate\",\"plan_path\":' "
         "+ JSON.stringify(_manifest.owed_plan ?? _planRel ?? '') + ',\"id\":' + JSON.stringify(String(g.id)) "
         "+ ',\"owner_repo\":' + JSON.stringify(String(g.owner_repo)) + ',\"evidence\":\"<closure evidence>\"}').join('; ') "
-        f"+ '. Then refire: ' + {_refire_js(sizing_rel)} }} : {_blocking_drops_next_action_js(sizing_rel)})"
+        f"+ '. Then resume: ' + {_refire_js(sizing_rel)} }} : {_blocking_drops_next_action_js(sizing_rel)})"
     )
 
 
@@ -9901,11 +10757,11 @@ def _blocking_drops_next_action_js(sizing_rel: Optional[str]) -> str:
     head, tail = fire_command(marker).split(json.dumps(marker))
     return (
         "((_manifest?.criterion_blocking_drops ?? []).length ? { next_action: "
-        "'Staging dropped rows behind an uncoded predecessor; a refire alone drops them again. Fire the predecessor first: ' + "
+        "'Staging dropped rows behind an uncoded predecessor; a resume alone drops them again. Fire the predecessor first: ' + "
         "[...new Set(_manifest.criterion_blocking_drops.map((d) => d.predecessor_sizing "
         f"? {_lit(head)} + JSON.stringify(String(d.predecessor_sizing)) + {_lit(tail)} "
         ": 'the sizing that codes ' + String(d.predecessor_plan)))].join('; ') "
-        f"+ '. Then refire: ' + {_refire_js(sizing_rel)} }} : {_no_manifest_next_action_js(sizing_rel)})"
+        f"+ '. Then resume: ' + {_refire_js(sizing_rel)} }} : {_no_manifest_next_action_js(sizing_rel)})"
     )
 
 
@@ -9915,7 +10771,7 @@ def _no_manifest_next_action_js(sizing_rel: Optional[str]) -> str:
     return (
         f"(String(_manifest?.error ?? '').startsWith({_lit(NO_MANIFEST_PREFIX)}) ? {{ next_action: "
         "'Resume: the stage manifest is rebuilt when the gate re-stages the plan' + (_planRel ? ' ' + _planRel : '') "
-        f"+ '. Refire: ' + {_refire_js(sizing_rel)} }} : {{}})"
+        f"+ '. Resume: ' + {_refire_js(sizing_rel)} }} : {{}})"
     )
 
 
@@ -10242,14 +11098,15 @@ def _hoist_invoke(script: str) -> str:
 
     The const goes before every const the later hoist emits, so a `_PFC` composite may name it.
     """
-    if not _prompt_fragments.HOIST_ENABLED or script.count(_INVOKE) < 2:
+    invoke = _invoke()
+    if not _prompt_fragments.HOIST_ENABLED or script.count(invoke) < 2:
         return script
     out: list[str] = []
     last = 0
     for s, e in _prompt_fragments._scan_literals(script):
-        if script[s] != "'" or _INVOKE not in script[s:e]:
+        if script[s] != "'" or invoke not in script[s:e]:
             continue
-        parts = script[s + 1 : e - 1].split(_INVOKE)
+        parts = script[s + 1 : e - 1].split(invoke)
         pieces: list[str] = []
         for k, part in enumerate(parts):
             if k:
@@ -10265,7 +11122,7 @@ def _hoist_invoke(script: str) -> str:
     out.append(script[last:])
     body = "".join(out)
     at = body.rfind("\n", 0, body.index(ASK_MANIFEST_MARKER)) + 1
-    return body[:at] + f"const {_INVOKE_FN} = '{_INVOKE}';\n" + body[at:]
+    return body[:at] + f"const {_INVOKE_FN} = '{invoke}';\n" + body[at:]
 
 
 _PRECEDENCE_TAIL_FN = "_briefPrecedenceTail"
@@ -10449,6 +11306,46 @@ def _share_locate_plan(script: str) -> str:
     return body[:at] + f"const {_LOCATE_PLAN_FN} = {_LOCATE_LAMBDA_JS};\n" + body[at:]
 
 
+_ROW_BODY_JS = r"""
+const _PLAN_REF = __REF__;
+let _planBodies = {};
+let _planErr = null;
+const _planLoaded = (async () => {
+  try {
+    const root = (typeof _repoRoot === 'string' && _repoRoot) ? _repoRoot : '.';
+    const bodies = {};
+    for (let i = 0; i < _PLAN_REF.parts.length; i++) {
+      const p = _PLAN_REF.parts[i];
+      let got;
+      try { got = await workflow({ scriptPath: root + '/' + p.path }); }
+      catch (e) { throw new Error('plan reader ' + p.path + ' did not run: ' + String(e && e.message ? e.message : e)); }
+      const bad = _verifyReplyText(got, p);
+      if (bad !== null) throw new Error('plan reader ' + p.path + ' does not match its handle: ' + bad);
+      const part = JSON.parse(got);
+      if (part.i !== i || part.plan_sha256 !== _PLAN_REF.sha256) throw new Error('plan reader ' + p.path + ' is not part ' + i + ' of plan ' + _PLAN_REF.sha256);
+      for (const [id, , text] of part.rows) bodies[id] = (bodies[id] ?? '') + text;
+    }
+    _planBodies = bodies;
+  } catch (e) { _planErr = String(e && e.message ? e.message : e); }
+})();
+await _planLoaded;
+const _rowBody = (id) => {
+  if (_planErr !== null) throw new Error('row ' + id + ' body unreadable from ' + _PLAN_REF.path + ': ' + _planErr);
+  if (typeof _planBodies[id] !== 'string') throw new Error('row ' + id + ' is not in plan ' + _PLAN_REF.path + ' at sha256 ' + _PLAN_REF.sha256);
+  return _planBodies[id];
+};
+"""
+
+
+def row_body_reader_js(plan_reference: dict) -> str:
+    """The top-level JS block that reads the plan's row-body reader parts once, verifies each against its sha256 handle, and declares `_rowBody(id)`.
+
+    Contract: `plan_reference` is `emit._plan_reference`'s dict; the block needs `_repoRoot` declared ahead of it and
+    throws, naming the plan and row, when a part is missing or its text does not match its handle."""
+    ref = {k: plan_reference[k] for k in ("path", "sha256", "parts")}
+    return VERIFY_REPLY_JS + _ROW_BODY_JS.replace("__REF__", json.dumps(ref, separators=(",", ":")))
+
+
 _AGENT_HEAD_FN = "_agentHead"
 _AGENT_HEAD = re.compile(
     r"_agentDefsClause\(\) \+ ('(?:[^'\\\n]|\\.)*') \+ " + re.escape(_PRECEDENCE_TAIL_FN)
@@ -10560,6 +11457,9 @@ def _finish_script(
     script = _share_body_blocks(script)
     script = _hoist_invoke(script)
     script = _hoist_stage(script)
+    unfolded = refuse_unfolded_legs("ask", script)
+    if unfolded:
+        raise AskComposeRefused("; ".join(unfolded))
     total = len(script.encode("utf-8"))
     if total > _emit._WORKFLOW_SCRIPT_BYTE_CAP:
         raise AskComposeRefused(
@@ -10757,6 +11657,9 @@ def _append_docs_and_commit(
     b.append(f"      try {{ await {_retest_await_call(head=head, anchor=anchor, repo_root=repo_root, run_id=run_id)}; }} catch (e) {{ _haltOnUsageLimit(e); }}")
     b.append(f"      try {{ _commit = await _commitStage(); }} {recover_commit}")
     b.append("    }")
+    b.append("    let _redFixes = 0;")
+    b.append(f"    const _redRefusal = () => {_RED_REFUSAL_JS};")
+    b.append("    for (;;) {")
     b.append(
         "    while (!_halted && _commit && _commit.refused && _commit.remedy_step "
         "&& _commit.remedy_step.exhausted !== true && Number(_commit.remedy_step.attempt) > _retestAttempts) {"
@@ -10764,6 +11667,25 @@ def _append_docs_and_commit(
     b.append("      const _rs = _commit.remedy_step; _retestAttempts = Number(_rs.attempt);")
     b.append(f"      try {{ await {_invariant_retest_call(head=head, anchor=anchor, repo_root=repo_root, run_id=run_id)}; }} catch (e) {{ _haltOnUsageLimit(e); }}")
     b.append("      try { _commit = await _commitStage(); } catch (e) { _haltOnUsageLimit(e); }")
+    b.append("    }")
+    b.append(
+        "    if (!_halted && _commit && _commit.refused === 'ledger-unmet' && _commit.refire_futile === true) {"
+    )
+    b.append(f"      let _futile = null; try {{ _futile = await {_futile_close_call(head=head, anchor=anchor, repo_root=repo_root, run_id=run_id)}; }} catch (e) {{ _haltOnUsageLimit(e); }}")
+    b.append(
+        "      const _futileSha = _futile && _futile.ok === true ? (_futile.sha ?? _futile.close?.sha ?? null) : null;"
+    )
+    b.append(
+        "      if (_futileSha) _commit = { committed: true, sha: _futileSha, already_landed: true, error: null, "
+        "refused: null, close: _futile.close ?? null };"
+    )
+    b.append("    }")
+    b.append(f"    if (!_redRefusal() || _redFixes >= {MAX_IN_RUN_REMEDY_ATTEMPTS}) break;")
+    b.append("    _redFixes++;")
+    b.append(f"    try {{ await {_red_fix_call(head=head, anchor=anchor, run_id=run_id)}; }} catch (e) {{ _haltOnUsageLimit(e); }}")
+    b.append("    if (_halted) break;")
+    b.append("    _retestAttempts = 0;")
+    b.append(f"    try {{ _commit = await _commitStage(); }} {recover_commit}")
     b.append("    }")
     b.append(
         "    if (_ownCloseKey && _commit && _commit.committed === true && _commit.close "
@@ -10802,13 +11724,18 @@ def _append_docs_and_commit(
         "params: { run_id: _commit.close?.run_id ?? _runId, close: _commit.close ?? null, fire: _commit.close?.siblings?.released ?? [] } }; } }"
     )
     b.append(
+        f"    else if (!_halted && _commit && _commit.{PARKED_REPLY_KEY} === {_lit(_STAGE_WAIT_PARKED)}) {{ "
+        + _COMMIT_PARKED_HALT_JS
+        + " if (_incompleteChunks.length === 0) { _nextAction.params.halted = _halted; _reviseAndRefire = null; } "
+        f"else {{ _nextAction = {REVISE_NEXT_ACTION_JS}; _reviseAndRefire = _mkRevise(); }} }}"
+    )
+    b.append(
         "    else { if (!_halted) _halted = { halted: 'commit', refused: _commit?.refused ?? null, "
         "already_landed: _commit?.already_landed ?? null, "
         "error: _commit?.error ?? null, blob_drift: _commit?.blob_drift ?? null, "
         + _COMMIT_LEDGER_FIELDS_JS +
         "reason: " + _COMMIT_HALT_REASON_WITH_LEDGER_JS + ", "
         "plan: _planRel ?? null, sizing: _sizingRel ?? null, run_id: _runId }; " + _NO_CHANGE_HALT_JS + _hijack_halt_js("_commit") +
-        _REFIRE_FUTILE_EXIT_JS +
         "if (_incompleteChunks.length === 0) { _nextAction.params.halted = _halted; _reviseAndRefire = null; } "
         f"else {{ _nextAction = {REVISE_NEXT_ACTION_JS}; _reviseAndRefire = _mkRevise(); }} }}"
     )
@@ -10928,15 +11855,15 @@ _RETEST_FILES_JS = (
 
 def _invariant_retest_call(*, head: str, anchor: str, repo_root: str, run_id: str) -> str:
     """The `retest-invariant` agent call: runs the refused landing's `remedy_step` retest (start, then poll
-    to a terminal verdict) so the commit stage can re-invoke the landing. The retest is `--isolated-export`:
-    it judges HEAD plus the run's landing paths, never a peer run's dirty files in the shared tree. Reads `_rs`
+    to a terminal verdict) so the commit stage can re-invoke the landing. The retest runs in the live tree:
+    a red naming a peer's uncommitted path is foreign and carries its holders. Reads `_rs`
     from the emitted scope. Trap: its params come from the commit stage's params file (`--params-file`); an ask
     run's `_nextAction.params` carries no `task_output_path`, so `--from-task-output` there gets `undefined`
     and the child writes no verdict."""
     params_file = params_path(repo_root, run_id)
     if params_file is None:
         raise AskComposeRefused(f"run id {run_id!r} has no terminal-commit params path")
-    retest_args = f"--isolated-export --params-file {params_file.as_posix()}"
+    retest_args = f"--params-file {params_file.as_posix()}"
     posix = (
         json.dumps(engine_module_command(_RETEST_MODULE, repo_root, retest_args)) + f" + {_RETEST_FILES_JS}"
     )
@@ -11027,12 +11954,13 @@ def _commit_stage_call(
         f"\n\nThe params are already written to {params_file.as_posix()} before you start; the block below is their source. Do not copy, edit or pass it.\n\n",
         "js:_terminalCommitParamsBlock({ ..._nextAction.params, " + _TARGETED_TESTS_JS + " "
         f"script_path: _nextAction.params.script_path ?? {_lit(script_path or '')}, "
+        f"{_CONSUMED_RETURNS_PARAM}: _consumedReturns, "
         "run_id: _runId, run_token: _RUN_TOKEN, "
         "retest_attempts: (typeof _retestAttempts === 'number' ? _retestAttempts : 0), "
         f"doc_paths: {_DOC_PATHS_JS} }})",
         f"\n\n{LAND_RUN_OP} enumerates every file this run authored and lands it; you run the "
         "one command and return its reply.\n\nReturn from its JSON reply committed, sha, already_landed, error, refused, "
-        f"remedy_step, awaiting, sizing_shipped, close, fanout, siblings, run_artifacts, run_artifact_residue and {_RESIDUE_REPLY_KEY}, verbatim (null "
+        f"{PARKED_REPLY_KEY}, waiting, remedy_step, awaiting, sizing_shipped, close, fanout, siblings, run_artifacts, run_artifact_residue and {_RESIDUE_REPLY_KEY}, verbatim (null "
         f"where absent). A non-empty {_RESIDUE_REPLY_KEY} is returned with \"{_RESIDUE_DIRECTIVE}\". Run nothing else."
         + _PARAMS_FILE_ONLY_CLAUSE,
     )

@@ -28,7 +28,7 @@ def test_roll_call_runs_on_a_light_slot_with_pool_size_one_and_the_worker_held(
     headroom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     release = threading.Event()
-    headroom(rig._headroom(pool_sizing.RAM_RESERVE_MB // 2))
+    headroom(rig._headroom(pool_sizing.RAM_RESERVE_MB // 2, ncpu=1))
     ctx, heavy = rig._ctx(tmp_path, monkeypatch, release, hook_io_blocked=False)
     assert heavy == 1 and server._dispatch_pool_size() == 1
 

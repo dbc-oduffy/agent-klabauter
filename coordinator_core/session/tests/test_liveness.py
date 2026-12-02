@@ -2907,16 +2907,23 @@ class TestAC1CharacterizationUnchanged:
 
         def snap():
             verdicts = {sid: liveness.session_verdict(sid, cwd=str(repo)) for sid in sids}
+            live_verdicts = liveness.live_session_verdicts(cwd=str(repo))
+            ages = _ages(verdicts)
+            ages.update(
+                {f"live_session_verdicts:{k}": a for k, a in _ages(live_verdicts).items()}
+            )
             return {
                 "session_live": {
                     sid: liveness.session_live(sid, cwd=str(repo)) for sid in sids
                 },
                 "live_session_ids": liveness.live_session_ids(cwd=str(repo)),
-                "live_session_verdicts": liveness.live_session_verdicts(cwd=str(repo)),
+                "live_session_verdicts": {
+                    sid: _verdict_shape(v) for sid, v in live_verdicts.items()
+                },
                 "session_verdict": {
                     sid: _verdict_shape(v) for sid, v in verdicts.items()
                 },
-            }, _ages(verdicts)
+            }, ages
 
         before, before_ages = snap()
 

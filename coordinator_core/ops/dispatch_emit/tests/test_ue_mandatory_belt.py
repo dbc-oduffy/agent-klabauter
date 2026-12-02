@@ -53,6 +53,17 @@ def test_mandatory_slots_floor_in_a_ue_repo(monkeypatch: pytest.MonkeyPatch, tsh
     assert umb.mandatory_slots("r", tshirt) == ((rb.SLOT_PRE_PLANNING, rb.SLOT_END_OF_RUN) if expect else ())
 
 
+def test_a_non_ue_diff_in_a_ue_repo_owes_no_end_of_run_slot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(umb, "is_ue_repo", lambda _r: True)
+    pre, end = rb.SLOT_PRE_PLANNING, rb.SLOT_END_OF_RUN
+    assert umb.mandatory_slots(tmp_path, "M", ["scripts/lib/install.py"]) == (pre,)
+    assert umb.mandatory_slots(tmp_path, "M", ["Source/Game/Foo.cpp"]) == (pre, end)
+    assert umb.mandatory_slots(tmp_path, "M", ["scripts/lib/a.py", "Plugins/X/y.txt"]) == (pre, end)
+    assert umb.mandatory_slots(tmp_path, "M", []) == (pre, end)
+    assert umb.mandatory_slots(tmp_path, "M") == (pre, end)
+    assert umb.mandatory_slots(tmp_path, "S", ["scripts/lib/install.py"]) == ()
+
+
 def test_a_non_ue_repo_has_no_mandatory_slot_at_any_size(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(umb, "is_ue_repo", lambda _r: False)
     assert all(umb.mandatory_slots("r", t) == () for t in ("M", "XXL", None))

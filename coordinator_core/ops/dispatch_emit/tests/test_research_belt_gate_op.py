@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from coordinator_core.authz.classification import OpClass, OP_CLASSIFICATION
 from coordinator_core.ops._registry_map import OP_MODULE_MAP
@@ -15,6 +16,7 @@ RUN = "warp-2026-11-30-belt-aaaaaa"
 SIZING = "state/sizings/2026-11/s.yaml"
 HOLO = "game-dev:ue-corpus-checker"
 ADDON = "example-retrieval-repo-ue-addon:ue-research-belt"
+_REAL_SEARCH_BASES = gate._search_bases
 
 
 def _block(confidence="high", gaps='""', sources=True, method=True):
@@ -125,7 +127,7 @@ def test_json_missing_is_output_missing(tmp_path):
 
 
 @pytest.mark.parametrize("raw", ["", "not json", "[]", json.dumps({**_found(), "extra": 1}),
-                                 json.dumps(_found(findings=False)), json.dumps(_found(agent="other:agent")),
+                                 json.dumps(_found(agent="other:agent")),
                                  json.dumps(_found(sizing="state/sizings/other.yaml")),
                                  json.dumps({**_found(), "schema_version": True})])
 def test_bad_json_is_output_malformed(tmp_path, raw):
@@ -139,6 +141,11 @@ def test_sizing_compares_repo_relative_with_forward_slashes(tmp_path):
     abs_sizing = str(tmp_path / "state" / "sizings" / "2026-11" / "s.yaml")
     _put(tmp_path, "game-dev", found=_found(sizing=abs_sizing.replace("/", "\\")), basis=_basis())
     assert _run(tmp_path, [_provider()], sizing="./" + SIZING)["verdict"] == "ok"
+
+
+def test_json_with_no_findings_and_no_thin_corpus_is_ok(tmp_path):
+    _put(tmp_path, "game-dev", found=_found(findings=False), basis=_empty_basis())
+    assert _run(tmp_path, [_provider()])["verdict"] == "ok"
 
 
 def test_thin_only_json_is_accepted_and_thin_is_routed_not_halted(tmp_path):
@@ -160,6 +167,29 @@ def test_thin_only_json_is_accepted_and_thin_is_routed_not_halted(tmp_path):
     _basis().replace("## D1 - title", "## D2 - title"),
 ])
 def test_bad_basis_is_output_malformed(tmp_path, basis):
+    _put(tmp_path, "game-dev", found=_found(), basis=basis)
+    assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
+
+
+def _empty_basis(verdict="SUFFICIENT", commissions="[]"):
+    return (f"---\nverdict: {verdict}\ndecisions: []\n"
+            f"overall_confidence: high\nresearch_commissions: {commissions}\n---\n\nbody\n")
+
+
+def test_empty_decisions_under_sufficient_with_no_other_field_is_ok(tmp_path):
+    text = _empty_basis()
+    assert gate._check_basis(text.encode())["sections"] == {}
+    _put(tmp_path, "game-dev", found=_found(), basis=text)
+    assert _run(tmp_path, [_provider()])["verdict"] == "ok"
+
+
+@pytest.mark.parametrize("basis", [
+    _empty_basis(verdict="INSUFFICIENT"),
+    _empty_basis(commissions="[{id: G1, question: q}]"),
+    _empty_basis().replace("decisions: []", "decisions:"),
+    _empty_basis().replace("decisions: []", "decisions: x"),
+])
+def test_empty_decisions_stay_malformed_where_the_verdict_or_shape_is_wrong(tmp_path, basis):
     _put(tmp_path, "game-dev", found=_found(), basis=basis)
     assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
 
@@ -223,6 +253,126 @@ def test_a_cross_cutting_commission_alone_is_a_research_leg(tmp_path):
     assert out["verdict"] == "research_leg" and out["gap_ids"] == ["game-dev/G1"]
 
 
+@pytest.fixture(autouse=True)
+def _no_host_bases(monkeypatch):
+    monkeypatch.setattr(gate, "_search_bases", lambda: gate._Bases())
+
+
+def _carried_ok(out, cid="game-dev/G1"):
+    assert out["verdict"] == "ok" and out["cause"] is None and [c["id"] for c in out["carried"]] == [cid]
+    return out["carried"][0]
+
+
+def _sources_text(root):
+    text = (_run_dir(root) / "corpus-basis.md").read_text()
+    return text[text.index("## Commission sources"):]
+
+
+def _context(root, paths="", notes=""):
+    sizing = root / SIZING
+    sizing.parent.mkdir(parents=True, exist_ok=True)
+    sizing.write_text(yaml.safe_dump({"em_analysis": {"em_context_paths": paths}}))
+    (_run_dir(root)).mkdir(parents=True, exist_ok=True)
+    (_run_dir(root) / "requirements.md").write_text(f"# Req\n\n## R1\n\ndocs/other/x.md\n\n## Revise notes (EM)\n\n{notes}\n\n## Tail\n\ndocs/tail/t.md\n")
+
+
+def _prose_gap(root, question="how should we shape the thing", sources="[b]"):
+    _gap(root, sources)
+    path = _run_dir(root) / "pre-planning/game-dev/corpus-basis.md"
+    path.write_text(path.read_text().replace("question: q,", f"question: '{question}',"))
+
+
+def test_a_build_run_whose_commission_names_a_url_is_ok_and_hands_the_source_on(tmp_path):
+    _gap(tmp_path, "[https://e.com/doc]")
+    row = _carried_ok(_run(tmp_path, [_provider()]))
+    assert row["sources"] == ["https://e.com/doc"] and row["via"] == "reachable"
+    assert "- https://e.com/doc" in _sources_text(tmp_path) and "game-dev/G1" in _sources_text(tmp_path)
+    assert not (_run_dir(tmp_path) / "pre-planning/research-leg").exists()
+
+
+def test_a_build_run_whose_commission_names_an_existing_path_is_ok(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/a.md").write_text("x")
+    _gap(tmp_path, "[docs/a.md:12]")
+    assert _carried_ok(_run(tmp_path, [_provider()]))["sources"] == ["docs/a.md:12"]
+
+
+def test_a_build_run_whose_commission_names_a_corpus_band_or_engine_source_path_is_ok(tmp_path, monkeypatch):
+    engine = tmp_path / "engine"
+    (engine / "Source").mkdir(parents=True)
+    (engine / "Source/x.h").write_text("x")
+    monkeypatch.setattr(gate, "_search_bases", lambda: gate._Bases((engine,), frozenset({"ue-source"})))
+    _gap(tmp_path, "[ue-source_cpp]")
+    assert _carried_ok(_run(tmp_path, [_provider()]))["sources"] == ["ue-source_cpp"]
+    _gap(tmp_path, "[Source/x.h:3]")
+    assert _carried_ok(_run(tmp_path, [_provider()]))["sources"] == ["Source/x.h:3"]
+
+
+def test_a_commission_citing_a_run_context_path_is_ok_and_carries_it(tmp_path):
+    _context(tmp_path, paths="docs/ctx/spec.md\n")
+    _prose_gap(tmp_path, question="what does docs/ctx/spec.md:40 require")
+    row = _carried_ok(_run(tmp_path, [_provider()]))
+    assert row["via"] == "context" and row["sources"] == ["docs/ctx/spec.md"]
+    assert "- docs/ctx/spec.md" in _sources_text(tmp_path)
+
+
+def test_a_commission_citing_a_path_under_a_context_directory_is_ok(tmp_path):
+    _context(tmp_path, paths="docs/ctx/\n")
+    _prose_gap(tmp_path, question="read docs/ctx/sub/a.md first")
+    assert _carried_ok(_run(tmp_path, [_provider()]))["via"] == "context"
+
+
+def test_a_commission_citing_a_revise_note_source_is_ok(tmp_path):
+    _context(tmp_path, notes="the spec lives at docs/notes/spec.md, use it")
+    _prose_gap(tmp_path, question="per docs/notes/spec.md, what shape")
+    row = _carried_ok(_run(tmp_path, [_provider()]))
+    assert row["via"] == "revise_notes" and row["sources"] == ["docs/notes/spec.md"]
+
+
+def test_a_prose_only_commission_still_gaps_with_context_and_notes_present(tmp_path):
+    _context(tmp_path, paths="docs/ctx/spec.md", notes="see docs/notes/spec.md")
+    _prose_gap(tmp_path)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and out["carried"] == [] and out["gap_ids"] == ["game-dev/G1"]
+    assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+    halted = _run(tmp_path, [_provider()], answers=True)
+    assert halted["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and halted["commissions"][0]["id"] == "game-dev/G1"
+
+
+def test_a_source_outside_the_context_list_and_the_revise_notes_section_is_not_an_answer(tmp_path):
+    _context(tmp_path, paths="docs/ctx/spec.md", notes="nothing here")
+    _prose_gap(tmp_path, question="see docs/other/x.md and docs/tail/t.md and docs/ctx/spec.mdx")
+    assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
+
+
+def test_a_missing_sizing_or_requirements_file_leaves_a_prose_commission_gapped(tmp_path):
+    _prose_gap(tmp_path, question="see docs/ctx/spec.md")
+    assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
+
+
+def test_a_mixed_run_sends_only_the_unsourced_commission_to_the_research_leg(tmp_path):
+    basis = _basis(decisions=(("D1", "low"), ("D2", "low")), commissions=(("G1", "D1"), ("G2", "D2")))
+    basis = basis.replace("suggested_sources: [b]", "suggested_sources: [https://e.com/a]", 1)
+    _put(tmp_path, "game-dev", found=_found(), basis=basis)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and out["gap_ids"] == ["game-dev/G2"]
+    assert [c["id"] for c in out["carried"]] == ["game-dev/G1"]
+    _answer(tmp_path, "game-dev/G2")
+    done = _run(tmp_path, [_provider()], answers=True)
+    assert done["verdict"] == "ok" and done["answered_ids"] == ["game-dev/G2"] and [c["id"] for c in done["carried"]] == ["game-dev/G1"]
+    text = (_run_dir(tmp_path) / "corpus-basis.md").read_text()
+    assert "## Research answers" in text and "## Commission sources" in text
+
+
+def test_a_low_decision_with_no_commission_is_not_covered_by_a_carried_commission_elsewhere(tmp_path):
+    blocks = {"D2": _block("low", gaps="thin")}
+    basis = _basis(decisions=(("D1", "high"), ("D2", "low")), blocks=blocks)
+    basis = basis.replace("research_commissions: []", "research_commissions: [{id: G9, question: q, suggested_sources: [https://e.com/a]}]")
+    _put(tmp_path, "game-dev", found=_found(), basis=basis)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and out["gap_ids"] == ["game-dev/ground-D2"]
+
+
 def test_answers_merge_a_research_answers_section_and_reply_ok(tmp_path):
     _gap(tmp_path)
     _answer(tmp_path, "game-dev/G1", cites=["https://e.com/x", "corpus/a.md"])
@@ -265,6 +415,23 @@ def test_an_invalid_answer_counts_as_unanswered(tmp_path, over):
     out = _run(tmp_path, [_provider()], answers=True)
     assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["commissions"][0]["id"] == "game-dev/G1"
     assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+
+
+def test_a_bare_id_answer_in_the_commissions_own_file_is_accepted_at_default_arguments(tmp_path):
+    basis = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
+    _put(tmp_path, "example-retrieval-repo-ue-addon", found=_found(), basis=basis)
+    prov = _provider("example-retrieval-repo-ue-addon")
+    _answer(tmp_path, "example-retrieval-repo-ue-addon/G1", commission_id="G1")
+    out = _run(tmp_path, [prov], answers=True)
+    assert out["verdict"] == "ok" and out["cause"] is None
+    assert out["answered_ids"] == ["example-retrieval-repo-ue-addon/G1"]
+
+
+def test_a_bare_id_in_a_file_for_a_different_commission_is_still_rejected(tmp_path):
+    _gap(tmp_path)
+    _answer(tmp_path, "game-dev/G1", commission_id="G2")
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["commissions"][0]["id"] == "game-dev/G1"
 
 
 def test_a_non_json_answer_counts_as_unanswered(tmp_path):
@@ -431,10 +598,10 @@ def test_end_of_run_report_with_findings_is_ok_and_returns_them(tmp_path):
     assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
 
 
-def test_end_of_run_verdicts_inside_headings_are_read(tmp_path):
+def test_end_of_run_verdicts_inside_headings_are_not_recorded(tmp_path):
     _report(tmp_path, "game-dev", "## 1. Corpus basis used: PASS\n### 2. Thin topic settled as fact: FINDING\n## MISS\n")
     out = _run(tmp_path, [_provider()], slot="end-of-run")
-    assert out["verdict"] == "ok" and [f["kind"] for f in out["findings"]] == ["FINDING", "MISS"]
+    assert out["verdict"] == "ok" and out["findings"] == []
 
 
 def test_a_heading_verdict_after_several_colons_is_read_not_malformed(tmp_path):
@@ -506,13 +673,45 @@ def _end(root: Path, tshirt="M"):
         {"run_id": RUN, "slot": "end-of-run", "providers": [_provider()], "sizing": SIZING, "tshirt": tshirt}, repo_root=root)
 
 
-@pytest.mark.parametrize("kind", ["FINDING", "MISS"])
-def test_a_ue_repo_at_m_halts_on_an_end_of_run_finding_or_miss(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("kind,line", [("FINDING", "unsourced UE claim: b drifted"), ("MISS", "b drifted")])
+def test_a_ue_repo_at_m_never_halts_on_an_end_of_run_unsourced_finding_or_miss(tmp_path, monkeypatch, kind, line):
     _ue(monkeypatch)
-    _end_report(tmp_path, f"- PASS: a\n- {kind}: b drifted\n")
+    _end_report(tmp_path, f"- PASS: a\n- {kind}: {line}\n")
     out = _end(tmp_path)
-    assert out["verdict"] == "research_belt" and out["cause"] == "alignment_finding"
-    assert out["findings"] and out["findings"][0]["kind"] == kind
+    assert out["verdict"] == "ok" and out.get("cause") is None
+    assert out["findings"] and out["findings"][0]["kind"] == kind and out["findings"][0]["halting"]
+
+
+def test_a_malformed_end_of_run_report_still_halts_output_malformed(tmp_path, monkeypatch):
+    _ue(monkeypatch)
+    _end_report(tmp_path, "no rubric line here\n")
+    out = _end(tmp_path)
+    assert out["verdict"] == "research_belt" and out["cause"] == "output_malformed"
+
+
+@pytest.mark.parametrize("line", [
+    "- FINDING: minor, unsourced UE claim",
+    "- FINDING: unsourced UE claim, disclosed in the synthesis",
+    "- FINDING (disclosed, not a finding): x",
+    "- FINDING: b drifted",
+    "## 1. UE claims are sourced: FINDING",
+    "### 2. Gaps: MISS",
+    "  ## 3. Gaps: MISS",
+])
+def test_a_ue_repo_at_m_does_not_halt_on_minor_disclosed_plain_or_header_lines(tmp_path, monkeypatch, line):
+    _ue(monkeypatch)
+    _end_report(tmp_path, f"- PASS: a\n{line}\n")
+    out = _end(tmp_path)
+    assert out["verdict"] == "ok" and not any(f["halting"] for f in out["findings"])
+    assert not any(f["text"].lstrip().startswith("#") for f in out["findings"])
+
+
+def test_findings_ride_the_ok_reply_with_only_real_lines(tmp_path, monkeypatch):
+    _ue(monkeypatch)
+    _end_report(tmp_path, "## 1. x: FINDING\n- FINDING: minor\n- FINDING: plain\n- MISS: quote\n")
+    out = _end(tmp_path)
+    assert out["verdict"] == "ok" and len(out["findings"]) == 3
+    assert sum(f["halting"] for f in out["findings"]) == 1
 
 
 def test_an_end_of_run_finding_is_reported_not_halted_below_m_or_outside_a_ue_repo(tmp_path, monkeypatch):
@@ -530,3 +729,215 @@ def test_a_ue_repo_at_m_halts_on_an_invalid_pre_planning_output(tmp_path, monkey
     out = gate._handler(
         {"run_id": RUN, "slot": "pre-planning", "providers": [_provider()], "sizing": SIZING, "tshirt": "M"}, repo_root=tmp_path)
     assert out["verdict"] == "research_belt" and out["cause"] == "output_malformed"
+
+
+def test_a_non_ue_diff_in_a_ue_repo_owes_no_end_of_run_provider_but_a_ue_one_does(tmp_path, monkeypatch):
+    _ue(monkeypatch)
+    out = gate._handler({"run_id": RUN, "slot": "end-of-run", "providers": [], "sizing": SIZING, "tshirt": "M",
+                         "writes": ["scripts/a.py"]}, repo_root=tmp_path)
+    assert out["verdict"] == "ok"
+    out = gate._handler({"run_id": RUN, "slot": "end-of-run", "providers": [], "sizing": SIZING, "tshirt": "M",
+                         "writes": ["Source/Foo.cpp"]}, repo_root=tmp_path)
+    assert out["cause"] == "declaration_missing"
+    out = gate._handler({"run_id": RUN, "slot": "end-of-run", "providers": [], "sizing": SIZING, "tshirt": "M"},
+                        repo_root=tmp_path)
+    assert out["cause"] == "declaration_missing"
+
+
+def test_a_header_line_miss_is_counted_not_silently_dropped(tmp_path, monkeypatch):
+    _ue(monkeypatch)
+    _end_report(tmp_path, "## 1. Gaps: MISS\n- PASS: a\n")
+    out = _end(tmp_path)
+    assert out["verdict"] == "ok" and out["findings"] == [] and out["headers_skipped"] == 1
+
+
+def test_a_commission_source_with_parent_traversal_is_not_reachable_but_absolute_is(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/a.md").write_text("x")
+    bases = gate._Bases()
+    assert gate._reachable_text("docs/a.md", tmp_path, bases)
+    assert gate._reachable_text(str(tmp_path / "docs/a.md"), tmp_path, bases)
+    assert not gate._reachable_text("docs/../docs/a.md", tmp_path, bases)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "b.md").write_text("x")
+    assert not gate._reachable_text(str(outside / "b.md"), tmp_path / "docs", bases)
+    assert gate._reachable_text(str(outside / "b.md"), tmp_path / "docs", gate._Bases(engine_roots=(outside,)))
+    assert not gate._reachable_text(str(tmp_path / "docs/../docs/a.md"), tmp_path, bases)
+
+
+def test_search_bases_reads_engine_roots_and_band_names_from_the_settings_home(tmp_path, monkeypatch):
+    (tmp_path / "machine-local").mkdir()
+    (tmp_path / "machine-local/unreal.local.toml").write_text(
+        '[unreal]\ninstall_root = "/ue/a"\n[unreal.engines.x]\nengine_root = "/ue/b"\n')
+    bands = tmp_path / "example-retrieval-repo/band-file-literal"
+    bands.mkdir(parents=True)
+    (bands / ("ue-source-" + "0123456789abcdef" + ".literal.sqlite")).write_text("")
+    (bands / "junk.txt").write_text("")
+    monkeypatch.setattr(gate, "settings_home", lambda: tmp_path)
+    bases = _REAL_SEARCH_BASES()
+    assert bases.engine_roots == (Path("/ue/a"), Path("/ue/b"))
+    assert bases.bands == frozenset({"ue-source"})
+
+
+def _skip_ok(out, plugin="game-dev"):
+    assert out["verdict"] == "ok" and out["cause"] is None, out
+    assert [(s["plugin"], s["cause"]) for s in out["skipped"]] == [(plugin, "rag_degraded")]
+    assert [r["owner"] for r in out["thin"] if r["topic"] == "example-retrieval-repo index"] == [plugin]
+    assert ac.BELT_SKIP_RAG_DEGRADED not in ac.BELT_CAUSES
+
+
+def test_a_rag_degraded_found_file_with_no_basis_is_a_typed_skip_with_a_thin_row(tmp_path):
+    _put(tmp_path, "game-dev", found={**_found(findings=False), "rag_degraded": "census_in_progress_retry (0/0 files indexed)"})
+    out = _run(tmp_path, [_provider()])
+    _skip_ok(out)
+    assert "census_in_progress_retry" in out["thin"][0]["note"]
+    merged = json.loads((_run_dir(tmp_path) / "research-found-material.json").read_text())
+    assert merged["thin_corpus"] and "rag_degraded" not in merged
+    assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+
+
+def test_empty_rows_with_a_failing_basis_are_the_same_skip(tmp_path):
+    _put(tmp_path, "game-dev", found=_found(findings=False),
+         basis=_basis(decisions=(("D1", "low"),), blocks={"D1": _block("low", gaps='""')}))
+    _skip_ok(_run(tmp_path, [_provider()]))
+
+
+def test_a_degraded_provider_beside_a_good_one_leaves_the_good_basis_published(tmp_path):
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    _put(tmp_path, "rag", found={**_found(agent=ADDON, findings=False), "rag_degraded": "down"})
+    out = _run(tmp_path, [_provider(), _provider("rag", ADDON)])
+    _skip_ok(out, "rag")
+    assert out["decision_ids"] == ["game-dev/D1"]
+
+
+def test_a_non_degraded_provider_with_a_failing_basis_still_halts_malformed(tmp_path):
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis(verdict="INSUFFICIENT"))
+    assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
+
+
+def test_a_non_json_found_file_still_halts_malformed_even_for_a_degraded_run(tmp_path):
+    _put(tmp_path, "game-dev", raw_found="not json")
+    assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
+
+
+@pytest.mark.parametrize("bad", ["", 3])
+def test_a_blank_or_non_string_rag_degraded_is_malformed(tmp_path, bad):
+    _put(tmp_path, "game-dev", found={**_found(), "rag_degraded": bad}, basis=_basis())
+    assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
+
+
+_SHA40 = "a" * 40
+
+
+def _git_head(root: Path, sha: str = _SHA40) -> None:
+    (root / ".git" / "refs" / "heads").mkdir(parents=True, exist_ok=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (root / ".git" / "refs" / "heads" / "main").write_text(sha + "\n")
+
+
+def _row(cite, **extra):
+    return {"topic": "t", "tool": "x", "query": "q", "cite": cite, "summary": "s", **extra}
+
+
+def _published_findings(root: Path) -> list[dict]:
+    return json.loads((_run_dir(root) / "research-found-material.json").read_text())["findings"]
+
+
+def test_an_unpinned_repo_cite_is_pinned_to_head_and_a_non_bearing_row_is_dropped(tmp_path):
+    _git_head(tmp_path)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("x\n")
+    found = _found(findings=False)
+    found["findings"] = [
+        _row("pkg/a.py:3"), _row("pkg/a.py", bearing=True), _row("pkg/gone.md", bearing=False),
+        _row("https://example.com/x"), _row("pkg/a.py:9@" + "b" * 12),
+    ]
+    _put(tmp_path, "game-dev", found=found, basis=_basis())
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok"
+    cites = [r["cite"] for r in _published_findings(tmp_path)]
+    assert cites == [f"pkg/a.py:3@{_SHA40}", f"pkg/a.py@{_SHA40}", "https://example.com/x", "pkg/a.py:9@" + "b" * 12]
+    assert all("bearing" not in r for r in _published_findings(tmp_path))
+    assert [r["cite"] for r in out["findings"]] == cites
+
+
+def test_dropping_every_non_bearing_row_is_not_a_degraded_provider(tmp_path):
+    _git_head(tmp_path)
+    found = _found(findings=False)
+    found["findings"] = [_row("c", bearing=False)]
+    _put(tmp_path, "game-dev", found=found, basis=_basis())
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok" and out["skipped"] == [] and _published_findings(tmp_path) == []
+
+
+def test_a_cite_stays_unpinned_when_head_is_unresolvable_or_the_path_escapes_the_root(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("x\n")
+    found = _found(findings=False)
+    found["findings"] = [_row("pkg/a.py")]
+    _put(tmp_path, "game-dev", found=found, basis=_basis())
+    _run(tmp_path, [_provider()])
+    assert _published_findings(tmp_path)[0]["cite"] == "pkg/a.py"
+    _git_head(tmp_path)
+    found["findings"] = [_row("../outside.py"), _row(str(tmp_path.parent / "outside.py"))]
+    _put(tmp_path, "game-dev", found=found, basis=_basis())
+    _run(tmp_path, [_provider()])
+    assert [r["cite"] for r in _published_findings(tmp_path)] == ["../outside.py", str(tmp_path.parent / "outside.py")]
+
+
+def test_head_is_read_from_packed_refs_and_a_non_boolean_bearing_is_malformed(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (tmp_path / ".git" / "packed-refs").write_text(f"# pack\n{'c' * 40} refs/heads/main\n")
+    assert gate._head_sha(tmp_path) == "c" * 40
+    found = _found(findings=False)
+    found["findings"] = [_row("c", bearing="no")]
+    _put(tmp_path, "game-dev", found=found, basis=_basis())
+    assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
+
+
+_BELT_SELF_LINES = [
+    "- FINDING: unsourced, cite lacks a sha pin",
+    "- FINDING: the UGroomAsset cite does not bear on the change; drop the row",
+    "- MISS: engine_domain_status probe was not run",
+    "- FINDING: belt-self: unsourced undisclosed row",
+]
+
+
+def _end_writes(root: Path, writes, tshirt="M"):
+    return gate._handler(
+        {"run_id": RUN, "slot": "end-of-run", "providers": [_provider()], "sizing": SIZING, "tshirt": tshirt,
+         "writes": writes}, repo_root=root)
+
+
+@pytest.mark.parametrize("line", _BELT_SELF_LINES)
+@pytest.mark.parametrize("writes", [["Source/Foo.cpp"], []])
+def test_a_belt_self_line_is_classed_and_never_halting_on_any_diff(tmp_path, monkeypatch, line, writes):
+    _ue(monkeypatch)
+    _end_report(tmp_path, f"- PASS: a\n{line}\n")
+    out = _end_writes(tmp_path, writes)
+    assert out["verdict"] == "ok" and [f["class"] for f in out["findings"]] == ["belt_self"]
+    assert not out["findings"][0]["halting"]
+
+
+def test_a_diff_line_that_mentions_a_pin_and_a_sha_is_diff_class_and_halts_on_a_ue_diff(tmp_path, monkeypatch):
+    _ue(monkeypatch)
+    _end_report(tmp_path, "- FINDING: unsourced claim about pin handling, see sha in a.py\n")
+    out = _end_writes(tmp_path, ["Source/Foo.cpp"])
+    assert [(f["class"], f["halting"]) for f in out["findings"]] == [("diff", True)]
+
+
+@pytest.mark.parametrize("writes,halting", [(["scripts/a.py"], False), (["Source/Foo.cpp"], True), ([], True)])
+def test_a_diff_class_miss_and_unsourced_finding_halt_only_when_the_diff_may_touch_ue(tmp_path, monkeypatch, writes, halting):
+    _ue(monkeypatch)
+    _end_report(tmp_path, "- MISS: b drifted\n- FINDING: unsourced UE claim in a.py\n")
+    out = _end_writes(tmp_path, writes)
+    assert out["verdict"] == "ok" and [f["class"] for f in out["findings"]] == ["diff", "diff"]
+    assert [f["halting"] for f in out["findings"]] == [halting, halting]
+
+
+def test_a_no_ue_path_diff_with_a_miss_and_an_unsourced_finding_replies_ok_with_no_halting_row(tmp_path):
+    _end_report(tmp_path, "- PASS: a\n- MISS: x\n- FINDING: unsourced claim\n")
+    out = _end_writes(tmp_path, ["a.py", "docs/b.md"], tshirt=None)
+    assert out["verdict"] == "ok" and len(out["findings"]) == 2 and not any(f["halting"] for f in out["findings"])

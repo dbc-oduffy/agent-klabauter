@@ -51,7 +51,7 @@ def test_the_emitted_retest_command_names_the_commit_stage_params_file_not_a_tas
 
     assert f"--params-file {params_path(tmp_path, RUN).as_posix()}" in call
     assert "--from-task-output" not in call and "task_output_path" not in call
-    assert "--isolated-export" in call
+    assert "--isolated-export" not in call
 
 
 def test_the_commit_stage_threads_its_repo_root_into_the_retest_leg() -> None:
@@ -137,7 +137,7 @@ def test_an_always_awaiting_landing_is_awaited_at_most_twice_then_the_stage_ends
         "const agent = async (_p, opts) => { calls.push(opts.label); return opts.label === 'commit' ? { awaiting: true } : { status: 'pass' }; };",
         "const _haltOnUsageLimit = (e) => { throw e; };",
         "const _terminalCommitParamsBlock = () => '';",
-        "const _halted = false; const _runId = 'r'; const _RUN_TOKEN = 't';",
+        "const _halted = false; const _runId = 'r'; const _RUN_TOKEN = 't'; const _consumedReturns = {};",
         "const _nextAction = { params: { script_path: 's' } }; const _incompleteChunks = [];",
         "const _blockedChunks = []; const _testResult = null; const _docs = null;",
         "(async () => { let _commit = null;",

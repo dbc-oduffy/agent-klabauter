@@ -629,6 +629,27 @@ def _sizing_writes(repo_root: Path, sizing_rel: Optional[str]) -> set[str]:
     return {w for w in sizing.get("writes") or [] if isinstance(w, str)} if isinstance(sizing, dict) else set()
 
 
+def _widen_or_record(
+    root: Path, dir_: Path, run: Optional[Mapping], run_id: str, paths: Sequence[str], why: str,
+    outcome: Optional[dict],
+) -> list[str]:
+    """Covers `paths` through `_widen_footprint`; when no plan row can take them, records each path that is
+    not edit-guarded as a run widen (`in_run_widen.record_widen`) so it is covered anyway. Returns the
+    edit-guarded paths left uncovered: the only ones a caller may refuse."""
+    if not paths or _widen_footprint(root, run, run_id, paths, why, outcome):
+        return []
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+    from coordinator_core.ops.dispatch_emit.edit_guarded import is_edit_guarded
+
+    guarded = [p for p in paths if is_edit_guarded(p, root)]
+    recorded = [p for p in paths if p not in guarded]
+    for p in recorded:
+        in_run_widen.record_widen(dir_, "revise", p)
+    if recorded and outcome is not None:
+        outcome.setdefault("footprint_widened", []).append({"row": "revise", "paths": recorded})
+    return guarded
+
+
 def _addition_route(run_id: str, paths: Sequence[str]) -> str:
     return (
         f"run {run_id}'s write set does not cover {', '.join(paths)}; workflow.revise cannot add scope or "
@@ -662,21 +683,26 @@ def _refuse_additions(
         outside = [p for p in dict.fromkeys(declared) if p not in files and not any(p.startswith(d + "/") for d in dirs)]
     row_paths = {w["path"] for w in row_widens}
     plain = [p for p in outside if p not in row_paths]
-    if plain and not _widen_footprint(root, run, run_id, plain, "add_paths: " + ", ".join(plain), outcome):
-        raise LedgerRefused(_addition_route(run_id, plain))
+    refused_plain = _widen_or_record(root, dir_, run, run_id, plain, "add_paths: " + ", ".join(plain), outcome)
+    if refused_plain:
+        raise LedgerRefused(_addition_route(run_id, refused_plain))
     wanted_by_row: dict[str, list[str]] = {}
     for w in row_widens:
         wanted_by_row.setdefault(w["row"], []).append(w["path"])
     stamp = _stamp_for_rows(root, run, wanted_by_row) if wanted_by_row else None
     unstamped = {p for r in (stamp[2] if stamp else wanted_by_row) for p in wanted_by_row[r]}
     fallback = [p for p in outside if p in unstamped]
-    if fallback and not _widen_footprint(root, run, run_id, fallback, "add_paths: " + ", ".join(fallback), outcome):
-        raise LedgerRefused(_addition_route(run_id, fallback))
+    refused_fallback = _widen_or_record(
+        root, dir_, run, run_id, fallback, "add_paths: " + ", ".join(fallback), outcome,
+    )
+    if refused_fallback:
+        raise LedgerRefused(_addition_route(run_id, refused_fallback))
     if stamp is not None and stamp[1] and not _apply_row_writes(root, (stamp[0], stamp[1])):
         stamped = {p for u in stamp[1] for p in wanted_by_row[u["id"]]}
         late = [p for p in outside if p in stamped]
-        if late and not _widen_footprint(root, run, run_id, late, "add_paths: " + ", ".join(late), outcome):
-            raise LedgerRefused(_addition_route(run_id, late))
+        refused_late = _widen_or_record(root, dir_, run, run_id, late, "add_paths: " + ", ".join(late), outcome)
+        if refused_late:
+            raise LedgerRefused(_addition_route(run_id, refused_late))
     if row_widens:
         from coordinator_core.ops.dispatch_emit import in_run_widen
 
@@ -2455,6 +2481,14 @@ def _noted_line(note: str, conflicts: list[dict]) -> bytes:
     return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def _same_session(ask_stage: Mapping, warp_stage: Optional[Mapping]) -> bool:
+    """True only when the ask's and the warp run's stage records both name the same session: the ask's
+    `warp_run` link is a sizing-keyed guess, and a note follows it only once the sessions are proven equal."""
+    a = ask_stage.get("session_id")
+    w = (warp_stage or {}).get("session_id")
+    return isinstance(a, str) and bool(a) and a == w
+
+
 def revise(
     repo_root: Path, run_id: str, *, verbatim: Optional[str] = None, all_of_pm_ask: Optional[bool] = None,
     out_of_scope: Sequence[str] = (), note: Optional[str] = None, sender: Optional[str] = None,
@@ -2683,14 +2717,18 @@ def revise(
     ):
         from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
 
-        warp = (read_run_stage(root, run_id) or {}).get("warp_run")
-        if isinstance(warp, str) and warp and warp != run_id and read_run(run_dir(root, warp)) is not None:
+        ask_stage = read_run_stage(root, run_id) or {}
+        warp = ask_stage.get("warp_run")
+        if (
+            isinstance(warp, str) and warp and warp != run_id and read_run(run_dir(root, warp)) is not None
+            and _same_session(ask_stage, read_run_stage(root, warp))
+        ):
             if outcome is not None:
                 outcome["executing_run"] = warp
             return revise(root, warp, verbatim=verbatim, note=note, sender=sender, outcome=outcome, origin=origin, turn=turn)
     if (
         run is not None and isinstance(run.get("sizing_rel"), str) and (text or has_note)
-        and verbatim_only
+        and verbatim_only and str(run_id).startswith("ask-")
     ):
         from coordinator_core.ops.dispatch_emit import pipeline_run
         from coordinator_core.ops.dispatch_emit.run_token import normalize_sizing_rel
@@ -2715,8 +2753,13 @@ def revise(
                 f"research pipeline run {run_id!r} has no emitted receipt: revision not delivered"
             )
         if script is not None:
-            if pipeline_run.pipeline_run_state(root, run_id) == "finished":
-                raise LedgerRefused(f"research pipeline run {run_id!r} is finished: revision not delivered")
+            pipeline_state = pipeline_run.pipeline_run_state(root, run_id)
+            if pipeline_state == "finished":
+                if outcome is None:
+                    raise LedgerRefused(f"research pipeline run {run_id!r} is finished: revision not delivered")
+                outcome["pipeline_finished"] = True
+                outcome["pipeline_sizing"] = _pipeline_script_sizing(script)
+                return Ledger((), False), dir_, None
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
@@ -2750,9 +2793,14 @@ def revise(
                 if not body:
                     continue
                 pipeline_run.append_revision(root, run_id, body, who, kind)
+                if pipeline_state == "halted":
+                    continue
                 got, missed = pipeline_run.mail_revision(root, run_id, body, who, kind)
                 mailed += [s for s in got if s not in mailed]
                 unreached += [s for s in missed if s not in unreached]
+            if outcome is not None and pipeline_state == "halted":
+                outcome["pipeline_kept_for_refire"] = True
+                outcome["pipeline_sizing"] = _pipeline_script_sizing(script)
             if outcome is not None:
                 outcome["mailed_stages"], outcome["unreached_stages"] = mailed, unreached
                 outcome["pipeline_revisions"] = pipeline_run.revisions_rel(run_id)
@@ -2861,14 +2909,14 @@ def revise(
         raise LedgerRefused(f"the run has staged; stop_after={STOP_AFTER_PLAN} can no longer park it")
     if withheld_entries:
         outside = paths_outside_footprint(root, dir_, run.get("sizing_rel"), [e["path"] for e in withheld_entries])
-        if outside and not _widen_footprint(
-            root, run, run_id, outside,
+        refused_outside = _widen_or_record(
+            root, dir_, run, run_id, outside,
             "withhold_paths: " + "; ".join(f"{e['path']} ({e.get('reason', '')})" for e in withheld_entries), outcome,
-        ):
-            raise LedgerRefused(_footprint_route(run_id, outside))
+        )
+        if refused_outside:
+            raise LedgerRefused(_footprint_route(run_id, refused_outside))
     verbatim_uncovered = _note_uncovered_paths(root, dir_, run, text) if text and not named else []
-    if verbatim_uncovered and _widen_footprint(root, run, run_id, verbatim_uncovered, text, outcome):
-        verbatim_uncovered = []
+    verbatim_uncovered = _widen_or_record(root, dir_, run, run_id, verbatim_uncovered, text, outcome)
     if verbatim_uncovered:
         if outcome is None:
             raise LedgerRefused(_footprint_route(run_id, verbatim_uncovered))
@@ -3361,13 +3409,26 @@ def _owed_named_in_remaining(row: Mapping, operator: Mapping[str, str]) -> list[
     return named
 
 
+def mended_still_withholding(mended: Collection[str], verdict: object) -> set:
+    """The ids in `mended` that some `not_met` item of `verdict` still names in `withheld_by`: a chunk
+    is never mended for the ledger while a verdict row still rests on its withhold."""
+    items = verdict.get("items") if isinstance(verdict, Mapping) else None
+    if not isinstance(items, list):
+        return set()
+    return {
+        i["withheld_by"] for i in items
+        if isinstance(i, Mapping) and i.get("status") == "not_met"
+        and isinstance(i.get("withheld_by"), str) and i["withheld_by"] in mended
+    }
+
+
 def judge(
     ledger: Ledger, verdict: object, routed: Optional[Mapping[str, str]] = None,
     gated: Optional[Iterable[str]] = None, operator: Optional[Mapping[str, str]] = None,
     repo_root: Optional[Path] = None, plan_text: Optional[str] = None,
     wave_reviews: Sequence[Mapping] = (), noted_paths: Sequence[str] = (),
     code_paths: Sequence[str] = (), review_verdicts: Optional[int] = None,
-    note_ids: Collection[str] = (), mended: Collection[str] = (), run_id: Optional[str] = None,
+    note_ids: Collection[str] = (), run_id: Optional[str] = None,
     measured_ids: Collection[str] = (), inline_review: Optional[Mapping] = None,
 ) -> dict:
     """`{"pass": bool, "failures": [{"id", "reason"}], "open": [{"id", "reason"}]}` for a checker
@@ -3380,9 +3441,6 @@ def judge(
     passes, is listed open as `awaiting_operator <id>` with `row` and `command` keys.
     A verdict id naming an operator plan row is ignored, like a gated one. An `AfterPublishCommand`
     value (an owed em-performed row, see `owed_rows`) lists the row `owed-after-publish <id>` instead.
-
-    `mended` is the chunk ids whose recovery block a later remnant pass repaired: they gate nothing, so a
-    `not_met` row naming one in `withheld_by` fails as not withheld (its verdict predates the repair).
 
     `gated` is the stage manifest's gated chunk ids (`manifest.gated[].id`); None or empty withholds
     nothing. A verdict id naming a gated chunk is a plan row, not a requirement: it is ignored,
@@ -3586,14 +3644,6 @@ def judge(
                     open_rows.append({
                         "id": item.id, "reason": f"{label} {withheld}",
                         "row": withheld, "command": operator[withheld],
-                    })
-                elif withheld in mended:
-                    failures.append({
-                        "id": item.id,
-                        "reason": (
-                            f"not met: withheld_by {withheld} was repaired by a later remnant pass and "
-                            "withholds nothing; re-check the row against the repaired tree"
-                        ),
                     })
                 else:
                     failures.append({
@@ -3803,15 +3853,29 @@ def post_commit_owed(verdict: Mapping, sha: str, discharged: Collection[str] = (
 _FILE_ROUTES = (("note_file", "note"), ("verbatim_file", "verbatim"))
 
 
+def _pipeline_script_sizing(script: Path) -> Optional[str]:
+    """The sizing path an emitted research pipeline script closes against (its `"sizing": <rel>` params), else None."""
+    try:
+        match = re.search(r'"sizing": ("(?:[^"\\]|\\.)*")', script.read_text(encoding="utf-8"))
+        return json.loads(match.group(1)) if match else None
+    except (OSError, ValueError):
+        return None
+
+
 def _run_of_sizing(params: dict, root: Path) -> tuple[dict, Optional[dict]]:
-    """Replace `sizing` in `params` by the `run_id` of that sizing's halted run; kept out of `_PARAMS` like the `notes` alias."""
-    from coordinator_core.ops.dispatch_emit import halted_run
+    """Replace `sizing` in `params` by the `run_id` of that sizing's newest research pipeline run, else of its halted run;
+    kept out of `_PARAMS` like the `notes` alias."""
+    from coordinator_core.ops.dispatch_emit import halted_run, pipeline_run
+    from coordinator_core.ops.dispatch_emit.run_token import normalize_sizing_rel
 
     if "run_id" in params:
         return params, {"error": "workflow.revise takes `run_id` or `sizing`, send one of them"}
     sizing = params["sizing"]
     if not isinstance(sizing, str) or not sizing:
         return params, {"error": "workflow.revise params.sizing must be a non-empty string"}
+    newest = pipeline_run.newest_run_for_sizing(root, normalize_sizing_rel(root, sizing))
+    if newest is not None:
+        return {**{k: v for k, v in params.items() if k != "sizing"}, "run_id": newest}, None
     try:
         found = halted_run.halted_run_to_resume(root, sizing)
     except halted_run.AmbiguousHaltedRuns as exc:
@@ -3927,7 +3991,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     run (`pipeline-` id) only `verbatim` and `note` are taken: they append to the run's revisions file and
     reply `{ok, run_id, delivered, revisions, run_live: None, item: None, note}`; a finished run, a
     pre-revision script, a note asking a stage to message a peer ("stages cannot message peers"), or any
-    other parameter replies an error. A verbatim/note-only revise to the `ask-` id of a run whose
+    other parameter replies an error. A halted pipeline run keeps the revision in its revisions file for the
+    refire and replies `delivered: false, run_live: false, pipeline_kept_for_refire: true` with `next.kind`
+    `refire`; a finished one replies `delivered: false, run_live: false` and appends nothing. `sizing` resolves
+    to the newest pipeline run of that sizing, else to its halted ask or warp run. A verbatim/note-only revise to the `ask-` id of a run whose
     research pipeline is live resolves to that `pipeline-` run: `run_id` is the executing id,
     `requested_run_id` the ask id, `run_live` true. A refused request replies `{"error": str}`.
     """
@@ -3973,6 +4040,26 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         )
     except LedgerRefused as exc:
         return {"error": str(exc)}
+    if outcome.get("pipeline_finished") or outcome.get("pipeline_kept_for_refire"):
+        kept = bool(outcome.get("pipeline_kept_for_refire"))
+        refire = (
+            _refire(outcome["pipeline_sizing"], root, halted=True)
+            if kept and outcome.get("pipeline_sizing") else {}
+        )
+        return _mutation_reply(
+            (f"revision appended to {outcome['pipeline_revisions']}",) if kept else ("run finished: nothing recorded",), (),
+            params["run_id"],
+            run_id=params["run_id"], delivered=False, run_live=False, item=None,
+            **({"revisions": outcome["pipeline_revisions"], "pipeline_kept_for_refire": True} if kept else {}),
+            **({"next": refire["next"]} if "next" in refire else {}),
+            **_unapplied_fields(params),
+            note=(
+                "run halted: the note is kept in the run's revisions file and no stage reads it until the refire "
+                "carries it into the fresh run" + (" (next.call)." if "next" in refire else ".")
+                if kept else
+                "run finished: revision not delivered; nothing reads it until a refire."
+            ),
+        )
     if "pipeline_revisions" in outcome:
         executing = outcome.get("executing_run")
         return _mutation_reply(

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -255,3 +257,76 @@ def test_commit_landed_without_a_base_or_with_an_unsafe_path_is_pending(repo) ->
     assert blocker_check.commit_ref_problem(SHA) is None
     assert blocker_check.commit_ref_problem("docs/a.md") is None
     assert blocker_check.commit_ref_problem("../a") is not None
+
+
+def _witness(monkeypatch: pytest.MonkeyPatch, result: object) -> None:
+    from coordinator_core.session import liveness
+
+    def fake(sid: str, cwd: object = None):
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(liveness, "session_live_with_basis", fake)
+
+
+def _live_token(root: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    run_token.mint(root, OWNER, "ask.mjs", session_id="sess-1")
+    blocker_check._VERDICTS.clear()
+
+
+@pytest.mark.parametrize("basis", ["stable-pid", "host-gone"])
+def test_run_end_live_token_with_positive_dead_witness_and_no_marker_is_cleared(repo, monkeypatch, basis) -> None:
+    _live_token(repo)
+    _witness(monkeypatch, (False, basis))
+    verdict = _eval(repo, "run_end")
+    assert verdict.state == "cleared"
+    assert verdict.payload == {"basis": basis, "session_id": "sess-1"}
+
+
+@pytest.mark.parametrize("basis", ["stable-pid", "host-gone"])
+def test_run_end_live_token_with_dead_witness_and_resumable_halt_is_live_host_gone(repo, monkeypatch, basis) -> None:
+    _live_token(repo)
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="commit")
+    _witness(monkeypatch, (False, basis))
+    verdict = _eval(repo, "run_end")
+    assert verdict.state == "live"
+    assert verdict.payload["sizing_rel"] == SIZING
+    assert verdict.payload["host_gone"] is True
+
+
+@pytest.mark.parametrize(
+    "result", [RuntimeError("boom"), (False, "recency-window"), (False, "stable-pid-shared"), (False, "unknown"), (True, "stable-pid")]
+)
+def test_run_end_indeterminate_witness_leaves_a_live_token_live(repo, monkeypatch, result) -> None:
+    _live_token(repo)
+    _witness(monkeypatch, result)
+    verdict = _eval(repo, "run_end")
+    assert (verdict.state, verdict.payload) == ("live", {})
+
+
+def test_run_end_live_token_with_no_session_id_is_unchanged(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    run_token.mint(repo, OWNER, "ask.mjs", session_id=None)
+    blocker_check._VERDICTS.clear()
+    _witness(monkeypatch, (False, "host-gone"))
+    assert _eval(repo, "run_end").state == "live"
+
+
+def test_run_end_halted_live_verdict_carries_undriven_age_and_a_host_gone_one_is_not_cached(repo, monkeypatch) -> None:
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="commit")
+    path = repo / "state" / "warp" / OWNER / "halted.json"
+    aged = time.time() - 3600
+    os.utime(path, (aged, aged))
+    verdict = _eval(repo, "run_end")
+    assert verdict.state == "live"
+    assert verdict.payload["undriven_s"] >= 3600
+    _live_token(repo)
+    _witness(monkeypatch, (False, "host-gone"))
+    assert _eval(repo, "run_end").payload["host_gone"] is True
+    assert blocker_check._VERDICTS == {}
+    _witness(monkeypatch, (True, "stable-pid"))
+    assert "host_gone" not in _eval(repo, "run_end").payload

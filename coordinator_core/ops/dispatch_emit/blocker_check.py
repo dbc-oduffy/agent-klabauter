@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, NamedTuple, Optional
 
@@ -20,6 +21,9 @@ _HALT_CANCELLED = "cancelled"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _VERDICTS_MAX = 512
 _VERDICTS: dict = {}
+
+UNDRIVEN_HALT_AGE_S: float = 1800.0
+_POSITIVE_DEAD_BASES = frozenset({"stable-pid", "harness-registry-superseded", "host-gone"})
 
 _REMOTE_CLEARED = frozenset({"ended", "landed", "cleared", "done"})
 _REMOTE_DEAD = frozenset({"halted", "failed", "dead"})
@@ -51,15 +55,42 @@ def _stat_sig(path: Optional[Path]) -> Optional[tuple]:
     return (st.st_mtime_ns, st.st_size)
 
 
+def _host_dead_basis(root: Path, owner: str) -> Optional[tuple]:
+    """`(session_id, basis)` when the live token's owning session reads positively dead; None for any indeterminate witness."""
+    try:
+        from coordinator_core.session import liveness
+
+        sid = (run_token._read_rec(root, owner) or {}).get("session_id")
+        if not (isinstance(sid, str) and sid):
+            return None
+        live, basis = liveness.session_live_with_basis(sid, cwd=str(root))
+    except Exception:
+        return None
+    if live is False and basis in _POSITIVE_DEAD_BASES:
+        return sid, basis
+    return None
+
+
+def _with_undriven(verdict: Verdict) -> Verdict:
+    mtime = verdict.payload.get("marker_mtime")
+    if verdict.state != LIVE or not isinstance(mtime, (int, float)):
+        return verdict
+    return Verdict(LIVE, {**verdict.payload, "undriven_s": max(0.0, time.time() - mtime)})
+
+
 def _run_end(root: Path, owner: str, home: Optional[Path] = None) -> Verdict:
     """The owner's end state; a halted, token-less run keeps its verdict while its token record and `halted.json` keep their stat signature."""
     key = (str(root), owner)
     live_path = run_token._record_path(root, owner, home=home)
     held = _VERDICTS.get(key)
     if held is not None and held[0] == (_stat_sig(live_path), _stat_sig(held[1])):
-        return held[2]
+        return _with_undriven(held[2])
     try:
-        live = run_token.is_live(root, owner)
+        token_live = run_token.is_live(root, owner)
+        live = token_live
+        gone = _host_dead_basis(root, owner) if live else None
+        if gone is not None:
+            live = False
         if live and not co_tenant_owner._launcherless_halted(root, owner):
             return Verdict(LIVE, {})
         rdir = record_dir(root, owner)
@@ -67,6 +98,8 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None) -> Verdict:
     except (ValueError, OSError):
         return Verdict(LIVE, {})
     if marker is None:
+        if gone is not None:
+            return Verdict(CLEARED, {"basis": gone[1], "session_id": gone[0]})
         return Verdict(CLEARED, {})
     status = marker.get("status")
     if status == halted_run.STATUS_RESUMED:
@@ -85,13 +118,15 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None) -> Verdict:
         mtime = 0.0
     halt = marker.get("halted")
     payload = {"halted": halt, "sizing_rel": sizing_rel, "marker_mtime": mtime}
+    if gone is not None:
+        payload["host_gone"] = True
     dead = status == halted_run.STATUS_SUPERSEDED or halt in (HALT_DEPENDENTS_UNSTARTED, _HALT_CANCELLED)
     verdict = Verdict(DEAD if dead else LIVE, payload)
-    if not live and status == halted_run.STATUS_HALTED and rdir.parent.as_posix().endswith(RECORD_DIR_ROOT):
+    if not token_live and status == halted_run.STATUS_HALTED and rdir.parent.as_posix().endswith(RECORD_DIR_ROOT):
         if len(_VERDICTS) >= _VERDICTS_MAX:
             _VERDICTS.clear()
         _VERDICTS[key] = ((_stat_sig(live_path), _stat_sig(marker_path)), marker_path, verdict)
-    return verdict
+    return _with_undriven(verdict)
 
 
 def _run_landed(root: Path, run_id: str) -> Verdict:

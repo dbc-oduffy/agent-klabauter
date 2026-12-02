@@ -284,6 +284,7 @@ from typing import Callable, Mapping, NamedTuple, Optional, Sequence
 
 import yaml
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
 from coordinator_core.git.commit_trailers import _UUID_RE
 from coordinator_core.ops._sizing_citation import resolve_sizing_citation
@@ -302,6 +303,7 @@ from coordinator_core.ops.dispatch_emit.pathspec import (
     _declared_paths,
 )
 from coordinator_core.ops.dispatch_emit import chatty as _chatty
+from coordinator_core.ops.dispatch_emit import bg_isolation as _bg_isolation
 from coordinator_core.ops.dispatch_emit.halted_record_eviction import TEST_INFRA_HALT
 from coordinator_core.ops.dispatch_emit.run_artifacts import is_plan_dir as _is_plan_dir
 from coordinator_core.ops.dispatch_emit import baseline_reds as _baseline_reds
@@ -547,6 +549,7 @@ _AGENT_MODELS = {
     _TEST_AGENT_TYPE: "haiku",
     _COMMIT_AGENT_TYPE: "haiku",
     "coordinator:queue-grind-op-runner": "haiku",
+    "coordinator:lean-shell": "haiku",
     "coordinator:sizing-scout": "sonnet",
     "coordinator:exit-criterion-falsifier": "sonnet",
     "coordinator:falsifier-integrity-reviewer": "sonnet",
@@ -736,6 +739,13 @@ class MalformedAgentOverrideError(ValueError):
     write-target derivation would let a typo'd row silently dispatch under
     an agent the author never asked for.
     """
+
+
+class UndeclaredCodeEditRowError(ValueError):
+    """Raised when a ``change_kind: code-edit`` row whose ``writes`` is UNDECLARED reaches an executor brief.
+
+    The ask stage owes such a row to an in-run writes re-plan (``ask_stage.WRITES_UNDECLARED_AT_DISPATCH``);
+    an executor handed it can only stop on BLOCKED."""
 
 
 class UnroutableWorkKindRowError(ValueError):
@@ -1511,23 +1521,6 @@ def _row_agent_type(row: WaveRow) -> str:
 _AGENT_TYPE_HOST_DEGRADED = "host"
 _AGENT_TYPE_HOST_COORDINATOR = "coordinator"
 
-#: The one named roster `_degrade_agent_type` substitutes through on
-#: `agent_type_host == _AGENT_TYPE_HOST_DEGRADED`. `general-purpose` is the
-#: harness's own universal built-in (see `archive/specs/2026-08/2026-08-10-
-#: deny-unenumerated-agent-types-at-dispatch.md` AC3) -- the one agentType
-#: every host, coordinator-catered or not, can always resolve. Every
-#: `coordinator:*` type this module ever emits has a row here; a type absent
-#: from the roster (an explicit spine-row `agent_type:` override this module
-#: does not own, e.g. `coordinator:workflow-maker`) is left UNCHANGED rather
-#: than guessed -- see `_degrade_agent_type`.
-_HOST_NATIVE_AGENT_TYPE_ROSTER: dict[str, str] = {
-    _EXECUTOR_AGENT_TYPE: "general-purpose",
-    _ENRICHER_AGENT_TYPE: "general-purpose",
-    _TEST_AGENT_TYPE: "general-purpose",
-    _COMMIT_AGENT_TYPE: "general-purpose",
-}
-
-
 def resolve_agent_type_host(
     *,
     coordinator_agent_type_host: Optional[str] = None,
@@ -1584,13 +1577,23 @@ def check_agent_types_resolve(
     *,
     claude_plugin_root: Optional[str],
     agent_type_host: Optional[str],
+    loaded: Optional[frozenset] = None,
+    session_id: str = "",
 ) -> None:
-    """Refuse a script naming a ``coordinator:<name>`` agentType with no
-    ``<claude_plugin_root>/agents/<name>.md``. Pure stat calls. On a
-    host-degraded emit every surviving ``coordinator:`` agentType is refused
-    outright (degradation substitutes only rostered types; the host cannot
-    run the rest). Skipped when the plugin root is unset or absent: there is
-    nothing to resolve against."""
+    """Refuse a script naming a ``coordinator:<name>`` agentType the emitting session cannot spawn.
+
+    With ``loaded`` (the session's proven roster) every named type must be in it, whatever
+    ``agent_type_host`` says. Without it, a host-degraded emit refuses every ``coordinator:``
+    type, and any other emit refuses a type with no ``<claude_plugin_root>/agents/<name>.md``
+    (skipped when the plugin root is unset or absent). Pure stat calls."""
+    if loaded is not None:
+        absent = sorted({name for _, _, name in _code_agent_type_options(script)} - loaded)
+        if absent:
+            raise UnresolvedAgentTypeError(
+                f"refusing to write: this session has not loaded {', '.join(absent)}. "
+                f"Restart it with `coordinator --resume {session_id or '<id>'}`."
+            )
+        return
     if agent_type_host == _AGENT_TYPE_HOST_DEGRADED:
         survivors: dict[str, int] = {}
         for name in _COORDINATOR_AGENT_TYPE_RE.findall(script):
@@ -1599,9 +1602,8 @@ def check_agent_types_resolve(
         if survivors:
             listed = ", ".join(f"{n} ({c}x)" for n, c in sorted(survivors.items()))
             raise UnresolvedAgentTypeError(
-                f"refusing to write: host cannot resolve {listed}. Change the "
-                "row's agent_type, or set COORDINATOR_AGENT_TYPE_HOST=coordinator "
-                "if this host resolves the plugin."
+                f"refusing to write: host cannot resolve {listed}. "
+                f"Restart the session with `coordinator --resume {session_id or '<id>'}`."
             )
         return
     if not claude_plugin_root:
@@ -1622,44 +1624,97 @@ def check_agent_types_resolve(
 
 
 def _degrade_agent_type(agent_type: str, agent_type_host: Optional[str]) -> str:
-    """The ``agentType`` LITERAL to emit for ``agent_type`` given
-    ``agent_type_host`` -- never the ``model:`` literal, which callers must
-    keep resolving from the ORIGINAL ``agent_type`` (see ``_model_opt``
-    call sites below): a host-native substitution changes who runs the
-    row, never which charter tier's model it bills.
-
-    Unchanged unless ``agent_type_host`` is exactly
-    ``_AGENT_TYPE_HOST_DEGRADED``. On degrade, looks ``agent_type`` up in
-    ``_HOST_NATIVE_AGENT_TYPE_ROSTER``; a type absent from that roster (an
-    explicit row-level override this module does not own a host-native
-    mapping for) is returned UNCHANGED rather than guessed -- the run then
-    surfaces whatever refusal a real coordinator:-only type gets on a bare
-    host, which is honest; silently substituting an unregistered type would
-    not be.
-    """
-    if agent_type_host != _AGENT_TYPE_HOST_DEGRADED:
-        return agent_type
-    return _HOST_NATIVE_AGENT_TYPE_ROSTER.get(agent_type, agent_type)
+    """The ``agentType`` literal to emit for ``agent_type``: always the type itself. An unusable type
+    is rewritten at write time by ``resolve_script_agent_types``, never swapped for an all-tools one."""
+    return agent_type
 
 
-#: The narration line ``compose_script`` inserts ONCE, before any wave/
-#: commit/test phase, when it is composing under
-#: ``_AGENT_TYPE_HOST_DEGRADED``. A `log()` call, never a comment: an
-#: emitted script running host-degraded must read differently, to an
-#: operator watching the run, from one dispatching every phase's real
-#: coordinator:* charter -- see the identical "narrate the loss" posture at
-#: `_gitignore_degraded_narration`/`_no_test_scope_narration` elsewhere in
-#: this module. Never touches a `model:` literal -- see `_degrade_agent_
-#: type`.
 def _agent_type_host_degraded_narration() -> str:
     message = (
         "Agent-type host degradation: this run's agent_type_host resolved to "
-        f"{_AGENT_TYPE_HOST_DEGRADED!r}, so every coordinator:* agentType this "
-        "script would otherwise dispatch is substituted through the "
-        "host-native roster (general-purpose) instead -- this session cannot "
-        "resolve a coordinator:* agentType. model: literals are unaffected."
+        f"{_AGENT_TYPE_HOST_DEGRADED!r}; the write proceeds only when this session's loaded "
+        "agent types cover every coordinator:* agentType below."
     )
     return f"  log({_js_string_literal(message)});"
+
+
+_AGENT_TYPE_OPTION_RE = re.compile(r"""agentType:\s*(["'])(coordinator:[A-Za-z0-9._-]+)\1""")
+_META_BLOCK_RE = re.compile(r"^export const meta = \{.*?^\};\n", re.MULTILINE | re.DOTALL)
+
+
+def _code_agent_type_options(script: str) -> list:
+    """``(start, end, type)`` of each ``agentType: 'coordinator:x'`` option in code position;
+    one inside a string, template text or comment (a prompt quoting an option) is not listed."""
+    from coordinator_core.hooks.block_workflow_unmodeled_agent import _scan_masks
+
+    if "agentType" not in script:
+        return []
+    string_mask, comment_mask = _scan_masks(script)
+    return [
+        (m.start(2), m.end(2), m.group(2))
+        for m in _AGENT_TYPE_OPTION_RE.finditer(script)
+        if not string_mask[m.start()] and not comment_mask[m.start()]
+    ]
+
+
+def _plugin_agent_types(claude_plugin_root: Optional[str]) -> Optional[frozenset]:
+    """``coordinator:<stem>`` for each definition under the plugin root's ``agents/``; None without one."""
+    if not claude_plugin_root:
+        return None
+    agents_dir = Path(claude_plugin_root) / "agents"
+    if not agents_dir.is_dir():
+        return None
+    return frozenset(f"coordinator:{p.stem}" for p in agents_dir.glob("*.md"))
+
+
+def resolve_script_agent_types(
+    script: str,
+    *,
+    session_id: str,
+    claude_plugin_root: Optional[str],
+    agent_type_host: Optional[str],
+) -> tuple:
+    """``(script, loaded)``: every literal ``coordinator:`` agentType option the emitting session cannot
+    spawn is rewritten through ``substitute_agent_type``, its ``model:`` kept, with one ``log()`` line
+    per substitution after the ``meta`` block. ``loaded`` is the session's proven roster, else None.
+    A box with neither a proven roster nor a plugin install is left to ``check_agent_types_resolve``."""
+    from coordinator_core.agent_types import loaded_agent_types, substitute_agent_type
+
+    loaded = loaded_agent_types(session_id) if session_id else None
+    on_disk = _plugin_agent_types(claude_plugin_root)
+    if loaded is None and on_disk is None:
+        return script, None
+    if loaded is None and agent_type_host == _AGENT_TYPE_HOST_DEGRADED:
+        return script, None
+    options = _code_agent_type_options(script)
+    swaps: dict = {}
+    for _, _, name in options:
+        if name in swaps:
+            continue
+        swaps[name] = substitute_agent_type(
+            name, on_disk=on_disk or (), loaded=loaded, plugin_root=claude_plugin_root
+        )
+        if swaps[name] is None:
+            raise UnresolvedAgentTypeError(
+                f"refusing to write: no usable substitute for {name}. "
+                f"Restart the session with `coordinator --resume {session_id or '<id>'}`."
+            )
+    pieces, cursor = [], 0
+    for start, end, name in options:
+        pieces.extend((script[cursor:start], swaps[name]))
+        cursor = end
+    pieces.append(script[cursor:])
+    rewritten = "".join(pieces)
+    notes = "".join(
+        f"log({_js_string_literal(f'Agent type substituted: {old} -> {new}')});\n"
+        for old, new in sorted(swaps.items())
+        if new != old
+    )
+    if notes:
+        meta = _META_BLOCK_RE.search(rewritten)
+        at = meta.end() if meta else 0
+        rewritten = rewritten[:at] + notes + rewritten[at:]
+    return rewritten, loaded
 
 
 _TEST_PHASE_TITLE = "Scoped test run"
@@ -1974,7 +2029,7 @@ _LIVE_PM_DIRECTION_CLAUSE = (
 #: path the harness itself denies Write on, is written by the heredoc fallback
 #: ``agent_sidecar.sidecar_clause`` closes every prompt with. A CLI a row
 #: legitimately runs (a memo send, a probe, a record writer) writes its output
-#: with no record either, so the clause names the re-save that records it.
+#: with no record either, so the clause names the claim op that records it.
 _WRITE_TOOL_ONLY_CLAUSE = (
     "Make every file change with the Write, Edit, MultiEdit or NotebookEdit "
     "tools, never through Bash (no `sed -i`, heredoc redirection, or script "
@@ -1983,7 +2038,10 @@ _WRITE_TOOL_ONLY_CLAUSE = (
     "denies the Write tool on, handled as the sidecar line at the end of this "
     "prompt says. Reading files through Bash is fine. A file a CLI you run "
     "writes into your footprint is unclaimed (it carries no recorded write): "
-    "Read it, then Write it back unchanged with the Write tool."
+    "after the CLI exits, claim a declared path with `coordinator-invoke "
+    "dispatch.claim_cli_write "
+    "'{\"run_id\":..,\"row_id\":..,\"path\":..,\"cli\":..,\"agent_id\":..}'`, "
+    "never by reading it back through Write."
 )
 
 #: Every dispatched agent's heavy UE launch is hard-denied
@@ -2874,32 +2932,22 @@ _SCRATCH_HYGIENE_CLAUSE = (
 )
 
 
-_LANDING_EXPORT_MODULE = "coordinator_core.ops.dispatch_emit.landing_export"
-# Runs a command in a full tree at a sha (shared cache entry, built once): the engine's own base-run route.
-_BASELINE_EXPORT_MODULE = "coordinator_core.testing.baseline_export"
-
-
 def _foreign_red_clause() -> str:
-    """The executor-facing rule for a test that is red in the shared worktree.
-
-    The landing export holds HEAD plus only the bytes this row writes, so a target that is
-    green there was broken by a peer's uncommitted edit, not by this row.
-    """
+    """The executor-facing rule for a test that is red in the shared worktree."""
     return (
-        "A target red in the worktree and also red at committed HEAD "
-        f"(`python -m {_BASELINE_EXPORT_MODULE} --sha <HEAD's 40-hex sha from git rev-parse HEAD> -- <the target's test command>`) "
-        "is not yours: a peer's uncommitted edit or a pre-existing red. Report it in your summary, and it is not a BLOCKED."
+        "A target red in the live tree whose failure names a path a peer holds uncommitted "
+        "is not yours: report it in your summary with the holders and the EM's remedy line "
+        "(pause the holders and commit, or wait until they end; then re-run the same command), "
+        "and it is not a BLOCKED. Measure nothing at base and copy no tree."
     )
 
 
 def _isolated_arm_build_clause() -> str:
-    """Every arm's fix is built against HEAD in an export, then ported into the live tree as its own hunks."""
+    """Every arm's fix is built and tested in the live tree, as its own hunks."""
     return (
-        "Build against HEAD, never on a peer's dirt: a footprint path another run has "
-        "uncommitted lines in is not rebuilt wholesale. Export your writes at HEAD "
-        f"(`python -m {_LANDING_EXPORT_MODULE} scratch/arm-<row> <your writes...>`), "
-        "build and test the fix there, then Edit only your own hunks into the live path "
-        "so a peer's lines survive. The landed blob is HEAD plus your hunks."
+        "Build in the live tree and test it there: a footprint path another run has "
+        "uncommitted lines in is not rebuilt wholesale. Edit only your own hunks into the "
+        "live path so a peer's lines survive. Clone, export or copy no tree."
     )
 
 
@@ -2925,7 +2973,9 @@ def _stop_rule_clause() -> str:
         "the status your summary honestly records (a stop rule that fires "
         "before you changed anything is still DONE, not BLOCKED) and then "
         f"end your reply with one further line: `{_STOP_RULE_TOKEN}: "
-        "<the rule, quoted, and what made it fire>`. The run commits this "
+        "rule_id=<the rule's id or short name> | threshold=<the rule, quoted: "
+        "the limit it sets> | observed=<the measured value that crossed it>`, "
+        "all three stated on that one line. The run commits this "
         "wave and then halts; nothing after it is yours to start. Use that "
         "line only when the measured condition refutes the premise the "
         "FOLLOWING waves run on. Two outcomes are not a fired stop rule and "
@@ -2986,6 +3036,18 @@ def _declared_scope_block(row: WaveRow) -> str:
     `plan-task-brief` CLI (DoE's `_write_briefs`); the row's full prompt,
     scope included, is composed and inlined into the emitted script here.
     """
+    if (
+        row.writes is UNDECLARED
+        and getattr(row, "change_kind", None) == "code-edit"
+        and not row.writes_under
+        and not any(
+            isinstance(e, Mapping) and e.get("gate_kind") == "epistemic-premise" for e in (row.depends_on or ())
+        )
+    ):
+        raise UndeclaredCodeEditRowError(
+            f"row {row.id}: a code-edit row with UNDECLARED writes is never handed to an executor; "
+            "the ask stage owes it to a writes re-plan"
+        )
     if row.writes is UNDECLARED:
         block = (
             "This chunk's `writes:` is UNDECLARED -- there is no authoritative "
@@ -3232,15 +3294,109 @@ def _symbol_context_block(ctx) -> str:
     return "\n".join([SYMBOL_CONTEXT_HEADING, *lines])
 
 
-def _row_excerpts_for(repo_root, head: Optional[str], cache: dict, rows=None, plan_path: Optional[str] = None):
+_ROW_BODY_FN = "_rowBody"
+_REFERENCE_FIRST_LINE_MAX = 200
+
+
+def _plan_reference(repo_root, plan_path: Optional[str], rows) -> Optional[dict]:
+    """The plan's row bodies as engine readers under ``scratch/stage-readers``: ``{path, sha256, ids, parts}``, or None when they cannot be.
+
+    ``sha256`` is the plan file's content hash; ``ids`` the rows a reader carries. Each part is ``{path, sha256, bytes}`` of one
+    reader's ASCII-JSON text (``{i, plan_sha256, rows: [[id, seq, text], ...]}``), cut so its reader script fits
+    ``READER_MAX_BYTES``; a body too large for one part continues in the next under a higher ``seq``. Never raises for an
+    unreadable plan or an unwritable reader root: the caller then keeps the body inline."""
+    import hashlib
+
+    from coordinator_core.ops.dispatch_emit import reply_sidecar as _rs
+
+    if not plan_path or repo_root is None or Path(plan_path).is_absolute():
+        return None
+    root = Path(repo_root)
+    try:
+        plan_sha = hashlib.sha256((root / plan_path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+    entries = [
+        (row.id, row.body.rstrip("\n"))
+        for row in rows
+        if isinstance(row.body, str) and row.body and _row_source_plan(row) is None
+    ]
+    budget = _rs.READER_MAX_BYTES - 1024
+    parts: list = []
+    queue = [(rid, 0, text) for rid, text in entries]
+    try:
+        while queue:
+            batch: list = []
+            while queue:
+                rid, seq, text = queue[0]
+                take = len(text)
+                while True:
+                    trial = [*batch, [rid, seq, text[:take]]]
+                    raw = _rs.canonical_json({"i": len(parts), "plan_sha256": plan_sha, "rows": trial}).encode("ascii")
+                    size = len(_rs.reader_script(raw.decode("ascii")))
+                    if size <= budget or take == 0:
+                        break
+                    take = int(take * budget / size * 0.9)
+                if take == 0:
+                    if not batch:
+                        return None
+                    break
+                batch = trial
+                queue.pop(0)
+                if take < len(text):
+                    queue.insert(0, (rid, seq + 1, text[take:]))
+                    break
+            raw = _rs.canonical_json({"i": len(parts), "plan_sha256": plan_sha, "rows": batch}).encode("ascii")
+            _rs._ensure_reader(root, raw, _rs._reader_body(raw))
+            sha = hashlib.sha256(raw).hexdigest()
+            parts.append({"path": _rs.reader_rel(sha), "sha256": sha, "bytes": len(raw)})
+    except (OSError, ValueError):
+        return None
+    return {"path": plan_path, "sha256": plan_sha, "ids": frozenset(rid for rid, _ in entries), "parts": parts}
+
+
+def _referenced_body_block(block: str, row: WaveRow, plan_path: str, ref: dict) -> str:
+    """``block`` (an `excerpt_block` over ``row.body``) with the row body swapped for a reference line and the run-time `_rowBody` splice; ``block`` itself when no reader carries the row."""
+    from coordinator_core.ops.dispatch_emit import row_excerpts as _rx
+
+    body = row.body.rstrip("\n")
+    if row.id not in ref["ids"]:
+        return block
+    capped = _rx._cap(body, _rx.EXCERPT_MAX_BYTES // 2, full_text_pointer(plan_path, row.id))
+    prefix = f"{_rx.EXCERPT_HEADING}\n{capped}\n"
+    if not block.startswith(prefix):
+        return block
+    first = next((ln.strip() for ln in body.split("\n") if ln.strip()), "")[:_REFERENCE_FIRST_LINE_MAX]
+    splice = f"{_SHARED_PATH_MARKER_DELIM}{_ROW_BODY_FN}({_js_string_literal(row.id)}){_SHARED_PATH_MARKER_DELIM}"
+    reference = (
+        f"Row `{row.id}` of `{plan_path}` (plan sha256 {ref['sha256']}); its first line: {first}\n"
+        f"Its full body follows, read from the plan at run time:\n{splice}"
+    )
+    return f"{_rx.EXCERPT_HEADING}\n{reference}\n{block[len(prefix):]}"
+
+
+def _row_excerpts_for(
+    repo_root, head: Optional[str], cache: dict, rows=None, plan_path: Optional[str] = None
+) -> Callable[[WaveRow], Optional[str]]:
     """A ``WaveRow -> excerpt block + symbol-context block`` provider sharing one span cache.
 
     Scans each distinct written or read ``.py`` file once; ``symbol_context.lookup`` runs once per
     compose, lazily on the first row, over ``rows`` (a row outside ``rows`` is looked up alone).
-    Without a ``repo_root`` there is no file to scan and the provider yields ``None``."""
+    Without a ``repo_root`` there is no file to scan and the provider yields ``None``.
+
+    A row whose body the plan file carries verbatim as a `body: |` block gets a reference line and a run-time
+    `_rowBody(<id>)` splice instead of the body text; ``provider.plan_reference()`` is the plan's reader handles
+    once any row did, else None."""
     if repo_root is None:
         return lambda row: None
     looked: dict = {}
+    held: dict = {}
+    used: dict = {}
+
+    def reference(row: WaveRow) -> Optional[dict]:
+        if "ref" not in held:
+            held["ref"] = _plan_reference(repo_root, plan_path, list(rows) if rows else [row])
+        return held["ref"]
 
     def provide(row: WaveRow) -> str:
         if not looked:
@@ -3254,8 +3410,15 @@ def _row_excerpts_for(repo_root, head: Optional[str], cache: dict, rows=None, pl
         block = excerpt_block(
             row.body, paths, repo_root, (head or "unrecorded")[:12], cache, plan_path, row.id
         )
+        ref = reference(row) if plan_path else None
+        if ref is not None:
+            swapped = _referenced_body_block(block, row, plan_path, ref)
+            if swapped is not block:
+                used["ref"] = ref
+                block = swapped
         return block + "\n\n" + _symbol_context_block(looked.get(row.id))
 
+    provide.plan_reference = lambda: used.get("ref")
     return provide
 
 
@@ -4391,7 +4554,7 @@ def _surface_pathspec(surface: Optional[Sequence[str]]) -> str:
 _OUT_OF_SCOPE_CLAUSE = (
     "A failure, error or unhandled exception raised by a file that is neither in the edited set "
     "nor one of the targets you ran belongs to a peer: list it under summary as out-of-scope, never "
-    "count it in tests_failed or let it set status fail, and do not re-run it in the baseline export."
+    "count it in tests_failed or let it set status fail, and do not re-run it."
 )
 
 
@@ -4400,20 +4563,19 @@ def _baseline_context_clause(
 ) -> str:
     """The `BASELINE_CONTEXT` block that turns on the runner's baseline attribution.
 
-    DoE's test-runner re-runs its own failures in an export of `run_base_sha` and buckets them
-    `pre_existing`/`caused`/`unverified`; `_tests_status_expr` reads that back. `diff_files` is
-    the runner's to fill: the run's diff does not exist when the script is composed.
+    DoE's test-runner buckets its failures `caused` or peer-held foreign in the live tree;
+    `_tests_status_expr` reads that back. `diff_files` is the runner's to fill: the run's diff
+    does not exist when the script is composed.
     """
     block = json.dumps({"run_base_sha": run_base_sha, "diff_files": [], "failing_ids": []})
     return (
         "Attribute every failure per coordinator/docs/wiki/reviewer-pipeline/test-runner-baseline-attribution.md; "
         f"fill diff_files from {_edited_set_listing(run_base_sha, surface, review_terminal)}.\n"
         f"BASELINE_CONTEXT\n```json\n{block}\n```\n"
-        "For every id you labelled `caused`, re-run only those ids at the run base with "
-        f"`python -m {_BASELINE_EXPORT_MODULE} --sha {run_base_sha} -- <your test command, only those ids>`, "
-        "and list in `baseline.evidence` the ids that were red in that run. "
-        "A caused id green at the run base stays caused, never `baseline.foreign`. "
-        "A failed export leaves the ids `caused`.\n"
+        "Re-run nothing at the run base and copy no tree: an id whose failure names a path a peer holds "
+        "uncommitted is `baseline.foreign` and goes in `baseline.evidence` with its holders and the EM's "
+        "remedy line (pause the holders and commit, or wait until they end; then re-run). Every other "
+        "red id stays `caused`.\n"
     )
 
 
@@ -5159,6 +5321,34 @@ def _accepted_seed(
     return {**seed, **run_accept_partial.read([Path(run_dir)])}
 
 
+def _satisfied_seed(
+    record_dir: Optional[Path],
+    repo_root: Optional[str | Path],
+    run_id: Optional[str],
+    plan_text: Optional[str] = None,
+) -> dict:
+    """``{chunk id: reason}`` for each row of the resumed run's ``returns.json`` whose recorded reply is
+    already satisfied (`ask_contract.satisfied_holders_accepted`), so its dependents start on the refire.
+    Empty when no run is nameable or the record is unreadable. Reads only."""
+    run_dir = record_dir
+    if run_dir is None and repo_root is not None:
+        named = run_id or (_halted_run_of_plan(repo_root, plan_text) if plan_text else None)
+        run_dir = Path(repo_root) / _record_dir_root() / named if named else None
+    if run_dir is None:
+        return {}
+    from coordinator_core.ops.dispatch_emit.ask_contract import satisfied_holders_accepted
+
+    try:
+        returns = json.loads((Path(run_dir) / "returns.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(returns, dict):
+        return {}
+    return satisfied_holders_accepted(
+        {cid: v.get("text") for cid, v in returns.items() if isinstance(v, dict)}
+    )
+
+
 def _halted_run_of_plan(repo_root: str | Path, plan_text: str) -> Optional[str]:
     """The halted run id the plan's ``sizing_object`` refire resumes, else None."""
     from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
@@ -5185,6 +5375,64 @@ def _planned_partial_seed(plan_text: Optional[str]) -> dict:
     }
 
 
+def _holder_owed_seed(
+    plan_text: Optional[str], plan_path: Optional[str], repo_root: Optional[str | Path]
+) -> dict:
+    """``{row id: {act, fingerprint}}`` for each spine row that owes an EM act: an em-performed row or an
+    executor row with an EM-run acceptance half. ``fingerprint`` is `ask_contract.holder_fingerprint` of the
+    row as the plan stands now (its recorded em-discharge entry, no landed commit). Empty without plan text."""
+    if not plan_text:
+        return {}
+    from coordinator_core.ops.dispatch_emit.ask_contract import holder_fingerprint
+    from coordinator_core.ops.dispatch_emit.em_only_act import em_run_acceptance_half, row_is_em_performed
+    from coordinator_core.ops.plan_tasks_mutate import read_em_discharges
+    from coordinator_core.ops.plan_tasks_render import load_rows
+
+    discharged: dict = {}
+    if plan_path:
+        plan_file = Path(plan_path)
+        if not plan_file.is_absolute() and repo_root is not None:
+            plan_file = Path(repo_root) / plan_file
+        discharged = read_em_discharges(plan_file)
+    seed: dict = {}
+    for row in load_rows(plan_text).rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            continue
+        half = em_run_acceptance_half(row)
+        if half is not None:
+            act = f"run {half} after the code lands"
+        elif row_is_em_performed(row):
+            act = "perform its EM-only act"
+        else:
+            continue
+        seed[row["id"]] = {"act": act, "fingerprint": holder_fingerprint(row, discharged.get(row["id"]), None)}
+    return seed
+
+
+#: JS reading the owed map of the held rows: the compose-time `_holderOwed` seed, then the staged manifest's
+#: em-performed owed entries (an ask run stages its rows at runtime). `{id: {act, fingerprint}}`.
+_HOLDER_OWED_JS = (
+    "  function _holderOwedActs() {\n"
+    "    const m = Object.assign({}, _holderOwed);\n"
+    "    let ow = [];\n"
+    "    try { ow = (_manifest && !_manifest.error && Array.isArray(_manifest.owed)) ? _manifest.owed : []; } catch (e) { ow = []; }\n"
+    "    for (const o of ow) {\n"
+    "      if (!o || o.reason !== 'em-performed' || (String(o.id) in m)) continue;\n"
+    "      const act = String(o.detail ?? '').replace(/;\\s*then\\s+plan\\.tasks\\.mutate[\\s\\S]*$/, '').replace(/^EM:\\s*/, '').trim();\n"
+    "      m[String(o.id)] = { act: act || 'its EM act', fingerprint: typeof o.holder_fingerprint === 'string' ? o.holder_fingerprint : null };\n"
+    "    }\n"
+    "    return m;\n"
+    "  }\n"
+    "  function _heldHolderRecord() {\n"
+    "    const owed = _holderOwedActs();\n"
+    "    const by = [...new Set(Object.keys(_heldBy).map((i) => _heldBy[i]))].filter((h) => h in owed);\n"
+    "    const fps = {};\n"
+    "    for (const h of by) { if (owed[h].fingerprint) fps[h] = owed[h].fingerprint; }\n"
+    "    return { owedHolders: by, owed: Object.fromEntries(by.map((h) => [h, owed[h].act])), fingerprints: fps };\n"
+    "  }\n"
+)
+
+
 #: Folds every checkpoint-withheld path and its reason into the halt (string reason or typed
 #: record), so a halted run never leaves a withheld path unnamed. Runs after the last `_halted` writer.
 _HALT_NAMES_WITHHELD_JS = (
@@ -5200,7 +5448,9 @@ _HALT_NAMES_WITHHELD_JS = (
 
 def _held_halt_record_js() -> str:
     """JS lifting a bare held-dependents `_halted` into the typed halt whose `next_action` detail names the accept_partial revise form."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import ACCEPT_PARTIAL_FORM, HALT_DEPENDENTS_UNSTARTED
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        ACCEPT_PARTIAL_FORM, HALT_DEPENDENTS_UNSTARTED, HOLDER_FINGERPRINT_FIELD,
+    )
     from coordinator_core.ops.dispatch_emit.halt_refire import NEEDS_DOWNSTREAM_PREFIX
 
     head, tail = ACCEPT_PARTIAL_FORM.format(run_id="@@").split("@@")
@@ -5209,12 +5459,18 @@ def _held_halt_record_js() -> str:
         "  if (_haltedByHold && typeof _halted === 'string' && typeof _runId === 'string') {\n"
         "    const _heldReason = _halted;\n"
         "    const _downHolders = Object.keys(_needsDownstream);\n"
+        "    const _holderRec = _heldHolderRecord();\n"
+        "    const _owedActs = _holderRec.owedHolders.map((h) => h + ': ' + _holderRec.owed[h] "
+        "+ ' then plan.tasks.mutate em-discharge ' + h).join('; ');\n"
         f"    _halted = {{ halted: {json.dumps(HALT_DEPENDENTS_UNSTARTED)}, reason: _heldReason, "
         "sizing: typeof _sizingRel === 'undefined' ? null : _sizingRel, run_id: _runId, "
         f"next_action: _downHolders.length ? {json.dumps(NEEDS_DOWNSTREAM_PREFIX)} + ' ' + _heldReason + "
         "'. A refire reproduces the hold: perform what each holder needs, record it (plan.tasks.mutate verb em-discharge "
         "for ' + _downHolders.join(', ') + '), then refire.' "
+        ": _holderRec.owedHolders.length ? _heldReason + '; owed: ' + _owedActs "
+        "+ '; then re-fire (a re-fire before the holder changes is refused)' "
         f": _heldReason + '; to start them over a PARTIAL holder: ' + {form} + ', then re-fire', "
+        f"...(Object.keys(_holderRec.fingerprints).length ? {{ {HOLDER_FINGERPRINT_FIELD}: _holderRec.fingerprints }} : {{}}), "
         "toString() { return this.reason; } };\n"
         "  }"
     )
@@ -5254,6 +5510,8 @@ def _run_row_helper_js(
     repo_root: Optional[str | Path] = None,
     widened_seed: Optional[Mapping[str, str]] = None,
     accepted_seed: Optional[Mapping[str, str]] = None,
+    satisfied_seed: Optional[Mapping[str, str]] = None,
+    holder_seed: Optional[Mapping[str, Mapping[str, str]]] = None,
 ) -> str:
     """The ONE shared ``_runRow`` async function every DAG node's own
     ``_rows[id] = _runRow(...)`` registration calls (§ Design D4).
@@ -5287,7 +5545,10 @@ def _run_row_helper_js(
     re-runs a superset of every per-row scope, so a per-row ``verify:`` agent
     would repeat a result it already decides.
     """
-    verify_agent_type = _js_string_literal(
+    from coordinator_core.ops.dispatch_emit.ask_contract import already_satisfied_js_regexes
+
+    _satisfied_js = already_satisfied_js_regexes()
+    verify_agent_type =_js_string_literal(
         _degrade_agent_type(_TEST_AGENT_TYPE, agent_type_host)
     )
     verify_push = (
@@ -5343,9 +5604,19 @@ def _run_row_helper_js(
         f"  const _DEP_ANY_STATUS_RE = {_ANY_STATUS_JS_RE};\n"
         f"  const _DEP_PARTIAL_RE = {_PARTIAL_STATUS_JS_RE};\n"
         f"  const _acceptPartial = {json.dumps(dict(accepted_seed or {}))};\n"
+        f"  const _satisfiedSeed = {json.dumps(dict(satisfied_seed or {}))};\n"
+        f"  const _holderOwed = {json.dumps({k: dict(v) for k, v in (holder_seed or {}).items()})};\n"
+        f"  const _SAT_CLAIM_RE = {_satisfied_js[0]};\n"
+        f"  const _SAT_REFUSAL_RE = {_satisfied_js[1]};\n"
+        "  const _satisfiedReply = (r) => {\n"
+        "    const raw = typeof r === 'string' ? r : (r != null && typeof r.text === 'string' ? r.text : '');\n"
+        "    return _SAT_CLAIM_RE.test(raw) && !_SAT_REFUSAL_RE.test(raw);\n"
+        "  };\n"
         f"  const _DEP_BLOCKED_RE = {_BLOCKED_STATUS_JS_RE};\n"
         f"  const _GATE_OWED_RE = {GATE_OWED_JS_RE};\n"
         f"  const _CHECKPOINT_RE = {_CHECKPOINT_JS_RE};\n"
+        f"  const _BG_REFUSAL_RE = {_BG_REFUSAL_JS_RE};\n"
+        f"  const _headOf = (t) => {{ const i = t.search({_INBAND_HEAD_JS_RE}); return i > 0 ? t.slice(0, i) : t; }};\n"
         "  const _contOf = {};\n"
         f"{_CONT_TEXT_JS}"
         # The structured reply line is the only gate-owed signal; a BLOCKED reply
@@ -5398,14 +5669,18 @@ def _run_row_helper_js(
         "    }\n"
         "    return pathOnly ? 'blocker report ' + pathOnly.slice(0, 500) : '';\n"
         "  }\n"
-        "  function _heldDependentsReason() {\n"
+        + _HOLDER_OWED_JS
+        + "  function _heldDependentsReason() {\n"
         "    const ids = Object.keys(_heldBy);\n"
         "    if (!ids.length) return null;\n"
         "    const by = [...new Set(ids.map((i) => _heldBy[i]))];\n"
         "    const why = by.filter((h) => _chunkReason[h] && !(h in _heldBy)).map((h) => h + ': ' + _chunkReason[h]);\n"
         "    const down = Object.keys(_needsDownstream).filter((h) => by.includes(h))"
         ".map((h) => h + ' needs ' + _needsDownstream[h] + ', downstream of it: em-discharge ' + h);\n"
-        "    return 'dependents unstarted: ' + ids.join(', ') + ' (held by ' + by.join(', ') + ')' "
+        "    const _owedActs = _holderOwedActs();\n"
+        "    const _byNamed = by.map((h) => (h in _owedActs && !(h in _needsDownstream)) "
+        "? h + ' (owes: ' + _owedActs[h].act + '; em-discharge ' + h + ')' : h);\n"
+        "    return 'dependents unstarted: ' + ids.join(', ') + ' (held by ' + _byNamed.join(', ') + ')' "
         "+ (why.length ? '; ' + why.join('; ') : '') + (down.length ? '; ' + down.join('; ') : '');\n"
         "  }\n"
         f"  const _TR_VERDICT_RE = {_TEST_VERDICT_JS_RE};\n"
@@ -5448,18 +5723,19 @@ def _run_row_helper_js(
         "      return false;\n"
         "    }\n"
         "    const xr = await _rowById[x];\n"
-        "    const xt = JSON.stringify(xr ?? null);\n"
+        "    const xt = _headOf(JSON.stringify(xr ?? null));\n"
         "    return xr != null && !_DEP_NON_DONE_RE.test(xt) && _DEP_ANY_STATUS_RE.test(xt);\n"
         "  }\n"
         "  async function _depBlocker(deps, results, id) {\n"
         "    for (let i = 0; i < results.length; i++) {\n"
         "      const r = results[i];\n"
-        "      const t = JSON.stringify(r ?? null);\n"
+        "      const t = _headOf(JSON.stringify(r ?? null));\n"
         "      const settled = typeof r === 'string' && r.startsWith('ROUTED-OUT:');\n"
         "      const _o = r != null ? _gateOwedOrPytestOf(t) : null;\n"
         "      if (_o && _owedReleases(_o, id)) continue;\n"
         "      if (_o && await _owedDischarged(_o, id, _rowIdOf.get(deps[i]))) continue;\n"
         "      if (r != null && Object.hasOwn(_acceptPartial, _rowIdOf.get(deps[i])) && _DEP_PARTIAL_RE.test(t) && !_DEP_BLOCKED_RE.test(t)) continue;\n"
+        "      if (r != null && (Object.hasOwn(_satisfiedSeed, _rowIdOf.get(deps[i])) || _satisfiedReply(r))) continue;\n"
         "      if (r == null || _DEP_NON_DONE_RE.test(t) || "
         "(!settled && !_DEP_ANY_STATUS_RE.test(t) && _trVerdictOf(t) !== 'pass')) {\n"
         "        return _rowIdOf.get(deps[i]) || '?';\n"
@@ -5526,7 +5802,7 @@ def _run_row_helper_js(
         "      result = await run();\n"
         "      let _ckpts = 0;\n"
         "      for (;;) {\n"
-        "        const _ck = _CHECKPOINT_RE.exec(typeof result === 'string' ? result : JSON.stringify(result ?? null));\n"
+        "        const _ck = _CHECKPOINT_RE.exec(_headOf(typeof result === 'string' ? result : JSON.stringify(result ?? null)));\n"
         "        if (!_ck) break;\n"
         f"        if (!(id in _contOf) || _ckpts >= {MAX_CONTINUATIONS}) {{\n"
         "          result = 'PARTIAL: executor checkpointed ' + _ckpts + ' continuation(s) without finishing; last checkpoint ' + _ck[1];\n"
@@ -5595,7 +5871,7 @@ def _run_row_helper_js(
         "Reply with ONLY one line describing that earlier reply: DONE: <one-line reason>, PARTIAL: <one-line reason> or "
         "BLOCKED: <one-line reason> (BLOCKED only if the earlier reply itself reports a blocker). "
         f"Your earlier reply was:\\n' + _raw.slice(0, {STATUS_REASK_PRIOR_CAP}), "
-        f"{{ label: 'status-reask:' + id, {_model_opt(_EXECUTOR_AGENT_TYPE)}, effort: 'low' }});\n"
+        f"{{ label: 'status-reask:' + id, agentType: {_js_string_literal(_EXECUTOR_AGENT_TYPE)}, {_model_opt(_EXECUTOR_AGENT_TYPE)}, effort: 'low' }});\n"
         "        const _rt = typeof _re === 'string' ? _re : JSON.stringify(_re ?? null);\n"
         f"        if ({_ANY_STATUS_JS_RE}.test(_rt) && !{_BLOCKED_STATUS_JS_RE}.test(_rt)) {{ result = _re; _text = JSON.stringify(result); _noStatusHead = ''; }}\n"
         # A non-empty finished report whose re-ask came back empty or BLOCKED grades PARTIAL on the
@@ -5608,19 +5884,20 @@ def _run_row_helper_js(
         "      } catch (e) {}\n"
         "    }\n"
         "    let incomplete = false;\n"
-        f"    if ({_NON_DONE_STATUS_JS_RE}.test(_text) || (_pytestLegOwed(_text) && !{_BLOCKED_STATUS_JS_RE}.test(_text))) {{\n"
-        "      const _owed = _gateOwedOrPytestOf(_text);\n"
+        "    const _hd = _headOf(_text);\n"
+        f"    if ({_NON_DONE_STATUS_JS_RE}.test(_hd) || (_pytestLegOwed(_hd) && !{_BLOCKED_STATUS_JS_RE}.test(_hd))) {{\n"
+        "      const _owed = _gateOwedOrPytestOf(_hd);\n"
         f"      if (_owed) {{ {GATE_OWED_VAR}[id] = _owed; }}\n"
         f"      else if (_reaskPartial) {{ {CHUNK_REASON_VAR}[id] = _reasonOf(result); }}\n"
         "      else {\n"
         f"        {CHUNK_REASON_VAR}[id] = _reasonOf(result);\n"
-        f"        if ({_BLOCKED_STATUS_JS_RE}.test(_text)) _blockedChunks.push(id);\n"
+        f"        if ({_BLOCKED_STATUS_JS_RE}.test(_hd)) _blockedChunks.push(id);\n"
         "        _incompleteChunks.push(id);\n"
         "        incomplete = true;\n"
         "      }\n"
-        "    } else if (!" + f"{_ANY_STATUS_JS_RE}.test(_text)) {{\n"
-        "      const _tv = _trVerdictOf(_text);\n"
-        "      const _abstain = _tv ? null : _abstainOf(_text);\n"
+        "    } else if (!" + f"{_ANY_STATUS_JS_RE}.test(_hd)) {{\n"
+        "      const _tv = _trVerdictOf(_hd);\n"
+        "      const _abstain = _tv ? null : _abstainOf(_hd);\n"
         "      if (_abstain !== null) {\n"
         "        _incompleteChunks.push(id);\n"
         f"        {CHUNK_REASON_VAR}[id] = 'executor abstained' + (_abstain ? ': ' + _abstain : '');\n"
@@ -5638,15 +5915,26 @@ def _run_row_helper_js(
         "        incomplete = true;\n"
         "      }\n"
         "    }\n"
-        f"    if (_rowFailed || ({_STOP_RULE_JS_RE}.test(_text) && !{_ROW_LOCAL_BLOCK_JS_RE}.test(_text))) {{\n"
+        f"    if (_rowFailed || ({_STOP_RULE_JS_RE}.test(_hd) && !{_ROW_LOCAL_BLOCK_JS_RE}.test(_hd))) {{\n"
         "      _stoppedBy.push(id);\n"
         "      _stoppedText[id] = _text;\n"
         "      const _haltWhy = _rowFailed ? _rowFailReason : id;\n"
         "      if (plan) {\n"
         "        _haltedPlans.add(plan);\n"
         "        if (!_haltedPlanReasons.has(plan)) _haltedPlanReasons.set(plan, _haltWhy);\n"
-        "      } else {\n"
+        "      } else if (!(_halted && typeof _halted === 'object')) {\n"
         "        _halted = _haltWhy;\n"
+        "      }\n"
+        "    }\n"
+        "    if (incomplete && _BG_REFUSAL_RE.test(_text)) {\n"
+        "      if (_halted && typeof _halted === 'object' && _halted.halted === " + _BG_HALT_KIND_JS + ") {\n"
+        "        if (!_halted.stopped_rows.includes(id)) _halted.stopped_rows.push(id);\n"
+        "      } else {\n"
+        f"        const _bp = {_BG_PATH_JS_RE}.exec(_text);\n"
+        "        _halted = { halted: " + _BG_HALT_KIND_JS + ", "
+        "reason: 'row ' + id + ' was refused by the harness background-session isolation guard' + (_bp ? ' on ' + _bp[1] : ''), "
+        "sizing: typeof _sizingRel === 'undefined' ? null : _sizingRel, run_id: typeof _runId === 'string' ? _runId : null, "
+        "next_action: " + json.dumps(_bg_isolation.NEXT_ACTION) + ", stopped_rows: [id], toString() { return this.reason; } };\n"
         "      }\n"
         "    }\n"
         + verify_push
@@ -5934,7 +6222,7 @@ def _seam_leg_js(
     exec_type = _js_string_literal(_degrade_agent_type(_EXECUTOR_AGENT_TYPE, agent_type_host))
     phase = _js_string_literal(_EXECUTE_PHASE_TITLE)
     invoke = (
-        "\"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}"
+        f"\"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}"
         f"/bin/coordinator-invoke\""
     )
     route = (
@@ -5956,12 +6244,10 @@ def _seam_leg_js(
         + " A non-zero exit is one finding `{class: 'execution-failed', path: <first "
         "failing file, or the first test path>, blocking: true}` and makes the `verdict` DRIFT; give "
         "that finding `failing_ids` (every failing pytest node id), `errors` (the distinct error "
-        "names or lines the failures raised) and `red_at_base` (see below). Then export the run "
-        "base with the same recipe as the baseline context (`python -m "
-        f"{_BASELINE_EXPORT_MODULE} --sha {run_base_sha} -- <your test command, only the failing ids>`), "
-        "run only the `failing_ids` there (the same interpreter clause), "
-        "and put in `red_at_base` each id and each error line that is also red "
-        "there. A failed export or re-run leaves `red_at_base` empty. "
+        "names or lines the failures raised) and `red_at_base` (see below). Leave `red_at_base` empty: "
+        "nothing is re-run at the run base and no tree is copied. A failure that names a path a peer "
+        "holds uncommitted is reported with its holders and the EM's remedy line (pause the holders and "
+        "commit, or wait until they end; then re-run). "
         "Run no other command."
     )
     fix_tail = (
@@ -6308,7 +6594,7 @@ def _checkpoint_commit_js(
         "narrow or add any entry: ["
     )
     route = (
-        "] -- commit via `\"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}"
+        f"] -- commit via `\"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}"
         f"/bin/coordinator-invoke\" ceremony.commit_v2{repo_flag} "
         "'{\"paths\":[...],\"skip_missing\":true,\"gone_tracked_as_deleted\":true,\"message\":\"<message>\"}'` -- the only committer route. "
         "Raw `git commit` is refused by the block-subagent-commit guard and is NOT a route."
@@ -6328,7 +6614,7 @@ def _checkpoint_commit_js(
     commit_schema_js = "_CHECKPOINT_COMMIT_SCHEMA"
     if reds_var:
         reds_clause = (
-            " This wave's scoped tests were red and the checkpoint commits anyway. BEFORE committing, run `\"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}"
+            f" This wave's scoped tests were red and the checkpoint commits anyway. BEFORE committing, run `\"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}"
             f"/bin/coordinator-invoke\" dispatch.checkpoint_reds{repo_flag} '<params>'` with this JSON as `<params>`: "
         )
         reds_clause_2 = (
@@ -6607,8 +6893,7 @@ def _external_reviewer_thunk_js(
 ) -> str:
     """The engine starts the detached worker and polls its result; no op-relay leg is emitted.
 
-    A runner without `engineOp` falls back to one folded queue-grind-op-runner relay leg
-    (general-purpose on a degraded host).
+    A runner without `engineOp` falls back to one folded queue-grind-op-runner relay leg.
     Start returns at spawn. Each result call is a refreshing read, and provider execution stays
     in the detached worker. JSON stdin is shell-quoted for the host, never interpolated as code.
     """
@@ -6622,10 +6907,7 @@ def _external_reviewer_thunk_js(
         + ", brief: " + _resolve_markers_plus(spec.prompt)
         + ", verdicts: " + json.dumps(_schema_verdict_enum(spec.schema)) + " }"
     )
-    relay_type = (
-        "general-purpose" if agent_type_host == _AGENT_TYPE_HOST_DEGRADED else _RELAY_AGENT_TYPE
-    )
-    relay = _js_string_literal(relay_type)
+    relay = _js_string_literal(_RELAY_AGENT_TYPE)
     common = f"phase: {_js_string_literal(spec.phase)}, agentType: {relay}, {_model_opt(_RELAY_AGENT_TYPE)}, effort: 'low'"
     schema = '{ type: "object", properties: { status: { type: "string" }, verdict: { type: ["string", "null"] }, findings: { type: "array" }, error: { type: ["string", "null"] } }, required: ["status"] }'
     start_head = "Run these engine commands in order and return the final bare JSON reply of the second. Run nothing else.\n1. Start the review:\n"
@@ -7073,12 +7355,13 @@ def _belt_run_id(script_path: Optional[str], plan_path: Optional[str]) -> str:
 
 
 def _found_material_present(repo_root: Path, run_id: str) -> bool:
-    """Whether the run dir already holds a `research-found-material.json` with findings or thin rows."""
+    """Whether the run dir already holds a parseable `research-found-material.json` carrying a `findings` or `thin_corpus` list: a completed
+    pre-planning pass, even one whose lists are both empty (a degraded index)."""
     try:
         doc = json.loads((repo_root / "state" / "warp" / run_id / "research-found-material.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(doc, dict) and any(isinstance(doc.get(k), list) and bool(doc[k]) for k in ("findings", "thin_corpus"))
+    return isinstance(doc, dict) and any(isinstance(doc.get(k), list) for k in ("findings", "thin_corpus"))
 
 
 def _sizing_tshirt(repo_root: Path, sizing_rel: str) -> Optional[str]:
@@ -7523,6 +7806,8 @@ def compose_script(
                     **_planned_partial_seed(plan_text),
                     **_accepted_seed(widen_run_dir, repo_root, absorb_run_id, plan_text),
                 },
+                satisfied_seed=_satisfied_seed(widen_run_dir, repo_root, absorb_run_id, plan_text),
+                holder_seed=_holder_owed_seed(plan_text, plan_path, repo_root),
             )
         )
 
@@ -7572,6 +7857,7 @@ def compose_script(
     agent_count = 0
     row_group: dict[str, tuple[str, ...]] = {}
     barrier_index = 0
+    excerpts_for = None
     if not review_only:
         phase_titles.append(_EXECUTE_PHASE_TITLE)
         if routes:
@@ -8078,12 +8364,10 @@ def compose_script(
             plan_text, falsifier, Path(repo_root) if repo_root is not None else _REPO_ROOT
         ),
     )
-    _host_degraded = agent_type_host == _AGENT_TYPE_HOST_DEGRADED
     judge_expr = compose_criterion_judge(
-        review, host_degraded=_host_degraded, **judge_brief_kwargs
+        review, host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED, **judge_brief_kwargs
     )
-    # A degraded host runs the judge as general-purpose, which has Edit: keep the two legs there.
-    verify_merge = bool(judge_expr) and not _host_degraded
+    verify_merge = bool(judge_expr)
     if judge_expr:
         phase_titles.append(CRITERION_JUDGE_PHASE_TITLE)
     review_vars = review_stage_vars(
@@ -8261,7 +8545,8 @@ def compose_script(
     if not review_only:
         if test_var is not None:
             body_blocks[row_helper_index] = _run_row_helper_js(
-                agent_type_host, plan_path if seam_leg else None, "false", repo_root=repo_root
+                agent_type_host, plan_path if seam_leg else None, "false", repo_root=repo_root,
+                holder_seed=_holder_owed_seed(plan_text, plan_path, repo_root),
             )
         body_blocks.append(
             "  if (!_halted) { const _r = _heldDependentsReason(); if (_r) { _halted = _r; _haltedByHold = true; } }"
@@ -8332,6 +8617,11 @@ def compose_script(
     declaration = shared.declaration() if shared is not None else None
     if declaration is not None:
         body_blocks.insert(0, declaration)
+    plan_reference = getattr(excerpts_for, "plan_reference", lambda: None)()
+    if plan_reference is not None:
+        from coordinator_core.ops.dispatch_emit import ask_compose as _ask_compose
+
+        body_blocks.insert(0, _ask_compose.row_body_reader_js(plan_reference))
     if repo_anchor:
         body_blocks.insert(0, _REPO_ROOT_DECLARATION)
     if slot_rows:
@@ -8391,6 +8681,15 @@ _PARTIAL_STATUS_JS_RE = _NON_DONE_STATUS_JS_RE.replace("(?:PARTIAL|BLOCKED)", "(
 _REFUSAL_JS_RE = (
     r'/out[ -]of[ -]role|\bI ran nothing\b|\bNot run\b|test_verdict"?\s*:\s*"?not_run/i'
 )
+
+# trap: the curly apostrophes are escaped so the composed script stays ASCII.
+_BG_REFUSAL_JS_RE = (
+    "/" + _bg_isolation.REFUSAL_JS_RE.replace("\u2018", "\\u2018").replace("\u2019", "\\u2019")
+    + "/" + _bg_isolation.REFUSAL_JS_FLAGS
+)
+_INBAND_HEAD_JS_RE = r"/(?:\n|\\n)" + _bg_isolation.INBAND_TOKEN + ":/"
+_BG_HALT_KIND_JS = json.dumps(_bg_isolation.HALT_BG_ISOLATION_REFUSED)
+_BG_PATH_JS_RE = r'/' + _bg_isolation.REFUSED_TOKEN + r':[ \t]*((?:[^\s"\\]|\\\\)+)/i'
 
 #: A reply that ran and failed: an uppercase ``FAIL``/``FAILED`` or a non-zero
 #: ``N failed`` count. Such a reply is never re-routed.

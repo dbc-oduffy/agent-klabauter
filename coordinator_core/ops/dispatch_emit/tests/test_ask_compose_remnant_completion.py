@@ -16,6 +16,7 @@ from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ledger_recovery import (
     REMNANT_ATTEMPT_CAP,
     REMNANT_LABEL,
+    REMNANT_REJUDGE_LABEL,
     REMNANT_REVERIFY_LABEL,
 )
 from coordinator_core.ops.dispatch_emit.leg_register import REGISTER
@@ -28,10 +29,10 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_ledger_recovery_l
     _RESUME,
     _TOKEN,
     _MET,
+    _commit_prompt,
     _NAMED,
     _fix_labels,
     _labels,
-    _run,
     _script,
     _unmet,
 )
@@ -46,6 +47,28 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _ORPHAN = _unmet(["something no chunk owns"])
 _DONE = {"status": "DONE", "paths": ["pkg/a.py"], "reason": "completed"}
+
+
+def _run(script: str, *, items, replies=None, manifest=None, test=None) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    disk = manifest or _DISK
+    gate = {
+        "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": _RESUME, "tshirt": "M",
+        "route": "spec-dispatch", "stage_reply": stage_reply(disk),
+    }
+    verify = {"items": items, "late_rows": [], **({"test": test} if test else {})}
+    cfg = {
+        "token": _TOKEN, "verify": verify, "commit": _LANDED, **readers_cfg(),
+        "replies": {"gate": gate, "gate-stage": gate, **(replies or {})},
+    }
+    proc = subprocess.run(
+        [node, "-"], input=_NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
+        env={**os.environ, "SRC_FILE": payload_file(script), "CFG": json.dumps(cfg)}, **no_console_creationflags(),
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
 def _record(out: dict) -> dict:
@@ -80,7 +103,7 @@ def test_an_xs_arm_composes_no_remnant_leg(monkeypatch):
 
 def test_every_new_leg_is_registered():
     labels = {leg.label for leg in REGISTER if leg.workflow == "ask"}
-    assert {REMNANT_LABEL, REMNANT_REVERIFY_LABEL, "remnant-record"} <= labels
+    assert {REMNANT_LABEL, REMNANT_REVERIFY_LABEL, REMNANT_REJUDGE_LABEL, "remnant-record"} <= labels
 
 
 def test_an_unattributed_row_runs_one_remnant_leg_then_one_reverify_before_the_close(monkeypatch):
@@ -143,12 +166,14 @@ def test_a_cap_exhausted_chunk_is_completed_by_the_remnant_leg_and_stays_withhel
         replies={
             "ledger-fix:C1": _DONE, "ledger-reverify": {"items": [_NAMED]},
             REMNANT_LABEL: _DONE, REMNANT_REVERIFY_LABEL: {"items": [_NAMED]},
+            REMNANT_REJUDGE_LABEL: {"items": [_NAMED]},
         },
     )
     labels = _labels(out)
     assert labels.index("ledger-reverify") < labels.index(REMNANT_LABEL) < labels.index(REMNANT_REVERIFY_LABEL)
     assert out["result"]["halted_by"] is None
     assert "C1" in out["result"]["incomplete"]
+    assert _record(out)["status"] == "exhausted"
 
 
 def test_a_cap_exhausted_chunk_the_remnant_leg_completes_leaves_no_open_row(monkeypatch):
@@ -203,7 +228,7 @@ def _run_judged(script: str, *, judge: dict, replies: dict) -> dict:
         "route": "spec-dispatch", "stage_reply": stage_reply(_DISK),
     }
     cfg = {
-        "token": _TOKEN, "verify": {"items": [_MET], "judge": judge}, "commit": _LANDED, **readers_cfg(),
+        "token": _TOKEN, "verify": {"items": [_MET], "late_rows": [], "judge": judge}, "commit": _LANDED, **readers_cfg(),
         "replies": {"gate": gate, "gate-stage": gate, **replies},
     }
     proc = subprocess.run(
@@ -270,3 +295,75 @@ def test_a_held_row_and_a_clean_ledger_run_no_remnant_leg(monkeypatch):
     assert REMNANT_LABEL not in _labels(out)
     clean = _run(_script(monkeypatch), items=[_MET])
     assert REMNANT_LABEL not in _labels(clean)
+
+
+_CAPPED_REPLIES = {"ledger-fix:C1": _DONE, "ledger-reverify": {"items": [_NAMED]}, REMNANT_LABEL: _DONE}
+_REJUDGED_MET = {"id": "R1", "status": "met", "evidence": "pytest tests/test_a.py::test_x passed in the repaired tree", "met_by": ["pkg/a.py"]}
+
+
+def _carried_verdict(out: dict) -> dict:
+    prompt = _commit_prompt(out)
+    key = '"ledger_verdict":'
+    return json.JSONDecoder().raw_decode(prompt[prompt.index(key) + len(key):])[0]
+
+
+def test_a_capped_row_the_reverify_leaves_not_met_is_rejudged_and_lands_met(monkeypatch):
+    out = _run(
+        _script(monkeypatch), items=[_NAMED],
+        replies={**_CAPPED_REPLIES, REMNANT_REVERIFY_LABEL: {"items": [_NAMED]}, REMNANT_REJUDGE_LABEL: {"items": [_REJUDGED_MET]}},
+    )
+    labels = _labels(out)
+    assert labels.count(REMNANT_REJUDGE_LABEL) == 1
+    assert labels.index(REMNANT_REVERIFY_LABEL) < labels.index(REMNANT_REJUDGE_LABEL) < labels.index("commit")
+    assert out["result"]["halted_by"] is None
+    assert _record(out)["status"] == "fixed" and _record(out)["still_open"] == []
+    row = next(i for i in _carried_verdict(out)["items"] if i["id"] == "R1")
+    assert row["status"] == "met" and not row.get("withheld_by")
+
+
+def test_a_capped_row_the_rejudge_keeps_not_met_stays_open_and_its_chunk_incomplete(monkeypatch):
+    out = _run(
+        _script(monkeypatch), items=[_NAMED],
+        replies={**_CAPPED_REPLIES, REMNANT_REVERIFY_LABEL: {"items": [_NAMED]}, REMNANT_REJUDGE_LABEL: {"items": [_NAMED]}},
+    )
+    assert out["result"]["halted_by"] is None
+    rec = _record(out)
+    assert rec["status"] == "exhausted" and rec["still_open"] == ["R1"]
+    assert "C1" in out["result"]["incomplete"]
+    row = next(i for i in _carried_verdict(out)["items"] if i["id"] == "R1")
+    assert row["status"] == "not_met" and row["withheld_by"] == "C1"
+
+
+def test_a_rejudge_met_without_evidence_or_for_another_row_does_not_meet_the_row(monkeypatch):
+    bare = {"id": "R1", "status": "met"}
+    stray = {"id": "R9", "status": "met", "evidence": "x"}
+    out = _run(
+        _script(monkeypatch), items=[_NAMED],
+        replies={**_CAPPED_REPLIES, REMNANT_REVERIFY_LABEL: {"items": [_NAMED]}, REMNANT_REJUDGE_LABEL: {"items": [bare, stray]}},
+    )
+    assert _record(out)["still_open"] == ["R1"]
+
+
+def test_a_rejudge_leg_with_no_result_leaves_the_capped_row_open(monkeypatch):
+    out = _run(
+        _script(monkeypatch), items=[_NAMED],
+        replies={**_CAPPED_REPLIES, REMNANT_REVERIFY_LABEL: {"items": [_NAMED]}, REMNANT_REJUDGE_LABEL: None},
+    )
+    assert _record(out)["still_open"] == ["R1"]
+
+
+def test_a_capped_row_the_reverify_meets_runs_no_rejudge_leg(monkeypatch):
+    out = _run(
+        _script(monkeypatch), items=[_NAMED],
+        replies={**_CAPPED_REPLIES, REMNANT_REVERIFY_LABEL: {"items": [_MET]}},
+    )
+    assert REMNANT_REJUDGE_LABEL not in _labels(out)
+    assert _record(out)["status"] == "fixed"
+
+
+def test_an_unattributed_row_runs_no_rejudge_leg(monkeypatch):
+    out = _run(
+        _script(monkeypatch), items=[_ORPHAN],
+        replies={REMNANT_LABEL: _DONE, REMNANT_REVERIFY_LABEL: {"items": [_ORPHAN]}},
+    )
+    assert REMNANT_REJUDGE_LABEL not in _labels(out)

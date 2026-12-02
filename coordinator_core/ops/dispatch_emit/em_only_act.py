@@ -260,6 +260,39 @@ def _names_family_runner(raw: Dict[str, Any]) -> bool:
         return True
 
 
+_EM_RUN_HALF = re.compile(
+    r"\bEM[- ](?:slot|run|runs|performed|performs)\b"
+    r"|\b(?:run|performed|executed) by the EM\b"
+    r"|\bthe EM (?:runs|performs|executes)\b",
+    re.IGNORECASE,
+)
+# Bare wording that names an EM run only when the clause also carries the command to run.
+_EM_RUN_BARE = re.compile(r"\bslot (?:run|leg)\b", re.IGNORECASE)
+
+
+def em_run_acceptance_half(raw: Dict[str, Any]) -> Optional[str]:
+    """The EM-run act of a `code_deliverable` row whose `acceptance` names an EM-run slot or command, else None.
+
+    The act is the first backticked span of the acceptance clause that names the EM run, else that clause.
+    A `needs_slot` row with no such wording and a backticked acceptance command returns that command.
+    The row stays an executor row: `row_is_em_performed` is unchanged and still False for it.
+    """
+    if not code_deliverable(raw) or row_is_em_performed(raw):
+        return None
+    acceptance = raw.get("acceptance")
+    if not isinstance(acceptance, str) or not acceptance.strip():
+        return None
+    for clause in re.split(r"(?<=[.;])\s+|\n+", acceptance):
+        span = _INLINE.search(clause)
+        if _EM_RUN_HALF.search(clause) or (span and _EM_RUN_BARE.search(clause)):
+            return (span.group(1) if span else clause).strip().rstrip(".;") or None
+    if raw.get("needs_slot") is True:
+        span = _INLINE.search(acceptance)
+        if span:
+            return span.group(1).strip()
+    return None
+
+
 def row_is_em_performed(raw: Dict[str, Any]) -> bool:
     """True for a declared `performer: em` or `em_run: true` row, an `agent_type` in
     `EM_OWNED_AGENT_TYPES`, a ruling-ask row, one whose only act is agent-forbidden, or one blocked on

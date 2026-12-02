@@ -939,10 +939,11 @@ def test_an_out_file_in_a_halted_runs_scratch_directory_overlays_that_runs_own_t
 
 
 @pytest.mark.spawns_process
-def test_an_undeclared_untracked_source_module_stays_out_of_the_mirror(dirty_repo, tmp_path):
+def test_an_undeclared_untracked_module_is_carried_only_because_the_overlaid_test_imports_it(dirty_repo, tmp_path):
     data = _run_with_untracked_source(dirty_repo, tmp_path, declared=False)
-    assert data["own_tree"]["overlaid"] == ["tests/test_new.py"]
-    assert data["tests_run"] == 0 and data["status_after"] != "pass"
+    assert set(data["own_tree"]["overlaid"]) == {"tests/test_new.py", "pkg/newmod.py"}
+    assert "pkg/peer.py" not in data["own_tree"]["overlaid"]
+    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
 
 
 def _freeze_review_scope(repo: Path, monkeypatch, files: list[str], peer_declares: list[str] = ()) -> None:
@@ -969,11 +970,13 @@ def test_an_untracked_module_only_the_review_scope_names_is_overlaid_so_its_test
 
 
 @pytest.mark.spawns_process
-def test_a_review_scope_module_a_peer_run_declared_stays_out_of_the_mirror(dirty_repo, tmp_path, monkeypatch):
+def test_a_review_scope_module_a_peer_run_declared_is_not_overlaid_as_the_runs_own_but_is_carried(
+        dirty_repo, tmp_path, monkeypatch):
     _freeze_review_scope(dirty_repo, monkeypatch, ["pkg/newmod.py", "tests/test_new.py"], ["pkg/newmod.py"])
     data = _run_with_untracked_source(dirty_repo, tmp_path, declared=False, run_id="run-mine")
-    assert data["own_tree"]["overlaid"] == ["tests/test_new.py"]
-    assert data["tests_run"] == 0
+    assert data["own_tree"]["overlaid"][0] == "tests/test_new.py"
+    assert "pkg/peer.py" not in data["own_tree"]["overlaid"]
+    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
 
 
 def _tracked_source_with_new_symbol(repo: Path) -> None:
@@ -1235,3 +1238,105 @@ def test_an_engine_root_without_a_pin_keeps_the_engine_interpreter(repo, tmp_pat
     (repo / "coordinator.local.md").unlink()
     _code, data = _main(["--", PASS_ID], tmp_path / "o.json")
     assert data.get("zero_run_cause") != tlr.ZERO_RUN_PIN_DEFECT and data["tests_run"] == 1
+
+
+def _zero(cause, **extra):
+    return {"status": "error", "status_after": "fail", "tests_run": 0, "failing": [], "over_budget": False,
+            ltt.ZERO_RUN_CAUSE_KEY: cause, "pytest_phases": [{"exit_code": 5, "stdout": "", "stderr": ""}], **extra}
+
+
+def _sequenced(monkeypatch, *results):
+    calls: list[dict] = []
+    queue = list(results)
+    monkeypatch.setattr(tlr, "_run_once", lambda targets, **kw: calls.append(kw) or queue.pop(0))
+    return calls
+
+
+def _go(repo, **kw):
+    return tlr.run([PASS_ID], base_sha=None, head_sha=None, base_export_out=None, budget_s=30, cwd=str(repo), **kw)
+
+
+def test_every_mirror_slot_held_then_one_frees_and_the_leg_runs(repo, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(cov, "MIRROR_WAIT_S", 0.2)
+    monkeypatch.setattr(cov, "MIRROR_POLL_S", 0.01)
+    import contextlib
+
+    passes: list[int] = []
+
+    def take():
+        passes.append(1)
+        with cov._mirror_lock(repo, "test-leg-run") as mroot:
+            return mroot
+
+    with contextlib.ExitStack() as stack:
+        for slot in range(cov.MIRROR_SLOTS):
+            stack.enter_context(cov.held_lock(cov.mirror_root(repo, slot), timeout=0, holder_label="peer"))
+        threading.Timer(0.6, stack.close).start()
+        with pytest.raises(cov.MirrorBusy):
+            take()
+        passes.clear()
+        entered = tlr._awaiting_mirror(take, lambda: 30.0)
+    assert len(passes) >= 1 and entered in [cov.mirror_root(repo, s) for s in range(cov.MIRROR_SLOTS)]
+
+
+def test_a_busy_pool_past_the_leg_budget_still_raises_busy(repo, monkeypatch):
+    monkeypatch.setattr(cov, "_mirror_lock", lambda *_a, **_k: (_ for _ in ()).throw(cov.MirrorBusy("busy")))
+    with pytest.raises(cov.MirrorBusy):
+        tlr._awaiting_mirror(lambda: cov._mirror_lock(repo), lambda: 0.0)
+
+
+def test_a_zero_collected_target_that_collects_in_place_is_rerun_in_place_and_passes(repo, monkeypatch):
+    green = {"status": "pass", "status_after": "pass", "tests_run": 7, "failing": [], "over_budget": False}
+    calls = _sequenced(monkeypatch, _zero(ltt.ZERO_RUN_COLLECTION), green)
+    data = _go(repo)
+    assert [c.get("in_place", False) for c in calls] == [False, True]
+    assert data["tests_run"] == 7 and data["status_after"] == "pass"
+    assert data[tlr.LEG_RETRIED_KEY] == {"first_cause": ltt.ZERO_RUN_COLLECTION, "in_place": True}
+
+
+def test_a_pytest_process_error_is_retried_once_then_stays_the_red(repo, monkeypatch):
+    calls = _sequenced(monkeypatch, _zero(ltt.ZERO_RUN_PROCESS_ERROR), _zero(ltt.ZERO_RUN_PROCESS_ERROR))
+    data = _go(repo)
+    assert len(calls) == 2
+    assert data[ltt.ZERO_RUN_CAUSE_KEY] == ltt.ZERO_RUN_PROCESS_ERROR and data["status_after"] == "fail"
+
+
+@pytest.mark.parametrize("first, kw", [
+    ({"status": "pass", "status_after": "pass", "tests_run": 3, "failing": [], "over_budget": False}, {}),
+    ({"status": "fail", "status_after": "fail", "tests_run": 2, "failing": [FAIL_ID], "over_budget": False}, {}),
+    (_zero(ltt.ZERO_RUN_BUDGET), {}),
+    (_zero(ltt.ZERO_RUN_MISSING_TARGET), {}),
+    (_zero(ltt.ZERO_RUN_COLLECTION), {"touched": ["tests/test_a.py"]}),
+    (_zero(ltt.ZERO_RUN_COLLECTION), {"measured": True}),
+])
+def test_a_leg_that_ran_tests_or_has_another_cause_is_never_rerun(repo, monkeypatch, first, kw):
+    calls = _sequenced(monkeypatch, first)
+    assert _go(repo, **kw) is first
+    assert len(calls) == 1
+
+
+def test_a_deliberate_excluded_tier_zero_is_not_rerun(repo, monkeypatch):
+    phases = [{"exit_code": 0, "stdout": "every collected test is in an excluded tier (slow)", "stderr": ""}]
+    calls = _sequenced(monkeypatch, _zero(ltt.ZERO_RUN_EMPTY, pytest_phases=phases))
+    _go(repo)
+    assert len(calls) == 1
+
+
+def test_a_process_error_then_a_clean_pass_end_to_end_through_the_production_run(repo, monkeypatch):
+    answers = iter([(4, []), (0, ["1 passed in 0.01s"])])
+    monkeypatch.setattr(tlr, "_pytest", lambda *_a, **_k: tlr._RAW.append(("", "")) or next(answers))
+    data = _go(repo)
+    assert data["tests_run"] == 1 and data["status"] == "pass" and data[tlr.LEG_RETRIED_KEY]["in_place"] is True
+
+
+def test_the_in_place_pass_never_takes_a_mirror_slot(repo, tmp_path, monkeypatch):
+    import contextlib
+
+    (repo / ".git").mkdir()
+    monkeypatch.setattr(cov, "_mirror_lock", lambda *_a, **_k: pytest.fail("mirror slot taken"))
+    result: dict = {}
+    with contextlib.ExitStack() as stack:
+        assert tlr._own_tree(stack, repo, None, result, in_place=True) == str(repo)
+    assert result["own_tree_skipped"] == "rerun in place"

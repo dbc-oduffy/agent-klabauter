@@ -185,7 +185,7 @@ def test_multi_row_wave_never_uses_parallel_wrap() -> None:
     ]
     script = compose_script(waves, name="wf", description="two rows", **REVIEW_KW)
     assert "parallel(" not in execute_section(script)
-    assert script.count("agentType: 'coordinator:executor'") == 2
+    assert script.count("agentType: 'coordinator:executor'") == 3
 
 
 def test_plan_body_write_row_derives_enricher_agent_type() -> None:
@@ -197,7 +197,7 @@ def test_plan_body_write_row_derives_enricher_agent_type() -> None:
     ]
     script = compose_script(waves, name="wf", description="plan body row", **REVIEW_KW)
     assert "agentType: 'coordinator:enricher'" in script
-    assert script.count("agentType: 'coordinator:executor'") == 1
+    assert script.count("agentType: 'coordinator:executor'") == 2
 
 
 def test_ordinary_code_row_still_derives_executor_agent_type() -> None:
@@ -255,7 +255,7 @@ def test_problem_set_write_row_derives_enricher_agent_type() -> None:
     ]
     script = compose_script(waves, name="wf", description="problem-set row", **REVIEW_KW)
     assert "agentType: 'coordinator:enricher'" in script
-    assert script.count("agentType: 'coordinator:executor'") == 1
+    assert script.count("agentType: 'coordinator:executor'") == 2
 
 
 def test_mixed_problem_set_and_code_row_raises_mixed_agent_type_error() -> None:
@@ -1549,7 +1549,7 @@ def test_emitted_row_prompt_carries_the_footprint_constraint_over_writes_plus_re
     waves = _one_wave_fixture_with_writes(["coordinator_core/ops/dispatch_emit/emit.py"])
     script = compose_script(waves, name="wf", description="one wave", plan_path="docs/plans/example.md", **REVIEW_KW)
 
-    assert "You MUST NOT create or modify any file outside this footprint" in script
+    assert "MUST NOT create or modify any file" not in script
     assert "coordinator_core/ops/dispatch_emit/emit.py" in script
     assert ".coordinator-local/subagent-share/dispatch-reports/example/C1.md" in script
 
@@ -1598,7 +1598,7 @@ def test_emitted_row_prompt_omits_footprint_constraint_when_writes_undeclared() 
     row = _wave_row("C1", UNDECLARED)
     prompt = emit._row_prompt(row, "docs/plans/example.md")
 
-    assert "You MUST NOT create or modify any file outside this footprint" not in prompt
+    assert "This footprint is the planned set of files" not in prompt
     assert "you may write nothing" not in prompt
     expected_report_path = ".coordinator-local/subagent-share/dispatch-reports/example/C1.md"
     assert expected_report_path in prompt

@@ -285,3 +285,174 @@ def test_a_base_that_is_not_the_pinned_base_refuses_with_a_typed_cause(tmp_path)
     with pytest.raises(headless.RunBaseMismatch, match="run_base_mismatch") as info:
         _verify_with_base(tmp_path, "1" * 40)
     assert info.value.pinned == ["8" * 40]
+
+
+def _fixable_run(tmp_path, monkeypatch, targets, measured, owned, on_disk=()):
+    for name in on_disk:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("", encoding="utf-8")
+    params = _evicted_run(tmp_path, targets, [])
+    manifest = tmp_path / "state/warp/r1/manifest.json"
+    manifest.write_text(json.dumps({"test_targets": targets, "review_declared_paths": owned}), encoding="utf-8")
+
+    def fake(repo, output, artifacts, targets_, base, timeout, baseline_output=None):
+        return 0, measured
+
+    monkeypatch.setattr(headless, "_run_pinned_test_leg", fake)
+    monkeypatch.setattr(headless, "_record_measured_rev", lambda *_a, **_k: (None, None))
+    return headless._verify_test_leg(params, str(tmp_path), tmp_path / "art", 60, run_id="r1")["test_infra_failure"]
+
+
+def test_infra_failure_is_fixable_for_a_run_owned_target_and_not_for_a_stale_missing_one(tmp_path, monkeypatch):
+    measured = {"status": "error", "tests_run": 0, "pytest_phases": [{"exit_code": 5}]}
+    owned = _fixable_run(tmp_path / "a", monkeypatch, ["tests/test_new.py"], measured, ["tests/test_new.py"])
+    assert owned["fixable"] is True and owned["pytest_exit_code"] == 5
+    stale = _fixable_run(tmp_path / "b", monkeypatch, ["tests/test_gone.py"], measured, ["tests/test_other.py"])
+    assert stale["fixable"] is False
+    collected_nothing = _fixable_run(
+        tmp_path / "c", monkeypatch, ["tests/test_here.py"], measured, [], on_disk=["tests/test_here.py"],
+    )
+    assert collected_nothing["fixable"] is True
+    caused = _fixable_run(
+        tmp_path / "d", monkeypatch, ["tests/test_gone.py"], {**measured, "zero_run_cause": "own_delta_missing"}, [],
+    )
+    assert caused["fixable"] is True
+
+
+_RECOVER_HARNESS = """
+let _halted = null; const _runId = 'r'; const _sizingRel = null; const _planRel = null; let _legStale = null;
+const _gate = { arm: 'x' }; const _reviewReused = false; const _reviewWave = []; const log = () => {}; const _usageHalted = () => false;
+const _manifest = { review_declared_paths: ['tests/test_new.py'], test_targets: ['tests/test_new.py'] };
+let _reviewReverify = __VERDICT__; let _infraRecovered = false;
+const _calls = []; const _fixReply = __FIX__; const _reverifyReply = __REVERIFY__;
+const agent = async (prompt, opts) => { _calls.push(opts.label); return opts.label === 'halt-fix' ? _fixReply : _reverifyReply; };
+const _reviewInfraHalts = () => {
+__HALTS__
+};
+_reviewInfraHalts();
+__RECOVER__
+console.log(JSON.stringify({ halted: _halted, calls: _calls, reverify: _reviewReverify }));
+"""
+
+_PASS = {"test": {"status_after": "pass", "failing": [], "failing_detail": [], "pre_existing": [], "reverted": []},
+         "slices": []}
+_FIXED = {"status": "DONE", "paths": ["tests/test_new.py"], "reason": "", "needs_paths": []}
+_STUCK = {"status": "BLOCKED", "paths": [], "reason": "cannot", "needs_paths": []}
+
+
+def _recover(verdict, fix, reverify):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from coordinator_core.ops.dispatch_emit import ask_compose
+    from coordinator_core.win_portability import no_console_creationflags
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    recover = ask_compose._review_recover_js(
+        head="H", anchor="A", session_tail="", record_dir="rec", run_id="r",
+    )
+    source = (
+        _RECOVER_HARNESS.replace("__VERDICT__", json.dumps(verdict)).replace("__FIX__", json.dumps(fix))
+        .replace("__REVERIFY__", json.dumps(reverify)).replace("__HALTS__", ask_compose._review_test_infra_halt_js(None))
+        .replace("__RECOVER__", recover)
+    )
+    proc = subprocess.run(
+        [node, "-"], input=f"(async () => {{{source}}})();", capture_output=True, text=True, timeout=60,
+        **no_console_creationflags(),
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+_RO = {"tests_run": 0, "status_before": "indeterminate", "zero_run_cause": "run_owned_collection_failure",
+       "reverify_error": "run-owned collection failure: tests/test_new.py"}
+
+
+def test_a_zero_run_on_a_run_owned_target_dispatches_a_fix_leg_and_the_rerun_collects():
+    out = _recover(_RO, _FIXED, _PASS)
+    assert out["calls"] == ["halt-fix", "halt-reverify"]
+    assert out["halted"] is None and out["reverify"]["status_after"] == "pass"
+
+
+def test_a_fix_leg_that_cannot_help_pauses_without_naming_a_refire():
+    out = _recover(_RO, _STUCK, _PASS)
+    assert out["calls"] == ["halt-fix"]
+    halted = out["halted"]
+    assert halted["halted"] == "run_owned_collection_failure"
+    assert "refire" not in halted["next_action"].lower() and "paused" in halted["next_action"]
+
+
+def test_an_unfixable_stale_target_rederives_once_and_pauses_without_a_fix_leg():
+    stale = {"tests_run": 0, "status_before": "indeterminate", "zero_run_cause": "test_infra_failure",
+             "test_infra_failure": {"fixable": False, "bad_targets": ["tests/test_gone.py"]}}
+    out = _recover(stale, _FIXED, {"test": {**_PASS["test"], "status_after": "indeterminate"}, "slices": []})
+    assert out["calls"] == ["halt-reverify"]
+    halted = out["halted"]
+    assert halted["halted"] == "test_infra_failure" and "refire" not in halted["next_action"].lower()
+
+
+def test_a_pytest_process_error_zero_run_gets_a_fix_leg_and_a_rerun_never_a_halt():
+    verdict = {"tests_run": 0, "status_before": "indeterminate", "zero_run_cause": "pytest-process-error",
+               "reverify_error": "review reverify ran zero tests (pytest-process-error)"}
+    out = _recover(verdict, _FIXED, _PASS)
+    assert out["calls"] == ["halt-fix", "halt-reverify"]
+    assert out["halted"] is None and out["reverify"]["status_after"] == "pass"
+
+
+def test_a_busy_mirror_pool_zero_run_is_rerun_without_a_fix_leg_and_proceeds():
+    verdict = {"tests_run": 0, "status_before": "indeterminate", "zero_run_cause": "test_infra_failure",
+               "reverify_error": "clean_export_failed: clean mirror busy (exit 2): all 4 mirror slots are held"}
+    out = _recover(verdict, _STUCK, _PASS)
+    assert out["calls"] == ["halt-reverify"]
+    assert out["halted"] is None and out["reverify"]["status_after"] == "pass"
+
+
+_TEST_LEG_HARNESS = """
+let _halted = null; const _testWanted = true; let _testResult = null; const _calls = [];
+const _infraFixable = (_v) => ['run_owned_collection_failure', 'pytest-process-error'].includes(_v?.zero_run_cause);
+const _infraFix = async (_v) => { _calls.push('fix'); return true; };
+const _verdicts = __VERDICTS__;
+const _runVerify = async () => { _calls.push('verify'); return { test: _verdicts.shift() }; };
+let _verify = { test: _verdicts.shift() };
+(async () => {
+__RERUN__
+console.log(JSON.stringify({ halted: _halted, calls: _calls, test: _verify.test }));
+})();
+"""
+
+
+def _rerun_test_leg(verdicts):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from coordinator_core.ops.dispatch_emit import ask_compose
+    from coordinator_core.win_portability import no_console_creationflags
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    source = _TEST_LEG_HARNESS.replace("__VERDICTS__", json.dumps(verdicts)).replace(
+        "__RERUN__", ask_compose._TEST_INFRA_FIX_RERUN_JS.replace("_emit._TEST_RESULT_VAR", "_testResult"),
+    )
+    proc = subprocess.run(
+        [node, "-"], input=source, capture_output=True, text=True, timeout=60, **no_console_creationflags(),
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def test_a_zero_ran_main_test_leg_is_fixed_and_rerun_in_run_until_it_collects():
+    red = {"tests_run": 0, "zero_run_cause": "run_owned_collection_failure"}
+    out = _rerun_test_leg([red, {"tests_run": 7, "status": "pass"}])
+    assert out["calls"] == ["fix", "verify"] and out["halted"] is None and out["test"]["tests_run"] == 7
+
+
+def test_an_unfixable_zero_ran_main_test_leg_gets_no_fix_leg():
+    out = _rerun_test_leg([{"tests_run": 0, "zero_run_cause": "something-else"}])
+    assert out["calls"] == []

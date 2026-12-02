@@ -36,6 +36,11 @@ MAX_AUTO_REFIRES = 3
 #: PM-facing flag records, one file per (run, row), under the main worktree.
 PM_FLAGS_DIR = "state/pm-flags"
 
+#: Row-id prefixes of the stage-wait holds (`stranded_wait`: a dead blocker, a refused `close_landed`). The engine
+#: resolves these itself, so `write_pm_flag` writes no flag and sends no notice for them: the returned path never
+#: exists and the hold ends on the next sweep.
+ENGINE_RESOLVED_ROW_PREFIXES = ("blocker-", "close-landed-refused")
+
 _CLOSED_SUFFIX = ".closed"
 
 #: Seconds between `on_idle_tick` closing-check passes per repo; a check spawns a process.
@@ -105,7 +110,7 @@ def write_pm_flag(root: Path, run_id: str, row: str, entry: Mapping[str, Any]) -
     if not (safe_id(run_id) and safe_id(row)):
         raise ValueError(f"unsafe run id or row id: {run_id!r}, {row!r}")
     path = flag_path(root, run_id, row)
-    if path.exists():
+    if path.exists() or row.startswith(ENGINE_RESOLVED_ROW_PREFIXES):
         return path
     record = {
         "kind": "pending_oracle",
@@ -132,6 +137,16 @@ def write_pm_flag(root: Path, run_id: str, row: str, entry: Mapping[str, Any]) -
     return path
 
 
+def is_engine_served_root(root: Path) -> bool:
+    """False when *root* is the group-em home; True otherwise, and when the home cannot be resolved."""
+    try:
+        from coordinator_core.group_em import gem_home
+
+        return not gem_home.is_home(root)
+    except Exception:  # noqa: BLE001 -- an unresolvable home never blocks a refire
+        return True
+
+
 def spool_refire(
     root: Path, run_id: str, sizing_rel: str, attempt: int, *, source: str = "pending-oracle", reason: str = "",
     charge: bool = True, queued: bool = False, prior: int = 0,
@@ -147,6 +162,8 @@ def spool_refire(
     try:
         from coordinator_core.ops.dispatch_emit import refire_budget
 
+        if not is_engine_served_root(root):
+            return False
         if charge and not refire_budget.charge(root, sizing_rel, prior):
             return False
         created = False
@@ -278,7 +295,24 @@ def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
                 any_refired = True
         except Exception:  # noqa: BLE001 -- no pending-oracle failure may escape the idle tick
             pass
+        try:
+            if _resume_stage_waits(root, moment):
+                any_refired = True
+        except Exception:  # noqa: BLE001 -- no stage-wait failure may escape the idle tick
+            pass
     return any_refired
+
+
+def _resume_stage_waits(root: Path, now: float) -> bool:
+    """`stage_wait.resume_halted_holders` for `root`, then resume each waiter it started; True when it acted."""
+    from coordinator_core.ops.dispatch_emit import run_token, stage_wait
+
+    actions = stage_wait.resume_halted_holders(root, now)
+    for action in actions:
+        woken = action.get("woken")
+        if woken is not None:
+            run_token._resume_stage_waiter(root, woken)
+    return bool(actions)
 
 
 def closing_check_passes(root: Path, check: Mapping[str, Any], timeout: Optional[float] = None) -> bool:

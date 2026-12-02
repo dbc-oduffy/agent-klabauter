@@ -6,9 +6,11 @@ mechanical kind still has an emitting site outside `remedy_or_halt`.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit import rag_use as _rag_use
+from coordinator_core.ops.dispatch_emit.ask_contract import SAME_REASON_REHALT
 from coordinator_core.ops.dispatch_emit.bg_isolation import HALT_BG_ISOLATION_REFUSED
 
 HALT_UE_RETRIEVAL_MISSING = _rag_use.HALT_UE_RETRIEVAL_MISSING
@@ -21,6 +23,9 @@ MECHANICAL = "mechanical"
 
 #: In-run tries before a mechanical remedy's failure is a real failure the EM sees.
 MAX_IN_RUN_REMEDY_ATTEMPTS = 2
+
+#: The remedy of a red test or acceptance: a Sonnet fix leg changes the bytes, then the failing set re-runs in place.
+RED_FIX_REMEDY = "red-fix-leg-then-retest"
 
 PACK_READ_STALL_HALT_KIND = "pack-read-stall"
 
@@ -50,6 +55,9 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "objective_escalated": (DECISION, None),
     # review and landing: a real conflict or a recorded-only outcome.
     "review_floor": (DECISION, None),
+    "exec_refused": (DECISION, None),
+    "judge_missing": (DECISION, None),
+    "ledger_rows_unstarted": (DECISION, None),
     "peer-contested": (DECISION, None),
     "deleted": (DECISION, None),
     "out-of-worktree": (DECISION, None),
@@ -64,16 +72,25 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # Mechanical: the remedy is computed into halted_by.next_action, so the run executes it.
     "REGISTER-ROWS-UNCLAIMED": (MECHANICAL, "replan-claim-omitted-rows"),
     "arm-no-replan-leg": (MECHANICAL, "replan-claim-omitted-rows"),
-    "targeted-tests-failed": (MECHANICAL, "landing-runs-targeted-retest"),
+    "targeted-tests-failed": (MECHANICAL, RED_FIX_REMEDY),
+    "ledger-unmet-acceptance-red": (MECHANICAL, RED_FIX_REMEDY),
     "stale-retest-freshness": (MECHANICAL, "retest-fresh-by-blob"),
     "live-briefed-revise-refused": (MECHANICAL, "replan-delta-rows-in-run"),
     "pre-existing-dirt-own-sizing": (MECHANICAL, "adopt-own-sizing-residue"),
     "own-path-revert-blocked": (MECHANICAL, "admit-own-path-revert"),
     "review_blocked-designed_red": (MECHANICAL, "honour-designed-red-marker"),
+    "review_blocked-foreign_red": (MECHANICAL, "foreign-red-fix-leg-then-attribute"),
+    "review_blocked-failing_test": (MECHANICAL, RED_FIX_REMEDY),
+    "run_owned_collection_failure": (MECHANICAL, RED_FIX_REMEDY),
+    "co_tenant_wait": (MECHANICAL, "wait-for-co-tenant-then-retest"),
+    "co_tenant_dependency": (MECHANICAL, "wait-for-co-tenant-then-retest"),
+    "uncommitted_foreign_dependency": (MECHANICAL, "wait-for-co-tenant-then-retest"),
+    "halt-deferred-on-peer-merge": (MECHANICAL, "retry-halt-commit-after-peer-merge"),
     # ask_compose JS halts: the halted record carries the computed revise-and-refire next_action, so the halt
     # commit keeps the run's work and the refire resumes it.
     "not_closeable": (MECHANICAL, "halt-record-carries-refire-next-action"),
     "stop_rule": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    SAME_REASON_REHALT: (MECHANICAL, "fixer-leg-or-owner-route"),
     # From the halt census: converting sites call remedy_or_halt under these kinds and never write this table.
     "accepted-plan-exists": (MECHANICAL, "bind-accepted-plan-and-resume"),
     "plan-exists-stage1-overwrite": (MECHANICAL, "resume-existing-plan"),
@@ -115,8 +132,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "live-leg-slot-wait": (MECHANICAL, "refire-after-slot-grant"),
     # run_cancel: workflow.cancel stopped the run on purpose; the halted record carries the refire next_action.
     "cancelled": (MECHANICAL, "refire-resumes-kept-work"),
-    # A 0-test verdict halts before commit; the cause repeats on a bare refire, so the fix is the EM's.
-    "test_infra_failure": (DECISION, None),
+    "test_infra_failure": (MECHANICAL, RED_FIX_REMEDY),
     HALT_BG_ISOLATION_REFUSED: (MECHANICAL, "refire-from-foreground-session"),
     # The fire or stage ended without finishing: kept work stands, and a refire resumes it.
     "fire_ended": (MECHANICAL, "refire-resumes-kept-work"),
@@ -175,16 +191,34 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
     HALT_UE_RETRIEVAL_CHECK_FAILED: "the research gate denied agents of a UE run: the retrieval check never passed; fix the gate cause, then refire",
     HALT_PROJECT_RAG_OUTAGE_REPORTED: "an agent reported a project-rag outage during a UE run: the corpus was not served; restore it, then refire",
     HALT_UE_PHASE_RETRIEVAL_MISSING: "a required phase (sizing, planning or review) of a UE run made no UE-corpus retrieval: that phase ran ungrounded; refire with its agents querying the corpus",
-    # A zero-test verdict never judged the bytes: a refire repeats the cause, so continuing to commit ships unverified work.
-    "test_infra_failure": "a test leg ran zero tests: committing proceeds on bytes no test judged",
     "citation_unbacked": "docs-check found citations the corpus does not back: continuing ships unbacked claims",
+    "exec_refused": "the harness refused the scout's sizing-assemble exec: a refire reproduces the refusal, and the permission is the user's",
+    "judge_missing": "the run concluded with no exit-criterion judge verdict: continuing claims a completion no judge read",
+    "ledger_rows_unstarted": "live ledger rows were never dispatched: landing claims requirements complete that no one executed",
     "research_belt": "a declared research-belt agent could not do its job: continuing plans or lands UE work from model memory, unchecked against the research",
-    HALT_BG_ISOLATION_REFUSED: "the harness background-session isolation guard refused a write: a refire from the same session reproduces it, and the isolation setting is the user's",
     # Direction-class: the answer rewrites the sizing's or plan's own scope, which no engine step owns.
     "nothing-executable": "the bound plan's spine derives zero dispatchable rows: a refire re-derives the same spine, and dispatching anyway claims rows complete that no one executed",
     "plan-not-continuable": "the sizing cites an ended or missing plan: resuming it revives finished work, and dropping the `plan:` edge rewrites the sizing's scope",
     # Landed state: the commit stands and cannot be un-landed by a refire.
     "post_land_tripwire_red": "a tripwire the land skipped went red on the landed sha: the commit stands, and continuing builds on a sha a guard flagged",
+}
+
+#: Pause kind -> the `pause_resume` predicate that says its recorded cause has cleared. A pause kind absent
+#: here never auto-resumes: it stays surfaced.
+CAUSE_CLEARED: dict[str, str] = {
+    **{k: "retest-green" for k in (
+        "targeted-tests-failed", "ledger-unmet-acceptance-red", "test_infra_failure", "review-reverify-failed",
+        "review-reverify-indeterminate", "indeterminate", "test-verdict-names-no-failure", "tests_not_run",
+        "review_blocked-foreign_red", "review_blocked-failing_test", "run_owned_collection_failure",
+    )},
+    **{k: "co-tenant-gone" for k in ("co_tenant_wait", "co_tenant_dependency", "uncommitted_foreign_dependency")},
+    **{k: "head-moved" for k in ("stale-retest-freshness", "deleted")},
+    "peer-contested": "co-tenant-gone",
+    "usage_limit": "usage-window-reset",
+    **{k: "human-answer-recorded" for k in (
+        "room", "touchpoint", "split", "misaligned", "research", "design-review", "objective_calibration",
+        "objective_escalated", "plan-not-continuable", "nothing-executable",
+    )},
 }
 
 #: kind -> the PM ruling that keeps it a refusal. Never a recoverable debt; the stop_after refusal is the only one.
@@ -202,6 +236,27 @@ RECOVERABLE_DEBT: dict[str, str] = {}
 def is_mechanical(kind: str) -> bool:
     """True when `kind` is classified mechanical; an unclassified kind is False (the guard test refuses it)."""
     return HALT_REMEDY.get(kind, (DECISION, None))[0] == MECHANICAL
+
+
+_TEST_ID_RE = re.compile(r"^[^\s:]+\.py::\S+$|^[^\s:]+\.test\.m?js(::\S+)?$")
+
+REVIEW_BLOCKED_FAILING_TEST = "review_blocked-failing_test"
+
+
+def review_blocked_kind(halted: dict) -> str:
+    """The HALT_REMEDY key of a `review_blocked` halted record.
+
+    `review_blocked-failing_test` when it carries blocking items and every one is a failing test id
+    (`path.py::name` or a node-test file); otherwise `review_blocked`, which stays a DECISION halt.
+    """
+    items = halted.get("blocking_items")
+    if halted.get("halted") != "review_blocked" or not isinstance(items, list) or not items:
+        return "review_blocked"
+    for item in items:
+        ident = item.get("id") if isinstance(item, dict) else item
+        if not isinstance(ident, str) or not _TEST_ID_RE.match(ident.strip()):
+            return "review_blocked"
+    return REVIEW_BLOCKED_FAILING_TEST
 
 
 def is_irreversible(kind: str) -> bool:

@@ -743,6 +743,10 @@ class ExportError(Exception):
     """The clean mirror could not be prepared; `str(exc)` is the reason, a timeout naming its budget."""
 
 
+class MirrorBusy(ExportError):
+    """Every mirror slot stayed held through `MIRROR_WAIT_S`: a wait to resume, not a defect in the export."""
+
+
 class ColdCause(str, Enum):
     """Why `_prepare` fills a slot from empty instead of advancing it."""
 
@@ -934,7 +938,7 @@ def _mirror_lock(root: Path, label: str = "clean-overlay") -> Iterator[Path]:
                     raise
                 last = exc
         if time.monotonic() >= deadline:
-            raise ExportError(
+            raise MirrorBusy(
                 f"clean mirror busy: all {MIRROR_SLOTS} mirror slots are held after {MIRROR_WAIT_S:g}s: {last}"
             ) from last
         time.sleep(MIRROR_POLL_S)
@@ -1616,11 +1620,14 @@ def _past_head_overrides(root: Path, overlay: Sequence[str], overrides: Optional
 
 def _prepare_guarded(
     root: Path, mroot: Path, sha: str, leg: LegHook, overlay: Sequence[str] = (), closure: Optional[Collection[str]] = None,
-    overrides: Optional[Mapping[str, bytes]] = None, *, run_id: str = "",
+    overrides: Optional[Mapping[str, bytes]] = None, *, run_id: str = "", members: Sequence[str] = (),
 ) -> Path:
     """`_prepare` with a timeout or OS failure named as an `ExportError`."""
     try:
-        _check_overlay_imports(root, _past_head_overrides(root, overlay, overrides), **({"run_id": run_id} if run_id else {}))
+        _check_overlay_imports(
+            root, _past_head_overrides(root, overlay, overrides),
+            **({"run_id": run_id} if run_id else {}), **({"members": members} if members else {}),
+        )
         return _prepare(root, mroot, sha, leg, overlay, closure, overrides)
     except subprocess.TimeoutExpired as exc:
         raise _timeout_error(exc) from exc
@@ -1673,18 +1680,21 @@ def _seed_data(root: Path, seeds: Sequence[str]) -> frozenset:
 @contextmanager
 def clean_export(
     root: Path, run_id: str, paths: Sequence[str], leg: LegHook = _no_leg, argv: Sequence[str] = (),
-    overrides: Optional[Mapping[str, bytes]] = None,
+    overrides: Optional[Mapping[str, bytes]] = None, members: Sequence[str] = (),
 ) -> Iterator[Path]:
     """Yield the mirror worktree at HEAD plus the worktree bytes of the declared `paths` only (`overrides` bytes
     for a path shared with a peer), never any other
     worktree dirt: a peer's dirty file exports at its HEAD bytes. A dirty Python overlay needing a name absent from that HEAD copy raises `CoTenantDependency`. With the test command
     `argv` the worktree holds only that command's test closure (see `_closure_for`); without it, every tracked
-    path. The mirror lock is held until the `with` exits; the mirror persists. Raises `ExportError` (a timeout
-    names its budget)."""
+    path. The mirror lock is held until the `with` exits; the mirror persists. `members` (a joint export) are the
+    run ids whose own paths are credited, each read from its own record and unioned; `run_id` is then only the lock
+    label and never a record key. Raises `ExportError` (a timeout names its budget)."""
     rels = _expand_dirs(root, _declared(paths))
     closure = _closure_for(root, rels, argv)
     with _mirror_lock(root, f"clean-export {run_id}") as mroot:
-        yield _prepare_guarded(root, mroot, _commit_sha(root, "HEAD"), leg, rels, closure, overrides, run_id=run_id)
+        yield _prepare_guarded(
+            root, mroot, _commit_sha(root, "HEAD"), leg, rels, closure, overrides, run_id=run_id, members=members,
+        )
 
 
 def _head_sources(root: Path, rels: Collection[str]) -> dict[str, Optional[bytes]]:
@@ -1983,7 +1993,17 @@ def _overlaid_note(paths: Sequence[str]) -> str:
     return f"overlaid own path(s): {shown}{more}"
 
 
-def _check_overlay_imports(root: Path, overlay: Sequence[str], *, run_id: str = "") -> None:
+def _own_credit(root: Path, run_id: str) -> frozenset:
+    """One run's own paths for the dirty-import check: its write set, kept blobs and chain-recorded paths."""
+    try:
+        kept = _kept_paths(root, run_id)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable kept record credits no path
+        print(f"[clean-export] advisory: own kept paths not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        kept = []
+    return _own_write_set(root, run_id) | frozenset(kept) | _chain_own_paths(root, run_id)
+
+
+def _check_overlay_imports(root: Path, overlay: Sequence[str], *, run_id: str = "", members: Sequence[str] = ()) -> None:
     """The export holds a peer's dirty module at its HEAD bytes, so a declared dirty Python file is refused only
     when it needs a name (or a whole module) that HEAD's copy of that peer module lacks: the run would test
     against code the landing commit never contains. Peer dirt the run does not reach never refuses.
@@ -2015,18 +2035,18 @@ def _check_overlay_imports(root: Path, overlay: Sequence[str], *, run_id: str = 
     if not needs:
         return
     heads = _head_sources(root, {target for _, target, _, _ in needs})
-    try:
-        kept = _kept_paths(root, run_id)
-    except Exception as exc:  # noqa: BLE001 -- an unreadable kept record credits no path
-        print(f"[clean-export] advisory: own kept paths not read ({type(exc).__name__}: {exc})", file=sys.stderr)
-        kept = []
-    own = _own_write_set(root, run_id) | frozenset(kept) | _chain_own_paths(root, run_id)
+    owners = {m: _own_credit(root, m) for m in (tuple(members) or (run_id,))}
+    own = frozenset().union(*owners.values())
+
+    def owner_of(target: str) -> str:
+        return next((m for m, paths in owners.items() if target in paths), run_id)
+
     defined: dict[str, set[str]] = {}
     for rel, target, module, names in needs:
         data = heads[target]
         if data is None:
             if target in own:
-                raise OwnDeltaMissing(run_id, target, module)
+                raise OwnDeltaMissing(owner_of(target), target, module)
             raise CoTenantDependency(rel, target, module, "not in HEAD", module=module, missing="module")
         have = defined.setdefault(target, _defined_names(data))
         if "__getattr__" in have:
@@ -2040,7 +2060,7 @@ def _check_overlay_imports(root: Path, overlay: Sequence[str], *, run_id: str = 
                 and not _declared_submodule(module, name, declared)
             ):
                 if target in own:
-                    raise OwnDeltaMissing(run_id, target, name)
+                    raise OwnDeltaMissing(owner_of(target), target, name)
                 raise CoTenantDependency(rel, target, name, "absent at HEAD", module=module, missing="symbol")
 
 

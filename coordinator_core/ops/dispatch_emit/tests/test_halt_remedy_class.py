@@ -81,6 +81,39 @@ def test_foreign_red_is_mechanical_while_bare_review_blocked_stays_decision() ->
     assert not hrc.is_mechanical("review_blocked")
 
 
+@pytest.mark.parametrize("kind", ("test_infra_failure", "targeted-tests-failed", "ledger-unmet-acceptance-red"))
+def test_a_red_kind_is_mechanical_red_fix_and_not_irreversible(kind: str) -> None:
+    assert hrc.RED_FIX_REMEDY == "red-fix-leg-then-retest"
+    assert hrc.HALT_REMEDY[kind] == (hrc.MECHANICAL, hrc.RED_FIX_REMEDY)
+    assert hrc.is_mechanical(kind)
+    assert not hrc.is_irreversible(kind)
+    assert hrc.remedy_or_halt(kind, lambda n: ("remedy", n), lambda f: ("halt", f)) == ("remedy", 1)
+
+
+@pytest.mark.parametrize(
+    ("kind", "predicate"),
+    (
+        ("review_blocked-failing_test", "retest-green"),
+        ("run_owned_collection_failure", "retest-green"),
+        ("co_tenant_wait", "co-tenant-gone"),
+        ("co_tenant_dependency", "co-tenant-gone"),
+        ("uncommitted_foreign_dependency", "co-tenant-gone"),
+    ),
+)
+def test_a_wait_or_failing_test_kind_is_mechanical_with_a_cause_predicate(kind: str, predicate: str) -> None:
+    assert hrc.is_mechanical(kind)
+    assert not hrc.is_irreversible(kind)
+    assert hrc.CAUSE_CLEARED[kind] == predicate
+
+
+def test_cause_cleared_maps_only_registered_kinds_to_known_predicates() -> None:
+    assert set(hrc.CAUSE_CLEARED.values()) == {
+        "head-moved", "co-tenant-gone", "retest-green", "usage-window-reset", "human-answer-recorded",
+    }
+    assert set(hrc.CAUSE_CLEARED) <= set(hrc.HALT_REMEDY)
+    assert "review_blocked" not in hrc.CAUSE_CLEARED
+
+
 def test_live_leg_slot_wait_is_mechanical_and_routes_through_remedy_or_halt() -> None:
     assert hrc.HALT_REMEDY["live-leg-slot-wait"] == (hrc.MECHANICAL, "refire-after-slot-grant")
     assert hrc.is_mechanical("live-leg-slot-wait")

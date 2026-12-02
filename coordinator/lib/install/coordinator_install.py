@@ -734,11 +734,12 @@ def decision_json(d: Decision) -> dict:
 
 
 #: Decisions a step reads beyond its STEP_DECISION entry (the identity/seed steps take the name and profile;
-#: the device step reads every runtime host answer; execute reads `orientation` for the tour block).
+#: the device and engine_setup steps read every runtime host answer; execute reads `orientation` for the tour block).
 _STEP_EXTRA_DECISIONS = {
     "posture": ("operator_name",),
     "claude_md_seed": ("operator_name", "owner_profile"),
     "unimatrix_device": tuple(RUNTIME_HOSTS),
+    "engine_setup": tuple(RUNTIME_HOSTS),
 }
 
 
@@ -1539,6 +1540,15 @@ def step_notebooklm(ctx: Ctx) -> StepResult:
     return StepResult(SKIPPED, detail)
 
 
+def _status_line_launcher_note(command: str) -> str:
+    """Suffix naming an unresolved launcher, judged by the checker's resolver; empty when it resolves or the engine is not importable."""
+    try:
+        from coordinator_core.install.setup_check import resolves_command_head
+    except ImportError:
+        return ""
+    return "" if resolves_command_head(command) else f" (launcher {command} does not resolve)"
+
+
 def step_status_lines(ctx: Ctx) -> StepResult:
     if ctx.answers["status_lines"] == "skip":
         return StepResult(SKIPPED, "declined by answer")
@@ -1566,7 +1576,7 @@ def step_status_lines(ctx: Ctx) -> StepResult:
     if doc.pop("subagentStatusLine", None) is not None:
         changed.append("removed subagentStatusLine")
     if not changed:
-        return StepResult(INHERITED, "statusLine already wired")
+        return StepResult(INHERITED, "statusLine already wired" + _status_line_launcher_note(value["command"]))
     _write_json(path, doc)
     ctx.next_session.append("status lines render next session")
     return StepResult(RAN, "wired " + ", ".join(changed))

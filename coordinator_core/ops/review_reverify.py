@@ -164,6 +164,7 @@ from coordinator_core.git.index_write import (
 from coordinator_core.ipc import register_op
 from coordinator_core.ops import review_reverify_probe as probe_io
 from coordinator_core.ops._path_guard import contained_path
+from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
 from coordinator_core.ops.dispatch_emit.red_attribution import names_own_path_in_output
 from coordinator_core.ops.dispatch_emit.requirements_ledger import LedgerRefused
 from coordinator_core.ops.owned_red import read_owned_red
@@ -241,6 +242,25 @@ def _rerun_alone(repo_root: Path, ids: List[str]) -> List[str]:
 
 #: Wall-clock cap on the one batched base export measuring the write-set reds nobody measured.
 _BASE_MEASURE_BUDGET_S = 240.0
+_MEASURE_RETRIES = 1
+
+
+def _measure_retrying(sha: str, ids: List[str], repo_root: Path) -> Tuple[Set[str], Set[str], Optional[str]]:
+    """`reverify_base_measure.measure_ids` re-run up to `_MEASURE_RETRIES` times while it answers an error;
+    the last answer stands, so a persistent fault still reports its reason."""
+    from coordinator_core.ops import reverify_base_measure
+
+    answer = reverify_base_measure.measure_ids(sha, ids, str(repo_root), _BASE_MEASURE_BUDGET_S)
+    for _ in range(_MEASURE_RETRIES):
+        if answer[2] is None:
+            break
+        answer = reverify_base_measure.measure_ids(sha, ids, str(repo_root), _BASE_MEASURE_BUDGET_S)
+    return answer
+
+
+def _ran_stamp() -> str:
+    """The `tests_ran_at` value: now, ISO-8601 UTC, the form `ledger_test_freshness` reads."""
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _measure_at_base(
@@ -261,9 +281,7 @@ def _measure_at_base(
     sha = next((v for v in (manifest.get("base"), base) if _is_sha(v)), None)
     if sha is None:
         return red, green, "no 40-hex run base to measure at"
-    from coordinator_core.ops import reverify_base_measure
-
-    new_red, new_green, error = reverify_base_measure.measure_ids(sha, todo, str(repo_root), _BASE_MEASURE_BUDGET_S)
+    new_red, new_green, error = _measure_retrying(sha, todo, repo_root)
     return red | new_red, green | new_green, error
 
 
@@ -305,9 +323,7 @@ def _red_at_head(
     new_green: Set[str] = set()
     error: Optional[str] = None
     if todo:
-        from coordinator_core.ops import reverify_base_measure
-
-        new_red, new_green, error = reverify_base_measure.measure_ids(head, todo, str(repo_root), _BASE_MEASURE_BUDGET_S)
+        new_red, new_green, error = _measure_retrying(head, todo, repo_root)
     red = known_red | new_red
     record = {
         "sha": head,
@@ -1818,6 +1834,7 @@ def review_reverify(
         **({"base_measured_here": sorted(base_red | base_green_here), "base_measure_error": base_measure_error}
            if to_measure else {}),
         **({"head_measure_error": head_measure_error} if head_measure_error else {}),
+        **({TESTS_RAN_AT_KEY: _ran_stamp()} if base_red or base_green_here or head_red or flaky else {}),
     }
 
 

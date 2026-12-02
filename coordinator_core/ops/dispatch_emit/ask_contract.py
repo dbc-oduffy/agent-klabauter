@@ -27,6 +27,7 @@ Signatures implemented in their own modules:
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -109,6 +110,8 @@ BELT_CAUSE_KNOWLEDGE_GAP = "knowledge_gap"
 BELT_CAUSE_DECLARATION_MISSING = "declaration_missing"
 #: A mandatory end-of-run aligner reported a FINDING or MISS line; at M or above in a UE repo that halts the run.
 BELT_CAUSE_ALIGNMENT_FINDING = "alignment_finding"
+#: A skip, not a halt cause (so not in `BELT_CAUSES`): a provider's example-retrieval-repo index was degraded, its owed basis is waived and a thin row stands in.
+BELT_SKIP_RAG_DEGRADED = "rag_degraded"
 BELT_CAUSES = (
     BELT_CAUSE_AGENT_MISSING,
     BELT_CAUSE_AGENT_FAILED,
@@ -128,7 +131,7 @@ STOP_AFTER_PLAN = "plan"
 #: and the slice sizing's `em_analysis` key. Only `STOP_AFTER_PLAN` is a legal value.
 STOP_AFTER_KEY = "stop_after"
 _PARKED_NEXT_ACTION_HEAD = "Plan landed: "
-_PARKED_NEXT_ACTION_TAIL = "; re-fire the sizing to stage and run it, no baton needed."
+_PARKED_NEXT_ACTION_TAIL = "; the sizing stages and runs it, no baton needed."
 _PARKED_NEXT_ACTION_NO_PLAN = "the run's plan"
 
 
@@ -197,12 +200,107 @@ ACCEPT_PARTIAL_FORM = "workflow.revise run_id={run_id} accept_partial=[{{chunk, 
 HOLDER_FINGERPRINT_FIELD = "holder_fingerprint"
 
 
-def dependents_unstarted_refire_next_action(reason: str, *, run_id: str, sizing_rel: str) -> dict:
+def holder_fingerprint(row: Mapping[str, Any], discharged: Mapping[str, Any] | None, landed_sha: str | None) -> str:
+    """sha256 hex of a holding row's release state: status, em-discharge entry, landed commit and sorted writes.
+
+    The evidence count is deliberately not an input: an evidence-append releases no hold, so counting it
+    would re-admit the refire that halts the same way."""
+    writes = row.get("writes")
+    state = {
+        "status": row.get("status", row.get("disposition")),
+        "em_discharge": dict(discharged) if isinstance(discharged, Mapping) else discharged,
+        "landed": landed_sha or None,
+        "writes": sorted(str(w) for w in writes) if isinstance(writes, (list, tuple)) else [],
+    }
+    return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def dependents_unstarted_refire_next_action(
+    reason: str, *, run_id: str, sizing_rel: str, owed: Mapping[str, str] = {}
+) -> dict:
     """The refire envelope of a held-dependents halt: the refire starts the dependents the hold left unstarted.
 
-    The detail names `ACCEPT_PARTIAL_FORM`: a PARTIAL holder the EM accepts through it stops holding."""
+    The detail names `ACCEPT_PARTIAL_FORM`: a PARTIAL holder the EM accepts through it stops holding.
+    `owed` maps each holding chunk to the act the EM owes; the detail names each act and its em-discharge call."""
     detail = f"{reason}; to start them over a PARTIAL holder: {ACCEPT_PARTIAL_FORM.format(run_id=run_id)}, then re-fire"
+    if owed:
+        acts = "; ".join(f"{cid}: {act} then plan.tasks.mutate em-discharge {cid}" for cid, act in sorted(owed.items()))
+        detail = f"{reason}; owed: {acts}; then re-fire (a re-fire before the holder changes is refused)"
     return refire_next_action_for(HALT_DEPENDENTS_UNSTARTED, run_id=run_id, sizing_rel=sizing_rel, detail=detail)
+
+
+#: A row reply line saying its writes were already in the tree and it made no edit; matched per line.
+ALREADY_SATISFIED_LINE_RE = re.compile(
+    r"^[\s>*_`#-]*(?:already[ -]satisfied\b|(?:writes|hunks|edits|changes)\b[^\n]{0,60}\balready (?:in|present in|landed in) (?:the )?(?:tree|worktree|head)\b"
+    r"|no edits?\b[^\n]{0,40}\b(?:needed|made|required)\b|nothing to (?:change|edit|do)\b[^\n]{0,60}\balready\b)",
+    re.IGNORECASE,
+)
+#: A line that voids an already-satisfied claim: the row still owes an edit or a check is red.
+ALREADY_SATISFIED_REFUSAL_RE = re.compile(r"\b(?:still (?:owed|red|failing)|failing test|FAILED?\b|not satisfied)")
+#: Reason the engine records when it releases the dependents of an already-satisfied holder.
+ALREADY_SATISFIED_REASON = "writes already satisfied in the tree; no edit was needed"
+
+
+def row_already_satisfied(report: object) -> bool:
+    """True when a non-DONE row reply says its declared writes were already in the tree with no edit made.
+
+    Such a holder delivered its row; it never holds its dependents. A reply that names edits it still
+    owes, or a failing check, is not satisfied: any line reading BLOCKED/FAIL beyond the status word refuses."""
+    if not isinstance(report, str) or not report.strip():
+        return False
+    lines = report.splitlines()
+    if not any(ALREADY_SATISFIED_LINE_RE.match(line) for line in lines):
+        return False
+    return not any(ALREADY_SATISFIED_REFUSAL_RE.search(line) for line in lines)
+
+
+def already_satisfied_js_regexes() -> tuple[str, str]:
+    """`(claim, refusal)` JS regex literals of the already-satisfied predicate, so the composed script
+    judges a holder reply by the same patterns `row_already_satisfied` does; flags `im` match per line."""
+    def lit(rx: "re.Pattern[str]") -> str:
+        return "/" + rx.pattern.replace("/", "\\/") + "/im"
+
+    return lit(ALREADY_SATISFIED_LINE_RE), lit(ALREADY_SATISFIED_REFUSAL_RE)
+
+
+def satisfied_holders_accepted(replies: Mapping[str, object]) -> dict[str, str]:
+    """`{chunk: reason}` for each holder in `replies` whose reply `row_already_satisfied`; the engine's own
+    `accept_partial` seed, so its dependents start without an EM `workflow.revise`."""
+    return {str(cid): ALREADY_SATISFIED_REASON for cid, reply in replies.items() if row_already_satisfied(reply)}
+
+
+#: A requirements.md row heading (`## <id> (<origin>)`) or revise-note head (`<run> N<k> at <time>:`).
+_REQ_ROW_HEAD_RES = (re.compile(r"^## (\S+) \("), re.compile(r"^\S+ (N\d+) at \S+:\s*$"))
+#: Characters of a requirement's first line a halt names.
+REQUIREMENT_LINE_CHARS = 200
+
+
+def requirement_first_lines(repo_root: Path, run_id: str) -> dict[str, str]:
+    """`{row id: first line of its quoted text}` read from the run's own `requirements.md`; `{}` when the file
+    is absent, unreadable or the run id unsafe. Never raises: the ledger leg falls back to the register's text."""
+    try:
+        text = (record_dir(Path(repo_root), run_id) / "requirements.md").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, str] = {}
+    row_id: Optional[str] = None
+    for line in text.splitlines():
+        head = next((m for m in (rx.match(line) for rx in _REQ_ROW_HEAD_RES) if m), None)
+        if head:
+            row_id = head.group(1)
+        elif row_id and line.startswith(">"):
+            out.setdefault(row_id, line[1:].strip()[:REQUIREMENT_LINE_CHARS])
+            row_id = None
+    return out
+
+
+def requirement_line(repo_root: Path, run_id: str, row_id: str, item_text: object = "") -> str:
+    """The requirement text a ledger halt names for `row_id`: the verify item's own text, else the run's
+    `requirements.md`; '' only when neither carries it."""
+    own = str(item_text or "").strip().splitlines()
+    if own and own[0].strip():
+        return own[0].strip()[:REQUIREMENT_LINE_CHARS]
+    return requirement_first_lines(repo_root, run_id).get(row_id, "")
 
 
 #: Record-dir file holding a run's revised stop-after phase.
@@ -1364,6 +1462,8 @@ RESUME_LEDGER_KEY = "resume_ledger"
 LEDGER_HALT_KIND = "ledger-check"
 #: `LedgerHalt.halted` of a resume synthesised at gate time from an all-landed plan; never a pointer on disk.
 ALL_LANDED_HALT_KIND = "all-landed"
+#: Halt kind of a refire whose lineage already halted twice on the same blocking ids and remaining lines.
+SAME_REASON_REHALT = "same_reason_rehalt"
 #: `LedgerHalt.halted` of a resume for a plan that leaves register rows unclaimed.
 UNCLAIMED_ROWS_HALT_KIND = "unclaimed-rows"
 #: Stage refusal code for a plan whose claims omit register rows.
@@ -1390,7 +1490,7 @@ EMPTY_REGISTER_REASON = "the register holds no requirement row: nothing was judg
 #: `empty_register_refusal(path)` is `EMPTY_REGISTER_REASON + head + path + tail`; the composed ask
 #: script splices its runtime sizing path between the two.
 EMPTY_REGISTER_REFUSAL_HEAD = " -- the requirement_register of "
-EMPTY_REGISTER_REFUSAL_TAIL = " has no row; record the requirement with workflow.revise verbatim, then re-fire"
+EMPTY_REGISTER_REFUSAL_TAIL = " has no row; record the requirement with workflow.revise verbatim, which resumes the run"
 _EMPTY_REGISTER_UNNAMED_SIZING = "this run's sizing"
 
 

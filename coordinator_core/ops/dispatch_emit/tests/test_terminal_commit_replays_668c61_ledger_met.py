@@ -11,6 +11,7 @@ The `land_run` release is pinned in test_land_run_product.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RECORD_DIR_ROOT, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
@@ -40,7 +42,7 @@ DECLARED = (
 )
 CHANGED = f"{_TESTS}test_likeness_pipeline_snapshot.py"
 REPORT = ".coordinator-local/subagent-share/dispatch-reports/2026-11-09-clone-inputs-preflight-wiring-668c61/C1.md"
-_VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+_VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "C1 report: preflight wired and its tests pass"}]}
 
 
 def _git(root: Path, *args: str) -> str:
@@ -143,14 +145,81 @@ def test_ledger_met_run_with_c1_recovery_blocked_credits_c1_and_lands_its_change
 _WITHHELD_ROW = {"items": [{"id": "R1", "status": "not_met", "essential": True, "withheld_by": "C1"}]}
 
 
-def test_a_blocked_chunk_a_fixed_remnant_covers_no_longer_excuses_its_not_met_row(replay):
+@pytest.fixture
+def plan_row_r1(monkeypatch):
+    """R1 judged as a plan row: a PM-obligation row withheld by a gated chunk fails on its own rule."""
+    monkeypatch.setattr(rl.rr, "pm_obligation", lambda anchor: False)
+    read = rl.read_ledger
+    monkeypatch.setattr(rl, "read_ledger", lambda *a, **k: dataclasses.replace(read(*a, **k), all_of_pm_ask=False))
+
+
+def test_a_fixed_remnant_never_mends_a_chunk_a_not_met_row_still_names(replay, plan_row_r1):
     out = _terminal(replay, ledger_verdict=_WITHHELD_ROW)
-    assert out["refused"] == "ledger-unmet", out
-    assert "names no gated chunk" not in out["error"], out
-    assert "withheld_by C1 was repaired by a later remnant pass" in out["error"], out
+    assert out.get("refused") is None and out["committed"] is True, out
+    assert "repaired by a later remnant pass" not in json.dumps(out), out
 
 
-def test_a_blocked_chunk_no_fixed_remnant_covers_still_excuses_its_not_met_row(replay):
+def _spy_recovery_withheld(monkeypatch) -> list:
+    seen: list = []
+    gate = tc._ledger_gate
+
+    def spy(*args, **kwargs):
+        seen.append(list(kwargs.get("recovery_withheld") or ()))
+        return gate(*args, **kwargs)
+
+    monkeypatch.setattr(tc, "_ledger_gate", spy)
+    return seen
+
+
+def test_the_ledger_gate_still_withholds_a_mended_chunk_a_not_met_row_names(replay, plan_row_r1, monkeypatch):
+    seen = _spy_recovery_withheld(monkeypatch)
+    _terminal(replay, ledger_verdict=_WITHHELD_ROW)
+    assert seen == [["C1"]]
+
+
+def _spy_land_recovery_withheld(monkeypatch) -> list:
+    seen: list = []
+    gate = land_run._ledger_gate
+
+    def spy(*args, **kwargs):
+        reasons = args[11] if len(args) > 11 else kwargs.get("recovery_reasons")
+        seen.append(sorted(reasons or ()))
+        return gate(*args, **kwargs)
+
+    monkeypatch.setattr(land_run, "_ledger_gate", spy)
+    return seen
+
+
+def _land(root: Path, **extra) -> dict:
+    return land_run._handler(
+        {
+            "script_path": "run.mjs", "run_id": RUN, "incomplete_chunks": ["C1"], "recovery_withheld": ["C1"],
+            "inline_review": _review(), "session_id": SID, "ledger_verdict": _VERDICT, **extra,
+        },
+        repo_root=root / ".git",
+    )
+
+
+def test_land_run_still_withholds_a_mended_chunk_a_not_met_row_names(replay, plan_row_r1, monkeypatch):
+    seen = _spy_land_recovery_withheld(monkeypatch)
+    _land(replay, ledger_verdict=_WITHHELD_ROW)
+    assert seen and all(withheld == ["C1"] for withheld in seen)
+
+
+def test_land_run_releases_a_mended_chunk_when_its_row_is_met(replay, monkeypatch):
+    seen = _spy_land_recovery_withheld(monkeypatch)
+    _land(replay)
+    assert seen and all(withheld == [] for withheld in seen)
+
+
+def test_the_ledger_gate_releases_a_mended_chunk_when_its_row_is_met_or_no_verdict_names_it(replay, monkeypatch):
+    seen = _spy_recovery_withheld(monkeypatch)
+    _terminal(replay)
+    _terminal(replay, ledger_verdict=None)
+    assert seen and all(withheld == [] for withheld in seen)
+
+
+def test_a_blocked_chunk_no_fixed_remnant_covers_still_excuses_its_not_met_row(replay, plan_row_r1):
     rec = replay / RECORD_DIR_ROOT / RUN / "recovery.json"
     data = json.loads(rec.read_text(encoding="utf-8"))
     data["remnant"]["status"] = "open"

@@ -71,7 +71,10 @@ _RUNTIME_FLOOR_MAX = 19
 
 #: Legs that sit on the mechanical haiku type for a named reason; every other such leg is refused.
 #: `split` relays a verbatim printf chain plus one op, a multi-command prompt op-relay does not carry.
-_JUDGMENT_ON_MECHANICAL_TYPE: frozenset[Key] = frozenset({("grind", "triage"), ("grind", "split")})
+#: `gate-held-wait` is a timed shell wait and `scope-admit` one add-task command plus a refusal read; neither is a floor op-wrapper.
+_JUDGMENT_ON_MECHANICAL_TYPE: frozenset[Key] = frozenset(
+    {("grind", "triage"), ("grind", "split"), ("ask", "gate-held-wait"), ("ask", "scope-admit")}
+)
 _OP_RELAY_TYPE = "coordinator:op-relay"
 _MECHANICAL_TYPES, _MECHANICAL_MODEL = frozenset({"general-purpose", "coordinator:executor", _OP_RELAY_TYPE}), "haiku"
 _MECHANICAL_TYPE = "coordinator:executor"
@@ -568,8 +571,8 @@ _ASK_AUTHORING_LEGS: frozenset[str] = frozenset(
     {
         "size", "size-retry", "size-reword", "accept", "apply-rulings", "footprint", "plan", "plan-review", "plan-revise", "plan-patch",
         "plan-prep-repair", "pull-split", "xl-exit", "work:", "halt-fix", "ledger-fix:", "ledger-late",
-        "ledger-replan", "writes-replan", "ledger-remaining", "ledger-recovery-record", "ledger-reverify", "remnant-complete",
-        "remnant-record", "remnant-reverify", "verify", "status-reask:", "review:coordinator:code-reviewer",
+        "ledger-replan", "writes-replan", "ledger-remaining", "ledger-fixer", "ledger-recovery-record", "ledger-reverify", "remnant-complete",
+        "remnant-record", "remnant-rejudge", "remnant-reverify", "verify", "status-reask:", "review:coordinator:code-reviewer",
         "review:coordinator:integrator",
     }
 )

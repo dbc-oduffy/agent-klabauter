@@ -14,6 +14,7 @@ import pytest
 from coordinator_core.ask_spool import record as spool
 from coordinator_core.ops.dispatch_emit import (
     halt_split_tree,
+    halted_run,
     pending_oracle,
     refire_budget,
     run_token,
@@ -642,7 +643,7 @@ def test_a_notice_repeats_after_the_interval_to_a_live_submitter_alone(repo, gem
     unlanded_ask.tick(repo, now + REMIND + 120)
 
     (line,) = _read(repo, "sess-1")
-    assert line.startswith("Reminder 1, unresolved for ") and run in line and SIZING in line and "resume_run_id" in line
+    assert line.startswith("Reminder 1, unresolved for ") and run in line and "resume_run_id" not in line and "paused" in line
     assert gem == []
 
 
@@ -872,7 +873,7 @@ def test_a_persisted_notice_without_the_new_fields_still_repeats(repo, gem, live
     unlanded_ask.tick(repo, now + REMIND + 120)
 
     (line,) = _read(repo, "sess-1")
-    assert "Reminder 1" in line and run in line and "resume_run_id" in line
+    assert "Reminder 1" in line and run in line and "resume_run_id" not in line and "dispatch.paused_runs" in line
 
 
 def test_a_repeat_costs_no_spawn_and_no_second_notice_before_it_is_due(repo, gem, live) -> None:
@@ -1004,7 +1005,7 @@ def test_a_halted_runs_live_submitter_is_woken_through_the_mailbox_on_the_first_
     unlanded_ask.tick(repo, now)
 
     ((to, text),) = mail
-    assert to == "sess-1" and run in text and "Resume: " in text and "resume_run_id" in text
+    assert to == "sess-1" and run in text and "Resume: " in text and "resume_run_id" not in text
     assert len(_read(repo, "sess-1")) == 1
 
 
@@ -1356,3 +1357,177 @@ def test_a_roster_row_with_a_foreign_cwd_is_not_a_repo_em(monkeypatch) -> None:
     ])
 
     assert unlanded_ask._live_repo_ems(Path("D:/agent-klabauter")) == ["a", "b"]
+
+
+def _ask_with_warp(root: Path, now: float, warp_stage: str | None, *, stamp: bool = True) -> tuple:
+    ask = f"ask-{_stamp(now - 7200)}"
+    warp = f"warp-thing-{_stamp(now - 7000, 'bbbbbb')}"
+    rd = _run(root, ask, now=now, stage="halted", marker={"status": "halted", "halted": "minted_without_dispatch"})
+    if stamp:
+        body = json.loads((rd / "run-stage.json").read_text())
+        (rd / "run-stage.json").write_text(json.dumps({**body, "warp_run": warp}))
+    if warp_stage is not None:
+        _run(root, warp, now=now, stage=warp_stage, sizing=None)
+    return ask, warp, rd
+
+
+def test_a_halt_with_no_recorded_reason_never_prints_no_reason_recorded() -> None:
+    for kind in ("minted_without_dispatch", "ledger-check", "an-unknown-kind-zzz", None):
+        _, text = unlanded_ask._kind_text({"hk": kind, "hr": ""}, "halted", 0.0)
+        assert "no reason recorded" not in text and text.strip()
+
+
+@pytest.mark.parametrize("warp_stage", ["executing", "landed", "halted"])
+def test_a_halted_ask_whose_warp_run_started_is_stamped_superseded_and_never_refired(repo, warp_stage) -> None:
+    now = _now()
+    ask, warp, rd = _ask_with_warp(repo, now, warp_stage)
+
+    acts = unlanded_ask.tick(repo, now)
+
+    marker = json.loads((rd / "halted.json").read_text())
+    assert marker["status"] == "superseded"
+    assert marker["superseded_evidence"]["kind"] == "superseded-by-successor"
+    assert marker["superseded_evidence"]["successor"] == warp
+    assert marker["superseded_evidence"]["kept_credit"] is False
+    assert [a["action"] for a in acts] == ["message"]
+    assert _refires(repo) == []
+    (entry,) = [e for e in unlanded_ask._Repo(repo).notified.values() if e["run"] == ask]
+    assert f"superseded by warp run {warp}" in entry["line"]
+    assert unlanded_ask.tick(repo, now + 120) == []
+
+
+@pytest.mark.parametrize("shape", ["minted-only", "absent-dir", "no-warp-run"])
+def test_a_warp_run_that_never_started_does_not_supersede_the_ask(repo, shape) -> None:
+    now = _now()
+    ask, _, rd = _ask_with_warp(
+        repo, now, "minted" if shape == "minted-only" else None, stamp=shape != "no-warp-run",
+    )
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert json.loads((rd / "halted.json").read_text())["status"] == "halted"
+    assert [a["action"] for a in acts] == ["refire"] and _refires(repo) == [ask]
+
+
+def test_a_stored_notice_with_no_reason_recorded_is_rewritten_on_rearm(repo) -> None:
+    repo_state = unlanded_ask._Repo(repo)
+    repo_state.runs["ask-x"] = {"hk": "ledger-check"}
+    entry = {
+        "run": "ask-x", "halted": "unlanded_ask_flag", "since": 0.0, "ended": 0.0, "call": "c", "rem": 0, "ses": None,
+        "line": "ask a run ask-x ended without landing (halted ledger-check: no reason recorded); x.",
+    }
+
+    unlanded_ask._rearm(repo_state, entry, 60.0)
+
+    assert "no reason recorded" not in entry["line"] and "no reason recorded" not in entry["base"]
+    assert halted_run.halt_reason_for("ledger-check") in entry["base"]
+    assert halted_run.halt_reason_for("unlanded_ask_flag") not in entry["base"]
+
+
+def test_a_stored_not_yet_due_notice_is_rewritten_on_load_and_saved_without_the_literal(repo) -> None:
+    now = _now()
+    ask = f"ask-{_stamp(now - 7200)}"
+    _run(repo, ask, now=now, stage="halted", marker={"status": "halted", "halted": "ledger-check"})
+    unlanded_ask.tick(repo, now)
+    state_path = repo / unlanded_ask.STATE_DIR / "state.json"
+    state = json.loads(state_path.read_text())
+    (entry,) = [e for e in state["notified"].values() if e["run"] == ask]
+    entry["line"] = entry["line"].replace(halted_run.halt_reason_for("ledger-check"), "no reason recorded")
+    assert "no reason recorded" in entry["line"]
+    state_path.write_text(json.dumps(state))
+
+    loaded = unlanded_ask._Repo(repo)
+    (loaded_entry,) = [e for e in loaded.notified.values() if e["run"] == ask]
+    assert "no reason recorded" not in loaded_entry["line"]
+    assert halted_run.halt_reason_for("ledger-check") in loaded_entry["line"]
+    loaded.save()
+    assert "no reason recorded" not in state_path.read_text()
+
+
+def test_a_failed_supersede_leaves_the_marker_halted_and_the_run_unrefired_and_unannounced(repo, monkeypatch) -> None:
+    now = _now()
+    ask, _, rd = _ask_with_warp(repo, now, "executing")
+    monkeypatch.setattr(unlanded_ask, "_supersede", lambda root, run_id, successor, at: False)
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert json.loads((rd / "halted.json").read_text())["status"] == "halted"
+    assert acts == [] and _refires(repo) == []
+    assert not [e for e in unlanded_ask._Repo(repo).notified.values() if e["run"] == ask]
+
+
+def test_a_stored_notice_without_a_run_summary_takes_the_kind_named_in_its_own_text(repo) -> None:
+    repo_state = unlanded_ask._Repo(repo)
+    entry = {"run": "ask-gone", "halted": "unlanded_ask_flag"}
+
+    text = unlanded_ask._fill_reason(repo_state, entry, "ended (halted ledger-check: no reason recorded); x.")
+
+    assert halted_run.halt_reason_for("ledger-check") in text and "no reason recorded" not in text
+
+
+def test_supersede_refuses_a_marker_that_is_absent_or_already_superseded(repo) -> None:
+    now = _now()
+    ask, warp, rd = _ask_with_warp(repo, now, "executing")
+    root = repo
+
+    assert unlanded_ask._supersede(root, "ask-never-existed", warp, now) is False
+    assert unlanded_ask._supersede(root, ask, warp, now) is True
+    assert unlanded_ask._supersede(root, ask, warp, now) is False
+    assert json.loads((rd / "halted.json").read_text())["status"] == "superseded"
+
+
+def _paused(root: Path, now: float, reset_at: float, monkeypatch) -> str:
+    """A halted run of kind `usage_limit` whose window resets at `reset_at`, recorded through the halt writer so
+    `halt_pauses.open_pauses` lists it."""
+    monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda r, run_id: None)
+    run = f"ask-{_stamp(now - 7200)}"
+    rd = _run(root, run, now=now, stage="halted")
+    halted_run.write_halt_marker(rd, halted="usage_limit", sizing_rel=SIZING, reason=f"agent {_iso(reset_at)}")
+    return run
+
+
+def test_a_pause_whose_cause_cleared_is_resumed_by_tick_without_drawing_the_budget(repo, gem, monkeypatch) -> None:
+    now = _now()
+    run = _paused(repo, now, now - 60, monkeypatch)
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [(a["action"], a["run_id"]) for a in acts] == [("resume", run)]
+    assert _refires(repo) == [run]
+    assert refire_budget.spent(repo, SIZING) is False and refire_budget.charge(repo, SIZING) is True
+
+
+def test_a_spent_budget_pause_with_an_uncleared_cause_is_listed_and_asks_the_em_nothing(repo, gem, ended, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    now = _now()
+    run = _paused(repo, now, now + 3600, monkeypatch)
+    _spend(repo)
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [a["action"] for a in acts] == ["message"] and _refires(repo) == []
+    assert [p["run_id"] for p in halt_pauses.paused_runs(repo)["pauses"]] == [run]
+    (line,) = gem
+    assert "paused: usage_limit, waiting on usage-window-reset; the engine resumes it" in line
+    for banned in ("by hand", "re-fire", "refire the", "resume_run_id", "Instead: re-"):
+        assert banned not in line
+
+
+def test_a_spent_budget_pause_whose_cause_then_clears_is_resumed(repo, gem, ended, monkeypatch) -> None:
+    now = _now()
+    run = _paused(repo, now, now + 3600, monkeypatch)
+    _spend(repo)
+    unlanded_ask.tick(repo, now)
+
+    acts = unlanded_ask.tick(repo, now + 3600 + stranded_wait.REFIRE_COOLDOWN_S + 120)
+
+    assert [(a["action"], a["run_id"]) for a in acts] == [("resume", run)]
+    assert _refires(repo) == [run]
+
+
+def test_resume_call_names_the_revise_answer_for_a_decision_pause_and_none_for_a_mechanical_one() -> None:
+    sizing = "state/sizings/s.yaml"
+    assert "workflow.revise run_id=r1" in unlanded_ask._resume_call(sizing, "r1", "room")
+    assert unlanded_ask._resume_call(sizing, "r1", "targeted-tests-failed").startswith("none needed")
+    assert unlanded_ask._resume_call(sizing, "r1").startswith("none needed")

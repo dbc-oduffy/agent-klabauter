@@ -155,6 +155,10 @@ REGISTER: tuple[LegDecl, ...] = (
     _earns("ask", "pull-split", "slices a pulled plan into smaller batons when its blocking findings exceed one baton", _TIER_AUTHORS_PLAN),
     _earns("ask", "ledger-replan", "re-plans the rows a resumed ledger still owes", _TIER_AUTHORS_PLAN),
     _earns("ask", "ledger-remaining", "executes the rows a resumed ledger still owes"),
+    _earns(
+        "ask", "ledger-fixer", "closes a same-reason re-halt's remaining ledger lines in-run",
+        "edits code to close the unmet lines a refire alone would only re-halt on, so it runs on the executor tier",
+    ),
     _earns("ask", "ledger-fix:", "fixes one reopened chunk behind a not_met ledger row inside its footprint; the chunks run in parallel"),
     _earns("ask", "ledger-reverify", "re-judges only the reopened rows and re-runs only the reopened chunks' scoped tests"),
     _earns("ask", "halt-fix", "closes the owned failing tests and blocked-slice findings inside the review footprint before the review_blocked halt"),
@@ -162,6 +166,7 @@ REGISTER: tuple[LegDecl, ...] = (
     _earns("ask", "ledger-recovery-record", "writes recovery.json once the loop's final chunk statuses are known; a held-only run has no other agent to fold the write into"),
     _earns("ask", "remnant-complete", "completes the not_met remnant (unattributed or capped ledger rows, a not_met criterion, a delivery FAIL) inside its footprint; the judge stays read-only"),
     _earns("ask", "remnant-reverify", "re-runs the scoped tests and re-rules the ledger, criterion and delivery once after the remnant leg"),
+    _earns("ask", "remnant-rejudge", "re-judges the capped ledger rows the remnant re-verify left not_met against the repaired tree; edits nothing"),
     _earns("ask", "remnant-record", "records the remnant attempt under recovery.json's `remnant` key once the re-verify settled"),
     _earns(
         "ask", "writes-replan",
@@ -205,6 +210,14 @@ REGISTER: tuple[LegDecl, ...] = (
         "ask", "frozen-waves",
         "arm: the roadmap arm's refill of lost waves from the frozen gate report; the stage reply it repairs is an "
         "agent relay, so no judgment agent can carry the read",
+    ),
+    _earns(
+        "ask", "gate-held-wait",
+        "waits out a gate reply held on a peer merge, then the gate re-runs; a timed wait, not an op, so it is no op-wrapper",
+    ),
+    _earns(
+        "ask", "scope-admit",
+        "lands the review halt-fix loop's add-task row and reads the refusal's live owners; runs on the gate shell type, not the plan author",
     ),
     _floor(
         "ask", "gate",

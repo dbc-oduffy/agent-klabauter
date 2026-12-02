@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import record as spool
-from coordinator_core.ops.dispatch_emit import co_tenant_owner, run_token, stage_wait, stranded_wait
+from coordinator_core.ops.dispatch_emit import blocker_check, co_tenant_owner, run_token, stage_wait, stranded_wait
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
 
 pytestmark = pytest.mark.complete
@@ -141,7 +142,7 @@ def _marker(root: Path, run_id: str, **fields: object) -> None:
     (run_dir / "halted.json").write_text(json.dumps(fields), encoding="utf-8")
 
 
-def test_status_op_reports_engine_resume_with_the_marker_sha_and_a_dead_blocker_as_attention(repo, monkeypatch) -> None:
+def test_status_op_reports_engine_resume_with_the_marker_sha_and_a_halted_blocker_as_waiting_never_flagged(repo, monkeypatch) -> None:
     from coordinator_core.ops.dispatch_emit import run_close_hand_landed, stage_wait_status
 
     sha = "b" * 40
@@ -162,5 +163,182 @@ def test_status_op_reports_engine_resume_with_the_marker_sha_and_a_dead_blocker_
         "resumed", "engine", None, "close_landed", sha,
     )
     held = stage_wait_status.stage_wait_status({"run_id": other}, repo)
-    assert held["status"] == "attention" and held["flag"] and held["sha"] is None
+    assert held["status"] == "waiting" and not held["flag"] and held["sha"] is None
     assert "proceeded_without" not in stage_wait.read(repo, other)
+    assert not (repo / "state" / "pm-flags").exists()
+
+
+OWNER_SESSION = "owner-sess"
+WAITER_SESSION = "waiter-sess"
+REPO_EM = "repo-em-sess"
+
+
+@pytest.fixture
+def hosts(repo, monkeypatch: pytest.MonkeyPatch) -> dict:
+    from coordinator_core.agent_pipe import bridge
+    from coordinator_core.group_em import read_pass
+    from coordinator_core.ops.dispatch_emit import halt_split_tree
+    from coordinator_core.ops.workflow_fire import completion
+    from coordinator_core.session import liveness
+
+    state: dict = {"sent": [], "gem": [], "ended": set(), "live_repo": [], "owner": (True, "stable-pid")}
+
+    def session_live_with_basis(sid, cwd=None):
+        return state["owner"] if sid == OWNER_SESSION else (True, "stable-pid")
+
+    class _Delivery:
+        status = "delivered"
+
+    monkeypatch.setattr(liveness, "session_live_with_basis", session_live_with_basis)
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: target in state["ended"])
+    monkeypatch.setattr(bridge, "make_message", lambda sender, target, text: (target, text))
+    monkeypatch.setattr(bridge, "route", lambda msg: state["sent"].append(msg) or _Delivery())
+    monkeypatch.setattr(
+        read_pass, "fetch_live_agents",
+        lambda _root, **_k: [{"sessionId": s, "cwd": str(repo)} for s in state["live_repo"]],
+    )
+    monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: state["gem"].append(text) or True)
+    return state
+
+
+@pytest.fixture
+def surface_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`stage_wait.read` stamps every record `DEAD_POLICY`; the notice branch of `_tick_record` runs only on `surface`."""
+    monkeypatch.setattr(stage_wait, "DEAD_POLICY", "surface")
+
+
+def _pm_flags(root: Path) -> list:
+    flags = root / "state" / "pm-flags"
+    return sorted(p.name for p in flags.iterdir()) if flags.is_dir() else []
+
+
+def _park_waiter(root: Path) -> None:
+    run_token.mint(root, WAITER, "w.mjs", marker=True, session_id=WAITER_SESSION, sizing_rel=WAITER_SIZING)
+    stage_wait.park(
+        root, WAITER, [{"kind": "run_end", "ref": OWNER}], [PEER], session_id=WAITER_SESSION,
+        sizing_rel=WAITER_SIZING, reason="co-tenant-wait",
+    )
+
+
+def _undriven_halted_owner(root: Path, undriven_s: float) -> None:
+    _marker(root, OWNER, status="halted", sizing_rel=OWNER_SIZING, halted="halted at commit: verify-overlay red")
+    aged = time.time() - undriven_s
+    os.utime(root / "state" / "warp" / OWNER / "halted.json", (aged, aged))
+
+
+def _drive_to_the_refire_cap(root: Path, moment: float) -> float:
+    for n in range(stranded_wait.MAX_STRANDED_REFIRES):
+        moment += stranded_wait.REFIRE_COOLDOWN_S + 1
+        assert stranded_wait.on_idle_tick([root], now=moment) is True
+        assert len(_refires_of(root, OWNER)) == n + 1
+    return moment + stranded_wait.REFIRE_COOLDOWN_S + 1
+
+
+def test_host_dead_owner_token_with_no_marker_wakes_the_waiter_through_the_idle_tick(repo, hosts) -> None:
+    run_token.mint(repo, OWNER, "o.mjs", marker=True, session_id=OWNER_SESSION, sizing_rel=OWNER_SIZING)
+    _park_waiter(repo)
+    assert run_token.is_live(repo, OWNER) and co_tenant_owner._halted_marker(repo, OWNER) is None
+
+    assert stranded_wait.on_idle_tick([repo]) is False
+    assert stage_wait.read(repo, WAITER)["started"] is False
+
+    hosts["owner"] = (False, "host-gone")
+    assert stranded_wait.on_idle_tick([repo]) is True
+
+    from coordinator_core.ops.dispatch_emit import stage_wait_status
+
+    assert stage_wait.read(repo, WAITER)["started"] is True
+    woke = stage_wait_status.stage_wait_status({"run_id": WAITER}, repo)
+    assert (woke["status"], woke["resumed_by"], woke["session"]) == ("resumed", "engine", None)
+    assert len(_refires_of(repo, WAITER)) == 1 and _refires_of(repo, OWNER) == []
+    assert hosts["sent"] == [] and hosts["gem"] == [] and _pm_flags(repo) == []
+
+    assert stranded_wait.on_idle_tick([repo]) is False and len(_refires_of(repo, WAITER)) == 1
+
+
+def test_a_recency_window_witness_never_wakes_the_waiter(repo, hosts) -> None:
+    run_token.mint(repo, OWNER, "o.mjs", marker=True, session_id=OWNER_SESSION, sizing_rel=OWNER_SIZING)
+    _park_waiter(repo)
+    hosts["owner"] = (False, "recency-window")
+
+    assert stranded_wait.on_idle_tick([repo]) is False
+    assert stage_wait.read(repo, WAITER)["started"] is False and _refires_of(repo, WAITER) == []
+
+
+def test_undriven_halt_past_the_age_is_refired_then_the_waiter_session_is_told_once_at_the_cap(repo, hosts, surface_policy) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    _park_waiter(repo)
+    _undriven_halted_owner(repo, blocker_check.UNDRIVEN_HALT_AGE_S * 2)
+
+    moment = _drive_to_the_refire_cap(repo, time.time())
+    assert hosts["sent"] == [] and _pm_flags(repo) == []
+
+    assert stranded_wait.on_idle_tick([repo], now=moment) is True
+
+    ((target, text),) = hosts["sent"]
+    assert target == WAITER_SESSION
+    assert OWNER in text and halt_pauses.resume_command_for(OWNER) in text and f"{WAITER}.hold" in text
+    assert _pm_flags(repo) == [] and hosts["gem"] == []
+    record = stage_wait.read(repo, WAITER)
+    assert record["status"] == "attention" and record["em_notice"]["target"] == WAITER_SESSION
+    assert len(_refires_of(repo, OWNER)) == stranded_wait.MAX_STRANDED_REFIRES
+
+    assert stranded_wait.on_idle_tick([repo], now=moment + 5) is False and len(hosts["sent"]) == 1
+
+
+def test_waiter_session_ended_notice_goes_to_a_live_repo_em_never_the_group_em(repo, hosts, surface_policy) -> None:
+    _park_waiter(repo)
+    _undriven_halted_owner(repo, blocker_check.UNDRIVEN_HALT_AGE_S * 2)
+    hosts["ended"].add(WAITER_SESSION)
+    hosts["live_repo"].append(REPO_EM)
+
+    moment = _drive_to_the_refire_cap(repo, time.time())
+    assert stranded_wait.on_idle_tick([repo], now=moment) is True
+
+    ((target, text),) = hosts["sent"]
+    assert target == REPO_EM and OWNER in text
+    assert stage_wait.read(repo, WAITER)["em_notice"]["target"] == REPO_EM
+    assert hosts["gem"] == [] and _pm_flags(repo) == []
+
+
+def test_waiter_whose_own_ask_landed_is_retired_and_raises_no_notice_or_flag(repo, hosts, surface_policy) -> None:
+    _park_waiter(repo)
+    _marker(repo, WAITER, status="landed", sha="c" * 40)
+    _undriven_halted_owner(repo, blocker_check.UNDRIVEN_HALT_AGE_S * 2)
+
+    moment = _drive_to_the_refire_cap(repo, time.time())
+    assert stranded_wait.on_idle_tick([repo], now=moment) is True
+
+    record = stage_wait.read(repo, WAITER)
+    assert record["started"] is True and record["retired_landed"] == WAITER and record.get("status") != "attention"
+    assert hosts["sent"] == [] and hosts["gem"] == [] and _pm_flags(repo) == []
+    assert not (repo / "state" / "stage-wait" / f"{WAITER}.hold").exists()
+    assert _refires_of(repo, WAITER) == []
+
+    assert stranded_wait.on_idle_tick([repo], now=moment + 5) is False
+    assert hosts["sent"] == [] and _pm_flags(repo) == []
+
+
+def test_minted_never_ran_waiter_whose_ask_landed_under_a_sibling_retires_without_a_marker(repo, hosts, surface_policy) -> None:
+    never_ran = "warp-2026-11-30-settings-home-rename-aaaa42-20261130T160449-6a731f"
+    sibling = "warp-2026-11-30-settings-home-rename-aaaa42-20261130T170000-f6a28c"
+    run_token.mint(repo, never_ran, "w.mjs", marker=True, session_id=WAITER_SESSION, sizing_rel=WAITER_SIZING)
+    stage_wait.park(
+        repo, never_ran, [{"kind": "run_end", "ref": OWNER}], [PEER], session_id=WAITER_SESSION,
+        sizing_rel=WAITER_SIZING, reason="co-tenant-wait",
+    )
+    _marker(repo, sibling, status="landed", sha="d" * 40)
+    _undriven_halted_owner(repo, blocker_check.UNDRIVEN_HALT_AGE_S * 2)
+    assert co_tenant_owner._halted_marker(repo, never_ran) is None
+
+    moment = _drive_to_the_refire_cap(repo, time.time())
+    assert stranded_wait.on_idle_tick([repo], now=moment) is True
+
+    record = stage_wait.read(repo, never_ran)
+    assert record["started"] is True and record["retired_landed"] == sibling
+    assert hosts["sent"] == [] and hosts["gem"] == [] and _pm_flags(repo) == []
+    assert _refires_of(repo, never_ran) == []
+
+    assert stranded_wait.on_idle_tick([repo], now=moment + 5) is False
+    assert hosts["sent"] == [] and _pm_flags(repo) == []

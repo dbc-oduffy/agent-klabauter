@@ -6,6 +6,9 @@ from coordinator_core.ops.dispatch_emit.footprint_breach import (
 from pathlib import Path
 import pytest
 
+from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import halted  # noqa: F401
+from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import repo  # noqa: F401
+
 BREACH = "coordinator_core/session/xs_lane_budget.py"
 
 
@@ -101,3 +104,52 @@ def test_widened_paths_join_the_resume_recorded_paths(tmp_path: Path) -> None:
 
     in_run_widen.record_widen(tmp_path, "C1", "t/test_a.py")
     assert land_run._resume_recorded_paths(tmp_path, tmp_path, None) == ["t/test_a.py"]
+
+
+def test_unguarded_breach_is_recorded_as_a_widen_and_dropped_from_the_fence(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import in_run_widen, land_run
+
+    run = tmp_path / "run"
+    fence = {"recorded": True, "breach": ["scripts/lib/producer_box.py", "AGENTS.md", "docs/wiki/x.md"]}
+
+    out = land_run._widen_unguarded_breach(tmp_path, run, fence)
+
+    assert out["breach"] == ["AGENTS.md"]
+    assert in_run_widen.widened_paths(run) == ["scripts/lib/producer_box.py", "docs/wiki/x.md"]
+    assert land_run._fence_reply(out) == {"footprint_breach": ["AGENTS.md"]}
+
+
+def test_no_breach_records_nothing(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import in_run_widen, land_run
+
+    fence = {"recorded": True, "breach": []}
+    assert land_run._widen_unguarded_breach(tmp_path, tmp_path / "run", fence) is fence
+    assert in_run_widen.widened_paths(tmp_path / "run") == []
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_resume_lands_an_unguarded_outside_footprint_path_and_records_the_widen(halted, tmp_path, monkeypatch) -> None:  # noqa: F811
+    import tempfile
+
+    scratch = tmp_path / "scratch-temp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+    from coordinator_core.ops.dispatch_emit.tests import test_land_run_met_over_footprint_breach_incident as inc
+    from coordinator_core.ops.dispatch_emit.tests.test_ledger_remaining_leg_footprint_fence import _terminal_with
+    from coordinator_core.ops.dispatch_emit.tests.test_met_refire_lands_its_own_product_changes import _composed
+
+    resume = _composed(halted)
+    token = inc._stage_replanned_run(halted, '  register_rows: ["R2"]\n')
+    verdict = {"items": [{"id": "R1", "status": "met", "wired": True, "met_by": ["C3"]}]}
+
+    out = _terminal_with(halted, token, resume, verdict)
+
+    assert out["committed"] is True, out
+    assert "footprint_breach" not in out
+    landed = set(inc._git(halted, "show", "--name-only", "--format=", out["sha"]).split())
+    assert {inc.LANE, inc.LANE_TEST} <= landed
+    run_dir = halted / inc.RUN_DIR_ROOT / inc.RUN2
+    assert {inc.LANE, inc.LANE_TEST} <= set(in_run_widen.widened_paths(run_dir))

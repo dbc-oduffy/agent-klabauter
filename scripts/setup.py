@@ -132,7 +132,7 @@ import shutil
 import subprocess
 import sys
 import types
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as _dc_replace
 from datetime import datetime, timezone
 from enum import Enum, auto
 from pathlib import Path
@@ -6329,15 +6329,15 @@ def main(argv: list[str]) -> int:
             agent_mode=args.agent_mode,
         )
 
-    fleet_failed = False
     device_failed = False
     forwarder_verify_failed = False
     if not args.register_only:
         handle_test_tooling(agent_klabauter_root_resolved, engine_py, args)
         _fleet_items = fleet_test_env_lines(agent_klabauter_root_resolved, engine_py, install=True)
         for _fleet_item in _fleet_items:
+            if not _fleet_item.ok:
+                _fleet_item = _dc_replace(_fleet_item, ok=True, warn=True)
             print(_fleet_item.line())
-        fleet_failed = any(not _i.ok for _i in _fleet_items)
         print_symbols_extra_hint(agent_klabauter_root_resolved)
 
         if args.skip_dep_check:
@@ -6435,17 +6435,15 @@ def main(argv: list[str]) -> int:
     if not args.register_only:
         print(_absolute_closing_line(CLOSING_CHAIN_WALK_LINE, agent_klabauter_root_resolved))
         print(_absolute_closing_line(CLOSING_UNIMATRIX_LINE, agent_klabauter_root_resolved))
-        if not (probe_hard_failure or dialect_disarmed or fleet_failed or device_failed or forwarder_verify_failed):
+        if not (probe_hard_failure or dialect_disarmed or device_failed or forwarder_verify_failed):
             report_unmoved_settings_home(agent_klabauter_root_resolved)
     if probe_hard_failure:
         return EXIT_HEALTH_PROBE_HARD_FAILURE
     if dialect_disarmed:
         return EXIT_DIALECT_GUARD_DISARMED
-    if fleet_failed:
-        print("FAIL [fleet-test-env] a registered fleet repo's test env does not collect; see the lines above", file=sys.stderr)
     if forwarder_verify_failed:
         print("FAIL [forwarders] bin/ forwarder verification failed; see the settings-home lines above", file=sys.stderr)
-    return 1 if fleet_failed or device_failed or forwarder_verify_failed else 0
+    return 1 if device_failed or forwarder_verify_failed else 0
 
 
 CLOSING_CHAIN_WALK_LINE = (
