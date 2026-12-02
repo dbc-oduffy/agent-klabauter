@@ -99,7 +99,35 @@ def test_note_absent_from_the_live_set_does_not_resolve_a_supersession(repo) -> 
     assert [f["id"] for f in failures] == [r3] and "N1" in failures[0]["reason"]
 
 
+def test_unmet_note_and_unstored_note_id_never_fail_but_a_row_still_does(repo) -> None:
+    *met, r3 = _three_rows(repo)
+    rl.revise(repo, RUN, note="context for the next pass")
+    ledger = rl.read_ledger(repo, rl.run_dir(repo, RUN))
+    rows = [{"id": m, "status": "met", "evidence": "verified"} for m in met]
+    stored = rl.judge(ledger, {"items": [*rows, {"id": r3, "status": "not_met"}, {"id": "N1", "status": "not_met"}]},
+                      note_ids=["N1"])
+    assert [f["id"] for f in stored["failures"]] == [r3]
+    assert [a["id"] for a in stored["advisory"]] == ["N1"]
+    fixed = rl.judge(ledger, {"items": [*rows, {"id": r3, "status": "met", "evidence": "verified"},
+                                        {"id": "N1", "status": "not_met"}]}, note_ids=["N1"])
+    assert fixed["failures"] == [] and fixed["pass"] is True
+    unstored = rl.judge(ledger, {"items": [*rows, {"id": r3, "status": "met", "evidence": "verified"},
+                                           {"id": "N1", "status": "met"}]}, note_ids=[])
+    assert unstored["failures"] == [] and [a["id"] for a in unstored["advisory"]] == ["N1"]
+
+
 def test_verbatim_still_mints_a_row(repo) -> None:
     before = _texts(repo)
     rl.revise(repo, RUN, verbatim="do the other thing")
     assert len(_texts(repo)) == len(before) + 1
+
+
+@pytest.mark.parametrize(
+    ("anchor", "passes"), [("", True), ("ask", False)], ids=["non-obligated-stays-open", "pm-obligated-fails"]
+)
+def test_withheld_by_gated_row_fails_only_when_pm_obligated(anchor: str, passes: bool) -> None:
+    ledger = rl.Ledger((rl.Item("R1", "text", "relayed", "", anchor),), all_of_pm_ask=False)
+    out = rl.judge(ledger, {"items": [{"id": "R1", "status": "not_met", "withheld_by": "C9"}]}, gated={"C9"})
+    assert out["pass"] is passes
+    assert out["open"] == [{"id": "R1", "reason": "withheld_by C9"}]
+    assert [f["id"] for f in out["failures"]] == ([] if passes else ["R1"])

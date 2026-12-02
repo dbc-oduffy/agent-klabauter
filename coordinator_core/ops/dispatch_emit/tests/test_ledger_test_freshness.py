@@ -432,3 +432,51 @@ def test_a_green_leg_record_is_still_credited(tmp_path):
     leg = tmp_path / RECORD_DIR_ROOT / RUN / "test-leg.json"
     leg.write_text(json.dumps({"measured_at": LEG.isoformat(), "status_after": "pass", "failing": []}), encoding="utf-8")
     assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None
+
+
+CHILD = "warp-20261120T010000-child1"
+
+
+def _resumed_child(tmp_path, parent=RUN):
+    child_dir = tmp_path / RECORD_DIR_ROOT / CHILD
+    child_dir.mkdir(parents=True, exist_ok=True)
+    (child_dir / "run.json").write_text(json.dumps({"resumed_from": parent}), encoding="utf-8")
+
+
+def test_a_resumed_run_is_credited_with_the_leg_of_the_run_it_resumed(tmp_path):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path)
+    _unstamped_leg(tmp_path, {"status": "pass", "tests_run": 218})
+    _resumed_child(tmp_path)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is None
+    _touch(tmp_path / "a.py", LEG + timedelta(hours=1))
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is None
+    (tmp_path / "a.py").write_text("changed\n", encoding="utf-8")
+    _touch(tmp_path / "a.py", LEG + timedelta(hours=1))
+    reason = stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD)
+    assert reason is not None and "a.py" in reason
+
+
+@pytest.mark.parametrize("body", (
+    {"status": "fail", "tests_run": 218},
+    {"status": "pass", "tests_run": 0},
+))
+def test_a_resumed_run_is_refused_when_the_ancestor_leg_is_red_or_ran_nothing(tmp_path, body):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path)
+    _unstamped_leg(tmp_path, body)
+    _resumed_child(tmp_path)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is not None
+
+
+def test_a_resumed_run_with_no_leg_anywhere_in_its_chain_is_refused(tmp_path):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path, leg=None)
+    _resumed_child(tmp_path)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is not None
+
+
+def test_a_run_json_cycle_does_not_loop(tmp_path):
+    _touch(tmp_path / "a.py")
+    _resumed_child(tmp_path, parent=CHILD)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is not None

@@ -129,6 +129,7 @@ UNJUDGED_REASON = "unjudged (arrived after the check, or skipped)"
 #: An `open` row key and reason for a live revise note the verdict did not judge: EM context, carried
 #: to the delivery record, never a failure.
 LATE_NOTE_KEY = "late_note"
+NOTE_ADVISORY_KEY = "note_advisory"
 LATE_NOTE_REASON = "arrived after the check: carried open, not judged"
 
 _PARAMS = (
@@ -3485,7 +3486,8 @@ def judge(
     `NOTE_NOT_MET_REASON`; a live note id the verdict neither judges nor names as a `superseded_by`
     passes, listed in `open` as `LATE_NOTE_REASON` (a note is EM context; a late `verbatim` revision
     is a register row and fails `UNJUDGED_REASON` through the item loop); an `N<k>` id when the run
-    stores no note fails `NOT_A_ROW_REASON`.
+    stores no note is listed as `NOT_A_ROW_REASON`. A note never fails the verdict: an unmet note or an
+    unstored `N<k>` id is an `advisory` entry flagged `NOTE_ADVISORY_KEY`, never a failure.
     A `superseded` item may name a live note id as its `superseded_by`.
     A `met` item's test freshness reads the run's own test-leg record (`run_id`, else `ledger.run_id`).
     Any other unregistered id is ignored and listed in the result's `advisory`
@@ -3672,17 +3674,19 @@ def judge(
         item.id for item in ledger.items
         if rr.pm_obligation(item.anchor) or (ledger.all_of_pm_ask and item.origin != ORIGIN_PLAN_ROW and not _is_design(item.anchor))
     }
+    obligated = {item.id for item in ledger.items if rr.pm_obligation(item.anchor)}
     failures.extend(
         {"id": row["id"], "reason": row["reason"]} for row in open_rows
         if row["id"] in required and row["reason"] != "em-context" and not row.get("departed")
+        and not (row["id"] not in obligated and row["reason"].startswith("withheld_by "))
     )
     withheld_ids = {w["id"] for w in ledger.withheld}
     own_notes = set(note_ids) - set(order)
     unknown = sorted(set(by_id) - set(order) - withheld_ids - gated_ids - set(operator) - own_notes)
-    failures.extend(
-        {"id": rid, "reason": NOTE_NOT_MET_REASON}
+    note_advisory = [
+        {"id": rid, "reason": f"{NOTE_NOT_MET_REASON}: advisory, never blocks", NOTE_ADVISORY_KEY: True}
         for rid in sorted(own_notes & set(by_id)) if by_id[rid].get("status") != "met"
-    )
+    ]
     superseding = {
         r.get("superseded_by") for r in by_id.values() if r.get("status") == "superseded"
     }
@@ -3692,14 +3696,20 @@ def judge(
     )
     if not note_ids:
         fabricated = [rid for rid in unknown if re.fullmatch(r"N\d+", rid)]
-        failures.extend({"id": rid, "reason": NOT_A_ROW_REASON} for rid in fabricated)
+        note_advisory.extend(
+            {"id": rid, "reason": f"{NOT_A_ROW_REASON}: advisory, never blocks", NOTE_ADVISORY_KEY: True}
+            for rid in fabricated
+        )
         unknown = [rid for rid in unknown if rid not in fabricated]
     open_rows.extend(dict(w) for w in ledger.withheld)
     result = {"pass": not failures, "failures": failures, "open": open_rows}
     if departures:
         result["departures"] = departures
-    if unknown:
-        result["advisory"] = [{"id": rid, "reason": f"{NOT_A_ROW_REASON}: ignored, never judged"} for rid in unknown]
+    advisory = note_advisory + [
+        {"id": rid, "reason": f"{NOT_A_ROW_REASON}: ignored, never judged"} for rid in unknown
+    ]
+    if advisory:
+        result["advisory"] = advisory
     if review_verdicts is not None:
         result["receipt"] = review_floor.receipt(review_verdicts)
     if floor is not None:
@@ -3709,8 +3719,15 @@ def judge(
 
 def advisory_text(result: Mapping) -> Optional[str]:
     """One line naming each verdict id `judge` ignored (`result["advisory"]`), or None when it ignored none."""
-    ids = [str(a["id"]) for a in result.get("advisory") or ()]
-    return f"verdict ids that are not register rows were ignored: {', '.join(ids)}" if ids else None
+    rows = result.get("advisory") or ()
+    ids = [str(a["id"]) for a in rows if not a.get(NOTE_ADVISORY_KEY)]
+    notes = [str(a["id"]) for a in rows if a.get(NOTE_ADVISORY_KEY)]
+    parts = []
+    if ids:
+        parts.append(f"verdict ids that are not register rows were ignored: {', '.join(ids)}")
+    if notes:
+        parts.append(f"revise notes not judged met (advisory only): {', '.join(notes)}")
+    return "; ".join(parts) or None
 
 
 #: Aggregate process-time budget (seconds) for every wired re-run of one landing.

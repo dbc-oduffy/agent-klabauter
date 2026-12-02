@@ -2483,6 +2483,7 @@ class Router:
                 return {"ok": False, "error": refusal}
             peer = picked or peer
             return_binding = None
+            via_face = False
             if isinstance(peer, str) and (peer in self.transport_sources or peer in self.transport_origins):
                 # A transport face is never a delivery target: a reply to it goes to the session it carried.
                 # A face a previous router carried is known only by its persisted origin, resolved live.
@@ -2501,6 +2502,7 @@ class Router:
                     return {"ok": False, "error": f"{peer} is a transport face, not a session; its origin "
                             f"{origin or 'is unknown'} has no registered session to reply to"}
                 peer = origin
+                via_face = True
             # A peer's own shell knows its thread/conversation id, not the name the router gave it.
             sender = by_target.get(req.get("as_target")) or str(req.get("as") or "cli")
             as_session = req.get("as_session")
@@ -2579,7 +2581,7 @@ class Router:
             if not isinstance(text, str) or is_ack(text):
                 return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
             stale = self.peer_stale(peer)
-            if stale and (req.get("to") != peer or not self.peers[peer].get("address_version")):
+            if stale and ((req.get("to") != peer and not via_face) or not self.peers[peer].get("address_version")):
                 return {"ok": False, "error": STALE_CODEX_ERROR}
             vendor = self.peers[peer]["vendor"]
             deliver_only = sender in self.peers and vendor == "agy"
@@ -3007,9 +3009,23 @@ class Router:
                                   for key in ("source_id", "destination_id"))))):
                     self.transport_origins.setdefault(face, origin)
 
-    def _transport_identity(self, name, *, rows=None):
+    def _transport_identity(self, name, *, rows=None) -> list | None:
+        owned = self._daemon_addressed_identity(name)
+        if owned:
+            return owned
         endpoint = self.resolve_sender(name, rows=rows)
         return self.last_transport_identity if endpoint else None
+
+    def _daemon_addressed_identity(self, name) -> list | None:
+        """Transport identity of a daemon-addressed Codex peer, else None.
+
+        invariant: the gate is the one the direct send's stale branch applies (address_version), so a
+        binding variant `_daemon_list_ready` accepts or refuses never changes who may send or reply."""
+        peer = self.peers.get(name) if isinstance(name, str) else None
+        if (not peer or peer.get("vendor") != "codex" or name not in self.dead_holders
+                or not peer.get("address_version") or not peer.get("target")):
+            return None
+        return ["codex", _contract().local_box(), peer["target"]]
 
     @staticmethod
     def _transport_name(binding):

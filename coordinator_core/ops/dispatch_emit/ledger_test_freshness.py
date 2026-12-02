@@ -104,11 +104,41 @@ def _files_newer(repo_root: Path, paths: Sequence[str], after: float) -> list[st
     return out
 
 
+_RESUME_CHAIN_LIMIT = 16
+
+
+def leg_source_run(repo_root: Path, run_id: Optional[str]) -> Optional[str]:
+    """`run_id`, or the nearest `resumed_from` ancestor of its `run.json` that holds a `test-leg.json`.
+
+    A resumed run's record dir starts empty while its test leg ran under the run it resumed; `run_id` itself
+    when no run of the chain holds a leg record (or the chain is unreadable).
+    """
+    from coordinator_core.ops.dispatch_emit import landing_integrity
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, measured_rev_record_path, safe_id
+
+    seen: set[str] = set()
+    cur = run_id
+    for _ in range(_RESUME_CHAIN_LIMIT):
+        if not (isinstance(cur, str) and safe_id(cur)) or cur in seen:
+            break
+        seen.add(cur)
+        try:
+            if (measured_rev_record_path(Path(repo_root), cur).parent / landing_integrity.TEST_LEG_RECORD).is_file():
+                return cur
+            parent = json.loads((Path(repo_root) / RECORD_DIR_ROOT / cur / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            break
+        cur = parent.get("resumed_from") if isinstance(parent, dict) else None
+    return run_id
+
+
 def _leg_measured_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetime]:
     """The run's own test-leg `measured_at` (UTC), None when the run has no leg record, no usable stamp, or a leg
-    that recorded itself red: the leg writer stamps every leg, so a stamp alone never vouches for a failing run."""
+    that recorded itself red: the leg writer stamps every leg, so a stamp alone never vouches for a failing run.
+    A resumed run reads the leg of the nearest `resumed_from` ancestor that ran one (`leg_source_run`)."""
     from coordinator_core.ops.dispatch_emit import landing_integrity, test_leg_freshness
 
+    run_id = leg_source_run(repo_root, run_id)
     record = landing_integrity.test_leg_record(Path(repo_root), run_id)
     if record and (record.get("failing") or record.get("status_after", record.get("status")) in _RED_STATUSES):
         return None
@@ -189,6 +219,7 @@ def stale_tests_refusal(
     raw = item.get(TESTS_RAN_AT_KEY)
     ran = _parse_aware(raw)
     leg_at = _leg_measured_at(repo_root, run_id)
+    leg_run = leg_source_run(repo_root, run_id)
     reverify_at = _reverify_at(repo_root, inline_review)
     stamp = max((s for s in (ran, leg_at, reverify_at) if s is not None), default=None)
     if stamp is None:
@@ -205,7 +236,7 @@ def stale_tests_refusal(
             f"{TESTS_RAN_AT_KEY} {stamp.isoformat()}"
         )
     newer = _files_newer(repo_root, writes, stamp.timestamp())
-    changed = _changed_since_leg(repo_root, run_id, leg_at, newer) if newer else None
+    changed = _changed_since_leg(repo_root, leg_run, leg_at, newer) if newer else None
     if changed is None:
         return None
     return (

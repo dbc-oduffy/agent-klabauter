@@ -425,6 +425,9 @@ def _write_prebuilt_record(tmp_path, monkeypatch, record) -> None:
     path = tmp_path / "door.exe.provenance.json"
     path.write_text(json.dumps(record), encoding="utf-8")
     monkeypatch.setattr(door_install, "_WINDOWS_PREBUILT_PROVENANCE", path)
+    monkeypatch.setattr(
+        door_install, "_WINDOWLESS_PREBUILT_PROVENANCE", tmp_path / "door-w.exe.provenance.json"
+    )
 
 
 def _tree_sources() -> dict[str, str]:
