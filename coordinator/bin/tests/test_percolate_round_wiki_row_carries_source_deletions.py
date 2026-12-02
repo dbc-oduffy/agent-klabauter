@@ -92,7 +92,7 @@ def _percolate_root_with_seed(tmp_path: Path) -> Path:
 
 def _drive_wiki_row(
     monkeypatch, tmp_path: Path, src: Path, dest: Path, *, warm: bool, mode: str = "mirror",
-    allowlist_dropped: bool = False,
+    allowlist_dropped: bool = False, own_repo: "Path | None" = None,
 ):
     publish._bootstrap_engine()
     import percolate.publish_sync as publish_sync
@@ -102,7 +102,7 @@ def _drive_wiki_row(
     staging = tmp_path / "staging"
     for name in _KEPT:
         _write(staging, name)
-    monkeypatch.setattr(publish, "_source_repo", lambda: src)
+    monkeypatch.setattr(publish, "_source_repo", lambda: own_repo or src)
     monkeypatch.setattr(publish, "_row_publish_form", lambda _ctx: None)
     monkeypatch.setattr(publish, "_create_publish_staging_dir", lambda _root: union)
     monkeypatch.setattr(publish, "_head_tree_blob_shas", lambda _root: {})
@@ -229,3 +229,67 @@ def test_allowlist_dropped_wiki_pages_stay_when_only_the_row_source_dir_is_consu
 
     assert not {f"docs/wiki/{name}" for name in _DELETED} & set(result.deletions)
     assert _step_2c(root, dest) == (sorted(_DELETED), [], len(_KEPT) + len(_DELETED))
+
+
+def _own_repo(tmp_path: Path) -> Path:
+    """A git repo that is the round's `_source_repo()` but holds none of the wiki row's history."""
+    own = tmp_path / "own"
+    own.mkdir()
+    _git(["init", "-q"], own)
+    _write(own, "README.md")
+    _git(["add", "-A"], own)
+    _git(["commit", "-q", "-m", "own"], own)
+    return own
+
+
+def test_cold_round_reads_deletions_from_the_row_sources_own_repo(monkeypatch, tmp_path, capsys):
+    """The live defect: the wiki row's source is a toplevel other than `_source_repo()`, and the
+    deletion commit lives there. The cold filter must read that repo's history."""
+    src = _source_repo(tmp_path, "")
+    own = _own_repo(tmp_path)
+    dest = _dest_at_pre_range_sync(tmp_path)
+    root = _percolate_root_with_seed(tmp_path)
+
+    result = _drive_wiki_row(monkeypatch, tmp_path, src, dest, warm=False, allowlist_dropped=True, own_repo=own)
+
+    _apply_and_check(result, dest, root, capsys.readouterr().out)
+
+
+def test_a_dest_page_no_source_repo_shipped_is_kept_when_the_row_source_is_foreign(monkeypatch, tmp_path, capsys):
+    src = _source_repo(tmp_path, "")
+    own = _own_repo(tmp_path)
+    dest = _dest_at_pre_range_sync(tmp_path)
+    _write(dest, "docs/wiki/another-publishers-page.md")
+    staging_removals = publish._staged_removed_dest_rels
+    monkeypatch.setattr(
+        publish, "_staged_removed_dest_rels",
+        lambda *a, **k: frozenset(staging_removals(*a, **k)) | {"another-publishers-page.md"},
+    )
+
+    result = _drive_wiki_row(monkeypatch, tmp_path, src, dest, warm=False, allowlist_dropped=True, own_repo=own)
+
+    assert "docs/wiki/another-publishers-page.md" not in result.deletions
+    assert {f"docs/wiki/{name}" for name in _DELETED} <= set(result.deletions)
+
+
+def test_deletion_history_is_one_log_spawn_per_distinct_source_repo(monkeypatch, tmp_path):
+    src = _source_repo(tmp_path, "")
+    own = _own_repo(tmp_path)
+    monkeypatch.setattr(publish, "_source_repo", lambda: own)
+    logs = []
+    real = publish._git_capture
+
+    def _recording(path, *args):
+        if args and args[0] == "log":
+            logs.append(Path(path).resolve())
+        return real(path, *args)
+
+    monkeypatch.setattr(publish, "_git_capture", _recording)
+    rows = [
+        SimpleNamespace(name=f"row{i}", source_dir=src / _WIKI_REL / sub, allowlist="", source_map="")
+        for i, sub in enumerate(("", "guide", "install-playbook-rationale"))
+    ]
+
+    publish._source_deleted_paths(rows)
+
+    assert logs == [src.resolve()]

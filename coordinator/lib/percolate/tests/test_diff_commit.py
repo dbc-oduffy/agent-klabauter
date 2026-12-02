@@ -89,6 +89,23 @@ def test_an_eol_crlf_attributed_path_lands_through_the_blob_fallback(tmp_path):
     assert _git(root, "cat-file", "-p", "HEAD:bin/run.cmd") == "@echo off\n"
 
 
+def test_deletion_already_absent_from_worktree_is_committed(tmp_path):
+    root = _dest(tmp_path, 5)
+    (root / "d1" / "f1.txt").unlink()
+    out = land_diff(root, [_w(0, "new\n")], ["d1/f1.txt"], "remove d1/f1.txt", commit=True)
+    assert out.commit_sha and out.deleted == ("d1/f1.txt",)
+    assert _status(root) == ""
+    assert _git(root, "ls-tree", "-r", "--name-only", "HEAD", "d1/f1.txt") == ""
+
+
+def test_deletion_of_a_modified_path_still_refuses(tmp_path):
+    root = _dest(tmp_path, 5)
+    (root / "d1" / "f1.txt").write_bytes(b"local edit\n")
+    with pytest.raises(DestDirtyError):
+        land_diff(root, [], ["d1/f1.txt"], "m", commit=True)
+    assert (root / "d1" / "f1.txt").read_bytes() == b"local edit\n"
+
+
 def test_dirty_path_refuses_without_writing(tmp_path):
     root = _dest(tmp_path, 5)
     (root / "d1" / "f1.txt").write_bytes(b"local edit\n")

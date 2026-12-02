@@ -292,7 +292,8 @@ def land_diff(
 
     Raises `DestDirtyError` before any write when a surviving path's worktree bytes differ
     from HEAD -- except a path in `derived`, which only the publish writes: its worktree
-    drift is a prior round's uncommitted output, never a hand edit. Unchanged paths' disk modes
+    drift is a prior round's uncommitted output, never a hand edit. A deletion already absent
+    from the worktree is accepted and committed. Unchanged paths' disk modes
     converge before staging, so the stamp unit's swap is the last thing that lands. `hold`, when given,
     is a context-manager factory entered after the tree is staged and exited right after the swap,
     before the commit, so a caller's quiesce spans the swap only. A lost CAS race or any failure after the first write restores the worktree
@@ -319,6 +320,8 @@ def land_diff(
         entry = head.get(rel)
         have = _worktree_shas(root / rel)
         if not have and entry is None:
+            continue
+        if not have and rel not in todo:
             continue
         if not have or entry is None or entry[1] not in have:
             if rel in todo and (_blob_sha(todo[rel].data) in have or rel in derived):

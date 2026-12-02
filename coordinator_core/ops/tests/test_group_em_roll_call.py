@@ -213,7 +213,7 @@ def test_reply_without_origin_box_and_without_a_local_record_is_forwarded_to_the
     assert params["forwarded_by"] == "boxa" and params["session_key"] == "b1:s1"
 
 
-def test_reply_without_origin_box_stays_unknown_when_no_box_has_the_record(home, boxes, monkeypatch):
+def test_reply_without_origin_box_is_stored_locally_when_no_box_has_the_record(home, boxes, monkeypatch):
     from coordinator_core.group_em import box_transport
 
     monkeypatch.setattr(
@@ -221,7 +221,10 @@ def test_reply_without_origin_box_stays_unknown_when_no_box_has_the_record(home,
         "invoke_remote",
         lambda *a, **k: {"ok": True, "reply": {"ok": False, "reason": "unknown_roll_call"}},
     )
-    assert _reply("rc-none") == {"ok": False, "reason": "unknown_roll_call"}
+    out = _reply("rc-none")
+    assert out["ok"] is True and out["result"] == "stored" and out["stored_locally"] is True
+    assert out["forward_reason"] == "forward_no_box_had_the_roll_call"
+    assert "sid-1" in roll_call.load_record("rc-none")["replies"]
 
 
 def test_reply_with_a_local_record_never_probes_other_boxes(home, boxes):
@@ -244,8 +247,11 @@ def test_stored_reply_carries_the_minting_box_and_the_forwarding_box(home, boxes
     assert replies["sid-1"]["origin_box"] == "boxa" and "forwarded_by" not in replies["sid-1"]
 
 
-def test_unknown_origin_box_is_refused_with_no_send(home, boxes):
-    assert _reply("rc-1", origin_box="nowhere") == {"ok": False, "reason": "unknown_origin_box"}
+def test_unregistered_origin_box_is_stored_locally_with_origin_kept_and_no_send(home, boxes):
+    out = _reply("rc-1", origin_box="nowhere")
+    assert out["ok"] is True and out["result"] == "stored" and out["stored_locally"] is True
+    assert out["forward_reason"] == "forward_unknown_origin_box"
+    assert roll_call.load_record("rc-1")["replies"]["sid-1"]["origin_box"] == "nowhere"
     assert boxes == []
 
 

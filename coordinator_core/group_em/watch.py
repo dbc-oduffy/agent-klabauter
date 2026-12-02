@@ -105,9 +105,14 @@ THE WATCH MUST NOT RE-FLAG AN ANSWERED PEER. Before emitting, this module
 checks `send_pass`'s own per-peer offer cooldown (`read_send_log` +
 `_cooldown_remaining`, the SAME clock `build_send_digest` arms on every
 offer) and stays silent while it is armed -- not a second mechanism, not an
-operator-maintained mute list (which would drift the moment a peer's
-situation changed): a peer answered on either path is answered on both, and
-the cooldown expires on its own.
+operator-maintained mute list for answered peers (which would drift the moment
+a peer's situation changed): a peer answered on either path is answered on both,
+and the cooldown expires on its own. The one exception is known NOISE lines
+(a box powered off on purpose, a recurring transport row): `watch_ignore`
+holds operator-added entries, each with a reason and a mandatory expiry
+(capped at seven days), that only `--until-event` consults before a line ends
+its wait. An entry lapses on its own, so it cannot drift into a standing mute
+list; `--once` and the held loop emit unfiltered.
 
 CONCURRENT `--once` WAKES ARE NOT LOCKED. `load_prev_parked`/`save_prev_parked`
 are two separate unlocked I/O ops; `watch_heartbeat.write_atomic`'s
@@ -229,6 +234,7 @@ from coordinator_core.group_em import repo_root_arg
 from coordinator_core.group_em import send_pass
 from coordinator_core.group_em import session_registry
 from coordinator_core.group_em import watch_heartbeat
+from coordinator_core.group_em import watch_ignore
 from coordinator_core.group_em import watch_spool
 from coordinator_core.session.receiver_state import read_receiver_state
 
@@ -2465,7 +2471,9 @@ def until_event(
             tick_interval_seconds=tick_interval_seconds,
             box_wide=box_wide,
         )
-        collected.extend(line for line in buffer.getvalue().splitlines() if line.strip())
+        collected.extend(
+            watch_ignore.filter_lines(line for line in buffer.getvalue().splitlines() if line.strip())
+        )
         iterations += 1
         if collected and (batch_seconds <= 0 or waited >= batch_seconds):
             break
@@ -2484,7 +2492,9 @@ def until_event(
             if collected:
                 waited += chunk
             if remaining > 0:
-                collected.extend(_saturation_between_ticks(repo_root, tick_interval_seconds))
+                collected.extend(
+                    watch_ignore.filter_lines(_saturation_between_ticks(repo_root, tick_interval_seconds))
+                )
                 if collected and (batch_seconds <= 0 or waited >= batch_seconds):
                     done = True
                     break
@@ -2915,6 +2925,33 @@ def box_line(census: Optional[dict]) -> str:
     return line
 
 
+def _ignore_cli(args: Any) -> int:
+    """Manage the `--until-event` ignore record: add, then clear, then list; exit 0, 2 on a bad entry."""
+    try:
+        for kind, values in (
+            (watch_ignore.KIND_PATTERN, args.ignore_pattern),
+            (watch_ignore.KIND_BOX, args.ignore_box),
+        ):
+            for value in values:
+                watch_ignore.add_ignore(
+                    kind, value, args.ignore_reason, ttl_s=args.ignore_ttl_seconds
+                )
+    except ValueError as exc:
+        print(f"group-em-watch: {exc}", file=sys.stderr)
+        return 2
+    if args.ignore_clear is not None:
+        removed = watch_ignore.clear_ignores(args.ignore_clear or None)
+        print(f"cleared {removed} ignore entr{'y' if removed == 1 else 'ies'}")
+    if args.ignore_list or args.ignore_pattern or args.ignore_box:
+        entries = watch_ignore.read_ignores()
+        if not entries:
+            print("no live ignore entries")
+        for e in entries:
+            left = int(e.expires_at - time.time())
+            print(f"{e.kind} {e.value!r} expires in {left}s: {e.reason}")
+    return 0
+
+
 def _cli(argv: "list[str] | None" = None) -> int:
     """Command-line entrypoint, so the watch can actually be ARMED.
 
@@ -3045,7 +3082,52 @@ def _cli(argv: "list[str] | None" = None) -> int:
         help="Stop after N poll iterations instead of running until the session ends. "
              "For probes and tests; omit for a real arm.",
     )
+    parser.add_argument(
+        "--ignore-pattern",
+        action="append",
+        default=[],
+        metavar="REGEX",
+        help="Add an ignore entry: --until-event drops any line matching this case-insensitive "
+             "regex before it counts as an event. Pair with --ignore-reason; expires after "
+             "--ignore-ttl-seconds. Manages the record and exits; watches nothing.",
+    )
+    parser.add_argument(
+        "--ignore-box",
+        action="append",
+        default=[],
+        metavar="BOX",
+        help="Add an ignore entry: --until-event drops any line naming this box (whole token, "
+             "case-insensitive), e.g. one powered off on purpose. Same reason/expiry flags.",
+    )
+    parser.add_argument(
+        "--ignore-reason",
+        default="",
+        help="With --ignore-pattern/--ignore-box: why the line is noise.",
+    )
+    parser.add_argument(
+        "--ignore-ttl-seconds",
+        type=float,
+        default=watch_ignore.DEFAULT_IGNORE_TTL_S,
+        help="With --ignore-pattern/--ignore-box: lifetime of the entry (default 8h, capped at 7d).",
+    )
+    parser.add_argument(
+        "--ignore-list",
+        action="store_true",
+        help="List the live ignore entries and exit.",
+    )
+    parser.add_argument(
+        "--ignore-clear",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="VALUE",
+        help="Remove the ignore entry with this pattern or box name, or every entry when no "
+             "value is given, and exit.",
+    )
     args = parser.parse_args(argv)
+
+    if args.ignore_pattern or args.ignore_box or args.ignore_list or args.ignore_clear is not None:
+        return _ignore_cli(args)
 
     try:
         args.repo_root = repo_root_arg.resolve_repo_root_arg(args.repo_root)

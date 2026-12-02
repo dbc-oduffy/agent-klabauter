@@ -299,7 +299,9 @@ def test_forwarded_reply_is_refused_for_a_non_far_key_and_an_unregistered_origin
             "groupem.roll_call_reply", {**base, "session_key": FAR_KEY, "origin_box": "nowhere"}
         )
     assert local_key == {"ok": False, "reason": "not_an_addressee"}
-    assert unknown == {"ok": False, "reason": "unknown_origin_box"}
+    assert unknown["ok"] is True
+    assert unknown["stored_locally"] is True
+    assert unknown["forward_reason"] == "forward_unknown_origin_box"
     assert len(boxes.ssh_calls) == before_unknown
 
     with boxes.as_box(ISSUER):

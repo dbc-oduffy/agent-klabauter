@@ -58,6 +58,40 @@ def test_state_unknown_live_finished(tmp_path: Path) -> None:
     assert pr.pipeline_run_state(tmp_path, RID) == "finished"
 
 
+def _emit_for(root, run_id, sizing, mtime):
+    import json
+    import os
+
+    script = _emit(root, run_id)
+    script.write_text(f'close({{"sizing": {json.dumps(sizing)}}})', encoding="utf-8")
+    os.utime(script, (mtime, mtime))
+
+
+def test_halted_state_and_finished_wins(tmp_path: Path) -> None:
+    _emit(tmp_path)
+    assert pr.halted_rel(RID) == f"{RUN_DIR_ROOT}/{RID}/halted.md"
+    path = pr.mark_halted(tmp_path, RID, "belt refused")
+    assert path == tmp_path / pr.halted_rel(RID)
+    assert pr.pipeline_run_state(tmp_path, RID) == "halted"
+    pr.mark_halted(tmp_path, RID, "second cause")
+    assert path.read_text(encoding="utf-8") == "belt refused\n"
+    (tmp_path / pr.finished_rel(RID)).write_text("done\n", encoding="utf-8")
+    assert pr.pipeline_run_state(tmp_path, RID) == "finished"
+
+
+def test_newest_run_for_sizing_sees_halted_executing_run_does_not(tmp_path: Path) -> None:
+    sz = "state/sizings/x.yaml"
+    old = "pipeline-research-20261201T152428-a4edbd"
+    new = "pipeline-research-20261201T210745-a4edbd"
+    _emit_for(tmp_path, old, sz, 1000)
+    _emit_for(tmp_path, new, sz, 2000)
+    assert pr.executing_run(tmp_path, sz) == new
+    pr.mark_halted(tmp_path, new, "halted at research_belt")
+    assert pr.newest_run_for_sizing(tmp_path, sz) == new
+    assert pr.executing_run(tmp_path, sz) is None
+    assert pr.newest_run_for_sizing(tmp_path, "state/sizings/other.yaml") is None
+
+
 def test_append_creates_dir_and_appends_blocks(tmp_path: Path) -> None:
     p1 = pr.append_revision(tmp_path, RID, "first note\n", "em-1", "revision")
     p2 = pr.append_revision(tmp_path, RID, "second note", "em-2", "revision")

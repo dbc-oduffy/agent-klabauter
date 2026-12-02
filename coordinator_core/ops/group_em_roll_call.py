@@ -125,19 +125,23 @@ def _groupem_roll_call(params: dict, repo_root: Optional[Path] = None) -> dict:
 
 
 def _forward_reply(origin: str, p: dict) -> dict:
-    """Run `groupem.roll_call_reply` on the issuing box `origin` and return its reply; never raises."""
+    """Run `groupem.roll_call_reply` on the issuing box `origin` and return its reply; never raises.
+
+    An origin with no registry row yields `forward_unknown_origin_box`, so the caller stores the reply."""
     from coordinator_core.group_em import box_registry
 
     box = next(
         (b for b in box_registry.read_boxes() if box_registry.same_box(b.get("box_id"), origin)), None
     )
     if box is None:
-        return {"ok": False, "reason": "unknown_origin_box"}
+        return {"ok": False, "reason": "forward_unknown_origin_box"}
     return _send_reply(box, p)
 
 
 def _probe_minting_box(p: dict) -> Optional[dict]:
-    """Forward to each other registered box; the first reply that is not a miss, else None."""
+    """Forward to each other registered box; the first reply that is not a miss.
+
+    None when there is no other box; `forward_no_box_had_the_roll_call` when every box missed."""
     from coordinator_core.group_em import box_registry
 
     from concurrent.futures import ThreadPoolExecutor
@@ -152,7 +156,7 @@ def _probe_minting_box(p: dict) -> Optional[dict]:
             res = fut.result()
             if res.get("ok") or res.get("error") or res.get("reason") == "not_an_addressee":
                 return res
-        return None
+        return {"ok": False, "reason": "forward_no_box_had_the_roll_call"}
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
@@ -184,10 +188,11 @@ def _groupem_roll_call_reply(params: dict, repo_root: Optional[Path] = None) -> 
     (list: id, pid, cores, hard stop), queued (list) and eta (str): the minimal reply, at least one
     of goals, jobs, queued, eta; activity (any JSON, optional; log only); origin_box (str,
     optional): the issuing box named in the ask; without it and without a local record, each other
-    registered box is tried in turn and the first non-miss reply is returned. When it is a
+    registered box is tried in turn and the first non-miss reply is returned, and when all miss
+    the reply is stored here (`forward_no_box_had_the_roll_call`). When it is a
     registered box other than this one and no local record exists, the call runs there through
-    `box_transport.invoke_remote` and its reply is returned (`unknown_origin_box` when
-    unregistered); a forward with no path (`forward_unsupported_transport`,
+    `box_transport.invoke_remote` and its reply is returned; a forward with no path
+    (`forward_unknown_origin_box` for an unregistered origin, `forward_unsupported_transport`,
     `forward_failed:<reason>`) stores the reply on this box instead, `origin_box` kept on it, and
     returns the stored dict plus `stored_locally: true` and `forward_reason`. `forwarded_by` (str)
     marks the issuing-side leg of a forward: its `session_key` must be a far addressee of the
@@ -232,6 +237,12 @@ def _groupem_roll_call_reply(params: dict, repo_root: Optional[Path] = None) -> 
     elif record is None and origin is None:
         found = _probe_minting_box(p)
         if found is not None:
+            reason = found.get("reason")
+            if found.get("ok") is False and reason == "forward_no_box_had_the_roll_call":
+                return _store_reply(rc_id, session_key, p, forwarded_by, create=True) | {
+                    "stored_locally": True,
+                    "forward_reason": reason,
+                }
             return found
     return _store_reply(rc_id, session_key, p, forwarded_by)
 

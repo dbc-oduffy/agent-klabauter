@@ -116,3 +116,16 @@ def test_reply_naming_an_origin_box_with_no_invoke_path_is_stored_locally(live, 
     )
     assert FAR_KEY in stored["replies"]
     assert stored["replies"][FAR_KEY]["origin_box"] == FAR
+
+
+def test_reply_naming_an_unregistered_origin_box_is_stored_with_origin_kept(live):
+    out = _dispatch(
+        "groupem.roll_call_reply",
+        {"roll_call_id": "rc-unregistered-origin", "session_key": FAR_KEY, "eta": "2026-12-03", "origin_box": "box-931c698e"},
+    )
+    assert out["ok"] is True and out["stored_locally"] is True
+    assert out["forward_reason"] == "forward_unknown_origin_box"
+    stored = json.loads(
+        (Path(gem_home.resolve_home()) / "roll-call" / "rc-unregistered-origin.json").read_text(encoding="utf-8")
+    )
+    assert stored["replies"][FAR_KEY]["origin_box"] == "box-931c698e"
