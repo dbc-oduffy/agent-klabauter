@@ -153,17 +153,8 @@ async def deliver_root(peer, text) -> str | dict:
         return f"delivery failed: Vibe root {sid!r} is not live"
     receipt = await asyncio.to_thread(spool_append, sid, text, from_=peer.get("source_name"))
     if receipt["written"]:
-        await asyncio.to_thread(_wake_quietly, sid)
         return {"queued": True, "msg_id": receipt["msg_id"]}
     return f"delivery failed: {receipt['reason']}"
-
-
-def _wake_quietly(sid) -> None:
-    """Best-effort wake: the message is already spooled, so a wake fault must not fail the send."""
-    try:
-        wake(sid)
-    except Exception:
-        pass
 
 
 WAKE_PROMPT = ("Unimatrix: messages are waiting for you. Read them, then answer each sender with "
@@ -185,8 +176,10 @@ def _launch(argv, log_path) -> int:
 
 
 def wake(session_id, *, settings_home=None, launcher=None, which=None, now=None) -> dict:
-    """Wake a Vibe session whose spool holds messages: a detached headless `vibe --resume <id> -p`
-    turn, whose pre_agent drain hook hands the spool to the model.
+    """Wake a Vibe session with no live root whose spool holds messages: a detached headless
+    `vibe --resume <id> -p` turn, whose pre_agent drain hook hands the spool to the model.
+
+    A live root is never woken: its own pre_agent hook drains the spool, so nothing is spawned.
 
     Returns {"woke": True, "pid": n} or {"woke": False, "reason": text}; never raises. A wake still
     running for the session (marker pid alive, started under WAKE_INFLIGHT_SECS ago) is not doubled.
@@ -199,6 +192,8 @@ def wake(session_id, *, settings_home=None, launcher=None, which=None, now=None)
         return {"woke": False, "reason": str(exc)}
     if not canonical_session_uuid(sid):
         return {"woke": False, "reason": f"not a native session id: {sid!r}"}
+    if root_live(sid):
+        return {"woke": False, "reason": "session live: its pre_agent hook drains the spool"}
     try:
         if spool.stat().st_size <= 0:
             return {"woke": False, "reason": "nothing pending"}
@@ -505,8 +500,6 @@ class VibeAdapter:
         result = spool_append(sid, text, from_=kwargs.get("from_"))
         if not result.get("written"):
             return f"delivery failed: {result.get('reason')}"
-        if root_live(sid):
-            await asyncio.to_thread(_wake_quietly, sid)
         return RECEIPT.format(sid=sid)
 
     def owned_endpoints(self, state_root=None) -> set[str]:

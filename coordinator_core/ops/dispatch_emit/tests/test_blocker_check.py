@@ -50,6 +50,35 @@ def test_run_end_halted_dependents_unstarted_is_dead_and_other_halt_is_live(repo
     assert verdict.payload["sizing_rel"] == SIZING
 
 
+def test_cancelled_constant_is_the_kind_resume_gate_refuses(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import resume_gate
+
+    _marker(repo, status="halted", sizing_rel=SIZING, halted=blocker_check._HALT_CANCELLED)
+    with pytest.raises(resume_gate.ResumeRefused) as refused:
+        resume_gate.check_resume(repo, OWNER, "caller", None)
+    assert refused.value.reason == resume_gate.REFUSE_CANCELLED
+
+
+def test_run_end_cancelled_halt_is_dead_and_resumable_pauses_stay_live(repo) -> None:
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="cancelled")
+    assert _eval(repo, "run_end").state == "dead"
+    for resumable in ("commit", "usage_limit", "ledger_check"):
+        blocker_check._VERDICTS.clear()
+        _marker(repo, status="halted", sizing_rel=SIZING, halted=resumable)
+        assert _eval(repo, "run_end").state == "live"
+
+
+def test_run_end_cancelled_halt_with_a_statusless_run_json_is_dead_and_a_resumable_pause_stays_live(repo) -> None:
+    run_dir = repo / "state" / "warp" / OWNER
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "run.json").write_text(json.dumps({"run_id": OWNER}), encoding="utf-8")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="cancelled")
+    assert _eval(repo, "run_end").state == "dead"
+    blocker_check._VERDICTS.clear()
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="usage_limit")
+    assert _eval(repo, "run_end").state == "live"
+
+
 def test_run_end_superseded_without_landed_successor_is_dead(repo) -> None:
     _marker(repo, status="superseded", sizing_rel=SIZING)
     assert _eval(repo, "run_end").state == "dead"

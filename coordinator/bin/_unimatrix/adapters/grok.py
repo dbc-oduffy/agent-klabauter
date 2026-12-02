@@ -27,7 +27,6 @@ from _unimatrix import paths as _paths
 from _unimatrix import proc as _proc
 
 TURN_TIMEOUT = 600
-NO_REPLY = "[unimatrix-peer-grok] no reply before timeout"
 
 
 def grok_home() -> Path:
@@ -187,42 +186,6 @@ def own_session(home=None, pid_alive=None, parent_of=None, start=None, max_depth
     return None
 
 
-def peer_announced(text) -> bool:
-    """True when this text already carries the router's peer trailer.
-
-    A turn that lacks it would be indistinguishable from the person at the keyboard.
-    """
-    return isinstance(text, str) and "From agent " in text and "not the PM." in text
-
-
-def submit_peer_turn(session_id, cwd, text, binary=None, runner=subprocess.run, timeout=TURN_TIMEOUT):
-    """One `grok -p` resume. The prompt is an argv, not keystrokes, and only if it names the peer.
-
-    Returns None when the process exits 0, else a delivery-failed string. No tty and no Enter.
-    """
-    if not peer_announced(text):
-        return "delivery failed: peer turn is missing the agent announcement"
-    argv = resume_argv(binary or grok_binary(), session_id, text, cwd)
-    try:
-        proc = runner(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                      timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (subprocess.TimeoutExpired, OSError):
-        return "delivery failed: peer turn did not start"
-    if getattr(proc, "returncode", 1) != 0:
-        return "delivery failed: peer turn exited nonzero"
-    return None
-
-
-def resume_argv(binary, session_id, text, cwd):
-    """Headless resume pinned to the session cwd, never --add-dir or --fork-session.
-
-    `--permission-mode dontAsk` and `--dangerously-skip-permissions` cancel tool calls in headless
-    `-p` mode (including `unimatrix-send.py` replies); `--always-approve` auto-approves them.
-    """
-    return [binary, "--always-approve", "-p", text, "-r", session_id,
-            "--cwd", cwd, "--output-format", "json"]
-
-
 def _rows_from(registry):
     """Registry rows. A dict is one row, a session-id map, or {"sessions": [...]}."""
     if isinstance(registry, list):
@@ -352,12 +315,6 @@ def _resumable_path(home, session_id):
     if any(sep in session_id for sep in ("/", "\\", "\x00")):
         return None
     return Path(home) / "unimatrix-resumable" / f"{session_id}.json"
-
-
-def is_resumable(home, session_id):
-    """True when this adapter launched `session_id` for a later headless resume."""
-    path = _resumable_path(home, session_id)
-    return bool(path and path.is_file())
 
 
 def mark_resumable(home, session_id, cwd):
@@ -699,36 +656,6 @@ async def deliver(session_id, cwd, text, timeout=TURN_TIMEOUT, binary=None, runn
     return await asyncio.to_thread(post_agent_mail, home if home is not None else grok_home(), session_id, text)
 
 
-def parse_reply(stdout):
-    """The reply text of a `--output-format json` run, else None."""
-    try:
-        obj = json.loads(stdout)
-    except (TypeError, ValueError):
-        return None
-    text = obj.get("text") if isinstance(obj, dict) else None
-    return text if isinstance(text, str) else None
-
-
-async def grok_turn(session_id, cwd, text, timeout=TURN_TIMEOUT, binary=None, runner=subprocess.run):
-    """One user turn into the grok session via headless resume; returns the reply or NO_REPLY.
-
-    A timeout, non-zero exit, launch failure or unparsable stdout returns NO_REPLY.
-    """
-    argv = resume_argv(binary or grok_binary(), session_id, text, cwd)
-    env = {**os.environ, "UNIMATRIX_GROK_SESSION_ID": session_id}
-    try:
-        proc = await asyncio.to_thread(
-            runner, argv, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (subprocess.TimeoutExpired, OSError):
-        return NO_REPLY
-    if proc.returncode != 0:
-        return NO_REPLY
-    reply = parse_reply(proc.stdout)
-    return reply if reply else NO_REPLY
-
-
-
 class GrokAdapter:
     vendor = "grok"
 
@@ -743,7 +670,7 @@ class GrokAdapter:
                       home=None):
         cwd = peer.get("cwd")
         if not cwd:
-            return "delivery failed: grok peer has no cwd to pin the resume to"
+            return "delivery failed: grok peer has no cwd to route the inbox delivery by"
         return await deliver(peer["target"], cwd, text, timeout=timeout, binary=binary, runner=runner,
                              home=home if home is not None else peer.get("grok_home"))
 

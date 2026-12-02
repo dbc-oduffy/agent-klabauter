@@ -5,6 +5,7 @@ module is safe everywhere (POSIX-only modules load inside `run_with_bar`); `pain
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
 import sys
@@ -66,10 +67,24 @@ def drop_owned(environ=None) -> None:
     (os.environ if environ is None else environ).pop(OWNED_ENV, None)
 
 
+WRITE_STALL_SECONDS = 5.0
+
+
 def _write_all(fd: int, data: bytes) -> None:
+    """Write every byte, waiting out EAGAIN; a peer unwritable for WRITE_STALL_SECONDS raises TimeoutError."""
+    import select
     view = memoryview(data)
+    stalled_since = None
     while view:
-        view = view[os.write(fd, view):]
+        try:
+            view = view[os.write(fd, view):]
+            stalled_since = None
+        except (BlockingIOError, InterruptedError):
+            now = time.monotonic()
+            stalled_since = now if stalled_since is None else stalled_since
+            if now - stalled_since >= WRITE_STALL_SECONDS:
+                raise TimeoutError(f"fd {fd} not writable for {WRITE_STALL_SECONDS}s") from None
+            select.select([], [fd], [], 0.1)
 
 
 def region_bytes(child_rows: int) -> bytes:
@@ -343,6 +358,8 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
     pending = b""
     blocked_since: list = [None]
     clean = False
+    failure = ""
+    site = ["start"]
 
     def foreground_group() -> int:
         try:
@@ -413,13 +430,22 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
             # trap: a large paste blocks on the pty while the child blocks writing, so input is sent only when it fits.
             ready, room, _ = select.select([master] if ended else sources,
                                            [master] if pending and not ended else [], [], 0 if ended else 0.1)
+            site[0] = "write-child"
             if room:
-                pending = pending[os.write(master, pending[:512]):]
+                try:
+                    pending = pending[os.write(master, pending[:512]):]
+                except BlockingIOError:
+                    pass
+            site[0] = "read-stdin"
             if stdin_fd in ready:
-                data = os.read(stdin_fd, 65536)
-                if not data:
+                try:
+                    data = os.read(stdin_fd, 65536)
+                except BlockingIOError:
+                    data = None
+                if data is not None and not data:
                     sources.remove(stdin_fd)
-                pending += data
+                pending += data or b""
+            site[0] = "relay-output"
             if master in ready:
                 try:
                     data = os.read(master, 65536)
@@ -437,9 +463,11 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
             elif ended:
                 break
             if not ended:
+                site[0] = "paint-bar"
                 maybe_paint()
         clean = True
-    except OSError:
+    except OSError as error:
+        failure = f"pty_bar: {type(error).__name__} errno={error.errno} ({errno.errorcode.get(error.errno, '?')}) at {site[0]}: {error}"
         if proc.poll() is None:
             proc.terminate()
     finally:
@@ -465,4 +493,9 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
         except termios.error:
             pass
         os.close(master)
+        if failure:
+            try:
+                os.write(2, (failure + "\r\n").encode("utf-8", "replace"))
+            except OSError:
+                pass
     return code if code >= 0 else 128 - code

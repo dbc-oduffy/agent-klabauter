@@ -177,3 +177,50 @@ def test_the_server_idle_tick_runs_the_held_tick_marks_activity_and_forces_the_d
     monkeypatch.setattr(drain, "held_tick", lambda repos, kick: kick(Path("r")) or True)
     ctx._idle_tick()
     assert forced == [(Path("r"), {"force": True})] and marks
+
+
+EXAMPLE_GAME_REPO_BLOCKER = "ask-20261202T003000-6390e4"
+SIZING_REL = "state/sizings/owner.yaml"
+
+
+def _blocker_halt(repo: Path, halted: str, status: str = "halted") -> None:
+    run_dir = repo / "state" / "warp" / EXAMPLE_GAME_REPO_BLOCKER
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "run.json").write_text("{}", encoding="utf-8")
+    (run_dir / "halted.json").write_text(
+        '{"status": "%s", "halted": "%s", "sizing_rel": "%s"}' % (status, halted, SIZING_REL), encoding="utf-8"
+    )
+
+
+def _held_on_blocker_end(repo: Path) -> None:
+    payload = {"session_id": "s", "tool_use_id": "tu", "tool_input": {"name": "ask", "args": {"ask": "a"}}}
+    held.hold(
+        repo, payload, [{"kind": "run_end", "ref": EXAMPLE_GAME_REPO_BLOCKER}],
+        session_id="s", tool_use_id="tu", on_blocker_dead="proceed",
+    )
+
+
+@pytest.mark.parametrize(
+    ("halted", "status", "drains"),
+    [("cancelled", "halted", 1), ("", "superseded", 1), ("", "closed", 1), ("commit", "halted", 0)],
+)
+def test_the_idle_tick_drains_a_held_entry_whose_blocker_halted_terminally_with_a_stale_mtime(
+    ctx, repo, monkeypatch, halted, status, drains
+):
+    (repo / ".git").mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(repo.parent / "settings"))
+    monkeypatch.setattr(drain, "_refresh_commits_in_background", lambda root: None)
+    _held_on_blocker_end(repo)
+    _blocker_halt(repo, halted, status)
+    drained: list = []
+    monkeypatch.setattr(server, "_run_ask_spool_drain", lambda root: drained.append(root))
+    monkeypatch.setattr(server, "_spawn_background", lambda fn, *a: fn(*a))
+    trigger = ctx._drain_trigger
+    trigger.maybe_drain(repo)
+    assert len(drained) == 1
+    entry_mtime = max(trigger._newest_pending(repo), 0.0)
+    assert entry_mtime > 0.0
+    assert trigger._last_end[str(repo)] >= entry_mtime
+    drained.clear()
+    ctx._idle_tick()
+    assert len(drained) == drains

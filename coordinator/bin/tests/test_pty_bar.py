@@ -4,6 +4,7 @@ POSIX cases drive `run_with_bar` in a subprocess on a real pty and fold its outp
 """
 
 import importlib.util
+import json
 import os
 import select
 import signal
@@ -51,7 +52,18 @@ print("CODE", code, "STARTED", len(started), flush=True)
 """
 
 
-def _session(child, *, typed=b"", settle=0.6, limit=20.0, cursor=(1, 1), resize=None, env_extra=None):
+FAULT_DRIVER = DRIVER.replace("code = pb.run_with_bar", """import errno
+real_write, faults = os.write, []
+def write(fd, data):
+    if fd > 2 and len(data) <= 512 and os.environ["FAULT"] and (os.environ["FAULT"] == "eio" or not faults):
+        faults.append(1)
+        raise OSError(errno.EIO if os.environ["FAULT"] == "eio" else errno.EAGAIN, "injected")
+    return real_write(fd, data)
+os.write = write
+code = pb.run_with_bar""")
+
+
+def _session(child, *, typed=b"", settle=0.6, limit=20.0, cursor=(1, 1), resize=None, env_extra=None, driver=DRIVER):
     """Run `child` under run_with_bar on a ROWSxCOLS pty acting as the terminal; snapshot the screen `settle`
     seconds after the child prints READY. Returns (lines, seen, screen)."""
     import fcntl
@@ -62,7 +74,7 @@ def _session(child, *, typed=b"", settle=0.6, limit=20.0, cursor=(1, 1), resize=
     master, slave = pty.openpty()
     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     env = dict(os.environ, LINES=str(ROWS), COLUMNS=str(COLS), **(env_extra or {}))
-    proc = subprocess.Popen([sys.executable, "-c", DRIVER, str(BIN / "_unimatrix" / "pty_bar.py"), child],
+    proc = subprocess.Popen([sys.executable, "-c", driver, str(BIN / "_unimatrix" / "pty_bar.py"), child],
                             stdin=slave, stdout=slave, stderr=slave, env=env)
     os.close(slave)
     screen = proof.Screen(ROWS, COLS)
@@ -299,3 +311,77 @@ def test_a_failing_line_source_clears_the_bar_instead_of_leaving_it_stale():
 def test_a_working_line_source_keeps_the_bar_painted():
     lines, _, _ = _session(_child("sys.stdout.write('READY'); sys.stdout.flush()"), settle=1.0)
     assert BAR in lines[-1]
+
+
+HOST_REDRAWS = json.loads((Path(__file__).parent / "fixtures" / "pty_bar_host_redraws.json").read_text(encoding="utf-8"))
+
+
+def _replay(chunks, rows, cols, step=64):
+    tracker, screen = pb.OutputTracker(rows - 1), proof.Screen(rows, cols)
+    screen.feed(pb.region_bytes(rows - 1))
+    read, write = os.pipe()
+    try:
+        for data in chunks:
+            raw = data.encode("utf-8")
+            for at in range(0, len(raw), step):
+                screen.feed(tracker.feed(raw[at:at + step]))
+                if tracker.paintable():
+                    pb.paint_row(write, BAR, rows, cols)
+                    screen.feed(os.read(read, 65536))
+                    tracker.dirty = False
+    finally:
+        os.close(read)
+        os.close(write)
+    return tracker, screen
+
+
+@POSIX
+def test_the_relay_holds_the_last_row_through_the_captured_muse_host_stream():
+    stream = HOST_REDRAWS["muse_host_stream"]
+    rows, cols = HOST_REDRAWS["outer_rows"], HOST_REDRAWS["outer_cols"]
+    tracker, screen = _replay([stream["footer_scroll"], stream["follower_paint"], stream["turn_scroll"]], rows, cols)
+    assert tracker.paintable()
+    assert screen.last_row().startswith("▌") and BAR in screen.last_row()
+    assert "loc-37" not in screen.last_row()
+
+
+ECHO_CHILD = ("import sys, time\nprint('READY', flush=True)\nline = sys.stdin.readline()\n"
+              "print('GOT', line.strip(), flush=True)\ntime.sleep(1.5)\n")
+
+
+@POSIX
+def test_a_transient_eagain_writing_the_child_is_retried_and_the_child_keeps_running():
+    _, seen, _ = _session(ECHO_CHILD, typed=b"hello\n", env_extra={"FAULT": "eagain"}, driver=FAULT_DRIVER, settle=0.2)
+    assert b"GOT hello" in seen and b"CODE 0 STARTED 1" in seen
+    assert b"pty_bar:" not in seen
+
+
+@POSIX
+def test_a_hard_oserror_in_the_loop_logs_its_errno_and_site_before_terminating_the_child():
+    _, seen, _ = _session(ECHO_CHILD, typed=b"hello\n", env_extra={"FAULT": "eio"}, driver=FAULT_DRIVER, settle=0.2)
+    assert b"pty_bar: OSError errno=5 (EIO) at write-child" in seen
+    assert b"GOT hello" not in seen and b"CODE 0 " not in seen and b"STARTED 1" in seen
+
+
+def test_write_all_waits_out_eagain_then_gives_up_on_a_stalled_peer(monkeypatch):
+    calls = {"n": 0}
+
+    def flaky(fd, view):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise BlockingIOError(11, "again")
+        return len(view)
+
+    monkeypatch.setattr(pb.os, "write", flaky)
+    monkeypatch.setattr("select.select", lambda *a: ([], [], []))
+    pb._write_all(1, b"abc")
+    assert calls["n"] == 3
+
+    def stuck(fd, view):
+        raise BlockingIOError(11, "again")
+
+    clock = iter(x * 2.0 for x in range(100))
+    monkeypatch.setattr(pb.os, "write", stuck)
+    monkeypatch.setattr(pb.time, "monotonic", lambda: next(clock))
+    with pytest.raises(TimeoutError):
+        pb._write_all(1, b"abc")

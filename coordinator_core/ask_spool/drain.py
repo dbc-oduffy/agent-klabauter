@@ -730,6 +730,26 @@ def _sweep_continuations(repo_root: str, now: float, counts: dict, attempted: se
 _MAX_PASSES = 3
 
 
+def _foreign_header(root: str, header: dict) -> bool:
+    """True when the header records a repo_root that is not the same checkout as `root`; a header without one (legacy) is never foreign."""
+    recorded = header.get("repo_root")
+    if not isinstance(recorded, str) or not recorded:
+        return False
+    try:
+        return os.path.normcase(os.path.realpath(recorded)) != os.path.normcase(os.path.realpath(root))
+    except (OSError, ValueError):
+        return False
+
+
+def _foreign_entry(root: str, sid: str) -> bool:
+    """True when pending entry `sid` was spooled under another repo; read unclaimed, an unreadable entry is not foreign."""
+    try:
+        header, _ = record.read_entry(record.entry_path(root, sid))
+    except (OSError, ValueError, TypeError):
+        return False
+    return _foreign_header(root, header)
+
+
 def _pending_passes(repo_root: str, seen: set) -> Iterator[str]:
     """Pending ids not yet in `seen`, re-listed after each batch is consumed, until a listing finds none
     new or `_MAX_PASSES` listings are taken. An entry that failed and went back to pending is not re-yielded."""
@@ -1556,7 +1576,7 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
     for repo in repos:
         root = str(repo)
         try:
-            entries = held.held_entries(root)
+            entries = [(sid, hd) for sid, hd in held.held_entries(root) if not _foreign_header(root, hd)]
             if held.commit_blockers(root, entries):
                 _refresh_commits_in_background(root)
             due = False
@@ -1606,7 +1626,7 @@ def run(
     attempted: set = set()
     clock = time.time() if now is None else now
     for sid in itertools.chain(_pending_passes(repo_root, seen), _late_duplicates(repo_root, seen, by_key)):
-        if _held_waiting(repo_root, sid, clock):
+        if _held_waiting(repo_root, sid, clock) or _foreign_entry(repo_root, sid):
             continue
         path = record.claim(repo_root, sid)
         if path is None:

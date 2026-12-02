@@ -87,40 +87,9 @@ def test_grok_home_honours_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert pg.grok_home() == tmp_path
 
 
-def test_argv_is_cwd_pinned_without_add_dir_or_fork(tmp_path: Path) -> None:
-    argv = pg.resume_argv("grok", SID, "hello", str(tmp_path))
-    assert argv[argv.index("--cwd") + 1] == str(tmp_path)
-    assert argv[argv.index("-r") + 1] == SID
-    assert "--add-dir" not in argv and "--fork-session" not in argv
-    assert "--always-approve" in argv
-    assert "--permission-mode" not in argv
-
-
-def run_turn(runner, tmp_path, timeout: int = 5):
-    return asyncio.run(pg.grok_turn(SID, str(tmp_path), "hi", timeout=timeout, binary="grok", runner=runner))
-
-
-def test_turn_returns_reply_and_pins_cwd(tmp_path: Path) -> None:
-    seen = {}
-
-    def runner(argv, **kw) -> "CompletedProcess[str]":
-        seen.update(argv=argv, **kw)
-        return subprocess.CompletedProcess(argv, 0, json.dumps({"text": "pong", "sessionId": SID}), "")
-
-    assert run_turn(runner, tmp_path) == "pong"
-    assert seen["cwd"] == str(tmp_path)
-    assert seen["env"]["UNIMATRIX_GROK_SESSION_ID"] == SID
-    assert "--cwd" in seen["argv"] and "--add-dir" not in seen["argv"]
-
-
-def test_turn_timeout_nonzero_and_garbage_return_no_reply(tmp_path: Path) -> None:
-    def timeout(argv, **kw):
-        raise subprocess.TimeoutExpired(argv, 1)
-
-    assert run_turn(timeout, tmp_path) == pg.NO_REPLY
-    assert run_turn(lambda a, **k: subprocess.CompletedProcess(a, 1, "", "err"), tmp_path) == pg.NO_REPLY
-    assert run_turn(lambda a, **k: subprocess.CompletedProcess(a, 0, "garbage", ""), tmp_path) == pg.NO_REPLY
-    assert run_turn(lambda a, **k: (_ for _ in ()).throw(FileNotFoundError()), tmp_path) == pg.NO_REPLY
+def test_adapter_has_no_headless_resume_path() -> None:
+    for name in ("submit_peer_" + "turn", "resume_" + "argv", "grok_" + "turn", "parse_" + "reply"):
+        assert not hasattr(pg, name), name
 
 
 KEYSTROKE_PRIMITIVES = ("osascript", "send-keys", "send_keys", "tmux", "keystroke", "system events", "tiocsti",
@@ -132,18 +101,6 @@ def test_no_peer_adapter_or_router_types_into_a_tui() -> None:
         src = path.read_text(encoding="utf-8").lower()
         hits = [p for p in KEYSTROKE_PRIMITIVES if p in src]
         assert not hits, f"{path.name} carries keystroke injection: {hits}"
-
-
-def test_undeliverable_turn_spawns_only_the_headless_resume_and_never_a_keystroke(tmp_path: Path) -> None:
-    spawned = []
-
-    def runner(argv, **kw) -> "CompletedProcess[str]":
-        spawned.append(list(argv))
-        return subprocess.CompletedProcess(argv, 1, "", "busy")
-
-    assert run_turn(runner, tmp_path) == pg.NO_REPLY
-    assert len(spawned) == 1 and spawned[0][0] == "grok" and "-p" in spawned[0]
-    assert not any(tok in " ".join(spawned[0]).lower() for tok in ("osascript", "send-keys", "tmux"))
 
 
 def test_router_refuses_a_grok_peer_without_cwd_instead_of_typing(tmp_path: Path) -> None:
@@ -239,21 +196,6 @@ def test_listening_session_receives_agent_mail_without_a_user_turn(tmp_path: Pat
     assert result["written"] is True and result["channel"] == "agent-inbox"
     assert seen == ["UNIMATRIX-AGENT-MAIL [example-game-workbench-repo-fe] ping"]
     assert list((home / "unimatrix-inbox" / SID / "pending").glob("*.json")) == []
-
-
-def test_peer_turn_is_argv_only_when_the_announcement_is_present(tmp_path: Path) -> None:
-    seen = []
-
-    def runner(argv, **kw):
-        seen.append(argv)
-        return type("P", (), {"returncode": 0})()
-
-    text = "[example-game-repo] ping\n\nFrom agent example-game-repo, not the PM."
-    assert pg.submit_peer_turn(SID, str(tmp_path), text, binary="grok", runner=runner) is None
-    assert seen and seen[0][seen[0].index("-p") + 1] == text
-    assert "-r" in seen[0] and "osascript" not in seen[0]
-    assert pg.submit_peer_turn(SID, str(tmp_path), "ping", binary="grok", runner=runner).startswith("delivery failed")
-    assert len(seen) == 1
 
 
 def test_stop_hook_blocks_only_a_finished_turn(tmp_path: Path, monkeypatch) -> None:
@@ -353,7 +295,7 @@ def test_record_launch_marks_the_session_the_stdout_names(tmp_path: Path) -> Non
     argv = pg.launch_argv("grok", str(tmp_path), "open")
     assert "--dangerously-skip-permissions" in argv and "-r" not in argv and "--fork-session" not in argv
     assert pg.record_launch(tmp_path, json.dumps({"sessionId": SID}), str(tmp_path)) == SID
-    assert pg.is_resumable(tmp_path, SID)
+    assert pg._resumable_path(tmp_path, SID).is_file()
     assert pg.record_launch(tmp_path, "{}", str(tmp_path)) is None
 
 

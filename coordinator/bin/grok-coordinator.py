@@ -4,12 +4,9 @@
 Bare `grok` is unchanged. `coordinator-grok` and `grok-coordinator` stay the
 parent, default to `grok --dangerously-skip-permissions`, and drop a leading
 `--coordinator` so a wrapper can pass that flag through. When the child
-appears in active_sessions.json, this process writes the resumable marker
-and holds that session's agent inbox until the child exits. Mail that
-already says `From agent <name>, not the PM.` is submitted with `grok -p`
-(an argv, not the TUI, and no Enter). A failed submit stays on the spool
-for the Stop hook, which feeds it as a block reason. Unannounced text is
-never submitted as a turn.
+appears in active_sessions.json, this process holds that session's agent
+inbox until the child exits. Mail waits on the shown spool for the live
+session to read; no `grok -p` resume and no keystrokes are spawned for it.
 
 `grok-coordinator -p TEXT` and `--single TEXT` run one headless turn.
 JSON output supplies the session to mark. That path does not listen.
@@ -291,7 +288,10 @@ def register_host_binding(session_id: str) -> bool:
 
 
 def _hold_inbox(mod, child_pid: int, stop: threading.Event) -> None:
-    """Mark the child, then listen until it exits. Mail waits on the shown spool."""
+    """Bind the child's host row, then listen until it exits.
+
+    Mail waits on the shown spool; the live root is never marked resumable.
+    """
     home = mod.grok_home()
     registry = home / "active_sessions.json"
     while not stop.is_set():
@@ -303,13 +303,9 @@ def _hold_inbox(mod, child_pid: int, stop: threading.Event) -> None:
             home, r.get("cwd") or os.getcwd(), r["session_id"]))
         if row is not None:
             session_id = row["session_id"]
-            cwd = row.get("cwd") or os.getcwd()
-            mod.mark_resumable(home, session_id, cwd)
             register_host_binding(session_id)
 
-            def _on_text(text, sid=session_id, work=cwd):
-                if mod.submit_peer_turn(sid, work, text) is None:
-                    return
+            def _on_text(text, sid=session_id) -> None:
                 mod.append_shown(home, sid, "UNIMATRIX-AGENT-MAIL " + text.replace("\r", " ").replace("\n", "\\n"))
 
             inbox = mod.AgentInbox(home, session_id, on_line=None)

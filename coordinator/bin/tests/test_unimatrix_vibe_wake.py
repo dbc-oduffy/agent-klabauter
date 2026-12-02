@@ -1,4 +1,4 @@
-"""vibe.wake claims its marker by exclusive create before launching and never double-launches."""
+"""vibe.wake claims its marker by exclusive create before launching and never double-launches; a live root is never woken."""
 import asyncio
 import importlib.util
 import json
@@ -107,21 +107,39 @@ def _live_session(vibe, tmp_path, monkeypatch):
     return launches
 
 
-def test_deliver_root_to_an_idle_live_session_spools_and_launches_the_wake(tmp_path, monkeypatch):
+def test_deliver_root_to_a_live_session_spools_and_spawns_nothing(tmp_path, monkeypatch):
     vibe = _vibe()
     launches = _live_session(vibe, tmp_path, monkeypatch)
     out = asyncio.run(vibe.deliver_root({"target": SID, "source_name": "peer"}, "idle-note"))
-    assert out["queued"] is True and len(launches) == 1
-    assert launches[0][1:3] == ["--resume", SID]
+    assert out["queued"] is True and launches == []
     assert vibe.message_status(out["msg_id"])["state"] == "queued"
 
 
-def test_adapter_deliver_to_a_live_session_wakes_and_receipts_queued_unread(tmp_path, monkeypatch):
+def test_wake_on_a_live_session_spawns_nothing_and_leaves_the_spool_for_the_drain(tmp_path, monkeypatch):
+    vibe = _vibe()
+    launches = _live_session(vibe, tmp_path, monkeypatch)
+    vibe.spool_append(SID, "pending", settings_home=tmp_path / "settings")
+    got = vibe.wake(SID, settings_home=tmp_path / "settings", which=WHICH, launcher=lambda argv, log: launches.append(argv) or 1)
+    assert got["woke"] is False and "live" in got["reason"] and launches == []
+    assert [m["text"] for m in vibe.drain(SID, tmp_path / "settings")] == ["pending"]
+
+
+def test_wake_on_a_session_with_no_live_root_still_resumes(tmp_path, monkeypatch):
+    vibe = _vibe()
+    _live_session(vibe, tmp_path, monkeypatch)
+    other = "9a9a9a9a-2b11-4c1e-9a77-0d3f6a1b2c4d"
+    vibe.spool_append(other, "pending", settings_home=tmp_path / "settings")
+    launches = []
+    got = vibe.wake(other, settings_home=tmp_path / "settings", which=WHICH, launcher=lambda argv, log: launches.append(argv) or 8)
+    assert got == {"woke": True, "pid": 8} and launches[0][1:3] == ["--resume", other]
+
+
+def test_adapter_deliver_to_a_live_session_receipts_queued_unread_without_a_spawn(tmp_path, monkeypatch):
     vibe = _vibe()
     launches = _live_session(vibe, tmp_path, monkeypatch)
     receipt = asyncio.run(vibe.VibeAdapter().deliver({"target": SID}, "adapter-note", from_="peer"))
     assert "queued, unread" in receipt and "delivered" not in receipt
-    assert len(launches) == 1
+    assert launches == []
     assert [m["text"] for m in vibe.drain(SID)] == ["adapter-note"]
 
 
@@ -134,23 +152,30 @@ def test_adapter_deliver_to_a_session_without_a_live_lock_spools_without_waking(
     assert [m["text"] for m in vibe.drain(other)] == ["dead-note"]
 
 
-def test_a_busy_session_with_a_wake_in_flight_is_not_doubled_and_the_spool_stays_drainable(tmp_path, monkeypatch):
+def test_repeated_deliveries_to_a_live_session_never_spawn_and_stay_drainable(tmp_path, monkeypatch):
     vibe = _vibe()
     launches = _live_session(vibe, tmp_path, monkeypatch)
     first = asyncio.run(vibe.deliver_root({"target": SID}, "one"))
-    monkeypatch.setattr(vibe._proc, "pid_alive", lambda pid: True)
     second = asyncio.run(vibe.deliver_root({"target": SID}, "two"))
-    assert first["queued"] and second["queued"] and len(launches) == 1
+    assert first["queued"] and second["queued"] and launches == []
     assert [m["text"] for m in vibe.drain(SID)] == ["one", "two"]
     assert vibe.message_status(second["msg_id"])["state"] == "drained"
 
 
-def test_a_raising_wake_still_receipts_the_already_spooled_message(tmp_path, monkeypatch):
+def test_launch_starts_its_own_session_and_signals_nothing(tmp_path, monkeypatch):
+    import subprocess
     vibe = _vibe()
-    _live_session(vibe, tmp_path, monkeypatch)
-    monkeypatch.setattr(vibe, "wake", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
-    receipt = asyncio.run(vibe.VibeAdapter().deliver({"target": SID}, "raise-note", from_="peer"))
-    assert "queued, unread" in receipt
-    out = asyncio.run(vibe.deliver_root({"target": SID, "source_name": "peer"}, "raise-root"))
-    assert out["queued"] is True
-    assert [m["text"] for m in vibe.drain(SID)] == ["raise-note", "raise-root"]
+    seen = {}
+
+    class Child:
+        pid = 31
+
+    def fake_popen(argv, **kw):
+        seen.update(kw)
+        return Child()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(os, "killpg", lambda *a: (_ for _ in ()).throw(AssertionError("signalled a group")))
+    assert vibe._launch(["vibe"], tmp_path / "w.log") == 31
+    assert seen["start_new_session"] is True
+    assert seen["stdin"] == subprocess.DEVNULL

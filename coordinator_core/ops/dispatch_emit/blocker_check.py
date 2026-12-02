@@ -16,6 +16,7 @@ DEAD = "dead"
 PENDING = "pending"
 STATES = (LIVE, CLEARED, DEAD, PENDING)
 
+_HALT_CANCELLED = "cancelled"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _VERDICTS_MAX = 512
 _VERDICTS: dict = {}
@@ -84,7 +85,7 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None) -> Verdict:
         mtime = 0.0
     halt = marker.get("halted")
     payload = {"halted": halt, "sizing_rel": sizing_rel, "marker_mtime": mtime}
-    dead = status == halted_run.STATUS_SUPERSEDED or halt == HALT_DEPENDENTS_UNSTARTED
+    dead = status == halted_run.STATUS_SUPERSEDED or halt in (HALT_DEPENDENTS_UNSTARTED, _HALT_CANCELLED)
     verdict = Verdict(DEAD if dead else LIVE, payload)
     if not live and status == halted_run.STATUS_HALTED and rdir.parent.as_posix().endswith(RECORD_DIR_ROOT):
         if len(_VERDICTS) >= _VERDICTS_MAX:

@@ -1443,7 +1443,11 @@ def _reject_removed_imports(
         before = dest / rel
         if not rel.endswith(".py") or not before.is_file():
             continue
-        missing = _defined_names(before.read_bytes()) - (_defined_names(data) if data is not None else set())
+        after = _defined_names(data) if data is not None else set()
+        if "__getattr__" in after:
+            # trap: a module-level __getattr__ serves names no static read sees (ask_compose._INVOKE).
+            continue
+        missing = _defined_names(before.read_bytes()) - after
         if missing:
             removed[rel] = missing
     if not removed:
