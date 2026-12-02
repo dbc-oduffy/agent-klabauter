@@ -1286,20 +1286,30 @@ _SETTINGS_HOME_INVOKE = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude
 _OP_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 
 
-def _operation_allow(options: dict) -> list[str]:
+_STAGED_PROMPT_PTR = re.compile(
+    r"(?<![/\w])((?:/[\w.@+-]+)+/(?:state|scratch)/warp/[A-Za-z0-9][A-Za-z0-9._-]*/prompts/[A-Za-z0-9._-]+\.md)")
+
+
+def _operation_allow(options: dict, prompt: str | None = None) -> list[str]:
     """`--allowedTools` argv for a Claude child whose agent options declare one engine `op_id`; none when undeclared.
 
     Two rules admit `coordinator-invoke <op_id>` and nothing else: the bare command word and the quoted
     settings-home path ask_compose's `_INVOKE` emits (a prefix rule on the bare word never matches it).
-    A malformed `op_id` fails the agent.
+    A malformed `op_id` fails the agent. A staged prompt (`ask_staged_prompts`) is a pointer the agent
+    must Read, so every record-dir prompt file the prompt itself names is admitted exactly - the
+    halt-commit leg burned with "read_file on .../prompts/halt-commit.md was denied by approval
+    policy" (fire 744ddb55, run ask-20261202T231245-13ce60), leaving the land_run command unread.
     """
     op_id = options.get("op_id")
     if op_id is None:
         return []
     if not isinstance(op_id, str) or not _OP_ID.fullmatch(op_id):
         raise AgentFailed(f"invalid op_id: {op_id!r}")
-    return [flag for word in ("coordinator-invoke", _SETTINGS_HOME_INVOKE)
-            for flag in ("--allowedTools", f"Bash({word} {op_id}:*)")]
+    allow = [flag for word in ("coordinator-invoke", _SETTINGS_HOME_INVOKE)
+             for flag in ("--allowedTools", f"Bash({word} {op_id}:*)")]
+    for pointer in sorted(set(_STAGED_PROMPT_PTR.findall(prompt or ""))):
+        allow += ["--allowedTools", f"Read({pointer})"]
+    return allow
 
 
 def _agy_model(options: dict) -> str:
@@ -2086,7 +2096,7 @@ def run_agent(
         argv += ["--model", claude_model]
         if claude_effort is not None:
             argv += ["--effort", claude_effort]
-        argv += _operation_allow(options)
+        argv += _operation_allow(options, prompt)
     elif backend in _FAMILY_BACKENDS:
         family_model = {"agy": _agy_model, "grok": _grok_model,
                         "muse": lambda o: _mapped_model("muse", o),

@@ -173,6 +173,24 @@ def _unreadable(reason: str) -> dict:
     return {"error": "transcript_unreadable", "reason": reason}
 
 
+def _headless_fire_names(root: object, run_id: str) -> bool:
+    """True when a headless fire record in this repo names `run_id` (read-only scan)."""
+    from pathlib import Path as _P
+
+    try:
+        fires = _P(str(root)) / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+        for rec in fires.glob("*.json"):
+            try:
+                data = json.loads(rec.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if data.get("run_id") == run_id:
+                return True
+    except OSError:
+        pass
+    return False
+
+
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """The `rag_use` receipt for the workers of run `run_id`, plus the run's `halted_by` when one applies.
@@ -195,7 +213,16 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         session_id = str(params.get("session_id") or core.resolve_session_id(root) or "")
         session_dir = run_locate.session_dir_for(session_id) if session_id else None
         if session_dir is None:
-            return _unreadable("session dir not located")
+            # Name what was looked for: a headless (mistral/vibe-family) run keeps its
+            # worker transcripts in the repo-local fire artifact dir, never under the
+            # Claude projects root this lookup scans -- burned verify leg of
+            # ask-20261202T221714-a7376a ("session dir not located", nothing verified).
+            return _unreadable(
+                "session dir not located for session "
+                f"{session_id!r} under {run_locate.projects_root()}"
+                + (" (a headless fire record names this run; its transcripts are not in a Claude session dir)"
+                   if _headless_fire_names(root, run_id) else "")
+            )
         wf_dirs = stage_rag_gate_op._run_dirs(session_dir, run_id)
         if not wf_dirs:
             return _unreadable(f"no workflow run names {run_id!r}")

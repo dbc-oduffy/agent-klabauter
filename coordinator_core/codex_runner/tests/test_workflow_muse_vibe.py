@@ -213,3 +213,22 @@ def test_missing_cli_is_agent_failed(tmp_path, monkeypatch):
     monkeypatch.setattr(workflow, "resolve_native_cli", lambda family: None)
     with pytest.raises(workflow.AgentFailed, match="vibe|mistral executable unavailable"):
         workflow._family_argv("mistral", tmp_path)
+
+
+def test_operation_allow_admits_the_staged_prompt_pointer_it_names() -> None:
+    """A claude child with an op_id is allowed its one Bash op AND the record-dir prompt file its
+    own prompt names (a staged prompt is a pointer the agent must Read) - fire 744ddb55 burned
+    with 'read_file on .../prompts/halt-commit.md was denied by approval policy'."""
+    options = {"op_id": "dispatch.land_run"}
+    bare = workflow._operation_allow(options, "Run the command.")
+    assert all(rule.startswith("Bash(") for rule in bare if rule != "--allowedTools")
+    prompt = ("Read /Users/example-operator/X/agent-klabauter/state/warp/ask-20261202T231245-13ce60/prompts/halt-commit.md "
+              "in full and follow it as the rest of this brief.")
+    allow = workflow._operation_allow(options, prompt)
+    assert (f"Read(/Users/example-operator/X/agent-klabauter/state/warp/ask-20261202T231245-13ce60/prompts/halt-commit.md)"
+            in allow)
+    assert allow.count("--allowedTools") == len([r for r in allow if r != "--allowedTools"])
+    # No op_id declared: no allowlist at all.
+    assert workflow._operation_allow({"schema": {}}, prompt) == []
+    with pytest.raises(workflow.AgentFailed, match="invalid op_id"):
+        workflow._operation_allow({"op_id": "not an op"}, prompt)
