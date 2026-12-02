@@ -186,11 +186,33 @@ def doctrine_root() -> Path | None:
     return Path(text) if text and Path(text).is_dir() else None
 
 
+def is_marketplace_cache_root(root: str | Path) -> bool:
+    """True when `root` sits under a `plugins/cache` directory (a marketplace plugin copy); compares
+    path components, so a Windows and a POSIX path classify alike."""
+    parts = [p.lower() for p in Path(root).parts]
+    return any(a == "plugins" and b == "cache" for a, b in zip(parts, parts[1:]))
+
+
+def cache_root_remedy() -> str | None:
+    """The exact root to pin `CLAUDE_PLUGIN_ROOT` to when it names a marketplace cache copy and no
+    breadcrumb overrides it: the registered DoE tree's `coordinator/`, else this script's own when it
+    carries the install manifest; None when neither is found."""
+    env = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    if not (env and is_marketplace_cache_root(env)) or doctrine_root():
+        return None
+    tree = doe_tree_from_evidence()
+    if tree and (tree / "coordinator").is_dir():
+        return str(tree / "coordinator")
+    own = Path(__file__).resolve().parents[2]
+    return str(own) if manifest_path(own).is_file() else None
+
+
 def plugin_root_resolution() -> tuple[Path, str]:
     """(root, source) from the three manifest-independent origins: CLAUDE_PLUGIN_ROOT, the DoE
-    doctrine breadcrumb, else the clone this script sits in (`engine-clone`)."""
+    doctrine breadcrumb, else the clone this script sits in (`engine-clone`). A DoE breadcrumb
+    outranks a `CLAUDE_PLUGIN_ROOT` under a marketplace `plugins/cache` path; any other env root wins."""
     env = os.environ.get("CLAUDE_PLUGIN_ROOT")
-    if env:
+    if env and not (is_marketplace_cache_root(env) and doctrine_root()):
         return Path(env), "CLAUDE_PLUGIN_ROOT"
     doctrine = doctrine_root()
     if doctrine:
@@ -204,10 +226,12 @@ def plugin_root_source() -> tuple[Path, str]:
     the machine registry names; a DoE box's `.coordinator-plugin-root` breadcrumb wins over both. A
     script copy hosted elsewhere (klabauter) never supplies the manifest. Neither found: the script's `coordinator/`, flagged as manifest-less."""
     env = os.environ.get("CLAUDE_PLUGIN_ROOT")
-    if env:
-        return Path(env), "CLAUDE_PLUGIN_ROOT"
     doctrine = doctrine_root()
+    if env and not (doctrine and is_marketplace_cache_root(env)):
+        return Path(env), "CLAUDE_PLUGIN_ROOT"
     if doctrine:
+        if env:
+            return doctrine, "doctrine breadcrumb (CLAUDE_PLUGIN_ROOT is a plugins/cache copy)"
         return doctrine, "doctrine breadcrumb (CLAUDE_PLUGIN_ROOT unset)"
     own = Path(__file__).resolve().parents[2]
     if manifest_path(own).is_file():
@@ -709,9 +733,31 @@ def decision_json(d: Decision) -> dict:
     }
 
 
-def resolve_answers(raw: dict, permission_mode: str | None, non_interactive: bool) -> tuple[dict, list[str]]:
-    """Merge `raw` over declared defaults. Returns (answers, problems)."""
+#: Decisions a step reads beyond its STEP_DECISION entry (the identity/seed steps take the name and profile;
+#: the device step reads every runtime host answer; execute reads `orientation` for the tour block).
+_STEP_EXTRA_DECISIONS = {
+    "posture": ("operator_name",),
+    "claude_md_seed": ("operator_name", "owner_profile"),
+    "unimatrix_device": tuple(RUNTIME_HOSTS),
+}
+
+
+def consumed_decisions(only: set[str]) -> set[str]:
+    """Decision ids the `--only` selection consumes: its steps' decisions and the extras they read."""
+    ids = {"orientation"}
+    for sid in only:
+        if sid in STEP_DECISION:
+            ids.add(STEP_DECISION[sid])
+        ids.update(_STEP_EXTRA_DECISIONS.get(sid, ()))
+    return ids
+
+
+def resolve_answers(raw: dict, permission_mode: str | None, non_interactive: bool,
+                    only: set[str] | None = None) -> tuple[dict, list[str]]:
+    """Merge `raw` over declared defaults. Returns (answers, problems). With `only`, a decision no selected
+    step consumes is neither required nor validated nor carried into the answers."""
     decisions = {d.id: d for d in build_decisions(permission_mode)}
+    consumed = consumed_decisions(only) if only else None
     problems = [f"unknown decision id: {k}" for k in raw if k not in decisions and k not in ("consent", "plan_id")]
     answers: dict = {}
     risky = {s.id for s in STEPS if s.risky}
@@ -732,6 +778,8 @@ def resolve_answers(raw: dict, permission_mode: str | None, non_interactive: boo
             problems.append("plan_id must match [A-Za-z0-9_-]{1,64}")
     profile = raw.get("machine_profile") or decisions["machine_profile"].default
     for did, d in decisions.items():
+        if consumed is not None and did not in consumed:
+            continue
         if did in raw:
             value = raw[did]
         elif did == "guard_level":
@@ -2915,8 +2963,15 @@ def main(argv: list[str] | None = None) -> int:
     drift = check_manifest_drift() if manifest_found() and not planning else []
     if drift:
         root, source = plugin_root_source()
-        print(json.dumps({"error": "manifest/step drift", "plugin_root": str(root),
-                          "plugin_root_source": source, "problems": drift}, indent=2), file=sys.stderr)
+        refusal = {"error": "manifest/step drift", "plugin_root": str(root),
+                   "plugin_root_source": source, "problems": drift}
+        if os.environ.get("CLAUDE_PLUGIN_ROOT") and is_marketplace_cache_root(os.environ["CLAUDE_PLUGIN_ROOT"]):
+            pin = cache_root_remedy()
+            refusal["remedy"] = (f"CLAUDE_PLUGIN_ROOT names a stale marketplace cache copy; pin it to {pin} "
+                                 f"(export CLAUDE_PLUGIN_ROOT={pin}) or unset it" if pin else
+                                 "CLAUDE_PLUGIN_ROOT names a stale marketplace cache copy; "
+                                 "pin it to the DoE checkout's coordinator/ directory or unset it")
+        print(json.dumps(refusal, indent=2), file=sys.stderr)
         return 3
     if args.express and args.custom:
         ap.error("--express and --custom are alternatives")
@@ -2937,11 +2992,11 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(json.dumps({"error": f"bad answers: {exc}"}), file=sys.stderr)
         return 2
-    answers, problems = resolve_answers(raw, args.permission_mode, args.non_interactive)
+    only = set(args.only.split(",")) if args.only else None
+    answers, problems = resolve_answers(raw, args.permission_mode, args.non_interactive, only)
     if problems:
         print(json.dumps({"error": "invalid answers", "problems": problems}, indent=2), file=sys.stderr)
         return 2
-    only = set(args.only.split(",")) if args.only else None
     block = execute(answers, only, args.permission_mode)
     print(render_text(block) if args.format == "text" else json.dumps(block, indent=2))
     if not only and not block["receipt"]["written"]:

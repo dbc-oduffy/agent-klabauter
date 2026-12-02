@@ -331,7 +331,8 @@ def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, lay
     guard = {"matcher": ui.MUSE_TOOL_MATCHER, "hooks": [{"type": "command", "command": guard_command}]}
     assert "--engine-root" not in guard_command and str(engine) not in guard_command
     assert installed["hooks"] == {"SessionStart": [wanted], "UserPromptSubmit": [foreign, wanted],
-                                  "PostToolUse": [wanted], "SessionEnd": [wanted], "PreToolUse": [guard],
+                                  "PostToolUse": [wanted], "PreLLMCall": [wanted], "SessionEnd": [wanted],
+                                  "PreToolUse": [guard],
                                   "Stop": [foreign]}
     stamp = path.stat().st_mtime_ns
     main(args)
@@ -6430,19 +6431,23 @@ def test_enroll_device_check_reports_each_type_prepared_enrolled_or_broken(monke
     assert "hook interpreter missing" in out.getvalue()
 
 
-def test_enroll_device_check_runs_each_hook_in_a_clean_environment_and_fails_on_a_degraded_answer(monkeypatch, tmp_path):
+def test_enroll_device_check_spawns_no_hook_and_decides_from_the_config_files(monkeypatch, tmp_path):
     home, dest = _check_box(monkeypatch, tmp_path)
     command = ui._hook_command(dest, "unimatrix-fake-hook.py", interpreter=sys.executable)
     _write_codex_config(home, command)
-    every_other = ",".join(h for h in ui._registered_foreign_hosts() if h != "codex")
-    skip = every_other.split(",")
-    monkeypatch.setenv("MODE", "good")
-    out = io.StringIO()
-    assert ui._enroll_device_check(out, dest, None, skip=skip, present=lambda h: h == "codex") == 0, out.getvalue()
+    skip = [h for h in ui._registered_foreign_hosts() if h != "codex"]
+    spawned = []
+    monkeypatch.setattr(ui.subprocess, "run", lambda *a, **k: spawned.append(a) or None)
+    monkeypatch.setattr(ui.subprocess, "Popen", lambda *a, **k: spawned.append(a) or None)
     monkeypatch.setenv("MODE", "bad")
     out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=skip, present=lambda h: h == "codex") == 0, out.getvalue()
+    assert "host codex: enrolled [inducted]" in out.getvalue()
+    assert spawned == []
+    _write_codex_config(home, command + " --engine-root /gone")
+    out = io.StringIO()
     assert ui._enroll_device_check(out, dest, None, skip=skip, present=lambda h: h == "codex") == 7
-    assert "degraded" in out.getvalue() and "NOT ENROLLED: codex" in out.getvalue()
+    assert "NOT ENROLLED: codex" in out.getvalue() and spawned == []
 
 
 def test_enroll_device_check_fails_for_an_absent_host_that_is_not_staged_and_honours_a_skip(monkeypatch, tmp_path):
@@ -6474,3 +6479,56 @@ def test_enrolment_imports_the_engine_when_it_is_not_already_on_the_path(tmp_pat
     done = subprocess.run([sys.executable, "-c", script, ui.__file__, str(root)], cwd=tmp_path, env=env,
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
+
+
+def test_install_clears_the_doctor_interpreter_split(monkeypatch, tmp_path):
+    doctor = importlib.util.spec_from_file_location("unimatrix_doctor_parity", _SRC.parent / "unimatrix-doctor.py")
+    doc = importlib.util.module_from_spec(doctor)
+    doctor.loader.exec_module(doc)
+    al = ui._sibling("unimatrix-autolink.py")
+    monkeypatch.setattr(al, "pin_key_value", lambda roster, run=None: None)
+    monkeypatch.setattr(al, "_PINNED", {})
+    roster = ui._sibling("unimatrix-roster.py")
+    stale = tmp_path / "stale" / "python3"
+    text = f'restrict,command="{stale} /d/unimatrix-relay.py" {_KEY}\n'
+    keys = tmp_path / "pre" / "authorized_keys"
+    keys.parent.mkdir()
+    keys.write_text(text, encoding="utf-8")
+    ctx = {"authorized_keys": keys, "autolink": al, "roster": roster}
+    assert len(doc.interpreter_split_problems(ctx)) == 1
+    rc, out, keys = _install_with_keys(monkeypatch, tmp_path, text)
+    assert rc == 0 and "rewritten" in out
+    ctx["authorized_keys"] = keys
+    assert doc.interpreter_split_problems(ctx) == []
+
+
+def test_install_on_win32_rewrites_the_admin_authorized_keys_file(monkeypatch, tmp_path):
+    _stub_src(monkeypatch, tmp_path)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    user_keys = tmp_path / "home" / ".ssh" / "authorized_keys"
+    admin_keys = tmp_path / "admin" / "administrators_authorized_keys"
+    admin_keys.parent.mkdir()
+    stale = tmp_path / "stale" / "python3"
+    text = f'restrict,command="{stale} /d/unimatrix-relay.py" {_KEY}\n'
+    admin_keys.write_text(text, encoding="utf-8")
+    seen = []
+    relay = ui._sibling("unimatrix-relay.py")
+
+    def effective(user_file, *a, **kw):
+        seen.append(Path(user_file))
+        return admin_keys, True
+
+    monkeypatch.setattr(relay, "effective_authorized_keys", effective)
+
+    class _Win32Sys:
+        platform = "win32"
+
+        def __getattr__(self, name):
+            return getattr(sys, name)
+
+    monkeypatch.setattr(ui, "sys", _Win32Sys())
+    buf = io.StringIO()
+    ui.main(["--install"], version_text="2.1.316", dest_dir=tmp_path / "home" / "unimatrix", out=buf)
+    assert seen == [user_keys]
+    assert str(stale) not in admin_keys.read_text(encoding="utf-8")
+    assert not user_keys.exists()

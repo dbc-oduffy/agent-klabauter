@@ -502,7 +502,7 @@ _SUBCOMMANDS = (
     "subcommands: claim-artifact <class> | release-artifact <class> | "
     "release-or-relinquish <class> | clear-claim-if-dead <class> | "
     "release-artifact-bulk (--all | --stdin | <path>...) | "
-    "claim-plan | take-over-claim plan | is-session-live | "
+    "claim-plan | take-over-claim plan|handoff | is-session-live | "
     "follow-handoff-claim <sid> <old> <new> [cwd] | "
     "list-stale-claim-handoffs | list-claims-by-session | who-claims-path\n"
     "  <class>: handoff | memo | plan (basename-keyed claim records), row "
@@ -515,10 +515,12 @@ _SUBCOMMANDS = (
     "  release-or-relinquish <class> <basename> [baton_repo_root]: releases "
     "like release-artifact, and additionally writes a DR-205 relinquishment "
     "marker for a plan claim this process's own identity still recognises.\n"
-    "  take-over-claim plan <basename> --justification <text> "
-    "[baton_repo_root]: DR-205's fail-loud takeover verb. 'plan' is the ONLY "
-    "valid class token here (D2) -- any other value is a usage error, not a "
-    "runtime refusal, and calls no claims function."
+    "  take-over-claim plan|handoff <basename> --justification <text> "
+    "[baton_repo_root]: DR-205's fail-loud takeover verb. 'plan' and "
+    "'handoff' are the ONLY valid class tokens here (D2) -- any other value "
+    "is a usage error, not a runtime refusal, and calls no claims function. "
+    "'handoff' grants only over relinquishment evidence or a positive dead "
+    "verdict (host-gone, harness-registry-superseded)."
 )
 
 _HELP_FLAGS = ("--help", "-h", "help")
@@ -749,7 +751,10 @@ def _dispatch(argv: list[str]) -> int:
             print(f"session-claim-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except ImportError as exc:
-            print(f"session-claim-cli: coordinator_core.session.claims not importable: {exc}", file=sys.stderr)
+            print(
+                f"session-claim-cli: coordinator_core.session.claims not importable: {exc}",
+                file=sys.stderr,
+            )
             return _TRANSPORT_FAIL
 
     if subcmd == "claim-artifact":
@@ -853,16 +858,17 @@ def _dispatch(argv: list[str]) -> int:
 
     if subcmd == "take-over-claim":
         _usage_line = (
-            "session-claim-cli take-over-claim plan <basename> "
+            "session-claim-cli take-over-claim plan|handoff <basename> "
             "--justification <text> [baton_repo_root]"
         )
         if not rest:
             return _usage(_usage_line)
         class_token = rest[0]
-        if class_token != "plan":
+        if class_token not in ("plan", "handoff"):
             print(
-                f"session-claim-cli: take-over-claim: only the 'plan' class "
-                f"supports takeover (D2) — {class_token!r} is not valid here",
+                f"session-claim-cli: take-over-claim: only the 'plan' and "
+                f"'handoff' classes support takeover (D2) — {class_token!r} "
+                f"is not valid here",
                 file=sys.stderr,
             )
             return _usage(_usage_line)
@@ -909,10 +915,16 @@ def _dispatch(argv: list[str]) -> int:
             print(f"session-claim-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL
         except ImportError as exc:
-            print(f"session-claim-cli: coordinator_core.session.claims not importable: {exc}", file=sys.stderr)
+            print(
+                f"session-claim-cli: coordinator_core.session.claims not importable: {exc}",
+                file=sys.stderr,
+            )
             return _TRANSPORT_FAIL
+        _takeover_fn = (
+            mod.take_over_handoff_claim if class_token == "handoff" else mod.take_over_claim
+        )
         return _call_claim_bool(
-            "take-over-claim", mod.take_over_claim, basename, justification, baton_repo_root
+            "take-over-claim", _takeover_fn, basename, justification, baton_repo_root
         )
 
     if subcmd == "list-claims-by-session":

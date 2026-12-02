@@ -92,3 +92,50 @@ def test_via_without_delivered_elsewhere_is_refused():
     )
     assert rc != 0
     assert calls == []
+
+
+def _refusal(params):
+    import asyncio
+
+    from coordinator_core.ops import plan_tasks_mutate as m
+
+    return asyncio.run(m._handler({"verb": "resolve", **params}))
+
+
+def test_delivered_elsewhere_refusal_names_its_own_fields_with_example():
+    from coordinator_core.ops import plan_tasks_mutate as m
+
+    problems = m._resolve_missing_fields(
+        [{"id": "C1", "disposition": "delivered_elsewhere", "disposition_ref": "r",
+          "delivered_via": "memo"}]
+    )
+    text = "; ".join(problems)
+    assert "disposition_detail" in text
+    assert "to mark a row delivered_elsewhere" in text
+    assert "to mark a row coded" not in text
+
+
+def test_coded_refusal_still_names_the_coded_shape():
+    from coordinator_core.ops import plan_tasks_mutate as m
+
+    text = "; ".join(m._resolve_missing_fields([{"disposition": "coded"}]))
+    assert "to mark a row coded" in text
+    assert "to mark a row delivered_elsewhere" not in text
+
+
+def test_mixed_batch_refusal_names_both_shapes():
+    from coordinator_core.ops import plan_tasks_mutate as m
+
+    text = "; ".join(m._resolve_missing_fields(
+        [{"id": "C1", "disposition": "delivered_elsewhere"}, {"id": "C2"}]
+    ))
+    assert "to mark a row delivered_elsewhere" in text
+    assert "to mark a row coded" in text
+
+
+def test_handler_without_plan_path_names_delivered_elsewhere_shape():
+    res = _refusal({"id": "C1", "disposition": "delivered_elsewhere"})
+    msg = str(res)
+    assert "to mark a row delivered_elsewhere" in msg
+    assert "disposition_detail" in msg
+    assert "to mark a row coded" not in msg

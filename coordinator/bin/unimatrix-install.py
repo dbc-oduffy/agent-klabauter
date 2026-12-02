@@ -4367,8 +4367,6 @@ def _enroll_hosts(out, engine_root, dest, plugin_root, skip, enroll=None, record
 
 
 _HOOK_MARKERS = ("unimatrix-", "external_registry")
-_HOOK_PROBE_TIMEOUT_S = 2.0
-_HOOK_BROKEN_WORDS = ("degraded", "MissingSettingsError", "HookRootsError", "Traceback")
 
 
 def _config_commands(path) -> list:
@@ -4410,26 +4408,8 @@ def _host_hook_configs(host, dest) -> list:
     return [vibe_plugin_root() / "ai.mistral.vibe" / "hooks.toml"] if host == "mistral" else [registry.home(registry.spec(host))]
 
 
-def _hook_runs_clean(command) -> "str | None":
-    """None when the hook command answers without a degraded or missing-engine report in a clean environment; else why not."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("COORDINATOR_")}
-    try:
-        done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env,
-                              timeout=_HOOK_PROBE_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired:
-        return f"hook did not answer within {_HOOK_PROBE_TIMEOUT_S:g}s"
-    except OSError as exc:
-        return f"hook not runnable: {exc}"
-    seen = (done.stdout or "") + (done.stderr or "")
-    word = next((w for w in _HOOK_BROKEN_WORDS if w in seen), None)
-    if word or done.returncode not in (0, 1, 2):
-        line = next((ln for ln in seen.splitlines() if word and word in ln), seen.strip().splitlines()[-1:] or [""])
-        return f"hook answered {word or 'exit ' + str(done.returncode)}: {line if isinstance(line, str) else line[0]}"[:300]
-    return None
-
-
 def _host_enrolment_problems(host, dest) -> list:
-    """What is wrong with a detected host's installed enrolment, read from files first, then by running each hook."""
+    """What is wrong with a detected host's installed enrolment, read from its hook config files only; no hook is run."""
     commands = [c for path in _host_hook_configs(host, dest) for c in _config_commands(path)]
     if not commands:
         return [f"no unimatrix hook commands in {', '.join(str(p) for p in _host_hook_configs(host, dest))}"]
@@ -4443,12 +4423,7 @@ def _host_enrolment_problems(host, dest) -> list:
             problems.append(f"hook interpreter missing: {first or '?'}")
         if "--engine-root" in cmd:
             problems.append("hook command names an engine root")
-    if problems:
-        return sorted(set(problems))
-    from concurrent.futures import ThreadPoolExecutor
-    runnable = [c for c in commands if "muse-coordinator.py" not in c]
-    with ThreadPoolExecutor(max_workers=max(1, len(runnable))) as pool:
-        return sorted({r for r in pool.map(_hook_runs_clean, runnable) if r})
+    return sorted(set(problems))
 
 
 def _enroll_device_check(out, dest, agent_dir, skip=None, present=None) -> int:

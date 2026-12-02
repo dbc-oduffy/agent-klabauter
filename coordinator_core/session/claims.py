@@ -90,7 +90,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import ModuleType
-from typing import List, Optional, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 from coordinator_core.locked_write import LockTimeout, held_lock
 from coordinator_core.module_load_lock import held_during_load
@@ -981,6 +981,59 @@ def _report_warm_uncarried_resolve(site: str) -> None:
         )
 
 
+def _recency_liveness_basis(held_sid: str, cwd: Optional[str]) -> str:
+    """The ``recency-window*`` basis when ``held_sid`` is live ONLY by session
+    recency (no process-identity witness), else ``""``. Never raises."""
+    try:
+        verdict = liveness.session_verdict(held_sid, cwd=cwd)
+    except Exception as exc:
+        print(f"claims: _recency_liveness_basis probe failed for {held_sid}: {exc!r}", file=sys.stderr)
+        return ""
+    if verdict is not None and verdict[0] and str(verdict[1]).startswith("recency-window"):
+        return str(verdict[1])
+    return ""
+
+
+def _granted_handover(
+    class_: str,
+    basename: str,
+    baton_repo_root: str,
+    cwd: Optional[str],
+    held_sid: str,
+) -> bool:
+    """True iff ``pickup_brief.compute_claim_grant`` grants this live holder's
+    claim as a lineage handover (verdict ``granted``, holder live, not self).
+    Handoff/memo classes only; fails closed (False) on any error so a real
+    concurrent holder still warns."""
+    if class_ not in ("handoff", "memo"):
+        return False
+    try:
+        from coordinator_core import pickup_brief
+        from coordinator_core.git import repo_root as _repo_root_mod
+
+        top = _repo_root_mod.show_toplevel(baton_repo_root or cwd)
+        if not top:
+            return False
+        root = Path(top)
+        artifact = pickup_brief.resolve_artifact(basename, root)
+        grant = pickup_brief.compute_claim_grant(
+            root, class_, basename, artifact["path"], cwd=str(root),
+            fm=artifact.get("frontmatter") or {},
+        )
+    except Exception as exc:
+        print(
+            f"claims: _granted_handover failed closed for {class_}/{basename}: {exc!r}",
+            file=sys.stderr,
+        )
+        return False
+    return bool(
+        grant.get("verdict") == "granted"
+        and grant.get("holder") == held_sid
+        and grant.get("holder_live") is True
+        and not grant.get("held_by_self")
+    )
+
+
 def claim_artifact(
     class_: str,
     basename: str,
@@ -1203,11 +1256,16 @@ def claim_artifact(
     lease_expired = brief_lease_expired(claim_dir)
 
     if liveness.claim_holder_live(str(claim_dir), cwd) and not lease_expired:
+        if held_sid and _granted_handover(class_, basename, baton_repo_root, cwd, held_sid):
+            return False
         live_pid = ""
+        recency_basis = ""
         if held_sid:
             holder_sdir = core.session_dir(held_sid, cwd)
             if holder_sdir:
                 live_pid = core.read_meta_field(holder_sdir, "stable_pid")
+            if not live_pid:
+                recency_basis = _recency_liveness_basis(held_sid, cwd)
         if live_pid:
             pid_clause = f"live PID {live_pid} (session registry stable_pid)"
         elif not held_sid:
@@ -1221,6 +1279,11 @@ def claim_artifact(
             # for the two distinct unknowns (19ac2abf fixed this message once
             # already; conflating them again is the same defect class).
             pid_clause = f"live PID {held_pid or '?'} (confirmed via legacy pid-liveness check, no session registry entry)"
+        elif recency_basis:
+            pid_clause = (
+                f"live by session recency ({recency_basis}); recorded-at-claim-time "
+                f"PID {held_pid or '?'} is not the liveness signal"
+            )
         else:
             pid_clause = f"recorded-at-claim-time PID {held_pid or '?'} (not confirmed live)"
         takeover_clause = (
@@ -3220,6 +3283,11 @@ def _evidence_still_holds(
     return False
 
 
+def _takeover_evidence_path(evidence: Any) -> str:
+    """Path label for the takeover evidence: the derived handoff, else the relinquish marker."""
+    return evidence.handoff if evidence.kind == "derived" else "relinquished.json"
+
+
 def take_over_claim(
     basename: str,
     justification: str,
@@ -3345,26 +3413,211 @@ def take_over_claim(
         return False
 
     # ---- Mutation ----
+    evidence_path = _takeover_evidence_path(evidence)
+    return _apply_takeover(
+        "take_over_claim",
+        "plan",
+        basename,
+        claim_dir,
+        sid,
+        {
+            "taken_from_session_id": held_sid,
+            "takeover_evidence": f"{evidence.kind} {evidence_path}",
+            "justification": justification,
+        },
+        cwd,
+    )
+
+
+def _apply_takeover(
+    fn_name: str,
+    class_: str,
+    basename: str,
+    claim_dir: Path,
+    sid: str,
+    takeover_meta: dict,
+    cwd: Optional[str],
+) -> bool:
+    """Shared mutation tail of the takeover verbs: ``rmtree`` then ``os.mkdir``
+    (a ``FileExistsError`` means a racer won the dir -- fail loud, claim
+    nothing), then record the taker and ``takeover_meta`` and fire the
+    post-claim neighbour report. Callers have already passed their grant gate
+    and Read 2."""
     shutil.rmtree(claim_dir, ignore_errors=True)
     try:
         os.mkdir(claim_dir)
     except FileExistsError:
         print(
-            f"claims.take_over_claim: a racer claimed plan {basename!r} "
+            f"claims.{fn_name}: a racer claimed {class_} {basename!r} "
             "first — fail loud, nothing was taken over",
             file=sys.stderr,
         )
         return False
-
-    evidence_path = evidence.handoff if evidence.kind == "derived" else "relinquished.json"
-    takeover_meta = {
-        "taken_from_session_id": held_sid,
-        "takeover_evidence": f"{evidence.kind} {evidence_path}",
-        "justification": justification,
-    }
     _write_claim_meta(claim_dir, sid, CLAIM_STAGE_APPLY, takeover=takeover_meta)
-    _report_claim_neighbours("plan", basename, cwd)
+    _report_claim_neighbours(class_, basename, cwd)
     return True
+
+
+#: ``liveness.session_live_with_basis`` bases that are a POSITIVE dead verdict
+#: (a witness proved the holder gone), as opposed to a bare not-live read on
+#: recency, ``unknown`` or a missing record.
+_POSITIVE_DEAD_BASES = frozenset({"host-gone", "harness-registry-superseded"})
+
+
+def _handoff_takeover_ground(
+    claim_dir: Path, held_sid: str, cwd: Optional[str]
+) -> Optional[Tuple[str, "Optional[liveness.RelinquishmentEvidence]"]]:
+    """The grant ground for a handoff takeover, or ``None`` (refuse).
+
+    ``("relinquished", evidence)`` when the holder left relinquishment
+    evidence; ``("dead:<basis>", None)`` when the holder's recorded session id
+    reads not-live on a positive dead basis. A pid-only claim (no
+    ``session_id``) and every bare not-live verdict return ``None``."""
+    evidence = liveness.claim_holder_relinquished(str(claim_dir), cwd)
+    if evidence is not None:
+        return ("relinquished", evidence)
+    if not held_sid:
+        return None
+    live, basis = liveness.session_live_with_basis(held_sid, cwd)
+    if not live and basis in _POSITIVE_DEAD_BASES:
+        return (f"dead:{basis}", None)
+    return None
+
+
+def take_over_handoff_claim(
+    basename: str,
+    justification: str,
+    baton_repo_root: str = "",
+    cwd: Optional[str] = None,
+) -> bool:
+    """PM-authorised takeover of a ``handoff`` claim -- the sibling of
+    ``take_over_claim`` (which stays plan-only, DR-205 D2).
+
+    Grants only over a holder with relinquishment evidence, or whose recorded
+    ``session_id`` reads not-live on a positive dead basis (``host-gone``,
+    ``harness-registry-superseded``). Never grants over a live holder, a bare
+    not-live verdict (recency, ``unknown``, missing record) or a pid-only
+    claim (DR-205's pid-only inversion); ``justification`` is the PM
+    authorisation record, required, and is not a liveness override.
+
+    Refuses with a named reason (False + stderr) on an empty justification, an
+    unresolvable caller id, an absent claim. The caller already holding the
+    claim is a no-op True. Read 2 (immediately before the mutation) re-checks
+    the recorded ``session_id`` is unchanged and the same grant ground still
+    holds.
+    """
+    if not basename:
+        raise ValueError("basename required")
+    if not justification or not justification.strip():
+        print(
+            "claims.take_over_handoff_claim: --justification is required and "
+            "must be non-empty -- a takeover with no stated reason is not "
+            "fail-loud, it is silent",
+            file=sys.stderr,
+        )
+        return False
+
+    sid = core.resolve_session_id(cwd)
+    if not sid:
+        print(
+            "claims.take_over_handoff_claim: session id unresolvable under "
+            "concurrency — run: export CLAUDE_SESSION_ID=<harness-id>",
+            file=sys.stderr,
+        )
+        return False
+
+    claim_dir = claim_dir_for("handoff", basename, baton_repo_root, cwd)
+    if claim_dir is None or not claim_dir.is_dir():
+        print(
+            f"claims.take_over_handoff_claim: no claim on handoff {basename!r} "
+            "— nothing to take over; claim it normally with claim-artifact",
+            file=sys.stderr,
+        )
+        return False
+
+    if liveness.claim_held_by_me(str(claim_dir), sid, cwd):
+        print(
+            f"claims.take_over_handoff_claim: handoff {basename!r} is already "
+            "held by this session — no-op",
+            file=sys.stderr,
+        )
+        return True
+
+    held_sid = _read_claim_field(claim_dir, "session_id")
+
+    # ---- Read 1: grant ground ----
+    ground = _handoff_takeover_ground(claim_dir, held_sid, cwd)
+    if ground is None:
+        if not held_sid:
+            print(
+                f"claims.take_over_handoff_claim: handoff {basename!r} is a "
+                "pid-only claim — not-live is not evidence (DR-205 pid-only "
+                "inversion); run clear-claim-if-dead",
+                file=sys.stderr,
+            )
+        elif liveness.claim_holder_live(str(claim_dir), cwd):
+            print(
+                f"claims.take_over_handoff_claim: handoff {basename!r} held by "
+                f"live session {held_sid} with no relinquishment evidence — "
+                "reconcile with that session",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"claims.take_over_handoff_claim: handoff {basename!r} held by "
+                f"session {held_sid} which is not live on a recency or unknown "
+                "basis only — no positive dead verdict; run clear-claim-if-dead",
+                file=sys.stderr,
+            )
+        return False
+    ground_label, evidence = ground
+
+    # ---- Read 2: the TOCTOU bracket, immediately before mutation ----
+    if not claim_dir.is_dir():
+        print(
+            f"claims.take_over_handoff_claim: aborting — claim on handoff "
+            f"{basename!r} vanished before the takeover could complete",
+            file=sys.stderr,
+        )
+        return False
+    if _read_claim_field(claim_dir, "session_id") != held_sid:
+        print(
+            f"claims.take_over_handoff_claim: aborting — the holder of "
+            f"handoff {basename!r} changed between reads",
+            file=sys.stderr,
+        )
+        return False
+    if evidence is not None:
+        still_holds = _evidence_still_holds(claim_dir, evidence, held_sid)
+    else:
+        again = _handoff_takeover_ground(claim_dir, held_sid, cwd)
+        still_holds = again is not None and again[0] == ground_label
+    if not still_holds:
+        print(
+            f"claims.take_over_handoff_claim: aborting — the grant ground "
+            f"for handoff {basename!r} no longer verifies",
+            file=sys.stderr,
+        )
+        return False
+
+    return _apply_takeover(
+        "take_over_handoff_claim",
+        "handoff",
+        basename,
+        claim_dir,
+        sid,
+        {
+            "taken_from_session_id": held_sid,
+            "takeover_evidence": (
+                f"{evidence.kind} "
+                f"{_takeover_evidence_path(evidence)}"
+                if evidence is not None
+                else ground_label
+            ),
+            "justification": justification,
+        },
+        cwd,
+    )
 
 
 def _handoff_has_named_successor(handoff_path: Path, worktree: Path) -> Optional[bool]:

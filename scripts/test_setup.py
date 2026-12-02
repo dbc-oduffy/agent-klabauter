@@ -1299,7 +1299,7 @@ def _stub_main_beyond_provisioning(setup_mod, monkeypatch, tmp_path):
         "seed_gem_cross_repo_commit_default", "repair_status_lines",
         "refresh_group_em_home", "migrate_group_em_inbox",
         "apply_transcript_retention_default", "install_global_doctrine_files",
-        "install_host_doctrine_slots",
+        "apply_need_to_have_tools", "install_host_doctrine_slots",
         "install_precompiled_bytecode", "install_general_work_ensure", "install_box_capability",
         "install_box_identity",
         "install_repo_discovery", "install_record_receipt", "install_write_hook_plane_verdict",
@@ -4353,6 +4353,95 @@ def test_verify_settings_home_refuses_pass_without_box_identity(setup_mod, tmp_p
     assert "is incomplete" in captured.err
 
 
+_LEGACY_HOME = ".coordinator-claude-settings"
+_NEW_HOME = ".agent-coordinator-settings"
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _box_home(tmp_path, monkeypatch, *, legacy: bool, new: bool) -> Path:
+    home = tmp_path / "boxhome"
+    home.mkdir()
+    monkeypatch.setenv("CLAUDE_HOME", str(home))
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    for flag, name in ((legacy, _LEGACY_HOME), (new, _NEW_HOME)):
+        if flag:
+            (home / name).mkdir()
+            (home / name / "marker").write_text("x")
+    return home
+
+
+def _main_call_order() -> list:
+    tree = ast.parse(_SETUP_PY_PATH.read_text(encoding="utf-8"))
+    main_func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "main")
+    return [
+        n.func.id for n in ast.walk(main_func)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    ]
+
+
+def test_main_gives_a_fresh_box_the_legacy_directory_before_anything_writes_the_home():
+    calls = _main_call_order()
+    assert calls.index("ensure_settings_home_step_on_fresh_box") < calls.index("migrate_legacy_content_root")
+    assert calls.index("ensure_settings_home_step_on_fresh_box") < calls.index("register_agent_klabauter_root")
+
+
+def test_main_reports_the_unmoved_directory_after_the_install_steps():
+    calls = _main_call_order()
+    assert calls.index("report_unmoved_settings_home") > calls.index("install_verify_settings_home")
+
+
+def test_setup_gives_a_box_with_neither_directory_the_legacy_one(setup_mod, tmp_path, monkeypatch, capsys):
+    home = _box_home(tmp_path, monkeypatch, legacy=False, new=False)
+
+    setup_mod.ensure_settings_home_step_on_fresh_box(_AGENT_KLABAUTER_ROOT)
+
+    assert (home / _LEGACY_HOME).is_dir() and not (home / _NEW_HOME).exists()
+    assert f"CREATED [settings-home] {home / _LEGACY_HOME}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("legacy,new", [(True, False), (False, True)])
+def test_setup_creates_no_directory_on_a_box_that_holds_either(
+    setup_mod, tmp_path, monkeypatch, capsys, legacy, new
+):
+    home = _box_home(tmp_path, monkeypatch, legacy=legacy, new=new)
+
+    setup_mod.ensure_settings_home_step_on_fresh_box(_AGENT_KLABAUTER_ROOT)
+
+    assert (home / _LEGACY_HOME).exists() is legacy and (home / _NEW_HOME).exists() is new
+    assert "CREATED" not in capsys.readouterr().out
+
+
+def test_setup_reports_an_unmoved_directory_and_moves_nothing(setup_mod, tmp_path, monkeypatch, capsys):
+    from coordinator_core.install import install_root_scope
+
+    monkeypatch.setattr(install_root_scope, "redirected_install_reason", lambda: None)
+    home = _box_home(tmp_path, monkeypatch, legacy=True, new=False)
+
+    setup_mod.report_unmoved_settings_home(_AGENT_KLABAUTER_ROOT)
+
+    out = capsys.readouterr().out
+    assert "settings home not moved" in out and str(home / _LEGACY_HOME) in out
+    assert "settings_home_cutover check" in out and "settings_home_cutover apply" in out
+    assert (home / _LEGACY_HOME / "marker").is_file() and not (home / _NEW_HOME).exists()
+
+
+def test_setup_reports_nothing_for_a_redirected_install_or_a_moved_box(setup_mod, tmp_path, monkeypatch, capsys):
+    from coordinator_core.install import install_root_scope
+
+    home = _box_home(tmp_path, monkeypatch, legacy=True, new=False)
+    monkeypatch.setattr(install_root_scope, "redirected_install_reason", lambda: "sandbox")
+    setup_mod.report_unmoved_settings_home(_AGENT_KLABAUTER_ROOT)
+    assert "not moved" not in capsys.readouterr().out
+
+    monkeypatch.setattr(install_root_scope, "redirected_install_reason", lambda: None)
+    (home / _LEGACY_HOME / "marker").unlink()
+    (home / _LEGACY_HOME).rmdir()
+    (home / _NEW_HOME).mkdir()
+    (home / _NEW_HOME / "marker").write_text("x")
+    setup_mod.report_unmoved_settings_home(_AGENT_KLABAUTER_ROOT)
+    assert capsys.readouterr().out == ""
+
+
 def _klabauter_setup_run(setup_mod, tmp_path, monkeypatch, capsys, with_agent_klabauter):
     from coordinator_core.install import _shared
 
@@ -4930,3 +5019,47 @@ def test_deps_only_does_not_install_an_invocation_local_engine(setup_mod, monkey
     assert setup_mod.main(["--deps-only", "--i-am-agent"]) == 1
     assert calls == []
     assert "shared editable package" in capsys.readouterr().err
+
+
+def test_device_check_reports_a_timeout_as_timeout_and_a_failed_exit_as_fail(monkeypatch, capsys):
+    import subprocess
+
+    setup_mod = _load_setup_module()
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setattr(setup_mod, "_device_child_env", lambda *a, **k: {})
+
+    def expired(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="x", timeout=k["timeout"])
+
+    monkeypatch.setattr(setup_mod.subprocess, "run", expired)
+    assert setup_mod.check_device_enrolment(Path("/nonexistent"), "py") == 1
+    err = capsys.readouterr().err
+    assert "TIMEOUT [unimatrix-device]" in err and f"{setup_mod.DEVICE_CHECK_TIMEOUT_S}s" in err
+    assert "FAIL [unimatrix-device]" not in err and "PASS" not in err
+
+    monkeypatch.setattr(setup_mod.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=7))
+    assert setup_mod.check_device_enrolment(Path("/nonexistent"), "py") == 1
+    err = capsys.readouterr().err
+    assert "FAIL [unimatrix-device]" in err and "TIMEOUT" not in err
+
+
+def test_device_enrol_reports_a_timeout_as_timeout_and_a_failed_exit_as_fail(monkeypatch, capsys):
+    import subprocess
+
+    setup_mod = _load_setup_module()
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setattr(setup_mod, "_device_child_env", lambda *a, **k: {})
+
+    def expired(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="x", timeout=k["timeout"])
+
+    monkeypatch.setattr(setup_mod.subprocess, "run", expired)
+    assert setup_mod.enroll_device_in_unimatrix(Path("/nonexistent"), "py") is False
+    err = capsys.readouterr().err
+    assert "TIMEOUT [unimatrix-device]" in err and f"{setup_mod.DEVICE_ENROLL_TIMEOUT_S}s" in err
+    assert "FAIL [unimatrix-device]" not in err
+
+    monkeypatch.setattr(setup_mod.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=7))
+    assert setup_mod.enroll_device_in_unimatrix(Path("/nonexistent"), "py") is False
+    err = capsys.readouterr().err
+    assert "FAIL [unimatrix-device]" in err and "TIMEOUT" not in err

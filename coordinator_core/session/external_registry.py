@@ -742,24 +742,53 @@ def is_ended(session_id: str, directory: Path | None = None) -> bool:
         return False
 
 
+def _row_shape_ok(row, sid: str, allowed: tuple[str, ...]) -> bool:
+    """True when `row` is a well-formed, un-ended host binding for `sid` (pid and start_epoch valid)."""
+    if not isinstance(row, dict) or row.get("schema_version") != 1 or row.get("provider") not in allowed or row.get("session_id") != sid:
+        return False
+    if "ended_at" in row:
+        return False
+    pid, epoch = row.get("pid"), row.get("start_epoch")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)) or not math.isfinite(epoch) or epoch <= 0:
+        return False
+    return True
+
+
+def host_gone(session_id: str, directory: Path | None = None) -> bool:
+    """invariant: True only when a well-formed un-ended binding exists and none for the sid has a live pid+start_epoch; every other case is False."""
+    try:
+        from coordinator_core.session import core
+        sid = _sid(session_id)
+        dead = False
+        for folder in _search_dirs(directory):
+            path = folder / f"{sid}.json"
+            if not path.is_file():
+                continue
+            row = json.loads(_read_row_text(path))
+            if not _row_shape_ok(row, sid, tuple(PROVIDERS)):
+                continue
+            if core.stable_pid_alive(row["pid"], stored_start_epoch=str(int(row["start_epoch"]))):
+                return False
+            dead = True
+        return dead
+    except Exception as exc:
+        print(f"external_registry: host_gone failed open for {session_id}: {exc!r}", file=sys.stderr)
+        return False
+
+
 def _verified_row(session_id, directory: Path, provider: str | tuple[str, ...], *, live: bool = False) -> dict | None:
     try:
         sid = _sid(session_id)
         allowed = (provider,) if isinstance(provider, str) else tuple(provider)
         row = json.loads(_read_row_text(directory / f"{sid}.json", live=live))
-        if not isinstance(row, dict) or row.get("schema_version") != 1 or row.get("provider") not in allowed or row.get("session_id") != sid:
-            return None
-        if "ended_at" in row:
-            return None
-        pid, epoch = row.get("pid"), row.get("start_epoch")
-        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
-            return None
-        if isinstance(epoch, bool) or not isinstance(epoch, (int, float)) or not math.isfinite(epoch) or epoch <= 0:
+        if not _row_shape_ok(row, sid, allowed):
             return None
         if not isinstance(row.get("cwd"), str) or not Path(row["cwd"]).is_absolute():
             return None
         from coordinator_core.session import core
-        if not core.stable_pid_alive(pid, stored_start_epoch=str(int(epoch))):
+        if not core.stable_pid_alive(row["pid"], stored_start_epoch=str(int(row["start_epoch"]))):
             return None
         return row
     except Exception:

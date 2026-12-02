@@ -193,6 +193,10 @@ def parked_refire_next_action(plan_rel: str | None, *, run_id: str, sizing_rel: 
 ACCEPT_PARTIAL_FORM = "workflow.revise run_id={run_id} accept_partial=[{{chunk, reason}}]"
 
 
+#: The halt-record key carrying the holder fingerprint a refire compares against.
+HOLDER_FINGERPRINT_FIELD = "holder_fingerprint"
+
+
 def dependents_unstarted_refire_next_action(reason: str, *, run_id: str, sizing_rel: str) -> dict:
     """The refire envelope of a held-dependents halt: the refire starts the dependents the hold left unstarted.
 

@@ -118,3 +118,36 @@ def test_grok_register_lookup_snapshot_and_unregister(tmp_path: Path, monkeypatc
     registry.unregister(SID_GROK)
     assert registry.is_ended(SID_GROK) is True
     assert registry.lookup(SID_GROK) is None
+
+
+def test_host_gone_reads_a_written_grok_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    folder = tmp_path / "host-sessions" / "grok"
+    folder.mkdir(parents=True)
+    (folder / f"{SID_GROK}.json").write_text(json.dumps({
+        "schema_version": 1, "provider": "grok", "session_id": SID_GROK, "pid": 401,
+        "start_epoch": 1700000000.0, "cwd": str(tmp_path)}), encoding="utf-8")
+    monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: False)
+    assert registry.host_gone(SID_GROK) is True
+    monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: True)
+    assert registry.host_gone(SID_GROK) is False
+
+
+def test_host_gone_is_false_when_another_provider_row_for_the_sid_is_alive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    for provider, pid in (("grok", 401), ("codex", 402)):
+        folder = tmp_path / "host-sessions" / provider
+        folder.mkdir(parents=True)
+        (folder / f"{SID_GROK}.json").write_text(json.dumps({
+            "schema_version": 1, "provider": provider, "session_id": SID_GROK, "pid": pid,
+            "start_epoch": 1700000000.0, "cwd": str(tmp_path)}), encoding="utf-8")
+    monkeypatch.setattr(core, "stable_pid_alive", lambda pid, **k: pid == 402)
+    assert registry.host_gone(SID_GROK) is False
+    monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: False)
+    assert registry.host_gone(SID_GROK) is True

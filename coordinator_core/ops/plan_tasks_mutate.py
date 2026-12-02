@@ -2799,15 +2799,44 @@ _MARK_CODED_SHAPE = (
 )
 
 
+_MARK_DELIVERED_ELSEWHERE_SHAPE = (
+    "to mark a row delivered_elsewhere: {verb: 'resolve', plan_path: <docs/plans/...md>, "
+    "id: <row id>, disposition: 'delivered_elsewhere', disposition_ref: <where it landed>, "
+    "disposition_detail: <prose: what landed there and why that closes this row>, "
+    "delivered_via: 'direct-message'|'memo'|'other'} -- disposition_ref, disposition_detail "
+    "and delivered_via are all required (a batch passes them per entry in resolves: [...])"
+)
+
+
+def _resolve_shape_hint(resolutions: list) -> str:
+    """The required-fields example for the dispositions the call names: the
+    delivered_elsewhere shape when any entry asks for it, else the coded one; both
+    when the batch mixes them."""
+    wants_de = isinstance(resolutions, list) and any(
+        isinstance(r, dict) and r.get("disposition") == _DELIVERED_ELSEWHERE
+        for r in resolutions
+    )
+    if not wants_de:
+        return _MARK_CODED_SHAPE
+    wants_other = any(
+        isinstance(r, dict) and r.get("disposition") != _DELIVERED_ELSEWHERE
+        for r in resolutions
+    )
+    if wants_other:
+        return _MARK_DELIVERED_ELSEWHERE_SHAPE + "; " + _MARK_CODED_SHAPE
+    return _MARK_DELIVERED_ELSEWHERE_SHAPE
+
+
 def _resolve_missing_fields(resolutions: list) -> list:
     """Every required-field defect across the resolve batch, one string per row/field
     group, so a caller repairs the call in a single round trip. Pure: reads no plan.
 
-    The first defect list also names the full mark-coded shape (`_MARK_CODED_SHAPE`),
-    so a caller one field short never has to discover the rest one error at a time."""
+    The first defect list also names the full shape for the dispositions asked
+    (`_resolve_shape_hint`), so a caller one field short never has to discover the
+    rest one error at a time."""
     problems = _resolve_field_defects(resolutions)
     if problems:
-        problems.append(_MARK_CODED_SHAPE)
+        problems.append(_resolve_shape_hint(resolutions))
     return problems
 
 
@@ -3438,7 +3467,7 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
             if bad:
                 return bad
             problems = ["'plan_path' is required"] + _resolve_field_defects(resolutions)
-            return _err("resolve: " + "; ".join(problems + [_MARK_CODED_SHAPE]))
+            return _err("resolve: " + "; ".join(problems + [_resolve_shape_hint(resolutions)]))
         return _err("plan.tasks.mutate: 'plan_path' is required; " + _MARK_CODED_SHAPE)
 
     if repo_root is None:

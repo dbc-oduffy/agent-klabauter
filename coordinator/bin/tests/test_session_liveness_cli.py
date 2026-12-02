@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import json
 
 import pytest
 
@@ -327,3 +328,61 @@ def test_pid_present_process_time_under_500ms():
     assert proc.returncode == 0, proc.stderr
     cpu = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
     assert cpu < 0.5
+
+
+# --- host-gone ---------------------------------------------------------------
+
+
+@pytest.fixture()
+def host_gone_world(tmp_path, monkeypatch):
+    import coordinator_core.session.core as core
+    from coordinator_core.session import harness_registry, liveness
+
+    sid = "01a233f1-2520-73c1-b6c8-030ae61642da"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    sdir = tmp_path / "sessions" / sid
+    sdir.mkdir(parents=True)
+    (sdir / "meta.json").write_text(json.dumps({"pid": "1", "last_activity": core.now_iso()}), encoding="utf-8")
+    monkeypatch.setattr(core, "session_dir", lambda s, cwd=None: str(tmp_path / "sessions" / s))
+    monkeypatch.setattr(harness_registry, "registry_dir", lambda: tmp_path / "no-harness")
+    monkeypatch.setattr(liveness, "_registry_snapshot_cache", None, raising=False)
+    rows = tmp_path / "settings" / "host-sessions" / "grok"
+    rows.mkdir(parents=True)
+    alive = {"v": False}
+    monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: alive["v"])
+    monkeypatch.setattr(_cli, "_import_module", lambda: liveness)
+    (rows / f"{sid}.json").write_text(json.dumps({
+        "schema_version": 1, "provider": "grok", "session_id": sid, "pid": 4242,
+        "start_epoch": 1700000000.0, "cwd": str(tmp_path)}), encoding="utf-8")
+    return sid, alive, rows
+
+
+def test_session_live_dead_host_inside_recency_window_prints_host_gone_exit_1(host_gone_world, capsys):
+    sid, _alive, _rows = host_gone_world
+    assert _cli.main(["session-live", sid]) == 1
+    assert capsys.readouterr().out.strip() == "dead (host-gone)"
+
+
+def test_session_live_alive_host_keeps_recency_verdict(host_gone_world, capsys):
+    sid, alive, _rows = host_gone_world
+    alive["v"] = True
+    assert _cli.main(["session-live", sid]) == 0
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("live (") and "host-gone" not in out
+
+
+def test_session_live_absent_row_keeps_recency_verdict(host_gone_world, capsys):
+    sid, _alive, rows = host_gone_world
+    (rows / f"{sid}.json").unlink()
+    assert _cli.main(["session-live", sid]) == 0
+    assert capsys.readouterr().out.strip() == "live (recency-window)"
+
+
+def test_session_live_ended_row_is_not_host_gone(host_gone_world, capsys):
+    sid, _alive, rows = host_gone_world
+    path = rows / f"{sid}.json"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    row["ended_at"] = 1700000001.0
+    path.write_text(json.dumps(row), encoding="utf-8")
+    assert _cli.main(["session-live", sid]) == 1
+    assert capsys.readouterr().out.strip() == "dead (harness-registry-superseded)"

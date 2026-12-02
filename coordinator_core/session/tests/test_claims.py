@@ -794,6 +794,51 @@ class TestClaimArtifact:
         assert "not confirmed live" not in err
         assert "confirmed via legacy pid-liveness check" in err
 
+    def test_live_holder_by_recency_only_names_the_recency_basis(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-recency", session_id="other-sid", pid="1")
+        monkeypatch.setattr(claims.liveness, "claim_holder_live", lambda *a, **k: True)
+        monkeypatch.setattr(
+            claims.liveness, "session_verdict", lambda *a, **k: (True, "recency-window-x")
+        )
+        assert claims.claim_artifact("handoff", "h-recency", cwd=str(repo)) is False
+        assert "live by session recency (recency-window-x)" in capsys.readouterr().err
+
+    def test_live_holder_without_recency_basis_is_not_called_recency_live(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-norecency", session_id="other-sid", pid="1")
+        monkeypatch.setattr(claims.liveness, "claim_holder_live", lambda *a, **k: True)
+        monkeypatch.setattr(claims.liveness, "session_verdict", lambda *a, **k: (True, "pid"))
+        assert claims.claim_artifact("handoff", "h-norecency", cwd=str(repo)) is False
+        assert "live by session recency" not in capsys.readouterr().err
+
+    def test_granted_handover_returns_false_silently_only_for_a_granted_live_holder(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from coordinator_core import pickup_brief
+
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-grant", session_id="other-sid", pid="1")
+        monkeypatch.setattr(claims.liveness, "claim_holder_live", lambda *a, **k: True)
+        monkeypatch.setattr(
+            pickup_brief, "resolve_artifact", lambda *a, **k: {"path": "x", "frontmatter": {}}
+        )
+        grant = {"verdict": "granted", "holder": "other-sid", "holder_live": True, "held_by_self": False}
+        monkeypatch.setattr(pickup_brief, "compute_claim_grant", lambda *a, **k: dict(grant))
+        assert claims.claim_artifact("handoff", "h-grant", cwd=str(repo)) is False
+        assert capsys.readouterr().err == ""
+
+        grant["verdict"] = "refused"
+        assert claims.claim_artifact("handoff", "h-grant", cwd=str(repo)) is False
+        assert capsys.readouterr().err != ""
+
 
 # ---------------------------------------------------------------------------
 # C2 (docs/plans/2026-08-16-trace-a-claim-back-to-its-session.md): the
@@ -3662,3 +3707,144 @@ class TestReleaseSideSitesKeepResolveSessionIdPermanently:
             ok = claims.release_artifact("handoff", "some-handoff.md", cwd=str(repo))
         assert ok is True
         assert "claims.release_artifact" in capsys.readouterr().err
+
+
+class TestTakeOverHandoffClaim:
+    """take_over_handoff_claim: grants only over relinquishment evidence or a
+    positive dead basis; every bare not-live read and a pid-only claim refuse."""
+
+    def _basis(self, monkeypatch, live, basis):
+        monkeypatch.setattr(
+            claims.liveness, "session_live_with_basis", lambda sid, cwd=None: (live, basis)
+        )
+
+    def _take(self, repo, justification="PM ordered takeover"):
+        return claims.take_over_handoff_claim("h-1", justification, cwd=str(repo))
+
+    def test_grant_over_host_gone_holder(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        self._basis(monkeypatch, False, "host-gone")
+        assert self._take(repo) is True
+        cdir = _claim_dir(repo, "handoff", "h-1")
+        assert (cdir / "session_id").read_text().strip() == "me-sid"
+        assert (cdir / "taken_from_session_id").read_text().strip() == "other-sid"
+        assert (cdir / "justification").read_text().strip() == "PM ordered takeover"
+        assert (cdir / "takeover_evidence").read_text().strip() == "dead:host-gone"
+
+    def test_grant_over_harness_registry_superseded_holder(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        self._basis(monkeypatch, False, "harness-registry-superseded")
+        assert self._take(repo) is True
+
+    def test_grant_over_relinquished_holder_even_if_live(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        cdir = _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        (cdir / "relinquished.json").write_text(
+            json.dumps({"session_id": "other-sid", "at": core.now_iso()}), encoding="utf-8"
+        )
+        self._basis(monkeypatch, True, "stable-pid")
+        assert self._take(repo) is True
+        assert (cdir / "session_id").read_text().strip() == "me-sid"
+        assert (cdir / "takeover_evidence").read_text().strip() == "marker relinquished.json"
+        assert not (cdir / "relinquished.json").exists()
+
+    @pytest.mark.parametrize("basis", ["recency-window", "unknown", "no-record"])
+    def test_refuse_bare_not_live_verdict(self, tmp_path, monkeypatch, capsys, basis):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        self._basis(monkeypatch, False, basis)
+        assert self._take(repo) is False
+        assert (
+            _claim_dir(repo, "handoff", "h-1") / "session_id"
+        ).read_text().strip() == "other-sid"
+        assert "no positive dead verdict" in capsys.readouterr().err
+
+    def test_refuse_live_holder(self, tmp_path, monkeypatch, capsys):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        _write_session(repo, "other-sid", _fresh())
+        self._basis(monkeypatch, True, "recency-window")
+        assert self._take(repo) is False
+        assert "live session" in capsys.readouterr().err
+        assert (
+            _claim_dir(repo, "handoff", "h-1") / "session_id"
+        ).read_text().strip() == "other-sid"
+
+    def test_refuse_pid_only_claim(self, tmp_path, monkeypatch, capsys):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", pid=99999999)
+        self._basis(monkeypatch, False, "host-gone")
+        assert self._take(repo) is False
+        assert "pid-only" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("justification", ["", "   "])
+    def test_refuse_empty_justification(self, tmp_path, monkeypatch, justification):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        self._basis(monkeypatch, False, "host-gone")
+        assert self._take(repo, justification) is False
+        assert (
+            _claim_dir(repo, "handoff", "h-1") / "session_id"
+        ).read_text().strip() == "other-sid"
+
+    def test_refuse_absent_claim(self, tmp_path, monkeypatch, capsys):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        assert self._take(repo) is False
+        assert "no claim" in capsys.readouterr().err
+
+    def test_caller_already_holds_is_noop_true(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        cdir = _make_claim(repo, "handoff", "h-1", session_id="me-sid")
+        self._basis(monkeypatch, False, "recency-window")
+        assert self._take(repo) is True
+        assert not (cdir / "justification").exists()
+
+    def test_racer_mkdir_file_exists_fails_loud(self, tmp_path, monkeypatch, capsys):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        cdir = _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        self._basis(monkeypatch, False, "host-gone")
+
+        def _lose_race(_path):
+            raise FileExistsError
+
+        monkeypatch.setattr(claims.os, "mkdir", _lose_race)
+        assert self._take(repo) is False
+        assert "racer" in capsys.readouterr().err
+        assert not (cdir / "justification").exists()
+
+    def test_read2_ground_vanishing_aborts(self, tmp_path, monkeypatch, capsys):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        verdicts = iter([(False, "host-gone"), (True, "stable-pid")])
+        monkeypatch.setattr(
+            claims.liveness, "session_live_with_basis", lambda sid, cwd=None: next(verdicts)
+        )
+        assert self._take(repo) is False
+        assert "no longer verifies" in capsys.readouterr().err
+        assert (
+            _claim_dir(repo, "handoff", "h-1") / "session_id"
+        ).read_text().strip() == "other-sid"
+
+    def test_plan_take_over_claim_still_refuses_host_gone_only_holder(
+        self, tmp_path, monkeypatch
+    ):
+        """take_over_claim's own gate is unchanged: a positive dead verdict is
+        not grounds for the plan verb."""
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "plan", "p-1", session_id="other-sid")
+        self._basis(monkeypatch, False, "host-gone")
+        assert claims.take_over_claim("p-1", "why", cwd=str(repo)) is False

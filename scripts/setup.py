@@ -364,6 +364,7 @@ Options:
                                       registration, warm opt-in or seeding. Advisory: one [host:<id>] report each, never
                                       changes the exit status; with --check it writes nothing. An
                                       unknown id exits 1
+                                      `vibe` is accepted as an alias of mistral (also in --skip-hosts)
   --enroll-runtime                   With --host codex, agy, grok, muse or mistral: require
                                       lifecycle, native trust and MCP readiness; nonzero on failure; clears that
                                       host's recorded skip. --check reports drift without changing runtime or trust.
@@ -453,6 +454,8 @@ def _load_host_registry() -> types.ModuleType:
 FOREIGN_HOSTS = _load_host_registry().FOREIGN
 
 SETUP_HOSTS = tuple(s.id for s in _load_host_registry().REGISTRY if s.foreign)
+
+HOST_ALIASES = {"vibe": "mistral"}
 
 ENROLLABLE_RUNTIME_HOSTS = ("codex", "agy", "grok", "mistral", "muse")
 _ENROLL_RUNTIME_ERROR = "ERROR: --enroll-runtime requires --host codex, agy, grok, mistral and/or muse"
@@ -557,6 +560,7 @@ def parse_args(argv: list[str]) -> Args:
                 raise ArgError(f"ERROR: --host requires a csv of host ids (got: '{got}')")
             for raw in argv[i].split(","):
                 host_id = raw.strip()
+                host_id = HOST_ALIASES.get(host_id, host_id)
                 if host_id not in SETUP_HOSTS:
                     raise ArgError(
                         f"ERROR: unknown host: {host_id!r} (expected one of: {', '.join(SETUP_HOSTS)})"
@@ -570,6 +574,7 @@ def parse_args(argv: list[str]) -> Args:
                 raise ArgError(f"ERROR: --skip-hosts requires a csv of host ids (got: '{got}')")
             for raw in argv[i].split(","):
                 host_id = raw.strip()
+                host_id = HOST_ALIASES.get(host_id, host_id)
                 if host_id not in SETUP_HOSTS:
                     raise ArgError(
                         f"ERROR: unknown host: {host_id!r} (expected one of: {', '.join(SETUP_HOSTS)})"
@@ -4223,6 +4228,33 @@ def apply_cross_session_inbound_default(agent_klabauter_root_resolved: Path, arg
         print(f"WARN [cross-session-inbound] skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
 
 
+def apply_need_to_have_tools(agent_klabauter_root_resolved: Path, args: "Args | None") -> None:
+    """Scope Chrome control, claude.ai connectors and Example-Game-Repo plugins per fleet repo.
+
+    ADVISORY, non-fatal. Delegates to `coordinator_core.install.need_to_have_tools.apply()` with
+    no arguments; each returned line is noted as a change. Refused under
+    `COORDINATOR_DISABLE_MACHINE_MUTATION`."""
+    print()
+    print("--- Need-to-have tools ---")
+    if os.environ.get("COORDINATOR_DISABLE_MACHINE_MUTATION", "").strip() not in ("", "0"):
+        print("SKIP [need-to-have-tools] COORDINATOR_DISABLE_MACHINE_MUTATION set")
+        return
+    try:
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
+        from coordinator_core.install import need_to_have_tools
+
+        lines = need_to_have_tools.apply()
+        for line in lines:
+            _note_change("need-to-have-tools", line)
+            print(f"PASS [need-to-have-tools] {line}")
+        if not lines:
+            print("SKIP [need-to-have-tools] nothing to write")
+        print("Revert: python3 -m coordinator_core.install.need_to_have_tools --revert")
+    except Exception as exc:  # noqa: BLE001 - advisory step, never fatal
+        print(f"WARN [need-to-have-tools] skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+
 def user_path_with_entry(raw: str, entry: str) -> str | None:
     """`raw` (an unexpanded user PATH value) with `entry` appended, or None when already present.
 
@@ -5214,6 +5246,47 @@ def uninstall_pruner_task(repo_root: Path) -> int:
     return 1
 
 
+def ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved: Path) -> None:
+    """A box holding neither settings directory gets the legacy-name one (the move is a later, separate step)."""
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
+    from coordinator_core.install.settings_home_report import ensure_legacy_home_on_fresh_box
+
+    try:
+        created = ensure_legacy_home_on_fresh_box()
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"[ADVISORY] settings home not created: {exc}", file=sys.stderr)
+        return
+    if created is not None:
+        print(f"CREATED [settings-home] {created} (fresh box)")
+        _note_change("settings-home", f"created {created} on a box that held neither settings directory")
+
+
+def report_unmoved_settings_home(agent_klabauter_root_resolved: Path) -> None:
+    """End of a successful real install: report a legacy settings directory not yet moved. Moves nothing."""
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
+    from coordinator_core.install.install_root_scope import redirected_install_reason
+    from coordinator_core.install.settings_home_report import (
+        format_legacy_home_lines,
+        legacy_home_report,
+    )
+
+    if redirected_install_reason() is not None:
+        return
+    try:
+        report = legacy_home_report(engine_root=agent_klabauter_root_resolved)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"[ADVISORY] settings home name not checked: {exc}", file=sys.stderr)
+        return
+    if report is None:
+        return
+    print()
+    print("--- Install: settings home name (report only) ---")
+    for line in format_legacy_home_lines(report):
+        print(line)
+
+
 def install_verify_settings_home(agent_klabauter_root_resolved: Path, *, forwarders_failed: bool = False) -> bool:
     """Install-chain step: report whether `<settings-home>` is actually
     complete, not merely whether each of its individual population steps
@@ -5939,7 +6012,11 @@ def enroll_device_in_unimatrix(
         argv += ["--skip-hosts", ",".join(skip_hosts)]
     try:
         proc = subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, timeout=DEVICE_ENROLL_TIMEOUT_S, **_NO_CONSOLE)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        print(f"TIMEOUT [unimatrix-device] --enroll-device gave no answer within {DEVICE_ENROLL_TIMEOUT_S}s; "
+              f"device state unknown (not a device failure); rerun when the box is idle", file=sys.stderr)
+        return False
+    except OSError as exc:
         print(f"FAIL [unimatrix-device] {type(exc).__name__}: {exc}", file=sys.stderr)
         return False
     if proc.returncode != 0:
@@ -5975,7 +6052,11 @@ def check_device_enrolment(agent_klabauter_root: Path, engine_py: str, *, plugin
             [engine_py, str(script), "--enroll-device", "--check"],
             stdin=subprocess.DEVNULL, env=env, timeout=DEVICE_CHECK_TIMEOUT_S, **_NO_CONSOLE,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        print(f"TIMEOUT [unimatrix-device] --enroll-device --check gave no answer within {DEVICE_CHECK_TIMEOUT_S}s; "
+              f"device state unknown (not a device failure); rerun when the box is idle", file=sys.stderr)
+        return 1
+    except OSError as exc:
         print(f"FAIL [unimatrix-device] {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     if proc.returncode != 0:
@@ -6192,6 +6273,7 @@ def main(argv: list[str]) -> int:
             _print_change_summary()
         return host_rc or 0
 
+    ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved)
     migrate_legacy_content_root()
     report_content_root_stale()
 
@@ -6304,6 +6386,7 @@ def main(argv: list[str]) -> int:
             return 1
         apply_transcript_retention_default(agent_klabauter_root_resolved, args)
         apply_cross_session_inbound_default(agent_klabauter_root_resolved, args)
+        apply_need_to_have_tools(agent_klabauter_root_resolved, args)
         install_global_git_config(args)
         ensure_settings_home_bin_on_user_path(args)
         install_percolate_identity(repo_root, agent_klabauter_root_resolved)
@@ -6352,6 +6435,8 @@ def main(argv: list[str]) -> int:
     if not args.register_only:
         print(_absolute_closing_line(CLOSING_CHAIN_WALK_LINE, agent_klabauter_root_resolved))
         print(_absolute_closing_line(CLOSING_UNIMATRIX_LINE, agent_klabauter_root_resolved))
+        if not (probe_hard_failure or dialect_disarmed or fleet_failed or device_failed or forwarder_verify_failed):
+            report_unmoved_settings_home(agent_klabauter_root_resolved)
     if probe_hard_failure:
         return EXIT_HEALTH_PROBE_HARD_FAILURE
     if dialect_disarmed:
