@@ -61,6 +61,15 @@ def _fit(text: str, width: int) -> str:
         if _width(_SEGMENT_SEP.join(kept)) > width and len(kept) > 1 and not _has_id(kept[0]):
             kept = kept[1:]
         text = _SEGMENT_SEP.join(kept)
+        if _width(text) > width:
+            for segment in kept:
+                words = segment.split(maxsplit=2)
+                if len(words) < 2 or words[0] != "wf" or not _has_id(words[1]):
+                    continue
+                workflow_id = " ".join(words[:2])
+                if _width(workflow_id) <= width:
+                    text = segment if _width(segment) <= width else workflow_id
+                break
     out, used = [], 0
     for ch in text:
         cost = _cells(ch)

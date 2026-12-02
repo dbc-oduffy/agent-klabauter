@@ -288,6 +288,13 @@ def test_paint_row_drops_a_plain_first_segment_before_cutting_an_id(tmp_path):
     assert UUID in shown and "session-name" not in shown
 
 
+def test_paint_row_shows_a_full_warp_id_at_80_columns(tmp_path):
+    run_id = "warp-2026-12-02-statusline-selectable-copyable-14f72c-20261202T123955-1ddeba"
+    line = f"agent-klabauter-codex-mac-mini-loc-29 · wf {run_id} running"
+    shown = _painted(line, 3, 80, tmp_path)
+    assert shown.rstrip() == f"▌wf {run_id}"
+
+
 def test_paint_row_cuts_only_when_one_id_alone_exceeds_the_width(tmp_path):
     assert UUID[:20] in _painted(f"x · {UUID}", 3, 21, tmp_path)
 
