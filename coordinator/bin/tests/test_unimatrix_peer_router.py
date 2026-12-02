@@ -4019,6 +4019,34 @@ def test_native_host_control_and_inbound_require_a_confirmed_receipt(tmp_path, v
 
 
 @portable
+@pytest.mark.parametrize("accepted", [True, False])
+def test_relayed_inbound_to_a_muse_whose_cli_accepts_returns_a_delivered_native_row(tmp_path, monkeypatch, accepted):
+    sid = "01a2319b-0000-4000-8000-000000000001"
+    muse = pr._core_module("adapters.muse")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    calls = []
+
+    def run_cli(argv, **kwargs):
+        calls.append((argv, kwargs))
+        status = "accepted" if accepted else "refused"
+        return subprocess.CompletedProcess(argv, 0 if accepted else 1, json.dumps(
+            {"status": status, "target_verification": "verified_linux_registered_process"}))
+
+    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setattr(muse.subprocess, "run", run_cli)
+    r = pr.Router([{"name": "muse-root", "vendor": "muse", "target": sid}], sessions_dir=tmp_path,
+                  state_dir=tmp_path / "state")
+    frame = pr._contract().build_frame("/origin", "external", "ping")
+    row = run(r._dispatch({"op": "inbound", "peer": "muse-root", "frame": frame}))
+    assert calls and calls[0][0][1:5] == ["session-message", "send", "--target", sid]
+    if accepted:
+        assert row == {"ok": True, "written": True, "delivery_state": "delivered-native"}
+    else:
+        assert row["ok"] is False and "delivered-native" not in json.dumps(row)
+
+
+@portable
 def test_conflicting_host_sender_targets_never_stamp_another_root(tmp_path):
     sid = "937387b3-0000-4000-8000-000000000001"
     peers = [{"vendor": v, "name": f"{v}-root", "target": sid} for v in ("mistral", "muse")]

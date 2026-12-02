@@ -157,6 +157,23 @@ def test_an_unpriced_mistral_large_session_shows_an_estimated_cost_and_a_config_
     assert vsc.status_line(sid, tmp_path, resolve_owner=owner).split(" · ")[-1] == "~$1.11"
 
 
+@pytest.mark.parametrize("model,inp,out", [
+    ("mistral-small-2603", 0.1, 0.3),
+    ("mistral-medium-3.5", 0.4, 2.0),
+    ("devstral-small-2", 0.1, 0.3),
+    ("devstral-2", 0.4, 2.0),
+])
+def test_other_mistral_families_show_an_estimated_cost(tmp_path: Path, model, inp, out):
+    sid = "947d8f79-0000-0000-0000-0000000000b1"
+    _make_session(tmp_path, sid, model=model)
+    _journal(tmp_path, sid, _call("a", model=model))
+    rates = vsc.rates_from_config(tmp_path)(model)
+    assert rates.source.startswith("estimate:")
+    assert (rates.input_per_million, rates.output_per_million) == (inp, out)
+    line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: _owner(s))
+    assert line.split(" · ")[-1].startswith("~$")
+
+
 def test_a_model_family_with_no_price_and_no_estimate_stays_unknown(tmp_path: Path):
     sid = "947d8f79-0000-0000-0000-0000000000a2"
     _make_session(tmp_path, sid, model="deepseek-v4-1-flash-1017")

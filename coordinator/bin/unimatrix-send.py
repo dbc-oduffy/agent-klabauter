@@ -26,6 +26,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
     from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
+# Must match the refusal text built in unimatrix-peer-router.py `_native_receipt`.
+NO_NATIVE_RECEIPT = "returned no native receipt"
 
 
 def _router() -> "ModuleType":
@@ -174,13 +177,15 @@ def relay_outcome(name, since, receipt, wait=None, sleep=time.sleep, now=time.mo
 def enqueue_state(outcome) -> str:
     """`enqueued`, `not enqueued` or `unknown` for whether the receiver took the message, from the bridge's row.
 
-    No row, or a failed row flagged unconfirmed (the ssh leg broke after the write may have happened), is
+    No row, a failed row flagged unconfirmed (the ssh leg broke after the write may have happened), or a
+    failed row whose far router found no native receipt in the leg's reply (the leg may have taken it), is
     `unknown`; any other failed row is a refusal or a pre-write failure, so `not enqueued`."""
     if outcome is None:
         return "unknown"
     if outcome.get("ok"):
         return "enqueued"
-    if outcome.get("unconfirmed") or "unconfirmed" in str(outcome.get("error", "")):
+    error = str(outcome.get("error", ""))
+    if outcome.get("unconfirmed") or "unconfirmed" in error or NO_NATIVE_RECEIPT in error:
         return "unknown"
     return "not enqueued"
 
@@ -203,19 +208,22 @@ def _reached_note(resp):
     return f" (reached {reached} on {box})" if isinstance(box, str) and box else f" (reached {reached})"
 
 
-_MUSE_ROUTE = re.compile(r"muse-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.|$)", re.IGNORECASE)
+_MUSE_ROUTE = re.compile(
+    r"muse-[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?(?:\.|$)", re.IGNORECASE)
 
 
 def _muse_target(resp) -> bool:
-    """True when the reply carries a Muse delivery state or vendor, or names a `muse-<session uuid>` route, so its receipt is worded by delivery state."""
+    """True when the reply carries a Muse delivery state or vendor, or names a `muse-<session uuid or 8-hex prefix>` route, so its receipt is worded by delivery state."""
     named = (resp.get("reached"), resp.get("resolved_to"))
     return (resp.get("delivery_state") is not None or resp.get("vendor") == "muse"
             or any(isinstance(n, str) and _MUSE_ROUTE.match(n) for n in named))
 
 
-def _muse_state(resp) -> str:
-    """The Muse delivery state the receipt carries, or a plain statement that none was reported; never 'reached'."""
+def _muse_state(resp, outcome=None) -> str:
+    """The Muse delivery state the receipt (or, failing that, the far relay's row) carries, or a plain statement that none was reported; never 'reached'."""
     state = resp.get("delivery_state")
+    if not (isinstance(state, str) and state) and isinstance(outcome, dict):
+        state = outcome.get("delivery_state")
     if isinstance(state, str) and state:
         return state
     return ("delivery state not reported by the receiving box (native push or next-turn queue); "
@@ -626,11 +634,22 @@ def _router_start_command() -> str:
     return f"{sys.executable} {HERE / 'unimatrix-peer-router.py'}"
 
 
+def _vibe_shaped_reply(resp) -> bool:
+    """True for a `{"queued": True, "msg_id": <uuid4>}` reply with no agy `spooled` or muse `delivers_on` marker (the Vibe spool's shape)."""
+    mid = resp.get("msg_id")
+    if not isinstance(mid, str) or "spooled" in resp or "delivers_on" in resp:
+        return False
+    try:
+        return str(uuid.UUID(mid)) == mid.lower()
+    except ValueError:
+        return False
+
+
 def _print_status(msg_id) -> int:
     """Print `queued`, `drained at <time>` or `not found` for a Vibe message id; exit 1 only for `not found`."""
     st = _core_module("adapters.vibe").message_status(msg_id)
     if st["state"] == "queued":
-        print(f"queued (in the spool of session {st['session']}; delivered at its next turn)")
+        print(f"queued, unread (in the spool of session {st['session']}; the leg has not drained it)")
         return 0
     if st["state"] == "drained":
         print(f"drained at {st.get('drained_at') or 'unknown time'}")
@@ -732,7 +751,15 @@ def main(argv=None) -> int:
         if resp.get("delivers_on") == "next-prompt":
             path = resp.get("custody") if isinstance(resp.get("custody"), str) and resp["custody"] else ""
             note = f" (delivers on the leg's next prompt; custody {path or 'not written'})"
-        print(f"queued for {a.to}: {resp.get('msg_id') or 'awaiting consumption'}{note}")
+        vibe_state = _core_module("adapters.vibe").message_status(resp.get("msg_id"))
+        if vibe_state["state"] == "drained":
+            print(f"drained for {a.to}: {resp['msg_id']} at {vibe_state.get('drained_at') or 'unknown time'}")
+        elif vibe_state["state"] == "queued":
+            print(f"queued, unread for {a.to}: {resp['msg_id']}")
+        elif _vibe_shaped_reply(resp):
+            print(f"queued, unread for {a.to}: {resp['msg_id']} (no spool or journal row found; the leg has not confirmed reading it)")
+        else:
+            print(f"queued for {a.to}: {resp.get('msg_id') or 'awaiting consumption'}{note}")
     elif resp.get("held") is True:
         print(f"held for {a.to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}")
     elif resp.get("user_message_chunk") is True:
@@ -756,9 +783,10 @@ def main(argv=None) -> int:
             return 1
         elif not outcome.get("ok"):
             state = enqueue_state(outcome)
-            status = "unconfirmed" if state == "unknown" else "undelivered"
+            status = "delivery unconfirmed" if state == "unknown" else "undelivered"
             print(f"{status}: {shown}: {outcome.get('error', 'far relay refused')}"
-                  + _route_note(outcome) + f"; receiver enqueue: {state}",
+                  + _route_note(outcome) + f"; receiver enqueue: {state}"
+                  + ("; the leg may have taken it, so a retry may duplicate" if state == "unknown" else ""),
                   file=sys.stderr)
             return 1
         elif outcome.get("side") == "mirror-out":
@@ -773,8 +801,9 @@ def main(argv=None) -> int:
                   + _route_note(outcome), file=sys.stderr)
             return 1
         elif to_mirror_name:
-            print(f"delivered to {shown}" + ("" if _muse_target(resp) else _reached_note(resp))
-                  + (f": {_muse_state(resp)}" if _muse_target(resp) else "") + _route_note(outcome) + _advisory_note(outcome))
+            muse = _muse_target(resp) or outcome.get("delivery_state") is not None
+            print(f"delivered to {shown}" + ("" if muse else _reached_note(resp))
+                  + (f": {_muse_state(resp, outcome)}" if muse else "") + _route_note(outcome) + _advisory_note(outcome))
         elif _muse_target(resp):
             print(f"sent to {shown}: {_muse_state(resp)}" + _advisory_note(outcome))
         else:

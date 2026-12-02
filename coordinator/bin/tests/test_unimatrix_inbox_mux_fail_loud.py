@@ -60,5 +60,50 @@ def test_a_session_that_exits_is_dropped_on_the_next_poll_before_any_send(tmp_pa
     assert feed.reconcile() and [f["op"] for f in frames(pipe)] == ["add", "drop"]  # parked: not re-added
 
 
+def _muse_sessions(tmp_path, monkeypatch, names=("muse-a", "muse-b", "muse-c"), pid=1119390):
+    """Several Muses under one router pid: `<pid>.<tag>.json` rows and one endpoint-named key each, no `<pid>.json`."""
+    monkeypatch.setattr(inbox, "SESSIONS", str(tmp_path))
+    eps = {}
+    for i, n in enumerate(names):
+        ep = f"/tmp/cc-socks/{pid}-{i}.sock"
+        eps[n] = ep
+        (tmp_path / f"{pid}.{i:016x}.json").write_text(json.dumps({"pid": pid, "name": n, "messagingSocketPath": ep}))
+        (tmp_path / inbox._roster().key_name(pid, ep)).write_text(json.dumps({"peerToken": f"t{i}"}))
+    return eps
+
+
+def test_a_shared_pid_muse_session_yields_an_add_frame_with_its_own_key(tmp_path, monkeypatch):
+    eps = _muse_sessions(tmp_path, monkeypatch)
+    inbox.log = io.StringIO()
+    frame = inbox.mux_add_frame("muse-b", 1119390, eps["muse-b"])
+    assert frame["op"] == "add" and frame["entry"]["name"] == "muse-b"
+    assert json.loads(frame["key"]) == {"peerToken": "t1"}
+    assert inbox.log.getvalue() == ""
+
+
+def test_a_missing_key_logs_the_failing_step_and_skips(tmp_path, monkeypatch):
+    eps = _muse_sessions(tmp_path, monkeypatch, names=("muse-a", "muse-b"))
+    for key in tmp_path.glob("*.key"):
+        key.unlink()
+    inbox.log = io.StringIO()
+    assert inbox.mux_add_frame("muse-a", 1119390, eps["muse-a"]) is None
+    assert "unreadable at key" in inbox.log.getvalue() and "skipped" in inbox.log.getvalue()
+
+
+def test_a_sibling_sole_key_is_never_substituted_for_a_missing_own_key(tmp_path, monkeypatch):
+    eps = _muse_sessions(tmp_path, monkeypatch, names=("muse-a", "muse-b"))
+    (tmp_path / inbox._roster().key_name(1119390, eps["muse-a"])).unlink()
+    inbox.log = io.StringIO()
+    assert inbox.mux_add_frame("muse-a", 1119390, eps["muse-a"]) is None
+    assert "unreadable at key" in inbox.log.getvalue()
+
+
+def test_an_endpoint_no_entry_carries_logs_the_entry_step(tmp_path, monkeypatch):
+    _muse_sessions(tmp_path, monkeypatch)
+    inbox.log = io.StringIO()
+    assert inbox.mux_add_frame("muse-a", 1119390, "/tmp/cc-socks/other.sock") is None
+    assert "unreadable at entry" in inbox.log.getvalue()
+
+
 def test_mux_poll_interval_bounds_the_residual_window():
     assert inbox.MUX_POLL_SECONDS <= 2

@@ -270,3 +270,82 @@ def test_cli_send_with_no_registered_session_stamps_the_transport_face_never_cli
     content = delivered[0]["message"]["content"]
     assert 'from="unimatrix-transport-abc-on-box"' in content
     assert 'from="cli.' not in content
+
+
+def _vibe_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sid: str, registered: bool, request):
+    """A live Vibe root whose process is this shell's parent; returns the loaded unimatrix-send module."""
+    spec = importlib.util.spec_from_file_location(
+        "cli_send_vibe_route", Path(__file__).resolve().parents[1] / "unimatrix-send.py")
+    send = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(send)
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path / "vibe"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    for var in ("MUSE_SESSION_ID", "MUSE_THREAD_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID",
+                "UNIMATRIX_GROK_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "GROK_SESSION_ID"):
+        monkeypatch.delenv(var, raising=False)
+    active = tmp_path / "vibe" / "logs" / "session" / "active"
+    active.mkdir(parents=True)
+    (active / f"{sid}.lock.json").write_text(
+        json.dumps({"session_id": sid, "process_id": os.getppid()}), encoding="utf-8")
+    held = (active / f"{sid}.lock").open("a+b")
+    request.addfinalizer(held.close)
+    assert send._core_module("transport").lock_file(held)
+    if registered:
+        binding = tmp_path / "host-sessions" / "mistral" / f"{sid}.json"
+        binding.parent.mkdir(parents=True)
+        binding.write_text(json.dumps({"provider": "mistral", "session_id": sid,
+                                       "name": "machine-b-mistral-box-7"}), encoding="utf-8")
+    monkeypatch.setattr(send, "own_session_name", lambda *a, **k: "")
+    return send
+
+
+@pytest.mark.parametrize("env_set", [True, False])
+@pytest.mark.parametrize("registered", [True, False])
+def test_a_send_from_a_live_vibe_root_stamps_its_route_name_never_the_transport_face(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request, env_set, registered) -> None:
+    from types import SimpleNamespace
+    sid = "937387b3-0000-4000-8000-000000000001"
+    send = _vibe_shell(tmp_path, monkeypatch, sid, registered, request)
+    if env_set:
+        monkeypatch.setenv("VIBE_SESSION_ID", sid)
+    else:
+        monkeypatch.delenv("VIBE_SESSION_ID", raising=False)
+    requests = []
+    fake = SimpleNamespace(ROUTER_ENDPOINT_SEED="seed", endpoint_path=lambda *a: "ctl",
+                           request_line=lambda endpoint, req: requests.append(req) or {"ok": True, "written": True})
+    monkeypatch.setattr(send, "_router", lambda: fake)
+    assert send.main(["--to", "mac-peer", "memo"]) == 0
+    route = "machine-b-mistral-box-7" if registered else f"vibe-{sid}"
+    assert requests[-1]["as_target"] == sid and requests[-1]["as_session"] == route
+    assert not requests[-1]["as_session"].startswith("unimatrix-transport-")
+
+
+def test_sibling_sessions_on_one_vibe_process_resolve_only_to_the_one_the_shell_names(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request) -> None:
+    from types import SimpleNamespace
+    sid = "937387b3-0000-4000-8000-000000000001"
+    sibling = "937387b3-0000-4000-8000-000000000002"
+    stranger = "937387b3-0000-4000-8000-000000000003"
+    send = _vibe_shell(tmp_path, monkeypatch, sid, True, request)
+    active = tmp_path / "vibe" / "logs" / "session" / "active"
+    (active / f"{sibling}.lock.json").write_text(
+        json.dumps({"session_id": sibling, "process_id": os.getppid()}), encoding="utf-8")
+    held = (active / f"{sibling}.lock").open("a+b")
+    request.addfinalizer(held.close)
+    assert send._core_module("transport").lock_file(held)
+    vibe = send._core_module("adapters.vibe")
+    home = {"VIBE_HOME": str(tmp_path / "vibe")}
+    assert vibe.live_sender({**home, "VIBE_SESSION_ID": sid}) == sid
+    assert vibe.live_sender({**home, "VIBE_SESSION_ID": sibling}) == sibling
+    assert vibe.live_sender(home) is None
+    assert vibe.live_sender({**home, "VIBE_SESSION_ID": stranger}) is None
+    requests = []
+    fake = SimpleNamespace(ROUTER_ENDPOINT_SEED="seed", endpoint_path=lambda *a: "ctl",
+                           request_line=lambda endpoint, req: requests.append(req) or {"ok": True, "written": True})
+    monkeypatch.setattr(send, "_router", lambda: fake)
+    monkeypatch.setenv("VIBE_SESSION_ID", sid)
+    assert send.main(["--to", "mac-peer", "memo"]) == 0
+    assert requests[-1]["as_target"] == sid and requests[-1]["as_session"] == "machine-b-mistral-box-7"
+    monkeypatch.setenv("VIBE_SESSION_ID", stranger)
+    assert send.main(["--to", "mac-peer", "memo"]) == 1
+    assert len(requests) == 1

@@ -235,7 +235,7 @@ def test_drain_journals_each_message_append_only_oldest_first(tmp_path):
     first = journal_path(SID, home).read_bytes()
     rows = journal_rows(SID, home)
     assert [(r["from"], r["text"]) for r in rows] == [("agy-peer", "one"), ("codex-peer", "two")]
-    assert all(set(r) == {"ts", "drained_at", "from", "text"} for r in rows)
+    assert all(set(r) == {"ts", "id", "drained_at", "from", "text"} and r["id"] for r in rows)
     spool_append(SID, "three", from_="x", settings_home=home)
     drain(SID, home)
     assert journal_path(SID, home).read_bytes().startswith(first)
@@ -257,3 +257,27 @@ def test_log_hook_error_appends_a_row_and_one_stderr_line_and_never_raises(tmp_p
     blocker.write_text("x")
     log_hook_error("h", OSError("e"), blocker)
     assert "[unimatrix] h: OSError: e" in capsys.readouterr().err
+
+
+def _router_readiness(peers):
+    """Router.peer_readiness run against a bare stand-in carrying only the peers it reads."""
+    import types
+    spec = importlib.util.spec_from_file_location("vibe_ready_router", BIN / "unimatrix-peer-router.py")
+    router = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(router)
+    hub = types.SimpleNamespace(peers=peers, dead_holders=set(), codex_home=None,
+                                _orphaned_agy_targets=lambda: set(), _vibe_root_ready=router.Router._vibe_root_ready)
+    return router.Router.peer_readiness(hub)
+
+
+def test_router_lists_a_live_vibe_root_ready_and_a_dead_or_unwritable_one_not(tmp_path, monkeypatch):
+    vibe = facade._vibe()
+    peers = {"vibe-a": {"vendor": "mistral", "target": SID}}
+    monkeypatch.setattr(vibe, "_active_pid", lambda path, sid: 99)
+    assert _router_readiness(peers) == {"vibe-a": True}
+    monkeypatch.setattr(vibe, "_active_pid", lambda path, sid: None)
+    assert _router_readiness(peers) == {"vibe-a": False}
+    monkeypatch.setattr(vibe, "_active_pid", lambda path, sid: 99)
+    import os
+    monkeypatch.setattr(os, "access", lambda path, mode: False)
+    assert _router_readiness(peers) == {"vibe-a": False}

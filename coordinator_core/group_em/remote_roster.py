@@ -166,9 +166,33 @@ def _judge_departures(prior: Optional[dict], current_ids: set, now: float) -> tu
 NON_SESSION_ROLES = ("subagent", "worker_leg")
 
 
+TRANSPORT_NAME_PREFIX = "unimatrix-transport-"
+TRANSPORT_ID_PREFIX = "peer-unimatrix-transport-"
+
+
+def is_transport_face(row: object) -> bool:
+    """True for a router transport face: a truthy ``transport``, a ``unimatrix-transport-`` name,
+    or a ``peer-unimatrix-transport-`` ``session_id``/``sessionId``. Never a session."""
+    if not isinstance(row, dict):
+        return False
+    if row.get("transport"):
+        return True
+    name = row.get("name")
+    if isinstance(name, str) and name.startswith(TRANSPORT_NAME_PREFIX):
+        return True
+    for key in ("session_id", "sessionId"):
+        sid = row.get(key)
+        if isinstance(sid, str) and sid.startswith(TRANSPORT_ID_PREFIX):
+            return True
+    return False
+
+
 def is_top_level_row(row: object) -> bool:
-    """False for a row whose ``role`` is a subagent or worker leg; a row without a role is top-level."""
-    return not (isinstance(row, dict) and row.get("role") in NON_SESSION_ROLES)
+    """False for a subagent or worker-leg ``role`` and for a transport face (``is_transport_face``);
+    any other row is a session."""
+    if not isinstance(row, dict):
+        return True
+    return row.get("role") not in NON_SESSION_ROLES and not is_transport_face(row)
 
 
 def _trim(rows: object, fields: tuple = _FIELDS) -> list:
@@ -306,6 +330,35 @@ def publish_local(
             _raw(snapshot_path(directory, box_id)), {s["session_id"] for s in current}, when
         )
         return _write_snapshot(directory, box_id, True, current, when, ended=ended, pending_end=pending)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def publish_due(
+    directory: Optional[Path] = None,
+    now: Optional[float] = None,
+    interval_s: float = REFRESH_INTERVAL_S,
+    local_id: Optional[str] = None,
+    sessions: Optional[list] = None,
+) -> bool:
+    """Publish this box's own snapshot when it is absent or older than ``interval_s``; True iff written.
+
+    File work only, never a remote fetch. ``directory`` defaults to the primary's group-em state dir.
+    ``sessions`` (rows the caller already built) is published as given; the box-wide roster is
+    built only when it is None and the snapshot is stale, never on a fresh snapshot.
+    """
+    when = time.time() if now is None else now
+    box_id = local_id if local_id is not None else box_registry.local_box_id()
+    if box_id == box_registry.LOCAL_BOX_ID:
+        return False
+    try:
+        if directory is None:
+            directory = box_registry._group_em_dir()
+        data = _raw(snapshot_path(directory, box_id))
+        fetched = data.get("fetched_at") if data else None
+        if isinstance(fetched, (int, float)) and not isinstance(fetched, bool) and when - fetched < interval_s:
+            return False
+        return publish_local(directory, sessions, when, box_id)
     except Exception:  # noqa: BLE001
         return False
 

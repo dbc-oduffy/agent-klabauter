@@ -307,12 +307,25 @@ def test_list_without_reachable_field_fails(monkeypatch: pytest.MonkeyPatch, cap
     assert rc == 1 and cap.out == "" and "reachable" in cap.err
 
 
-def test_send_without_router_names_sendmessage_and_fails(capsys: pytest.CaptureFixture[str]) -> None:
-    with tempfile.TemporaryDirectory() as d:
+def test_send_without_router_says_router_not_running_names_start_and_doctor_never_sendmessage(capsys: pytest.CaptureFixture[str]) -> None:
+    with tempfile.TemporaryDirectory(dir="/tmp" if Path("/tmp").is_dir() else None) as d:  # a short root keeps the unix socket path under its length limit
         rc = us.main(["--to", "x", "hi", "--endpoint-dir", d])
     err = capsys.readouterr().err
     assert rc != 0
-    assert "SendMessage" in err
+    assert "router not running on this box" in err
+    assert "unimatrix-peer-router.py" in err and "unimatrix-doctor.py" in err
+    assert "SendMessage" not in err
+
+
+def test_send_with_a_non_missing_oserror_points_at_doctor_not_a_start_command(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    class Denied(_FakeRouter):
+        def request_line(self, ctl, req):
+            raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(us, "_router", lambda: Denied({}))
+    assert us.main(["--to", "x", "hi"]) == 1
+    err = capsys.readouterr().err
+    assert "unimatrix-doctor.py" in err and "start it with" not in err and "SendMessage" not in err
 
 
 class _DownRouter(_FakeRouter):
@@ -333,7 +346,105 @@ def test_send_with_router_down_names_a_missing_endpoint_not_a_bare_winerror(monk
     monkeypatch.setattr(us, "_router", lambda: _DownRouter({}))
     assert us.main(["--to", "x", "hi"]) == 1
     err = capsys.readouterr().err
-    assert "no router is listening on ctl" in err and "SendMessage" in err
+    assert "no router is listening on ctl" in err and "router not running on this box" in err and "SendMessage" not in err
+
+
+def _bridges(monkeypatch, down) -> None:
+    monkeypatch.setattr(us, "_down_bridges", lambda: down)
+
+
+def test_list_names_each_far_box_whose_bridge_is_down_with_the_router_up(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _bridges(monkeypatch, [("Machine-c", "thislaptop@Machine-c.local", "link down since 2026-12-01T19:54:42Z: timed out")])
+    rc, _ = _run(monkeypatch, {"ok": True, "peers": [], "reachable": ["p"],
+                               "agents": [{"name": "p", "box": "mac", "vendor": "codex", "this_box": True}]}, ["--list"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    line = next(ln for ln in out.split("\n") if ln.startswith("bridge to Machine-c is down"))
+    assert "thislaptop@Machine-c.local" in line and "timed out" in line and "unimatrix-doctor.py" in line
+    assert out.index(line) > out.index("p\tmac")
+
+
+def test_list_without_router_also_names_a_down_bridge(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _bridges(monkeypatch, [("Machine-c", "b@x", "bridge supervisor is not running")])
+    monkeypatch.setattr(us, "_session_entries", lambda: _ENTRIES[:1])
+    monkeypatch.setattr(us, "_router", lambda: _DownRouter({}))
+    assert us.main(["--list"]) == 0
+    assert "bridge to Machine-c is down (b@x): bridge supervisor is not running" in capsys.readouterr().out
+
+
+def test_list_prints_no_bridge_line_when_every_bridge_is_up(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _bridges(monkeypatch, [])
+    _run(monkeypatch, {"ok": True, "peers": [], "reachable": ["p"]}, ["--list"])
+    assert "bridge to" not in capsys.readouterr().out
+
+
+class _Link:
+    """The autolink/roster/doctor trio `_down_bridges` reads, with one up link, one down link and one dead supervisor."""
+
+    def __init__(self) -> None:
+        self.states = {"u@a": {"state": "up"}, "u@b": {"state": "down", "since": "S", "reason": "R"}, "u@c": {"state": "up"}}
+
+    def split_members(self, roster):
+        return "ok", {"u@a": "A", "u@b": "B", "u@c": "C"}, [], 1, None
+
+    def link_state_path(self, remote):
+        return remote
+
+    def read_record(self, key):
+        return self.states[key]
+
+    def supervisor_record(self, al, roster, remote):
+        return {"bridge": {"live": remote != "u@c"}}
+
+    def supervisor_live(self, roster, rec):
+        return bool(rec.get("live"))
+
+
+def test_down_bridges_reads_link_state_and_the_bridge_supervisor(monkeypatch: pytest.MonkeyPatch) -> None:
+    link = _Link()
+    monkeypatch.setattr(us, "_sibling", lambda f, m: link)
+    assert us._down_bridges() == [("B", "u@b", "link down since S: R"), ("C", "u@c", "bridge supervisor is not running")]
+
+
+def test_down_bridges_is_empty_when_membership_is_unusable(monkeypatch: pytest.MonkeyPatch) -> None:
+    link = _Link()
+    link.split_members = lambda roster: ("bad", {}, [], None, "x")
+    monkeypatch.setattr(us, "_sibling", lambda f, m: link)
+    assert us._down_bridges() == []
+
+
+def test_a_far_on_box_name_stamped_with_this_box_is_labelled_with_its_owning_box() -> None:
+    assert us._owning_box("grok-r-12345678-on-machine-a", "machine-c", "machine-c") == "machine-a"
+    assert us._owning_box("grok-r-12345678-on-machine-a", "-", "machine-c") == "machine-a"
+    assert us._owning_box("grok-r-12345678-on-machine-c", "machine-c", "machine-c") == "machine-c"
+    assert us._owning_box("plain-session", "machine-c", "machine-c") == "machine-c"
+    assert us._owning_box("grok-r-12345678-on-machine-a", "machine-b", "machine-c") == "machine-b"
+
+
+def test_list_labels_a_machine_a_peer_with_machine_a_never_the_local_box(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _bridges(monkeypatch, [])
+    contract = us._sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send_box")
+    monkeypatch.setattr(contract, "local_box", lambda: "machine-c")
+    monkeypatch.setattr(us, "_sibling", lambda f, m: contract)
+    resp = {"ok": True, "peers": ["grok-r-12345678-on-machine-a", "local-one"],
+            "reachable": ["grok-r-12345678-on-machine-a", "local-one"],
+            "agents": [{"name": "grok-r-12345678-on-machine-a", "box": "machine-c", "vendor": "grok", "this_box": True},
+                       {"name": "local-one", "box": "machine-c", "vendor": "codex", "this_box": True}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    rows = _rows(capsys.readouterr().out)
+    assert rc == 0
+    assert rows[0][:3] == ["grok-r-12345678-on-machine-a", "machine-a", "no"]
+    assert rows[1][:3] == ["local-one", "machine-c", "yes"]
+
+
+def test_list_from_sessions_labels_a_far_on_box_name_with_its_owning_box(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _bridges(monkeypatch, [])
+    monkeypatch.setattr(us, "_session_entries", lambda: [{"name": "grok-r-12345678-on-machine-a", "pid": 1, "sessionId": "s"}])
+    contract = us._sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send_box2")
+    monkeypatch.setattr(contract, "local_box", lambda: "machine-c")
+    monkeypatch.setattr(us, "_sibling", lambda f, m: contract)
+    us._list_from_sessions()
+    assert _rows(capsys.readouterr().out)[0][:3] == ["grok-r-12345678-on-machine-a", "machine-a", "no"]
 
 
 def test_a_non_missing_oserror_keeps_its_own_text_only() -> None:
@@ -581,6 +692,19 @@ def test_a_refused_row_says_not_enqueued_and_an_unconfirmed_row_says_unknown(mon
         rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
         assert rc == 1 and f"receiver enqueue: {state}" in capsys.readouterr().err
     assert us.enqueue_state({"ok": True}) == "enqueued" and us.enqueue_state(None) == "unknown"
+
+
+def test_a_far_row_with_no_native_receipt_is_unknown_never_not_enqueued(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(us, "_mirror_name", lambda n: n)
+    row = {"ok": False, "error": "delivery to gipsy-2 returned no native receipt"}
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: row)
+    rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
+    cap = capsys.readouterr()
+    assert rc == 1 and "receiver enqueue: unknown" in cap.err and "not enqueued" not in cap.err
+    assert cap.err.startswith("delivery unconfirmed:") and "undelivered" not in cap.err
+    assert "a retry may duplicate" in cap.err
+    refusal = {"ok": False, "error": "delivery failed: not-receiving: Muse leg not live"}
+    assert us.enqueue_state(refusal) == "not enqueued"
 
 
 def test_hostless_mirror_rows_still_count_as_mirrors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1039,3 +1163,17 @@ def test_muse_route_is_the_roster_name_of_the_ancestor_root(monkeypatch, tmp_pat
     step = lambda p: None
     assert us._muse_route(_SID, step) == us._core_module("adapters.muse").roster_row(_SID, {_SID: "swift-auriga"})["name"]
     assert us._muse_route("other-sid", step) == ""
+
+
+def test_enqueue_state_no_native_receipt_is_unknown_and_a_plain_refusal_is_not_enqueued() -> None:
+    unconfirmed = {"ok": False, "error": f"relay: delivery to p {us.NO_NATIVE_RECEIPT}"}
+    assert us.enqueue_state(unconfirmed) == "unknown"
+    assert us.enqueue_state({"ok": False, "error": "relay: refused by far router"}) == "not enqueued"
+    assert us.enqueue_state({"ok": False, "unconfirmed": True, "error": "ssh broke"}) == "unknown"
+    assert us.enqueue_state({"ok": True}) == "enqueued"
+    assert us.enqueue_state(None) == "unknown"
+
+
+def test_no_native_receipt_literal_matches_the_router_refusal_text() -> None:
+    router = (Path(__file__).resolve().parents[1] / "unimatrix-peer-router.py").read_text(encoding="utf-8")
+    assert us.NO_NATIVE_RECEIPT in router

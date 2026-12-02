@@ -15,6 +15,7 @@ from _unimatrix.paths import box_id, is_ip_literal, local_box, safe_alias
 
 VENDORS = ("codex", "agy", "grok", "mistral", "muse")
 NATIVE_ALIAS_VENDORS = ("mistral", "muse")
+MUSE_ID_PREFIX_LEN = 8
 VENDOR_FIELD = "unimatrixVendor"
 BOX_FIELD = "unimatrixBox"
 FAR_LIVE_AT_FIELD = "unimatrixFarLiveAt"
@@ -121,7 +122,8 @@ def projected_addresses(row) -> list:
         aliases = row.get("aliases", [])
         if (canonical_session_uuid(row.get("target")) and isinstance(aliases, list)
                 and all(safe_alias(alias) for alias in aliases)):
-            return [row["target"], *aliases]
+            prefix = [f"muse-{row['target'][:MUSE_ID_PREFIX_LEN]}"] if row.get("vendor") == "muse" else []
+            return list(dict.fromkeys([row["target"], *aliases, *prefix]))
         return []
     if not isinstance(row, dict) or row.get("vendor") != "codex":
         return []

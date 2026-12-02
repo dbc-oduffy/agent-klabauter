@@ -8,6 +8,7 @@ the POLL-ERROR coverage path, and the measured poll-interval derivation.
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -27,6 +28,21 @@ from pathlib import Path
 pytestmark = pytest.mark.complete
 
 REPO_ROOT = "/repo/root"
+
+_REAL_PUBLISH_DUE = watch.remote_roster.publish_due
+_REAL_BOX_WIDE_SESSIONS = watch.read_pass.box_wide_sessions
+
+
+@pytest.fixture(autouse=True)
+def _no_real_box_roster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tick reads no real box roster: `None` leaves the poll on the patched `fetch_live_agents`; the one-build cases patch their own."""
+    monkeypatch.setattr(watch.read_pass, "box_wide_sessions", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_snapshot_publish(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tick never writes this box's real remote-roster snapshot; the publish cases patch their own."""
+    monkeypatch.setattr(watch.remote_roster, "publish_due", lambda *a, **k: False)
 
 
 @pytest.fixture(autouse=True)
@@ -1597,6 +1613,7 @@ def test_gone_line_says_unknown_rather_than_inventing_a_last_seen() -> None:
 def _gone_poll(prev_parked, agents, prev_names=None, emitted=None, **kwargs):
     """Drive one `poll_once` over a fixed roster with everything not-parked."""
     emitted = emitted if emitted is not None else []
+    now = kwargs.pop("now", datetime(2026, 9, 1, 12, 5, 0, tzinfo=timezone.utc))
     with mock.patch.object(
         watch.read_pass, "fetch_live_agents", return_value=agents
     ), mock.patch.object(
@@ -1610,7 +1627,7 @@ def _gone_poll(prev_parked, agents, prev_names=None, emitted=None, **kwargs):
             REPO_ROOT,
             "waker-1",
             prev_parked,
-            now=datetime(2026, 9, 1, 12, 5, 0, tzinfo=timezone.utc),
+            now=now,
             emit=emitted.append,
             group_em_session_id="group-em-1",
             prev_names=prev_names,
@@ -2034,9 +2051,13 @@ def test_a_wake_diffing_against_a_long_dead_watchs_map_reports_every_departure()
         emitted.clear()
 
         # Ten hours later: the prior map is old, but every departure is real.
-        _gone_tick(root, [], emitted, t0 + timedelta(hours=10), tick_interval_seconds=60.0)
-        assert emitted == []
-        _gone_tick(root, [], emitted, t0 + timedelta(hours=10, minutes=1), tick_interval_seconds=60.0)
+        dead = {f"sid-{i}": watch.session_registry.RegistryRow(f"sid-{i}", "n", 4000 + i, "/", "idle") for i in range(3)}
+        with mock.patch.object(
+            watch.session_registry, "find_registry_row", side_effect=lambda sid, directory=None: dead.get(sid)
+        ), mock.patch.object(watch.session_registry, "pid_alive", return_value=False):
+            _gone_tick(root, [], emitted, t0 + timedelta(hours=10), tick_interval_seconds=60.0)
+            assert len(emitted) == 3
+            _gone_tick(root, [], emitted, t0 + timedelta(hours=10, minutes=1), tick_interval_seconds=60.0)
         assert len(emitted) == 3
         assert all(line.startswith("GONE") for line in emitted)
         assert not any(line.startswith("STALE-PRIOR") for line in emitted)
@@ -3962,3 +3983,233 @@ def test_tick_once_held_step_never_fails_the_wake(tmp_path: Path, monkeypatch: p
     (tmp_path / "state" / "warp" / "r").mkdir(parents=True)
     (tmp_path / "state" / "warp" / "r" / "held.json").write_text("{}", encoding="utf-8")
     assert _held_tick_lines(tmp_path) == []
+
+
+# ---------------------------------------------------------------------------
+# blind or re-keyed local read is never "everyone ended"; --once publishes this box's snapshot
+# ---------------------------------------------------------------------------
+
+_LOCAL = "boxL"
+
+
+def _local_poll(prev_parked, agents, prev_names=None, registry=None, alive=(), **kwargs):
+    """`_gone_poll` on a fixed local box id; `registry` maps session id to pid, `alive` is the set of live pids."""
+    rows = {sid: watch.session_registry.RegistryRow(sid, "n", pid, "/", "idle") for sid, pid in (registry or {}).items()}
+    with mock.patch.object(watch.box_registry, "local_box_id", return_value=_LOCAL), mock.patch.object(
+        watch.read_pass.box_registry, "local_box_id", return_value=_LOCAL
+    ), mock.patch.object(
+        watch.session_registry, "find_registry_row", side_effect=lambda sid, directory=None: rows.get(sid)
+    ), mock.patch.object(
+        watch.session_registry, "pid_alive", side_effect=lambda pid: pid in alive
+    ):
+        return _gone_poll(prev_parked, agents, prev_names=prev_names, **kwargs)
+
+
+def test_a_read_missing_every_prior_local_key_emits_no_gone_and_carries_the_map() -> None:
+    keys = [f"vibe-{i}" for i in range(7)]
+    (parked, _d, notes, _io), emitted = _local_poll(
+        {k: False for k in keys},
+        [_agent("fresh-1")],
+        prev_names={k: {"name": k, "last_seen": 1.0, "absent_ticks": 1} for k in keys},
+    )
+    assert emitted == []
+    assert all(k in parked for k in keys)
+    assert notes["vibe-3"]["name"] == "vibe-3"
+
+
+def test_a_partial_departure_beside_a_live_peer_still_reports_gone() -> None:
+    (_p, _d, _n, _io), emitted = _local_poll(
+        {"peer-1": False, "peer-x": False},
+        [_agent("peer-1")],
+        prev_names={"peer-x": {"name": "x", "last_seen": 1.0, "absent_ticks": 1}},
+    )
+    assert len(emitted) == 1 and "peer-x" in emitted[0]
+
+
+def test_a_prior_bare_key_read_back_as_local_box_colon_session_emits_no_gone() -> None:
+    reread = {"sessionId": "s1", "status": "idle", "cwd": REPO_ROOT, "name": "n", "box_id": "alias", "peerKey": f"{_LOCAL}:s1"}
+    (parked, _d, _n, _io), emitted = _local_poll(
+        {"s1": False}, [reread], prev_names={"s1": {"name": "n", "last_seen": 1.0, "absent_ticks": 1}}
+    )
+    assert emitted == []
+    assert parked == {"s1": False}
+
+
+def test_a_prior_local_box_colon_session_key_read_back_bare_emits_no_gone() -> None:
+    (parked, _d, _n, _io), emitted = _local_poll(
+        {f"{_LOCAL}:s1": False},
+        [_agent("s1")],
+        prev_names={f"{_LOCAL}:s1": {"name": "n", "last_seen": 1.0, "absent_ticks": 1}},
+    )
+    assert emitted == []
+    assert parked == {"s1": False}
+
+
+def test_a_prior_transport_face_key_leaves_the_map_without_a_gone_line() -> None:
+    face = "peer-unimatrix-transport-x-on-y-41156"
+    (parked, _d, notes, _io), emitted = _local_poll(
+        {"peer-1": False, face: False},
+        [_agent("peer-1")],
+        prev_names={face: {"name": "unimatrix-transport-x-on-y", "last_seen": 1.0, "absent_ticks": 1}},
+    )
+    assert emitted == []
+    assert face not in parked and face not in notes
+
+
+def test_a_prior_key_whose_note_carries_the_transport_flag_leaves_the_map_without_a_gone_line() -> None:
+    (parked, _d, notes, _io), emitted = _local_poll(
+        {"peer-1": False, "flagged-id": False},
+        [_agent("peer-1")],
+        prev_names={"flagged-id": {"name": "plain", "transport": True, "last_seen": 1.0, "absent_ticks": 1}},
+    )
+    assert emitted == []
+    assert "flagged-id" not in parked and "flagged-id" not in notes
+
+
+def test_a_prior_key_with_an_ordinary_name_and_no_transport_flag_is_still_a_session() -> None:
+    (_p, _d, _n, _io), emitted = _local_poll(
+        {"peer-1": False, "peer-x": False},
+        [_agent("peer-1")],
+        prev_names={"peer-x": {"name": "plain", "transport": False, "last_seen": 1.0, "absent_ticks": 1}},
+    )
+    assert len(emitted) == 1 and "peer-x" in emitted[0]
+
+
+def test_a_purged_row_blind_carry_holds_until_the_ttl_then_reaches_gone_over_real_ticks() -> None:
+    ttl = watch._GONE_TOMBSTONE_TTL_SECONDS
+    t0 = datetime(2026, 9, 1, 12, 5, 0, tzinfo=timezone.utc)
+    prev = {"peer-a": False, "peer-b": False}
+    notes = {k: {"name": k, "last_seen": 1.0} for k in prev}
+
+    def tick(at, parked, notes):
+        return _local_poll(parked, [], prev_names=notes, now=at)
+
+    (parked, _d, notes, _io), emitted = tick(t0, prev, notes)
+    assert emitted == [] and set(prev) <= set(parked)
+    (parked, _d, notes, _io), emitted = tick(t0 + timedelta(seconds=ttl - 60), parked, notes)
+    assert emitted == [] and set(prev) <= set(parked)
+    (parked, _d, notes, _io), emitted = tick(t0 + timedelta(seconds=ttl + 60), parked, notes)
+    assert emitted == [] and all(notes[k]["absent_ticks"] == 1 for k in prev)
+    (parked, _d, notes, _io), emitted = tick(t0 + timedelta(seconds=ttl + 120), parked, notes)
+    assert len(emitted) == 2 and all(line.startswith("GONE") for line in emitted)
+    assert not set(prev) & set(parked)
+
+
+def test_a_sole_prior_local_key_with_a_dead_pid_emits_gone_at_once() -> None:
+    (_p, _d, _n, _io), emitted = _local_poll(
+        {"peer-x": False}, [], prev_names={"peer-x": {"name": "x", "last_seen": 1.0}}, registry={"peer-x": 4001}
+    )
+    assert len(emitted) == 1 and emitted[0].startswith("GONE") and "peer-x" in emitted[0]
+
+
+def test_a_sole_prior_local_key_with_a_live_pid_stays_silent_on_its_first_absent_tick() -> None:
+    (_p, _d, _n, _io), emitted = _local_poll(
+        {"peer-x": False}, [], prev_names={"peer-x": {"name": "x", "last_seen": 1.0}}, registry={"peer-x": 4001}, alive={4001}
+    )
+    assert emitted == []
+
+
+def test_a_blind_read_carries_a_live_key_and_reports_the_key_whose_pid_is_dead() -> None:
+    (parked, _d, _n, _io), emitted = _local_poll(
+        {"peer-dead": False, "peer-live": False},
+        [_agent("fresh-1")],
+        prev_names={k: {"name": k, "last_seen": 1.0} for k in ("peer-dead", "peer-live")},
+        registry={"peer-dead": 4001, "peer-live": 4002},
+        alive={4002},
+    )
+    assert len(emitted) == 1 and "peer-dead" in emitted[0]
+    assert parked["peer-live"] is False and "peer-dead" not in parked
+
+
+def test_a_blind_carry_with_no_registry_rows_ages_out_and_reports_gone() -> None:
+    old = 1.0
+    prev = {"peer-a": False, "peer-b": False}
+    names = {k: {"name": k, "last_seen": old, "carry_since": old} for k in prev}
+    (parked, _d, notes, _io), emitted = _local_poll(prev, [_agent("fresh-1")], prev_names=names)
+    assert emitted == []
+    assert all(k in parked and notes[k]["absent_ticks"] == 1 for k in prev)
+    (parked2, _d, _n, _io), emitted2 = _local_poll(parked, [_agent("fresh-1")], prev_names=notes)
+    assert len(emitted2) == 2 and all(line.startswith("GONE") for line in emitted2)
+    assert "peer-a" not in parked2 and "peer-b" not in parked2
+
+
+def test_a_fresh_blind_carry_stamps_carry_since_and_holds() -> None:
+    prev = {"peer-a": False, "peer-b": False}
+    (parked, _d, notes, _io), emitted = _local_poll(
+        prev, [_agent("fresh-1")], prev_names={k: {"name": k, "last_seen": 1.0} for k in prev}
+    )
+    assert emitted == [] and set(prev) <= set(parked)
+    assert isinstance(notes["peer-a"]["carry_since"], float)
+
+
+def test_a_prior_key_whose_note_names_a_transport_face_leaves_the_map_without_a_gone_line() -> None:
+    (parked, _d, notes, _io), emitted = _local_poll(
+        {"peer-1": False, "odd-id": False},
+        [_agent("peer-1")],
+        prev_names={"odd-id": {"name": "unimatrix-transport-x-on-y", "last_seen": 1.0, "absent_ticks": 1}},
+    )
+    assert emitted == []
+    assert "odd-id" not in parked and "odd-id" not in notes
+
+
+def test_tick_once_publishes_this_boxs_snapshot_with_an_ended_key(tmp_path: Path) -> None:
+    group_em_dir = tmp_path / "group-em"
+    with mock.patch.object(watch.box_registry, "_group_em_dir", return_value=group_em_dir), mock.patch.object(
+        watch.box_registry, "local_box_id", return_value=_LOCAL
+    ), mock.patch.object(watch.remote_roster, "publish_due", _REAL_PUBLISH_DUE), mock.patch.object(
+        watch.read_pass, "box_wide_sessions", _REAL_BOX_WIDE_SESSIONS
+    ), mock.patch(
+        "coordinator_core.session.peer_roster.build_roster", return_value=[]
+    ):
+        assert _parked_once(tmp_path, {}, candidate=False, emitted=[]) == 0
+    written = json.loads((group_em_dir / "remote-roster" / f"{_LOCAL}.json").read_text(encoding="utf-8"))
+    assert "ended" in written
+
+
+@dataclasses.dataclass
+class _BoxRow:
+    session_id: str
+    name: str
+    cwd: str
+    status: str = "idle"
+
+
+def test_tick_once_builds_the_box_roster_once_per_tick_for_both_publish_and_poll(tmp_path: Path) -> None:
+    group_em_dir = tmp_path / "group-em"
+    builds: list = []
+    seen: list = []
+    rows = [_BoxRow("s-in", "in-repo", str(tmp_path)), _BoxRow("s-out", "elsewhere", "/some/other/repo")]
+    real_live_peers = watch.read_pass.live_peers
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("sessions"))
+        return real_live_peers(*args, **kwargs)
+
+    with mock.patch.object(watch.box_registry, "_group_em_dir", return_value=group_em_dir), mock.patch.object(
+        watch.box_registry, "local_box_id", return_value=_LOCAL
+    ), mock.patch.object(watch.read_pass.box_registry, "local_box_id", return_value=_LOCAL), mock.patch.object(
+        watch.remote_roster, "publish_due", _REAL_PUBLISH_DUE
+    ), mock.patch.object(
+        watch.read_pass, "box_wide_sessions", _REAL_BOX_WIDE_SESSIONS
+    ), mock.patch(
+        "coordinator_core.session.peer_roster.build_roster",
+        side_effect=lambda *a, **k: builds.append(k) or rows,
+    ), mock.patch.object(
+        watch.read_pass, "live_peers", spy
+    ), mock.patch.object(
+        watch.read_pass, "fetch_live_agents", side_effect=AssertionError("poll rebuilt the roster")
+    ), mock.patch.object(
+        watch, "_classify_all", side_effect=lambda repo, agents, **k: {a["sessionId"]: {"candidate": False} for a in agents}
+    ):
+        for _ in range(2):
+            assert watch.tick_once(str(tmp_path), "caller", stream=io.StringIO()) == 0
+    assert len(builds) == 2 and all(b.get("box_wide") is True and not b.get("repo_root") for b in builds)
+    assert all(isinstance(s, list) and len(s) == 2 for s in seen) and len(seen) == 2
+    published = json.loads((group_em_dir / "remote-roster" / f"{_LOCAL}.json").read_text(encoding="utf-8"))
+    assert {s["session_id"] for s in published["sessions"]} == {"s-in", "s-out"}
+
+
+def test_watch_key_folds_a_peer_key_naming_the_local_box_to_the_bare_session_id() -> None:
+    peer = {"sessionId": "s1", "box_id": "alias", "peerKey": f"{_LOCAL}:s1"}
+    assert watch._watch_key(peer, _LOCAL) == "s1"
+    assert watch._watch_key({**peer, "peerKey": "boxB:s1"}, _LOCAL) == "boxB:s1"

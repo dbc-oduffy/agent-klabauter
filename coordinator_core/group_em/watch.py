@@ -227,6 +227,7 @@ from coordinator_core import memo_corpus
 from coordinator_core.group_em import read_pass
 from coordinator_core.group_em import repo_root_arg
 from coordinator_core.group_em import send_pass
+from coordinator_core.group_em import session_registry
 from coordinator_core.group_em import watch_heartbeat
 from coordinator_core.group_em import watch_spool
 from coordinator_core.session.receiver_state import read_receiver_state
@@ -595,11 +596,13 @@ def _current_agents(
     group_em_session_id: Optional[str] = None,
     box_wide: bool = False,
     snapshot: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    sessions: Optional[list[dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """This tick's repo-filtered (or, `box_wide`, whole-box) peer set, with the watch's own side excluded.
 
     `snapshot` is the tick's one `read_pass.read_remote_snapshot()`: remote boxes' rows
     are merged from it so the rows and the reachability the GONE guard reads agree.
+    `sessions` is the tick's one `read_pass.box_wide_sessions()`; the local roster is not rebuilt.
 
     Sourced from `read_pass.fetch_live_agents` (-> `peer_roster.build_roster`,
     already case-folded `cwd` containment -- see that module's `_normalize_path`)
@@ -627,7 +630,8 @@ def _current_agents(
     exclude = [caller_session_id]
     if group_em_session_id is not None and group_em_session_id != caller_session_id:
         exclude.append(group_em_session_id)
-    return read_pass.live_peers(repo_root, exclude, box_wide, snapshot=snapshot)
+    extra = {} if sessions is None else {"sessions": sessions}
+    return read_pass.live_peers(repo_root, exclude, box_wide, snapshot=snapshot, **extra)
 
 
 def _watch_key(peer: Mapping[str, Any], local_id: str) -> Optional[str]:
@@ -643,7 +647,9 @@ def _watch_key(peer: Mapping[str, Any], local_id: str) -> Optional[str]:
     if not box_id or box_id == local_id:
         return session_id
     key = peer.get("peerKey")
-    return key if isinstance(key, str) and key else remote_identity.peer_key(box_id, session_id)
+    key = key if isinstance(key, str) and key else remote_identity.peer_key(box_id, session_id)
+    parsed_box, parsed_session = remote_identity.parse_key(key, local_id)
+    return parsed_session if parsed_box == local_id else key
 
 
 def _canonical_keys(prior: Optional[Mapping[str, Any]], local_id: str) -> dict[str, Any]:
@@ -674,6 +680,49 @@ def _is_transient_worker_peer(key: str, local_id: str) -> bool:
 
 def _box_of(key: str, local_id: str) -> str:
     return remote_identity.parse_key(key, local_id)[0]
+
+
+def _is_transport_key(key: str, local_id: str, note: Optional[Mapping[str, Any]] = None) -> bool:
+    """True for a key `remote_roster.is_transport_face` refuses, read from the key's id and its prior note's name and transport flag; never a session."""
+    face = {"sessionId": remote_identity.parse_key(key, local_id)[1]}
+    if isinstance(note, Mapping):
+        face.update({field: note.get(field) for field in ("name", "transport")})
+    return remote_roster.is_transport_face(face)
+
+
+def _pid_proven_dead(session_id: str) -> bool:
+    """True only when a registry row names this session and its pid is not running; no row is doubt, not death."""
+    try:
+        row = session_registry.find_registry_row(session_id)
+    except Exception:  # noqa: BLE001
+        return False
+    return row is not None and not session_registry.pid_alive(row.pid)
+
+
+def _local_read_loss(
+    prev: Mapping[str, Any],
+    cur: Mapping[str, Any],
+    local_id: str,
+    prev_names: Optional[Mapping[str, Any]] = None,
+    exempt: Iterable[str] = (),
+) -> tuple[frozenset, frozenset]:
+    """`(carry, dead)`: prior local keys to hold, and those a dead registry pid proves ended, when none is in `cur`.
+
+    invariant: two or more prior local keys all absent in one tick is a blind read, never a fleet ending together.
+    """
+    local = [
+        key
+        for key in prev
+        if _box_of(key, local_id) == local_id
+        and key not in exempt
+        and not _is_transient_worker_peer(key, local_id)
+        and not ((prev_names or {}).get(key) or {}).get("gone_reported")
+    ]
+    if not local or any(key in cur for key in local):
+        return frozenset(), frozenset()
+    dead = frozenset(key for key in local if _pid_proven_dead(remote_identity.parse_key(key, local_id)[1]))
+    carry = frozenset(local) - dead if len(local) >= 2 else frozenset()
+    return carry, dead
 
 
 def _held_boxes(
@@ -1294,8 +1343,12 @@ def poll_once(
     prev_names: Optional[dict[str, dict[str, Any]]] = None,
     prev_inbox_open: Optional[int] = None,
     box_wide: bool = False,
+    sessions: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[dict[str, bool], list[dict[str, Any]], dict[str, dict[str, Any]], int]:
     """One poll: classify, diff against `prev_parked`, emit PARKED and GONE lines.
+
+    `sessions` is the caller's already-built `read_pass.box_wide_sessions()`: the local roster
+    is read from it, never rebuilt.
 
     Returns `(parked_map, declinations, peer_notes, inbox_open)`: this tick's
     `{session_id: parked_bool}` -- the caller's new `prev_parked` -- this
@@ -1353,11 +1406,21 @@ def poll_once(
     snapshot = read_pass.read_remote_snapshot()
     prev_parked = _canonical_keys(prev_parked, local_id)
     prev_names = _canonical_keys(prev_names, local_id) if prev_names is not None else None
+    prev_parked = {
+        k: v for k, v in prev_parked.items() if not _is_transport_key(k, local_id, (prev_names or {}).get(k))
+    }
+    if prev_names is not None:
+        prev_names = {k: v for k, v in prev_names.items() if not _is_transport_key(k, local_id, v)}
     held = _held_boxes(prev_parked, snapshot, local_id)
     ended = read_pass.ended_keys(snapshot)
 
     agents = _current_agents(
-        repo_root, caller_session_id, group_em_session_id, box_wide=box_wide, snapshot=snapshot
+        repo_root,
+        caller_session_id,
+        group_em_session_id,
+        box_wide=box_wide,
+        snapshot=snapshot,
+        **({} if sessions is None else {"sessions": sessions}),
     )
     agents_by_id = {}
     for a in agents:
@@ -1373,10 +1436,20 @@ def poll_once(
     # A box whose snapshot could not be read this tick says nothing about its sessions:
     # carry each at its prior value so the differ sees no departure and the next
     # tick diffs against the last good read of that box.
+    blind_carry, proven_dead = _local_read_loss(
+        prev_parked, cur_parked, local_id, prev_names, (caller_session_id, group_em_session_id)
+    )
     for key, parked_before in prev_parked.items():
-        if key not in cur_parked and _box_of(key, local_id) in held:
-            cur_parked[key] = parked_before
+        if key not in cur_parked and (_box_of(key, local_id) in held or key in blind_carry):
             carried = (prev_names or {}).get(key)
+            if key in blind_carry:
+                since = (carried or {}).get("carry_since")
+                if not isinstance(since, (int, float)):
+                    since = now_epoch
+                if now_epoch - since >= _GONE_TOMBSTONE_TTL_SECONDS:
+                    continue
+                carried = {**(carried or {}), "carry_since": since}
+            cur_parked[key] = parked_before
             if carried is not None:
                 peer_notes[key] = dict(carried)
     # A re-park on an unchanged waiting_on+next is a handled park, not news. The
@@ -1420,7 +1493,7 @@ def poll_once(
                     cur_parked[session_id] = prev_parked[session_id]
                     peer_notes[session_id] = {**prior, "first_absent_at": first_absent}
                 continue
-        elif not prior.get("absent_ticks"):
+        elif not prior.get("absent_ticks") and session_id not in proven_dead:
             # First absent tick: carry the session so a one-tick blip is silent;
             # GONE fires only when it is absent on the next tick too.
             cur_parked[session_id] = prev_parked[session_id]
@@ -2260,6 +2333,8 @@ def tick_once(
     tick_now = now if now is not None else datetime.now(timezone.utc)
 
     try:
+        sessions = read_pass.box_wide_sessions()
+        remote_roster.publish_due(sessions=sessions)
         # `prev_inbox_open=None`: a single-tick wake carries no memory
         # across wakes (same posture as `prev_parked` in the module
         # docstring's CONCURRENT WAKES note) and there is no on-disk carry
@@ -2275,6 +2350,7 @@ def tick_once(
             group_em_session_id=group_em_session_id,
             prev_names=load_prev_peers(repo_root),
             box_wide=box_wide,
+            sessions=sessions,
         )
     except Exception:
         try:

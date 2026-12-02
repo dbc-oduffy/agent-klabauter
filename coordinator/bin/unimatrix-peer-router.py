@@ -774,11 +774,18 @@ def not_delivered(reply):
     return str(reply or "").lstrip().startswith(NOT_DELIVERED_PREFIXES)
 
 
-def _native_receipt(peer, reply):
-    if isinstance(reply, dict) and isinstance(reply.get("msg_id"), str) and reply["msg_id"].strip():
+def _native_receipt(peer, reply) -> dict:
+    """Receipt row for a native-vendor adapter reply: ok on a queued/written flag with a msg_id or an accepted native push, else a refusal."""
+    if isinstance(reply, dict) and reply.get("ok") is not False:
+        has_id = isinstance(reply.get("msg_id"), str) and bool(reply["msg_id"].strip())
+        native_push = reply.get("written") is True and reply.get("delivery_state") == "delivered-native"
         for state in ("queued", "written"):
-            if reply.get(state) is True and reply.get("ok") is not False:
-                receipt = {"ok": True, state: True, "msg_id": reply["msg_id"]}
+            if reply.get(state) is True and (has_id or (state == "written" and native_push)):
+                receipt = {"ok": True, state: True}
+                if has_id:
+                    receipt["msg_id"] = reply["msg_id"]
+                if isinstance(reply.get("delivery_state"), str) and reply["delivery_state"].strip():
+                    receipt["delivery_state"] = reply["delivery_state"]
                 if state == "queued":
                     for key in ("custody", "delivers_on"):
                         if isinstance(reply.get(key), str) and reply[key].strip():

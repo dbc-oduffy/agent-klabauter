@@ -864,3 +864,29 @@ def test_live_peers_refuses_unreadable_reads_drops_sandboxes_and_excluded_ids() 
     assert [p["sessionId"] for p in peers] == ["b"]
     assert fetch.call_args.kwargs["raise_on_failure"] is True
     assert fetch.call_args.kwargs["raise_on_empty_snapshot"] is True
+
+
+def test_live_peers_drops_local_transport_faces() -> None:
+    local = [
+        _agent("peer-1", "busy"),
+        _agent("peer-unimatrix-transport-x-41156", "idle"),
+        {**_agent("t2"), "name": "unimatrix-transport-x-on-y"},
+    ]
+    peers = _live_peers({}, local_agents=local)
+    assert [p["sessionId"] for p in peers] == ["peer-1"]
+    assert not any("unimatrix-transport" in str(p) for p in peers)
+
+
+def test_live_peers_with_sessions_filters_by_repo_and_never_builds_the_roster() -> None:
+    rows = [
+        {"session_id": "in", "name": "n", "cwd": REPO_ROOT, "status": "idle"},
+        {"session_id": "out", "name": "n", "cwd": "/elsewhere", "status": "idle"},
+        {"session_id": "peer-unimatrix-transport-x-1", "name": "n", "cwd": REPO_ROOT, "status": "idle"},
+    ]
+    with mock.patch.object(read_pass.peer_roster, "build_roster", side_effect=AssertionError), mock.patch.object(
+        read_pass.box_registry, "local_box_id", return_value="boxA"
+    ):
+        scoped = read_pass.live_peers(REPO_ROOT, sessions=rows, include_remote=False)
+        wide = read_pass.live_peers(REPO_ROOT, box_wide=True, sessions=rows, include_remote=False)
+    assert [p["sessionId"] for p in scoped] == ["in"]
+    assert [p["sessionId"] for p in wide] == ["in", "out"]

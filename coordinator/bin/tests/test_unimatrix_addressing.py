@@ -108,3 +108,50 @@ def test_foreign_box_suffix_folds_a_muse_owned_stem():
 def test_foreign_box_suffix_over_two_muse_owners_resolves_to_none():
     cands = [("muse-a", MUSE_OWNER, "muse-a"), ("muse-a", ("peer", "muse", "m2"), "muse-a")]
     assert addressing.fold_unique("muse-a.Machine-b", cands, own_box="mac-mini") == (None, ["muse-a"])
+
+
+MUSE_A = "01a2319b-0000-7000-8000-000000000001"
+MUSE_B = "01a2319b-ffff-7000-8000-000000000002"
+
+
+def _router_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("addr_router", BIN / "unimatrix-peer-router.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _muse_row(directory, filename, target, endpoint, vendor="muse", name=None):
+    import json
+    import os
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / filename).write_text(json.dumps({
+        "pid": os.getpid(), "name": name or f"repo-{filename}", "messagingSocketPath": endpoint,
+        "vendor": vendor, "target": target}), encoding="utf-8")
+
+
+def test_muse_projects_its_session_id_prefix_and_other_vendors_do_not():
+    from _unimatrix import protocol
+    row = {"name": "n", "vendor": "muse", "target": MUSE_A}
+    assert protocol.projected_addresses(row) == [MUSE_A, "muse-01a2319b"]
+    assert protocol.projected_addresses({**row, "aliases": ["muse-" + MUSE_A]}) == [
+        MUSE_A, "muse-" + MUSE_A, "muse-01a2319b"]
+    assert "muse-01a2319b" not in protocol.projected_addresses({**row, "vendor": "mistral"})
+    assert protocol.projected_addresses({**row, "target": "01a2319b"}) == []
+
+
+def test_resolve_sender_resolves_one_live_muse_prefix_and_refuses_two_sharing_it(tmp_path):
+    r = _router_module().Router([], sessions_dir=tmp_path / "s", state_dir=tmp_path / "state")
+    _muse_row(tmp_path / "s", "a.json", MUSE_A, "ep-a")
+    assert r.resolve_sender("muse-01a2319b") == "ep-a"
+    _muse_row(tmp_path / "s", "b.json", MUSE_B, "ep-b")
+    assert r.resolve_sender("muse-01a2319b", "fallback") == ""
+    assert r.resolve_sender(MUSE_A) == "ep-a"
+
+
+def test_two_muses_sharing_a_prefix_fold_to_none_for_the_prefix_and_one_for_the_full_id():
+    cands = [(a, ("peer", "muse", n), a) for n, rows in (("m1", [MUSE_A, "muse-01a2319b"]), ("m2", [MUSE_B, "muse-01a2319b"]))
+             for a in rows]
+    assert addressing.fold_unique("muse-01a2319b", cands, own_box="mac-mini")[0] is None
+    assert addressing.fold_unique(MUSE_A, cands, own_box="mac-mini")[0] is not None

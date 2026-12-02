@@ -237,7 +237,15 @@ def model_usages(calls: list[dict], default_model: str | None, rates_for) -> tup
     )
 
 
-ESTIMATED_RATES = {"mistral-large": (0.5, 1.5)}
+# external-constraint: Mistral list rates, USD per million tokens (input, output), https://mistral.ai/pricing;
+# first matching prefix wins, so devstral-small precedes devstral.
+ESTIMATED_RATES = {
+    "mistral-large": (0.5, 1.5),
+    "mistral-medium": (0.4, 2.0),
+    "mistral-small": (0.1, 0.3),
+    "devstral-small": (0.1, 0.3),
+    "devstral": (0.4, 2.0),
+}
 
 
 def estimated_rates(model: str) -> object | None:

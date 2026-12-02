@@ -241,6 +241,50 @@ def fetch_live_agents(
     ]
 
 
+def box_wide_sessions() -> list[dict[str, Any]]:
+    """The box-wide live roster as `PeerRow` dicts, refusing an unreadable or empty snapshot (raises).
+
+    One build serves a tick's publish and its poll: pass the result as `sessions=` to
+    `remote_roster.publish_due` and `live_peers`.
+    """
+    import dataclasses
+
+    return [
+        dataclasses.asdict(row)
+        for row in peer_roster.build_roster(
+            box_wide=True, raise_on_failure=True, raise_on_empty_snapshot=True
+        )
+    ]
+
+
+def _cwd_within_repo(cwd: Optional[str], repo_root: str) -> bool:
+    """True when ``cwd`` is ``repo_root`` or beneath it, compared on realpath-normalised paths."""
+    if not cwd:
+        return False
+
+    def norm(path: str) -> str:
+        return os.path.normcase(os.path.normpath(os.path.realpath(path)))
+
+    norm_cwd, norm_root = norm(cwd), norm(repo_root)
+    return norm_cwd == norm_root or norm_cwd.startswith(norm_root + os.sep)
+
+
+def agents_from_sessions(
+    sessions: Iterable[Mapping[str, Any]], repo_root: str, box_wide: bool = False
+) -> list[dict[str, Any]]:
+    """`fetch_live_agents`' row shape from already-built box-wide rows, repo-filtered by the same cwd predicate as `peer_roster` unless `box_wide`."""
+    return [
+        {
+            "sessionId": row.get("session_id"),
+            "status": row.get("status"),
+            "cwd": row.get("cwd"),
+            "name": row.get("name"),
+        }
+        for row in sessions
+        if box_wide or _cwd_within_repo(row.get("cwd"), repo_root)
+    ]
+
+
 def read_remote_snapshot(directory: Optional[Path] = None) -> dict[str, dict[str, Any]]:
     """``remote_roster.read_snapshot`` over the primary ``state/group-em``; ``{}`` on any failure.
 
@@ -328,6 +372,7 @@ def live_peers(
     box_wide: bool = False,
     include_remote: bool = True,
     snapshot: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    sessions: Optional[Iterable[Mapping[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """The live roster both `watch` and `idle_report` enumerate peers from.
 
@@ -340,17 +385,24 @@ def live_peers(
     `read_remote_snapshot()`) their own box id and `remote: True`. The local-registry
     refusals above guard the local read only; an unreachable remote box contributes no
     rows, and a caller diffing ticks must hold its sessions (see `unreachable_boxes`).
+
+    `sessions` is the caller's already-built `box_wide_sessions()` rows, used in place of a
+    roster build (never refetched); the refusals above were the caller's at build time.
     """
-    agents = fetch_live_agents(
-        repo_root,
-        raise_on_failure=True,
-        raise_on_empty_snapshot=True,
-        **({"box_wide": True} if box_wide else {}),
-    )
+    if sessions is not None:
+        agents = agents_from_sessions(sessions, repo_root, box_wide)
+    else:
+        agents = fetch_live_agents(
+            repo_root,
+            raise_on_failure=True,
+            raise_on_empty_snapshot=True,
+            **({"box_wide": True} if box_wide else {}),
+        )
     local_id = box_registry.local_box_id()
     agents = [
         dict(agent, box_id=local_id, nameAtBox=_box_labelled_name(agent.get("name"), local_id))
         for agent in agents
+        if remote_roster.is_top_level_row(agent)
     ]
     for agent in agents:
         sid = agent.get("sessionId")

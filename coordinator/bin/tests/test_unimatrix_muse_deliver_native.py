@@ -1,0 +1,192 @@
+"""Muse deliver pushes through `muse session-message send` first; the receipt names the real delivery state."""
+import asyncio
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+BIN = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("unimatrix_send_c7", BIN / "unimatrix-send.py")
+us = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(us)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(BIN))
+    from _unimatrix.adapters import muse
+    sid = str(uuid.uuid4())
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "native"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "coord"))
+    monkeypatch.setenv("MUSE_SESSION_ID", sid)
+    monkeypatch.setenv("MUSE_THREAD_ID", sid)
+    record = muse._native_record(sid)
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"schema_version": 1, "session_id": sid, "target_eligibility": "message_capable",
+                                  "process_generation_hint": f"pid={os.getpid()}"}))
+    state = {"accept": True, "calls": []}
+
+    def run(argv, **kwargs):
+        state["calls"].append((argv, kwargs))
+        if argv[1:2] == ["sessions"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"sessions": [{"sessionId": sid, "openedBy": "tui"}]}))
+        if state["accept"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(
+                {"status": "accepted", "target_verification": "verified_linux_registered_process"}))
+        return subprocess.CompletedProcess(argv, 1, json.dumps({"status": "refused"}))
+
+    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setattr(muse.subprocess, "run", run)
+    return muse, sid, state
+
+
+def enroll(muse, sid):
+    muse.handle_hook({"hook_event_name": "SessionStart", "session_id": sid}, lambda out: None)
+
+
+def send(muse, sid, text="nonce"):
+    return asyncio.run(muse.deliver({"target": sid, "source_name": "codex.box"}, text))
+
+
+def test_accepted_native_send_is_delivered_native_with_body_on_stdin(env):
+    muse, sid, state = env
+    enroll(muse, sid)
+    receipt = send(muse, sid)
+    argv, kwargs = [c for c in state["calls"] if c[0][1:2] == ["session-message"]][0]
+    assert argv[1:] == ["session-message", "send", "--target", sid, "--json"]
+    assert kwargs["input"] == b"[unimatrix from codex.box] nonce"
+    assert receipt["delivery_state"] == "delivered-native" and receipt["written"] is True
+    assert receipt["target_verification"] == "verified_linux_registered_process"
+    assert not (muse._legs() / f"{sid}.queue").exists()
+
+
+def test_refused_native_send_falls_back_to_queue_with_custody(env):
+    muse, sid, state = env
+    enroll(muse, sid)
+    state["accept"] = False
+    receipt = send(muse, sid)
+    assert receipt["delivery_state"] == "queued-until-next-turn" and receipt["queued"] is True
+    assert receipt["custody"] and Path(receipt["custody"]).is_file()
+    assert (muse._legs() / f"{sid}.queue").is_file()
+    assert "refused" in receipt["native_refused"]
+
+
+def test_hooks_not_live_and_native_refused_is_not_receiving(env):
+    muse, sid, state = env
+    state["accept"] = False
+    reply = send(muse, sid)
+    assert isinstance(reply, str) and reply.startswith("delivery failed: not-receiving")
+    assert "not enrolled" in reply
+
+
+def test_native_accepted_without_hooks_still_delivers(env):
+    muse, sid, state = env
+    assert send(muse, sid)["delivery_state"] == "delivered-native"
+
+
+def test_non_accepted_status_is_a_refusal_even_on_exit_zero(env, monkeypatch):
+    muse, sid, state = env
+    enroll(muse, sid)
+    monkeypatch.setattr(muse.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(
+        argv, 0, json.dumps({"status": "pending"})))
+    assert send(muse, sid)["delivery_state"] == "queued-until-next-turn"
+
+
+class _Router:
+    ROUTER_ENDPOINT_SEED = "x"
+
+    def __init__(self, resp):
+        self.resp = resp
+
+    def endpoint_path(self, seed, d=None):
+        return "ctl"
+
+    def request_line(self, ctl, req):
+        return self.resp
+
+
+def _send(monkeypatch, resp, to, relay=None):
+    monkeypatch.setattr(us, "_router", lambda: _Router(resp))
+    if relay is not None:
+        monkeypatch.setattr(us, "_mirror_name", lambda n: n)
+        monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: relay)
+    return us.main(["--to", to, "hi"])
+
+
+@pytest.mark.parametrize("resp", [
+    {"ok": True, "written": True, "msg_id": "m", "delivery_state": "delivered-native"},
+    {"ok": True, "written": True, "msg_id": "m"},
+])
+def test_local_muse_send_never_says_reached_and_names_state(monkeypatch, capsys, resp):
+    rc = _send(monkeypatch, {**resp, "reached": "muse-abcdef12", "reached_box": "gipsy"}, "muse-abcdef12")
+    out = capsys.readouterr().out
+    assert rc == 0 and "reached" not in out
+    assert ("delivered-native" if "delivery_state" in resp else "delivery state not reported") in out
+
+
+def test_cross_box_ssh_muse_send_never_says_reached(monkeypatch, capsys):
+    rc = _send(monkeypatch, {"ok": True, "written": True, "msg_id": "m", "reached": "muse-01a2319b.gipsy",
+                             "reached_box": "gipsy"}, "muse-01a2319b.gipsy",
+               relay={"ok": True, "box": "gipsy", "transport": "ssh", "injected": True, "reached_session": "s1"})
+    out = capsys.readouterr().out
+    assert rc == 0 and "reached" not in out and "delivery state not reported" in out
+    assert "[box gipsy, transport ssh]" in out
+
+
+def test_queued_muse_receipt_names_next_prompt_delivery_and_custody(monkeypatch, capsys):
+    rc = _send(monkeypatch, {"ok": True, "queued": True, "msg_id": "m", "delivers_on": "next-prompt",
+                             "custody": "/c/m.queued"}, "muse-abc")
+    out = capsys.readouterr().out
+    assert rc == 0 and "queued for muse-abc" in out and "next prompt" in out and "/c/m.queued" in out and "reached" not in out
+
+
+def test_non_muse_cross_box_send_keeps_its_reached_note(monkeypatch, capsys):
+    rc = _send(monkeypatch, {"ok": True, "written": True, "msg_id": "m", "reached": "fe", "reached_box": "machine-a"},
+               "fe", relay={"ok": True, "box": "machine-a", "transport": "ssh", "injected": True, "reached_session": "s1"})
+    assert rc == 0 and "delivered to fe (reached fe on machine-a)" in capsys.readouterr().out
+
+
+def test_queued_path_delay_is_bound_to_the_next_prompt_hook(env, capsys):
+    """A queued message sits untouched until the UserPromptSubmit hook drains it: delay = idle time to next turn."""
+    muse, sid, state = env
+    enroll(muse, sid)
+    state["accept"] = False
+    receipt = send(muse, sid)
+    drained = []
+    muse.handle_hook({"hook_event_name": "SessionStart", "session_id": sid}, drained.append)
+    assert not drained and (muse._legs() / f"{sid}.queue").is_file()
+    muse.handle_hook({"hook_event_name": "UserPromptSubmit", "session_id": sid}, drained.append)
+    assert drained and "nonce" in json.dumps(drained)
+    assert (muse._custody_dir() / f"{receipt['msg_id']}.delivered").is_file()
+    assert not (muse._legs() / f"{sid}.queue").exists()
+
+
+def test_cross_box_muse_prefix_send_is_worded_by_delivery_state_from_the_far_row(monkeypatch, capsys):
+    rc = _send(monkeypatch, {"ok": True, "written": True, "msg_id": "m", "reached": "muse-01a2319b.gipsy",
+                             "reached_box": "gipsy"}, "muse-01a2319b.gipsy",
+               relay={"ok": True, "box": "gipsy", "transport": "ssh", "injected": True, "reached_session": "s1",
+                      "delivery_state": "delivered-native"})
+    out = capsys.readouterr().out
+    assert rc == 0 and "delivered to muse-01a2319b.gipsy: delivered-native" in out
+    assert "reached" not in out and "not reported" not in out
+
+
+def test_a_far_row_that_refused_the_muse_push_stays_a_refusal_with_exit_one(monkeypatch, capsys):
+    rc = _send(monkeypatch, {"ok": True, "written": True, "msg_id": "m", "reached": "muse-01a2319b.gipsy"},
+               "muse-01a2319b.gipsy",
+               relay={"ok": False, "error": "relay: delivery failed: not-receiving: Muse root is not enrolled"})
+    cap = capsys.readouterr()
+    assert rc == 1 and cap.err.startswith("undelivered:") and "delivered-native" not in cap.out
+
+
+def test_muse_route_pattern_takes_a_full_uuid_or_an_eight_hex_prefix_only():
+    for ok in ("muse-01a2319b", "muse-01a2319b.gipsy", "muse-01a2319b-0000-4000-8000-000000000001.gipsy"):
+        assert us._MUSE_ROUTE.match(ok)
+    for bad in ("muse-01a2319", "muse-01a2319bc", "xmuse-01a2319b", "muse-01a2319b-0000"):
+        assert not us._MUSE_ROUTE.match(bad)

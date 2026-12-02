@@ -404,3 +404,88 @@ def test_ended_carries_through_fs_mirror_and_ok_false(tmp_path, monkeypatch):
     far.unlink()
     assert rr.refresh_box(d, box, now=NOW + 1) is False
     assert _published(d, "box-a")["ended"] == ended
+
+
+def test_transport_face_rows_are_not_top_level():
+    assert rr.is_top_level_row(_row("m1")) is True
+    assert rr.is_top_level_row(_row("peer-unimatrix-transport-x-41156")) is False
+    assert rr.is_top_level_row(_row("m2", name="unimatrix-transport-x-on-y")) is False
+    assert rr.is_top_level_row(_row("m3", transport=True)) is False
+    assert rr.is_top_level_row({"sessionId": "peer-unimatrix-transport-x-1"}) is False
+    assert rr.is_top_level_row(_row("m4", name="unimatrix-transporter")) is True
+
+
+def test_is_transport_face_names_each_face_and_spares_roles_and_sessions():
+    assert rr.is_transport_face(_row("peer-unimatrix-transport-x-41156")) is True
+    assert rr.is_transport_face(_row("m2", name="unimatrix-transport-x-on-y")) is True
+    assert rr.is_transport_face(_row("m3", transport=True)) is True
+    assert rr.is_transport_face({"sessionId": "peer-unimatrix-transport-x-1"}) is True
+    assert rr.is_transport_face(_row("m1")) is False
+    assert rr.is_transport_face(_row("m4", name="unimatrix-transporter")) is False
+    assert rr.is_transport_face(_row("m5", role="subagent")) is False
+    assert rr.is_top_level_row(_row("m5", role="subagent")) is False
+    assert rr.is_transport_face("not-a-row") is False
+
+
+def test_publish_local_drops_transport_face_rows(tmp_path):
+    d = _primary(tmp_path)
+    rows = [_row("m1"), _row("peer-unimatrix-transport-x-41156"), _row("m3", name="unimatrix-transport-x-on-y")]
+    assert rr.publish_local(d, rows, now=NOW, local_id="box-me") is True
+    assert [s["session_id"] for s in _published(d)["sessions"]] == ["m1"]
+
+
+def test_publish_due_writes_when_absent_or_stale_and_skips_when_fresh(tmp_path, monkeypatch):
+    from coordinator_core.session import peer_roster
+    import dataclasses
+
+    @dataclasses.dataclass
+    class _R:
+        session_id: str
+        name: str = "n"
+        cwd: str = "/c"
+        status: str = "idle"
+        address: str = "a"
+        role: str = None
+        pid: int = 9
+
+    monkeypatch.setattr(peer_roster, "build_roster", lambda box_wide=False: [_R("m1"), _R("peer-unimatrix-transport-z-1")])
+    d = _primary(tmp_path)
+    assert rr.publish_due(d, now=NOW, local_id="box-me") is True
+    raw = _published(d)
+    assert "ended" in raw and [s["session_id"] for s in raw["sessions"]] == ["m1"]
+    assert rr.publish_due(d, now=NOW + 1, local_id="box-me") is False
+    assert _published(d)["fetched_at"] == NOW
+    assert rr.publish_due(d, now=NOW + rr.REFRESH_INTERVAL_S + 1, local_id="box-me") is True
+    assert rr.publish_due(d, now=NOW, local_id="local") is False
+    assert _published(d)["fetched_at"] == NOW + rr.REFRESH_INTERVAL_S + 1
+
+
+def test_publish_due_builds_the_harness_roster_once_on_stale_and_never_on_fresh_or_given_rows(tmp_path, monkeypatch):
+    from coordinator_core.session import peer_roster
+
+    calls = []
+    monkeypatch.setattr(peer_roster, "build_roster", lambda box_wide=False: calls.append(box_wide) or [])
+    d = _primary(tmp_path)
+    assert rr.publish_due(d, now=NOW, local_id="box-me") is True
+    assert calls == [True]
+    assert rr.publish_due(d, now=NOW + 1, local_id="box-me") is False
+    assert calls == [True]
+    stale = NOW + rr.REFRESH_INTERVAL_S + 1
+    assert rr.publish_due(d, now=stale, local_id="box-me", sessions=[_row("m1")]) is True
+    assert calls == [True]
+    assert [s["session_id"] for s in _published(d)["sessions"]] == ["m1"]
+
+
+def test_publish_due_on_a_stale_snapshot_with_given_rows_does_not_rebuild(tmp_path, monkeypatch):
+    from coordinator_core.session import peer_roster
+
+    def _no_respawn(*_a, **_k):
+        raise AssertionError("publish_due rebuilt the roster for given rows")
+
+    monkeypatch.setattr(peer_roster, "build_roster", _no_respawn)
+    d = _primary(tmp_path)
+    assert rr.publish_due(d, now=NOW, local_id="box-me", sessions=[_row("m0")]) is True
+    stale = NOW + rr.REFRESH_INTERVAL_S + 1
+    rows = [_row(f"m{i}") for i in range(200)]
+    assert rr.publish_due(d, now=stale, local_id="box-me", sessions=rows) is True
+    assert len(_published(d)["sessions"]) == 200

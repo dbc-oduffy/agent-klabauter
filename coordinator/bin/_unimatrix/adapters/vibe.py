@@ -116,8 +116,11 @@ def identity_context(name, degraded=None) -> str:
             f"{send} --to <name> '<message>'. To list peers: {send} --list.")
 
 
-def live_sender(env=None, *, parent_of=None):
-    """Find the unique live Vibe root whose process owns the calling shell."""
+def live_sender(env=None, *, parent_of=None) -> str | None:
+    """Find the unique live Vibe root whose process owns the calling shell.
+
+    When several live sessions share that owning process, the shell's own VIBE_SESSION_ID picks among them
+    only if it names one of them; otherwise the root is ambiguous and the result is None."""
     roots = {}
     for sid, owner in _live_roots(env):
         roots.setdefault(owner, []).append(sid)
@@ -128,7 +131,10 @@ def live_sender(env=None, *, parent_of=None):
     for _ in range(16):
         if pid in roots:
             sessions = roots[pid]
-            return sessions[0] if len(sessions) == 1 else None
+            if len(sessions) == 1:
+                return sessions[0]
+            named = own_session(env)
+            return named if named in sessions else None
         if pid is None:
             break
         pid = step(pid)

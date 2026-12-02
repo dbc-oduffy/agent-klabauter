@@ -57,8 +57,12 @@ log = None
 
 
 def settings_home():
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(env) if env else Path.home() / ".coordinator-claude-settings"
+    env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale else Path(env)
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def default_key():
@@ -452,18 +456,43 @@ def parse_mux_args(argv):
     return a
 
 
-def mux_add_frame(name, pid, endpoint):
+def _mux_entry_text(base, pid, endpoint) -> str:
+    """invariant: a shared-pid session (Muse) registers `<pid>.<tag>.json`; match by endpoint, else FileNotFoundError."""
+    paths = [os.path.join(base, f"{pid}.json"), *sorted(glob.glob(os.path.join(glob.escape(base), f"{pid}.*.json")))]
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read().strip()
+            row = json.loads(text)
+        except (OSError, ValueError):
+            continue
+        if isinstance(row, dict) and row.get("messagingSocketPath") == endpoint:
+            return text
+    raise FileNotFoundError(f"no registry entry for pid {pid} carries endpoint {endpoint!r}")
+
+
+def _mux_key_path(base, pid, endpoint) -> str:
+    """invariant: only the endpoint-named key is the session's key; a sibling's key is never substituted."""
+    exact = os.path.join(base, _roster().key_name(pid, endpoint))
+    if not os.path.isfile(exact):
+        raise FileNotFoundError(f"no key named for endpoint {endpoint!r} under pid {pid}")
+    return exact
+
+
+def mux_add_frame(name, pid, endpoint) -> "dict | None":
     """The `add` frame for one session, or None (logged) when its entry cannot be carried under `name`."""
     base = os.path.expanduser(SESSIONS)
+    step = "entry"
     try:
-        with open(os.path.join(base, f"{pid}.json"), encoding="utf-8") as fh:
-            entry = fh.read().strip()
-        (key_path,) = glob.glob(os.path.join(base, f"{pid}.*.key"))
+        entry = _mux_entry_text(base, pid, endpoint)
+        step = "key"
+        key_path = _mux_key_path(base, pid, endpoint)
         with open(key_path, encoding="utf-8") as fh:
             key = fh.read().strip()
+        step = "entry check"
         refusal = entry_refusal(json.loads(entry), argparse.Namespace(name=name, deliver_endpoint=endpoint))
-    except (OSError, ValueError, TypeError):
-        log.write(f"mux: {name} pid {pid} unreadable; skipped\n")
+    except (OSError, ValueError, TypeError) as e:
+        log.write(f"mux: {name} pid {pid} unreadable at {step} ({type(e).__name__}: {e}); skipped\n")
         return None
     if refusal:
         log.write(f"mux: {name} refused: {refusal}\n")
