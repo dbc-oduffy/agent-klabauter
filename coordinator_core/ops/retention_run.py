@@ -3,7 +3,8 @@
 Fired detached from the SessionStart async dispatcher and from the memory governor
 (`spawn_if_due`), also runnable as `python retention_run.py [--force]`. One run applies, in
 order: the transcript retention rule (`cruft_sweep`, live sessions exempt), the regenerable
-cache caps (`cache_caps`), then the Temp/claude per-session prune (`prune_claude_temp`).
+cache caps (`cache_caps`), the Temp/claude per-session prune (`prune_claude_temp`), then the
+aged uncommitted `state/warp` run prune (`state_run_prune`).
 
 A stamp file in the Claude home debounces real runs; the stamp is written only when the run
 finished, so a failed run retries. A lock file keeps two runs from overlapping. Unresolved
@@ -25,6 +26,7 @@ LOCK_STALE_SECONDS = 3600
 STAMP_NAME = ".retention-stamp"
 LOCK_NAME = ".retention-lock"
 _SCRIPT = "coordinator_core/ops/retention_run.py"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _home(claude_home: "Optional[Path]") -> Path:
@@ -89,8 +91,12 @@ def run_retention(
     live_session_ids: "Optional[frozenset]" = None,
     apply: bool = True,
     force: bool = False,
+    repo_root: "Optional[Path]" = None,
 ) -> dict:
-    """Run transcript retention, cache caps and the Temp/claude prune once.
+    """Run transcript retention, cache caps, the Temp/claude prune and the aged `state/warp` run prune once.
+
+    The run prune only runs when `claude_home` is None and sets `state_run_files`; `repo_root`
+    defaults to this checkout.
 
     `live_session_ids=None` resolves the box-wide live set; an unresolvable set keeps every
     transcript and the Temp/claude root. Returns `{"ran": bool, ...}`; `ran` is False when the
@@ -127,6 +133,12 @@ def run_retention(
                 from coordinator_core.ops import prune_claude_temp
 
                 prune_claude_temp.prune("", live_session_ids=live)
+            if apply and claude_home is None:
+                from coordinator_core.ops import state_run_prune
+
+                result["state_run_files"] = state_run_prune.prune(
+                    _REPO_ROOT if repo_root is None else repo_root, now=now, apply=True
+                )["files"]
             result["ran"] = True
             if apply:
                 (home / STAMP_NAME).touch()

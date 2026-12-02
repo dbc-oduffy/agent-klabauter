@@ -190,3 +190,78 @@ def test_guard_scans_a_900_row_emitted_script_under_twenty_ms() -> None:
             bwua._handler(payload)
         timings.append((time.thread_time_ns() - started) / 5e6)
     assert statistics.median(timings) < 20, timings
+
+
+def _install_plugin(config: Path, key: str, agents: dict, *, cached: bool = True) -> None:
+    import json
+
+    plugins = config / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    plugin, _, marketplace = key.partition("@")
+    root = (plugins / "cache" / marketplace / plugin / "1.0.0") if cached else (plugins / marketplace / plugin)
+    (root / "agents").mkdir(parents=True)
+    for name, model in agents.items():
+        (root / "agents" / f"{name}.md").write_text(f"---\nname: {name}\nmodel: {model}\n---\nb\n", encoding="utf-8")
+    record = plugins / "installed_plugins.json"
+    data = json.loads(record.read_text(encoding="utf-8")) if record.exists() else {"version": 2, "plugins": {}}
+    data["plugins"][key] = [{"scope": "user", "installPath": str(plugins / "cache" / marketplace / plugin / "1.0.0")}]
+    record.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.fixture
+def _config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    config = tmp_path / "claude-config"
+    config.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    return config
+
+
+_PLUGIN_SCRIPT = (
+    "export const meta = {name: 'n', description: 'd'};\n"
+    "await agent('a', {agentType: 'game-dev:staff-game-dev'});\n"
+)
+
+
+def _model_default_lines(script: str) -> list:
+    from coordinator_core.ops._workflow_contract import run_checks
+
+    return [f.line for f in run_checks(script) if f.code == "agent-model-default"]
+
+
+def test_an_installed_plugin_agent_pinning_its_model_is_not_a_model_default(_config: Path) -> None:
+    _install_plugin(_config, "game-dev@mkt", {"staff-game-dev": "opus"})
+    assert bwua._resolve_call_site_tier("game-dev:staff-game-dev") == "opus"
+    assert _model_default_lines(_PLUGIN_SCRIPT) == []
+
+
+def test_a_plugin_agent_resolves_from_the_marketplace_dir_when_the_install_path_is_gone(_config: Path) -> None:
+    _install_plugin(_config, "game-dev@mkt", {"staff-game-dev": "opus"}, cached=False)
+    assert bwua._resolve_call_site_tier("game-dev:staff-game-dev") == "opus"
+
+
+def test_an_uninstalled_or_unknown_plugin_agent_still_resolves_to_none(_config: Path) -> None:
+    _install_plugin(_config, "game-dev@mkt", {"staff-game-dev": "opus"})
+    assert bwua._resolve_call_site_tier("nope:staff-game-dev") is None
+    assert bwua._resolve_call_site_tier("game-dev:missing") is None
+    assert bwua._resolve_call_site_tier("game-dev:../x") is None
+    assert _model_default_lines(_PLUGIN_SCRIPT.replace("game-dev:", "nope:")) == [2]
+
+
+def test_an_absent_installed_plugins_record_resolves_to_none(_config: Path) -> None:
+    assert bwua._resolve_call_site_tier("game-dev:staff-game-dev") is None
+    assert _model_default_lines(_PLUGIN_SCRIPT) == [2]
+
+
+def test_coordinator_ids_keep_the_doctrine_path_and_plugin_resolution_spawns_nothing(
+    _config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    def _boom(*a, **k):
+        raise AssertionError("spawned")
+
+    monkeypatch.setattr(subprocess, "Popen", _boom)
+    _install_plugin(_config, "game-dev@mkt", {"worker": "haiku"})
+    assert bwua._resolve_call_site_tier("coordinator:worker") == "opus"
+    assert bwua._resolve_call_site_tier("game-dev:worker") == "haiku"
+    assert bwua._resolve_call_site_tier("worker") == "opus"

@@ -9,6 +9,8 @@ import time
 import uuid
 from pathlib import Path
 
+import pytest
+
 from coordinator_core.ops import retention_run
 
 MB = 1024 * 1024
@@ -90,6 +92,41 @@ def test_apply_false_deletes_nothing_and_does_not_stamp(tmp_path):
     )
     assert old.exists()
     assert not (home / retention_run.STAMP_NAME).exists()
+
+
+def _stub_other_legs(monkeypatch, home):
+    from coordinator_core.ops import cache_caps, prune_claude_temp
+
+    monkeypatch.setattr(retention_run, "_home", lambda _h: home)
+    monkeypatch.setattr(retention_run, "_transcripts", lambda *_a: (0, 0))
+    monkeypatch.setattr(cache_caps, "apply_caps", lambda **_k: [])
+    monkeypatch.setattr(prune_claude_temp, "prune", lambda *_a, **_k: None)
+
+
+def test_default_home_run_prunes_state_runs_and_reports_the_count(tmp_path, monkeypatch):
+    from coordinator_core.ops import state_run_prune
+
+    _stub_other_legs(monkeypatch, tmp_path / "home")
+    seen = []
+    monkeypatch.setattr(
+        state_run_prune, "prune",
+        lambda root, now=None, apply=True: seen.append((root, apply)) or {"files": 3, "runs": 1},
+    )
+    out = retention_run.run_retention(live_session_ids=frozenset(), force=True, repo_root=tmp_path)
+    assert out["ran"] is True and out["state_run_files"] == 3
+    assert seen == [(tmp_path, True)]
+
+
+def test_fixture_home_and_apply_false_skip_the_state_run_prune(tmp_path, monkeypatch):
+    from coordinator_core.ops import state_run_prune
+
+    _stub_other_legs(monkeypatch, tmp_path / "home")
+    monkeypatch.setattr(state_run_prune, "prune", lambda *_a, **_k: pytest.fail("pruned"))
+    fixture = retention_run.run_retention(
+        claude_home=tmp_path / "home", temp_root=tmp_path / "t", live_session_ids=frozenset(), force=True,
+    )
+    dry = retention_run.run_retention(live_session_ids=frozenset(), force=True, apply=False)
+    assert "state_run_files" not in fixture and "state_run_files" not in dry
 
 
 def test_spawn_if_due_only_spawns_when_due(tmp_path):

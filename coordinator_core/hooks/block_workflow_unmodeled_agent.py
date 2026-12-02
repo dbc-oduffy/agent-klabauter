@@ -399,9 +399,43 @@ def _definition_tier(path: Path) -> Optional[str]:
     return m.group(1).strip().lower() if m else None
 
 
+def _plugin_agent_candidates(plugin: str, name: str) -> "list[Path]":
+    if not plugin or not name or any(c in part for part in (plugin, name) for c in "/\\") or ".." in (plugin, name):
+        return []
+    try:
+        from coordinator_core._settings_home import claude_config_dir
+
+        plugins_dir = claude_config_dir() / "plugins"
+        records = json.loads((plugins_dir / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"]
+        out: "list[Path]" = []
+        for key, entries in records.items():
+            plugin_name, _, marketplace = str(key).partition("@")
+            if plugin_name != plugin or not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("installPath"):
+                    out.append(Path(entry["installPath"]) / "agents" / f"{name}.md")
+            if marketplace and ".." not in marketplace and not any(c in marketplace for c in "/\\"):
+                out.append(plugins_dir / marketplace / plugin / "agents" / f"{name}.md")
+        return out
+    except Exception:
+        return []
+
+
+def _resolve_plugin_tier(plugin: str, name: str) -> Optional[str]:
+    for candidate in _plugin_agent_candidates(plugin, name):
+        tier = _definition_tier(candidate)
+        if tier is not None:
+            return tier
+    return None
+
+
 def _resolve_call_site_tier(agent_type: Optional[str]) -> Optional[str]:
     if not agent_type:
         return None
+    plugin, sep, plugin_agent = agent_type.partition(":")
+    if sep and plugin != _COORDINATOR_AGENT_TYPE_PREFIX.rstrip(":"):
+        return _resolve_plugin_tier(plugin, plugin_agent)
     name = agent_type.removeprefix(_COORDINATOR_AGENT_TYPE_PREFIX)
     agents_dir = _agents_dir()
     if not name or agents_dir is None:

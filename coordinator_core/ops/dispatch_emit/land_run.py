@@ -325,7 +325,8 @@ def _stamp_withheld_prints(root: Path, reply: object) -> None:
     if not isinstance(reply, dict) or reply.get("committed") is not True:
         return
     withheld, record_dir_rel = reply.get("withheld"), reply.get("record_dir")
-    if isinstance(withheld, dict) and withheld and isinstance(record_dir_rel, str):
+    if isinstance(record_dir_rel, str) and record_dir_rel and (withheld is None or isinstance(withheld, dict)):
+        withheld = withheld or {}
         from coordinator_core.ops.dispatch_emit.halted_record_ledger import _record_withheld_prints
 
         _record_withheld_prints(root, record_dir_rel, withheld, [])

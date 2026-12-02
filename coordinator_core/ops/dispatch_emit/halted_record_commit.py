@@ -1488,7 +1488,6 @@ def _land(
     if (worktree_root / record_dir_rel).is_dir():
         halted_run.record_withheld(worktree_root / record_dir_rel, withheld)
         _stamp_ignored_excluded(worktree_root / record_dir_rel, ignored_excluded)
-        _record_withheld_prints(worktree_root, record_dir_rel, withheld, paths)
     kept_reply = _record_kept(
         worktree_root, record_dir_rel, owner, eviction.kept_view(withheld) if eviction else withheld,
         halted, paths, params.get(CONSUMED_RETURNS_PARAM),
@@ -1496,6 +1495,7 @@ def _land(
         common_dir=resolve_git_common_dir(worktree_root), manifest_doc=manifest_doc,
     )
     if (worktree_root / record_dir_rel).is_dir():
+        _record_withheld_prints(worktree_root, record_dir_rel, withheld, paths)
         _record_withheld_own_delta(
             worktree_root, record_dir_rel, withheld, paths, run_id,
             kept=_kept_paths(worktree_root, record_dir_rel),

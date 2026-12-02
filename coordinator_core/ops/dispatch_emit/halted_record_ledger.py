@@ -204,25 +204,33 @@ def _record_withheld_prints(root: Path, record_dir_rel: str, withheld: dict, pat
     (``evicted.json`` entry whose blob is in ``withheld-blobs/``) is printed as that parked blob, since
     the tree then holds HEAD's bytes; a path a co-tenant run also holds as ``_co_tenant_print`` (own-hunk
     blob, or a typed ``co_tenant`` entry: readers take a str blob and skip a dict); any other path as
-    the tree's bytes. The file joins ``paths`` (in place) so it lands with the record."""
+    the tree's bytes. The printed set is the run's whole own-write set: ``withheld`` plus every path
+    ``kept.json`` and ``evicted.json`` record (a kept path absent from the tree prints its kept blob).
+    The file joins ``paths`` (in place) so it lands with the record."""
     import json
 
     from coordinator_core.atomic_replace import atomic_write_bytes
-    from coordinator_core.ops.dispatch_emit import halt_tree_evict
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work
     from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
     from coordinator_core.ops.dispatch_emit.write_baseline import WITHHELD_PRINTS_FILE
 
     record_dir = root / record_dir_rel
+    evicted = halt_tree_evict._load(record_dir)
     parked = {
-        p: e["blob"] for p, e in halt_tree_evict._load(record_dir).items()
+        p: e["blob"] for p, e in evicted.items()
         if (record_dir / halt_tree_evict.BLOBS_DIR / e["blob"]).is_file()
     }
+    try:
+        kept = kept_work.kept_fingerprints(record_dir)
+    except Exception:  # noqa: BLE001 -- an unreadable kept.json leaves the withheld and evicted sets
+        kept = {}
     run_id = PurePosixPath(record_dir_rel).name
     prints: dict = {}
-    for p in sorted(withheld):
-        if not isinstance(p, str):
-            continue
+    own = {p for p in withheld if isinstance(p, str)} | set(evicted) | set(kept)
+    for p in sorted(own):
         f = parked.get(p) or _co_tenant_print(root, run_id, p) or fingerprint(root, p)
+        if f is None and p in kept and kept[p]:
+            f = sorted(kept[p])[0]
         if f is not None:
             prints[p] = f
     if not prints:

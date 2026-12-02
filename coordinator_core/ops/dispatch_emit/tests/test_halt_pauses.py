@@ -133,6 +133,60 @@ def test_resume_paused_returns_the_composed_script_path_without_launching_or_res
     assert json.loads((rd / "halted.json").read_text(encoding="utf-8"))["status"] == "halted"
 
 
+def _stub_compose(monkeypatch: pytest.MonkeyPatch) -> None:
+    def compose(root, run_id):
+        (record_dir(root, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE).write_text("// script\n", encoding="utf-8")
+        return "// script\n", ""
+
+    monkeypatch.setattr(halt_resume_build, "recompose_script", compose)
+
+
+def test_resume_paused_on_a_tokenless_run_mints_escrows_and_hands_back_the_token(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    _halt(repo)
+    _stub_compose(monkeypatch)
+    assert run_token.escrowed(repo, RUN) is None
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["exit_code"] == 0, reply
+    token = run_token.escrowed(repo, RUN)
+    assert token and reply["fire_args"] == {"repoRoot": repo.as_posix(), "runToken": token}
+
+
+def test_the_minted_token_is_bound_to_the_script_path_the_resume_compose_embeds(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    _halt(repo)
+    _stub_compose(monkeypatch)
+    token = halt_pauses.resume_paused({"run_id": RUN}, repo)["fire_args"]["runToken"]
+    embedded = f"{halt_resume_build.RUN_DIR_ROOT}/{RUN}.workflow.mjs"
+    composed = f"{halt_resume_build.RUN_DIR_ROOT}/{RUN}/{halt_resume_build.COMPOSED_SCRIPT_FILE}"
+    assert run_token.admits(repo, RUN, token, embedded)
+    assert not run_token.admits(repo, RUN, token, composed)
+
+
+def test_resume_paused_keeps_the_token_a_run_already_holds(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    _halt(repo)
+    _stub_compose(monkeypatch)
+    held = run_token.mint(repo, RUN, f"state/warp/{RUN}.workflow.mjs", sizing_rel=REL)
+    assert run_token.escrow(repo, RUN, held)
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["fire_args"]["runToken"] == held
+    assert run_token.escrowed(repo, RUN) == held
+
+
+def test_resume_paused_still_refuses_a_run_that_is_not_halted_without_minting(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    rd = _halt(repo)
+    halted_run.mark_resumed(rd)
+    _stub_compose(monkeypatch)
+    assert halt_pauses.resume_paused({"run_id": RUN}, repo)["exit_code"] == 1
+    assert run_token.escrowed(repo, RUN) is None
+
+
 def test_resume_paused_refuses_a_run_that_is_not_halted(repo: Path) -> None:
     rd = _halt(repo)
     halted_run.mark_resumed(rd)

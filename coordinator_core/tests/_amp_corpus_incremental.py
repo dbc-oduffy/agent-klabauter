@@ -135,7 +135,8 @@ def _skeleton(imports, attrs, tables) -> ast.Module:
 def _call_facts(tree: ast.Module, budgeted) -> bytes:
     """Marshalled `{function name: _FuncFacts.to_obj()}` for the module's top-level functions, later
     definitions winning. invariant: kept as bytes so a warm body load copies it instead of building
-    its tuples; `_FactFuncDefs` unmarshals one file at a time."""
+    its tuples; `_FactFuncDefs` unmarshals the scope's one blob, or one file's bytes for a file the
+    blob no longer matches."""
     return marshal.dumps(
         {
             node.name: budgeted._FuncFacts.of_node(node).to_obj()
@@ -145,12 +146,26 @@ def _call_facts(tree: ast.Module, budgeted) -> bytes:
     )
 
 
-class _FactFuncDefs(inc._LazyFuncDefs):
-    """`_FuncIndex.func_defs` whose values are `_FuncFacts` read from the stored payloads; no file is parsed."""
+def _calls_blob(facts) -> bytes:
+    """One marshalled `{relpath: {function name: facts obj}}` for every file of the scope."""
+    return marshal.dumps(
+        {r: marshal.loads(v[1][4]) for r, v in facts.items() if v[1] is not None}
+    )
 
-    def __init__(self, keys, facts):
+
+class _FactFuncDefs(inc._LazyFuncDefs):
+    """`_FuncIndex.func_defs` whose values are `_FuncFacts` read from the stored payloads; no file is parsed.
+
+    invariant: `stale` names the files whose call facts differ from `blob`; those, and every file
+    when there is no blob, are read from their own payload bytes instead.
+    """
+
+    def __init__(self, keys, facts, blob=None, stale=frozenset()):
         self._keys = keys
         self._facts = facts
+        self._blob = blob
+        self._stale = stale
+        self._scope: dict | None = None
         self._decoded: dict = {}
         self._from_obj = _budgeted()._FuncFacts.from_obj
 
@@ -158,6 +173,10 @@ class _FactFuncDefs(inc._LazyFuncDefs):
         if key not in self._keys:
             raise KeyError(key)
         relpath, name = key
+        if self._blob is not None and relpath not in self._stale:
+            if self._scope is None:
+                self._scope = marshal.loads(self._blob)
+            return self._from_obj(name, self._scope[relpath][name])
         table = self._decoded.get(relpath)
         if table is None:
             table = self._decoded[relpath] = marshal.loads(self._facts[relpath][1][4])
@@ -236,16 +255,16 @@ def _store_dir(cache_dir: pathlib.Path | None) -> pathlib.Path | None:
     return sub
 
 
-def _corpus_from_body(body, merge_key, facts) -> Corpus | None:
+def _corpus_from_body(body, merge_key, facts, stale=frozenset()) -> Corpus | None:
     """The stored corpus when `body` holds one built from `merge_key`'s summaries; else None."""
     cor = body.get("cor") if isinstance(body, dict) else None
-    if not (isinstance(cor, tuple) and len(cor) == 8 and merge_key and cor[0] == merge_key):
+    if not (isinstance(cor, tuple) and len(cor) == 9 and merge_key and cor[0] == merge_key):
         return None
     index = inc._cached_merge(body, merge_key)
     if index is None:
         return None
-    _merge, keys, sites, *aliases = cor
-    index.func_defs = _FactFuncDefs(set(keys), facts)
+    _merge, keys, sites, blob, *aliases = cor
+    index.func_defs = _FactFuncDefs(set(keys), facts, blob, stale)
     return (index, {p: [_site_from_obj(o) for o in v] for p, v in sites.items()}, *aliases)
 
 
@@ -287,7 +306,13 @@ def corpus_incremental(
     scan = inc._Scan({rp: p for rp, p, _ in entries}, {rp: k for rp, _, k in entries})
 
     if tree_match and body is not None:
-        corpus = _corpus_from_body(body, head.get("merge"), cached_facts)
+        stored_ovl = head.get("ovl")
+        corpus = _corpus_from_body(
+            body,
+            head.get("merge"),
+            cached_facts,
+            frozenset(stored_ovl) if isinstance(stored_ovl, dict) else frozenset(),
+        )
         if corpus is not None:
             if sdir is not None and memo_dirty:
                 refresh_head()
@@ -327,22 +352,21 @@ def corpus_incremental(
             pending.append((relpath, path, payload))
 
     if facts_unchanged and head is not None:
-        corpus = _corpus_from_body(body, head.get("merge"), new_facts)
+        raw_facts = _sections(body)[1]
+        changed = {
+            relpath: (key, payload[4])
+            for relpath, (key, payload) in new_facts.items()
+            if payload is not None
+            and (
+                relpath not in raw_facts
+                or raw_facts[relpath][0] != key
+                or raw_facts[relpath][1][4] != payload[4]
+            )
+        }
+        corpus = _corpus_from_body(body, head.get("merge"), new_facts, frozenset(changed))
         if corpus is not None:
             if sdir is not None and not scan.unstable:
-                raw_facts = _sections(body)[1]
-                refresh_head(
-                    {
-                        relpath: (key, payload[4])
-                        for relpath, (key, payload) in new_facts.items()
-                        if payload is not None
-                        and (
-                            relpath not in raw_facts
-                            or raw_facts[relpath][0] != key
-                            or raw_facts[relpath][1][4] != payload[4]
-                        )
-                    }
-                )
+                refresh_head(changed)
             return corpus, IncrementalScanStats(
                 False, tuple(summarised), (), tuple(scan.parsed_order)
             )
@@ -412,6 +436,7 @@ def corpus_incremental(
                     merge_key,
                     tuple(keys),
                     {p: tuple(_site_to_obj(s) for s in v) for p, v in corpus[1].items()},
+                    _calls_blob(new_facts),
                     *corpus[2:],
                 ),
             },

@@ -23,7 +23,7 @@ from typing import NamedTuple, Optional
 from coordinator_core.ipc import register_op
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import halt_resume_build, halted_run, halted_withheld_index
-from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
+from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
 
 PAUSED_RUNS_OP = "dispatch.paused_runs"
@@ -163,9 +163,10 @@ def paused_runs(root) -> dict:
 
 
 def resume_paused(params: dict, root) -> dict:
-    """Resolve the halted run `params["run_id"]` and return `{run_id, script_path}` naming its composed
-    `resume-script.workflow.mjs`; a typed refusal (`exit_code` 1, `error`) when the run is not halted or the
-    script cannot be composed."""
+    """Resolve the halted run `params["run_id"]` and return `{run_id, script_path, fire_args}` naming its composed
+    `resume-script.workflow.mjs` and the launch args (`repoRoot`, and `runToken` once the run holds a live
+    escrowed token, carried or minted here so the resumed commit stage runs); a typed refusal (`exit_code` 1,
+    `error`) when the run is not halted or the script cannot be composed."""
     base = Path(root)
     run_id = params.get("run_id")
     if not isinstance(run_id, str) or not run_id or not safe_id(run_id):
@@ -187,7 +188,33 @@ def resume_paused(params: dict, root) -> dict:
     script = record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE
     if not script.is_file():
         return _err(f"{RESUME_PAUSED_OP}: composed the script for {run_id} but {script.name} is not on disk")
-    return {"exit_code": 0, "applied": False, "run_id": run_id, "script_path": str(script)}
+    fire_args = {"repoRoot": base.as_posix()}
+    token = _carried_token(base, run_id, sizing)
+    if token:
+        fire_args["runToken"] = token
+    return {"exit_code": 0, "applied": False, "run_id": run_id, "script_path": str(script), "fire_args": fire_args}
+
+
+def _carried_token(base: Path, run_id: str, sizing_rel: str) -> Optional[str]:
+    """The run's live escrowed token, else one minted (carrying the prior record's digests) and escrowed;
+    None when no token can be written, which leaves the resumed run to refuse its commit stage.
+
+    Trap: the composed script reads its token only from `args.runToken`, so the caller must launch it with
+    the returned `fire_args`; the escrow alone never reaches it."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    held = run_token.escrowed(base, run_id)
+    if held:
+        return held
+    prior = run_token._read_rec(base, run_id) or {}
+    try:
+        token = run_token.mint(
+            base, run_id, f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs",
+            session_id=prior.get("session_id"), sizing_rel=sizing_rel, carry_prior=True,
+        )
+    except (OSError, ValueError):
+        return None
+    return token if run_token.escrow(base, run_id, token) else None
 
 
 @register_op(PAUSED_RUNS_OP)

@@ -8494,16 +8494,99 @@ def test_static_spawn_count_over_budget_list_matches_pins():
     )
 
 
+def _commit_merge_fixture(base_dir, n_conflicted: int):
+    """`(root, params)` for a conflicting merge of branch `theirs` into `main`, built with ONE git
+    spawn (`git fast-import`, the only way to write commits). The `.git` skeleton, config and the
+    index are written in-process; the spawn is the whole fixture cost, so the spawns the test
+    counts are the op under test's."""
+    import hashlib
+    import os
+    import struct
+
+    from coordinator_core.git.run import run_git
+
+    root = base_dir / "repo"
+    git_dir = root / ".git"
+    for sub in ("objects", "refs/heads", "refs/tags"):
+        (git_dir / sub).mkdir(parents=True)
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (git_dir / "config").write_text(
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tautocrlf = false\n"
+        "[user]\n\temail = t@example.com\n\tname = t\n",
+        encoding="utf-8",
+    )
+    conflicted = [f"src/c{i}.txt" for i in range(n_conflicted)]
+    base = {n: b"base\n" for n in conflicted}
+    base.update({"gone0.txt": b"doomed\n", "clean.txt": b"base\n", "unrelated.txt": b"base\n"})
+    theirs = {**base, **{n: b"theirs\n" for n in conflicted}, "clean.txt": b"from theirs\n",
+              "added.txt": b"new on theirs\n"}
+    del theirs["gone0.txt"]
+    ours = {**base, **{n: b"ours\n" for n in conflicted}}
+
+    def blob(data: bytes) -> bytes:
+        return b"data %d\n%s\n" % (len(data), data)
+
+    def commit(ref: str, mark: int, msg: str, files: dict, parent: int | None, deletes=()) -> bytes:
+        out = [f"commit refs/heads/{ref}\nmark :{mark}\ncommitter t <t@example.com> 1700000000 +0000\n".encode(),
+               blob(msg.encode())]
+        if parent is not None:
+            out.append(f"from :{parent}\n".encode())
+        for name in deletes:
+            out.append(f"D {name}\n".encode())
+        for name, data in files.items():
+            out.append(f"M 100644 inline {name}\n".encode() + blob(data))
+        return b"".join(out)
+
+    stream = (
+        commit("main", 1, "base", base, None)
+        + commit("theirs", 2, "theirs", {k: v for k, v in theirs.items() if base.get(k) != v}, 1,
+                 deletes=("gone0.txt",))
+        + commit("main", 3, "ours", {k: v for k, v in ours.items() if base.get(k) != v}, 1)
+    )
+    res = run_git(["fast-import", "--quiet"], cwd=str(root), input=stream)
+    assert res.ok, res
+
+    entries = []
+    for name in sorted(ours):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(ours[name])
+        st = os.lstat(path)
+        sha = hashlib.sha1(b"blob %d\0" % len(ours[name]) + ours[name]).digest()
+        raw = name.encode()
+        head = struct.pack(
+            ">10I20sH", int(st.st_ctime), 0, int(st.st_mtime), 0, st.st_dev & 0xFFFFFFFF,
+            st.st_ino & 0xFFFFFFFF, 0o100644, st.st_uid, st.st_gid, st.st_size, sha, min(len(raw), 0xFFF),
+        )
+        entry = head + raw + b"\0"
+        entries.append(entry + b"\0" * (-len(entry) % 8))
+    body = b"DIRC" + struct.pack(">II", 2, len(entries)) + b"".join(entries)
+    (git_dir / "index").write_bytes(body + hashlib.sha1(body).digest())
+
+    for name in conflicted:
+        resolved = root / "resolved" / name
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_text(f"resolved {name}\n", encoding="utf-8", newline="")
+    params = {
+        "theirs_ref": "theirs",
+        "resolved_dir": "resolved",
+        "conflicted": sorted(conflicted),
+        "message": "Merge theirs into main\n\nbody line",
+        "expected_head": (git_dir / "refs/heads/main").read_text(encoding="utf-8").strip(),
+    }
+    return root, params
+
+
 @pytest.mark.cadence
 @pytest.mark.spawns_process
 def test_commit_merge_spawns_one_commit_tree_through_git_invoke(tmp_path, monkeypatch):
     """Companion for the `dispatch.commit_merge` `_git._invoke` legitimization: exactly one
     `git commit-tree` spawn, attributed to `_git._invoke`, whatever the conflicted-path count."""
     from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
-    from coordinator_core.ops.dispatch_emit.tests.test_merge_commit import _build, _call
+    from coordinator_core.ops.dispatch_emit.tests.test_merge_commit import _call
 
     for n in (1, 6):
-        root, _, params = _build(tmp_path / f"n{n}", n_conflicted=n)
+        root, params = _commit_merge_fixture(tmp_path / f"n{n}", n_conflicted=n)
         with _count_spawns_attributed(monkeypatch) as spawns:
             out = _call(root, params)
         assert out["ok"] is True, out

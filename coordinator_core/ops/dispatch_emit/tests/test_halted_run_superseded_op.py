@@ -99,7 +99,12 @@ def test_ok_close_lands_closure_commit_with_run_closed_trailer(halted):
     reply = _call(root)
     assert reply["ok"] is True and reply["records_commit"] == _head(root)
     _assert_closure_commit(root, record, base)
-    assert _git(root, "status", "--porcelain", "--", record.relative_to(root).as_posix()) == ""
+    committed = _git(root, "show", "--name-only", "--format=", "HEAD").splitlines()
+    run_dir = record.relative_to(root).as_posix()
+    assert {p for p in committed if p.startswith(run_dir + "/")} <= {f"{run_dir}/halted.json", f"{run_dir}/kept.json"}
+    untracked = set(_git(root, "status", "--porcelain", "--untracked-files=all", "--", run_dir).split()) - {"??"}
+    assert f"{run_dir}/halted.json" not in untracked
+    assert f"{run_dir}/run-stage.json" in untracked
 
 
 def test_kept_file_without_path_blobs_closes_from_withheld_prints(halted) -> None:
