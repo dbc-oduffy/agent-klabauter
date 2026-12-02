@@ -29,6 +29,8 @@ sock = sys.argv[-1].removeprefix("unix://")
 fake_dir = os.environ["FAKE_DIR"]
 with open(os.path.join(fake_dir, "env.json"), "w") as fh:
     json.dump({{k: v for k, v in os.environ.items() if k.startswith("COORDINATOR_")}}, fh)
+with open(os.path.join(fake_dir, "argv.json"), "w") as fh:
+    json.dump(sys.argv[1:], fh)
 with open(os.path.join(fake_dir, "pids.json"), "w") as fh:
     json.dump({{"server": os.getpid(), "companion": os.getppid()}}, fh)
 
@@ -231,6 +233,16 @@ def test_start_returns_a_live_socket_whose_server_inherits_the_launch_env_and_di
     host.wait()
     assert _wait_until(lambda: not directory.exists()), "host death must remove the socket directory"
     assert _wait_until(lambda: not _alive(pids["server"]) and not _alive(pids["companion"]))
+
+
+@pytest.mark.parametrize("concurrency, expected", [
+    (None, "agents.max_concurrent_threads_per_session=8"),
+    ("agents.max_concurrent_threads_per_session=3", "agents.max_concurrent_threads_per_session=3"),
+])
+def test_the_private_app_server_starts_with_the_concurrency_cap(box, concurrency, expected) -> None:
+    sock = session_server.start(box.codex, box.host().pid, dict(os.environ), 15, concurrency=concurrency)
+    argv = json.loads((box.fake_dir / "argv.json").read_text(encoding="utf-8"))
+    assert argv == ["app-server", "-c", expected, "--listen", f"unix://{sock}"]
 
 
 def test_a_launch_without_the_settings_home_variable_hands_the_resolved_one_down(box, monkeypatch) -> None:

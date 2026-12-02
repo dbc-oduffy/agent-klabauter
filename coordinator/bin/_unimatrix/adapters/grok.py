@@ -302,6 +302,25 @@ def _default_tty_of(pid):
 
 REFUSE_USER_SUBMIT = "delivery failed: refusing to submit a peer message as the user"
 NOT_LISTENING = "delivery failed: grok session is not listening for agent mail"
+
+
+@functools.lru_cache(maxsize=None)
+def _trailer_pattern() -> "re.Pattern[str]":
+    """The reply trailer wrap_inbound appends (POSIX and PowerShell forms share this text)."""
+    return re.compile(r"\n\nFrom agent .+?, not the PM\. Never answer them in plain text to the human at "
+                      r"your keyboard\. Reply to them with: ", re.DOTALL)
+
+
+def shown_line(text: str) -> str:
+    """The one `UNIMATRIX-AGENT-MAIL [sender] body` line a Grok session shows for `text`.
+
+    invariant: only the LAST `\\n\\nFrom agent ` suffix that matches the wrap_inbound trailer is cut,
+    so a body quoting "From agent" mid-text survives."""
+    at = text.rfind("\n\nFrom agent ")
+    if at >= 0 and _trailer_pattern().match(text, at):
+        text = text[:at]
+    return "UNIMATRIX-AGENT-MAIL " + text.replace("\r", " ").replace("\n", "\\n")
+
 @functools.lru_cache(maxsize=None)
 def _msg_id_pattern() -> "re.Pattern[str]":
     """Message-id pattern, compiled on first use so import stays inert."""
@@ -533,7 +552,7 @@ class AgentInbox:
                 if not isinstance(text, str) or record.get("role") != "agent":
                     conn.sendall(b"no\n")
                     return
-                shown = "UNIMATRIX-AGENT-MAIL " + text.replace("\r", " ").replace("\n", "\\n")
+                shown = shown_line(text)
                 self.lines.append(shown)
                 if self.on_line is not None:
                     self.on_line(shown)

@@ -56,22 +56,23 @@ def test_invoke_only_child_gets_exactly_the_absolute_launcher_allow(
     argv = workflow._family_argv("grok", tmp_path, agent_type)
     launcher = (posix_home / "bin" / "coordinator-invoke").as_posix()
     assert _mode(argv) != "bypassPermissions"
-    assert _allows(argv) == [f"Bash({launcher}:*)"]
+    assert _allows(argv) == [f"Bash({launcher}:*)", workflow._RELAY_ALLOW]
 
 
 def test_grok_prompt_launcher_matches_the_invoke_only_allow(posix_home: Path, tmp_path: Path) -> None:
     prompt = worker_preamble.with_worker_preamble("grok", f"{_FLAT} dispatch.emit\n{_NESTED} dispatch.ask_stage")
     launcher = (posix_home / "bin" / "coordinator-invoke").as_posix()
-    (allow,) = _allows(workflow._family_argv("grok", tmp_path, "coordinator:git-commit-agent"))
-    assert allow == f"Bash({launcher}:*)"
+    allow, bare = _allows(workflow._family_argv("grok", tmp_path, "coordinator:git-commit-agent"))
+    assert allow == f"Bash({launcher}:*)" and bare == workflow._RELAY_ALLOW
     assert prompt.count(launcher) == 2
     assert f"{launcher} dispatch.emit" in prompt and f"{launcher} dispatch.ask_stage" in prompt
     assert "COORDINATOR_SETTINGS_HOME" not in prompt and "CLAUDE_HOME" not in prompt and "${" not in prompt
     assert f'"{launcher}"' not in prompt
 
 
-def test_bare_name_allow_would_not_match_the_absolute_prompt_launcher(posix_home: Path, tmp_path: Path) -> None:
+def test_bare_name_allow_admits_the_engine_written_prompt_file_command(posix_home: Path, tmp_path: Path) -> None:
+    # halt-commit-2.md, read by the child from disk, spells the bare name; the prompt rewrite never sees it.
     prompt = worker_preamble.with_worker_preamble("grok", f"{_FLAT} dispatch.emit")
-    assert workflow._RELAY_ALLOW not in _allows(workflow._family_argv("grok", tmp_path, "coordinator:op-relay"))
+    assert workflow._RELAY_ALLOW in _allows(workflow._family_argv("grok", tmp_path, "coordinator:op-relay"))
     assert "Bash(coordinator-invoke:*)" == workflow._RELAY_ALLOW
     assert not any(line.lstrip().startswith("coordinator-invoke ") for line in prompt.splitlines())

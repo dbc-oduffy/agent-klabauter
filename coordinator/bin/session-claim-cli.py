@@ -721,10 +721,23 @@ def _cmd_release_artifact_bulk(mod, rest: list[str]) -> int:
     if use_stdin:
         paths += [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
     paths = [p for p in paths if p]  # drop empty argv strings (stdin lines already stripped)
-    return _call_claim_bool(
-        "release-artifact-bulk", mod._release_path_claims_bulk,
-        None if use_all else paths,
-    )
+    try:
+        status, released = mod._release_path_claims_bulk(None if use_all else paths)
+    except ValueError as exc:
+        print(f"session-claim-cli: release-artifact-bulk: {exc}", file=sys.stderr)
+        return 1
+    if status == "unresolved-session":
+        print("session-claim-cli: release-artifact-bulk: session id unresolved; nothing released")
+    elif status == "bad-base":
+        print("session-claim-cli: release-artifact-bulk: bad baton root; nothing released")
+    elif status == "no-sessions":
+        print("session-claim-cli: release-artifact-bulk: no sessions directory; nothing released")
+    elif released:
+        print(f"session-claim-cli: release-artifact-bulk: released {len(released)} claim(s)")
+        print("\n".join(released))
+    else:
+        print("session-claim-cli: release-artifact-bulk: released 0 claims")
+    return 0
 
 
 def _dispatch(argv: list[str]) -> int:

@@ -1653,6 +1653,58 @@ def test_grok_install_seeds_core_skills_into_grok_home_skills_and_uninstall_remo
     assert not (dest / "pickup").exists() and not (dest / "sizing").exists()
 
 
+def _grok_plugin_box(monkeypatch, tmp_path, exposed):
+    """A grok home whose registry lists the coordinator plugin; `exposed` gives its installed copy per-skill dirs."""
+    _stub_src(monkeypatch, tmp_path)
+    _home(monkeypatch, tmp_path)
+    grok = tmp_path / "grokhome"
+    monkeypatch.setenv("GROK_HOME", str(grok))
+    skills = ui.SKILLS_ROOT
+    (skills / "pickup").mkdir()
+    (skills / "pickup" / "SKILL.md").write_text("# pickup\n", encoding="utf-8")
+    (skills.parent / ".claude-plugin").mkdir(exist_ok=True)
+    (skills.parent / ".claude-plugin" / "plugin.json").write_text('{"name": "coordinator"}', encoding="utf-8")
+    installed = grok / "installed-plugins" / "coordinator-x"
+    (installed / "skills" / "pickup").mkdir(parents=True, exist_ok=exposed)
+    if exposed:
+        (installed / "skills" / "pickup" / "SKILL.md").write_text("# pickup\n", encoding="utf-8")
+    registry = {"version": 1, "repos": {"coordinator-x": {"path": str(installed), "plugins": {"coordinator": {}}}}}
+    (grok / "installed-plugins" / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
+    dest = grok / "skills"
+    (dest / "pickup").mkdir(parents=True)
+    (dest / "pickup.coordinator-managed").write_text(ui._seed()._MARKER_TEXT, encoding="utf-8")
+    (dest / "mine").mkdir()
+    (dest / "mine" / "SKILL.md").write_text("# mine\n", encoding="utf-8")
+    return dest
+
+
+def test_grok_install_prunes_seeded_skills_when_the_coordinator_plugin_exposes_them(monkeypatch, tmp_path):
+    dest = _grok_plugin_box(monkeypatch, tmp_path, exposed=True)
+    buf = io.StringIO()
+    assert ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert "grok skills exposed by the coordinator plugin" in buf.getvalue()
+    assert not list(dest.glob("*.coordinator-managed")) and not (dest / "pickup").exists()
+    assert (dest / "mine" / "SKILL.md").is_file()
+
+
+def test_grok_install_still_seeds_when_the_plugin_copy_exposes_no_skills(monkeypatch, tmp_path):
+    dest = _grok_plugin_box(monkeypatch, tmp_path, exposed=False)
+    buf = io.StringIO()
+    assert ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert "grok skills available" in buf.getvalue()
+    assert (dest / "pickup.coordinator-managed").is_file() and (dest / "pickup").resolve() == (ui.SKILLS_ROOT / "pickup").resolve()
+    assert (dest / "mine" / "SKILL.md").is_file()
+
+
+def test_grok_install_still_seeds_when_the_registry_is_unreadable(monkeypatch, tmp_path):
+    dest = _grok_plugin_box(monkeypatch, tmp_path, exposed=True)
+    (tmp_path / "grokhome" / "installed-plugins" / "registry.json").write_text("{not json", encoding="utf-8")
+    buf = io.StringIO()
+    assert ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert "grok skills available" in buf.getvalue()
+    assert (dest / "pickup.coordinator-managed").is_file()
+
+
 def test_install_without_grok_host_seeds_no_grok_skills(monkeypatch, tmp_path):
     _stub_src(monkeypatch, tmp_path)
     _home(monkeypatch, tmp_path)
@@ -5491,6 +5543,19 @@ def test_grok_enrollment_reconciles_the_resolved_plugin_and_exits_7_unless_ok(gr
     native_plugins.grok_status = hig.PLUGIN_CURRENT
     assert ui.enroll_grok_runtime(root, consent=True, plugin_root=explicit) == 0
     assert native_plugins.grok[-1] == (explicit, False)
+
+
+@pytest.mark.parametrize("exposed", [True, False])
+def test_grok_enrollment_prunes_seeded_skills_only_when_the_plugin_exposes_them(grok_box, native_plugins, monkeypatch, exposed):
+    root, home = grok_box
+    pruned = []
+    seed = ui._seed()
+    monkeypatch.setattr(seed, "unseed_codex_skills", lambda path: pruned.append(Path(path)) or [])
+    monkeypatch.setattr(ui, "grok_plugin_exposes_skills", lambda *a: exposed)
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 0, out.getvalue()
+    assert bool(pruned) is exposed
+    assert ("skills exposed by the plugin" in out.getvalue()) is exposed
 
 
 def test_grok_enrollment_with_a_missing_source_says_so_and_never_guesses_a_path(grok_box, native_plugins, monkeypatch):

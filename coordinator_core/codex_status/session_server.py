@@ -31,6 +31,8 @@ SOCK_ENV = "COORDINATOR_CODEX_SESSION_SOCK"
 HOST_PID_ENV = "COORDINATOR_CODEX_HOST_PID"
 SOCK_PATH_LIMIT = 100  # external-constraint: sun_path is 104 bytes on macOS, 108 on Linux
 POLL_SECONDS = 0.5
+CONCURRENCY_KEY = "agents.max_concurrent_threads_per_session"
+CONCURRENCY_DEFAULT = f"{CONCURRENCY_KEY}=8"
 _ENGINE_ROOT = Path(__file__).resolve().parents[2]
 _BIN_DIR = _ENGINE_ROOT / "coordinator" / "bin"
 
@@ -124,8 +126,10 @@ def _stop_group(proc: subprocess.Popen) -> None:
             continue
 
 
-def start(codex: str, host_pid: int, env: dict, ready_seconds: float) -> str:
+def start(codex: str, host_pid: int, env: dict, ready_seconds: float, concurrency: str | None = None) -> str:
     """Spawn the detached companion for host_pid and return its socket once it accepts connections.
+
+    `concurrency` is the `key=value` the private app-server starts with (default `CONCURRENCY_DEFAULT`).
 
     Raises RuntimeError (companion stopped, directory removed) when the socket cannot be made ready.
     """
@@ -149,7 +153,8 @@ def start(codex: str, host_pid: int, env: dict, ready_seconds: float) -> str:
             p for p in (str(_ENGINE_ROOT), child_env.get("PYTHONPATH")) if p)
         child = subprocess.Popen(
             [sys.executable, "-m", "coordinator_core.codex_status.session_server",
-             "--codex", codex, "--sock", sock, "--host-pid", str(host_pid), "--host-start", host_start],
+             "--codex", codex, "--sock", sock, "--host-pid", str(host_pid), "--host-start", host_start,
+             "--concurrency", concurrency or CONCURRENCY_DEFAULT],
             env=child_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, **leaf_spawn_creationflags())
         deadline = time.monotonic() + ready_seconds
@@ -261,6 +266,7 @@ def main(argv=None, *, publisher=None) -> int:
     parser.add_argument("--sock", required=True)
     parser.add_argument("--host-pid", type=int, required=True)
     parser.add_argument("--host-start", required=True)
+    parser.add_argument("--concurrency", default=CONCURRENCY_DEFAULT)
     args = parser.parse_args(argv)
     previous = {}
     if threading.current_thread() is threading.main_thread():
@@ -272,7 +278,7 @@ def main(argv=None, *, publisher=None) -> int:
     server = None
     try:
         server = subprocess.Popen(
-            [args.codex, "app-server", "--listen", f"unix://{args.sock}"], env=env,
+            [args.codex, "app-server", "-c", args.concurrency, "--listen", f"unix://{args.sock}"], env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             **leaf_spawn_creationflags())
 

@@ -374,7 +374,7 @@ def test_asks_item_keys_pinned() -> None:
     assert c.ASKS_ITEM_KEYS == (
         "ask", "source", "sender", "relayed_text", "route_preference",
         "em_rationale", "em_context", "context", "label", "after",
-        "repo", "family", "writes", "stop_after",
+        "repo", "family", "writes", "stop_after", "after_run",
     )
 
 
@@ -536,3 +536,66 @@ def test_mint_run_parent_is_listed_idempotent_and_refuses_a_different_record(tmp
     assert path.read_bytes() == before
     with pytest.raises(ValueError):
         c.mint_run_parent(tmp_path, "run-x", label="other")
+
+
+def test_out_of_fan_out_hold_carries_held_on_and_reason_text_is_unchanged() -> None:
+    _, holds = c.blocked_by_edges([["a"], ["b"]], [["gone"], ["a"]], [["x"], ["y"]])
+    assert holds[0] == "blocked_by gone, which is not in this fan-out"
+    assert c.held_on_of(holds[0]) == "gone"
+    assert c.held_on_of(holds[0].replace("gone", "other")) == "other"
+    _, chained = c.blocked_by_edges([["a"], ["b"]], [["gone"], ["a"]], [["x"], ["y"]])
+    assert chained[1] == "blocked_by a, which is held" and c.held_on_of(chained[1]) == ""
+
+
+def test_held_on_serialised_only_when_set_and_round_trips() -> None:
+    held = c.SiblingRun("r1", "a", (), "s1", c.STATUS_HELD, "blocked_by q, which is not in this fan-out", held_on="q")
+    plain = c.SiblingRun("r2", "b", (), "s2", c.STATUS_READY)
+    data = c.ParentRecord("p", (held, plain)).to_json()
+    assert data["runs"][0]["held_on"] == "q"
+    assert "held_on" not in data["runs"][1]
+    assert c.ParentRecord.from_json(data).runs[0].held_on == "q"
+
+
+def test_held_blocker_is_a_run_landed_typed_blocker() -> None:
+    assert c.held_blocker("x1") == {"kind": "run_landed", "ref": "x1"}
+
+
+def _held_run(**kw) -> c.SiblingRun:
+    return c.SiblingRun("r1", "a", (), "s1", c.STATUS_HELD, "blocked_by X1, which is not in this fan-out", **kw)
+
+
+def test_held_blocker_landed_false_before_and_true_after_the_blocker_lands(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    for run in (_held_run(held_on="X1"), _held_run()):
+        assert c.held_blocker_landed(root, run) is False
+    marker = root / "state" / "warp" / "X1"
+    marker.mkdir(parents=True)
+    (marker / "halted.json").write_text('{"status": "landed", "sha": "' + "a" * 40 + '"}', encoding="utf-8")
+    assert c.held_blocker_landed(root, _held_run(held_on="X1")) is True
+    assert c.held_blocker_landed(root, _held_run()) is True
+
+
+def test_held_blocker_landed_false_for_unheld_or_in_fan_out_hold(tmp_path: Path) -> None:
+    ready = c.SiblingRun("r1", "a", (), "s1", c.STATUS_READY, held_on="X1")
+    in_fan = c.SiblingRun("r1", "a", (), "s1", c.STATUS_HELD, "blocked_by a, which is held")
+    assert c.held_blocker_landed(tmp_path, ready) is False
+    assert c.held_blocker_landed(tmp_path, in_fan) is False
+
+
+def test_held_run_keeps_its_reviewed_sizing_through_record_and_landed_read(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    reviewed = "state/sizings/2026-11/2026-11-30-hairmatch-10.yaml"
+    held = c.SiblingRun("r1", "a", (), reviewed, c.STATUS_HELD, "blocked_by X1, which is not in this fan-out", held_on="X1")
+    back = c.ParentRecord.from_json(c.ParentRecord("p", (held,)).to_json()).runs[0]
+    assert back == held and back.slice_sizing == reviewed
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    assert c.held_blocker_landed(root, back) is False
+    marker = root / "state" / "warp" / "X1"
+    marker.mkdir(parents=True)
+    (marker / "halted.json").write_text('{"status": "landed", "sha": "' + "a" * 40 + '"}', encoding="utf-8")
+    assert c.held_blocker_landed(root, back) is True
+    assert back.slice_sizing == reviewed
+    assert back.status == c.STATUS_HELD

@@ -244,6 +244,14 @@ def _pending_register(params: dict, repo_root: Optional[Path]) -> dict:
     }
 
 
+def promises_replan(root: Path, run_id: str, plan_rel: str) -> bool:
+    """True when `run_id` holds a persisted register row its plan (`plan_rel`) has not claimed: the
+    absorb tail replans for it. Notes and pin drift promise no replan; an unreadable run, plan or
+    register answers False."""
+    reply = _pending_register({"run_id": run_id, "plan": plan_rel}, root)
+    return "error" not in reply and bool(reply.get("rows"))
+
+
 def _claim_rows_text(plan_text: str, ids: list[str], register: rr.Register) -> str:
     """`plan_text` with `ids` appended to `register_claims.rows` (one flow-style line) and every
     claimed row pinned; every other byte is kept."""

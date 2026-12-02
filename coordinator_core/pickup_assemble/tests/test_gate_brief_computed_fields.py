@@ -132,6 +132,53 @@ def test_gate_notes_naming_a_peer_dependency_is_peer(repo, registry, notes):
     assert "Clearer: peer" in _jgate(_brief(repo))["question"]
 
 
+_B61A0E_NOTES = (
+    "Peer landings: example-stats-repo-14 (hair:export v2 drop; run 71d627 approved-exports.json with photo paths "
+    "or QID join) and example-game-repo-4b (example-game-repo-run descriptor store; run 83277f facial/region records). "
+    "Agent-Klabauter engine installs 4cadd9, 3b5563, ab8f30, dedc10 clear the rejudge/review_stamp leg. "
+    "Each clearer is a peer, not this session."
+)
+
+
+def test_b61a0e_gate_notes_resolve_to_peer_or_external(repo, tmp_path, registry):
+    registry(player_preview=repo, agent_klabauter=tmp_path / "mk")
+    _seed(repo, f'gate_notes: "{_B61A0E_NOTES}"\n')
+
+    clearer = _brief(repo)["gates"]["gate_check"]["clearer"]
+
+    assert clearer["class"] in {"peer", "external"}
+    assert clearer["basis"] != "gate_notes.by-construction"
+
+
+@pytest.mark.parametrize(
+    "notes, expected",
+    [
+        ("Waiting on example-stats-repo-14 to land the export.", {"class": "peer", "basis": "gate_notes.peer-session"}),
+        ("example-game-repo-4b owns the descriptor store.", {"class": "peer", "basis": "gate_notes.peer-session"}),
+        ("The clearer is a peer, not this session.", {"class": "peer", "basis": "gate_notes.peer-stated"}),
+        (
+            "Waiting on Agent-Klabauter to land the fix.",
+            {"class": "external", "basis": "gate_notes.repo-stem", "matched": "agent-klabauter"},
+        ),
+        ("Encoded as utf-8 and sha-256 only; needs a PM look.", {"class": "human-pm", "basis": "gate_notes.by-construction"}),
+        ("See step-2, phase-3 and wave-4 of the plan; needs a PM look.", {"class": "human-pm", "basis": "gate_notes.by-construction"}),
+        ("Tested on claude-3, gpt-4 and windows-11; needs a PM look.", {"class": "human-pm", "basis": "gate_notes.by-construction"}),
+    ],
+)
+def test_gate_notes_peer_session_stem_and_stated_peer(repo, tmp_path, registry, notes, expected):
+    registry(player_preview=repo, agent_klabauter=tmp_path / "mk")
+    _seed(repo, f'gate_notes: "{notes}"\n')
+
+    assert _brief(repo)["gates"]["gate_check"]["clearer"] == expected
+
+
+def test_gate_notes_naming_own_repo_stem_is_not_external(repo, registry):
+    registry(agent_klabauter=repo)
+    _seed(repo, 'gate_notes: "Agent-Klabauter needs a PM look."\n')
+
+    assert _brief(repo)["gates"]["gate_check"]["clearer"] == {"class": "human-pm", "basis": "gate_notes.by-construction"}
+
+
 def test_gate_notes_peer_ref_loses_to_a_registered_sibling(repo, tmp_path, registry):
     registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")
     _seed(repo, 'gate_notes: "Waits on peer handoff and example-retrieval-repo."\n')

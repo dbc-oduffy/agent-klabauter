@@ -374,6 +374,8 @@ class Args:
         self.paths: List[str] = []
         self.pathspec_from_file: str = ""
         self.declared_reverts: List[str] = []
+        self.prefer_staged: List[str] = []
+        self.prefer_deliberate_stage = False
         self.invoking_command: str = ""
 
 
@@ -410,6 +412,16 @@ Optional flags (combinable):
                                     to an older state. Repeat per path. Without
                                     it, commit_v2's staged-rollback gate refuses
                                     the commit and names this parameter.
+  --prefer-staged <path>            (`-- <paths>` form) Commit the STAGED index
+                                    blob of <path>, not its worktree bytes, so a
+                                    peer's unstaged hunks in that file stay
+                                    uncommitted. Repeat per path; each must also
+                                    be a pathspec path. Stage the hunk in the
+                                    SHARED index (`git apply --cached`); a
+                                    private GIT_INDEX_FILE is not read.
+  --prefer-deliberate-stage         (`-- <paths>` form) Blanket form of
+                                    --prefer-staged: keep every pathspec path's
+                                    staged blob that was staged deliberately.
   --body-file <path>                Commit BODY (second paragraph) read from a
                                     file — avoids shell-quoting hazards for
                                     multi-paragraph messages. <subject> is
@@ -522,6 +534,14 @@ def parse_args(argv: Sequence[str]) -> Args:
                 raise UsageError("--declared-revert requires a path argument.")
             args.declared_reverts.append(argv[i + 1])
             i += 2
+        elif tok == "--prefer-staged":
+            if i + 1 >= n or argv[i + 1] == "--" or argv[i + 1].startswith("-"):
+                raise UsageError("--prefer-staged requires a path argument.")
+            args.prefer_staged.append(argv[i + 1])
+            i += 2
+        elif tok == "--prefer-deliberate-stage":
+            args.prefer_deliberate_stage = True
+            i += 1
         elif tok == "--include-orphans":
             i += 1
             # Variadic: consume until next flag (starts with -), '--', or until
@@ -608,6 +628,21 @@ def parse_args(argv: Sequence[str]) -> Args:
 
     if saw_pathspec_separator and not args.paths:
         raise UsageError("`--` requires at least one path argument after it.")
+    if (args.prefer_staged or args.prefer_deliberate_stage) and not args.paths:
+        raise UsageError(
+            "--prefer-staged / --prefer-deliberate-stage apply to the `-- <paths>` form only."
+        )
+    if args.prefer_staged:
+        def _norm(p: str) -> str:
+            p = p.replace("\\", "/").rstrip("\r")
+            return p[2:] if p.startswith("./") else p
+
+        pathspec = {_norm(p) for p in args.paths}
+        strays = [p for p in args.prefer_staged if _norm(p) not in pathspec]
+        if strays:
+            raise UsageError(
+                "--prefer-staged path(s) not among the pathspec paths: " + ", ".join(strays)
+            )
     if args.paths:
         if any(not p for p in args.paths):
             raise UsageError("`--` requires at least one non-empty path argument after it.")
@@ -810,6 +845,10 @@ def do_pathspec(args: "Args") -> None:
     # "never considered it".
     if declared_reverts:
         params["declared_reverts"] = declared_reverts
+    if args.prefer_staged:
+        params["prefer_staged"] = list(args.prefer_staged)
+    if args.prefer_deliberate_stage:
+        params["prefer_deliberate_stage"] = True
     if _merge_in_progress(worktree_root):
         params["finish_merge"] = True
     if (args.invoking_command or os.environ.get("CLAUDE_INVOKING_COMMAND", "")).strip().lstrip(

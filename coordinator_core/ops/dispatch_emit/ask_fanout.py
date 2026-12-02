@@ -850,6 +850,51 @@ def _writes_or_inferred(worktree: Path, rel: str, writes: Optional[tuple[str, ..
     return inferred or None
 
 
+def _held_on(i: int, holds: Mapping, items: Sequence, run_ids: Sequence[str]) -> str:
+    """The blocker id item `i` waits on: its out-of-fan-out id, or the run id of the held sibling it chains on."""
+    reason = holds.get(i, "")
+    via = getattr(reason, "via", "")
+    if via:
+        owner = next((j for j, it in enumerate(items) if via in it[4]), None)
+        if owner is not None:
+            return run_ids[owner]
+    return contract.held_on_of(reason)
+
+
+def _spool_held_slices(
+    params: Mapping, worktree: Path, runs: Sequence[contract.SiblingRun]
+) -> tuple[list[dict], Optional[str]]:
+    """Spool one held `{sizing}` entry per held run, blocked on its blocker's landing.
+
+    The held drain fires the entry when the blocker clears; a run chained on a held sibling is blocked on that
+    sibling run's landing. Returns `(minted, error)`; a failed spool is reported, never raised, because the
+    parent record is already written; the reply then names the held slices to fire by hand."""
+    from coordinator_core.ask_spool import held
+
+    sid = str(params.get("session_id") or resolve_current_session_id(worktree) or "fanout")
+    minted: list[dict] = []
+    try:
+        for run in runs:
+            ident = run.held_on if run.status == contract.STATUS_HELD else ""
+            if not ident:
+                continue
+            payload = {
+                "tool_name": "Workflow",
+                "session_id": sid,
+                "cwd": str(worktree),
+                "tool_use_id": f"fanout-held-{run.run_id}",
+                "tool_input": {"name": "ask", "args": {"sizing": run.slice_sizing}},
+            }
+            spool_id = held.hold(
+                worktree, payload, [contract.held_blocker(ident)], session_id=sid,
+                tool_use_id=payload["tool_use_id"], reason="fanout-held-slice",
+            )
+            minted.append({"run_id": run.run_id, "spool_id": spool_id, "blocker": ident})
+    except (OSError, ValueError) as exc:
+        return minted, f"{type(exc).__name__}: {exc}"
+    return minted, None
+
+
 def _fanout_sizings(params: Mapping, worktree: Path, confirm: bool) -> dict:
     """The sizings arm: sibling runs over existing planned sizings, each stamped with its marker."""
     items = _read_sizings(params)
@@ -916,6 +961,7 @@ def _fanout_sizings(params: Mapping, worktree: Path, confirm: bool) -> dict:
                 else contract.STATUS_AFTER if edges[i] else contract.STATUS_READY
             ),
             hold_reason=holds.get(i, ""),
+            held_on=_held_on(i, holds, items, run_ids),
         )
         for i, (rel, label, *_rest) in enumerate(items)
     )
@@ -926,12 +972,15 @@ def _fanout_sizings(params: Mapping, worktree: Path, confirm: bool) -> dict:
     record_json = contract.ParentRecord(parent_id, runs, confirm).to_json()
     claimed_write.create_exclusive(parent_path, json.dumps(record_json, indent=2) + "\n")
     ready = [r for r in runs if r.status == contract.STATUS_READY]
+    spooled, spool_error = _spool_held_slices(params, worktree, runs)
     return {
         "exit_code": 0,
         "applied": True,
         **contract.FanoutReply(parent_id, runs).to_json(),
         "ready": [{"run_id": r.run_id, "sizing": r.slice_sizing} for r in ready],
         "fire": [fire_command(r.slice_sizing) for r in ready],
+        **({"held_spool": spooled} if spooled else {}),
+        **({"held_spool_error": spool_error, "held_spool_fire_by_hand": [r.slice_sizing for r in runs if r.status == contract.STATUS_HELD and r.run_id not in {m["run_id"] for m in spooled}]} if spool_error else {}),
         contract.HELD_KEY: [
             {"run_id": r.run_id, "label": r.label, "reason": r.hold_reason}
             for r in runs if r.status == contract.STATUS_HELD

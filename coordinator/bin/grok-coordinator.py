@@ -306,7 +306,7 @@ def _hold_inbox(mod, child_pid: int, stop: threading.Event) -> None:
             register_host_binding(session_id)
 
             def _on_text(text, sid=session_id) -> None:
-                mod.append_shown(home, sid, "UNIMATRIX-AGENT-MAIL " + text.replace("\r", " ").replace("\n", "\\n"))
+                mod.append_shown(home, sid, mod.shown_line(text))
 
             inbox = mod.AgentInbox(home, session_id, on_line=None)
             inbox.on_text = _on_text

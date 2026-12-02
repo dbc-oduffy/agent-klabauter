@@ -11,7 +11,9 @@ three agent sinks back-pointed to the own session (half absolute paths, half rel
 `full_release_relative_only` repeats `full_release` with relative claims only (the cost of the release when
 absolute entries do not abort it); `full_release_ineligible` uses absolute claims the zero-spawn normaliser
 cannot prove (reached through a symlinked directory), so the git-per-path arm shows up. A release that
-raises is reported in the row's `error`, with `retained_after` the claims still held. Clocks are
+raises is reported in the row's `error`, with `retained_after` the claims still held. `cli_live` runs the
+installed `session-claim-cli release-artifact-bulk --all` as a child (session via `CLAUDE_CODE_SESSION_ID`) and
+fails the run when its stdout does not report the seeded count. Clocks are
 `time.process_time` deltas (children excluded); `spawn_count` counts every `subprocess.Popen`
 created during the timed call. `--json` prints one document.
 """
@@ -20,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -172,6 +175,7 @@ def _held(sinks: Sequence[str]) -> int:
 
 def _timed(fn) -> dict:
     error: Optional[str] = None
+    _drain_index_threads()
     with _SpawnCounter() as spawns:
         p0 = time.process_time()
         try:
@@ -196,7 +200,18 @@ def _scratch(parent: Optional[str]) -> str:
 def _cleanup(tmp: str) -> None:
     from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
 
+    _drain_index_threads()
     rmtree_or_raise(Path(tmp), label="release-claims-bulk")
+
+
+def _drain_index_threads(timeout: float = 30.0) -> None:
+    """Join the claim-index daemon threads (build, sweep): one still writing into the repo races the teardown."""
+    import threading
+
+    deadline = time.monotonic() + timeout
+    for t in threading.enumerate():
+        if t.name in ("claim-index-build", "claim-index-sweep") and t is not threading.current_thread():
+            t.join(max(deadline - time.monotonic(), 0.0))
 
 
 def measure_full_release(n: int, parent: Optional[str], ineligible: bool = False, absolute: bool = True) -> dict:
@@ -210,6 +225,68 @@ def measure_full_release(n: int, parent: Optional[str], ineligible: bool = False
             row = _timed(lambda: claims._release_path_claims_bulk(None, cwd=cwd))
         row.update(claims=n, held_before=before, retained_after=_held(layout["sinks"]))
         return row
+    finally:
+        _cleanup(tmp)
+
+
+def _children_cpu_ms() -> float:
+    """User+system CPU of reaped children, in ms (POSIX); `-1.0` where `resource` is unavailable."""
+    try:
+        import resource
+    except ImportError:
+        return -1.0
+    ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (ru.ru_utime + ru.ru_stime) * 1000.0
+
+
+def measure_cli_live(n: int, parent: Optional[str], entry: Optional[str] = None) -> dict:
+    """Runs the installed `session-claim-cli release-artifact-bulk --all` (the warm-door bin, not the in-process
+    function) with `CLAUDE_CODE_SESSION_ID` naming the seeded session, in the seeded repo. `process_ms` is the
+    child CPU delta, `wall_ms` the elapsed time; `released_reported` is the count parsed from the first stdout
+    line and `stdout_head` its first lines, so a silent run shows as `released_reported: None`. A settings home with
+    no such bin yields a `skipped` row that the exit status ignores."""
+    from coordinator_core._settings_home import settings_home
+
+    exe = entry or str(settings_home() / "bin" / "session-claim-cli")
+    if not os.path.exists(exe):
+        return {
+            "process_ms": 0.0, "wall_ms": 0.0, "spawn_count": 0, "skipped": True, "error": f"entry missing: {exe}",
+            "claims": n, "held_before": 0, "retained_after": 0, "released_reported": None, "paths_printed": 0,
+            "stdout_head": [],
+        }
+    tmp = _scratch(parent)
+    try:
+        root = _repo(tmp)
+        layout = seed(root, n)
+        before = _held(layout["sinks"])
+        env = {k: v for k, v in os.environ.items() if k not in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID")}
+        env["CLAUDE_CODE_SESSION_ID"] = OWN_SID
+        c0, w0 = _children_cpu_ms(), time.perf_counter()
+        try:
+            proc = subprocess.run(
+                [exe, "release-artifact-bulk", "--all"], cwd=str(root), env=env, capture_output=True, text=True,
+                timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return {
+                "process_ms": 0.0, "wall_ms": (time.perf_counter() - w0) * 1000.0, "spawn_count": 1,
+                "error": f"{type(exc).__name__}: {str(exc)[:160]}", "claims": n, "held_before": before,
+                "retained_after": _held(layout["sinks"]), "released_reported": None, "paths_printed": 0,
+                "stdout_head": [],
+            }
+        wall_ms = (time.perf_counter() - w0) * 1000.0
+        cpu = _children_cpu_ms() - c0
+        lines = proc.stdout.splitlines()
+        reported: Optional[int] = None
+        if lines:
+            m = re.search(r"released (\d+) claim", lines[0])
+            reported = int(m.group(1)) if m else None
+        return {
+            "process_ms": cpu if cpu >= 0 else wall_ms, "wall_ms": wall_ms, "spawn_count": 1,
+            "error": None if proc.returncode == 0 else f"exit {proc.returncode}: {proc.stderr[:160]}",
+            "claims": n, "held_before": before, "retained_after": _held(layout["sinks"]),
+            "released_reported": reported, "paths_printed": max(len(lines) - 1, 0), "stdout_head": lines[:2],
+        }
     finally:
         _cleanup(tmp)
 
@@ -269,6 +346,7 @@ def measure(n: int, parent: Optional[str] = None, remedy_cap: int = 0) -> dict:
         "dead_owner_blocking": measure_dead_owner_blocking(n, parent),
         "full_release_relative_only": measure_full_release(n, parent, absolute=False),
         "full_release_ineligible": measure_full_release(n, parent, ineligible=True),
+        "cli_live": measure_cli_live(n, parent),
     }
 
 
@@ -287,12 +365,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        for axis in (*AXES, "full_release_relative_only", "full_release_ineligible"):
+        for axis in (*AXES, "full_release_relative_only", "full_release_ineligible", "cli_live"):
             row = result[axis]
             print(f"{axis}: process_ms {row['process_ms']:.1f}  spawn_count {row['spawn_count']}  error {row.get('error')}")
-    over = [a for a in ("full_release", "dead_owner_blocking") if result[a]["process_ms"] > BAR_MS]
-    held = [a for a in ("full_release", "full_release_relative_only", "full_release_ineligible") if result[a]["retained_after"]]
-    return 1 if over or held else 0
+    live_ran = not result["cli_live"].get("skipped")
+    over = [a for a in ("full_release", "dead_owner_blocking", "cli_live") if result[a]["process_ms"] > BAR_MS]
+    held = [a for a in ("full_release", "full_release_relative_only", "full_release_ineligible", "cli_live") if result[a]["retained_after"]]
+    silent = live_ran and result["cli_live"]["released_reported"] != args.claims
+    return 1 if over or held or silent else 0
 
 
 if __name__ == "__main__":

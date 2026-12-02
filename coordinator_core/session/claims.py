@@ -2577,7 +2577,7 @@ def _release_path_claims_bulk(
     paths: Optional[List[str]],
     baton_repo_root: str = "",
     cwd: Optional[str] = None,
-) -> bool:
+) -> Tuple[str, List[str]]:
     """Bulk counterpart to ``_release_path_claim_artifact``: releases THIS
     session's own touch-claims on *paths* (``None``: every claim it holds) in
     ONE pass over its claim sinks via ``scope.release_own_path_claims``, so
@@ -2587,22 +2587,31 @@ def _release_path_claims_bulk(
     session's own sink and agent sinks back-pointed to it are touched, never
     a peer's; no git-clean gate. ``cwd`` must be the worktree root (the
     scope seam's requirement); a *baton_repo_root* stands in for it. An empty
-    list is a no-op, distinct from ``None``. Always returns True; a bad baton
-    root or unresolvable session id is an idempotent no-op.
+    list is a no-op, distinct from ``None``. A bad baton
+    root or unresolvable session id is an idempotent no-op (reported via the status).
+
+    Returns ``(status, released)``: *released* is the sorted list of paths the
+    one release pass released (empty unless status is ``"released"``);
+    *status* is ``"released"`` (resolved and ran; an empty list is a true
+    zero), ``"bad-base"`` (a supplied baton root that is not a git root),
+    ``"no-sessions"`` (no sessions dir, so no claim can exist) or
+    ``"unresolved-session"`` (no session id could be resolved).
     """
     base, ok = _resolve_path_claim_base(baton_repo_root, cwd)
-    if not ok or not base:
-        return True
+    if not ok:
+        return "bad-base", []
+    if not base:
+        return "no-sessions", []
     my_sid = core.resolve_session_id(cwd)
     _report_warm_uncarried_resolve("_release_path_claims_bulk")
     if not my_sid:
-        return True
-    scope.release_own_path_claims_bulk(
+        return "unresolved-session", []
+    released = scope.release_own_path_claims_bulk(
         my_sid,
         None if paths is None else list(paths),
         cwd=baton_repo_root or cwd,
     )
-    return True
+    return "released", list(released or [])
 
 
 def _clear_path_claim_if_dead(

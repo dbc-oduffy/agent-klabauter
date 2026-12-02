@@ -96,7 +96,8 @@ _TERMINAL_STAGES = frozenset({"halted", "complete", "landed"})
 _LANDED_STAGES = frozenset({"complete", "landed"})
 _STOP_MARKERS = frozenset({"closed", "superseded", "landed"})
 _STOP_SIZINGS = frozenset({"shipped", "declined", "superseded", "closed", "retracted", "landed"})
-_STOP_OUTCOMES = frozenset({"landed", "shipped", "closed", "superseded"})
+_ABANDONED = "abandoned"
+_STOP_OUTCOMES = frozenset({"landed", "shipped", "closed", "superseded", _ABANDONED})
 _ENGINE_SESSIONS = frozenset({"pending-oracle", "stranded-wait", SOURCE})
 _STAMP = re.compile(r"\d{8}T\d{6}-[0-9a-f]{6}")
 _SIZING_STATUS = re.compile(r"^status:\s*([A-Za-z_-]+)", re.MULTILINE)
@@ -301,7 +302,7 @@ def _scan(repo: _Repo, now: float) -> None:
 def _ended_kind(summary: dict) -> Optional[str]:
     """`halted` for a run ended by a halt, `quiet` for a non-terminal run-stage, None for a landed, stopped or
     stage-less run. Quietness is the caller's age test."""
-    if summary.get("ret") or summary.get("hs") in _STOP_MARKERS:
+    if summary.get("ret") or summary.get("hs") in _STOP_MARKERS or summary.get("hk") == _ABANDONED:
         return None
     if summary.get("st") in _LANDED_STAGES:
         return None
@@ -633,6 +634,8 @@ def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
         return str(marker["status"])
     if marker.get("halted") == run_cancel.CANCELLED or summary.get("hk") == run_cancel.CANCELLED:
         return run_cancel.CANCELLED
+    if marker.get("halted") == _ABANDONED or summary.get("hk") == _ABANDONED:
+        return _ABANDONED
     stage = _read_json(rd / _STAGE_FILE).get("stage")
     if stage in _LANDED_STAGES:
         return "landed"

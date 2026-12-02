@@ -4212,6 +4212,8 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
               + "".join(f"; rule not discovered: {rule}" for rule in plugin.rules_undiscovered), file=out)
         if not plugin.ok:
             return 7
+        if grok_plugin_exposes_skills(grok_skills_path().parent, plugin_root):
+            print(f"Grok runtime: skills exposed by the plugin; pruned {len(_seed().unseed_codex_skills(grok_skills_path()))} seeded", file=out)
     except (OSError, ValueError, RuntimeError, HostInstallRefused) as exc:
         print(f"Grok runtime: {exc}", file=out)
         return 7
@@ -5198,6 +5200,19 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     return ROUTER_RESTART_REFUSED_RC if restart_failed else ((rc or 4) if unupgraded else rc)
 
 
+def grok_plugin_exposes_skills(grok_dir, plugin_root) -> bool:
+    """True when Grok's registry lists the plugin at `plugin_root` and its installed copy carries per-skill dirs."""
+    try:
+        from coordinator_core.install import host_install_grok as hig
+        name = hig._manifest_name(Path(plugin_root))
+        repos = hig._read_registry(Path(grok_dir)) or {}
+    except (ImportError, OSError, ValueError, TypeError):
+        return False
+    return bool(name) and any(
+        isinstance(entry, dict) and entry.get("path") and name in (entry.get("plugins") or {}) and any((Path(str(entry.get("path"))) / "skills").glob("*/SKILL.md"))
+        for entry in repos.values())
+
+
 def _seed_standing_doctrine(out, want_codex, want_agy, codex_rp, agy_rp, codex_sd, agy_sj,
                             plugin_root=None, skills_root=None, want_grok=False, grok_sd=None,
                             want_mistral=False, want_muse=False, doctrine_ctx=None) -> list:
@@ -5249,7 +5264,9 @@ def _seed_standing_doctrine(out, want_codex, want_agy, codex_rp, agy_rp, codex_s
         skill_dirs = ctx.get("skills") or _host_skill_dirs()
         for label, wanted, dest_dir in (("grok", want_grok, grok_sd), (MISTRAL_HOST, want_mistral, skill_dirs.get(MISTRAL_HOST)),
                                         (MUSE_HOST, want_muse, skill_dirs.get(MUSE_HOST))):
-            if wanted:
+            if wanted and label == "grok" and grok_plugin_exposes_skills(Path(dest_dir).parent, plugin_root or Path(skills_root).parent):
+                print(f"grok skills exposed by the coordinator plugin; pruned {len(seed.unseed_codex_skills(dest_dir))} seeded in {dest_dir}", file=out)
+            elif wanted:
                 names = seed.seed_host_skills(dest_dir, skills_root, label)
                 print(f"{label} skills available {len(names)} in {dest_dir}", file=out)
         if want_codex:

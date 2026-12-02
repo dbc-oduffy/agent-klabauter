@@ -2968,7 +2968,7 @@ def _release_from_touch_record(
     when: datetime,
     normalize: Callable[[str], Optional[str]],
     agent_id: Optional[str] = None,
-) -> None:
+) -> List[str]:
     """Append an ``R`` event for every path in *release_set* that this
     session's own record still carries a ``T`` for — the release set is no
     longer intersected against worktree cleanliness (PM ruling 2026-08-26,
@@ -3002,13 +3002,17 @@ the former ``_release_from_touched_file``, for BOTH release planes.
     CLAIMED/RELEASED policy function keep working against the new
     substrate). Writes via `touch_record.append_event` -- one atomic
     append per released path, same shape as `touch()`'s own write.
+
+    Returns the normalized paths whose ``R`` line was written (empty when nothing was); a line
+    the sink drops as too long is RETAINED and left out of the list.
     """
     claimed_lines, degraded = _read_touch_record_as_legacy_lines(sink_path)
     if degraded:
-        return  # fail-safe RETAIN -- the same OSError-skip posture the
+        return []  # fail-safe RETAIN -- the same OSError-skip posture the
         # deleted legacy writer had, kept deliberately.
     claimed = project_self_scope(claimed_lines)
     to_release: List[str] = []
+    released_norm: List[str] = []
     prefetch = getattr(normalize, "prefetch", None)
     if prefetch is not None:
         prefetch([p for p in claimed if p and not p.endswith("/")])
@@ -3021,25 +3025,35 @@ the former ``_release_from_touched_file``, for BOTH release planes.
         if release_set is not None and norm not in release_set:
             continue
         to_release.append(raw_path)
+        released_norm.append(norm)
 
     if not to_release:
-        return  # AC10 — no empty write, don't churn the sink's mtime
+        return []  # AC10 — no empty write, don't churn the sink's mtime
 
     stamp = when.timestamp()
-    touch_record.append_events(
-        sink_path,
-        (
-            {
-                "session_id": sid,
-                "agent_id": agent_id,
-                "verb": touch_record.VERB_RELEASE,
-                "path": raw_path,
-                "timestamp": stamp,
-                "allow_absolute": _is_absolute(_strip_extended_length_prefix(raw_path)),
-            }
-            for raw_path in to_release
-        ),
-    )  # a too-long line is dropped alone (RETAIN for that path only)
+    events = [
+        {
+            "session_id": sid,
+            "agent_id": agent_id,
+            "verb": touch_record.VERB_RELEASE,
+            "path": raw_path,
+            "timestamp": stamp,
+            "allow_absolute": _is_absolute(_strip_extended_length_prefix(raw_path)),
+        }
+        for raw_path in to_release
+    ]
+    written = touch_record.append_events(sink_path, events)  # a too-long line is dropped alone (RETAIN for that path only)
+    if written == len(events):
+        return released_norm
+    name = touch_record._resolve_writer_name(sid)
+    kept: List[str] = []
+    for event, norm in zip(events, released_norm):
+        try:
+            touch_record.encode_line(name=name, **event)
+        except touch_record.LineTooLong:
+            continue
+        kept.append(norm)
+    return kept
 
 
 def release_own_path_claims(
@@ -3127,11 +3141,12 @@ class _BulkNormalizer:
 
 def release_own_path_claims_bulk(
     sid: str, paths: "Optional[List[str]]", cwd: Optional[str] = None
-) -> None:
+) -> List[str]:
     """:func:`release_own_path_claims` for many paths: zero spawns when every recorded entry
     resolves in process, one batched ``git ls-files`` for the absolute-path residue, and one
-    append per sink."""
-    _release_own_path_claims(sid, paths, cwd, _BulkNormalizer(cwd))
+    append per sink. Returns the sorted, de-duplicated paths the pass released (own sink and
+    back-pointed agent sinks), taken from the release pass itself, not a second scan."""
+    return _release_own_path_claims(sid, paths, cwd, _BulkNormalizer(cwd))
 
 
 def _normalize_recorded_in_process(raw_path: str, cwd: Optional[str]) -> Optional[str]:
@@ -3149,7 +3164,7 @@ def _release_own_path_claims(
     paths: "Optional[List[str]]",
     cwd: Optional[str],
     main_normalize: "Callable[[str], Optional[str]]",
-) -> None:
+) -> List[str]:
     """Append an ``R`` (release) event for each of *paths* this session
     itself claims, to THIS session's OWN ``touched.txt`` and to
     every ``.agents/<aid>/touched.txt`` back-pointed at *this* ``sid`` —
@@ -3284,16 +3299,16 @@ def _release_own_path_claims(
     not churn it.
     """
     if not sid:
-        return
+        return []
     if paths is None:
         release_set: "Optional[Set[str]]" = None  # full-release sentinel
     else:
         requested = {p for p in paths if p}
         if not requested:
-            return
+            return []
         release_set = {canonicalize_relative_path(p) for p in requested}
         if not release_set:
-            return  # nothing to release this call
+            return []  # nothing to release this call
 
     # PM RULING 2026-08-26 -- THE CLEANLINESS TERM IS DELETED, NOT WEAKENED.
     # This function used to spend a chunked `git status --porcelain` here and
@@ -3335,6 +3350,7 @@ def _release_own_path_claims(
     # exactly the garbage the reaper exists to collect, in service of a rule
     # that was pointing the wrong way to begin with.
     when = datetime.now(timezone.utc)
+    released: Set[str] = set()
 
     sdir = core.session_dir(sid, cwd)
     if sdir:
@@ -3342,21 +3358,24 @@ def _release_own_path_claims(
         # `_release_from_touch_record`'s own docstring for why the agent
         # side below stays on the old writer).
         own_sink = os.path.join(sdir, _TOUCH_RECORD_FILENAME)
-        _release_from_touch_record(
-            own_sink,
-            sid,
-            release_set,
-            when,
-            main_normalize,
+        released.update(
+            _release_from_touch_record(
+                own_sink,
+                sid,
+                release_set,
+                when,
+                main_normalize,
+            )
+            or ()
         )
 
     base = core.sessions_dir(cwd)
     if not base:
-        return
+        return sorted(released)
 
     agents_base = os.path.join(base, ".agents")
     if not os.path.isdir(agents_base):
-        return
+        return sorted(released)
     indexed = (
         None
         if release_set is None
@@ -3370,7 +3389,7 @@ def _release_own_path_claims(
                 _AgentDirEntry(name, os.path.join(agents_base, name)) for name in indexed
             ]
     except OSError:
-        return
+        return sorted(released)
 
     # Function-local import to avoid the module-scope import cycle
     # `compute_scope`'s own Step 3b already routes around (`safe_commit_
@@ -3419,14 +3438,18 @@ def _release_own_path_claims(
         # The READ stays union-aware (`_read_touch_record_as_legacy_lines`), so
         # an agent whose claims are still legacy-only is released, not stranded.
         # Deleting that read arm is a SEPARATE step from deleting this writer.
-        _release_from_touch_record(
-            str(agent_dir / _TOUCH_RECORD_FILENAME),
-            em_sid,
-            release_set,
-            when,
-            _AgentEntryNormalizer(_normalize_agent_touched_entry, main_normalize),
-            agent_id=agent_dir.name,
+        released.update(
+            _release_from_touch_record(
+                str(agent_dir / _TOUCH_RECORD_FILENAME),
+                em_sid,
+                release_set,
+                when,
+                _AgentEntryNormalizer(_normalize_agent_touched_entry, main_normalize),
+                agent_id=agent_dir.name,
+            )
+            or ()
         )
+    return sorted(released)
 
 
 class _AgentEntryNormalizer:

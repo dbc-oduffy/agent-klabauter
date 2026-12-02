@@ -1961,6 +1961,13 @@ def _settle_unclaimed_register_rows(
     return claimed_ids
 
 
+def _replan_pending(root: Path, run_id: str, plan_posix: str) -> bool:
+    """True when a persisted, unabsorbed revision promises the replan that clears a widened premise."""
+    from coordinator_core.ops.dispatch_emit.revise_absorb import promises_replan
+
+    return promises_replan(root, run_id, plan_posix)
+
+
 def _in_sizing_memo(fn):
     """Run `fn` inside one `sizing_memo` scope: the sizing its stage re-reads is parsed once."""
 
@@ -2142,7 +2149,7 @@ def stage(
             rows = [r for r in rows if r.id not in reminted]
             retired_resume = (*retired_resume, *reminted)
     widened = [e for e in exclusions if e.get("reason") == "premise-widened"]
-    if widened:
+    if widened and not _replan_pending(root, run_id, plan_posix):
         raise AskStageError(
             f"PREMISE-WIDENED: {plan_posix}: "
             + "; ".join(f"{e['id']}: {e.get('detail') or ''}" for e in widened),

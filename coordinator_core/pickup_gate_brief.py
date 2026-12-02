@@ -43,6 +43,34 @@ _PEER_REF_RE = re.compile(
     r"|\b\d{4}-\d{2}-\d{2}-[\w-]+\.md\b",
     re.IGNORECASE,
 )
+_PEER_STATED_RE = re.compile(
+    r"\bclearers?\s+(?:is|are)\s+(?:a\s+|the\s+)?peers?\b"
+    r"|\bpeers?\s+(?:clears?|clearers?|clearance)\b"
+    r"|\bcleared\s+by\s+(?:a\s+|the\s+)?peers?\b",
+    re.IGNORECASE,
+)
+_SESSION_HANDLE_RE = re.compile(r"\b([a-z]{3,}(?:-[a-z]+)*)-\d{1,3}[a-z]?\b", re.IGNORECASE)
+_NON_SESSION_STEMS = frozenset({
+    "utf", "sha", "iso", "win", "windows", "macos", "ubuntu", "node", "python", "claude", "gpt",
+    "step", "phase", "wave", "task", "round", "sprint", "part", "tier", "level", "version", "release",
+})
+_MIN_STEM_LEN = 4
+
+
+def _repo_stems(registry: dict[str, str]) -> dict[str, set[str]]:
+    """Short stems per registry key: `agent_klabauter` -> `agent-klabauter`; a key with no
+    `project_` prefix contributes its last `_` segment."""
+    out: dict[str, set[str]] = {}
+    for key in registry:
+        norm = key.replace("-", "_").lower()
+        stem = norm[len("project_"):] if norm.startswith("project_") else norm.rsplit("_", 1)[-1]
+        if len(stem) >= _MIN_STEM_LEN:
+            out.setdefault(key, set()).add(stem)
+    return out
+
+
+def _names_peer_session(text: str) -> bool:
+    return any(m.group(1).lower() not in _NON_SESSION_STEMS for m in _SESSION_HANDLE_RE.finditer(text))
 
 
 def _repo_registry() -> dict[str, str]:
@@ -122,6 +150,7 @@ def compute_clearer(
         if registry is None:
             registry = _repo_registry()
             own = _own_repo_keys(registry, root)
+        own_stems = {s for k, ss in _repo_stems(registry).items() if k in own for s in ss}
         names = {}
         for key in registry:
             if key not in own:
@@ -130,6 +159,14 @@ def compute_clearer(
         for token in _NOTE_TOKEN_RE.findall(text):
             if token in names:
                 return {"class": CLEARER_EXTERNAL, "basis": "gate_notes.registry-match", "matched": token}
+        if _PEER_STATED_RE.search(text):
+            return {"class": CLEARER_PEER, "basis": "gate_notes.peer-stated"}
+        lowered = {t.lower() for t in _NOTE_TOKEN_RE.findall(text)}
+        for key, stems in _repo_stems(registry).items():
+            if key not in own and not stems & own_stems and stems & lowered:
+                return {"class": CLEARER_EXTERNAL, "basis": "gate_notes.repo-stem", "matched": sorted(stems & lowered)[0]}
+        if _names_peer_session(text):
+            return {"class": CLEARER_PEER, "basis": "gate_notes.peer-session"}
         if _PEER_REF_RE.search(text):
             return {"class": CLEARER_PEER, "basis": "gate_notes.peer-ref"}
     return {"class": CLEARER_HUMAN_PM, "basis": "gate_notes.by-construction"}

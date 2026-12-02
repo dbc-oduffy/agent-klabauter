@@ -845,7 +845,7 @@ def _grok_envelope(raw: str) -> dict:
         envelope = json.loads(raw)
     except ValueError:
         envelope = None
-    if isinstance(envelope, dict) and "type" not in envelope:
+    if isinstance(envelope, dict) and envelope.get("type") in (None, "result"):
         return envelope
     chunks = []
     for line in raw.splitlines():
@@ -860,7 +860,7 @@ def _grok_envelope(raw: str) -> dict:
             chunks.append(event["data"])
         elif kind == "end":
             return {**event, "text": "".join(chunks) if chunks else None}
-    raise ValueError("grok emitted no terminal end event")
+    raise ValueError(_NO_END_EVENT)
 
 
 def _grok_envelope_model(raw: str) -> str | None:
@@ -1385,14 +1385,15 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
             # ask. A general stage therefore uses bypassPermissions. An invoke-only
             # child keeps one coordinator-invoke rule: the absolute launcher on POSIX,
             # because the prompt rewrite expands the settings-home default into the
-            # bin directory's cli path, and a bare-name rule does not match that path.
+            # bin directory's cli path, and a bare-name rule does not match that path. The commit
+            # prompt emits the bare name, so the bare-name rule rides alongside.
             if agent_type in _INVOKE_ONLY_AGENT_TYPES:
                 permission_mode = "acceptEdits"
                 if os.name == "nt":
                     allows = (_RELAY_ALLOW,)
                 else:
                     launcher = (settings_home() / "bin" / "coordinator-invoke").as_posix()
-                    allows = (f"Bash({launcher}:*)",)
+                    allows = (f"Bash({launcher}:*)", _RELAY_ALLOW)
             else:
                 permission_mode = "bypassPermissions"
                 # A sizing scout only reads the tree and runs the sizing tools; a code stage is
@@ -1477,8 +1478,41 @@ def _stderr_note(stderr: Path | None) -> str:
     return f": {note[-1000:]}" if note else ""
 
 
-def _family_text(backend: str, stdout: Path, stderr: Path | None = None) -> str:
-    """Final response text from a grok, agy, muse or mistral receipt; an unknown backend raises AgentFailed."""
+_NO_END_EVENT = "grok emitted no terminal end event"
+_DECLARED_ARTIFACT = re.compile(r"^(?:output_path|found_path):[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
+
+
+def _declared_artifacts(prompt: str, repo_root: Path) -> list[Path]:
+    """Files a stage prompt declares as its outputs (`output_path:` / `found_path:` lines), resolved against repo_root."""
+    return [repo_root / match for match in _DECLARED_ARTIFACT.findall(prompt)]
+
+
+def _artifacts_written(declared: list[Path]) -> bool:
+    """True when at least one artifact is declared and every declared one is a non-empty file."""
+    try:
+        return bool(declared) and all(path.is_file() and path.stat().st_size > 0 for path in declared)
+    except OSError:
+        return False
+
+
+def _grok_text_chunks(raw: str) -> str:
+    """Concatenated `text` events of a native grok stream."""
+    chunks = []
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "text" and isinstance(event.get("data"), str):
+            chunks.append(event["data"])
+    return "".join(chunks)
+
+
+def _family_text(backend: str, stdout: Path, stderr: Path | None = None, declared: list[Path] | None = None) -> str:
+    """Final response text from a grok, agy, muse or mistral receipt; an unknown backend raises AgentFailed.
+
+    A grok stream with no terminal end event is complete only when `declared` is non-empty and every declared file exists non-empty.
+    """
     if backend not in _FAMILY_BACKENDS:
         raise AgentFailed(f"unknown family backend: {backend}")
     raw = stdout.read_text(encoding="utf-8", errors="replace")
@@ -1515,6 +1549,9 @@ def _family_text(backend: str, stdout: Path, stderr: Path | None = None) -> str:
         try:
             envelope = _grok_envelope(raw)
         except ValueError as exc:
+            if str(exc) == _NO_END_EVENT and _artifacts_written(declared or []):
+                paths = ", ".join(str(path) for path in declared or [])
+                return _grok_text_chunks(raw).strip() or f"DONE {paths}"
             raise ValueError(f"{exc}{_stderr_note(stderr)}") from exc
         text = envelope.get("text")
         if not isinstance(text, str) or not text.strip():
@@ -2121,7 +2158,8 @@ def run_agent(
                 cancelled = _grok_cancellation(artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt")
                 if cancelled:
                     raise AgentFailed(cancelled)
-            text = _family_text(backend, artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt")
+            text = _family_text(backend, artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt",
+                                _declared_artifacts(prompt, repo_root) if schema is None else None)
             if schema is not None:
                 value = (_grok_schema_value(
                     (artifact_dir / "stdout.jsonl").read_text(encoding="utf-8", errors="replace"), text, schema,

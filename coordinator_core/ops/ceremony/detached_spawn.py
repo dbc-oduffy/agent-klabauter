@@ -289,6 +289,10 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None) -> dict:
     return env
 
 
+_BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+_POSIX_NICE_INCREMENT = 10
+
+
 def spawn_detached(
     repo_root: str,
     script_path: str,
@@ -296,10 +300,18 @@ def spawn_detached(
     env_extra: "dict | None" = None,
     site_free: bool = False,
     stderr_path: "str | os.PathLike | None" = None,
+    *,
+    low_priority: bool = False,
 ) -> bool:
     """Spawn `script_path` as a detached child process, fully disowned from the parent's
     stdio, on both POSIX and Windows -- the shared shape C17's other chunks (C2/C5/C14)
     reuse instead of hand-copying `auto_push.spawn_detached_push`'s Popen block.
+
+    `low_priority=True` starts a CPU-bound child below the parent's priority so it cannot
+    starve a latency-sensitive caller: Windows ORs BELOW_NORMAL_PRIORITY_CLASS into the
+    creation flags; POSIX calls `os.setpriority(PRIO_PROCESS, pid, 10)` after `Popen`
+    returns (never `preexec_fn`, unsafe in a multithreaded parent). A failed renice is
+    ignored: the spawn itself still succeeded.
 
     `stderr_path`, when given, receives the child's stderr (file truncated per spawn) so a
     death before the child's own guard leaves a tail; an unopenable path falls back to DEVNULL.
@@ -375,12 +387,15 @@ def spawn_detached(
         return False
 
     popen_kwargs: dict = {}
-    if hasattr(os, "fork"):
+    posix = hasattr(os, "fork")
+    if posix:
         # POSIX: start_new_session=True detaches the child from the parent's session so it
         # survives the parent returning -- the fork-free equivalent of os.setsid().
         popen_kwargs["start_new_session"] = True
     else:
         popen_kwargs["creationflags"] = _windows_detached_flags()
+        if low_priority:
+            popen_kwargs["creationflags"] |= _BELOW_NORMAL_PRIORITY_CLASS
 
     argv = [python_exe, script_path, *args]
     child_env = _child_env(repo_root, env_extra)
@@ -404,7 +419,7 @@ def spawn_detached(
         except OSError:
             stderr_fh = None
     try:
-        subprocess.Popen(
+        proc = subprocess.Popen(
             argv,
             cwd=repo_root,
             env=child_env,
@@ -414,6 +429,11 @@ def spawn_detached(
             close_fds=True,
             **popen_kwargs,
         )
+        if low_priority and posix:
+            try:
+                os.setpriority(os.PRIO_PROCESS, proc.pid, _POSIX_NICE_INCREMENT)
+            except Exception:  # noqa: BLE001 -- a failed renice never fails the spawn
+                pass
     except Exception as exc:  # noqa: BLE001 -- helper contract is "never raise into caller"
         _log_spawn_failure(repo_root, script_path, args, exc)
         return False

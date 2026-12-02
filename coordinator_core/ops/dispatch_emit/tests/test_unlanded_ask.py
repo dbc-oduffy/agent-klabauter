@@ -266,6 +266,28 @@ def test_a_landed_outcome_is_never_refired(repo) -> None:
     assert unlanded_ask.tick(repo, now) == []
 
 
+def test_a_run_abandoned_by_halt_kind_is_never_reminded(repo, gem, ended) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "abandoned", "sizing_rel": None})
+
+    assert unlanded_ask.tick(repo, now) == []
+    assert unlanded_ask.tick(repo, now + 3600) == []
+    assert _entries(repo) == [] and gem == []
+
+
+def test_a_run_abandoned_by_tracked_outcome_is_never_reminded(repo, gem, ended) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "minted_never_launched", "sizing_rel": None})
+    outcome = repo / "state" / "run-evidence" / run / "outcome.json"
+    outcome.parent.mkdir(parents=True)
+    outcome.write_text(json.dumps({"state": "abandoned"}), encoding="utf-8")
+
+    assert unlanded_ask.tick(repo, now) == []
+    assert _entries(repo) == [] and gem == []
+
+
 def test_only_the_newest_run_of_a_sizing_is_a_candidate(repo) -> None:
     now = _now()
     older, newer = f"ask-{_stamp(now - 9000)}", f"ask-{_stamp(now - 100, 'bbbbbb')}"

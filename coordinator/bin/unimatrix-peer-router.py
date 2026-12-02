@@ -862,12 +862,45 @@ def _peer_box(frame, rows) -> str:
     return next(iter(boxes)) if len(boxes) == 1 and "" not in boxes else ""
 
 
+def _local_holder_verdict(frame, rows) -> dict | None:
+    """A verified verdict when `frame.from` is the one local session row holding group-em with a live pid, else None.
+
+    invariant: a far or mirror row sharing the socket, a transport-provenance frame, or a from-box
+    naming another box never vouches; frame.from alone is sender-supplied, so only the single local
+    row that owns the socket does."""
+    sr, contract = _sender_role(), _contract()
+    if not isinstance(frame, dict):
+        return None
+    provenance = frame.get("provenance")
+    if isinstance(provenance, dict) and provenance.get("vendor") == "transport":
+        return None
+    local = contract.local_box()
+    claimed_box = contract.inbound_box(frame)
+    if claimed_box and contract.box_id(claimed_box) != contract.box_id(local):
+        return None
+    addr = sr._address(contract.parse_inbound(frame)[0])
+    if not addr:
+        return None
+    matches = [row for row in rows or () if isinstance(row, dict)
+               and addr in (sr._address(row.get("macSocketPath")), sr._address(row.get("messagingSocketPath")))]
+    if len(matches) != 1:
+        return None
+    row = matches[0]
+    if row.get("unimatrixRemote") or row.get("unimatrixMirror") or row.get(sr.ROLE_FIELD) != "group-em":
+        return None
+    pid = row.get("pid")
+    if type(pid) is not int or pid <= 0 or not _roster().pid_alive(pid):
+        return None
+    return {"role": "group-em", "status": "verified", "reason": "roster", "box": contract.box_id(local)}
+
+
 def inbound_role(frame, rows, now=None) -> dict | None:
     """The role verdict a router shows for an inbound frame, or None when no role is in play.
 
     Verified only when the router's own recomputation from `rows` AND the boundary's `senderRole`
-    both say verified for the same box; a boundary unverified keeps its reason; a recomputed
-    verified with no boundary verdict is unverified / no_authenticated_peer."""
+    both say verified for the same box, or (no boundary verdict) when `frame.from` is the one local
+    session row holding group-em; a boundary unverified keeps its reason; a far or mirror sender
+    recomputed verified with no boundary verdict is unverified / no_authenticated_peer."""
     sr, contract = _sender_role(), _contract()
     raw = frame.get("senderRole") if isinstance(frame, dict) else None
     boundary = None
@@ -878,6 +911,9 @@ def inbound_role(frame, rows, now=None) -> dict | None:
     peer_box = _peer_box(frame, rows)
     mine = sr.sender_role(frame, rows, peer_box, now=now)
     if boundary is None:
+        local = _local_holder_verdict(frame, rows)
+        if local is not None:
+            return local
         if mine is not None and mine["status"] == "verified":
             return {**mine, "status": "unverified", "reason": "no_authenticated_peer"}
         return mine

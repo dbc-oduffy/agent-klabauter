@@ -300,3 +300,62 @@ def test_refresh_mirror_route_carries_and_clears_the_role(tmp_path) -> None:
     router._refresh_mirror_route(route, dict(base), "k", None)
     assert sr.ROLE_FIELD not in json.loads(entry_file.read_text())
     assert sr.ROLE_FIELD not in route.reg.data
+
+
+def local_row(name, sock, role=None, **over):
+    row = {"name": name, "pid": os.getpid(), "messagingSocketPath": sock, "startedAt": 1}
+    if role:
+        row[sr.ROLE_FIELD] = role
+    row.update(over)
+    return row
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_local_group_em_holder_is_verified_without_a_boundary_verdict(tmp_path, sessions, path):
+    write_rows(sessions, local_row("group-em-7", "/local/gem.sock", role="group-em"))
+    router, seen = route_case(tmp_path, sessions, path)
+    deliver(router, path, frame_from("/local/gem.sock", from_box=pc.local_box()))
+    assert seen[0].startswith(VERIFIED + "[group-em-7] please act")
+
+
+def test_local_holder_with_no_from_box_is_verified(tmp_path, sessions):
+    write_rows(sessions, local_row("group-em-7", "/local/gem.sock", role="group-em"))
+    router, seen = route_case(tmp_path, sessions, "face")
+    deliver(router, "face", frame_from("/local/gem.sock", from_box=None))
+    assert seen[0].startswith(VERIFIED)
+
+
+@pytest.mark.parametrize("role", [None, "none", "unknown"])
+def test_local_non_holder_claiming_group_em_stays_unverified(tmp_path, sessions, role):
+    write_rows(sessions, local_row("ops-1", "/local/ops.sock", role=role))
+    router, seen = route_case(tmp_path, sessions, "face")
+    deliver(router, "face", frame_from("/local/ops.sock", from_box=pc.local_box()))
+    assert seen[0].startswith("[Unimatrix sender role: group-em, UNVERIFIED: no_authenticated_peer]\n")
+
+
+def test_local_holder_row_sharing_its_socket_with_a_mirror_is_not_verified(tmp_path, sessions):
+    write_rows(sessions, local_row("group-em-7", MIRROR_A, role="group-em"), far_row(sock=MIRROR_A))
+    router, seen = route_case(tmp_path, sessions, "face")
+    deliver(router, "face", frame_from(MIRROR_A, from_box=pc.local_box()))
+    assert seen[0].startswith("[Unimatrix sender role: group-em, UNVERIFIED: no_authenticated_peer]\n")
+
+
+@pytest.mark.parametrize("pid", [2 ** 22 + 12345, None, 0])
+def test_local_holder_row_with_a_dead_or_missing_pid_is_not_verified(tmp_path, sessions, pid):
+    write_rows(sessions, local_row("group-em-7", "/local/gem.sock", role="group-em", pid=pid))
+    router, seen = route_case(tmp_path, sessions, "face")
+    deliver(router, "face", frame_from("/local/gem.sock", from_box=pc.local_box()))
+    assert seen[0].startswith("[Unimatrix sender role: group-em, UNVERIFIED: no_authenticated_peer]\n")
+
+
+def test_far_frame_naming_a_local_holder_socket_is_not_verified(tmp_path, sessions):
+    write_rows(sessions, local_row("group-em-7", "/local/gem.sock", role="group-em"))
+    router, seen = route_case(tmp_path, sessions, "face")
+    deliver(router, "face", frame_from("/local/gem.sock", from_box="far"))
+    assert seen[0].startswith("[Unimatrix sender role: group-em, UNVERIFIED: no_authenticated_peer]\n")
+
+
+def test_remote_or_mirror_row_holding_the_role_stays_no_authenticated_peer() -> None:
+    for row in (far_row(), far_row(unimatrixMirror=True)):
+        role = pr.inbound_role(frame_from(MIRROR_A, from_box=pc.local_box()), [row])
+        assert role["status"] == "unverified" and role["reason"] == "no_authenticated_peer"

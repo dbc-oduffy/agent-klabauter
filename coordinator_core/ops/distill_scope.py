@@ -266,19 +266,7 @@ def _head_fate(path: Path | str) -> tuple[bool, str | None]:
     return True, mechanical_fate(head.decode("utf-8", errors="replace"))
 
 
-_WARP_TERMINAL_STAGES = frozenset({"halted", "complete", "landed"})
-
 WARP_RUNS_COHORT = "warp_runs"
-
-
-def _warp_run_terminal(text: str) -> bool:
-    """True when a run's ``run-stage.json`` text names a terminal stage; unparseable text, a
-    non-object or a missing stage is never terminal."""
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return False
-    return isinstance(data, dict) and data.get("stage") in _WARP_TERMINAL_STAGES
 
 
 #: Named per-cohort eligibility filters a CohortSpec row may reference by
@@ -287,7 +275,6 @@ def _warp_run_terminal(text: str) -> bool:
 _COHORT_FILTERS: dict[str, Any] = {
     "handoff_resolution_gate": _handoff_eligible,
     "memo_distill_fate_promote": _memo_distill_fate_promote,
-    "warp_run_terminal": _warp_run_terminal,
 }
 
 #: Valid values for a CohortSpec's ``mode`` field. "harvest" cohorts enter the
@@ -336,8 +323,8 @@ class CohortSpec:
 
 _WARP_RUNS_SPEC = CohortSpec(
     name=WARP_RUNS_COHORT,
-    glob=record_homes.home_rel("warp") + "/*/run-stage.json",
-    filter="warp_run_terminal",
+    glob=record_homes.home_rel("warp") + "/*/run-outcome.json",
+    filter=None,
     mode="harvest",
 )
 
@@ -1038,6 +1025,27 @@ class _Cohorts:
         return [s.name for s in self.resolved_cohort_specs if s.mode == "harvest"]
 
 
+def _warp_runs_to_offer(worktree_root: Path, log_path: str) -> set[str]:
+    """Run names the cleanup op would classify terminal, unconsumed and not parked: one predicate
+    for admission and cleanup. An unreadable log offers nothing (fail closed)."""
+    from coordinator_core.distill.warp_consumed import classify_runs
+    from coordinator_core.ops.warp_consumed_cleanup import CONSUMING_DISPOSITIONS, _is_parked
+
+    try:
+        text = (worktree_root / log_path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    except (OSError, UnicodeDecodeError):
+        return set()
+    rows = [r for r in parse_distillation_log(text) if r.disposition in CONSUMING_DISPOSITIONS]
+    warp_root = record_homes.home_dir(str(worktree_root), "warp")
+    return {
+        name
+        for name, cls in classify_runs(str(worktree_root), rows).items()
+        if cls == "not-consumed" and not _is_parked(os.path.join(warp_root, name))
+    }
+
+
 def _gather_cohorts(
     worktree_root: Path,
     cache: _ScopeCache,
@@ -1118,11 +1126,17 @@ def _gather_cohorts(
         else _default_cohort_specs(handoffs_dir, memos_dir if memos_dir is not None else memo_archive)
     )
     data_driven: dict[str, list[str]] = {}
+    warp_admitted: set[str] | None = None
     for spec in resolved:
         members = data_driven.setdefault(spec.name, [])
         for rel, entry in _cohort_files(worktree_root, spec):
             if spec.name == LOGS_COHORT and rel.rsplit("/", 1)[-1].startswith(_LOG_NON_ENTRY_PREFIX):
                 continue
+            if spec.name == WARP_RUNS_COHORT:
+                if warp_admitted is None:
+                    warp_admitted = _warp_runs_to_offer(worktree_root, log_path)
+                if rel.rsplit("/", 2)[-2] not in warp_admitted:
+                    continue
             if spec.filter is not None and not _filter_fact(cache, spec.filter, rel, entry):
                 continue
             members.append(rel)

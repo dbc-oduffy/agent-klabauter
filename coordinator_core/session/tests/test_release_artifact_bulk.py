@@ -68,7 +68,9 @@ def test_many_paths_released_in_one_call(tmp_path, monkeypatch):
     _claim(repo, "em-sid", paths)
     assert all(v == ["em-sid"] for v in _holders(repo, paths).values())
 
-    assert claims._release_path_claims_bulk(paths, cwd=str(repo)) is True
+    status, released = claims._release_path_claims_bulk(paths, cwd=str(repo))
+    assert status == "released"
+    assert released == sorted(paths)
 
     assert all(v == [] for v in _holders(repo, paths).values())
 
@@ -113,7 +115,7 @@ def test_all_own_mode_releases_everything_own_and_nothing_peer(tmp_path, monkeyp
     _claim(repo, "em-sid", own)
     _claim(repo, "peer-sid", ["src/p.py"])
 
-    assert claims._release_path_claims_bulk(None, cwd=str(repo)) is True
+    assert claims._release_path_claims_bulk(None, cwd=str(repo)) == ("released", sorted(own))
 
     assert all(v == [] for v in _holders(repo, own).values())
     assert _holders(repo, ["src/p.py"]) == {"src/p.py": ["peer-sid"]}
@@ -124,9 +126,92 @@ def test_empty_list_is_a_noop_not_release_all(tmp_path, monkeypatch):
     _set_me(monkeypatch)
     _claim(repo, "em-sid", ["src/keep.py"])
 
-    claims._release_path_claims_bulk([], cwd=str(repo))
+    assert claims._release_path_claims_bulk([], cwd=str(repo)) == ("released", [])
 
     assert _holders(repo, ["src/keep.py"]) == {"src/keep.py": ["em-sid"]}
+
+
+def test_zero_held_reports_resolved_zero(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    _set_me(monkeypatch)
+    _claim(repo, "em-sid", ["src/a.py"])
+    claims._release_path_claims_bulk(None, cwd=str(repo))
+
+    assert claims._release_path_claims_bulk(None, cwd=str(repo)) == ("released", [])
+
+
+def test_unresolvable_session_is_distinct_from_zero(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    _claim(repo, "em-sid", ["src/a.py"])
+    monkeypatch.setattr(core, "resolve_session_id", lambda cwd=None: "")
+
+    assert claims._release_path_claims_bulk(None, cwd=str(repo)) == ("unresolved-session", [])
+    assert _holders(repo, ["src/a.py"]) == {"src/a.py": ["em-sid"]}
+
+
+def test_bad_baton_root_is_distinct_from_zero(tmp_path, monkeypatch):
+    _set_me(monkeypatch)
+    assert claims._release_path_claims_bulk(
+        None, baton_repo_root=str(tmp_path / "nope")
+    ) == ("bad-base", [])
+
+
+def _load_cli():
+    import importlib.machinery
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "session-claim-cli.py"
+    loader = importlib.machinery.SourceFileLoader("session_claim_cli_under_test", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class _Stub:
+    """Fixes the CLI's print formatting only; the real wiring is exercised by the bench `cli_live` arm."""
+
+    def __init__(self, result):
+        self._release_path_claims_bulk = lambda paths, *a, **k: result
+
+
+def test_cli_prints_count_and_paths(capsys):
+    cli = _load_cli()
+    rc = cli._cmd_release_artifact_bulk(_Stub(("released", ["a/x.py", "b/y.py"])), ["--all"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "released 2 claim(s)" in out
+    assert "a/x.py\nb/y.py" in out
+
+
+def test_cli_prints_explicit_zero_line(capsys):
+    cli = _load_cli()
+    assert cli._cmd_release_artifact_bulk(_Stub(("released", [])), ["--all"]) == 0
+    assert "released 0 claims" in capsys.readouterr().out
+
+
+def test_cli_prints_unresolved_session_line(capsys):
+    cli = _load_cli()
+    assert cli._cmd_release_artifact_bulk(_Stub(("unresolved-session", [])), ["--all"]) == 0
+    out = capsys.readouterr().out
+    assert "session id unresolved" in out
+    assert "released 0" not in out
+
+
+def test_cli_prints_no_sessions_line(capsys):
+    cli = _load_cli()
+    assert cli._cmd_release_artifact_bulk(_Stub(("no-sessions", [])), ["--all"]) == 0
+    out = capsys.readouterr().out
+    assert "no sessions directory" in out
+    assert "released 0" not in out
+
+
+def test_cli_prints_bad_base_line(capsys):
+    cli = _load_cli()
+    assert cli._cmd_release_artifact_bulk(_Stub(("bad-base", [])), ["--all"]) == 0
+    out = capsys.readouterr().out
+    assert "bad baton root" in out
+    assert "released 0" not in out
 
 
 def _claim_absolute(repo, sid, abs_paths):
@@ -172,7 +257,9 @@ def test_full_release_of_many_claims_is_one_append_and_zero_spawns(tmp_path, mon
     _claim(repo, "peer-sid", ["d0/f0.py"])
 
     spawns, appends = _spy_spawns_and_appends(monkeypatch)
-    assert claims._release_path_claims_bulk(None, cwd=str(repo)) is True
+    status, released = claims._release_path_claims_bulk(None, cwd=str(repo))
+    assert status == "released"
+    assert released == sorted(set(paths))
 
     own_sink = str(Path(repo) / ".coordinator-local" / "coordinator-sessions" / "em-sid" / scope._TOUCH_RECORD_FILENAME)
     assert [a for a in appends if a == own_sink] == [own_sink]

@@ -509,45 +509,57 @@ def test_pm_ruling_cohort_specs_reproduces_ruling_as_config(fixture_repo) -> Non
     assert "cross-repo/archive/2026-07-01-memo-one.md" in flat_batched
 
 
-def _warp_run(root: Path, run_id: str, stage: str | None) -> None:
+def _warp_run(root: Path, run_id: str, *, terminal: bool = True, halted: str | None = None) -> None:
     run = root / "state" / "warp" / run_id
     _write(run / "run.json", "{}")
     _write(run / "manifest.json", "{}")
     _write(run / "requirements.md", "ask\n")
-    if stage is not None:
-        _write(run / "run-stage.json", json.dumps({"stage": stage}))
+    if terminal:
+        _write(run / "run-outcome.json", "{}")
+    if halted is not None:
+        _write(run / "halted.json", json.dumps({"halted": halted}))
 
 
-def test_warp_runs_cohort_admits_terminal_runs_one_member_per_run(fixture_repo) -> None:
-    _warp_run(fixture_repo, "warp-a", "landed")
-    _warp_run(fixture_repo, "warp-b", "halted")
-    _warp_run(fixture_repo, "warp-live", "staged")
-    _warp_run(fixture_repo, "warp-minted", "minted")
-    _warp_run(fixture_repo, "warp-old", None)
+def _log_consumed_run(root: Path, run_id: str, disposition: str = "DISTILLED") -> None:
+    log = root / "state" / "distillation-log.md"
+    log.write_text(
+        log.read_text(encoding="utf-8")
+        + f"- state/warp/{run_id}/ -> {disposition}, promoted (run: 2026-07-05-00h00)\n",
+        encoding="utf-8",
+    )
+
+
+def test_warp_runs_cohort_admits_only_terminal_unconsumed_unparked_runs(fixture_repo) -> None:
+    _warp_run(fixture_repo, "warp-open")
+    _warp_run(fixture_repo, "warp-consumed")
+    _warp_run(fixture_repo, "warp-parked", halted="parked")
+    _warp_run(fixture_repo, "warp-halted", halted="stalled")
+    _warp_run(fixture_repo, "warp-preserved")
+    _warp_run(fixture_repo, "warp-live", terminal=False)
+    _log_consumed_run(fixture_repo, "warp-consumed")
+    _log_consumed_run(fixture_repo, "warp-preserved", "PRESERVE")
+    _log_consumed_run(fixture_repo, "warp-live")
 
     for kwargs in ({}, {"cohort_specs": list(PM_RULING_2026_08_06_COHORT_SPECS)}):
         result = compute_scope(fixture_repo, run_id="2026-07-23-01h00", **kwargs)
         assert result.manifest["cohorts"]["warp_runs"] == [
-            "state/warp/warp-a/run-stage.json",
-            "state/warp/warp-b/run-stage.json",
+            "state/warp/warp-halted/run-outcome.json",
+            "state/warp/warp-open/run-outcome.json",
+            "state/warp/warp-preserved/run-outcome.json",
         ]
         assert result.manifest["cohort_modes"]["warp_runs"] == "harvest"
 
 
-def test_warp_run_filter_refuses_non_terminal_and_malformed_text() -> None:
-    accept = ds._COHORT_FILTERS["warp_run_terminal"]
-    assert accept('{"stage": "landed"}') and accept('{"stage": "complete"}') and accept('{"stage": "halted"}')
-    assert not accept('{"stage": "staged"}')
-    assert not accept('{"stage": "minted"}')
-    assert not accept("{}")
-    assert not accept("[]")
-    assert not accept("not json")
+def test_warp_runs_cohort_offers_nothing_when_the_log_is_unreadable(fixture_repo) -> None:
+    _warp_run(fixture_repo, "warp-open")
+    (fixture_repo / "state" / "distillation-log.md").write_bytes(b"\xff\xfe\x00bad")
+    assert ds._warp_runs_to_offer(fixture_repo, "state/distillation-log.md") == set()
 
 
 def test_default_cohort_specs_carries_warp_runs_row() -> None:
     specs = {s.name: s for s in _default_cohort_specs("archive/handoffs", "cross-repo/archive")}
-    assert specs["warp_runs"].glob == "state/warp/*/run-stage.json"
-    assert specs["warp_runs"].filter == "warp_run_terminal"
+    assert specs["warp_runs"].glob == "state/warp/*/run-outcome.json"
+    assert specs["warp_runs"].filter is None
     assert specs["warp_runs"].mode == "harvest"
     assert any(s.name == "warp_runs" for s in PM_RULING_2026_08_06_COHORT_SPECS)
 

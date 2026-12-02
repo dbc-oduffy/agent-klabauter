@@ -102,7 +102,8 @@ def test_resume_main_attaches_privately_with_no_model_arg_and_clears_the_expecta
     monkeypatch.setattr(launch, "interactive_terminal", lambda: True)
     monkeypatch.setattr(launch, "ensure_daemon", lambda *a, **k: pytest.fail("shared daemon is never used"))
     starts, execed = [], []
-    monkeypatch.setattr(session_server, "start", lambda codex, pid, env, ready: starts.append(env) or PRIVATE_SOCK)
+    monkeypatch.setattr(session_server, "start",
+                        lambda codex, pid, env, ready, concurrency=None: starts.append(env) or PRIVATE_SOCK)
     monkeypatch.setattr(launch.os, "execv", lambda p, argv: execed.append(argv))
     launch.main(["resume", "--last"])
     assert execed == [["/bin/codex", "--remote", f"unix://{PRIVATE_SOCK}", "resume", "--last"]]
@@ -260,7 +261,7 @@ def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(launch.subprocess, "call", call)
     monkeypatch.setattr(launch.os, "name", "nt" if branch == "windows" else "posix")
     monkeypatch.setattr(launch, "interactive_terminal", lambda: True)
-    def start(codex, host_pid, env, ready):
+    def start(codex, host_pid, env, ready, concurrency=None):
         starts.append((codex, host_pid, env, ready))
         if branch == "start-fails":
             raise RuntimeError("no socket")
@@ -294,7 +295,7 @@ def _private_posix(monkeypatch, *, tty=True, start_result=PRIVATE_SOCK):
     monkeypatch.setattr(launch, "interactive_terminal", lambda: tty)
     monkeypatch.setattr(launch, "ensure_daemon", lambda *a, **k: pytest.fail("shared daemon is never used"))
     starts, execed = [], []
-    monkeypatch.setattr(session_server, "start", lambda *a: starts.append(a) or start_result)
+    monkeypatch.setattr(session_server, "start", lambda *a, **k: starts.append((a, k)) or start_result)
     monkeypatch.setattr(launch.os, "execv", lambda p, argv: execed.append(argv))
     return starts, execed
 
@@ -340,7 +341,7 @@ def test_failed_private_start_runs_embedded_with_the_expectation(monkeypatch, ca
     from coordinator_core.codex_status import session_server
 
     starts, execed = _private_posix(monkeypatch)
-    monkeypatch.setattr(session_server, "start", lambda *a: (_ for _ in ()).throw(failure))
+    monkeypatch.setattr(session_server, "start", lambda *a, **k: (_ for _ in ()).throw(failure))
     launch.main([])
     assert execed == [["/bin/codex", "--model", "gpt-6.2-sol"]]
     assert "boom" in capsys.readouterr().err or isinstance(failure, OSError)
@@ -433,13 +434,73 @@ def test_tui_argv_attaches_remote_unix_socket_and_passes_args():
         "/bin/codex", "--remote", f"unix://{SOCK}", "-m", "x"]
 
 
+CAP = "agents.max_concurrent_threads_per_session"
+
+
 def test_default_socket_uses_daemon_start():
-    assert launch.daemon_argv("codex", SOCK, SOCK) == (["codex", "app-server", "daemon", "start"], False)
+    assert launch.daemon_argv("codex", SOCK, SOCK) == (
+        ["codex", "app-server", "daemon", "start", "-c", f"{CAP}=8"], False)
 
 
 def test_overridden_socket_listens_detached_on_that_socket():
     argv, detach = launch.daemon_argv("codex", "/tmp/x.sock", SOCK)
-    assert argv == ["codex", "app-server", "--listen", "unix:///tmp/x.sock"] and detach
+    assert argv == ["codex", "app-server", "-c", f"{CAP}=8", "--listen", "unix:///tmp/x.sock"] and detach
+
+
+def test_daemon_argv_carries_the_callers_cap():
+    assert launch.daemon_argv("codex", SOCK, SOCK, f"{CAP}=3")[0][-2:] == ["-c", f"{CAP}=3"]
+    assert launch.daemon_argv("codex", "/tmp/x.sock", SOCK, f"{CAP}=3")[0][2:4] == ["-c", f"{CAP}=3"]
+
+
+@pytest.mark.parametrize("args, rest, value", [
+    ([], [], None),
+    (["-c", f"{CAP}=8", "-m", "x"], ["-m", "x"], f"{CAP}=8"),
+    (["--config", f"{CAP}=3"], [], f"{CAP}=3"),
+    ([f"--config={CAP}=4", "resume"], ["resume"], f"{CAP}=4"),
+    ([f"-c{CAP}=5"], [], f"{CAP}=5"),
+    (["-c", "a=b", "-c", f"{CAP}=8", "p"], ["-c", "a=b", "p"], f"{CAP}=8"),
+    (["-c", f"{CAP}=8", "--", "-c", f"{CAP}=9"], ["--", "-c", f"{CAP}=9"], f"{CAP}=8"),
+    (["--", "-c", f"{CAP}=9"], ["--", "-c", f"{CAP}=9"], None),
+])
+def test_split_concurrency_removes_only_the_cap_option(args, rest, value):
+    assert launch.split_concurrency(args) == (rest, value)
+
+
+def test_tui_attach_carries_no_cap_and_the_private_server_gets_it(monkeypatch):
+    starts, execed = _private_posix(monkeypatch)
+    launch.main(["-c", f"{CAP}=3", "resume", "--last"])
+    assert execed[0] == ["/bin/codex", "--remote", f"unix://{PRIVATE_SOCK}", "resume", "--last"]
+    assert starts[0][1] == {"concurrency": f"{CAP}=3"}
+    starts.clear(), execed.clear()
+    launch.main(["resume", "--last"])
+    assert starts[0][1] == {"concurrency": f"{CAP}=8"}
+
+
+def test_embedded_launch_keeps_the_cap_on_the_client(monkeypatch):
+    starts, execed = _private_posix(monkeypatch, tty=False)
+    launch.main(["-c", f"{CAP}=8", "resume", "--last"])
+    assert starts == [] and execed == [["/bin/codex", "-c", f"{CAP}=8", "resume", "--last"]]
+
+
+def test_shared_daemon_launch_moves_the_cap_to_the_daemon(monkeypatch, capsys):
+    execed, ensured = [], []
+    _posix_launch(monkeypatch)
+    monkeypatch.setattr(launch, "ensure_daemon", lambda *a, **k: ensured.append(k) or False)
+    monkeypatch.setattr(launch.os, "execv", lambda p, c: execed.append(c))
+    launch.main(["-c", f"{CAP}=2", "-m", "x"])
+    assert ensured == [{"concurrency": f"{CAP}=2"}]
+    assert execed[0] == ["/bin/codex", "--remote", "unix:///h/.codex/app.sock", "-m", "x"]
+    assert "requested " + f"{CAP}=2" + " not applied" in capsys.readouterr().err
+
+
+def test_live_daemon_notice_is_silent_without_a_requested_cap_or_when_started(monkeypatch, capsys):
+    _posix_launch(monkeypatch)
+    monkeypatch.setattr(launch.os, "execv", lambda p, c: None)
+    monkeypatch.setattr(launch, "ensure_daemon", lambda *a, **k: False)
+    launch.main(["-m", "x"])
+    monkeypatch.setattr(launch, "ensure_daemon", lambda *a, **k: True)
+    launch.main(["-c", f"{CAP}=2", "-m", "x"])
+    assert "not applied" not in capsys.readouterr().err
 
 
 def test_live_daemon_is_not_restarted():
@@ -459,7 +520,7 @@ def test_dead_daemon_is_started_then_awaited():
     started = launch.ensure_daemon(
         "codex", SOCK, SOCK, run=lambda argv, **k: ran.append(argv) or Done(),
         live=lambda s: next(states), sleep=lambda s: None)
-    assert started is True and ran == [["codex", "app-server", "daemon", "start"]]
+    assert started is True and ran == [["codex", "app-server", "daemon", "start", "-c", f"{CAP}=8"]]
 
 
 def test_daemon_start_failure_raises():

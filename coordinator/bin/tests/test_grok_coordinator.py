@@ -597,7 +597,7 @@ def test_inbound_mail_waits_on_the_shown_spool_and_spawns_no_process(monkeypatch
     stop = threading.Event()
     mod = types.SimpleNamespace(
         grok_home=lambda: home, native_subagent=lambda *a: False, mark_resumable=lambda *a: pytest.fail("live root marked resumable"),
-        AgentInbox=FakeInbox, append_shown=adapter.append_shown)
+        AgentInbox=FakeInbox, append_shown=adapter.append_shown, shown_line=adapter.shown_line)
     spawned = []
     for name in ("run", "Popen", "check_output", "call"):
         monkeypatch.setattr(subprocess, name, lambda *a, **k: spawned.append(a) or pytest.fail("spawned"))
@@ -608,3 +608,42 @@ def test_inbound_mail_waits_on_the_shown_spool_and_spawns_no_process(monkeypatch
     inboxes[0].on_text(text)
     assert adapter.take_shown(home, sid) == "UNIMATRIX-AGENT-MAIL " + text.replace("\n", "\\n")
     assert spawned == []
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_inbound_wrapped_mail_shows_sender_and_body_only(monkeypatch, tmp_path, platform):
+    import types
+    import threading
+    adapter = gc.load_grok_adapter()
+    router_spec = importlib.util.spec_from_file_location(
+        "router_for_grok_seam", Path(gc.__file__).parent / "unimatrix-peer-router.py")
+    router = importlib.util.module_from_spec(router_spec)
+    router_spec.loader.exec_module(router)
+    monkeypatch.setattr(router.sys, "platform", platform)
+    home, sid = tmp_path / "home", "0123abcd-4567-89ef-0123-456789abcdef"
+    home.mkdir()
+    (home / "active_sessions.json").write_text(
+        json.dumps([{"session_id": sid, "pid": 4242, "cwd": str(tmp_path)}]), encoding="utf-8")
+    inboxes = []
+    stop = threading.Event()
+
+    class FakeInbox:
+        on_text = None
+
+        def __init__(self, *a, **k):
+            inboxes.append(self)
+
+        def start(self):
+            stop.set()
+
+        def stop(self):
+            pass
+
+    mod = types.SimpleNamespace(
+        grok_home=lambda: home, native_subagent=lambda *a: False, mark_resumable=lambda *a: None,
+        AgentInbox=FakeInbox, append_shown=adapter.append_shown, shown_line=adapter.shown_line)
+    monkeypatch.setattr(gc, "register_host_binding", lambda s: None)
+    gc._hold_inbox(mod, 4242, stop)
+    inboxes[0].on_text(router.wrap_inbound("example-game-repo", "n0nce one fact"))
+    shown = adapter.take_shown(home, sid)
+    assert shown == "UNIMATRIX-AGENT-MAIL [example-game-repo] n0nce one fact"

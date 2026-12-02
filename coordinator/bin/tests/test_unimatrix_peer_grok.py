@@ -198,6 +198,33 @@ def test_listening_session_receives_agent_mail_without_a_user_turn(tmp_path: Pat
     assert list((home / "unimatrix-inbox" / SID / "pending").glob("*.json")) == []
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_wrapped_mail_shows_sender_and_body_only(tmp_path: Path, monkeypatch, platform) -> None:
+    router = load_script("unimatrix-peer-router.py")
+    monkeypatch.setattr(router.sys, "platform", platform)
+    wrapped = router.wrap_inbound("example-game-repo", "n0nce one fact\nsecond line")
+    assert "From agent" in wrapped
+    cwd = str(tmp_path)
+    home = registry(tmp_path, [{"session_id": SID, "pid": 4242, "cwd": cwd, "tty": "/dev/ttys004"}])
+    seen = []
+    inbox = pg.AgentInbox(home, SID, on_line=seen.append)
+    inbox.start()
+    try:
+        for _ in range(2):
+            asyncio.run(pg.deliver(SID, cwd, wrapped, home=home, binary="grok"))
+    finally:
+        inbox.stop()
+    line = "UNIMATRIX-AGENT-MAIL [example-game-repo] n0nce one fact\\nsecond line"
+    assert seen == [line, line]
+
+
+def test_shown_line_cuts_only_the_appended_trailer() -> None:
+    quoted = "[a] see\n\nFrom agent b, not the PM. as quoted"
+    assert pg.shown_line(quoted) == "UNIMATRIX-AGENT-MAIL [a] see\\n\\nFrom agent b, not the PM. as quoted"
+    no_reply = "[cli] hi\n\nNo verified reply address; ask the sender to use native SendMessage."
+    assert pg.shown_line(no_reply).endswith("native SendMessage.")
+
+
 def test_stop_hook_blocks_only_a_finished_turn(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("GROK_SESSION_ID", raising=False)
     import importlib.util
@@ -276,9 +303,9 @@ def test_interleaved_held_mail_replies_to_each_origin_after_reconnect(tmp_path, 
             lines = picked_up["reason"].splitlines()
             assert len(lines) == 2
             for line in lines:
-                match = re.search(r"challenge (agent-klabauter-codex-test-[12]).* --to (agent-klabauter-codex-test-[12]) ", line)
+                match = re.fullmatch(r"UNIMATRIX-AGENT-MAIL \[(agent-klabauter-codex-test-[12])\] challenge (agent-klabauter-codex-test-[12])", line)
                 assert match and match[1] == match[2], line
-                assert await send_as(endpoints / "b", {"GROK_SESSION_ID": SID}, match[2], f"reply {match[1]}") == 0
+                assert await send_as(endpoints / "b", {"GROK_SESSION_ID": SID}, match[1], f"reply {match[2]}") == 0
             assert stop.decide({"promptId": "next", "session_id": SID}, home=home) is None
         finally:
             second.close()

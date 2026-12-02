@@ -927,19 +927,19 @@ def _engine_wait_s() -> float:
     return max(0.0, waited)
 
 
-def _own_run_ids(call: Optional[dict], root: Path, session: Optional[str] = None) -> set:
-    """The run ids this call may name as its own, found by key: those it reported minting, plus those a live
-    run-token record attributes to its session (`session`, else the call's). Never lists `state/warp`.
-    Trap: every session on the box mints under the same `state/warp`, so a run that appeared in the window
-    is a peer's until its record says otherwise; naming one starts it here."""
+def _own_run_ids(call: Optional[dict], gate: Any = None) -> set:
+    """The run ids this call may name as its own: those it reported minting plus those its emit gates
+    committed (`gate`, the emit now running, joins the call's own). Never lists `state/warp`.
+    Trap: a session match is not ownership. Two submissions of one session run side by side and mint under
+    the same `state/warp`, so a run the other published is a peer's; naming one starts it here."""
     from coordinator_core.ops._path_guard import safe_id
 
     ids = set(call["minted"]) if call else set()
-    session = session or (call.get("session") if call else None)
-    if session:
-        from coordinator_core.ops.dispatch_emit.run_token import live_records
-
-        ids.update(r["run_id"] for r in live_records(root) if r.get("session_id") == session)
+    gates = [g for g in ((call.get("gate"), *call.get("gates", ())) if call else ()) if g is not None]
+    if gate is not None:
+        gates.append(gate)
+    for g in gates:
+        ids.update(g.published_ids())
     return {i for i in ids if safe_id(i)}
 
 
@@ -994,7 +994,7 @@ def _retire_spooled_twins(call: dict, run_id: str) -> None:
 
 
 def _minted_since_start(call: dict) -> Optional[list]:
-    """Runs this call minted: those it reported plus any run its session's token records name whose run dir
+    """Runs this call minted: those it reported plus any run its own gates published whose run dir
     under its roots was staged since it began. Reads only those runs' own paths, never a `state/warp` listing.
     None when the read stalled past `_SCAN_GRACE_S`."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
@@ -1002,12 +1002,12 @@ def _minted_since_start(call: dict) -> Optional[list]:
     found: list = list(call["minted"])
 
     def scan() -> None:
+        try:
+            own = _own_run_ids(call)
+        except OSError:
+            return
         for root in list(call["roots"]):
-            try:
-                ids = sorted(_own_run_ids(call, root).difference(found))
-            except OSError:
-                continue
-            for run_id in ids:
+            for run_id in sorted(own.difference(found)):
                 try:
                     if os.stat(os.path.join(root, RECORD_DIR_ROOT, run_id, RUN_STAGE_FILE)).st_mtime >= call["wall0"] - 1.0:
                         found.append(run_id)
@@ -1179,23 +1179,19 @@ def _cancel_call_gates(call: dict) -> str:
 
 
 def _token_run_ids_since(call: dict, deadline: float) -> list:
-    """Run ids whose token record this call published under its roots (a sessionless call owns sessionless records); [] on a stalled read."""
+    """Run ids whose live token record this call itself published (`_own_run_ids`) under its roots; [] on a stalled read."""
     from coordinator_core.ops.dispatch_emit.run_token import live_records
 
-    session = call.get("session")
-
     def read() -> list:
+        own = _own_run_ids(call)
         ids: list = []
         for root in list(call["roots"]):
             for record in live_records(root):
                 try:
                     if (
-                        float(record.get("minted_at") or 0) >= call["wall0"] - 1.0
+                        record["run_id"] in own
+                        and float(record.get("minted_at") or 0) >= call["wall0"] - 1.0
                         and record["run_id"] not in ids
-                        and (
-                            record["run_id"] in call["minted"]
-                            or (record.get("session_id") == session if session else not record.get("session_id"))
-                        )
                     ):
                         ids.append(record["run_id"])
                 except (TypeError, ValueError):
@@ -1425,7 +1421,10 @@ def _minted_start_envelope(
         {"scriptPath": str(script)},
         f"Submitted to the engine as run {', '.join(ids)}: its emit outran the hook budget after minting it, so a script "
         f"starts it in the background through {_MINTED_OP}. Its completion notification is your one wake. "
-        "Do not re-submit. Do not poll or verify this run meanwhile; unrelated work proceeds.",
+        "Do not re-submit. Do not poll or verify this run meanwhile; unrelated work proceeds. "
+        "A run that holds its own stage reader cannot run below that script: the script then returns start_handoff "
+        "with script_path and fire_args, and the one call that starts it is Workflow({scriptPath: script_path, "
+        "args: fire_args}), fire_args passed whole.",
         f"Engine submission: minted run {', '.join(ids)}, deferred start {script.name}.",
     ), tail)
 
@@ -1524,24 +1523,6 @@ def _emit_gate(call: Optional[dict]) -> Any:
     return gate
 
 
-def _session_tokens_since(root: Path, session: Optional[str], since: float) -> list:
-    """Run ids whose token record `session` minted at or after `since`; [] with no session or on a stalled read."""
-    import time
-
-    from coordinator_core.ops.dispatch_emit.run_token import live_records
-
-    if not session:
-        return []
-
-    def read() -> list:
-        return sorted(
-            r["run_id"] for r in live_records(root)
-            if r.get("session_id") == session and float(r.get("minted_at") or 0) >= since - 1.0
-        )
-
-    return _quick(read, time.monotonic() + _SCAN_GRACE_S) or []
-
-
 def _emit_within_budget(
     emit: EmitFn, params: dict, root: Path, budget_s: Optional[float] = None, scan: bool = True
 ) -> dict:
@@ -1553,18 +1534,14 @@ def _emit_within_budget(
     the write gate alone reports."""
     from coordinator_core.ops.dispatch_emit import run_token
 
-    import time
-
     call = _CALL.get()
     gate = _emit_gate(call)
-    session = params.get("session_id") or None
 
     def appeared() -> list:
         """Runs this call owns whose run dir stands now and did not before the emit began."""
-        return sorted(_run_dirs(root, _own_run_ids(call, root, session)) - before)
+        return sorted(_run_dirs(root, _own_run_ids(call, gate)) - before)
 
-    before = _run_dirs(root, _own_run_ids(call, root, session)) if scan else set()
-    wall0 = time.time()
+    before = _run_dirs(root, _own_run_ids(call, gate)) if scan else set()
     box: dict = {}
 
     def work() -> None:
@@ -1604,7 +1581,7 @@ def _emit_within_budget(
         if cancelled_in == "committed":  # the record published between the scan above and the cancel
             late = appeared() if scan else []
             if scan and not late:  # the emit writes its token before its run dir: the token alone names the run
-                late = _session_tokens_since(root, session or (call or {}).get("session"), wall0)
+                late = sorted(gate.published_ids())
             if late:
                 raise _EmitOverran(
                     f"The submission outran the hook budget after minting run {', '.join(late)}. Do not re-submit: "
@@ -2090,9 +2067,29 @@ def _write_ask_holder_pointer(root: Path, ask: str, run_id: str, brief: Optional
         pass  # no pointer: a refire of this ask mints beside the run until its own emit joins
 
 
+def _reader_holder_start(root: Path, run_id: str) -> Optional[dict]:
+    """The `_direct_start` rewrite for `run_id` when its run script is already on disk and holds its own stage
+    reader, else None. One stat decides a run with no script, so a fresh premint reads nothing more."""
+    import time
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    if not os.path.isfile(os.path.join(root, RUN_DIR_ROOT, f"{run_id}.workflow.mjs")):
+        return None
+    deadline = time.monotonic() + _ENVELOPE_GRACE_S / 2
+    if not _quick(lambda: _reader_holding_runs(root, [run_id]), deadline):
+        return None
+    return _direct_start(root, run_id, deadline)
+
+
 def _premint_deferred_envelope(root: Path, params: dict, run_id: str) -> dict:
     """The allow answer for a raw ask whose run id is minted: the emit (prompts, script, receipt) and the
-    run both start from a written script, so no bulk read or write precedes the answer."""
+    run both start from a written script, so no bulk read or write precedes the answer. A run whose script
+    already holds its own `workflow()` reader starts here through `_direct_start`, never through a script
+    that hands it back."""
+    started = _reader_holder_start(root, run_id)
+    if started is not None:
+        return started
     deferred = {**params, "preminted_run_id": run_id}
     try:
         script = _write_deferred_script(root, deferred)
@@ -2516,10 +2513,31 @@ def _release_call(run_id: str) -> str:
     return release_remedy([run_id])
 
 
+def _reviewed_slice_sizing(root: Path, run_id: str) -> Optional[str]:
+    """The slice sizing of fan-out run `run_id` when that sizing carries a reviewed `plan:` edge, else None.
+
+    Reads the run's tracked parent copy and the sizing file; any read failure answers None."""
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_fanout_contract import ParentRecord, run_parent_copy_rel
+
+    try:
+        copy = ParentRecord.from_json(json.loads((root / run_parent_copy_rel(run_id)).read_text(encoding="utf-8")))
+        mine = next((r for r in copy.runs if r.run_id == run_id), None)
+        sizing = mine.slice_sizing if mine else None
+        if not sizing or not (root / sizing).is_file():
+            return None
+        doc = _load_sizing_doc(root, sizing)
+    except (OSError, ValueError, KeyError, TypeError, _SizingStalled):
+        return None
+    edge = doc.get("plan")
+    return sizing if isinstance(edge, str) and edge.strip() else None
+
+
 def _slice_deny(root: Path, marker: tuple[str, str]) -> Optional[str]:
     """Why a slice sizing may not start now: an unlanded `after` predecessor."""
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import (
-        STATUS_HALTED, STATUS_HELD, STATUS_LANDED,
+        STATUS_HALTED, STATUS_HELD, STATUS_LANDED, held_blocker_landed,
     )
 
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import read_superseded_by
@@ -2533,10 +2551,11 @@ def _slice_deny(root: Path, marker: tuple[str, str]) -> Optional[str]:
     mine = next((r for r in (parent.runs if parent else ()) if r.run_id == run_id), None)
     if mine is None:
         return f"Run {run_id} is not in parent {parent_id}'s record. Submit the ask as a fresh {{ask}}."
-    if mine.status == STATUS_HELD:
+    if mine.status == STATUS_HELD and not held_blocker_landed(root, mine):
+        sizing = mine.slice_sizing or "<its slice sizing>"
         return (
             f"Run {run_id} is held: {mine.hold_reason}. "
-            f'Resubmit as a fresh {{ask, supersedes: "{run_id}"}} once that blocker lands.'
+            f"Once that blocker lands, refire its reviewed plan: engine-ask {{sizing: {sizing}}}."
         )
     for pred in mine.after:
         state = _status_of(root, pred)
@@ -2660,6 +2679,37 @@ def _stamp_refire_successor(root: Path, retired: Sequence[str], run_id: str) -> 
                 stamp_refire_successor(record_dir(root, source), run_id)
             except (OSError, ValueError):
                 pass
+
+
+def _restore_refused_refire(root: Path, retired: Sequence[str]) -> None:
+    """Return each run this refire closed `superseded-by-refire` (no successor named) to its prior `halted` or
+    `resumed` status, so a refused emit leaves the halted run resumable. Best-effort: a failure leaves the close."""
+    from coordinator_core.ops.dispatch_emit import halted_run as hr
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    for name in dict.fromkeys(retired):
+        try:
+            rd = record_dir(root, name)
+            marker = hr._read(rd)
+            evidence = hr._refire_evidence(marker)
+            if evidence is None or evidence.get("successor") or evidence.get("prior_status") not in (
+                hr.STATUS_HALTED, hr.STATUS_RESUMED,
+            ):
+                continue
+            restored = {k: v for k, v in marker.items() if k != hr.SUPERSEDED_EVIDENCE_FIELD}
+            restored.update({"status": evidence["prior_status"], hr.VOIDED_SUPERSEDE_FIELD: evidence})
+            hr._write(rd, restored)
+            if restored["status"] == hr.STATUS_HALTED and isinstance(marker.get("sizing_rel"), str):
+                hr._index_call("add_run", rd, hr.halted_withheld(rd), sizing_rel=marker["sizing_rel"])
+        except (OSError, ValueError):
+            pass
+
+
+def _takeover_hint(text: str) -> str:
+    """The resume gate's refusal text with its `args.takeover` remedy naming the key each route accepts."""
+    if "`args.takeover:" not in text:
+        return text
+    return text.replace("`args.takeover:", "`takeover:") + " (`takeover` is a top-level key of engine_ask.submit, `args.takeover` of a Workflow call)"
 
 
 def _carry_retired_revisions(root: Path, retired: Sequence[str], run_id: str) -> str:
@@ -3727,7 +3777,7 @@ def _spawn_recompose(root: Path, run_id: str) -> bool:
 
     script = Path(__file__).resolve().parent.parent / "ops" / "dispatch_emit" / "halt_resume_build.py"
     try:
-        return bool(spawn_detached(str(root), str(script), [str(root), run_id]))
+        return bool(spawn_detached(str(root), str(script), [str(root), run_id], low_priority=True))
     except Exception:
         return False
 
@@ -4131,12 +4181,14 @@ def _resume_route(
     from coordinator_core.ops.dispatch_emit import resume_gate
 
     try:
-        resume_gate.gate_resume(
-            root, halted_id, session_id or None, (payload.get("tool_input") or {}).get("args"), sizing_rel
-        )
+        gate_input = payload.get("tool_input") or {}
+        gate_args = gate_input.get("args")
+        if "takeover" in gate_input and not (isinstance(gate_args, dict) and "takeover" in gate_args):
+            gate_args = {**(gate_args if isinstance(gate_args, dict) else {}), "takeover": gate_input["takeover"]}
+        resume_gate.gate_resume(root, halted_id, session_id or None, gate_args, sizing_rel)
     except resume_gate.ResumeRefused as exc:
         if not _fresh_flag(payload.get("tool_input") or {}):
-            return _refuse(str(exc)), None
+            return _refuse(_takeover_hint(str(exc))), None
         if exc.reason not in (resume_gate.REFUSE_FOREIGN_DRIVER, resume_gate.REFUSE_CANCELLED):
             # Trap: the gate's refusal names `args.fresh` as its remedy; refusing a fresh refire here loops.
             # A closed or superseded run is already terminal, so nothing is retired: the plain emit mints. A
@@ -4612,6 +4664,9 @@ def _evaluate(
         refusal = supersede_refusal(root, supersedes, "pending-supersessor")
         if refusal:
             return _refuse(refusal)
+        reviewed = _reviewed_slice_sizing(root, supersedes) if ask is not None and asks is None else None
+        if reviewed:
+            ask, source, sizing_rel, sizing_submitted = None, None, reviewed, True
 
     transcript = payload.get("transcript_path") if isinstance(payload.get("transcript_path"), str) else None
 
@@ -4936,7 +4991,9 @@ def _evaluate(
             minted_ids = _minted_since_start(live) if live is not None else []
             for minted_id in minted_ids or ():  # a run dir exists: its spooled twin must not fire a second run
                 _note_minted(minted_id)
-            nothing_minted = minted_ids == []
+            nothing_minted = not minted_ids  # trap: None (the scan stalled) is unknown, never "minted"; refusing here loses the ask
+            if retired and nothing_minted:
+                _restore_refused_refire(root, retired)
             spooled = _spool_envelope(payload, root, why) if why and nothing_minted else None
             if spooled is not None:
                 return spooled
@@ -4957,6 +5014,8 @@ def _evaluate(
             from coordinator_core.ops.dispatch_emit import run_token
 
             _write_or_detach("run_token.consume", lambda: run_token.consume(root, str(stale)))
+        if retired:
+            _restore_refused_refire(root, retired)
         return _refuse(_name_root_tried(f"The engine emitted no run: {_no_run_detail(result)}", root, sizing_rel))
 
     run_id = result.get("run_id") or Path(script).name
@@ -5124,6 +5183,120 @@ def _through_shared_gates(payload: Mapping[str, Any]) -> dict:
     if "error" in seen:
         raise seen["error"]
     return seen["envelope"] if "envelope" in seen else evaluate(payload)
+
+
+RECONCILE_OP = "hooks.submit_engine_ask_reconcile"
+
+
+def _reconcile_roots(payload: Mapping[str, Any]) -> list:
+    """The repo roots the submission could have minted under: its `repo`, each `asks` item's `repo`, and the default root."""
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    _, _, repo_arg, _ = _request(tool_input)
+    args = tool_input.get("args")
+    items = args.get("asks") if isinstance(args, dict) and isinstance(args.get("asks"), list) else []
+    names: list = [repo_arg, *(i.get("repo") for i in items if isinstance(i, dict) and isinstance(i.get("repo"), str))]
+    roots: list = []
+    for name in dict.fromkeys(n for n in names if n is None or (isinstance(n, str) and n.strip())):
+        root = _repo_root(_registry_repo(name)[0] if name else None, dict(payload))
+        if root is not None and root not in roots:
+            roots.append(root)
+    return roots
+
+
+def _reconcile_candidates(payload: Mapping[str, Any], roots: list, since: float) -> tuple:
+    """(run ids, basis): the runs whose live or claimed token record was minted at or after `since`. A `sizing` submission
+    matches records by their sizing; an `ask` / `asks` one by the ask's own hash, else by the session's records
+    in the window (a raw ask's token binds no sizing at mint). None for the ids when no match key exists."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.run_token import _listed, live_records
+
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    ask, sizing_rel, _, _ = _request(tool_input)
+    asks, _ = _asks(tool_input)
+    session = payload.get("session_id")
+    session = session if isinstance(session, str) and session else None
+    texts = [t for t in [ask, *(i.get("ask") for i in asks or ())] if isinstance(t, str) and t.strip()]
+    hashes = {normalized_ask_hash(t) for t in texts}
+    if sizing_rel is None and not hashes and session is None:
+        return None, "none"
+    want = sizing_rel.replace("\\", "/") if sizing_rel else None
+    exact: list = []
+    windowed: list = []
+    for root in roots:
+        for record in (*live_records(root), *_listed(root, claimed=True)):
+            run_id, minted = record.get("run_id"), record.get("minted_at")
+            if not safe_id(run_id) or not isinstance(minted, (int, float)) or minted < since:
+                continue
+            if want is not None:
+                if str(record.get("sizing_rel") or "").replace("\\", "/") == want:
+                    exact.append((root, run_id))
+            elif record.get("ask_sha256") in hashes:
+                exact.append((root, run_id))
+            elif session is not None and record.get("session_id") == session:
+                windowed.append((root, run_id))
+    if want is not None:
+        return exact, "sizing"
+    return (exact, "ask") if exact else (windowed, "session_window")
+
+
+def _reconcile_answer(payload: Mapping[str, Any], started_at: float) -> dict:
+    import time
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
+
+    since = started_at - 1.0
+    roots = _reconcile_roots(payload)
+    if not roots:
+        return {"status": "unknown", "run_ids": [], "text": "No repo root resolved for the submission, so whether it minted a run is unknown."}
+    found, basis = _reconcile_candidates(payload, roots, since)
+    if found is None:
+        return {"status": "unknown", "run_ids": [], "text": "The submission names no sizing, ask text or session, so whether it minted a run is unknown."}
+    run_ids = sorted({run_id for _, run_id in found})
+    if not run_ids:
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started_at))
+        return {"status": "none", "run_ids": [], "basis": basis, "text": f"No run was minted since {when}: re-submitting is safe."}
+    staged = []
+    for root, run_id in found:
+        try:
+            if os.stat(os.path.join(root, RECORD_DIR_ROOT, run_id, RUN_STAGE_FILE)).st_mtime >= since and run_id not in staged:
+                staged.append(run_id)
+        except OSError:
+            continue
+    note = " This match is the session's runs in the window, so one may be a sibling submission's." if basis == "session_window" else ""
+    return {
+        "status": "minted", "run_ids": run_ids, "staged": sorted(staged), "basis": basis,
+        "text": f"Run minted: {', '.join(run_ids)}. Do not re-submit. {_minted_remedy(run_ids)}{note}",
+    }
+
+
+@register_op(RECONCILE_OP)
+def _reconcile_handler(params: dict, repo_root=None) -> dict:
+    """Which runs a submission minted since `started_at` (epoch seconds) when its engine leg gave no envelope.
+
+    `params` is the submission's PreToolUse payload (bare, or under `payload`) plus `started_at`. Replies
+    `{status: minted|none|unknown, run_ids, text, basis?, staged?}`; `unknown` when no root, no match key or
+    no start time resolves, or the token read outran `_SCAN_GRACE_S`. Reads the run-token records and
+    each candidate run's own stage file only: no `state/warp` listing, no spawn, never writes."""
+    payload = payload_of(params)
+    started_at = params.get("started_at") if isinstance(params, dict) else None
+    if isinstance(started_at, bool) or not isinstance(started_at, (int, float)):
+        return {"status": "unknown", "run_ids": [], "text": "No started_at was given, so whether the submission minted a run is unknown."}
+    box: dict = {}
+
+    def read() -> None:
+        try:
+            box["answer"] = _reconcile_answer(payload, float(started_at))
+        except Exception as exc:  # noqa: BLE001 - an unreadable store answers unknown, never raises
+            box["answer"] = {"status": "unknown", "run_ids": [], "text": f"The run records could not be read ({type(exc).__name__}), so whether the submission minted a run is unknown."}
+
+    thread = threading.Thread(target=_in_scope(read), daemon=True)
+    thread.start()
+    thread.join(_SCAN_GRACE_S)
+    if thread.is_alive() or "answer" not in box:
+        return {"status": "unknown", "run_ids": [], "text": "The run records stalled, so whether the submission minted a run is unknown."}
+    return box["answer"]
 
 
 @register_op("hooks.submit_engine_ask")

@@ -61,19 +61,46 @@ def daemon_live(sock):
         s.close()
 
 
-def daemon_argv(codex, sock, default_sock):
-    """argv that brings the daemon up on `sock`, and whether it must be detached."""
+def daemon_argv(codex, sock, default_sock, concurrency=session_server.CONCURRENCY_DEFAULT) -> tuple[list[str], bool]:
+    """argv that brings the daemon up on `sock` with the `concurrency` cap, and whether it must be detached."""
     if sock == default_sock:
-        return [codex, "app-server", "daemon", "start"], False
-    return [codex, "app-server", "--listen", f"unix://{sock}"], True
+        return [codex, "app-server", "daemon", "start", "-c", concurrency], False
+    return [codex, "app-server", "-c", concurrency, "--listen", f"unix://{sock}"], True
+
+
+def split_concurrency(args) -> tuple[list[str], str | None]:
+    """(args without the caller's concurrency `-c`, that setting's `key=value` or None); only options before `--`."""
+    end = args.index("--") if "--" in args else len(args)
+    kept, value, i = [], None, 0
+    while i < end:
+        arg = args[i]
+        if arg in ("-c", "--config") and i + 1 < end:
+            setting, step = args[i + 1], 2
+        elif arg.startswith("--config="):
+            setting, step = arg[len("--config="):], 1
+        elif arg.startswith("-c") and not arg.startswith("--") and len(arg) > 2:
+            setting, step = arg[2:].lstrip("="), 1
+        else:
+            kept.append(arg)
+            i += 1
+            continue
+        if setting.split("=", 1)[0].strip() == session_server.CONCURRENCY_KEY:
+            value = setting.strip()
+        else:
+            kept.extend(args[i:i + step])
+        i += step
+    return kept + args[end:], value
 
 
 def ensure_daemon(codex, sock, default_sock, run=subprocess.run, popen=subprocess.Popen,
-                  live=daemon_live, sleep=time.sleep, ready_seconds=READY_SECONDS):
-    """Start the daemon when none is live; raise RuntimeError if it is not accepting in time."""
+                  live=daemon_live, sleep=time.sleep, ready_seconds=READY_SECONDS,
+                  concurrency=session_server.CONCURRENCY_DEFAULT) -> bool:
+    """Start the daemon when none is live; raise RuntimeError if it is not accepting in time.
+
+    A daemon already live keeps the cap it started with; `concurrency` applies only to a daemon this call starts."""
     if live(sock):
         return False
-    argv, detach = daemon_argv(codex, sock, default_sock)
+    argv, detach = daemon_argv(codex, sock, default_sock, concurrency)
     if detach:
         popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
               start_new_session=True)
@@ -231,12 +258,15 @@ def main(argv=None) -> int:
     if any(arg == "--remote" or arg.startswith("--remote=") for arg in options):
         os.execv(codex, [codex, *args])
         return 0
+    served_args, requested_cap = split_concurrency(args)
+    cap = requested_cap or session_server.CONCURRENCY_DEFAULT
     if expected or is_resume(args):
         cmd = [codex, *args]
         reason = embedded_reason(args)
         if reason is None and interactive_terminal():
             try:
-                cmd = tui_argv(codex, session_server.start(codex, os.getpid(), dict(os.environ), READY_SECONDS), args)
+                sock = session_server.start(codex, os.getpid(), dict(os.environ), READY_SECONDS, concurrency=cap)
+                cmd = tui_argv(codex, sock, served_args)
             except (RuntimeError, OSError) as exc:
                 reason = f"private app-server unavailable: {exc}"
         if reason:
@@ -248,13 +278,16 @@ def main(argv=None) -> int:
     sock = pc.socket_path()
     default_sock = str(pc.codex_home() / pc.CONTROL_SOCKET)
     try:
-        ensure_daemon(codex, sock, default_sock)
+        started = ensure_daemon(codex, sock, default_sock, concurrency=cap)
+        if requested_cap and not started:
+            print(f"unimatrix-codex-launch: shared daemon already live; requested {requested_cap} not applied "
+                  "(it keeps the cap it started with)", file=sys.stderr)
     except (RuntimeError, OSError) as exc:
         print(f"unimatrix-codex-launch: {exc}; starting codex without --remote "
               "(peer messages still arrive through the queue)", file=sys.stderr)
         cmd = [codex, *args]
     else:
-        cmd = tui_argv(codex, sock, args)
+        cmd = tui_argv(codex, sock, served_args)
     os.execv(cmd[0], cmd)
     return 0
 
