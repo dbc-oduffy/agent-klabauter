@@ -83,15 +83,71 @@ def test_em_launch_and_codex_tier_three_resolve_to_sol_and_attribute_frontier():
     assert "gpt-6.2-astra" in model_tiers.MODEL_SOURCES["codex"] and "explicit name only" in model_tiers.MODEL_SOURCES["codex"]
 
 
-def test_reviewer_tier_is_the_same_with_or_without_a_readable_definition(monkeypatch):
-    sonnet_def = "---\nmodel: sonnet\n---\n"
-    for definition in (None, "", sonnet_def):
-        monkeypatch.setattr(model_tiers, "_read_definition", lambda agent_type, d=definition: d)
-        assert model_tiers.model_for_agent("grok", "coordinator:code-reviewer") == "grok-4.7"
-        assert model_tiers.model_for_agent("codex", "coordinator:code-reviewer") == "gpt-6.2-sol"
-        assert model_tiers.model_for_agent("agy", "coordinator:code-reviewer") == "gemini-4-carbon"
-        assert model_tiers.model_for_agent("grok", "coordinator:executor") == "grok-4.7-build-fast"
+def _point_at_definitions(monkeypatch, tmp_path, definitions):
+    """Agents dir holding `definitions` ({name: text}); the per-process cache keys on the dir."""
+    from coordinator_core.hooks import block_workflow_unmodeled_agent as bwua
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    for name, text in definitions.items():
+        (agents / f"{name}.md").write_text(text, encoding="utf-8")
+    monkeypatch.setattr(bwua, "_agents_dir", lambda: agents)
+    return agents
+
+
+def test_agent_tier_is_the_installed_definitions_declared_tier(monkeypatch, tmp_path):
+    _point_at_definitions(monkeypatch, tmp_path, {
+        "code-reviewer": "---\nmodel: sonnet\n---\n",
+        "staff-eng": "---\nmodel: opus\n---\n",
+        "scout": "---\ntier: 1\n---\n",
+    })
+    assert model_tiers.AGENT_TIERS == {"code-reviewer": 2, "scout": 1, "staff-eng": 3}
+    assert model_tiers.model_for_agent("grok", "coordinator:code-reviewer") == "grok-4.7-build-fast"
+    assert model_tiers.model_for_agent("codex", "coordinator:staff-eng") == "gpt-6.2-sol"
+    assert model_tiers.model_for_agent("agy", "coordinator:staff-eng") == "gemini-4-carbon"
+    assert model_tiers.model_for_agent("grok", "coordinator:scout") == "grok-4.5"
     assert model_tiers.model_for_agent("grok", "coordinator:code-reviewer", "---\ntier: 1\n---\n") == "grok-4.5"
+
+
+def test_agent_tiers_is_built_once_and_reads_no_file_afterwards(monkeypatch, tmp_path):
+    agents = _point_at_definitions(monkeypatch, tmp_path, {"worker": "---\nmodel: opus\n---\n"})
+    first = model_tiers.agent_tiers()
+    (agents / "worker.md").write_text("---\nmodel: haiku\n---\n", encoding="utf-8")
+    (agents / "late.md").write_text("---\nmodel: opus\n---\n", encoding="utf-8")
+    assert model_tiers.agent_tiers() is first
+    assert model_tiers.AGENT_TIERS == {"worker": 3}
+    assert model_tiers.model_for_agent("claude", "coordinator:late") == "sonnet"
+
+
+def test_no_agent_klabauter_side_agent_tier_copy_in_the_json():
+    assert "agent_tiers" not in model_tiers._TABLE
+
+
+def test_every_installed_definition_resolves_in_every_family():
+    import pytest
+    from coordinator_core.hooks.block_workflow_unmodeled_agent import _agents_dir
+    agents = _agents_dir()
+    if agents is None or not any(agents.glob("*.md")):
+        pytest.skip("no installed agent definitions")
+    tiers = model_tiers.agent_tiers()
+    assert set(tiers) == {p.stem for p in agents.glob("*.md")}
+    for name, declared in tiers.items():
+        assert declared in model_tiers.TIER_NUMBERS, name
+        for family in FAMILIES:
+            tier_used, model = model_tiers.resolve(family, declared)
+            assert model, (name, family)
+            assert model_tiers.model_for_agent(family, f"coordinator:{name}") == model, (name, family)
+            assert tier_used <= declared
+
+
+def test_untyped_call_is_tier_two_in_every_family(monkeypatch, tmp_path):
+    _point_at_definitions(monkeypatch, tmp_path, {"staff-eng": "---\nmodel: opus\n---\n"})
+    for family in FAMILIES:
+        worker = model_tiers.resolve(family, model_tiers.FALLBACK_TIER)
+        assert worker[0] == 2
+        for untyped in ("", "coordinator:", "no-such-agent", "coordinator:no-such-agent"):
+            assert model_tiers.model_for_agent(family, untyped) == worker[1], (family, untyped)
+        assert model_tiers.model_for_agent(family, "x", "") == worker[1]
+    assert model_tiers.model_for_agent("codex", "") == "gpt-6.2-sol"
 
 
 def test_retired_role_symbols_are_gone():
@@ -134,7 +190,8 @@ def test_table_has_every_family_column_on_every_tier():
     from coordinator_core.agent_pipe import model_tiers
     table = json.loads((Path(model_tiers.__file__).with_name("model-tiers.json")).read_text(encoding="utf-8"))
     assert sorted(table["tiers"]) == ["1", "2", "3", "4", "5"]
-    assert (table["fallback_tier"], table["launch_tiers"], table["agent_tiers"]) == (2, {"em": 3}, {"code-reviewer": 3})
+    assert (table["fallback_tier"], table["launch_tiers"]) == (2, {"em": 3})
+    assert "agent_tiers" not in table
     for row in table["tiers"].values():
         assert sorted(row) == sorted(FAMILIES)
     assert [table["tiers"][str(n)]["claude"] for n in range(1, 6)] == ["haiku", "sonnet", "opus", "fable", "mythos"]
@@ -224,11 +281,9 @@ def test_model_for_agent_uses_definition_launch_tier_and_fallback():
     assert model_for_agent("claude", "x", "") == "sonnet"
 
 
-def test_model_for_agent_reads_the_real_definition_or_falls_back(monkeypatch):
-    from coordinator_core.agent_pipe import model_tiers
-    monkeypatch.setattr(model_tiers, "_read_definition", lambda agent_type: "---\nmodel: haiku\n---\n")
+def test_model_for_agent_reads_the_installed_definition_or_falls_back(monkeypatch, tmp_path):
+    _point_at_definitions(monkeypatch, tmp_path, {"scout": "---\nmodel: haiku\n---\n"})
     assert model_tiers.model_for_agent("claude", "coordinator:scout") == "haiku"
-    monkeypatch.setattr(model_tiers, "_read_definition", lambda agent_type: None)
     assert model_tiers.model_for_agent("claude", "coordinator:missing") == "sonnet"
 
 

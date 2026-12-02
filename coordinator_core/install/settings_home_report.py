@@ -1,7 +1,7 @@
 """Enumerate and verify the settings-home post-condition.
 
 docs/plans/2026-08-17-machine-first-install-surface.md § C5: today the
-settings home (``~/.coordinator-claude-settings``) is populated *emergently*
+settings home (``~/.agent-coordinator-settings``) is populated *emergently*
 -- ``bin/`` forwarders, ``.percolate-identity``, and the machine-local
 registry each land via their own install step, with
 no single verified statement that the settings home is complete. This module
@@ -59,8 +59,11 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 from coordinator_core.install.door_install import (
     BARE_FORWARDER_NAME,
@@ -760,3 +763,93 @@ def format_report_lines(report: SettingsHomeReport) -> list[str]:
             "registered published engine root"
         )
     return lines
+
+
+_CUTOVER_MODULE = "coordinator_core.install.settings_home_cutover"
+
+_REPORTED_STATES = ("unmoved", "both")
+
+
+@dataclass(frozen=True)
+class LegacyHomeReport:
+    """A legacy settings directory this box has not moved. `apply_command` is None while content sits in both."""
+
+    state: str
+    legacy: Path
+    new: Path
+    check_command: str
+    apply_command: Optional[str]
+
+
+def _engine_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _cutover_command(verb: str, engine_root: Path) -> str:
+    """Runnable from any cwd: the module needs the engine root as cwd, so the command enters it first."""
+    if sys.platform == "win32":
+        return f'cd /d "{engine_root}" && python -m {_CUTOVER_MODULE} {verb}'
+    return f'cd "{engine_root}" && python3 -m {_CUTOVER_MODULE} {verb}'
+
+
+def _cutover_state(base: Path) -> tuple[str, Path, Path]:
+    from coordinator_core.install import settings_home_cutover as cutover
+
+    ctx = cutover.Ctx(base=base, env={}, platform=sys.platform, out=sys.stdout)
+    return cutover._state(ctx), ctx.old, ctx.new
+
+
+def legacy_home_report(
+    base: Optional[Path] = None, engine_root: Optional[Path] = None
+) -> Optional[LegacyHomeReport]:
+    """The unmoved-legacy report for `base` (default: the box home), None when nothing is unmoved.
+
+    Read-only: the cutover tool's own state read (two directory scans, no spawn). Moves nothing.
+    """
+    from coordinator_core._settings_home import home_dir
+
+    state, legacy, new = _cutover_state(base if base is not None else home_dir())
+    if state not in _REPORTED_STATES:
+        return None
+    root = engine_root if engine_root is not None else _engine_root()
+    return LegacyHomeReport(
+        state=state,
+        legacy=legacy,
+        new=new,
+        check_command=_cutover_command("check", root),
+        apply_command=_cutover_command("apply", root) if state == "unmoved" else None,
+    )
+
+
+def format_legacy_home_lines(report: LegacyHomeReport) -> list[str]:
+    """Report lines for setup and doctor; the same text in both."""
+    if report.state == "unmoved":
+        return [
+            f"settings home not moved: {report.legacy} holds the settings and {report.new} does not exist. "
+            "Nothing was moved.",
+            f"  check (read-only): {report.check_command}",
+            f"  move (inside this box's pause, after check): {report.apply_command}",
+        ]
+    return [
+        f"legacy settings home {report.legacy} still holds content beside {report.new}. Nothing was moved.",
+        f"  list it (read-only): {report.check_command}",
+    ]
+
+
+def ensure_legacy_home_on_fresh_box(base: Optional[Path] = None) -> Optional[Path]:
+    """Create the legacy-name settings directory when `base` holds neither name; return it, else None.
+
+    The target is LEGACY_SETTINGS_DIR_NAME by name, never settings_home() (which answers the new name when neither
+    exists), so a fresh box holds no new-name directory before the last box moves. A box holding either directory
+    is left alone. Skipped while COORDINATOR_SETTINGS_HOME names the home: an override creates nothing beside it.
+    """
+    from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME, home_dir
+
+    if os.environ.get("COORDINATOR_SETTINGS_HOME"):
+        return None
+    root = base if base is not None else home_dir()
+    legacy = root / LEGACY_SETTINGS_DIR_NAME
+    if legacy.exists() or (root / SETTINGS_DIR_NAME).exists():
+        return None
+    legacy.mkdir(parents=True, exist_ok=True)
+    return legacy

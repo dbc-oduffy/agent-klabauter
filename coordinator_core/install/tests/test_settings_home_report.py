@@ -621,3 +621,102 @@ def test_percolate_identity_is_not_required_on_a_consumer_box(
     assert ".percolate-identity" not in " ".join(str(m.label) for m in check_settings_home(sh, agent_klabauter_root).members if m.required and not m.present)
     monkeypatch.setattr("coordinator_core.machine_profile.machine_profile", lambda *a, **k: "author")
     assert any(".percolate-identity" in m.label for m in check_settings_home(sh, agent_klabauter_root).members if m.required and not m.present)
+
+
+_LEGACY = ".coordinator-claude-settings"
+_NEW = ".agent-coordinator-settings"
+
+
+def _home_with(tmp_path: Path, *, legacy: bool, new: bool) -> Path:
+    home = tmp_path / "boxhome"
+    home.mkdir()
+    for flag, name in ((legacy, _LEGACY), (new, _NEW)):
+        if flag:
+            (home / name).mkdir()
+            (home / name / "marker").write_text("x")
+    return home
+
+
+def _tree(root: Path) -> list:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
+def test_unmoved_legacy_directory_is_reported_with_both_commands_and_nothing_moves(
+    tmp_path: Path, agent_klabauter_root: Path
+) -> None:
+    from coordinator_core.install.settings_home_report import format_legacy_home_lines, legacy_home_report
+
+    home = _home_with(tmp_path, legacy=True, new=False)
+    before = _tree(home)
+
+    report = legacy_home_report(home, agent_klabauter_root)
+
+    assert report is not None and report.state == "unmoved"
+    assert report.legacy == home / _LEGACY and report.new == home / _NEW
+    text = "\n".join(format_legacy_home_lines(report))
+    assert "-m coordinator_core.install.settings_home_cutover check" in text
+    assert "-m coordinator_core.install.settings_home_cutover apply" in text
+    assert str(agent_klabauter_root) in text
+    assert _tree(home) == before and not (home / _NEW).exists()
+
+
+def test_content_in_both_directories_is_reported_with_no_move_command(tmp_path: Path, agent_klabauter_root: Path) -> None:
+    from coordinator_core.install.settings_home_report import format_legacy_home_lines, legacy_home_report
+
+    home = _home_with(tmp_path, legacy=True, new=True)
+
+    report = legacy_home_report(home, agent_klabauter_root)
+
+    assert report is not None and report.state == "both" and report.apply_command is None
+    assert "settings_home_cutover apply" not in "\n".join(format_legacy_home_lines(report))
+
+
+@pytest.mark.parametrize("legacy,new", [(False, True), (False, False)])
+def test_a_moved_or_empty_box_reports_nothing(tmp_path: Path, agent_klabauter_root: Path, legacy: bool, new: bool) -> None:
+    from coordinator_core.install.settings_home_report import legacy_home_report
+
+    assert legacy_home_report(_home_with(tmp_path, legacy=legacy, new=new), agent_klabauter_root) is None
+
+
+def test_a_fresh_box_gets_the_legacy_directory_and_never_the_new_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core._settings_home import default_settings_home
+    from coordinator_core.install.settings_home_report import ensure_legacy_home_on_fresh_box
+
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    home = _home_with(tmp_path, legacy=False, new=False)
+    assert default_settings_home(home) == home / _NEW
+
+    created = ensure_legacy_home_on_fresh_box(home)
+
+    assert created == home / _LEGACY and created.is_dir()
+    assert not (home / _NEW).exists()
+    assert default_settings_home(home) == home / _LEGACY
+    assert ensure_legacy_home_on_fresh_box(home) is None
+
+
+@pytest.mark.parametrize("legacy,new", [(True, False), (False, True)])
+def test_a_box_holding_either_directory_gets_nothing_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool, new: bool
+) -> None:
+    from coordinator_core.install.settings_home_report import ensure_legacy_home_on_fresh_box
+
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    home = _home_with(tmp_path, legacy=legacy, new=new)
+    before = _tree(home)
+
+    assert ensure_legacy_home_on_fresh_box(home) is None
+    assert _tree(home) == before
+
+
+def test_an_explicit_settings_home_override_creates_no_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.install.settings_home_report import ensure_legacy_home_on_fresh_box
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "elsewhere"))
+    home = _home_with(tmp_path, legacy=False, new=False)
+
+    assert ensure_legacy_home_on_fresh_box(home) is None
+    assert not (home / _LEGACY).exists() and not (home / _NEW).exists()

@@ -482,7 +482,11 @@ def record_deliveries(
     now: Optional[float] = None,
     home: Optional[Path] = None,
 ) -> dict:
-    """Merge ``{far key: {ok, reason}}`` delivery outcomes into the record, stamping ``at``."""
+    """Merge ``{far key: {ok, reason, state}}`` delivery outcomes into the record, stamping ``at``.
+
+    ``state`` defaults to ``"confirmed"`` when ``ok`` and ``"failed"`` otherwise; an outcome's
+    ``message_id`` (the mailbox message a not-yet-drained claude row was sent) is kept.
+    """
     when = time.time() if now is None else now
     path = record_path(roll_call_id, home)
     with atomic_record.holder_lock(path):
@@ -491,11 +495,15 @@ def record_deliveries(
             return {"ok": False, "reason": "unknown_roll_call"}
         deliveries = record.setdefault("deliveries", {})
         for key, outcome in outcomes.items():
+            ok = bool(outcome.get("ok"))
             deliveries[key] = {
-                "ok": bool(outcome.get("ok")),
+                "ok": ok,
                 "reason": outcome.get("reason"),
+                "state": outcome.get("state") or ("confirmed" if ok else "failed"),
                 "at": when,
             }
+            if outcome.get("message_id"):
+                deliveries[key]["message_id"] = outcome["message_id"]
         atomic_record.write_json_atomic(path, record)
         return {"ok": True, "recorded": len(outcomes)}
 
@@ -513,7 +521,10 @@ def _addressee_ids(addressees: dict) -> list:
 
 
 def status(roll_call_id: str, home: Optional[Path] = None) -> dict:
-    """``{goals, replied, missing, deliveries}`` for one roll call; reads one file, never writes.
+    """``{goals, replied, missing, undelivered, deliveries}`` for one roll call; reads one file, never writes.
+
+    ``undelivered`` lists ``{key, name, state, reason}`` for each addressee with no reply whose
+    delivery state is not ``confirmed`` (``unsent`` when no delivery was recorded).
 
     ``goals`` is the progress-to-goals brief, one row per goal: ``{goal_id, owner, target,
     measured_now, gap, next_lever, expected_gain, eta, blocked_on, session_key, late, priority}``
@@ -537,6 +548,15 @@ def status(roll_call_id: str, home: Optional[Path] = None) -> dict:
         for key, ids in _addressee_ids(addressees)
         if not (ids & set(replies))
     ]
+    deliveries = record.get("deliveries", {})
+    undelivered = []
+    for key, ids in _addressee_ids(addressees):
+        if ids & set(replies):
+            continue
+        row = deliveries.get(key) or {}
+        state = row.get("state") or ("confirmed" if row.get("ok") else ("failed" if row else "unsent"))
+        if state != "confirmed":
+            undelivered.append({"key": key, "name": names.get(key), "state": state, "reason": row.get("reason")})
     brief = [
         {
             "goal_id": g["goal_id"],
@@ -568,7 +588,8 @@ def status(roll_call_id: str, home: Optional[Path] = None) -> dict:
         "reports": reports,
         "replied": list(replies),
         "missing": missing,
-        "deliveries": record.get("deliveries", {}),
+        "undelivered": undelivered,
+        "deliveries": deliveries,
     }
 
 

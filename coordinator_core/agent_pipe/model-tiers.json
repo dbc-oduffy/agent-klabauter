@@ -1,7 +1,6 @@
 {
   "fallback_tier": 2,
   "launch_tiers": {"em": 3},
-  "agent_tiers": {"code-reviewer": 3},
   "tiers": {
     "1": {"claude": "haiku", "codex": "gpt-6-luna", "grok": "grok-4.5", "agy": "gemini-4-hydrogen", "mistral": "deepseek-v4-1-flash-1017", "muse": "muse-wonder-1.0", "deepseek": "deepseek-flash"},
     "2": {"claude": "sonnet", "codex": "gpt-6.2-sol", "grok": "grok-4.7-build-fast", "agy": "gemini-4-neon", "mistral": "mistral-large-4", "muse": "muse-wonder-1.0", "deepseek": "deepseek-flash"},

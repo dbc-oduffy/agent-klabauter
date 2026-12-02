@@ -188,6 +188,9 @@ _KNOWN_PARAM_KEYS = frozenset(
 )
 
 
+_ABSENT_HEADING_NOTE = " (no Session Ledger heading; created)"
+
+
 def _err(msg: str) -> dict:
     return {"exit_code": 1, "applied": False, "error": msg}
 
@@ -459,10 +462,12 @@ def append_apply_unclaimed(text: str, params: dict, *, repo_root: Optional[Path]
     """Ledger-row insertion for a baton `handoff.correct_body` refuses (status
     open): same row, same checks, applied as a plain body edit with no
     ownership gate or correction note, since nothing holds an open baton.
+    A body with no Session Ledger heading gets the heading appended at its end
+    (the row records the absence); that path never needs a body-unique anchor.
     A refusal raises `MutateAbort` carrying the reply dict."""
     from coordinator_core.ops.handoff_correct_body import _split_frontmatter_raw_bytes
 
-    prepared = _prepare(params, repo_root, text)
+    prepared = _prepare(params, repo_root, text, unclaimed=True)
     if "correct_body_params" not in prepared:
         raise MutateAbort(prepared)
     cb = prepared["correct_body_params"]
@@ -471,6 +476,8 @@ def append_apply_unclaimed(text: str, params: dict, *, repo_root: Optional[Path]
     if split is None or raw is None:
         raise MutateAbort(_err(f"no valid YAML frontmatter block in: {cb['handoff_path']}"))
     body = split.body_with_leading_newline
+    if cb.get("_create_session_ledger_heading"):
+        return raw[0] + body.rstrip() + "\n\n## Session Ledger\n\n" + prepared["row_line"] + "\n"
     if body.count(cb["old_string"]) != 1:
         raise MutateAbort(_err("Session Ledger insertion point is not unique in the body"))
     return raw[0] + body.replace(cb["old_string"], cb["new_string"], 1)
@@ -495,12 +502,18 @@ def _with_row_fields(result: dict, prepared: dict) -> dict:
 
 
 def _prepare(
-    params: dict, repo_root: Optional[Path] = None, text: Optional[str] = None
+    params: dict,
+    repo_root: Optional[Path] = None,
+    text: Optional[str] = None,
+    unclaimed: bool = False,
 ) -> dict:
     """Every precondition owned by this verb. Returns a refusal reply (a dict
     with ``exit_code``) or the prepared row: ``correct_body_params``,
     ``row_line``, ``session_id``, the resolved counts, ``dispatch_source`` and
-    ``tshirt``. Reads the target from disk unless *text* is given."""
+    ``tshirt``. Reads the target from disk unless *text* is given. A body with no
+    Session Ledger heading gets the row suffixed `_ABSENT_HEADING_NOTE`; with
+    *unclaimed* it is prepared even when no body-unique anchor exists (its
+    `old_string` is None and the caller appends the heading directly)."""
     unknown_keys = sorted(
         k for k in params if k not in _KNOWN_PARAM_KEYS and not k.startswith("_")
     )
@@ -608,8 +621,6 @@ def _prepare(
         dispatch_source = "absent_means_zero"
     tshirt = compute_tshirt(agent_dispatches, opus_dispatches, None)
 
-    row_line = format_oneline_row(created, session_id, tshirt, agent_dispatches, opus_dispatches, row_summary)
-
     p, resolve_err = _resolve_read_path(handoff_path_raw, repo_root)
     if p is None:
         return _err(resolve_err)
@@ -625,8 +636,16 @@ def _prepare(
         return _err(f"no valid YAML frontmatter block in: {handoff_path_raw}")
     body = split.body_with_leading_newline
 
+    lines = body.splitlines(keepends=True)
+    heading_absent = not any(SESSION_LEDGER_HEADING_RE.match(ln) for ln in lines)
+    existing = _existing_row_identities(body)
+    marked_summary = row_summary + _ABSENT_HEADING_NOTE
+    if heading_absent:
+        row_summary = marked_summary
+    row_line = format_oneline_row(created, session_id, tshirt, agent_dispatches, opus_dispatches, row_summary)
+
     new_identity = row_identity(sid6, row_summary)
-    if new_identity in _existing_row_identities(body):
+    if new_identity in existing or row_identity(sid6, marked_summary) in existing:
         return _err(
             f"a Session Ledger row identical to this one (session {sid6!r}, "
             f"summary {row_summary!r}) already exists in {handoff_path_raw} — "
@@ -634,7 +653,6 @@ def _prepare(
             "is a byte-for-byte repeat"
         )
 
-    lines = body.splitlines(keepends=True)
     heading_idx, section_end, block_err = _find_ledger_block(lines)
     create_heading = False
     if heading_idx is None:
@@ -646,9 +664,9 @@ def _prepare(
         old_string, new_string_or_err = _build_append_replacement(
             body, lines, heading_idx, section_end, row_line
         )
-    if old_string is None:
+    if old_string is None and not (create_heading and unclaimed):
         return _err(new_string_or_err)
-    new_string = new_string_or_err
+    new_string = new_string_or_err if old_string is not None else None
 
     check_findings = unparseable_ledger_rows("## Session Ledger\n\n" + row_line + "\n")
     if check_findings:

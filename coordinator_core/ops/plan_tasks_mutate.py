@@ -764,7 +764,52 @@ def _order_and_flag_new_row(rows: list, task: dict) -> tuple:
     return task, notes, warnings
 
 
-def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> dict:
+_DEPENDS_ON_SHAPE = (
+    "add-task: depends_on entries are a row id string or {chunk: <row id>, gate_kind?: "
+    "output-consumption-runtime|epistemic-premise, note?: <text>}; got "
+)
+
+
+def _normalise_depends_on(task: dict) -> tuple:
+    """`(task, error)`: a non-empty string edge becomes `{chunk: <id>, gate_kind: output-consumption-runtime}`
+    (the schema requires a gate_kind on every edge); an entry that is neither a string
+    nor a dict carrying `chunk` is refused naming the accepted shape. A non-list `depends_on` passes through."""
+    edges = task.get("depends_on")
+    if not isinstance(edges, list):
+        return task, None
+    out: list = []
+    for edge in edges:
+        if isinstance(edge, str) and edge:
+            out.append({"chunk": edge, "gate_kind": "output-consumption-runtime"})
+        elif isinstance(edge, dict) and "chunk" in edge:
+            out.append({"gate_kind": "output-consumption-runtime", **edge})
+        else:
+            return task, _err(_DEPENDS_ON_SHAPE + repr(edge))
+    return {**task, "depends_on": out}, None
+
+
+def _live_peer_claims(worktree: Path, admit_run_id: str, task: dict) -> Optional[dict]:
+    """The refusal reply when another live run's manifest claims a path in `task["writes"]`, else None.
+    A claimant at stage `landed` or `halted` holds nothing."""
+    from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
+
+    writes = [w for w in (task.get("writes") or []) if isinstance(w, str)] if isinstance(task.get("writes"), list) else []
+    claimants = hrc.claimant_runs(worktree, admit_run_id, writes)
+    terminal = hrc.terminal_only_claimed(claimants, writes)
+    live = {p: owners for p, owners in claimants.items() if p not in terminal}
+    if not live:
+        return None
+    detail = "; ".join(
+        f"{p}: {run} ({stage or 'no stage'})" for p, owners in sorted(live.items()) for run, stage in sorted(owners.items())
+    )
+    reply = _err(f"add-task: paths claimed by a live run, not admitted for {admit_run_id}: {detail}")
+    reply["owners"] = live
+    return reply
+
+
+def _add_task(
+    plan_path: str, task: dict, worktree: Path, repo_root: Path, admit_run_id: Optional[str] = None,
+) -> dict:
     try:
         path = _resolve_path(plan_path, worktree)
     except _PathNotContained as exc:
@@ -777,6 +822,13 @@ def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> di
         return _err(
             "add-task: 'task.description' is ignored by dispatch. Use 'task.body' for worker instructions."
         )
+    task, bad_edge = _normalise_depends_on(task)
+    if bad_edge:
+        return bad_edge
+    if isinstance(admit_run_id, str) and admit_run_id:
+        refusal = _live_peer_claims(worktree, admit_run_id, task)
+        if refusal:
+            return refusal
 
     _state: dict = {"applied": False, "message": "", "warnings": []}
 
@@ -2792,6 +2844,23 @@ def _resolve_field_defects(resolutions: list) -> list:
     return problems
 
 
+def _ship_batons_after_landing(worktree: Path, plan: Path) -> dict:
+    """Ship the just-landed plan's batons; never raises, a failure is ``{"status": "failed", ...}``."""
+    try:
+        from coordinator_core.ops.plan_landing_batons import (
+            landing_sha,
+            ship_landed_plan_batons,
+        )
+
+        root = Path(worktree)
+        rel = Path(plan).resolve().relative_to(root.resolve()).as_posix()
+        sha = landing_sha(root, Path(plan).read_text(encoding="utf-8"))
+        return ship_landed_plan_batons(root, rel, sha or "")
+    except Exception as exc:  # noqa: BLE001 — a derived side effect must never fail resolve
+        _LOG.warning("plan.tasks.mutate resolve: baton ship failed for %s: %s", plan, exc)
+        return {"status": "failed", "detail": str(exc), "batons": []}
+
+
 def _resolve(
     plan_path: str,
     resolutions: list,
@@ -3166,6 +3235,8 @@ def _resolve(
 
             stamp_rc = _stamp_plan_landed(str(path))
             result["landed_stamp"] = "ok" if stamp_rc == 0 else "error"
+            if stamp_rc == 0:
+                result["batons_shipped"] = _ship_batons_after_landing(worktree, path)
         except Exception as exc:  # noqa: BLE001 — a derived side effect must never fail resolve
             _LOG.warning(
                 "plan.tasks.mutate resolve: landed-stamp attempt failed for %s: %s",
@@ -3380,7 +3451,8 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     if verb == "add-task":
         task = params.get("task")
-        return await asyncio.to_thread(_add_task, plan_path, task, worktree, repo_root)
+        admit_run_id = params.get("admit_run_id")
+        return await asyncio.to_thread(_add_task, plan_path, task, worktree, repo_root, admit_run_id)
 
     if verb == "stamp":
         updates = params.get("updates")

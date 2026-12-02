@@ -38,7 +38,6 @@ def _load_table() -> dict:
 _TABLE = _load_table()
 FALLBACK_TIER: int = _TABLE["fallback_tier"]
 LAUNCH_TIERS: dict[str, int] = dict(_TABLE["launch_tiers"])
-AGENT_TIERS: dict[str, int] = dict(_TABLE["agent_tiers"])
 TIER_NUMBERS: tuple[int, ...] = tuple(sorted(int(n) for n in _TABLE["tiers"]))
 CLAUDE_ALIASES: dict[int, str] = {n: _TABLE["tiers"][str(n)]["claude"] for n in TIER_NUMBERS}
 MODEL_SOURCES: dict[str, str] = {k: v for k, v in _TABLE["sources"].items() if k != "claude"}
@@ -132,37 +131,48 @@ def tier_of_definition(text: str) -> int:
     return _CLAUDE_ALIAS_TIERS.get(model, FALLBACK_TIER) if model else FALLBACK_TIER
 
 
+_AGENT_TIERS_BY_DIR: dict[Path | None, dict[str, int]] = {}
+
+
+def agent_tiers() -> dict[str, int]:
+    """`{agent name: tier}` from the installed agent definitions' declared tier.
+
+    Built once per agents directory and cached for the process; later calls read no file. A
+    definition that cannot be read is absent. No agents directory gives an empty map.
+    """
+    from coordinator_core.hooks.block_workflow_unmodeled_agent import _agents_dir
+
+    agents_dir = _agents_dir()
+    if agents_dir not in _AGENT_TIERS_BY_DIR:
+        tiers: dict[str, int] = {}
+        for path in sorted(agents_dir.glob("*.md")) if agents_dir is not None else ():
+            try:
+                tiers[path.stem] = tier_of_definition(path.read_text(encoding="utf-8"))
+            except OSError:
+                continue
+        _AGENT_TIERS_BY_DIR[agents_dir] = tiers
+    return _AGENT_TIERS_BY_DIR[agents_dir]
+
+
+def __getattr__(name: str) -> object:
+    if name == "AGENT_TIERS":
+        return agent_tiers()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def model_for_agent(family: str, agent_type: str, definition_text: str | None = None) -> str:
     """Model `family` runs for `agent_type`.
 
     `agent_type` naming a LAUNCH_TIERS entry (a headless launch with no definition) uses that
-    tier; otherwise the tier comes from `definition_text`, or from the agent definition resolved
-    for `agent_type`. An agent named in AGENT_TIERS (the code-reviewer) runs that tier unless its
-    definition states `tier:`, whether or not the definition is readable; any other agent with no
-    readable definition runs FALLBACK_TIER.
+    tier; a `definition_text` sets the tier itself; otherwise the tier is the installed
+    definition's entry in AGENT_TIERS. An agent type with no installed definition, or none at
+    all, runs FALLBACK_TIER.
     """
     if definition_text is None and agent_type in LAUNCH_TIERS:
         return resolve(family, LAUNCH_TIERS[agent_type])[1]
-    if definition_text is None:
-        definition_text = _read_definition(agent_type)
-    text = definition_text or ""
-    pinned = AGENT_TIERS.get(agent_type.rpartition(":")[2])
-    if pinned is not None and _field_value(_frontmatter(text), "tier") is None:
-        return resolve(family, pinned)[1]
-    return resolve(family, tier_of_definition(text))[1]
-
-
-def _read_definition(agent_type: str) -> str | None:
-    from coordinator_core.hooks.block_workflow_unmodeled_agent import _agents_dir
-
-    agents_dir = _agents_dir()
-    name = agent_type.rpartition(":")[2]
-    if agents_dir is None or not name:
-        return None
-    try:
-        return (agents_dir / f"{name}.md").read_text(encoding="utf-8")
-    except OSError:
-        return None
+    if definition_text is not None:
+        return resolve(family, tier_of_definition(definition_text))[1]
+    return resolve(family, agent_tiers().get(agent_type.rpartition(":")[2]))[1]
 
 
 def model_tier(provider: str, model: str) -> str:

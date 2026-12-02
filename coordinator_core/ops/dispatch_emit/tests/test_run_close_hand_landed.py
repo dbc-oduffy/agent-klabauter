@@ -199,3 +199,31 @@ def test_a_sha_that_is_not_an_ancestor_of_head_is_refused_and_the_baton_is_untou
     assert reply["ok"] is False and "commit" in reply["error"]
     assert (repo / rel).read_bytes() == before
     assert "settled" not in run_close._load(repo, RUN) or "baton-ship" not in run_close._load(repo, RUN)["settled"]
+
+
+NO_LEDGER_BODY = (
+    "\n## What this covers\n\n"
+    "A realistically sized section standing in for the prose of a baton that never carried a ledger "
+    "block, long enough that a tail window stays far under the body-size ratio bound.\n\n"
+    "## Next\n\nNothing further.\n"
+)
+
+
+def test_a_claimed_baton_with_no_session_ledger_heading_ships_with_the_heading_created(repo: Path) -> None:
+    extra = (
+        f"deliverable_id: {RUN_DLV}\ndeployment_state: in_flight\nclaimed_by: {_AUTHOR_SESSION}\n"
+        "created: 2026-07-05\nbranch: main\npredecessor: none\ncategory: infra\nsummary: fixture baton"
+    )
+    _seed_claimed_handoff(repo, "bare-ledger.md", body=NO_LEDGER_BODY, extra_fm=extra)
+    rel = "state/handoffs/bare-ledger.md"
+    _close_record(repo, [rel])
+    sha = _head(repo)
+
+    reply = _call(repo, {"run_id": RUN, "sha": sha})
+
+    assert reply["ok"] is True and reply["status"] == "ran", reply
+    text = (repo / rel).read_text(encoding="utf-8")
+    assert "deployment_state: shipped" in text
+    assert text.count("## Session Ledger") == 1
+    assert text.count(f"run {RUN} shipped in {sha[:8]}") == 1
+    assert text.count("(no Session Ledger heading; created)") == 1

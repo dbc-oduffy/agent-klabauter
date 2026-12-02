@@ -48,7 +48,7 @@ def apply_own_delta(pre: bytes, post: bytes, head: bytes) -> Optional[bytes]:
     """
     if pre == head:
         return post
-    if pre == post:
+    if pre == post or post == head:
         return head
     if any(len(x.splitlines()) > MAX_MERGE_LINES for x in (pre, post, head)):
         return None

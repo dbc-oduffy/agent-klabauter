@@ -674,32 +674,79 @@ _CLOSED_ROWS_JS = (
 FOREIGN_PREP_VERDICT = "foreign-prep-prefix"
 
 
-def _foreign_prep_guard_js(expected_prefix: str) -> str:
-    """JS that empties a reply whose slice, sidecar or whole-diff path names a prep prefix other than
-    ``expected_prefix``, so the slices guard halts it (verdict names the foreign file). Runs before
-    any guard that synthesises a slice from ``whole_diff_path``."""
+def _foreign_prep_helper_js(expected_prefix: str) -> str:
+    """JS defining ``_foreignPrepOf(prep)``: strips whitespace inside each ``manifest-`` file name of
+    the reply in place (an agent's text can split the hex suffix), then returns the first file name
+    under a prep prefix other than ``expected_prefix``, else null."""
     return (
-        "  const _foreignPrepName = (() => {\n"
-        "    if (!_reviewPrep) return null;\n"
+        "  const _foreignPrepOf = (_rp) => {\n"
+        "    if (!_rp) return null;\n"
         f"    const _ep = {_js_string_literal(expected_prefix)};\n"
-        "    const _ps = (Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : [])"
+        "    const _flat = (p) => { if (typeof p !== 'string' || !p) return p; "
+        "const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\\\')); const base = p.slice(cut + 1); "
+        "const flat = base.replace(/\\s+/g, ''); "
+        "return (flat !== base && flat.startsWith('manifest-')) ? p.slice(0, cut + 1) + flat : p; };\n"
+        "    if (Array.isArray(_rp.slices)) for (const s of _rp.slices) { "
+        "if (s && typeof s === 'object') { s.diff_path = _flat(s.diff_path); s.sidecar_path = _flat(s.sidecar_path); } }\n"
+        "    _rp.whole_diff_path = _flat(_rp.whole_diff_path);\n"
+        "    const _wds = _rp.whole_diff_sidecars;\n"
+        "    if (_wds && typeof _wds === 'object') { _wds.kira = _flat(_wds.kira); _wds.delivery = _flat(_wds.delivery); "
+        "if (Array.isArray(_wds.personas)) _wds.personas = _wds.personas.map(_flat); }\n"
+        "    const _ps = (Array.isArray(_rp.slices) ? _rp.slices : [])"
         ".flatMap(s => [s?.diff_path, s?.sidecar_path])"
-        ".concat([_reviewPrep.whole_diff_path, _reviewPrep.whole_diff_sidecars?.kira, "
-        "_reviewPrep.whole_diff_sidecars?.delivery], Array.isArray(_reviewPrep.whole_diff_sidecars?.personas) "
-        "? _reviewPrep.whole_diff_sidecars.personas : []);\n"
+        ".concat([_rp.whole_diff_path, _rp.whole_diff_sidecars?.kira, "
+        "_rp.whole_diff_sidecars?.delivery], Array.isArray(_rp.whole_diff_sidecars?.personas) "
+        "? _rp.whole_diff_sidecars.personas : []);\n"
         "    for (const p of _ps) { if (typeof p !== 'string' || !p) continue; "
         "const b = p.replace(/\\\\/g, '/').split('/').pop(); "
         "if (b.startsWith('manifest-') && b !== _ep && !b.startsWith(_ep + '-') && !b.startsWith(_ep + '.')) return b; }\n"
-        "    return null; })();\n"
-        "  if (_foreignPrepName !== null) { _reviewPrep.slices = []; "
+        "    return null; };\n"
+    )
+
+
+#: Re-dispatches, once, each wave agent whose prep reply names a foreign prep prefix; a reply that
+#: is still foreign stays and the foreign-prep guard halts it. Needs `_foreignPrepOf` and `_waveThunks`.
+_FOREIGN_PREP_WAVE_RERUN_JS = (
+    "  const _foreignAt = _waveRaw.flatMap((r, i) => (r && r.prep && _foreignPrepOf(r.prep) !== null) ? [i] : []);\n"
+    "  if (_foreignAt.length) {\n"
+    "    const _foreignAgain = await parallel(_foreignAt.map(i => _waveThunks[i]));\n"
+    "    _foreignAt.forEach((i, k) => { const n = _foreignAgain[k]; "
+    "if (n && n.prep) { _waveRaw[i] = n; _reviewWave[i] = n.review ?? null; } });\n"
+    "  }\n"
+)
+
+
+def _foreign_prep_guard_js(expected_prefix: str, rerun_prep: bool = False, define_helper: bool = True) -> str:
+    """JS that empties a reply whose slice, sidecar or whole-diff path names a prep prefix other than
+    ``expected_prefix``, so the slices guard halts it (verdict names the foreign file). Runs before
+    any guard that synthesises a slice from ``whole_diff_path``. ``rerun_prep`` (the caller binds
+    ``_prepAsk``) re-asks prep once on a foreign name before halting; ``define_helper=False`` when the
+    caller already emitted ``_foreign_prep_helper_js``."""
+    rerun = (
+        "  if (_foreignPrepName !== null) { const _prepAgain = await _prepAsk(); if (_prepAgain) { "
+        "for (const k of Object.keys(_reviewPrep)) delete _reviewPrep[k]; Object.assign(_reviewPrep, _prepAgain); "
+        "_foreignPrepName = _foreignPrepOf(_reviewPrep); } }\n"
+        if rerun_prep
+        else ""
+    )
+    return (
+        (_foreign_prep_helper_js(expected_prefix) if define_helper else "")
+        + "  let _foreignPrepName = _foreignPrepOf(_reviewPrep);\n"
+        + rerun
+        + "  if (_foreignPrepName !== null) { _reviewPrep.slices = []; "
         f"_reviewPrep.verdict = {_js_string_literal(FOREIGN_PREP_VERDICT + ': ')} + _foreignPrepName; "
         "_reviewPrep.error = 'prep reply names another run prep prefix: ' + _foreignPrepName; }\n"
     )
 
 
-def _prep_guards_js(expected_prefix: Optional[str] = None) -> str:
-    """The prep guards; a run-mode compose passes its prep prefix to refuse a sibling run's reply."""
-    return (_foreign_prep_guard_js(expected_prefix) if expected_prefix else "") + _PREP_GUARDS_JS
+def _prep_guards_js(
+    expected_prefix: Optional[str] = None, rerun_prep: bool = False, define_helper: bool = True
+) -> str:
+    """The prep guards; a run-mode compose passes its prep prefix to refuse a sibling run's reply.
+    ``rerun_prep`` is true only where the composed JS binds ``_prepAsk`` (the prep phase)."""
+    return (
+        _foreign_prep_guard_js(expected_prefix, rerun_prep, define_helper) if expected_prefix else ""
+    ) + _PREP_GUARDS_JS
 
 
 _PREP_GUARDS_JS = (
@@ -2207,7 +2254,7 @@ def compose_execute_review(
                     if slice_filter_js
                     else ""
                 )
-                + _prep_guards_js(prep_slice_id if prep_run_id is not None else None)
+                + _prep_guards_js(prep_slice_id if prep_run_id is not None else None, rerun_prep=True)
                 + group_merge,
             )
         )
@@ -2586,6 +2633,9 @@ def compose_execute_review(
         wave_lines.append("  const _waveRaw = await parallel(_waveThunks);")
         wave_lines.append(_WAVE_RETRY_EMPTY_JS.rstrip("\n"))
         wave_lines.append("  const _reviewWave = _waveRaw.map(r => (r ? (r.review ?? null) : null));")
+        if prep_run_id is not None:
+            wave_lines.append(_foreign_prep_helper_js(prep_slice_id).rstrip("\n"))
+            wave_lines.append(_FOREIGN_PREP_WAVE_RERUN_JS.rstrip("\n"))
     elif active_groups:
         wave_lines.append(f"  const _wholeWave = await parallel([\n{map_lines}\n  ]);")
         wave_lines.append(
@@ -2636,7 +2686,11 @@ def compose_execute_review(
             + " } }"
         )
     if prep_in_wave:
-        wave_lines.append(_REVIEW_REJECTED_JS + _PREP_FROM_WAVE_JS + _prep_guards_js(prep_slice_id if prep_run_id is not None else None))
+        wave_lines.append(
+            _REVIEW_REJECTED_JS
+            + _PREP_FROM_WAVE_JS
+            + _prep_guards_js(prep_slice_id if prep_run_id is not None else None, define_helper=False)
+        )
     if delivery_index is not None:
         offset_from_end = len(whole_diff_agents) - delivery_index
         wave_lines.append(

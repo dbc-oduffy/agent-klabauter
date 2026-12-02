@@ -550,5 +550,60 @@ class UnknownParamAllowlistTest(unittest.TestCase):
             self.assertTrue(result["applied"])
 
 
+class UnclaimedHeadinglessTest(unittest.TestCase):
+    """`append_apply_unclaimed` on a body with no Session Ledger heading creates it and never refuses."""
+
+    def _apply(self, repo: Path, body: str, summary: str = "x") -> str:
+        from coordinator_core.ops.handoff_append_session_ledger import append_apply_unclaimed
+
+        _seed(repo, "h.md", body="\n# on disk\n")
+        text = f"---\ntitle: t\nstatus: shipped\n---{body}"
+        return append_apply_unclaimed(
+            text, {"handoff_path": "state/handoffs/h.md", "summary": summary}, repo_root=repo
+        )
+
+    def test_heading_less_body_gains_heading_and_one_row_recording_the_absence(self):
+        with tempfile.TemporaryDirectory(prefix="append-ledger-") as tmp:
+            repo = _make_git_repo(Path(tmp))
+            out = self._apply(repo, "\n# Title\n\nSome prose here.\n")
+            self.assertEqual(out.count("## Session Ledger"), 1)
+            self.assertEqual(out.count("(no Session Ledger heading; created)"), 1)
+            self.assertTrue(out.index("## Session Ledger") > out.index("Some prose here."))
+            self.assertTrue(out.endswith("(no Session Ledger heading; created)\n"))
+
+    def test_repetitive_tail_heading_less_body_also_ships(self):
+        with tempfile.TemporaryDirectory(prefix="append-ledger-") as tmp:
+            repo = _make_git_repo(Path(tmp))
+            out = self._apply(repo, "\n" + "same line\n" * 40)
+            self.assertEqual(out.count("## Session Ledger"), 1)
+            self.assertEqual(out.count("same line\n"), 40)
+            self.assertEqual(out.count("(no Session Ledger heading; created)"), 1)
+
+    def test_empty_body_also_ships(self):
+        with tempfile.TemporaryDirectory(prefix="append-ledger-") as tmp:
+            repo = _make_git_repo(Path(tmp))
+            out = self._apply(repo, "\n")
+            self.assertEqual(out.count("## Session Ledger"), 1)
+
+    def test_a_body_with_the_heading_is_not_marked_as_absent(self):
+        with tempfile.TemporaryDirectory(prefix="append-ledger-") as tmp:
+            repo = _make_git_repo(Path(tmp))
+            out = self._apply(repo, _LEDGER_BODY)
+            self.assertNotIn("no Session Ledger heading", out)
+
+    def test_a_second_call_on_the_result_is_refused_as_a_repeat_not_duplicated(self):
+        from coordinator_core.locked_write import MutateAbort
+
+        with tempfile.TemporaryDirectory(prefix="append-ledger-") as tmp:
+            repo = _make_git_repo(Path(tmp))
+            out = self._apply(repo, "\n# Title\n\nprose\n")
+            from coordinator_core.ops.handoff_append_session_ledger import append_apply_unclaimed
+
+            with self.assertRaises(MutateAbort):
+                append_apply_unclaimed(
+                    out, {"handoff_path": "state/handoffs/h.md", "summary": "x"}, repo_root=repo
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

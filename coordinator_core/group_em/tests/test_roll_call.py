@@ -346,8 +346,38 @@ def test_record_deliveries_merges_and_survives_replies(tmp_path):
         "rc-1", {"boxB:bbbb-2": {"ok": False, "reason": "unknown_box"}}, now=1011.0, home=tmp_path
     )
     st = roll_call.status("rc-1", tmp_path)
-    assert st["deliveries"]["boxB:bbbb-2"] == {"ok": False, "reason": "unknown_box", "at": 1011.0}
+    assert st["deliveries"]["boxB:bbbb-2"] == {"ok": False, "reason": "unknown_box", "state": "failed", "at": 1011.0}
     assert st["replied"] == ["aaaa-1"]
+
+
+def test_record_deliveries_persists_explicit_state_and_defaults_it(tmp_path):
+    _open(tmp_path)
+    roll_call.record_deliveries(
+        "rc-1",
+        {"aaaa-1": {"ok": True}, "boxB:bbbb-2": {"ok": True, "state": "queued"}},
+        now=1011.0,
+        home=tmp_path,
+    )
+    deliveries = roll_call.status("rc-1", tmp_path)["deliveries"]
+    assert deliveries["aaaa-1"]["state"] == "confirmed"
+    assert deliveries["boxB:bbbb-2"]["state"] == "queued"
+
+
+def test_status_undelivered_lists_unconfirmed_addressees_without_a_reply(tmp_path):
+    _open(tmp_path)
+    st = roll_call.status("rc-1", tmp_path)
+    assert {u["key"]: u["state"] for u in st["undelivered"]} == {"aaaa-1": "unsent", "boxB:bbbb-2": "unsent"}
+    roll_call.record_deliveries(
+        "rc-1",
+        {"aaaa-1": {"ok": True}, "boxB:bbbb-2": {"ok": False, "reason": "no_route"}},
+        now=1011.0,
+        home=tmp_path,
+    )
+    assert roll_call.status("rc-1", tmp_path)["undelivered"] == [
+        {"key": "boxB:bbbb-2", "name": "beta", "state": "failed", "reason": "no_route"}
+    ]
+    _upsert("rc-1", "boxB:bbbb-2", _REPLY, now=1012.0, home=tmp_path)
+    assert roll_call.status("rc-1", tmp_path)["undelivered"] == []
 
 
 def _refusals(goals):

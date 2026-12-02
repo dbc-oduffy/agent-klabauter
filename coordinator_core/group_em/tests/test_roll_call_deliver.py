@@ -29,27 +29,29 @@ def test_each_far_key_gets_one_send_and_outcome_lands_in_record(tmp_path):
 
     def send(key, text, from_session):
         calls.append((key, text, from_session))
-        return {"ok": key == "b1:s1", "reason": None if key == "b1:s1" else "unknown_box"}
+        return {"ok": key == "b1:s1", "sent": True, "reason": None if key == "b1:s1" else "unknown_box"}
 
     result = roll_call_deliver.deliver(path, send=send, now=5.0)
 
     assert result["sent"] == 2
     assert calls == [("b1:s1", "the ask", None), ("b2:s2", "the ask", None)]
     deliveries = roll_call.load_record(RC, tmp_path)["deliveries"]
-    assert deliveries["b1:s1"] == {"ok": True, "reason": None, "at": 5.0}
+    assert deliveries["b1:s1"] == {"ok": False, "reason": "enqueued_unconfirmed", "state": "unconfirmed", "at": 5.0}
     assert deliveries["b2:s2"]["ok"] is False and deliveries["b2:s2"]["reason"] == "unknown_box"
+    assert deliveries["b2:s2"]["state"] == "failed"
 
 
 def test_rerun_skips_delivered_and_retries_failed(tmp_path):
     far = [{"key": "b1:s1", "box_id": "b1", "name": "a"}, {"key": "b2:s2", "box_id": "b2", "name": "b"}]
     path = _open(tmp_path, far)
     roll_call_deliver.deliver(
-        path, send=lambda k, t, f: {"ok": k == "b1:s1", "reason": "x"}
+        path, send=lambda k, t, f: {"ok": k == "b1:s1", "sent": True, "reason": "x"}
     )
     calls = []
-    roll_call_deliver.deliver(path, send=lambda k, t, f: calls.append(k) or {"ok": True})
+    roll_call_deliver.deliver(path, send=lambda k, t, f: calls.append(k) or {"ok": True, "sent": True})
     assert calls == ["b2:s2"]
-    assert all(v["ok"] for v in roll_call.load_record(RC, tmp_path)["deliveries"].values())
+    states = {k: v["state"] for k, v in roll_call.load_record(RC, tmp_path)["deliveries"].items()}
+    assert states == {"b1:s1": "unconfirmed", "b2:s2": "unconfirmed"}
 
 
 def test_a_raising_sender_is_recorded_and_the_rest_still_send(tmp_path):
@@ -59,12 +61,16 @@ def test_a_raising_sender_is_recorded_and_the_rest_still_send(tmp_path):
     def send(key, text, from_session):
         if key == "b1:s1":
             raise RuntimeError("boom")
-        return {"ok": True}
+        return {"ok": True, "sent": True}
 
     roll_call_deliver.deliver(path, send=send)
     deliveries = roll_call.load_record(RC, tmp_path)["deliveries"]
     assert deliveries["b1:s1"]["ok"] is False and "boom" in deliveries["b1:s1"]["reason"]
-    assert deliveries["b2:s2"]["ok"] is True
+    assert deliveries["b2:s2"]["state"] == "unconfirmed"
+
+
+def _receipted(msgs):
+    return {m.id: {"msg_id": m.id, "receiver": "r", "ts": "t"} for m in msgs}
 
 
 def _local_open(tmp_path, local, far=()):
@@ -91,13 +97,15 @@ def test_deliver_local_claude_appends_to_mailbox_and_others_route(tmp_path):
         )
 
     resolve = lambda name: None if name == "unbound" else {"kind": "codex"}  # noqa: E731
-    out = roll_call_deliver.deliver_local(record, append=appended.append, route=route, resolve=resolve)
+    out = roll_call_deliver.deliver_local(
+        record, append=appended.append, route=route, resolve=resolve, receipts=lambda rc: _receipted(appended)
+    )
 
     assert [m.to_session for m in appended] == ["c1"] and appended[0].content == "the ask"
-    assert out["c1"] == {"ok": True, "reason": None}
+    assert out["c1"] == {"ok": True, "reason": None, "state": "confirmed"}
     assert out["x1"]["ok"] and out["x2"]["ok"]
-    assert out["x3"] == {"ok": False, "reason": "no_binding"}
-    assert out["x4"] == {"ok": False, "reason": "refused:loop"}
+    assert out["x3"] == {"ok": False, "reason": "no_binding", "state": "failed"}
+    assert out["x4"] == {"ok": False, "reason": "refused:loop", "state": "failed"}
     assert [r[0] for r in routed] == ["codex-em", "grok-em", "refused-em"]
     assert waited == ["codex-em", "grok-em"]
 
@@ -118,7 +126,7 @@ def test_grok_row_name_from_the_registry_resolves_through_the_real_roster(tmp_pa
 
     out = roll_call_deliver.deliver_local(record, route=route)
 
-    assert out[row["session_id"]] == {"ok": True, "reason": None}
+    assert out[row["session_id"]] == {"ok": True, "reason": None, "state": "confirmed"}
     assert routed == [name]
 
 
@@ -127,7 +135,9 @@ def test_deliver_local_failures_are_outcomes_not_raises():
         raise OSError("disk")
 
     local = [{"session_id": "c1", "name": "a"}, {"session_id": "c2", "name": "b"}]
-    out = roll_call_deliver.deliver_local({"text": "t", "addressees": {"local": local}}, append=append)
+    out = roll_call_deliver.deliver_local(
+        {"text": "t", "addressees": {"local": local}}, append=append, receipts=lambda rc: {}
+    )
     assert set(out) == {"c1", "c2"}
     assert all(not v["ok"] and "disk" in v["reason"] for v in out.values())
 
@@ -143,15 +153,18 @@ def test_deliver_records_one_row_per_local_far_and_unreachable_key(tmp_path):
 
     def send(key, text, from_session):
         sent.append(key)
-        return {"ok": True, "reason": None}
+        return {"ok": True, "sent": True, "reason": None}
 
-    result = roll_call_deliver.deliver(path, send=send, now=9.0, append=lambda m: None)
+    appended = []
+    result = roll_call_deliver.deliver(
+        path, send=send, now=9.0, append=appended.append, receipts=lambda rc: _receipted(appended)
+    )
 
     assert sent == ["b1:s1"]
     deliveries = roll_call.load_record(RC, tmp_path)["deliveries"]
     assert set(deliveries) == {"c1", "b1:s1", "b2:s2"}
     assert deliveries["c1"]["ok"] is True
-    assert deliveries["b2:s2"] == {"ok": False, "reason": "box_unreachable", "at": 9.0}
+    assert deliveries["b2:s2"] == {"ok": False, "reason": "box_unreachable", "state": "failed", "at": 9.0}
     assert result["sent"] == 3
 
 
@@ -163,9 +176,15 @@ def test_deliver_rerun_skips_delivered_local_and_retries_failed_local(tmp_path):
         if msg.to_session == "c2":
             raise OSError("first")
 
-    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, append=flaky)
+    first = []
+    roll_call_deliver.deliver(
+        path, send=lambda *a: {"ok": True}, append=lambda m: (flaky(m), first.append(m)),
+        receipts=lambda rc: _receipted(first),
+    )
     again = []
-    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, append=again.append)
+    roll_call_deliver.deliver(
+        path, send=lambda *a: {"ok": True}, append=again.append, receipts=lambda rc: _receipted(again)
+    )
     assert [m.to_session for m in again] == ["c2"]
     assert all(v["ok"] for v in roll_call.load_record(RC, tmp_path)["deliveries"].values())
 
@@ -195,7 +214,10 @@ def test_crashing_worker_records_a_failure_for_every_undelivered_addressee(tmp_p
     assert roll_call_deliver.main([str(path)]) == 1
     deliveries = roll_call.load_record(RC, tmp_path)["deliveries"]
     assert set(deliveries) == {"c1", "b1:s1"}
-    assert all(not v["ok"] and "worker_failed:RuntimeError:kaboom" in v["reason"] for v in deliveries.values())
+    assert all(
+        not v["ok"] and v["state"] == "failed" and "worker_failed:RuntimeError:kaboom" in v["reason"]
+        for v in deliveries.values()
+    )
 
 
 def test_worker_failure_keeps_keys_already_delivered_ok(tmp_path):
@@ -207,7 +229,12 @@ def test_worker_failure_keeps_keys_already_delivered_ok(tmp_path):
 
     deliveries = roll_call.load_record(RC, tmp_path)["deliveries"]
     assert deliveries["c1"]["ok"] is True
-    assert deliveries["c2"] == {"ok": False, "reason": "worker_failed:ValueError:x", "at": 3.0}
+    assert deliveries["c2"] == {
+        "ok": False,
+        "reason": "worker_failed:ValueError:x",
+        "state": "failed",
+        "at": 3.0,
+    }
 
 
 def test_record_worker_failure_on_missing_record_is_a_reply_not_a_raise(tmp_path):
@@ -224,11 +251,12 @@ def test_default_deliver_over_local_and_far_records_one_entry_per_addressee(tmp_
     local = [{"session_id": "c1", "name": "a", "kind": "claude"}, {"session_id": "c2", "name": "b", "kind": "claude"}]
     far = [{"key": "b1:s1", "box_id": "b1", "name": "f"}, {"key": "b2:s2", "box_id": "b2", "name": "g"}]
     path, _ = _local_open(tmp_path, local, far)
-    monkeypatch.setattr(send_pass, "send_to_peer", lambda key, text, frm: {"ok": True, "reason": None})
-    from coordinator_core.agent_pipe import mailbox
+    monkeypatch.setattr(send_pass, "send_to_peer", lambda key, text, frm: {"ok": True, "sent": True, "reason": None})
+    from coordinator_core.agent_pipe import inbox_receipts, mailbox
 
     appended = []
     monkeypatch.setattr(mailbox, "append", appended.append)
+    monkeypatch.setattr(inbox_receipts, "read", lambda rc: _receipted(appended))
 
     result = roll_call_deliver.deliver(path)
 
@@ -288,3 +316,174 @@ def test_launch_spawn_failure_is_a_reply(tmp_path, monkeypatch):
     admit = lambda key, peak, **kw: types.SimpleNamespace(admitted=True, reason="", peak_gib=peak)
     result = roll_call_deliver.launch(tmp_path / "x.json", popen=popen, admit=admit)
     assert result["launched"] is False and "nope" in result["reason"]
+
+
+def _fast_wait(monkeypatch):
+    monkeypatch.setattr(roll_call_deliver, "CONFIRM_WAIT_S", 0.05)
+    monkeypatch.setattr(roll_call_deliver, "_POLL_S", 0.01)
+
+
+def test_claude_append_with_no_receipt_is_failed_undrained(tmp_path, monkeypatch):
+    _fast_wait(monkeypatch)
+    _, record = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
+    seen = []
+    out = roll_call_deliver.deliver_local(
+        record, append=lambda m: None, receipts=lambda rc: {}, on_outcome=lambda k, o: seen.append((k, o))
+    )
+    mid = out["c1"].pop("message_id")
+    expected = {"ok": False, "reason": "not_picked_up", "state": "failed"}
+    assert mid and out["c1"] == expected and [(k, o["reason"]) for k, o in seen] == [("c1", "not_picked_up")]
+
+
+def test_late_receipt_confirms_on_rerun_without_a_resend(tmp_path, monkeypatch):
+    _fast_wait(monkeypatch)
+    path, _ = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
+    first = []
+    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, append=first.append, receipts=lambda rc: {})
+    row = roll_call.load_record(RC, tmp_path)["deliveries"]["c1"]
+    assert row["state"] == "failed" and row["message_id"] == first[0].id
+    again = []
+    roll_call_deliver.deliver(
+        path, send=lambda *a: {"ok": True}, append=again.append, receipts=lambda rc: _receipted(first)
+    )
+    assert again == [] and roll_call.load_record(RC, tmp_path)["deliveries"]["c1"]["state"] == "confirmed"
+
+
+def test_still_undrained_row_is_resent_on_rerun(tmp_path, monkeypatch):
+    _fast_wait(monkeypatch)
+    path, _ = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
+    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, append=lambda m: None, receipts=lambda rc: {})
+    again = []
+    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, append=again.append, receipts=lambda rc: {})
+    assert len(again) == 1
+
+
+def test_stalled_handed_off_leg_and_unreceipted_claude_row_resolve_within_one_window(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setattr(roll_call_deliver, "CONFIRM_WAIT_S", 0.3)
+    monkeypatch.setattr(roll_call_deliver, "_POLL_S", 0.01)
+    release = threading.Event()
+    thread = threading.Thread(target=release.wait, daemon=True)
+    thread.start()
+    _, record = _local_open(
+        tmp_path,
+        [{"session_id": "x1", "name": "codex-em", "kind": "codex"}, {"session_id": "c1", "name": "a", "kind": "claude"}],
+    )
+    route = lambda msg: types.SimpleNamespace(  # noqa: E731
+        status="handed-off", reason=None, handle=thread, wait=lambda t=None: thread.join(t)
+    )
+    started = time.monotonic()
+    try:
+        out = roll_call_deliver.deliver_local(
+            record, append=lambda m: None, route=route, resolve=lambda n: {"kind": "codex"}, receipts=lambda rc: {}
+        )
+    finally:
+        release.set()
+    elapsed = time.monotonic() - started
+    assert out["x1"]["state"] == "failed" and out["c1"]["reason"] == "not_picked_up"
+    assert elapsed < 0.55
+
+
+def test_receipt_already_present_confirms_even_when_a_handed_off_leg_spent_the_window(tmp_path, monkeypatch):
+    import threading
+
+    _fast_wait(monkeypatch)
+    release = threading.Event()
+    thread = threading.Thread(target=release.wait, daemon=True)
+    thread.start()
+    _, record = _local_open(
+        tmp_path,
+        [{"session_id": "x1", "name": "codex-em", "kind": "codex"}, {"session_id": "c1", "name": "a", "kind": "claude"}],
+    )
+    route = lambda msg: types.SimpleNamespace(  # noqa: E731
+        status="handed-off", reason=None, handle=thread, wait=lambda t=None: thread.join(t)
+    )
+    sent, polls = [], []
+
+    def receipts(rc):
+        polls.append(rc)
+        return _receipted(sent)
+
+    try:
+        out = roll_call_deliver.deliver_local(
+            record, append=sent.append, route=route, resolve=lambda n: {"kind": "codex"}, receipts=receipts
+        )
+    finally:
+        release.set()
+    assert out["x1"]["state"] == "failed" and out["c1"]["state"] == "confirmed"
+
+
+def test_claude_append_with_a_receipt_is_confirmed_and_on_outcome_waits_for_it(tmp_path, monkeypatch):
+    _fast_wait(monkeypatch)
+    _, record = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
+    appended, events, polls = [], [], []
+
+    def receipts(rc):
+        polls.append(rc)
+        events.append("poll")
+        return {} if len(polls) < 2 else _receipted(appended)
+
+    out = roll_call_deliver.deliver_local(
+        record,
+        append=lambda m: (appended.append(m), events.append("append")),
+        receipts=receipts,
+        on_outcome=lambda k, o: events.append("outcome"),
+    )
+    assert out["c1"] == {"ok": True, "reason": None, "state": "confirmed"}
+    assert polls == [RC, RC] and events == ["append", "poll", "poll", "outcome"]
+
+
+def test_handed_off_leg_still_running_at_the_deadline_is_failed(tmp_path, monkeypatch):
+    import threading
+
+    _fast_wait(monkeypatch)
+    release = threading.Event()
+    thread = threading.Thread(target=release.wait, daemon=True)
+    thread.start()
+    _, record = _local_open(tmp_path, [{"session_id": "x1", "name": "codex-em", "kind": "codex"}])
+    route = lambda msg: types.SimpleNamespace(  # noqa: E731
+        status="handed-off", reason=None, handle=thread, wait=lambda t=None: thread.join(t)
+    )
+    try:
+        out = roll_call_deliver.deliver_local(record, route=route, resolve=lambda n: {"kind": "codex"})
+    finally:
+        release.set()
+    assert out["x1"]["ok"] is False and out["x1"]["state"] == "failed"
+
+
+def test_far_reply_classification(tmp_path):
+    far = [{"key": f"b{i}:s", "box_id": f"b{i}", "name": "n"} for i in range(3)]
+    path = _open(tmp_path, far)
+    replies = {
+        "b0:s": {"ok": True, "sent": False, "reason": "far_busy"},
+        "b1:s": {"ok": False, "reason": "unknown_box"},
+        "b2:s": {"ok": True, "sent": True},
+    }
+    roll_call_deliver.deliver(path, send=lambda k, t, f: replies[k])
+    d = roll_call.load_record(RC, tmp_path)["deliveries"]
+    assert (d["b0:s"]["ok"], d["b0:s"]["state"]) == (False, "failed")
+    assert (d["b1:s"]["ok"], d["b1:s"]["state"]) == (False, "failed")
+    assert (d["b2:s"]["ok"], d["b2:s"]["state"]) == (False, "unconfirmed")
+
+
+def test_far_reply_classification_reads_sent_from_the_nested_transport_reply(tmp_path):
+    far = [{"key": f"b{i}:s", "box_id": f"b{i}", "name": "n"} for i in range(2)]
+    path = _open(tmp_path, far)
+    replies = {
+        "b0:s": {"ok": True, "reply": {"sent": False, "reason": "far_busy"}},
+        "b1:s": {"ok": True, "reply": {"sent": True}},
+    }
+    roll_call_deliver.deliver(path, send=lambda k, t, f: replies[k])
+    d = roll_call.load_record(RC, tmp_path)["deliveries"]
+    assert (d["b0:s"]["state"], d["b0:s"]["reason"]) == ("failed", "far_busy")
+    assert d["b1:s"]["state"] == "unconfirmed"
+
+
+def test_unconfirmed_far_key_is_not_resent_on_rerun(tmp_path):
+    path = _open(tmp_path, [{"key": "b1:s1", "box_id": "b1", "name": "a"}])
+    roll_call_deliver.deliver(path, send=lambda k, t, f: {"ok": True, "sent": True})
+    calls = []
+    roll_call_deliver.deliver(path, send=lambda k, t, f: calls.append(k) or {"ok": True, "sent": True})
+    assert calls == []

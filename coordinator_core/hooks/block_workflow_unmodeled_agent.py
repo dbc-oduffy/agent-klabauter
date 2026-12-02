@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from coordinator_core._hook_envelope import no_advisory, payload_of, rewrite_input
-from coordinator_core.agent_pipe.model_tiers import CLAUDE_ALIASES, FALLBACK_TIER, resolve, tier_of_definition
+from coordinator_core.agent_pipe.model_tiers import CLAUDE_ALIASES, FALLBACK_TIER, agent_tiers, resolve
 from coordinator_core.ipc import register_op
 
 GUARD_NAME = "block-workflow-unmodeled-agent"
@@ -518,15 +518,10 @@ _CLAUDE_ALIAS_TIER = {alias: n for n, alias in CLAUDE_ALIASES.items()}
 
 def agent_tier_table() -> "dict[str, dict[str, object]]":
     """`{"coordinator:<type>": {"tier": N, "model": alias}}` from each agent definition, resolved through the claude column."""
-    agents = _agents_dir()
     table: "dict[str, dict[str, object]]" = {}
-    for path in sorted(agents.glob("*.md")) if agents is not None else ():
-        try:
-            text = path.read_text(encoding="utf-8")
-        except Exception:
-            continue
-        tier, model = _resolve_claude(tier_of_definition(text))
-        table[f"{_COORDINATOR_AGENT_TYPE_PREFIX}{path.stem}"] = {"tier": tier, "model": model}
+    for name, declared in agent_tiers().items():
+        tier, model = _resolve_claude(declared)
+        table[f"{_COORDINATOR_AGENT_TYPE_PREFIX}{name}"] = {"tier": tier, "model": model}
     return table
 
 

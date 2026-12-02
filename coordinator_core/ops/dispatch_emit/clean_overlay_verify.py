@@ -559,6 +559,8 @@ ZERO_RUN_OWNED_COLLECTION = "run_owned_collection_failure"
 TEST_INFRA_RETRY_LIMIT = 1
 #: Stderr prefix of the one typed line `--export-run` prints for a co-tenant refusal; the verify halt routes on it.
 CO_TENANT_LINE = "co_tenant_dependency"
+#: invariant: acceptance_gate matches this prefix to derive a result's stage; change both together.
+EXPORT_INFRA_LINE = "clean export infra"
 _SUMMARY_COUNTS_RE = re.compile(r"^\W*((?:\d+ [a-z]+(?:, )?)+) in \d+(?:\.\d+)?s", re.MULTILINE)
 _SETUP_ERROR_LINE_RE = re.compile(r"^ERROR (\S+::.+)$", re.MULTILINE)
 _COMPLETED_KINDS = ("passed", "failed", "xfailed", "xpassed")
@@ -3441,6 +3443,67 @@ def _peer_trimmed_overrides(root: Path, run_id: str, heads: Mapping[str, Optiona
     return out
 
 
+def _same_kept_as_peer(root: Path, run_id: str, path: str) -> Optional[bytes]:
+    """The check-in form of the blob the run chain keeps for `path` when a peer run keeps the same content
+    (`_same_blob_content`); None otherwise, or when either side keeps no blob or the blob is unreadable."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.kept_work import checkin_form
+    from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+    chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
+    mine: dict = {}
+    for name in reversed(chain):
+        mine.update(_kept_blobs(record_dir(root, name)))
+    blob = mine.get(path)
+    if not blob:
+        return None
+    peers = [rdir for name, rdir in ohc._peer_dirs(root, run_id, path).items() if name not in chain]
+    if not any(_same_blob_content(root, blob, _kept_blobs(rdir).get(path)) for rdir in peers):
+        return None
+    obj = read_object(resolve_git_common_dir(root), blob)
+    if obj is None or obj[0] != "blob":
+        return None
+    lifted = checkin_form(root, path, obj[1])
+    return obj[1] if lifted is None else lifted
+
+
+def _same_kept_overrides(root: Path, run_id: str, paths: Sequence[str]) -> dict:
+    """`{path: bytes}` of `_same_kept_as_peer` for each of `paths` it answers. Never raises: an unreadable side
+    leaves the path to the split."""
+    out: dict = {}
+    for rel in paths:
+        try:
+            kept = _same_kept_as_peer(root, run_id, rel)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable side leaves the path to the split
+            print(f"[clean-export] advisory: kept blob of {rel} not compared with peers ({type(exc).__name__}: {exc})", file=sys.stderr)
+            continue
+        if kept is not None:
+            out[rel] = kept
+    return out
+
+
+def _restore_kept_peers(
+    shared: Sequence[str], cut: Collection[str], dirty: Collection[str], peer_names: Callable[[str], Collection[str]],
+) -> set:
+    """The subset of `cut` (shared paths whose override drops peer hunks) that must keep worktree bytes: a peer
+    whose hunks stay whole in any dirty shared path outside `cut` is no peer of the other paths either, repeated to a
+    fixed point so no overlay path splits out hunks another path keeps."""
+    active = set(cut)
+    restored: set = set()
+    while True:
+        kept = {n for p in shared if p not in active and p in dirty for n in peer_names(p)}
+        drop = {p for p in active if kept.intersection(peer_names(p))}
+        if not drop:
+            return restored
+        for p in sorted(drop):
+            print(f"[clean-export] advisory: {p} keeps worktree bytes; a peer's hunks it names stay whole in another overlay path", file=sys.stderr)
+        active -= drop
+        restored |= drop
+
+
 def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     """`(paths, overrides)`: `seed` plus the run's own delta it lacks (the manifest's `review_declared_paths`
     and `_own_written`; the run's whole recorded write set `_own_write_set`, untracked new modules included, joins
@@ -3531,25 +3594,39 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
             return False
 
     dirty = {p for p, head in (heads or {}).items() if head is not None and _differs(p, head)}
-    split_in = list(dict.fromkeys([*shared, *(p for p in candidates if p in declared and p in dirty)]))
+    same = _same_kept_overrides(root, run_id, shared)
+    split_in = [p for p in dict.fromkeys([*shared, *(p for p in candidates if p in declared and p in dirty)]) if p not in same]
     split = own_hunk_overrides(root, run_id, split_in)
     overrides = {p: split[p] for p in split_in if p in split}
     reached = {review_edits.norm(p) for p in (*seed, *wanted)}
-    unsplit = [p for p in shared if p not in split]
+    unsplit = [p for p in shared if p not in split and p not in same]
     trimmed = _peer_trimmed_overrides(
         root, run_id, heads or {}, [p for p in unsplit if p in declared and p in dirty and (heads or {}).get(p) is not None],
     )
+    peers_of: dict = {}
+
+    def peer_names(p: str) -> tuple:
+        if p not in peers_of:
+            try:
+                peers_of[p] = tuple(co_tenant_owner.peer_hunk_runs(root, p, exclude_run_id=run_id))
+            except Exception:  # noqa: BLE001 -- peers unknown: the path names none
+                peers_of[p] = ()
+        return peers_of[p]
+
+    restored = _restore_kept_peers(shared, {*trimmed, *overrides}, dirty, peer_names)
     overrides = {
         **own_recorded_overrides(root, run_id, reached, peer_shared=shared), **_recorded_own_bytes(root, run_id, unsplit),
-        **trimmed, **overrides,
+        **trimmed, **overrides, **same,
     }
+    for p in restored:
+        overrides.pop(p, None)
     if heads is None:
         return [*seed, *wanted], overrides
     if unread or not any(owned):
         print("[clean-export] advisory: run's own delta incomplete; paths outside it keep their worktree bytes", file=sys.stderr)
         return [*seed, *wanted], overrides
     for p in candidates:
-        if p in dirty and p not in declared and p not in overrides:
+        if p in dirty and p not in declared and p not in overrides and p not in restored:
             overrides[p] = heads[p]
     snapshotted = {review_edits.norm(p) for p in snapshot}
     gone = {p for p in have if p in heads and heads[p] is None and p not in declared and p not in snapshotted}
@@ -3635,13 +3712,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
         except ExportError as exc:
-            print(f"clean export failed: {exc}", file=sys.stderr)
+            print(f"{EXPORT_INFRA_LINE} [export]: clean export failed: {exc}", file=sys.stderr)
             return 2
         except subprocess.TimeoutExpired as exc:
-            print(f"clean export test command stalled: {exc} (window: {EXPORT_RUN_STALL_ENV})", file=sys.stderr)
+            print(
+                f"{EXPORT_INFRA_LINE} [export]: clean export test command stalled: {exc} "
+                f"(window: {EXPORT_RUN_STALL_ENV})", file=sys.stderr,
+            )
             return 2
         except OSError as exc:
-            print(f"clean export test command did not start: {type(exc).__name__}: {exc}", file=sys.stderr)
+            print(
+                f"{EXPORT_INFRA_LINE} [launch]: clean export test command did not start: "
+                f"{type(exc).__name__}: {exc}", file=sys.stderr,
+            )
             return 2
         sys.stdout.write(ran.stdout or "")
         sys.stderr.write(ran.stderr or "")
