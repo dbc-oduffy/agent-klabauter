@@ -2543,6 +2543,9 @@ def resolve_agent_klabauter_root(repo_root: Path, args: Args) -> tuple[Path, str
     # `coordinator_engine_root_with_class` ignores an unstamped
     # COORDINATOR_ENGINE_ROOT and falls to repos.agent_klabauter.
     engine, resolution = _engine_root_module().coordinator_engine_root_with_class()
+    # invariant: a fresh box has no registry yet; the stamped clone running this setup is the engine.
+    if engine is None and _engine_root_module()._load_shim()._is_stamped_engine_root(repo_root):
+        return repo_root, "self-location (stamped)"
     if engine is None:
         print(
             _engine_root_module()._load_shim().unresolved_engine_message(),

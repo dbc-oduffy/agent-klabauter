@@ -2972,8 +2972,8 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "7b4e9890a69e1ae9510bc1b5d6bb55d0b5b338b0",
-    "coordinator_core/_engine_source_head": "99ece2577a70444d1b698f0efdd07d22a8f07ddf",
+    "coordinator_core/_engine_published_at": "2380f124a637450f730a7f77acfcef058dfeba48",
+    "coordinator_core/_engine_source_head": "a5e6cf1136a5044e7a4d43869cc249409655b37e",
     "coordinator_core/_engine_stamp": "015f4257580c3f92cdf6c7eec2933ed183508f96",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
@@ -14810,12 +14810,12 @@
     "scripts/rag_fleet_register.py": "98a8cd06484eb6e709b305f6f3a40e315f91e38b",
     "scripts/rag_work_target_index.py": "59a483fddce0ccccbd68c9711afc880936f4a820",
     "scripts/setup.cmd": "f5f0e35b567d66f649e66124671b7a6e7f837942",
-    "scripts/setup.py": "aa30fcf91e65da79331e09ccda3f2d829c5ca69b",
+    "scripts/setup.py": "ecfb4e0e39f6c46101fd9373542e9dc8db75d441",
     "scripts/test_cloud_setup.py": "9b02fdf4cf13231a5660248067831e1a5f898f09",
     "scripts/test_setup.py": "146d796470c070ecb7ea62a2141dfb6c4594fa72",
     "scripts/test_unstick_claude.py": "f289aef298d4288dde80a18b0bf4e71ede6789b4",
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "f223a154acdf6a14a591867befd9333abf77425f"
+  "source_head": "bfd74f5b9917db55e82fee3b1f4e5929f555eecd"
 }
