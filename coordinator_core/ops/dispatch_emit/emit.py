@@ -5635,10 +5635,19 @@ def _run_row_helper_js(
         "  function _pytestLegOwed(t) {\n"
         "    return String(t).split(/\\\\n|\\n/).some((l) => _OWED_PYTEST_LEG_RE.test(l.replace(/^[\\s\"]+/, '')));\n"
         "  }\n"
+        # invariant: only a PARTIAL reply with no in-scope red line is booked; anything else stays held.
+        "  const _PREEXIST_RED_RE = /^[^\\x22\\x27`]*?\\b(?:pre-?existing|out[- ]of[- ](?:row[- ])?scope)\\b[^\\n]*\\b(?:fail\\w*|red|errors?|tests?)\\b/i;\n"
+        "  const _INSCOPE_RED_RE = /\\bin[- ]scope\\b[^\\n]*\\b(?:fail\\w*|red|errors?)\\b|\\bnot (?:a )?pre-?existing\\b|\\b(?:introduced|caused) by (?:this row|the row|my|this change)\\b/i;\n"
+        "  function _preexistingRedOf(t) {\n"
+        "    if (!_DEP_PARTIAL_RE.test(t) || _INSCOPE_RED_RE.test(t)) return null;\n"
+        "    const l = String(t).split(/\\\\n|\\n/).map((x) => x.replace(/^[\\s\\\"]+/, '')).find((x) => _PREEXIST_RED_RE.test(x));\n"
+        "    return l ? 'gate-blocker: outside-footprint: pre-existing red routed to the fixer leg: ' + l.replace(/[\\s\\\"}\\]\\\\]+$/, '').slice(0, 300) : null;\n"
+        "  }\n"
         "  function _gateOwedOrPytestOf(t) {\n"
         "    const m = _gateOwedOf(t);\n"
         "    if (m || _DEP_BLOCKED_RE.test(t)) return m;\n"
-        "    return _pytestLegOwed(t) ? 'gate-blocker: guard-denied: pytest owed to coordinator:test-runner' : null;\n"
+        "    if (_pytestLegOwed(t)) return 'gate-blocker: guard-denied: pytest owed to coordinator:test-runner';\n"
+        "    return _preexistingRedOf(t);\n"
         "  }\n"
         # One line of why a row did not finish: the status line's own text, else
         # the first other non-status line; '' when the reply has neither.
@@ -7423,16 +7432,18 @@ def resolve_plan_belts(
     tshirt = _sizing_tshirt(root, sizing_rel)
     known = list(writes) if writes is not None else _plan_spine_writes(plan_text)
 
+    from coordinator_core.ops.dispatch_emit import ue_mandatory_belt as _ue_mandatory
+
+    owed = _ue_mandatory.mandatory_slots(root, tshirt)
+
     def pick(slot: str) -> tuple[list[dict], list[str]]:
         got = _belts.resolve(slot, str(root), writes=known, roots=roots, defs=defs)
-        kept = [p for p in got["providers"] if p.get("any_size") or (bool(tshirt) and _belts.size_allows(p, tshirt))]
+        kept = [p for p in got["providers"] if slot in owed or p.get("any_size") or (bool(tshirt) and _belts.size_allows(p, tshirt))]
         return kept, got["issues"]
 
     pre, pre_issues = pick(_belts.SLOT_PRE_PLANNING)
     end, end_issues = pick(_belts.SLOT_END_OF_RUN)
-    from coordinator_core.ops.dispatch_emit import ue_mandatory_belt as _ue_mandatory
-
-    mandatory = bool(_ue_mandatory.mandatory_slots(root, tshirt))
+    mandatory = bool(owed)
     if not (pre or end or mandatory):
         return None
     run_id = _belt_run_id(script_path, plan_path)

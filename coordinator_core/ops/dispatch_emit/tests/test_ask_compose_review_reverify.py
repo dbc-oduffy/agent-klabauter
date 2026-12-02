@@ -93,7 +93,7 @@ def test_every_commit_params_block_carries_targeted_tests_verbatim() -> None:
 
 def test_halt_block_carries_targeted_tests_outside_the_terminal_commit_conditional() -> None:
     script = _compose(in_run_commit=True, script_path="scratch/warp/a.workflow.mjs")
-    halt = script.split("async function _commitHaltRecord()", 1)[1].split("_terminalCommitParamsBlock(", 1)[1]
+    halt = script.split("async function _commitHaltRecord()", 1)[1].split("_terminalCommitParamsLine(", 1)[1]
     assert halt.index("targeted_tests:") < halt.index("_nextAction.kind === 'terminal_commit'")
 
 
@@ -307,7 +307,9 @@ def test_without_diff_named_the_same_reds_stay_foreign_unverified() -> None:
     out = _recover_drive(_r1_red())
 
     assert sorted(out["reverify"]["foreign_unverified"]) == sorted(_R1_IDS)
-    assert not [c for c in out["calls"] if c["label"] == ask_compose.HALT_FIX_LABEL]
+    own = [c for c in out["calls"] if c["label"] == ask_compose.HALT_FIX_LABEL
+           and "Halt-fix leg (review, foreign red)" not in c["prompt"]]
+    assert not own
 
 
 @pytest.mark.spawns_process
@@ -415,10 +417,24 @@ def test_indeterminate_reverify_with_empty_selection_is_not_tests_not_run(status
 @pytest.mark.cadence
 @pytest.mark.parametrize(
     "status_before, halts",
-    [("pass", False), ("not_run", True), (None, True), ("fail", True)],
+    [("pass", False), ("not_run", True), (None, True), ("fail", False)],
 )
 def test_green_non_pytest_reverify_with_empty_selection_is_credited(status_before, halts):
     reverify = {"edited": ["a.test.js", "doc.md"], "status_before": status_before, "status_after": None}
+    out = _tests_not_run(reverify, {"test_targets": []})
+
+    assert (out["halted"] is not None) is halts
+    assert out["rv"].get("tests_not_run", False) is halts
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize(
+    "tests_run, status_before, halts",
+    [(820, "fail", False), (820, None, False), (3, "not_run", False), (0, None, True), (0, "not_run", True), (None, None, True)],
+)
+def test_a_reverify_that_ran_tests_is_not_tests_not_run_with_null_status_after(tests_run, status_before, halts):
+    reverify = {"edited": ["src/x.py"], "status_before": status_before, "status_after": None, "tests_run": tests_run}
     out = _tests_not_run(reverify, {"test_targets": []})
 
     assert (out["halted"] is not None) is halts
@@ -469,8 +485,8 @@ def test_review_zero_run_foreign_dependency_halts_by_name_and_says_a_refire_repe
     halted = _review_zero_halt(ask_compose.ZERO_RUN_FOREIGN_DEPENDENCY, _FD_ERR)
 
     assert halted["halted"] == ask_compose.FOREIGN_DEPENDENCY_HALT != "test_infra_failure"
-    assert halted["next_action"].startswith("Land the uncommitted pkg/lit.py first, then refire: ")
-    assert "decode_literal" in halted["detail"] and "a refire repeats this halt" in halted["detail"]
+    assert halted["next_action"].startswith("Land the uncommitted pkg/lit.py first, then resume: ")
+    assert "decode_literal" in halted["detail"] and "a resume repeats this halt" in halted["detail"]
 
 
 @pytest.mark.spawns_process
@@ -486,6 +502,47 @@ def test_review_zero_run_foreign_dependency_without_source_path_still_halts_by_n
 @pytest.mark.parametrize("cause", ["engine-root-unset", "import-error", "collection-failure"])
 def test_review_zero_run_with_any_other_cause_still_halts_test_infra_failure(cause):
     assert _review_zero_halt(cause, _FD_ERR)["halted"] == "test_infra_failure"
+
+
+def _review_halt_for(reverify: dict):
+    return _node_json(
+        f"let _halted = null; const _runId = 'r'; const _sizingRel = null; let _reviewReverify = {json.dumps(reverify)};\n"
+        + ask_compose._review_test_infra_halt_js(None)
+        + "\nconsole.log(JSON.stringify(_halted));\n"
+    )
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_review_zero_run_import_error_halt_detail_carries_the_first_line_of_the_import_error_text():
+    text = "ModuleNotFoundError: No module named x\n" + "Traceback tail " * 40
+    halted = _review_halt_for({"tests_run": 0, "status_before": "indeterminate", "zero_run_cause": "import-error",
+                               "import_error_text": text})
+
+    assert halted["halted"] == "test_infra_failure"
+    assert halted["detail"] == "review reverify ran zero tests (import-error): ModuleNotFoundError: No module named x"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_review_zero_run_import_error_text_is_capped_and_absent_text_leaves_detail_unchanged():
+    long = _review_halt_for({"tests_run": 0, "status_before": "indeterminate", "zero_run_cause": "import-error",
+                             "import_error_text": "E" * 900})
+    assert len(long["detail"]) == len("review reverify ran zero tests (import-error): ") + 300
+
+    for extra in ({}, {"import_error_text": ""}, {"import_error_text": "   "}):
+        halted = _review_halt_for({"tests_run": 0, "status_before": "indeterminate", "zero_run_cause": "import-error", **extra})
+        assert halted["detail"] == "review reverify ran zero tests (import-error)"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_review_green_in_place_rerun_with_leg_retried_does_not_halt():
+    halted = _review_halt_for({"tests_run": 12, "status_before": "indeterminate", "zero_run_cause": "import-error",
+                               "leg_retried": {"first_cause": "import-error"},
+                               "import_error_text": "ModuleNotFoundError: No module named x"})
+
+    assert halted is None
 
 
 @pytest.mark.spawns_process
@@ -505,8 +562,8 @@ def test_verify_zero_run_routes_the_foreign_dependency_cause_only(cause, kind):
 
     assert halted["halted"] == kind
     if kind == ask_compose.FOREIGN_DEPENDENCY_HALT:
-        assert halted["next_action"].startswith("Land the uncommitted pkg/lit.py first, then refire: ")
-        assert "a refire repeats this halt until pkg/lit.py lands" in halted["detail"]
+        assert halted["next_action"].startswith("Land the uncommitted pkg/lit.py first, then resume: ")
+        assert "a resume repeats this halt until pkg/lit.py lands" in halted["detail"]
 
 
 _RO_LEAD = "run-owned collection failure: tests/test_new.py; test collection failed: boom"
@@ -531,7 +588,7 @@ def test_review_zero_run_run_owned_collection_failure_halts_by_name_and_says_fix
 
     assert halted["halted"] == ask_compose.RUN_OWNED_COLLECTION_HALT != "test_infra_failure"
     assert "tests/test_new.py" in halted["detail"]
-    assert halted["next_action"].startswith("Fix tests/test_new.py so it collects, then refire: ")
+    assert halted["next_action"].startswith("Fix tests/test_new.py so it collects; the engine re-runs the leg and resumes this paused run itself (")
 
 
 @pytest.mark.spawns_process

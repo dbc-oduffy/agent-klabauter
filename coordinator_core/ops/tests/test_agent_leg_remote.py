@@ -265,3 +265,74 @@ def test_remote_poll_reports_a_dead_job_lost(far, monkeypatch):
     monkeypatch.setattr(tlr, "_alive", lambda pid: False)
     assert alr.remote_poll({"job": job})["state"] == "lost"
     assert alr.remote_poll({"job": "../x"})["reason"] == "bad_params"
+
+
+def _npm_install(home: Path, *, native: bool, script: bool) -> Path:
+    npm = home / "AppData" / "Roaming" / "npm"
+    pkg = npm / "node_modules" / "@anthropic-ai" / "claude-code"
+    (pkg / "bin").mkdir(parents=True)
+    (npm / "claude.cmd").write_text("@echo off\r\n", encoding="utf-8")
+    if native:
+        (pkg / "bin" / "claude.exe").write_bytes(b"MZ")
+    if script:
+        (pkg / "cli.js").write_text("//", encoding="utf-8")
+    return npm
+
+
+def test_windows_cmd_shim_resolves_to_its_native_target_never_the_shim(tmp_path):
+    npm = _npm_install(tmp_path, native=True, script=False)
+    cli = alr._agent_cli(windows=True, which=lambda n: str(npm / "claude.cmd") if n == "claude" else None, home=tmp_path)
+    assert cli == [str(npm / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe")]
+
+
+def test_windows_cmd_shim_falls_back_to_node_plus_script(tmp_path):
+    npm = _npm_install(tmp_path, native=False, script=True)
+    which = {"claude": str(npm / "claude.cmd"), "node": "C:/node/node.exe"}.get
+    cli = alr._agent_cli(windows=True, which=which, home=tmp_path)
+    assert cli == ["C:/node/node.exe", str(npm / "node_modules" / "@anthropic-ai" / "claude-code" / "cli.js")]
+
+
+def test_windows_shim_without_a_native_target_is_refused(tmp_path):
+    npm = _npm_install(tmp_path, native=False, script=False)
+    assert alr._agent_cli(windows=True, which=lambda n: str(npm / "claude.cmd") if n == "claude" else None,
+                          home=tmp_path) is None
+
+
+def test_windows_native_exe_on_path_is_used_and_posix_resolution_is_unchanged(tmp_path):
+    exe = str(tmp_path / "claude.exe")
+    assert alr._agent_cli(windows=True, which=lambda n: exe if n == "claude.exe" else None, home=tmp_path) == [exe]
+    assert alr._agent_cli(windows=False, which=lambda n: "/usr/bin/claude", home=tmp_path) == ["/usr/bin/claude"]
+    (tmp_path / ".local" / "bin").mkdir(parents=True)
+    (tmp_path / ".local" / "bin" / "claude").write_text("", encoding="utf-8")
+    assert alr._agent_cli(windows=False, which=lambda n: None, home=tmp_path) == [str(tmp_path / ".local/bin/claude")]
+
+
+def test_wrap_launches_the_native_argv_with_an_ampersand_schema_verbatim(tmp_path, monkeypatch):
+    jdir = tmp_path / "job"
+    jdir.mkdir()
+    schema = {"type": "object", "description": "a & b && c"}
+    native = str(tmp_path / "claude.exe")
+    (jdir / "job.json").write_text(json.dumps({
+        "repo": str(tmp_path), "head_sha": "a" * 40, "digest": "d", "patch_b64": "", "files_b64": {},
+        "leg": "review", "prompt": "x & y", "schema": schema, "model": None, "budget_s": 5, "cli": [native],
+    }), encoding="utf-8")
+    export = tmp_path / "export"
+    export.mkdir()
+    calls: list = []
+
+    def fake_run(cmd, **kw):
+        calls.append((cmd, kw))
+        if cmd[0] == native:
+            body = json.dumps({"structured_output": {"ok": True}}).encode()
+        else:
+            body = json.dumps({"export_dir": str(export)}).encode()
+        return subprocess.CompletedProcess(cmd, 0, stdout=body if cmd[0] == native else body.decode(), stderr="")
+
+    monkeypatch.setattr(alr.subprocess, "run", fake_run)
+    monkeypatch.setattr(tlr, "_git", lambda *a, **k: subprocess.CompletedProcess([], 0, stdout=b"", stderr=b""))
+    assert alr._wrap(jdir) == 0
+    cmd, kw = next(c for c in calls if c[0][0] == native)
+    assert not cmd[0].lower().endswith((".cmd", ".bat"))
+    assert cmd[cmd.index("--json-schema") + 1] == json.dumps(schema)
+    assert not kw.get("shell")
+    assert not (jdir / "wrap.err").exists(), (jdir / "wrap.err").read_text() if (jdir / "wrap.err").exists() else ""

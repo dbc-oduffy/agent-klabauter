@@ -360,13 +360,14 @@ _WAVE_DIFF_RECONCILE_JS = (
 HALT_TESTS_NOT_RUN = "tests_not_run"
 # A code-editing run whose manifest names no test target and records no reason for it (`no_test_target`),
 # with no passing, failing or indeterminate re-verify (an indeterminate one is the landing's targeted
-# retest, `halt_remedy_class`) and no green `status_before` (a green re-verify of any runner leaves
-# `status_after` null; `pass` means a test ran and none failed), ran no tests: it is flagged
+# retest, `halt_remedy_class`) and no ran-tests re-verify (a re-verify of any runner can leave
+# `status_after` null: `status_before` pass or fail, or `tests_run` above 0, means tests ran), ran no tests: it is flagged
 # `tests_not_run` and halts as owed, never committed as green. A degraded `no_test_target` run keeps its own narrated status.
 _TESTS_NOT_RUN_JS = (
     "  if (!_halted && !_reviewReused && _codeReviewOwed && _reviewReverify && typeof _reviewReverify === 'object' "
     "&& !['pass', 'fail', 'indeterminate'].includes(_reviewReverify.status_after) "
-    "&& !(_reviewReverify.status_after == null && _reviewReverify.status_before === 'pass') "
+    "&& !(_reviewReverify.status_after == null && (['pass', 'fail'].includes(_reviewReverify.status_before) "
+    "|| (typeof _reviewReverify.tests_run === 'number' && _reviewReverify.tests_run > 0))) "
     "&& _manifest && !(_manifest.test_targets ?? []).length && !_manifest.no_test_target "
     "&& !_manifest.em_owed_test_criterion) { "
     "_reviewReverify.tests_not_run = true; _halted = { halted: " + json.dumps(HALT_TESTS_NOT_RUN) + ", "
