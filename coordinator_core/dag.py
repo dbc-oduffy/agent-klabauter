@@ -42,7 +42,7 @@ Exports:
     additional_predecessors[] / origin_handoff via resolve_target's 3-tier resolution
     (live ∪ archive-on-disk ∪ git-history). kind:recovery predecessor (a SHA, not a path) is
     skipped — same-repo-only foreign-baton carve-out.
-  build_git_history_cache(repo_root, timeout_s) → GitHistoryCache | None
+  build_git_history_cache(repo_root) → GitHistoryCache | None
     Batch-sweep perf primitive — primes a Set of every repo-relative path that ever appeared
     in a diff anywhere in history (added, modified, deleted, or either side of a rename) via
     one subprocess pass, for callers doing many check_lineage_reachability calls in one
@@ -75,14 +75,11 @@ import json
 import math
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple, Union
 
-# DR-054 console-flash guard: suppress the transient console window subprocess
-# spawns on Windows. 0 (no-op) on POSIX where CREATE_NO_WINDOW doesn't exist.
-_CREATIONFLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+from coordinator_core.git.run import run_git
 
 
 EDGE_KIND_META: Dict[str, Dict[str, Any]] = {
@@ -693,17 +690,11 @@ def _git_path_ever_tracked(repo_rel_path: str, repo_root: str) -> bool:
         return _EVER_TRACKED_CACHE[cache_key]
 
     try:
-        out = subprocess.run(
-            ['git', 'log', '--all', '--max-count=1', '--format=%H', '--', repo_rel_path],
+        out = run_git(
+            ['log', '--all', '--max-count=1', '--format=%H', '--', repo_rel_path],
             cwd=repo_root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=3,
-            text=True,
-            creationflags=_CREATIONFLAGS,
         )
-        result = bool(out.stdout.strip())
+        result = not out.timed_out and bool(out.stdout.strip())
     except Exception as e:
         sys.stderr.write(
             f'dag: git-history check failed for {repo_rel_path!r}: {e}\n'
@@ -898,34 +889,15 @@ def as_history_membership_set(cache: Optional[Set[str]]) -> Optional[Set[str]]:
     return set(cache)
 
 
-def _git_history_is_complete(repo_root: str, timeout_s: float = 5.0) -> bool:
+def _git_history_is_complete(repo_root: str) -> bool:
     try:
-        shallow = subprocess.run(
-            ['git', 'rev-parse', '--is-shallow-repository'],
-            cwd=repo_root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout_s,
-            text=True,
-            creationflags=_CREATIONFLAGS,
-        )
-        if shallow.returncode != 0 or shallow.stdout.strip() != 'false':
+        shallow = run_git(['rev-parse', '--is-shallow-repository'], cwd=repo_root)
+        if shallow.timed_out or shallow.returncode != 0 or shallow.stdout.strip() != 'false':
             return False
-    except Exception:
-        return False
 
-    try:
-        promisor = subprocess.run(
-            ['git', 'config', '--get', 'remote.origin.promisor'],
-            cwd=repo_root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout_s,
-            text=True,
-            creationflags=_CREATIONFLAGS,
-        )
+        promisor = run_git(['config', '--get', 'remote.origin.promisor'], cwd=repo_root)
+        if promisor.timed_out:
+            return False
         if promisor.returncode == 0 and promisor.stdout.strip().lower() == 'true':
             return False
     except Exception:
@@ -934,50 +906,42 @@ def _git_history_is_complete(repo_root: str, timeout_s: float = 5.0) -> bool:
     return True
 
 
-def build_git_history_cache(repo_root: str, timeout_s: float = 15.0) -> Optional[GitHistoryCache]:
+def build_git_history_cache(repo_root: str) -> Optional[GitHistoryCache]:
+    """One whole-history `git log` pass, bounded by `run_git`'s local budget.
+
+    Returns None on a timeout, a nonzero exit, or an unreadable repo; a history too
+    large for that budget therefore yields None and callers fall back to the per-path
+    `_git_path_ever_tracked` lookup rather than waiting on an unbounded walk.
+    """
     if not repo_root:
         return None
     try:
-        out = subprocess.run(
-            ['git', 'log', '--all', '--name-only', '--no-renames', '--pretty=format:'],
-            cwd=repo_root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout_s,
-            text=True,
-            creationflags=_CREATIONFLAGS,
-        )
+        out = run_git(['log', '--all', '--name-only', '--no-renames', '--pretty=format:'], cwd=repo_root)
+        if out.timed_out or out.returncode != 0:
+            return None
         result: Set[str] = set()
         for line in out.stdout.split('\n'):
             trimmed = line.strip()
             if trimmed:
                 result.add(trimmed)
-        complete = _git_history_is_complete(repo_root, timeout_s=min(timeout_s, 5.0))
+        complete = _git_history_is_complete(repo_root)
         return GitHistoryCache(result, complete)
     except Exception as e:
         sys.stderr.write(f'dag: build_git_history_cache failed: {e}\n')
         return None
 
 
-def _git_out(repo_root: str, argv: List[str], timeout_s: float) -> Optional[str]:
+def _git_out(repo_root: str, argv: List[str]) -> Optional[str]:
     try:
-        proc = subprocess.run(
-            ['git', *argv],
-            cwd=repo_root,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout_s,
-            text=True,
-            creationflags=_CREATIONFLAGS,
-        )
+        proc = run_git(argv, cwd=repo_root)
     except Exception:
         return None
-    return proc.stdout if proc.returncode == 0 else None
+    if proc.timed_out or proc.returncode != 0:
+        return None
+    return proc.stdout
 
 
-def build_persisted_git_history_cache(repo_root: str, timeout_s: float = 15.0) -> Optional[GitHistoryCache]:
+def build_persisted_git_history_cache(repo_root: str) -> Optional[GitHistoryCache]:
     """`build_git_history_cache`, kept across runs in `.git/agent-klabauter-history-paths.json`.
 
     Keyed on the set of ref tips: an unchanged repo reads the file; a moved tip
@@ -989,11 +953,11 @@ def build_persisted_git_history_cache(repo_root: str, timeout_s: float = 15.0) -
     """
     git_dir = os.path.join(repo_root, '.git') if repo_root else ''
     if not git_dir or not os.path.isdir(git_dir):
-        return build_git_history_cache(repo_root, timeout_s)
+        return build_git_history_cache(repo_root)
     cache_file = os.path.join(git_dir, 'agent-klabauter-history-paths.json')
-    tips_out = _git_out(repo_root, ['rev-parse', 'HEAD', '--all'], timeout_s)
+    tips_out = _git_out(repo_root, ['rev-parse', 'HEAD', '--all'])
     if tips_out is None:
-        return build_git_history_cache(repo_root, timeout_s)
+        return build_git_history_cache(repo_root)
     tips = sorted(set(tips_out.split()))
     old: Optional[dict] = None
     try:
@@ -1010,19 +974,18 @@ def build_persisted_git_history_cache(repo_root: str, timeout_s: float = 15.0) -
     paths: Optional[Set[str]] = None
     complete = False
     if old is not None and old['tips']:
-        orphan = _git_out(repo_root, ['rev-list', '--max-count=1', *old['tips'], '--not', '--all'], timeout_s)
+        orphan = _git_out(repo_root, ['rev-list', '--max-count=1', *old['tips'], '--not', '--all'])
         if orphan is not None and not orphan.strip():
             added = _git_out(
                 repo_root,
                 ['log', '--all', '--name-only', '--no-renames', '--pretty=format:', '--not', *old['tips']],
-                timeout_s,
             )
             if added is not None:
                 paths = set(old['paths'])
                 paths.update(ln.strip() for ln in added.splitlines() if ln.strip())
                 complete = bool(old.get('complete'))
     if paths is None:
-        full = build_git_history_cache(repo_root, timeout_s)
+        full = build_git_history_cache(repo_root)
         if full is None:
             return None
         paths, complete = set(full), full.complete

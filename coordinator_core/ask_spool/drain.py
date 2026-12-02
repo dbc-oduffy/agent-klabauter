@@ -75,6 +75,9 @@ UNFIREABLE_ATTEMPTS = FIRE_ATTEMPT_CAP * _FAILURE_NOTICE_EVERY
 UNFIREABLE_AGE_S = float(MINTED_SWEEP_LOOKBACK_SECONDS)
 #: The engine's refusal of a resume for a run another session drives: no retry changes it, so it is terminal at first sight.
 _DRIVEN_BY_SESSION = "is driven by session"
+#: The cross-repo gate's refusal (`cross_repo_ask_refusal.DENY_TEXT`): the run root is not the repo the drain mints from, and no retry registers it.
+_CROSS_REPO_REFUSAL = "registered repo or a clone of one (same origin)"
+_SESSION_REPO_NAMED = re.compile(r"(this session's repo )\S.*?( nor a registered repo)", re.S)
 #: Engine-written refire entries (`pending_oracle.spool_refire`, `stranded_wait.SOURCE`) carry their source label as the
 #: session id, so no session reads their notices.
 _REFIRE_SESSIONS = frozenset({"stranded-wait", "pending-oracle"})
@@ -370,6 +373,13 @@ def _naming_submitting_repo(payload: dict) -> dict:
     return {**payload, "tool_input": {**tool_input, "args": {**args, "repo": str(Path(disagree[0]))}}}
 
 
+def _naming_spool_home(root: Path, reason: str) -> str:
+    """`reason` with the cross-repo refusal's "this session's repo" naming `root`, the repo the drain mints from, not the asker's cwd repo."""
+    if _CROSS_REPO_REFUSAL not in reason:
+        return reason
+    return _SESSION_REPO_NAMED.sub(lambda m: m.group(1) + str(root) + m.group(2), reason, count=1)
+
+
 def _mint(
     root: Path, header: dict, payload: dict, evaluate: Optional[Evaluate], taken: set, reply_out: Optional[dict] = None
 ) -> str:
@@ -385,7 +395,7 @@ def _mint(
     hso = hso if isinstance(hso, dict) else {}
     reason = str(hso.get("permissionDecisionReason") or "")
     if hso.get("permissionDecision") != "allow" or not hso.get("updatedInput"):
-        raise _Refused(reason or "the submit hook answered without a run")
+        raise _Refused(_naming_spool_home(root, reason) or "the submit hook answered without a run")
     named = _ASK_RUN.search(reason)
     run_id = (named.group(0) if named else None) or _existing_run(root, header, payload.get("tool_use_id"), taken)
     if not run_id:
@@ -463,10 +473,12 @@ def _reclaim_stale(root: str, stale_after_s: float, now: float) -> None:
 
 
 def _is_unfireable(header: dict) -> bool:
-    """True for an entry the engine refuses for good: a refusal naming the session driving its run, `FIRE_ATTEMPT_CAP`
+    """True for an entry the engine refuses for good: a refusal naming the session driving its run, the cross-repo gate's
+    refusal (queued or not), `FIRE_ATTEMPT_CAP`
     consecutive mints that named a run with no run dir, or `UNFIREABLE_ATTEMPTS`
     failures on an entry spooled over `UNFIREABLE_AGE_S` ago. `header` already carries this failure's `attempts` and `last_error`."""
-    if _DRIVEN_BY_SESSION in str(header.get("last_error") or ""):
+    last_error = str(header.get("last_error") or "")
+    if _DRIVEN_BY_SESSION in last_error or _CROSS_REPO_REFUSAL in last_error:
         return True
     if header.get("queued"):
         return False

@@ -874,7 +874,6 @@ _GRANDFATHERED_RUNNER_MODULES: frozenset[str] = frozenset(
         "coordinator_core/consolidate_assemble/__init__.py",
         "coordinator_core/consolidate_assemble/apply.py",
         "coordinator_core/coverage.py",
-        "coordinator_core/dag.py",
         "coordinator_core/diff_scoped_tests.py",
         "coordinator_core/distill/delete_guard.py",
         "coordinator_core/frontmatter/schema_validate.py",
@@ -1040,8 +1039,6 @@ _GRANDFATHERED_DIALS: frozenset = frozenset(
         ("coordinator/lib/release_currency.py", "_REMOTE_GIT_TIMEOUT_SECS"),
         ("coordinator_core/backlog_grind_assemble/readers_mise.py", "_GIT_TIMEOUT"),
         ("coordinator_core/bash_guards/_dc_git_probe.py", "_run_git(timeout)"),
-        ("coordinator_core/dag.py", "_git_history_is_complete(timeout_s)"),
-        ("coordinator_core/dag.py", "build_git_history_cache(timeout_s)"),
         ("coordinator_core/git/divergence.py", "_run_git(timeout)"),
         ("coordinator_core/git/repo_root.py", "_TIMEOUT_SECS"),
         ("coordinator_core/git_scope.py", "FOREIGN_REPO_GIT_TIMEOUT_SECONDS"),
@@ -1110,8 +1107,8 @@ _GRANDFATHERED_DIALS: frozenset = frozenset(
 #: all. Lowering either is free and is the point; raising either is the
 #: deliberate, reviewable act of arguing that the tree needs one more private
 #: git runner than it had yesterday.
-_PINNED_RUNNER_CEILING = 211
-_PINNED_DIAL_CEILING = 72
+_PINNED_RUNNER_CEILING = 210
+_PINNED_DIAL_CEILING = 70
 
 #: Frozen inventory of destructive-verb call sites (plan AC2/AC3). FROZEN
 #: 2026-09-19 over a full run of `collect_destructive_verb_sites()` across

@@ -226,6 +226,19 @@ def _unchanged_base_blob(root: Path, common: Path, run_id: str, path: str, head)
     return True, sha
 
 
+def _ignored(root: Path, paths: set) -> set:
+    """The untracked `paths` git ignores, one spawn; a tracked path is never reported ignored.
+
+    trap: a halted run's withheld set can carry its own ignored record-dir scratch (``state/warp/<run>/prompts``);
+    such a path has no own blob and a commit cannot carry it."""
+    if not paths:
+        return set()
+    done = _git(root, "check-ignore", "-z", "--stdin", stdin="\0".join(sorted(paths)).encode("utf-8") + b"\0")
+    if done.returncode not in (0, 1):
+        return set()
+    return {_norm(n) for n in done.stdout.split("\0") if n}
+
+
 def _plan(root: Path, ids: list) -> tuple:
     """``(plan, None)`` with ``plan = {union, composed: {path: bytes}, exempt: {run_id: [path]}, head}``, or
     ``(None, refusal reply)``. A withheld path no run composes (every withholder printed it ``co_tenant``) leaves
@@ -243,6 +256,10 @@ def _plan(root: Path, ids: list) -> tuple:
             return None, _refuse(f"{run_id} has no halted-withheld index entry", REFUSED_RUN, run_id=run_id)
         withheld[run_id] = {_norm(p) for p in entry.paths}
         union |= withheld[run_id] | {_norm(p) for p in entry.declared}
+    ignored = _ignored(root, union)
+    if ignored:
+        union -= ignored
+        withheld = {run_id: paths - ignored for run_id, paths in withheld.items()}
     head = HeadView(root, union)
     common = resolve_git_common_dir(root)
     composed: dict = {}

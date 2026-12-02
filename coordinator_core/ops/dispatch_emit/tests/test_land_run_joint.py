@@ -361,3 +361,17 @@ def test_run_leg_red_with_an_id_that_passes_at_head_stays_red(monkeypatch, tmp_p
     fail = "FAILED tests/test_x.py::test_a - boom\n1 failed"
     _stub_export(monkeypatch, [_Proc(1, fail), _Proc(0, "1 passed")])
     assert joint.run_leg(tmp_path, "A+B", ["a.py"], ["tests/test_x.py"])[0] == "red"
+
+
+def test_an_ignored_record_scratch_path_in_a_withheld_set_never_blocks_the_landing(repo, leg):
+    scratch = "state/warp/" + A + "/prompts/accept.md"
+    (repo / ".gitignore").write_text("state/warp/\n", encoding="utf-8", newline="\n")
+    _git(repo, "add", "--", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore")
+    _pair(repo, _edit(BASE, 1, "A"), _edit(BASE, 8, "B"), _edit(_edit(BASE, 1, "A"), 8, "B"))
+    (repo / scratch).parent.mkdir(parents=True, exist_ok=True)
+    (repo / scratch).write_text("prompt\n", encoding="utf-8", newline="\n")
+    halted_withheld_index.add_run(repo, A, [SHARED, "a.py", scratch])
+    reply = _land(repo, [A, B])
+    assert reply["committed"] is True, reply
+    assert scratch not in _commit_files(repo, reply["sha"])

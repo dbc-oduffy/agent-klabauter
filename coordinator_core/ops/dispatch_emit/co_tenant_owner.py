@@ -190,18 +190,65 @@ def _names(path: str, held: tuple) -> bool:
     return bool(live_run_writes.overlaps([path], {"_": frozenset(held)}))
 
 
+class _PathSet:
+    """A path set indexed so `names(path)` answers `live_run_writes.overlaps([path], {"_": paths})` (equal, containing or contained) in O(depth)."""
+
+    __slots__ = ("members", "ancestors")
+
+    def __init__(self, paths) -> None:
+        self.members = frozenset(_norm(p) for p in paths if isinstance(p, str) and p)
+        self.ancestors = frozenset(a for m in self.members for a in live_run_writes._ancestors_s(m))
+
+    def names(self, path: str) -> bool:
+        return path in self.members or path in self.ancestors or any(a in self.members for a in live_run_writes._ancestors_s(path))
+
+
+class _PeerState:
+    """One landing's reads for `peer_hunk_runs`: live footprints, the halted index, kept sets, liveness and kin, each read once."""
+
+    def __init__(self, root: Path, exclude_run_id: str) -> None:
+        self.root = root
+        self.exclude = exclude_run_id
+        self.live = {rid: _PathSet(fp) for rid, fp in _live_footprints(root, exclude_run_id).items() if fp is not None}
+        self.halted = [
+            (rid, _PathSet(entry.paths), _PathSet((*entry.paths, *entry.declared)))
+            for rid, entry in halted_withheld_index.entries(root).items()
+            if rid != exclude_run_id
+        ]
+        self._kept: dict = {}
+        self._alive: dict = {}
+        self._kin: dict = {}
+
+    def kept(self, rid: str) -> _PathSet:
+        if rid not in self._kept:
+            self._kept[rid] = _PathSet(co_tenant_kept.kept_paths(self.root, rid))
+        return self._kept[rid]
+
+    def alive(self, rid: str) -> bool:
+        if rid not in self._alive:
+            self._alive[rid] = run_token.is_live(self.root, rid)
+        return self._alive[rid]
+
+    def kin_of(self, named: set) -> set:
+        fresh = sorted(rid for rid in named if rid not in self._kin)
+        if fresh:
+            kin = run_lineage.chain_kin(self.root, self.exclude, fresh)
+            self._kin.update({rid: rid in kin for rid in fresh})
+        return {rid for rid in named if self._kin[rid]}
+
+
 def peer_hunk_runs(root: Path, path: str, *, exclude_run_id: str) -> tuple:
-    """Other runs (live footprint, halted withheld or kept paths) whose records name `path`, chain kin dropped; attribution only, never a hold."""
+    """Other runs (live footprint, halted withheld or kept paths) whose records name `path`, chain kin dropped; attribution only, never a hold. Inside an open `call_io_scope` the live footprints, halted index, kept sets and kin are read once per landing, not per path."""
+    from coordinator_core.git import call_io_scope
+
     root = Path(root)
     path = _norm(path)
-    live = live_run_writes.overlaps([path], _live_footprints(root, exclude_run_id))
-    named = {rid for rid in live if rid != exclude_run_id and run_token.is_live(root, rid)}
-    for rid, entry in halted_withheld_index.entries(root).items():
-        if rid == exclude_run_id or not _names(path, (*entry.paths, *entry.declared)):
-            continue
-        if _names(path, entry.paths) or _names(path, tuple(co_tenant_kept.kept_paths(root, rid))):
+    state = call_io_scope.memo("peer-hunk-state", f"{root}\0{exclude_run_id}", lambda: _snapshotted(root, lambda: _PeerState(root, exclude_run_id)))
+    named = {rid for rid, held in state.live.items() if rid != exclude_run_id and held.names(path) and state.alive(rid)}
+    for rid, withheld, declared in state.halted:
+        if declared.names(path) and (withheld.names(path) or state.kept(rid).names(path)):
             named.add(rid)
-    kin = run_lineage.chain_kin(root, exclude_run_id, sorted(named))
+    kin = state.kin_of(named)
     return tuple(sorted(rid for rid in named if rid not in kin))
 
 

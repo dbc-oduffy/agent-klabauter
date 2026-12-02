@@ -1,5 +1,6 @@
 """Six native routes, detached admission, durable truth, and completion push."""
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -467,3 +468,37 @@ def test_unregistered_grok_name_stays_unroutable(tmp_path, monkeypatch):
     result = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
     assert result["notify_status"] == "unroutable"
     assert "notified_at" not in result
+
+
+def test_result_answers_requested_run_when_newer_run_exists(tmp_path, monkeypatch):
+    from coordinator_core import ipc
+    runs = tmp_path / "runs"
+    older, newer = "a" * 32, "b" * 32
+    for rid in (older, newer):
+        (runs / rid).mkdir(parents=True)
+        (runs / rid / "result.json").write_text(
+            json.dumps({"run_id": rid, "state": "phase-done"}), encoding="utf-8")
+    os.utime(runs / older / "result.json", (1, 1))
+    monkeypatch.setattr(ops, "_runs", lambda: runs)
+    handler = ipc._REGISTRY["ceremony.result"]
+    assert handler({"run_id": older})["run_id"] == older
+    assert handler({"run_id": newer})["run_id"] == newer
+
+
+def test_persisted_result_names_its_own_run_not_the_one_perform_reports(ceremony_request, tmp_path, monkeypatch):
+    (tmp_path / "request.json").write_text(json.dumps(ceremony_request), encoding="utf-8")
+    monkeypatch.setattr(worker, "perform", lambda req: {"run_id": "f" * 32, "state": "phase-done", "ceremony_completed": False})
+    worker.run(tmp_path)
+    assert json.loads((tmp_path / "result.json").read_text())["run_id"] == tmp_path.name
+
+
+def test_result_refuses_a_result_file_naming_another_run(tmp_path, monkeypatch):
+    from coordinator_core import ipc
+    runs = tmp_path / "runs"
+    asked, other = "a" * 32, "b" * 32
+    (runs / asked).mkdir(parents=True)
+    (runs / asked / "result.json").write_text(
+        json.dumps({"run_id": other, "state": "phase-done"}), encoding="utf-8")
+    monkeypatch.setattr(ops, "_runs", lambda: runs)
+    with pytest.raises(ipc.CallerFacingValidationError, match="not the requested"):
+        ipc._REGISTRY["ceremony.result"]({"run_id": asked})

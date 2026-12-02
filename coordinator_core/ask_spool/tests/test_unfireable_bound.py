@@ -131,3 +131,38 @@ def test_a_stale_stranded_wait_withdrawal_notifies_the_owner_not_the_source_labe
     (note,) = _notices(tmp_path, "sess-owner")
     assert note["spool_id"] == sid and note["reason"].startswith("stale: ")
     assert _notices(tmp_path, "stranded-wait") == []
+
+
+def _queue(root, sid):
+    path = record.entry_path(str(root), sid)
+    header, body = record.read_entry(path)
+    drain._rewrite(path, {**header, "queued": True}, body)
+
+
+def _cross_repo_denial(tmp_path):
+    from coordinator_core.ops.dispatch_emit.cross_repo_ask_refusal import cross_repo_run_refusal
+
+    return cross_repo_run_refusal(tmp_path / "run-root", tmp_path / "asker-cwd-repo", research_route=False, approved=False)
+
+
+def test_a_queued_cross_repo_refusal_is_withdrawn_once_naming_the_spool_home(tmp_path):
+    sid = _spool(tmp_path)
+    _queue(tmp_path, sid)
+    engine = _Refusing(_cross_repo_denial(tmp_path))
+    counts = drain.run(str(tmp_path), evaluate=engine)
+    assert counts["withdrawn"] == 1 and counts["failed"] == 0 and counts["notified"] == 1
+    assert _state(tmp_path, sid, record.WITHDRAWN_SUFFIX) and not _state(tmp_path, sid, record.PENDING_SUFFIX)
+    header, _ = record.read_entry(record.entry_path(str(tmp_path), sid, record.WITHDRAWN_SUFFIX))
+    reason = header["withdraw_reason"]
+    assert reason.startswith("unfireable: ") and f"this session's repo {tmp_path} nor" in reason
+    assert "asker-cwd-repo" not in reason and header["withdrawn_by"] == "drain"
+    assert len(_notices(tmp_path, "sess1")) == 1
+    assert drain.run(str(tmp_path), evaluate=engine)["failed"] == 0 and engine.calls == 1
+
+
+def test_a_queued_transient_refusal_still_retries(tmp_path):
+    sid = _spool(tmp_path)
+    _queue(tmp_path, sid)
+    counts = drain.run(str(tmp_path), evaluate=_Refusing("LockTimeout: engine busy"))
+    assert counts["failed"] == 1 and counts["withdrawn"] == 0
+    assert _state(tmp_path, sid, record.PENDING_SUFFIX)

@@ -90,7 +90,10 @@ def _percolate_root_with_seed(tmp_path: Path) -> Path:
     return root
 
 
-def _drive_wiki_row(monkeypatch, tmp_path: Path, src: Path, dest: Path, *, warm: bool, mode: str = "mirror"):
+def _drive_wiki_row(
+    monkeypatch, tmp_path: Path, src: Path, dest: Path, *, warm: bool, mode: str = "mirror",
+    allowlist_dropped: bool = False,
+):
     publish._bootstrap_engine()
     import percolate.publish_sync as publish_sync
 
@@ -109,13 +112,14 @@ def _drive_wiki_row(monkeypatch, tmp_path: Path, src: Path, dest: Path, *, warm:
     monkeypatch.setattr(
         publish, "_surviving_writes", lambda _root, entries, deletions, *a, **k: (dict(entries), list(deletions))
     )
+    source_dir = src / "coordinator" / _WIKI_REL if allowlist_dropped else src / _WIKI_REL
     target = SimpleNamespace(
         name="agent-coordinator-toplevel-wiki",
         mode=mode,
         dest_dir=dest / "docs" / "wiki",
-        source_dir=src / _WIKI_REL,
-        allowlist="",
-        source_map="",
+        source_dir=source_dir,
+        allowlist="index.md,guide" if allowlist_dropped else "",
+        source_map=f"{src / _WIKI_REL}=index.md,guide" if allowlist_dropped else "",
     )
     out = io.StringIO()
     removed_dest_rels = publish._staged_removed_dest_rels(
@@ -136,6 +140,10 @@ def _drive_wiki_row(monkeypatch, tmp_path: Path, src: Path, dest: Path, *, warm:
     )
 
 
+def _step_2c(root: Path, dest: Path):
+    return percolate_round._wiki_seed_mismatch(str(root), "agent-coordinator", str(dest))
+
+
 def _apply_and_check(result, dest: Path, root: Path, gate_output: str) -> None:
     expected = {f"docs/wiki/{name}" for name in _DELETED}
     assert expected <= set(result.deletions), (
@@ -146,9 +154,7 @@ def _apply_and_check(result, dest: Path, root: Path, gate_output: str) -> None:
         (dest / rel).unlink(missing_ok=True)
     for name in _DELETED:
         assert not (dest / "docs" / "wiki" / name).exists()
-    assert percolate_round._wiki_seed_mismatch(str(root), "agent-coordinator", str(dest)) == (
-        [], [], len(_KEPT)
-    )
+    assert _step_2c(root, dest) == ([], [], len(_KEPT))
 
 
 def test_the_removal_side_flag_is_on():
@@ -156,14 +162,15 @@ def test_the_removal_side_flag_is_on():
 
 
 @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
-def test_source_deleted_wiki_pages_the_ignore_file_covers_are_removed(monkeypatch, tmp_path, capsys, warm):
+def test_source_deleted_wiki_pages_the_ignore_file_covers_are_kept(monkeypatch, tmp_path, capsys, warm):
     src = _source_repo(tmp_path, _IGNORE)
     dest = _dest_at_pre_range_sync(tmp_path)
     root = _percolate_root_with_seed(tmp_path)
 
     result = _drive_wiki_row(monkeypatch, tmp_path, src, dest, warm=warm)
 
-    _apply_and_check(result, dest, root, capsys.readouterr().out)
+    assert not {f"docs/wiki/{name}" for name in _DELETED} & set(result.deletions)
+    assert _step_2c(root, dest) == (sorted(_DELETED), [], len(_KEPT) + len(_DELETED))
 
 
 @pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
@@ -192,3 +199,33 @@ def test_a_dest_page_this_source_never_shipped_is_still_kept_on_a_cold_round(mon
 
     assert "docs/wiki/another-publishers-page.md" not in result.deletions
     assert "keeping 1 destination path(s) this repo never shipped" in capsys.readouterr().out
+
+
+def test_allowlist_dropped_wiki_pages_are_removed_so_step_2c_passes(monkeypatch, tmp_path, capsys):
+    """The live defect shape: the allowlist drops the deleted pages, `source_map` routes the row, and
+    `source_dir` is not where they shipped from, so `_removal_source_roots` takes its fallback branch.
+    Step 2c's seed check fails on the unremoved dest and passes once the union's deletions are applied."""
+    src = _source_repo(tmp_path, "")
+    dest = _dest_at_pre_range_sync(tmp_path)
+    root = _percolate_root_with_seed(tmp_path)
+    assert _step_2c(root, dest) == (sorted(_DELETED), [], len(_KEPT) + len(_DELETED))
+
+    result = _drive_wiki_row(monkeypatch, tmp_path, src, dest, warm=False, allowlist_dropped=True)
+
+    _apply_and_check(result, dest, root, capsys.readouterr().out)
+
+
+def test_allowlist_dropped_wiki_pages_stay_when_only_the_row_source_dir_is_consulted(
+    monkeypatch, tmp_path, capsys
+):
+    src = _source_repo(tmp_path, "")
+    dest = _dest_at_pre_range_sync(tmp_path)
+    root = _percolate_root_with_seed(tmp_path)
+    monkeypatch.setattr(
+        publish, "_removal_source_roots", lambda target, rel: [publish._removal_source_root(target, rel)]
+    )
+
+    result = _drive_wiki_row(monkeypatch, tmp_path, src, dest, warm=False, allowlist_dropped=True)
+
+    assert not {f"docs/wiki/{name}" for name in _DELETED} & set(result.deletions)
+    assert _step_2c(root, dest) == (sorted(_DELETED), [], len(_KEPT) + len(_DELETED))
