@@ -377,8 +377,9 @@ def _run_launchctl(*args: str) -> "subprocess.CompletedProcess | None":
 def _bootout_launch_agent() -> bool:
     """Boot the loaded host-sampler job out of ``gui/<uid>``; macOS only.
 
-    Returns False when the machine-mutation switch refuses (the job is left loaded and the
-    exact bootout command is printed) or the bootout fails. A job that is not loaded is ok.
+    A refusal by the machine-mutation switch leaves the job loaded and prints the exact bootout
+    command (cannot-reverse-safely, a reported outcome, so True). False only when the bootout fails.
+    A job that is not loaded is ok.
     """
     if sys.platform != "darwin":
         return True
@@ -387,7 +388,7 @@ def _bootout_launch_agent() -> bool:
     if blocked:
         print(f"[ADVISORY] {blocked}", file=sys.stderr)
         print(f"cannot-reverse-safely: run `launchctl bootout {target}`", file=sys.stderr)
-        return False
+        return True
     reason = redirected_install_reason()
     if reason is not None:
         print(f"[ADVISORY] host-sampler job not booted out: {reason} (the loaded job belongs to the default install)")

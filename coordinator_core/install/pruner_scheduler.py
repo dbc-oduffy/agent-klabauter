@@ -260,14 +260,14 @@ def _run_launchctl(*args: str) -> "Optional[subprocess.CompletedProcess]":
 
 
 def _bootout_launch_agent(blocked: Optional[str]) -> bool:
-    """Boot the loaded launchd job out before its plist is unlinked. A refused or failed bootout
-    is reported cannot-reverse-safely with the exact command and returns False; an unloaded job is
-    success."""
+    """Boot the loaded launchd job out before its plist is unlinked. A refused bootout is reported
+    cannot-reverse-safely with the exact command and returns True (a reported outcome); a failed
+    bootout returns False; an unloaded job is success."""
     command = f"launchctl bootout gui/{os.getuid()}/{PLIST_LABEL}"
     if blocked:
         print(f"[ADVISORY] {blocked}", file=sys.stderr)
         print(f"cannot-reverse-safely: pruner launchd job stays loaded; run: {command}", file=sys.stderr)
-        return False
+        return True
     reason = redirected_install_reason()
     if reason is not None:
         print(f"[ADVISORY] pruner job not booted out: {reason} (the loaded job belongs to the default install)")

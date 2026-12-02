@@ -227,7 +227,7 @@ class TestFileBased:
         with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"):
             ps.register_pruner_task(tmp_path, python_exe="/x/py")
             monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
-            assert ps.unregister_pruner_task() is False
+            assert ps.unregister_pruner_task() is True
         assert _launchctl == []
         assert not (fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist").exists()
         assert f"launchctl bootout gui/{os.getuid()}/{ps.PLIST_LABEL}" in capsys.readouterr().err
@@ -249,7 +249,7 @@ class TestFileBased:
         monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
         with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"):
             assert ps.register_pruner_task(tmp_path) is False
-            assert ps.unregister_pruner_task() is False
+            assert ps.unregister_pruner_task() is True
         assert not (fake_home / "Library").exists()
 
     @pytest.mark.parametrize("platform", ["darwin", "linux"])

@@ -252,7 +252,7 @@ class TestFileBasedRegistration:
             monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
             run, calls = _fake_launchctl()
             with mock.patch.object(hss, "_run_launchctl", run):
-                assert hss.unregister_host_sampler_task() is False
+                assert hss.unregister_host_sampler_task() is True
         assert calls == []
         assert not plist.exists()
         assert f"launchctl bootout gui/{os.getuid()}/com.coordinator.hostsampler" in capsys.readouterr().err
