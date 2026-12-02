@@ -437,6 +437,12 @@ def test_end_of_run_verdicts_inside_headings_are_read(tmp_path):
     assert out["verdict"] == "ok" and [f["kind"] for f in out["findings"]] == ["FINDING", "MISS"]
 
 
+def test_a_heading_verdict_after_several_colons_is_read_not_malformed(tmp_path):
+    _report(tmp_path, "game-dev", "## Rubric 1: UE claims are sourced: FINDING\n## Rubric 2: matches findings: PASS\n")
+    out = _run(tmp_path, [_provider()], slot="end-of-run")
+    assert out["verdict"] == "ok", out
+
+
 def test_an_unruled_report_names_its_first_line(tmp_path):
     _report(tmp_path, "game-dev", "\n# Alignment report\nprose\n")
     out = _run(tmp_path, [_provider()], slot="end-of-run")

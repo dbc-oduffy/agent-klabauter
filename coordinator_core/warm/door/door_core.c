@@ -813,74 +813,20 @@ int door_basename_is_install_class(const char *basename) {
     return 0;
 }
 
-/* Entrypoints that wait by design -- see door_core.h. Keep this name and spelling exact; the
+/* Entrypoints declared short-running -- see door_core.h. Keep this name and spelling exact; the
  * parity test parses it textually. */
-static const char *const door_long_wait_basenames[] = {
-    "agent-worker-launch",
-    "box-memory-wait-pid",
-    "coordinator-external-session",
-    "coordinator-safe-commit",
-    "fast-tier-budget",
-    "find-polluter",
-    "forwarder-restart",
-    "group-em-memory-governor",
-    "group-em-memory-governor-wait",
-    "headless-em-launch",
-    "landed-tree-test-verify",
-    "measure-listener-availability",
-    "muse-coordinator",
-    "peak-cores",
-    "percolate-full-payload-proof",
-    "percolate-gate",
-    "percolate-liveops-preflight",
-    "percolate-mirror",
-    "percolate-parse-dryrun",
-    "percolate-preflight-scratch-publish",
-    "percolate-push",
-    "percolate-round",
-    "percolate-sweep-scope-probe",
-    "publish",
-    "publish-allowlist-generate",
-    "publish-repo-bundle-at-ceremony",
-    "publish-resolve-target",
-    "publish-strip-inventory",
-    "publish-time-transform-py",
-    "red-set-report",
-    "scip-rebuild-at-ceremony",
-    "scoped-pytest",
-    "stable-suite-run",
-    "suite-verdict",
-    "targeted-test-run",
-    "unimatrix-agy-doorbell",
-    "unimatrix-agy-leg",
-    "unimatrix-autolink",
-    "unimatrix-bridge",
-    "unimatrix-codex-hook-sessionstart",
-    "unimatrix-codex-launch",
-    "unimatrix-control",
-    "unimatrix-inbox",
-    "unimatrix-install",
-    "unimatrix-mirror-all",
-    "unimatrix-peer-codex",
-    "unimatrix-peer-router",
-    "unimatrix-relay",
-    "unimatrix-roster",
-    "unimatrix-send",
-    "vibe-status-companion",
-    "wait-for-count",
-    "warm-engine-stop",
-    "with-suite-mutex",
-    "with-tier-t-slot",
-    "workday-complete-step1-validate",
+static const char *const door_short_running_basenames[] = {
+    "coordinator-ceremony-hook",
+    "coordinator-invoke",
 };
 
-#define DOOR_LONG_WAIT_BASENAMES_COUNT \
-    (sizeof(door_long_wait_basenames) / sizeof(door_long_wait_basenames[0]))
+#define DOOR_SHORT_RUNNING_BASENAMES_COUNT \
+    (sizeof(door_short_running_basenames) / sizeof(door_short_running_basenames[0]))
 
-int door_basename_waits_by_design(const char *basename) {
+int door_basename_is_short_running(const char *basename) {
     if (basename == NULL) return 0;
-    for (size_t i = 0; i < DOOR_LONG_WAIT_BASENAMES_COUNT; i++) {
-        if (strcmp(basename, door_long_wait_basenames[i]) == 0) return 1;
+    for (size_t i = 0; i < DOOR_SHORT_RUNNING_BASENAMES_COUNT; i++) {
+        if (strcmp(basename, door_short_running_basenames[i]) == 0) return 1;
     }
     return 0;
 }

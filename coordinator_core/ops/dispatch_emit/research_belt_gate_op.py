@@ -40,7 +40,7 @@ _FRONT = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.S)
 _HEADING = re.compile(r"^##[ \t]+(\S.*?)[ \t]*$", re.M)
 _FENCE = re.compile(r"```ya?ml\r?\n(.*?)```", re.S)
 _RUBRIC = re.compile(
-    r"^\s*(?:#{1,6}\s+(?:\d+[.)]\s*)?(?:[^:\n]*:\s*)?|(?:[-*]|\d+[.)])\s*(?:[^:\n]*:\s*)?)?(PASS|FINDING|MISS)\b")
+    r"^\s*(?:#{1,6}\s+(?:\d+[.)]\s*)?(?:[^\n]*:\s*)?|(?:[-*]|\d+[.)])\s*(?:[^:\n]*:\s*)?)?(PASS|FINDING|MISS)\b")
 _FINDING_KEYS = ("topic", "tool", "query", "cite", "summary")
 _THIN_KEYS = ("topic", "owner", "note")
 

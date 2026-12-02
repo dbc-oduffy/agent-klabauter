@@ -145,8 +145,8 @@ def test_a_file_open_that_never_returns_is_cut_before_delivery_as_did_not_run(
 def test_a_sleeping_cold_child_is_stopped_at_its_bound_and_reaped(
     tmp_path: Path, runtime_base: Path, override_door: Path
 ) -> None:
-    root = _stub_root(tmp_path, {"door-test": _sleeper(60)})
-    proc, elapsed = _run(_install(override_door, tmp_path, "door-test"), root, runtime_base,
+    root = _stub_root(tmp_path, {"coordinator-invoke": _sleeper(60)})
+    proc, elapsed = _run(_install(override_door, tmp_path, "coordinator-invoke"), root, runtime_base,
                          {"COORDINATOR_WARM": "0", "COORDINATOR_DOOR_TEST_CHILD_S": "2"})
     assert proc.returncode == 124
     match = re.search(r"cold child pid (\d+) did not exit within 2s", proc.stderr)
@@ -166,12 +166,12 @@ def test_a_stopped_cold_child_takes_its_own_descendants_with_it(
         f"open({str(pid_file)!r}, 'w').write(str(g.pid))\n"
         "time.sleep(60)\n"
     )
-    root = _stub_root(tmp_path, {"door-test": body})
+    root = _stub_root(tmp_path, {"coordinator-invoke": body})
     env = dict(os.environ, COORDINATOR_WARM_RUNTIME_BASE=str(runtime_base),
                COORDINATOR_DOOR_ENGINE_ROOT=str(root), COORDINATOR_WARM="0",
                COORDINATOR_DOOR_TEST_CHILD_S="3")
     proc = subprocess.run(
-        [str(_install(override_door, tmp_path, "door-test")), "ping"], capture_output=True, text=True,
+        [str(_install(override_door, tmp_path, "coordinator-invoke")), "ping"], capture_output=True, text=True,
         env=env, timeout=40, cwd=str(root), stdin=subprocess.DEVNULL, **no_console_creationflags(),
     )
     assert proc.returncode == 124, proc.stderr
@@ -187,22 +187,22 @@ def test_a_stopped_cold_child_takes_its_own_descendants_with_it(
     pytest.fail("grandchild of the stopped cold child survived the door")
 
 
-def test_a_listed_long_entrypoint_outlives_the_default_bound_and_an_unlisted_one_does_not(
+def test_an_undeclared_launcher_outlives_the_short_bound_and_a_short_running_one_does_not(
     tmp_path: Path, runtime_base: Path, override_door: Path
 ) -> None:
     env = {"COORDINATOR_WARM": "0", "COORDINATOR_DOOR_TEST_CHILD_S": "1",
            "COORDINATOR_DOOR_TEST_CHILD_LONG_S": "60"}
-    listed_root = _stub_root(tmp_path / "listed", {"with-suite-mutex": _sleeper(3)})
-    listed, _ = _run(_install(override_door, tmp_path / "listed", "with-suite-mutex"), listed_root,
-                     runtime_base, env)
-    assert listed.returncode == 7
-    assert _CHILD_MARKER in listed.stdout
+    undeclared_root = _stub_root(tmp_path / "undeclared", {"new-launcher-coordinator": _sleeper(3)})
+    undeclared, _ = _run(_install(override_door, tmp_path / "undeclared", "new-launcher-coordinator"),
+                         undeclared_root, runtime_base, env)
+    assert undeclared.returncode == 7
+    assert _CHILD_MARKER in undeclared.stdout
 
-    unlisted_root = _stub_root(tmp_path / "unlisted", {"door-test": _sleeper(3)})
-    unlisted, _ = _run(_install(override_door, tmp_path / "unlisted", "door-test"), unlisted_root,
-                       runtime_base, env)
-    assert unlisted.returncode == 124
-    assert _CHILD_MARKER not in unlisted.stdout
+    declared_root = _stub_root(tmp_path / "declared", {"coordinator-invoke": _sleeper(3)})
+    declared, _ = _run(_install(override_door, tmp_path / "declared", "coordinator-invoke"),
+                       declared_root, runtime_base, env)
+    assert declared.returncode == 124
+    assert _CHILD_MARKER not in declared.stdout
 
 
 def test_production_build_ignores_the_deadline_overrides(
@@ -216,7 +216,7 @@ def test_production_build_ignores_the_deadline_overrides(
     assert _CHILD_MARKER in proc.stdout
 
 
-_TABLE_RE = re.compile(r"door_long_wait_basenames\[\]\s*=\s*\{(?P<body>.*?)\};", re.DOTALL)
+_TABLE_RE = re.compile(r"door_short_running_basenames\[\]\s*=\s*\{(?P<body>.*?)\};", re.DOTALL)
 _EXE = {"pytest", "claude", "codex", "gemini", "agy"}
 _SPAWN = {"run", "Popen", "call", "check_call", "check_output", "execv", "execvp", "execvpe",
           "execve", "posix_spawn", "posix_spawnp", "spawnv", "spawnvp"}
@@ -292,29 +292,33 @@ def _derive_population(bin_dir: Path, tracked: set[str] | None = None) -> set[st
 def _table() -> set[str]:
     source = (_DOOR_DIR / "door_core.c").read_text(encoding="utf-8")
     match = _TABLE_RE.search(source)
-    assert match, "door_long_wait_basenames table not found in door_core.c"
+    assert match, "door_short_running_basenames table not found in door_core.c"
     return set(re.findall(r'"([^"]+)"', match.group("body")))
 
 
-def test_the_long_wait_table_lists_every_entrypoint_that_waits_by_design() -> None:
+def test_no_short_running_entry_waits_by_design() -> None:
     bin_dir = _REPO_ROOT / "coordinator" / "bin"
     if not bin_dir.is_dir():
         pytest.skip(f"no coordinator/bin at {bin_dir}")
-    missing = _derive_population(bin_dir, _tracked_names(bin_dir)) - _table()
-    assert not missing, (
+    waiters = _derive_population(bin_dir, _tracked_names(bin_dir)) & _table()
+    assert not waiters, (
         f"entrypoints that run a suite, a model CLI, a build, a publish or a wait loop but are "
-        f"absent from door_long_wait_basenames in door_core.c: {sorted(missing)}"
+        f"declared in door_short_running_basenames in door_core.c: {sorted(waiters)}"
     )
 
 
-def test_every_long_wait_table_entry_names_a_real_entrypoint() -> None:
+def test_the_short_running_table_declares_exactly_the_invoke_and_hook_entrypoints() -> None:
+    assert _table() == {"coordinator-invoke", "coordinator-ceremony-hook"}
+
+
+def test_every_short_running_table_entry_names_a_real_entrypoint() -> None:
     bin_dir = _REPO_ROOT / "coordinator" / "bin"
     if not bin_dir.is_dir():
         pytest.skip(f"no coordinator/bin at {bin_dir}")
     tracked = _tracked_names(bin_dir)
     present = tracked if tracked is not None else {p.name for p in bin_dir.iterdir()}
     stale = {name for name in _table() if f"{name}.py" not in present and name not in present}
-    assert not stale, f"door_long_wait_basenames names entrypoints with no bin file: {sorted(stale)}"
+    assert not stale, f"door_short_running_basenames names entrypoints with no bin file: {sorted(stale)}"
 
 
 def test_the_derivation_flags_an_unlisted_waiter(tmp_path: Path) -> None:

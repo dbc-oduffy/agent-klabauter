@@ -1914,9 +1914,9 @@ static int fall_through(int argc, wchar_t **wargv, const wchar_t *engine_root_w)
     }
 
     char *own_basename_u8 = wide_to_utf8(door_entrypoint_basename(), NULL);
-    unsigned child_budget_s = (own_basename_u8 && door_basename_waits_by_design(own_basename_u8))
-        ? door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_LONG_S", DOOR_COLD_CHILD_LONG_DEADLINE_S)
-        : door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_S", DOOR_COLD_CHILD_DEADLINE_S);
+    unsigned child_budget_s = (own_basename_u8 && door_basename_is_short_running(own_basename_u8))
+        ? door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_S", DOOR_COLD_CHILD_DEADLINE_S)
+        : door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_LONG_S", DOOR_COLD_CHILD_LONG_DEADLINE_S);
     free(own_basename_u8);
     if (WaitForSingleObject(pi.hProcess, (DWORD)(child_budget_s * 1000u)) == WAIT_TIMEOUT) {
         DWORD child_pid = GetProcessId(pi.hProcess);

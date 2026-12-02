@@ -2136,9 +2136,9 @@ static int fall_through(int argc, char **argv, const char *engine_root) {
     g_wd_child = pid;
     g_wd_child_is_group = (attrp != NULL && child_is_group) ? 1 : 0;
     g_wd_child_phase = 1;
-    door_wd_arm(door_basename_waits_by_design(door_entrypoint_basename())
-                    ? door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_LONG_S", DOOR_COLD_CHILD_LONG_DEADLINE_S)
-                    : door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_S", DOOR_COLD_CHILD_DEADLINE_S));
+    door_wd_arm(door_basename_is_short_running(door_entrypoint_basename())
+                    ? door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_S", DOOR_COLD_CHILD_DEADLINE_S)
+                    : door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_LONG_S", DOOR_COLD_CHILD_LONG_DEADLINE_S));
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) return 1;
     }

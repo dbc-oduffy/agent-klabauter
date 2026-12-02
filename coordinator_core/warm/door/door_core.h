@@ -633,7 +633,8 @@ int build_indeterminate_envelope(buf_t *out, const char *detail);
     "for any other op, call warm.request_status. ("
 
 /* Whole-call bounds, seconds. CALL covers every leg before a cold child exists; a cold child the
- * door owns is waited on for COLD_CHILD, or COLD_CHILD_LONG when its basename waits by design.
+ * door owns is waited on for COLD_CHILD when its basename is declared short-running, and for
+ * COLD_CHILD_LONG (an orphan backstop) for every other basename.
  * GRACE is the SIGTERM-to-SIGKILL interval on expiry. A test build overrides them from the
  * environment (door_posix.c, DOOR_TEST_BUILD only). */
 #define DOOR_CALL_DEADLINE_S 60
@@ -642,11 +643,11 @@ int build_indeterminate_envelope(buf_t *out, const char *detail);
 #define DOOR_COLD_CHILD_TERM_GRACE_S 5
 #define DOOR_DEADLINE_EXIT_CODE 124
 
-/* 1 when `basename` names an entrypoint that waits by design (runs a suite, a model CLI, a build,
- * a publish, or a poll/wait loop), so no engine run or landing is ended by the shorter cold-child
- * bound. Runtime source is `door_long_wait_basenames` in door_core.c;
- * test_door_call_watchdog_posix.py derives the floor of that population from coordinator/bin. */
-int door_basename_waits_by_design(const char *basename);
+/* 1 when `basename` is declared short-running (a hook or an op that must finish fast), so the
+ * shorter cold-child bound applies; 0 for NULL and every undeclared name. Runtime source is
+ * `door_short_running_basenames` in door_core.c; test_door_call_watchdog_posix.py checks that no
+ * entry is an entrypoint that waits by design. */
+int door_basename_is_short_running(const char *basename);
 
 /* Hook-mode read bounds shared by both twins. PROBE is the first-line wait that answers "is the
  * engine still there"; LIVE is the total bound for an engine that is connected and alive but has
