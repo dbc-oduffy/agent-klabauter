@@ -120,3 +120,21 @@ def format_line(name: str | None, before_compact_pct: float | None, usd: float |
     cost = UNKNOWN if usd is None else f"~${usd:.2f}" + (PARTIAL_MARK if partial else "")
     context = UNKNOWN if before_compact_pct is None else _gauge(before_compact_pct)
     return " · ".join((name or UNKNOWN, *middle, context, cost))
+
+
+def footer(run: object | None, *, idle: bool = False) -> str | None:
+    """The one workflow footer token: `wf <run-id> <outcome or stage>[ exit N]`, `wf idle`, or None.
+
+    `run` is a session-status run record (run_id, terminal_outcome, stage, exit_code). None yields `wf idle`
+    when `idle` is set, else None. The run id is whole so it stays selectable and copyable.
+    """
+    if run is None:
+        return "wf idle" if idle else None
+    run_id = getattr(run, "run_id", None)
+    if not run_id:
+        return None
+    token = f"wf {run_id} {getattr(run, 'terminal_outcome', None) or getattr(run, 'stage', None) or UNKNOWN}"
+    code = getattr(run, "exit_code", None)
+    if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+        token += f" exit {code}"
+    return token

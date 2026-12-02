@@ -118,10 +118,9 @@ def workflow_token(payload: dict) -> str | None:
         return None
     if status is None:
         return None
-    run = status.run
-    if run is None:
-        return "wf idle"
-    return f"wf {run.run_id[:8]} {run.terminal_outcome or run.stage}"
+    from coordinator_core.tui_status.fields import footer
+
+    return footer(status.run, idle=True)
 
 
 def line(payload: dict) -> str:

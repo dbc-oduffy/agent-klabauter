@@ -7,6 +7,8 @@ from coordinator_core.tui_status import agy, fields
 from pathlib import Path
 import pytest
 
+WF_ID = "abcdef01-2345-4678-89ab-cdef01234567"
+
 
 def peers(tmp_path, monkeypatch, rows) -> None:
     path = tmp_path / "peers.json"
@@ -105,16 +107,16 @@ def test_workflow_token_follows_idle_start_progress_completion_failure_and_resta
     store.publish(owners[CONV])
     assert agy.line(payload) == "unknown · wf idle · unknown · ~$0.50"
     for run, expected in (
-        (SessionRun("abcdef0123", "staged"), "wf abcdef01 staged"),
-        (SessionRun("abcdef0123", "running"), "wf abcdef01 running"),
-        (SessionRun("abcdef0123", "landed", "landed"), "wf abcdef01 landed"),
-        (SessionRun("abcdef0123", "halted", "failed", "f1", 1), "wf abcdef01 failed"),
+        (SessionRun(WF_ID, "staged"), f"wf {WF_ID} staged"),
+        (SessionRun(WF_ID, "running"), f"wf {WF_ID} running"),
+        (SessionRun(WF_ID, "landed", "landed"), f"wf {WF_ID} landed"),
+        (SessionRun(WF_ID, "halted", "failed", "f1", 1), f"wf {WF_ID} failed exit 1"),
     ):
         store.publish(owners[CONV], run=run)
         assert agy.line(payload) == f"unknown · {expected} · unknown · ~$0.50"
     owners[CONV] = _owner(CONV, "g2")
     store.publish(owners[CONV])
-    assert "wf idle" in agy.line(payload) and "abcdef01" not in agy.line(payload)
+    assert "wf idle" in agy.line(payload) and WF_ID not in agy.line(payload)
 
 
 def test_workflow_token_is_only_the_exact_registered_native_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,11 +125,11 @@ def test_workflow_token_is_only_the_exact_registered_native_session(tmp_path: Pa
     peers(tmp_path, monkeypatch, [])
     owners = {CONV: _owner(CONV), OTHER: _owner(OTHER)}
     store = _store(tmp_path, monkeypatch, owners)
-    store.publish(owners[OTHER], run=SessionRun("deadbeef00", "running"))
+    store.publish(owners[OTHER], run=SessionRun(WF_ID, "running"))
     assert "wf" not in agy.line({"conversation_id": CONV, "cost": 0.5})
     store.publish(owners[CONV])
-    assert "wf deadbeef" not in agy.line({"conversation_id": CONV, "cost": 0.5})
-    assert agy.line({"conversation_id": OTHER, "cost": 0.5}) == "unknown · wf deadbeef running · unknown · ~$0.50"
+    assert f"wf {WF_ID}" not in agy.line({"conversation_id": CONV, "cost": 0.5})
+    assert agy.line({"conversation_id": OTHER, "cost": 0.5}) == f"unknown · wf {WF_ID} running · unknown · ~$0.50"
     for payload in ({"conversation_id": "c1", "session_id": CONV}, {"session_id": "s1"}, {}):
         assert agy.workflow_token(payload) is None
     unregistered = {"conversation_id": "99999999-aaaa-4bbb-8ccc-dddddddddddd"}

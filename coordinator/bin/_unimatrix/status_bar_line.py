@@ -72,11 +72,8 @@ def _workflow_token(session_id: str) -> str | None:
     try:
         from coordinator_core.tui_status.session_status import SessionStatusStore
         status = SessionStatusStore().read(session_id)
-        run = status.run if status is not None else None
-        if run is None:
-            return None
-        token = f"wf {run.run_id[:8]} {run.terminal_outcome or run.stage or 'unknown'}"
-        return token + (f" exit {run.exit_code}" if run.exit_code not in (None, 0) else "")
+        from coordinator_core.tui_status.fields import footer
+        return footer(status.run if status is not None else None)
     except Exception:
         return None
 

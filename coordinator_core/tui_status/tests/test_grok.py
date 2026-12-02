@@ -8,6 +8,8 @@ from coordinator_core.tui_status import fields, grok, session_status
 from pathlib import Path
 import pytest
 
+WF_ID = "97e4fae3-aa00-4123-8abc-def012345678"
+
 
 def peers(tmp_path, monkeypatch, rows) -> None:
     path = tmp_path / "peers.json"
@@ -118,7 +120,7 @@ def wf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def run(stage: str, outcome: str | None = None, code: int | None = None) -> SessionRun:
-    return SessionRun("97e4fae3aa", stage, outcome, exit_code=code)
+    return SessionRun(WF_ID, stage, outcome, exit_code=code)
 
 
 def test_idle_session_prints_no_workflow_slot(wf) -> None:
@@ -132,11 +134,11 @@ def test_run_lifecycle_start_progress_completion_and_failure(wf) -> None:
     owner = registry.register(SID_A, "g1")
     for stage in ("staged", "merging"):
         store.publish(owner, run=run(stage))
-        assert " · wf 97e4fae3 " + stage + " · " in grok.line({"session_id": SID_A, "cost": {"total_cost_usd": 1}})
+        assert f" · wf {WF_ID} " + stage + " · " in grok.line({"session_id": SID_A, "cost": {"total_cost_usd": 1}})
     store.publish(owner, run=run("landed", "landed", 0))
-    assert grok.line({"session_id": SID_A}).split(" · ")[1] == "wf 97e4fae3 landed"
+    assert grok.line({"session_id": SID_A}).split(" · ")[1] == f"wf {WF_ID} landed"
     store.publish(owner, run=run("halted", "halted", 1))
-    assert grok.line({"session_id": SID_A}).split(" · ")[1] == "wf 97e4fae3 halted exit 1"
+    assert grok.line({"session_id": SID_A}).split(" · ")[1] == f"wf {WF_ID} halted exit 1"
     store.publish(owner, run=None)
     assert "wf " not in grok.line({"session_id": SID_A})
 
@@ -145,7 +147,7 @@ def test_only_the_exact_native_session_renders_its_run(wf) -> None:
     registry, store = wf
     store.publish(registry.register(SID_A, "g1"), run=run("staged"))
     registry.register(SID_B, "g1")
-    assert "wf 97e4fae3" in grok.line({"session_id": SID_A})
+    assert f"wf {WF_ID}" in grok.line({"session_id": SID_A})
     assert "wf " not in grok.line({"session_id": SID_B})
     assert "wf " not in grok.line({"session_id": "s1"})
     assert "wf " not in grok.line({})
@@ -158,7 +160,7 @@ def test_restart_rotates_registration_and_hides_the_previous_run(wf) -> None:
     new_owner = registry.register(SID_A, "g2")
     assert "wf " not in grok.line({"session_id": SID_A})
     store.publish(new_owner, run=run("staged"))
-    assert "wf 97e4fae3 staged" in grok.line({"session_id": SID_A})
+    assert f"wf {WF_ID} staged" in grok.line({"session_id": SID_A})
 
 
 def test_unreadable_store_degrades_to_an_absent_slot(wf, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -175,4 +177,4 @@ def test_workflow_slot_precedes_context_gauge_and_cost(wf) -> None:
     store.publish(registry.register(SID_A, "g1"), run=run("staged"))
     out = grok.line({"session_id": SID_A, "context_window": {"remaining_percentage": 60, "auto_compact_threshold_percent": 80},
                      "cost": {"total_cost_usd": 1.234}})
-    assert out.endswith("wf 97e4fae3 staged · ## 50% ctx · ~$1.23")
+    assert out.endswith(f"wf {WF_ID} staged · ## 50% ctx · ~$1.23")

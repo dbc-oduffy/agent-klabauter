@@ -33,11 +33,36 @@ def _cells(ch: str) -> int:
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
 
+_SEGMENT_SEP = " · "
+_ID_TOKEN = re.compile(r"[A-Za-z0-9_-]{8,}")
+
+
+def _width(text: str) -> int:
+    return sum(_cells(ch) for ch in text)
+
+
+def _has_id(segment: str) -> bool:
+    """True when a whitespace-delimited token of `segment` is ID-like: `[A-Za-z0-9_-]`, 8+ chars, with a digit."""
+    return any(_ID_TOKEN.fullmatch(tok) and any(c.isdigit() for c in tok) for tok in segment.split())
+
+
 def _fit(text: str, width: int) -> str:
-    """`text` with control characters blanked, cut and padded to exactly `width` terminal cells."""
+    """`text` with control characters blanked, whole trailing non-ID ` · ` segments dropped, then cut and padded to exactly `width` terminal cells."""
+    text = "".join(" " if ch < " " or ch == "\x7f" else ch for ch in text)
+    if _width(text) > width:
+        segments = text.split(_SEGMENT_SEP)
+        keep = [True] * len(segments)
+        for index in range(len(segments) - 1, 0, -1):
+            if _width(_SEGMENT_SEP.join(s for s, k in zip(segments, keep) if k)) <= width:
+                break
+            if not _has_id(segments[index]):
+                keep[index] = False
+        kept = [s for s, k in zip(segments, keep) if k]
+        if _width(_SEGMENT_SEP.join(kept)) > width and len(kept) > 1 and not _has_id(kept[0]):
+            kept = kept[1:]
+        text = _SEGMENT_SEP.join(kept)
     out, used = [], 0
     for ch in text:
-        ch = " " if ch < " " or ch == "\x7f" else ch
         cost = _cells(ch)
         if used + cost > width:
             break

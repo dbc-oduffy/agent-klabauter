@@ -253,6 +253,50 @@ def test_paint_row_fits_wide_text_and_blanks_controls_to_the_width(tmp_path):
     assert "\x1b" not in out.read_bytes().decode().split("38;5;252m")[1].split("\x1b[0m")[0]
 
 
+UUID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+
+
+def _painted(line: str, rows: int, cols: int, tmp_path) -> str:
+    out = tmp_path / "out"
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+    try:
+        pb.paint_row(fd, line, rows, cols)
+    finally:
+        os.close(fd)
+    screen = proof.Screen(rows, cols)
+    screen.feed(out.read_bytes())
+    return screen.lines()[-1]
+
+
+def test_paint_row_keeps_the_id_whole_and_drops_the_trailing_segment(tmp_path):
+    shown = _painted(f"codex · {UUID} · extra", 3, 50, tmp_path)
+    assert UUID in shown and "extra" not in shown and shown.startswith("▌codex · ")
+
+
+def test_paint_row_keeps_every_segment_that_fits(tmp_path):
+    shown = _painted(f"codex · {UUID} · extra", 3, 80, tmp_path)
+    assert f"codex · {UUID} · extra" in shown
+
+
+def test_paint_row_keeps_a_workflow_segment_whole_and_drops_plain_ones(tmp_path):
+    shown = _painted(f"name · wf {UUID} running · ## 50% ctx · ~$1.00", 3, 62, tmp_path)
+    assert f"wf {UUID} running" in shown and "ctx" not in shown and "$" not in shown
+
+
+def test_paint_row_drops_a_plain_first_segment_before_cutting_an_id(tmp_path):
+    shown = _painted(f"a-long-session-name · {UUID}", 3, 40, tmp_path)
+    assert UUID in shown and "session-name" not in shown
+
+
+def test_paint_row_cuts_only_when_one_id_alone_exceeds_the_width(tmp_path):
+    assert UUID[:20] in _painted(f"x · {UUID}", 3, 21, tmp_path)
+
+
+def test_paint_row_still_drops_plain_segments_without_any_id(tmp_path):
+    shown = _painted("alpha · beta · gamma", 3, 9, tmp_path)
+    assert shown.startswith("▌alpha") and "beta" not in shown
+
+
 def test_the_tracker_rewrites_a_full_region_reset_even_when_split_and_leaves_a_real_region_alone():
     t = pb.OutputTracker(23)
     assert t.feed(b"a\x1b[") == b"a" and not t.at_ground()

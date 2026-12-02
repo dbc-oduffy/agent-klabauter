@@ -63,6 +63,14 @@ def test_own_line_renders_model_effort_and_gauge(tmp_path):
     assert "Opus 5" in line and "high" in line and "%" in line
 
 
+def test_a_long_id_like_label_is_printed_whole(tmp_path):
+    folder = "wf-0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+    payload = json.loads(_payload("sl-whole-id"))
+    payload["workspace"] = {"project_dir": f"/work/{folder}"}
+    result = _run(json.dumps(payload).encode("utf-8"), tmp_path)
+    assert folder in result.stdout.decode("utf-8")
+
+
 def test_sidecar_lands_under_the_settings_home(tmp_path):
     _run(_payload("sl-sidecar"), tmp_path)
     record = json.loads((tmp_path / "state" / "context-window" / "sl-sidecar.json").read_text())

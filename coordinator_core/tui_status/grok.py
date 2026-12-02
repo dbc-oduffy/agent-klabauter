@@ -66,13 +66,9 @@ def workflow_token(session_id: object) -> str | None:
         status = _store().read(session_id)
     except Exception:  # noqa: BLE001 - the workflow slot degrades to absent
         return None
-    run = status.run if status is not None else None
-    if run is None or not run.run_id:
-        return None
-    token = f"wf {run.run_id[:8]} {run.terminal_outcome or run.stage or UNKNOWN}"
-    if isinstance(run.exit_code, int) and not isinstance(run.exit_code, bool) and run.exit_code != 0:
-        token += f" exit {run.exit_code}"
-    return token
+    from coordinator_core.tui_status.fields import footer
+
+    return footer(status.run if status is not None else None)
 
 
 def line(payload: dict) -> str:

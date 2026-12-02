@@ -132,6 +132,16 @@ def test_workflow_token_follows_the_name_when_published(env, monkeypatch):
     assert sbl.line_for_pid("grok", me) == "grok-alpha · wf abcd1234 running"
 
 
+def test_the_workflow_token_carries_the_whole_run_id(monkeypatch):
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+    from coordinator_core.tui_status import session_status
+
+    run_id = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+    status = type("S", (), {"run": SessionRun(run_id, "running")})()
+    monkeypatch.setattr(session_status.SessionStatusStore, "read", lambda self, sid: status)
+    assert sbl._workflow_token("s1") == f"wf {run_id} running"
+
+
 def test_registered_row_without_a_name_is_not_given_a_guessed_one(env):
     me = os.getpid()
     row = _row("s1", me)
