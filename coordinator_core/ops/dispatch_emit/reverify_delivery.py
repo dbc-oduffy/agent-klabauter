@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -1168,6 +1169,30 @@ def _bookkeeping_record(repo_root: Path, plan_id: Optional[str]) -> Optional[Pat
     return None
 
 
+def _typed_script(script: str, agent_type_host: Optional[str]) -> str:
+    """`script` with every agentType the emitting session cannot spawn substituted, or the refusal."""
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _receipt_session_id
+    from coordinator_core.ops.dispatch_emit.emit import check_agent_types_resolve, resolve_script_agent_types
+    from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root
+
+    session_id = _receipt_session_id({})
+    plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT") or resolve_plugin_root()
+    script, loaded = resolve_script_agent_types(
+        script,
+        session_id=session_id,
+        claude_plugin_root=plugin_root,
+        agent_type_host=agent_type_host,
+    )
+    check_agent_types_resolve(
+        script,
+        claude_plugin_root=plugin_root,
+        agent_type_host=agent_type_host,
+        loaded=loaded,
+        session_id=session_id,
+    )
+    return script
+
+
 def emit_reverify(
     *, repo_root: Path, plan_path: str, run_record: str, out_path: str, agent_type_host: Optional[str] = None
 ) -> dict:
@@ -1229,6 +1254,7 @@ def emit_reverify(
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
         diff_sha=diff_sha,
     )
+    script = _typed_script(script, agent_type_host)
     Path(out_path).write_text(deliver_script(script), encoding="utf-8", newline="\n")
     from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
 
@@ -1238,6 +1264,77 @@ def emit_reverify(
     return {"path": out_path, "supersedes": rel, "claims": len(claims), "receipt": receipt}
 
 
+_PRIME_RUN_MARKER = "prime pytest run:"
+_PRIME_RUN_JUDGE_CLAUSE = (
+    "\nThe plan's prime pytest command was run for you by coordinator:test-runner; its result is "
+    f"appended after this brief under `{_PRIME_RUN_MARKER}`. Rule on that result and never run "
+    "pytest yourself: a guard denies it to any agent but the test-runner."
+)
+_PRIME_RUN_PHASE = "Prime pytest run"
+_PRIME_RUN_AGENT_TYPE = "coordinator:test-runner"
+_PRIME_RUN_EFFORT = "low"
+_PYTEST_WORD = re.compile(r"\bpytest\b")
+_BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
+
+
+def _prime_pytest_commands(plan_path: str, repo_root: Optional[Path]) -> List[str]:
+    """The pytest commands the plan's prime exit criterion names: `falsifier.how` when it runs
+    pytest, else each backticked span of the operative criterion statement that does. Empty for a
+    plan whose prime criterion is not a pytest command."""
+    from coordinator_core.ops.dispatch_emit import emit
+
+    text = _plan_text(plan_path, repo_root)
+    if not text:
+        return []
+    found: List[str] = []
+    falsifier = emit._prime_exit_criterion_falsifier(text)
+    if falsifier and _PYTEST_WORD.search(falsifier["how"]):
+        found.append(falsifier["how"])
+    operative = resolve_operative_criterion_for_plan(plan_path, repo_root)
+    statement = operative.statement if operative is not None else emit._prime_exit_criterion_statement(text)
+    for span in _BACKTICK_SPAN.findall(statement or ""):
+        span = " ".join(span.split())
+        if _PYTEST_WORD.search(span) and span not in found:
+            found.append(span)
+    return found
+
+
+def _prime_run_prompt(commands: List[str], head_sha: str, plan_path: str, repo_root: Optional[Path]) -> str:
+    """The test-runner brief for the plan's prime pytest command(s)."""
+    listed = "\n".join(f"- `{c}`" for c in commands)
+    return (
+        f"Run the plan's prime pytest command at HEAD {head_sha}: {plan_path}. "
+        f"{interpreter_clause(repo_root)} "
+        f"Run each of these from the repo root, as written and nothing else:\n{listed}\n"
+        "Report raw evidence: status, tests_run, tests_failed, and in `summary` each failing node id "
+        "with its first error line. Do not gate and do not edit. "
+        "No sidecar is required: omit sidecar_path.\n"
+        f"plan_path: {plan_path}"
+    )
+
+
+def _prime_run_schema() -> dict:
+    schema = json.loads(stage_schema_literal("test_result"))
+    schema["required"] = [k for k in schema["required"] if k != "sidecar_path"]
+    return schema
+
+
+def _rejudge_prime_run(
+    plan_path: str, head_sha: str, repo_root: Optional[Path]
+) -> Optional[Dict[str, Any]]:
+    """The test-runner step ahead of the rejudge judge `{agent_type, effort, prompt, schema}`, or
+    `None` when the plan's prime criterion names no pytest command."""
+    commands = _prime_pytest_commands(plan_path, repo_root)
+    if not commands:
+        return None
+    return {
+        "agent_type": _PRIME_RUN_AGENT_TYPE,
+        "effort": _PRIME_RUN_EFFORT,
+        "prompt": _prime_run_prompt(commands, head_sha, plan_path, repo_root),
+        "schema": _prime_run_schema(),
+    }
+
+
 def _rejudge_judge_kwargs(
     stage_schemas: dict,
     plan_path: str,
@@ -1245,8 +1342,11 @@ def _rejudge_judge_kwargs(
     head_sha: str,
     repo_root: Optional[Path],
     host_degraded: bool,
+    prime: Optional[Dict[str, Any]],
 ) -> dict:
-    """The judge-call keywords the rejudge script and the Agent-tool brief both render from."""
+    """The judge-call keywords the rejudge script and the Agent-tool brief both render from; `prime`
+    is the one `_rejudge_prime_run` result the caller also renders its prime phase from."""
+    prime_clause = _PRIME_RUN_JUDGE_CLAUSE if prime else ""
     return {
         "stage_schemas": stage_schemas,
         "plan_path": plan_path,
@@ -1254,6 +1354,7 @@ def _rejudge_judge_kwargs(
         "falsifier": None,
         "criterion": resolve_operative_criterion_for_plan(plan_path, repo_root),
         "prompt_head": _JUDGE_NOW_HEAD.format(head_sha=head_sha)
+        + prime_clause
         + owner_repo_clause(_engine_rows(plan_path, repo_root), {}),
         "host_degraded": host_degraded,
         "evidence_path": _row_evidence_path(plan_path, repo_root),
@@ -1284,25 +1385,52 @@ def compose_rejudge_script(
     repo_root: Optional[Path] = None,
     host_degraded: bool = False,
 ) -> str:
-    """A Workflow script holding only the roster's criterion judge, run at HEAD; its returned
-    `criterion` is what `record` turns into a `criterion-rejudge` record."""
+    """A Workflow script holding the roster's criterion judge, run at HEAD, behind a test-runner
+    phase when the plan's prime criterion names a pytest command (its result is appended to the
+    judge prompt); its returned `criterion` is what `record` turns into a `criterion-rejudge` record."""
     review = parse_execute_review(fragment)
+    prime = _rejudge_prime_run(plan_path, head_sha, repo_root)
     call = compose_criterion_judge(
         review,
+        prompt_suffix_js=(
+            f'"\\n\\n{_PRIME_RUN_MARKER} " + JSON.stringify(_prime)' if prime else None
+        ),
         **_rejudge_judge_kwargs(
-            stage_schemas, plan_path, run_base_sha, head_sha, repo_root, host_degraded
+            stage_schemas, plan_path, run_base_sha, head_sha, repo_root, host_degraded, prime
         ),
     )
     if call is None:
         raise ReverifyRefused("rejudge: the review roster declares no criterion judge")
     ident = _rejudge_ident(plan_id, head_sha, plan_path, run_base_sha)
+    phases = [_js_string_literal(CRITERION_JUDGE_PHASE_TITLE)]
+    prime_lines = ""
+    if prime:
+        prime_call = _sidecar(
+            _agent_call_literal(
+                prime["agent_type"],
+                prime["prompt"],
+                _PRIME_RUN_PHASE,
+                schema=True,
+                as_arrow=False,
+                agent_opts={prime["agent_type"]: {"effort": prime["effort"]}},
+                schema_literal=json.dumps(prime["schema"], sort_keys=True),
+            ),
+            plan_path,
+            f"prime-{prime['agent_type']}",
+        )
+        phases.insert(0, _js_string_literal(_PRIME_RUN_PHASE))
+        prime_lines = (
+            f"  phase({_js_string_literal(_PRIME_RUN_PHASE)});\n"
+            f"  const _prime = await {prime_call};\n"
+        )
     return (
         "// Runs inside the Workflow runner; a top-level `return` is legal there.\n"
         "export const meta = {\n"
         "  name: 'rejudge-criterion',\n"
         "  description: 'Run only the criterion judge at HEAD over the exit criterion of the plan.',\n"
-        f"  phases: [{_js_string_literal(CRITERION_JUDGE_PHASE_TITLE)}],\n"
+        f"  phases: [{', '.join(phases)}],\n"
         "};\n\n"
+        f"{prime_lines}"
         f"  phase({_js_string_literal(CRITERION_JUDGE_PHASE_TITLE)});\n"
         f"  const _judge = await {call};\n"
         f"  return {{ reverify_delivery: {json.dumps(ident, sort_keys=True)}, "
@@ -1424,7 +1552,9 @@ def emit_rejudge_brief(
 ) -> dict:
     """The criterion judge as an Agent-tool brief `{agent_type, model, prompt, schema, ident}`,
     under the refusals `emit_rejudge` applies; writes nothing and fires nothing. Its prompt and
-    schema are the ones the rejudge script embeds."""
+    schema are the ones the rejudge script embeds. A plan whose prime criterion names a pytest
+    command adds `prime_run` `{agent_type, prompt, schema, judge_prompt_suffix}`: run it first and
+    append its result to the judge prompt behind `judge_prompt_suffix`."""
     from coordinator_core.ops.dispatch_emit.emit import _AGENT_TYPE_HOST_DEGRADED
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
     from coordinator_core.ops.review_mint.roster import EMIT_ROUTE_PLAN
@@ -1432,22 +1562,31 @@ def emit_rejudge_brief(
     plan_id, run_base_sha = _rejudge_subject(repo_root, plan_path)
     fragment, schemas = _load_review_inputs(EMIT_ROUTE_PLAN)
     head_sha = _head_sha(repo_root)
+    prime = _rejudge_prime_run(plan_path, head_sha, repo_root)
     parts = criterion_judge_parts(
         parse_execute_review(fragment),
         **_rejudge_judge_kwargs(
             schemas, plan_path, run_base_sha, head_sha, repo_root,
-            agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
+            agent_type_host == _AGENT_TYPE_HOST_DEGRADED, prime,
         ),
     )
     if parts is None:
         raise ReverifyRefused("rejudge: the review roster declares no criterion judge")
-    return {
+    brief = {
         "agent_type": parts.agent_type,
         "model": parts.model,
         "prompt": parts.prompt,
         "schema": parts.schema,
         "ident": _rejudge_ident(plan_id, head_sha, plan_path, run_base_sha),
     }
+    if prime is not None:
+        brief["prime_run"] = {
+            "agent_type": prime["agent_type"],
+            "prompt": prime["prompt"],
+            "schema": prime["schema"],
+            "judge_prompt_suffix": f"\n\n{_PRIME_RUN_MARKER} <the prime_run agent's result as JSON>",
+        }
+    return brief
 
 
 def emit_rejudge(
@@ -1471,6 +1610,7 @@ def emit_rejudge(
         repo_root=repo_root,
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
     )
+    script = _typed_script(script, agent_type_host)
     Path(out_path).write_text(deliver_script(script), encoding="utf-8", newline="\n")
     receipt = _write_emission_receipt(Path(out_path), plan_path, {}, extras={"route": "rejudge-criterion"})
     return {"path": out_path, "receipt": receipt}

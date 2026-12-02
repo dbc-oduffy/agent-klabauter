@@ -1081,3 +1081,71 @@ def test_stream_accepts_only_its_started_thread_and_turn(status, expected):
                       item("mine-thread", "mine-turn", "comment", phase="commentary"),
                       item("foreign", "mine-turn", "wrong"), completed("mine-thread", "mine-turn", status)])
     assert asyncio.run(pcx.turn_reply(ws, "mine-thread", "ask", 1)) == expected
+
+
+def _scripted_queue(monkeypatch, tmp_path, platform, queue_stderrs, start_rc=0):
+    """Drive queue_turn with `codex queue` failing per queue_stderrs (the last one repeats); record argv."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(pcx.sys, "platform", platform)
+    monkeypatch.setattr(pcx, "codex_binary", lambda: "codex")
+    monkeypatch.setattr(pcx, "RolloutTail", lambda thread_id: (_ for _ in ()).throw(OSError("no rollout")))
+
+    async def no_native(*args):
+        return None
+
+    monkeypatch.setattr(pcx, "enqueue_native", no_native)
+    queued = iter(queue_stderrs)
+    last = [queue_stderrs[-1]]
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv[1:])
+        if "queue" in argv:
+            last[0] = next(queued, last[0])
+            return subprocess.CompletedProcess(argv, 1, "", last[0])
+        return subprocess.CompletedProcess(argv, start_rc, "", "")
+
+    monkeypatch.setattr(pcx.subprocess, "run", fake_run)
+    return calls
+
+
+DEAD_SOCKET_REASONS = [
+    "Error: connect to unix://C:\\Users\\x\\.codex\\app-server-control\\app-server-control.sock refused (os error 10061)",
+    "error: connect to unix:///home/x/.codex/app-server-control/app-server-control.sock: Connection refused (os error 111)",
+    "error: connect to unix:///home/x/.codex/app-server-control/app-server-control.sock: No such file or directory (os error 2)",
+]
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+@pytest.mark.parametrize("reason", DEAD_SOCKET_REASONS)
+def test_refused_socket_starts_the_daemon_once_and_requeues_once(tmp_path, monkeypatch, platform, reason):
+    calls = _scripted_queue(monkeypatch, tmp_path, platform, [reason, reason], start_rc=1)
+    with pytest.raises(pcx.QueueFailed, match="no live Codex app-server") as raised:
+        asyncio.run(pcx.queue_turn("thr-1", "hi"))
+    assert reason in str(raised.value) and "delivery is uncertain" not in str(raised.value)
+    assert [c[0] if c[0] != "--remote" else "queue" for c in calls] == ["queue", "app-server", "queue"]
+    assert calls[1] == ["app-server", "daemon", "start"]
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_stale_socket_recovers_when_the_started_daemon_accepts_the_requeue(tmp_path, monkeypatch, platform):
+    calls = _scripted_queue(monkeypatch, tmp_path, platform, [DEAD_SOCKET_REASONS[0], ""], start_rc=1)
+
+    def accepted(argv, **kw):
+        calls.append(argv[1:])
+        if "queue" in argv:
+            dead = sum(1 for c in calls if "queue" in c) == 1
+            return subprocess.CompletedProcess(argv, 1 if dead else 0, "", DEAD_SOCKET_REASONS[0] if dead else "")
+        return subprocess.CompletedProcess(argv, 1, "", "already running")
+
+    monkeypatch.setattr(pcx.subprocess, "run", accepted)
+    assert asyncio.run(pcx.queue_turn("thr-1", "hi")) == pcx.NO_REPLY
+    assert [c[0] for c in calls].count("app-server") == 1 and len(calls) == 3
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_missing_file_without_a_connect_failure_starts_no_daemon(tmp_path, monkeypatch, platform):
+    calls = _scripted_queue(monkeypatch, tmp_path, platform, ["error: rollout: No such file or directory (os error 2)"])
+    with pytest.raises(RuntimeError, match="delivery is uncertain"):
+        asyncio.run(pcx.queue_turn("thr-1", "hi"))
+    assert len(calls) == 1 and not any("app-server" in c for c in calls)

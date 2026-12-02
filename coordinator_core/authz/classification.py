@@ -4176,6 +4176,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.md § D2a, D2b, D3, D4
     # ---------------------------------------------------------------------------
     "distill.apply_disposal": OpClass.MUTATING,
+    # warp.consumed_cleanup — MUTATING: git-rm commits and rm -rf over state/warp run records (ops/warp_consumed_cleanup.py).
+    "warp.consumed_cleanup": OpClass.MUTATING,
     # distill.bookkeeping — MUTATING: composes distill.apply_disposal, fleet.archive_completed_plans and
     # fleet.scratch_hygiene in process (ops/distill_bookkeeping.py); each composed op keeps its own bounds,
     # and the disposal step still requires the PM stamp on the run's manifest.

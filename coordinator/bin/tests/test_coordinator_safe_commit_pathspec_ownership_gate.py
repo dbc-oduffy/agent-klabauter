@@ -327,7 +327,7 @@ class TestOneRefusalNamesEveryBlocker:
         held = {f"pkg/m{i}.py": [f"peer-{i}"] for i in range(4)}
         _stub_session(mod, monkeypatch, contested=held)
         monkeypatch.setattr(mod, "_paths_with_no_uncommitted_content", lambda p, r: set())
-        monkeypatch.setattr(mod, "_unknown_paths", lambda r, p: [])
+        monkeypatch.setattr(mod, "_directory_paths", lambda r, p: [])
 
         with pytest.raises(SystemExit):
             mod._refuse_contested_pathspec(sorted(held), "/repo")
@@ -336,20 +336,20 @@ class TestOneRefusalNamesEveryBlocker:
         for path, (holder,) in held.items():
             assert path in err and holder in err, err
 
-    def test_a_path_in_neither_worktree_nor_head_rides_the_same_refusal(
+    def test_a_directory_pathspec_rides_the_same_refusal(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         mod = _load_cli_module()
         _stub_session(mod, monkeypatch, contested={"pkg/held.py": ["peer-a"]})
         monkeypatch.setattr(mod, "_paths_with_no_uncommitted_content", lambda p, r: set())
-        monkeypatch.setattr(mod, "_unknown_paths", lambda r, p: ["pkg/never.py"])
+        monkeypatch.setattr(mod, "_directory_paths", lambda r, p: ["pkg/dir"])
 
         with pytest.raises(SystemExit):
-            mod._refuse_contested_pathspec(["pkg/held.py", "pkg/never.py"], "/repo")
+            mod._refuse_contested_pathspec(["pkg/held.py", "pkg/dir"], "/repo")
 
         err = capsys.readouterr().err
         assert "pkg/held.py is held by" in err
-        assert "pkg/never.py is neither in the worktree nor in HEAD" in err
+        assert "BLOCKED: pkg/dir is a directory" in err
 
 
 class TestCrlfPathList:

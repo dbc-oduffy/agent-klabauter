@@ -25,7 +25,7 @@ def test_interactive_argv_skips_permissions_and_does_not_resume():
     assert "-p" not in argv and "-r" not in argv
     assert argv[-2:] == ["--cwd", "/tmp/work"]
     assert argv[argv.index("--model") + 1] == resolve("grok", 3)[1]
-    assert argv[argv.index("--reasoning-effort") + 1] == GROK_EM_EFFORT
+    assert argv[argv.index("--reasoning-effort") + 1] == GROK_EM_EFFORT == "medium"
 
 
 def test_interactive_argv_keeps_a_caller_model():

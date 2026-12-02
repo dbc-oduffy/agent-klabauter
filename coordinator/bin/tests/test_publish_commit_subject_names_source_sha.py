@@ -97,6 +97,21 @@ def test_round_subject_stamps_the_round_start_pin_not_a_later_head():
     assert subject.endswith(" [source-head 434091831c56]")
 
 
+def test_round_subject_names_the_shipped_head_when_a_withheld_base_is_the_stamp():
+    """DoE 0.1.2 (dest f44b9a4) shipped 1bbede2bbe but its subject named only the withheld base ba98360bccd5."""
+    base, shipped = "ba98360bccd55eb6d5f04a17221897b84fffbdc2", "1bbede2bbec8a9e4d4b7cfa3ab2b563a7e4f324e"
+    subject = round_mod._build_commit_subject("some-row", [], [], source_sha=base, shipped_sha=shipped)
+    assert subject.endswith(" [shipped 1bbede2bbec8] [source-head ba98360bccd5]")
+    assert _STAMP.search(subject)
+    same = round_mod._build_commit_subject("some-row", [], [], source_sha=base, shipped_sha=base)
+    assert "[shipped" not in same
+
+
+def test_round_call_site_passes_the_manifest_shipped_head():
+    src = (_BIN_DIR / "percolate-round.py").read_text(encoding="utf-8")
+    assert "shipped_sha=manifest.stamp_shipped_head" in src
+
+
 def test_manifest_carries_the_pin_and_an_old_manifest_reads_empty():
     from coordinator_core.percolate.manifest import RoundManifest
 

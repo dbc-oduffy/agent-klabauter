@@ -1,8 +1,9 @@
 """Writes the distill launcher: a payload-only Workflow script that nests the harvest script by scriptPath.
 
 `write_launcher` carries the packed launch args and one ``workflow({scriptPath}, ARGS)`` call, so the
-payload never rides in the Workflow tool call or the EM context and the harvest script is not copied
-(a copy plus the payload would exceed the runner cap). One nesting level: the harvest calls no workflow().
+payload never rides in the Workflow tool call or the EM context. The harvest script is never inlined
+into the launcher; the caller (distill.launch_args) copies it into the run dir and passes that path as
+`workflow_script`. One nesting level: the harvest calls no workflow().
 """
 
 from __future__ import annotations

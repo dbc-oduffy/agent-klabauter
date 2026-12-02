@@ -594,6 +594,21 @@ async def daemon_ready_names(endpoint, daemon, candidates, owns_listener) -> set
     return ready
 
 
+_DEAD_SOCKET_SPELLINGS = ("refused", "os error 10061", "os error 2", "connection refused", "no such file")
+
+
+def _dead_control_socket(reason) -> bool:
+    """True when a `codex queue` failure means no app-server holds the control socket (nothing was enqueued).
+
+    The bare spellings (refused, missing socket) count only beside a connect failure, so a missing
+    thread or rollout file never reads as a dead daemon.
+    """
+    low = (reason or "").lower()
+    if reason == "no app-server" or low.startswith("error: failed to connect to remote app server"):
+        return True
+    return "connect" in low and any(spelling in low for spelling in _DEAD_SOCKET_SPELLINGS)
+
+
 async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_queued=None, on_echoed=None,
                      sock=None) -> str:
     """Queue `text` onto a thread whose TUI holds it (`codex queue`), then read the reply from the rollout.
@@ -622,12 +637,14 @@ async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_que
         flags = {"capture_output": True, "text": True, "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
         proc = await asyncio.to_thread(subprocess.run, argv, **flags)
         reason = (proc.stderr or "").strip()
-        if (proc.returncode != 0 and remote == "unix://" and sys.platform != "win32"
-                and reason.lower().startswith("error: failed to connect to remote app server")):
+        if proc.returncode != 0 and remote == "unix://" and _dead_control_socket(reason):
+            first_reason = reason
             started = await asyncio.to_thread(subprocess.run, [codex, "app-server", "daemon", "start"], **flags)
-            if started.returncode == 0:
-                proc = await asyncio.to_thread(subprocess.run, argv, **flags)
-                reason = (proc.stderr or "").strip()
+            proc = await asyncio.to_thread(subprocess.run, argv, **flags)
+            reason = (proc.stderr or "").strip()
+            if proc.returncode != 0 and _dead_control_socket(reason):
+                raise QueueFailed(f"no live Codex app-server for this box; daemon start {started.returncode}: "
+                                  f"{first_reason}")
         if proc.returncode != 0:
             message = f"codex queue failed ({proc.returncode}): {reason}"
             if (reason == "no app-server" or reason.lower().startswith("error: failed to connect to remote app server")

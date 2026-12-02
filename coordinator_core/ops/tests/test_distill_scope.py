@@ -509,6 +509,49 @@ def test_pm_ruling_cohort_specs_reproduces_ruling_as_config(fixture_repo) -> Non
     assert "cross-repo/archive/2026-07-01-memo-one.md" in flat_batched
 
 
+def _warp_run(root: Path, run_id: str, stage: str | None) -> None:
+    run = root / "state" / "warp" / run_id
+    _write(run / "run.json", "{}")
+    _write(run / "manifest.json", "{}")
+    _write(run / "requirements.md", "ask\n")
+    if stage is not None:
+        _write(run / "run-stage.json", json.dumps({"stage": stage}))
+
+
+def test_warp_runs_cohort_admits_terminal_runs_one_member_per_run(fixture_repo) -> None:
+    _warp_run(fixture_repo, "warp-a", "landed")
+    _warp_run(fixture_repo, "warp-b", "halted")
+    _warp_run(fixture_repo, "warp-live", "staged")
+    _warp_run(fixture_repo, "warp-minted", "minted")
+    _warp_run(fixture_repo, "warp-old", None)
+
+    for kwargs in ({}, {"cohort_specs": list(PM_RULING_2026_08_06_COHORT_SPECS)}):
+        result = compute_scope(fixture_repo, run_id="2026-07-23-01h00", **kwargs)
+        assert result.manifest["cohorts"]["warp_runs"] == [
+            "state/warp/warp-a/run-stage.json",
+            "state/warp/warp-b/run-stage.json",
+        ]
+        assert result.manifest["cohort_modes"]["warp_runs"] == "harvest"
+
+
+def test_warp_run_filter_refuses_non_terminal_and_malformed_text() -> None:
+    accept = ds._COHORT_FILTERS["warp_run_terminal"]
+    assert accept('{"stage": "landed"}') and accept('{"stage": "complete"}') and accept('{"stage": "halted"}')
+    assert not accept('{"stage": "staged"}')
+    assert not accept('{"stage": "minted"}')
+    assert not accept("{}")
+    assert not accept("[]")
+    assert not accept("not json")
+
+
+def test_default_cohort_specs_carries_warp_runs_row() -> None:
+    specs = {s.name: s for s in _default_cohort_specs("archive/handoffs", "cross-repo/archive")}
+    assert specs["warp_runs"].glob == "state/warp/*/run-stage.json"
+    assert specs["warp_runs"].filter == "warp_run_terminal"
+    assert specs["warp_runs"].mode == "harvest"
+    assert any(s.name == "warp_runs" for s in PM_RULING_2026_08_06_COHORT_SPECS)
+
+
 # ---------------------------------------------------------------------------
 # Determinism (AC1)
 # ---------------------------------------------------------------------------

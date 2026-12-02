@@ -477,6 +477,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "distill.stamp_disposal":                  "common_dir",
     "distill.write_curated_clusters":         "common_dir",
     "distill.apply_disposal":                  "common_dir",
+    "warp.consumed_cleanup":                   "common_dir",
     "distill.bookkeeping":                     "common_dir",
     "crossrepo.closure_status":               "common_dir",
     # ceremony.update_docs_worklist — keyed on git_common_dir: the handler scans the

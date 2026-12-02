@@ -28,6 +28,9 @@ STAGED_RESUME_FIELDS = ("arm", "sizing_rel", "plan_rel", "tshirt")
 # Key the slim inline manifest carries naming the on-disk spill (rel path) holding the per-row bulk data.
 STAGED_SPILL_KEY = "spill"
 
+# Start-args key holding `{part sha256: verified reader text}` for a part-carrying twin.
+STAGED_PART_TEXTS_ARG = "_stage_part_texts"
+
 # Row keys the launcher-child script schedules on; they stay inline. `writes_count` replaces the
 # `writes` array. Trap: `writes` / `writes_under` are NOT here, and a slim row's absent list must
 # never reach a script consumer as an empty declared set (it scopes a commit to nothing).

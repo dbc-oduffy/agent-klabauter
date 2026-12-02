@@ -266,12 +266,28 @@ def _head_fate(path: Path | str) -> tuple[bool, str | None]:
     return True, mechanical_fate(head.decode("utf-8", errors="replace"))
 
 
+_WARP_TERMINAL_STAGES = frozenset({"halted", "complete", "landed"})
+
+WARP_RUNS_COHORT = "warp_runs"
+
+
+def _warp_run_terminal(text: str) -> bool:
+    """True when a run's ``run-stage.json`` text names a terminal stage; unparseable text, a
+    non-object or a missing stage is never terminal."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("stage") in _WARP_TERMINAL_STAGES
+
+
 #: Named per-cohort eligibility filters a CohortSpec row may reference by
 #: string key (never a raw callable in the row itself — rows are meant to be
 #: DATA, reproducible as config, not code).
 _COHORT_FILTERS: dict[str, Any] = {
     "handoff_resolution_gate": _handoff_eligible,
     "memo_distill_fate_promote": _memo_distill_fate_promote,
+    "warp_run_terminal": _warp_run_terminal,
 }
 
 #: Valid values for a CohortSpec's ``mode`` field. "harvest" cohorts enter the
@@ -318,6 +334,14 @@ class CohortSpec:
             )
 
 
+_WARP_RUNS_SPEC = CohortSpec(
+    name=WARP_RUNS_COHORT,
+    glob=record_homes.home_rel("warp") + "/*/run-stage.json",
+    filter="warp_run_terminal",
+    mode="harvest",
+)
+
+
 def _default_cohort_specs(handoffs_dir: str, memos_dir: str) -> list[CohortSpec]:
     """The historical (pre-2026-08-06-ruling) hardcoded cohort set, ported to
     CohortSpec rows so compute_scope's default (no ``cohort_specs`` param
@@ -332,6 +356,7 @@ def _default_cohort_specs(handoffs_dir: str, memos_dir: str) -> list[CohortSpec]
     return [
         CohortSpec(name="handoffs", glob=handoffs_glob, filter="handoff_resolution_gate", mode="harvest"),
         CohortSpec(name="memos", glob=memos_glob, filter=None, mode="harvest"),
+        _WARP_RUNS_SPEC,
     ]
 
 
@@ -348,6 +373,7 @@ def _default_cohort_specs(handoffs_dir: str, memos_dir: str) -> list[CohortSpec]
 PM_RULING_2026_08_06_COHORT_SPECS: tuple[CohortSpec, ...] = (
     CohortSpec(name="memos", glob="cross-repo/archive/**/*.md", filter="memo_distill_fate_promote", mode="harvest"),
     CohortSpec(name="completed", glob="archive/completed/**/*.md", filter=None, mode="harvest"),
+    _WARP_RUNS_SPEC,
 )
 # No handoffs row (excluded from every cohort, DoE phase-0-scoping.md) and no
 # week_changelog row (its source is not in the target set yet).
@@ -1312,6 +1338,7 @@ def _cohort_excluded_count(
     return sum(
         1
         for spec in _default_cohort_specs(handoffs_dir, memos)
+        if spec.name != WARP_RUNS_COHORT
         for rel, _entry in _cohort_files(worktree_root, spec)
         if rel not in gathered.entries
     )

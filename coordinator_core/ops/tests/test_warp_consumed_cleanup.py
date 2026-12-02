@@ -1,0 +1,188 @@
+"""Tests for warp.consumed_cleanup: refuses non-terminal/unconsumed runs, removes consumed ones."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from coordinator_core.ops import warp_consumed_cleanup as wcc
+from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
+from coordinator_core.win_portability import no_console_creationflags
+
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+LOG = "state/distillation-log.md"
+
+
+def _git(*args: str, cwd: Path) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+        **no_console_creationflags(),
+    )
+    return result.stdout.strip()
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _mkrun(root: Path, name: str, *, terminal: bool = True, halted: str | None = None) -> None:
+    d = root / "state" / "warp" / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "spine.md").write_text("spine\n", encoding="utf-8")
+    if terminal:
+        (d / RUN_OUTCOME_FILE).write_text("{}", encoding="utf-8")
+    if halted is not None:
+        (d / "halted.json").write_text(json.dumps({"halted": halted}), encoding="utf-8")
+
+
+def _log(rows: list[tuple[str, str]]) -> str:
+    lines = ["## Run r1"]
+    lines += [f"- {path} -> {disp}, fate (run: r1)" for path, disp in rows]
+    return "\n".join(lines) + "\n"
+
+
+def _build(tmp_path: Path, log_rows: list[tuple[str, str]]) -> str:
+    """Repo with tracked runs: consumed-tracked, unlogged, live, preserved, parked; an untracked
+    consumed run. Returns the harvest sha (a commit touching the canonical log)."""
+    _git("init", "-q", "-b", "main", cwd=tmp_path)
+    _git("config", "user.email", "t@example.com", cwd=tmp_path)
+    _git("config", "user.name", "T", cwd=tmp_path)
+    (tmp_path / "README.md").write_text("root\n", encoding="utf-8")
+    _git("add", "--", "README.md", cwd=tmp_path)
+    _git("commit", "-q", "-m", "root", cwd=tmp_path)
+    _mkrun(tmp_path, "ask-consumed")
+    _mkrun(tmp_path, "ask-unlogged")
+    _mkrun(tmp_path, "ask-live", terminal=False)
+    _mkrun(tmp_path, "ask-preserved")
+    _mkrun(tmp_path, "ask-parked", halted="parked")
+    (tmp_path / "state").mkdir(exist_ok=True)
+    (tmp_path / LOG).write_text(_log(log_rows), encoding="utf-8")
+    _git("add", "--", "state/warp", LOG, cwd=tmp_path)
+    _git("commit", "-q", "-m", "harvest", cwd=tmp_path)
+    harvest = _git("rev-parse", "HEAD", cwd=tmp_path)
+    _mkrun(tmp_path, "ask-untracked")
+    return harvest
+
+
+_ROWS = [
+    ("state/warp/ask-consumed/spine.md", "DISTILLED"),
+    ("state/warp/ask-untracked/", "EPHEMERAL"),
+    ("state/warp/ask-preserved/", "PRESERVE"),
+    ("state/warp/ask-live/", "DISTILLED"),
+    ("state/warp/ask-parked/", "PROMOTE"),
+]
+
+
+def test_dry_run_lists_consumed_and_keeps_the_rest_with_reasons(tmp_path: Path) -> None:
+    _build(tmp_path, _ROWS)
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=True))
+    assert out["removable"] == ["ask-consumed", "ask-untracked"]
+    kept = {k["run"]: k["reason"] for k in out["kept"]}
+    assert kept == {
+        "ask-live": "not-terminal",
+        "ask-parked": "not-terminal",
+        "ask-preserved": "preserved",
+        "ask-unlogged": "not-consumed",
+    }
+    assert (tmp_path / "state/warp/ask-consumed/spine.md").exists()
+
+
+def test_explicit_run_not_terminal_or_unconsumed_is_refused_with_reason(tmp_path: Path) -> None:
+    harvest = _build(tmp_path, _ROWS)
+    out = _run(wcc.cleanup_consumed_runs(
+        tmp_path, dry_run=False, runs=["ask-live", "ask-unlogged", "../escape"],
+        harvest_committed_sha=harvest,
+    ))
+    assert out["removable"] == []
+    assert {k["run"]: k["reason"] for k in out["refused"]} == {
+        "ask-live": "not-terminal",
+        "ask-unlogged": "not-consumed",
+        "../escape": "invalid-run-name",
+    }
+    assert (tmp_path / "state/warp/ask-live").is_dir()
+    assert (tmp_path / "state/warp/ask-unlogged").is_dir()
+
+
+def test_act_removes_consumed_tracked_in_one_commit_and_untracked_dir(tmp_path: Path) -> None:
+    harvest = _build(tmp_path, _ROWS)
+    before = _git("rev-list", "--count", "HEAD", cwd=tmp_path)
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+    assert out["removed_tracked"] == ["ask-consumed"]
+    assert out["removed_untracked"] == ["ask-untracked"]
+    assert out["failed"] == []
+    assert out["removed_paths"] == ["state/warp/ask-consumed/run-outcome.json",
+                                    "state/warp/ask-consumed/spine.md"]
+    assert not (tmp_path / "state/warp/ask-consumed").exists()
+    assert not (tmp_path / "state/warp/ask-untracked").exists()
+    for kept in ("ask-unlogged", "ask-live", "ask-preserved", "ask-parked"):
+        assert (tmp_path / "state/warp" / kept).is_dir()
+    assert int(_git("rev-list", "--count", "HEAD", cwd=tmp_path)) == int(before) + 1
+    tracked = _git("ls-files", "state/warp", cwd=tmp_path)
+    assert "ask-consumed" not in tracked and "ask-unlogged" in tracked
+
+
+def test_second_run_is_idempotent_and_names_gone_run_already_deleted(tmp_path: Path) -> None:
+    harvest = _build(tmp_path, _ROWS)
+    _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+    head = _git("rev-parse", "HEAD", cwd=tmp_path)
+    again = _run(wcc.cleanup_consumed_runs(
+        tmp_path, dry_run=False, runs=["ask-consumed"], harvest_committed_sha=harvest))
+    assert again["already_deleted"] == ["ask-consumed"]
+    assert again["removed_tracked"] == [] and again["removed_untracked"] == []
+    assert _git("rev-parse", "HEAD", cwd=tmp_path) == head
+
+
+def test_non_dry_run_requires_harvest_sha_and_a_log_touching_ancestor(tmp_path: Path) -> None:
+    _build(tmp_path, _ROWS)
+    with pytest.raises(ValueError, match="harvest_committed_sha"):
+        _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False))
+    root = _git("rev-list", "--max-parents=0", "HEAD", cwd=tmp_path)
+    with pytest.raises(ValueError, match="neither"):
+        _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=root))
+    with pytest.raises(ValueError, match="not an ancestor"):
+        _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha="0" * 40))
+    assert (tmp_path / "state/warp/ask-consumed").is_dir()
+
+
+def test_unreadable_log_deletes_nothing(tmp_path: Path) -> None:
+    harvest = _build(tmp_path, _ROWS)
+    (tmp_path / LOG).write_bytes(b"\xff\xfe\x00bad")
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+    assert out["blocked"] and "unreadable" in out["blocked"]
+    assert out["removable"] == []
+    assert (tmp_path / "state/warp/ask-consumed").is_dir()
+    assert (tmp_path / "state/warp/ask-untracked").is_dir()
+
+
+def test_unreadable_index_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    harvest = _build(tmp_path, _ROWS)
+    import coordinator_core.ops.cruft_sweep as cs
+
+    monkeypatch.setattr(cs, "_tracked_warp_run_names", lambda _root: None)
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+    assert out["blocked"] and "index" in out["blocked"]
+    assert (tmp_path / "state/warp/ask-consumed").is_dir()
+    assert (tmp_path / "state/warp/ask-untracked").is_dir()
+
+
+def test_run_demoted_between_plan_and_act_is_kept(tmp_path: Path) -> None:
+    harvest = _build(tmp_path, _ROWS)
+    (tmp_path / "state/warp/ask-consumed" / RUN_OUTCOME_FILE).unlink()
+    out = _run(wcc.cleanup_consumed_runs(tmp_path, dry_run=False, harvest_committed_sha=harvest))
+    assert "ask-consumed" not in out["removed_tracked"]
+    assert (tmp_path / "state/warp/ask-consumed/spine.md").exists()
+
+
+def test_handler_refuses_without_repo_root_and_runs_dry(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="repo_root is None"):
+        _run(wcc._handler({"dry_run": True}, None))
+    _build(tmp_path, _ROWS)
+    out = _run(wcc._handler({"dry_run": True}, tmp_path / ".git"))
+    assert out["removable"] == ["ask-consumed", "ask-untracked"]
+    with pytest.raises(ValueError, match="list of run"):
+        _run(wcc._handler({"dry_run": True, "runs": "ask-live"}, tmp_path / ".git"))

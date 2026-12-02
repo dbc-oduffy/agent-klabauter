@@ -4,7 +4,8 @@ coordinator_core.ops.distill_launch_args — JSON-RPC "distill.launch_args" oper
 Purpose: hand a distill Workflow its whole input without the payload crossing the EM context or the
 Workflow arg cap. The op composes ``distill.workflow_input``'s payload (batches and wikiSlugs,
 validated), writes it through ``launch_args.build`` (``launch-args.json``), then writes a payload-only
-launcher (``launch_script.write_launcher``) that nests the harvest script by scriptPath. The reply is
+launcher (``launch_script.write_launcher``) that nests a byte copy of the harvest script placed in the run
+dir. The reply is
 ``{scriptPath, sha256, launcher_bytes, args_path, args_sha256}``, no ``args``; the EM fires
 ``Workflow({scriptPath})``.
 
@@ -51,6 +52,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -192,10 +194,13 @@ def _workflow_script(params: dict) -> str:
 
 
 def _launch(payload: dict, script: str, launcher_name: str, **build_kw: Any) -> dict:
-    run_dir = build_kw.get("run_dir") or Path(payload["repoRoot"]) / RUN_DIR_REL / payload["runId"]
+    run_dir = Path(build_kw.get("run_dir") or Path(payload["repoRoot"]) / RUN_DIR_REL / payload["runId"]).resolve()
+    nested = run_dir / Path(script).name
     launcher = write_launcher(
-        chunk_arrays({**payload, INLINED_KEY: True}), workflow_script=script, run_dir=Path(run_dir), file_name=launcher_name
+        chunk_arrays({**payload, INLINED_KEY: True}), workflow_script=nested.as_posix(), run_dir=run_dir, file_name=launcher_name
     )
+    if nested != Path(script).resolve():
+        shutil.copyfile(script, nested)
     built = build(payload, **build_kw)
     return {**launcher, "args_path": built["path"], "args_sha256": built["sha256"]}
 

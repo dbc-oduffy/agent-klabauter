@@ -36,6 +36,13 @@ CLEARER_EXTERNAL = "external"
 
 _PROBE_KINDS = ("probe-op-key", "probe-command")
 _NOTE_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]+")
+_PEER_REF_RE = re.compile(
+    r"\bpeer\s+(?:batons?|handoffs?|plans?)\b"
+    r"|\b(?:batons?|handoffs?|plans?)/[\w./-]+"
+    r"|\b(?:batons?|handoffs?|plans?)\s+[0-9a-f]{8,}\b"
+    r"|\b\d{4}-\d{2}-\d{2}-[\w-]+\.md\b",
+    re.IGNORECASE,
+)
 
 
 def _repo_registry() -> dict[str, str]:
@@ -123,6 +130,8 @@ def compute_clearer(
         for token in _NOTE_TOKEN_RE.findall(text):
             if token in names:
                 return {"class": CLEARER_EXTERNAL, "basis": "gate_notes.registry-match", "matched": token}
+        if _PEER_REF_RE.search(text):
+            return {"class": CLEARER_PEER, "basis": "gate_notes.peer-ref"}
     return {"class": CLEARER_HUMAN_PM, "basis": "gate_notes.by-construction"}
 
 

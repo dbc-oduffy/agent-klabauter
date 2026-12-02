@@ -114,6 +114,31 @@ def test_gate_notes_naming_a_registered_sibling_is_external(repo, tmp_path, regi
     assert clearer == {"class": "external", "basis": "gate_notes.registry-match", "matched": "project-rag"}
 
 
+@pytest.mark.parametrize(
+    "notes",
+    [
+        "Waits on peer handoff for the schema change.",
+        "Blocked until handoffs/2026-12-01-foo.md lands.",
+        "Needs plan 1738fe2a9c to ship first.",
+    ],
+)
+def test_gate_notes_naming_a_peer_dependency_is_peer(repo, registry, notes):
+    registry(agent_klabauter=repo)
+    _seed(repo, f'gate_notes: "{notes}"\n')
+
+    clearer = _brief(repo)["gates"]["gate_check"]["clearer"]
+
+    assert clearer == {"class": "peer", "basis": "gate_notes.peer-ref"}
+    assert "Clearer: peer" in _jgate(_brief(repo))["question"]
+
+
+def test_gate_notes_peer_ref_loses_to_a_registered_sibling(repo, tmp_path, registry):
+    registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")
+    _seed(repo, 'gate_notes: "Waits on peer handoff and example-retrieval-repo."\n')
+
+    assert _brief(repo)["gates"]["gate_check"]["clearer"]["class"] == "external"
+
+
 def test_gate_notes_naming_own_repo_is_not_external(repo, registry):
     registry(agent_klabauter=repo)
     _seed(repo, 'gate_notes: "agent-klabauter needs a PM look."\n')

@@ -161,6 +161,53 @@ def _leg2_inputs(tmp_path, promoted=(_WIKI + "foo.md",), splice=None):
             "promoted_path": PROMOTED_REL, "splice_report_path": SPLICE_REL}
 
 
+def _nested_path(out: dict) -> str:
+    source = Path(out["scriptPath"]).read_text(encoding="utf-8")
+    tail = source.rstrip("\n").splitlines()[-1]
+    return json.JSONDecoder().raw_decode(tail, tail.index("{scriptPath: ") + len("{scriptPath: "))[0]
+
+
+@pytest.mark.parametrize("leg2", [False, True])
+def test_nested_script_is_a_byte_copy_under_the_run_dir(tmp_path, leg2):
+    _write_curated(tmp_path)
+    harvest_dir = tmp_path / "elsewhere"
+    harvest_dir.mkdir()
+    script = harvest_dir / "distill-harvest.workflow.js"
+    script.write_bytes(b"// harvest\r\nexport const x = 1;\n")
+    run_dir = tmp_path / "state/scratch/artifact-distillation" / RUN_ID
+    out = dla._handler(_params(tmp_path, workflow_script=str(script)))
+    if leg2:
+        out = dla._handler({**_leg2_inputs(tmp_path), "workflow_script": str(script)})
+    nested = Path(_nested_path(out))
+    assert nested != script.resolve() and "\\" not in str(_nested_path(out))
+    assert nested.parent == run_dir.resolve()
+    assert nested.read_bytes() == script.read_bytes()
+
+
+def test_over_cap_launcher_leaves_no_script_copy(tmp_path):
+    _write_curated(tmp_path)
+    script = tmp_path / "h.workflow.js"
+    script.write_text("// harvest", encoding="utf-8")
+    run_dir = tmp_path / "state/scratch/artifact-distillation" / RUN_ID
+    with pytest.raises(ValueError, match="bytes"):
+        dla._launch(
+            {"runId": RUN_ID, "repoRoot": str(tmp_path), "blob": "x" * 3_000_000}, str(script), "launch.workflow.mjs",
+            run_dir=run_dir, file_name="launch-args.json",
+        )
+    assert not (run_dir / "h.workflow.js").exists()
+
+
+def test_script_already_in_run_dir_is_not_recopied(tmp_path):
+    _write_curated(tmp_path)
+    run_dir = tmp_path / "state/scratch/artifact-distillation" / RUN_ID
+    run_dir.mkdir(parents=True, exist_ok=True)
+    script = run_dir / "h.workflow.js"
+    script.write_text("// harvest", encoding="utf-8")
+    out = dla._handler(_params(tmp_path, workflow_script=str(script)))
+    assert Path(_nested_path(out)) == script.resolve()
+    assert script.read_text(encoding="utf-8") == "// harvest"
+
+
 def test_leg2_reuses_leg1_args_and_adds_promoted_and_splice_report(tmp_path):
     _write_curated(tmp_path)
     leg1 = dla._handler(_params(tmp_path))

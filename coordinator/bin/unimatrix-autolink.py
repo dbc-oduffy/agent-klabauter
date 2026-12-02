@@ -958,7 +958,7 @@ def resolve_key(roster, alias, local_fn=None, ssh_fn=None, via=None) -> str:
 
     `via` is a callable giving other aliases of the same box (`matching_aliases`); their machine-local keys
     and ssh-config IdentityFiles are tried after `alias`'s own and before the shared default, so a key set
-    under any matching alias (e.g. `macmini-lan` for `example-operator@Mac-mini.local`) is found.
+    under any matching alias (e.g. `box-a-lan` for `user@box-a.local`) is found.
     A source that names the hands-on `unimatrix-01` key is skipped for the next one."""
     local = local_fn or machine_local_key
     ssh_lookup = ssh_fn or ssh_identity_file

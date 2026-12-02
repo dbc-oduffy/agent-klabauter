@@ -2603,7 +2603,7 @@
       "timeout_s": 30.0
     },
     {
-      "description": "distill.apply_disposal handler.\n\nParams:\n    run_id (str, REQUIRED) — locates the stamped disposal-manifest at\n        state/scratch/artifact-distillation/<run_id>/disposal-manifest.json\n        (the SAME well-known path C12/C13 use — this op never accepts a\n        bare manifest_path).\n    harvest_committed_sha (str, REQUIRED) — the sha the drain-ordering\n        gate verifies is an ancestor of HEAD AND touches the canonical\n        log or wiki tree.\n\nrepo_root (injected by ipc.dispatch_message): git_common_dir of the\noriginating worktree (_OP_KEY_SCOPE=\"common_dir\"). Fails loud when\nrepo_root is None (no silent meta-repo fallback, matching C12/C13's AC5\nprecedent).\n\nReturns a dict with keys: run_id, deleted_tracked, deleted_untracked,\nalready_deleted, newly_blocked, failed, receipt_path, post_run.\n\n`post_run` is `post_run.finish(pipeline=\"distill\")` run in process after the receipt lands:\nits own scoped commit over the harvest commit's paths plus the receipt and manifest as\nevidence, separate from the disposal's single commit (DR-228 § D3). A tail that fails is\nreported in `post_run.exit_code`; the disposal itself has already landed.",
+      "description": "distill.apply_disposal handler.\n\nParams:\n    run_id (str, REQUIRED) — locates the stamped disposal-manifest at\n        state/scratch/artifact-distillation/<run_id>/disposal-manifest.json\n        (the SAME well-known path C12/C13 use — this op never accepts a\n        bare manifest_path).\n    harvest_committed_sha (str, REQUIRED) — the sha the drain-ordering\n        gate verifies is an ancestor of HEAD AND touches the canonical\n        log or wiki tree.\n\nrepo_root (injected by ipc.dispatch_message): git_common_dir of the\noriginating worktree (_OP_KEY_SCOPE=\"common_dir\"). Fails loud when\nrepo_root is None (no silent meta-repo fallback, matching C12/C13's AC5\nprecedent).\n\nReturns a dict with keys: run_id, deleted_tracked, deleted_untracked,\nalready_deleted, newly_blocked, failed, receipt_path, post_run, warp_cleanup.\n\n`warp_cleanup` is the `warp.consumed_cleanup` result for the terminal state/warp runs this\ndistillation consumed; its removed tracked paths join the `touched` set of the tail.\n\n`post_run` is `post_run.finish(pipeline=\"distill\")` run in process after the receipt lands:\nits own scoped commit over the harvest commit's paths plus the receipt and manifest as\nevidence, separate from the disposal's single commit (DR-228 § D3). A tail that fails is\nreported in `post_run.exit_code`; the disposal itself has already landed.",
       "module": "coordinator_core.ops.distill_apply_disposal",
       "name": "distill.apply_disposal",
       "op_class": "mutating",
@@ -8081,6 +8081,17 @@
         "type": "object"
       },
       "summary": "Run the full cold-hook guard chain against a forwarded event, warm.",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "warp.consumed_cleanup handler.\n\nParams:\n    dry_run (bool, default false) — classify only; nothing is deleted or committed.\n    runs (list[str], optional) — restrict to these run directory names; a named run that is\n        not terminal or not consumed is refused with its reason (``refused`` in the result).\n    harvest_committed_sha (str, REQUIRED unless dry_run) — drain-ordering gate: must be an\n        ancestor of HEAD and touch the canonical log or the wiki tree.\n\nrepo_root (injected by ipc.dispatch_message): git_common_dir of the originating worktree.\n\nReturns: dry_run, removable, kept, refused, already_deleted, blocked, removed_tracked,\nremoved_untracked, removed_paths, failed.",
+      "module": "coordinator_core.ops.warp_consumed_cleanup",
+      "name": "warp.consumed_cleanup",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "warp.consumed_cleanup handler.",
       "timeout_s": 30.0
     },
     {

@@ -747,11 +747,26 @@ def do_pathspec(args: "Args") -> None:
     attempt_trailer = f"Attempt-Id: {attempt_id}"
     pre_sha = _resolve_pre_sha_for_reconcile(worktree_root)
 
-    _refuse_contested_pathspec(args.paths, worktree_root)
-
+    directories = _directory_paths(worktree_root, args.paths)
     present_paths, deleted_paths, untracked_paths = _classify_paths_for_commit_v2(
-        worktree_root, args.paths
+        worktree_root, [p for p in args.paths if p not in directories]
     )
+    # Every named deletion is declared a revert here, so the recent-add rollback guard never refuses one.
+    declared_reverts = list(dict.fromkeys([*args.declared_reverts, *deleted_paths]))
+    refusals = _preflight_refusals(
+        worktree_root, present_paths, deleted_paths, untracked_paths, declared_reverts
+    )
+    _refuse_contested_pathspec(args.paths, worktree_root, also_refused=refusals)
+    for p in directories:
+        print(
+            f"BLOCKED: {p} is a directory -- pass explicit file paths; "
+            "a directory pathspec is refused.",
+            file=sys.stderr,
+        )
+    for line in refusals:
+        print(line, file=sys.stderr)
+    if directories or refusals:
+        sys.exit(1)
     if untracked_paths:
         print(
             "WARNING: untracking, file kept on disk: "
@@ -773,10 +788,18 @@ def do_pathspec(args: "Args") -> None:
         if body
         else f"{args.subject}\n\n{attempt_trailer}"
     )
+    if not (present_paths or deleted_paths or untracked_paths):
+        print(
+            "NOTHING TO COMMIT: every named path is absent from the worktree "
+            "and HEAD (skipped above) -- no commit was made.",
+            file=sys.stderr,
+        )
+        return
     params = {
         "paths": present_paths,
         "deleted_paths": deleted_paths,
         "message": message,
+        "drop_ignored": True,
     }
     if untracked_paths:
         params["untracked_paths"] = untracked_paths
@@ -785,8 +808,8 @@ def do_pathspec(args: "Args") -> None:
     # rollback-declaring field in the payload of every ordinary commit, where
     # the reader of a ledger row could not tell "declared nothing" from
     # "never considered it".
-    if args.declared_reverts:
-        params["declared_reverts"] = args.declared_reverts
+    if declared_reverts:
+        params["declared_reverts"] = declared_reverts
     if _merge_in_progress(worktree_root):
         params["finish_merge"] = True
     if (args.invoking_command or os.environ.get("CLAUDE_INVOKING_COMMAND", "")).strip().lstrip(
@@ -1156,7 +1179,9 @@ def _quote_path_arg(path: str) -> str:
     return path
 
 
-def _refuse_contested_pathspec(paths: Sequence[str], worktree_root: str) -> None:
+def _refuse_contested_pathspec(
+    paths: Sequence[str], worktree_root: str, also_refused: Sequence[str] = ()
+) -> None:
     """The ownership gate the explicit-pathspec form never had.
 
     `do_pathspec`'s own docstring states the anti-scope it inherited from
@@ -1325,12 +1350,14 @@ def _refuse_contested_pathspec(paths: Sequence[str], worktree_root: str) -> None
         "each one's kind. " + unnamed_remedy,
         file=sys.stderr,
     )
-    # Every blocker in one refusal: a path in neither the worktree nor HEAD
-    # would otherwise surface only after the holders are dropped.
-    unknown = _unknown_paths(worktree_root, paths)
-    if unknown:
-        for line in _unknown_path_refusal_lines(unknown):
-            print(line, file=sys.stderr)
+    for p in _directory_paths(worktree_root, paths):
+        print(
+            f"BLOCKED: {p} is a directory -- pass explicit file paths; "
+            "a directory pathspec is refused.",
+            file=sys.stderr,
+        )
+    for line in also_refused:
+        print(line, file=sys.stderr)
     sys.exit(1)
 
 
@@ -1472,37 +1499,19 @@ def _split_paths_for_commit_v2(worktree_root: str, paths: Sequence[str]) -> "tup
     # ordinary commit names no missing path and pays nothing.
     tracked = _paths_tracked_at_head(worktree_root, missing)
     deleted = [p for p in missing if p in tracked]
-    unknown = [p for p in missing if p not in tracked]
-    if unknown:
-        for line in _unknown_path_refusal_lines(unknown):
-            print(line, file=sys.stderr)
-        sys.exit(1)
+    for p in missing:
+        if p not in tracked:
+            print(
+                f"NOTE: skipped {p} -- neither in the worktree nor in HEAD, "
+                "nothing to commit for it.",
+                file=sys.stderr,
+            )
     return present, deleted
 
 
-def _unknown_path_refusal_lines(unknown: Sequence[str]) -> List[str]:
-    """One refusal line per path absent from both the worktree and HEAD, then the remedy."""
-    lines = [
-        f"BLOCKED: {p} is neither in the worktree nor in HEAD -- "
-        "refusing to commit it as a deletion."
-        for p in unknown
-    ]
-    lines.append(
-        "Check the path, or run from the repo root. To commit a real "
-        "deletion the path must exist in HEAD."
-    )
-    return lines
-
-
-def _unknown_paths(worktree_root: str, paths: Sequence[str]) -> List[str]:
-    """`paths` absent from both the worktree and HEAD; fails open to none."""
-    missing = [
-        p for p in paths if p and not os.path.exists(os.path.join(worktree_root, p))
-    ]
-    if not missing:
-        return []
-    tracked = _paths_tracked_at_head(worktree_root, missing)
-    return [p for p in missing if p not in tracked]
+def _directory_paths(worktree_root: str, paths: Sequence[str]) -> List[str]:
+    """`paths` that are directories in the worktree; a directory pathspec is refused."""
+    return [p for p in paths if p and os.path.isdir(os.path.join(worktree_root, p))]
 
 
 def _classify_paths_for_commit_v2(
@@ -1846,13 +1855,26 @@ def _refuse_dry_run_rollback(
     pathspec's worktree blobs restore an earlier version. Writes blobs only,
     never the index or a ref; a probe that cannot hash answers "no refusal".
     """
+    detail = _rollback_refusal_detail(worktree_root, present, deleted, declared_reverts)
+    if detail:
+        print(f"ERROR: {detail}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _rollback_refusal_detail(
+    worktree_root: str,
+    present: Sequence[str],
+    deleted: Sequence[str],
+    declared_reverts: Sequence[str],
+) -> Optional[str]:
+    """The staged-rollback refusal text for this pathspec, or None."""
     from coordinator_core.git import rollback_check  # noqa: PLC0415
     from coordinator_core.git.git_dir import resolve_git_common_dir  # noqa: PLC0415
     from coordinator_core.ops.ceremony import git_native  # noqa: PLC0415
 
     head = _git_rev_parse_head()
     if head == "INITIAL":
-        return
+        return None
     from coordinator_core.git.git_state import read_tree_spine  # noqa: PLC0415
 
     declared = {d.replace("\\", "/") for d in declared_reverts}
@@ -1867,7 +1889,7 @@ def _refuse_dry_run_rollback(
         assembled[p] = rollback_check.ABSENT
     spine = read_tree_spine(worktree_root, list(assembled))
     if spine is None:
-        return
+        return None
     moved = rollback_check.moved_deletions(assembled, spine, rollback_check.ABSENT)
     candidates: Dict[str, object] = {}
     for p, val in assembled.items():
@@ -1882,13 +1904,67 @@ def _refuse_dry_run_rollback(
         else:
             candidates[p] = rollback_check.ABSENT
     if not candidates:
-        return
+        return None
     findings = rollback_check.find_exact_blob_rollbacks(
         resolve_git_common_dir(worktree_root), head, candidates
     )
     if rollback_check.refusal(findings):
-        print(f"ERROR: {rollback_check.refusal_detail(findings, candidates)}", file=sys.stderr)
-        sys.exit(1)
+        return rollback_check.refusal_detail(findings, candidates)
+    return None
+
+
+def _preflight_refusals(
+    worktree_root: str,
+    present: Sequence[str],
+    deleted: Sequence[str],
+    untracked: Sequence[str],
+    declared_reverts: Sequence[str],
+) -> List[str]:
+    """Refusal lines `ceremony.commit_v2` would raise after dispatch for this
+    classified pathspec -- an undeclared revert, an undeclared deletion, a
+    remainder that is only gitignored-untracked paths -- found before dispatch
+    so they print in the same pass as the contested and directory refusals.
+    Each probe fails open (an exception is swallowed, unlogged): the real op
+    still refuses what a probe missed."""
+    reasons: List[str] = []
+    try:
+        detail = _rollback_refusal_detail(worktree_root, present, deleted, declared_reverts)
+        if detail:
+            reasons.append(f"ERROR: {detail}")
+    except Exception:
+        pass
+    try:
+        from coordinator_core.ops.ceremony.commit_gates import declared_deletion_gate  # noqa: PLC0415
+
+        outcome = declared_deletion_gate(
+            Path(worktree_root),
+            list(present) + list(deleted) + list(untracked),
+            list(deleted) + list(untracked),
+        )
+        if not outcome.passed:
+            reasons.append("ERROR: declared_deletion_gate: " + "; ".join(outcome.diagnostics[:5]))
+    except Exception:
+        pass
+    if present and not (deleted or untracked):
+        try:
+            result = subprocess.run(
+                ["git", "-C", worktree_root, "check-ignore", "-z", "--stdin"],
+                input="\0".join(p.replace("\\", "/") for p in present),
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            ignored = {s for s in result.stdout.split("\0") if s}
+            if result.returncode in (0, 1) and all(p.replace("\\", "/") in ignored for p in present):
+                reasons.append(
+                    "ERROR: every named path is gitignored and untracked, nothing left "
+                    "to commit: " + ", ".join(present[:5])
+                )
+        except Exception:
+            pass
+    return reasons
 
 
 def _git_rev_parse_head() -> str:

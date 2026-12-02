@@ -1597,6 +1597,19 @@ async def _p5_inputs(worktree_root: Path, run_dir: Path, own_paths: set[str]) ->
     return {"result": result, "porcelain": porcelain}
 
 
+async def _cleanup_consumed_warp_runs(worktree_root: Path, harvest_committed_sha: str) -> dict:
+    """Run warp.consumed_cleanup in process after the disposal landed. A failure is reported under
+    `error`, never raised: the disposal has already committed."""
+    from coordinator_core.ops.warp_consumed_cleanup import cleanup_consumed_runs  # noqa: PLC0415
+
+    try:
+        return await cleanup_consumed_runs(
+            worktree_root, dry_run=False, harvest_committed_sha=harvest_committed_sha
+        )
+    except Exception as exc:  # noqa: BLE001 - the disposal already committed; never raise
+        return {"error": str(exc), "removed_paths": [], "removed_tracked": [], "removed_untracked": []}
+
+
 @register_op("distill.apply_disposal")
 async def _handler(params: dict, repo_root: Path | None = None) -> dict:
     """distill.apply_disposal handler.
@@ -1616,7 +1629,10 @@ async def _handler(params: dict, repo_root: Path | None = None) -> dict:
     precedent).
 
     Returns a dict with keys: run_id, deleted_tracked, deleted_untracked,
-    already_deleted, newly_blocked, failed, receipt_path, post_run.
+    already_deleted, newly_blocked, failed, receipt_path, post_run, warp_cleanup.
+
+    `warp_cleanup` is the `warp.consumed_cleanup` result for the terminal state/warp runs this
+    distillation consumed; its removed tracked paths join the `touched` set of the tail.
 
     `post_run` is `post_run.finish(pipeline="distill")` run in process after the receipt lands:
     its own scoped commit over the harvest commit's paths plus the receipt and manifest as
@@ -1658,6 +1674,7 @@ async def _handler(params: dict, repo_root: Path | None = None) -> dict:
         raise ValueError(str(exc)) from exc
 
     receipt_path = write_apply_receipt(worktree_root, result)
+    warp_cleanup = await _cleanup_consumed_warp_runs(worktree_root, harvest_committed_sha)
 
     from coordinator_core.ops.post_run_finish import _handler as post_run_finish  # noqa: PLC0415
 
@@ -1665,7 +1682,7 @@ async def _handler(params: dict, repo_root: Path | None = None) -> dict:
     finish_params: dict = {
         "pipeline": "distill",
         "run_id": result.run_id,
-        "touched": result.harvest_paths,
+        "touched": sorted({*result.harvest_paths, *warp_cleanup.get("removed_paths", [])}),
         "evidence": evidence,
     }
     try:
@@ -1678,6 +1695,7 @@ async def _handler(params: dict, repo_root: Path | None = None) -> dict:
 
     return {
         "post_run": tail,
+        "warp_cleanup": warp_cleanup,
         "run_id": result.run_id,
         "deleted_tracked": result.deleted_tracked,
         "deleted_untracked": result.deleted_untracked,

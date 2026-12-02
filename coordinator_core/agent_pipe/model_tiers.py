@@ -14,8 +14,8 @@ TIERS = ("haiku", "sonnet", "opus", "fable", "mythos")
 # Canonical `grok --reasoning-effort` levels. A named stage effort is kept.
 # A workflow stage that omits effort does not receive one.
 GROK_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
-# Headless EM plans at high. A worker that executes passes medium itself.
-GROK_EM_EFFORT = "high"
+# PM: the Grok EM defaults to medium effort; a named --reasoning-effort overrides it.
+GROK_EM_EFFORT = "medium"
 GROK_EXECUTE_EFFORT = "medium"
 # Canonical `agy --effort` levels (`agy --help`: low|medium|high|xhigh|max).
 AGY_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})

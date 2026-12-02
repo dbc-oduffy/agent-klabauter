@@ -55,6 +55,8 @@ def _assert_scriptpath_reply(out: dict, launcher_name: str, run_dir: Path) -> No
     last = source.rstrip("\n").splitlines()[-1]
     assert last.startswith(_TAIL) and last.endswith("}, ARGS);")
     assert "args:" not in last
+    nested = Path(json.JSONDecoder().raw_decode(last, len(_TAIL))[0])
+    assert nested.parent == run_dir.resolve() and nested.read_bytes() == b"// harvest"
     assert Path(out["scriptPath"] + ".emitted.json").is_file()
     assert out["launcher_bytes"] == len(launcher.read_bytes())
 
