@@ -2346,13 +2346,32 @@ def grok_hook_entry(dest_dir, engine_root=None):
     return _hook_group(dest_dir, GUARD_SCRIPT, GROK_TOOL_MATCHER, ("--host", "grok", *_engine_args(engine_root)))
 
 
-def _grok_owned_handler(handler):
+_GROK_SESSIONSTART = "grok-session-start.py"
+
+
+def _grok_sessionstart_entry():
+    """Return the matcher-free SessionStart group when the package has both scripts."""
+    script = PLUGIN_ROOT / "hooks" / "scripts" / _GROK_SESSIONSTART
+    if not script.is_file() or not script.with_name("grok-session-context.py").is_file():
+        return None
+    return {"hooks": [{"type": "command", "command": _hook_command(script.parent, script.name), "timeout": 15}]}
+
+
+def _grok_owned_handler(handler, event):
     command = str(handler.get("command", "")) if isinstance(handler, dict) else ""
+    if event == "SessionStart":
+        if not isinstance(handler, dict) or handler.get("type") != "command":
+            return False
+        try:
+            argv = shlex.split(command.replace("\\", "/"))
+        except ValueError:
+            return False
+        return len(argv) == 2 and argv[1].endswith(f"/hooks/scripts/{_GROK_SESSIONSTART}")
     return GUARD_SCRIPT in command and "--host grok" in command.replace("'", "").replace('"', "")
 
 
 def _grok_group_ours(group):
-    return isinstance(group, dict) and any(_grok_owned_handler(h) for h in group.get("hooks") or [])
+    return isinstance(group, dict) and any(_grok_owned_handler(h, "PreToolUse") for h in group.get("hooks") or [])
 
 
 def _grok_pretool(data, path):
@@ -2365,35 +2384,49 @@ def _grok_pretool(data, path):
     return events
 
 
-def _without_grok_handlers(group):
-    if not _grok_group_ours(group):
-        return group
-    foreign = [h for h in group.get("hooks") or [] if not _grok_owned_handler(h)]
-    return {**group, "hooks": foreign} if foreign else None
+def _grok_groups_with_entry(groups, event, want):
+    """Keep foreign handlers and at most one current owned group."""
+    updated, found = [], False
+    had_owned = False
+    for group in groups:
+        handlers = group.get("hooks") if isinstance(group, dict) else None
+        foreign = [h for h in handlers if not _grok_owned_handler(h, event)] if isinstance(handlers, list) else handlers
+        had_owned |= foreign != handlers
+        if want is not None and group == want and not found:
+            updated.append(group)
+            found = True
+        elif foreign == handlers:
+            updated.append(group)
+        elif foreign:
+            updated.append({**group, "hooks": foreign})
+    if want is not None and not found:
+        updated.append(want)
+    return updated, had_owned
 
 
 def seed_grok_hook(hooks_path, dest_dir, engine_root=None):
-    """Install our PreToolUse group idempotently; return "created", "added", "updated" or "present".
-
-    Foreign groups and every other key stay byte-identical."""
+    """Install the Grok guard and any available SessionStart hook, preserving foreign registrations."""
     path = Path(hooks_path)
     existed = path.exists()
     data = _load_hooks(path)
-    events = _grok_pretool(data, path)
-    want = grok_hook_entry(dest_dir, engine_root)
-    had_owned = any(_grok_group_ours(g) for g in events)
-    updated, found = [], False
-    for group in events:
-        if group == want and not found:
-            updated.append(group)
-            found = True
-        elif (cleaned := _without_grok_handlers(group)) is not None:
-            updated.append(cleaned)
-    if not found:
-        updated.append(want)
-    if events == updated:
+    _grok_pretool(data, path)
+    hooks = data["hooks"]
+    changed = had_owned = False
+    for event, want in (("PreToolUse", grok_hook_entry(dest_dir, engine_root)),
+                        ("SessionStart", _grok_sessionstart_entry())):
+        groups = hooks.get(event, [])
+        if not isinstance(groups, list):
+            continue
+        updated, event_owned = _grok_groups_with_entry(groups, event, want)
+        had_owned |= event_owned
+        if groups != updated:
+            changed = True
+            if updated:
+                hooks[event] = updated
+            else:
+                del hooks[event]
+    if not changed:
         return "present"
-    events[:] = updated
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return "created" if not existed else "updated" if had_owned else "added"
@@ -2416,16 +2449,27 @@ def refresh_grok_hook(hooks_path, dest_dir, engine_root=None) -> str:
 
 
 def unseed_grok_hook(hooks_path):
-    """Remove only our handler from PreToolUse; return "removed" or "absent"."""
+    """Remove owned Grok guard and SessionStart handlers; return "removed" or "absent"."""
     path = Path(hooks_path)
     data = _load_hooks(path)
     hooks = data.get("hooks")
-    events = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
-    if not isinstance(events, list) or not any(_grok_group_ours(g) for g in events):
+    if not isinstance(hooks, dict):
         return "absent"
-    events[:] = [c for g in events if (c := _without_grok_handlers(g)) is not None]
-    if not events:
-        del hooks["PreToolUse"]
+    changed = False
+    for event in ("PreToolUse", "SessionStart"):
+        groups = hooks.get(event)
+        if not isinstance(groups, list):
+            continue
+        updated, _ = _grok_groups_with_entry(groups, event, None)
+        if groups == updated:
+            continue
+        changed = True
+        if updated:
+            hooks[event] = updated
+        else:
+            del hooks[event]
+    if not changed:
+        return "absent"
     if not hooks:
         del data["hooks"]
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

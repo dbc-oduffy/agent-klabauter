@@ -6,6 +6,9 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+import re
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,8 +17,11 @@ from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.hooks._envelope import deny, rewrite_input
 from coordinator_core.ipc import dispatch_message
 from coordinator_core.ops import engine_ask_submit as op
+from coordinator_core.ops.workflow_fire import authority
+from coordinator_core.win_portability import no_console_creationflags
 
 OP = "engine_ask.submit"
+_CALLER_PRINCIPAL = authority.caller_principal
 
 
 def _allow(script, context: str = "Submitted to the engine as run run-abc123. It runs."):
@@ -61,10 +67,10 @@ def seen(monkeypatch: pytest.MonkeyPatch, script):
     return payloads
 
 
-def _dispatch(params):
+def _dispatch(params, *, worktree=Path(__file__).resolve().parents[3]):
     msg = {
         "jsonrpc": "2.0", "id": 1, "method": OP, "params": params,
-        "_origin_worktree": str(Path(__file__).resolve().parents[3]),
+        "_origin_worktree": str(worktree),
     }
     reply = asyncio.run(dispatch_message(msg))
     assert "result" in reply, reply
@@ -422,6 +428,161 @@ def test_empty_params_load_the_canonical_file_under_the_repo(params, tmp_path: P
     result = op._engine_ask_submit({}, repo_root=tmp_path)
     assert result["run_id"] == "run-abc123"
     assert seen[0]["tool_input"]["args"] == {"ask": "build the thing", "source": "pm"}
+
+
+@pytest.fixture
+def vibe_submit(tmp_path, monkeypatch):
+    import psutil
+
+    from coordinator_core.session import core
+
+    submitter, foreign = (tmp_path / name for name in ("submitter checkout", "foreign checkout"))
+    for root, ask in ((submitter, "Update the submitter's changelog."), (foreign, "Foreign staging sentinel.")):
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+        staged = root / op.CANONICAL_PARAMS_PATH
+        staged.parent.mkdir()
+        staged.write_text(json.dumps({"ask": ask, "ask_source": "pm", "backend": "codex"}), encoding="utf-8")
+
+    raw = "native-vibe-submit"
+    sid = core.canonical_session_env_value("VIBE_SESSION_ID", raw)
+    home = tmp_path / "vibe home"
+    logs = home / "logs" / "session"
+    meta = logs / "unified" / sid / "meta.json"
+    lock = logs / "active" / f"{sid}.lock.json"
+    meta.parent.mkdir(parents=True)
+    lock.parent.mkdir()
+    meta.write_text(json.dumps({"session_id": sid, "origin_directory": str(submitter)}), encoding="utf-8")
+    lock.write_text(json.dumps({"session_id": raw, "process_id": 701}), encoding="utf-8")
+    monkeypatch.setenv("VIBE_HOME", str(home))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("MACHINE_LOCAL_PATHS_ENGINE_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(foreign))
+    monkeypatch.chdir(foreign)
+    monkeypatch.setattr(authority, "caller_principal", _CALLER_PRINCIPAL)
+    argv = ["vibe"]
+    host = SimpleNamespace(pid=701, name=lambda: "vibe", cmdline=lambda: argv,
+                           create_time=lambda: 123.0, is_running=lambda: True, parents=lambda: [])
+    process = psutil.Process
+    monkeypatch.setattr(psutil, "Process", lambda pid=None: host if pid == host.pid else process(pid))
+    return submitter, foreign, sid, {"VIBE_SESSION_ID": raw}, meta, lock, argv
+
+
+@pytest.mark.parametrize("session_start", [True, False], ids=["session-start", "adoption-only"])
+def test_empty_vibe_submit_mints_and_fires_from_the_submitter_worktree(vibe_submit, monkeypatch, session_start):
+    from coordinator_core.bash_guards import _heavy_command_class
+    from coordinator_core.bash_guards._write_bump_session_start import write_session_start_record
+    from coordinator_core.ops.workflow_fire import headless
+    from coordinator_core.session import core
+    from coordinator_core.session.caller_env import bind_caller_env
+
+    submitter, foreign, sid, env, meta, _, _ = vibe_submit
+    if session_start:
+        assert write_session_start_record(sid, str(submitter))
+        # The SessionStart record wins even when the live binding has no Git root.
+        meta.write_text(json.dumps({"session_id": sid, "origin_directory": str(submitter.parent)}), encoding="utf-8")
+    spawned = []
+    monkeypatch.setattr(headless, "_worker_engine_root", lambda: Path(__file__).resolve().parents[3])
+    monkeypatch.setattr(headless.shutil, "which", lambda command: command)
+    monkeypatch.setattr(_heavy_command_class, "admit_before_spawn_in_process",
+                        lambda *args: SimpleNamespace(admitted=True))
+    monkeypatch.setattr(headless, "_spawn_worker", lambda command, *, cwd, **kwargs:
+                        spawned.append(Path(cwd)) or SimpleNamespace(pid=701, poll=lambda: 0))
+    foreign_before = sorted(foreign.rglob("*"))
+    with core.warm_served_request(), core.session_identity_override(sid), bind_caller_env(env):
+        result = op._engine_ask_submit({}, foreign / ".git")
+
+    assert "refused" not in result, result
+    script = Path(result["script_path"]).resolve(strict=True)
+    assert script.is_relative_to(submitter / "scratch" / "warp")
+    params_file = re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M)
+    minted = json.loads(Path(json.loads(params_file.group(1))).read_text(encoding="utf-8"))
+    assert minted["ask"] == "Update the submitter's changelog."
+    assert minted["preminted_run_id"] == result["run_id"]
+    assert "fire_error" not in result, result
+    receipt = result["fire"]
+    assert receipt["fire_id"] and receipt["caller_session_id"] == sid
+    assert receipt["backend"] == "codex"
+    assert result["fire_params"]["executor"] == "headless"
+    assert Path(receipt["script_path"]) == script
+    assert receipt["run_id"] == result["run_id"]
+    assert receipt["script_sha256"] == result["sha256"] == hashlib.sha256(script.read_bytes()).hexdigest()
+    persisted = json.loads((Path(receipt["artifact_dir"]).parent.parent / f"{receipt['fire_id']}.json").read_text(encoding="utf-8"))
+    assert persisted["caller_session_id"] == sid
+    assert persisted["run_id"] == result["run_id"] and persisted["script_sha256"] == result["sha256"]
+    assert spawned == [submitter]
+    assert sorted(foreign.rglob("*")) == foreign_before
+
+
+@pytest.mark.parametrize("case", ["no-git-root", "wrong-session", "headless", "worker", "parent", "stale-birth"])
+def test_unverified_vibe_submit_never_reads_or_scaffolds_canonical_params(vibe_submit, monkeypatch, case):
+    from coordinator_core.session import core, external_registry
+    from coordinator_core.session.caller_env import bind_caller_env
+
+    submitter, foreign, sid, env, meta, _, argv = vibe_submit
+    # Start with an existing EM classification so an interactive check cannot short-circuit on role.
+    assert external_registry.adopt_vibe_session(sid, env)["role"] == "em"
+    if case == "no-git-root":
+        meta.write_text(json.dumps({"session_id": sid, "origin_directory": str(submitter.parent)}), encoding="utf-8")
+    elif case == "wrong-session":
+        sid = core.canonical_session_env_value("VIBE_SESSION_ID", "another-session")
+    elif case == "headless":
+        argv.extend(["-p", "task"])
+    elif case == "worker":
+        env["COORDINATOR_AGENT_WORKER"] = "1"
+    elif case == "parent":
+        env["COORDINATOR_PARENT_SESSION_ID"] = "parent"
+    elif case == "stale-birth":
+        monkeypatch.setattr(core, "stable_pid_alive", lambda *args, **kwargs: False)
+
+    def unexpected_read(*args):
+        pytest.fail("unverified caller reached canonical staging")
+
+    monkeypatch.setattr(op, "_canonical_params", unexpected_read)
+    with core.warm_served_request(), core.session_identity_override(sid), bind_caller_env(env):
+        result = op._engine_ask_submit({}, foreign / ".git")
+    assert result["refused"] == "gate-refused"
+    assert ("launch binding" if case == "no-git-root" else "interactive Vibe EM") in result["reason"]
+
+
+def test_default_vibe_submit_refuses_a_mismatching_staged_session(vibe_submit, monkeypatch):
+    from coordinator_core.session import core, external_registry
+    from coordinator_core.session.caller_env import bind_caller_env
+
+    submitter, foreign, sid, env, *_ = vibe_submit
+    staged = submitter / op.CANONICAL_PARAMS_PATH
+    request = json.loads(staged.read_text(encoding="utf-8"))
+    request["session_id"] = core.canonical_session_env_value("VIBE_SESSION_ID", "another-session")
+    staged.write_text(json.dumps(request), encoding="utf-8")
+
+    def unexpected_submit(*args, **kwargs):
+        pytest.fail("a mismatching staged session reached the mint and fire door")
+
+    monkeypatch.setattr(gates, "submit_ask", unexpected_submit)
+    with core.warm_served_request(), core.session_identity_override(sid), bind_caller_env(env):
+        result = _dispatch({}, worktree=foreign)
+
+    assert result == {
+        "refused": "gate-refused",
+        "reason": "The staged session must match the interactive Vibe EM.",
+    }
+    assert external_registry.lookup(sid)["role"] == "em"
+
+
+def test_explicit_vibe_submit_preserves_destination_and_fills_caller_with_backend(vibe_submit, seen):
+    from coordinator_core.session import core
+    from coordinator_core.session.caller_env import bind_caller_env
+
+    submitter, foreign, sid, env, *_ = vibe_submit
+    with core.warm_served_request(), core.session_identity_override(sid), bind_caller_env(env):
+        result = op._engine_ask_submit({
+            "ask": "Explicit destination.", "ask_source": "pm", "session_id": sid,
+            "backend": "codex", "fire": False, "repo": str(foreign), "cwd": str(submitter),
+        }, foreign / ".git")
+    assert result["run_id"] == "run-abc123", result
+    assert result["fire_params"]["backend"] == "codex"
+    assert seen[0]["cwd"] == str(submitter)
+    assert seen[0]["tool_input"]["args"]["repo"] == str(foreign)
 
 
 @pytest.mark.parametrize("body", [None, "[1]", "not json"])

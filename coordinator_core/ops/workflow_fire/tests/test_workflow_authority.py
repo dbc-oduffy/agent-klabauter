@@ -325,6 +325,83 @@ def test_grok_caller_without_verified_interactive_evidence_is_still_refused(grok
         _grok_fire(env)
 
 
+@pytest.fixture
+def vibe_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import json
+    from types import SimpleNamespace
+
+    import psutil
+
+    raw = 'native-vibe-session'
+    sid = core.canonical_session_env_value('VIBE_SESSION_ID', raw)
+    home = tmp_path / 'vibe home'
+    logs = home / 'logs' / 'session'
+    meta = logs / 'unified' / sid / 'meta.json'
+    lock = logs / 'active' / f'{sid}.lock.json'
+    meta.parent.mkdir(parents=True)
+    lock.parent.mkdir(parents=True)
+    meta.write_text(json.dumps({'session_id': sid, 'origin_directory': str(tmp_path)}), encoding='utf-8')
+    lock.write_text(json.dumps({'session_id': raw, 'process_id': 701}), encoding='utf-8')
+    monkeypatch.setenv('VIBE_HOME', str(home))
+    monkeypatch.setenv('COORDINATOR_SETTINGS_HOME', str(tmp_path))
+    monkeypatch.setattr(core, 'attributable_session_id', lambda *a: sid)
+    monkeypatch.setattr(core, 'ensure_session', lambda *a, **k: None)
+    monkeypatch.setattr(core, 'stable_pid_alive', lambda *a, **k: True)
+
+    argv = ['vibe']
+    proc = SimpleNamespace(pid=701, name=lambda: 'vibe', cmdline=lambda: argv,
+                           create_time=lambda: 1.0, is_running=lambda: True, parents=lambda: [])
+    monkeypatch.setattr(psutil, 'Process', {701: proc}.__getitem__)
+    return sid, raw, lock, argv
+
+
+@pytest.mark.parametrize('entry', ['fire', 'queue'])
+def test_interactive_vibe_without_a_registry_row_is_adopted(vibe_session, tmp_path: Path, entry) -> None:
+    sid, raw, _, _ = vibe_session
+    row = tmp_path / 'host-sessions' / 'mistral' / f'{sid}.json'
+    assert not row.exists()
+    with core.warm_served_request(), bind_caller_env({'VIBE_SESSION_ID': raw}):
+        principal = _fire() if entry == 'fire' else authority.require_queue_authority(None, sid)
+    assert principal.role == 'em' and principal.session_id == sid
+    assert authority.fire_record_caller_session_id(principal) == sid
+    assert row.is_file()
+
+
+@pytest.mark.parametrize('case', ['provider-only', 'wrong-session', 'missing-lock', 'headless', 'worker', 'parent'])
+def test_vibe_without_verified_interactive_evidence_is_refused(vibe_session, tmp_path: Path, case) -> None:
+    sid, raw, lock, argv = vibe_session
+    env = {'VIBE_SESSION_ID': raw}
+    if case == 'provider-only':
+        env = {'COORDINATOR_AGENT_PROVIDER': 'mistral'}
+    elif case == 'wrong-session':
+        env['VIBE_SESSION_ID'] = 'different-session'
+    elif case == 'missing-lock':
+        lock.unlink()
+    elif case == 'headless':
+        argv.extend(['-p', 'task'])
+    elif case == 'worker':
+        env['COORDINATOR_AGENT_WORKER'] = '1'
+    elif case == 'parent':
+        env['COORDINATOR_PARENT_SESSION_ID'] = 'parent'
+
+    with core.warm_served_request(), bind_caller_env(env):
+        with pytest.raises(ValueError, match='verified EM'):
+            _fire()
+        with pytest.raises(ValueError, match='verified EM'):
+            authority.require_queue_authority(None, sid)
+    assert not (tmp_path / 'host-sessions' / 'mistral' / f'{sid}.json').exists()
+
+
+def test_vibe_adoption_does_not_override_role_reresolution(vibe_session, monkeypatch: pytest.MonkeyPatch) -> None:
+    sid, raw, _, _ = vibe_session
+    from coordinator_core.session import external_registry
+    monkeypatch.setattr(agent_role, 'role_for_caller', lambda env, session_id: 'unknown')
+    with core.warm_served_request(), bind_caller_env({'VIBE_SESSION_ID': raw}):
+        with pytest.raises(ValueError, match='verified EM'):
+            _fire()
+    assert external_registry.lookup(sid)['role'] == 'em'
+
+
 def test_token_forwarded_via_caller_env_reaches_fire_authority(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from coordinator_core.ops.workflow_fire import headless_em_grant as grant
     monkeypatch.setenv('COORDINATOR_SETTINGS_HOME', str(tmp_path))

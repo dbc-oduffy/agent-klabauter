@@ -1002,3 +1002,29 @@ def test_muse_launch_args_keep_exec_base_when_catalogue_import_fails(monkeypatch
     monkeypatch.setitem(sys.modules, "coordinator_core.agent_pipe.model_tiers", None)
     assert hel._muse_launch_args([], {}) == ["exec", "--contributor-mode", "off"]
     assert hel._muse_launch_args(["--contributor-mode", "on"], {}) == ["exec"]
+
+
+def test_launch_args_resolve_catalogue_from_installed_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An installed launcher (parents[2] holds no catalogue) pins model+thinking via the
+    bin-local klabauter resolver ladder; only a genuinely rootless copy omits the flags."""
+    engine_root = BIN.parents[1]
+    assert hel._mistral_launch_args([], {})[:2] == ["--model", "zai-glm-5-3"]
+    assert "--thinking" in hel._mistral_launch_args([], {})
+    bin_dir = tmp_path / "settings" / "unimatrix" / "coordinator" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "headless-em-launch.py").write_text("# installed copy\n", encoding="utf-8")
+    (bin_dir / "_resolve_agent_klabauter.py").write_text(
+        "def resolve_agent_klabauter_root_with_class():\n"
+        f"    return ({str(engine_root)!r}, 'marker')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hel, "__file__", str(bin_dir / "headless-em-launch.py"))
+    installed = hel._mistral_launch_args([], {})
+    assert installed[:2] == ["--model", "zai-glm-5-3"]
+    assert "--thinking" in installed
+    muse = hel._muse_launch_args([], {})
+    assert muse[0] == "exec" and "--model" in muse and "--reasoning-effort" in muse
+    (bin_dir / "_resolve_agent_klabauter.py").unlink()
+    monkeypatch.setitem(sys.modules, "coordinator_core.agent_pipe.model_tiers", None)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != str(engine_root)])
+    assert hel._mistral_launch_args([], {}) == []

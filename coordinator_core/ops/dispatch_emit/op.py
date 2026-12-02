@@ -266,6 +266,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_SOURCE_RELAYED,
     ASK_SOURCES,
     ASK_TEXT_FILE,
+    RECORD_DIR_ROOT,
     RELAYED_ASK_FILE,
     RUN_DIR_ROOT,
     HALT_PARKED,
@@ -2679,6 +2680,86 @@ def _write_record_file_bounded(path: Path, text: str) -> None:
         raise TimeoutError(f"dispatch.emit: record file write degraded (filesystem stalled): {path}")
 
 
+_CHAIN_CARRY_ID = re.compile(r"defer-[0-9a-f]{12}")
+
+
+def _chain_record_dir(root: Path, run_id: str) -> Path:
+    rdir = record_dir(root, run_id)
+    # record_dir resolves symlinks, so compare against the named run in each record home.
+    if rdir not in ((root / RECORD_DIR_ROOT).resolve() / run_id, (root / RUN_DIR_ROOT).resolve() / run_id):
+        raise ValueError("carry is not bound to the owning run")
+    return rdir
+
+
+def _chain_carry_path(root: Path, owner: str, carry_id: str) -> Path:
+    """Resolve the fixed carry artifact for a deferred emit's owning run."""
+    if not isinstance(carry_id, str) or not _CHAIN_CARRY_ID.fullmatch(carry_id):
+        raise ValueError("invalid deferred emit id")
+    rdir = _chain_record_dir(root, owner)
+    path = rdir / f"{carry_id}.carry.json"
+    if not rdir.is_dir() or path.is_symlink():
+        raise ValueError("carry is not bound to the owning run")
+    return path
+
+
+def _prepare_chain_carry(params: dict, ref: object) -> dict:
+    """Merge a deferred run's carry over the hand-off before ordinary emit validation."""
+    from coordinator_core.ops.dispatch_emit.deferred_emit_script import _brief_carry
+
+    if (
+        not isinstance(ref, dict)
+        or not {"id", "owner"} <= ref.keys()
+        or ref.keys() - {"id", "owner", "run_json_parent"}
+        or not isinstance(params.get("target_root"), str)
+        or not Path(params["target_root"]).is_absolute()
+    ):
+        raise ValueError("expected a deferred emit id, owning run and absolute target_root")
+    root = Path(params["target_root"])
+    path = _chain_carry_path(root, ref["owner"], ref["id"])
+    if not path.is_file():
+        raise ValueError("carry is not bound to the owning run")
+    carry = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(carry, dict) or carry.get("launcher_child") is not True:
+        raise ValueError("invalid deferred emit carry artifact")
+    # Carry owns only the brief and launcher context written by _bind_chain_carry.
+    carry = {
+        **_brief_carry(carry),
+        **{key: carry[key] for key in ("target_root", "session_id") if key in carry},
+        "launcher_child": True,
+    }
+    if "run_json_parent" in ref:
+        parent = ref["run_json_parent"]
+        run_file = _chain_record_dir(root, parent) / "run.json"
+        if run_file.is_symlink() or not run_file.is_file():
+            raise ValueError("run.json must belong to the parent run")
+        run = json.loads(run_file.read_text(encoding="utf-8"))
+        if not isinstance(run, dict):
+            raise ValueError("invalid parent run.json")
+        if parent != ref["owner"] and run.get("chain_parent") != ref["owner"]:
+            raise ValueError("parent run is outside the carry's chain")
+        sizing = run.get("sizing_rel")
+        if not isinstance(sizing, str) or not sizing:
+            raise ValueError("parent run.json has no sizing_rel")
+        params = {**params, "ask": True, "sizing_path": sizing, "chain_parent": parent}
+    # The inline and spilled forms are mutually exclusive in the emit validator.
+    if "ask_brief" in carry or "ask_brief_file" in carry:
+        params = {key: value for key, value in params.items() if key not in ("ask_brief", "ask_brief_file")}
+    return {**params, **carry}
+
+
+def _bind_chain_carry(params: dict, reply: dict, carry_id: str) -> None:
+    """Bind the staged emit's brief and launcher context to the run it emitted."""
+    from coordinator_core.ops.dispatch_emit.deferred_emit_script import _brief_carry
+
+    target = params["target_root"]
+    root = (reply.get("fire_args") or {}).get("repoRoot") or target
+    path = _chain_carry_path(Path(root), reply.get("run_id"), carry_id)
+    carry = {**_brief_carry(params), "target_root": target, "launcher_child": True}
+    if isinstance(params.get("session_id"), str) and params["session_id"]:
+        carry["session_id"] = params["session_id"]
+    atomic_write_bytes(path, json.dumps(carry, ensure_ascii=True).encode("utf-8"))
+
+
 @register_op("dispatch.emit")
 def _dispatch_emit(
     params: dict,
@@ -2688,6 +2769,31 @@ def _dispatch_emit(
     _research_ready: Optional[tuple] = None,
     _tagged_row_ids: Optional[frozenset[str]] = None,
 ) -> dict:
+    carry_id = None
+    if isinstance(params, dict) and ("_bind_chain_carry" in params or "_chain_carry" in params):
+        params = dict(params)
+        has_ref = "_chain_carry" in params
+        has_bind = "_bind_chain_carry" in params
+        carry_id = params.pop("_bind_chain_carry", None)
+        ref = params.pop("_chain_carry", None)
+        if (has_ref and has_bind) or "emits" in params or "abandon_run" in params:
+            return {"error": "dispatch.emit chain carry requires a single emit"}
+        if has_bind and (
+            not isinstance(carry_id, str)
+            or not _CHAIN_CARRY_ID.fullmatch(carry_id)
+            or params.get("launcher_child") is not True
+            or not isinstance(params.get("target_root"), str)
+            or not Path(params["target_root"]).is_absolute()
+        ):
+            return {"error": "dispatch.emit chain carry requires a deferred emit id, launcher_child and absolute target_root"}
+        if has_ref:
+            unknown = _unknown_param_refusal(params)
+            if unknown is not None:
+                return unknown
+            try:
+                params = _prepare_chain_carry(params, ref)
+            except (OSError, ValueError) as exc:
+                return {"error": f"dispatch.emit chain carry: {exc}"}
     unknown = _unknown_param_refusal(params)
     if unknown is not None:
         return unknown
@@ -2714,7 +2820,7 @@ def _dispatch_emit(
             liveness.enter_context(minted_run.emit_scope(liveness_root, premint))
         stack_token = _EMIT_LIVENESS.set(liveness)
         try:
-            return _dispatch_emit_body(
+            reply = _dispatch_emit_body(
                 params,
                 repo_root,
                 only_review_plans=only_review_plans,
@@ -2722,6 +2828,18 @@ def _dispatch_emit(
                 _tagged_row_ids=_tagged_row_ids,
                 _writes=writes,
             )
+            if (
+                carry_id is not None
+                and (params.get("ask") or params.get("sizing_path"))
+                and reply.get("path")
+                and not reply.get("error")
+                and not reply.get("retry_safe")
+            ):
+                try:
+                    _bind_chain_carry(params, reply, carry_id)
+                except (OSError, ValueError) as exc:
+                    return {"error": f"dispatch.emit chain carry: {exc}", "run_id": reply.get("run_id")}
+            return reply
         except ScriptOverCapError:
             # The over-cap re-entry cuts parts from the tranche record this emit minted.
             raise

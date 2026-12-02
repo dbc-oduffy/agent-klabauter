@@ -2024,11 +2024,22 @@ def _grok_guard_commands(hooks_file):
     return [(g.get("matcher"), h["command"]) for g in groups for h in g["hooks"]]
 
 
-def test_hosts_grok_ships_the_adapter_and_registers_only_the_grok_pretooluse_hook(monkeypatch, tmp_path):
+@pytest.mark.parametrize("scripts", [
+    (),
+    ("grok-session-start.py",),
+    ("grok-session-context.py",),
+    ("grok-session-start.py", "grok-session-context.py"),
+])
+def test_hosts_grok_ships_the_adapter_and_registers_available_hooks(monkeypatch, tmp_path, scripts):
     _stub_src(monkeypatch, tmp_path)
     home = _home(monkeypatch, tmp_path)
     monkeypatch.delenv("GROK_HOME", raising=False)
     monkeypatch.setattr(ui.shutil, "which", lambda name: None)
+    script_dir = ui.PLUGIN_ROOT / "hooks" / "scripts"
+    if scripts:
+        script_dir.mkdir(parents=True)
+    for name in scripts:
+        (script_dir / name).touch()
     (home / ".grok").mkdir()
     dest = tmp_path / "d"
     buf = io.StringIO()
@@ -2039,8 +2050,18 @@ def test_hosts_grok_ships_the_adapter_and_registers_only_the_grok_pretooluse_hoo
     assert not (home / ".gemini").exists()
     assert tomllib.loads((home / ".grok" / "config.toml").read_text())["ui"]["status_line"]["type"] == "command"
     assert not (home / ".grok" / "hooks.json").exists()
-    ((matcher, command),) = _grok_guard_commands(home / ".grok" / "hooks" / "coordinator.json")
+    hooks_file = home / ".grok" / "hooks" / "coordinator.json"
+    ((matcher, command),) = _grok_guard_commands(hooks_file)
     assert "unimatrix-host-guard.py" in command and "--host grok" in _shown(command)
+    events = json.loads(hooks_file.read_text(encoding="utf-8"))["hooks"]
+    if len(scripts) == 2:
+        group, = events["SessionStart"]
+        assert set(group) == {"hooks"}
+        handler, = group["hooks"]
+        assert handler["type"] == "command" and handler["timeout"] == 15
+        assert shlex.split(handler["command"])[1:] == [(script_dir / scripts[0]).as_posix()]
+    else:
+        assert "SessionStart" not in events
     for tool in ("Bash", "run_command", "Edit", "Write", "MultiEdit", "NotebookEdit", "edit_file", "write_file",
                  "read_file", "spawn_subagent"):
         assert tool in matcher.split("|")
@@ -2084,6 +2105,61 @@ def test_uninstall_removes_only_the_grok_hook_entry(tmp_path):
     rc = ui.main(["--uninstall", "--hosts", "grok"], out=buf, hooks_path=tmp_path / "h.json")
     assert rc == 0 and "grok hook removed" in buf.getvalue()
     assert json.loads(ghp.read_text(encoding="utf-8")) == foreign
+
+
+def test_grok_sessionstart_replaces_duplicates_and_uninstalls_only_owned_handlers(monkeypatch, tmp_path):
+    plugin = tmp_path / "plugin with spaces"
+    monkeypatch.setattr(ui, "PLUGIN_ROOT", plugin)
+    script_dir = plugin / "hooks" / "scripts"
+    script_dir.mkdir(parents=True)
+    for name in ("grok-session-start.py", "grok-session-context.py"):
+        (script_dir / name).touch()
+    monkeypatch.setattr(ui, "_console_python", lambda: "python.exe")
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok-home"))
+    ghp = ui.grok_hooks_path()
+    ghp.parent.mkdir(parents=True)
+    foreign = {"type": "command", "command": "python /foreign/grok-session-start.py.backup"}
+    owned = {"type": "command", "command": "python /old/hooks/scripts/grok-session-start.py"}
+    foreign_handler = {**owned, "type": "custom"}
+    current = {"hooks": [{"type": "command", "timeout": 15,
+                         "command": f"python.exe '{(script_dir / 'grok-session-start.py').as_posix()}'"}]}
+    mixed = {"matcher": "new", "custom": True, "hooks": [foreign, foreign_handler, owned]}
+    kept = {**mixed, "hooks": [foreign, foreign_handler]}
+    unrelated = {"hooks": [foreign]}
+    data = {"theme": "x", "hooks": {"SessionStart": [mixed, current, current], "Stop": [unrelated]}}
+    ghp.write_text(json.dumps(data), encoding="utf-8")
+
+    assert ui.seed_grok_hook(ghp, tmp_path) == "updated"
+    once = ghp.read_bytes()
+    assert json.loads(once)["hooks"]["SessionStart"] == [kept, current]
+    assert ui.seed_grok_hook(ghp, tmp_path) == "present"
+    assert ghp.read_bytes() == once
+
+    (script_dir / "grok-session-context.py").unlink()
+    assert ui.seed_grok_hook(ghp, tmp_path) == "updated"
+    assert json.loads(ghp.read_bytes())["hooks"]["SessionStart"] == [kept]
+    assert len(_grok_guard_commands(ghp)) == 1
+    (script_dir / "grok-session-context.py").touch()
+    assert ui.seed_grok_hook(ghp, tmp_path) == "updated"
+    assert ui.main(["--uninstall", "--hosts", "grok"], dest_dir=tmp_path, out=io.StringIO()) == 0
+    assert json.loads(ghp.read_bytes()) == {"theme": "x", "hooks": {
+        "SessionStart": [kept], "Stop": [unrelated],
+    }}
+
+
+def test_grok_seed_preserves_non_list_sessionstart_and_installs_guard(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "PLUGIN_ROOT", tmp_path)
+    scripts = tmp_path / "hooks" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("grok-session-start.py", "grok-session-context.py"):
+        (scripts / name).touch()
+    path = tmp_path / "coordinator.json"
+    foreign = {"custom": True}
+    path.write_text(json.dumps({"hooks": {"SessionStart": foreign}}), encoding="utf-8")
+
+    assert ui.seed_grok_hook(path, tmp_path) == "added"
+    assert len(_grok_guard_commands(path)) == 1
+    assert json.loads(path.read_bytes())["hooks"]["SessionStart"] == foreign
 
 
 def _stale_grok_file(path, foreign):

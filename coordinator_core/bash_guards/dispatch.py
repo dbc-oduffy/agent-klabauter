@@ -212,7 +212,6 @@ def _check_deadline(phase: str) -> None:
 
 
 import contextvars as _contextvars
-import os
 
 from coordinator_core.guard_advisory_counter import (
     record_advisory_fire as _record_advisory_fire_impl,
@@ -235,6 +234,8 @@ def _resolve_verdict_only(verdict_only: Optional[bool]) -> bool:
     """An explicit flag wins; ``None`` reads ``COORDINATOR_GUARD_VERDICT_ONLY == "1"``."""
     if verdict_only is not None:
         return bool(verdict_only)
+    import os
+
     return os.environ.get(_VERDICT_ONLY_ENV) == "1"
 
 

@@ -279,7 +279,7 @@ def role_for_caller(caller_env, session_id) -> str:
 
 
 def _harness_em_or_unknown(env, session_id) -> str:
-    """Claude-harness rung: `em` only for a live top-level harness session with no engine contract.
+    """Return `em` for a live top-level Claude or Mistral harness session with no engine contract.
 
     A subagent shares its parent's session id, so the registry cannot tell them
     apart; only the worker marker (stamped by the Bash hook) does, and it is
@@ -292,7 +292,7 @@ def _harness_em_or_unknown(env, session_id) -> str:
     try:
         from coordinator_core.session import core, harness_registry
         record = harness_registry.lookup(session_id)
-        if record is None or getattr(record, "provider", "claude") != "claude":
+        if record is None or getattr(record, "provider", "claude") not in ("claude", "mistral"):
             return "unknown"
         return "em" if core.stable_pid_alive(record.pid, stored_start_epoch=repr(record.start_epoch)) else "unknown"
     except (ImportError, AttributeError, OSError, ValueError, TypeError):

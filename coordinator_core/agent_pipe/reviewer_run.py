@@ -56,10 +56,8 @@ def _grok_argv(prompt: str, model: str) -> list[str]:
 
 
 def _mistral_argv(prompt: str, model: str) -> list[str]:
-    # MistralAdapter.spawn_argv is `vibe -p <prompt> --output streaming --auto-approve`; the
-    # streaming NDJSON lines are what the adapter's parse_line consumes below. No read-only
-    # sandbox flag exists on vibe; the reviewer relies on the brief's read-only instruction.
-    return [*MistralAdapter().spawn_argv(prompt), "--model", model]
+    # Vibe has no read-only sandbox flag; the reviewer relies on the brief's read-only instruction.
+    return MistralAdapter(role="reviewer", model=model).spawn_argv(prompt)
 
 
 def _muse_argv(prompt: str, model: str) -> list[str]:

@@ -111,7 +111,8 @@ def test_mistral_named_review_is_streaming_headless_with_model():
     assert argv[:2] == ["vibe", "-p"] and "P" in argv
     assert argv.count("--output") == 1 and argv[argv.index("--output") + 1] == "streaming"
     assert "--auto-approve" in argv
-    assert argv[-2:] == ["--model", "mistral-large-4"]
+    assert argv.count("--model") == argv.count("--thinking") == 1
+    assert argv[-4:] == ["--model", "mistral-large-4", "--thinking", "max"]
 
 
 def test_muse_named_review_is_read_only_json_headless_with_model():

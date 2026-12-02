@@ -51,6 +51,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Optional
 
 HERE = Path(__file__).resolve().parent
 _REPO_ROOT = HERE.parents[1]
@@ -191,6 +192,36 @@ def _attach_grok_xs_card(extra) -> list[str]:
     return out
 
 
+def _engine_root_for_catalogue() -> Optional[Path]:
+    """The engine root carrying `coordinator_core/agent_pipe/model_tiers.py`.
+
+    trap: an installed launcher (e.g. under `<settings-home>/unimatrix/coordinator/bin/`)
+    has a `parents[2]` that is NOT a repo root, so the source-layout walk finds no
+    catalogue and the model/thinking flags were silently omitted. The klabauter
+    resolver ladder (bin-local `_resolve_agent_klabauter.py`, same dir as this file)
+    resolves the engine root from any install location; the source-layout walk stays
+    as the fallback for a source-tree launch.
+    """
+    resolver_path = Path(__file__).resolve().parent / "_resolve_agent_klabauter.py"
+    if resolver_path.is_file():
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("_em_launch_resolve_klabauter", resolver_path)
+        if spec is not None and spec.loader is not None:
+            mod = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(mod)
+                root, _cls = mod.resolve_agent_klabauter_root_with_class()
+                if root and (Path(root) / "coordinator_core" / "agent_pipe" / "model_tiers.py").is_file():
+                    return Path(root)
+            except Exception:
+                pass
+    root = Path(__file__).resolve().parents[2]
+    if (root / "coordinator_core" / "agent_pipe" / "model_tiers.py").is_file():
+        return root
+    return None
+
+
 def _mistral_launch_args(extra: list[str], environ) -> list[str]:
     """`--model <em model> --thinking <em effort>` unless the caller already set them.
 
@@ -204,9 +235,8 @@ def _mistral_launch_args(extra: list[str], environ) -> list[str]:
     """
     import sys as _sys
 
-    root = Path(__file__).resolve().parents[2]
-    catalogue = root / "coordinator_core" / "agent_pipe" / "model_tiers.py"
-    if catalogue.is_file() and str(root) not in _sys.path:
+    root = _engine_root_for_catalogue()
+    if root is not None and str(root) not in _sys.path:
         _sys.path.insert(0, str(root))
     try:
         from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, effort_for_role, resolve
@@ -224,9 +254,8 @@ def _muse_launch_args(extra: list[str], environ) -> list[str]:
     """`exec --contributor-mode off --model <em model> --reasoning-effort <em effort>`; caller flags win."""
     import sys as _sys
 
-    root = Path(__file__).resolve().parents[2]
-    catalogue = root / "coordinator_core" / "agent_pipe" / "model_tiers.py"
-    if catalogue.is_file() and str(root) not in _sys.path:
+    root = _engine_root_for_catalogue()
+    if root is not None and str(root) not in _sys.path:
         _sys.path.insert(0, str(root))
     try:
         from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, MUSE_EM_EFFORT, resolve

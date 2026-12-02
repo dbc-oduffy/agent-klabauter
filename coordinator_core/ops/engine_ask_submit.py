@@ -5,7 +5,7 @@ Wire params: `ask` xor `sizing`; `ask_source` ("pm" | "relayed", required with `
 `caller` (identity string) required; absolute `cwd` defaults to the op's repo root when omitted. A
 launcher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent,
 `COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`
-from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and an interactive Muse or Grok EM (`MUSE_SESSION_ID` / `GROK_SESSION_ID` equal to its session) is filled in with `<provider>-em` from its registry row (a Grok EM naming none gets `grok-em`). An identity left unresolved is refused once, naming every missing field. Optional
+from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and a verified interactive Muse, Grok or Vibe EM may omit its session and caller. An identity left unresolved is refused once, naming every missing field. Optional
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
 `em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
@@ -13,7 +13,9 @@ from that grant and `cwd` to the op's repo root; a native Codex thread may suppl
 grok, and a caller naming no family with no backend is refused as `bad-request`; an explicit backend wins).
 Completion defaults to the submitting session UUID; notify_to explicitly overrides it.
 An empty params object reads the object in `.coordinator-local/em-submit.json` under the repo; a missing file
-is created as an empty-ask scaffold and refused as `bad-request` naming that path, a non-object file likewise. Non-empty params are used as given.
+is created as an empty-ask scaffold and refused as `bad-request` naming that path, a non-object file likewise.
+The default Vibe request uses the verified EM's launch worktree for staging, mint and fire.
+Non-empty params may name an explicit destination.
 
 `after_run` ({run_id, kind?, repo?} or a list; kinds run_end, run_landed, commit_landed with `ref`; a run id may be `spool:<id>`)
 holds a single `ask` or `sizing` until those blockers clear, as does a live run whose writes overlap the submission's. A held
@@ -51,13 +53,33 @@ def _present(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
-    """(session id, backend family) of the invoking interactive Muse or Grok EM, else None.
+def _interactive_vibe_binding(repo_root: Optional[Path], raw_sid: str) -> Optional[tuple[str, str]]:
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.session import core, external_registry
 
-    Qualifies only through `_adopt_interactive_muse` / `_adopt_interactive_grok`, keyed on the
-    session's own `MUSE_SESSION_ID` / `GROK_SESSION_ID`. The family comes from the session's registry
-    row provider, else `COORDINATOR_AGENT_PROVIDER`, and must be a member of BACKENDS; a Grok EM with
-    neither names `grok`, a Muse EM stays unresolved. A `claimed_sid` must equal the invoking session."""
+    principal = authority.caller_principal(str(repo_root) if repo_root else None)
+    if not principal.session_id or core.canonical_session_env_value("VIBE_SESSION_ID", raw_sid) != principal.session_id:
+        return None
+    if principal.role not in ("unknown", "em"):
+        return None
+    # Recheck the interactive host even if the registry already classifies this caller as EM.
+    adopted = authority._adopt_interactive_mistral(principal._replace(role="unknown"))
+    if adopted.role != "em":
+        return None
+    row = external_registry.lookup(adopted.session_id)
+    if row is None or row["provider"] != "mistral" or row.get("role") != "em":
+        return None
+    return adopted.session_id, row["cwd"]
+
+
+def _interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
+    """(session id, backend family) of the invoking interactive Muse, Grok or Vibe EM, else None.
+
+    Muse and Grok use `MUSE_SESSION_ID` and `GROK_SESSION_ID` with their respective adoption
+    helpers. Their family comes from the registry provider or `COORDINATOR_AGENT_PROVIDER` and
+    must be in BACKENDS. Grok defaults to `grok` and Muse stays unresolved without either.
+    Vibe uses `VIBE_SESSION_ID` with the verified interactive binding and returns `mistral`.
+    A `claimed_sid` must equal the invoking session."""
     from coordinator_core.session.caller_env import effective_caller_env
 
     carried = effective_caller_env()
@@ -85,23 +107,33 @@ def _interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str]
         for candidate in (row.get("provider") if isinstance(row, dict) else None, principal.env.get("COORDINATOR_AGENT_PROVIDER"), default):
             if isinstance(candidate, str) and candidate in BACKENDS:
                 return principal.session_id, candidate
+    if raw_sid := carried.get("VIBE_SESSION_ID"):
+        binding = _interactive_vibe_binding(repo_root, raw_sid)
+        if binding is not None and (claimed_sid is None or claimed_sid == binding[0]):
+            return binding[0], "mistral"
     return None
 
 
 def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
-    """Resolve an omitted identity from a bound launch grant, the registered native Codex EM or an adopted Muse EM."""
+    """Resolve an omitted identity from a bound launch grant, native Codex or an interactive EM."""
+    from coordinator_core.session.caller_env import effective_caller_env
+
     sid = params.get("session_id")
     if _present(sid):
-        if not _present(params.get("caller")) and "backend" not in params:
-            interactive = _interactive_em_family(repo_root, sid.strip())
-            if interactive:
-                params = dict(params, caller=f"{interactive[1]}-em")
+        if not _present(params.get("caller")):
+            if "backend" not in params:
+                interactive = _interactive_em_family(repo_root, sid.strip())
+                if interactive:
+                    params = dict(params, caller=f"{interactive[1]}-em")
+            elif raw_sid := effective_caller_env().get("VIBE_SESSION_ID"):
+                binding = _interactive_vibe_binding(repo_root, raw_sid)
+                if binding is not None and sid.strip() == binding[0]:
+                    params = dict(params, caller="mistral-em")
         if repo_root is not None and not _present(params.get("cwd")):
             root = Path(repo_root)
             return dict(params, cwd=str(root.parent if root.name == ".git" else root))
         return params
     from coordinator_core.ops.workflow_fire.headless_em_grant import HEADLESS_EM_FAMILIES, headless_em_grant_matches
-    from coordinator_core.session.caller_env import effective_caller_env
 
     env = effective_caller_env()
     env_sid = env.get("COORDINATOR_SESSION_ID")
@@ -188,6 +220,16 @@ def _canonical_params(repo_root: Path) -> dict:
     return {"params": loaded}
 
 
+def _vibe_submit_worktree(session_id: str, launch_cwd: str, repo_root: Optional[Path]) -> Optional[Path]:
+    from coordinator_core.bash_guards._write_bump_session_start import read_session_start_record
+    from coordinator_core.git.repo_root import show_toplevel
+
+    anchor = read_session_start_record(session_id, cwd=str(repo_root) if repo_root else None) or launch_cwd
+    path = Path(anchor)
+    root = show_toplevel(anchor) if path.is_absolute() and path.is_dir() else None
+    return Path(root) if root else None
+
+
 @register_op("engine_ask.submit")
 def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Submit one ask or sizing through the shared gates; see the module docstring for the wire contract."""
@@ -195,6 +237,26 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     if not isinstance(params, dict):
         return {"refused": "bad-request", "reason": "engine_ask.submit takes an object of params."}
+    vibe_sid = None
+    evaluate = None
+    if not params:
+        from coordinator_core.session.caller_env import effective_caller_env
+
+        if raw_sid := effective_caller_env().get("VIBE_SESSION_ID"):
+            binding = _interactive_vibe_binding(repo_root, raw_sid)
+            if binding is None:
+                return {"refused": "gate-refused", "reason": "Default Vibe submit requires a verified interactive Vibe EM."}
+            vibe_sid, launch_cwd = binding
+            repo_root = _vibe_submit_worktree(vibe_sid, launch_cwd, repo_root)
+            if repo_root is None:
+                return {"refused": "gate-refused", "reason": "No Git worktree for this Vibe session's launch binding."}
+
+            from coordinator_core.hooks.submit_engine_ask import evaluate as evaluate_hook
+
+            def evaluate(payload):
+                # Keep the gate's own-repo check on the verified launch root for adoption-only sessions.
+                return evaluate_hook({**payload, "env": {"CLAUDE_PROJECT_DIR": str(repo_root)}})
+
     if not params and repo_root is not None:
         canonical = _canonical_params(Path(repo_root))
         if "refused" in canonical:
@@ -206,6 +268,12 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
             "refused": "bad-request",
             "reason": f"Unknown param(s): {', '.join(unknown)}. Accepted: {', '.join(sorted(_KNOWN_KEYS))}.",
         }
+    if vibe_sid is not None:
+        if _present(params.get("session_id")) and params["session_id"].strip() != vibe_sid:
+            return {"refused": "gate-refused", "reason": "The staged session must match the interactive Vibe EM."}
+        params = dict(params, session_id=vibe_sid, cwd=str(repo_root), repo=str(repo_root))
+        if not _present(params.get("caller")):
+            params["caller"] = "mistral-em"
     params = _with_bound_identity(params, repo_root)
     # Session UUIDs resolve through the owned external-host binding. Display
     # aliases may not yet be exported by the installed transport on this box.
@@ -249,6 +317,7 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
         repo=params.get("repo"),
         agent_id=params.get("agent_id"),
         require_em=True,
+        evaluate=evaluate,
         extras={k: params.get(k) for k in _EXTRA_KEYS},
         queue_fire={
             "backend": backend, "executor": executor, "notify_to": target,

@@ -84,6 +84,42 @@ def test_codex_external_record_in_harness_snapshot_is_not_claude_em(harness_row,
     assert role_for_caller({}, SID) == 'unknown'
 
 
+@pytest.mark.parametrize(
+    'pid,observed_birth,env,expected',
+    [
+        pytest.param(4242, 1234.125, {}, 'em', id='live'),
+        pytest.param(None, 1234.125, {}, 'unknown', id='missing-pid'),
+        pytest.param(4242, None, {}, 'unknown', id='dead-pid'),
+        pytest.param(4242, 1235.125, {}, 'unknown', id='reused-pid'),
+        pytest.param(4242, 1234.125, {'COORDINATOR_AGENT_WORKER': '1'}, 'worker', id='worker'),
+        pytest.param(4242, 1234.125, {'COORDINATOR_PARENT_SESSION_ID': SID}, 'unknown', id='parent'),
+    ],
+)
+def test_mistral_harness_role_requires_live_birth_and_respects_markers(
+    monkeypatch, pid, observed_birth, env, expected,
+):
+    from types import SimpleNamespace
+
+    import psutil
+    from coordinator_core.session import external_registry, harness_registry, native_actor
+
+    monkeypatch.setattr(external_registry, 'lookup', lambda sid: None)
+    monkeypatch.setattr(external_registry, 'lookup_claude', lambda sid: None)
+    monkeypatch.setattr(external_registry, 'snapshot', lambda: {
+        SID: {'pid': pid, 'start_epoch': 1234.125, 'cwd': None, 'provider': 'mistral'},
+    })
+    monkeypatch.setattr(harness_registry, 'registry_dir', lambda: None)
+    monkeypatch.setattr(native_actor, '_kernel_live_pid',
+                        lambda candidate: candidate == 4242 and observed_birth is not None)
+    monkeypatch.setattr(psutil, 'Process', lambda candidate: SimpleNamespace(
+        is_running=lambda: True,
+        create_time=lambda: observed_birth,
+        status=lambda: psutil.STATUS_RUNNING,
+    ))
+
+    assert agent_role.role_for_caller(env, SID) == expected
+
+
 def test_warm_served_request_carries_worker_marker(harness_row):
     from coordinator_core.session.agent_role import role_for_caller
     from coordinator_core.session.caller_env import bind_caller_env, effective_caller_env

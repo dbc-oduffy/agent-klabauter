@@ -50,8 +50,8 @@ from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.agent_pipe.agy import family_stage_argv
 from coordinator_core.agent_pipe.mistral import MistralAdapter
 from coordinator_core.agent_pipe.model_tiers import (
-    AGY_EFFORTS, CLAUDE_ALIASES, CLAUDE_EFFORTS, GROK_EFFORTS, MUSE_EFFORTS, ModelSlotBlocked,
-    resolve,
+    AGY_EFFORTS, CLAUDE_ALIASES, CLAUDE_EFFORTS, GROK_EFFORTS, MISTRAL_ROLE_EFFORTS, MUSE_EFFORTS,
+    ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, effort_for_role, resolve,
 )
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
 from coordinator_core.ops.workflow_fire.headless_agents import fill_omitted_nullable, unwrap_rpc_envelope
@@ -1357,14 +1357,22 @@ def _muse_effort(options: dict) -> str | None:
     return effort
 
 
-def _mistral_effort(options: dict) -> str | None:
-    """A named vibe --thinking level; vibe sends any other word as written, so only the shape is checked."""
+def _mistral_effort(options: dict, model: str) -> str:
+    """Keep supported Vibe thinking overrides and use the stage role's level otherwise."""
     effort = options.get("effort")
-    if effort is None:
-        return None
-    if not isinstance(effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", effort):
-        raise AgentFailed("effort must be a non-empty native thinking level name")
-    return effort
+    if effort is not None:
+        if not isinstance(effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", effort):
+            raise AgentFailed("effort must be a non-empty native thinking level name")
+        if not model.startswith("zai-glm-") or effort in ZAI_GLM_REASONING_LEVELS:
+            return effort
+
+    agent_type = options.get("agentType") or ""
+    role = agent_type.rpartition(":")[2]
+    if agent_type == _SIZING_SCOUT_AGENT_TYPE:
+        role = "scout"
+    elif role not in MISTRAL_ROLE_EFFORTS:
+        role = "reviewer" if profile_for(agent_type) == "read" else "executor"
+    return effort_for_role("mistral", role)
 
 
 def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None,
@@ -2083,8 +2091,10 @@ def run_agent(
         family_model = {"agy": _agy_model, "grok": _grok_model,
                         "muse": lambda o: _mapped_model("muse", o),
                         "mistral": lambda o: _mapped_model("mistral", o)}[backend](options)
-        family_effort = {"agy": _agy_effort, "grok": _grok_effort,
-                         "muse": _muse_effort, "mistral": _mistral_effort}[backend](options)
+        if backend == "mistral":
+            family_effort = _mistral_effort(options, family_model)
+        else:
+            family_effort = {"agy": _agy_effort, "grok": _grok_effort, "muse": _muse_effort}[backend](options)
         argv = _family_argv(backend, artifact_dir, options.get("agentType"), family_model, family_effort)
         env.update(reduction_env(backend, profile_for(options.get("agentType"))))
     else:

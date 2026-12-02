@@ -30,7 +30,7 @@ CODEX_BASE = (
     "--disable", "tool_suggest", "--disable", "browser_use", "--disable", "computer_use", "--disable", "goals",
     "-c", 'web_search="disabled"',
 )
-VIBE_CODE = ("--enabled-tools", "bash", "--enabled-tools", "read_file", "--enabled-tools", "grep",
+VIBE_CODE = ("--enabled-tools", "bash", "--enabled-tools", "read_file",
              "--enabled-tools", "write_file", "--enabled-tools", "search_replace")
 
 

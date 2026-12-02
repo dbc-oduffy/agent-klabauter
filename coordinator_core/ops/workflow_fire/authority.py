@@ -63,7 +63,7 @@ def _record_non_em_submit(session_id: str, cwd: str) -> None:
 
 
 def _resolve_em(caller: Principal) -> Principal:
-    """The caller with an unknown role re-resolved as an EM through the legacy-registry, Agy and Grok adoption paths."""
+    """Resolve an unknown caller through the legacy registry and interactive adoption paths."""
     if caller.role == 'unknown' and _legacy_registry_em(caller):
         caller = caller._replace(role='em')
     if caller.role == 'unknown':
@@ -72,6 +72,8 @@ def _resolve_em(caller: Principal) -> Principal:
         caller = _adopt_interactive_grok(caller)
     if caller.role == 'unknown':
         caller = _adopt_interactive_muse(caller)
+    if caller.role == 'unknown':
+        caller = _adopt_interactive_mistral(caller)
     return caller
 
 
@@ -211,6 +213,25 @@ def _adopt_interactive_muse(caller: Principal) -> Principal:
     try:
         from coordinator_core.session import agent_role, external_registry
         if external_registry.adopt_muse_session(sid, env) is None:
+            return caller
+        role = agent_role.role_for_caller(env, sid)
+    except (ImportError, OSError, ValueError, TypeError):
+        return caller
+    return caller._replace(role=role) if role == 'em' else caller
+
+
+def _adopt_interactive_mistral(caller: Principal) -> Principal:
+    """Re-resolve a caller as an EM through its own live interactive Vibe session binding."""
+    from coordinator_core.session import core
+    sid, env = caller.session_id, caller.env
+    if not sid or _explicit_worker_marker(env) or env.get('COORDINATOR_PARENT_SESSION_ID'):
+        return caller
+    raw = env.get('VIBE_SESSION_ID')
+    if not raw or core.canonical_session_env_value('VIBE_SESSION_ID', raw) != sid:
+        return caller
+    try:
+        from coordinator_core.session import agent_role, external_registry
+        if external_registry.adopt_vibe_session(sid, env) is None:
             return caller
         role = agent_role.role_for_caller(env, sid)
     except (ImportError, OSError, ValueError, TypeError):

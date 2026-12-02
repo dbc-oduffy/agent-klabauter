@@ -59,7 +59,7 @@ _GROK_NO_RULES = ("--rules", "none")
 
 _MUSE_BASE = ("--disable-web-tools",)
 
-_VIBE_TOOLS = ("bash", "read_file", "grep", "write_file", "search_replace")
+_VIBE_TOOLS = ("bash", "read_file", "write_file", "search_replace")
 _VIBE_CODE = tuple(tok for tool in _VIBE_TOOLS for tok in ("--enabled-tools", tool))
 _VIBE_RELAY = ("--enabled-tools", "bash")
 

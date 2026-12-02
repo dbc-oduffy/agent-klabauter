@@ -6,18 +6,25 @@ Run: python -m pytest coordinator_core/ops/dispatch_emit/tests/test_chain_emit_r
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
+from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
 from coordinator_core.ops.dispatch_emit import op
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import stage
+from coordinator_core.ops.dispatch_emit.fan_launcher import _INVOKE
 from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
+from coordinator_core.ops.dispatch_emit.tests import test_ask_ledger_seed, test_cli_research_route
+from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_seed import repo as ask_repo  # noqa: F401
+from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER, em_context_digest
 
 _RUN = "run-1"
 _ASK = "ask-20261114T192247-8a366b"
@@ -70,13 +77,14 @@ def test_the_relay_receives_the_complete_command_when_the_prompt_is_evaluated():
     assert re.search(r"coordinator-invoke\" dispatch\.emit '\{.*\}'` once and return path and run_id", prompt, re.S), prompt
 
 
-def _drive_hop(handoff: dict) -> dict:
-    values = des._chain_follow_values()
+def _drive_hop(handoff: dict, carry_id: str = "", root: str = "/r") -> dict:
+    values = des._chain_follow_values(carry_id)
     values["__RUN_SCRIPT_SUFFIX__"] = json.dumps(".workflow.mjs")
     chain_js = des._EMIT_RELAY_JS + des._CHAIN_FOLLOW_JS
     chain_js = re.sub("|".join(values), lambda m: values[m.group(0)], chain_js)
     code = (
         "const RUN_SCRIPT_SUFFIX = '.workflow.mjs';\n"
+        f"const REPO_ROOT = {json.dumps(root)};\n"
         f"const ASK_RUN_ID = {json.dumps(_ASK)};\n"
         f"const ASK_SCRIPT_PATH = {json.dumps(_ASK_PATH)};\n"
         f"const first = {{ ok: true, result: {{ {json.dumps(CHAIN_HANDOFF_KEY)}: {json.dumps(handoff)} }} }};\n"
@@ -100,6 +108,181 @@ def test_a_hand_off_carrying_emit_error_never_sends_it_to_dispatch_emit():
 def test_a_hand_off_without_emit_error_still_sends_its_params():
     out = _drive_hop({"ask_brief": "x"})
     assert '"ask_brief":"x"' in out["prompts"][0]
+
+
+def _relay_params(out: dict) -> dict:
+    (prompt,) = out["prompts"]
+    command = prompt.splitlines()[1]
+    prefix = f"{_INVOKE} dispatch.emit '"
+    assert command.startswith(prefix) and command.endswith("'"), command
+    return json.loads(command[len(prefix):-1])
+
+
+@pytest.mark.parametrize("run_json", [False, True])
+def test_deferred_carry_relay_prepares_params_in_dispatch_emit(tmp_path, monkeypatch, run_json):
+    rdir = tmp_path / "state" / "warp" / _ASK
+    rdir.mkdir(parents=True)
+    sizing_rel = "state/sizings/canonical.yaml"
+    if run_json:
+        (rdir / "run.json").write_text(json.dumps({"sizing_rel": sizing_rel}), encoding="utf-8")
+    brief = "EM context with 'quotes', é and\nnewlines" * (1 if run_json else 8)
+    digest = "a1" * 32
+    script = des.write_deferred_script(tmp_path, {
+        "ask": "build it", "ask_brief": brief, "em_context_digest": digest, "session_id": "owner",
+    })
+    params_file = json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(), re.M)[1])
+    initial = json.loads(Path(params_file).read_text(encoding="utf-8"))
+    calls = []
+
+    def emit_body(params, *args, **kwargs):
+        calls.append(params)
+        return {"ok": True, "path": str(tmp_path / f"{_ASK}.workflow.mjs"), "run_id": _ASK}
+
+    monkeypatch.setattr(op, "_dispatch_emit_body", emit_body)
+    assert op._dispatch_emit(initial)["ok"] is True
+    handoff = {"ask": True, "ask_brief": "stale", "session_id": "stale", "launcher_child": False,
+               "chain_parent": _ASK, "name": "it's é"}
+    if run_json:
+        handoff["sizing_path"] = "stale.yaml"
+    carry_id = script.name.removesuffix(".workflow.mjs")
+    carry_path = rdir / f"{carry_id}.carry.json"
+    carry = json.loads(carry_path.read_text(encoding="utf-8"))
+    carry_path.write_text(json.dumps({**carry, "warp_home": "retired"}), encoding="utf-8")
+    out = _drive_hop(handoff, carry_id, str(tmp_path))
+    params = _relay_params(out)
+    assert digest not in out["prompts"][0]
+    assert op._dispatch_emit(params)["ok"] is True
+    emitted = calls[-1]
+    assert emitted["em_context_digest"] == digest
+    assert emitted["session_id"] == "owner" and emitted["launcher_child"] is True
+    assert emitted["target_root"] == tmp_path.as_posix()
+    assert emitted["chain_parent"] == _ASK
+    assert emitted["name"] == "it's é"
+    assert not {"warp_home", "_chain_carry", "_bind_chain_carry"} & emitted.keys()
+    if run_json:
+        assert emitted["ask_brief"] == brief
+        assert emitted["sizing_path"] == sizing_rel
+    else:
+        assert (tmp_path / emitted["ask_brief_file"]).read_bytes() == brief.encode("utf-8")
+        assert "ask_brief" not in emitted
+        assert "sizing_path" not in emitted
+
+    for ref in ("../untrusted", "defer-ffffffffffff"):
+        bad = {**params, "_chain_carry": {**params["_chain_carry"], "id": ref}}
+        assert "chain carry" in op._dispatch_emit(bad)["error"]
+    bad = {**params, "_chain_carry": {**params["_chain_carry"], "owner": "different-run"}}
+    assert "chain carry" in op._dispatch_emit(bad)["error"]
+    assert "is not accepted" in op._dispatch_emit({**params, "warp_home": "caller-supplied"})["error"]
+    assert len(calls) == 2
+    if run_json:
+        child = rdir.parent / "child-run"
+        child.mkdir()
+        child_record = child / "run.json"
+        child_record.write_text(json.dumps({"sizing_rel": sizing_rel}), encoding="utf-8")
+        child_params = {**params, "_chain_carry": {**params["_chain_carry"], "run_json_parent": child.name}}
+        assert "chain carry" in op._dispatch_emit(child_params)["error"]
+        assert len(calls) == 2
+        child_record.write_text(json.dumps({"sizing_rel": sizing_rel, "chain_parent": _ASK}), encoding="utf-8")
+        assert op._dispatch_emit(child_params)["ok"] is True
+        assert calls[-1]["chain_parent"] == child.name
+
+
+def test_no_carry_relay_sends_only_the_handoff_and_launcher_flag():
+    assert _relay_params(_drive_hop({"ask_brief": "it's é"})) == {
+        "ask_brief": "it's é", "launcher_child": True,
+    }
+
+
+def _run_deferred_relay(script, initial, handoff, chained):
+    receipts = {}
+    for reply in (initial, chained):
+        if reply.get("receipt"):
+            payload = Path(reply["path"]).read_bytes()
+            receipt = json.loads(Path(reply["receipt"]).read_text(encoding="utf-8"))
+            receipts[reply["path"]] = hashlib.sha256(payload).hexdigest() == receipt["sha256"]
+    body = script.read_text(encoding="utf-8").replace("export const meta", "const meta", 1)
+    code = (
+        f"const replies = {json.dumps([initial, chained])};\n"
+        f"const handoff = {json.dumps({CHAIN_HANDOFF_KEY: handoff})};\n"
+        "const prompts = [], starts = [];\n"
+        f"const receipts = {json.dumps(receipts)};\n"
+        "const agent = async (prompt, opts) => { "
+        "if (opts.label === 'receipt-check') { "
+        "const path = Object.keys(receipts).find((p) => prompt.includes(p)); "
+        "return path ? {found: true, verdict: receipts[path] ? 'MATCH' : 'MISMATCH'} : {found: false}; "
+        "} prompts.push([opts.label, prompt]); return replies.shift(); };\n"
+        "const workflow = async ({ scriptPath }) => { starts.push(scriptPath); "
+        "return starts.length === 1 ? handoff : { started: true }; };\n"
+        "(async () => {\n" + body + "\n})().then((result) => console.log(JSON.stringify({ result, prompts, starts })));\n"
+    )
+    return json.loads(_run_node(code))
+
+
+@pytest.mark.parametrize("research", [True, False], ids=["research-carry", "run-json-carry"])
+def test_deferred_relay_starts_the_script_written_by_the_registered_emit(ask_repo, monkeypatch, research):
+    if research:
+        monkeypatch.setattr(op, "_pipeline_content_root", lambda: test_cli_research_route._FIXTURE)
+        sizing = test_cli_research_route._write_sizing(
+            ask_repo, "--research-class", "corpus", "--research-source", "web",
+        )
+    else:
+        test_ask_ledger_seed._put(ask_repo)
+        sizing = test_ask_ledger_seed.REL
+    context = "Keep é and 'quotes' intact.\n" * (10 if research else 1)
+    brief = EM_CONTEXT_MARKER + context
+    digest = em_context_digest(context)
+    owner = "11111111-2222-3333-4444-555555555555"
+    parent_params = {"ask": "build it", "ask_brief": brief, "em_context_digest": digest, "session_id": owner}
+    if not research:
+        parent_params.update(ask=True, sizing_path=sizing)
+    script = des.write_deferred_script(ask_repo, parent_params)
+    params_path = Path(json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(), re.M)[1]))
+    emit = _REGISTRY["dispatch.emit"]
+    initial = emit(json.loads(params_path.read_text(encoding="utf-8")))
+    assert initial["ok"], initial
+    handoff = {"chain_parent": initial["run_id"], "session_id": "stale", "target_root": "/stale"}
+    if research:
+        handoff["from_sizing"] = sizing
+    else:
+        handoff.update(ask=True, sizing_path="stale.yaml", ask_brief="stale")
+    refused = {"path": "", "run_id": "", "fire_args": {}, "error": "capture command"}
+    captured = _run_deferred_relay(script, initial, handoff, refused)
+    [(first_label, _), (chain_label, prompt)] = captured["prompts"]
+    assert (first_label, chain_label) == ("deferred-emit", "chain-emit")
+    assert digest not in prompt and context not in prompt
+    params = _relay_params({"prompts": [prompt]})
+    assert ("run_json_parent" in params["_chain_carry"]) is not research
+    chained = emit(params)
+    assert chained["ok"], chained
+    assert chained["run_id"] != initial["run_id"]
+    assert chained["fire_args"]["repoRoot"] == ask_repo.as_posix()
+    receipt = json.loads(Path(chained["receipt"]).read_text(encoding="utf-8"))
+    if research:
+        assert receipt["tier"] == "corpus"
+    else:
+        record = json.loads((op.record_dir(ask_repo, chained["run_id"]) / "run.json").read_text())
+        assert record["sizing_rel"] == sizing
+        assert receipt["em_brief"] == json.loads(Path(initial["receipt"]).read_text(encoding="utf-8"))["em_brief"]
+    started = _run_deferred_relay(script, initial, handoff, chained)
+    assert started["prompts"] == captured["prompts"]
+    assert started["starts"] == [Path(initial["path"]).as_posix(), Path(chained["path"]).as_posix()]
+    assert started["result"] == {"started": True, "chained_from": initial["run_id"]}
+
+
+def test_carry_cannot_be_opened_through_a_sibling_run_alias(tmp_path):
+    owner = tmp_path / "state" / "warp" / _ASK
+    owner.mkdir(parents=True)
+    carry_id = "defer-0123456789ab"
+    (owner / f"{carry_id}.carry.json").write_text('{"launcher_child": true}', encoding="utf-8")
+    alias = owner.with_name("unbound-run")
+    try:
+        alias.symlink_to(owner, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+    reply = _REGISTRY["dispatch.emit"]({
+        "target_root": str(tmp_path), "_chain_carry": {"id": carry_id, "owner": alias.name},
+    })
+    assert "carry is not bound to the owning run" in reply["error"]
 
 
 def _minted_run(root, run_id="ask-20261114T192247-8a366b"):

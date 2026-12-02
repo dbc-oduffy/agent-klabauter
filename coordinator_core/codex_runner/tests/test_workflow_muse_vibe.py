@@ -18,6 +18,7 @@ _FIXTURE = {"muse": "muse-exec.jsonl", "mistral": "vibe-streaming.jsonl"}
 
 @pytest.fixture
 def stub(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path))
     seen = []
     box = {"stdout": None, "returncode": 0}
 
@@ -67,7 +68,7 @@ def test_vibe_argv_and_last_assistant_reply(tmp_path, stub):
     call, = seen
     prompt = str(tmp_path / "art" / "prompt.txt")
     assert call["argv"] == ["/bin/vibe", "--prompt-file", prompt, "--output", "streaming", "--auto-approve", "--trust",
-                            *reduction("mistral", "code"), "--model", "mistral-large-4"]
+                            *reduction("mistral", "code"), "--model", "zai-glm-5-3", "--thinking", "high"]
     assert "--enabled-tools" in call["argv"]
     assert call["stdin"] == ""
 
@@ -81,8 +82,10 @@ def test_stage_argv_and_env_follow_the_profile_table(tmp_path, stub, backend, ag
     _run(tmp_path, backend, {"agentType": agent_type} if agent_type else {}, box=box)
     call = seen[-1]
     expected = list(reduction(backend, profile))
-    assert expected and call["argv"][-len(expected) - 2:-2] == expected
-    assert call["argv"][-2] == "--model"
+    model_at = call["argv"].index("--model")
+    assert expected and call["argv"][model_at - len(expected):model_at] == expected
+    if backend == "mistral":
+        assert "grep" not in call["argv"]
     assert all(call["env"].get(k) == v for k, v in reduction_env(backend, profile))
 
 
@@ -113,21 +116,41 @@ def test_tier_maps_to_native_model_and_effort_flags(tmp_path, stub):
     assert receipt["requested_model"] == "muse-wonder-1.0"
     _run(tmp_path, "mistral", {"model": "sonnet", "effort": "high"}, box=box)
     argv = seen[-1]["argv"]
-    assert argv[argv.index("--model") + 1] == "mistral-large-4"
+    assert argv[argv.index("--model") + 1] == "zai-glm-5-3"
     assert argv[argv.index("--thinking") + 1] == "high"
     receipt = json.loads((tmp_path / "art/process.json").read_text(encoding="utf-8"))
-    assert receipt["requested_model"] == "mistral-large-4"
+    assert receipt["requested_model"] == "zai-glm-5-3"
 
 
-@pytest.mark.parametrize("backend,fallback", [("muse", "muse-wonder-1.0"), ("mistral", "mistral-large-4")])
-def test_omitted_tier_runs_fallback_tier_and_omitted_effort_stays_with_the_cli(tmp_path, stub, backend, fallback):
+@pytest.mark.parametrize("backend,fallback", [("muse", "muse-wonder-1.0"), ("mistral", "zai-glm-5-3")])
+def test_omitted_tier_runs_fallback_tier(tmp_path, stub, backend, fallback):
     seen, box = stub
     _run(tmp_path, backend, box=box)
     argv = seen[-1]["argv"]
     assert argv[argv.index("--model") + 1] == fallback
-    assert "--reasoning-effort" not in argv and "--thinking" not in argv
+    if backend == "muse":
+        assert "--reasoning-effort" not in argv and "--thinking" not in argv
     receipt = json.loads((tmp_path / "art/process.json").read_text(encoding="utf-8"))
     assert receipt["resolved_tier"] == 2 and receipt["resolved_model"] == fallback
+
+
+@pytest.mark.parametrize("agent_type,requested,expected", [
+    ("coordinator:executor", None, "high"),
+    ("coordinator:sizing-scout", None, "low"),
+    ("coordinator:planner", None, "max"),
+    ("coordinator:code-reviewer", None, "max"),
+    ("coordinator:executor", "medium", "high"),
+    ("coordinator:code-reviewer", "xhigh", "max"),
+    ("coordinator:executor", "low", "low"),
+    ("coordinator:code-reviewer", "high", "high"),
+    ("coordinator:sizing-scout", "max", "max"),
+])
+def test_vibe_thinking_preserves_supported_effort_and_defaults_by_role(tmp_path, stub, agent_type, requested, expected):
+    seen, box = stub
+    _run(tmp_path, "mistral", {"agentType": agent_type, "effort": requested}, box=box)
+    argv = seen[-1]["argv"]
+    assert argv.count("--model") == argv.count("--thinking") == 1
+    assert argv[-4:] == ["--model", "zai-glm-5-3", "--thinking", expected]
 
 
 @pytest.mark.parametrize("backend,options,match", [
