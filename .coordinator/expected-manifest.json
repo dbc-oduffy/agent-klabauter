@@ -2983,9 +2983,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "2ff0671447fcd707116ce703223c355df351d8d5",
-    "coordinator_core/_engine_source_head": "b94a1c06f2a7e71f51bf4b9e5d87dbd06ba4ac3a",
-    "coordinator_core/_engine_stamp": "b94a1c06f2a7e71f51bf4b9e5d87dbd06ba4ac3a",
+    "coordinator_core/_engine_published_at": "99f97151c858598e64ccb0158c4dd7df5389162d",
+    "coordinator_core/_engine_source_head": "48367068bdc2667849fc99bf55baeba50ced3f8a",
+    "coordinator_core/_engine_stamp": "363bbeb42b5a2f79ce9794d5da726e786e2b3f67",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -5131,7 +5131,7 @@
     "coordinator_core/gem_inbox_apply.py": "03a4299356b53fb04171dc54837aea2ceb6d1a18",
     "coordinator_core/git/__init__.py": "917dcd7ce5909f75f60aef5bb599ed805ae45f18",
     "coordinator_core/git/action_guard.py": "fcde9de10c848cb0baa2f2946504cd64765ca0c6",
-    "coordinator_core/git/agent_provenance.py": "ff697e7a5e7c1a9e941e47b41bf2030f18f88feb",
+    "coordinator_core/git/agent_provenance.py": "790f178e4fd183d66b28a0f063d583dae082e7d7",
     "coordinator_core/git/argv_batch.py": "6800c4ceb688a7d2157141c273efb3b03ee4c070",
     "coordinator_core/git/call_io_scope.py": "c769bc760a7b06c6d08408fe8e217acae89e50fc",
     "coordinator_core/git/checkin_attrs.py": "f506ca24b3c136570e3437a090d77049cf1d7d3d",
@@ -5202,7 +5202,7 @@
     "coordinator_core/git/tests/conftest.py": "2405753d75f30a2732cc206415fb6596c76ea8c6",
     "coordinator_core/git/tests/test_action_guard_default_path.py": "143dc3d28f8daee9b0ae178caa5827f379731d46",
     "coordinator_core/git/tests/test_action_guard_staged_deletion.py": "19f7ac2a18101ca82db248b2aa73c47459d95280",
-    "coordinator_core/git/tests/test_agent_provenance.py": "5de0ee1f89589531089472ee53c59795ce06ff60",
+    "coordinator_core/git/tests/test_agent_provenance.py": "205b6a839483eb69b7ba665e38061545f37938c7",
     "coordinator_core/git/tests/test_append_reflog_deadline.py": "dd3ce5d01cdddab9c1d7f2b4e7aee2d6c0427b70",
     "coordinator_core/git/tests/test_attributes_call_read_through.py": "258bb9b61fb530bdd2d895411a687a2bf3fd94c1",
     "coordinator_core/git/tests/test_both_commit_routes_attach_both_trailers.py": "f45c566e8537c1ecde9c8cee89925df5a6a04288",
@@ -14853,5 +14853,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "375d312c810d62a910fd3a3192ac9282e5e1f177"
+  "source_head": "af99124f20ab55df652bf06e8b6b92397f1c7ae7"
 }

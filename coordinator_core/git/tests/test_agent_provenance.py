@@ -78,7 +78,7 @@ def test_strip_is_identity_without_agent_lines() -> None:
 
 def _closed(tmp_path, body: str = '{"closed_to_non_claude": true}') -> None:
     d = tmp_path / ".coordinator"
-    d.mkdir()
+    d.mkdir(parents=True, exist_ok=True)
     (d / "agent-admission.json").write_text(body, encoding="utf-8")
 
 
@@ -98,6 +98,22 @@ def test_advisory_open_marker_and_garbage(tmp_path: Path) -> None:
     assert ap.admission_advisory(tmp_path, p) is None
     (tmp_path / ".coordinator" / "agent-admission.json").write_text("[1]", encoding="utf-8")
     assert ap.admission_advisory(tmp_path, p) is None
+
+
+def test_advisory_admitted_vendors(tmp_path: Path) -> None:
+    """A closed marker naming its admitted non-Claude vendors silences their advisory
+    and keeps it for every other non-Claude vendor (the fleet's named-harness set
+    commits here as first-class EMs; an unknown vendor is still surfaced)."""
+    mistral = ap.AgentProvenance("mistral", "m", "unknown", "s")
+    codex = ap.AgentProvenance("codex", "m", "unknown", "s")
+    unknown = ap.AgentProvenance("someone-new", "m", "unknown", "s")
+    _closed(tmp_path, '{"closed_to_non_claude": true, "admitted_vendors": ["codex", "mistral"]}')
+    assert ap.admission_advisory(tmp_path, mistral) is None
+    assert ap.admission_advisory(tmp_path, codex) is None
+    assert "someone-new" in ap.admission_advisory(tmp_path, unknown)
+    other = tmp_path / "other"
+    _closed(other, '{"closed_to_non_claude": true, "admitted_vendors": "codex"}')  # wrong type: ignored
+    assert "codex" in ap.admission_advisory(other, codex)
 
 
 def test_grep_pattern_selects_by_vendor() -> None:
