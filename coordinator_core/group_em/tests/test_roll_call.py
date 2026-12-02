@@ -185,6 +185,13 @@ def test_render_ask_names_every_required_part():
     assert "hurry" not in roll_call.render_ask("rc-1")
 
 
+def test_render_ask_loop_line_is_fixed_interval_and_conditional():
+    line = next(
+        ln for ln in roll_call.render_ask("rc-1").splitlines() if ln.startswith("3. ")
+    )
+    assert "/loop 2h <goal>" in line
+
+
 def test_record_path_under_home_and_unsafe_id(tmp_path):
     assert roll_call.record_path("rc-1", tmp_path) == tmp_path / "roll-call" / "rc-1.json"
     for bad in ("../x", "a/b", "", "a b"):

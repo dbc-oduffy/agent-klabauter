@@ -200,7 +200,8 @@ def render_ask(
         "",
         "1. Prune your Tasks list: drop finished or stale items so it holds only live work.",
         "2. Refocus on your goals: re-read them and re-point the remaining work at them.",
-        "3. Set a long /loop so you keep working after you answer.",
+        "3. Only if you have work that needs a later check, run /loop 2h <goal> (fixed "
+        "interval, never a bare /loop); otherwise no loop.",
         "4. Reply with the groupem.roll_call_reply op (roll_call_id, session_key, goals, "
         "priority_goal_id, optional activity"
         + (", origin_box" if origin_box else "")

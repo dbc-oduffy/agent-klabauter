@@ -33,13 +33,15 @@ def repo(tmp_path, monkeypatch):
         (root / f"f{i}.txt").write_text("a\n" * 5)
     _git(root, "add", ".")
     _git(root, "commit", "-q", "-m", "base")
+    base = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+                          creationflags=_NO_WINDOW).stdout.strip()
     for i in range(3):
         (root / f"f{i}.txt").write_text("b\n" * 40)
     monkeypatch.setattr(nag.xs_lane_budget, "lane_path", lambda r, sid: tmp_path / "hub" / sid / "lane.json")
     # The dirt above is every session's own hand edit: the lane record attributes it to the caller.
     monkeypatch.setattr(
         nag.xs_lane_budget, "read_lane",
-        lambda r, sid: {"kind": "xs", "state": "open", "base_sha": "x", "paths": ["f0.txt", "f1.txt", "f2.txt"]},
+        lambda r, sid: {"kind": "xs", "state": "open", "base_sha": base, "paths": ["f0.txt", "f1.txt", "f2.txt"]},
     )
     monkeypatch.setattr(warp_fire, "nag_text", lambda sid, sizing_rel=None, state_dir=None, host=None, edit_size=None, edit_size_truncated=False: NAG)
     for key in ("COORDINATOR_AGENT_PROVIDER", "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_ROLE",
@@ -73,7 +75,7 @@ def test_zero_op_session_gets_advisory_then_throttled(monkeypatch, repo, host, e
     shim.mark_if_delivered(shim.take_pending_nag(), first)
     spawns = []
     real = subprocess.run
-    monkeypatch.setattr(nag.subprocess, "run", lambda *a, **k: spawns.append(a) or real(*a, **k))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: spawns.append(a) or real(*a, **k))
     second = shim.run(host, json.dumps(_payload(host, repo, "zero-op")))
     assert not _shows_nag(host, second), second
     assert spawns == []

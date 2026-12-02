@@ -211,7 +211,8 @@ def _nag_repo(root, session_id):
 
     lane = xs_lane_budget.lane_path(root, session_id)
     lane.parent.mkdir(parents=True, exist_ok=True)
-    lane.write_text(json.dumps({"kind": "xs", "state": "open", "base_sha": "x", "paths": names}), encoding="utf-8")
+    base = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, creationflags=flags).stdout.strip()
+    lane.write_text(json.dumps({"kind": "xs", "state": "open", "base_sha": base, "paths": names}), encoding="utf-8")
 
 
 def test_cold_process_grok_edit_delivers_the_nag_at_the_default_budget_within_it(tmp_path):

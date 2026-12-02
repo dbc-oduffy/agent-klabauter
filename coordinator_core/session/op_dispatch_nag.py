@@ -1,24 +1,26 @@
 """Cheap DIY-nag detector for a non-Claude EM's coordinator-invoke op dispatch.
 
-At most two git spawns per call (tracked diff, untracked listing), throttled per session.
-Advisory only: every failure returns None.
+Zero spawns: the edit is measured in-process by `xs_lane_budget.applied_changes`, throttled per
+session. Advisory only: every failure returns None.
 """
 
 from __future__ import annotations
 
-import subprocess
+import os
 import time
+import uuid
 from pathlib import Path
 from typing import Mapping, Optional
 
 from coordinator_core.session import xs_lane_budget
 
 THROTTLE_SECONDS = 30
-CHECK_SECONDS = 5  # bounds the git spawns a PreToolUse burst can cost; the nag window is separate
+CHECK_SECONDS = 5
 _STAMP_FILENAME = "op-dispatch-nag.stamp"
 _CHECK_STAMP_FILENAME = "op-dispatch-nag.checked"
 _SUBAGENT_ROLES = ("worker", "reviewer", "workflow-agent")
 _FAMILIES = ("codex", "grok", "agy", "mistral", "muse")
+_ENGINE_RECORD_PREFIXES = (".coordinator-local/", "state/")
 
 
 def caller_family(env: Mapping[str, str]) -> Optional[str]:
@@ -36,13 +38,14 @@ def caller_family(env: Mapping[str, str]) -> Optional[str]:
     return None
 
 
-def _own_paths(repo_root, session_id: str) -> list[str]:
+def _own_paths(repo_root, session_id: str, rec: Optional[dict] = None) -> list[str]:
     """Repo-relative paths the session's lane record holds: the hand edits attributed to this session.
 
     Absent or corrupt record, or a path outside the repo, contributes nothing: other sessions'
     dirt in the shared worktree is never this session's edit.
     """
-    rec = xs_lane_budget.read_lane(repo_root, session_id)
+    if rec is None:
+        rec = xs_lane_budget.read_lane(repo_root, session_id)
     if not rec or rec.get("corrupt"):
         return []
     out: list[str] = []
@@ -57,65 +60,26 @@ def _own_paths(repo_root, session_id: str) -> list[str]:
     return out
 
 
-def _measure(repo_root: str, paths: list[str]) -> tuple[int, int, bool]:
-    """(files, lines, truncated) of the uncommitted edit within `paths`: the tracked diff against HEAD plus untracked, non-ignored files.
+def _measure(repo_root: str, base_sha: str, paths: list[str]) -> tuple[int, int]:
+    """(files, lines) of the uncommitted edit within `paths` against `base_sha`, read in-process.
 
-    A binary row is a file with 0 lines. At most two git spawns, none for empty `paths`; the
-    untracked listing runs only while the tracked diff is still within the XS bound, and the count
-    stops once the bound is passed; `truncated` is true then, and files/lines are lower bounds.
-    `.coordinator-local` and `state/` are engine-written records (untracked until committed), never
-    a hand edit, so they are not counted.
+    A file absent at the base (untracked) counts all its lines; a binary file counts as a file.
+    `.coordinator-local` and `state/` are engine-written records, never a hand edit, so they are
+    not counted. No spawn, none for empty `paths`.
     """
     if not paths:
-        return 0, 0, False
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    literal = [f":(literal){p}" for p in paths]
-    proc = subprocess.run(
-        ["git", "-C", str(repo_root), "diff", "--numstat", "HEAD", "--", *literal],
-        capture_output=True, text=True, timeout=5, check=True, creationflags=flags,
-    )
-    files = lines = 0
-    for row in proc.stdout.splitlines():
-        parts = row.split("\t")
-        if len(parts) < 3:
-            continue
-        files += 1
-        for n in parts[:2]:
-            if n.isdigit():
-                lines += int(n)
-    if files > xs_lane_budget.BUDGET_FILES or lines > xs_lane_budget.BUDGET_LINES:
-        return files, lines, True
-    listing = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "--others", "--exclude-standard", "-z",
-         "--", *literal, ":(exclude).coordinator-local", ":(exclude)state"],
-        capture_output=True, timeout=5, check=True, creationflags=flags,
-    )
-    rows = [raw for raw in listing.stdout.split(b"\0") if raw]
-    for i, raw in enumerate(rows):
-        files += 1
-        lines += _untracked_lines(Path(repo_root) / raw.decode("utf-8", "surrogateescape"))
-        if files > xs_lane_budget.BUDGET_FILES or lines > xs_lane_budget.BUDGET_LINES:
-            return files, lines, i < len(rows) - 1
-    return files, lines, False
-
-
-def _untracked_lines(path: Path) -> int:
-    """Line count of an untracked file, read up to 1 MiB; binary, unreadable or non-regular is 0."""
-    try:
-        if not path.is_file():
-            return 0
-        with open(path, "rb") as fh:
-            data = fh.read(1 << 20)
-    except OSError:
-        return 0
-    if b"\0" in data[:8192]:
-        return 0
-    return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+        return 0, 0
+    kept = [p for p in paths if not p.startswith(_ENGINE_RECORD_PREFIXES)]
+    changes = xs_lane_budget.applied_changes(repo_root, {"base_sha": base_sha, "paths": kept}) if kept else []
+    return len(changes), sum(n for _rel, n in changes)
 
 
 def _within(stamp: Path, now: float, window: float) -> bool:
     try:
-        return now - float(stamp.read_text(encoding="ascii").strip()) < window
+        text = stamp.read_text(encoding="ascii").strip()
+        if not text:
+            return now - stamp.stat().st_mtime < window
+        return now - float(text) < window
     except (OSError, ValueError):
         return False
 
@@ -123,6 +87,40 @@ def _within(stamp: Path, now: float, window: float) -> bool:
 def _mark(stamp: Path, now: float) -> None:
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text(repr(now), encoding="ascii")
+
+
+def _claim(stamp: Path, now: float, window: float) -> bool:
+    """True for exactly one of any concurrent callers when no fresh stamp stands: the winner creates it exclusively.
+
+    A stale stamp is renamed away first, and only the caller whose rename took a stale file goes on to
+    create; a rename that took a fresh stamp (a peer claimed in between) loses.
+    """
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(stamp, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            if _within(stamp, now, window):
+                return False
+            grave = stamp.with_name(f"{stamp.name}.{uuid.uuid4().hex}")
+            try:
+                os.replace(stamp, grave)
+            except OSError:
+                return False
+            fresh = _within(grave, now, window)
+            if fresh:
+                try:
+                    os.link(grave, stamp)
+                except OSError:
+                    pass
+            grave.unlink(missing_ok=True)
+            if fresh:
+                return False
+            continue
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(repr(now))
+        return True
+    return False
 
 
 def mark_nag_emitted(repo_root, session_id: Optional[str]) -> None:
@@ -157,16 +155,15 @@ def advisory_for_dispatch(repo_root, session_id: Optional[str], env: Mapping[str
         now = time.time()
         # Trap: the nag window is stamped only on emit. Stamping it per check let an under-bound check
         # swallow the nag for the edit that crossed the bound moments later (grok C3, 2026-11-14).
-        if _within(stamp, now, THROTTLE_SECONDS) or _within(checked, now, CHECK_SECONDS):
+        if _within(stamp, now, THROTTLE_SECONDS) or not _claim(checked, now, CHECK_SECONDS):
             return None
-        _mark(checked, now)
-        files, lines, truncated = _measure(str(repo_root), _own_paths(repo_root, session_id))
+        rec = xs_lane_budget.read_lane(repo_root, session_id)
+        paths = _own_paths(repo_root, session_id, rec)
+        files, lines = _measure(str(repo_root), rec["base_sha"], paths) if paths else (0, 0)
         if files <= xs_lane_budget.BUDGET_FILES and lines <= xs_lane_budget.BUDGET_LINES:
             return None
         from coordinator_core import warp_fire
 
-        return warp_fire.nag_text(
-            session_id, host=family, edit_size=(files, lines), edit_size_truncated=truncated
-        ) or None
+        return warp_fire.nag_text(session_id, host=family, edit_size=(files, lines)) or None
     except Exception:
         return None

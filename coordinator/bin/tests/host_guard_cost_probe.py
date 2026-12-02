@@ -606,7 +606,8 @@ def prepare_nag_repo(root, session_id):
 
     lane = xs_lane_budget.lane_path(root, session_id)
     lane.parent.mkdir(parents=True, exist_ok=True)
-    lane.write_text(json.dumps({"kind": "xs", "state": "open", "base_sha": "x", "paths": names}), encoding="utf-8")
+    base = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, creationflags=NO_WINDOW).stdout.strip()
+    lane.write_text(json.dumps({"kind": "xs", "state": "open", "base_sha": base, "paths": names}), encoding="utf-8")
 
 
 def top_importtime(stderr_text, limit=10):

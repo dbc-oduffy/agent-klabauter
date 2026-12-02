@@ -302,12 +302,19 @@ def _degrade(host, cause, budget_secs, cpu_secs=None, stdin_text=None, engine_ro
 
 
 def _run_shim(host, stdin_text, engine_root, box) -> None:
+    """Worker body. Stamps box["phase"] (thread_start, import, run, done) and box["marks"] (perf_counter at
+    thread start, import done, run done) so a timeout row can name where the wall went."""
+    marks = box.setdefault("marks", {})
+    marks["thread_started"] = time.perf_counter()
+    box["phase"] = "import"
     try:
         shim = _load_shim(engine_root)
     except Exception as exc:
         box["cause"] = "import_error"
         box["detail"] = _exc_detail(exc)
         return
+    marks["imported"] = time.perf_counter()
+    box["phase"] = "run"
     try:
         take = getattr(shim, "take_pending_nag", None)
         take_eval = getattr(shim, "take_evaluation", None)
@@ -320,9 +327,27 @@ def _run_shim(host, stdin_text, engine_root, box) -> None:
             box["nag"] = take()
             box["shim"] = shim
         box["evaluation"] = take_eval() if take_eval else None
+        marks["ran"] = time.perf_counter()
+        box["phase"] = "done"
     except Exception as exc:
         box["cause"] = "run_error"
         box["detail"] = _exc_detail(exc)
+
+
+def _timeout_detail(box, t0, now) -> dict:
+    """Timeout-row detail: `phase` the worker was in at expiry (thread_start when it never ran) and the ms spent
+    reaching each mark, measured from `t0` (worker.start); a phase still open is measured up to `now`."""
+    phase = box.get("phase") or "thread_start"
+    marks = dict(box.get("marks") or {})
+    ms = lambda a, b: round((b - a) * 1000, 1)
+    started = marks.get("thread_started")
+    imported = marks.get("imported")
+    detail = {"phase": phase, "thread_start_ms": ms(t0, started if started is not None else now)}
+    if started is not None:
+        detail["import_ms"] = ms(started, imported if imported is not None else now)
+    if imported is not None:
+        detail["run_ms"] = ms(imported, marks.get("ran", now))
+    return detail
 
 
 def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pending=None) -> tuple:
@@ -349,11 +374,12 @@ def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pendin
     box = {}
     worker = threading.Thread(target=_run_shim, args=(host, stdin_text, engine_root, box), daemon=True)
     try:
+        t0 = time.perf_counter()
         worker.start()
         worker.join(budget_secs)
         cpu_secs = round(time.process_time() - cpu0, 4)
         if worker.is_alive():
-            return degrade("timeout", cpu_secs)
+            return degrade("timeout", cpu_secs, _timeout_detail(box, t0, time.perf_counter()))
         if "cause" in box:
             return degrade(box["cause"], cpu_secs, box.get("detail"))
         answer = box.get("answer")
