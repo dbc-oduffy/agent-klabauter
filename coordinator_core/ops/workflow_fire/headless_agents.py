@@ -414,7 +414,22 @@ def _first_json_value(text: str, *, strict: bool = True, trailing_prose_only: bo
     except json.JSONDecodeError as exc:
         if trailing_prose_only and exc.msg == "Extra data" and not text[exc.pos].isalpha():
             raise
-        return json.JSONDecoder(strict=strict).raw_decode(text.lstrip())[0]
+        # First-candidate decode from the first "{": zai-glm workers open the
+        # reply with narration and end with the JSON verdict ("Sidecar written...
+        # Final result:\n\n{...}" burned fire 7045dfa0, plan-prep-gate agent 4);
+        # the JSON-leading and trailing-prose shapes still parse. Only the FIRST
+        # candidate is tried -- walking further would rescue a schema-passing
+        # inner object out of a genuinely malformed reply (the shape live fire
+        # 53662a32 reasks on), so a candidate that fails to decode raises the
+        # original error and the repair re-ask keeps its shape.
+        stripped = text.lstrip()
+        start = stripped.find("{")
+        if start != -1:
+            try:
+                return json.JSONDecoder(strict=strict).raw_decode(stripped, start)[0]
+            except ValueError:
+                pass
+        raise
 
 
 def run_agent(

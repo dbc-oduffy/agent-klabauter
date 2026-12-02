@@ -118,12 +118,13 @@ def test_invalid_worker_schema_fails(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_first_json_value_tolerates_trailing_prose(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A reply that appends prose after the complete JSON blob parses to the blob
     (first-JSON-value), never a fatal "Extra data" -- burned live mistral fire 9d454f0f
-    (lo-10 re-probe run ask-20261202T191428-0a7d3e). Prose-before or a truncated blob
-    still raises, so the codex repair re-ask and the loud AgentFailed keep their shape."""
+    (lo-10 re-probe run ask-20261202T191428-0a7d3e); narration opening a reply that
+    ends with the JSON verdict parses too (first-candidate decode, fire 7045dfa0).
+    A truncated blob or a reply with no complete value still raises, so the codex
+    repair re-ask and the loud AgentFailed keep their shape."""
     assert headless_agents._first_json_value('{"arm": "a"}') == {"arm": "a"}
     assert headless_agents._first_json_value('{"arm": "a"}\nDone as asked.') == {"arm": "a"}
-    with pytest.raises(ValueError):
-        headless_agents._first_json_value("prose before {\"arm\": \"a\"}")
+    assert headless_agents._first_json_value('prose before {"arm": "a"}') == {"arm": "a"}
     with pytest.raises(ValueError):
         headless_agents._first_json_value('{"arm": "a"')
 
@@ -871,6 +872,16 @@ def test_codex_runner_route_tolerates_trailing_prose_after_the_json_blob(tmp_pat
     assert got == {"arm": "a", "n": 1} and count.read_text() == "1"
 
 
+def test_first_json_value_walks_candidates_past_leading_narration() -> None:
+    """A zai-glm worker reply that OPENS with narration and ENDS with the JSON verdict
+    parses to the verdict (fire 7045dfa0, plan-prep-gate agent 4, burned "Expecting
+    value: line 1 column 1 (char 0)"); a reply with no complete value still raises."""
+    burned = 'Sidecar written. A guard WARN fired. Final result:\n\n{"verdict": "PREPPED"}'
+    assert headless_agents._first_json_value(burned, strict=False, trailing_prose_only=True) == {"verdict": "PREPPED"}
+    with pytest.raises(ValueError):
+        headless_agents._first_json_value('a { stray brace and no verdict at all')
+
+
 def test_clamp_max_length_truncates_over_long_capped_strings() -> None:
     """The pinned return-tldr caps (decisions[].item 200, anchor 240) burned headless
     mistral EM starts when zai-glm wrote 300+ char decision prose; the clamp normalizes
@@ -902,9 +913,10 @@ def test_mistral_schema_reply_clamps_an_over_long_capped_field(tmp_path, monkeyp
 
 @pytest.mark.parametrize(("reply", "error"), [
     ('  {"ok": true}\nReview prep completed.', None),
-    ('Review prep completed.\n{"ok": true}', "Expecting value"),
+    ('Review prep completed.\n{"ok": true}', None),
+    ('Sidecar written. A guard WARN fired. Final result:\n\n{"ok": true}', None),
     ('{"ok": "yes"}\n{"ok": true}', "is not of type 'boolean'"),
-], ids=["trailing-narration", "leading-prose", "invalid-first-object"])
+], ids=["trailing-narration", "leading-prose", "narration-wrapped-verdict", "invalid-first-object"])
 def test_mistral_schema_reply_uses_the_leading_value(tmp_path, monkeypatch, reply, error):
     event = {"type": "message", "role": "assistant", "sessionId": "vibe-session",
              "content": [{"type": "text", "text": reply}]}
