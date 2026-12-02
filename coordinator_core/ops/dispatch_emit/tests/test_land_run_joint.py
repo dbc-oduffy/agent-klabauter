@@ -375,3 +375,17 @@ def test_an_ignored_record_scratch_path_in_a_withheld_set_never_blocks_the_landi
     reply = _land(repo, [A, B])
     assert reply["committed"] is True, reply
     assert scratch not in _commit_files(repo, reply["sha"])
+
+
+def test_a_tracked_run_record_with_an_unwritten_print_never_blocks_the_landing(repo, leg):
+    record = "state/warp/" + A + "-earlier/halted.json"
+    (repo / record).parent.mkdir(parents=True, exist_ok=True)
+    (repo / record).write_text("{}\n", encoding="utf-8", newline="\n")
+    _git(repo, "add", "--", record)
+    _git(repo, "commit", "-q", "-m", "record")
+    _pair(repo, _edit(BASE, 1, "A"), _edit(BASE, 8, "B"), _edit(_edit(BASE, 1, "A"), 8, "B"))
+    (repo / record).write_text('{"status": "halted"}\n', encoding="utf-8", newline="\n")
+    halted_withheld_index.add_run(repo, A, [SHARED, "a.py", record])
+    reply = _land(repo, [A, B])
+    assert reply["committed"] is True, reply
+    assert record not in _commit_files(repo, reply["sha"])

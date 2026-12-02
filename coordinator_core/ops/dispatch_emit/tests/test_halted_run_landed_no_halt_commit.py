@@ -58,11 +58,11 @@ def _assert_recorded(out: dict, sha: str, kind: str) -> None:
 
 def test_co_tenant_halted_run_with_no_halt_commit_records_landed_against_its_halt(repo):
     root, sha = repo
-    rd = _ran(root, **{"overlay-verdict.json": {"zero_run_cause": "co_tenant_dependency_on_halted_run", "verdict": "red"}})
+    rd = _ran(root, **{"overlay-verdict.json": {"zero_run_cause": "co_tenant_dependency", "verdict": "red"}})
     out = op._handler({"run_id": RUN, "sha": sha}, root)
-    _assert_recorded(out, sha, "co_tenant_dependency_on_halted_run")
+    _assert_recorded(out, sha, "co_tenant_dependency")
     marker = json.loads((rd / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
-    assert marker["status"] == halted_run.STATUS_LANDED and marker["halted"] == "co_tenant_dependency_on_halted_run"
+    assert marker["status"] == halted_run.STATUS_LANDED and marker["halted"] == "co_tenant_dependency"
     assert marker["sha"] == sha
 
 

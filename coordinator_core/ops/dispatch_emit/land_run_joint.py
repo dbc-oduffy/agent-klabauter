@@ -226,6 +226,12 @@ def _unchanged_base_blob(root: Path, common: Path, run_id: str, path: str, head)
     return True, sha
 
 
+#: Run record dirs (`ask_contract.record_dir`). trap: a halted run's withheld set carries every record file it
+#: and its earlier attempts wrote, mostly with a print whose blob was never written; each run's halt-record commit
+#: lands them, so a joint code landing never composes one.
+_RUN_RECORD_PREFIXES = ("state/warp/", "scratch/warp/")
+
+
 def _ignored(root: Path, paths: set) -> set:
     """The untracked `paths` git ignores, one spawn; a tracked path is never reported ignored.
 
@@ -256,10 +262,10 @@ def _plan(root: Path, ids: list) -> tuple:
             return None, _refuse(f"{run_id} has no halted-withheld index entry", REFUSED_RUN, run_id=run_id)
         withheld[run_id] = {_norm(p) for p in entry.paths}
         union |= withheld[run_id] | {_norm(p) for p in entry.declared}
-    ignored = _ignored(root, union)
-    if ignored:
-        union -= ignored
-        withheld = {run_id: paths - ignored for run_id, paths in withheld.items()}
+    dropped = {p for p in union if p.startswith(_RUN_RECORD_PREFIXES)} | _ignored(root, union)
+    if dropped:
+        union -= dropped
+        withheld = {run_id: paths - dropped for run_id, paths in withheld.items()}
     head = HeadView(root, union)
     common = resolve_git_common_dir(root)
     composed: dict = {}
