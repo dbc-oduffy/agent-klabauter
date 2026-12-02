@@ -913,6 +913,75 @@ def test_grok_adoption_refusal_stays_unresolved(tmp_path: Path, grok_em, seen) -
     assert seen == []
 
 
+VENDOR_SID = "22222222-3333-4444-5555-666666666666"
+
+
+@pytest.fixture
+def vendor_em(monkeypatch: pytest.MonkeyPatch):
+    """An authenticated EM session whose carrier env names its vendor (the Mistral Vibe EM shape)."""
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.session import external_registry
+
+    state = {"role": "em", "vendor": "mistral", "row": None}
+    carried = {"COORDINATOR_AGENT_SESSION": VENDOR_SID, "COORDINATOR_AGENT_VENDOR": state["vendor"]}
+
+    def env() -> dict[str, str]:
+        carried["COORDINATOR_AGENT_VENDOR"] = state["vendor"]
+        return dict(carried)
+
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", env)
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(VENDOR_SID, state["role"], env()))
+    monkeypatch.setattr(external_registry, "lookup", lambda *a: state["row"])
+    return state
+
+
+def test_vendor_em_own_session_id_omitting_caller_and_backend_mints_a_run(tmp_path: Path, vendor_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": VENDOR_SID, "fire": False}, tmp_path)
+    assert "refused" not in result and result["run_id"] == "run-abc123"
+    assert result["fire_params"]["backend"] == "mistral" and result["fire_params"]["caller_session_id"] == VENDOR_SID
+    assert seen[0]["session_id"] == VENDOR_SID
+
+
+def test_vendor_em_omitting_session_and_caller_resolves_the_vendor_family(tmp_path: Path, vendor_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
+    assert "refused" not in result and result["fire_params"]["backend"] == "mistral"
+    assert result["fire_params"]["caller_session_id"] == VENDOR_SID
+    assert seen[0]["session_id"] == VENDOR_SID
+
+
+def test_unknown_vendor_still_gets_the_identity_refusal(tmp_path: Path, vendor_em, seen) -> None:
+    vendor_em["vendor"] = "gemini"
+    vendor_em["row"] = {"session_id": VENDOR_SID, "provider": "mistral", "role": "em"}
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": VENDOR_SID, "fire": False}, tmp_path)
+    assert result["refused"] == "bad-request" and "Identity unresolved" in result["reason"]
+    assert seen == []
+
+
+def test_unauthenticated_session_still_gets_the_identity_refusal(tmp_path: Path, vendor_em, seen) -> None:
+    vendor_em["role"] = "unknown"
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": VENDOR_SID, "fire": False}, tmp_path)
+    assert result["refused"] == "bad-request" and "Identity unresolved" in result["reason"]
+    assert seen == []
+
+
+def test_vendor_identity_is_not_filled_for_another_sessions_claim(tmp_path: Path, vendor_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": "another-session", "fire": False}, tmp_path)
+    assert result["refused"] == "bad-request" and "Identity unresolved" in result["reason"]
+    assert seen == []
+
+
+def test_registry_provider_names_the_family_when_no_vendor_is_carried(tmp_path: Path, vendor_em, seen) -> None:
+    vendor_em["vendor"] = ""
+    vendor_em["row"] = {"session_id": VENDOR_SID, "provider": "mistral", "role": "em"}
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": VENDOR_SID, "fire": False}, tmp_path)
+    assert "refused" not in result and result["fire_params"]["backend"] == "mistral"
+
+
+def test_explicit_caller_is_never_replaced_by_the_vendor(tmp_path: Path, vendor_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": VENDOR_SID, "caller": "grok-em", "fire": False}, tmp_path)
+    assert "refused" not in result and result["fire_params"]["backend"] == "grok"
+
+
 def test_missing_caller_refusal_names_the_family_em_value(params, seen) -> None:
     del params["caller"]
     result = _dispatch(params)

@@ -862,6 +862,36 @@ def test_codex_runner_route_names_the_parse_failure_after_one_reask(tmp_path: Pa
     assert count.read_text() == "2"
 
 
+def test_codex_runner_route_tolerates_trailing_prose_after_the_json_blob(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The non-structured-reply parse site (workflow.py, strict=False branch) extracts
+    the first JSON value: trailing prose after the blob burned mistral fire 88564ff9."""
+    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": 1} Done as asked.'])
+    got = agents.run_agent("commit", {"schema": _ARM_SCHEMA, "label": "halt-commit"}, repo_root=tmp_path,
+                           artifact_dir=tmp_path / "a")
+    assert got == {"arm": "a", "n": 1} and count.read_text() == "1"
+
+
+@pytest.mark.parametrize(("reply", "error"), [
+    ('  {"ok": true}\nReview prep completed.', None),
+    ('Review prep completed.\n{"ok": true}', "Expecting value"),
+    ('{"ok": "yes"}\n{"ok": true}', "is not of type 'boolean'"),
+], ids=["trailing-narration", "leading-prose", "invalid-first-object"])
+def test_mistral_schema_reply_uses_the_leading_value(tmp_path, monkeypatch, reply, error):
+    event = {"type": "message", "role": "assistant", "sessionId": "vibe-session",
+             "content": [{"type": "text", "text": reply}]}
+    script = tmp_path / "vibe.py"
+    script.write_text(f"print({json.dumps(event)!r})\n", encoding="utf-8")
+    monkeypatch.setattr(agents, "_resolve_family_cli", lambda _family: [sys.executable, str(script)])
+
+    options = {"schema": SCHEMA}
+    kwargs = {"repo_root": tmp_path, "artifact_dir": tmp_path / "agent", "backend": "mistral"}
+    if error:
+        with pytest.raises(agents.AgentFailed, match=f"mistral returned no schema-valid result: .*{error}"):
+            agents.run_agent("Review prep", options, **kwargs)
+    else:
+        assert agents.run_agent("Review prep", options, **kwargs) == {"ok": True}
+
+
 def test_native_policy_denial_is_typed_with_tool_command_decision(tmp_path):
     (tmp_path / "stderr.txt").write_text(
         "permission required: Execute `Get-Item r.md | Select-Object Length, Full… was not run, "

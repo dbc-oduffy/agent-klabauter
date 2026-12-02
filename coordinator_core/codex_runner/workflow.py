@@ -54,7 +54,7 @@ from coordinator_core.agent_pipe.model_tiers import (
     ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, effort_for_role, resolve,
 )
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
-from coordinator_core.ops.workflow_fire.headless_agents import fill_omitted_nullable, unwrap_rpc_envelope
+from coordinator_core.ops.workflow_fire.headless_agents import fill_omitted_nullable, unwrap_rpc_envelope, _first_json_value
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core._settings_home import settings_home
 from coordinator_core.locked_write import LockTimeout, held_lock
@@ -2173,15 +2173,19 @@ def run_agent(
                     raise AgentFailed(cancelled)
             text = _family_text(backend, artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt",
                                 _declared_artifacts(prompt, repo_root) if schema is None else None)
-            if schema is not None:
-                value = (_grok_schema_value(
-                    (artifact_dir / "stdout.jsonl").read_text(encoding="utf-8", errors="replace"), text, schema,
-                ) if backend == "grok" else _trailing_json(text))
-            else:
+            if schema is None:
                 value = text
+            elif backend == "grok":
+                value = _grok_schema_value(
+                    (artifact_dir / "stdout.jsonl").read_text(encoding="utf-8", errors="replace"), text, schema,
+                )
+            elif backend == "mistral":
+                value = _first_json_value(text)
+            else:
+                value = _trailing_json(text)
         else:
             text = last.read_text(encoding="utf-8")
-            value = json.loads(text, strict=False) if schema is not None else text
+            value = _first_json_value(text, strict=False, trailing_prose_only=True) if schema is not None else text
             if codex_gate:
                 value = _bind_gate_manifest_digest(
                     _gate_envelope_result(value), repo_root, options.get("gateManifestRunId"),

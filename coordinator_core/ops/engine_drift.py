@@ -302,7 +302,7 @@ def probe_engine_drift(engine_dir: Optional[Path] = None) -> dict:
     """
     from coordinator_core.engine_root import engine_source_root
 
-    engine_dir = engine_dir if engine_dir is not None else Path(__file__).resolve().parent.parent
+    engine_dir = engine_dir if engine_dir is not None else Path(__file__).resolve().parents[2]
     ident = engine_identity(engine_dir)
     head = resolve_engine_source_head(engine_dir)._replace(sha=ident.sha)
     floor = MIN_KNOWN_GOOD_SHA

@@ -378,17 +378,14 @@ def _reask_unparsable(exc, last, prompt, options, schema, repo_root, artifact_di
         raise AgentFailed(f"{failure} (one repair re-ask also failed: {second})") from exc
 
 
-def _first_json_value(text: str) -> Any:
-    """The first complete JSON value in `text`: strict `json.loads`, else
-    `raw_decode` over the leading blob. Trailing prose after the JSON blob is a
-    benign model quirk, never a parse failure -- a strict decode there burned a live
-    mistral fire on "Extra data" (run ask-20261202T191428-0a7d3e). Leading garbage
-    (no complete leading value) still raises, so the codex-only repair re-ask path
-    and the loud AgentFailed for genuinely broken replies both keep their shape."""
+def _first_json_value(text: str, *, strict: bool = True, trailing_prose_only: bool = False) -> Any:
+    """Decode the leading JSON value, optionally requiring a letter to start any suffix."""
     try:
-        return json.loads(text)
-    except ValueError:
-        return json.JSONDecoder().raw_decode(text.lstrip())[0]
+        return json.loads(text, strict=strict)
+    except json.JSONDecodeError as exc:
+        if trailing_prose_only and exc.msg == "Extra data" and not text[exc.pos].isalpha():
+            raise
+        return json.JSONDecoder(strict=strict).raw_decode(text.lstrip())[0]
 
 
 def run_agent(

@@ -5,7 +5,7 @@ Wire params: `ask` xor `sizing`; `ask_source` ("pm" | "relayed", required with `
 `caller` (identity string) required; absolute `cwd` defaults to the op's repo root when omitted. A
 launcher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent,
 `COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`
-from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and a verified interactive Muse, Grok or Vibe EM may omit its session and caller. An identity left unresolved is refused once, naming every missing field. Optional
+from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and a verified interactive Muse, Grok or Vibe EM may omit its session and caller. An authenticated EM session whose carried vendor names a backend family (`COORDINATOR_AGENT_VENDOR`, or the registry row's provider when it carries none) may likewise omit `caller`; the backend then follows the family. An identity left unresolved is refused once, naming every missing field. Optional
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
 `em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
@@ -114,6 +114,36 @@ def _interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str]
     return None
 
 
+def _vendor_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
+    """(session id, backend family) named by an authenticated EM session's own vendor, else None.
+
+    The parity leg for a native EM (e.g. a Mistral Vibe harness) carrying no MUSE/GROK/VIBE
+    binding: the session must resolve through `caller_principal` as an EM, a claimed session id
+    must equal it, and the family is the carried `COORDINATOR_AGENT_VENDOR` or, when the caller
+    carries none, the registry row's provider. A carried vendor that names no backend family
+    governs and leaves the identity unresolved, as does a caller that is not an EM.
+    """
+    from coordinator_core.ops.workflow_fire.authority import caller_principal
+
+    principal = caller_principal(str(repo_root) if repo_root else None)
+    if not principal.session_id or principal.role != "em":
+        return None
+    if claimed_sid is not None and claimed_sid != principal.session_id:
+        return None
+    vendor = principal.env.get("COORDINATOR_AGENT_VENDOR")
+    if not (isinstance(vendor, str) and vendor.strip()):
+        try:
+            from coordinator_core.session import external_registry
+
+            row = external_registry.lookup(principal.session_id)
+        except (ImportError, OSError, ValueError, TypeError):
+            row = None
+        vendor = row.get("provider") if isinstance(row, dict) else None
+    if isinstance(vendor, str) and vendor in BACKENDS:
+        return principal.session_id, vendor
+    return None
+
+
 def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
     """Resolve an omitted identity from a bound launch grant, native Codex or an interactive EM."""
     from coordinator_core.session.caller_env import effective_caller_env
@@ -125,6 +155,10 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
                 interactive = _interactive_em_family(repo_root, sid.strip())
                 if interactive:
                     params = dict(params, caller=f"{interactive[1]}-em")
+                else:
+                    vendor = _vendor_em_family(repo_root, sid.strip())
+                    if vendor:
+                        params = dict(params, caller=f"{vendor[1]}-em")
             elif raw_sid := effective_caller_env().get("VIBE_SESSION_ID"):
                 binding = _interactive_vibe_binding(repo_root, raw_sid)
                 if binding is not None and sid.strip() == binding[0]:
@@ -150,7 +184,7 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
             return params
         family = "codex"
     else:
-        interactive = _interactive_em_family(repo_root)
+        interactive = _interactive_em_family(repo_root) or _vendor_em_family(repo_root)
         if interactive is None:
             return params
         env_sid, family = interactive
