@@ -2983,9 +2983,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "bc05d4469f07873baa079a8861f09614324673e6",
-    "coordinator_core/_engine_source_head": "3f5f86c14eb6ef17206be24ebbeb6dbb2e0f2312",
-    "coordinator_core/_engine_stamp": "3f5f86c14eb6ef17206be24ebbeb6dbb2e0f2312",
+    "coordinator_core/_engine_published_at": "b90adc043e2decfc87a9426a54b6346adf977b7c",
+    "coordinator_core/_engine_source_head": "1cdc3ea4276fb159edcc1c6d34f808d7a08204d8",
+    "coordinator_core/_engine_stamp": "1cdc3ea4276fb159edcc1c6d34f808d7a08204d8",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -6173,7 +6173,7 @@
     "coordinator_core/install/dep_check.py": "51045613b09d0a9793d40aa2a893e3173bc5ccb8",
     "coordinator_core/install/derive_worker_cap.py": "80922659d99f32796eb4e63caca02249504295c9",
     "coordinator_core/install/detect_test_cmd.py": "f0809897ec6095a7ea106c1c5065976d88b1cd97",
-    "coordinator_core/install/door_install.py": "bf29a00398a3e661d787526708704f78c057f87b",
+    "coordinator_core/install/door_install.py": "e7c04eb38ae87a7032f8e06459afcfb2106be90a",
     "coordinator_core/install/door_install_posix_build.py": "19420761e8630690075ca55840e1048e24577e8e",
     "coordinator_core/install/door_launch_probe.py": "93ac332c67f6bb787e937bf063606bd9c97dbc8d",
     "coordinator_core/install/door_route_signal.py": "af913548db580907c4ef80081be20b005ff4aeb2",
@@ -6304,7 +6304,7 @@
     "coordinator_core/install/tests/test_door_drift_gate.py": "21acb10f4beeb3f18bca7de3553b7c50300ec81b",
     "coordinator_core/install/tests/test_door_image_currency.py": "3adc0d4c2d3d0ee65fbfa2d7b7943c96a006b2bc",
     "coordinator_core/install/tests/test_door_image_needs_an_engine_entrypoint.py": "b7f045ab68667011cdb245e63c1bab116adcc3e2",
-    "coordinator_core/install/tests/test_door_install.py": "b7c151fab52d886f0f349a7afa00d20f79f9f1e5",
+    "coordinator_core/install/tests/test_door_install.py": "47c0446e6d4f52bcb72e775f68ae4706a21835b3",
     "coordinator_core/install/tests/test_door_install_locked_image_rename.py": "2af4fb0311812080c6e4f8ce6a7c81472f2fd3ae",
     "coordinator_core/install/tests/test_door_install_posix_build.py": "1fabc23a0fda9f1a7a40ef85716c6a6a2593d0f4",
     "coordinator_core/install/tests/test_door_install_posix_route.py": "5acf12b6304f8ee12164baa1f23f8650c2b25a68",
@@ -14857,5 +14857,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "c5e8de387076b77fd09ba6906b2798c63bf8fc37"
+  "source_head": "a9f0021beb8cea4abeb7e965d37af35049282e9b"
 }

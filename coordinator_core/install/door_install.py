@@ -956,6 +956,19 @@ def _remove_shadowing_forwarder_siblings(bin_dst: Path) -> "list[Path]":
     return removed
 
 
+def _land_record(source: Path, dest: Path) -> None:
+    """Makes `dest` describe the image just installed beside it: copies `source` over it, or
+    removes `dest` when `source` is absent so a record of the replaced image never outlives it."""
+    if source.exists():
+        shutil.copy2(source, dest)
+        return
+    print(f"[door-install] WARNING: no prebuilt provenance at {source} -- installing without one", file=sys.stderr)
+    try:
+        dest.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def _install_windowless_image(bin_dst: Path, image: Path, provenance: Path) -> None:
     """Lands the windowless twin and its provenance beside the door. A source
     that does not exist is skipped with a warning: the `hook-run` slot then
@@ -968,8 +981,7 @@ def _install_windowless_image(bin_dst: Path, image: Path, provenance: Path) -> N
         return
     dest = windowless_image_path(bin_dst)
     _replace_possibly_running_image(image, dest)
-    if provenance.exists():
-        shutil.copy2(provenance, bin_dst / (WINDOWLESS_IMAGE_NAME + ".provenance.json"))
+    _land_record(provenance, bin_dst / (WINDOWLESS_IMAGE_NAME + ".provenance.json"))
 
 
 LaunchProbe = Callable[[Path], "tuple[bool, str]"]
@@ -1298,7 +1310,7 @@ def install_door(
                 _gate_on_launch(_PREBUILT_DOOR_EXE)
                 _replace_possibly_running_image(_PREBUILT_DOOR_EXE, dest_exe)
                 print(f"[door-install] copied prebuilt {_PREBUILT_DOOR_EXE} -> {dest_exe}")
-                shutil.copy2(_PREBUILT_PROVENANCE, dest_provenance)
+                _land_record(_PREBUILT_PROVENANCE, dest_provenance)
                 _install_windowless_image(bin_dst, _PREBUILT_WINDOWLESS_EXE, _WINDOWLESS_PREBUILT_PROVENANCE)
             else:
                 from coordinator_core.temp_layout import managed_temp_dir
@@ -1322,27 +1334,10 @@ def install_door(
             _gate_on_launch(_PREBUILT_DOOR_EXE)
             _replace_possibly_running_image(_PREBUILT_DOOR_EXE, dest_exe)
             print(f"[door-install] copied prebuilt {_PREBUILT_DOOR_EXE} -> {dest_exe}")
+            # invariant: the door's record is rewritten before the windowless twin, so a twin
+            # failure cannot leave the new image beside the old record.
+            _land_record(_PREBUILT_PROVENANCE, dest_provenance)
             _install_windowless_image(bin_dst, _PREBUILT_WINDOWLESS_EXE, _WINDOWLESS_PREBUILT_PROVENANCE)
-            if _PREBUILT_PROVENANCE.exists():
-                shutil.copy2(_PREBUILT_PROVENANCE, dest_provenance)
-            else:
-                # A missing prebuilt sidecar next to a present prebuilt exe used
-                # to be a SILENT skip while the exe copy above is unconditional
-                # -- that asymmetry is exactly how a destination keeps a stale
-                # record: the binary changes, nothing tells the sidecar to. A
-                # record describing a different binary is worse than no record
-                # at all, so any pre-existing destination sidecar is removed
-                # rather than left to misdescribe the binary this call just
-                # installed.
-                print(
-                    f"[door-install] WARNING: no prebuilt provenance at "
-                    f"{_PREBUILT_PROVENANCE} -- installing without one",
-                    file=sys.stderr,
-                )
-                try:
-                    dest_provenance.unlink()
-                except FileNotFoundError:
-                    pass
         else:
             door_build.build(engine_root, output=dest_exe)
             _gate_on_launch(dest_exe)
