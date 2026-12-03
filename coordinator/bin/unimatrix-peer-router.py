@@ -3656,6 +3656,8 @@ class Router:
                 transport = await self._transport_face(source, to)
             self._transport_started(transport)
             content = f"[{source} via Unimatrix transport] {text}"
+            if self._daemon_addressed_identity(source):
+                content += f"\n[reply to this Codex at its listed address: unimatrix-send --to {source}]"
             box = _contract().local_box()
             route, repo = self._sender_route(source, rows)
             stamped = (far_session_name(route) if far else route) or transport
@@ -3676,7 +3678,7 @@ class Router:
         finally:
             if transport is not None:
                 self._transport_done(transport)
-        self.log("SENT-TRANSPORT", source, "->", to, frame["msg_id"])
+        self.log("SENT-TRANSPORT", source, "->", to, frame["msg_id"], "face", transport, "endpoint", endpoint)
         return {"ok": True, "msg_id": frame["msg_id"], "sender": transport, "written": True, **_receipt(reached, frame, far)}
 
     def _is_face_target(self, transport, sender, sender_endpoint):

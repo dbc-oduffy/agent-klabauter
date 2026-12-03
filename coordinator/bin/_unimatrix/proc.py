@@ -871,10 +871,23 @@ def codex_holder_live(row, pid_alive_fn=None, proc_start_fn=None, presence_held_
     if not isinstance(evidence, Path):
         return evidence
     holders = (lock_pids_fn or lock_holder_pids)(evidence)
-    return any((cli_fn or codex_cli_process)(pid) for pid in holders or ())
+    return any((cli_fn or codex_cli_process)(pid) or _is_recorded_shared_daemon(row, pid, proc_start_fn, argv_fn)
+               for pid in holders or ())
 
 
-def codex_holders_live(peers):
+def _is_recorded_shared_daemon(row, pid, proc_start_fn=None, argv_fn=None) -> bool:
+    """True when `pid` is the row's recorded managed app-server daemon, birth-verified, holding its thread lock."""
+    recorded = row.get("codexPid")
+    birth = row.get("codexProcStart")
+    if type(recorded) is not int or pid != recorded or not birth:
+        return False
+    if (proc_start_fn or proc_start)(pid) != birth:
+        return False
+    argv = (argv_fn or _process_argv)(pid) or []
+    return "app-server" in argv[1:] and "--managed-daemon" in argv[1:]
+
+
+def codex_holders_live(peers) -> dict:
     """Resolve one operation's named rows, surveying only locks still needing holder evidence."""
     if len(peers) <= 1 or sys.platform == "win32":
         return {name: codex_holder_live(peer) for name, peer in peers.items()}
@@ -891,8 +904,8 @@ def codex_holders_live(peers):
         for pid in pids or ():
             if pid not in cli:
                 cli[pid] = codex_cli_process(pid)
-        live = any(cli[pid] for pid in pids or ())
-        results.update(dict.fromkeys(unresolved[path], live))
+        for name in unresolved[path]:
+            results[name] = any(cli[pid] or _is_recorded_shared_daemon(peers[name], pid) for pid in pids or ())
     return results
 
 
