@@ -2651,21 +2651,25 @@ def _rerun_stale_then_rejudge(
     manifest_data: object, plan_text: Optional[str],
 ) -> dict:
     """`result` when every failure is stale-tests: rerun the scoped tests once and re-judge on green; a red
-    or unmeasured rerun, or a warm-path call, returns the original failures with the cause appended."""
+    or unmeasured rerun returns the original failures with the cause appended. On the warm path the rerun is a
+    detached child (no pytest inside the op) the land waits on briefly; a rerun still running answers a refusal
+    naming the re-send, which re-judges against the child's finished result."""
     run_id = getattr(ledger, "run_id", None) or run_dir.name
-    if _on_warm_request_path():
-        remedy = (
-            f" (the engine reruns scoped tests only off the warm path; re-run `coordinator-invoke dispatch.land_run` "
-            f"from the CLI, or run the scoped tests of run {run_id})"
-        )
-        return {**result, "failures": [{**f, "reason": f"{f['reason']}{remedy}"} for f in result["failures"]]}
     from coordinator_core.ops.dispatch_emit import ledger_stale_rerun
 
     writes: list[str] = []
     for f in result["failures"]:
         writes.extend(_stale_row_writes(f.get("id"), manifest_data, plan_text))
+    writes = list(dict.fromkeys(writes))
+    warm = _on_warm_request_path()
     with land_deadline.excepted():
-        rerun = ledger_stale_rerun.rerun_stale_tests(root, run_dir, run_id, list(dict.fromkeys(writes)))
+        rerun = (
+            ledger_stale_rerun.rerun_deferred(root, run_dir, run_id, writes) if warm
+            else ledger_stale_rerun.rerun_stale_tests(root, run_dir, run_id, writes)
+        )
+    if rerun.get("pending"):
+        note = f" (engine rerun of run {run_id} still running in the background; re-send `dispatch.land_run` and it re-judges)"
+        return {**result, "failures": [{**f, "reason": f"{f['reason']}{note}"} for f in result["failures"]]}
     if not rerun.get("green"):
         ids = ", ".join(rerun.get("failing") or []) or "none named"
         note = f" (engine rerun not green: {rerun.get('detail')}; failing: {ids})"

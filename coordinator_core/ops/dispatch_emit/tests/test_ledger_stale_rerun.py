@@ -86,3 +86,79 @@ def test_a_crashing_leg_is_not_green(tmp_path, monkeypatch):
     monkeypatch.setattr(test_leg_run, "run", boom)
     out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
     assert out["green"] is False and "clone exploded" in out["detail"]
+
+
+def _inline_spawn(monkeypatch, spawned):
+    def spawn(root, run_dir, run_id, py):
+        spawned.append(list(py))
+        ledger_stale_rerun.main(["--root", str(root), "--run-dir", str(run_dir), "--run-id", run_id, "--writes", *py])
+        return True
+    monkeypatch.setattr(ledger_stale_rerun, "_spawn_detached", spawn)
+
+
+def test_deferred_rerun_runs_in_the_child_and_makes_the_row_fresh(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    spawned = []
+    _inline_spawn(monkeypatch, spawned)
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(GREEN))
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=2.0)
+    assert out["green"] is True and not out.get("pending") and spawned == [["pkg/mod.py"]]
+    assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN) is None
+    again = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    assert again["green"] is True and spawned == [["pkg/mod.py"]]
+
+
+def test_deferred_red_rerun_is_not_green_and_leaves_the_row_stale(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    _inline_spawn(monkeypatch, [])
+    red = {**GREEN, "status_after": "fail", "status": "fail", "failing": ["pkg/test_mod.py::test_a"]}
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(red))
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=2.0)
+    assert out["green"] is False and out["failing"] == ["pkg/test_mod.py::test_a"]
+    assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN).startswith(STALE_TESTS_REASON)
+
+
+def test_deferred_rerun_still_running_answers_pending_and_starts_one_child(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    spawned = []
+    monkeypatch.setattr(ledger_stale_rerun, "_spawn_detached", lambda *a: spawned.append(a) or True)
+    first = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    second = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    assert first["pending"] is True and second["pending"] is True and first["green"] is False
+    assert len(spawned) == 1
+
+
+def test_deferred_result_is_discarded_when_a_write_is_edited_after_it_started(tmp_path, monkeypatch):
+    src, _ = _stale_row(tmp_path)
+    _inline_spawn(monkeypatch, [])
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(GREEN))
+    ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=2.0)
+    later = (datetime.now(timezone.utc) + timedelta(minutes=1)).timestamp()
+    os.utime(src, (later, later))
+    assert ledger_stale_rerun._usable_result(tmp_path, RUN, ["pkg/mod.py"]) is None
+
+
+def test_deferred_non_python_writes_run_nothing(tmp_path, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(ledger_stale_rerun, "_spawn_detached", lambda *a: spawned.append(a) or True)
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["notes.md"])
+    assert out["green"] is False and spawned == []
+
+
+def test_deferred_unlaunchable_child_is_not_green(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    monkeypatch.setattr(ledger_stale_rerun, "_spawn_detached", lambda *a: False)
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    assert out["green"] is False and not out.get("pending")
+
+
+def test_deferred_dead_child_past_the_ttl_is_replaced_by_a_fresh_one(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    spawned = []
+    monkeypatch.setattr(ledger_stale_rerun, "_spawn_detached", lambda *a: spawned.append(a) or True)
+    ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    pending = ledger_stale_rerun._state_dir(tmp_path, RUN) / ledger_stale_rerun.PENDING_NAME
+    old = datetime.now(timezone.utc) - timedelta(seconds=ledger_stale_rerun.PENDING_TTL_S + 5)
+    pending.write_text(json.dumps({"writes": ["pkg/mod.py"], "started_at": old.isoformat()}), encoding="utf-8")
+    ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    assert len(spawned) == 2

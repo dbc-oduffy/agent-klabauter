@@ -41,7 +41,7 @@ class Probe:
     """Scripted judge answers (first, then the re-judge) and a recorded rerun."""
 
     def __init__(self, monkeypatch, judged, rerun, warm=False):
-        self.judge_calls, self.rerun_calls, self.excepted = 0, [], 0
+        self.judge_calls, self.rerun_calls, self.deferred_calls, self.excepted = 0, [], [], 0
         answers = list(judged)
 
         def judge(*a, **k):
@@ -59,7 +59,12 @@ class Probe:
             return real()
 
         monkeypatch.setattr(rl, "judge", judge)
+        def deferred_fn(root, run_dir, run_id, writes):
+            self.deferred_calls.append((run_id, list(writes)))
+            return rerun
+
         monkeypatch.setattr(ledger_stale_rerun, "rerun_stale_tests", rerun_fn)
+        monkeypatch.setattr(ledger_stale_rerun, "rerun_deferred", deferred_fn)
         monkeypatch.setattr(land_deadline, "excepted", excepted)
         monkeypatch.setattr(land_run, "_on_warm_request_path", lambda: warm)
 
@@ -102,12 +107,28 @@ def test_non_stale_failure_alone_is_not_rerun(run, monkeypatch) -> None:
     assert probe.rerun_calls == []
 
 
-def test_warm_path_skips_the_rerun_and_names_the_remedy(run, monkeypatch) -> None:
-    probe = Probe(monkeypatch, [_failing([STALE])], {"green": True, "failing": [], "detail": ""}, warm=True)
+def test_warm_path_reruns_through_the_deferred_child_and_lands(run, monkeypatch) -> None:
+    probe = Probe(monkeypatch, [_failing([STALE]), PASS], {"green": True, "failing": [], "detail": "4 green"}, warm=True)
+    assert _gate(run) is None
+    assert probe.judge_calls == 2 and len(probe.deferred_calls) == 1 and probe.rerun_calls == []
+    assert probe.deferred_calls[0][0] == RUN
+
+
+def test_warm_path_red_rerun_still_refuses(run, monkeypatch) -> None:
+    red = {"green": False, "failing": ["pkg/test_a.py::test_x"], "detail": "the rerun is not green"}
+    probe = Probe(monkeypatch, [_failing([STALE])], red, warm=True)
+    out = _gate(run)
+    assert out["refused"] == "ledger-unmet" and "pkg/test_a.py::test_x" in out["error"]
+    assert probe.judge_calls == 1 and probe.rerun_calls == []
+
+
+def test_warm_path_rerun_still_running_refuses_naming_the_resend(run, monkeypatch) -> None:
+    pending = {"green": False, "failing": [], "detail": "running", "pending": True}
+    probe = Probe(monkeypatch, [_failing([STALE])], pending, warm=True)
     out = _gate(run)
     assert out["refused"] == "ledger-unmet" and STALE_TESTS_REASON in out["error"]
-    assert "dispatch.land_run" in out["error"]
-    assert probe.rerun_calls == [] and probe.judge_calls == 1
+    assert "still running" in out["error"] and "dispatch.land_run" in out["error"]
+    assert probe.judge_calls == 1
 
 
 def test_a_still_stale_rejudge_does_not_rerun_twice(run, monkeypatch) -> None:
