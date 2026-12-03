@@ -166,6 +166,25 @@ def handback_line(sizing: dict) -> str:
     )
 
 
+def unresolved_writes(root: Path, writes: Sequence[str]) -> list[str]:
+    """The relative `writes` entries that name neither an existing path nor a new file under an existing directory.
+
+    One stat pair per entry; globs and absolute paths are left to their own checks. A bare
+    subproject-relative path (its subproject prefix missing) is the case this catches.
+    """
+    missing: list[str] = []
+    for entry in writes:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        rel = entry.strip().replace("\\", "/")
+        if any(ch in rel for ch in "*?[") or rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
+            continue
+        target = Path(root) / rel.rstrip("/")
+        if not (target.exists() or target.parent.is_dir()):
+            missing.append(entry)
+    return missing
+
+
 def _halt(kind: str, reason: str, **extra: object) -> GateVerdict:
     return GateVerdict(arm=None, halt={"kind": kind, "reason": reason, **extra})
 
@@ -2142,6 +2161,15 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
         if behind.refusal is not None:
             return _refuse(behind.refusal).to_json()
     declared = [w for w in params.get("declared_writes") or [] if isinstance(w, str) and w.strip()]
+    unresolved = [
+        w for w in unresolved_writes(root, [*writes, *declared])
+        if w in unresolved_writes(Path(repo_root), [w])
+    ]
+    if unresolved:
+        return _refuse(
+            "writes entries that do not resolve in the target repo (a new file needs an existing parent "
+            "directory; a subproject-relative path needs its subproject prefix): " + ", ".join(unresolved)
+        ).to_json()
     if declared:
         writes = list(dict.fromkeys([*writes, *declared]))
         if params.get("run_id"):
