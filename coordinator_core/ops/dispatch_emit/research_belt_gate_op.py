@@ -418,6 +418,59 @@ def _unproven_bands(found: list[tuple[str, dict, bytes]], root: Path) -> Optiona
     return None
 
 
+_LINEAGE_FIELDS = ("resumed_from", "adopted_from", "supersedes")
+
+
+def _lineage_runs(run_dir: Path, root: Path) -> list[str]:
+    """Earlier run ids the run continues (`run.json` resumed_from, adopted_from, supersedes), nearest first; cycle-safe and capped."""
+    cap = _lineage_cap()
+    seen = [run_dir.name]
+    queue = [run_dir.name]
+    while queue and len(seen) <= cap:
+        cur = queue.pop(0)
+        data = None
+        for base in ("state/warp", "scratch/warp"):
+            try:
+                data = json.loads((root / base / cur / "run.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                break
+            data = None
+        if data is None:
+            continue
+        for field in _LINEAGE_FIELDS:
+            value = data.get(field)
+            for prev in value if isinstance(value, list) else [value]:
+                if isinstance(prev, str) and safe_id(prev) and prev not in seen:
+                    seen.append(prev)
+                    queue.append(prev)
+    return seen[1:]
+
+
+def _lineage_cap() -> int:
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    return rl.CARRIED_HOP_CAP
+
+
+def _carry_lineage_found(base: Path, run_dir: Path, plugin: str, root: Path) -> Optional[bytes]:
+    """Copy the nearest lineage run's `pre-planning/<plugin>` found file (and its basis file, when present) into `base`; return the found bytes, else None."""
+    for prev in _lineage_runs(run_dir, root):
+        for top in ("state/warp", "scratch/warp"):
+            src = root / top / prev / SLOT_PRE_PLANNING / plugin
+            raw = _read(src / FOUND_FILE)
+            if raw is None:
+                continue
+            base.mkdir(parents=True, exist_ok=True)
+            atomic_write_bytes(base / FOUND_FILE, raw)
+            raw_basis = _read(src / BASIS_FILE)
+            if raw_basis is not None and _read(base / BASIS_FILE) is None:
+                atomic_write_bytes(base / BASIS_FILE, raw_basis)
+            return raw
+    return None
+
+
 def _pre_planning(
     run_dir: Path, providers: list[dict], sizing: str, research: bool, root: Path, answers: bool = False,
 ) -> dict:
@@ -430,6 +483,8 @@ def _pre_planning(
         plugin = p["plugin"]
         base = run_dir / SLOT_PRE_PLANNING / plugin
         raw = _read(base / FOUND_FILE)
+        if raw is None:
+            raw = _carry_lineage_found(base, run_dir, plugin, root)
         if raw is None:
             cause = _missing_found_cause(base, run_dir, root)
             return _halt(

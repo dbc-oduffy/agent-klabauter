@@ -257,26 +257,29 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
     plan = _plan or _fire_plan(params)
     notify_to, script_path, expected = plan["notify_to"], plan["script_path"], plan["expected"]
     run_id, backend, executor = plan["run_id"], plan["backend"], plan["executor"]
-    if executor == "headless":
-        from coordinator_core.ops.workflow_fire.headless import start, validate_private_engine_config
+    if executor not in ("headless", "claude"):
+        raise ValueError("executor must be headless or claude")
 
-        private_spec = validate_private_engine_config(params.get("private_engine"), backend=backend or "codex")
-        if private_spec is not None and principal.role != "em":
-            raise PermissionError("only the EM may select a private native engine build")
-        private_args = {'private_engine': private_spec} if private_spec is not None else {}
+    def _spawn(refire: bool) -> dict:
+        if executor == "headless":
+            from coordinator_core.ops.workflow_fire.headless import start, validate_private_engine_config
 
-        record = start(
-            script_path, cwd=str(repo_root) if repo_root is not None else None,
-            notify_to=notify_to, backend=params.get("backend", "codex"),
-            concurrency_cap=params.get("concurrency_cap", fire.DEFAULT_CONCURRENCY_CAP),
-            timeout_s=params.get("timeout_s", DEFAULT_TIMEOUT_S),
-            args=params.get("args"), run_id=run_id,
-            caller_session_id=fire_record_caller_session_id(principal),
-            expected=expected, refire=params.get("refire") is True,
-            **private_args,
-        )
-    elif executor == "claude":
-        record = fire.fire_workflow(
+            private_spec = validate_private_engine_config(params.get("private_engine"), backend=backend or "codex")
+            if private_spec is not None and principal.role != "em":
+                raise PermissionError("only the EM may select a private native engine build")
+            private_args = {'private_engine': private_spec} if private_spec is not None else {}
+
+            return start(
+                script_path, cwd=str(repo_root) if repo_root is not None else None,
+                notify_to=notify_to, backend=params.get("backend", "codex"),
+                concurrency_cap=params.get("concurrency_cap", fire.DEFAULT_CONCURRENCY_CAP),
+                timeout_s=params.get("timeout_s", DEFAULT_TIMEOUT_S),
+                args=params.get("args"), run_id=run_id,
+                caller_session_id=fire_record_caller_session_id(principal),
+                expected=expected, refire=refire,
+                **private_args,
+            )
+        return fire.fire_workflow(
             script_path,
             cwd=str(repo_root) if repo_root is not None else None,
             claude_bin=params.get("claude_bin", "claude"),
@@ -286,10 +289,20 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
             expected=expected,
             notify_to=notify_to.strip() if notify_to else None,
             run_id=run_id,
-            refire=params.get("refire") is True,
+            refire=refire,
         )
-    else:
-        raise ValueError("executor must be headless or claude")
+
+    record = _spawn(params.get("refire") is True)
+    if (record.get("already_fired") and params.get("refire") is not True
+            and Path(script_path).match("scratch/warp/ask-*.workflow.mjs")
+            and record.get("state") == "exited" and record.get("exit_code") not in (0, None)):
+        record = _spawn(True)
+    if record.get("already_fired"):
+        record = {**record, "started": False,
+                  "not_started": "no new fire started: this script's earlier fire is the one returned "
+                                 "(already_fired); repeat workflow.fire with refire: true to start a new one"
+                                 if record.get("state") == "exited" else
+                                 "no new fire started: this script's earlier fire is still live (already_fired)"}
     if notify_to is not None and not record.get("notify_to"):
         already_fired = record.get("already_fired")
         record = {**record, "notify_to": notify_to.strip()}

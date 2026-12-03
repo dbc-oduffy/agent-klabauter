@@ -1235,3 +1235,59 @@ def test_a_reachable_path_commission_source_still_passes_in_a_ue_repo(tmp_path, 
     (tmp_path / "docs" / "a.md").write_text("x")
     _gap(tmp_path, "[docs/a.md]")
     assert _run(tmp_path, [_provider()])["verdict"] == "ok"
+
+
+PRIOR = "warp-2026-11-29-belt-bbbbbb"
+
+
+def _prior_put(root: Path, plugin: str, *, found, basis=None):
+    d = root / "state" / "warp" / PRIOR / "pre-planning" / plugin
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "research-found-material.json").write_text(json.dumps(found))
+    if basis is not None:
+        (d / "corpus-basis.md").write_text(basis)
+
+
+def _link(root: Path, **fields):
+    _run_dir(root).mkdir(parents=True, exist_ok=True)
+    (_run_dir(root) / "run.json").write_text(json.dumps(fields))
+
+
+@pytest.mark.parametrize("field,value", [("resumed_from", PRIOR), ("adopted_from", [PRIOR]), ("supersedes", PRIOR)])
+def test_a_resumed_run_with_no_found_file_of_its_own_carries_the_lineage_run_file(tmp_path, field, value):
+    _prior_put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    _link(tmp_path, **{field: value})
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok" and out["cause"] is None
+    base = _run_dir(tmp_path)
+    assert (base / "pre-planning/game-dev/research-found-material.json").is_file()
+    assert (base / "research-found-material.json").is_file() and (base / "corpus-basis.md").is_file()
+
+
+def test_a_run_with_no_lineage_found_file_still_halts_output_missing(tmp_path):
+    _prior_put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    _link(tmp_path)
+    out = _run(tmp_path, [_provider()])
+    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING and out["plugin"] == "game-dev"
+
+
+def test_a_lineage_run_without_the_providers_file_still_halts_output_missing(tmp_path):
+    _prior_put(tmp_path, "other-plugin", found=_found())
+    _link(tmp_path, resumed_from=PRIOR)
+    out = _run(tmp_path, [_provider()])
+    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
+
+
+def test_the_runs_own_found_file_wins_over_the_lineage_one(tmp_path):
+    _prior_put(tmp_path, "game-dev", found=_found(findings=False, thin=True), basis=_basis())
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    _link(tmp_path, resumed_from=PRIOR)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok" and out["thin"] == []
+
+
+def test_a_lineage_cycle_terminates_and_halts_output_missing(tmp_path):
+    _link(tmp_path, resumed_from=PRIOR)
+    (tmp_path / "state" / "warp" / PRIOR).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "state" / "warp" / PRIOR / "run.json").write_text(json.dumps({"resumed_from": RUN}))
+    assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
