@@ -226,6 +226,7 @@ def default_legs_dir():
 
 MAX_TRANSPORT_ORIGINS = 512
 MAX_TRANSPORT_LISTENERS = 64
+SENDER_REFUSAL_NAME_CAP = 10
 
 
 def leg_record_live(rec) -> bool:
@@ -2616,9 +2617,10 @@ class Router:
                     # A pending agy leg is unlisted in self.peers, but the router owns its record: bind the
                     # sender from it (conversation id == target) so CLI agy sessions can still send and reply.
                     pending_self = next((n for n, p in self.pending_legs.items() if p.get("target") == as_target), None)
-                    sender = pending_self or await asyncio.to_thread(self.shell_sender, as_target)
+                    sender, refusal = (pending_self, "") if pending_self else \
+                        await asyncio.to_thread(self.shell_sender_binding, as_target)
                     if not sender:
-                        return {"ok": False, "error": "no unique live sender binding; use native SendMessage"}
+                        return {"ok": False, "error": refusal}
             if return_binding:
                 sender_id = self._transport_identity(reply_to or sender)
                 if sender_id and sender_id == return_binding["destination_id"]:
@@ -3933,21 +3935,48 @@ class Router:
             return None
         return codex_root_parent(ident, lookup) or ""
 
-    def shell_sender(self, session_id):
+    def shell_sender(self, session_id) -> str:
         """Return the unique live local session name bound to a shell's native session ID."""
-        matches = set()
+        return self.shell_sender_binding(session_id)[0]
+
+    def shell_sender_binding(self, session_id) -> tuple[str, str]:
+        """`(name, "")` for the one live local session owning a shell's native session ID, else `("", refusal)`.
+
+        Several rows of one session bind when exactly one name resolves back to its own endpoint; the
+        refusal names the candidate sessions and the corrective step."""
+        matches, live_names = set(), set()
         for row in self._session_rows():
-            if (row.get("sessionId") != session_id or not _liveness().entry_live(row)
-                    or row.get("unimatrixRemote") or row.get("macSocketPath")
+            if (not _liveness().entry_live(row) or row.get("unimatrixRemote") or row.get("macSocketPath")
                     or row.get("unimatrixRouterPid")):
                 continue
             name, endpoint = row.get("name"), row.get("messagingSocketPath")
-            if isinstance(name, str) and name and isinstance(endpoint, str) and endpoint:
+            if not (isinstance(name, str) and name and isinstance(endpoint, str) and endpoint):
+                continue
+            live_names.add(name)
+            if row.get("sessionId") == session_id:
                 matches.add((name, endpoint))
-        if len(matches) != 1:
-            return ""
-        name, endpoint = matches.pop()
-        return name if self.resolve_sender(name) == endpoint else ""
+        fix = "restart the session so it registers one row under its own name, or send with native SendMessage"
+        if not matches:
+            seen = ", ".join(sorted(live_names)[:SENDER_REFUSAL_NAME_CAP]) or "none"
+            return "", (f"no unique live sender binding: no live local session row carries native session id "
+                        f"{session_id!r} (live local sessions: {seen}); {fix}")
+        resolved, why = set(), {}
+        for name, endpoint in sorted(matches):
+            got = self.resolve_sender(name)
+            if got == endpoint and (len(matches) == 1 or _transport().endpoint_exists(endpoint)):
+                resolved.add(name)
+            elif got == endpoint:
+                why[(name, endpoint)] = "no live endpoint among its duplicate rows"
+            else:
+                why[(name, endpoint)] = (f"resolves to {got}" if got else self.last_refusal or "resolves to no live endpoint")
+        if len(resolved) == 1:
+            return next(iter(resolved)), ""
+        named = ", ".join(f"{n}@{e} ({why.get((n, e), 'resolves to its own endpoint')})" for n, e in sorted(matches))
+        if resolved:
+            return "", (f"no unique live sender binding: {len(resolved)} sessions carry native session id "
+                        f"{session_id!r}: {named}; close the duplicates or send with native SendMessage")
+        return "", (f"no unique live sender binding: native session id {session_id!r} is carried by {named}, "
+                    f"and no candidate name resolves to its own endpoint; {fix}")
 
     def _listed_twin(self, row, rows) -> dict | None:
         """The one listed mirror of the same far session when `row` is an unlisted mirror of it, else None.

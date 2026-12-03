@@ -4313,3 +4313,63 @@ def test_a_remote_muse_session_row_is_listed_and_addressable_on_this_box(box, fa
         finally:
             s.close()
     run(go())
+
+
+def test_duplicate_rows_of_one_live_session_bind_the_endpoint_that_exists(box):
+    async def go():
+        receiver = FakeSender(str(box / "claude.sock"))
+        row = {"name": "example-game-repo-92", "sessionId": "native-session", "pid": os.getpid(), "vendor": "claude"}
+        (box / "sessions" / "live.json").write_text(json.dumps({**row, "messagingSocketPath": receiver.path}))
+        (box / "sessions" / "old.json").write_text(json.dumps({**row, "messagingSocketPath": str(box / "gone.sock")}))
+        seen = []
+        r = make_router(box, echo_adapters(seen))
+        await r.start()
+        try:
+            result = await r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                                        "to": "agy-a", "text": "nonce-dup"})
+            assert result["ok"] and "--to example-game-repo-92" in seen[0][1]
+        finally:
+            receiver.close()
+            await r.stop()
+    run(go())
+
+
+
+def test_ambiguous_sender_refusal_names_every_candidate_and_the_fix(dirs):
+    row = {"name": "example-game-repo-92", "sessionId": "native-session", "pid": os.getpid(), "vendor": "claude"}
+    (dirs / "sessions" / "one.json").write_text(json.dumps({**row, "messagingSocketPath": "/s/a.sock"}))
+    (dirs / "sessions" / "two.json").write_text(json.dumps({**row, "messagingSocketPath": "/s/b.sock"}))
+    seen = []
+    r = make_router(dirs, echo_adapters(seen))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                              "to": "codex-a", "text": "nonce"}))
+    assert not result["ok"] and seen == []
+    assert "example-game-repo-92@/s/a.sock" in result["error"] and "example-game-repo-92@/s/b.sock" in result["error"]
+    assert "SendMessage" in result["error"] and result["error"] != "no unique live sender binding; use native SendMessage"
+
+
+
+def test_unmatched_sender_refusal_names_live_sessions_and_the_fix(dirs):
+    other = {"name": "claude-em", "sessionId": "someone-else", "pid": os.getpid(),
+             "messagingSocketPath": "/s/em.sock", "vendor": "claude"}
+    (dirs / "sessions" / "em.json").write_text(json.dumps(other))
+    r = make_router(dirs, echo_adapters([]))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                              "to": "codex-a", "text": "nonce"}))
+    assert not result["ok"]
+    assert "native-session" in result["error"] and "claude-em" in result["error"]
+    assert "restart the session" in result["error"]
+
+
+
+def test_unmatched_sender_refusal_caps_the_live_session_names(dirs):
+    for i in range(11):
+        row = {"name": f"claude-{i:02d}", "sessionId": f"other-{i}", "pid": os.getpid(),
+               "messagingSocketPath": f"/s/{i}.sock", "vendor": "claude"}
+        (dirs / "sessions" / f"s{i:02d}.json").write_text(json.dumps(row))
+    r = make_router(dirs, echo_adapters([]))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                              "to": "codex-a", "text": "nonce"}))
+    assert not result["ok"]
+    assert "claude-09" in result["error"] and "claude-10" not in result["error"]
+
