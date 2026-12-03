@@ -189,12 +189,9 @@
           "description": "D2 extension. A roster list input; each item's agent_type is the roster entry whose slug equals the item. Replaces agent_type for a stage whose agents differ per item."
         },
         "model": {
-          "enum": [
-            "haiku",
-            "sonnet",
-            "opus"
-          ],
-          "description": "Absent: the agent definition's pinned model (repo-scout is pinned haiku and never takes an override)."
+          "type": "string",
+          "minLength": 1,
+          "description": "A tier name (haiku, sonnet, opus, fable, mythos) or an explicit family-resolvable model id (e.g. zai-glm-5-3, mistral-large-4-0); the launcher resolves ids per family (PM ruling 2026-12-02: every mistral slot routes to the current zai-glm). Absent: the agent definition's pinned model (repo-scout is pinned haiku and never takes an override)."
         },
         "effort": {
           "x-status": "proposed",

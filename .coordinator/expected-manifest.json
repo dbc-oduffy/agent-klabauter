@@ -2983,9 +2983,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "6a64da3865ecdcd86e53e8d327a3cd3c8c682534",
-    "coordinator_core/_engine_source_head": "0a4b7e564a912936ca9274c130640ece9f6554a4",
-    "coordinator_core/_engine_stamp": "0a4b7e564a912936ca9274c130640ece9f6554a4",
+    "coordinator_core/_engine_published_at": "bc0ab10b9059fe4723dea0123f16b8b6fe5d8567",
+    "coordinator_core/_engine_source_head": "e69a39c5f01cc0c7c560b8ebc079a2ecee38972f",
+    "coordinator_core/_engine_stamp": "e69a39c5f01cc0c7c560b8ebc079a2ecee38972f",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -7304,7 +7304,7 @@
     "coordinator_core/ops/dispatch_emit/run_withhold.py": "d2b5b45f43915f456d894df176473ea585a74bcf",
     "coordinator_core/ops/dispatch_emit/run_write_prints.py": "e914de41a9f8ccb631e393fe656de6cf4ca597aa",
     "coordinator_core/ops/dispatch_emit/run_write_set.py": "9c2bb381ba4df70ee02c5baf5717de9e46690527",
-    "coordinator_core/ops/dispatch_emit/schemas/pipeline-manifest.schema.json": "a78d54e80e9d1006c49719aaffaffabd3b1d80b9",
+    "coordinator_core/ops/dispatch_emit/schemas/pipeline-manifest.schema.json": "23fb9c7cd30cd97186e2ae0ef2bdb88f07ff406f",
     "coordinator_core/ops/dispatch_emit/script_minify.py": "f8724fd23ce65a03f81d3cb583594bd70b0c8130",
     "coordinator_core/ops/dispatch_emit/script_rename.py": "cc64c9dc8ed2cc261bcb763b2c42f5cd1facfa66",
     "coordinator_core/ops/dispatch_emit/seam_repair.py": "b7e824da6f11bb192d9e7fd0b491f5aed6080b9c",
@@ -10476,7 +10476,7 @@
     "coordinator_core/ops/generator_census/records.py": "7186ee44b8d6a713add84dda55e1df1ea351d4a4",
     "coordinator_core/ops/generator_census/store.py": "97a1ba3dc4aa3a927b09b9c789d4a3917d55bcbb",
     "coordinator_core/ops/generator_census/tests/__init__.py": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
-    "coordinator_core/ops/generator_census/tests/fixtures/census_oracle.json": "3b3a17cf33ee85940eaf044087d009248278f5a6",
+    "coordinator_core/ops/generator_census/tests/fixtures/census_oracle.json": "37b0e09c1f989e6c44d1d567a580f22d425bd5a8",
     "coordinator_core/ops/generator_census/tests/test_census_oracle.py": "84a430076cacdfae3e1cbbe798b72fdc275ca672",
     "coordinator_core/ops/generator_census/tests/test_census_process_time.py": "1fd579c0246ff995451756c9269af0ff8da15975",
     "coordinator_core/ops/generator_census/tests/test_census_semantics.py": "9404c5c4dc7097f21c0cf40786a9274256ac5d3e",
@@ -14854,5 +14854,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "a21bf85819c3e78d0231068e5c51857f1b4f6901"
+  "source_head": "66ac451953f091e7469e9b01eaa49686d0850dac"
 }
