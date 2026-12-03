@@ -172,6 +172,9 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
             differs from the on-disk bytes at ``script_path``.
     """
     plan = _fire_plan(params)
+    refusal = _off_family_refusal(params, repo_root)
+    if refusal is not None:
+        return refusal
     from coordinator_core.ops.workflow_fire.authority import require_fire_authority
 
     principal = require_fire_authority(
@@ -181,6 +184,22 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
         submitted_session_id=params.get("caller_session_id"),
     )
     return _fire_authorized(params, repo_root, principal, _plan=plan)
+
+
+def _off_family_refusal(params: dict, repo_root: Optional[Path]) -> Optional[dict]:
+    """`{refused: bad-request}` for an explicit backend or claude executor off `em_family`; None when none resolves."""
+    from coordinator_core.ops.dispatch_emit.em_family import em_family
+
+    family = em_family(repo_root)
+    if family is None:
+        return None
+    if params.get("backend") is not None and params["backend"] != family:
+        return {"refused": "bad-request",
+                "reason": f"backend {params['backend']!r} is not this EM's family ({family}); drop backend, the engine sets it."}
+    if params.get("executor") == "claude" and family != "claude":
+        return {"refused": "bad-request",
+                "reason": f"executor 'claude' is not this EM's family ({family}); drop executor, the engine sets it."}
+    return None
 
 
 def _fire_plan(params: dict) -> dict:

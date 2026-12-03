@@ -434,11 +434,10 @@ def _model_of(
     from coordinator_core.hooks.block_unenumerated_agent_type import declared_model_pin
     from coordinator_core.ops.dispatch_emit import emit
 
-    pinned = emit._AGENT_MODELS.get(agent_type)
-    if pinned:
-        return pinned
+    if agent_type in emit._AGENT_MODELS:
+        return emit.resolve_agent_model(agent_type)
     if override:
-        return override
+        return emit.resolve_agent_model(agent_type, override)
     fm = defs.get(agent_type)
     if fm is None:
         plugin = agent_type.partition(":")[0]
@@ -451,7 +450,7 @@ def _model_of(
             f"routed agent {agent_type} has no model pin; add model: to its definition "
             "or agent_model to the row"
         )
-    return model
+    return emit.resolve_agent_model(agent_type, model)
 
 
 def _row_writes(row: Any) -> list[str]:

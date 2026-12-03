@@ -261,3 +261,69 @@ def test_read_only_role_still_falls_back_on_an_unauthored_ok_result(monkeypatch,
     head, rec = _run_family(monkeypatch, tmp_path, {"v": "DONE: C1\nStatus: DONE"}, row={**_ROW, "stage_role": "research"}, family_reply=reply)
     assert head.startswith("DONE: C1 via claude fallback after codex BLOCKED")
     assert rec["calls"] == 2 and rec["attempts"][0]["blocked_reason"].startswith("family_authored:false")
+
+
+def _family_resolver(monkeypatch):
+    seen = []
+
+    def stub(agent_type, override=None):
+        seen.append((agent_type, override))
+        return "haiku"
+
+    monkeypatch.setattr(ask_compose._emit, "resolve_agent_model", stub)
+    return seen
+
+
+
+def test_gate_leg_model_is_the_resolver_answer_not_the_raw_table(monkeypatch):
+    seen = _family_resolver(monkeypatch)
+    agent_type, model = ask_compose.gate_agent_for_session(None)
+    assert model == "haiku" and seen == [(agent_type, None)]
+
+
+
+def test_declared_effort_reads_the_resolver_answer_not_the_raw_table(monkeypatch):
+    seen = _family_resolver(monkeypatch)
+    effort = ask_compose._declared_effort("some-label", "coordinator:code-reviewer", None)
+    assert effort == ask_compose._MECHANICAL_EFFORT and seen == [("coordinator:code-reviewer", None)]
+
+
+
+def test_declared_effort_keeps_a_refused_override_for_the_model_opt_to_refuse():
+    effort = ask_compose._declared_effort("some-label", "coordinator:executor", "haiku")
+    assert effort == ask_compose._MECHANICAL_EFFORT
+    with pytest.raises(ask_compose._emit.MalformedAgentOverrideError):
+        ask_compose._agent("p", label="l", phase="p", agent_type="coordinator:executor", schema={}, agent_model="haiku")
+
+
+
+def test_route_model_of_asks_the_resolver_for_a_table_type_an_override_and_a_definition_pin(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import agent_route
+
+    seen = _family_resolver(monkeypatch)
+    defs = {"acme:custom": {"model": "mistral-large-4"}}
+    monkeypatch.setattr("coordinator_core.hooks.block_unenumerated_agent_type.declared_model_pin", lambda fm: fm["model"])
+    assert agent_route._model_of("coordinator:code-reviewer", {}) == "haiku"
+    assert agent_route._model_of("acme:custom", defs, "zai-glm-5-3") == "haiku"
+    assert agent_route._model_of("acme:custom", defs) == "haiku"
+    assert seen == [("coordinator:code-reviewer", None), ("acme:custom", "zai-glm-5-3"), ("acme:custom", "mistral-large-4")]
+
+
+
+@pytest.mark.parametrize("pin", ["zai-glm-5-3", "mistral-large-4"])
+def test_route_model_of_keeps_a_claude_em_on_claude_for_an_off_family_definition_pin(monkeypatch, pin):
+    from coordinator_core.ops.dispatch_emit import agent_route
+
+    monkeypatch.setattr(ask_compose._emit._em_family, "em_family", lambda _root: "claude")
+    monkeypatch.setattr("coordinator_core.hooks.block_unenumerated_agent_type.declared_model_pin", lambda fm: fm["model"])
+    assert agent_route._model_of("acme:custom", {"acme:custom": {"model": pin}}) in ("haiku", "sonnet", "opus")
+    assert agent_route._model_of("acme:custom", {}, pin) in ("haiku", "sonnet", "opus")
+
+
+
+def test_route_model_of_keeps_a_table_type_pinned_to_its_family_pin_for_a_claude_em(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import agent_route
+
+    monkeypatch.setattr(ask_compose._emit._em_family, "em_family", lambda _root: "claude")
+    assert agent_route._model_of("coordinator:code-reviewer", {}) == ask_compose._emit._AGENT_MODELS["coordinator:code-reviewer"]
+

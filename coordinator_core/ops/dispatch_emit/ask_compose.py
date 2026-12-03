@@ -636,7 +636,10 @@ def _stage_expr(expr: str, name: str, stager: Optional[Stager] = None) -> str:
 
 def _declared_effort(label: str, agent_type: str, agent_model: Optional[str]) -> str:
     """Effort for a leg that names none: low on a haiku-pinned type or a re-read label, else `_ROW_EFFORT`."""
-    model = agent_model or _emit._AGENT_MODELS.get(agent_type)
+    try:
+        model = _emit.resolve_agent_model(agent_type, agent_model)
+    except _emit.MalformedAgentOverrideError:
+        model = agent_model
     return _MECHANICAL_EFFORT if model == "haiku" or label in _LOW_EFFORT_LABELS else _ROW_EFFORT
 
 
@@ -743,7 +746,7 @@ def gate_agent_for_session(session_id: Optional[str]) -> tuple[str, str]:
 
     loaded = loaded_agent_types(session_id) if session_id else None
     resolved = _GATE_FALLBACK_AGENT_TYPE if loaded is not None and _GATE_AGENT_TYPE not in loaded else _GATE_AGENT_TYPE
-    return resolved, _emit._AGENT_MODELS[resolved]
+    return resolved, _emit.resolve_agent_model(resolved)
 #: A floor leg whose whole prompt is one shell command and a relay: a Bash-only type with no Read or Write.
 _OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
 _PLAN_AUTHOR_AGENT_TYPE = "coordinator:plan-author"

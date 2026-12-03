@@ -303,6 +303,7 @@ from coordinator_core.ops.dispatch_emit.pathspec import (
     _declared_paths,
 )
 from coordinator_core.ops.dispatch_emit import chatty as _chatty
+from coordinator_core.ops.dispatch_emit import em_family as _em_family
 from coordinator_core.ops.dispatch_emit import bg_isolation as _bg_isolation
 from coordinator_core.ops.dispatch_emit.halted_record_eviction import TEST_INFRA_HALT
 from coordinator_core.ops.dispatch_emit.run_artifacts import is_plan_dir as _is_plan_dir
@@ -584,16 +585,21 @@ def resolve_agent_model(agent_type: str, override: Optional[str] = None) -> str:
     takes ``override`` as given; with none, it takes the ``model:`` pin of its one
     installed plugin definition (``plugin_agent_model``) and refuses, naming the
     definition path looked for, when that file gives no pin.
+
+    The result is then held to the invoking EM's model family (``em_family``): a
+    pin or override outside that family is replaced by the family's model for the
+    type, never honoured. With no EM session the pin stands as read.
     """
     pinned = _AGENT_MODELS.get(agent_type)
+    family = _em_family.em_family(_REPO_ROOT)
     if pinned is None:
         if override:
-            return override
+            return _in_family(family, agent_type, override)
         from coordinator_core.hooks.block_unenumerated_agent_type import plugin_agent_model
 
         model, path = plugin_agent_model(agent_type)
         if model:
-            return model
+            return _in_family(family, agent_type, model)
         looked = f"; looked for its definition at {path}" if path else ""
         raise MalformedAgentOverrideError(
             f"agent_type {agent_type!r} has no entry in _AGENT_MODELS, no agent_model "
@@ -605,7 +611,13 @@ def resolve_agent_model(agent_type: str, override: Optional[str] = None) -> str:
             f"agent_model {override!r} would change {agent_type!r}, pinned to "
             f"{pinned!r} by its DoE definition -- drop agent_model"
         )
-    return pinned
+    return _in_family(family, agent_type, pinned)
+
+
+
+def _in_family(family: Optional[str], agent_type: str, model: str) -> str:
+    """``model`` when no EM family resolves, else ``family_model`` for it (an off-family pin never survives)."""
+    return model if family is None else _em_family.family_model(family, agent_type, model)
 
 
 def effective_agent_model(agent_type: str, agent_model: Optional[str]) -> tuple[Optional[str], Optional[str]]:

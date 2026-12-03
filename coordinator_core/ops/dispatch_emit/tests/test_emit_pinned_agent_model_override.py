@@ -72,3 +72,10 @@ def test_two_pinned_rows_one_overriding_emit_without_raising(tmp_path):
     plan.write_text("# p\n\n## Tasks\n\n```yaml plan-tasks\n" + rows + "```\n", encoding="utf-8")
     script = emit_script(plan, repo_root=tmp_path, **REVIEW_KW)
     assert script.count("agent_model haiku dropped:") == 1
+
+
+def test_pinned_type_for_a_non_claude_em_resolves_to_that_family_never_the_claude_pin(monkeypatch):
+    monkeypatch.setattr(emit._em_family, "em_family", lambda repo_root: "codex")
+    model = emit.resolve_agent_model("coordinator:executor")
+    assert model != "sonnet" and "mistral" not in model and "zai" not in model
+    assert model in emit._em_family._family_models("codex")

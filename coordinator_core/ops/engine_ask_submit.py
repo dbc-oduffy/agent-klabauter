@@ -5,12 +5,13 @@ Wire params: `ask` xor `sizing`; `ask_source` ("pm" | "relayed", required with `
 `caller` (identity string) required; absolute `cwd` defaults to the op's repo root when omitted. A
 launcher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent,
 `COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`
-from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and a verified interactive Muse, Grok or Vibe EM may omit its session and caller. An authenticated EM session whose carried vendor names a backend family (`COORDINATOR_AGENT_VENDOR`, or the registry row's provider when it carries none) may likewise omit `caller`; the backend then follows the family. An identity left unresolved is refused once, naming every missing field. Optional
+from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and a verified interactive Muse, Grok or Vibe EM may omit its session and caller. An authenticated EM session whose carried vendor names a backend family (`COORDINATOR_AGENT_VENDOR`, or the registry row's provider when it carries none) may likewise omit `caller`; the backend then follows the family. A registered interactive Claude EM (role `em`, `CLAUDECODE` set) is filled in with `claude-em`. Any other session passes `caller`. An identity left unresolved is refused once, naming every missing field. Optional
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
 `em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
-`executor` (headless by default, or claude), and `backend` (codex, claude, grok, agy, mistral or muse; omitted means the caller's own family, `grok` or `grok-em` runs
-grok, and a caller naming no family with no backend is refused as `bad-request`; an explicit backend wins).
+`executor` (headless by default, or claude), and `backend` (codex, claude, grok, agy, mistral or muse; omitted means the invoking EM session's family, else the family `caller` names (`grok` or `grok-em` runs
+grok); a caller naming no family with no backend is refused as `bad-request`, and a backend or the claude executor
+off that family is refused as `bad-request`: the engine sets the family, never the caller).
 Completion defaults to the submitting session UUID; notify_to explicitly overrides it.
 An empty params object reads the object in `.coordinator-local/em-submit.json` under the repo; a missing file
 is created as an empty-ask scaffold and refused as `bad-request` naming that path, a non-object file likewise.
@@ -35,6 +36,7 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core.ipc import register_op
+from coordinator_core.ops.dispatch_emit.em_family import em_family as _em_family
 from coordinator_core.ops.workflow_fire.backends import BACKENDS
 
 CANONICAL_PARAMS_PATH = ".coordinator-local/em-submit.json"
@@ -73,41 +75,15 @@ def _interactive_vibe_binding(repo_root: Optional[Path], raw_sid: str) -> Option
 
 
 def _interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
-    """(session id, backend family) of the invoking interactive Muse, Grok or Vibe EM, else None.
-
-    Muse and Grok use `MUSE_SESSION_ID` and `GROK_SESSION_ID` with their respective adoption
-    helpers. Their family comes from the registry provider or `COORDINATOR_AGENT_PROVIDER` and
-    must be in BACKENDS. Grok defaults to `grok` and Muse stays unresolved without either.
-    Vibe uses `VIBE_SESSION_ID` with the verified interactive binding and returns `mistral`.
-    A `claimed_sid` must equal the invoking session."""
+    """(session id, backend family) of the invoking interactive Muse, Grok, Claude or Vibe EM, else None; Vibe
+    binds through `VIBE_SESSION_ID` and the verified interactive binding and names `mistral`."""
+    from coordinator_core.ops.dispatch_emit.em_family import interactive_em_family
     from coordinator_core.session.caller_env import effective_caller_env
 
-    carried = effective_caller_env()
-    from coordinator_core.ops.workflow_fire import authority
-
-    for key, adopt, default in (
-        ("MUSE_SESSION_ID", authority._adopt_interactive_muse, None),
-        ("GROK_SESSION_ID", authority._adopt_interactive_grok, "grok"),
-    ):
-        if not carried.get(key):
-            continue
-        principal = authority.caller_principal(str(repo_root) if repo_root else None)
-        if principal.role != "em":
-            principal = adopt(principal)
-        if principal.role != "em" or not principal.session_id or (claimed_sid is not None and claimed_sid != principal.session_id):
-            continue
-        if principal.env.get(key) is None:
-            continue
-        try:
-            from coordinator_core.session import external_registry
-
-            row = external_registry.lookup(principal.session_id)
-        except (ImportError, OSError, ValueError, TypeError):
-            row = None
-        for candidate in (row.get("provider") if isinstance(row, dict) else None, principal.env.get("COORDINATOR_AGENT_PROVIDER"), default):
-            if isinstance(candidate, str) and candidate in BACKENDS:
-                return principal.session_id, candidate
-    if raw_sid := carried.get("VIBE_SESSION_ID"):
+    found = interactive_em_family(repo_root, claimed_sid)
+    if found is not None:
+        return found
+    if raw_sid := effective_caller_env().get("VIBE_SESSION_ID"):
         binding = _interactive_vibe_binding(repo_root, raw_sid)
         if binding is not None and (claimed_sid is None or claimed_sid == binding[0]):
             return binding[0], "mistral"
@@ -339,7 +315,8 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
     # aliases may not yet be exported by the installed transport on this box.
     target = params.get("notify_to", params.get("session_id"))
     executor = params.get("executor", "headless")
-    backend = params["backend"] if "backend" in params else _caller_family(params.get("caller"))
+    family = _em_family(repo_root) or _caller_family(params.get("caller"))
+    backend = params["backend"] if "backend" in params else family
     missing = [name for name in ("session_id", "caller") if not _present(params.get(name))]
     if backend is None and "backend" not in params:
         missing.append("backend")
@@ -353,6 +330,12 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
                           f"backend is one of {'|'.join(BACKENDS)} and is omitted only when caller names a family."}
     if executor not in ("headless", "claude") or backend not in BACKENDS:
         return {"refused": "bad-request", "reason": f"executor must be headless or claude; backend must be {'|'.join(BACKENDS)}."}
+    if "backend" in params and family is not None and backend != family:
+        return {"refused": "bad-request",
+                "reason": f"backend {backend!r} is not this EM's family ({family}); drop backend, the engine sets it."}
+    if executor == "claude" and family is not None and family != "claude":
+        return {"refused": "bad-request",
+                "reason": f"executor 'claude' is not this EM's family ({family}); drop executor, the engine sets it."}
     if target is not None and (not isinstance(target, str) or not target.strip()):
         return {"refused": "bad-request", "reason": "notify_to must be a non-empty peer name."}
     if not isinstance(params.get("fire", True), bool):

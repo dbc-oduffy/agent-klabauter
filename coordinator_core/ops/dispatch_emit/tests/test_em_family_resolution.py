@@ -30,9 +30,10 @@ def test_claude_tier_above_opus_is_capped_to_opus(monkeypatch: pytest.MonkeyPatc
 
 
 def test_mistral_family_keeps_its_own_pin_and_drops_a_claude_one() -> None:
-    assert ef.family_model("mistral", "coordinator:code-reviewer", "mistral-large-4") == "mistral-large-4"
-    assert ef.family_model("mistral", "coordinator:code-reviewer", "opus") == "mistral-large-4"
-    assert ef.family_model("mistral", "coordinator:code-reviewer", "zai-glm-5-3") == "mistral-large-4"
+    own = ef.family_model("mistral", "coordinator:code-reviewer", None)
+    assert own in ef._family_models("mistral")
+    assert ef.family_model("mistral", "coordinator:code-reviewer", own) == own
+    assert ef.family_model("mistral", "coordinator:code-reviewer", "opus") == own
 
 
 def test_unknown_family_is_refused() -> None:

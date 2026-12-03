@@ -36,6 +36,14 @@ def verified_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(authority, 'caller_principal', lambda *a: authority.Principal('sess-1', 'em', {}))
 
 
+@pytest.fixture(autouse=True)
+def session_family(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """The invoking EM's family as the engine reads it; None (unresolved) unless a test sets `["family"]`."""
+    box = {"family": None}
+    monkeypatch.setattr(op, "_em_family", lambda repo_root=None: box["family"])
+    return box
+
+
 @pytest.fixture
 def script(tmp_path: Path) -> Path:
     path = tmp_path / "run.mjs"
@@ -235,7 +243,7 @@ def test_unverified_family_em_default_submit_names_the_refusal(params, seen, mon
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal("sess-1", "unknown", {}))
     monkeypatch.setattr(external_registry, "lookup", lambda s: None)
     monkeypatch.setattr(headless, "start", lambda *a, **k: pytest.fail("fired an unverified caller"))
-    result = _dispatch({**params, "backend": family})
+    result = _dispatch({**params, "caller": f"{family}-em", "backend": family})
     assert result["run_id"] == "run-abc123" and "verified EM" in result["fire_error"]
 
 
@@ -282,13 +290,13 @@ def test_family_em_caller_without_a_verified_session_is_refused_at_fire(params, 
 
 
 @pytest.mark.parametrize("backend", ["claude", "grok", "agy"])
-def test_fire_carries_an_opt_in_backend_family(params, seen, monkeypatch: pytest.MonkeyPatch, backend) -> None:
+def test_fire_carries_a_backend_equal_to_the_callers_family(params, seen, monkeypatch: pytest.MonkeyPatch, backend) -> None:
     calls = []
     monkeypatch.setattr(
         "coordinator_core.ops.workflow_fire.op._workflow_fire",
         lambda p, repo_root=None: calls.append(p) or {"fire_id": "f1"},
     )
-    _dispatch({**params, "fire": True, "backend": backend})
+    _dispatch({**params, "caller": f"{backend}-em", "fire": True, "backend": backend})
     assert [c["backend"] for c in calls] == [backend]
 
 
@@ -307,14 +315,50 @@ def test_omitted_backend_follows_the_callers_family(params, seen, monkeypatch: p
     assert [c["backend"] for c in calls] == [expected]
 
 
-def test_explicit_backend_overrides_the_callers_family(params, seen, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_explicit_backend_off_the_callers_family_is_refused(params, seen, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "coordinator_core.ops.workflow_fire.op._workflow_fire",
+        lambda p, repo_root=None: pytest.fail("fired an off-family backend"),
+    )
+    result = _dispatch({**params, "caller": "grok-em", "backend": "claude"})
+    assert result["refused"] == "bad-request" and "grok" in result["reason"] and "drop backend" in result["reason"]
+    assert seen == []
+
+
+def test_session_family_beats_the_callers_named_family(params, seen, session_family, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
     monkeypatch.setattr(
         "coordinator_core.ops.workflow_fire.op._workflow_fire",
         lambda p, repo_root=None: calls.append(p) or {"fire_id": "f1"},
     )
-    _dispatch({**params, "caller": "grok-em", "backend": "claude"})
+    session_family["family"] = "claude"
+    _dispatch({**params, "caller": "grok-em"})
     assert [c["backend"] for c in calls] == ["claude"]
+
+
+@pytest.mark.parametrize("override", [{"backend": "mistral"}, {"backend": "codex"}, {"executor": "claude", "backend": "claude"}])
+def test_claude_em_cannot_move_its_run_off_claude_but_may_name_claude(params, seen, session_family, monkeypatch: pytest.MonkeyPatch, override) -> None:
+    calls = []
+    monkeypatch.setattr(
+        "coordinator_core.ops.workflow_fire.op._workflow_fire",
+        lambda p, repo_root=None: calls.append(p) or {"fire_id": "f1"},
+    )
+    session_family["family"] = "claude"
+    result = _dispatch({**params, "caller": "claude-em", **override})
+    if override["backend"] == "claude":
+        assert "refused" not in result and [c["backend"] for c in calls] == ["claude"]
+    else:
+        assert result["refused"] == "bad-request" and "claude" in result["reason"] and calls == []
+
+
+def test_non_claude_em_cannot_take_the_claude_executor(params, seen, session_family, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "coordinator_core.ops.workflow_fire.op._workflow_fire",
+        lambda p, repo_root=None: pytest.fail("fired off-family"),
+    )
+    session_family["family"] = "codex"
+    result = _dispatch({**params, "executor": "claude"})
+    assert result["refused"] == "bad-request" and "drop executor" in result["reason"]
 
 
 @pytest.mark.parametrize("caller", ["gemini-em", "operator", "", "codex-emx"])
@@ -442,7 +486,7 @@ def vibe_submit(tmp_path, monkeypatch):
         subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
         staged = root / op.CANONICAL_PARAMS_PATH
         staged.parent.mkdir()
-        staged.write_text(json.dumps({"ask": ask, "ask_source": "pm", "backend": "codex"}), encoding="utf-8")
+        staged.write_text(json.dumps({"ask": ask, "ask_source": "pm", "backend": "mistral"}), encoding="utf-8")
 
     raw = "native-vibe-submit"
     sid = core.canonical_session_env_value("VIBE_SESSION_ID", raw)
@@ -502,7 +546,7 @@ def test_empty_vibe_submit_mints_and_fires_from_the_submitter_worktree(vibe_subm
     assert "fire_error" not in result, result
     receipt = result["fire"]
     assert receipt["fire_id"] and receipt["caller_session_id"] == sid
-    assert receipt["backend"] == "codex"
+    assert receipt["backend"] == "mistral"
     assert result["fire_params"]["executor"] == "headless"
     assert Path(receipt["script_path"]) == script
     assert receipt["run_id"] == result["run_id"]
@@ -577,10 +621,10 @@ def test_explicit_vibe_submit_preserves_destination_and_fills_caller_with_backen
     with core.warm_served_request(), core.session_identity_override(sid), bind_caller_env(env):
         result = op._engine_ask_submit({
             "ask": "Explicit destination.", "ask_source": "pm", "session_id": sid,
-            "backend": "codex", "fire": False, "repo": str(foreign), "cwd": str(submitter),
+            "backend": "mistral", "fire": False, "repo": str(foreign), "cwd": str(submitter),
         }, foreign / ".git")
     assert result["run_id"] == "run-abc123", result
-    assert result["fire_params"]["backend"] == "codex"
+    assert result["fire_params"]["backend"] == "mistral"
     assert seen[0]["cwd"] == str(submitter)
     assert seen[0]["tool_input"]["args"]["repo"] == str(foreign)
 
@@ -1021,3 +1065,35 @@ def test_xs_empty_writes_refused_at_submit_not_at_the_fire(tmp_path: Path) -> No
     assert op._xs_writes_early_refusal({**base, "writes": ["coordinator_core/a.py"]}, tmp_path) is None
     missing = {**base, "sizing": "state/sizings/none.yaml"}
     assert op._xs_writes_early_refusal({**missing, "writes": []}, tmp_path) is None
+
+
+CLAUDE_SID = "aaaaaaaa-1111-2222-3333-444444444444"
+
+
+@pytest.fixture
+def claude_em(monkeypatch: pytest.MonkeyPatch):
+    from coordinator_core.ops.workflow_fire import authority
+
+    state = {"env": {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": CLAUDE_SID}, "role": "em"}
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: state["env"])
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(CLAUDE_SID, state["role"], state["env"]))
+    return state
+
+
+def test_claude_em_with_its_own_session_id_omitting_caller_resolves_claude_em(tmp_path: Path, claude_em, seen) -> None:
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": CLAUDE_SID, "fire": False}, tmp_path)
+    assert "refused" not in result and result["fire_params"]["backend"] == "claude"
+    assert op._with_bound_identity({"session_id": CLAUDE_SID}, tmp_path)["caller"] == "claude-em"
+
+
+def test_claude_em_naming_another_session_or_not_an_em_stays_unresolved(tmp_path: Path, claude_em, seen) -> None:
+    other = op._engine_ask_submit({**_no_args(tmp_path), "session_id": "another-session", "fire": False}, tmp_path)
+    assert other["refused"] == "bad-request" and "caller" in other["reason"]
+    claude_em["role"] = "worker"
+    worker = op._engine_ask_submit({**_no_args(tmp_path), "session_id": CLAUDE_SID, "fire": False}, tmp_path)
+    assert worker["refused"] == "bad-request" and "caller" in worker["reason"]
+    claude_em["role"] = "em"
+    claude_em["env"] = {**claude_em["env"], "COORDINATOR_PARENT_SESSION_ID": "parent"}
+    child = op._engine_ask_submit({**_no_args(tmp_path), "session_id": CLAUDE_SID, "fire": False}, tmp_path)
+    assert child["refused"] == "bad-request" and "caller" in child["reason"]
+    assert seen == []

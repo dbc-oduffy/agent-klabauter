@@ -6295,8 +6295,7 @@ def _fresh_box(monkeypatch, tmp_path):
     for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT):
         shutil.copy2(_SRC.with_name(name), source / name)
     (source / ui.INSTALLER_NAME).write_text("# installer v2\n", encoding="utf-8")
-    monkeypatch.setattr(ui, "SHIPPED_INSTALLER_DIGESTS",
-                        ui.SHIPPED_INSTALLER_DIGESTS | {ui._installer_digest(b"# installer v1\n")})
+    monkeypatch.setattr(ui, "_engine_holds_blob", lambda src_dir, data: data.replace(b"\r\n", b"\n") == b"# installer v1\n")
     dest = tmp_path / "installed"
     rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
     assert rc == 0 and "STALE" not in out and "REFUSE" not in out, out
@@ -7071,8 +7070,6 @@ def test_install_upgrades_a_prior_shipped_installer_copy_at_both_paths_and_check
     dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
     source = _engine_bin(tmp_path) / ui.INSTALLER_NAME
     prior = b"# installer v1\r\n"
-    monkeypatch.setattr(ui, "SHIPPED_INSTALLER_DIGESTS",
-                        ui.SHIPPED_INSTALLER_DIGESTS | {ui._installer_digest(prior)})
     copies = [dest / ui.INSTALLER_NAME, vibe_home / "coordinator" / ui.INSTALLER_NAME]
     for copy in copies:
         copy.parent.mkdir(parents=True, exist_ok=True)
@@ -7100,25 +7097,23 @@ def test_install_refuses_a_locally_edited_installer_copy_and_leaves_its_bytes(mo
 
 
 
-def test_every_committed_installer_revision_is_a_shipped_digest():
+def test_engine_holds_blob_knows_a_committed_revision_and_not_an_edit(tmp_path):
     import subprocess
-    root = _SRC.parents[2]
-    rel = _SRC.relative_to(root).as_posix()
+    repo = tmp_path / "shipped-engine"
+    (repo / "coordinator" / "bin").mkdir(parents=True)
+    shipped = repo / "coordinator" / "bin" / ui.INSTALLER_NAME
+    shipped.write_bytes(b"# installer v1\n")
     try:
-        shas = subprocess.run(["git", "-C", str(root), "log", "--follow", "--format=%H", "--", rel],
-                              capture_output=True, text=True, check=True, timeout=60,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.split()
-        blobs = [subprocess.run(["git", "-C", str(root), "show", f"{sha}:{rel}"], capture_output=True, check=True,
-                                timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-                 for sha in shas]
+        for argv in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "v1"]):
+            subprocess.run(["git", "-C", str(repo), *argv], check=True, capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
-        pytest.skip("git history unavailable")
-    if not blobs:
-        pytest.skip("no committed history for the installer")
-    current = ui._installer_digest(_SRC.read_bytes())
-    missing = {ui._installer_digest(b) for b in blobs} - ui.SHIPPED_INSTALLER_DIGESTS - {current}
-    assert not missing, f"add the digest of each committed revision to SHIPPED_INSTALLER_DIGESTS: {sorted(missing)}"
-
+        pytest.skip("git unavailable")
+    shipped.write_bytes(b"# installer v2\n")
+    src_dir = shipped.parent
+    assert ui._engine_holds_blob(src_dir, b"# installer v1\n")
+    assert ui._engine_holds_blob(src_dir, b"# installer v1\r\n")
+    assert not ui._engine_holds_blob(src_dir, b"# installer v1\n# local edit\n")
+    assert not ui._engine_holds_blob(tmp_path / "not-a-repo", b"# installer v1\n")
 
 
 def test_install_does_not_create_an_installer_copy_where_none_exists(monkeypatch, tmp_path):
