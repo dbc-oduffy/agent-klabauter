@@ -131,7 +131,7 @@ def test_refresh_fs_box_copies_published_roster(tmp_path):
     out = rr.read_snapshot(d, now=NOW, local_id="box-me")
     assert out["box-a"]["reachable"] is True
     assert out["box-a"]["sessions"] == [
-        {"session_id": "s1", "name": "n-s1", "cwd": "/c", "status": "idle", "address": "a", "role": None}
+        {"session_id": "s1", "name": "n-s1", "cwd": "/c", "status": "idle", "address": "a", "role": None, "headless": None}
     ]
 
 
@@ -489,3 +489,40 @@ def test_publish_due_on_a_stale_snapshot_with_given_rows_does_not_rebuild(tmp_pa
     rows = [_row(f"m{i}") for i in range(200)]
     assert rr.publish_due(d, now=stale, local_id="box-me", sessions=rows) is True
     assert len(_published(d)["sessions"]) == 200
+
+
+def test_publish_marks_a_session_whose_own_transcript_is_headless(tmp_path, monkeypatch):
+    from coordinator_core.group_em import read_pass
+
+    monkeypatch.setattr(read_pass, "is_headless_worker_peer", lambda a, *x, **k: a == "w1")
+    d = _primary(tmp_path)
+    assert rr.publish_local(d, [_row("w1"), _row("e1")], now=NOW, local_id="box-me") is True
+    raw = json.loads(rr.snapshot_path(d, "box-me").read_text(encoding="utf-8"))
+    assert {s["session_id"]: s["headless"] for s in raw["sessions"]} == {"w1": True, "e1": None}
+
+
+def test_publish_leaves_rows_unmarked_when_the_transcript_read_raises(tmp_path, monkeypatch):
+    from coordinator_core.group_em import read_pass
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(read_pass, "is_headless_worker_peer", boom)
+    d = _primary(tmp_path)
+    assert rr.publish_local(d, [_row("w1")], now=NOW, local_id="box-me") is True
+    raw = json.loads(rr.snapshot_path(d, "box-me").read_text(encoding="utf-8"))
+    assert raw["sessions"][0]["headless"] is None
+
+
+def test_headless_marker_survives_the_fs_refresh_copy_and_old_box_rows_read_unmarked(tmp_path):
+    d = _primary(tmp_path)
+    box = _fs_box(tmp_path, d)
+    p = rr.snapshot_path(Path(box["root"]) / "state" / "group-em", "box-a")
+    p.write_text(
+        json.dumps({"box_id": "box-a", "fetched_at": NOW - 5, "ok": True,
+                    "sessions": [_row("w1", headless=True), _row("old")]}),
+        encoding="utf-8",
+    )
+    assert rr.refresh_box(d, box, now=NOW) is True
+    out = rr.read_snapshot(d, now=NOW, local_id="box-me")["box-a"]["sessions"]
+    assert {s["session_id"]: s.get("headless") for s in out} == {"w1": True, "old": None}

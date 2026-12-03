@@ -144,3 +144,27 @@ def test_junk_input_is_false(tmp_path):
     assert _call({}, tmp_path) is False
     assert _call(None, tmp_path) is False
     assert _call({"sessionId": ""}, tmp_path) is False
+
+
+def test_remote_row_marked_headless_is_worker_and_unmarked_is_not(tmp_path):
+    sid = _sid()
+    assert _call({"sessionId": sid, "box_id": "otherbox", "headless": True}, tmp_path) is True
+    assert _call({"sessionId": sid, "box_id": "otherbox"}, tmp_path) is False
+    assert _call({"sessionId": sid, "box_id": "otherbox", "headless": "yes"}, tmp_path) is False
+
+
+def test_remote_peer_rows_carry_headless_marker_only_when_true():
+    snap = {
+        "otherbox": {
+            "reachable": True,
+            "sessions": [
+                {"session_id": "w1", "headless": True},
+                {"session_id": "e1", "headless": None},
+                {"session_id": "e2"},
+            ],
+        }
+    }
+    rows = {r["sessionId"]: r for r in read_pass.remote_peer_rows(snap)}
+    assert rows["w1"]["headless"] is True
+    assert "headless" not in rows["e1"] and "headless" not in rows["e2"]
+    assert [read_pass.is_headless_worker_peer(r) for r in read_pass.remote_peer_rows(snap)] == [True, False, False]

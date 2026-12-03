@@ -3572,6 +3572,33 @@ def test_ended_list_of_an_unreachable_box_is_not_a_positive_end_signal() -> None
     assert not notes["boxB:s9"].get("gone_reported")
 
 
+def test_remote_headless_marked_note_in_ended_list_emits_no_gone() -> None:
+    (parked, _d, notes, _io), emitted = _xbox_poll(
+        {"peer-1": False, "boxB:s9": False},
+        _ended_snapshot("s9"),
+        prev_names={"boxB:s9": {"name": "n-s9", "last_seen": _XBOX_NOW.timestamp() - 60, "headless": True}},
+    )
+    assert emitted == []
+    assert "boxB:s9" not in notes
+
+
+def test_remote_headless_row_is_never_a_peer_and_unmarked_row_is() -> None:
+    snap = _xbox_snapshot(boxB=(True, [("s9", 11), ("s8", 12)]))
+    snap["boxB"]["sessions"][0]["headless"] = True
+    (parked, _d, _n, _io), emitted = _xbox_poll({}, snap)
+    assert "boxB:s9" not in parked and "boxB:s8" in parked
+    assert emitted == []
+
+
+def test_remote_departure_of_an_unmarked_peer_still_emits_gone() -> None:
+    (_p, _d, _n, _io), emitted = _xbox_poll(
+        {"peer-1": False, "boxB:s9": False},
+        _ended_snapshot("s9"),
+        prev_names={"boxB:s9": {"name": "n-s9", "last_seen": _XBOX_NOW.timestamp() - 60}},
+    )
+    assert len(emitted) == 1
+
+
 def test_ended_entry_reread_on_a_later_tick_emits_no_second_gone() -> None:
     (parked, _d, notes, _io), first = _xbox_poll(
         {"peer-1": False, "boxB:s9": False},

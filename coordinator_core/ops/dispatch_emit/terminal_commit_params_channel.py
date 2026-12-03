@@ -1,6 +1,7 @@
 """Channel contract for a run's terminal-commit params, shared by emitter and guard.
 
-The commit-stage prompt carries the params as a sentinel-fenced block the agent never copies;
+The commit-stage prompt carries the params as one opaque base64url line (or the legacy
+sentinel-fenced block) the agent never copies;
 the run-token leg of `block_subagent_commit` reads that block back from the spawn's own
 transcript (its computed-task record, which may follow a relayed user-request record) and
 writes the params file itself. The agent types only the file path.
@@ -11,6 +12,7 @@ subprocess, no emit-side import.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import tempfile
@@ -40,7 +42,21 @@ PARAMS_BLOCK_JS = (
     "}"
 )
 
+LINE_PREFIX = "TERMINAL-COMMIT-PARAMS-B64: "
+
+# invariant: byte-equal to `render_params_line` (node-gated agreement test); pure JS because the script runtime is not known to expose Buffer or btoa.
+PARAMS_LINE_JS = (
+    "function _terminalCommitParamsLine(p){"
+    "const b=unescape(encodeURIComponent(JSON.stringify(p))),L=b.length,c=k=>b.charCodeAt(k)|0,"
+    'a="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";let o="";'
+    "for(let i=0;i<L;i+=3){"
+    "const n=c(i)<<16|c(i+1)<<8|c(i+2);"
+    'o+=a[n>>18&63]+a[n>>12&63]+(i+1<L?a[n>>6&63]:"")+(i+2<L?a[n&63]:"")}'
+    f'return "{LINE_PREFIX}"+o}}'
+)
+
 REQUIRED_STR_KEYS = ("run_id", "run_token", "script_path")
+_B64URL_BODY = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 
 
 def params_path(repo_root: object, run_id: object) -> Optional[Path]:
@@ -278,8 +294,27 @@ def render_params_block(params: dict) -> str:
     return f"{BLOCK_OPEN}\n{body}\n{BLOCK_CLOSE}"
 
 
+def render_params_line(params: dict) -> str:
+    """The one-line opaque carrier: `LINE_PREFIX` plus unpadded base64url of the compact UTF-8 JSON."""
+    body = json.dumps(params, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return LINE_PREFIX + base64.urlsafe_b64encode(body).decode("ascii").rstrip("=")
+
+
+def _decode_params_line(line: str) -> Optional[dict]:
+    payload = line[len(LINE_PREFIX) :].strip()
+    if not payload or not _B64URL_BODY.issuperset(payload) or len(payload) % 4 == 1:
+        return None
+    try:
+        return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)).decode("utf-8"))
+    except ValueError:
+        return None
+
+
 def prompt_params(prompt: object) -> Optional[dict]:
-    """The params dict from the prompt's single block, or None on anything else.
+    """The params dict from the prompt's single carrier, or None on anything else.
+
+    The carrier is either one `LINE_PREFIX` line or the legacy open/JSON/close block; exactly one
+    of the two, so a prompt holding both (or two lines) is None.
 
     Lines are stripped because the harness indents computed task text. Split on `\n` only:
     `str.splitlines` also breaks on U+2028/U+2029/U+0085, which `JSON.stringify` leaves raw
@@ -288,15 +323,21 @@ def prompt_params(prompt: object) -> Optional[dict]:
     if not isinstance(prompt, str):
         return None
     lines = [ln.strip() for ln in prompt.split("\n")]
-    if lines.count(BLOCK_OPEN) != 1 or lines.count(BLOCK_CLOSE) != 1:
-        return None
-    start = lines.index(BLOCK_OPEN)
-    if lines.index(BLOCK_CLOSE) != start + 2:
-        return None
-    try:
-        params = json.loads(lines[start + 1])
-    except ValueError:
-        return None
+    carrier_lines = [ln for ln in lines if ln.startswith(LINE_PREFIX)]
+    if carrier_lines:
+        if len(carrier_lines) != 1 or BLOCK_OPEN in lines or BLOCK_CLOSE in lines:
+            return None
+        params = _decode_params_line(carrier_lines[0])
+    else:
+        if lines.count(BLOCK_OPEN) != 1 or lines.count(BLOCK_CLOSE) != 1:
+            return None
+        start = lines.index(BLOCK_OPEN)
+        if lines.index(BLOCK_CLOSE) != start + 2:
+            return None
+        try:
+            params = json.loads(lines[start + 1])
+        except ValueError:
+            return None
     if not isinstance(params, dict):
         return None
     if not all(isinstance(params.get(k), str) for k in REQUIRED_STR_KEYS):

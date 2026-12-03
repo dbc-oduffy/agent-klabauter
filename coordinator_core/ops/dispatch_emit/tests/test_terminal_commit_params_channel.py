@@ -539,3 +539,68 @@ def test_spawn_recovery_needs_the_runs_emission_receipt(tmp_path: Path, monkeypa
 def test_spawn_recovery_ignores_another_runs_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, _ = _door_failed_open_run(tmp_path, monkeypatch)
     assert ch.recover_params(repo, "ask-2") is None
+
+
+_UNICODE_PARAMS = {**PARAMS, "note": "café   \U0001f600 it's", "paths": ["a" * k for k in range(1, 6)]}
+
+
+@pytest.mark.parametrize("params", [PARAMS, _UNICODE_PARAMS])
+def test_line_round_trips_and_is_one_opaque_line(params) -> None:
+    line = ch.render_params_line(params)
+    assert line.startswith(ch.LINE_PREFIX) and "\n" not in line and "=" not in line
+    assert '"run_token"' not in line and params["run_token"] not in line
+    assert ch.prompt_params(line) == params
+    assert ch.prompt_params(_indent("Commit.\n" + line + "\nafter")) == params
+
+
+def test_line_and_legacy_block_each_decode_alone_but_not_together() -> None:
+    line, block = ch.render_params_line(PARAMS), ch.render_params_block(PARAMS)
+    assert ch.prompt_params(block) == PARAMS
+    assert ch.prompt_params(line) == PARAMS
+    assert ch.prompt_params(line + "\n" + block) is None
+    assert ch.prompt_params(line + "\n" + line) is None
+    assert ch.prompt_params(line + "\n" + ch.BLOCK_OPEN) is None
+    assert ch.prompt_params(line + "\n" + ch.BLOCK_CLOSE) is None
+
+
+def test_line_rejects_malformed_payloads() -> None:
+    good = ch.render_params_line(PARAMS)
+    no_token = {k: v for k, v in PARAMS.items() if k != "run_token"}
+    for bad in (
+        ch.LINE_PREFIX,
+        ch.LINE_PREFIX + "!!!!",
+        ch.LINE_PREFIX + "A",
+        good + "AAAA",
+        ch.render_params_line(no_token),
+        ch.LINE_PREFIX + "WzFd",  # base64url of "[1]"
+        ch.LINE_PREFIX + "bm90IGpzb24",  # "not json"
+        ch.LINE_PREFIX + "/+/+",  # standard-alphabet characters
+    ):
+        assert ch.prompt_params(bad) is None
+
+
+def test_prewrite_for_spawn_writes_from_the_line_carrier(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    (tmp_path / ".git").mkdir()
+    token = run_token.mint(tmp_path, "ask-1", _SCRIPT)
+    params = {"run_id": "ask-1", "run_token": token, "script_path": _SCRIPT, "note": "it's é", "nl": "a\nb"}
+    written, leg = ch.prewrite_for_spawn(tmp_path, _indent("Commit.\n" + ch.render_params_line(params)))
+    assert leg is None
+    assert json.loads(written.read_text(encoding="utf-8")) == params
+    forged = {**params, "run_token": "f" * 32}
+    assert ch.prewrite_for_spawn(tmp_path, ch.render_params_line(forged))[1] == "params-token"
+
+
+@pytest.mark.spawns_process
+def test_js_and_python_line_agree() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node unavailable")
+    for params in (PARAMS, _UNICODE_PARAMS, {**PARAMS, "note": "😀"}):
+        prog = ch.PARAMS_LINE_JS + f"\nprocess.stdout.write(_terminalCommitParamsLine({json.dumps(params)}));"
+        out = subprocess.run(
+            [node, "-"], input=prog.encode("utf-8"), capture_output=True, timeout=30, **no_console_creationflags()
+        )
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.decode("utf-8") == ch.render_params_line(params)

@@ -685,17 +685,20 @@ def _is_transient_worker_peer(key: str, local_id: str) -> bool:
 
 
 #: Roster-row fields that mark a worker; carried in the prior note so a later departure can be read as a worker's.
-_WORKER_MARKER_FIELDS = ("role", "parentSessionId")
+_WORKER_MARKER_FIELDS = ("role", "parentSessionId", "headless")
 
 
 def _is_local_worker_key(key: str, local_id: str, prior: Mapping[str, Any]) -> bool:
-    """True for a local key whose departure is a worker's, not a peer EM's.
+    """True for a key whose departure is a worker's, not a peer EM's.
 
-    A transcript recording a non-interactive entrypoint, or a prior note carrying a worker
-    role or parent marker, is positive evidence; a remote key keeps the `ended` path and an
-    unmarked key with no transcript stays a peer.
+    A prior note carrying ``headless`` (a remote box's own transcript evidence), a local
+    transcript recording a non-interactive entrypoint, or a local worker role or parent marker
+    is positive evidence; an unmarked remote key keeps the `ended` path and an unmarked key
+    with no transcript stays a peer.
     """
     box, session_id = remote_identity.parse_key(key, local_id)
+    if prior.get("headless") is True:
+        return True
     if box != local_id:
         return False
     if prior.get("role") in remote_roster.NON_SESSION_ROLES or prior.get("parentSessionId"):

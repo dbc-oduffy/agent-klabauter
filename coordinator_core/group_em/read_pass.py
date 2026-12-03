@@ -359,19 +359,20 @@ def remote_peer_rows(snapshot: Mapping[str, Mapping[str, Any]]) -> list[dict[str
                 key = remote_identity.peer_key(box_id, sid)
             except ValueError:
                 continue
-            rows.append(
-                {
-                    "sessionId": sid,
-                    "status": session.get("status"),
-                    "cwd": session.get("cwd"),
-                    "name": session.get("name"),
-                    "nameAtBox": _box_labelled_name(session.get("name"), box_id),
-                    "address": session.get("address"),
-                    "box_id": box_id,
-                    "peerKey": key,
-                    "remote": True,
-                }
-            )
+            row = {
+                "sessionId": sid,
+                "status": session.get("status"),
+                "cwd": session.get("cwd"),
+                "name": session.get("name"),
+                "nameAtBox": _box_labelled_name(session.get("name"), box_id),
+                "address": session.get("address"),
+                "box_id": box_id,
+                "peerKey": key,
+                "remote": True,
+            }
+            if session.get("headless") is True:
+                row["headless"] = True
+            rows.append(row)
     return rows
 
 
@@ -462,7 +463,8 @@ def is_headless_worker_peer(
     ``agent`` is a roster row or a bare/box-prefixed session id. True only for an entry with no
     ``contradiction`` whose ``entrypoint`` is a non-empty string other than ``cli`` (``sdk-cli``,
     ``codex:...``). A local row whose own record carries a worker role (``remote_roster.NON_SESSION_ROLES``)
-    or a ``parentSessionId`` is a worker without a transcript read. A remote row, a missing or
+    or a ``parentSessionId`` is a worker without a transcript read. A remote row is a worker only when its
+    publishing box marked it ``headless``. A missing or
     unreadable transcript, a ``None`` entrypoint or a contradiction is False: a row is dropped on positive headless evidence only. Only a definite
     verdict is cached by session id; a missing transcript is re-read on the next call.
     """
@@ -470,7 +472,7 @@ def is_headless_worker_peer(
     if isinstance(agent, Mapping):
         row_box = agent.get("box_id")
         if isinstance(row_box, str) and row_box and row_box != local_id:
-            return False
+            return agent.get("headless") is True
         if agent.get("role") in remote_roster.NON_SESSION_ROLES or agent.get("parentSessionId"):
             return True
         raw = agent.get("sessionId")

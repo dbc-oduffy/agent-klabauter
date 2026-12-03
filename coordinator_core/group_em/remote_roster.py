@@ -2,7 +2,8 @@
 
 One snapshot per box at ``<directory>/remote-roster/<box_id>.json`` (``directory`` is the primary's
 ``state/group-em``), shaped ``{box_id, fetched_at, ok, sessions: [{session_id, name, cwd, status,
-address}]}``. ``read_snapshot`` is the watch-tick reader: one listdir plus one open per snapshot,
+address, role, headless}]}``; ``headless`` is True only when the publishing box's own
+transcript marks the session non-interactive. ``read_snapshot`` is the watch-tick reader: one listdir plus one open per snapshot,
 never a spawn. A stale, unreadable or ``ok=false`` snapshot reads ``reachable=False``.
 """
 
@@ -73,7 +74,7 @@ def read_snapshot(
 
 
 REFRESH_INTERVAL_S = SNAPSHOT_TTL_S / 2
-_FIELDS = ("session_id", "name", "cwd", "status", "address", "role")
+_FIELDS = ("session_id", "name", "cwd", "status", "address", "role", "headless")
 _PUBLISHED_FIELDS = _FIELDS + ("pid",)
 #: Seconds an ``ended`` / ``pending_end`` entry is carried; watch reads it from here.
 ENDED_TTL_S = 7 * 24 * 3600
@@ -205,6 +206,26 @@ def _trim(rows: object, fields: tuple = _FIELDS) -> list:
     ]
 
 
+def _with_headless(row: dict) -> dict:
+    """``row`` with ``headless: True`` when this box's own transcript records a non-interactive launch.
+
+    Evidence is positive-only: an unreadable transcript leaves the row unmarked.
+    """
+    if row.get("headless") is True:
+        return row
+    sid = row.get("session_id")
+    if not isinstance(sid, str) or not sid:
+        return row
+    try:
+        from coordinator_core.group_em import read_pass
+
+        if read_pass.is_headless_worker_peer(sid):
+            return {**row, "headless": True}
+    except Exception:  # noqa: BLE001 -- a transcript read never fails a publish
+        pass
+    return row
+
+
 def _raw(path: Path) -> Optional[dict]:
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -325,7 +346,9 @@ def publish_local(
             from coordinator_core.session import peer_roster
 
             sessions = [dataclasses.asdict(r) for r in peer_roster.build_roster(box_wide=True)]
-        current = _trim([s for s in sessions if is_top_level_row(s)], _PUBLISHED_FIELDS)
+        current = _trim(
+            [_with_headless(s) for s in sessions if is_top_level_row(s)], _PUBLISHED_FIELDS
+        )
         ended, pending = _judge_departures(
             _raw(snapshot_path(directory, box_id)), {s["session_id"] for s in current}, when
         )
