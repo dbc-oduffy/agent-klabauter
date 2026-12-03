@@ -53,7 +53,7 @@ import json
 import os
 import re
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Collection, Iterable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from coordinator_core.git.machine_local_paths import machine_local_paths
 from coordinator_core import ipc as _ipc
@@ -2622,6 +2622,57 @@ def _caller_measurements(root: Path, run_dir: Path, ledger) -> tuple[set[str], l
     return verified, failures
 
 
+def _only_stale_tests(result: Mapping) -> bool:
+    """True when `result` fails and every failure is the stale-tests reason."""
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_TESTS_REASON
+
+    failures = result.get("failures") or []
+    return bool(failures) and all(
+        isinstance(f, dict) and str(f.get("reason") or "").startswith(STALE_TESTS_REASON) for f in failures
+    )
+
+
+def _stale_row_writes(item_id: object, manifest_data: object, plan_text: Optional[str]) -> list[str]:
+    """Writes of the rows claiming `item_id`: the plan spine's (what judge measured) plus the manifest rows'."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    out: list[str] = []
+    if plan_text:
+        out.extend(requirements_ledger._spine_writes(plan_text, str(item_id), all_rows=False))
+    rows = manifest_data.get("rows") if isinstance(manifest_data, dict) else None
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict) and str(item_id) in map(str, r.get("register_rows") or []):
+            out.extend(w for w in r.get("writes") or [] if isinstance(w, str))
+    return list(dict.fromkeys(out))
+
+
+def _rerun_stale_then_rejudge(
+    root: Path, run_dir: Path, ledger: object, result: dict, judged: Callable[[], dict],
+    manifest_data: object, plan_text: Optional[str],
+) -> dict:
+    """`result` when every failure is stale-tests: rerun the scoped tests once and re-judge on green; a red
+    or unmeasured rerun, or a warm-path call, returns the original failures with the cause appended."""
+    run_id = getattr(ledger, "run_id", None) or run_dir.name
+    if _on_warm_request_path():
+        remedy = (
+            f" (the engine reruns scoped tests only off the warm path; re-run `coordinator-invoke dispatch.land_run` "
+            f"from the CLI, or run the scoped tests of run {run_id})"
+        )
+        return {**result, "failures": [{**f, "reason": f"{f['reason']}{remedy}"} for f in result["failures"]]}
+    from coordinator_core.ops.dispatch_emit import ledger_stale_rerun
+
+    writes: list[str] = []
+    for f in result["failures"]:
+        writes.extend(_stale_row_writes(f.get("id"), manifest_data, plan_text))
+    with land_deadline.excepted():
+        rerun = ledger_stale_rerun.rerun_stale_tests(root, run_dir, run_id, list(dict.fromkeys(writes)))
+    if not rerun.get("green"):
+        ids = ", ".join(rerun.get("failing") or []) or "none named"
+        note = f" (engine rerun not green: {rerun.get('detail')}; failing: {ids})"
+        return {**result, "failures": [{**f, "reason": f"{f['reason']}{note}"} for f in result["failures"]]}
+    return judged()
+
+
 def _ledger_gate(
     root: Path, run_dir: Path, verdict: object, manifest_abs: Optional[Path], gated: Sequence[str],
     operator: dict, plan_text: Optional[str], inline_review: dict, resume_ledger: object,
@@ -2664,18 +2715,26 @@ def _ledger_gate(
         manifest_data, routed = None, {}
     recovery_reasons = recovery_reasons or {}
     measured_ids, measurement_failures = _caller_measurements(root, run_dir, ledger)
-    result = requirements_ledger.judge(
-        ledger, verdict, routed, measured_ids=measured_ids, gated=[*gated, *recovery_reasons], operator=operator, repo_root=root, plan_text=plan_text,
-        wave_reviews=[w for w in inline_review.get("wave_reviews") or [] if isinstance(w, dict)],
-        noted_paths=requirements_ledger.noted_paths(root, run_dir),
-        code_paths=code_paths, review_verdicts=review_floor.verdict_count(inline_review, root),
-        note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
-    )
     from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import _land_em_blocked_rows
 
-    result = _land_em_blocked_rows(result, verdict, [*gated, *recovery_reasons], operator)
-    if result["pass"] and measurement_failures:
-        result.update({"pass": False, "failures": measurement_failures})
+    def judged() -> dict:
+        out = requirements_ledger.judge(
+            ledger, verdict, routed, measured_ids=measured_ids, gated=[*gated, *recovery_reasons], operator=operator, repo_root=root, plan_text=plan_text,
+            wave_reviews=[w for w in inline_review.get("wave_reviews") or [] if isinstance(w, dict)],
+            noted_paths=requirements_ledger.noted_paths(root, run_dir),
+            code_paths=code_paths, review_verdicts=review_floor.verdict_count(inline_review, root),
+            note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
+        )
+        out = _land_em_blocked_rows(out, verdict, [*gated, *recovery_reasons], operator)
+        if out["pass"] and measurement_failures:
+            out.update({"pass": False, "failures": measurement_failures})
+        return out
+
+    result = judged()
+    if not result["pass"] and _only_stale_tests(result):
+        result = _rerun_stale_then_rejudge(
+            root, run_dir, ledger, result, judged, manifest_data, plan_text,
+        )
     from coordinator_core.ops.dispatch_emit import measured_rev
 
     try:

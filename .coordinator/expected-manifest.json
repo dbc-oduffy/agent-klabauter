@@ -2992,9 +2992,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "97612a88782ff10049e1ca376eee5aa3712170ca",
-    "coordinator_core/_engine_source_head": "c943e60d7c5903027c80a3e449d7cce7b08a6ca0",
-    "coordinator_core/_engine_stamp": "c943e60d7c5903027c80a3e449d7cce7b08a6ca0",
+    "coordinator_core/_engine_published_at": "53a0b701043b69304f638620bc383ed476b27e81",
+    "coordinator_core/_engine_source_head": "9e90593551b69fadae67192c32e371a5a2bceb98",
+    "coordinator_core/_engine_stamp": "9e90593551b69fadae67192c32e371a5a2bceb98",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -7148,7 +7148,7 @@
     "coordinator_core/ops/dispatch_emit/land_remainder_verify.py": "316441f46e7e7610e635ddff902e07710aa1d777",
     "coordinator_core/ops/dispatch_emit/land_remainder_writeset.py": "25185b2bfb40a0a639750dbc79f28af2bfc193d9",
     "coordinator_core/ops/dispatch_emit/land_resume.py": "9f88ab61a536a630c9c0adaa3474593b99545ae2",
-    "coordinator_core/ops/dispatch_emit/land_run.py": "cbe63392075816fb26c8f3116333ce36ad79656c",
+    "coordinator_core/ops/dispatch_emit/land_run.py": "760a4a0d3e6f9dbf67bad4b378287d4f2c2f5343",
     "coordinator_core/ops/dispatch_emit/land_run_contract.py": "0025fc1ec1020e2885cb9d75e731215f1e84eb65",
     "coordinator_core/ops/dispatch_emit/land_run_fanout.py": "5f83bea9ffa2e557a8de171809b533b85e6c2cd3",
     "coordinator_core/ops/dispatch_emit/land_run_grind.py": "379bfbcade82824b4919aa0cbc52e34b5ccc7504",
@@ -8583,6 +8583,7 @@
     "coordinator_core/ops/dispatch_emit/tests/test_land_run_landing_set_own_measured.py": "00d478f17d42646506016318fadb2179f7f64d9f",
     "coordinator_core/ops/dispatch_emit/tests/test_land_run_ledger_already_landed.py": "8a3eb72df1ceb34b35bc69b58aae74a123a41b4f",
     "coordinator_core/ops/dispatch_emit/tests/test_land_run_ledger_departure.py": "3c5249386dfb0cdb27aab6720166ab5afdbe7de7",
+    "coordinator_core/ops/dispatch_emit/tests/test_land_run_ledger_stale_rerun.py": "8ba8edf091d68a556568ceab30c61ef6b8f68161",
     "coordinator_core/ops/dispatch_emit/tests/test_land_run_leg_budget.py": "dcbc4ec329e0111b0757b10b7be237f66db594bf",
     "coordinator_core/ops/dispatch_emit/tests/test_land_run_leg_cost_record.py": "76cfc188c338e593fbcf93673d0129869225d04f",
     "coordinator_core/ops/dispatch_emit/tests/test_land_run_live_peer_hunks_never_committed.py": "52c3472549b105ccb9d169d7b3c4c65a7745232e",
@@ -14893,5 +14894,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "8dd3a6cd9b16ccc8241d78cd74fd6ea353555a51"
+  "source_head": "320ddeadcb1c4c6f274aaf961cd5ce32681252a1"
 }
