@@ -684,6 +684,25 @@ def _is_transient_worker_peer(key: str, local_id: str) -> bool:
     return session_id.startswith(_TRANSIENT_CODEX_PREFIX) or _ENGINE_WORKER_ADDRESS.fullmatch(session_id) is not None
 
 
+#: Roster-row fields that mark a worker; carried in the prior note so a later departure can be read as a worker's.
+_WORKER_MARKER_FIELDS = ("role", "parentSessionId")
+
+
+def _is_local_worker_key(key: str, local_id: str, prior: Mapping[str, Any]) -> bool:
+    """True for a local key whose departure is a worker's, not a peer EM's.
+
+    A transcript recording a non-interactive entrypoint, or a prior note carrying a worker
+    role or parent marker, is positive evidence; a remote key keeps the `ended` path and an
+    unmarked key with no transcript stays a peer.
+    """
+    box, session_id = remote_identity.parse_key(key, local_id)
+    if box != local_id:
+        return False
+    if prior.get("role") in remote_roster.NON_SESSION_ROLES or prior.get("parentSessionId"):
+        return True
+    return read_pass.is_headless_worker_peer(session_id)
+
+
 def _box_of(key: str, local_id: str) -> str:
     return remote_identity.parse_key(key, local_id)[0]
 
@@ -1440,7 +1459,11 @@ def poll_once(
     verdicts = _classify_all(repo_root, agents, now=now, box_wide=box_wide, local_id=local_id)
     cur_parked = {sid: bool(v.get("candidate")) for sid, v in verdicts.items()}
     peer_notes = {
-        sid: {"name": agents_by_id.get(sid, {}).get("name"), "last_seen": now_epoch}
+        sid: {
+            "name": agents_by_id.get(sid, {}).get("name"),
+            "last_seen": now_epoch,
+            **{f: agents_by_id[sid][f] for f in _WORKER_MARKER_FIELDS if agents_by_id.get(sid, {}).get(f)},
+        }
         for sid in cur_parked
     }
     # A box whose snapshot could not be read this tick says nothing about its sessions:
@@ -1486,12 +1509,15 @@ def poll_once(
         if box_wide
         else os.path.basename(os.path.abspath(str(repo_root))) or str(repo_root)
     )
+    live_names = {a.get("name") for a in agents_by_id.values() if a.get("name")}
     for session_id in gone(prev_parked, cur_parked, held, local_id):
         if session_id in (caller_session_id, group_em_session_id):
             continue
         if _is_transient_worker_peer(session_id, local_id):
             continue
         prior = (prev_names or {}).get(session_id) or {}
+        if _is_local_worker_key(session_id, local_id, prior):
+            continue
         if prior.get("gone_reported"):
             continue
         if _box_of(session_id, local_id) != local_id:
@@ -1516,7 +1542,7 @@ def poll_once(
                 session_id,
                 watched_repo,
                 now,
-                name=prior.get("name"),
+                name=None if prior.get("name") in live_names else prior.get("name"),
                 last_seen_epoch=last_seen if isinstance(last_seen, (int, float)) else None,
             )
         )
@@ -2607,7 +2633,11 @@ def main(
     # never has to re-derive the caller-inclusion rule to explain an
     # apparent off-by-one between them.
     excluding_caller = read_pass.enumerate_repo_peers(
-        [a for a in agents if not read_pass.is_eval_sandbox_peer(a)],
+        [
+            a
+            for a in agents
+            if not read_pass.is_eval_sandbox_peer(a) and not read_pass.is_headless_worker_peer(a)
+        ],
         caller_session_id,
     )
     if group_em_session_id is not None and group_em_session_id != caller_session_id:

@@ -215,3 +215,103 @@ def test_no_cwd_junction_out_of_scratch_denied(machine_scratch, tmp_path) -> Non
             pytest.skip("cannot create a directory link here")
     assert _denied(_run_no_cwd(f"{RM} -rf {link.as_posix()}/victim"))
     assert _denied(_run_no_cwd(f"{RM} -rf {link.as_posix()}"))
+
+
+def _any_deny(result) -> bool:
+    return bool(result)
+
+
+def _wrap(payload: str) -> str:
+    return f'python3 -c "{payload}"'
+
+
+def test_file_directly_under_machine_scratch_root_allowed(repo, machine_scratch) -> None:
+    (machine_scratch / "before-aed96.txt").write_text("x")
+    f = (machine_scratch / "before-aed96.txt").as_posix()
+    for cwd_run in (_run_no_cwd, lambda c: _run(c, repo)):
+        assert not _any_deny(cwd_run(f"{RM} -f {f}"))
+        assert not _any_deny(cwd_run(f"{RM} -rf {f}"))
+        assert not _any_deny(cwd_run(f"{RM} -rf {f} {machine_scratch.as_posix()}/proj/pytest-aed96"))
+
+
+def test_python_c_wrapper_scratch_delete_allowed(repo, machine_scratch) -> None:
+    target = (machine_scratch / "proj" / "pytest-aed96").as_posix()
+    cmd = _wrap(f"import os; os.system('{RM} -rf {target}')")
+    assert not _any_deny(_run_no_cwd(cmd))
+    assert not _any_deny(_run(cmd, repo))
+    assert not _any_deny(_run(_wrap(f"import os; os.system('{RM} -f {target}/before.txt')"), repo))
+    assert not _any_deny(_run_no_cwd(f"bash -c '{RM} -rf {target}'"))
+
+
+def test_python_c_wrapper_scratch_root_escape_and_mixed_denied(repo, machine_scratch, tmp_path) -> None:
+    root = machine_scratch.as_posix()
+    inside = f"{root}/proj/x"
+    outside = (tmp_path / "elsewhere" / "x").as_posix()
+    for run in (_run_no_cwd, lambda c: _run(c, repo)):
+        assert _any_deny(run(_wrap(f"import os; os.system('{RM} -rf {root}')")))
+        assert _any_deny(run(_wrap(f"import os; os.system('{RM} -rf {root}/proj/../../outside')")))
+        assert _any_deny(run(_wrap(f"import os; os.system('{RM} -rf {outside}')")))
+        assert _any_deny(run(_wrap(f"import os; os.system('{RM} -rf {inside}'); os.system('{RM} -rf {outside}')")))
+        assert _any_deny(run(_wrap(f"import os; os.system('{RM} -rf {inside} {outside}')")))
+        assert _any_deny(run(_wrap(f"import os; os.system('{RM} -rf {inside}/$X')")))
+        assert _any_deny(run(_wrap(f"import os; os.system('cd {root} && {RM} -rf proj')")))
+        assert _any_deny(run(_wrap(f"import os; os.system('{RM} -rf')")))
+
+
+def test_python_c_wrapper_scratch_delete_denied_when_root_unset(repo, tmp_path, monkeypatch) -> None:
+    from coordinator_core import machine_resolver
+
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key: None)
+    target = (tmp_path / "machine-scratch" / "proj" / "x")
+    target.mkdir(parents=True)
+    assert _any_deny(_run_no_cwd(_wrap(f"import os; os.system('{RM} -rf {target.as_posix()}')")))
+
+
+def test_python_c_wrapper_scratch_link_escape_denied(machine_scratch, tmp_path) -> None:
+    outside = tmp_path / "outside"
+    (outside / "victim").mkdir(parents=True)
+    link = machine_scratch / "lnk"
+    try:
+        os.symlink(outside, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create a directory link here")
+    assert _any_deny(_run_no_cwd(_wrap(f"import os; os.system('{RM} -rf {link.as_posix()}/victim')")))
+
+
+def test_msys_drive_operand_maps_to_native_drive_path() -> None:
+    assert guard._msys_drive_operand("/f/scratch/x/pytest-1", windows=True) == "F:/scratch/x/pytest-1"  # abs-path-ok: key=paths.scratch_root
+    assert guard._msys_drive_operand("/f", windows=True) == "F:/"  # abs-path-ok: key=paths.scratch_root
+    assert guard._msys_drive_operand("/f/scratch", windows=False) == "/f/scratch"
+    assert guard._msys_drive_operand("/tmp/x", windows=True) == "/tmp/x"
+    assert guard._msys_drive_operand("/usr/x", windows=True) == "/usr/x"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive-letter operands exist only on Windows")
+def test_windows_drive_letter_operands_under_scratch_root(machine_scratch) -> None:
+    d = machine_scratch / "proj" / "pytest-aed96"
+    d.mkdir(parents=True)
+    f = machine_scratch / "before-aed96.txt"
+    f.write_text("x")
+    assert not _any_deny(_run_no_cwd(f'{RM} -rf "{d}" "{f}"'))
+    assert not _any_deny(_run_no_cwd(f"{RM} -rf {d.as_posix()} {f.as_posix()}"))
+    drive = d.drive[0].lower()
+    msys = "/" + drive + d.as_posix()[2:]
+    assert not _any_deny(_run_no_cwd(f"{RM} -rf {msys}"))
+    assert _any_deny(_run_no_cwd(f'{RM} -rf "{machine_scratch}"'))
+
+
+@pytest.mark.parametrize(
+    "launcher",
+    [
+        "${COORDINATOR_SETTINGS_HOME:-/tmp/evil}/bin/x",
+        "${COORDINATOR_SETTINGS_HOME:-$HOME/evil}/bin/x",
+    ],
+)
+def test_settings_home_launcher_with_foreign_default_is_not_exempt(launcher) -> None:
+    assert not guard._is_settings_home_bin_argv0(launcher)
+
+
+def test_settings_home_launcher_with_documented_default_is_exempt() -> None:
+    assert guard._is_settings_home_bin_argv0(
+        "${COORDINATOR_SETTINGS_HOME:-$HOME/" + guard.SETTINGS_DIR_NAME + "}/bin/x"
+    )

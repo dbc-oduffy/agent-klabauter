@@ -1982,6 +1982,28 @@ def _is_stale_deferred(plan_path: str, pst) -> bool:
     return pst.stale_reopen_target(read_fm_field_unquoted(split.fm_text, "status_reason")) is not None
 
 
+def _resolve_plan_rel(root: str, slug: str) -> Tuple[Optional[str], str]:
+    """Locate ``slug``'s plan under ``root``: ``docs/plans/<slug>.md`` first,
+    else the single ``docs/plans/YYYY-MM/<slug>.md``.
+
+    Returns ``(repo-relative posix path or None, where-looked text)``. Zero or
+    several dated matches resolve to ``None`` (an ambiguous slug is refused,
+    never guessed).
+    """
+    flat = f"docs/plans/{slug}.md"
+    if (Path(root) / flat).is_file():
+        return flat, flat
+    pattern = f"docs/plans/[0-9][0-9][0-9][0-9]-[0-9][0-9]/{slug}.md"
+    hits = sorted(
+        p for p in Path(root).glob(pattern)
+        if p.is_file()
+    )
+    looked = f"{flat} or {pattern}"
+    if len(hits) == 1:
+        return hits[0].relative_to(root).as_posix(), looked
+    return None, looked
+
+
 def claim_plan(
     slug: str,
     cwd: Optional[str] = None,
@@ -2122,12 +2144,19 @@ def claim_plan(
     # exactly when session id fails to resolve, reintroducing the
     # best-effort posture for_execution exists to remove.
     if for_execution:
-        rel = rel_path.as_posix() if rel_path is not None else f"docs/plans/{slug}.md"
         root = core.git_root(cwd)
-        if not root or not (Path(root) / rel).is_file():
+        if rel_path is not None:
+            rel, looked = rel_path.as_posix(), rel_path.as_posix()
+            if not root or not (Path(root) / rel).is_file():
+                rel = None
+        elif root:
+            rel, looked = _resolve_plan_rel(root, slug)
+        else:
+            rel, looked = None, f"docs/plans/{slug}.md"
+        if not root or rel is None:
             print(
                 f"cs_claim_plan: for_execution stamp-executing requires a "
-                f"resolvable plan file for {slug!r} (looked for {rel} under "
+                f"resolvable plan file for {slug!r} (looked for {looked} under "
                 f"{root or '<unresolved git root>'}) — claim refused",
                 file=sys.stderr,
             )
@@ -2218,8 +2247,13 @@ def claim_plan(
         rel = f"docs/plans/{slug}.md"
         scope = ""
         root = core.git_root(cwd)
-        if root and (Path(root) / rel).is_file():
-            scope = _read_scope_mode(Path(root) / rel)
+        if root:
+            if rel_path is not None and (Path(root) / rel_path).is_file():
+                rel = rel_path.as_posix()
+            else:
+                rel = _resolve_plan_rel(root, slug)[0] or rel
+            if (Path(root) / rel).is_file():
+                scope = _read_scope_mode(Path(root) / rel)
         # A dict fragment lets session_shape_set / json.dump handle escaping —
         # no hand-rolled JSON string-escaping needed (bash escaped inline).
         fragment = {"plan": {"path": rel, "scope_mode": scope if scope else None}}
@@ -3088,7 +3122,8 @@ def _clear_shape_plan_pointer(
     plan_block = parsed.get("plan")
     if not isinstance(plan_block, dict):
         return
-    if plan_block.get("path") != f"docs/plans/{slug}.md":
+    pointed = str(plan_block.get("path") or "")
+    if not (pointed.startswith("docs/plans/") and pointed.endswith(f"/{slug}.md")):
         return
     try:
         shape.session_shape_set(sid, {"plan": {}}, cwd)

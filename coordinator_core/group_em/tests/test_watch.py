@@ -4252,3 +4252,80 @@ def test_watch_key_folds_a_peer_key_naming_the_local_box_to_the_bare_session_id(
     peer = {"sessionId": "s1", "box_id": "alias", "peerKey": f"{_LOCAL}:s1"}
     assert watch._watch_key(peer, _LOCAL) == "s1"
     assert watch._watch_key({**peer, "peerKey": "boxB:s1"}, _LOCAL) == "boxB:s1"
+
+
+def _write_claude_start(root: Path, session_id: str, entrypoint: str) -> None:
+    project = root / "projects" / "-proj"
+    project.mkdir(parents=True, exist_ok=True)
+    line = {"type": "attachment", "uuid": "u1", "timestamp": "2026-12-03T10:00:00Z", "cwd": "/x", "entrypoint": entrypoint}
+    (project / f"{session_id}.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def _transcript_roots(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    watch.read_pass._HEADLESS_VERDICTS.clear()
+    yield tmp_path / "claude"
+    watch.read_pass._HEADLESS_VERDICTS.clear()
+
+
+def test_worker_roster_e2e(_transcript_roots) -> None:
+    """A headless worker carried in prior state, bearing a live EM's name, departs: no GONE names it or the EM (in-process `poll_once`, the tick `group-em-watch.py` wraps)."""
+    _write_claude_start(_transcript_roots, "worker-w", "sdk-cli")
+    _write_claude_start(_transcript_roots, "em-e", "cli")
+    (_p, _d, notes, _io), emitted = _gone_poll(
+        prev_parked={"worker-w": False, "em-e": False},
+        agents=[_agent("em-e", name="example-game-workbench-repo-92")],
+        prev_names={
+            "worker-w": {"name": "example-game-workbench-repo-92", "last_seen": 1.0, "absent_ticks": 1},
+            "em-e": {"name": "example-game-workbench-repo-92", "last_seen": 1.0},
+        },
+    )
+    assert emitted == []
+    assert "worker-w" not in notes
+
+    (_p, _d, _n, _io), emitted = _gone_poll(
+        prev_parked={"em-e": False},
+        agents=[],
+        prev_names={"em-e": {"name": "example-game-workbench-repo-92", "last_seen": 1.0, "absent_ticks": 1}},
+    )
+    assert len(emitted) == 1 and "example-game-workbench-repo-92 [em-e]" in emitted[0]
+
+
+def test_roster_drops_a_headless_worker_row(_transcript_roots) -> None:
+    _write_claude_start(_transcript_roots, "worker-w", "sdk-cli")
+    _write_claude_start(_transcript_roots, "em-e", "cli")
+    (parked, _d, notes, _io), emitted = _gone_poll(
+        prev_parked={}, agents=[_agent("worker-w", name="n"), _agent("em-e", name="n2")]
+    )
+    assert set(parked) == {"em-e"} and set(notes) == {"em-e"}
+
+
+def test_unresolvable_local_key_without_a_worker_marker_still_emits_gone(_transcript_roots) -> None:
+    (_p, _d, _n, _io), emitted = _gone_poll(
+        prev_parked={"no-transcript": False},
+        agents=[],
+        prev_names={"no-transcript": {"name": "em", "last_seen": 1.0, "absent_ticks": 1}},
+    )
+    assert len(emitted) == 1
+
+
+@pytest.mark.parametrize("marker", [{"role": "worker_leg"}, {"parentSessionId": "p-1"}])
+def test_unresolvable_local_key_with_a_worker_marker_emits_no_gone(_transcript_roots, marker) -> None:
+    (_p, _d, _n, _io), emitted = _gone_poll(
+        prev_parked={"no-transcript": False},
+        agents=[],
+        prev_names={"no-transcript": {"name": "w", "last_seen": 1.0, "absent_ticks": 1, **marker}},
+    )
+    assert emitted == []
+
+
+def test_gone_line_omits_a_name_a_live_session_still_bears(_transcript_roots) -> None:
+    (_p, _d, _n, _io), emitted = _gone_poll(
+        prev_parked={"gone-1": False, "em-e": False},
+        agents=[_agent("em-e", name="shared-name")],
+        prev_names={"gone-1": {"name": "shared-name", "last_seen": 1.0, "absent_ticks": 1}},
+    )
+    assert len(emitted) == 1
+    assert emitted[0].startswith("GONE session=gone-1 ") and "shared-name" not in emitted[0]

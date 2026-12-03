@@ -146,6 +146,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 
 from coordinator_core import timestamps
 from coordinator_core.group_em import box_registry
+from coordinator_core.group_em import human_entry
 from coordinator_core.group_em import remote_identity
 from coordinator_core.group_em import remote_roster
 from coordinator_core.session import peer_roster
@@ -276,16 +277,21 @@ def agents_from_sessions(
     sessions: Iterable[Mapping[str, Any]], repo_root: str, box_wide: bool = False
 ) -> list[dict[str, Any]]:
     """`fetch_live_agents`' row shape from already-built box-wide rows, repo-filtered by the same cwd predicate as `peer_roster` unless `box_wide`."""
-    return [
-        {
+    agents = []
+    for row in sessions:
+        if not (box_wide or _cwd_within_repo(row.get("cwd"), repo_root)):
+            continue
+        agent = {
             "sessionId": row.get("session_id"),
             "status": row.get("status"),
             "cwd": row.get("cwd"),
             "name": row.get("name"),
         }
-        for row in sessions
-        if box_wide or _cwd_within_repo(row.get("cwd"), repo_root)
-    ]
+        for field in ("role", "parentSessionId"):
+            if row.get(field):
+                agent[field] = row[field]
+        agents.append(agent)
+    return agents
 
 
 def read_remote_snapshot(directory: Optional[Path] = None) -> dict[str, dict[str, Any]]:
@@ -415,7 +421,9 @@ def live_peers(
         agents = agents + remote_peer_rows(
             snapshot if snapshot is not None else read_remote_snapshot()
         )
-    peers = [a for a in agents if not is_eval_sandbox_peer(a)]
+    peers = [
+        a for a in agents if not is_eval_sandbox_peer(a) and not is_headless_worker_peer(a)
+    ]
     for session_id in exclude_session_ids:
         if session_id is not None:
             peers = enumerate_repo_peers(peers, session_id)
@@ -439,6 +447,55 @@ def is_eval_sandbox_peer(agent: Mapping[str, Any]) -> bool:
     return any(
         _EVAL_SANDBOX_DIR_RE.match(part.lower()) for part in re.split(r"[/\\]", cwd)
     )
+
+
+_HEADLESS_VERDICTS: dict[str, bool] = {}
+
+
+def is_headless_worker_peer(
+    agent: Any,
+    projects_root: Optional[Path] = None,
+    codex_root: Optional[Path] = None,
+) -> bool:
+    """True when the local session's first transcript entry records a non-interactive launch.
+
+    ``agent`` is a roster row or a bare/box-prefixed session id. True only for an entry with no
+    ``contradiction`` whose ``entrypoint`` is a non-empty string other than ``cli`` (``sdk-cli``,
+    ``codex:...``). A local row whose own record carries a worker role (``remote_roster.NON_SESSION_ROLES``)
+    or a ``parentSessionId`` is a worker without a transcript read. A remote row, a missing or
+    unreadable transcript, a ``None`` entrypoint or a contradiction is False: a row is dropped on positive headless evidence only. Only a definite
+    verdict is cached by session id; a missing transcript is re-read on the next call.
+    """
+    local_id = box_registry.local_box_id()
+    if isinstance(agent, Mapping):
+        row_box = agent.get("box_id")
+        if isinstance(row_box, str) and row_box and row_box != local_id:
+            return False
+        if agent.get("role") in remote_roster.NON_SESSION_ROLES or agent.get("parentSessionId"):
+            return True
+        raw = agent.get("sessionId")
+    else:
+        raw = agent
+    if not isinstance(raw, str) or not raw:
+        return False
+    box, session_id = remote_identity.parse_key(raw, local_id)
+    if box != local_id or not session_id:
+        return False
+    cached = _HEADLESS_VERDICTS.get(session_id)
+    if cached is not None:
+        return cached
+    try:
+        entry = human_entry.earliest_cwd_entry(session_id, projects_root, codex_root)
+    except Exception:
+        return False
+    if not entry or entry.get("contradiction"):
+        return False
+    entrypoint = entry.get("entrypoint")
+    if not isinstance(entrypoint, str) or not entrypoint:
+        return False
+    verdict = entrypoint != "cli"
+    _HEADLESS_VERDICTS[session_id] = verdict
+    return verdict
 
 
 def enumerate_repo_peers(
