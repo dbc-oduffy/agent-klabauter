@@ -2985,9 +2985,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "0f37edae375ef7c64bfa3965c42d774a37d9d49d",
-    "coordinator_core/_engine_source_head": "71c200f3d7d8a48c287ca83360b63e0c46ae0957",
-    "coordinator_core/_engine_stamp": "71c200f3d7d8a48c287ca83360b63e0c46ae0957",
+    "coordinator_core/_engine_published_at": "d1218c6b5bb9b596408c2340910d69311deb5355",
+    "coordinator_core/_engine_source_head": "dad0bd73c1a5f2975edbcfa24a539b13f11b2c77",
+    "coordinator_core/_engine_stamp": "dad0bd73c1a5f2975edbcfa24a539b13f11b2c77",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -5423,7 +5423,7 @@
     "coordinator_core/group_em/capacity_probe.py": "15fa5ff0ac5439a8f42c1ef33e9feb0d1041cc57",
     "coordinator_core/group_em/capacity_record.py": "e1247e5f73ba5bcba85a08e4fcddd08adbe5e454",
     "coordinator_core/group_em/cpu_saturation.py": "7f1793b2b95de25a7d92a7517242f65c301e67a8",
-    "coordinator_core/group_em/fleet_balance.py": "b9cdde24d8ca54ff5194f4a928037d6c4bc5f028",
+    "coordinator_core/group_em/fleet_balance.py": "6a7c5b74ff7d7ca10ff058fe75b02abefb84210d",
     "coordinator_core/group_em/fleet_live.py": "c1bbee762a40557b8d16032f1fc90566828347cd",
     "coordinator_core/group_em/gem_home.py": "d51d85e4ab8a1b0a5480bb623a4c9f88e569d3a2",
     "coordinator_core/group_em/gem_home_path_guard.py": "6fa8869254c592c8e3161939e22d9e214efc3779",
@@ -5486,7 +5486,7 @@
     "coordinator_core/group_em/tests/test_cross_box_session_detect.py": "ea81fbfae85aa582ecb7e18d545bec4967bb9520",
     "coordinator_core/group_em/tests/test_crown_standing_surfaces_criterion.py": "de117f0c50dc646972e6565cd2ad27dd12cdf438",
     "coordinator_core/group_em/tests/test_deprecated_crown_flag_alias.py": "65ca1e6f1ceb3bcd6aa02bf6a3f25e2899144347",
-    "coordinator_core/group_em/tests/test_fleet_balance.py": "85b61a83cfed44866d315aed524d43e7ebb6f108",
+    "coordinator_core/group_em/tests/test_fleet_balance.py": "ec4aa38cc3912e6ea8c22553e4c24a15bac26c1c",
     "coordinator_core/group_em/tests/test_fleet_live.py": "25868d720a2e94007ad6f215623fea4c1fecf2cb",
     "coordinator_core/group_em/tests/test_gem_home.py": "ef494c14e6c40aff356ae635374bf53aa4fa691a",
     "coordinator_core/group_em/tests/test_gem_home_path_guard.py": "18766c445bcf076f6e7deddf2ade8fbc78e93363",
@@ -5536,7 +5536,7 @@
     "coordinator_core/group_em/tests/test_unimatrix_symmetric.py": "2cb4ef8756865efb07bc3bb92e5404e1c766da6a",
     "coordinator_core/group_em/tests/test_watch.py": "0ad0c449410dfbd956c7ade63f417f1abe2d2a78",
     "coordinator_core/group_em/tests/test_watch_box_rows_local_home.py": "92759aa7e6a9e7fbd59d368daf05a2229e24bbb8",
-    "coordinator_core/group_em/tests/test_watch_fleet_balance.py": "9f1b12c29774d9db5dcb7de2b5ccc8cdf0d5a24e",
+    "coordinator_core/group_em/tests/test_watch_fleet_balance.py": "ef6c760cbdb66b4c44e65737fa3d65dec468e778",
     "coordinator_core/group_em/tests/test_watch_gate_holder.py": "11ee4964955cd6f3b179329741e3927dff83e65d",
     "coordinator_core/group_em/tests/test_watch_heartbeat.py": "6072c654cef8c20814430ea4dab5482a27f06137",
     "coordinator_core/group_em/tests/test_watch_heartbeat_race.py": "d8e731ac26113275bb73df430eab64fda5a2414c",
@@ -14859,5 +14859,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "1f262054a0126e2d10c6d7fd197b60f8cd828fa5"
+  "source_head": "a776b4c916d3cd3dec4818a191b81e9bdf879e7a"
 }

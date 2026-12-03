@@ -388,3 +388,29 @@ def test_a_fresh_genuinely_idle_box_still_alerts_with_a_recent_seen() -> None:
     out: list = []
     _tick({"dwell": {"local": NOW - 16 * 60}, "emitted": {}, "seen": {"local": NOW - 23 * 60}}, out)
     assert out == ["IDLE-BOX machine-a idle 16m while work on gipsy -- route via groupem.fleet_book"]
+
+
+def test_a_booked_far_box_with_held_vram_and_idle_gpu_is_never_named_idle() -> None:
+    gpus = [{"index": 0, "util_pct": 2.0, "vram_used_mib": 4449}]
+    far = _row("far-1", "gipsy", 5.0, gpus=gpus)
+    _seed([_row("local", "machine-a", 95.0), far])
+    _stamp_local(95.0)
+    grants = capacity_admit.grants_path()
+    grants.parent.mkdir(parents=True, exist_ok=True)
+    grants.write_text(
+        json.dumps({"run": "r1", "box_id": "far-1", "granted_at": NOW - 10, "ttl_s": 600}) + "\n",
+        encoding="utf-8",
+    )
+    out: list = []
+    dwell = _tick(_rec({"far-1": NOW - 16 * 60}), out)
+    assert not any("IDLE-BOX" in line for line in out)
+    assert "far-1" not in dwell["dwell"]
+
+
+def test_a_far_box_with_only_held_vram_is_never_named_idle() -> None:
+    gpus = [{"index": 0, "util_pct": 2.0, "vram_used_mib": 4449}]
+    _seed([_row("local", "machine-a", 95.0), _row("far-1", "gipsy", 5.0, gpus=gpus)])
+    _stamp_local(95.0)
+    out: list = []
+    dwell = _tick(_rec({"far-1": NOW - 16 * 60}), out)
+    assert out == [] and "far-1" not in dwell["dwell"]

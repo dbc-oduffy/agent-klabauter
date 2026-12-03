@@ -28,6 +28,7 @@ from typing import Mapping, Optional
 from coordinator_core.group_em.box_registry import fold_box_id
 
 IDLE_UTIL_PCT = 10.0
+VRAM_HELD_MIB = 1024.0
 IDLE_LOAD_PCT = 50.0
 BUSY_LOAD_PCT = 80.0
 IDLE_DWELL_S = 900.0
@@ -95,19 +96,31 @@ def _live(row: dict) -> bool:
     return (sessions is not None and sessions > 0) or _rows(jobs)
 
 
-def is_idle(row: object, now: Optional[float] = None) -> bool:
+def _vram_held(row: dict) -> bool:
+    """True when a discrete GPU reports at least ``VRAM_HELD_MIB`` in use; unified memory is never VRAM."""
+    gpus = row.get("gpus")
+    for gpu in gpus if isinstance(gpus, list) else []:
+        if not isinstance(gpu, dict) or gpu.get("unified"):
+            continue
+        used = _num(gpu.get("vram_used_mib"))
+        if used is not None and used >= VRAM_HELD_MIB:
+            return True
+    return False
+
+
+def is_idle(row: object, now: Optional[float] = None, grants: object = None) -> bool:
     """True for a fresh ``ok`` row with a GPU under ``IDLE_UTIL_PCT`` or half its cores free.
 
     A heterogeneous row carries ``free_cores_by_class`` and ``cores_by_class`` (``{"p": n, "e": n}``):
     half the P-cores free counts, E-cores never make a box idle. A homogeneous row uses ``load_pct``.
-    A row with live sessions or engine runs is never idle.
+    A row with live sessions or engine runs, a booking in ``grants``, or VRAM held is never idle.
     """
     try:
         if not isinstance(row, dict) or row.get("state") != _STATE_OK:
             return False
         if not _fresh(row, time.time() if now is None else now):
             return False
-        if _live(row):
+        if _live(row) or _rows(grants) or _vram_held(row):
             return False
         if _gpu_idle(row):
             return True
@@ -248,8 +261,9 @@ def scan_measured(
         for box in prior:
             if box not in boxes or (not _measurable(boxes[box], clock) and box not in unmeasured):
                 unmeasured.append(box)
+        names_by_box = {g[0]: g[2] for g in groups}
         for box, row in boxes.items():
-            if not is_idle(row, clock):
+            if not is_idle(row, clock, _merged(grants, names_by_box[box])):
                 continue
             since = _num(prior.get(box))
             last = _num(last_seen.get(box)) if last_seen is not None else None

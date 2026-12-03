@@ -172,3 +172,33 @@ def test_a_prior_dwell_box_that_turned_busy_is_measured_not_unmeasured() -> None
     rows = [_row("a", cpu_pct=70.0), _row("b", cpu_pct=95.0)]
     _, dwell, unmeasured, _ = fb.scan_measured(rows, {}, {}, {"a": NOW - 2000}, NOW, seen={"a": NOW - 60})
     assert dwell == {} and unmeasured == []
+
+
+def _gipsy(**extra):
+    gpus = [{"index": 0, "util_pct": 3.0, "vram_used_mib": 4449}]
+    return _row("a", cpu_pct=5.0, gpu_util=3.0, gpus=gpus, **extra)
+
+
+def test_a_booking_on_the_box_means_it_is_not_idle() -> None:
+    row = _row("a", cpu_pct=5.0, gpu_util=3.0)
+    assert fb.is_idle(row, NOW)
+    assert not fb.is_idle(row, NOW, [{"job_type": "x"}])
+    rows = [row, _row("b", cpu_pct=95.0)]
+    alerts, dwell = fb.scan(rows, {}, {"a": [{"job_type": "x"}]}, {"a": NOW - 2000}, NOW)
+    assert alerts == [] and "a" not in dwell
+
+
+def test_vram_held_by_a_live_process_means_not_idle_whatever_the_util() -> None:
+    assert not fb.is_idle(_gipsy(), NOW)
+    rows = [_gipsy(), _row("b", cpu_pct=95.0)]
+    alerts, dwell = fb.scan(rows, {}, {}, {"a": NOW - 2000}, NOW)
+    assert alerts == [] and "a" not in dwell
+
+
+def test_a_box_with_no_booking_and_no_vram_still_goes_idle() -> None:
+    low = _row("a", cpu_pct=5.0, gpus=[{"index": 0, "util_pct": 3.0, "vram_used_mib": 300}])
+    assert fb.is_idle(low, NOW, [])
+    unified = _row("a", cpu_pct=5.0, gpus=[{"index": 0, "util_pct": 3.0, "vram_used_mib": 9000, "unified": True}])
+    assert fb.is_idle(unified, NOW)
+    alerts, _ = fb.scan([low, _row("b", cpu_pct=95.0)], {}, {}, {"a": NOW - 2000}, NOW)
+    assert [a["idle_box"] for a in alerts] == ["a"]
