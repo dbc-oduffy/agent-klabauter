@@ -23,8 +23,9 @@ POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="posix file mode
 
 
 class FakeRun:
-    def __init__(self, ps_out="", getenv=None):
+    def __init__(self, ps_out="", getenv=None, argv_out=""):
         self.ps_out = ps_out
+        self.argv_out = argv_out
         self.getenv = getenv or {}
         self.calls = []
 
@@ -32,7 +33,7 @@ class FakeRun:
         self.calls.append(list(argv))
         out = ""
         if argv[0] == "ps":
-            out = self.ps_out
+            out = self.ps_out if "pid=,lstart=,command=" in argv else self.argv_out
         elif argv[:2] == ["launchctl", "getenv"]:
             out = self.getenv.get(argv[2], "")
         return subprocess.CompletedProcess(argv, 0, out, "")
@@ -376,7 +377,7 @@ def test_failed_post_check_undoes(tmp_path, monkeypatch):
 
 @POSIX_ONLY
 def test_windows_style_rename_failure_names_holders_and_moves_nothing(tmp_path, monkeypatch):
-    proc = [{"pid": 77, "text": f"C:/x/{OLD_NAME}/bin/tool", "started": 1.0, "env_readable": True}]
+    proc = [{"pid": 77, "text": f"tool PATH=C:/x/{OLD_NAME}/bin", "started": 1.0, "env_readable": True}]
     ctx = make_ctx(tmp_path, hooks=_hooks(processes=lambda c: proc))
     populate(ctx)
     snap = snapshot(ctx)
@@ -421,6 +422,63 @@ def test_undo_leaves_a_file_edited_after_the_rewrite(tmp_path):
     assert cut.undo(ctx) == cut.EXIT_STUCK
     assert (ctx.base / ".zshrc").read_text() == "export EDITED=1\n"
     assert "changed since the rewrite" in out(ctx)
+
+
+def _gipsy_codex_config(old):
+    return (
+        'model = "gpt-5"\n'
+        'approval_policy = "never"\n'
+        '\n'
+        '# launchers\n'
+        '[mcp_servers."project-rag"]\n'
+        f'command = "/home/example-operator/{OLD_NAME}/example-retrieval-repo/mcp-launcher/example-retrieval-repo-mcp"\n'
+        'args = []\n'
+        'tool_timeout_sec = 120\n'
+        '\n'
+        '[mcp_servers.other]\n'
+        'command = "/usr/bin/other"\n'
+    )
+
+
+@POSIX_ONLY
+def test_codex_config_toml_launcher_path_is_rewritten_and_undo_restores_bytes(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    cfg = ctx.base / ".codex" / "config.toml"
+    original = _gipsy_codex_config(ctx.old)
+    cfg.write_text(original)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    rewritten = cfg.read_text()
+    assert OLD_NAME not in rewritten
+    assert rewritten == original.replace(OLD_NAME, NEW_NAME)
+    for line in original.splitlines(keepends=True):
+        if OLD_NAME not in line:
+            assert line in rewritten
+    assert cut.undo(ctx) == cut.EXIT_OK, out(ctx)
+    assert cfg.read_bytes() == original.encode()
+
+
+@POSIX_ONLY
+def test_codex_config_toml_absent_is_a_noop(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    assert not (ctx.base / ".codex" / "config.toml").exists()
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert not (ctx.base / ".codex" / "config.toml").exists()
+
+
+def test_codex_config_toml_is_a_scan_candidate_and_reported_when_legacy(tmp_path):
+    ctx = make_ctx(tmp_path)
+    (ctx.base / ".codex").mkdir()
+    cfg = ctx.base / ".codex" / "config.toml"
+    cfg.write_text(_gipsy_codex_config(ctx.old))
+    assert ("text", cfg) in cut._file_candidates(ctx, ctx.base / "nonexistent-root")
+    assert cut._count_refs("text", cfg.read_bytes()) == 1
+
+
+def test_codex_config_toml_component_match_stays_exact(tmp_path):
+    data = f'command = "/x/{OLD_NAME}-other/launcher"\n'.encode()
+    assert cut._transform("text", data) == data
 
 
 def resolve_in_subprocess(base):
@@ -706,3 +764,385 @@ def test_apply_never_signals_a_live_holder(tmp_path, monkeypatch):
     cut.apply(ctx)
     assert not [c for c in run.calls if c and c[0] in ("kill", "pkill", "killall", "taskkill", "taskkill.exe")]
     assert not [c for c in run.calls if "-9" in c or "SIGKILL" in c or "/F" in c]
+
+
+PS_PINNED = f"  4242 Mon Nov 30 18:49:48 2026 /usr/bin/python3 /Users/x/{OLD_NAME}/router.py --serve\n"
+PS_ENV_ONLY = f"  4243 Mon Nov 30 18:49:48 2026 /bin/zsh -l PATH=/x:/Users/x/{OLD_NAME}/bin:/y\n"
+
+
+@POSIX_ONLY
+def test_live_holder_argv_pinned_refuses_up_front_and_changes_nothing(tmp_path):
+    ctx = make_ctx(tmp_path, run=FakeRun(ps_out=PS_PINNED + PS_ENV_ONLY))
+    populate(ctx)
+    snap = snapshot(ctx)
+    assert cut.apply(ctx) == cut.EXIT_REFUSED
+    text = out(ctx)
+    assert "RESTART pid 4242 /usr/bin/python3" in text and "4243" not in text.split("RESTART", 1)[1]
+    assert "heuristic" in text
+    assert snapshot(ctx) == snap and not ctx.new.exists() and not ctx.journal_dir.exists()
+
+
+@POSIX_ONLY
+def test_live_holder_dry_run_prints_restart_lines_and_exits_2(tmp_path):
+    ctx = make_ctx(tmp_path, run=FakeRun(ps_out=PS_PINNED))
+    populate(ctx)
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_REFUSED
+    assert "RESTART pid 4242" in out(ctx)
+
+
+@POSIX_ONLY
+def test_live_holder_env_only_is_tolerated_and_apply_completes(tmp_path):
+    ctx = make_ctx(tmp_path, run=FakeRun(ps_out=PS_ENV_ONLY), hooks=_hooks(sleep=lambda s: None))
+    populate(ctx)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert ctx.new.is_dir() and not os.path.lexists(ctx.old)
+
+
+@POSIX_ONLY
+def test_live_holder_exact_argv_view_overrides_the_heuristic_on_darwin(tmp_path):
+    line = f"  4244 Mon Nov 30 18:49:48 2026 /usr/bin/env FOO=1 /Users/x/{OLD_NAME}/tool\n"
+    heuristic = make_ctx(tmp_path, run=FakeRun(ps_out=line))
+    assert [h.data["pinned"] for h in cut._scan_processes(heuristic, None)] == [False]
+    exact_run = FakeRun(ps_out=line, argv_out=f"  4244 /usr/bin/env FOO=1 /Users/x/{OLD_NAME}/tool\n")
+    exact = make_ctx(tmp_path, run=exact_run)
+    holders = cut._scan_processes(exact, None)
+    assert [(h.data["pinned"], h.data["exact"]) for h in holders] == [(True, True)]
+
+
+def test_live_holder_argv_split_per_platform(tmp_path):
+    linux = make_ctx(tmp_path, platform="linux", run=FakeRun(ps_out=PS_PINNED))
+    assert [h.data["pinned"] for h in cut._scan_processes(linux, None)] == [True]
+    win = make_ctx(tmp_path, platform="win32", run=FakeRun(ps_out=""))
+    proc = [{"pid": 5, "text": f"C:\\{OLD_NAME}\\bin\\t.exe --x", "started": 1.0, "env_readable": False}]
+    win.hooks["processes"] = lambda c: proc
+    assert [h.data["pinned"] for h in cut._scan_processes(win, None)] == [True]
+    proc[0]["text"] = f"t.exe PATH=C:\\{OLD_NAME}\\bin"
+    assert [h.data["pinned"] for h in cut._scan_processes(win, None)] == [False]
+
+
+@POSIX_ONLY
+def test_live_holder_recreated_legacy_directory_is_folded_and_apply_returns_0(tmp_path):
+    def recreate(ctx):
+        (ctx.old / "state").mkdir(parents=True)
+        (ctx.old / "state" / "live.json").write_text("written by a live session")
+
+    ctx = make_ctx(tmp_path, run=FakeRun(ps_out=PS_ENV_ONLY), hooks=_hooks(after_rename=recreate, sleep=lambda s: None))
+    populate(ctx)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert not os.path.lexists(ctx.old)
+    assert (ctx.new / "state" / "live.json").read_text() == "written by a live session"
+    assert "folded 1 file(s)" in out(ctx)
+
+
+@POSIX_ONLY
+def test_live_holder_persistent_recreator_undoes_naming_the_pid(tmp_path):
+    def recreate(ctx, *_):
+        ctx.old.mkdir(exist_ok=True)
+        (ctx.old / "again.txt").write_text("again")
+
+    ctx = make_ctx(tmp_path, run=FakeRun(ps_out=PS_ENV_ONLY), hooks=_hooks(sleep=lambda s: recreate(ctx)))
+    populate(ctx)
+    snap = snapshot(ctx)
+    assert cut.apply(ctx) == cut.EXIT_UNDONE, out(ctx)
+    assert "pid(s) 4243" in out(ctx) and "keeps being recreated" in out(ctx)
+    assert {k: v for k, v in snapshot(ctx).items() if not k.endswith("again.txt")} == snap
+    assert not os.path.islink(ctx.old)
+
+
+@POSIX_ONLY
+def test_live_holder_fold_never_clobbers_a_differing_file(tmp_path):
+    ctx = make_ctx(tmp_path)
+    ctx.new.mkdir()
+    (ctx.new / "a.txt").write_text("new")
+    (ctx.new / "same.txt").write_text("same")
+    ctx.old.mkdir()
+    (ctx.old / "a.txt").write_text("stray")
+    (ctx.old / "same.txt").write_text("same")
+    left = cut._fold_legacy(ctx, {})
+    assert left == [str(ctx.old / "a.txt")]
+    assert (ctx.new / "a.txt").read_text() == "new" and (ctx.old / "a.txt").read_text() == "stray"
+    assert not (ctx.old / "same.txt").exists()
+
+
+def _git_tree(ctx, git_as_file=False):
+    repo = ctx.old / "group-em"
+    (repo / "docs").mkdir(parents=True)
+    if git_as_file:
+        (repo / ".git").write_text("gitdir: /elsewhere\n")
+    else:
+        (repo / ".git").mkdir()
+    body = f"PM said: keep {ctx.old}/bin as is\n"
+    (repo / "docs" / "pm-rulings.md").write_text(body)
+    (repo / "docs" / "nested").mkdir()
+    (repo / "docs" / "nested" / "log.md").write_text(body)
+    return repo, body
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("git_as_file", [False, True])
+def test_git_tree_file_is_reported_not_owned_and_keeps_its_bytes_through_apply(tmp_path, git_as_file):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    repo, body = _git_tree(ctx, git_as_file)
+    holders = cut.scan(ctx, "unmoved")
+    git_holders = [h for h in holders if h.kind == "git-tree"]
+    assert {Path(h.where).name for h in git_holders} == {"pm-rulings.md", "log.md"}
+    assert not any(h.owned for h in git_holders)
+    assert not any(h.kind == "file" and "group-em" in h.where for h in holders)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    moved = ctx.new / "group-em" / "docs"
+    assert (moved / "pm-rulings.md").read_text() == body
+    assert (moved / "nested" / "log.md").read_text() == body
+    journal = json.loads((ctx.journal_dir / "journal.json").read_text())
+    assert not any("group-em" in e["path"] for e in journal["files"])
+    assert "HOLDER reported git-tree" in out(ctx)
+    assert cut.check(ctx) == cut.EXIT_OK
+
+
+@POSIX_ONLY
+def test_git_tree_dry_run_prints_it_as_a_non_owned_holder(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    _git_tree(ctx)
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK
+    assert f"reported only git-tree {ctx.old}/group-em/docs/pm-rulings.md" in out(ctx)
+
+
+@POSIX_ONLY
+def test_git_tree_lookup_stops_at_the_home_root_and_leaves_plain_files_owned(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    (tmp_path / ".git").mkdir()
+    (ctx.old / ".git").mkdir()
+    assert any(h.kind == "file" and h.where.endswith("registry.toml") for h in cut.scan(ctx, "unmoved"))
+    cache: dict = {}
+    assert cut._in_git_tree(ctx.old, ctx.old / "machine-local", cache) is False
+    assert str(ctx.old / "machine-local") in cache
+
+
+def test_project_folder_encoding_posix_and_windows_paths():
+    assert cut._encode_project_path("/Users/x/.coordinator-claude-settings") == "-Users-x--coordinator-claude-settings"
+    assert cut._encode_project_path("C:\\Users\\x\\.coordinator-claude-settings") == "C--Users-x--coordinator-claude-settings"
+
+
+def _project_dirs(ctx):
+    enc_old = cut._encode_project_path(str(ctx.old))
+    enc_new = cut._encode_project_path(str(ctx.new))
+    projects = ctx.base / ".claude" / "projects"
+    return projects, enc_old, enc_new
+
+
+@POSIX_ONLY
+def test_project_folder_moves_on_apply_and_undo_restores_it(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    projects, enc_old, enc_new = _project_dirs(ctx)
+    for name in (enc_old, enc_old + "-group-em", enc_old + "x", "-Users-other"):
+        (projects / name).mkdir(parents=True)
+        (projects / name / "t.jsonl").write_text(name)
+    codex = ctx.base / ".codex" / "projects" / (enc_old + "-sub")
+    codex.mkdir(parents=True)
+    (codex / "m.md").write_text("codex memory")
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert (projects / enc_new / "t.jsonl").read_text() == enc_old
+    assert (projects / (enc_new + "-group-em") / "t.jsonl").read_text() == enc_old + "-group-em"
+    assert (ctx.base / ".codex" / "projects" / (enc_new + "-sub") / "m.md").read_text() == "codex memory"
+    assert not (projects / enc_old).exists() and not codex.exists()
+    assert (projects / (enc_old + "x")).is_dir() and (projects / "-Users-other").is_dir()
+    assert len(json.loads((ctx.journal_dir / "journal.json").read_text())["projects"]) == 3
+    assert cut.undo(ctx) == cut.EXIT_OK, out(ctx)
+    assert (projects / enc_old / "t.jsonl").read_text() == enc_old
+    assert (projects / (enc_old + "-group-em")).is_dir() and codex.is_dir()
+    assert not (projects / enc_new).exists() and not (projects / (enc_new + "-group-em")).exists()
+
+
+@POSIX_ONLY
+def test_project_folder_dry_run_prints_a_carry_line_and_moves_nothing(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    projects, enc_old, enc_new = _project_dirs(ctx)
+    (projects / (enc_old + "-x")).mkdir(parents=True)
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK
+    assert f"would carry project folder {projects / (enc_old + '-x')} -> {projects / (enc_new + '-x')}" in out(ctx)
+    assert (projects / (enc_old + "-x")).is_dir() and not (projects / (enc_new + "-x")).exists()
+
+
+@POSIX_ONLY
+def test_project_folder_existing_destination_is_reported_not_clobbered(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    projects, enc_old, enc_new = _project_dirs(ctx)
+    (projects / enc_old).mkdir(parents=True)
+    (projects / enc_old / "t.jsonl").write_text("old")
+    (projects / enc_new).mkdir()
+    (projects / enc_new / "t.jsonl").write_text("already here")
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK
+    assert "would not carry project folder, destination exists" in out(ctx)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert "project folder not carried, destination exists" in out(ctx)
+    assert (projects / enc_new / "t.jsonl").read_text() == "already here"
+    assert (projects / enc_old / "t.jsonl").read_text() == "old"
+
+
+@POSIX_ONLY
+def test_project_folder_recreated_by_a_live_session_is_folded_into_the_carried_one(tmp_path):
+    ctx0 = make_ctx(tmp_path)
+    projects, enc_old, enc_new = _project_dirs(ctx0)
+
+    def recreate(ctx):
+        (projects / enc_old).mkdir()
+        (projects / enc_old / "live.jsonl").write_text("written after the move")
+
+    ctx = make_ctx(tmp_path, run=FakeRun(ps_out=PS_ENV_ONLY), hooks=_hooks(after_rename=recreate, sleep=lambda s: None))
+    populate(ctx)
+    (projects / enc_old).mkdir(parents=True)
+    (projects / enc_old / "t.jsonl").write_text("before")
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert (projects / enc_new / "t.jsonl").read_text() == "before"
+    assert (projects / enc_new / "live.jsonl").read_text() == "written after the move"
+    assert not (projects / enc_old).exists()
+
+
+@POSIX_ONLY
+def test_project_folder_undo_reads_a_journal_written_before_the_carry_existed(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    path = ctx.journal_dir / "journal.json"
+    journal = json.loads(path.read_text())
+    del journal["projects"]
+    path.write_text(json.dumps(journal))
+    assert cut.undo(ctx) == cut.EXIT_OK, out(ctx)
+
+
+def _over_cap_git_home(ctx, monkeypatch):
+    populate(ctx)
+    for i in range(3):
+        (ctx.old / "extra").mkdir(exist_ok=True)
+        (ctx.old / "extra" / f"o{i}.md").write_text(f"see {ctx.old}/bin\n")
+    repo = ctx.old / "group-em"
+    (repo / "a").mkdir(parents=True)
+    (repo / ".git").mkdir()
+    for i in range(14):
+        (repo / "a" / f"r{i}.md").write_text(f"PM: {ctx.old}/bin\n")
+    monkeypatch.setattr(cut, "_MAX_SCAN_FILES", 6)
+    return repo
+
+
+@POSIX_ONLY
+def test_scan_cap_git_tree_files_do_not_count_and_the_ordinary_files_are_all_checked(tmp_path, monkeypatch):
+    ctx = make_ctx(tmp_path)
+    repo = _over_cap_git_home(ctx, monkeypatch)
+    holders = cut.scan(ctx, "unmoved")
+    assert not ctx.scan_capped and "scan capped" not in out(ctx)
+    owned = {Path(h.where).name for h in holders if h.kind == "file"}
+    assert {"o0.md", "o1.md", "o2.md", "registry.toml"} <= owned
+    roots = [h for h in holders if h.kind == "git-tree" and h.where == str(repo)]
+    assert len(roots) == 1 and not roots[0].owned and "past the scan cap" in roots[0].detail
+    assert len([h for h in holders if h.kind == "git-tree" and h.where != str(repo)]) <= 6
+
+
+@POSIX_ONLY
+def test_scan_cap_dry_run_over_a_big_git_tree_prints_no_warning_and_exits_0(tmp_path, monkeypatch):
+    ctx = make_ctx(tmp_path)
+    _over_cap_git_home(ctx, monkeypatch)
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK, out(ctx)
+    assert "scan capped" not in out(ctx)
+    assert "would rewrite file" in out(ctx) and "o2.md" in out(ctx)
+
+
+@POSIX_ONLY
+def test_scan_cap_still_applies_to_non_git_files_beside_a_git_tree(tmp_path, monkeypatch):
+    ctx = make_ctx(tmp_path)
+    _over_cap_git_home(ctx, monkeypatch)
+    monkeypatch.setattr(cut, "_MAX_SCAN_FILES", 3)
+    cut.scan(ctx, "unmoved")
+    assert ctx.scan_capped and "scan capped" in out(ctx)
+
+
+def _cwd_proc(pid, cwd):
+    return {"pid": pid, "text": "/bin/zsh -l", "started": 1.0, "env_readable": True, "cwd": cwd}
+
+
+@POSIX_ONLY
+def test_cwd_pinned_process_refuses_apply_up_front_naming_the_pid(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    ctx.hooks["processes"] = lambda c: [_cwd_proc(77, str(c.old / "group-em")), _cwd_proc(78, str(c.base))]
+    snap = snapshot(ctx)
+    assert cut.apply(ctx) == cut.EXIT_REFUSED
+    text = out(ctx)
+    assert f"RESTART pid 77 /bin/zsh -l (working directory {ctx.old}/group-em)" in text
+    assert "pid 78" not in text
+    assert snapshot(ctx) == snap and not ctx.new.exists() and not ctx.journal_dir.exists()
+
+
+@POSIX_ONLY
+def test_cwd_pinned_process_dry_run_exits_2_and_a_sibling_prefix_is_not_inside(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    ctx.hooks["processes"] = lambda c: [_cwd_proc(77, str(c.old))]
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_REFUSED
+    assert "RESTART pid 77" in out(ctx)
+    (tmp_path / "other").mkdir()
+    ctx2 = make_ctx(tmp_path / "other", hooks=_hooks(sleep=lambda s: None))
+    populate(ctx2)
+    ctx2.hooks["processes"] = lambda c: [_cwd_proc(77, str(c.old) + "-sibling")]
+    assert cut.apply(ctx2) == cut.EXIT_OK, out(ctx2)
+
+
+@POSIX_ONLY
+def test_cwd_pinned_process_is_read_from_one_lsof_spawn_on_darwin_and_only_for_apply(tmp_path):
+    class Run(FakeRun):
+        def __call__(self, argv, env=None, timeout=30):
+            if argv[0] == "lsof":
+                self.calls.append(list(argv))
+                return subprocess.CompletedProcess(argv, 0, f"p91\nn{ctx.old}/example-retrieval-repo\np92\nn/tmp\n", "")
+            return super().__call__(argv, env=env, timeout=timeout)
+
+    ps = "  91 Mon Nov 30 18:49:48 2026 /bin/zsh -l\n  92 Mon Nov 30 18:49:48 2026 /bin/zsh -l\n"
+    run = Run(ps_out=ps)
+    ctx = make_ctx(tmp_path, run=run)
+    populate(ctx)
+    cut.check(ctx)
+    assert not [c for c in run.calls if c[0] == "lsof"]
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_REFUSED
+    assert len([c for c in run.calls if c[0] == "lsof"]) == 1
+    text = out(ctx)
+    assert "RESTART pid 91" in text and "pid 92" not in text.split("RESTART", 1)[1]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/<pid>/cwd")
+def test_cwd_pinned_process_is_read_from_proc_on_linux(tmp_path, monkeypatch):
+    ps = f"  {os.getpid()} Mon Nov 30 18:49:48 2026 /usr/bin/python3 x\n"
+    ctx = make_ctx(tmp_path, platform="linux", run=FakeRun(ps_out=ps))
+    populate(ctx)
+    monkeypatch.chdir(ctx.old / "bin")
+    procs = cut._default_processes(ctx, with_cwd=True)
+    assert [Path(p["cwd"]).resolve() for p in procs] == [(ctx.old / "bin").resolve()]
+    assert "cwd" not in cut._default_processes(ctx)[0]
+
+
+def _many_repos_home(ctx, n):
+    for i in range(n):
+        repo = ctx.new / f"repo{i}"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "a.md").write_text("x")
+
+
+@POSIX_ONLY
+def test_scan_repo_cap_stops_walking_and_is_never_reported_clean(tmp_path, monkeypatch):
+    ctx = make_ctx(tmp_path)
+    _many_repos_home(ctx, 5)
+    monkeypatch.setattr(cut, "_MAX_SCAN_REPOS", 2)
+    assert cut.check(ctx) == cut.EXIT_DIRTY
+    assert ctx.scan_capped and "git repos" in out(ctx)
+
+
+@POSIX_ONLY
+def test_scan_repo_cap_not_hit_stays_clean(tmp_path, monkeypatch):
+    ctx = make_ctx(tmp_path)
+    _many_repos_home(ctx, 2)
+    monkeypatch.setattr(cut, "_MAX_SCAN_REPOS", 2)
+    assert cut.check(ctx) == cut.EXIT_OK
+    assert not ctx.scan_capped

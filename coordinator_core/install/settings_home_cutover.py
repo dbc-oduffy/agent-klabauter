@@ -8,6 +8,13 @@ clean), 1 (an owned holder, or legacy content beside the new directory, remains)
 directory, quiesces the named agents and warm engines, renames, rewrites holders by exact path component,
 re-registers, and runs `check`; any failure after the journal is written calls `undo`. `undo` restores from
 the journal. No verb leaves a link, junction or alias at the legacy path.
+`apply` refuses up front (`RESTART pid N ...`) for each live process whose command names the legacy path
+or whose working directory lies inside it (lsof on macOS, /proc on Linux, not read on Windows);
+a process that only holds it in its environment is tolerated, and what it recreates after the rename is
+folded into the new directory.
+A file inside a git working tree under the home is reported (`git-tree`, not owned) and never rewritten.
+`apply` carries the Claude and Codex per-project folders keyed by the encoded legacy path to the new
+encoding, journaled so `undo` restores them.
 
 Exit codes: 0 ok; 1 owned holder remains (check); 2 refused, nothing changed; 3 not moved (check);
 4 apply failed and was undone; 5 apply or undo left something behind (named in the output).
@@ -74,10 +81,29 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                 reason="launchctl setenv (macOS) or HKCU Environment (Windows) values naming the legacy path",
             ),
         ),
+        ShapedClause(
+            discovered_by="_carry_projects / _restore_projects (_project_roots)",
+            entry_template=WriteSurfaceEntry(
+                kind="file-path",
+                path="<home>/.claude/projects/<encoded-legacy-path>*",
+                reason="apply renames per-project folders keyed by the encoded legacy path to the new encoding; undo renames them back",
+            ),
+        ),
+        ShapedClause(
+            discovered_by="_carry_projects / _restore_projects (_project_roots)",
+            entry_template=WriteSurfaceEntry(
+                kind="file-path",
+                path="<home>/.codex/<encoded-legacy-path>* and <home>/.codex/projects/<encoded-legacy-path>*",
+                reason="the Codex roots _project_roots scans; folders keyed by the encoded legacy path are renamed like the Claude ones",
+            ),
+        ),
     ),
 )
 
 EXIT_OK, EXIT_DIRTY, EXIT_REFUSED, EXIT_UNMOVED, EXIT_UNDONE, EXIT_STUCK = 0, 1, 2, 3, 4, 5
+
+_SETTLE_ATTEMPTS = 3
+_SETTLE_PAUSE = 0.25
 
 CHECK_SPAWN_BOUND = 4
 APPLY_FIXED_SPAWNS = 2 * CHECK_SPAWN_BOUND + 1
@@ -100,6 +126,7 @@ _SKIP_DIRS = {
 _SKIP_NAME = re.compile(r"\.bak|\.log$|\.jsonl$|\.sqlite|\.db$|~$")
 _MAX_FILE_BYTES = 256 * 1024
 _MAX_SCAN_FILES = 300_000
+_MAX_SCAN_REPOS = 5_000
 _RC_NAMES = (".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile")
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _ENV_KEY = "Environment"
@@ -294,6 +321,34 @@ def _ambiguous_key_refs(data: bytes) -> int:
     )
 
 
+def _in_git_tree(root: Path, directory: Path, cache: dict) -> bool:
+    """True when `directory` or an ancestor strictly below `root` holds a `.git` entry (directory or file); never looks at or above `root`."""
+    key = str(directory)
+    if key in cache:
+        return cache[key]
+    if directory == root or directory.parent == directory:
+        res = False
+    else:
+        res = os.path.lexists(directory / ".git") or _in_git_tree(root, directory.parent, cache)
+    cache[key] = res
+    return res
+
+
+def _git_root(root: Path, directory: Path, cache: dict) -> Optional[Path]:
+    """The nearest directory at or above `directory`, strictly below `root`, that holds a `.git` entry; None when there is none."""
+    key = str(directory)
+    if key in cache:
+        return cache[key]
+    if directory == root or directory.parent == directory:
+        res = None
+    elif os.path.lexists(directory / ".git"):
+        res = directory
+    else:
+        res = _git_root(root, directory.parent, cache)
+    cache[key] = res
+    return res
+
+
 def _file_candidates(ctx: Ctx, root: Path) -> list:
     b = ctx.base
     found: list = []
@@ -304,20 +359,44 @@ def _file_candidates(ctx: Ctx, root: Path) -> list:
     if units.is_dir():
         found += [("text", p) for p in sorted(units.iterdir()) if p.is_file() and p.suffix in (".service", ".timer")]
     found += [("text", b / n) for n in _RC_NAMES]
-    found += [("text", b / ".codex" / "hooks.json"), ("text", b / ".claude" / "settings.json")]
+    found += [
+        ("text", b / ".codex" / "hooks.json"), ("text", b / ".codex" / "config.toml"),
+        ("text", b / ".claude" / "settings.json"),
+    ]
     found.append(("keys", b / ".ssh" / "authorized_keys"))
     program_data = ctx.env.get("ProgramData")
     if program_data:
         found.append(("keys", Path(program_data) / "ssh" / "administrators_authorized_keys"))
     if root.is_dir() and not os.path.islink(root):
         count = 0
+        git_cache: dict = {}
+        root_cache: dict = {}
+        repo_counts: dict = {}
+        pruned: set = set()
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_DIRS]
+            repo = _git_root(root, Path(dirpath), root_cache)
+            if repo is not None and repo in pruned:
+                dirnames[:] = []
+                continue
             for name in filenames:
                 p = Path(dirpath) / name
                 if _SKIP_NAME.search(name):
                     continue
                 if p.suffix.lower() not in _TEXT_SUFFIXES and not (p.suffix == "" and p.parent.name == "bin"):
+                    continue
+                if repo is not None:
+                    if repo not in repo_counts and len(repo_counts) >= _MAX_SCAN_REPOS:
+                        ctx.scan_capped = True
+                        ctx.say(f"WARNING: scan capped at {_MAX_SCAN_REPOS} git repos under {root}; later repos are not checked")
+                        return found
+                    repo_counts[repo] = repo_counts.get(repo, 0) + 1
+                    if repo_counts[repo] > _MAX_SCAN_FILES:
+                        pruned.add(repo)
+                        dirnames[:] = []
+                        found.append(("git-tree-root", repo))
+                        break
+                    found.append(("git-tree", p))
                     continue
                 count += 1
                 if count > _MAX_SCAN_FILES:
@@ -341,11 +420,22 @@ def _read_small(path: Path) -> Optional[bytes]:
 def _scan_files(ctx: Ctx, root: Path) -> list:
     holders = []
     for kind, path in _file_candidates(ctx, root):
+        if kind == "git-tree-root":
+            holders.append(Holder(
+                "git-tree", str(path), "git working tree past the scan cap; its files are not enumerated and never rewritten",
+                False, {"path": str(path)},
+            ))
+            continue
         data = _read_small(path)
         if data is None:
             continue
-        n = _count_refs(kind, data)
-        if n:
+        n = _count_refs("text" if kind == "git-tree" else kind, data)
+        if n and kind == "git-tree":
+            holders.append(Holder(
+                "git-tree", str(path), f"{n} reference(s) in a git working tree; not rewritten", False,
+                {"path": str(path)},
+            ))
+        elif n:
             holders.append(Holder("file", str(path), f"{n} reference(s)", True, {"fkind": kind, "path": str(path)}))
         if kind == "keys":
             skipped = _ambiguous_key_refs(data)
@@ -362,7 +452,20 @@ def _parse_lstart(text: str) -> Optional[float]:
         return None
 
 
-def _default_processes(ctx: Ctx) -> list:
+def _darwin_cwds(ctx: Ctx) -> dict:
+    """pid -> cwd from one `lsof -d cwd` spawn; lsof lists only the caller's own processes unless run as root."""
+    r = _spawn(ctx, ["lsof", "-a", "-d", "cwd", "-Fpn"], timeout=30)
+    cwds: dict = {}
+    pid = None
+    for line in (r.stdout.splitlines() if r is not None else []):
+        if line.startswith("p") and line[1:].isdigit():
+            pid = int(line[1:])
+        elif line.startswith("n") and pid is not None:
+            cwds[pid] = line[1:]
+    return cwds
+
+
+def _default_processes(ctx: Ctx, with_cwd: bool = False) -> list:
     procs: list = []
     if ctx.platform == "win32":
         ps = (
@@ -374,12 +477,22 @@ def _default_processes(ctx: Ctx) -> list:
             parts = line.split("\t", 2)
             if len(parts) == 3 and parts[0].strip().isdigit():
                 started = float(parts[1]) if parts[1].strip().isdigit() else None
-                procs.append({"pid": int(parts[0]), "text": parts[2], "started": started, "env_readable": False})
+                procs.append({
+                    "pid": int(parts[0]), "text": parts[2], "started": started, "env_readable": False,
+                    "argv": parts[2], "argv_exact": True,
+                })
         return procs
     flags = "-axeww" if ctx.platform == "darwin" else "-axww"
     r = _spawn(ctx, ["ps", flags, "-o", "pid=,lstart=,command="], timeout=30)
     if r is None or r.returncode != 0:
         return procs
+    argv_by_pid: dict = {}
+    if ctx.platform == "darwin":
+        r2 = _spawn(ctx, ["ps", "-axww", "-o", "pid=,command="], timeout=30)
+        for line in (r2.stdout.splitlines() if r2 and r2.returncode == 0 else []):
+            m2 = re.match(r"^\s*(\d+)\s+(.*)$", line)
+            if m2:
+                argv_by_pid[int(m2.group(1))] = m2.group(2)
     pat = re.compile(r"^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.*)$")
     for line in r.stdout.splitlines():
         m = pat.match(line)
@@ -387,25 +500,71 @@ def _default_processes(ctx: Ctx) -> list:
             continue
         pid, text = int(m.group(1)), m.group(3)
         readable = ctx.platform == "darwin"
+        argv, exact = None, False
         if ctx.platform.startswith("linux"):
+            argv, exact = text, True
             try:
                 env_text = Path(f"/proc/{pid}/environ").read_bytes().replace(b"\0", b"\n").decode("utf-8", "replace")
                 text, readable = text + "\n" + env_text, True
             except OSError:
                 readable = False
-        procs.append({"pid": pid, "text": text, "started": _parse_lstart(m.group(2)), "env_readable": readable})
+        elif pid in argv_by_pid:
+            argv, exact = argv_by_pid[pid], True
+        proc = {"pid": pid, "text": text, "started": _parse_lstart(m.group(2)), "env_readable": readable}
+        if argv is not None:
+            proc.update(argv=argv, argv_exact=exact)
+        if with_cwd and ctx.platform.startswith("linux"):
+            try:
+                proc["cwd"] = os.readlink(f"/proc/{pid}/cwd")
+            except OSError:
+                pass
+        procs.append(proc)
+    if with_cwd and ctx.platform == "darwin":
+        cwds = _darwin_cwds(ctx)
+        for proc in procs:
+            if proc["pid"] in cwds:
+                proc["cwd"] = cwds[proc["pid"]]
     return procs
 
 
-def _scan_processes(ctx: Ctx, moved_at: Optional[float]) -> list:
+_ENV_TOKEN = re.compile(r"\s+[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _argv_head(text: str) -> str:
+    """The command part of a process line: before the first newline, and before the first `KEY=` token (darwin joins argv and env with a space)."""
+    first = text.split("\n", 1)[0]
+    m = _ENV_TOKEN.search(first)
+    return first[: m.start()] if m else first
+
+
+def _scan_processes(ctx: Ctx, moved_at: Optional[float], with_cwd: bool = False) -> list:
     lister = ctx.hooks.get("processes")
-    procs = lister(ctx) if lister else _default_processes(ctx)
+    procs = lister(ctx) if lister else _default_processes(ctx, with_cwd)
     holders = []
     for p in procs:
         if p.get("pid") == os.getpid():
             continue
-        if _OLD.search(p.get("text", "")):
-            holders.append(Holder("process", f"pid {p['pid']}", "legacy path in argv or env", False))
+        cwd = p.get("cwd")
+        cwd_in = bool(cwd) and _under(Path(cwd), ctx.old)
+        if _OLD.search(p.get("text", "")) or cwd_in:
+            argv = p.get("argv")
+            exact = argv is not None and bool(p.get("argv_exact", False))
+            if argv is None:
+                argv = _argv_head(p.get("text", ""))
+            by_argv = bool(_OLD.search(argv))
+            data = {
+                "pid": p["pid"], "pinned": by_argv or cwd_in, "head": argv.strip()[:120],
+                "exact": exact if by_argv else True,
+            }
+            if cwd_in:
+                data["cwd"] = str(cwd)
+            if by_argv:
+                detail = "legacy path in argv (must restart)"
+            elif cwd_in:
+                detail = "working directory inside the legacy home (must restart)"
+            else:
+                detail = "legacy path in env only (tolerated)"
+            holders.append(Holder("process", f"pid {p['pid']}", detail, False, data))
         elif moved_at and not p.get("env_readable", True) and p.get("started") and p["started"] < moved_at:
             holders.append(Holder("process", f"pid {p['pid']}", "env unreadable, started before the move", False))
     return holders
@@ -493,7 +652,7 @@ def _legacy_files(ctx: Ctx) -> list:
     return out
 
 
-def scan(ctx: Ctx, state: Optional[str] = None, moved_at: Optional[float] = None) -> list:
+def scan(ctx: Ctx, state: Optional[str] = None, moved_at: Optional[float] = None, with_cwd: bool = False) -> list:
     st = state or _state(ctx)
     root = ctx.new if st == "moved" else ctx.old
     holders = _scan_files(ctx, root)
@@ -506,7 +665,7 @@ def scan(ctx: Ctx, state: Optional[str] = None, moved_at: Optional[float] = None
         holders += _scan_registry(ctx) + _scan_tasks(ctx)
     elif ctx.platform == "darwin":
         holders += _scan_launchctl_env(ctx)
-    holders += _scan_processes(ctx, moved_at)
+    holders += _scan_processes(ctx, moved_at, with_cwd)
     return holders
 
 
@@ -590,8 +749,10 @@ def _preflight(ctx: Ctx) -> tuple:
 
 
 def _live_path(ctx: Ctx, p: Path) -> Path:
-    if _under(p, ctx.old) and not ctx.old.exists() and ctx.new.exists():
-        return ctx.new / str(p)[len(str(ctx.old)):].lstrip("\\/")
+    if _under(p, ctx.old) and ctx.new.exists():
+        moved = ctx.new / str(p)[len(str(ctx.old)):].lstrip("\\/")
+        if not ctx.old.exists() or moved.exists():
+            return moved
     return p
 
 
@@ -683,6 +844,114 @@ def _rename(ctx: Ctx, journal: dict) -> None:
     _save_journal(ctx, journal)
 
 
+def _encode_project_path(text: str) -> str:
+    """Claude's per-project folder key: every non-alphanumeric character of the path becomes `-`."""
+    return re.sub(r"[^A-Za-z0-9]", "-", text)
+
+
+def _project_roots(ctx: Ctx) -> list:
+    return [ctx.base / ".claude" / "projects", ctx.base / ".codex" / "projects", ctx.base / ".codex"]
+
+
+def _project_carries(ctx: Ctx) -> list:
+    """(source, destination) folder pairs keyed by the encoded legacy path: the exact name or a `-` boundary, never a bare prefix."""
+    enc_old, enc_new = _encode_project_path(str(ctx.old)), _encode_project_path(str(ctx.new))
+    pairs: list = []
+    for root in _project_roots(ctx):
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            if (name == enc_old or name.startswith(enc_old + "-")) and (root / name).is_dir() and not os.path.islink(root / name):
+                pairs.append((root / name, root / (enc_new + name[len(enc_old):])))
+    return pairs
+
+
+def _carry_projects(ctx: Ctx, journal: dict) -> None:
+    """Rename each per-project folder keyed by the legacy path to the new encoding, journaled for undo; an existing destination is reported, not clobbered."""
+    for src, dest in _project_carries(ctx):
+        if os.path.lexists(dest):
+            ctx.say(f"project folder not carried, destination exists: {src} -> {dest}")
+            continue
+        os.rename(src, dest)
+        journal.setdefault("projects", []).append({"from": str(src), "to": str(dest)})
+        _save_journal(ctx, journal)
+        ctx.say(f"carried project folder {src} -> {dest}")
+
+
+def _fold_projects(ctx: Ctx, journal: dict) -> None:
+    """Merge a carried project folder a live session recreated under its old name into the carried one."""
+    for entry in journal.get("projects", []):
+        src, dest = Path(entry["from"]), Path(entry["to"])
+        if src.is_dir() and not os.path.islink(src) and dest.is_dir():
+            left, moved = _fold_dir(ctx, journal, src, dest, None)
+            if moved:
+                ctx.say(f"folded {moved} file(s) recreated at {src} into {dest}")
+            for path in left:
+                ctx.say(f"project folder file left, differs from the carried one: {path}")
+
+
+def _fold_legacy(ctx: Ctx, journal: dict) -> list:
+    """Move whatever a live process recreated under the legacy path into the new directory without clobbering; returns the paths left behind."""
+    if os.path.islink(ctx.old) or not ctx.old.is_dir():
+        return []
+    left, moved = _fold_dir(ctx, journal, ctx.old, ctx.new, "folded")
+    if moved:
+        ctx.say(f"folded {moved} file(s) recreated at {ctx.old} into {ctx.new}")
+        _save_journal(ctx, journal)
+    return left
+
+
+def _fold_dir(ctx: Ctx, journal: dict, root: Path, target: Path, record: Optional[str]) -> tuple:
+    """Move files under `root` into `target` without clobbering, drop emptied directories; returns (paths left behind, count moved)."""
+    left: list = []
+    moved = 0
+    for dirpath, _dirs, files in os.walk(root):
+        for name in files:
+            src = Path(dirpath) / name
+            dest = target / src.relative_to(root)
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if os.path.lexists(dest):
+                    if not os.path.islink(src) and not os.path.islink(dest) and src.read_bytes() == dest.read_bytes():
+                        src.unlink()
+                    else:
+                        left.append(str(src))
+                    continue
+                os.rename(src, dest)
+                if record:
+                    journal.setdefault(record, []).append(str(dest))
+                moved += 1
+            except OSError:
+                left.append(str(src))
+    for dirpath, _dirs, _files in os.walk(root, topdown=False):
+        try:
+            os.rmdir(dirpath)
+        except OSError:
+            pass
+    return left, moved
+
+
+def _settle(ctx: Ctx, journal: dict, watchers: list) -> None:
+    """Fold content a tolerated (env-only) holder recreated at the legacy path; refuse, via the caller's undo, when it keeps coming back."""
+    pause = ctx.hooks.get("sleep") or time.sleep
+    attempts = _SETTLE_ATTEMPTS if watchers else 1
+    left: list = []
+    for _ in range(attempts):
+        left = _fold_legacy(ctx, journal)
+        if watchers:
+            pause(_SETTLE_PAUSE)
+        _fold_projects(ctx, journal)
+        if not os.path.lexists(ctx.old):
+            return
+    if not os.path.lexists(ctx.old):
+        return
+    who = f"pid(s) {', '.join(str(p) for p in watchers)}" if watchers else "an unknown process"
+    detail = f"; conflicting files: {left[:5]}" if left else ""
+    raise CutoverError(f"{ctx.old} keeps being recreated by {who}; restart them{detail}")
+
+
 def _write_file(path: Path, data: bytes, platform: str) -> None:
     if platform == "win32" and path.name.endswith("authorized_keys"):
         with open(path, "r+b") as fh:
@@ -771,6 +1040,25 @@ def _plan_lines(ctx: Ctx, st: str, holders: list) -> None:
             ctx.say(f"would rewrite {h.kind} {h.where}")
         else:
             ctx.say(f"reported only {h.kind} {h.where}")
+    if st == "unmoved":
+        for src, dest in _project_carries(ctx):
+            if os.path.lexists(dest):
+                ctx.say(f"would not carry project folder, destination exists: {src} -> {dest}")
+            else:
+                ctx.say(f"would carry project folder {src} -> {dest}")
+
+
+def _print_restarts(ctx: Ctx, pinned: list) -> None:
+    ctx.say(f"refused: {len(pinned)} process(es) run a command that names {ctx.old}; restart exactly these, then re-run apply (every other session stays up; nothing was changed)")
+    for h in pinned:
+        cwd = f" (working directory {h.data['cwd']})" if h.data.get("cwd") else ""
+        ctx.say(f"RESTART pid {h.data['pid']} {h.data['head']}{cwd}")
+    if ctx.platform == "win32":
+        ctx.say("note: working directories are not read on this platform; only a command that names the legacy path is caught")
+    elif ctx.platform == "darwin" and os.getuid() != 0:
+        ctx.say("note: working directories come from lsof, which lists only this user's processes")
+    if not all(h.data.get("exact") for h in pinned):
+        ctx.say("note: the argv/env split of this process listing is a heuristic (legacy path before the first KEY= token); a RESTART verdict may be wrong for a command with a KEY=value argument")
 
 
 def apply(ctx: Ctx, dry_run: bool = False) -> int:
@@ -782,7 +1070,7 @@ def apply(ctx: Ctx, dry_run: bool = False) -> int:
         ctx.say("refused: both directories hold content")
         _print_holders(ctx, [h for h in scan(ctx, st) if h.kind == "legacy-file"])
         return EXIT_REFUSED
-    holders = scan(ctx, st, None)
+    holders = scan(ctx, st, None, with_cwd=True)
     owned = [h for h in holders if h.owned]
     if st == "moved" and not owned:
         ctx.say("already moved and clean")
@@ -791,13 +1079,18 @@ def apply(ctx: Ctx, dry_run: bool = False) -> int:
     if not ok:
         ctx.say(f"refused: {msg}")
         return EXIT_REFUSED
+    pinned = [h for h in holders if h.kind == "process" and h.data.get("pinned")]
+    if st == "unmoved" and pinned:
+        _print_restarts(ctx, pinned)
+        return EXIT_REFUSED
+    watchers = [h.data["pid"] for h in holders if h.kind == "process" and "pid" in h.data]
     if dry_run:
         _plan_lines(ctx, st, holders)
         return EXIT_OK
     journal = {
         "version": 1, "status": "started", "started_at": ctx.clock(), "moved_at": None,
         "old": str(ctx.old), "new": str(ctx.new), "renamed": False, "emptied_new_husk": False,
-        "files": [], "values": [], "agents": [], "setaside": [],
+        "files": [], "values": [], "agents": [], "setaside": [], "projects": [],
     }
     try:
         _backup_all(ctx, journal, owned)
@@ -807,8 +1100,10 @@ def apply(ctx: Ctx, dry_run: bool = False) -> int:
         ctx.hook("after_quiesce")
         if st == "unmoved":
             _rename(ctx, journal)
+            _carry_projects(ctx, journal)
         ctx.hook("after_rename")
         _rewrite(ctx, journal)
+        _settle(ctx, journal, watchers)
         ctx.hook("after_rewrite")
         names = _fleet_writers_needed(ctx, owned)
         if names:
@@ -816,6 +1111,7 @@ def apply(ctx: Ctx, dry_run: bool = False) -> int:
                 ctx.say(note)
         _unquiesce(ctx, journal)
         ctx.hook("after_unquiesce")
+        _settle(ctx, journal, [])
         journal["status"] = "applied"
         _save_journal(ctx, journal)
         rc = check(ctx)
@@ -837,6 +1133,21 @@ def _restore_values(ctx: Ctx, journal: dict, errors: list) -> None:
             errors.append(f"could not restore {v['where']}: {exc}")
 
 
+def _restore_projects(ctx: Ctx, journal: dict, errors: list) -> None:
+    for entry in reversed(journal.get("projects", [])):
+        src, dest = Path(entry["to"]), Path(entry["from"])
+        try:
+            if not src.is_dir():
+                continue
+            if not os.path.lexists(dest):
+                os.rename(src, dest)
+                continue
+            left, _moved = _fold_dir(ctx, journal, src, dest, None)
+            errors += [f"project folder file left at {p}, differs from {dest}" for p in left]
+        except OSError as exc:
+            errors.append(f"could not restore project folder {dest}: {exc}")
+
+
 def undo(ctx: Ctx, dry_run: bool = False) -> int:
     journal = _load_journal(ctx)
     if not journal:
@@ -847,7 +1158,7 @@ def undo(ctx: Ctx, dry_run: bool = False) -> int:
         return EXIT_OK
     errors: list = []
     if dry_run:
-        ctx.say(f"would undo journal {journal.get('status')}: set aside any recreated {ctx.old}, rename {ctx.new} back, restore {len(journal['files'])} file(s)")
+        ctx.say(f"would undo journal {journal.get('status')}: set aside any recreated {ctx.old}, rename {ctx.new} back, restore {len(journal['files'])} file(s) and {len(journal.get('projects', []))} project folder(s)")
         return EXIT_OK
     for a in journal.get("agents", []):
         if a.get("booted_out") and a["kind"] == "launchd":
@@ -870,6 +1181,7 @@ def undo(ctx: Ctx, dry_run: bool = False) -> int:
                 ctx.new.mkdir(exist_ok=True)
     except OSError as exc:
         errors.append(f"rename back failed: {exc}")
+    _restore_projects(ctx, journal, errors)
     for entry in journal["files"]:
         if entry.get("sha_after") is None:
             continue
