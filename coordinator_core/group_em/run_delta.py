@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Optional
+
+from coordinator_core.git.run import run_git
 
 SCRATCH_KEY = "paths.scratch_root"
 
@@ -34,12 +35,11 @@ def bundle(root: Path, run_id: Optional[str]) -> dict:
     paths, overrides = _declared_overlay(root, run_id)
     paths = [p for p in dict.fromkeys(paths) if _safe_rel(p)]
     overrides = {p: b for p, b in overrides.items() if _safe_rel(p)}
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    head_sha = _git(root, ["rev-parse", "HEAD"], flags).decode().strip()
+    head_sha = _git(root, ["rev-parse", "HEAD"]).decode().strip()
     diff_paths = [p for p in paths if p not in overrides]
     patch = b""
     if diff_paths:
-        patch = _git(root, ["diff", "--binary", "HEAD", "--", *diff_paths], flags)
+        patch = _git(root, ["diff", "--binary", "HEAD", "--", *diff_paths])
     files: dict = dict(overrides)
     for p in diff_paths:
         header = b"diff --git a/" + p.encode() + b" b/" + p.encode()
@@ -51,11 +51,11 @@ def bundle(root: Path, run_id: Optional[str]) -> dict:
     return {"head_sha": head_sha, "patch": patch, "files": files, "digest": _digest(head_sha, patch, files)}
 
 
-def _git(root: Path, args: list, flags: int) -> bytes:
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, creationflags=flags)
+def _git(root: Path, args: list) -> bytes:
+    done = run_git(["-C", str(root), *args], binary=True)
     if done.returncode != 0:
-        raise RuntimeError(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()}")
-    return done.stdout
+        raise RuntimeError(f"git {args[0]} failed: {done.stderr.strip()}")
+    return done.stdout_bytes
 
 
 _APPLY_TEMPLATE = '''\

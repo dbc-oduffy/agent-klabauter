@@ -33,7 +33,7 @@ if __package__ in (None, ""):
 
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
 from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.git.run import run_git
 
 PACKS = 400
 MIDX_COVERED = 7
@@ -46,10 +46,10 @@ _TICK_STAMP_PREFIX = "maintenance-tick-"
 
 def _git(repo: Path, *args: str, data: Optional[bytes] = None) -> str:
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
-    return subprocess.run(
-        ["git", "-C", str(repo), *args], check=True, capture_output=True, input=data,
-        env=env, **no_console_creationflags(),
-    ).stdout.decode().strip()
+    done = run_git(["-C", str(repo), *args], env=env, input=data)
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, ["git", *args], done.stderr)
+    return done.stdout.strip()
 
 
 def _body(i: int, tag: str = "") -> bytes:

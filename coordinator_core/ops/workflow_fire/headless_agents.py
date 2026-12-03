@@ -47,6 +47,11 @@ class AgentPolicyDenied(AgentFailed):
 _DENIAL = re.compile(r"permission required: (?P<tool>\w+) `(?P<command>.*?)`? (?P<decision>was not run, as a headless "
                      r"run cannot ask for approval)", re.DOTALL)
 
+#: The vibe harness denial, printed to the child's stderr per refused tool call
+#: (probe 021b24c8, agent 18: the commit leg's reads were refused and the reply
+#: prose quoted them, misread as a schema failure without this pattern).
+_VIBE_DENIAL = re.compile(r"Tool call denied: (?P<tool>[\w.]+) \((?P<decision>[^)]*)\)")
+
 
 def policy_denial(artifact_dir: Path) -> dict[str, str] | None:
     """The last native permission denial in the agent's stderr.txt or stdout.jsonl, else None."""
@@ -56,8 +61,11 @@ def policy_denial(artifact_dir: Path) -> dict[str, str] | None:
             text = (artifact_dir / name).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for m in _DENIAL.finditer(text):
-            found = {"tool": m["tool"], "command": m["command"], "decision": m["decision"]}
+        for pattern, command in ((_DENIAL, None), (_VIBE_DENIAL, "")):
+            for m in pattern.finditer(text):
+                found = {"tool": m["tool"],
+                         "command": m["command"] if command is None else command,
+                         "decision": m["decision"]}
         if found:
             return found
     return None

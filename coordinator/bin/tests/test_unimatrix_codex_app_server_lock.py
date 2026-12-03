@@ -358,3 +358,58 @@ def test_disconnected_root_is_unavailable_even_when_daemon_retains_it(tmp_path, 
                 asyncio.run(asyncio.wait_for(exercise(endpoint, server), timeout=10))
             finally:
                 server.kill()
+
+
+@pytest.mark.spawns_process
+@pytest.mark.skipif(os.name == "nt", reason="isolated daemon control uses a Unix socket")
+def test_a_thread_without_a_tui_has_no_native_slot_and_the_queue_is_the_native_receipt(tmp_path):
+    """The native-route preconditions measured by the C2 investigation, pinned against the live binary.
+
+    send_message_to_thread is a codex_tui MCP tool, not an app-server method; without a TUI
+    attached to the sending thread there is no registration to delegate through, and the
+    native same-app-server slot for queued text is thread/queue/add with its receipt.
+    """
+    import shutil
+    import tempfile
+
+    binary = shutil.which("codex")
+    if binary is None:
+        pytest.skip("requires the installed Codex app-server")
+    adapter = _load("unimatrix-peer-codex.py", "codex_native_slot_probe_adapter")
+
+    async def exercise(endpoint, server):
+        while not endpoint.exists():
+            assert server.poll() is None, "isolated daemon exited before binding"
+            await asyncio.sleep(0.02)
+        ws = await adapter.WsClient.connect(str(endpoint), path="/rpc")
+        try:
+            await adapter._initialize_native(ws)
+            src = (await ws.call("thread/start", {"cwd": str(tmp_path), "threadSource": "user"}, 5))["thread"]["id"]
+            recv = (await ws.call("thread/start", {"cwd": str(tmp_path), "threadSource": "user"}, 5))["thread"]["id"]
+            status = await ws.call("mcpServerStatus/list", {"threadId": src, "serverName": "codex_tui"}, 5)
+            assert status.get("data") == []  # no TUI attached: no codex_tui registration to delegate through
+            with pytest.raises(adapter.RpcError) as refusal:
+                await ws.call("mcpServer/tool/call", {"threadId": src, "server": "codex_tui",
+                                                      "tool": "send_message_to_thread",
+                                                      "arguments": {"threadId": recv, "prompt": "probe"}}, 5)
+            assert refusal.value.code == -32603  # unknown MCP server 'codex_tui'
+            with pytest.raises(adapter.RpcError) as not_a_method:
+                await ws.call("send_message_to_thread", {"threadId": recv, "prompt": "probe"}, 5)
+            assert not_a_method.value.code == -32600 and "send_message_to_thread" in str(not_a_method.value)
+            receipt = await ws.call("thread/queue/add", {
+                "threadId": recv, "input": [{"type": "text", "text": "probe", "text_elements": []}],
+                "clientUserMessageId": "probe-1", "responsesapiClientMetadata": None}, 5)
+            assert receipt["queuedSubmission"]["clientUserMessageId"] == "probe-1"  # the native queued-text slot
+        finally:
+            await ws.close()
+
+    # external-constraint: macOS Unix socket paths are limited to 103 bytes.
+    with tempfile.TemporaryDirectory(dir="/tmp") as short_dir:
+        endpoint = Path(short_dir) / "daemon.sock"
+        with subprocess.Popen([binary, "app-server", "--listen", f"unix://{endpoint}"], cwd=str(tmp_path),
+                              env={"HOME": str(tmp_path), "CODEX_HOME": str(tmp_path), "PATH": os.environ["PATH"]},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
+            try:
+                asyncio.run(asyncio.wait_for(exercise(endpoint, server), timeout=20))
+            finally:
+                server.kill()

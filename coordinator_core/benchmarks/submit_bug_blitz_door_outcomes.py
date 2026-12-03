@@ -53,6 +53,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(_root.resolve()))
 
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
+from coordinator_core.git.run import run_git
 from coordinator_core.win_portability import no_console_creationflags
 
 #: Door process-time bar for the whole op, ms.
@@ -375,8 +376,10 @@ def _cpu_ms() -> float:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True,
-                          **no_console_creationflags()).stdout
+    done = run_git(list(args), cwd=str(root))
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, ["git", *args], done.stderr)
+    return done.stdout
 
 
 def _build_repo(scratch: Path, targets: int, runs: int) -> tuple[Path, Path]:

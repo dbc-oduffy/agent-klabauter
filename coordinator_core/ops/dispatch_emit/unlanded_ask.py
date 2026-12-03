@@ -47,13 +47,13 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.git.run import run_git
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import halted_run
@@ -473,26 +473,19 @@ def _head(root: Path) -> Optional[str]:
 
 _STEM_TAG = re.compile(r"(?:^|-)([0-9a-f]{6})(?=-|$)")
 _HEX6 = re.compile(r"(?<![0-9a-f])[0-9a-f]{6}(?![0-9a-f])")
-_LANDED_LOG_TIMEOUT_S = 30.0
 
 
 def _landed_log(root: Path, since: Optional[float], after: Optional[str] = None) -> Optional[list]:
     """`(sha, subject, body)` for every commit since epoch `since`, or reachable from HEAD and not from `after`,
     newest first; None when git cannot answer."""
-    from coordinator_core.win_portability import no_console_creationflags
-
     window = [f"{after}..HEAD"] if after else [f"--since=@{int(since or 0)}"]
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(root), "--no-optional-locks", "log", *window, "--format=%x1e%H%x1f%s%x1f%b"],
-            capture_output=True, timeout=_LANDED_LOG_TIMEOUT_S, check=False, **no_console_creationflags(),
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    done = run_git(
+        ["-C", str(root), "--no-optional-locks", "log", *window, "--format=%x1e%H%x1f%s%x1f%b"],
+    )
     if done.returncode != 0:
         return None
     rows = []
-    for chunk in done.stdout.decode("utf-8", "replace").split("\x1e"):
+    for chunk in done.stdout.split("\x1e"):
         parts = chunk.split("\x1f", 2)
         if len(parts) == 3:
             rows.append((parts[0].strip(), parts[1], parts[2]))

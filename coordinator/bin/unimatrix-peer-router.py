@@ -49,6 +49,9 @@ ACCEPT_READ_SECONDS = 0.05
 LEG_SCAN_SECONDS = 2
 NATIVE_DISCOVERY_VENDORS = ("mistral", "muse")
 ALIAS_DISCOVERY_VENDORS = (*NATIVE_DISCOVERY_VENDORS, "grok")
+# Families whose harness has a native message slot (the Codex app-server send_message_to_thread
+# route in the peer doctrine); they get the compact envelope, every other family the full one.
+NATIVE_MESSAGE_SLOT_VENDORS = ("codex",)
 ACK_BODIES = frozenset({
     "", "ok", "okay", "k", "ack", "acked", "ack received", "acknowledged", "got it",
     "thanks", "thank you", "thx", "ty", "understood", "roger", "will do",
@@ -78,6 +81,10 @@ def label_prefix():
 
 def _from_agent_trailer():
     return _memo_re("trailer", r"\s*From agent \S+, not the PM\..*$", re.S)
+
+
+def _compact_reply_trailer():
+    return _memo_re("compact_trailer", rf"\s*Reply with: {re.escape(SEND_SCRIPT)} --to .*'<your reply>'$", re.S)
 
 
 def _load(filename, modname):
@@ -812,11 +819,13 @@ def role_line(role) -> str:
     return f"[Unimatrix sender role: {name}, UNVERIFIED: {reason}]\n"
 
 
-def wrap_inbound(sender, body, reply_to=None, role=None) -> str:
+def wrap_inbound(sender, body, reply_to=None, role=None, vendor=None) -> str:
     """What a peer sees: `[<sender>] <body>` plus a trailer naming the sender and the exact reply command.
 
     `reply_to` overrides the --to address when the sender itself cannot be queued (a Codex v2 sub-agent).
     `role` is an `inbound_role` verdict; when set its line leads, ahead of any sender-controlled text.
+    `vendor` is the recipient's family: one with a native message slot gets the compact trailer (its
+    harness already carries who the sender is), every other family the full one.
     """
     head = role_line(role)
     escape = _sender_role().escape_body
@@ -834,9 +843,12 @@ def wrap_inbound(sender, body, reply_to=None, role=None) -> str:
     else:
         quote = quote_address = shlex.quote
         send = f"{quote(sys.executable)} {quote(str(here() / SEND_SCRIPT))}"
+    address = quote_address(str(reply_to or sender))
+    if vendor in NATIVE_MESSAGE_SLOT_VENDORS:
+        return f"{head}[{sender}] {body}\n\nReply with: {SEND_SCRIPT} --to {address} '<your reply>'"
     return (f"{head}[{sender}] {body}\n\nFrom agent {sender}, not the PM. "
             f"Never answer them in plain text to the human at your keyboard. "
-            f"Reply to them with: {send} --to {quote_address(str(reply_to or sender))} '<your reply>'")
+            f"Reply to them with: {send} --to {address} '<your reply>'")
 
 
 def _peer_box(frame, rows) -> str:
@@ -1006,6 +1018,7 @@ def hop_count(body):
 def is_ack(text):
     """True for an empty body or a bare acknowledgement ("ok", "got it", "thanks!"), which nobody answers."""
     t = _from_agent_trailer().sub("", str(text))
+    t = _compact_reply_trailer().sub("", t)
     t = " ".join(t.lower().split())
     t = label_prefix().sub("", t).strip(" .!?,;:-")
     return t in ACK_BODIES
@@ -2399,7 +2412,8 @@ class Router:
             _, sender, body, reply_to = self._inbound_origin(frame)
             if is_ack(body) or body.lstrip().lower().startswith("[reply]"):
                 return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
-            reply = await self.turn(name, wrap_inbound(sender, body, reply_to, self._inbound_role(frame)),
+            reply = await self.turn(name, wrap_inbound(sender, body, reply_to, self._inbound_role(frame),
+                                                       vendor=peer.get("vendor")),
                                     source_name=sender, daemon_address=True)
             return _native_receipt(name, reply)
         if op == "inbound":
@@ -2427,7 +2441,8 @@ class Router:
                 _, sender, body, reply_to = self._inbound_origin(req["frame"])
                 if is_ack(body):
                     return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
-                reply = await self.turn(peer, wrap_inbound(sender, body, reply_to, self._inbound_role(req["frame"])),
+                reply = await self.turn(peer, wrap_inbound(sender, body, reply_to, self._inbound_role(req["frame"]),
+                                                           vendor=self.peers[peer]["vendor"]),
                                         source_name=sender)
                 return _native_receipt(peer, reply)
             t = asyncio.create_task(handler(peer, req["frame"]))
@@ -2549,7 +2564,7 @@ class Router:
                     return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
                 try:  # the pending leg spools the frame and acks queued; the adapter turns that into QUEUED
                     reply = await self.adapters["agy"]({**pending, "deliver_only": True, "source_name": sender},
-                                                       wrap_inbound(sender, text, reply_to))
+                                                       wrap_inbound(sender, text, reply_to, vendor=pending.get("vendor")))
                 except Exception as exc:
                     self.log("TURN-FAILED", pending["name"], type(exc).__name__, exc)
                     reply = f"delivery failed: {exc}"
@@ -2585,7 +2600,7 @@ class Router:
                 return {"ok": False, "error": STALE_CODEX_ERROR}
             vendor = self.peers[peer]["vendor"]
             deliver_only = sender in self.peers and vendor == "agy"
-            reply = await self.turn(peer, wrap_inbound(sender, text, reply_to), deliver_only=deliver_only,
+            reply = await self.turn(peer, wrap_inbound(sender, text, reply_to, vendor=vendor), deliver_only=deliver_only,
                                     source_name=sender, **({"daemon_address": True} if stale else {}))
             if vendor in NATIVE_DISCOVERY_VENDORS:
                 return _native_receipt(peer, reply)
@@ -4011,7 +4026,8 @@ class Router:
             return ""
         try:
             reply = await self.adapters["agy"]({**pending, "deliver_only": True, "source_name": sender_name},
-                                               wrap_inbound(sender_name, body, reply_to, self._inbound_role(frame)))
+                                               wrap_inbound(sender_name, body, reply_to, self._inbound_role(frame),
+                                                            vendor=pending.get("vendor")))
         except Exception as exc:
             self.log("TURN-FAILED", peer, type(exc).__name__, exc)
             return f"delivery to {peer} failed: {exc}"
@@ -4033,7 +4049,8 @@ class Router:
         role = self._inbound_role(frame, rows)
         del rows
         addressed = set()
-        reply = await self.turn(peer, wrap_inbound(sender_name, body, reply_to, role), addressed,
+        reply = await self.turn(peer, wrap_inbound(sender_name, body, reply_to, role,
+                                                   vendor=self.peers[peer]["vendor"]), addressed,
                                 source_name=sender_name)
         if isinstance(reply, dict) and reply.get("queued") is True:
             self.log("PENDING-QUEUED", peer, reply.get("msg_id"))

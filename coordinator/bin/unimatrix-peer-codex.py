@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import struct
 import subprocess
 import shutil
@@ -35,6 +36,7 @@ TURN_BOUNDARY_EVENTS = ("task_complete", "turn_complete", "turn_aborted")
 RECORDED_BINARY = "codex-binary.path"
 FACE_PRIME = "Reply with the single word READY. Do not use tools."
 CONTROL_SOCKET = Path("app-server-control") / "app-server-control.sock"
+NATIVE_SLOT_PROMPT_LIMIT = 1000  # codex_tui send_message_to_thread accepts at most 1000 UTF-8 bytes of prompt
 
 
 def socket_path():
@@ -496,6 +498,122 @@ async def enqueue_native(endpoint, thread_id, text) -> str | None:
             ws.writer.close()
 
 
+def _fleet_sender_label(text) -> str | None:
+    """The `[<sender>]` label a router-delivered fleet envelope carries, else None.
+
+    The router matches the same label shape inline at its codex outbox leg; keep both patterns
+    in sync (this module deliberately does not import the router).
+    """
+    match = re.match(r"(?:\[Unimatrix sender role: [^\]\n]*\]\n)?\[([^\]\n]+)\] ", str(text))
+    return match.group(1) if match else None
+
+
+def _roster_module():
+    """The roster sibling, loaded once per process (settings-home resolution only, no router import)."""
+    global _ROSTER
+    if _ROSTER is None:
+        _ROSTER = _sibling("unimatrix-roster")
+    return _ROSTER
+
+
+_ROSTER = None
+
+
+def _native_sender_thread(text, peers_file=None) -> str | None:
+    """Thread id of the codex peer this box's registry names for a fleet envelope's sender label.
+
+    Only a sender that is itself a codex thread on this box can own the TUI registration the
+    native slot delegates through; every other sender keeps the queued-text route.
+    """
+    label = _fleet_sender_label(text)
+    if not label:
+        return None
+    try:
+        if peers_file is None:
+            peers_file = _roster_module().delivery_settings_home() / "unimatrix" / "peers.json"
+        rows = json.loads(Path(peers_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, dict) and row.get("name") == label and row.get("vendor") == "codex":
+            target = row.get("target")
+            try:
+                return target if str(uuid.UUID(str(target))) == str(target) else None
+            except (ValueError, TypeError):
+                return None
+    return None
+
+
+async def _sender_tui_registration(ws, thread_id) -> dict | None:
+    """The thread's connected loopback codex_tui registration on this app-server, else None.
+
+    The native slot delegates through the sender's own TUI registration, so a thread without
+    one has no native slot (measured on 0.172.0: mcpServerStatus/list returns no row and
+    mcpServer/tool/call answers `unknown MCP server 'codex_tui'`).
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        reply = await asyncio.wait_for(
+            ws.call("mcpServerStatus/list", {"threadId": thread_id, "serverName": "codex_tui"}), 2)
+        (row,) = reply["data"] if isinstance(reply, dict) else ()
+        origin = urlsplit(row["httpOrigin"]) if isinstance(row.get("httpOrigin"), str) else None
+    except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError):
+        return None
+    if (origin is not None and origin.scheme == "http" and origin.port is not None
+            and origin.netloc == f"127.0.0.1:{origin.port}"
+            and row.get("name") == "codex_tui" and row.get("runtimeStatus") == "connected"):
+        return row
+    return None
+
+
+async def _send_message_to_thread(ws, sender_thread, thread_id, text, environment_id=None) -> dict:
+    """Delegate `text` into `thread_id` through the sender TUI's send_message_to_thread tool."""
+    params = {"threadId": sender_thread, "server": "codex_tui", "tool": "send_message_to_thread",
+              "arguments": {"threadId": thread_id, "prompt": text}}
+    if environment_id is not None:
+        params["environmentId"] = environment_id
+    result = await asyncio.wait_for(ws.call("mcpServer/tool/call", params), 5)
+    if not isinstance(result, dict) or result.get("isError"):
+        raise RuntimeError("send_message_to_thread receipt reported an error")
+    return result
+
+
+async def attempt_native_slot(sock, thread_id, text) -> str | None:
+    """Deliver through the sender TUI's native send_message_to_thread slot; None when unavailable.
+
+    Applicable only when the envelope names a sender that is itself a codex thread on this
+    app-server with a connected TUI registration, the receiving thread is not TUI-held and the
+    prompt fits the tool's 1000-byte bound. Every miss returns None and the caller keeps the
+    queued-text route; a TUI-held thread never reaches this attempt (the router queues it).
+    """
+    if sys.platform == "win32" or len(str(text).encode("utf-8")) > NATIVE_SLOT_PROMPT_LIMIT:
+        return None
+    sender = _native_sender_thread(text)
+    if not sender or sender == thread_id:
+        return None
+    ws = None
+    try:
+        try:
+            ws = await asyncio.wait_for(WsClient.connect(sock, path="/rpc"), 2)
+            await _initialize_native(ws)
+            registration = await _sender_tui_registration(ws, sender)
+            if registration is None:
+                return None
+            result = await _send_message_to_thread(ws, sender, thread_id, text, registration.get("environmentId"))
+            unrecognized = thread_id not in json.dumps(result)
+        except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError):
+            return None
+        # An accepted delivery whose receipt no longer names the thread is reported, never
+        # re-delivered: falling back to the socket route here would deliver the envelope twice.
+        kind = "receipt, shape unrecognized, not re-delivered" if unrecognized else "receipt"
+        return (f"native send_message_to_thread {kind}: sender thread {sender}, thread {thread_id}, "
+                + json.dumps(result)[:200])
+    finally:
+        if ws is not None:
+            ws.writer.close()
+
+
 async def _windows_unix_stream(path):
     import ctypes
     import select
@@ -814,15 +932,21 @@ async def codex_turn(sock, thread_id, text, timeout=TURN_TIMEOUT, tui_held=False
     """One user turn into the live thread; returns the agent's text.
 
     A thread a TUI holds (`tui_held`) is always queued with `codex queue` and read from the
-    rollout. Otherwise the turn goes through the app-server socket, falling back to the queue
-    when the socket is absent or unconnectable, and to a headless `codex exec` one-shot
-    (`exec_turn`) when the queue finds no live app-server either.
+    rollout. Otherwise a fleet envelope whose sender is itself a codex thread with a connected
+    TUI registration on this app-server is first offered the native send_message_to_thread
+    slot (`attempt_native_slot`); every miss keeps the socket route below: the turn goes
+    through the app-server socket, falling back to the queue when the socket is absent or
+    unconnectable, and to a headless `codex exec` one-shot (`exec_turn`) when the queue finds
+    no live app-server either.
     `timeout` bounds each wait for the next server message, not the whole turn.
     """
     if tui_held:
         return await queue_turn(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed, sock=sock)
     if sys.platform == "win32":
         return await queue_or_exec(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed)
+    native = await attempt_native_slot(sock, thread_id, text)
+    if native is not None:
+        return native
     try:
         ws = await WsClient.connect(sock)
     except OSError:

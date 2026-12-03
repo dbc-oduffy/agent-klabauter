@@ -24,12 +24,13 @@ Negative-spec:
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Optional
 
 from coordinator_core.git.run import run_git
-from coordinator_core.ipc import register_op
+from coordinator_core.ipc import CallerFacingValidationError, register_op
 from coordinator_core.ops.workflow_fire import fire
 
 DEFAULT_TIMEOUT_S = 14400
@@ -135,3 +136,60 @@ def _workflow_fire_wait(params: dict, repo_root: Optional[Path] = None) -> dict:
         "timeout_s": timeout_s,
         "deadline_at": deadline_at,
     }
+
+
+@register_op("headless.execute", params_schema={
+    "type": "object",
+    "properties": {"fire_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+    "required": ["fire_id"],
+    "additionalProperties": False,
+})
+def _headless_execute(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """Report the broker's halt commit or refusal for an existing headless fire.
+
+    Supply only the fire_id from the launcher. The report state is missing,
+    pending, terminal-no-halt, committed, or refused.
+    A committed or refused report includes the broker request_id for that run,
+    plus the verified sha or sanitized refusal code.
+    """
+    fire_id = params.get("fire_id")
+    if not isinstance(fire_id, str) or not re.fullmatch(r"[0-9a-f]{32}", fire_id):
+        raise CallerFacingValidationError("headless.execute requires a 32-character lowercase hex fire_id")
+
+    record = fire.fire_status(fire_id, cwd=str(repo_root) if repo_root is not None else None)
+    reply = {"fire_id": fire_id, "run_id": None, "state": "missing", "committed": False}
+    if record is None:
+        return reply
+    if record.get("fire_id") != fire_id or record.get("executor") != "headless":
+        raise CallerFacingValidationError("headless.execute requires a matching headless fire")
+
+    emitted_root = record.get("emitted_root") or {}
+    run_id = emitted_root.get("run_id") or record.get("run_id")
+    reply.update(run_id=run_id, state="pending")
+    if record.get("state") != "exited":
+        return reply
+
+    reply["state"] = "terminal-no-halt"
+    outcome = record.get("halt_commit_outcome")
+    if not isinstance(outcome, dict) or not isinstance(run_id, str) or not run_id:
+        return reply
+    if outcome.get("fire_id") != fire_id or outcome.get("run_id") != run_id:
+        return reply
+    request_id = outcome.get("request_id")
+    if not isinstance(request_id, str) or not request_id:
+        return reply
+
+    sha = outcome.get("sha")
+    if (
+        outcome.get("committed") is True
+        and isinstance(sha, str)
+        and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha)
+    ):
+        reply.update(state="committed", request_id=request_id, committed=True, sha=sha)
+    elif outcome.get("committed") is False:
+        from coordinator_core.ops.workflow_fire.headless import _HALT_CONTRACT_REFUSALS
+
+        refused = outcome.get("refused")
+        if isinstance(refused, str) and (refused in _HALT_CONTRACT_REFUSALS or refused == "halt-worker-refused"):
+            reply.update(state="refused", request_id=request_id, refused=refused)
+    return reply

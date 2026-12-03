@@ -53,3 +53,21 @@ def test_refusal_and_reply():
         "unreachable": ["a2"],
         "undecidable": ["a3"],
     }
+
+
+def test_premise_sidecar_claim_form_extracts_and_advisory_never_refuses():
+    note = "the X1 worker's `Write` reaches `probe-ok.txt` at the sidecar root.\n"
+    assert _pairs(note) == [("Write", "probe-ok.txt")]
+    adv = ReachVerdict(ReachClaim("Write", "probe-ok.txt", "a1"), "advisory", "sidecar target")
+    assert reach_refusal([adv]) is None
+    assert reach_reply([adv]) == {
+        "checked": 1,
+        "unreachable": [],
+        "undecidable": [],
+        "advisory": ["a1"],
+    }
+
+
+def test_advisory_key_appears_only_when_an_advisory_verdict_exists():
+    ok = ReachVerdict(ReachClaim("A", "B", "a1"), "reachable", "")
+    assert reach_reply([ok]) == {"checked": 1, "unreachable": [], "undecidable": []}

@@ -947,3 +947,17 @@ def test_native_policy_denial_is_typed_with_tool_command_decision(tmp_path):
 def test_ordinary_stderr_is_no_policy_denial(tmp_path):
     (tmp_path / "stderr.txt").write_text("boom\n", encoding="utf-8")
     assert headless_agents.policy_denial(tmp_path) is None
+
+
+def test_vibe_harness_denial_is_a_policy_denial(tmp_path):
+    """The vibe harness refusal text (probe 021b24c8, agent 18) types as a policy denial,
+    not a schema-validity failure: a reask cannot fix a refused tool call."""
+    (tmp_path / "stderr.txt").write_text(
+        "Reading API keys from the macOS Keychain (set them as environment variables to skip this)\n"
+        "Tool call denied: file_system.read_file (Tool execution denied by approval policy)\n",
+        encoding="utf-8")
+    denial = headless_agents.policy_denial(tmp_path)
+    assert denial == {"tool": "file_system.read_file", "command": "",
+                      "decision": "Tool execution denied by approval policy"}
+    err = headless_agents.AgentPolicyDenied(denial)
+    assert isinstance(err, headless_agents.AgentFailed) and "file_system.read_file" in str(err)

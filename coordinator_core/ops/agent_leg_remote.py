@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable, NoReturn, Optional, Sequence
 
 from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.git.run import run_git
 from coordinator_core.group_em import box_transport, leg_placement, run_delta
 from coordinator_core.ops import test_leg_remote as tlr
 from coordinator_core.ops import test_leg_run
@@ -97,10 +98,10 @@ def apply_diff(root: Path, diff: bytes, writes: Sequence[str]) -> tuple[list[str
     dropped = [p for p in paths if p not in allowed]
     if not keep:
         return [], dropped, ""
-    args = ["git", "-C", str(root), "apply", "--binary", "--whitespace=nowarn", *[f"--include={p}" for p in keep], "-"]
-    done = subprocess.run(args, input=diff, capture_output=True, **no_console_creationflags())
+    args = ["-C", str(root), "apply", "--binary", "--whitespace=nowarn", *[f"--include={p}" for p in keep], "-"]
+    done = run_git(args, input=diff)
     if done.returncode != 0:
-        return [], dropped, done.stderr.decode("utf-8", "replace").strip()[-300:]
+        return [], dropped, done.stderr.strip()[-300:]
     return keep, dropped, ""
 
 

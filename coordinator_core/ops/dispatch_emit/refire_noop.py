@@ -8,9 +8,10 @@ id, revise note or blocking id the register has since ruled) would spend the led
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 from typing import Mapping, Sequence
+
+from coordinator_core.git.run import run_git
 
 from .ask_contract import (
     ALL_LANDED_HALT_KIND,
@@ -190,14 +191,12 @@ def _holder_landed_sha(root, base_sha: str | None, chunk_id: str) -> str | None:
 
     if not isinstance(base_sha, str) or not _FULL_SHA_RE.fullmatch(base_sha):
         return None
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(root), "log", "--grep=^Lands-Chunks:", "--format=%H%x1f%B%x1e", f"{base_sha}..HEAD"],
-            capture_output=True, text=True, encoding="utf-8", timeout=30, check=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
+    done = run_git(
+        ["-C", str(root), "log", "--grep=^Lands-Chunks:", "--format=%H%x1f%B%x1e", f"{base_sha}..HEAD"],
+    )
+    if done.returncode != 0:
         return None
+    out = done.stdout
     pattern = re.compile(r"^Lands-Chunks:(.*)$", re.MULTILINE)
     for entry in out.split("\x1e"):
         sha, _, body = entry.strip().partition("\x1f")

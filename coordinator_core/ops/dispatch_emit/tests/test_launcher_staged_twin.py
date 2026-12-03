@@ -595,6 +595,49 @@ def test_twin_leaves_receipt_and_remove_twins_removes_it(tmp_path):
     assert not _receipt(_twin_path(tmp_path)).exists()
 
 
+@pytest.mark.spawns_process
+def test_halt_after_product_refusal_leaves_the_retired_twin_gone(tmp_path):
+    from coordinator_core.ops.dispatch_emit import land_run, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.tests._git_fixture import _git, seed_repo
+
+    repo = seed_repo(tmp_path / "repo")
+    _script(repo)
+    script_rel = "scratch/warp/run1.workflow.mjs"
+    root_script = repo / script_rel
+    root_bytes = root_script.read_bytes()
+    token = _escrowed_run(repo)
+    _stage(repo)
+    staged = _twin_path(repo)
+    receipt = _receipt(staged)
+    assert _inline(repo)["runToken"] == token
+    assert receipt.is_file()
+
+    identity = run_token.redeem_claim(repo, "run1", token, script_rel)
+    assert identity is not None
+    assert not staged.exists()
+    assert not receipt.exists()
+
+    land_run._settle_token({"claim": (repo, "run1", token, script_rel), "identity": identity}, landed=False)
+    assert run_token.escrowed(repo, "run1") == token
+    halt_record = f"{RECORD_DIR_ROOT}/run1/halted.json"
+    (repo / halt_record).parent.mkdir(parents=True)
+    reply = land_run._handler(
+        {
+            "run_id": "run1",
+            "run_token": token,
+            "script_path": script_rel,
+            HALTED_RECORD_PARAM: {"halted": "refusal", "reason": "no product chunk lands"},
+        },
+        repo_root=repo / ".git",
+    )
+
+    assert reply["committed"] is True, reply
+    assert json.loads(_git(["show", f"{reply['sha']}:{halt_record}"], repo))["reason"] == "no product chunk lands"
+    assert not list(staged.parent.glob("run1.staged-*"))
+    assert root_script.read_bytes() == root_bytes
+
+
 def test_identical_rerun_restores_missing_receipt(tmp_path):
     _script(tmp_path)
     _call(tmp_path)

@@ -1,6 +1,9 @@
 """A Codex peer's outbox keeps one unechoed item in the Codex queue and coalesces what is held behind it."""
 import asyncio
 import importlib.util
+import json
+
+import pytest
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[1]
@@ -117,6 +120,21 @@ def test_log_carries_one_inbound_and_one_injected_line_per_message(tmp_path, mon
     asyncio.run(go())
 
 
+def test_a_codex_delivery_carries_the_compact_envelope_not_the_role_prose(tmp_path, monkeypatch):
+    async def go():
+        fake = FakeCodex()
+        r = _router(fake.adapter, tmp_path, monkeypatch)
+        send = asyncio.create_task(_send(r, "compact-envelope check"))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        await fake.run_turn()
+        assert (await send)["ok"]
+        assert fake.turns[0] == ("[g-em] compact-envelope check\n\n"
+                                 "Reply with: unimatrix-send.py --to g-em '<your reply>'")
+
+    asyncio.run(go())
+
+
 def test_a_stranded_item_is_enqueued_again_once_and_surfaces_once(tmp_path, monkeypatch):
     async def go():
         fake = FakeCodex()
@@ -177,3 +195,191 @@ def test_an_adapter_that_never_observes_the_echo_clears_inflight_and_flushes_hel
 
 def test_the_router_and_adapter_agree_on_the_stranded_marker():
     assert pr.STRANDED_REPLY == pc.STRANDED
+
+
+# ------------------------------------------------------------------ native send_message_to_thread slot
+
+RECV = "01a1b6aa-2222-7000-8000-0000000000cc"
+SENDER = "01a1b6aa-3333-7000-8000-0000000000dd"
+ENVELOPE = ("[Unimatrix sender role: group-em, verified]\n[codex-b] native-slot check\n\n"
+            "Reply with: unimatrix-send.py --to codex-b '<your reply>'")
+REGISTRATION = {"name": "codex_tui", "runtimeStatus": "connected",
+                "httpOrigin": "http://127.0.0.1:7777", "environmentId": "env-1"}
+
+
+class _Writer:
+    def close(self):
+        pass
+
+
+class FakeSocketWs:
+    """A connected app-server answering the native-slot calls and the socket turn from scripted state.
+
+    The native attempt speaks ws.call(); the socket turn speaks raw send/recv — both are answered
+    from the same scripted table, and every request is recorded in `calls`.
+    """
+
+    def __init__(self, registration=None, tool_result=None, tool_error=None):
+        self.registration = registration
+        self.tool_result = tool_result
+        self.tool_error = tool_error
+        self.calls = []
+        self.inbox = []
+        self.connects = 0
+        self.writer = _Writer()
+
+    async def connect(self, sock, host="localhost", path="/"):
+        self.connects += 1
+        return self
+
+    def _answer(self, method, params):
+        if method in ("initialize", "thread/resume"):
+            return {}
+        if method == "mcpServerStatus/list":
+            return {"data": [self.registration] if self.registration else []}
+        if method == "mcpServer/tool/call":
+            if self.tool_error is not None:
+                raise pc.RpcError(method, self.tool_error)
+            return self.tool_result
+        raise AssertionError(f"unexpected call {method}")
+
+    async def call(self, method, params, timeout=None):
+        self.calls.append((method, params))
+        return self._answer(method, params)
+
+    async def send(self, text):
+        msg = json.loads(text)
+        if "id" not in msg:  # a notification, not a request
+            return
+        self.calls.append((msg["method"], msg["params"]))
+        self.inbox.append({"id": msg["id"], "result": self._answer(msg["method"], msg["params"])})
+
+    async def recv(self):
+        return json.dumps(self.inbox.pop(0))
+
+    async def close(self):
+        pass
+
+
+async def _reply(text):
+    return text
+
+
+def _socket_route(monkeypatch, **ws_kwargs):
+    """One fake app-server for every connection codex_turn opens; the socket turn's reply is scripted."""
+    ws = FakeSocketWs(**ws_kwargs)
+    monkeypatch.setattr(pc, "WsClient", ws)
+    monkeypatch.setattr(pc, "_native_sender_thread", lambda text, peers_file=None: SENDER)
+    monkeypatch.setattr(pc, "turn_reply", lambda ws_, thread_id, text, timeout: _reply("socket-route-reply"))
+    return ws
+
+
+def _methods(ws):
+    return [method for method, _ in ws.calls]
+
+
+def test_a_codex_sender_with_a_connected_tui_takes_the_native_slot(monkeypatch):
+    ws = _socket_route(monkeypatch, registration=REGISTRATION,
+                       tool_result={"isError": False, "threadId": RECV, "content": "delegated"})
+    reply = asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE))
+    assert reply.startswith("native send_message_to_thread receipt: sender thread " + SENDER)
+    status, tool = [p for m, p in ws.calls if m == "mcpServerStatus/list"], \
+                   [p for m, p in ws.calls if m == "mcpServer/tool/call"]
+    assert status == [{"threadId": SENDER, "serverName": "codex_tui"}]
+    assert tool == [{"threadId": SENDER, "server": "codex_tui", "tool": "send_message_to_thread",
+                     "environmentId": "env-1", "arguments": {"threadId": RECV, "prompt": ENVELOPE}}]
+    assert "thread/resume" not in _methods(ws)  # the socket turn never ran
+
+
+def test_a_sender_without_a_connected_tui_registration_keeps_the_socket_route(monkeypatch):
+    ws = _socket_route(monkeypatch, registration=None)
+    reply = asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE))
+    assert reply == "socket-route-reply"
+    assert "mcpServer/tool/call" not in _methods(ws)
+    assert "thread/resume" in _methods(ws)
+
+
+def test_a_refused_native_slot_call_keeps_the_socket_route(monkeypatch):
+    ws = _socket_route(monkeypatch, registration=REGISTRATION,
+                       tool_error={"code": -32603, "message": "unknown MCP server 'codex_tui'"})
+    reply = asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE))
+    assert reply == "socket-route-reply"
+    assert "thread/resume" in _methods(ws)
+
+
+def test_an_erroring_tool_receipt_is_never_reported_delivered(monkeypatch):
+    ws = _socket_route(monkeypatch, registration=REGISTRATION,
+                       tool_result={"isError": True, "threadId": RECV})
+    reply = asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE))
+    assert reply == "socket-route-reply"
+    assert "thread/resume" in _methods(ws)
+
+
+@pytest.mark.parametrize("registration", [
+    {"name": "codex_tui", "runtimeStatus": "connected", "httpOrigin": "http://10.0.0.5:7777", "environmentId": "env-1"},
+    {"name": "codex_tui", "runtimeStatus": "disconnected", "httpOrigin": "http://127.0.0.1:7777", "environmentId": "env-1"},
+    {"name": "other_tui", "runtimeStatus": "connected", "httpOrigin": "http://127.0.0.1:7777", "environmentId": "env-1"},
+])
+def test_a_registration_that_is_not_a_connected_loopback_codex_tui_keeps_the_socket_route(monkeypatch, registration):
+    ws = _socket_route(monkeypatch, registration=registration,
+                       tool_result={"isError": False, "threadId": RECV})
+    reply = asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE))
+    assert reply == "socket-route-reply"
+    assert "mcpServer/tool/call" not in _methods(ws)
+    assert "thread/resume" in _methods(ws)
+
+
+def test_an_accepted_native_delivery_with_an_unrecognized_receipt_is_never_delivered_twice(monkeypatch):
+    ws = _socket_route(monkeypatch, registration=REGISTRATION,
+                       tool_result={"isError": False, "content": "delegated"})
+    reply = asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE))
+    assert reply.startswith("native send_message_to_thread receipt, shape unrecognized, not re-delivered: "
+                            "sender thread " + SENDER)
+    assert "thread/resume" not in _methods(ws)  # the socket route never re-delivers an accepted envelope
+
+
+def test_an_envelope_without_a_codex_sender_never_attempts_the_native_slot(monkeypatch):
+    ws = _socket_route(monkeypatch, registration=REGISTRATION,
+                       tool_result={"isError": False, "threadId": RECV})
+    monkeypatch.setattr(pc, "_native_sender_thread", lambda text, peers_file=None: None)
+    reply = asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE))
+    assert reply == "socket-route-reply"
+    assert "mcpServerStatus/list" not in _methods(ws)
+
+
+def test_an_oversized_envelope_keeps_the_socket_route(monkeypatch):
+    ws = _socket_route(monkeypatch, registration=REGISTRATION,
+                       tool_result={"isError": False, "threadId": RECV})
+    reply = asyncio.run(pc.codex_turn("/sock", RECV, "[" + "x" * (pc.NATIVE_SLOT_PROMPT_LIMIT + 64) + "]"))
+    assert reply == "socket-route-reply"
+    assert "mcpServerStatus/list" not in _methods(ws)
+
+
+def test_a_tui_held_thread_is_queued_and_never_offered_the_native_slot(monkeypatch):
+    async def explode(sock, thread_id, text):
+        raise AssertionError("a TUI-held thread must keep the queued-text route")
+
+    monkeypatch.setattr(pc, "attempt_native_slot", explode)
+    monkeypatch.setattr(pc, "_native_sender_thread", lambda text, peers_file=None: SENDER)
+
+    async def queued(thread_id, text, timeout=None, on_queued=None, on_echoed=None, sock=None):
+        return "queued-reply"
+
+    monkeypatch.setattr(pc, "queue_turn", queued)
+    assert asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE, tui_held=True)) == "queued-reply"
+
+
+def test_the_native_sender_resolution_reads_only_codex_rows_from_the_registry(tmp_path):
+    peers = tmp_path / "peers.json"
+    peers.write_text(json.dumps([
+        {"name": "codex-b", "vendor": "codex", "target": SENDER},
+        {"name": "claude-a", "vendor": "claude", "target": "01a1b6aa-4444-7000-8000-0000000000ee"},
+        {"name": "codex-c", "vendor": "codex", "target": "not-a-thread-id"},
+    ]), encoding="utf-8")
+    assert pc._native_sender_thread("[codex-b] hi", peers_file=peers) == SENDER
+    assert pc._native_sender_thread("[Unimatrix sender role: group-em, verified]\n[codex-b] hi",
+                                    peers_file=peers) == SENDER
+    assert pc._native_sender_thread("[claude-a] hi", peers_file=peers) is None
+    assert pc._native_sender_thread("[codex-c] hi", peers_file=peers) is None
+    assert pc._native_sender_thread("plain text with no label", peers_file=peers) is None
+    assert pc._native_sender_thread("[codex-b] hi", peers_file=tmp_path / "absent.json") is None

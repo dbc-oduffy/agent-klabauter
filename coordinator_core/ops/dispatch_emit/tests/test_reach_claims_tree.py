@@ -513,3 +513,48 @@ def test_an_unscoped_judge_opens_no_outer_step(tmp_path, monkeypatch):
     judge_reach_claims(repo, [ReachClaim("src_fn", "dst_fn", "n")], landing_paths=["pkg/a.py", "pkg/b.py"])
     assert land_deadline.leg_costs() == []
     assert all(a[1] == rct.GREP_STEP_SECS for a in opened)
+
+
+def test_premise_sidecar_target_claims_are_advisory_never_refused(tmp_path):
+    repo = _repo(tmp_path, _R40, commit=True)
+    sidecar = repo / ".coordinator-local/workflow-sidecars/r1/probe-ok.txt"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text("probe ok\n", encoding="utf-8")
+    for target in (
+        ".coordinator-local/workflow-sidecars/r1/probe-ok.txt",
+        "probe-ok.txt",
+        "scratch/run1/probe-ok.txt",
+        "/tmp/probe-ok.txt",
+    ):
+        v = _judge(repo, "Write", target)
+        assert v.verdict == "advisory", (target, v.why)
+
+
+def test_sidecar_claim_through_the_gate_lands_and_is_reported_advisory(tmp_path):
+    repo = _repo(tmp_path, _R40, commit=True)
+    (repo / "probe-ok.txt").write_text("probe ok\n", encoding="utf-8")  # untracked probe artifact
+    note = "the X1 worker's `Write` reaches `probe-ok.txt`\n"
+    refusal, reply = reach_gate(repo, note)
+    assert refusal is None
+    assert reply["advisory"] and not reply["unreachable"] and not reply["undecidable"]
+
+
+def test_a_tracked_tree_file_target_the_closure_cannot_reach_still_refuses(tmp_path):
+    files = dict(_R40)
+    files["coordinator_core/real_file.py"] = "def real_fn():\n    return 1\n"
+    repo = _repo(tmp_path, files, commit=True)
+    v = _judge(repo, "project_trace", "coordinator_core/real_file.py")
+    assert v.verdict == "unreachable", v.why
+    refusal, reply = reach_gate(repo, "`project_trace` reaches `coordinator_core/real_file.py`\n")
+    assert refusal is not None and refusal.startswith("reach-claim-unreachable")
+    assert reply["unreachable"] and not reply.get("advisory")
+
+
+def test_advisory_and_judged_claims_each_keep_their_verdict_in_claim_order(tmp_path):
+    repo = _repo(tmp_path, _R40, commit=True)
+    claims = (
+        ReachClaim("Write", "probe-ok.txt", "a1"),
+        ReachClaim("project_referencers", "load_hookimpl", "a2"),
+    )
+    vs = judge_reach_claims(repo, claims)
+    assert [(v.claim.anchor, v.verdict) for v in vs] == [("a1", "advisory"), ("a2", "reachable")]

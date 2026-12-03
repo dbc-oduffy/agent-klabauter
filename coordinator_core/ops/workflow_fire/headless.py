@@ -655,6 +655,178 @@ def _is_staged_commit_binding(binding, staged_binding, root_binding=None) -> boo
             or (root_binding is not None and named == root_binding))
 
 
+_COMMIT_AGENT = 'coordinator:git-commit-agent'
+_HALT_CONTRACT_REFUSALS = frozenset({
+    'halt-staged-binding', 'halt-product-binding', 'halt-root-pin', 'halt-scope-pin', 'halt-contract-unavailable',
+    'halt-commit-unverified',
+})
+_HALT_VERIFY_WALK_STEPS = 64
+_HALT_VERIFY_WALK_DEADLINE_S = 0.2
+_HALT_VERIFY_READ_BOUND_S = 0.05
+_HALT_MARKER_BLOB_CAP = 2 * 1024 * 1024
+
+
+def _landing_params(event, repo, root, mode):
+    from coordinator_core.ops.dispatch_emit.land_run_contract import ModeAmbiguous, mode_of
+    from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import prompt_params
+
+    params = prompt_params(event['prompt'])
+    try:
+        if (params and mode_of(params) == mode and params['run_id'] == root.get('run_id')
+                and Path(repo, params['script_path']) == Path(root['script_path'])):
+            return params
+    except (KeyError, ModeAmbiguous):
+        pass
+    return None
+
+
+def _halt_landing_before(repo: Path, params: dict):
+    """Capture the landing checkout and matching host receipt before dispatch."""
+    from coordinator_core.git.git_state import head_branch, head_sha
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    branch = head_branch(repo)
+    tip = head_sha(repo, fresh=True)
+    receipt = run_token.halt_landing(repo, params['run_id'], params['run_token'], params['script_path'])
+    return branch, tip, receipt
+
+
+def _verified_halt_commit(repo: Path, params: dict, before, reply: dict) -> bool:
+    """Verify a fresh halt write or the host receipt used by the landing retry."""
+    sha = reply.get('sha')
+    if not isinstance(sha, str) or re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', sha) is None:
+        return False
+
+    from coordinator_core.bounded_io import IoIndeterminate
+    from coordinator_core.git.call_io_scope import bounded_reads
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import _read_object
+    from coordinator_core.git.git_state import head_branch, head_sha, read_commit, read_tree_spine
+    from coordinator_core.ops.dispatch_emit import land_run, land_run_halt, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, STATUS_HALTED
+
+    run_id = params['run_id']
+    if not land_run_halt.safe_id(run_id):
+        return False
+    branch, old_tip, old_receipt = before
+    tip = head_sha(repo, fresh=True)
+    if not branch or head_branch(repo) != branch or not tip or not old_tip:
+        return False
+    kind = land_run_halt.marker_kind(params['halted_by'])
+    reason = land_run_halt._held_reason(params['halted_by'])
+    receipt = run_token.halt_landing(repo, run_id, params['run_token'], params['script_path'])
+    receipt_matches = bool(receipt and receipt.get('sha') == sha and receipt.get('halted') == kind)
+    # Three receipt states: a retry must replay the receipt captured before
+    # dispatch, a fresh write must match the receipt the halt writer recorded,
+    # and an unchanged receipt means nothing landed and is refused.
+    retry = reply.get(land_run_halt.ALREADY_LANDED_KEY) is True
+    if retry:
+        if not receipt_matches or receipt != old_receipt:
+            return False
+    elif receipt != old_receipt:
+        if not receipt_matches:
+            return False
+    elif reply.get('refused') != land_run.HALT_WRITE_REFUSED:
+        return False
+
+    directory = f'{RECORD_DIR_ROOT}/{run_id}'
+    path = f'{directory}/{HALTED_FILE}'
+
+    # The halt writer advances the checkout's first-parent history. Bound the
+    # walk, including the distance from a concurrently advanced tip.
+    deadline = time.monotonic() + _HALT_VERIFY_WALK_DEADLINE_S
+    cursor = tip
+    commit = None
+    try:
+        with bounded_reads(_HALT_VERIFY_READ_BOUND_S):
+            for _ in range(_HALT_VERIFY_WALK_STEPS):
+                if not retry and cursor == old_tip:
+                    break
+                if not cursor or time.monotonic() >= deadline:
+                    return False
+                current = read_commit(repo, cursor)
+                if current is None:
+                    return False
+                if cursor == sha:
+                    commit = current
+                    if retry:
+                        break
+                cursor = current.parents[0] if current.parents else None
+            else:
+                return False
+            if commit is None or len(commit.parents) != 1:
+                return False
+            spine = read_tree_spine(repo, [path], root_tree_sha=commit.tree)
+            entry = (spine or {}).get(directory, {}).get(HALTED_FILE)
+            if entry is None or entry[0] not in (0o100644, 0o100755):
+                return False
+            obj = _read_object(resolve_git_common_dir(repo), entry[1])
+            if obj is None or obj[0] != 'blob' or len(obj[1]) > _HALT_MARKER_BLOB_CAP:
+                return False
+            marker = json.loads(obj[1])
+            if (not isinstance(marker, dict) or marker.get('status') != STATUS_HALTED or marker.get('halted') != kind
+                    or (reason is not None and marker.get('reason') != reason)):
+                return False
+            parent = read_commit(repo, commit.parents[0])
+            if parent is None:
+                return False
+            prior = read_tree_spine(repo, [path], root_tree_sha=parent.tree)
+            return (prior is not None and prior.get(directory, {}).get(HALTED_FILE) != entry
+                    and time.monotonic() < deadline)
+    except (IoIndeterminate, OSError, ValueError):
+        return False
+
+
+def verify_halt_contract(event, repo, root, staged_binding, staged_contract, refused_product, parent_binding):
+    """Return a stable refusal for a staged halt, using only protected bindings and bounded reads."""
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.workflow_fire import finalizer
+
+    repo = Path(repo)
+    binding = event.get('binding')
+    if not _is_staged_commit_binding(binding, staged_binding, parent_binding):
+        return 'halt-staged-binding'
+    retired = False
+    try:
+        finalizer.verify_contract(repo, staged_contract, allow_retired=True)
+    except finalizer.StagedLeafMissing:
+        retired = True
+    except (finalizer.FinalizerRefused, OSError, ValueError, KeyError, TypeError):
+        return 'halt-scope-pin'
+
+    if retired and not _is_staged_commit_binding(binding, staged_binding):
+        return 'halt-staged-binding'
+    if not retired and not root:
+        return None
+    if not root or not root.get('script_path') or not root.get('script_sha256') or not root.get('run_id'):
+        return 'halt-root-pin'
+    if retired:
+        params = _landing_params(event, repo, root, 'halted')
+        if params is None or refused_product is None:
+            return 'halt-product-binding'
+        product_binding, product_digest, started, ended = refused_product
+        token = params['run_token']
+        if (binding != product_binding or run_token._digest(token) != product_digest
+                or not run_token._well_formed(root['run_id'], token, root['script_path'])):
+            return 'halt-product-binding'
+        for kind in ({}, {'claimed': True}):
+            claim = run_token._read_rec(repo, root['run_id'], **kind)
+            if run_token._matches(claim, root['run_id'], token, root['script_path'], repo):
+                claimed_at = claim.get('claimed_at')
+                if type(claimed_at) in (int, float) and started <= claimed_at <= ended:
+                    break
+        else:
+            return 'halt-product-binding'
+    try:
+        finalizer.verify_durable_scope(repo, staged_contract, root)
+    except finalizer.RootPinRefused:
+        return 'halt-root-pin'
+    except (finalizer.FinalizerRefused, OSError, ValueError, KeyError, TypeError):
+        return 'halt-scope-pin'
+    return None
+
+
 def _read_host_gate_receipt(path: Path, record: dict, digest: str | None) -> dict:
     if digest is None or not path.is_file():
         raise ValueError("host gate receipt missing")
@@ -1124,8 +1296,15 @@ def _halt_failed_fire(record: dict, result, error: str, driven: list | None = No
         commits: dict = {}
         cause = failed_fire_halt.stage_pending_cause(result)
         named = {'halted': failed_fire_halt.HALT_STAGE_PENDING_UNRESOLVED} if cause else {}
+        repo = Path(record['repo_root'])
+        reason = f'{error}: {cause}' if cause else error
+        outcome = record.get('halt_commit_outcome') or {}
+        marker_run = outcome.get('run_id') if outcome.get('refused') in _HALT_CONTRACT_REFUSALS else None
         record['halted_runs'] = failed_fire_halt.halt_failed_fire(
-            Path(record['repo_root']), ids, f'{error}: {cause}' if cause else error, commits, **named)
+            repo, [run_id for run_id in ids if run_id != marker_run], reason, commits, **named)
+        if marker_run:
+            record['halted_runs'] += failed_fire_halt.halt_failed_fire(
+                repo, [marker_run], reason, marker_only=True, **named)
         record['halt_commits'] = {k: {f: v.get(f) for f in ('committed', 'sha', 'error') if f in v} for k, v in commits.items()}
     except Exception as exc:
         record['halt_error'] = f'{type(exc).__name__}: {exc}'
@@ -1288,6 +1467,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
             sizing_actor = None
             staged_binding = None
             staged_contract = None
+            refused_product = None
 
             def check_binding(event, owner):
                 expected = {key: owner[key] for key in ('script_path', 'script_sha256')}
@@ -1296,7 +1476,13 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
 
             def respond(event) -> None:
                 nonlocal gate_started, gate_receipt, emitted_root, staged_binding, staged_contract, observed_landing, sizing_actor
+                nonlocal refused_product
                 reply = {'id': event['id']}
+                halt_outcome = None
+                halt_params = None
+                halt_before = None
+                product_request = False
+                product_refusal = None
                 try:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -1384,16 +1570,34 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                             raise RuntimeError(refusal)
                         request_id = str(event['id'])
                         options = event.get('options', {})
-                        if (staged_binding is not None and options.get('phase') == 'commit'
-                                and not _is_staged_commit_binding(
-                                    event.get('binding'), staged_binding,
-                                    {key: record[key] for key in ('script_path', 'script_sha256')})):
-                            raise ValueError('commit worker differs from host-issued staged workflow')
+                        stage = (options.get('phase'), options.get('label'), options.get('agentType'))
+                        product_request = stage == ('commit', 'commit', _COMMIT_AGENT)
+                        root = record.get('emitted_root') or {}
                         if staged_binding is not None and options.get('phase') == 'commit':
                             from coordinator_core.ops.workflow_fire import finalizer
-                            if staged_contract is None:
-                                raise ValueError('missing host-issued terminal contract')
-                            finalizer.verify_contract(record['repo_root'], staged_contract)
+                            parent = {key: record[key] for key in ('script_path', 'script_sha256')}
+                            if stage == ('commit', 'halt-commit', _COMMIT_AGENT):
+                                halt_outcome = {'fire_id': record['fire_id'], 'run_id': root.get('run_id') or record.get('run_id'),
+                                                'request_id': request_id, 'committed': False,
+                                                'refused': 'halt-contract-unavailable'}
+                                refused = verify_halt_contract(event, record['repo_root'], root, staged_binding,
+                                                               staged_contract, refused_product, parent)
+                                if refused:
+                                    halt_outcome['refused'] = refused
+                                    raise finalizer.FinalizerRefused(refused)
+                                # The runner writes its child params from the prompt, using the
+                                # durable script even when the runtime's origin is the retired twin.
+                                halt_params = _landing_params(event, record['repo_root'], root or record, 'halted')
+                                if halt_params is None:
+                                    raise finalizer.FinalizerRefused('halt-contract-unavailable')
+                                halt_before = _halt_landing_before(Path(record['repo_root']), halt_params)
+                                halt_outcome.pop('refused')
+                            else:
+                                if not _is_staged_commit_binding(event.get('binding'), staged_binding, parent):
+                                    raise ValueError('commit worker differs from host-issued staged workflow')
+                                if staged_contract is None:
+                                    raise ValueError('missing host-issued terminal contract')
+                                finalizer.verify_contract(record['repo_root'], staged_contract)
                         agent_dir = artifacts / 'agents' / request_id
                         gate_relay = (record['backend'] == 'codex' and options.get('phase') == 'gate'
                                       and options.get('label') == 'gate')
@@ -1430,8 +1634,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                             extra['on_native_thread'] = observe_size
                         elif (sys.platform == 'darwin' and record['backend'] == 'codex'
                               and staged_contract is not None and staged_contract['has_request']
-                              and options.get('phase') == 'commit' and options.get('label') == 'commit'
-                              and options.get('agentType') == 'coordinator:git-commit-agent'
+                              and product_request
                               and 'COORDINATOR_CODEX_WORKER_POLICY_FILE' in os.environ):
                             from coordinator_core.ops.workflow_fire.finalizer import ObservedLanding
                             from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import prompt_params
@@ -1479,6 +1682,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                             **({'run_id': record['run_id']} if record.get('run_id') else {}),
                             **({'usage_owner_session_id': record['usage_owner_session_id']}
                                if record.get('usage_owner_session_id') else {}), **extra)
+                            leg_end = time.time()
                             if print_tailer is not None:
                                 print_tailer.stop()
                             if record.get('backend') == 'codex' and record.get('run_id'):
@@ -1496,6 +1700,22 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                             elif commit_prompt is not None:
                                 # The model reply is not proof: replace it with the host's sealed result.
                                 reply['result'] = _private_commit_receipt(private, request_id, record)
+                            worker_result = reply['result']
+                            if (product_request and isinstance(worker_result, dict)
+                                    and worker_result.get('committed') is False):
+                                params = _landing_params(event, record['repo_root'], root, 'product')
+                                if params:
+                                    from coordinator_core.ops.dispatch_emit.run_token import _digest
+                                    product_refusal = (event.get('binding'), _digest(params['run_token']), leg_start, leg_end)
+                            if (halt_outcome is not None and isinstance(worker_result, dict)
+                                    and worker_result.get('committed') is True):
+                                halt_outcome['refused'] = 'halt-commit-unverified'
+                                if _verified_halt_commit(Path(record['repo_root']), halt_params, halt_before, worker_result):
+                                    halt_outcome.update(committed=True, sha=worker_result['sha'])
+                                    halt_outcome.pop('refused')
+                                else:
+                                    reply['result'] = {'committed': False, 'sha': None,
+                                                       'refused': 'halt-commit-unverified'}
                         finally:
                             if print_tailer is not None:
                                 print_tailer.stop()
@@ -1511,7 +1731,14 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                         reply['denial'] = exc.denial
                 journal({'type': 'agent-response', **reply})
                 with input_lock:
+                    if halt_outcome is not None:
+                        if not halt_outcome['committed']:
+                            halt_outcome.setdefault('refused', 'halt-worker-refused')
+                        record['halt_commit_outcome'] = halt_outcome
+                        _save(record_path, record)
                     if process.poll() is None:
+                        if product_request:
+                            refused_product = product_refusal if 'error' not in reply else None
                         process.stdin.write(json.dumps(reply) + '\n')
                         process.stdin.flush()
             child_workflows = record.setdefault('child_workflows', [])
@@ -1559,6 +1786,9 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                     stderr=stderr, text=True, encoding='utf-8', **kwargs)
                 pump()
         record.update(result=result)
+        halt_refusal = (record.get('halt_commit_outcome') or {}).get('refused')
+        if halt_refusal in _HALT_CONTRACT_REFUSALS:
+            raise RuntimeError(halt_refusal)
         # A wake digest may still ask the terminal handler to record halt
         # artifacts. Preserve that authored action before classifying its outcome.
         if terminal_runner is _land and private is not None:

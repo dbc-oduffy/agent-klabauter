@@ -54,7 +54,8 @@ from coordinator_core.agent_pipe.model_tiers import (
     ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, effort_for_role, resolve,
 )
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
-from coordinator_core.ops.workflow_fire.headless_agents import fill_omitted_nullable, unwrap_rpc_envelope, _first_json_value, clamp_max_length
+from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenied, fill_omitted_nullable,
+                                                               policy_denial, unwrap_rpc_envelope, _first_json_value, clamp_max_length)
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core._settings_home import settings_home
 from coordinator_core.locked_write import LockTimeout, held_lock
@@ -2206,6 +2207,14 @@ def run_agent(
                 value = clamp_max_length(value, schema)
             jsonschema.validate(value, schema)
     except (OSError, ValueError, KeyError, jsonschema.ValidationError) as exc:
+        # A family worker whose tool calls the harness refused stops without a reply; its
+        # prose then quotes the denial, and the first JSON candidate is the denial object,
+        # not the reply. That is a policy stop, not a malformed answer: a reask cannot fix
+        # it (probe 021b24c8, agent 18), so it outranks both the generic failure and reask.
+        if backend in _FAMILY_BACKENDS:
+            _denial = policy_denial(artifact_dir)
+            if _denial:
+                raise AgentPolicyDenied(_denial) from exc
         if not codex_structured_reply or _gate_reask:
             raise AgentFailed(f"{backend} returned no schema-valid result: {_reply_diagnostic(exc)}") from exc
         diagnostic = _reply_diagnostic(exc)

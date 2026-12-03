@@ -31,7 +31,9 @@ CODEX_BASE = (
     "-c", 'web_search="disabled"',
 )
 VIBE_CODE = ("--enabled-tools", "bash", "--enabled-tools", "read_file",
-             "--enabled-tools", "write_file", "--enabled-tools", "search_replace")
+             "--enabled-tools", "write_file", "--enabled-tools", "edit",
+             "--enabled-tools", "search_replace")
+VIBE_RELAY = ("--enabled-tools", "bash", "--enabled-tools", "read_file")
 
 
 def test_relay_set_equals_the_workflow_invoke_only_set():
@@ -91,7 +93,7 @@ def test_muse_never_takes_the_toolless_preset():
         assert "--preset" not in reduction("muse", profile)
 
 
-@pytest.mark.parametrize("profile, argv", [("relay", ("--enabled-tools", "bash")), ("read", VIBE_CODE), ("code", VIBE_CODE)])
+@pytest.mark.parametrize("profile, argv", [("relay", VIBE_RELAY), ("read", VIBE_CODE), ("code", VIBE_CODE)])
 def test_vibe_argv_per_profile(profile, argv):
     assert reduction("vibe", profile) == argv
     assert reduction("mistral", profile) == argv

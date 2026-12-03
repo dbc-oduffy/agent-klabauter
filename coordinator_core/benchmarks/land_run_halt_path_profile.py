@@ -78,10 +78,11 @@ class HaltRow:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", *args], cwd=str(root), check=True, capture_output=True, text=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    from coordinator_core.git.run import run_git
+
+    done = run_git(list(args), cwd=str(root))
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, ["git", *args], done.stderr)
 
 
 def _write(root: Path, rel: str, text: str) -> None:

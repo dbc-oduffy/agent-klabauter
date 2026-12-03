@@ -2,7 +2,8 @@
 
 Pure bar `reach_gate`, which loads the tree judge. A delivery note states "`X` reaches `Y`"; the in-tree judge
 (`reach_claims_tree.judge_reach_claims`) decides each claim and this module composes the landing
-refusal from the verdicts.
+refusal from the verdicts. A claim whose target is a scratch/sidecar write target the landed tree
+does not track is judged `advisory`: reported in the reply, never a refusal.
 
 Judge contract (implemented in `reach_claims_tree.py`):
 `judge_reach_claims(root: Path, claims, *, landing_paths=(), deleted_paths=(), withheld_paths=())
@@ -28,7 +29,9 @@ REACH_CLAIM_FORM = (
     "does not support it."
 )
 
-REACH_VERDICTS = ("reachable", "unreachable", "undecidable")
+#: `advisory` marks a claim the judge did not validate (scratch/sidecar write target): reported,
+#: never refused.
+REACH_VERDICTS = ("reachable", "unreachable", "undecidable", "advisory")
 
 _ANCHOR_CAP = 300
 _IDENT = r"[A-Za-z_][\w.\-/]*(?::[A-Za-z_][\w.]*)?"
@@ -120,8 +123,14 @@ def reach_gate(
 
 def reach_reply(verdicts: Iterable[ReachVerdict]) -> dict:
     vs = tuple(verdicts)
-    return {
+    reply = {
         "checked": len(vs),
         "unreachable": [v.claim.anchor for v in vs if v.verdict == "unreachable"],
         "undecidable": [v.claim.anchor for v in vs if v.verdict == "undecidable"],
     }
+    advisory = [v.claim.anchor for v in vs if v.verdict == "advisory"]
+    if advisory:
+        # trap: an unjudged scratch/sidecar claim must stay visible without ever refusing the
+        # landing, so the key appears only when such a claim exists (callers assert exact shapes).
+        reply["advisory"] = advisory
+    return reply

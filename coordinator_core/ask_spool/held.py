@@ -15,22 +15,20 @@ import hashlib
 import json
 import os
 import secrets
-import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
 from coordinator_core.ask_spool import record
+from coordinator_core.git.run import run_git
 from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, stage_wait
-from coordinator_core.win_portability import no_console_creationflags
 
 HELD = "held"
 READY = "ready"
 DEAD = "dead"
 
 COMMIT_REFRESH_MIN_S = 60.0
-GIT_TIMEOUT_S = 0.5
 CACHE_ENTRIES_MAX = 1024
 FLAG_ROW = "blocker-dead"
 FLAGGED_SUFFIX = ".flagged"
@@ -368,14 +366,10 @@ def _load_cache(root: Path) -> dict:
 
 def _run_git(root: Path, args: list) -> Optional[str]:
     """stdout of one `git` call in `root`; None on a non-zero exit, a timeout or a spawn error."""
-    try:
-        done = subprocess.run(
-            ["git", "--no-optional-locks", "-c", "core.quotepath=off", "-C", str(root), *args],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=GIT_TIMEOUT_S, shell=False, **no_console_creationflags(),
-        )
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+    done = run_git(
+        ["--no-optional-locks", "-c", "core.quotepath=off", "-C", str(root), *args],
+        timeout=0.5,
+    )
     return done.stdout if done.returncode == 0 else None
 
 

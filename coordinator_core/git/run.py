@@ -116,6 +116,16 @@ LOCAL_PLUMBING_BUDGET_SECS: float = 2.0
 
 REMOTE_BUDGET_SECS: float = 30.0
 
+#: Bulk-transfer lane. A local clone that copies or alternates an object store is
+#: bulk transfer, not a remote round trip and not local plumbing: DR-344 exempts
+#: bulk transfer from the engine-op bar ("publish and any remote round trip run in
+#: the background; their duration is never a breach"), and a cold clone under box
+#: load burns the 30s remote ceiling that fire 96d3daeae's test leg measured
+#: ("overlay clone failed: timed out (cold_cause=no-state)") after the 2s plumbing
+#: class was retired. Selected per call site with `bulk=True`; never combined with
+#: `remote=True`.
+BULK_TRANSFER_BUDGET_SECS: float = 300.0
+
 #: THE TERM THAT MAKES THE TWO ABOVE ENFORCEABLE, and the one number here
 #: that is not a budget.
 #:
@@ -405,7 +415,7 @@ def _as_bytes(raw) -> bytes:
     return raw if isinstance(raw, bytes) else b""
 
 
-def _resolve_budget(timeout: Optional[float], remote: bool) -> float:
+def _resolve_budget(timeout: Optional[float], remote: bool, bulk: bool = False) -> float:
     """The PROCESS-time budget for one call: the lane's ceiling, narrowed by
     an explicit `timeout` and never widened by one.
 
@@ -417,16 +427,23 @@ def _resolve_budget(timeout: Optional[float], remote: bool) -> float:
     ceiling -- that is the whole reason this function exists rather than
     `timeout or DEFAULT`.
 
+    `bulk=True` selects the bulk-transfer lane, the one ceiling whose size is
+    not an engine-op claim: bulk transfer is brightline-exempt, so its budget
+    bounds only how long a background leg may run, not box-occupancy. It wins
+    over `remote`; a call site passing both is a defect.
+
     What this value is NOT is the number handed to `subprocess.run` -- see
     `_wall_bound`.
     """
-    ceiling = REMOTE_BUDGET_SECS if remote else LOCAL_PLUMBING_BUDGET_SECS
+    ceiling = (BULK_TRANSFER_BUDGET_SECS if bulk
+               else REMOTE_BUDGET_SECS if remote
+               else LOCAL_PLUMBING_BUDGET_SECS)
     if timeout is None:
         return ceiling
     return min(float(timeout), ceiling)
 
 
-def _wall_bound(timeout: Optional[float], remote: bool) -> float:
+def _wall_bound(timeout: Optional[float], remote: bool, bulk: bool = False) -> float:
     """The WALL-CLOCK argument for `subprocess.run(timeout=)`: this call's
     process-time budget plus the shared box's scheduling cost.
 
@@ -456,7 +473,7 @@ def _wall_bound(timeout: Optional[float], remote: bool) -> float:
     ratcheted against it; a single fat number would let a leg get five times
     slower inside room that was allocated for the scheduler.
     """
-    return _resolve_budget(timeout, remote) + _SPAWN_SCHEDULING_HEADROOM_SECS
+    return _resolve_budget(timeout, remote, bulk) + _SPAWN_SCHEDULING_HEADROOM_SECS
 
 
 def _as_text(raw) -> str:
@@ -497,6 +514,7 @@ def run_git(
     cwd: Optional[str] = None,
     timeout: Optional[float] = None,
     remote: bool = False,
+    bulk: bool = False,
     env: Optional[Mapping[str, str]] = None,
     input: Optional[bytes] = None,
     binary: bool = False,
@@ -654,7 +672,7 @@ def run_git(
     fed_input = mode_kwargs.pop("input", None)
     if fed_input is not None:
         mode_kwargs["stdin"] = subprocess.PIPE
-    wall = _wall_bound(timeout, remote)
+    wall = _wall_bound(timeout, remote, bulk)
     reap_wait = _SPAWN_SCHEDULING_HEADROOM_SECS
     from coordinator_core.warm import pool_hold
 
@@ -761,6 +779,7 @@ def run_git_stream(
     cwd: Optional[str] = None,
     timeout: Optional[float] = None,
     remote: bool = False,
+    bulk: bool = False,
     env: Optional[Mapping[str, str]] = None,
     stderr=None,
     text: bool = False,
@@ -804,7 +823,7 @@ def run_git_stream(
                     proc.kill()
                     raise OSError("git could not be resumed inside its charging job")
                 if timeout is not None:
-                    timer = threading.Timer(_wall_bound(timeout, remote), proc.kill)
+                    timer = threading.Timer(_wall_bound(timeout, remote, bulk), proc.kill)
                     timer.daemon = True
                     timer.start()
                 yield proc

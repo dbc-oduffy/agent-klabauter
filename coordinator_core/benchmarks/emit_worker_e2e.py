@@ -102,12 +102,11 @@ _ADMISSION_DISABLE_ENV = "COORDINATOR_WORKFLOW_ADMISSION_DISABLE"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        **no_console_creationflags(),
-    )
+    from coordinator_core.git.run import run_git
+
+    done = run_git(["-C", str(repo), *args])
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, ["git", "-C", str(repo), *args], done.stderr)
 
 
 def _build_repo(root: Path) -> Path:
@@ -133,14 +132,14 @@ def pick_real_plan(preferred: str = REAL_PLAN_REL, repo_root: Path = _REPO_ROOT)
     """
     from coordinator_core.ops.dispatch_emit.plan_route import _write_set_provably_clean
     from coordinator_core.ops.dispatch_emit.spine_read import read_spine
+    from coordinator_core.git.run import run_git
 
-    tracked = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "--", "docs/plans"],
-        check=True,
-        capture_output=True,
-        text=True,
-        **no_console_creationflags(),
-    ).stdout.splitlines()
+    done = run_git(["-C", str(repo_root), "ls-files", "--", "docs/plans"])
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(
+            done.returncode, ["git", "-C", str(repo_root), "ls-files", "--", "docs/plans"], done.stderr
+        )
+    tracked = done.stdout.splitlines()
     candidates = [preferred] + sorted((t for t in tracked if t.endswith(".md") and t != preferred), reverse=True)
     best, best_rows = None, 0
     for rel in candidates[: _PLAN_CANDIDATES + 1]:

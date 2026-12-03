@@ -31,10 +31,13 @@ _FUNC_RE = re.compile(r"^[ \t]*(?:async[ \t]+)?function[ \t]+(\w+)[ \t]*\(", re.
 
 
 def _git(*args: str) -> str:
-    return subprocess.run(
-        ["git", "--no-optional-locks", "-C", str(_REPO_ROOT), *args],
-        capture_output=True, text=True, encoding="utf-8", check=True, creationflags=_NO_WINDOW,
-    ).stdout
+    from coordinator_core.git.run import run_git
+
+    argv = ["--no-optional-locks", "-C", str(_REPO_ROOT), *args]
+    done = run_git(argv)
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, ["git", *argv], done.stderr)
+    return done.stdout
 
 
 def _install_sha_modules(sha: str) -> None:

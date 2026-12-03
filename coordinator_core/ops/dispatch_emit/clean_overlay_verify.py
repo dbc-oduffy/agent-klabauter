@@ -1021,18 +1021,19 @@ def _build(root: Path, mroot: Path, leg: LegHook, scoped: bool = False) -> Path:
         args = ["--no-checkout", "-q", str(root), str(dest)]
         # Bulk transfer, not local plumbing: a cold shared clone of a large repo under
         # box load does not fit LOCAL_PLUMBING_BUDGET_SECS (2.0s), and the plumbing
-        # ceiling is a min() no call-site argument can widen. `clone` is in the shared
-        # runner's documented bulk-leg class (REMOTE_BUDGET_SECS, git/run.py: "fetch,
-        # push, ls-remote, clone"), and the brightline exempts bulk transfer from the
-        # engine-op bar. Three test legs burned "overlay clone failed: timed out
-        # (cold_cause=no-state)" on this 2s ceiling (write-evidence warp 430e4d x2,
-        # 554b79 refire 04bc380e) while the box carried parallel fires.
-        clone = run_git(["clone", "--shared", *args], cwd=str(root), remote=True)
+        # ceiling is a min() no call-site argument can widen. Three test legs burned
+        # "overlay clone failed: timed out (cold_cause=no-state)" on that 2s ceiling
+        # (write-evidence warp 430e4d x2, 554b79 refire 04bc380e) while the box carried
+        # parallel fires; the 30s remote lane then burned the same way (fire 96d3daeae,
+        # run 8c3e66 test leg). A clone that copies or alternates an object store is
+        # bulk transfer, which the brightline exempts from the engine-op bar, so both
+        # clones take the runner's bulk lane (BULK_TRANSFER_BUDGET_SECS).
+        clone = run_git(["clone", "--shared", *args], cwd=str(root), bulk=True)
         if clone.returncode and "unable to normalize alternate object path:" in clone.stderr:
             # A restricted process can read the repo without traversing its ancestors.
             # Copy local objects, including unreferenced measured revisions, into the mirror.
             _drop(dest)
-            clone = run_git(["clone", "--local", "--no-hardlinks", *args], cwd=str(root), remote=True)
+            clone = run_git(["clone", "--local", "--no-hardlinks", *args], cwd=str(root), bulk=True)
     if clone.returncode:
         why = "timed out" if clone.timed_out else clone.stderr.strip()[-_OUTPUT_TAIL:]
         raise ExportError(f"overlay clone failed: {why}")

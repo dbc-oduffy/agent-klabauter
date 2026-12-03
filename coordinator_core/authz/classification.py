@@ -235,6 +235,13 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # hooks.submit_engine_ask — MUTATING: emits a warp run through dispatch.emit (script,
     # receipt, run token, ask.md) and writes the run's submission record beside its briefs.
     "hooks.submit_engine_ask": OpClass.MUTATING,
+    # hooks.submit_engine_ask_reconcile — COMPUTE_ONLY: the handler's contract is
+    # "reads the run-token records and each candidate run's own stage file only: no
+    # state/warp listing, no spawn, never writes" (submit_engine_ask._reconcile_handler).
+    "hooks.submit_engine_ask_reconcile": OpClass.COMPUTE_ONLY,
+    # dispatch.live_measure — MUTATING (inventory): the restart-and-measure leg
+    # restarts a paused run to measure it.
+    "dispatch.live_measure": OpClass.MUTATING,
     # engine_ask.submit — MUTATING: the envelope-free submit for non-Claude callers; runs the
     # same gates as hooks.submit_engine_ask and emits the run through dispatch.emit.
     "engine_ask.submit": OpClass.MUTATING,
@@ -4792,6 +4799,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # DR-208: writes the registry record YES; no rag store; no sentinel of its own; shared
     # common-dir record YES; refreshed state observable across processes YES.
     "workflow.fire_wait": OpClass.MUTATING,
+    "headless.execute": OpClass.MUTATING,  # Refresh can persist the terminal fire record and notify listeners.
     # gate.validate_invocable — MUTATING: merge-gate DoD checker
     # (ops/gate_validate_invocable.py). DR-208 five-question affirmation:
     #   1. Does the handler open any file for write (including append)?          YES.

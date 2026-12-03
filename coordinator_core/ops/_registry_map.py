@@ -111,6 +111,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "hooks.nudge_em_turn_budget":             "coordinator_core.hooks.nudge_em_turn_budget",
     "hooks.guard_em_prefire_survey":          "coordinator_core.hooks.guard_em_prefire_survey",
     "hooks.submit_engine_ask":                "coordinator_core.hooks.submit_engine_ask",
+    "hooks.submit_engine_ask_reconcile":     "coordinator_core.hooks.submit_engine_ask",
     "hooks.submit_bug_blitz":                 "coordinator_core.hooks.submit_bug_blitz",
     "hooks.preuse_workflow_args_inline":      "coordinator_core.hooks.preuse_workflow_args_inline",
     "hooks.taskstop_launch_recorder":         "coordinator_core.hooks.taskstop_launch_recorder",
@@ -493,6 +494,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "dispatch.release_run_token":              "coordinator_core.ops.dispatch_emit.release_run_token",
     "dispatch.release_halted_path":            "coordinator_core.ops.dispatch_emit.release_halted_path",
     "dispatch.checkpoint_reds":                "coordinator_core.ops.dispatch_emit.checkpoint_reds",
+    "dispatch.live_measure":               "coordinator_core.ops.dispatch_emit.live_measure_stage",
     "workflow.late_rows":                     "coordinator_core.ops.dispatch_emit.requirements_ledger",
     "workflow.revise":                        "coordinator_core.ops.dispatch_emit.requirements_ledger",
     "workflow.cancel":                        "coordinator_core.ops.dispatch_emit.run_cancel",
@@ -513,6 +515,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "workflow.fire":                          "coordinator_core.ops.workflow_fire.op",
     "workflow.fire_status":                   "coordinator_core.ops.workflow_fire.op",
     "workflow.fire_wait":                     "coordinator_core.ops.workflow_fire.wait",
+    "headless.execute":                       "coordinator_core.ops.workflow_fire.wait",  # Halt report for an existing fire.
     "review_stamp.mint":                      "coordinator_core.ops.review_stamp",
     "review_stamp.rejudge":                   "coordinator_core.ops.review_stamp",
     "review_stamp.check":                     "coordinator_core.ops.review_stamp",

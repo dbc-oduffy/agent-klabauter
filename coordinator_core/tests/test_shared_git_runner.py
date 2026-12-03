@@ -956,7 +956,6 @@ _GRANDFATHERED_RUNNER_MODULES: frozenset[str] = frozenset(
         "coordinator_core/testing/suite_run_reuse.py",
         "coordinator_core/ops/verify_arch_audit_atlas_refresh.py",
         "coordinator_core/ops/verify_fix_files_changed.py",
-        "coordinator_core/ops/verify_orientation_cache_sync.py",
         "coordinator_core/ops/workday_complete_backfill_scan.py",
         "coordinator_core/ops/workday_complete_step2_5_dirty_tree.py",
         "coordinator_core/ops/workday_start_step0_reconcile.py",
@@ -1011,7 +1010,6 @@ _GRANDFATHERED_RUNNER_MODULES: frozenset[str] = frozenset(
         "coordinator_core/ops/reverify_base_measure.py",
         "coordinator_core/ops/weekly_doc_files.py",
         "coordinator_core/percolate/engine.py",
-        "coordinator_core/session/op_dispatch_nag.py",
         "coordinator_core/symbol_knowledge/build_cost.py",
         "coordinator_core/symbol_knowledge/workstate_index.py",
         "coordinator_core/testing/tmp_git_repo.py",
@@ -1080,7 +1078,6 @@ _GRANDFATHERED_DIALS: frozenset = frozenset(
         ("coordinator_core/review_trail/unreceipted_range.py", "_GIT_TIMEOUT_SECS"),
         ("coordinator_core/testing/suite_run_reuse.py", "GIT_STATUS_TIMEOUT_SECS"),
         ("coordinator_core/ops/verify_arch_audit_atlas_refresh.py", "_GIT_TIMEOUT_SECS"),
-        ("coordinator_core/ops/verify_orientation_cache_sync.py", "_SUBPROCESS_TIMEOUT_SECS"),
         ("coordinator_core/ops/workday_complete_backfill_scan.py", "_GIT_TIMEOUT"),
         ("coordinator_core/ops/workday_complete_step2_5_dirty_tree.py", "_GIT_TIMEOUT_SECS"),
         ("coordinator_core/ops/workweek_trail_scope.py", "_GIT_LOG_TIMEOUT_SECS"),
@@ -1107,8 +1104,8 @@ _GRANDFATHERED_DIALS: frozenset = frozenset(
 #: all. Lowering either is free and is the point; raising either is the
 #: deliberate, reviewable act of arguing that the tree needs one more private
 #: git runner than it had yesterday.
-_PINNED_RUNNER_CEILING = 210
-_PINNED_DIAL_CEILING = 70
+_PINNED_RUNNER_CEILING = 208
+_PINNED_DIAL_CEILING = 69
 
 #: Frozen inventory of destructive-verb call sites (plan AC2/AC3). FROZEN
 #: 2026-09-19 over a full run of `collect_destructive_verb_sites()` across
@@ -1167,7 +1164,6 @@ _FROZEN_DESTRUCTIVE_VERB_SITES: frozenset = frozenset(
         # Batched remote branch deletion: the same push leg _delete_branch is registered for.
         ("coordinator_core/consolidate_assemble/apply.py", "_flush_remote_batch", "push"),
         ("coordinator_core/ops/propagate_body.py", "_commit_delivery", "add"),
-        ("coordinator_core/ops/propagate_body.py", "_commit_delivery", "reset"),
         ("coordinator_core/ops/propagate_body.py", "_commit_delivery", "update-ref"),
         ("coordinator_core/ops/renormalize_index.py", "_git_add_pathspec_from_stdin", "add"),
         ("coordinator_core/ops/workday_complete_step2_5_dirty_tree.py", "_act_gitignore", "add"),
@@ -1185,7 +1181,7 @@ _FROZEN_DESTRUCTIVE_VERB_SITES: frozenset = frozenset(
 #: reason `_PINNED_RUNNER_CEILING` is (see that constant's comment) --
 #: importing the value under test would make this file agree with any
 #: register whatsoever and assert nothing.
-_PINNED_VERB_CEILING = 47
+_PINNED_VERB_CEILING = 46
 
 
 def _runner_message(sites: list) -> str:
@@ -1523,6 +1519,19 @@ def test_an_explicit_timeout_narrows_the_budget_and_never_widens_it() -> None:
     assert git_run._resolve_budget(None, True) == git_run.REMOTE_BUDGET_SECS
     assert git_run._resolve_budget(3600, True) == git_run.REMOTE_BUDGET_SECS
     assert git_run._resolve_budget(1.0, True) == 1.0
+
+
+def test_bulk_transfer_lane_resolves_to_its_own_ceiling_and_stays_narrow_only() -> None:
+    """The bulk lane (fire 96d3daeae burn: a cold overlay clone timed out on the 30s
+    remote ceiling) is a distinct lane for brightline-exempt bulk transfer, narrow-only
+    like the other two, and wins over `remote` when both are passed."""
+    assert git_run._resolve_budget(None, False, bulk=True) == git_run.BULK_TRANSFER_BUDGET_SECS
+    assert git_run._resolve_budget(3600, False, bulk=True) == git_run.BULK_TRANSFER_BUDGET_SECS
+    assert git_run._resolve_budget(1.0, False, bulk=True) == 1.0
+    assert git_run._resolve_budget(None, True, bulk=True) == git_run.BULK_TRANSFER_BUDGET_SECS
+    assert (git_run._wall_bound(None, False, bulk=True)
+            - git_run._resolve_budget(None, False, bulk=True)
+            == git_run._wall_bound(None, False) - git_run._resolve_budget(None, False))
 
 
 def test_stdin_input_runs_in_binary_mode_and_is_never_newline_translated(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -52,6 +52,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "engine_ask.submit":                     "common_dir",
     "workflow.fire_status":                  "common_dir",
     "workflow.fire_wait":                    "common_dir",
+    "headless.execute":                      "common_dir",  # Reads the same shared fire registry.
     "handoff.blocked_by_dependents":         "common_dir",
     "hooks.nudge_foreground_agent_dispatch": "common_dir",
     "hooks.nudge_em_code_dispatch":          "common_dir",
@@ -89,6 +90,9 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.nudge_em_turn_budget":            "none",
     "hooks.guard_em_prefire_survey":         "none",
     "hooks.submit_engine_ask":               "none",
+    # reconcile reads machine-local run-token records and candidate stage files:
+    # repo scope none, the same verdict as its minting sibling.
+    "hooks.submit_engine_ask_reconcile":    "none",
     "hooks.submit_bug_blitz":                "none",
     "hooks.preuse_workflow_args_inline":     "none",
     "hooks.taskstop_launch_recorder":        "none",
@@ -961,6 +965,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.adopt_orphaned_run":              "common_dir",
     # dispatch.retract_staged_stall — MUTATING: lifts a false staged_stall halt in the caller's own record dir.
     "dispatch.retract_staged_stall":            "common_dir",
+    "dispatch.live_measure":               "common_dir",
     # workflow.revise — appends to a warp run's ledger under the caller's own worktree's run dir.
     "workflow.revise":                          "common_dir",
     # workflow.cancel — marks a warp run cancelled in the caller's own worktree's record dir and live-run index.

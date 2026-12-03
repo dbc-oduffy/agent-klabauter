@@ -85,6 +85,13 @@ def _isolated_mirror_markers(tmp_path, monkeypatch):
     monkeypatch.setattr(pr.Router, "mirror_stale_dir", str(tmp_path / "mirror-stale"))
 
 
+@pytest.fixture(autouse=True)
+def _isolated_vibe_home(tmp_path, monkeypatch):
+    # trap: the real VIBE_HOME's live-session registry leaks every live fleet session on the box into
+    # default-adapter discovery and into spawned send CLIs; an empty registry is the quiet-box baseline.
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path / "vibe-home"))
+
+
 @pytest.fixture
 def box():
     d = Path(tempfile.mkdtemp(prefix="pr-", dir="/tmp"))  # AF_UNIX path limit
@@ -1717,7 +1724,7 @@ def test_empty_and_ack_frames_are_not_delivered_or_answered(box):
                 post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", body))
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "real question"))
             await until(lambda: len(s.frames) == 1)
-            assert [t for _, t in log] == [pr.wrap_inbound("em", "real question")]
+            assert [t for _, t in log] == [pr.wrap_inbound("em", "real question", vendor="codex")]
             assert (await r._dispatch({"op": "send", "to": "codex-a", "text": "ok"}))["ok"] is False
         finally:
             s.close()
@@ -1735,7 +1742,7 @@ def test_reply_labelled_frame_with_content_is_not_delivered_or_answered(box):
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "[reply] The answer is 42"))
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "real question"))
             await until(lambda: len(s.frames) == 1)
-            assert [t for _, t in log] == [pr.wrap_inbound("em", "real question")]
+            assert [t for _, t in log] == [pr.wrap_inbound("em", "real question", vendor="codex")]
         finally:
             s.close()
             await r.stop()
@@ -2610,18 +2617,31 @@ def test_transport_send_reports_written_when_delivered(box):
     run(go())
 
 
-def test_send_cli_resolves_own_target_from_host_env():
+def test_send_cli_resolves_own_target_from_host_env(tmp_path):
     import importlib.util as iu
     spec = iu.spec_from_file_location("unimatrix_send", Path(__file__).resolve().parents[1] / "unimatrix-send.py")
     m = iu.module_from_spec(spec)
     spec.loader.exec_module(m)
-    assert m.own_target({"CODEX_THREAD_ID": "thr-9"}) == "thr-9"
-    assert m.own_target({"ANTIGRAVITY_CONVERSATION_ID": "conv-9"}) == "conv-9"
+    # trap: own_target's env argument replaces os.environ wholesale, so each dict pins VIBE_HOME itself —
+    # otherwise the box's live registry owns the test shell and wins over every native id asserted here.
+    home = {"VIBE_HOME": str(tmp_path / "vibe")}
+    assert m.own_target({**home, "CODEX_THREAD_ID": "thr-9"}) == "thr-9"
+    assert m.own_target({**home, "ANTIGRAVITY_CONVERSATION_ID": "conv-9"}) == "conv-9"
     with pytest.raises(ValueError, match="no verified Muse root"):
-        m.own_target({"MUSE_SESSION_ID": "unverified", "CODEX_THREAD_ID": "neighbor"})
-    with pytest.raises(ValueError, match="no matching live Vibe root"):
-        m.own_target({"VIBE_SESSION_ID": "vibe-9"})
-    assert m.own_target({}) == ""
+        m.own_target({**home, "MUSE_SESSION_ID": "unverified", "CODEX_THREAD_ID": "neighbor"})
+    assert m.own_target(dict(home)) == ""
+    live = "f10c0dde-1111-4222-8333-444455556666"
+    active = tmp_path / "vibe" / "logs" / "session" / "active"
+    active.mkdir(parents=True)
+    (active / f"{live}.lock.json").write_text(json.dumps({"session_id": live, "process_id": os.getpid()}),
+                                              encoding="utf-8")
+    held = (active / f"{live}.lock").open("a+b")
+    try:
+        assert pr._core_module("transport").lock_file(held)
+        with pytest.raises(ValueError, match="no matching live Vibe root"):
+            m.own_target({**home, "VIBE_SESSION_ID": "vibe-9"})
+    finally:
+        held.close()
 
 
 @pytest.mark.parametrize("vendor", ["mistral", "muse"])

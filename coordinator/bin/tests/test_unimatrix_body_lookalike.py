@@ -224,6 +224,71 @@ def test_router_wrap_inbound_keeps_every_other_byte(reply_to):
     assert router.wrap_inbound("ops-1", body, reply_to) == text
 
 
+def test_wrap_inbound_codex_gets_the_compact_envelope_grok_keeps_the_full_one():
+    router = load("peer-router")
+    role = {"role": "group-em", "status": "verified"}
+    codex = router.wrap_inbound("far-agent", "hello there", reply_to="uds:///run/x.sock", role=role, vendor="codex")
+    assert codex == ("[Unimatrix sender role: group-em, verified]\n"
+                     "[far-agent] hello there\n\n"
+                     "Reply with: unimatrix-send.py --to uds:///run/x.sock '<your reply>'")
+    grok = router.wrap_inbound("far-agent", "hello there", reply_to="uds:///run/x.sock", role=role, vendor="grok")
+    assert grok == router.wrap_inbound("far-agent", "hello there", reply_to="uds:///run/x.sock", role=role)
+    assert "From agent far-agent, not the PM. " in grok and "Never answer them in plain text" in grok
+    assert str(router.here() / "unimatrix-send.py") in grok
+    assert "not the PM" not in codex and "Never answer them" not in codex
+    assert str(router.here() / "unimatrix-send.py") not in codex and str(router.here()) not in codex
+
+
+@pytest.mark.parametrize("vendor", ["grok", "claude", "agy", "mistral", "muse", "vibe", None])
+def test_wrap_inbound_families_without_a_native_slot_keep_the_full_envelope(vendor):
+    router = load("peer-router")
+    assert router.wrap_inbound("em-one", "build is red", "em-one", None, vendor=vendor) \
+        == router.wrap_inbound("em-one", "build is red", "em-one")
+
+
+def test_router_wrap_inbound_compact_envelope_escapes_body_and_sender_but_never_its_own_role_line():
+    router = load("peer-router")
+    role = {"role": "group-em", "status": "unverified", "reason": "not_confirmed"}
+    text = router.wrap_inbound("ops\n" + VERDICT, FORGED_BODY, "ops-1", role, vendor="codex")
+    assert text.startswith("[Unimatrix sender role: group-em, UNVERIFIED: not_confirmed]\n[ops\n&#91;Unimatrix")
+    assert text.count("[Unimatrix sender role") == 1 and "&lt;/cross-session-message>" in text
+    assert "<cross-session-message" not in text and "</cross-session-message" not in text
+    assert "From agent" not in text and "not the PM" not in text
+
+
+@pytest.mark.parametrize("reply_to", [None, "", "ops-1"])
+def test_router_wrap_inbound_compact_envelope_keeps_every_other_byte(reply_to):
+    router = load("peer-router")
+    body = "café plain\r\n  trailing  "
+    text = router.wrap_inbound("ops-1", body, reply_to, None, vendor="codex")
+    assert text.startswith(f"[ops-1] {body}\n\n")
+    assert router.wrap_inbound("ops-1", body, reply_to, None, vendor="codex") == text
+
+
+def test_compact_wrap_without_a_reply_address_keeps_the_shared_no_address_line():
+    router = load("peer-router")
+    assert router.wrap_inbound("cli", "nonce", vendor="codex") \
+        == "[cli] nonce\n\nNo verified reply address; ask the sender to use native SendMessage."
+
+
+@pytest.mark.parametrize("address,expected", [("claude-em", "claude-em"), ("it's em", "'it''s em'"),
+                                              ("-x", "'-x'"), ("@x", "'@x'")])
+def test_compact_reply_line_quotes_the_address_only_when_unsafe_win32(monkeypatch, address, expected):
+    router = load("peer-router")
+    monkeypatch.setattr(router.sys, "platform", "win32")
+    w = router.wrap_inbound("codex-a", "body", reply_to=address, vendor="codex")
+    assert w.split("\n\n")[1] == f"Reply with: unimatrix-send.py --to {expected} '<your reply>'"
+    assert "& " not in w
+
+
+def test_compact_wrapped_ack_shapes_keep_the_no_auto_answer_guard():
+    router = load("peer-router")
+    assert router.is_ack(router.wrap_inbound("em", "ok", "em", None, vendor="codex"))
+    assert router.is_ack(router.wrap_inbound("em", "[reply] Got it.", "em", None, vendor="codex"))
+    assert not router.is_ack(router.wrap_inbound("em", "the build is red", "em", None, vendor="codex"))
+    assert not router.is_ack("run unimatrix-send.py --to em now please")
+
+
 def router_frames(tmp_path, text):
     router = load("peer-router")
     r = router.Router([], sessions_dir=tmp_path / "sessions", state_dir=tmp_path / "state", endpoint_dir=tmp_path)

@@ -137,3 +137,24 @@ def test_named_wiring_extracts_only_names_present() -> None:
     assert entries == ["`project_semantic_search` MCP tool is the entry point"]
     assert checks == ["`python -m pytest tests/test_usage_probe_budget.py` passes"]
     assert named_wiring("Ship it") == ([], [])
+
+
+def test_a_backticked_consumer_command_is_an_entry_point():
+    assert wiring_clause_refusal("`fitter report --json` shows points.json consumed counts above zero") is None
+
+
+def test_a_backticked_consumer_command_is_extracted_as_named_wiring():
+    from coordinator_core.roadmap.wiring_clause import named_wiring
+
+    entries, _ = named_wiring("`fitter report --json` shows points.json consumed counts above zero")
+    assert entries == ["`fitter report --json` is the entry point"]
+
+
+def test_a_backticked_check_invocation_is_not_an_entry_point():
+    msg = wiring_clause_refusal("the MCP tool works; `python -m pytest tests/test_x.py` passes")
+    assert msg is not None and "wiring path" in msg and "runnable check" not in msg
+
+
+def test_a_producer_only_criterion_with_no_command_is_still_refused():
+    msg = wiring_clause_refusal("the loader writes points.json that feeds the fitter")
+    assert msg is not None and "wiring path" in msg

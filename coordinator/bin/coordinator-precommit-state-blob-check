@@ -17,41 +17,29 @@ Invoked via an explicit interpreter, never shebang-exec.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 
 _BIN_DIR = os.path.dirname(os.path.abspath(__file__))
 _AGENT_KLABAUTER_ROOT = os.path.abspath(os.path.join(_BIN_DIR, "..", ".."))
 
 
-def _flags() -> dict:
-    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
-
-
 def _staged_paths(cwd: str) -> list:
     """Added/copied/modified staged paths (one git spawn)."""
-    proc = subprocess.run(
-        ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACM"],
-        cwd=cwd,
-        capture_output=True,
-        **_flags(),
-    )
-    if proc.returncode != 0:
+    from coordinator_core.git.run import run_git
+
+    done = run_git(["diff", "--cached", "--name-only", "-z", "--diff-filter=ACM"], cwd=cwd, binary=True)
+    if done.returncode != 0:
         return []
-    return [p.decode("utf-8", "surrogateescape") for p in proc.stdout.split(b"\0") if p]
+    return [p.decode("utf-8", "surrogateescape") for p in done.stdout_bytes.split(b"\0") if p]
 
 
 def _read_blobs(cwd: str, paths: list) -> dict:
     """`{path: bytes | None}` of the index blob for each path via one `git cat-file --batch`; None means missing."""
+    from coordinator_core.git.run import run_git
+
     stdin = b"".join(b":" + p.encode("utf-8", "surrogateescape") + b"\n" for p in paths)
-    proc = subprocess.run(
-        ["git", "cat-file", "--batch"],
-        cwd=cwd,
-        input=stdin,
-        capture_output=True,
-        **_flags(),
-    )
-    out = proc.stdout
+    done = run_git(["cat-file", "--batch"], cwd=cwd, input=stdin)
+    out = done.stdout_bytes
     result: dict = {}
     pos = 0
     for path in paths:

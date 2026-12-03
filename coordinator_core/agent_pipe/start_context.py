@@ -59,9 +59,12 @@ _GROK_NO_RULES = ("--rules", "none")
 
 _MUSE_BASE = ("--disable-web-tools",)
 
-_VIBE_TOOLS = ("bash", "read_file", "write_file", "search_replace")
+_VIBE_TOOLS = ("bash", "read_file", "write_file", "edit", "search_replace")
 _VIBE_CODE = tuple(tok for tool in _VIBE_TOOLS for tok in ("--enabled-tools", tool))
-_VIBE_RELAY = ("--enabled-tools", "bash")
+#: A relay child (op-relay, git-commit-agent) runs one `coordinator-invoke` and reads its
+#: staged prompt pointer (ask_staged_prompts): without read_file the pointer is denied by
+#: the approval policy and the leg stops (lo-10 probe 021b24c8, agent 18, commit leg).
+_VIBE_RELAY = ("--enabled-tools", "bash", "--enabled-tools", "read_file")
 
 _ARGV: dict[tuple[str, str], tuple[str, ...]] = {
     ("codex", "relay"): _CODEX_BASE + _CODEX_NO_REPO_DOC,
