@@ -61,3 +61,20 @@ def test_other_halts_still_name_the_refire(blitz):
         halted["blitz"] = blitz
     action = _finalise(halted)
     assert hr.is_refire_next_action(action) and action["call"] == _REFIRE_CALL
+
+
+def test_engine_op_unavailable_halt_exits_to_the_headless_submit_with_the_resume_run_id():
+    action = _finalise({"halted": "research_belt", "cause": hr.CAUSE_ENGINE_OP_UNAVAILABLE, "next_action": "Fix the agent."})
+    assert hr.is_exit_next_action(action) and action["route"] == hr.ROUTE_HEADLESS
+    assert action["call"] == f"{hr.INVOKE_SUBMIT} " + "'" + json.dumps({"sizing": "s.yaml", "resume_run_id": "r1"}, separators=(",", ":")) + "'"
+    assert "Workflow" not in action["call"]
+
+
+def test_a_belt_halt_with_any_other_cause_still_names_the_refire():
+    action = _finalise({"halted": "research_belt", "cause": "gate_failed", "reason": "x"})
+    assert hr.is_refire_next_action(action) and action["call"] == _REFIRE_CALL
+
+
+def test_the_headless_route_is_a_registered_exit_route():
+    assert hr.ROUTE_HEADLESS in hr.EXIT_ROUTES
+    assert hr.is_exit_next_action(hr.exit_next_action(reason="r", route=hr.ROUTE_HEADLESS, call=f"{hr.INVOKE_SUBMIT} '{{}}'"))

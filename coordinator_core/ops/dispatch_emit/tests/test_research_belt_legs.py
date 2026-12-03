@@ -738,3 +738,47 @@ def test_the_end_of_run_leg_passes_the_changed_paths_to_the_gate_and_asks_for_be
     assert "belt-self:" in script
     assert "writes: opts.writes.map(String)" in legs._HELPERS_JS
     assert "writes:" not in "\n".join(_pre([_prov("alpha")])).split("_beltLeg('pre-planning'", 1)[1].split("await", 1)[0]
+
+
+def _fold_the_relay(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    prelude = legs.prelude_js
+    monkeypatch.setattr(legs, "prelude_js", lambda *a, **k: ask_compose._fold_belt_gate_relay(prelude(*a, **k)))
+
+
+def _finalised(tmp_path: Path, stubs: str, provs: list[dict]) -> dict:
+    from coordinator_core.ops.dispatch_emit import halt_refire as hr
+
+    fin = hr.refire_next_action_js(json.dumps("Workflow({name: \"coordinator:engine-ask\", args: {\"sizing\": \"s\"}})"),
+                                   "_halted.next_action", "_halted.halted", "'why'", host=None)
+    return _run(tmp_path, [*_pre(provs), fin, "_refireNextAction();"], stubs, pre=provs)["halted"]
+
+
+@needs_node
+def test_a_folded_gate_with_no_engine_op_halts_engine_op_unavailable_and_exits_to_the_headless_submit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_refire as hr
+
+    _fold_the_relay(monkeypatch)
+    provs = [_prov("alpha")]
+    halted = _finalised(tmp_path, _stubs(engine_op=False), provs)
+    assert halted["cause"] == hr.CAUSE_ENGINE_OP_UNAVAILABLE == "engine_op_unavailable"
+    action = halted["next_action"]
+    assert hr.is_exit_next_action(action) and action["route"] == hr.ROUTE_HEADLESS
+    assert action["call"].startswith(hr.INVOKE_SUBMIT + " '") and "Workflow(" not in action["call"]
+    assert json.loads(action["call"].split(" '", 1)[1].rstrip("'")) == {"sizing": "state/sizings/s.yaml", "resume_run_id": "r1"}
+
+
+@needs_node
+def test_a_throwing_engine_op_keeps_gate_failed_and_the_workflow_refire(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_refire as hr
+
+    _fold_the_relay(monkeypatch)
+    provs = [_prov("alpha")]
+    stubs = _stubs().replace("return _gate; };", "throw new Error('engineOp unavailable'); };")
+    halted = _finalised(tmp_path, stubs, provs)
+    assert halted["cause"] == "gate_failed"
+    action = halted["next_action"]
+    assert action["kind"] == hr.REFIRE_KIND and "Workflow(" in action["call"]

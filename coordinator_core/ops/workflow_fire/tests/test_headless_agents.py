@@ -227,6 +227,52 @@ def test_claude_alternate_structured_output(tmp_path: Path, monkeypatch: pytest.
     assert agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude") == {"ok": True}
 
 
+def _claude_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str) -> list[str]:
+    script = tmp_path / "fake-agent.py"
+    script.write_text("import json,sys\nsys.stdin.read()\nprint(json.dumps({'is_error':False,'result':'ok'}))\n")
+    seen: list[list[str]] = []
+    original = headless_agents.subprocess.Popen
+    monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: "claude")
+
+    def launch(argv, **kwargs):
+        seen.append(list(argv))
+        return original([sys.executable, str(script)], **kwargs)
+
+    monkeypatch.setattr(headless_agents.subprocess, "Popen", launch)
+    headless_agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend=backend)
+    return seen[0]
+
+
+def test_claude_worker_argv_grants_example_retrieval_repo_read_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    argv = _claude_argv(tmp_path, monkeypatch, "claude")
+    granted = argv[argv.index("--allowedTools") + 1:]
+    assert argv[:4] == ["claude", "-p", "--output-format", "json"]
+    assert "mcp__project-rag__project_symbol" in granted
+    assert "mcp__project-rag__project_semantic_search" in granted
+    assert tuple(t for t in granted if t.startswith("mcp__")) == headless_agents.CLAUDE_WORKER_RAG_TOOLS
+
+
+def test_claude_worker_grant_is_read_only_rag_tools_and_nothing_wider() -> None:
+    assert all(t.startswith("mcp__project-rag__project_") for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS)
+    assert not any(w in t for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS for w in ("write", "edit", "reindex", "Bash"))
+
+
+def test_codex_worker_argv_carries_no_allowed_tools_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+    monkeypatch.setattr(headless_agents, "preflight_auth", lambda **_k: None)
+    monkeypatch.setattr(headless_agents, "resolve_codex", lambda **_k: "codex")
+    monkeypatch.setattr(headless_agents, "shape_codex_child", lambda *_a, **_k: None)
+
+    def fake_run(argv, *_a, **_k):
+        seen.append(list(argv))
+        raise headless_agents.AgentFailed("stop after argv")
+
+    monkeypatch.setattr(headless_agents, "_run_admitted", fake_run)
+    with pytest.raises(headless_agents.AgentFailed):
+        headless_agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="codex")
+    assert "--allowedTools" not in seen[0]
+
+
 def test_admission_reservation_spans_native_child_and_accounts_actual_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admission) -> None:
     events, _ = admission
     fake_cli(tmp_path, monkeypatch)

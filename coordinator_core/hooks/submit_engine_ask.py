@@ -50,7 +50,9 @@ through a one-child launcher; the hook never composes. The overlap check reads t
 (`live_run_index`), never the warp dirs. Every such read is deadline-bound (`_bounded_call`): a
 stalled disk degrades to the background path and never blocks the run start.
 
-Negative spec: never launches a process except the detached recompose — the harness runs the
+Negative spec: never launches a process except the detached recompose and, for an emitted script
+carrying the research-belt gate, its one headless `workflow.fire` run (`_belt_headless_route`; the call
+is rewritten onto an inert script, never left to run natively beside it) — the harness runs the
 rewritten call. Never edits the emitted script. Never denies a Workflow call that does not name
 the stub.
 """
@@ -5052,6 +5054,15 @@ def _evaluate(
     new_input: dict = {"scriptPath": str(script)}
     if result.get("fire_args"):
         new_input["args"] = result["fire_args"]
+    belt_note = ""
+    from coordinator_core.hooks import _belt_headless_route
+
+    belt_routed = _belt_headless_route.route(
+        root, str(script), str(run_id), result.get("fire_args"), payload,
+        backend="codex" if _caller_is_codex() else "claude",
+    )
+    if belt_routed is not None:
+        new_input, belt_note = belt_routed[0], belt_routed[1] + " "
     inherited = result.get("revisions_inherited")
     carries = (
         " Carries revisions: "
@@ -5111,7 +5122,7 @@ def _evaluate(
     envelope = rewrite_input(
         "PreToolUse",
         new_input,
-        f"{lead}Submitted to the engine as run {run_id}.{marked}{carries}{carried_note}{derived}{retire_note}{detached_note} {tail} {_revise_hint(str(run_id))}",
+        f"{lead}{belt_note}Submitted to the engine as run {run_id}.{marked}{carries}{carried_note}{derived}{retire_note}{detached_note} {tail} {_revise_hint(str(run_id))}",
     )
     hso = envelope["hookSpecificOutput"]
     if detached_steps:

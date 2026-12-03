@@ -205,7 +205,9 @@ async function _beltLeg(slot, providers, promptOf, opts) {
       gate = _beltRead(await _beltGate(params, opts.phase));
       if (slot === 'pre-planning' && gate && gate.verdict === 'research_leg') gate = await _beltResearch(gate, params, opts);
     }
-    catch (e) { failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'gate_failed', reason: 'the research-belt gate threw: ' + _beltQuote(e) }); }
+    catch (e) { failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type,
+      cause: typeof engineOp !== 'function' && /^engineOp unavailable/.test(String(e && e.message)) ? 'engine_op_unavailable' : 'gate_failed',
+      reason: 'the research-belt gate threw: ' + _beltQuote(e) }); }
     if (gate !== null || !failures.length) {
       const verdict = gate && typeof gate === 'object' ? gate.verdict : null;
       if (gate && gate.relay_unparseable) {

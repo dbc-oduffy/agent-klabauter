@@ -20,6 +20,7 @@ from typing import Any, Callable
 import jsonschema
 
 from coordinator_core import tenant_priority
+from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
 from coordinator_core.codex_runner.resolve import codex_family_stage_argv, preflight_auth, resolve_codex
 from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
@@ -29,6 +30,16 @@ from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 
 DEFAULT_AGENT_PEAK_GIB = 1.0
+
+# external-constraint: `claude -p` refuses an MCP tool absent from --allowedTools; codex takes no such grant.
+CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
+    f"mcp__project-rag__{name}" for name in (
+        "project_symbol", "project_semantic_search", "project_file", "project_code_outline",
+        "project_referencers", "project_trace", "project_symbol_callers", "project_symbol_references",
+        "project_symbol_source", "project_symbol_brief", "project_dependencies",
+        "project_subsystem_profile", "project_staleness_check",
+    )
+)
 
 
 class AgentFailed(RuntimeError):
@@ -515,7 +526,8 @@ def run_agent(
     last.unlink(missing_ok=True)
     if backend == "codex":
         preflight_auth(env=env, requested=False)
-        argv = codex_family_stage_argv(resolve_codex(env=env), "--ephemeral", "-o", str(last))
+        argv = codex_family_stage_argv(
+            resolve_codex(env=env), "--ephemeral", "-o", str(last), *reduction("codex", "code"))
         if schema is not None:
             schema_path = artifact_dir / "schema.json"
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
@@ -535,7 +547,7 @@ def run_agent(
         executable = shutil.which("claude", path=env.get("PATH"))
         if not executable:
             raise AgentFailed("claude executable unavailable")
-        argv = [executable, "-p", "--output-format", "json"]
+        argv = [executable, "-p", "--output-format", "json", "--allowedTools", *CLAUDE_WORKER_RAG_TOOLS]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
         if options.get("model"):
