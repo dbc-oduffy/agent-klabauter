@@ -30,6 +30,7 @@
 #define DOOR_CORE_H
 
 #include <stddef.h>
+#include <string.h>
 
 
 #include <stdint.h>
@@ -632,22 +633,28 @@ int build_indeterminate_envelope(buf_t *out, const char *detail);
     "`git log -1 -- <path>` and `git status` and look for your commit; " \
     "for any other op, call warm.request_status. ("
 
-/* Whole-call bounds, seconds. CALL covers every leg before a cold child exists; a cold child the
- * door owns is waited on for COLD_CHILD when its basename is declared short-running, and for
- * COLD_CHILD_LONG (an orphan backstop) for every other basename.
+/* Whole-call bounds, seconds. CALL covers every leg before a cold child exists; COLD_CHILD
+ * applies only to explicitly short cold routes.
  * GRACE is the SIGTERM-to-SIGKILL interval on expiry. A test build overrides them from the
  * environment (door_posix.c, DOOR_TEST_BUILD only). */
 #define DOOR_CALL_DEADLINE_S 60
 #define DOOR_COLD_CHILD_DEADLINE_S 600
-#define DOOR_COLD_CHILD_LONG_DEADLINE_S 86400
 #define DOOR_COLD_CHILD_TERM_GRACE_S 5
 #define DOOR_DEADLINE_EXIT_CODE 124
 
-/* 1 when `basename` is declared short-running (a hook or an op that must finish fast), so the
- * shorter cold-child bound applies; 0 for NULL and every undeclared name. Runtime source is
- * `door_short_running_basenames` in door_core.c; test_door_call_watchdog_posix.py checks that no
- * entry is an entrypoint that waits by design. */
+/* 1 when `basename` is a candidate for a short cold route, as declared in door_core.c. */
 int door_basename_is_short_running(const char *basename);
+
+/* Consult the first argument passed to the cold Python entrypoint. Hook run mode can execute
+ * a configured command, and invoke dispatches arbitrary ops. */
+static inline int door_cold_route_is_short(const char *basename, int argc, const char *arg) {
+    if (!arg || !door_basename_is_short_running(basename)) return 0;
+    if (strcmp(basename, "coordinator-invoke") == 0) {
+        return argc == 2 && strcmp(arg, "ping") == 0;
+    }
+    return strcmp(basename, "coordinator-ceremony-hook") == 0 &&
+           strcmp(arg, "--check") == 0;
+}
 
 /* Hook-mode read bounds shared by both twins. PROBE is the first-line wait that answers "is the
  * engine still there"; LIVE is the total bound for an engine that is connected and alive but has

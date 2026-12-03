@@ -1914,11 +1914,17 @@ static int fall_through(int argc, wchar_t **wargv, const wchar_t *engine_root_w)
     }
 
     char *own_basename_u8 = wide_to_utf8(door_entrypoint_basename(), NULL);
-    unsigned child_budget_s = (own_basename_u8 && door_basename_is_short_running(own_basename_u8))
-        ? door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_S", DOOR_COLD_CHILD_DEADLINE_S)
-        : door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_LONG_S", DOOR_COLD_CHILD_LONG_DEADLINE_S);
+    char *first_arg_u8 = argc > 1 ? wide_to_utf8(wargv[1], NULL) : NULL;
+    int child_is_short = door_cold_route_is_short(own_basename_u8, argc, first_arg_u8);
+    free(first_arg_u8);
     free(own_basename_u8);
-    if (WaitForSingleObject(pi.hProcess, (DWORD)(child_budget_s * 1000u)) == WAIT_TIMEOUT) {
+    unsigned child_budget_s = 0;
+    DWORD child_wait_ms = INFINITE;
+    if (child_is_short) {
+        child_budget_s = door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_S", DOOR_COLD_CHILD_DEADLINE_S);
+        child_wait_ms = (DWORD)(child_budget_s * 1000u);
+    }
+    if (WaitForSingleObject(pi.hProcess, child_wait_ms) == WAIT_TIMEOUT) {
         DWORD child_pid = GetProcessId(pi.hProcess);
         TerminateProcess(pi.hProcess, 1);
         WaitForSingleObject(pi.hProcess, DOOR_COLD_CHILD_TERM_GRACE_S * 1000);

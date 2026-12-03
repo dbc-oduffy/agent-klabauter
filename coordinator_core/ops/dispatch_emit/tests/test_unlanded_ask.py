@@ -1125,7 +1125,7 @@ def test_a_refired_run_still_produces_a_refired_notice_that_wakes_the_submitter(
     assert [a["action"] for a in acts][0] == "refire"
     ((key, entry),) = _state(repo).items()
     assert key.endswith(f"|{run}|refired") and entry["cause"] == "refired"
-    assert [to for to, _ in mail] == ["sess-1"] and "refired" in mail[0][1] and run in mail[0][1]
+    assert [to for to, _ in mail] == ["sess-1"] and "queued a refire" in mail[0][1] and run in mail[0][1]
 
 
 def test_a_nag_survives_a_spool_entry_and_a_later_ended_run_until_a_successor_is_live(repo, gem, live, mail) -> None:

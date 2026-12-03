@@ -1,4 +1,4 @@
-"""The POSIX door bounds every call and names the leg it stopped in.
+"""The POSIX door bounds the transport and explicitly short cold routes.
 
 Each test drives a door compiled from `door_posix.c` + `door_core.c` with the
 deadline overrides (`-DDOOR_TEST_BUILD`, seconds, read from the environment)
@@ -190,8 +190,7 @@ def test_a_stopped_cold_child_takes_its_own_descendants_with_it(
 def test_an_undeclared_launcher_outlives_the_short_bound_and_a_short_running_one_does_not(
     tmp_path: Path, runtime_base: Path, override_door: Path
 ) -> None:
-    env = {"COORDINATOR_WARM": "0", "COORDINATOR_DOOR_TEST_CHILD_S": "1",
-           "COORDINATOR_DOOR_TEST_CHILD_LONG_S": "60"}
+    env = {"COORDINATOR_WARM": "0", "COORDINATOR_DOOR_TEST_CHILD_S": "1"}
     undeclared_root = _stub_root(tmp_path / "undeclared", {"new-launcher-coordinator": _sleeper(3)})
     undeclared, _ = _run(_install(override_door, tmp_path / "undeclared", "new-launcher-coordinator"),
                          undeclared_root, runtime_base, env)
@@ -208,12 +207,35 @@ def test_an_undeclared_launcher_outlives_the_short_bound_and_a_short_running_one
 def test_production_build_ignores_the_deadline_overrides(
     tmp_path: Path, runtime_base: Path, prod_door: Path
 ) -> None:
-    root = _stub_root(tmp_path, {"door-prod": _sleeper(3)})
-    proc, _ = _run(_install(prod_door, tmp_path, "door-prod"), root, runtime_base,
+    root = _stub_root(tmp_path, {"coordinator-invoke": _sleeper(3)})
+    proc, _ = _run(_install(prod_door, tmp_path, "coordinator-invoke"), root, runtime_base,
                    {"COORDINATOR_WARM": "0", "COORDINATOR_DOOR_TEST_CHILD_S": "1",
                     "COORDINATOR_DOOR_TEST_CALL_S": "1"})
     assert proc.returncode == 7
     assert _CHILD_MARKER in proc.stdout
+
+
+@pytest.mark.parametrize(("basename", "args", "times_out"), [
+    ("coordinator-invoke", [
+        "invoke.from_argv",
+        '{"entrypoint":"coordinator-ceremony-hook","argv":["workday-complete"],"cwd":"."}',
+    ], False),
+    ("coordinator-invoke", ["workflow.fire_wait"], False),
+    ("coordinator-invoke", ["ping"], True),
+    ("coordinator-ceremony-hook", ["workday-complete"], False),
+    ("coordinator-ceremony-hook", ["--check", "workday-complete"], True),
+])
+def test_mixed_entrypoints_bound_only_the_short_route(
+    tmp_path: Path, runtime_base: Path, override_door: Path,
+    basename: str, args: list[str], times_out: bool,
+) -> None:
+    root = _stub_root(tmp_path, {basename: _sleeper(2)})
+    proc, _ = _run(
+        _install(override_door, tmp_path, basename), root, runtime_base,
+        {"COORDINATOR_WARM": "0", "COORDINATOR_DOOR_TEST_CHILD_S": "1"}, args=args,
+    )
+    assert proc.returncode == (124 if times_out else 7), proc.stderr
+    assert (_CHILD_MARKER in proc.stdout) is (not times_out)
 
 
 _TABLE_RE = re.compile(r"door_short_running_basenames\[\]\s*=\s*\{(?P<body>.*?)\};", re.DOTALL)

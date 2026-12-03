@@ -1,8 +1,10 @@
 """agent_pipe.start_context -- what each family worker keeps at start, by stage profile.
 
-Two pure lookups, no spawn, no file read at call time: `profile_for` (which tools a stage uses) and
+Pure lookups, no spawn, no file read at call time: `profile_for` (which tools a stage uses),
 `reduction` / `reduction_env` (the CLI flags and child-environment words that switch off what that
-profile does not use). Every launcher reads this table; none spells a flag itself.
+profile does not use), and the per-tier depth `depth_reduction` / `depth_reduction_env` (the extra
+cuts a small tier adds on top of its profile). Every launcher reads these tables; none spells a flag
+itself.
 
 Traps:
   - Imports nothing from codex_runner (workflow imports agent_pipe, a cycle); the relay set is spelled
@@ -96,6 +98,21 @@ _ENV: dict[tuple[str, str], tuple[tuple[str, str], ...]] = {
     ("mistral", "code"): _VIBE_ENV_CODE,
 }
 
+# invariant: the per-tier start-context depth is keyed (family, profile, tier), added on top of
+# the profile tables, and measured like every other entry (flags.json, positive delta); an
+# unlisted tier adds nothing and depth never repeats a key the profile already sets, so the
+# per-turn cached-input premium shrinks by the depth's saving on every turn of a run
+# (PM ruling 2026-12-03: "fight the drivers of cost"; context reduction endorsed).
+_VIBE_DEPTH_ENV = (
+    ("VIBE_ENABLE_BACKGROUND_PROCESSES", "false"), ("VIBE_INCLUDE_COMMIT_SIGNATURE", "false"),
+)
+_DEPTH_ARGV: dict[tuple[str, str, int], tuple[str, ...]] = {}
+_DEPTH_ENV: dict[tuple[str, str, int], tuple[tuple[str, str], ...]] = {
+    ("mistral", profile, tier): _VIBE_DEPTH_ENV for profile in PROFILES for tier in (1, 2, 3)
+}
+# external-constraint: mistral resolves only tiers 1-3 (model-tiers.json null cells above);
+# a tier outside the table keeps the profile base and is never an error.
+
 
 def profile_for(agent_type: str | None) -> Profile:
     """The stage profile an agent type runs as: relay (shell only), read (a named reviewer or checker), else code (None included)."""
@@ -126,3 +143,29 @@ def reduction(family: str, profile: str) -> tuple[str, ...]:
 def reduction_env(family: str, profile: str) -> tuple[tuple[str, str], ...]:
     """(KEY, VALUE) child-environment words for the same table; only vibe takes its per-run config overrides this way."""
     return _ENV.get(_key(family, profile), ())
+
+
+def _depth_key(family: str, profile: str, tier: int) -> tuple[str, str, int]:
+    """Validated (family, profile, tier) key; the family and profile rules match `reduction`."""
+    if isinstance(tier, bool) or not isinstance(tier, int):
+        raise ValueError(f"start_context: tier must be an integer tier number, got {tier!r}")
+    return (*_key(family, profile), tier)
+
+
+def depth_reduction(family: str, profile: str, tier: int) -> tuple[str, ...]:
+    """argv tokens the tier's depth adds beyond `reduction`; no measured argv unit yet, so () today.
+
+    A tier with no table entry adds nothing. Pure lookup: the same arguments return the same
+    bytes on every call, so a run's trimmed start context is byte-identical on every turn.
+    """
+    return _DEPTH_ARGV.get(_depth_key(family, profile, tier), ())
+
+
+def depth_reduction_env(family: str, profile: str, tier: int) -> tuple[tuple[str, str], ...]:
+    """(KEY, VALUE) child-environment words the tier's depth adds beyond `reduction_env`.
+
+    The launcher resolves the tier once at arm spawn (the same resolution that picks the
+    model) and the depth is constant for the run; depth words never collide with the
+    profile's own env keys.
+    """
+    return _DEPTH_ENV.get(_depth_key(family, profile, tier), ())

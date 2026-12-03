@@ -84,6 +84,16 @@ def test_overlay_producer_is_not_in_the_verify_agent_prompt() -> None:
     assert "clean_overlay_verify" not in call
 
 
+def test_overlay_producer_offers_native_powershell_command() -> None:
+    call = ask_compose._overlay_verify_call(
+        head="h", anchor="a", repo_root="C:/Consumer Repo", run_id="run-1",
+    )
+    windows = call.split("PowerShell (Windows):", 1)[1]
+    assert "& " in windows and " -c " in windows
+    assert "PYTHONPATH=" not in windows
+    assert "C:/Consumer Repo" in windows
+
+
 def test_overlay_exit_one_folds_into_a_red_test_and_other_exits_do_not() -> None:
     fold = ask_compose._OVERLAY_FOLD_JS
     assert "_ov.exit_code === 1" in fold and "status: 'fail'" in fold
@@ -174,6 +184,7 @@ def test_verify_agent_prompt_does_not_run_the_export() -> None:
     call = ask_compose._verify_call(
         head="h", anchor="a", test_js=ask_compose._test_instruction_js("HEAD", "REPO"), docs_parts=(),
         verdict_parts=("v",), judged=False, schema={}, run_id="run-1", test_result_var="_verifyTest",
+        test_evidence_var="_verifyEvidence",
     )
     assert "--export-run" not in call
 

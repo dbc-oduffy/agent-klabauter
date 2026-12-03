@@ -27,7 +27,8 @@ from typing import Any, Callable
 
 import jsonschema
 
-from coordinator_core.agent_pipe.start_context import profile_for, reduction, reduction_env
+from coordinator_core.agent_pipe.start_context import (depth_reduction, depth_reduction_env, profile_for,
+                                                       reduction, reduction_env)
 from coordinator_core.codex_runner.agy import AgyUnavailable, resolve_agy
 from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
 from coordinator_core.codex_runner.capture_provider import captured_usage, spawn_collector
@@ -1387,7 +1388,7 @@ def _mistral_effort(options: dict, model: str) -> str:
 
 
 def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None,
-                 model: str | None = None, effort: str | None = None) -> list[str]:
+                 model: str | None = None, effort: str | None = None, tier: int | None = None) -> list[str]:
     """Write-capable argv for a grok/agy/muse/mistral stage (prompt via file for grok, muse and vibe; stdin for agy).
 
     muse and vibe run in the child's cwd (the repo root); vibe carries --auto-approve, muse keeps its own approval and sandbox; a backend
@@ -1399,7 +1400,9 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
     matching Codex's separation of model and effort. A grok stage with a Workflow tier gets that
     tier's native model and, when set, its reasoning effort. Omitted model and effort stay with the
     CLI. Stages stay single-agent. A grok op-relay or commit-stage child gets only a
-    coordinator-invoke allow rule. Every arm appends start_context.reduction(family, profile_for(agent_type)).
+    coordinator-invoke allow rule. Every arm appends start_context.reduction(family, profile_for(agent_type));
+    a mistral arm with a resolved Workflow tier also appends that tier's start-context depth
+    (start_context.depth_reduction), selected once here so the run's start context is constant.
     """
     try:
         if backend == "grok":
@@ -1445,7 +1448,8 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
         if backend == "mistral":
             argv = [*_resolve_family_cli("mistral"), "--prompt-file", str(artifact_dir / "prompt.txt"),
                     "--output", "streaming", "--auto-approve", "--trust",
-                    *reduction("mistral", profile_for(agent_type))]
+                    *reduction("mistral", profile_for(agent_type)),
+                    *depth_reduction("mistral", profile_for(agent_type), tier)]
             if model:
                 argv += ["--model", model]
             if effort:
@@ -2102,12 +2106,18 @@ def run_agent(
         family_model = {"agy": _agy_model, "grok": _grok_model,
                         "muse": lambda o: _mapped_model("muse", o),
                         "mistral": lambda o: _mapped_model("mistral", o)}[backend](options)
+        family_tier = _resolve_launch("mistral", options)[0] if backend == "mistral" else None
         if backend == "mistral":
             family_effort = _mistral_effort(options, family_model)
         else:
             family_effort = {"agy": _agy_effort, "grok": _grok_effort, "muse": _muse_effort}[backend](options)
-        argv = _family_argv(backend, artifact_dir, options.get("agentType"), family_model, family_effort)
+        argv = _family_argv(backend, artifact_dir, options.get("agentType"), family_model, family_effort,
+                            family_tier)
         env.update(reduction_env(backend, profile_for(options.get("agentType"))))
+        if backend == "mistral":
+            # invariant: the depth is selected once, from the same tier resolution that picked the
+            # model, so every turn of the run resends a byte-identical trimmed start context.
+            env.update(depth_reduction_env("mistral", profile_for(options.get("agentType")), family_tier))
     else:
         raise AgentFailed(f"unknown agent backend: {backend}")
     stdin_text = full_prompt

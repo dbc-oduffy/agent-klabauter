@@ -4285,12 +4285,15 @@ def _overlay_verify_call(*, head: str, anchor: str, repo_root: str, run_id: str)
     Runs after the verify leg's measured-rev call has written its record. Exit 0 is green, 1 red (the
     stage folds it into the test result as a failure), 2 inconclusive, timed out or no measured-rev record
     (the fold also fails the test result, naming the cause)."""
+    root = Path(repo_root).as_posix()
+    bash_args = f"--run-id {shlex.quote(run_id)} --repo-root {shlex.quote(root)}"
+    ps_args = f"--run-id {_powershell_quote(run_id)} --repo-root {_powershell_quote(root)}"
+    bash = engine_module_command(_OVERLAY_VERIFY_MODULE, repo_root, bash_args)
+    powershell = engine_module_command(_OVERLAY_VERIFY_MODULE, repo_root, ps_args, shell="powershell")
     prompt = _cat(
-        f"{head}\n\n{anchor}\n\nphase: {ASK_VERIFY_PHASE}\n\nRun exactly this one command as its own Bash call, "
+        f"{head}\n\n{anchor}\n\nphase: {ASK_VERIFY_PHASE}\n\nRun exactly the one command matching your worker shell, "
         "no wrapper, no edit to it, and do not retry it:\n\n"
-        + engine_module_command(
-            _OVERLAY_VERIFY_MODULE, repo_root, f"--run-id {run_id} --repo-root {Path(repo_root).as_posix()}"
-        )
+        f"Bash:\n{bash}\n\nPowerShell (Windows):\n{powershell}"
         + "\n\nReturn its exit code as `exit_code` and the last output line as `detail`. Run nothing else.",
     )
     return _agent(

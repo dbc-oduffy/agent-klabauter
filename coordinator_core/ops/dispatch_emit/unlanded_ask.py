@@ -1189,8 +1189,8 @@ def _tick(root: Path, now: float) -> list:
             for stale in [k for k, e in repo.notified.items() if e.get("run") == run_id]:
                 del repo.notified[stale]
             line = (
-                f"ask {stem} run {run_id} ended without landing ({text}); the engine refired it (attempt {attempt}). "
-                "Instead: confirm the new run is live."
+                f"ask {stem} run {run_id} ended without landing ({text}); the engine queued a refire (attempt {attempt}). "
+                "A successor fire is pending."
             )
             _enqueue_notice(repo, f"{stem}|{run_id}|refired", stem, run_id, "refired", "unlanded_ask_refired", line, summary)
             repo.notified[f"{stem}|{run_id}|refired"]["gem"] = -1.0
@@ -1243,7 +1243,7 @@ def _resume_cleared(repo: _Repo, main: Path, now: float, newest: dict, earlier: 
         sstate.pop("gate", None)
         for stale in [k for k, e in repo.notified.items() if e.get("run") == run_id]:
             del repo.notified[stale]
-        line = f"ask {stem} run {run_id} was paused ({text}); its cause cleared and the engine resumed it (attempt {attempt}). Instead: confirm the new run is live."
+        line = f"ask {stem} run {run_id} was paused ({text}); its cause cleared and the engine queued a resume (attempt {attempt}). A successor fire is pending."
         _enqueue_notice(repo, f"{stem}|{run_id}|refired", stem, run_id, "refired", "unlanded_ask_refired", line, summary)
         repo.notified[f"{stem}|{run_id}|refired"]["gem"] = -1.0
         repo.touch_state()
