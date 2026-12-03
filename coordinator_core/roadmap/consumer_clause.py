@@ -34,9 +34,15 @@ _VERB_PHRASE = re.compile(
 _CLAUSE_SPLIT = re.compile(r"(?<=[.;])\s+|\s*;\s*|,\s+and\s+", re.IGNORECASE)
 _QUOTED = re.compile(r'"[^"]*"|“[^”]*”')
 _BACKTICKED = re.compile(r"`[^`]+`")
-_REPORTS = re.compile(r"\b(?:reports|shows|prints|returns|logs)\b", re.IGNORECASE)
+_REPORTS = re.compile(
+    r"\b(?:reports|shows|prints|returns|logs|compares?|verif(?:y|ies|ied)|inspects?|examines?|observes?)\b",
+    re.IGNORECASE,
+)
 
-_CONSUMER_WORDING = "a backticked consumer command, or '<command> reports|shows|prints|returns|logs' its result"
+_CONSUMER_WORDING = (
+    "a backticked consumer command, or '<command> reports|shows|prints|returns|logs' its result, "
+    "or a compare|verify|inspect clause over the observables"
+)
 
 
 def _clauses(statement: object) -> list[str]:

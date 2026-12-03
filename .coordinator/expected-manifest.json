@@ -2983,9 +2983,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "519d2edcc907e768626886160dfed3b1b2621853",
-    "coordinator_core/_engine_source_head": "a665602aedb7c34308f50f7968d689d8748c4bb2",
-    "coordinator_core/_engine_stamp": "a665602aedb7c34308f50f7968d689d8748c4bb2",
+    "coordinator_core/_engine_published_at": "3ca426115f229d142d4bdc215db44d30a88ebc39",
+    "coordinator_core/_engine_source_head": "f3f57d1528f53ebf1233262473127ee8d316560b",
+    "coordinator_core/_engine_stamp": "f3f57d1528f53ebf1233262473127ee8d316560b",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -12460,7 +12460,7 @@
     "coordinator_core/roadmap/blitz_stage.py": "fd14023b249863a80d85b23575ca6e6be2c9c17c",
     "coordinator_core/roadmap/census.py": "047f4a2a70fcd0d3cf1f4784b3fb2449befe501c",
     "coordinator_core/roadmap/cluster_scout.py": "4f22f6aacfd497c324113dbe5afefed4cefbf4e8",
-    "coordinator_core/roadmap/consumer_clause.py": "eef1f6c72496d5459775326971d767ae0f1d66aa",
+    "coordinator_core/roadmap/consumer_clause.py": "e8d098646cdbc212966223ac8040dd59feb5eb3e",
     "coordinator_core/roadmap/fragments/cluster-scout-brief-fragment.json": "4ea389bdf363c69849184a92997c293e5fbc8be5",
     "coordinator_core/roadmap/fragments/pm-gate-signal-fragment.json": "1de34e10675b57672880a33df0b40e08c3603696",
     "coordinator_core/roadmap/gate_v2.py": "d1773bb6ff14fd77901d34426237d770c471651b",
@@ -12867,7 +12867,7 @@
     "coordinator_core/sizing_assemble/test_amend_exit_criterion.py": "dbf5786fa18b4d580c6f5a46a8966801ebb63bae",
     "coordinator_core/sizing_assemble/test_amend_route.py": "1cf46f37caa29e0a1b23f08e3bd0db6aef80e077",
     "coordinator_core/sizing_assemble/test_clause_register_refusal.py": "f573a724a6e952817f1dd003d303efad624c5500",
-    "coordinator_core/sizing_assemble/test_consumer_side_acceptance.py": "75979f7ba9ccaee7233762c53864b02cc1bee229",
+    "coordinator_core/sizing_assemble/test_consumer_side_acceptance.py": "98dc4e7508afde83ed701d3eef40b84058b7d1c4",
     "coordinator_core/sizing_assemble/test_design_route_flags.py": "73defda109c6d31cf52f0265c966f1357ce7c406",
     "coordinator_core/sizing_assemble/test_detents_block_list_rewrite.py": "f9792683b7e61667a3df2c7598f24a000cc24af2",
     "coordinator_core/sizing_assemble/test_drop_stray_turns.py": "17caa77605e5bb755ae6688d2500aafb190dc587",
@@ -14854,5 +14854,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "a4cc1481dbe9fd447c58a2c196e722b3f70b8b42"
+  "source_head": "ffd20a53a6567199c4d17a9de312bc8e4f22f758"
 }

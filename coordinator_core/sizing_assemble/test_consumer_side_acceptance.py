@@ -144,3 +144,21 @@ def test_em_brief_seam_is_read():
     doc = {"pm_verbatims": [], "em_analysis": {"em_brief": "points.json has no consumer"}}
     rows = sa.derive_register(doc, None, "ship it")[0]
     assert rows[-1]["anchor"] == "seam"
+
+def test_compare_observables_clause_is_consumer_side():
+    """The fire 418ec5cb halt: 'compare wire events ... to verify' is a consumer-side
+    observation clause, not a producer-only wiring claim."""
+    from coordinator_core.roadmap.consumer_clause import producer_only_clause
+
+    statement = (
+        "For idle, active and off-box recipients, compare wire events, stored items and "
+        "recipient TUI output to verify route eligibility, fallback and single delivery."
+    )
+    assert producer_only_clause(statement) is None
+
+
+def test_wire_into_still_refused_alongside_compare_acceptance():
+    from coordinator_core.roadmap.consumer_clause import producer_only_clause
+
+    assert producer_only_clause("the worker wires events into the bus") is not None
+    assert producer_only_clause("wire the config and read the output file") is not None
